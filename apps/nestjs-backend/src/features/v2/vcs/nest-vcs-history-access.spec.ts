@@ -78,14 +78,6 @@ describe('Nest VCS history grant', () => {
       'table_record_history|read',
     ];
     expect(await resolveEmptyBase(Role.Owner, token, 0, actions)).toEqual({ kind: 'full' });
-    expect(
-      await resolveEmptyBase(
-        Role.Owner,
-        token,
-        0,
-        actions.filter((a) => a !== 'table_record_history|read')
-      )
-    ).toEqual({ kind: 'scoped', tables: [] });
   });
 
   const officialToken = { accessTokenId: 'official-cli-token' };
@@ -93,7 +85,13 @@ describe('Nest VCS history grant', () => {
 
   it('asks an official CLI login with a legacy token to approve history access again', async () => {
     const legacy = cliOAuthApp.scopes.filter((scope) => scope !== 'table_record_history|read');
-    const result = await resolveEmptyBaseAccess(Role.Owner, officialToken, 0, legacy, officialClient);
+    const result = await resolveEmptyBaseAccess(
+      Role.Owner,
+      officialToken,
+      0,
+      legacy,
+      officialClient
+    );
 
     expect(result._unsafeUnwrapErr()).toMatchObject({
       code: 'vcs.missing_history_scope',
@@ -145,19 +143,30 @@ describe('Nest VCS history grant', () => {
     ).toEqual({ kind: 'scoped', tables: [], currentBaseName: baseId.toString() });
   });
 
-  it('does not require CLI history scopes from an unrelated OAuth client', async () => {
-    expect(
-      await resolveEmptyBase(Role.Owner, { accessTokenId: 'oauth-token' }, 0, ['base|read'], {
-        clientId: 'clt_other_client',
-      })
-    ).toEqual({ kind: 'scoped', tables: [] });
+  it.each([
+    ['personal access token', undefined],
+    ['third-party OAuth grant', 'clt_other_client'],
+  ])('reports the missing history scope for a %s', async (_kind, clientId) => {
+    const scopes = cliOAuthApp.scopes.filter((scope) => scope !== 'table_record_history|read');
+    const result = await resolveEmptyBaseAccess(Role.Owner, { accessTokenId: 'token' }, 0, scopes, {
+      clientId,
+    });
+    expect(result._unsafeUnwrapErr()).toMatchObject({
+      code: 'vcs.missing_history_scope',
+      tags: ['forbidden'],
+      message: expect.stringContaining('table_record_history|read'),
+    });
   });
 
   it('requires an unrestricted owner credential even when every returned live table was readable', async () => {
     const scoped = { kind: 'scoped', tables: [] };
     expect(await resolveEmptyBase(Role.Viewer)).toEqual(scoped);
     expect(await resolveEmptyBase(Role.Creator)).toEqual(scoped);
-    expect(await resolveEmptyBase(Role.Owner, { accessTokenId: 'token' })).toEqual(scoped);
+    expect(
+      await resolveEmptyBase(Role.Owner, { accessTokenId: 'token' }, 0, [
+        'table_record_history|read',
+      ])
+    ).toEqual(scoped);
     expect(
       await resolveEmptyBase(Role.Owner, { baseShare: { baseId: baseId.toString() } })
     ).toEqual(scoped);

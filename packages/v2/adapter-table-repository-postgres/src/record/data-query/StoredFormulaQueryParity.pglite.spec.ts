@@ -258,7 +258,13 @@ describe('stored computed formula parity with query formulas (PGlite)', () => {
   const createOutputParityFixture = async (
     formulas: readonly { alias: string; expression: string; timeZone?: string }[],
     prefix = 'output',
-    numberPrecision?: number
+    numberPrecision?: number,
+    inputs: readonly { title: string; num: number | null; done?: boolean; date?: string }[] = [
+      { title: 'Alpha', done: true, num: 30, date: '2026-03-06T02:15:00.000Z' },
+      { title: 'Beta', done: true, num: 2, date: '2026-03-07T02:15:00.000Z' },
+      { title: 'Gamma', done: false, num: 10, date: '2026-03-08T02:15:00.000Z' },
+      { title: 'Omega', done: false, num: 4, date: '2026-03-09T02:15:00.000Z' },
+    ]
   ) => {
     const source = {
       title: fieldId(`${prefix}Title`),
@@ -305,12 +311,6 @@ describe('stored computed formula parity with query formulas (PGlite)', () => {
       throw new Error(`output table execution: ${JSON.stringify(createdTable.error)}`);
     }
     const outputTable = createdTable.value.table;
-    const inputs = [
-      { title: 'Alpha', done: true, num: 30, date: '2026-03-06T02:15:00.000Z' },
-      { title: 'Beta', done: true, num: 2, date: '2026-03-07T02:15:00.000Z' },
-      { title: 'Gamma', done: false, num: 10, date: '2026-03-08T02:15:00.000Z' },
-      { title: 'Omega', done: false, num: 4, date: '2026-03-09T02:15:00.000Z' },
-    ];
     const rows: CreateRecordResult['record'][] = [];
     for (const input of inputs) {
       const record = (
@@ -319,7 +319,7 @@ describe('stored computed formula parity with query formulas (PGlite)', () => {
           CreateRecordCommand.create({
             tableId: outputTable.id().toString(),
             fields: Object.fromEntries(
-              Object.entries(source).map(([key, id]) => [id, input[key as keyof typeof input]])
+              Object.entries(input).map(([key, value]) => [source[key as keyof typeof source], value])
             ),
           })._unsafeUnwrap()
         )
@@ -470,6 +470,33 @@ describe('stored computed formula parity with query formulas (PGlite)', () => {
       [1, 'x', 'default', 2],
       [3, 'Gamma', 'default', 1],
       [4, 'z', 'default', 2],
+    ]);
+    const result = await queryService.execute(readContext, definition());
+    expect(result._unsafeUnwrap().rows).toEqual(persisted);
+  });
+
+  it.each([0, 2])('matches numeric SWITCH selectors to exact text at precision %i', async (p) => {
+    const prefix = `match${p}`;
+    const num = `{${fieldId(`${prefix}Num`)}}`;
+    const text = `{${fieldId(`${prefix}Title`)}}`;
+    const formulas = [
+      `SWITCH(${num}, "1", "text", 1, "number", "default")`,
+      `SWITCH(${num}, 1, "number", "1", "text", "default")`,
+      `SWITCH(${num}, "1.00", "scaled", "default")`,
+      `SWITCH(${num}, ${text}, "exact")`,
+      `SWITCH(${text}, "1.00", "scaled", "default")`,
+    ].map((expression, i) => ({ alias: `${prefix}Case${i}`, expression }));
+    const { definition, persisted } = await createOutputParityFixture(formulas, prefix, p, [
+      { title: '1', num: 1 },
+      { title: '1.00', num: 1 },
+      { title: '1.004', num: 1.004 },
+      { title: 'empty', num: null },
+    ]);
+    expect(persisted.map((row) => formulas.map(({ alias }) => row[alias]))).toEqual([
+      ['text', 'number', 'default', 'exact', 'default'],
+      ['text', 'number', 'default', null, 'scaled'],
+      ['default', 'default', 'default', 'exact', 'default'],
+      ['default', 'default', 'default', null, 'default'],
     ]);
     const result = await queryService.execute(readContext, definition());
     expect(result._unsafeUnwrap().rows).toEqual(persisted);

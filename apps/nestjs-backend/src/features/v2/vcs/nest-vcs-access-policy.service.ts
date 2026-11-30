@@ -162,6 +162,14 @@ export class NestVcsAccessPolicy {
           })
         );
       }
+      if (!scopes.includes('table_record_history|read')) {
+        return err(
+          domainError.forbidden({
+            code: 'vcs.missing_history_scope',
+            message: 'Use a personal access token with table_record_history|read to read history.',
+          })
+        );
+      }
     }
     const scopes = await this.resolveReadableTables(
       ctx,

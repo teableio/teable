@@ -1553,12 +1553,12 @@ export const GridViewBaseInner: React.FC<IGridViewBaseInnerProps> = (
     const publicFieldIds = new Set(fields.filter(isPublicAttachmentField).map(({ id }) => id));
     const loadingColumnIndexs = Object.keys(taskStatusFieldMap ?? {}).map((fieldId) => {
       const index = fieldId2IndexMap[fieldId];
-      const { completedCount = 0, totalCount } = taskStatusFieldMap?.[fieldId] ?? {};
+      const { completedCount = 0, totalCount, taskId } = taskStatusFieldMap?.[fieldId] ?? {};
       return {
         index,
         progress: totalCount ? completedCount / totalCount : 0,
         onCancel: () => {
-          stopFillField(tableId, fieldId);
+          stopFillField(tableId, fieldId, taskId);
         },
       };
     });
