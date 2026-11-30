@@ -65,6 +65,7 @@ export const LoadingIndicator = (props: ILoadingIndicatorProps) => {
                 onClick={onCancel}
               >
                 <div
+                  data-testid="grid-stop-field-generation"
                   className="absolute end-0 top-0 flex size-6 items-center justify-center rounded-full"
                   style={{
                     background: `conic-gradient(currentColor ${progress * 360}deg, rgba(0,0,0,0.1) 0deg)`,

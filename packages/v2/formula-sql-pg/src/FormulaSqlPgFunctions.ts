@@ -1506,10 +1506,17 @@ export class FormulaSqlPgFunctions extends FormulaSqlPgExpressionBuilder {
     let selectorNumber: SqlExpr | undefined;
     let selectorText: SqlExpr | undefined;
     return (match) => {
-      if (numericSelector && match.valueType === 'number' && !match.isArray) {
-        selectorNumber ??= this.coerceToNumber(selector, 'switch');
-        const matchNumber = this.coerceToNumber(match, 'switch');
-        return this.budget.sql`${selectorNumber.valueSql} = ${matchNumber.valueSql}`;
+      if (numericSelector && !match.isArray) {
+        if (match.valueType === 'number') {
+          selectorNumber ??= this.coerceToNumber(selector, 'switch');
+          const matchNumber = this.coerceToNumber(match, 'switch');
+          return this.budget.sql`${selectorNumber.valueSql} = ${matchNumber.valueSql}`;
+        }
+        if (match.valueType === 'string') {
+          selectorNumber ??= this.coerceToNumber(selector, 'switch');
+          // Match v1's text key, including its normalization of signed zero.
+          return this.budget.sql`(${selectorNumber.valueSql} + 0::double precision)::text = ${this.coerceToString(match).valueSql}`;
+        }
       }
       selectorText ??= this.coerceToString(selector);
       return this.budget.sql`${selectorText.valueSql} = ${this.coerceToString(match).valueSql}`;
