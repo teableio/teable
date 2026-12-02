@@ -1,7 +1,6 @@
 import type { IPublicFileStatusVo } from '@teable/openapi';
 import { PublicFileAvailability, UsageFeatureLimit } from '@teable/openapi';
-import type { ReactElement } from 'react';
-import { render, screen, userEvent } from '@/test-utils';
+import { render, screen, userEvent, waitFor } from '@/test-utils';
 import { AttachmentOptions } from './AttachmentOptions';
 
 const usage = vi.hoisted(() => ({ current: undefined as unknown }));
@@ -27,9 +26,9 @@ vi.mock('@/features/app/hooks/useBaseUsage', () => ({ useBaseUsage: () => usage.
 vi.mock('@/features/app/hooks/useSetting', () => ({
   usePublicSettingQuery: () => ({ data: setting.current }),
 }));
+const upgrade = vi.hoisted(() => ({ needsUpgrade: false, handleUpgradeClick: vi.fn() }));
 vi.mock('@/features/app/components/billing/UpgradeWrapper', () => ({
-  UpgradeWrapper: ({ children }: { children: (props: { badge: null }) => ReactElement }) =>
-    children({ badge: null }),
+  useUpgradeAction: () => ({ ...upgrade, badge: null }),
 }));
 vi.mock('@teable/sdk/hooks', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -73,6 +72,7 @@ describe('attachment public links switch (T8324)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     saved.current = undefined;
+    upgrade.needsUpgrade = false;
   });
 
   it('is hidden without usage info and for lookups', () => {
@@ -103,6 +103,20 @@ describe('attachment public links switch (T8324)', () => {
     expect(screen.getByRole('switch')).toBeEnabled();
   });
 
+  it('asks to upgrade from the switch, but still opens the notes without the plan', async () => {
+    withPlan(false);
+    upgrade.needsUpgrade = true;
+    render(<AttachmentOptions options={{}} />);
+    await userEvent.click(screen.getByText('table:field.editor.publicLinks.label'));
+    expect(upgrade.handleUpgradeClick).toHaveBeenCalledTimes(1);
+
+    await userEvent.click(
+      screen.getByRole('button', { name: 'table:field.editor.publicLinks.viewDetails' })
+    );
+    expect(screen.getByText('table:field.editor.publicLinks.enableBackground')).toBeVisible();
+    expect(upgrade.handleUpgradeClick).toHaveBeenCalledTimes(1);
+  });
+
   it('is locked with the reason on a project still on the v1 engine, public or not', async () => {
     withPlan(true);
     withStatus({});
@@ -124,31 +138,73 @@ describe('attachment public links switch (T8324)', () => {
     withPlan(true);
     const onChange = vi.fn();
     const { rerender } = render(<AttachmentOptions options={{}} onChange={onChange} />);
-    // served through a Cloudflare beta, so the switch says so
-    expect(screen.getByText('common:noun.beta')).toBeVisible();
+    expect(screen.queryByText('common:noun.beta')).not.toBeInTheDocument();
 
     await userEvent.click(screen.getByRole('switch'));
     expect(onChange).toHaveBeenCalledWith({ isPublic: true });
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-
-    // until it is saved, the draft says what turning it on does; a new field has no files yet
     rerender(<AttachmentOptions options={{ isPublic: true }} onChange={onChange} />);
-    expect(screen.getByText('table:field.editor.publicLinks.enableDescription')).toBeVisible();
+    expect(screen.queryByText(/publicLinks\.enableBackground/)).not.toBeInTheDocument();
+  });
+
+  it('floats what public links do over the info icon, on a click or on hover', async () => {
+    withPlan(true);
+    savedAs(false);
+    const onChange = vi.fn();
+    render(<AttachmentOptions options={{ isPublic: true }} fieldId="fld1" onChange={onChange} />);
+    // only the title shows; what the links do is all in the card
+    expect(screen.queryByText(/publicLinks\.description/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/publicLinks\.enableBackground/)).not.toBeInTheDocument();
+    // the saved state comes with the loaded field
+    expect(api.getPublicFileStatus).not.toHaveBeenCalled();
+
+    const toggle = screen.getByRole('button', {
+      name: 'table:field.editor.publicLinks.viewDetails',
+    });
+    await userEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    // the icon is not part of the label, so it leaves the switch alone
+    expect(onChange).not.toHaveBeenCalled();
+    expect(screen.getByText('table:field.editor.publicLinks.description')).toBeVisible();
     expect(screen.getByText('table:field.editor.publicLinks.enableBackground')).toBeVisible();
     expect(screen.getByText('table:field.editor.publicLinks.enableNoRecall')).toBeVisible();
     // the rate the backend charges, not one written into the text
     expect(
       screen.getByText('table:field.editor.publicLinks.enableTraffic {"credit":10}')
     ).toBeVisible();
+    // a second click on the icon closes it, and it stays closed
+    await userEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(screen.queryByText(/publicLinks\.enableBackground/)).not.toBeInTheDocument();
+    await userEvent.unhover(toggle);
+
+    // a tap opens it, with no hover on a touch screen
+    await userEvent.pointer({ keys: '[TouchA]', target: toggle });
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    await userEvent.pointer({ keys: '[TouchA]', target: toggle });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+
+    await userEvent.hover(toggle);
+    expect(
+      await screen.findByText('table:field.editor.publicLinks.enableBackground')
+    ).toBeVisible();
+    await userEvent.unhover(toggle);
+    await waitFor(() =>
+      expect(screen.queryByText(/publicLinks\.enableBackground/)).not.toBeInTheDocument()
+    );
   });
 
-  it('says what turning an existing field on does, asking nothing for a private field', () => {
+  it('leaves the traffic rate out where the deployment does not meter traffic', async () => {
     withPlan(true);
-    savedAs(false);
-    render(<AttachmentOptions options={{ isPublic: true }} fieldId="fld1" />);
-    expect(screen.getByText('table:field.editor.publicLinks.enableDescription')).toBeVisible();
-    // the saved state comes with the loaded field
-    expect(api.getPublicFileStatus).not.toHaveBeenCalled();
+    setting.current = { publicFileEnabled: true };
+    render(<AttachmentOptions options={{}} />);
+    await userEvent.click(
+      screen.getByRole('button', { name: 'table:field.editor.publicLinks.viewDetails' })
+    );
+    expect(screen.getByText('table:field.editor.publicLinks.enableBackground')).toBeVisible();
+    expect(screen.queryByText(/publicLinks\.enableTraffic/)).not.toBeInTheDocument();
+    setting.current = { publicFileEnabled: true, publicFileCreditPerGb: 10 };
   });
 
   it('says nothing more for a field already public', async () => {

@@ -413,8 +413,8 @@
       "allowNewOptionsWhenEditing": "Consenti nuove opzioni durante la modifica",
       "publicLinks": {
         "label": "Link pubblici",
-        "description": "Chiunque abbia il link può aprire i file di questo campo",
-        "enableDescription": "Ogni file di questo campo, compresi quelli aggiunti in seguito, riceve un link che chiunque può aprire senza accedere.",
+        "description": "Chiunque abbia il link può aprire senza accedere i file di questo campo, compresi quelli aggiunti in seguito",
+        "viewDetails": "Mostra dettagli",
         "status": "Pubblico",
         "copying": "Copia dei file in corso",
         "failed": "{{count}} non riusciti",
@@ -566,17 +566,6 @@
     }
   },
   "table": {
-    "actorColumns": {
-      "enable": "Abilita l’attribuzione dei record",
-      "retry": "Riprova ad abilitare l’attribuzione dei record",
-      "enabled": "Attribuzione dei record abilitata",
-      "pending": "Abilitazione dell’attribuzione dei record…",
-      "failed": "Impossibile abilitare l’attribuzione dei record",
-      "confirmTitle": "Abilitare l’attribuzione dei record?",
-      "reloadStatus": "Ricarica lo stato dell’attribuzione",
-      "requestFailed": "Richiesta non riuscita",
-      "confirmDescription": "Aggiunge a questa tabella quattro colonne dell’attore che ammettono valori nulli. Per le righe esistenti l’attore resta sconosciuto; le nuove scritture registrano l’iniziatore attendibile. Queste colonne non potranno essere rimosse in seguito."
-    },
     "newTableLabel": "Nuova tabella",
     "rename": "Rinomina",
     "tableRecordHistory": "Cronologia delle modifiche",

@@ -374,7 +374,8 @@ export class ShareAuthService {
     if (!(await this.permissionService.isTableSharedByBaseShare(shareId, tableId))) {
       throw new CustomHttpException(
         `Table ${tableId} is not accessible via share ${shareId}`,
-        HttpErrorCode.RESTRICTED_RESOURCE
+        HttpErrorCode.RESTRICTED_RESOURCE,
+        { localization: { i18nKey: 'httpErrors.permission.notAllowedOperation' } }
       );
     }
     return shareId;

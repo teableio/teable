@@ -13,8 +13,11 @@ import {
 import { PrismaService } from '@teable/db-main-prisma';
 import type { IBaseJson, IImportBaseVo, INotifyVo, ITableFullVo } from '@teable/openapi';
 import { exportBase, getFields, getTableList } from '@teable/openapi';
+import { resolvePostgresDbOrTx, v2DataDbTokens } from '@teable/v2-adapter-db-postgres-pg';
+import { type ITableRecordRepository, v2CoreTokens } from '@teable/v2-core';
 import archiver from 'archiver';
 import { stringify } from 'csv-stringify/sync';
+import { type Kysely, sql } from 'kysely';
 import type { ClsStore } from 'nestjs-cls';
 import { ClsService } from 'nestjs-cls';
 import Papa from 'papaparse';
@@ -24,8 +27,10 @@ import { postgresAddForeignKeyNotValidSql } from '../src/db-provider/postgres-fk
 import { EventEmitterService } from '../src/event-emitter/event-emitter.service';
 import { Events } from '../src/event-emitter/events';
 import { AttachmentsService } from '../src/features/attachments/attachments.service';
+import { BaseImportComputedService } from '../src/features/base/base-import-computed.service';
 import { BaseImportCsvQueueProcessor } from '../src/features/base/base-import-processor/base-import-csv.processor';
 import { BaseImportJunctionCsvQueueProcessor } from '../src/features/base/base-import-processor/base-import-junction.processor';
+import { V2ContainerService } from '../src/features/v2/v2-container.service';
 import { DataDbClientManager } from '../src/global/data-db-client-manager.service';
 import { createAwaitWithEventWithResult } from './utils/event-promise';
 import {
@@ -778,6 +783,387 @@ describe('public .tea relationship integrity (e2e)', () => {
       // Six host cells (including all-invalid cells), two opposite-side cells,
       // and two self-relation fields. IDs and inverse effects add no extra cells.
       await expectSkippedLinkCells(result.base.id, 10);
+    }
+  }, 120_000);
+
+  it('keeps the authoritative manyMany order when reciprocal single-item cells are restored', async () => {
+    const source = await newBase('Reciprocal order source', 'v2');
+    const targets = await createTable(source.id, {
+      name: 'Targets',
+      fields: [{ name: 'Name', type: FieldType.SingleLineText }],
+      records: ['B1', 'B2'].map((Name) => ({ fields: { Name } })),
+    });
+    const hosts = await createTable(source.id, {
+      name: 'Hosts',
+      fields: [{ name: 'Name', type: FieldType.SingleLineText }],
+      records: [{ fields: { Name: 'S' } }],
+    });
+    const [b1, b2] = targets.records;
+    const [s] = hosts.records;
+    const link = await createField(hosts.id, {
+      name: 'Related',
+      type: FieldType.Link,
+      options: { foreignTableId: targets.id, relationship: Relationship.ManyMany },
+    });
+    await updateRecordByApi(hosts.id, s.id, link.id, [{ id: b2.id }, { id: b1.id }]);
+
+    const fixture = await exportFixture(source.id);
+    const archivedHosts = named(fixture.structure.tables, hosts.name);
+    const archivedTargets = named(fixture.structure.tables, targets.name);
+    const hostLink = named(archivedHosts.fields, 'Related');
+    const hostCsv = readCsv(fixture, archivedHosts);
+    const hostRow = hostCsv.rows.find((row) => row.__id === s.id)!;
+    // A two-item forward cell defines the order. Each inverse cell has one item,
+    // so restoring it must not reset the shared junction order to a tie.
+    hostRow[hostLink.dbFieldName] = JSON.stringify([
+      { id: b2.id, title: 'B2' },
+      { id: b1.id, title: 'B1' },
+    ]);
+    writeCsv(fixture, archivedHosts, hostCsv);
+
+    const inverseId = (hostLink.options as ILinkFieldOptions).symmetricFieldId!;
+    const archivedInverse = archivedTargets.fields.find(({ id }) => id === inverseId)!;
+    const targetCsv = readCsv(fixture, archivedTargets);
+    for (const target of [b1, b2]) {
+      const row = targetCsv.rows.find((candidate) => candidate.__id === target.id)!;
+      expect(JSON.parse(row[archivedInverse.dbFieldName])).toEqual([{ id: s.id, title: 'S' }]);
+    }
+    writeCsv(fixture, archivedTargets, targetCsv);
+
+    // The importer consumes ZIP entries in order. Reordering structure.tables alone
+    // keeps both rounds on the export order, so move the two table CSVs as well.
+    const originalEntries = new Map(fixture.entries);
+    const entriesInOrder = (tables: ArchiveTable[]) => {
+      const entries = new Map(originalEntries);
+      for (const table of tables) entries.delete(`tables/${table.id}.csv`);
+      for (const table of tables) {
+        const path = `tables/${table.id}.csv`;
+        entries.set(path, originalEntries.get(path)!);
+      }
+      return entries;
+    };
+
+    for (const tableOrder of [
+      [archivedTargets, archivedHosts],
+      [archivedHosts, archivedTargets],
+    ]) {
+      fixture.structure.tables = tableOrder;
+      fixture.entries = entriesInOrder(tableOrder);
+      const result = await importFixture(fixture, 'v2');
+      const tables = (await getTableList(result.base.id)).data;
+      const importedHosts = named(tables, hosts.name);
+      const importedTargets = named(tables, targets.name);
+      const hostRecords = await getRecords(importedHosts.id, { fieldKeyType: FieldKeyType.Name });
+      const hostCell = hostRecords.records.find(({ id }) => id === s.id)!.fields.Related as {
+        id: string;
+      }[];
+      expect(hostCell.map(({ id }) => id)).toEqual([b2.id, b1.id]);
+
+      const hostFields = (await getFields(importedHosts.id)).data;
+      const importedInverseId = (named(hostFields, 'Related').options as ILinkFieldOptions)
+        .symmetricFieldId!;
+      const targetRecords = await getRecords(importedTargets.id, {
+        fieldKeyType: FieldKeyType.Id,
+      });
+      for (const target of [b1, b2]) {
+        const inverseCell = targetRecords.records.find(({ id }) => id === target.id)!.fields[
+          importedInverseId
+        ] as { id: string }[];
+        expect(inverseCell.map(({ id }) => id)).toEqual([s.id]);
+      }
+    }
+  }, 120_000);
+
+  it('keeps a self-link manyMany order when forward and inverse cells share a batch', async () => {
+    const source = await newBase('Self link order source', 'v2');
+    const nodes = await createTable(source.id, {
+      name: 'Nodes',
+      fields: [{ name: 'Name', type: FieldType.SingleLineText }],
+      records: ['S', 'B1', 'B2'].map((Name) => ({ fields: { Name } })),
+    });
+    const [s, b1, b2] = nodes.records;
+    const link = await createField(nodes.id, {
+      name: 'Related',
+      type: FieldType.Link,
+      options: { foreignTableId: nodes.id, relationship: Relationship.ManyMany },
+    });
+    await updateRecordByApi(nodes.id, s.id, link.id, [{ id: b2.id }, { id: b1.id }]);
+
+    const fixture = await exportFixture(source.id);
+    const archived = named(fixture.structure.tables, nodes.name);
+    const archivedLink = named(archived.fields, 'Related');
+    const csv = readCsv(fixture, archived);
+    csv.rows.find((row) => row.__id === s.id)![archivedLink.dbFieldName] = JSON.stringify([
+      { id: b2.id, title: 'B2' },
+      { id: b1.id, title: 'B1' },
+    ]);
+    writeCsv(fixture, archived, csv);
+
+    const result = await importFixture(fixture, 'v2');
+    const tables = (await getTableList(result.base.id)).data;
+    const imported = named(tables, nodes.name);
+    const fields = (await getFields(imported.id)).data;
+    const importedLink = fields.find(({ id }) => id === result.fieldIdMap[link.id])!;
+    const inverseId = (importedLink.options as ILinkFieldOptions).symmetricFieldId!;
+    const records = await getRecords(imported.id, { fieldKeyType: FieldKeyType.Id });
+    const forward = records.records.find(({ id }) => id === s.id)!.fields[
+      importedLink.id
+    ] as { id: string }[];
+    expect(forward.map(({ id }) => id)).toEqual([b2.id, b1.id]);
+    for (const target of [b1, b2]) {
+      const inverse = records.records.find(({ id }) => id === target.id)!.fields[
+        inverseId
+      ] as { id: string }[];
+      expect(inverse.map(({ id }) => id)).toEqual([s.id]);
+    }
+  }, 120_000);
+
+  it('bounds V2 import transaction locks for high-fanout two-way links', async () => {
+    const source = await newBase('Wide reciprocal export', 'v2');
+    const ref = await createTable(source.id, {
+      name: 'Ref', fields: [{ name: 'Name', type: FieldType.SingleLineText }],
+      records: [{ fields: { Name: 'Hub' } }],
+    });
+    const main = await createTable(source.id, {
+      name: 'Main', fields: [{ name: 'Name', type: FieldType.SingleLineText }],
+      records: [{ fields: { Name: 'Leaf' } }],
+    });
+    const unused = await createTable(source.id, {
+      name: 'Other', fields: [{ name: 'Name', type: FieldType.SingleLineText }],
+      records: [{ fields: { Name: 'Independent' } }],
+    });
+    await createField(main.id, {
+      name: 'Unused reference', type: FieldType.Link,
+      options: { foreignTableId: unused.id, relationship: Relationship.ManyOne, isOneWay: true },
+    });
+    const links: IFieldVo[] = [];
+    for (const relationship of [Relationship.ManyOne, Relationship.ManyMany]) {
+      const link = await createField(main.id, {
+        name: relationship, type: FieldType.Link, options: { foreignTableId: ref.id, relationship },
+      });
+      const target = { id: ref.records[0].id };
+      await updateRecordByApi(main.id, main.records[0].id, link.id, relationship === Relationship.ManyOne ? target : [target]);
+      links.push(link);
+    }
+    const fixture = await exportFixture(source.id);
+    const hub = named(fixture.structure.tables, ref.name);
+    const leaves = named(fixture.structure.tables, main.name);
+    const leafCsv = readCsv(fixture, leaves);
+    const prototype = leafCsv.rows[0];
+    const leafIds = Array.from({ length: 128 }, (_, i) => `rec${String(i).padStart(16, '0')}`);
+    leafCsv.rows = leafIds.map((id, i) => ({ ...prototype, __id: id, __auto_number: String(i + 1) }));
+    writeCsv(fixture, leaves, leafCsv);
+    const hubCsv = readCsv(fixture, hub);
+    const inverseIds = links.map((link) => (link.options as ILinkFieldOptions).symmetricFieldId!);
+    for (const inverseId of inverseIds) {
+      const inverse = hub.fields.find(({ id }) => id === inverseId)!;
+      hubCsv.rows[0][inverse.dbFieldName] = JSON.stringify(leafIds.map((id) => ({ id, title: 'Leaf' })));
+    }
+    writeCsv(fixture, hub, hubCsv);
+
+    const container = await app.get(V2ContainerService).getContainerForSpace(spaceId);
+    const repo = container.resolve<ITableRecordRepository>(v2CoreTokens.tableRecordRepository);
+    const data = container.resolve<Kysely<unknown>>(v2DataDbTokens.db);
+    const write = repo.updateManyStream.bind(repo);
+    const samples: { advisory: number; relations: number }[] = [];
+    let checkedConcurrentWrite = false;
+    const observe = vi.spyOn(repo, 'updateManyStream').mockImplementation(async (...args) => {
+      const result = await write(...args);
+      const db = resolvePostgresDbOrTx(data, args[0]);
+      const { rows } = await sql<{ advisory: number; relations: number }>`
+        SELECT count(*) FILTER (WHERE locktype = 'advisory')::int AS advisory,
+          count(*) FILTER (WHERE locktype = 'relation' AND mode = 'ExclusiveLock')::int AS relations
+        FROM pg_locks WHERE pid = pg_backend_pid() AND granted`.execute(db);
+      samples.push(rows[0]);
+      if (!checkedConcurrentWrite && args[1].name().toString() === main.name) {
+        const tables = await app.get(PrismaService).tableMeta.findMany({
+          where: { baseId: args[1].baseId().toString(), deletedTime: null },
+          select: { name: true, dbTableName: true },
+        });
+        const target = named(tables, ref.name).dbTableName;
+        const other = named(tables, unused.name).dbTableName;
+        // A second connection asks for the same table lock a normal UPDATE requires.
+        await expect(data.transaction().execute(async (trx) => {
+          await sql`LOCK TABLE ${sql.table(target)} IN ROW EXCLUSIVE MODE NOWAIT`.execute(trx);
+        })).rejects.toMatchObject({ code: '55P03' });
+        await data.transaction().execute(async (trx) => {
+          await sql`LOCK TABLE ${sql.table(other)} IN ROW EXCLUSIVE MODE NOWAIT`.execute(trx);
+        });
+        checkedConcurrentWrite = true;
+      }
+      return result;
+    });
+    let imported: IImportBaseVo;
+    try {
+      imported = await importFixture(fixture, 'v2');
+    } finally {
+      observe.mockRestore();
+    }
+    expect(samples.length).toBeGreaterThan(0);
+    expect(checkedConcurrentWrite).toBe(true);
+    for (const sample of samples) {
+      expect(sample.advisory).toBeLessThan(8);
+      expect(sample.relations).toBeGreaterThanOrEqual(2);
+      expect(sample.relations).toBeLessThanOrEqual(4);
+    }
+    const hubRows = await getRecords(imported.tableIdMap[ref.id], { fieldKeyType: FieldKeyType.Id });
+    for (const inverseId of inverseIds) {
+      const cell = hubRows.records[0].fields[imported.fieldIdMap[inverseId]] as { id: string }[];
+      expect(cell.map(({ id }) => id).sort()).toEqual(leafIds);
+    }
+    const leafRows = await getRecords(imported.tableIdMap[main.id], { fieldKeyType: FieldKeyType.Name, take: 128 });
+    expect(leafRows.records).toHaveLength(leafIds.length);
+    for (const row of leafRows.records) {
+      expect(row.fields.manyOne).toMatchObject({ id: ref.records[0].id });
+      expect(row.fields.manyMany).toMatchObject([{ id: ref.records[0].id }]);
+    }
+
+    let failedBase = '';
+    let physicalTables: string[] = [];
+    let before: unknown[] = [];
+    let afterWrite: unknown[] = [];
+    const snapshot = async (db: Kysely<unknown>) => {
+      const images: unknown[] = [];
+      for (const name of physicalTables) {
+        const { rows } = await sql<{ image: string }>`
+          SELECT to_jsonb(t)::text AS image FROM ${sql.table(name)} t ORDER BY 1`.execute(db);
+        images.push(rows.map((row) => row.image));
+      }
+      return images;
+    };
+    const abort = vi.spyOn(repo, 'updateManyStream').mockImplementation(async (...args) => {
+      const tx = resolvePostgresDbOrTx(data, args[0]);
+      const baseId = args[1].baseId().toString();
+      const prisma = app.get(PrismaService);
+      const tables = await prisma.tableMeta.findMany({ where: { baseId, deletedTime: null } });
+      const many = await prisma.field.findFirstOrThrow({
+        where: { tableId: named(tables, main.name).id, name: Relationship.ManyMany, deletedTime: null },
+      });
+      physicalTables = [named(tables, main.name).dbTableName, named(tables, ref.name).dbTableName, (JSON.parse(many.options!) as ILinkFieldOptions).fkHostTableName];
+      before = await snapshot(tx);
+      const result = await write(...args);
+      if (result.isOk() && result.value.totalUpdated > 0) {
+        afterWrite = await snapshot(tx);
+        failedBase = args[1].baseId().toString();
+        baseIds.add(failedBase);
+        // Actual PG error after the batch's physical writes, before UoW commit.
+        await sql`SELECT 1 / 0`.execute(resolvePostgresDbOrTx(data, args[0]));
+      }
+      return result;
+    });
+    try {
+      await expect(importFixture(fixture, 'v2')).rejects.toThrow();
+    } finally {
+      abort.mockRestore();
+    }
+    expect(failedBase).not.toBe('');
+    expect(afterWrite).not.toEqual(before);
+    expect(await snapshot(data)).toEqual(before);
+  }, 120_000);
+
+  it.each(['after ordinary commit', 'unrestricted'] as const)('commits a waiting ordinary link update after a V2 import batch (backfill: %s)', async (backfillOrder) => {
+    const source = await newBase('Concurrent reciprocal writes', 'v2');
+    const targets = await createTable(source.id, {
+      name: 'Targets', fields: [{ name: 'Name', type: FieldType.SingleLineText }],
+      records: ['A', 'B'].map((Name) => ({ fields: { Name } })),
+    });
+    const hosts = await createTable(source.id, {
+      name: 'Hosts', fields: [{ name: 'Name', type: FieldType.SingleLineText }],
+      records: [{ fields: { Name: 'S' } }],
+    });
+    const [a, b] = targets.records;
+    const [s] = hosts.records;
+    for (const relationship of [Relationship.ManyOne, Relationship.ManyMany]) {
+      const field = await createField(hosts.id, {
+        name: relationship, type: FieldType.Link,
+        options: { foreignTableId: targets.id, relationship },
+      });
+      const value = { id: a.id };
+      await updateRecordByApi(hosts.id, s.id, field.id, relationship === Relationship.ManyOne ? value : [value]);
+    }
+    const fixture = await exportFixture(source.id);
+    // Apply the host CSV last so no subsequent inverse restore can overwrite the ordinary write.
+    const path = `tables/${hosts.id}.csv`;
+    const hostCsv = fixture.entries.get(path)!;
+    fixture.entries.delete(path);
+    fixture.entries.set(path, hostCsv);
+    // The host batch is the only source of the archived edges.
+    const archivedTargets = named(fixture.structure.tables, targets.name);
+    const targetCsv = readCsv(fixture, archivedTargets);
+    for (const inverse of archivedTargets.fields.filter((field) => field.type === FieldType.Link)) {
+      for (const row of targetCsv.rows) row[inverse.dbFieldName] = '';
+    }
+    writeCsv(fixture, archivedTargets, targetCsv);
+
+    const container = await app.get(V2ContainerService).getContainerForSpace(spaceId);
+    const repo = container.resolve<ITableRecordRepository>(v2CoreTokens.tableRecordRepository);
+    const data = container.resolve<Kysely<unknown>>(v2DataDbTokens.db);
+    const write = repo.updateManyStream.bind(repo);
+    let ordinary: Promise<number> | undefined;
+    const computed = app.get(BaseImportComputedService);
+    const recompute = computed.recomputeForTables.bind(computed);
+    const physical = async (db: Kysely<unknown>, parent: ILinkFieldOptions, edges: ILinkFieldOptions) => {
+      const fk = await sql<{ id: string }>`SELECT ${sql.id(parent.foreignKeyName)} AS id
+        FROM ${sql.table(parent.fkHostTableName)} WHERE __id = ${s.id}`.execute(db);
+      const junction = await sql<{ id: string }>`SELECT ${sql.id(edges.foreignKeyName)} AS id
+        FROM ${sql.table(edges.fkHostTableName)} WHERE ${sql.id(edges.selfKeyName)} = ${s.id}`.execute(db);
+      return [fk.rows.map((row) => row.id), junction.rows.map((row) => row.id)];
+    };
+    const gate = vi.spyOn(repo, 'updateManyStream').mockImplementation(async (...args) => {
+      const result = await write(...args);
+      if (args[1].name().toString() !== hosts.name || ordinary) return result;
+      const tx = resolvePostgresDbOrTx(data, args[0]);
+      const id = args[1].id().toString();
+      const fields = (await getFields(id)).data;
+      const parent = named(fields, Relationship.ManyOne);
+      const edges = named(fields, Relationship.ManyMany);
+      expect(await physical(tx, parent.options as ILinkFieldOptions, edges.options as ILinkFieldOptions)).toEqual([[a.id], [a.id]]);
+      const { rows: [blocker] } = await sql<{ pid: number }>`SELECT pg_backend_pid() AS pid`.execute(tx);
+      ordinary = fetch(`${appUrl}/api/table/${id}/record/${s.id}`, {
+        method: 'PATCH', headers: { cookie, 'content-type': 'application/json', 'x-canary': 'true' },
+        body: JSON.stringify({ fieldKeyType: 'id', record: { fields: {
+          [parent.id]: { id: b.id }, [edges.id]: [{ id: b.id }],
+        } } }),
+      }).then((response) => response.status);
+      // Release the batch only after PostgreSQL observes a separate connection waiting on it.
+      await expect.poll(async () => (await sql<{ waiting: boolean }>`SELECT EXISTS (
+        SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'
+        AND ${blocker.pid}::int = ANY(pg_blocking_pids(pid))
+      ) AS waiting`.execute(data)).rows[0].waiting, { timeout: 10_000 }).toBe(true);
+      return result;
+    });
+    const backfillGate = backfillOrder === 'after ordinary commit'
+      ? vi.spyOn(computed, 'recomputeForTables').mockImplementation(async (ids) => {
+          expect(await ordinary).toBe(200);
+          return recompute(ids);
+        })
+      : undefined;
+    let imported: IImportBaseVo;
+    try {
+      imported = await importFixture(fixture, 'v2');
+    } finally {
+      gate.mockRestore();
+      backfillGate?.mockRestore();
+      if (ordinary) expect(await ordinary).toBe(200);
+    }
+    expect(ordinary).toBeDefined();
+    const hostId = imported.tableIdMap[hosts.id];
+    const fields = (await getFields(hostId)).data;
+    const parent = named(fields, Relationship.ManyOne).options as ILinkFieldOptions;
+    const edges = named(fields, Relationship.ManyMany).options as ILinkFieldOptions;
+    expect(await physical(data, parent, edges)).toEqual([[b.id], [b.id]]);
+    const forward = await getRecords(hostId, { fieldKeyType: FieldKeyType.Name });
+    expect(forward.records).toMatchObject([{ id: s.id, fields: { manyOne: { id: b.id }, manyMany: [{ id: b.id }] } }]);
+    const targetId = imported.tableIdMap[targets.id];
+    const inverseFields = (await getFields(targetId)).data;
+    const reverse = await getRecords(targetId, { fieldKeyType: FieldKeyType.Id });
+    for (const options of [parent, edges]) {
+      const inverse = inverseFields.find((field) => field.id === options.symmetricFieldId);
+      expect(inverse, JSON.stringify({ options, inverseFields })).toBeDefined();
+      const reverseEdges = Object.fromEntries(reverse.records.map((row) => [row.id, row.fields[inverse!.id] ?? []]));
+      expect(reverseEdges, `${inverse!.name} (${inverse!.id}): ${JSON.stringify(reverse.records)}`).toEqual({
+        [a.id]: [], [b.id]: [{ id: s.id, title: 'S' }],
+      });
     }
   }, 120_000);
 

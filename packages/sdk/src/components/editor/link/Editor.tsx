@@ -17,6 +17,7 @@ import type { ILinkListRef } from './LinkList';
 import { LinkList } from './LinkList';
 import { buildLinkRecordQueryBase } from './LinkRecordQuery';
 import { LinkTag } from './LinkTag';
+import { LinkViewUnavailable } from './LinkViewUnavailable';
 
 const { toast } = sonner;
 interface ILinkEditorProps {
@@ -120,7 +121,10 @@ export const LinkEditor = (props: ILinkEditorProps) => {
       {Boolean(selectedRowCount) &&
         (displayType === LinkDisplayType.Grid ? (
           <div className="relative h-40 w-full overflow-hidden rounded-md border">
-            <LinkViewProvider linkFieldId={props.fieldId}>
+            <LinkViewProvider
+              linkFieldId={props.fieldId}
+              errorFallback={(error) => <LinkViewUnavailable error={error} />}
+            >
               <LinkFilterProvider
                 filterLinkCellCandidate={
                   props.recordId ? [props.fieldId, props.recordId] : props.fieldId

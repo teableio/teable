@@ -13,7 +13,6 @@ import {
   type DomainError,
   type ITableRepository,
   type RecordQueryPluginRunner,
-  type RecordQueryPluginScope,
 } from '@teable/v2-core';
 import type { Knex } from 'knex';
 import type { Result } from 'neverthrow';
@@ -56,58 +55,39 @@ export class V2RecordQueryPlanService {
     private readonly contexts: V2ExecutionContextFactory
   ) {}
 
-  compile(
+  async compile(
     tableId: string,
     query: NativeRecordQueryInput = {},
     options: { readonly order?: 'query' | 'none' } = {}
-  ): Promise<ICompiledRecordQueryPlan> {
-    return this.compileSource(tableId, query, options.order === 'none', false);
-  }
-
-  /** Schema DDL only: persistent views cannot capture an individual actor's authority. */
-  compileDatabaseView(tableId: string): Promise<ICompiledRecordQueryPlan> {
-    return this.compileSource(tableId, { ignoreViewQuery: true }, true, true);
-  }
-
-  private async compileSource(
-    tableId: string,
-    input: NativeRecordQueryInput,
-    omitOrder: boolean,
-    schemaDefinition: boolean
   ): Promise<ICompiledRecordQueryPlan> {
     const container = await this.containers.getContainerForTable(tableId);
     const context = await this.contexts.createContext(container);
     const tables = container.resolve<ITableRepository>(v2CoreTokens.tableRepository);
     const id = unwrap(TableId.create(tableId));
     const table = unwrap(await tables.findOne(context, TableByIdSpec.create(id)));
-    const queryInput = { fieldKeyType: FieldKeyType.Id, ...input, tableId };
+    const queryInput = { fieldKeyType: FieldKeyType.Id, ...query, tableId };
     const validatedQuery = unwrap(ListTableRecordsQuery.create(queryInput, { table }));
     const projectionFieldIds = validatedQuery.projection?.map((key) =>
       unwrap(FieldKeyResolverService.resolveFieldKey(table, key, validatedQuery.fieldKeyType))
     );
-    let queryScope: RecordQueryPluginScope | undefined;
-    if (!schemaDefinition) {
-      const runner = container.resolve<RecordQueryPluginRunner>(
-        v2CoreTokens.recordQueryPluginRunner
-      );
-      const execution = unwrap(
-        await runner.prepare({
-          kind: RecordQueryOperationKind.list,
-          executionContext: context,
-          table,
-          payload: {
-            viewId: validatedQuery.viewId,
-            ignoreViewQuery: validatedQuery.ignoreViewQuery,
-            projectionFieldIds,
-          },
-        })
-      );
-      unwrap(await execution.guard());
-      queryScope = unwrap(execution.getScope());
-    }
-    const query = unwrap(ListTableRecordsQuery.create(queryInput, { table, queryScope }));
+    const runner = container.resolve<RecordQueryPluginRunner>(v2CoreTokens.recordQueryPluginRunner);
+    const execution = unwrap(
+      await runner.prepare({
+        kind: RecordQueryOperationKind.list,
+        executionContext: context,
+        table,
+        payload: {
+          viewId: validatedQuery.viewId,
+          ignoreViewQuery: validatedQuery.ignoreViewQuery,
+          projectionFieldIds,
+        },
+      })
+    );
+    unwrap(await execution.guard());
+    const queryScope = unwrap(execution.getScope());
+    const compiledQuery = unwrap(ListTableRecordsQuery.create(queryInput, { table, queryScope }));
     const handler = container.resolve(ListTableRecordsHandler);
-    const plan = unwrap(await handler.prepare(context, query));
+    const plan = unwrap(await handler.prepare(context, compiledQuery));
     // The core query token can be decorated with an execution-only observation wrapper.
     const repository = container.resolve(PostgresTableRecordQueryRepository);
     return unwrap(
@@ -121,7 +101,7 @@ export class V2RecordQueryPlanService {
           cursor: undefined,
           includeTotal: false,
         },
-        { fieldIds: plan.outputFieldIds, omitOrder }
+        { fieldIds: plan.outputFieldIds, omitOrder: options.order === 'none' }
       )
     );
   }

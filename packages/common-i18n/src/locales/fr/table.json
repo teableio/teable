@@ -413,8 +413,8 @@
       "allowNewOptionsWhenEditing": "Autoriser de nouvelles options lors de l'édition",
       "publicLinks": {
         "label": "Liens publics",
-        "description": "Toute personne disposant du lien peut ouvrir les fichiers de ce champ",
-        "enableDescription": "Chaque fichier de ce champ, y compris ceux ajoutés plus tard, reçoit un lien que tout le monde peut ouvrir sans se connecter.",
+        "description": "Toute personne disposant du lien peut ouvrir sans se connecter les fichiers de ce champ, y compris ceux ajoutés plus tard",
+        "viewDetails": "Voir les détails",
         "status": "Public",
         "copying": "Copie des fichiers en cours",
         "failed": "{{count}} en échec",
@@ -566,17 +566,6 @@
     }
   },
   "table": {
-    "actorColumns": {
-      "enable": "Activer l’attribution des enregistrements",
-      "retry": "Réessayer l’activation de l’attribution des enregistrements",
-      "enabled": "Attribution des enregistrements activée",
-      "pending": "Activation de l’attribution des enregistrements…",
-      "failed": "Échec de l’activation de l’attribution des enregistrements",
-      "confirmTitle": "Activer l’attribution des enregistrements ?",
-      "reloadStatus": "Recharger l’état de l’attribution",
-      "requestFailed": "Échec de la requête",
-      "confirmDescription": "Ajoute à cette table quatre colonnes d’acteur pouvant contenir des valeurs nulles. L’acteur des lignes existantes reste inconnu ; les nouvelles écritures enregistrent l’initiateur de confiance. Ces colonnes ne pourront pas être supprimées par la suite."
-    },
     "newTableLabel": "Nouvelle table",
     "rename": "Renommer",
     "tableRecordHistory": "Historique des modifications",

@@ -12,7 +12,28 @@ import type {
   IPresignRes,
 } from './types';
 
+/** The stored object is not the size its upload signature was issued for. */
+export class UploadSizeMismatchException extends CustomHttpException {
+  constructor() {
+    super('Size mismatch', HttpErrorCode.VALIDATION_ERROR, {
+      localization: {
+        i18nKey: 'httpErrors.attachment.sizeMismatch',
+      },
+    });
+  }
+}
+
 export default abstract class StorageAdapter {
+  /**
+   * Not every storage holds an upload to the size its signature declared (a MinIO presigned url
+   * does not sign Content-Length), so the size is checked again once the object is stored.
+   */
+  static assertDeclaredSize(size: number, declaredSize?: number) {
+    if (typeof declaredSize === 'number' && declaredSize !== size) {
+      throw new UploadSizeMismatchException();
+    }
+  }
+
   static readonly TEMPORARY_DIR = resolve(process.cwd(), '.temporary');
 
   static readonly getBucket = (type: UploadType) => {
@@ -165,9 +186,16 @@ export default abstract class StorageAdapter {
    * @param bucket bucket name
    * @param path path name
    * @param token presigned token
+   * @param declaredSize size the upload was signed for; an object of another size is refused
+   *   with UploadSizeMismatchException before its body is read
    * @returns object meta
    */
-  abstract getObjectMeta(bucket: string, path: string, token: string): Promise<IObjectMeta>;
+  abstract getObjectMeta(
+    bucket: string,
+    path: string,
+    token: string,
+    declaredSize?: number
+  ): Promise<IObjectMeta>;
 
   /**
    * get preview url

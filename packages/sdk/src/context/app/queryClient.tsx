@@ -61,7 +61,7 @@ export const getHttpErrorMessage = (error: unknown, t: ILocaleFunction, prefix?:
 
 // validation_error is the default code of every 400, so most of these are business-rule
 // rejections rather than bad input; without a localized message the generic title fits better.
-const getHttpErrorTitle = (error: unknown, t: ILocaleFunction) => {
+export const getHttpErrorTitle = (error: unknown, t: ILocaleFunction) => {
   const { code, data } = error as IHttpError;
   if (!code) {
     return t('httpErrors.unknownErrorCode');

@@ -408,8 +408,8 @@
       "allowNewOptionsWhenEditing": "Allow new options when editing",
       "publicLinks": {
         "label": "Public links",
-        "description": "Anyone with the link can open files in this field",
-        "enableDescription": "Every file in this field, including files added later, gets a link that anyone can open without signing in.",
+        "description": "Anyone with the link can open files in this field without signing in, including files added later",
+        "viewDetails": "View details",
         "status": "Public",
         "copying": "Copying files",
         "failed": "{{count}} failed",
@@ -560,17 +560,6 @@
     }
   },
   "table": {
-    "actorColumns": {
-      "enable": "Enable record attribution",
-      "retry": "Retry enabling record attribution",
-      "enabled": "Record attribution enabled",
-      "pending": "Enabling record attribution…",
-      "failed": "Record attribution enable failed",
-      "confirmTitle": "Enable record attribution?",
-      "reloadStatus": "Reload attribution status",
-      "requestFailed": "Request failed",
-      "confirmDescription": "Adds four nullable actor columns to this table. Existing rows stay unknown, new writes record the trusted initiator, and the columns cannot be removed later."
-    },
     "newTableLabel": "New table",
     "rename": "Rename",
     "tableRecordHistory": "Record history",

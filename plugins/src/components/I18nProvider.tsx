@@ -33,7 +33,7 @@ const initTranslation = (
     lng: lang,
     defaultNS,
     resources: JSON.parse(JSON.stringify(resources)),
-    initImmediate: false,
+    initAsync: false,
   };
   if (globalI18n) {
     return globalI18n.cloneInstance(i18nOptions);

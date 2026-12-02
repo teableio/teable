@@ -903,7 +903,7 @@ describe('OpenAPI BaseController (e2e)', () => {
       }
     });
 
-    it('preserves link, lookups, and the symmetric partner after move', async () => {
+    it('preserves link, lookups, rollups and the symmetric partner after move', async () => {
       // Cross-base links require Postgres data sharding per base; the same code
       // path is exercised — and the bug only surfaced — on PG.
       if (globalThis.testConfig.driver !== DriverClient.Pg) {
@@ -919,10 +919,14 @@ describe('OpenAPI BaseController (e2e)', () => {
       // we explicitly insert below is always at index 0 in getRecords.
       const peerTable = (await createTable(peerBaseId, { name: 'peer', records: [] })).data;
       const peerPrimary = peerTable.fields.find((f) => f.isPrimary)!;
+      const peerScoreField = await createField(peerTable.id, {
+        name: 'score',
+        type: FieldType.Number,
+      });
       const peerRecord = (
         await createRecords(peerTable.id, {
           fieldKeyType: FieldKeyType.Id,
-          records: [{ fields: { [peerPrimary.id]: peerTitle } }],
+          records: [{ fields: { [peerPrimary.id]: peerTitle, [peerScoreField.id]: 30 } }],
         })
       ).records[0];
 
@@ -967,6 +971,55 @@ describe('OpenAPI BaseController (e2e)', () => {
         },
       });
 
+      // Rollups over the cross-space link: the move must snapshot each stored
+      // rollup cell before the link is downgraded (T8831), and the downstream
+      // formula must keep its value.
+      const rSum = await createField(movingTable.id, {
+        name: 'r_sum',
+        type: FieldType.Rollup,
+        options: { expression: 'sum({values})' },
+        lookupOptions: {
+          foreignTableId: peerTable.id,
+          lookupFieldId: peerScoreField.id,
+          linkFieldId: linkField.id,
+        },
+      });
+      const rMax = await createField(movingTable.id, {
+        name: 'r_max',
+        type: FieldType.Rollup,
+        options: { expression: 'max({values})' },
+        lookupOptions: {
+          foreignTableId: peerTable.id,
+          lookupFieldId: peerScoreField.id,
+          linkFieldId: linkField.id,
+        },
+      });
+      const rCount = await createField(movingTable.id, {
+        name: 'r_count',
+        type: FieldType.Rollup,
+        options: { expression: 'countall({values})' },
+        lookupOptions: {
+          foreignTableId: peerTable.id,
+          lookupFieldId: peerScoreField.id,
+          linkFieldId: linkField.id,
+        },
+      });
+      const rConcat = await createField(movingTable.id, {
+        name: 'r_concat',
+        type: FieldType.Rollup,
+        options: { expression: 'concatenate({values})' },
+        lookupOptions: {
+          foreignTableId: peerTable.id,
+          lookupFieldId: peerPrimary.id,
+          linkFieldId: linkField.id,
+        },
+      });
+      const fSum = await createField(movingTable.id, {
+        name: 'f_sum',
+        type: FieldType.Formula,
+        options: { expression: `{${rSum.id}} * 2` },
+      });
+
       await createRecords(movingTable.id, {
         fieldKeyType: FieldKeyType.Id,
         records: [
@@ -986,6 +1039,11 @@ describe('OpenAPI BaseController (e2e)', () => {
       const beforeRow = beforeRecords.records[0];
       expect(beforeRow.fields[lookupA.id]).toBe(peerTitle);
       expect(beforeRow.fields[lookupB.id]).toBe(peerTitle);
+      expect(beforeRow.fields[rSum.id]).toBe(30);
+      expect(beforeRow.fields[rMax.id]).toBe(30);
+      expect(beforeRow.fields[rCount.id]).toBe(1);
+      expect(beforeRow.fields[rConcat.id]).toBe(peerTitle);
+      expect(Number(beforeRow.fields[fSum.id])).toBe(60);
 
       // Act: move the base — peer stays in sourceSpaceId, so the link becomes
       // cross-space and must be downgraded along with both lookups.
@@ -1008,6 +1066,18 @@ describe('OpenAPI BaseController (e2e)', () => {
       expect(afterRow.fields[linkField.id]).toBe(peerTitle);
       expect(afterRow.fields[lookupA.id]).toBe(peerTitle);
       expect(afterRow.fields[lookupB.id]).toBe(peerTitle);
+      // Rollup cells survive as text; an empty value here is the original bug.
+      expect(afterRow.fields[rSum.id]).toBe('30');
+      expect(afterRow.fields[rMax.id]).toBe('30');
+      expect(afterRow.fields[rCount.id]).toBe('1');
+      expect(afterRow.fields[rConcat.id]).toBe(peerTitle);
+      expect(Number(afterRow.fields[fSum.id])).toBe(60);
+      for (const convertedRollup of [rSum, rMax, rCount, rConcat]) {
+        expect(fieldsAfter.find((f) => f.id === convertedRollup.id)?.type).toBe(
+          FieldType.SingleLineText
+        );
+      }
+      expect(fieldsAfter.find((f) => f.id === fSum.id)?.type).toBe(FieldType.Formula);
 
       // Symmetric partner on the peer side: should still exist (NOT
       // cascade-deleted) and be converted to text holding the linked moving

@@ -12,6 +12,7 @@ import type {
 import {
   Colors,
   DateFormattingPreset,
+  FieldKeyType,
   FieldAIActionType,
   FieldType,
   NumberFormattingType,
@@ -1420,6 +1421,101 @@ describe('OpenAPI FieldController (e2e)', () => {
       expect(updatedField.name).toBe('Computed reference renamed');
       expect(updatedField.description).toBe('Metadata only');
       expect((await getRecord(hostTable.id, recordId)).fields[rollupField.id]).toEqual(valueBefore);
+    });
+  });
+  describe('rollup conversion keeps values (T8831)', () => {
+    let peerTable: ITableFullVo;
+    let hostTable: ITableFullVo;
+
+    beforeAll(async () => {
+      peerTable = await createTable(baseId, {
+        name: 't8831 peer',
+        records: [],
+        fields: [
+          { name: 'Name', type: FieldType.SingleLineText, isPrimary: true },
+          { name: 'Score', type: FieldType.Number },
+        ],
+      });
+      hostTable = await createTable(baseId, {
+        name: 't8831 host',
+        records: [],
+        fields: [{ name: 'Host', type: FieldType.SingleLineText, isPrimary: true }],
+      });
+    });
+
+    afterAll(async () => {
+      if (hostTable?.id) await permanentDeleteTable(baseId, hostTable.id).catch(() => undefined);
+      if (peerTable?.id) await permanentDeleteTable(baseId, peerTable.id).catch(() => undefined);
+    });
+
+    it('keeps sum and concatenate rollup cells when converted through the field API', async () => {
+      const [peerNameField, peerScoreField] = peerTable.fields;
+      const peerRecord = (
+        await createRecords(peerTable.id, {
+          fieldKeyType: FieldKeyType.Id,
+          records: [{ fields: { [peerNameField.id]: 'seed', [peerScoreField.id]: 30 } }],
+        })
+      ).records[0];
+
+      const linkField = await createField(hostTable.id, {
+        type: FieldType.Link,
+        options: {
+          relationship: Relationship.ManyOne,
+          foreignTableId: peerTable.id,
+        },
+      });
+      const hostRecord = (
+        await createRecords(hostTable.id, {
+          fieldKeyType: FieldKeyType.Id,
+          records: [
+            {
+              fields: {
+                [hostTable.fields[0].id]: 'row-1',
+                [linkField.id]: { id: peerRecord.id },
+              },
+            },
+          ],
+        })
+      ).records[0];
+
+      const sumField = await createField(hostTable.id, {
+        name: 'Sum',
+        type: FieldType.Rollup,
+        options: { expression: 'sum({values})' },
+        lookupOptions: {
+          foreignTableId: peerTable.id,
+          lookupFieldId: peerScoreField.id,
+          linkFieldId: linkField.id,
+        },
+      });
+      const concatField = await createField(hostTable.id, {
+        name: 'Concat',
+        type: FieldType.Rollup,
+        options: { expression: 'concatenate({values})' },
+        lookupOptions: {
+          foreignTableId: peerTable.id,
+          lookupFieldId: peerNameField.id,
+          linkFieldId: linkField.id,
+        },
+      });
+
+      let records = await getRecords(hostTable.id, { fieldKeyType: FieldKeyType.Id });
+      expect(records.records[0].fields[sumField.id]).toBe(30);
+      expect(records.records[0].fields[concatField.id]).toBe('seed');
+
+      const convertedSum = await convertField(hostTable.id, sumField.id, {
+        type: FieldType.Number,
+      });
+      expect(convertedSum.type).toBe(FieldType.Number);
+      const convertedConcat = await convertField(hostTable.id, concatField.id, {
+        type: FieldType.SingleLineText,
+      });
+      expect(convertedConcat.type).toBe(FieldType.SingleLineText);
+
+      records = await getRecords(hostTable.id, { fieldKeyType: FieldKeyType.Id });
+      expect(records.records[0].fields[sumField.id]).toBe(30);
+      expect(records.records[0].fields[concatField.id]).toBe('seed');
+      expect((await getRecord(hostTable.id, hostRecord.id)).fields[sumField.id]).toBe(30);
     });
   });
 });

@@ -31,6 +31,12 @@ import {
   TimeFormatting,
   TimeZone,
   createNumberField,
+  createRollupField,
+  createRollupFieldPending,
+  createConditionalRollupField,
+  ConditionalRollupConfig,
+  RollupExpression,
+  RollupFieldConfig,
 } from '@teable/v2-core';
 import type { Field } from '@teable/v2-core';
 import { describe, expect, it } from 'vitest';
@@ -1418,6 +1424,230 @@ describe('FieldTypeConversionVisitor', () => {
       expect(sqls[0]).toContain('RENAME COLUMN');
       const migrateSql = sqls.find((s) => s.includes('jsonb_build_array'));
       expect(migrateSql).toBeDefined();
+    });
+  });
+
+  describe('rollup / conditional rollup → basic field', () => {
+    const mkRollupNumberField = () => {
+      const valuesField = createNumField(
+        'rollupValuesNum',
+        'Values',
+        'fld_values_num'
+      )._unsafeUnwrap();
+      const field = createRollupField({
+        id: FieldId.create(createValidFieldId('rollupNumeric'))._unsafeUnwrap(),
+        name: FieldName.create('Rollup Number')._unsafeUnwrap(),
+        config: RollupFieldConfig.create({
+          linkFieldId: createValidFieldId('rollupLink'),
+          foreignTableId: `tbl${'a'.repeat(16)}`,
+          lookupFieldId: createValidFieldId('rollupLookup'),
+        })._unsafeUnwrap(),
+        expression: RollupExpression.create('sum({values})')._unsafeUnwrap(),
+        valuesField,
+      })._unsafeUnwrap();
+      field
+        .setDbFieldName(DbFieldName.rehydrate(DB_FIELD_NAME)._unsafeUnwrap())
+        ._unsafeUnwrap();
+      return field;
+    };
+
+    const mkRollupTextField = () => {
+      const valuesField = createTextField(
+        'rollupValuesText',
+        'Values',
+        'fld_values_txt'
+      )._unsafeUnwrap();
+      const field = createRollupField({
+        id: FieldId.create(createValidFieldId('rollupTextual'))._unsafeUnwrap(),
+        name: FieldName.create('Rollup Text')._unsafeUnwrap(),
+        config: RollupFieldConfig.create({
+          linkFieldId: createValidFieldId('rollupLink'),
+          foreignTableId: `tbl${'a'.repeat(16)}`,
+          lookupFieldId: createValidFieldId('rollupLookup'),
+        })._unsafeUnwrap(),
+        expression: RollupExpression.create('concatenate({values})')._unsafeUnwrap(),
+        valuesField,
+      })._unsafeUnwrap();
+      field
+        .setDbFieldName(DbFieldName.rehydrate(DB_FIELD_NAME)._unsafeUnwrap())
+        ._unsafeUnwrap();
+      return field;
+    };
+
+    const mkMultiValueRollupField = () => {
+      const field = createRollupFieldPending({
+        id: FieldId.create(createValidFieldId('rollupMulti'))._unsafeUnwrap(),
+        name: FieldName.create('Rollup Multi')._unsafeUnwrap(),
+        config: RollupFieldConfig.create({
+          linkFieldId: createValidFieldId('rollupLink'),
+          foreignTableId: `tbl${'a'.repeat(16)}`,
+          lookupFieldId: createValidFieldId('rollupLookup'),
+        })._unsafeUnwrap(),
+        expression: RollupExpression.create('array_unique({values})')._unsafeUnwrap(),
+        resultType: {
+          cellValueType: CellValueType.number(),
+          isMultipleCellValue: CellValueMultiplicity.multiple(),
+        },
+      })._unsafeUnwrap();
+      field
+        .setDbFieldName(DbFieldName.rehydrate(DB_FIELD_NAME)._unsafeUnwrap())
+        ._unsafeUnwrap();
+      return field;
+    };
+
+    const mkConditionalRollupNumberField = () => {
+      const valuesField = createNumField(
+        'condRollupValues',
+        'Values',
+        'fld_values_num'
+      )._unsafeUnwrap();
+      const field = createConditionalRollupField({
+        id: FieldId.create(createValidFieldId('condRollup'))._unsafeUnwrap(),
+        name: FieldName.create('Conditional Rollup')._unsafeUnwrap(),
+        config: ConditionalRollupConfig.create({
+          foreignTableId: `tbl${'a'.repeat(16)}`,
+          lookupFieldId: createValidFieldId('condLookup'),
+          condition: {
+            filter: {
+              conjunction: 'and',
+              filterSet: [
+                { fieldId: createValidFieldId('condFilter'), operator: 'is', value: 'Active' },
+              ],
+            },
+          },
+        })._unsafeUnwrap(),
+        expression: RollupExpression.create('sum({values})')._unsafeUnwrap(),
+        valuesField,
+      })._unsafeUnwrap();
+      field
+        .setDbFieldName(DbFieldName.rehydrate(DB_FIELD_NAME)._unsafeUnwrap())
+        ._unsafeUnwrap();
+      return field;
+    };
+
+    const mkTextTarget = (seed: string) =>
+      createTextField(seed, 'Target Text', DB_FIELD_NAME)._unsafeUnwrap();
+    const mkNumberTarget = (seed: string) =>
+      createNumField(seed, 'Target Number', DB_FIELD_NAME)._unsafeUnwrap();
+    const mkCheckTarget = (seed: string) =>
+      createCheckField(seed, 'Target Check', DB_FIELD_NAME)._unsafeUnwrap();
+
+    const addColumnSql = (sqls: string[]) =>
+      sqls.find((statement) => /add column/i.test(statement));
+
+    it('should snapshot a number rollup before recreating the column (rollup → text)', () => {
+      const sqls = getConversionSqls(mkRollupNumberField(), mkTextTarget('tgtRollupText'));
+
+      expect(sqls[0]).toContain('RENAME COLUMN');
+      expect(sqls[0]).toContain('__tmp_rollup_src_');
+      expect(addColumnSql(sqls)).toBeDefined();
+
+      const migrateSql = sqls.find((s) => s.includes('UPDATE') && s.includes('__tmp_rollup_src_'));
+      expect(migrateSql).toBeDefined();
+      expect(migrateSql).toContain(`"${DB_FIELD_NAME}"`);
+      expect(migrateSql).toContain('::text');
+      expect(migrateSql).not.toContain('to_char');
+
+      const lastSql = sqls[sqls.length - 1];
+      expect(lastSql).toContain('DROP COLUMN IF EXISTS');
+      expect(lastSql).toContain('__tmp_rollup_src_');
+    });
+
+    it('should copy a number rollup value directly when the target is number', () => {
+      const sqls = getConversionSqls(mkRollupNumberField(), mkNumberTarget('tgtRollupNum'));
+
+      expect(sqls[0]).toContain('RENAME COLUMN');
+      expect(addColumnSql(sqls)).toBeDefined();
+      const migrateSql = sqls.find((s) => s.includes('UPDATE') && s.includes('__tmp_rollup_src_'));
+      expect(migrateSql).toBeDefined();
+      expect(migrateSql).not.toContain('::text');
+      expect(migrateSql).not.toContain('to_char');
+    });
+
+    it('should snapshot a text rollup value (concatenate rollup → text)', () => {
+      const sqls = getConversionSqls(mkRollupTextField(), mkTextTarget('tgtRollupText2'));
+
+      expect(sqls[0]).toContain('RENAME COLUMN');
+      expect(addColumnSql(sqls)).toBeDefined();
+      const migrateSql = sqls.find((s) => s.includes('UPDATE') && s.includes('__tmp_rollup_src_'));
+      expect(migrateSql).toBeDefined();
+      expect(migrateSql).toContain('::text');
+    });
+
+    it('should keep non-null rollup cells when the target is checkbox', () => {
+      const sqls = getConversionSqls(mkRollupNumberField(), mkCheckTarget('tgtRollupCheck'));
+
+      expect(addColumnSql(sqls)).toBeDefined();
+      const migrateSql = sqls.find((s) => s.includes('TRUE'));
+      expect(migrateSql).toBeDefined();
+    });
+
+    it('should migrate a conditional rollup through the same snapshot path', () => {
+      const sqls = getConversionSqls(
+        mkConditionalRollupNumberField(),
+        mkTextTarget('tgtCondRollupText')
+      );
+
+      expect(sqls[0]).toContain('RENAME COLUMN');
+      expect(sqls[0]).toContain('__tmp_conditionalRollup_src_');
+      expect(addColumnSql(sqls)).toBeDefined();
+      const migrateSql = sqls.find(
+        (s) => s.includes('UPDATE') && s.includes('__tmp_conditionalRollup_src_')
+      );
+      expect(migrateSql).toBeDefined();
+      expect(migrateSql).toContain('::text');
+    });
+
+    it('should join a multi-value rollup into text instead of assigning jsonb to a scalar column', () => {
+      const sqls = getConversionSqls(
+        mkMultiValueRollupField(),
+        mkTextTarget('tgtMultiRollupText')
+      );
+
+      expect(sqls[0]).toContain('RENAME COLUMN');
+      const migrateSql = sqls.find((s) => s.includes('UPDATE') && s.includes('__tmp_rollup_src_'));
+      expect(migrateSql).toBeDefined();
+      expect(migrateSql).toContain('jsonb_array_elements_text');
+      expect(migrateSql).toContain("string_agg(value, ', '");
+      expect(migrateSql).toContain("#>> '{}'");
+    });
+
+    it('should leave a multi-value rollup scalar target without a migration UPDATE', () => {
+      const sqls = getConversionSqls(
+        mkMultiValueRollupField(),
+        mkNumberTarget('tgtMultiRollupNum')
+      );
+
+      expect(sqls[0]).toContain('RENAME COLUMN');
+      expect(addColumnSql(sqls)).toBeDefined();
+      expect(sqls.find((s) => s.includes('UPDATE'))).toBeUndefined();
+      const lastSql = sqls[sqls.length - 1];
+      expect(lastSql).toContain('DROP COLUMN IF EXISTS');
+    });
+
+    it('should keep the drop+create path for targets that cannot carry the value (rollup → link)', () => {
+      const target = createLinkField({
+        id: FieldId.create(createValidFieldId('tgtRollupLink'))._unsafeUnwrap(),
+        name: FieldName.create('Target Link')._unsafeUnwrap(),
+        config: LinkFieldConfig.create({
+          relationship: LinkRelationship.manyOne().toString(),
+          foreignTableId: `tbl${'b'.repeat(16)}`,
+          lookupFieldId: createValidFieldId('tgtRollupLinkLookup'),
+        })._unsafeUnwrap(),
+      })._unsafeUnwrap() as LinkField;
+      target
+        .ensureDbConfig({
+          baseId: BaseId.create(`bse${'a'.repeat(16)}`)._unsafeUnwrap(),
+          hostTableId: TableId.create(`tbl${'a'.repeat(16)}`)._unsafeUnwrap(),
+        })
+        ._unsafeUnwrap();
+      target
+        .setDbFieldName(DbFieldName.rehydrate(DB_FIELD_NAME)._unsafeUnwrap())
+        ._unsafeUnwrap();
+
+      const sqls = getConversionSqls(mkRollupNumberField(), target);
+      expect(sqls.join('\n')).not.toContain('__tmp_rollup_src_');
+      expect(sqls.join('\n')).not.toContain('RENAME COLUMN');
     });
   });
 

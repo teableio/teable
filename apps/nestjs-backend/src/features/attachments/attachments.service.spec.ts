@@ -13,6 +13,7 @@ import { storageConfig } from '../../configs/storage';
 import { GlobalModule } from '../../global/global.module';
 import { AttachmentsModule } from './attachments.module';
 import { AttachmentsService, shareCanUploadAttachments } from './attachments.service';
+import { UploadSizeMismatchException } from './plugins/adapter';
 import type { LocalStorage } from './plugins/local';
 
 describe('AttachmentsService', () => {
@@ -169,6 +170,74 @@ describe('AttachmentsService', () => {
       expect(error?.message).toBe('Invalid path');
       expect(error?.status).toBe(400);
       expect(localStorage.read).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('notify', () => {
+    const create = vi.fn();
+    const signatureKey = 'attachment:signature:token' as const;
+
+    beforeEach(async () => {
+      create.mockReset();
+      Object.assign(service['prismaService'], {
+        txClient: () => ({ attachments: { create } }),
+      });
+      await service['cacheService'].set(
+        signatureKey,
+        { path: 'table/token', bucket: 'private-bucket', contentLength: 5 },
+        60
+      );
+    });
+
+    it('holds the stored object to the size its signature declared', async () => {
+      const getObjectMeta = vi
+        .spyOn(service.storageAdapter, 'getObjectMeta')
+        .mockRejectedValue(new UploadSizeMismatchException());
+      const deleteFile = vi.spyOn(service.storageAdapter, 'deleteFile').mockResolvedValue();
+
+      const error = await getError(() => service.notify('token'));
+
+      expect(error).toBeInstanceOf(UploadSizeMismatchException);
+      expect(getObjectMeta).toHaveBeenCalledWith('private-bucket', 'table/token', 'token', 5);
+      // The oversized object must not stay in the bucket, nor the token stay usable.
+      expect(deleteFile).toHaveBeenCalledWith('private-bucket', 'table/token');
+      expect(await service['cacheService'].get(signatureKey)).toBeFalsy();
+      expect(create).not.toHaveBeenCalled();
+    });
+
+    it('keeps the object when reading its meta fails for another reason', async () => {
+      vi.spyOn(service.storageAdapter, 'getObjectMeta').mockRejectedValue(
+        new Error('storage down')
+      );
+      const deleteFile = vi.spyOn(service.storageAdapter, 'deleteFile').mockResolvedValue();
+
+      await expect(service.notify('token')).rejects.toThrow('storage down');
+
+      expect(deleteFile).not.toHaveBeenCalled();
+      expect(await service['cacheService'].get(signatureKey)).toBeTruthy();
+    });
+  });
+
+  describe('signature', () => {
+    it('remembers the declared size for notify', async () => {
+      vi.spyOn(service.storageAdapter, 'presigned').mockResolvedValue({
+        url: 'https://storage.example.com/put',
+        path: 'table/signed',
+        token: 'signed',
+        uploadMethod: 'put',
+        requestHeaders: {},
+      });
+
+      await service.signature({
+        type: UploadType.Table,
+        contentType: 'text/plain',
+        contentLength: 7,
+      });
+
+      expect(await service['cacheService'].get('attachment:signature:signed')).toMatchObject({
+        path: 'table/signed',
+        contentLength: 7,
+      });
     });
   });
 

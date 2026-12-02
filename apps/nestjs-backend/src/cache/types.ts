@@ -146,6 +146,8 @@ export interface IAttachmentSignatureCache {
   path: string;
   bucket: string;
   hash?: string;
+  // The size the signature was issued for; notify holds the stored object to it.
+  contentLength?: number;
 }
 
 export interface IAttachmentUploadCache {

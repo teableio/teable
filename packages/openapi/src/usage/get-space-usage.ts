@@ -1,7 +1,13 @@
 import type { RouteConfig } from '@asteasolutions/zod-to-openapi';
 import { z } from 'zod';
 import { axios } from '../axios';
-import { BillingProductLevel, appSumoTierSchema } from '../billing';
+import {
+  BillingProductLevel,
+  addonCreditSchema,
+  appSumoTierSchema,
+  creditSummaryVoSchema,
+  subscriptionSummaryVoSchema,
+} from '../billing';
 import { PublicFileAvailability } from '../public-file/get-status';
 import { registerRoute, urlBuilder } from '../utils';
 
@@ -89,14 +95,73 @@ export const usageFeatureLimitSchema = z.object({
   [UsageFeatureLimit.PublicFileEnable]: z.boolean(),
 });
 
-export const usageVoSchema = z.object({
+export enum UsageInclude {
+  Billing = 'billing',
+}
+
+export const usageQuerySchema = z.object({
+  include: z.enum(UsageInclude).optional().meta({
+    description:
+      'billing: also return the subscription and credit summaries, plus current usage and add-ons for space owners. The caller must be a collaborator of the space (or, on the base route, of the base); others get 403',
+  }),
+});
+
+export type IUsageQuery = z.infer<typeof usageQuerySchema>;
+
+/** Plans configure apiRateLimit and maxAutomationHistoryDays, but nothing enforces them. */
+export const usageVoLimitSchema = usageFeatureLimitSchema.omit({
+  [UsageFeatureLimit.APIRateLimit]: true,
+  [UsageFeatureLimit.MaxAutomationHistoryDays]: true,
+});
+
+/** What every usage route returns: the plan and its limits. */
+export const planUsageVoSchema = z.object({
   level: z.enum(BillingProductLevel),
-  limit: usageFeatureLimitSchema,
+  limit: usageVoLimitSchema,
   appSumoTier: appSumoTierSchema.optional(),
   publicFileAvailability: z.enum(PublicFileAvailability).optional().meta({
     description:
       "Base usage only: whether the space's public file links open their files right now, as the public file status reports it",
   }),
+});
+
+export const usageVoSchema = planUsageVoSchema.extend({
+  subscription: subscriptionSummaryVoSchema.pick({ spaceId: true, status: true }).optional().meta({
+    description:
+      'Only with include=billing, on Teable Cloud. The plan level is the top-level level, which limit follows',
+  }),
+  credit: creditSummaryVoSchema
+    .extend({
+      addOns: z.array(addonCreditSchema).optional().meta({
+        description:
+          "Space owners only: this window's credit add-ons, as the billing page lists them. amount and leftAmount already count them",
+      }),
+    })
+    .optional()
+    .meta({ description: "Only with include=billing, on Teable Cloud: this window's credits" }),
+  usage: usageFeatureSchema
+    .pick({
+      [UsageFeature.NumRows]: true,
+      [UsageFeature.AttachmentSize]: true,
+      [UsageFeature.NumAutomationRuns]: true,
+      [UsageFeature.NumSystemSendEmail]: true,
+    })
+    .optional()
+    .meta({
+      description:
+        'Only with include=billing, on Teable Cloud, for space owners: what the space uses now. numRows and attachmentSize are cached and can lag; numAutomationRuns and numSystemSendEmail count the credit window',
+    }),
+  addOn: usageFeatureLimitSchema
+    .pick({
+      [UsageFeatureLimit.MaxRows]: true,
+      [UsageFeatureLimit.MaxSizeAttachments]: true,
+      [UsageFeatureLimit.MaxNumAutomationRuns]: true,
+    })
+    .optional()
+    .meta({
+      description:
+        'Only with include=billing, on Teable Cloud, for space owners: what bought add-ons add to these limits. The space can use limit plus addOn, except where limit is -1 (unlimited)',
+    }),
 });
 
 export type IUsageVo = z.infer<typeof usageVoSchema>;
@@ -111,6 +176,7 @@ export const GetSpaceUsageRoute: RouteConfig = registerRoute({
     params: z.object({
       spaceId: z.string(),
     }),
+    query: usageQuerySchema,
   },
   responses: {
     200: {
@@ -125,6 +191,6 @@ export const GetSpaceUsageRoute: RouteConfig = registerRoute({
   tags: ['usage'],
 });
 
-export const getSpaceUsage = async (spaceId: string) => {
-  return axios.get<IUsageVo>(urlBuilder(GET_SPACE_USAGE, { spaceId }));
+export const getSpaceUsage = async (spaceId: string, query?: IUsageQuery) => {
+  return axios.get<IUsageVo>(urlBuilder(GET_SPACE_USAGE, { spaceId }), { params: query });
 };

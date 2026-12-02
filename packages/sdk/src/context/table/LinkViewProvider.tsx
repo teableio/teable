@@ -20,6 +20,8 @@ export interface ILinkViewProvider {
   linkFieldId: string;
   linkBaseId?: string;
   fallback?: React.ReactNode;
+  // Rendered instead of `fallback` when the link view is refused or fails to load.
+  errorFallback?: (error: unknown) => React.ReactNode;
   children: React.ReactNode;
 }
 
@@ -47,9 +49,14 @@ export const LinkViewProvider: React.FC<ILinkViewProvider> = ({
   linkBaseId,
   children,
   fallback,
+  errorFallback,
 }) => {
   const parentAppContext = useContext(AppContext);
-  const { data: shareData, isLoading } = useQuery({
+  const {
+    data: shareData,
+    isLoading,
+    error,
+  } = useQuery({
     queryKey: ReactQueryKeys.shareView(linkFieldId),
     enabled: Boolean(linkFieldId),
     queryFn: () => getShareView(linkFieldId).then(({ data }) => data),
@@ -75,6 +82,10 @@ export const LinkViewProvider: React.FC<ILinkViewProvider> = ({
     () => ({ fields: (shareData?.fields ?? []).map((field) => createFieldInstance(field)) }),
     [shareData?.fields]
   );
+
+  if (error && errorFallback) {
+    return <>{errorFallback(error)}</>;
+  }
 
   if (isLoading || !linkFieldId || !shareData) {
     return <>{fallback}</>;

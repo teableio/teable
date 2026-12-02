@@ -52,7 +52,7 @@
     "@teable/v2-utils": "workspace:*",
     "express": "4.22.3",
     "sharedb": "5.2.2",
-    "ws": "8.22.0"
+    "ws": "8.23.1"
   },
   "devDependencies": {
     "@teable/v2-tsdown-config": "workspace:*",

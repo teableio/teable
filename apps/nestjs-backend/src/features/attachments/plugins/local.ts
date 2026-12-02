@@ -297,7 +297,12 @@ export class LocalStorage implements StorageAdapter {
     }
   }
 
-  async getObjectMeta(bucket: string, path: string, token: string): Promise<IObjectMeta> {
+  async getObjectMeta(
+    bucket: string,
+    path: string,
+    token: string,
+    declaredSize?: number
+  ): Promise<IObjectMeta> {
     const uploadCache = await this.cacheService.get(`attachment:upload:${token}`);
     if (!uploadCache) {
       throw new CustomHttpException('Invalid token', HttpErrorCode.VALIDATION_ERROR, {
@@ -307,6 +312,7 @@ export class LocalStorage implements StorageAdapter {
       });
     }
     const { mimetype, hash, size } = uploadCache;
+    StorageAdapter.assertDeclaredSize(size, declaredSize);
 
     const meta = {
       hash,
@@ -608,7 +614,9 @@ export class LocalStorage implements StorageAdapter {
           // Another cleanup worker or the uploader may have removed it first.
           if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
           result.failed++;
-          this.logger.warn(`Failed to delete stale upload ${entry.name}: ${(error as Error).message}`);
+          this.logger.warn(
+            `Failed to delete stale upload ${entry.name}: ${(error as Error).message}`
+          );
         }
       }
     } catch (error) {

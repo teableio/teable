@@ -81,7 +81,7 @@ describe('BaseImportCsvQueueProcessor', () => {
       storageAdapter: { downloadFile: ReturnType<typeof vi.fn> };
       cls: ClsService<IClsStore>;
       prismaService: { base: { findUniqueOrThrow: ReturnType<typeof vi.fn> } };
-      persistedComputedBackfillService: { recomputeForTables: ReturnType<typeof vi.fn> };
+      baseImportComputedService: { recomputeForTables: ReturnType<typeof vi.fn> };
       logger: { log: ReturnType<typeof vi.fn>; error: ReturnType<typeof vi.fn> };
     };
     Object.assign(processor, {
@@ -96,13 +96,13 @@ describe('BaseImportCsvQueueProcessor', () => {
         .mockResolvedValue(createCsvZipStream({ 'tables/tblSource.csv': '__id,Name\nrec1,Alpha' })),
     };
     processor.prismaService = {
-      base: { findUniqueOrThrow: vi.fn().mockResolvedValue({ v2Enabled: false }) },
+      base: { findUniqueOrThrow: vi.fn().mockResolvedValue({ id: 'bseImport' }) },
     };
     processor.handleChunk = vi.fn(async () => {
       await new Promise((resolve) => setTimeout(resolve, 10));
       chunkFinished = true;
     });
-    processor.persistedComputedBackfillService = { recomputeForTables };
+    processor.baseImportComputedService = { recomputeForTables };
     processor.logger = { log: vi.fn(), error: vi.fn() };
 
     await processor.handleBaseImportCsvInScope({
@@ -130,7 +130,7 @@ describe('BaseImportCsvQueueProcessor', () => {
       cls: ClsService;
       storageAdapter: { downloadFile: ReturnType<typeof vi.fn> };
       prismaService: { base: { findUniqueOrThrow: ReturnType<typeof vi.fn> } };
-      persistedComputedBackfillService: { recomputeForTables: ReturnType<typeof vi.fn> };
+      baseImportComputedService: { recomputeForTables: ReturnType<typeof vi.fn> };
       logger: { log: ReturnType<typeof vi.fn>; error: ReturnType<typeof vi.fn> };
     };
     Object.assign(processor, {
@@ -149,7 +149,7 @@ describe('BaseImportCsvQueueProcessor', () => {
       ),
     };
     processor.prismaService = {
-      base: { findUniqueOrThrow: vi.fn().mockResolvedValue({ v2Enabled: false }) },
+      base: { findUniqueOrThrow: vi.fn().mockResolvedValue({ id: 'bseImport' }) },
     };
     processor.handleChunk = vi.fn(async (chunk: Record<string, string>[]) => {
       const initialDataTxId = cls.get('dataTx.id');
@@ -171,7 +171,7 @@ describe('BaseImportCsvQueueProcessor', () => {
       expect(cls.get('tx.id')).toBe(chunkId);
       activeChunks -= 1;
     });
-    processor.persistedComputedBackfillService = { recomputeForTables: vi.fn() };
+    processor.baseImportComputedService = { recomputeForTables: vi.fn() };
     processor.logger = { log: vi.fn(), error: vi.fn() };
 
     const jobContext = {
@@ -205,7 +205,7 @@ describe('BaseImportCsvQueueProcessor', () => {
     expect(contexts[0]).not.toBe(contexts[1]);
     expect(jobContext.tx).toEqual({});
     expect(jobContext.dataTx).toEqual({});
-    expect(processor.persistedComputedBackfillService.recomputeForTables).toHaveBeenCalledOnce();
+    expect(processor.baseImportComputedService.recomputeForTables).toHaveBeenCalledOnce();
   });
 
   it('keeps concurrent CSV jobs attributed to their own CLS scope', async () => {
@@ -216,7 +216,7 @@ describe('BaseImportCsvQueueProcessor', () => {
       cls: ClsService;
       storageAdapter: { downloadFile: Mock };
       prismaService: { base: { findUniqueOrThrow: Mock } };
-      persistedComputedBackfillService: { recomputeForTables: Mock };
+      baseImportComputedService: { recomputeForTables: Mock };
       logger: { log: Mock; error: Mock };
     };
     Object.assign(processor, {
@@ -231,7 +231,7 @@ describe('BaseImportCsvQueueProcessor', () => {
       ),
     };
     processor.prismaService = {
-      base: { findUniqueOrThrow: vi.fn().mockResolvedValue({ v2Enabled: false }) },
+      base: { findUniqueOrThrow: vi.fn(async ({ where }) => where) },
     };
     processor.handleChunk = vi.fn(
       async (chunk: Record<string, string>[], { userId }: { userId: string }) => {
@@ -250,7 +250,7 @@ describe('BaseImportCsvQueueProcessor', () => {
         expect(cls.get('audit.operationId')).toBe(`operation${userId}`);
       }
     );
-    processor.persistedComputedBackfillService = { recomputeForTables: vi.fn() };
+    processor.baseImportComputedService = { recomputeForTables: vi.fn() };
     processor.logger = { log: vi.fn(), error: vi.fn() };
     const jobContexts = ['usrFirst', 'usrSecond'].map((userId) => ({
       user: { id: userId },
@@ -284,7 +284,7 @@ describe('BaseImportCsvQueueProcessor', () => {
       expect(context.tx).toEqual({});
       expect(context.dataTx).toEqual({});
     }
-    expect(processor.persistedComputedBackfillService.recomputeForTables).toHaveBeenCalledTimes(2);
+    expect(processor.baseImportComputedService.recomputeForTables).toHaveBeenCalledTimes(2);
   });
 
   it('drains an active chunk after a parser failure before accepting a retry', async () => {
@@ -298,7 +298,7 @@ describe('BaseImportCsvQueueProcessor', () => {
       storageAdapter: { downloadFile: ReturnType<typeof vi.fn> };
       notificationService: { sendCommonNotify: ReturnType<typeof vi.fn> };
       prismaService: { base: { findUniqueOrThrow: ReturnType<typeof vi.fn> } };
-      persistedComputedBackfillService: { recomputeForTables: ReturnType<typeof vi.fn> };
+      baseImportComputedService: { recomputeForTables: ReturnType<typeof vi.fn> };
       logger: { log: ReturnType<typeof vi.fn>; error: ReturnType<typeof vi.fn> };
     };
     Object.assign(processor, {
@@ -344,9 +344,9 @@ describe('BaseImportCsvQueueProcessor', () => {
       sendCommonNotify: vi.fn().mockResolvedValue({ sentCount: 1 }),
     };
     processor.prismaService = {
-      base: { findUniqueOrThrow: vi.fn().mockResolvedValue({ v2Enabled: false }) },
+      base: { findUniqueOrThrow: vi.fn().mockResolvedValue({ id: 'bseImport' }) },
     };
-    processor.persistedComputedBackfillService = { recomputeForTables: vi.fn() };
+    processor.baseImportComputedService = { recomputeForTables: vi.fn() };
     processor.logger = { log: vi.fn(), error: vi.fn() };
     processor.handleBaseImportCsv = vi.fn((job) => processor.handleBaseImportCsvInScope(job));
     const job = {
@@ -655,7 +655,7 @@ describe('Import terminal finalization', () => {
       BaseImportJunctionCsvQueueProcessor.prototype
     ) as BaseImportJunctionCsvQueueProcessor;
     Object.assign(processor, {
-      prismaService: { base: { findUniqueOrThrow: vi.fn(async () => ({ v2Enabled: false })) } },
+      prismaService: { base: { findUniqueOrThrow: vi.fn(async () => ({ id: data.baseId })) } },
       eventEmitter: emitter,
       processedJobs: new Set(),
       importJunctionChunk,
@@ -663,7 +663,7 @@ describe('Import terminal finalization', () => {
       clearDanglingLinks: vi.fn(async () => 0),
       cls: new ClsService<IClsStore>(new AsyncLocalStorage()),
       notificationService: { sendCommonNotify: vi.fn() },
-      persistedComputedBackfillService: { recomputeForTables },
+      baseImportComputedService: { recomputeForTables },
       logger: { log: vi.fn(), error: vi.fn() },
     });
     let settled = false;
@@ -694,7 +694,7 @@ describe('Import terminal finalization', () => {
       BaseImportJunctionCsvQueueProcessor.prototype
     ) as BaseImportJunctionCsvQueueProcessor;
     Object.assign(processor, {
-      prismaService: { base: { findUniqueOrThrow: vi.fn(async () => ({ v2Enabled: false })) } },
+      prismaService: { base: { findUniqueOrThrow: vi.fn(async () => ({ id: 'bse1' })) } },
       eventEmitter: emitter,
       processedJobs: new Set(),
       importJunctionChunk,
@@ -702,7 +702,7 @@ describe('Import terminal finalization', () => {
       clearDanglingLinks: vi.fn(async () => 0),
       cls: new ClsService<IClsStore>(new AsyncLocalStorage()),
       notificationService: { sendCommonNotify: vi.fn() },
-      persistedComputedBackfillService: { recomputeForTables: vi.fn() },
+      baseImportComputedService: { recomputeForTables: vi.fn() },
       logger: { log: vi.fn(), error: vi.fn() },
     });
     await expect(processor.process({ id: 'owned-job', data } as never)).rejects.toThrow(

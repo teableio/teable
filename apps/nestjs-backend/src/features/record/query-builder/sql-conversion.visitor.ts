@@ -198,8 +198,6 @@ const NUMBER_FIELD_TYPES = new Set<FieldType>([
  */
 export interface IFormulaConversionContext {
   table: TableDomain;
-  /** Whether this conversion is for a generated column (affects immutable function handling) */
-  isGeneratedColumn?: boolean;
   driverClient?: DriverClient;
   expansionCache?: Map<string, string>;
   /** Optional timezone to interpret date/time literals and fields in SELECT context */
@@ -226,26 +224,6 @@ export interface ISelectFormulaConversionContext extends IFormulaConversionConte
 }
 
 /**
- * Result of formula conversion
- */
-export interface IFormulaConversionResult {
-  sql: string;
-  dependencies: string[]; // field IDs that this formula depends on
-}
-
-/**
- * Interface for database-specific generated column query implementations
- * Database providers should implement this interface.
- * to provide SQL translations for Teable formula functions that will be used
- * in database generated columns. This interface ensures formula expressions
- * are converted to immutable SQL expressions suitable for generated columns.
- */
-export interface IGeneratedColumnQueryInterface extends ITeableToDbFunctionConverter<
-  string,
-  IFormulaConversionContext
-> {}
-
-/**
  * Interface for database-specific SELECT query implementations
  * Database providers should implement this interface.
  * to provide SQL translations for Teable formula functions that will be used
@@ -254,16 +232,6 @@ export interface IGeneratedColumnQueryInterface extends ITeableToDbFunctionConve
  */
 export interface ISelectQueryInterface extends ITeableToDbFunctionConverter<
   string,
-  IFormulaConversionContext
-> {}
-
-/**
- * Interface for validating whether Teable formula functions convert to generated column are supported
- * by a specific database provider. Each method returns a boolean indicating
- * whether the corresponding function can be converted to a valid database expression.
- */
-export interface IGeneratedColumnQuerySupportValidator extends ITeableToDbFunctionConverter<
-  boolean,
   IFormulaConversionContext
 > {}
 
@@ -1297,9 +1265,6 @@ abstract class BaseSqlConversionVisitor<
   }
 
   private formatScalarDatetimeIfNeeded(scalar: string, fieldInfo: FieldCore): string {
-    if (this.context?.isGeneratedColumn) {
-      return scalar;
-    }
     const isDatetimeCell =
       (fieldInfo as unknown as { cellValueType?: CellValueType })?.cellValueType ===
         CellValueType.DateTime || fieldInfo.dbFieldType === DbFieldType.DateTime;
@@ -2066,33 +2031,6 @@ abstract class BaseSqlConversionVisitor<
     }
 
     return 'unknown';
-  }
-}
-
-/**
- * Visitor that converts Teable formula AST to SQL expressions for generated columns
- * Uses dependency injection to get database-specific SQL implementations
- * Tracks field dependencies for generated column updates
- */
-export class GeneratedColumnSqlConversionVisitor extends BaseSqlConversionVisitor<IGeneratedColumnQueryInterface> {
-  private readonly dependencies: string[] = [];
-
-  /**
-   * Get the conversion result with SQL and dependencies
-   */
-  getResult(sql: string): IFormulaConversionResult {
-    return {
-      sql,
-      dependencies: Array.from(new Set(this.dependencies)),
-    };
-  }
-
-  visitFieldReferenceCurly(ctx: FieldReferenceCurlyContext): string {
-    const normalizedFieldId = extractFieldReferenceId(ctx);
-    const rawToken = getFieldReferenceTokenText(ctx);
-    const fieldId = normalizedFieldId ?? rawToken?.slice(1, -1)?.trim() ?? '';
-    this.dependencies.push(fieldId);
-    return super.visitFieldReferenceCurly(ctx);
   }
 }
 

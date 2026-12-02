@@ -21,9 +21,6 @@ import type {
   IRecordQueryAggregateContext,
 } from '../features/record/query-builder/record-query-builder.interface';
 import type {
-  IFormulaConversionContext,
-  IFormulaConversionResult,
-  IGeneratedColumnQueryInterface,
   ISelectFormulaConversionContext,
   ISelectQueryInterface,
 } from '../features/record/query-builder/sql-conversion.visitor';
@@ -280,30 +277,10 @@ export interface IDbProvider {
 
   getTableIndexes(dbTableName: string): string;
 
-  generatedColumnQuery(): IGeneratedColumnQueryInterface;
-
-  convertFormulaToGeneratedColumn(
-    expression: string,
-    context: IFormulaConversionContext
-  ): IFormulaConversionResult;
-
   selectQuery(): ISelectQueryInterface;
 
   convertFormulaToSelectQuery(
     expression: string,
     context: ISelectFormulaConversionContext
   ): IFieldSelectName;
-
-  generateDatabaseViewName(tableId: string): string;
-  createDatabaseView(
-    table: TableDomain,
-    qb: Knex.QueryBuilder,
-    options?: { materialized?: boolean }
-  ): string[];
-  recreateDatabaseView(table: TableDomain, qb: Knex.QueryBuilder): string[];
-  dropDatabaseView(tableId: string): string[];
-  refreshDatabaseView(tableId: string, options?: { concurrently?: boolean }): string | undefined;
-
-  createMaterializedView(table: TableDomain, qb: Knex.QueryBuilder): string;
-  dropMaterializedView(tableId: string): string;
 }

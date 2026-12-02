@@ -33,11 +33,8 @@ import type { LastModifiedByFieldDto } from '../../features/field/model/field-dt
 import type { LastModifiedTimeFieldDto } from '../../features/field/model/field-dto/last-modified-time-field.dto';
 import type { LinkFieldDto } from '../../features/field/model/field-dto/link-field.dto';
 import { SchemaType } from '../../features/field/util';
-import type { IFormulaConversionContext } from '../../features/record/query-builder/sql-conversion.visitor';
 import type { ILinkForeignKeySchemaOptions } from '../db.provider.interface';
-import { GeneratedColumnQuerySupportValidatorPostgres } from '../generated-column-query/postgres/generated-column-query-support-validator.postgres';
 import type { ICreateDatabaseColumnContext } from './create-database-column-field-visitor.interface';
-import { validateGeneratedColumnSupport } from './create-database-column-field.util';
 
 /**
  * PostgreSQL implementation of database column visitor.
@@ -88,82 +85,8 @@ export class CreatePostgresDatabaseColumnFieldVisitor implements IFieldVisitor<v
 
   private createFormulaColumns(field: FormulaFieldCore): void {
     const formulaFieldDto = this.context.field as FormulaFieldDto;
-    const clearPersistedGeneratedMeta = () => {
-      formulaFieldDto.meta = undefined;
-    };
-    // Never persist lookup formulas as generated columns; they may be multi-valued (JSON)
-    // and/or depend on link/lookup resolution logic not suitable for generated columns.
-    if (field.isLookup || field.isMultipleCellValue) {
-      clearPersistedGeneratedMeta();
-      this.createStandardColumn(field);
-      return;
-    }
-    if (this.context.dbProvider) {
-      const generatedColumnName = field.getGeneratedColumnName();
-      const columnType = this.getPostgresColumnType(field.dbFieldType);
-
-      const expression = field.getExpression();
-
-      // Skip if no expression
-      if (!expression) {
-        // Fallback to a standard column if no expression
-        clearPersistedGeneratedMeta();
-        this.createStandardColumn(field);
-        return;
-      }
-
-      // Check if the formula is supported for generated columns
-      const supportValidator = new GeneratedColumnQuerySupportValidatorPostgres();
-      const isSupported = validateGeneratedColumnSupport(
-        field,
-        supportValidator,
-        this.context.tableDomain
-      );
-
-      if (isSupported) {
-        const conversionContext: IFormulaConversionContext = {
-          table: this.context.tableDomain,
-          isGeneratedColumn: true, // Mark this as a generated column context
-        };
-
-        const conversionResult = this.context.dbProvider.convertFormulaToGeneratedColumn(
-          expression,
-          conversionContext
-        );
-
-        // Create generated column using specificType
-        // PostgreSQL syntax: GENERATED ALWAYS AS (expression) STORED
-        const generatedColumnDefinition = `${columnType} GENERATED ALWAYS AS (${conversionResult.sql}) STORED`;
-
-        this.context.table.specificType(generatedColumnName, generatedColumnDefinition);
-        (this.context.field as FormulaFieldDto).setMetadata({ persistedAsGeneratedColumn: true });
-        return;
-      }
-    }
-    // Fallback: create a standard column when not supported as generated
-    clearPersistedGeneratedMeta();
+    formulaFieldDto.meta = undefined;
     this.createStandardColumn(field);
-  }
-
-  private getPostgresColumnType(dbFieldType: DbFieldType): string {
-    switch (dbFieldType) {
-      case DbFieldType.Text:
-        return 'TEXT';
-      case DbFieldType.Integer:
-        return 'INTEGER';
-      case DbFieldType.Real:
-        return 'DOUBLE PRECISION';
-      case DbFieldType.Boolean:
-        return 'BOOLEAN';
-      case DbFieldType.DateTime:
-        return 'TIMESTAMP';
-      case DbFieldType.Json:
-        return 'JSONB';
-      case DbFieldType.Blob:
-        return 'BYTEA';
-      default:
-        return 'TEXT';
-    }
   }
 
   // Basic field types

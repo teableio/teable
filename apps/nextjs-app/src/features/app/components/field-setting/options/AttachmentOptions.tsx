@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { IAttachmentFieldOptions } from '@teable/core';
+import { Info } from '@teable/icons';
 import type { IPublicFileStatusVo } from '@teable/openapi';
 import {
   BillingProductLevel,
@@ -10,11 +11,19 @@ import {
 } from '@teable/openapi';
 import { ReactQueryKeys } from '@teable/sdk/config';
 import { useBase, useField, useTableId } from '@teable/sdk/hooks';
-import { Button, Label, Switch } from '@teable/ui-lib/shadcn';
+import {
+  Button,
+  Label,
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+  Switch,
+} from '@teable/ui-lib/shadcn';
 import ms from 'ms';
 import { useTranslation } from 'next-i18next';
-import type { ReactElement } from 'react';
-import { UpgradeWrapper } from '@/features/app/components/billing/UpgradeWrapper';
+import type { PointerEvent, SyntheticEvent } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { useUpgradeAction } from '@/features/app/components/billing/UpgradeWrapper';
 import { useBaseUsage } from '@/features/app/hooks/useBaseUsage';
 import { isPublicAttachmentField } from '@/features/app/hooks/usePublicFileEnabled';
 import { usePublicSettingQuery } from '@/features/app/hooks/useSetting';
@@ -95,6 +104,16 @@ export const AttachmentOptions = (props: {
 }) => {
   const { isLookup, options, onChange, fieldId } = props;
   const { t } = useTranslation(tableConfig.i18nNamespaces);
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  // a mouse opens the card on hover too; a tap or a click toggles it through the popover
+  const hoverTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(hoverTimer.current), []);
+  const hoverDetails = (open: boolean) => (e: PointerEvent) => {
+    if (e.pointerType === 'touch') return;
+    clearTimeout(hoverTimer.current);
+    hoverTimer.current = setTimeout(() => setDetailsOpen(open), open ? 150 : 100);
+  };
+  const upgrade = useUpgradeAction({ targetBillingLevel: BillingProductLevel.Pro });
   // Hidden unless the deployment publishes files, and without usage info (community edition,
   // read-only previews).
   const { data: publicSetting } = usePublicSettingQuery();
@@ -130,14 +149,25 @@ export const AttachmentOptions = (props: {
 
   const isPublic = Boolean(options?.isPublic);
   const publicFileEnable = usage?.limit?.[UsageFeatureLimit.PublicFileEnable] === true;
-  // What saving the draft does, said under the switch until it is saved; the save asks once.
-  const turningOn = !onV1 && isPublic && savedPublic === false;
+  // Turning off is said under the switch until it is saved; what public links do floats over
+  // the info icon, on hover or a click (no hover on touch screens).
   const turningOff = !onV1 && !isPublic && savedPublic === true;
+  // Without the plan the switch is locked behind the upgrade prompt, unless the field is
+  // already public: a space that lost the plan can still turn its links off. The info icon
+  // stays outside the prompt, so the notes can be read before upgrading.
+  const locked = !publicFileEnable && !isPublic && upgrade.needsUpgrade;
+  const upgradeOnClick = locked
+    ? (e: SyntheticEvent) => {
+        e.preventDefault();
+        e.stopPropagation();
+        upgrade.handleUpgradeClick();
+      }
+    : undefined;
 
-  const enableNotice = (
-    <div className="space-y-1 text-xs">
-      <p className="text-warning">{t('table:field.editor.publicLinks.enableDescription')}</p>
-      <ul className="list-disc space-y-0.5 ps-4 text-muted-foreground">
+  const details = (
+    <div className="space-y-1.5 text-xs">
+      <p>{t('table:field.editor.publicLinks.description')}</p>
+      <ul className="list-disc space-y-1 ps-4 text-muted-foreground">
         <li>{t('table:field.editor.publicLinks.enableBackground')}</li>
         <li>{t('table:field.editor.publicLinks.enableNoRecall')}</li>
         {publicSetting?.publicFileCreditPerGb !== undefined && (
@@ -151,54 +181,70 @@ export const AttachmentOptions = (props: {
     </div>
   );
 
-  // Without the plan the switch is locked behind the upgrade prompt, unless the field is
-  // already public: a space that lost the plan can still turn its links off.
-  const renderSwitch = (badge: ReactElement | null) => (
-    <div className="flex items-start gap-2">
-      <Switch
-        id="attachment-public-links"
-        checked={isPublic}
-        disabled={onV1 || (!publicFileEnable && !isPublic)}
-        onCheckedChange={(checked) => onChange?.({ ...options, isPublic: checked })}
-      />
-      <div className="flex min-w-0 flex-col gap-1">
-        <Label htmlFor="attachment-public-links" className="flex items-center gap-1">
-          {t('table:field.editor.publicLinks.label')}
-          {/* served through Cloudflare Cloud Connector, still in beta */}
-          <span className="h-5 rounded-sm border border-warning p-0.5 text-[11px] font-normal leading-none text-warning">
-            {t('common:noun.beta')}
-          </span>
-          {badge}
-        </Label>
-        <p className="text-xs text-muted-foreground">
-          {t('table:field.editor.publicLinks.description')}
-        </p>
-        {onV1 && (
-          <p className="text-xs text-warning">{t('table:field.editor.publicLinks.legacyEngine')}</p>
-        )}
-        {/* the progress of what is saved, while the draft still says public */}
-        {!onV1 && status?.isPublic && isPublic && (
-          <PublicFileStatusLine status={status} retrying={retrying} onRetry={() => retry()} />
-        )}
-        {turningOn && enableNotice}
-        {turningOff && (
-          <p className="text-xs text-warning">
-            {t('table:field.editor.publicLinks.disableDescription')}
-          </p>
-        )}
-      </div>
-    </div>
-  );
-
   return (
     <div className="form-control space-y-4 border-t pt-4">
-      {publicFileEnable || isPublic ? (
-        renderSwitch(null)
-      ) : (
-        <UpgradeWrapper targetBillingLevel={BillingProductLevel.Pro}>
-          {({ badge }) => renderSwitch(badge)}
-        </UpgradeWrapper>
-      )}
+      <div className="flex items-start gap-2">
+        <span className="flex" onClickCapture={upgradeOnClick}>
+          <Switch
+            id="attachment-public-links"
+            checked={isPublic}
+            disabled={onV1 || (!publicFileEnable && !isPublic)}
+            onCheckedChange={(checked) => onChange?.({ ...options, isPublic: checked })}
+          />
+        </span>
+        <div className="flex min-w-0 flex-col gap-1">
+          {/* the icon sits outside the label, whose clicks would flip the switch */}
+          <div className="flex items-center gap-1">
+            <Label
+              htmlFor="attachment-public-links"
+              className="flex items-center gap-1"
+              onClickCapture={upgradeOnClick}
+            >
+              {t('table:field.editor.publicLinks.label')}
+              {locked && upgrade.badge}
+            </Label>
+            <Popover open={detailsOpen} onOpenChange={setDetailsOpen}>
+              <PopoverTrigger asChild>
+                <button
+                  type="button"
+                  className="inline-flex size-4 shrink-0 items-center justify-center text-muted-foreground hover:text-foreground"
+                  aria-label={t('table:field.editor.publicLinks.viewDetails')}
+                  // a click decides, over a hover still waiting to open or close
+                  onClick={() => clearTimeout(hoverTimer.current)}
+                  onPointerEnter={hoverDetails(true)}
+                  onPointerLeave={hoverDetails(false)}
+                >
+                  <Info className="size-3.5" />
+                </button>
+              </PopoverTrigger>
+              <PopoverContent
+                side="top"
+                align="start"
+                className="w-72 p-3"
+                onOpenAutoFocus={(e) => e.preventDefault()}
+                onPointerEnter={hoverDetails(true)}
+                onPointerLeave={hoverDetails(false)}
+              >
+                {details}
+              </PopoverContent>
+            </Popover>
+          </div>
+          {onV1 && (
+            <p className="text-xs text-warning">
+              {t('table:field.editor.publicLinks.legacyEngine')}
+            </p>
+          )}
+          {/* the progress of what is saved, while the draft still says public */}
+          {!onV1 && status?.isPublic && isPublic && (
+            <PublicFileStatusLine status={status} retrying={retrying} onRetry={() => retry()} />
+          )}
+          {turningOff && (
+            <p className="text-xs text-warning">
+              {t('table:field.editor.publicLinks.disableDescription')}
+            </p>
+          )}
+        </div>
+      </div>
     </div>
   );
 };

@@ -356,7 +356,7 @@ export class BaseExportV2Service {
     const views = await this.getViews(metaDb, base.id);
     signal.throwIfAborted();
     onProgress?.('exporting_structure');
-    const structure = await this.extendBaseStructConfig(
+    const { structure, appendExtraFiles } = await this.prepareArchive(
       await this.generateBaseStructConfig(metaDb, base, tables, fields, views, signal),
       base.id,
       signal
@@ -389,24 +389,19 @@ export class BaseExportV2Service {
 
     onProgress?.('exporting_extra_files');
     signal.throwIfAborted();
-    await this.appendExtraArchiveFiles(base.id, archive, signal);
+    await appendExtraFiles?.(archive);
   }
 
-  protected async extendBaseStructConfig(
+  protected async prepareArchive(
     structure: unknown,
     _baseId: string,
     signal?: AbortSignal
-  ): Promise<unknown> {
+  ): Promise<{
+    structure: unknown;
+    appendExtraFiles?: (archive: archiver.Archiver) => Promise<void>;
+  }> {
     signal?.throwIfAborted();
-    return structure;
-  }
-
-  protected async appendExtraArchiveFiles(
-    _baseId: string,
-    _archive: archiver.Archiver,
-    _signal?: AbortSignal
-  ) {
-    // the community edition adds no extra archive files; subclasses override this hook
+    return { structure };
   }
 
   private async getBase(db: ExportDb, baseId: string): Promise<BaseRow> {

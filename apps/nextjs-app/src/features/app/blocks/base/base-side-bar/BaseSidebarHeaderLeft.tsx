@@ -168,7 +168,7 @@ const BaseDropdownMenu = ({
             </div>
           </DropdownMenuItem>
           <DropdownMenuSeparator />
-          {isCloud && isSpaceCollaborator && creditUsage && (
+          {isCloud && collaboratorType && creditUsage && (
             <>
               <div className="px-2 py-1">{creditUsage}</div>
               <DropdownMenuSeparator />

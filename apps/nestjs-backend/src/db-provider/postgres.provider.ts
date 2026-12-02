@@ -19,16 +19,10 @@ import type {
   IRecordQueryAggregateContext,
 } from '../features/record/query-builder/record-query-builder.interface';
 import type {
-  IGeneratedColumnQueryInterface,
-  IFormulaConversionContext,
-  IFormulaConversionResult,
   ISelectQueryInterface,
   ISelectFormulaConversionContext,
 } from '../features/record/query-builder/sql-conversion.visitor';
-import {
-  GeneratedColumnSqlConversionVisitor,
-  SelectColumnSqlConversionVisitor,
-} from '../features/record/query-builder/sql-conversion.visitor';
+import { SelectColumnSqlConversionVisitor } from '../features/record/query-builder/sql-conversion.visitor';
 import { IndexBuilderPostgres } from '../features/table-index/search-index-builder.postgres';
 import type { IAggregationQueryInterface } from './aggregation-query/aggregation-query.interface';
 import { AggregationQueryPostgres } from './aggregation-query/postgres/aggregation-query.postgres';
@@ -57,7 +51,6 @@ import { DuplicateAttachmentTableQueryPostgres } from './duplicate-table/duplica
 import { DuplicateTableQueryPostgres } from './duplicate-table/duplicate-query.postgres';
 import type { IFilterQueryInterface } from './filter-query/filter-query.interface';
 import { FilterQueryPostgres } from './filter-query/postgres/filter-query.postgres';
-import { GeneratedColumnQueryPostgres } from './generated-column-query/postgres/generated-column-query.postgres';
 import type { IGroupQueryExtra, IGroupQueryInterface } from './group-query/group-query.interface';
 import { GroupQueryPostgres } from './group-query/group-query.postgres';
 import type { IntegrityQueryAbstract } from './integrity-query/abstract';
@@ -889,34 +882,6 @@ ORDER BY
       .toQuery();
   }
 
-  generatedColumnQuery(): IGeneratedColumnQueryInterface {
-    return new GeneratedColumnQueryPostgres();
-  }
-
-  convertFormulaToGeneratedColumn(
-    expression: string,
-    context: IFormulaConversionContext
-  ): IFormulaConversionResult {
-    try {
-      const generatedColumnQuery = this.generatedColumnQuery();
-      // Set the context with driver client information
-      const contextWithDriver = { ...context, driverClient: this.driver };
-      generatedColumnQuery.setContext(contextWithDriver);
-
-      const visitor = new GeneratedColumnSqlConversionVisitor(
-        this.knex,
-        generatedColumnQuery,
-        contextWithDriver
-      );
-
-      const sql = parseFormulaToSQL(expression, visitor);
-
-      return visitor.getResult(sql);
-    } catch (error) {
-      throw new Error(`Failed to convert formula: ${(error as Error).message}`);
-    }
-  }
-
   selectQuery(): ISelectQueryInterface {
     return new SelectQueryPostgres();
   }
@@ -942,87 +907,5 @@ ORDER BY
     } catch (error) {
       throw new Error(`Failed to convert formula: ${(error as Error).message}`);
     }
-  }
-
-  generateDatabaseViewName(tableId: string): string {
-    return tableId + '_view';
-  }
-
-  createDatabaseView(
-    table: TableDomain,
-    qb: Knex.QueryBuilder,
-    options?: { materialized?: boolean }
-  ): string[] {
-    const viewName = this.generateDatabaseViewName(table.id);
-    if (options?.materialized) {
-      // Create MV and add unique index on __id to support concurrent refresh
-      const createMv = this.knex
-        .raw(`CREATE MATERIALIZED VIEW ?? AS ${qb.toQuery()}`, [viewName])
-        .toQuery();
-      const createIndex = `CREATE UNIQUE INDEX IF NOT EXISTS ${viewName}__id_uidx ON "${viewName}" ("__id")`;
-      return [createMv, createIndex];
-    }
-    return [this.knex.raw(`CREATE VIEW ?? AS ${qb.toQuery()}`, [viewName]).toQuery()];
-  }
-
-  recreateDatabaseView(table: TableDomain, qb: Knex.QueryBuilder): string[] {
-    const oldName = this.generateDatabaseViewName(table.id);
-    const newName = `${oldName}_new`;
-    const stmts: string[] = [];
-    // Clean temp and conflicting indexes
-    stmts.push(
-      `DROP INDEX IF EXISTS "${newName}__id_uidx"`,
-      `DROP INDEX IF EXISTS "${oldName}__id_uidx"`,
-      `DROP MATERIALIZED VIEW IF EXISTS "${newName}"`
-    );
-    // Create empty MV and index, then initial non-concurrent populate
-    stmts.push(
-      `CREATE MATERIALIZED VIEW "${newName}" AS ${qb.toQuery()} WITH NO DATA`,
-      `CREATE UNIQUE INDEX "${newName}__id_uidx" ON "${newName}" ("__id")`,
-      `REFRESH MATERIALIZED VIEW "${newName}"`
-    );
-    // Swap
-    stmts.push(
-      `DROP MATERIALIZED VIEW IF EXISTS "${oldName}"`,
-      `ALTER MATERIALIZED VIEW "${newName}" RENAME TO "${oldName}"`
-    );
-    // Keep index name stable after swap
-    stmts.push(`ALTER INDEX "${newName}__id_uidx" RENAME TO "${oldName}__id_uidx"`);
-    // Ensure final MV has data (defensive refresh)
-    stmts.push(`REFRESH MATERIALIZED VIEW "${oldName}"`);
-    return stmts;
-  }
-
-  dropDatabaseView(tableId: string): string[] {
-    const viewName = this.generateDatabaseViewName(tableId);
-    // Try dropping both MV and normal VIEW to be safe
-    return [
-      this.knex.raw(`DROP MATERIALIZED VIEW IF EXISTS ??`, [viewName]).toQuery(),
-      this.knex.raw(`DROP VIEW IF EXISTS ??`, [viewName]).toQuery(),
-    ];
-  }
-
-  refreshDatabaseView(tableId: string, options?: { concurrently?: boolean }): string {
-    const viewName = this.generateDatabaseViewName(tableId);
-    this.logger.debug(
-      'refreshDatabaseView %s with concurrently %s',
-      viewName,
-      options?.concurrently
-    );
-    const concurrently = options?.concurrently ?? true;
-    if (concurrently) {
-      return `REFRESH MATERIALIZED VIEW CONCURRENTLY "${viewName}"`;
-    }
-    return `REFRESH MATERIALIZED VIEW "${viewName}"`;
-  }
-
-  createMaterializedView(table: TableDomain, qb: Knex.QueryBuilder): string {
-    const viewName = this.generateDatabaseViewName(table.id);
-    return this.knex.raw(`CREATE MATERIALIZED VIEW ?? AS ${qb.toQuery()}`, [viewName]).toQuery();
-  }
-
-  dropMaterializedView(tableId: string): string {
-    const viewName = this.generateDatabaseViewName(tableId);
-    return this.knex.raw(`DROP MATERIALIZED VIEW IF EXISTS ??`, [viewName]).toQuery();
   }
 }

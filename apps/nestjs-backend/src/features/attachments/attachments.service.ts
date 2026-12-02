@@ -41,7 +41,7 @@ import type { IShareViewInfo } from '../share/share-auth.service';
 import { AttachmentsCropQueueProcessor } from './attachments-crop.processor';
 import { AttachmentsStorageService } from './attachments-storage.service';
 import { BACKEND_ONLY_DIRS, BACKEND_ONLY_UPLOAD_TYPES } from './backend-only';
-import StorageAdapter from './plugins/adapter';
+import StorageAdapter, { UploadSizeMismatchException } from './plugins/adapter';
 import type { LocalStorage } from './plugins/local';
 import {
   extractLocalFilePath,
@@ -50,7 +50,7 @@ import {
   type ILocalFileRef,
 } from './plugins/local.helper';
 import { InjectStorageAdapter } from './plugins/storage';
-import type { IPresignParams, IPresignRes } from './plugins/types';
+import type { IObjectMeta, IPresignParams, IPresignRes } from './plugins/types';
 import { getSafeUploadContentType } from './plugins/utils';
 import { forceAttachmentDisposition, getExtensionPreview } from './utils';
 
@@ -280,7 +280,7 @@ export class AttachmentsService {
     const { path, token } = res;
     await this.cacheService.set(
       `attachment:signature:${token}`,
-      { path, bucket },
+      { path, bucket, contentLength },
       signatureRo.expiresIn ?? second(this.storageConfig.tokenExpireIn)
     );
     return res;
@@ -317,10 +317,9 @@ export class AttachmentsService {
     }
     const userId = this.cls.get('user.id');
     const { path, bucket } = tokenCache;
-    const { hash, size, mimetype, width, height, url } = await this.storageAdapter.getObjectMeta(
-      bucket,
-      path,
-      token
+    const { hash, size, mimetype, width, height, url } = await this.getUploadedObjectMeta(
+      token,
+      tokenCache
     );
     const attachment = await this.prismaService.txClient().attachments.create({
       data: {
@@ -370,6 +369,31 @@ export class AttachmentsService {
         { 'Content-Type': mimetype, ...filenameHeader }
       ),
     };
+  }
+
+  /**
+   * The signature capped this upload at the size it declared. Where the storage does not enforce
+   * that on the upload itself, the object is refused here instead: it never becomes an attachment,
+   * and it is removed so that it does not stay behind in the bucket.
+   */
+  private async getUploadedObjectMeta(
+    token: string,
+    { bucket, path, contentLength }: { bucket: string; path: string; contentLength?: number }
+  ): Promise<IObjectMeta> {
+    try {
+      return await this.storageAdapter.getObjectMeta(bucket, path, token, contentLength);
+    } catch (error) {
+      if (error instanceof UploadSizeMismatchException) {
+        this.logger.warn(
+          `Upload ${bucket}/${path} is not the ${contentLength} bytes it was signed for, removing it`
+        );
+        await this.storageAdapter.deleteFile(bucket, path).catch((deleteError) => {
+          this.logger.error(`Failed to remove ${bucket}/${path}: ${deleteError?.message}`);
+        });
+        await this.cacheService.del(`attachment:signature:${token}`);
+      }
+      throw error;
+    }
   }
 
   private async notifyToAttachmentItem(token: string, filename: string): Promise<IAttachmentItem> {
