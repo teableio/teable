@@ -325,7 +325,12 @@ export class S3Storage implements StorageAdapter {
       );
     }
   }
-  async getObjectMeta(bucket: string, path: string): Promise<IObjectMeta> {
+  async getObjectMeta(
+    bucket: string,
+    path: string,
+    _token?: string,
+    declaredSize?: number
+  ): Promise<IObjectMeta> {
     const url = `/${bucket}/${path}`;
     const command = new HeadObjectCommand({
       Bucket: bucket,
@@ -336,6 +341,7 @@ export class S3Storage implements StorageAdapter {
       ContentType: s3Mimetype = 'application/octet-stream',
       ETag: hash,
     } = await this.s3ClientPrivateNetwork.send(command);
+    StorageAdapter.assertDeclaredSize(size ?? 0, declaredSize);
     const mimetype = s3Mimetype || 'application/octet-stream';
     if (!size || !mimetype || !hash) {
       throw new CustomHttpException('Invalid object meta', HttpErrorCode.VALIDATION_ERROR, {

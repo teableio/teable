@@ -25,7 +25,6 @@ import { InjectStorageAdapter } from '../../attachments/plugins/storage';
 import { createFieldInstanceByRaw } from '../../field/model/factory';
 import type { LinkFieldDto } from '../../field/model/field-dto/link-field.dto';
 import { NotificationService } from '../../notification/notification.service';
-import { PersistedComputedBackfillService } from '../../record/computed/services/persisted-computed-backfill.service';
 import { BASE_IMPORT_DATA_COMPLETE, BASE_IMPORT_DATA_STATUS } from '../base-import-completion';
 import { BaseImportComputedService } from '../base-import-computed.service';
 import { notifyBaseImportFailure, notifyBaseImportWarnings } from '../base-import-warnings';
@@ -78,7 +77,6 @@ export class BaseImportJunctionCsvQueueProcessor extends WorkerHost {
 
   constructor(
     private readonly prismaService: PrismaService,
-    private readonly persistedComputedBackfillService: PersistedComputedBackfillService,
     private readonly baseImportComputedService: BaseImportComputedService,
     private readonly cls: ClsService<IClsStore>,
     @InjectStorageAdapter() private readonly storageAdapter: StorageAdapter,
@@ -115,9 +113,9 @@ export class BaseImportJunctionCsvQueueProcessor extends WorkerHost {
     } = job.data;
 
     try {
-      const base = await this.prismaService.base.findUniqueOrThrow({
+      await this.prismaService.base.findUniqueOrThrow({
         where: { id: baseId },
-        select: { v2Enabled: true },
+        select: { id: true },
       });
       await this.cls.run(async () => {
         this.cls.set('user.id', userId);
@@ -132,9 +130,7 @@ export class BaseImportJunctionCsvQueueProcessor extends WorkerHost {
         const skippedLinkCells =
           fallback.skippedCells +
           (await this.clearDanglingLinks(baseId, links, fallback.junctions));
-        await (
-          base.v2Enabled ? this.baseImportComputedService : this.persistedComputedBackfillService
-        ).recomputeForTables(Object.values(tableIdMap));
+        await this.baseImportComputedService.recomputeForTables(Object.values(tableIdMap));
         await notifyBaseImportWarnings(this.notificationService, baseId, userId, {
           skippedUserCells: 0,
           skippedLinkCells,

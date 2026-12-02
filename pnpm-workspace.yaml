@@ -41,7 +41,7 @@ overrides:
   '@orpc/client': ^1.13.6
   fast-xml-parser: ^5.12.0
   handlebars: ^4.7.10
-  websocket-driver: ^0.7.5
+  websocket-driver: ^0.8.3
   protobufjs: ^7.5.5
   shell-quote: ^1.11.0
   katex: ^0.18.2
@@ -65,10 +65,15 @@ overrides:
   'undici@8': ^8.12.3
   'fast-uri@3': ^3.1.9
   'fast-uri@4': ^4.2.3
-  'glob@10': ^14.0.4
-  'glob@13': ^14.0.4
-  'minimatch@9': ^11.0.5
-  'minimatch@10': ^11.0.5
+  'glob@10': ^14.0.6
+  'glob@13': ^14.0.6
+  'cross-spawn@7': ^7.1.0
+  'ws@7': ^7.5.14
+  'ws@8': ^8.23.1
+  'minimatch@9': ^11.0.8
+  'minimatch@10': ^11.0.8
+  'minimatch@11': ^11.0.8
+  'terser@5': ^5.51.3
   '@nestjs/platform-express>multer': 2.5.0
 
 patchedDependencies:

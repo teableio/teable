@@ -403,8 +403,8 @@
       "allowNewOptionsWhenEditing": "允许填写时添加选项",
       "publicLinks": {
         "label": "公开链接",
-        "description": "拿到链接的任何人都能打开本字段的文件",
-        "enableDescription": "本字段的所有文件（包括之后添加的）都会生成公开链接，任何人无需登录即可打开。",
+        "description": "拿到链接的任何人无需登录即可打开本字段的文件，包括之后添加的",
+        "viewDetails": "查看说明",
         "status": "已公开",
         "copying": "正在复制文件",
         "failed": "{{count}} 个失败",
@@ -554,17 +554,6 @@
     }
   },
   "table": {
-    "actorColumns": {
-      "enable": "启用操作人归因",
-      "retry": "重试启用操作人归因",
-      "enabled": "操作人归因已启用",
-      "pending": "正在启用操作人归因…",
-      "failed": "操作人归因启用失败",
-      "confirmTitle": "启用操作人归因？",
-      "reloadStatus": "重新获取归因状态",
-      "requestFailed": "请求失败",
-      "confirmDescription": "将为该表新增四个可空的 actor 列。已有行保持未知，之后的可信写入会记录发起人，且这些列之后无法移除。"
-    },
     "newTableLabel": "表格",
     "rename": "重命名",
     "tableRecordHistory": "修改历史",

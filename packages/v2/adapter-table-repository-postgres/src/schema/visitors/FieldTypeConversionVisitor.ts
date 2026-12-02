@@ -1,5 +1,6 @@
 import {
   AbstractFieldVisitor,
+  CellValueMultiplicity,
   CellValueType,
   DateTimeFormatting,
   DEFAULT_TABLE_DATA_SAFETY_LIMITS,
@@ -1241,29 +1242,40 @@ const buildPgDateTimeFormat = (
 };
 
 /**
- * Build migration statements for converting a formula field to any target type.
+ * Formula, rollup and conditional rollup share one storage contract: the
+ * computed cell sits in an ordinary column that a type conversion recreates.
+ */
+type ComputedSourceField = Field & {
+  cellValueType(): Result<CellValueType, DomainError>;
+  isMultipleCellValue(): Result<CellValueMultiplicity, DomainError>;
+  formatting(): unknown;
+};
+
+/**
+ * Build migration statements for converting a computed field to a basic type.
  *
- * This preserves the formula's computed cell values by:
+ * This preserves the computed cell values by:
  * 1. Renaming the old column to a temp column
  * 2. Dropping the old field schema (references, etc.)
  * 3. Creating the new field schema
  * 4. Migrating data from temp → new column with appropriate conversion
  * 5. Dropping the temp column
  *
- * The migration SQL is determined by the combination of the formula's
+ * The migration SQL is determined by the combination of the source
  * cellValueType and the target field type, aligning with v1 behavior where
  * values go through cellValue2String() → convertStringToCellValue().
  */
-const buildFormulaMigrationStatements = (
+
+const buildComputedFieldMigrationStatements = (
   params: FieldConversionParams,
-  oldField: FormulaField,
+  oldField: ComputedSourceField,
   newField: Field
 ): Result<ReadonlyArray<TableSchemaStatementBuilder>, DomainError> => {
   return safeTry<ReadonlyArray<TableSchemaStatementBuilder>, DomainError>(function* () {
     const sourceSchema = params.schema ?? 'public';
     const sourceTableName = params.tableName;
     const dbFieldName = params.dbFieldName;
-    const tmpColumnName = `__tmp_formula_src_${oldField.id().toString()}`;
+    const tmpColumnName = `__tmp_${oldField.type().toString()}_src_${oldField.id().toString()}`;
 
     const deleteVisitor = PostgresTableSchemaFieldDeleteVisitor.forConversion({
       db: params.db,
@@ -1286,6 +1298,8 @@ const buildFormulaMigrationStatements = (
 
     const cellValueTypeResult = oldField.cellValueType();
     const cellValueType = cellValueTypeResult.isOk() ? cellValueTypeResult.value : undefined;
+    const multiplicityResult = oldField.isMultipleCellValue();
+    const isMultiple = multiplicityResult.isOk() && multiplicityResult.value.isMultiple();
     const newType = newField.type().toString();
 
     const tbl = `${quoteIdent(sourceSchema)}.${quoteIdent(sourceTableName)}`;
@@ -1293,25 +1307,29 @@ const buildFormulaMigrationStatements = (
     const tmp = quoteIdent(tmpColumnName);
     const whereNotNull = `WHERE ${tmp} IS NOT NULL`;
 
-    const migrateSql = buildFormulaMigrationSql(
+    const migration = buildComputedMigrationSql(
       tbl,
       dst,
       tmp,
       whereNotNull,
       cellValueType,
+      isMultiple,
       newField,
       oldField,
       params
     );
+    const migrateSql = migration.migrateSql;
 
-    // Auto-generate select options when converting to singleSelect/multipleSelect
+    // Auto-generate select options from the same expression that fills the
+    // cells, so a formatted date never lands outside its own choices.
     const optionsStatements: TableSchemaStatementBuilder[] = [];
     if (
       (newType === 'singleSelect' || newType === 'multipleSelect') &&
       params.fieldId &&
-      migrateSql
+      migrateSql &&
+      migration.optionTextExpr
     ) {
-      const distinctSql = `SELECT DISTINCT ${tmp}::text AS name FROM ${tbl} WHERE ${tmp} IS NOT NULL AND ${tmp}::text <> ''`;
+      const distinctSql = `SELECT DISTINCT ${migration.optionTextExpr} AS name FROM ${tbl} WHERE ${tmp} IS NOT NULL AND ${migration.optionTextExpr} <> ''`;
       const optionsStmt = buildSelectOptionsFromValuesStatement(params, distinctSql);
       if (optionsStmt) {
         optionsStatements.push(optionsStmt);
@@ -1343,7 +1361,7 @@ type BasicLookupConversionTargetField =
   | SingleSelectField
   | MultipleSelectField;
 
-const isBasicLookupConversionTarget = (field: Field): boolean =>
+const isBasicFieldConversionTarget = (field: Field): boolean =>
   [
     'singleLineText',
     'longText',
@@ -1454,115 +1472,162 @@ const buildLookupToBasicFieldMigrationStatements = (
 };
 
 /**
- * Build the UPDATE SQL for migrating formula data to a new column type.
- * Returns null when conversion should produce NULL values (incompatible types).
+ * Build the UPDATE SQL for migrating a computed cell to a new column type.
+ * Returns no migration when the target cannot carry the value.
  */
-function buildFormulaMigrationSql(
+type ComputedMigrationPlan = {
+  migrateSql: string | null;
+  /** Expression that renders one cell as text; it also derives select choices. */
+  optionTextExpr: string | null;
+};
+
+const NO_COMPUTED_MIGRATION: ComputedMigrationPlan = {
+  migrateSql: null,
+  optionTextExpr: null,
+};
+
+function buildComputedMigrationSql(
   tbl: string,
   dst: string,
   tmp: string,
   whereNotNull: string,
   cellValueType: CellValueType | undefined,
+  isMultiple: boolean,
   newField: Field,
-  oldField: FormulaField,
+  oldField: ComputedSourceField,
   params: FieldConversionParams
-): string | null {
+): ComputedMigrationPlan {
   const newType = newField.type().toString();
   const isDateTime = cellValueType?.equals(CellValueType.dateTime());
   const isNumber = cellValueType?.equals(CellValueType.number());
   const isString = cellValueType?.equals(CellValueType.string());
   const isBoolean = cellValueType?.equals(CellValueType.boolean());
 
+  const dateTimeTextExpr = () => {
+    const formatting = oldField.formatting();
+    const dtFormatting =
+      formatting instanceof DateTimeFormatting ? formatting : DateTimeFormatting.default();
+    const { pgFormat, timeZone } = buildPgDateTimeFormat(dtFormatting);
+    const tz = timeZone === 'utc' ? 'UTC' : timeZone;
+    return `to_char(${tmp} AT TIME ZONE ${quoteLiteral(tz)}, ${quoteLiteral(pgFormat)})`;
+  };
+
+  // A multi-valued computed cell is stored as a jsonb array. For rollups this
+  // policy applies: only a text target can carry every element (v1 joins them
+  // with ", " through cellValue2String), while scalar and select targets keep
+  // the previous empty column instead of assigning jsonb to a non-jsonb column,
+  // which PostgreSQL rejects. Formula conversions keep their existing behavior.
+  const sourceType = oldField.type().toString();
+  const isMultiValueRollup =
+    isMultiple && (sourceType === 'rollup' || sourceType === 'conditionalRollup');
+  if (isMultiValueRollup) {
+    if (newType === 'singleLineText' || newType === 'longText') {
+      const joined =
+        `CASE WHEN jsonb_typeof(${tmp}::jsonb) = 'array' THEN ` +
+        `(SELECT string_agg(value, ', ' ORDER BY ord) FROM jsonb_array_elements_text(${tmp}::jsonb) ` +
+        `WITH ORDINALITY AS e(value, ord)) ELSE ${tmp}::jsonb #>> '{}' END`;
+      return {
+        migrateSql: `UPDATE ${tbl} SET ${dst} = ${joined} ${whereNotNull}`,
+        optionTextExpr: null,
+      };
+    }
+    return NO_COMPUTED_MIGRATION;
+  }
+
+  const textExpr = () => (isDateTime ? dateTimeTextExpr() : `${tmp}::text`);
+
   // --- Target: text (singleLineText or longText) ---
   if (newType === 'singleLineText' || newType === 'longText') {
-    if (isDateTime) {
-      const formatting = oldField.formatting();
-      const dtFormatting =
-        formatting instanceof DateTimeFormatting ? formatting : DateTimeFormatting.default();
-      const { pgFormat, timeZone } = buildPgDateTimeFormat(dtFormatting);
-      const tz = timeZone === 'utc' ? 'UTC' : timeZone;
-      return `UPDATE ${tbl} SET ${dst} = to_char(${tmp} AT TIME ZONE ${quoteLiteral(tz)}, ${quoteLiteral(pgFormat)}) ${whereNotNull}`;
-    }
-    // number, boolean, string: cast to text
-    return `UPDATE ${tbl} SET ${dst} = ${tmp}::text ${whereNotNull}`;
+    return {
+      migrateSql: `UPDATE ${tbl} SET ${dst} = ${textExpr()} ${whereNotNull}`,
+      optionTextExpr: null,
+    };
   }
 
   // --- Target: number ---
   if (newType === 'number') {
     if (isNumber) {
       // double precision → double precision: direct copy
-      return `UPDATE ${tbl} SET ${dst} = ${tmp} ${whereNotNull}`;
+      return {
+        migrateSql: `UPDATE ${tbl} SET ${dst} = ${tmp} ${whereNotNull}`,
+        optionTextExpr: null,
+      };
     }
     if (isString) {
       // Try to parse string as number; non-numeric → NULL
-      return String.raw`UPDATE ${tbl} SET ${dst} = CASE WHEN ${asTextSql(tmp)} ~ '^-?[0-9]+(\.[0-9]+)?$' THEN ${tmp}::double precision ELSE NULL END ${whereNotNull}`;
+      return {
+        migrateSql: String.raw`UPDATE ${tbl} SET ${dst} = CASE WHEN ${asTextSql(tmp)} ~ '^-?[0-9]+(\.[0-9]+)?$' THEN ${tmp}::double precision ELSE NULL END ${whereNotNull}`,
+        optionTextExpr: null,
+      };
     }
     // dateTime, boolean → number: incompatible (v1 returns null)
-    return null;
+    return NO_COMPUTED_MIGRATION;
   }
 
   // --- Target: rating ---
   if (newType === 'rating') {
     if (isNumber) {
       const max = (newField as RatingField).ratingMax().toNumber();
-      return `UPDATE ${tbl} SET ${dst} = ${buildRatingConversionExpression(tmp, max)} ${whereNotNull}`;
+      return {
+        migrateSql: `UPDATE ${tbl} SET ${dst} = ${buildRatingConversionExpression(tmp, max)} ${whereNotNull}`,
+        optionTextExpr: null,
+      };
     }
-    return null;
+    return NO_COMPUTED_MIGRATION;
   }
 
   // --- Target: date ---
   if (newType === 'date') {
     if (isDateTime) {
       // timestamptz → timestamptz: direct copy
-      return `UPDATE ${tbl} SET ${dst} = ${tmp} ${whereNotNull}`;
+      return {
+        migrateSql: `UPDATE ${tbl} SET ${dst} = ${tmp} ${whereNotNull}`,
+        optionTextExpr: null,
+      };
     }
     if (isString) {
       // Try to parse string as timestamp
-      return `UPDATE ${tbl} SET ${dst} = ${safeTimestampCastSql(tmp, params.typeValidationStrategy)} ${whereNotNull}`;
+      return {
+        migrateSql: `UPDATE ${tbl} SET ${dst} = ${safeTimestampCastSql(tmp, params.typeValidationStrategy)} ${whereNotNull}`,
+        optionTextExpr: null,
+      };
     }
     // number, boolean → date: incompatible
-    return null;
+    return NO_COMPUTED_MIGRATION;
   }
 
   // --- Target: checkbox ---
   if (newType === 'checkbox') {
     if (isBoolean) {
       // boolean → boolean: direct copy
-      return `UPDATE ${tbl} SET ${dst} = ${tmp} ${whereNotNull}`;
+      return {
+        migrateSql: `UPDATE ${tbl} SET ${dst} = ${tmp} ${whereNotNull}`,
+        optionTextExpr: null,
+      };
     }
     // Any non-null value → true (v1: any non-empty cellValue2String → true)
-    return `UPDATE ${tbl} SET ${dst} = TRUE ${whereNotNull}`;
+    return { migrateSql: `UPDATE ${tbl} SET ${dst} = TRUE ${whereNotNull}`, optionTextExpr: null };
   }
 
   // --- Target: singleSelect ---
   if (newType === 'singleSelect') {
-    if (isDateTime) {
-      const formatting = oldField.formatting();
-      const dtFormatting =
-        formatting instanceof DateTimeFormatting ? formatting : DateTimeFormatting.default();
-      const { pgFormat, timeZone } = buildPgDateTimeFormat(dtFormatting);
-      const tz = timeZone === 'utc' ? 'UTC' : timeZone;
-      return `UPDATE ${tbl} SET ${dst} = to_char(${tmp} AT TIME ZONE ${quoteLiteral(tz)}, ${quoteLiteral(pgFormat)}) ${whereNotNull}`;
-    }
-    return `UPDATE ${tbl} SET ${dst} = ${tmp}::text ${whereNotNull}`;
+    return {
+      migrateSql: `UPDATE ${tbl} SET ${dst} = ${textExpr()} ${whereNotNull}`,
+      optionTextExpr: textExpr(),
+    };
   }
 
   // --- Target: multipleSelect ---
   if (newType === 'multipleSelect') {
-    if (isDateTime) {
-      const formatting = oldField.formatting();
-      const dtFormatting =
-        formatting instanceof DateTimeFormatting ? formatting : DateTimeFormatting.default();
-      const { pgFormat, timeZone } = buildPgDateTimeFormat(dtFormatting);
-      const tz = timeZone === 'utc' ? 'UTC' : timeZone;
-      return `UPDATE ${tbl} SET ${dst} = jsonb_build_array(to_char(${tmp} AT TIME ZONE ${quoteLiteral(tz)}, ${quoteLiteral(pgFormat)})) ${whereNotNull}`;
-    }
-    return `UPDATE ${tbl} SET ${dst} = jsonb_build_array(${tmp}::text) ${whereNotNull}`;
+    return {
+      migrateSql: `UPDATE ${tbl} SET ${dst} = jsonb_build_array(${textExpr()}) ${whereNotNull}`,
+      optionTextExpr: textExpr(),
+    };
   }
 
   // --- Unsupported target types (attachment, user, button, link, etc.) ---
-  // Return null → column stays NULL after conversion (data not transferable)
-  return null;
+  // No migration → column stays NULL after conversion (data not transferable)
+  return NO_COMPUTED_MIGRATION;
 }
 
 const buildLinkToTextMigrationStatements = (
@@ -3625,7 +3690,7 @@ export function generateFieldConversionStatements(
     // Formula → any type: preserve cell values during conversion
     const isOldFormula = oldField.type().toString() === 'formula';
     if (isOldFormula) {
-      const statements = yield* buildFormulaMigrationStatements(
+      const statements = yield* buildComputedFieldMigrationStatements(
         params,
         oldField as FormulaField,
         newField
@@ -3633,9 +3698,24 @@ export function generateFieldConversionStatements(
       return ok(statements);
     }
 
+    // Rollup / conditional rollup → basic type: preserve the stored rollup cells.
+    // Both store their computed result in an ordinary column, so the formula
+    // snapshot path (rename → recreate → migrate → drop temp) keeps them. Without
+    // it they fall into the drop+create recreation below and silently empty.
+    const oldTypeName = oldField.type().toString();
+    const isOldRollup = oldTypeName === 'rollup' || oldTypeName === 'conditionalRollup';
+    if (isOldRollup && isBasicFieldConversionTarget(newField)) {
+      const statements = yield* buildComputedFieldMigrationStatements(
+        params,
+        oldField as RollupField | ConditionalRollupField,
+        newField
+      );
+      return ok(statements);
+    }
+
     const isOldLookup =
       oldField.type().toString() === 'lookup' || oldField.type().toString() === 'conditionalLookup';
-    if (isOldLookup && isBasicLookupConversionTarget(newField)) {
+    if (isOldLookup && isBasicFieldConversionTarget(newField)) {
       const statements = yield* buildLookupToBasicFieldMigrationStatements(
         params,
         oldField as LookupField | ConditionalLookupField,

@@ -80,7 +80,12 @@ import {
   collectBatchUpdateReturnedOldFields,
   type BatchUpdateNoopReleaseSpec,
 } from '../query-builder/update/BatchUpdateSqlBuilder';
-import { buildJunctionTableBatchReplaceQueries } from '../query-builder/update/junctionTableMutations';
+import {
+  buildJunctionTableGroupReplaceQueries,
+  groupJunctionTableReplacements,
+  type JunctionExistingOrders,
+  type JunctionReplacementGroup,
+} from '../query-builder/update/junctionTableMutations';
 import {
   collectLinkUpdateSourceRecordIds,
   RecordUpdateBuilder,
@@ -3017,6 +3022,7 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
               ...(options?.fillLinkTitleForeignTables
                 ? { fillLinkTitleForeignTables: options.fillLinkTitleForeignTables }
                 : {}),
+              ...(isKyselyTransaction(db) ? { lockSourceTable: true } : {}),
             },
           });
         const { impactHint, extraSeedRecords, exclusivityConstraints } = impact;
@@ -3672,9 +3678,24 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
             captureLinkMutations ||
             requestedSystemFields.length > 0 ||
             capturePendingTargetMutations;
+          let coveredRelationCount = 0;
           if (captureLinkMutations) {
             const transaction = requireLinkWriteTransaction(db);
             if (transaction.isErr()) return err(transaction.error);
+            if (options?.restoreLinkCells) {
+              const touchedFieldIds = new Set<string>();
+              for (const update of batch) {
+                for (const id of update.fieldKeyMapping.keys()) touchedFieldIds.add(id);
+              }
+              const covered = await lockLinkRestoreRelations(
+                db,
+                this.resolveMetaDb(context),
+                batchTable,
+                touchedFieldIds
+              );
+              if (covered.isErr()) return err(covered.error);
+              coveredRelationCount = covered.value;
+            }
           }
 
           // Use BatchRecordUpdateBuilder to build batch update data
@@ -3694,6 +3715,7 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
                 ? { fillLinkTitleForeignTables: options.fillLinkTitleForeignTables }
                 : {}),
               ...(options?.assumeEmptyLinkState ? { assumeEmptyLinkState: true } : {}),
+              ...(options?.restoreLinkCells ? { restoreLinkCells: true } : {}),
             },
           });
           if (batchDataResult.isErr()) {
@@ -3718,7 +3740,8 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
             'record.update.batchColumnCount': columnUpdateData.size,
             'record.update.batchAdditionalStatementCount': additionalStatements.length,
             'record.update.batchJunctionReplacementCount': junctionTableReplacements.length,
-            'record.update.batchLinkedLockCount': linkedRecordLocks.length,
+            'record.update.batchLinkedLockCount': coveredRelationCount ? 0 : linkedRecordLocks.length,
+            'record.update.batchLinkRestoreRelationLockCount': coveredRelationCount,
             'record.update.batchValueFieldCount': impact.valueFieldIds.length,
             'record.update.batchLinkFieldCount': impact.impactHint.linkFieldIds.length,
           });
@@ -3952,23 +3975,25 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
             // Matched no-ops contribute only their exact same-snapshot release tokens.
             // Their retained targets and claim statements are readonly observations.
             if (batchUpdatedRecords.length > 0 || constraints.length > 0) {
-              const currentManyManyLocks =
-                batchUpdatedRecords.length > 0
-                  ? await collectCurrentManyManyTargetLocks(
-                      db,
-                      tableName,
-                      writtenLinkFields.value,
-                      writtenRecordIds,
-                      columnUpdateData
-                    )
-                  : ok<LinkedRecordLockInfo[], DomainError>([]);
-              if (currentManyManyLocks.isErr()) return err(currentManyManyLocks.error);
-              const lockResult = await acquireLinkedRecordLocks(
-                db,
-                batchTable.baseId().toString(),
-                [...linkedRecordLocks, ...currentManyManyLocks.value]
-              );
-              if (lockResult.isErr()) return err(lockResult.error);
+              if (coveredRelationCount === 0) {
+                const currentManyManyLocks =
+                  batchUpdatedRecords.length > 0
+                    ? await collectCurrentManyManyTargetLocks(
+                        db,
+                        tableName,
+                        writtenLinkFields.value,
+                        writtenRecordIds,
+                        columnUpdateData
+                      )
+                    : ok<LinkedRecordLockInfo[], DomainError>([]);
+                if (currentManyManyLocks.isErr()) return err(currentManyManyLocks.error);
+                const lockResult = await acquireLinkedRecordLocks(
+                  db,
+                  batchTable.baseId().toString(),
+                  [...linkedRecordLocks, ...currentManyManyLocks.value]
+                );
+                if (lockResult.isErr()) return err(lockResult.error);
+              }
               const intentResult = await rememberLinkExclusivityIntents(
                 db,
                 constraints,
@@ -3987,18 +4012,27 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
                 await db.executeQuery(stmt.compiled);
               }
               if (junctionTableReplacements.length > 0) {
-                const junctionStatements = buildJunctionTableBatchReplaceQueries(
-                  db,
+                let junctionStatementCount = 0;
+                for (const group of groupJunctionTableReplacements(
                   junctionTableReplacements,
                   writtenRecordIds
-                );
+                )) {
+                  const existingOrders = await loadJunctionExistingOrders(db, group);
+                  if (existingOrders.isErr()) return err(existingOrders.error);
+                  const junctionStatements = buildJunctionTableGroupReplaceQueries(
+                    db,
+                    group,
+                    existingOrders.value
+                  );
+                  junctionStatementCount += junctionStatements.length;
+                  for (const statement of junctionStatements) {
+                    await db.executeQuery(statement);
+                  }
+                }
                 batchSpan?.setAttribute(
                   'record.update.batchJunctionStatementCount',
-                  junctionStatements.length
+                  junctionStatementCount
                 );
-                for (const statement of junctionStatements) {
-                  await db.executeQuery(statement);
-                }
               }
               const attachmentStatements = buildAttachmentTableBatchReplaceQueries(
                 db,
@@ -6362,6 +6396,97 @@ const requireLinkWriteTransaction = (db: Kysely<DynamicDB>): Result<void, Domain
           code: 'infrastructure.database.link_transaction_required',
         })
       );
+
+/** Native relation locks also conflict with ordinary and older writers that do not use this restore path. */
+const lockLinkRestoreRelations = async (
+  db: Kysely<DynamicDB>,
+  metaDb: Kysely<DynamicDB>,
+  table: core.Table,
+  touchedFieldIds: ReadonlySet<string>
+): Promise<Result<number, DomainError>> =>
+  safeTry<number, DomainError>(async function* () {
+    const source = yield* (yield* table.dbTableName()).value();
+    const relations = new Set([source]);
+    const targets = new Set<string>();
+    for (const field of table.getFields()) {
+      if (!touchedFieldIds.has(field.id().toString()) || !field.type().equals(core.FieldType.link())) continue;
+      const link = field as core.LinkField;
+      targets.add(link.foreignTableId().toString());
+      relations.add(yield* link.fkHostTableName().value());
+    }
+    if (!targets.size) return ok(0);
+    try {
+      const rows = await metaDb.selectFrom('table_meta').select('db_table_name')
+        .where('id', 'in', [...targets]).where('deleted_time', 'is', null).execute();
+      if (rows.length !== targets.size) {
+        return err(domainError.infrastructure({ message: 'Cannot lock all link restore targets' }));
+      }
+      for (const row of rows) relations.add(String(row.db_table_name));
+      // Take the same order in concurrent restores, before reading or modifying any edges.
+      const names = [...relations].sort().map((name) => sql.table(name));
+      const { rows: [prior] } = await sql<{ timeout: string; ms: number }>`
+        SELECT current_setting('lock_timeout') AS timeout, setting::int AS ms
+        FROM pg_settings WHERE name = 'lock_timeout'`.execute(db);
+      if (prior.ms === 0 || prior.ms > 5000) await sql`SET LOCAL lock_timeout = '5s'`.execute(db);
+      await sql`LOCK TABLE ${sql.join(names)} IN EXCLUSIVE MODE`.execute(db);
+      if (prior.ms === 0 || prior.ms > 5000) {
+        await sql`SELECT set_config('lock_timeout', ${prior.timeout}, true)`.execute(db);
+      }
+      return ok(names.length);
+    } catch (error) {
+      return err(domainError.infrastructure({ message: `Failed to lock link restore relations: ${describeError(error)}` }));
+    }
+  });
+
+/**
+ * Restore writes both reciprocal cells of a shared junction. A single-item cell has
+ * no relative order, so keep the order already written by the multi-item side.
+ * Read each replacement group after the previous group writes, so a same-batch
+ * self-link inverse sees the forward order instead of the batch-start snapshot.
+ */
+const loadJunctionExistingOrders = async (
+  db: Kysely<DynamicDB>,
+  group: JunctionReplacementGroup
+): Promise<Result<JunctionExistingOrders, DomainError>> => {
+  const { tableName, selfKeyName, foreignKeyName, orderColumnName, preserveExistingOrder } = group;
+  if (!preserveExistingOrder || !orderColumnName) return ok(new Map());
+  const recordIds = [...group.linksByRecordId.entries()]
+    .filter(([, linkItems]) => linkItems.length === 1)
+    .map(([recordId]) => recordId);
+  if (recordIds.length === 0) return ok(new Map());
+  try {
+    const rows = await db
+      .selectFrom(tableName)
+      .select([
+        sql.ref(selfKeyName).as('self_record_id'),
+        sql.ref(foreignKeyName).as('target_record_id'),
+        sql.ref(orderColumnName).as('order'),
+      ])
+      .where(selfKeyName, 'in', recordIds)
+      .execute();
+    const byRecord = new Map<string, Map<string, number>>();
+    for (const row of rows) {
+      const record = row as Record<string, unknown>;
+      const order = Number(record.order);
+      if (!Number.isFinite(order)) continue;
+      const selfId = String(record.self_record_id);
+      const targetId = String(record.target_record_id);
+      let byTarget = byRecord.get(selfId);
+      if (!byTarget) {
+        byTarget = new Map();
+        byRecord.set(selfId, byTarget);
+      }
+      byTarget.set(targetId, order);
+    }
+    return ok(byRecord);
+  } catch (error) {
+    return err(
+      domainError.infrastructure({
+        message: `Failed to load junction existing orders: ${describeError(error)}`,
+      })
+    );
+  }
+};
 
 const collectWrittenLinkFields = (
   table: core.Table,

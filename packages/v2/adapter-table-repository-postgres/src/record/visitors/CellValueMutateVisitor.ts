@@ -97,6 +97,7 @@ export interface CellValueMutateContext {
   fillLinkTitleForeignTables?: ReadonlyMap<string, Table>;
   deferAttachmentTableReplace?: boolean;
   deferredJunctionReplacements?: JunctionTableReplacement[];
+  restoreLinkCells?: boolean;
 }
 
 /**
@@ -633,6 +634,11 @@ export class CellValueMutateVisitor implements ICellValueSpecVisitor {
             orderColumnName,
             recordId: visitor.ctx.recordId,
             linkItems,
+            preserveExistingOrder:
+              visitor.ctx.restoreLinkCells === true &&
+              relationship === 'manyMany' &&
+              !linkField.isOneWay() &&
+              linkField.symmetricFieldId() != null,
           });
           return ok(undefined);
         }

@@ -217,6 +217,7 @@ export class BatchRecordUpdateBuilder {
           fillLinkTitleForeignTables: context.fillLinkTitleForeignTables,
           deferAttachmentTableReplace: true,
           deferredJunctionReplacements: junctionTableReplacements,
+          restoreLinkCells: context.restoreLinkCells,
         });
 
         // Accept the mutation spec

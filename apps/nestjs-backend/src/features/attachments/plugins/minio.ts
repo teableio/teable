@@ -126,13 +126,14 @@ export class MinioStorage implements StorageAdapter {
     }
   }
 
-  async getObjectMeta(bucket: string, path: string, _token: string) {
+  async getObjectMeta(bucket: string, path: string, _token: string, declaredSize?: number) {
     const objectName = path;
     const {
       metaData,
       size,
       etag: hash,
     } = await this.minioClientPrivateNetwork.statObject(bucket, objectName);
+    StorageAdapter.assertDeclaredSize(size, declaredSize);
     const mimetype = metaData['content-type'] as string;
     const url = `/${bucket}/${objectName}`;
     if (!isImage(mimetype ?? '')) {

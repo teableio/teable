@@ -8,7 +8,7 @@ import { DeleteObjectsCommand } from '@aws-sdk/client-s3';
 import type { S3Client } from '@aws-sdk/client-s3';
 import { Client as MinioClient } from 'minio';
 import { vi } from 'vitest';
-import StorageAdapter from './adapter';
+import StorageAdapter, { UploadSizeMismatchException } from './adapter';
 import { AliyunStorage } from './aliyun';
 import { MinioStorage } from './minio';
 import { S3Storage } from './s3';
@@ -661,6 +661,23 @@ describe('S3Storage getObjectMeta', () => {
       mimetype: 'image/heic',
       url: '/private-bucket/table/photo.heic',
     });
+  });
+
+  it('refuses an object of another size than declared, before reading its body', async () => {
+    const storage = new S3Storage(mockS3Config(false));
+    const send = vi.fn(async (_command: { constructor: { name: string } }) => ({
+      ContentLength: 5,
+      ContentType: 'image/png',
+      ETag: 'etag',
+    }));
+    (storage as any).s3ClientPrivateNetwork = { send };
+
+    await expect(
+      storage.getObjectMeta('private-bucket', 'table/photo.png', 'token', 3)
+    ).rejects.toBeInstanceOf(UploadSizeMismatchException);
+    expect(send.mock.calls.map(([command]) => command.constructor.name)).toEqual([
+      'HeadObjectCommand',
+    ]);
   });
 });
 

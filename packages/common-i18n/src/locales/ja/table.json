@@ -403,8 +403,8 @@
       "allowNewOptionsWhenEditing": "編集時に新しいオプションを許可",
       "publicLinks": {
         "label": "公開リンク",
-        "description": "リンクを知っている人は誰でもこのフィールドのファイルを開けます",
-        "enableDescription": "このフィールドのすべてのファイル（今後追加されるものを含む）に、ログインなしで誰でも開けるリンクが作成されます。",
+        "description": "リンクを知っている人は誰でも、ログインなしでこのフィールドのファイル（今後追加されるものを含む）を開けます",
+        "viewDetails": "説明を見る",
         "status": "公開中",
         "copying": "ファイルをコピー中",
         "failed": "{{count}} 件失敗",
@@ -554,17 +554,6 @@
     }
   },
   "table": {
-    "actorColumns": {
-      "enable": "レコードの操作人帰属を有効にする",
-      "retry": "操作人帰属の有効化を再試行",
-      "enabled": "レコードの操作人帰属は有効です",
-      "pending": "レコードの操作人帰属を有効化中…",
-      "failed": "操作人帰属の有効化に失敗しました",
-      "confirmTitle": "レコードの操作人帰属を有効にしますか？",
-      "reloadStatus": "帰属状態を再読み込み",
-      "requestFailed": "リクエストに失敗しました",
-      "confirmDescription": "このテーブルに、NULLを許容する操作主体の列を4つ追加します。既存の行の操作主体は不明のままです。新しい書き込みでは信頼できる開始者が記録されます。追加した列は後から削除できません。"
-    },
     "newTableLabel": "新しいテーブル",
     "rename": "名前を変更",
     "tableRecordHistory": "変更履歴",

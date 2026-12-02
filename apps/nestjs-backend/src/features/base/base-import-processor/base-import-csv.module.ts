@@ -3,7 +3,6 @@ import { EventEmitterModule } from '@nestjs/event-emitter';
 import { EventJobModule } from '../../../event-emitter/event-job/event-job.module';
 import { StorageModule } from '../../attachments/plugins/storage.module';
 import { NotificationModule } from '../../notification/notification.module';
-import { ComputedModule } from '../../record/computed/computed.module';
 import { RecordMutationPolicyModule } from '../../record-mutation-policy/record-mutation-policy.module';
 import { V2Module } from '../../v2/v2.module';
 import { BaseImportComputedModule } from '../base-import-computed.module';
@@ -18,7 +17,6 @@ import { BaseImportJunctionCsvModule } from './base-import-junction-csv.module';
     EventJobModule.registerQueue(BASE_IMPORT_ATTACHMENTS_CSV_QUEUE),
     StorageModule,
     BaseImportJunctionCsvModule,
-    ComputedModule,
     BaseImportComputedModule,
     NotificationModule,
     V2Module,

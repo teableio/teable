@@ -30,7 +30,6 @@ import StorageAdapter from '../../attachments/plugins/adapter';
 import { InjectStorageAdapter } from '../../attachments/plugins/storage';
 import { AuditScope } from '../../audit/audit-scope';
 import { NotificationService } from '../../notification/notification.service';
-import { PersistedComputedBackfillService } from '../../record/computed/services/persisted-computed-backfill.service';
 import {
   RecordActorStorageService,
   resolveRecordInitiator,
@@ -99,7 +98,6 @@ export class BaseImportCsvQueueProcessor extends WorkerHost {
   constructor(
     private readonly prismaService: PrismaService,
     private readonly baseImportJunctionCsvQueueProcessor: BaseImportJunctionCsvQueueProcessor,
-    private readonly persistedComputedBackfillService: PersistedComputedBackfillService,
     private readonly baseImportComputedService: BaseImportComputedService,
     @InjectStorageAdapter() private readonly storageAdapter: StorageAdapter,
     @InjectQueue(BASE_IMPORT_CSV_QUEUE) public readonly queue: Queue<IBaseImportCsvJob>,
@@ -399,13 +397,11 @@ export class BaseImportCsvQueueProcessor extends WorkerHost {
     })
       .then(async () => {
         if (!this.hasLinkImports(structure)) {
-          const base = await this.prismaService.base.findUniqueOrThrow({
+          await this.prismaService.base.findUniqueOrThrow({
             where: { id: baseId },
-            select: { v2Enabled: true },
+            select: { id: true },
           });
-          await (
-            base.v2Enabled ? this.baseImportComputedService : this.persistedComputedBackfillService
-          ).recomputeForTables(Object.values(tableIdMap));
+          await this.baseImportComputedService.recomputeForTables(Object.values(tableIdMap));
         }
       })
       .catch(async (error: unknown) => {

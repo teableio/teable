@@ -2,11 +2,11 @@ import type { RouteConfig } from '@asteasolutions/zod-to-openapi';
 import { z } from 'zod';
 import { axios } from '../axios';
 import { registerRoute } from '../utils';
-import { usageVoSchema } from './get-space-usage';
+import { planUsageVoSchema } from './get-space-usage';
 
 export const GET_INSTANCE_USAGE = '/instance/usage';
 
-export const instanceUsageVoSchema = usageVoSchema.extend({
+export const instanceUsageVoSchema = planUsageVoSchema.extend({
   seats: z.number().optional(),
   seatLimit: z.number().optional(),
 });

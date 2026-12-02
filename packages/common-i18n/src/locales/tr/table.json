@@ -408,8 +408,8 @@
       "allowNewOptionsWhenEditing": "Düzenlerken yeni seçeneklere izin ver",
       "publicLinks": {
         "label": "Herkese açık bağlantılar",
-        "description": "Bağlantıya sahip olan herkes bu alandaki dosyaları açabilir",
-        "enableDescription": "Bu alandaki her dosya, sonradan eklenenler dahil, oturum açmadan herkesin açabileceği bir bağlantı alır.",
+        "description": "Bağlantıya sahip olan herkes, sonradan eklenenler dahil bu alandaki dosyaları oturum açmadan açabilir",
+        "viewDetails": "Ayrıntıları göster",
         "status": "Herkese açık",
         "copying": "Dosyalar kopyalanıyor",
         "failed": "{{count}} başarısız",
@@ -560,17 +560,6 @@
     }
   },
   "table": {
-    "actorColumns": {
-      "enable": "Kayıt ilişkilendirmesini etkinleştir",
-      "retry": "Kayıt ilişkilendirmesini etkinleştirmeyi yeniden dene",
-      "enabled": "Kayıt ilişkilendirmesi etkin",
-      "pending": "Kayıt ilişkilendirmesi etkinleştiriliyor…",
-      "failed": "Kayıt ilişkilendirmesi etkinleştirilemedi",
-      "confirmTitle": "Kayıt ilişkilendirmesi etkinleştirilsin mi?",
-      "reloadStatus": "İlişkilendirme durumunu yeniden yükle",
-      "requestFailed": "İstek başarısız oldu",
-      "confirmDescription": "Bu tabloya NULL değer alabilen dört aktör sütunu ekler. Mevcut satırlardaki aktör bilinmiyor olarak kalır; yeni yazma işlemleri güvenilir başlatıcıyı kaydeder. Bu sütunlar daha sonra kaldırılamaz."
-    },
     "newTableLabel": "Yeni tablo",
     "rename": "Yeniden adlandır",
     "tableRecordHistory": "Değişiklik geçmişi",

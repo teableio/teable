@@ -85,6 +85,9 @@ export interface RecordUpdateBuilderContext {
   fillLinkTitles?: boolean;
   fillLinkTitleForeignTables?: ReadonlyMap<string, Table>;
   assumeEmptyLinkState?: boolean;
+  restoreLinkCells?: boolean;
+  /** Take ROW SHARE on the source table before reading old host-side link FKs. */
+  lockSourceTable?: boolean;
 }
 
 export type RecordUpdateSeedGroup = {
@@ -183,6 +186,7 @@ export class RecordUpdateBuilder {
         actorEmail: context.actorEmail,
         fillLinkTitles: context.fillLinkTitles,
         fillLinkTitleForeignTables: context.fillLinkTitleForeignTables,
+        restoreLinkCells: context.restoreLinkCells,
       });
 
       yield* mutateSpec.accept(mutateVisitor);
@@ -247,6 +251,7 @@ export class RecordUpdateBuilder {
       recordId,
       mutateSpec,
       assumeEmptyLinkState: context.assumeEmptyLinkState,
+      lockSourceTable: context.lockSourceTable,
     });
     if (linkChangesResult.isErr()) {
       return err(linkChangesResult.error);
@@ -464,6 +469,7 @@ export const collectLinkChanges = async (params: {
   mutateSpec: ICellValueSpec;
   assumeEmptyLinkState?: boolean;
   existingLinkIds?: ReadonlyMap<string, string[]>;
+  lockSourceTable?: boolean;
 }): Promise<Result<CollectLinkChangesResult, DomainError>> => {
   const { db, table, tableName, recordId, mutateSpec, assumeEmptyLinkState } = params;
 
@@ -495,7 +501,13 @@ export const collectLinkChanges = async (params: {
         ? ok<string[], DomainError>([])
         : prefetched !== undefined
           ? ok<string[], DomainError>(prefetched)
-          : await loadExistingLinkRecordIds(db, tableName, recordId, linkField);
+          : await loadExistingLinkRecordIds(
+              db,
+              tableName,
+              recordId,
+              linkField,
+              params.lockSourceTable === true
+            );
       if (existingLinksResult.isErr()) return err(existingLinksResult.error);
       const existingLinks = existingLinksResult.value;
 
@@ -573,7 +585,8 @@ const loadExistingLinkRecordIds = async (
   db: Kysely<DynamicDB>,
   tableName: string,
   recordId: string,
-  field: LinkField
+  field: LinkField,
+  lockSourceTable = false
 ): Promise<Result<string[], DomainError>> => {
   const relationship = field.relationship().toString();
 
@@ -641,6 +654,14 @@ const loadExistingLinkRecordIds = async (
         return ok(rows);
       }
 
+      // An import batch holds this table in EXCLUSIVE mode before writing the
+      // source row. ROW SHARE waits for that batch but stays compatible with
+      // ordinary concurrent updates, so the old FK is read after the import
+      // commit instead of from the pre-import snapshot. Analyzers call the
+      // builder outside a transaction, so only the write path opts in.
+      if (lockSourceTable) {
+        await sql`LOCK TABLE ${sql.table(tableName)} IN ROW SHARE MODE`.execute(db);
+      }
       const rows = await db
         .selectFrom(tableName)
         .select(sql.ref(foreignKeyResult.value).as('record_id'))

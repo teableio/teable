@@ -277,6 +277,9 @@ export interface UpdateManyStreamOptions {
    */
   skipComputedUpdates?: boolean;
 
+  /** Restore complete link cells under a write scope bounded by their tables, regardless of fan-out. */
+  restoreLinkCells?: boolean;
+
   /**
    * When true, generate SQL to fill missing link titles by JOINing
    * the foreign table's primary field.

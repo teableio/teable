@@ -413,8 +413,8 @@
       "allowNewOptionsWhenEditing": "Permitir nuevas opciones al editar",
       "publicLinks": {
         "label": "Enlaces públicos",
-        "description": "Cualquiera con el enlace puede abrir los archivos de este campo",
-        "enableDescription": "Cada archivo de este campo, incluidos los que se añadan después, tendrá un enlace que cualquiera puede abrir sin iniciar sesión.",
+        "description": "Cualquiera con el enlace puede abrir sin iniciar sesión los archivos de este campo, incluidos los que se añadan después",
+        "viewDetails": "Ver detalles",
         "status": "Público",
         "copying": "Copiando archivos",
         "failed": "{{count}} con error",
@@ -566,17 +566,6 @@
     }
   },
   "table": {
-    "actorColumns": {
-      "enable": "Activar la atribución de registros",
-      "retry": "Reintentar la activación de la atribución de registros",
-      "enabled": "Atribución de registros activada",
-      "pending": "Activando la atribución de registros…",
-      "failed": "No se pudo activar la atribución de registros",
-      "confirmTitle": "¿Activar la atribución de registros?",
-      "reloadStatus": "Recargar el estado de atribución",
-      "requestFailed": "La solicitud ha fallado",
-      "confirmDescription": "Añade a esta tabla cuatro columnas de actor que admiten valores nulos. El actor de las filas existentes seguirá siendo desconocido; las nuevas escrituras registrarán al iniciador de confianza. Estas columnas no se podrán eliminar más adelante."
-    },
     "newTableLabel": "Nueva tabla",
     "rename": "Renombrar",
     "tableRecordHistory": "Historial de cambios",

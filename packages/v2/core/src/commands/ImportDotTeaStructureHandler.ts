@@ -288,6 +288,27 @@ export class ImportDotTeaStructureHandler implements ICommandHandler<
         }),
       };
 
+      // Both ends are built separately during import. Give each reciprocal pair one
+      // destination junction before the field builders infer per-field storage.
+      const manyMany = new Map<string, { tableId: string; options: Record<string, unknown> }>();
+      for (const table of remapped.tables) {
+        for (const field of table.fields) {
+          const options = field.options;
+          if (table.id && field.id && field.type === 'link' && options?.relationship === 'manyMany' && !options.isOneWay) {
+            manyMany.set(field.id, { tableId: table.id, options });
+          }
+        }
+      }
+      for (const [id, { tableId, options }] of manyMany) {
+        const otherId = options.symmetricFieldId;
+        if (typeof otherId !== 'string' || id >= otherId) continue;
+        const other = manyMany.get(otherId);
+        if (other?.options.symmetricFieldId !== id || other.tableId !== options.foreignTableId || other.options.foreignTableId !== tableId) continue;
+        const junction = `${command.baseId.toString()}.junction_${id}_${otherId}`;
+        Object.assign(options, { fkHostTableName: junction, selfKeyName: `__fk_${otherId}`, foreignKeyName: `__fk_${id}` });
+        Object.assign(other.options, { fkHostTableName: junction, selfKeyName: `__fk_${id}`, foreignKeyName: `__fk_${otherId}` });
+      }
+
       // Build tables directly using TableInputParser (no CreateTableCommand dependency)
       const totalTables = remapped.tables.length;
       const buildResults = yield* sequence(

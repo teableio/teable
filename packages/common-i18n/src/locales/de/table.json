@@ -408,8 +408,8 @@
       "allowNewOptionsWhenEditing": "Neue Optionen bei der Bearbeitung zulassen",
       "publicLinks": {
         "label": "Öffentliche Links",
-        "description": "Jeder mit dem Link kann Dateien in diesem Feld öffnen",
-        "enableDescription": "Jede Datei in diesem Feld, auch später hinzugefügte, erhält einen Link, den jeder ohne Anmeldung öffnen kann.",
+        "description": "Jeder mit dem Link kann Dateien in diesem Feld ohne Anmeldung öffnen, auch später hinzugefügte",
+        "viewDetails": "Details anzeigen",
         "status": "Öffentlich",
         "copying": "Dateien werden kopiert",
         "failed": "{{count}} fehlgeschlagen",
@@ -560,17 +560,6 @@
     }
   },
   "table": {
-    "actorColumns": {
-      "enable": "Datensatzzuordnung aktivieren",
-      "retry": "Aktivierung der Datensatzzuordnung erneut versuchen",
-      "enabled": "Datensatzzuordnung aktiviert",
-      "pending": "Datensatzzuordnung wird aktiviert…",
-      "failed": "Aktivierung der Datensatzzuordnung fehlgeschlagen",
-      "confirmTitle": "Datensatzzuordnung aktivieren?",
-      "reloadStatus": "Zuordnungsstatus neu laden",
-      "requestFailed": "Anfrage fehlgeschlagen",
-      "confirmDescription": "Fügt dieser Tabelle vier Akteurspalten hinzu, die Nullwerte zulassen. Bei bestehenden Zeilen bleibt der Akteur unbekannt. Neue Schreibvorgänge erfassen den vertrauenswürdigen Initiator. Die Spalten können später nicht entfernt werden."
-    },
     "newTableLabel": "Neue Tabelle",
     "rename": "Umbenennen",
     "tableRecordHistory": "Änderungsverlauf",

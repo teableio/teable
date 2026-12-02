@@ -18,7 +18,6 @@ const tableScopedDataPlaneFiles = [
   'src/features/calculation/field-calculation.service.ts',
   'src/features/calculation/link.service.ts',
   'src/features/calculation/system-field.service.ts',
-  'src/features/database-view/database-view.service.ts',
   'src/features/field/field-calculate/field-converting.service.ts',
   'src/features/field/field-calculate/field-converting-link.service.ts',
   'src/features/field/field-calculate/field-supplement.service.ts',

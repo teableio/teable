@@ -709,6 +709,10 @@ describe('PermissionService', () => {
       await expect(service.getBaseSharePermissions('shrxxx', 'wflOut')).rejects.toThrow(
         'Resource wflOut is not accessible via share shrxxx'
       );
+      // The ids are for the log; what a visitor is shown is the localized message.
+      await expect(service.getBaseSharePermissions('shrxxx', 'wflOut')).rejects.toMatchObject({
+        data: { localization: { i18nKey: 'httpErrors.permission.notAllowedOperation' } },
+      });
     });
   });
 

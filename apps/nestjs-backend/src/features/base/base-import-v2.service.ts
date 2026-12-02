@@ -1967,6 +1967,7 @@ export class BaseImportV2Service {
       const result = await unitOfWork.withTransaction(context, async (transactionContext) =>
         tableRecordRepository.updateManyStream(transactionContext, config.table, [batchResult], {
           skipComputedUpdates: true,
+          restoreLinkCells: true,
           fillLinkTitles: true,
         })
       );

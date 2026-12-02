@@ -27,6 +27,7 @@ import { LinkListType } from './interface';
 import type { ILinkListRef } from './LinkList';
 import { LinkList } from './LinkList';
 import { buildLinkRecordQueryBase } from './LinkRecordQuery';
+import { LinkViewUnavailable } from './LinkViewUnavailable';
 
 export interface ILinkEditorMainProps {
   fieldId: string;
@@ -320,7 +321,11 @@ const LinkEditorMainBase: ForwardRefRenderFunction<ILinkEditorMainRef, ILinkEdit
   }, [cellValue]);
 
   return (
-    <LinkViewProvider linkBaseId={foreignBaseId ?? baseId} linkFieldId={props.fieldId}>
+    <LinkViewProvider
+      linkBaseId={foreignBaseId ?? baseId}
+      linkFieldId={props.fieldId}
+      errorFallback={(error) => <LinkViewUnavailable error={error} />}
+    >
       <LinkFilterProvider
         filterLinkCellCandidate={props.recordId ? [props.fieldId, props.recordId] : props.fieldId}
         selectedRecordIds={props.recordId ? undefined : selectedRecordIds}

@@ -816,9 +816,12 @@ export class PermissionService {
       this.logger.warn(
         `[BaseShare] Resource ${resourceId} is not accessible via share ${shareId}, baseId: ${baseId}, nodeId: ${nodeId}`
       );
+      // The message carries ids for the log; a visitor reads the localized one, as for the
+      // permission refusal below.
       throw new CustomHttpException(
         `Resource ${resourceId} is not accessible via share ${shareId}`,
-        HttpErrorCode.RESTRICTED_RESOURCE
+        HttpErrorCode.RESTRICTED_RESOURCE,
+        { localization: { i18nKey: notAllowedOperationI18nKey } }
       );
     }
 

@@ -2,8 +2,8 @@ import type { RouteConfig } from '@asteasolutions/zod-to-openapi';
 import { axios } from '../axios';
 import { registerRoute, urlBuilder } from '../utils';
 import { z } from '../zod';
-import type { IUsageVo } from './get-space-usage';
-import { usageVoSchema } from './get-space-usage';
+import type { IUsageQuery, IUsageVo } from './get-space-usage';
+import { usageQuerySchema, usageVoSchema } from './get-space-usage';
 
 export const GET_BASE_USAGE = '/base/{baseId}/usage';
 
@@ -16,6 +16,7 @@ export const GetBaseUsageRoute: RouteConfig = registerRoute({
     params: z.object({
       baseId: z.string(),
     }),
+    query: usageQuerySchema,
   },
   responses: {
     200: {
@@ -30,6 +31,6 @@ export const GetBaseUsageRoute: RouteConfig = registerRoute({
   tags: ['usage'],
 });
 
-export const getBaseUsage = async (baseId: string) => {
-  return axios.get<IUsageVo>(urlBuilder(GET_BASE_USAGE, { baseId }));
+export const getBaseUsage = async (baseId: string, query?: IUsageQuery) => {
+  return axios.get<IUsageVo>(urlBuilder(GET_BASE_USAGE, { baseId }), { params: query });
 };
