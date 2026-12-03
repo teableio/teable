@@ -64,7 +64,12 @@ export interface ICacheStore {
   // Coalescing, per `${scope}:${key}`: when the open window closes (epoch ms), and the items
   // buffered behind it.
   [key: `coalesce:window:${string}`]: number;
-  [key: `coalesce:pending:${string}`]: unknown[];
+  // A bare list is a buffer written before batches had ids.
+  [key: `coalesce:pending:${string}`]:
+    | { flushId: string; items: unknown[]; sending?: boolean; next?: unknown[] }
+    | unknown[];
+  // Flush ids whose send was claimed
+  [key: `coalesce:sent:${string}`]: boolean;
   [key: `waitlist:invite-code:${string}`]: number;
   [key: `send-mail-rate-limit:${string}`]: boolean;
   [key: `oauth:token-rate:${string}:${string}`]: number;

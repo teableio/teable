@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Injectable } from '@nestjs/common';
 import type { Queue } from 'bullmq';
@@ -26,8 +27,23 @@ export interface ICoalesceFlushJob {
   key: string;
 }
 
-/** Sends the items buffered behind one key's window, as one. Throwing keeps them for a retry. */
-export type ICoalesceFlush<T> = (key: string, items: T[]) => Promise<void>;
+/**
+ * Sends the items buffered behind one key's window, as one. Throwing keeps them for a retry, so
+ * it must mean nothing was sent. `flushId` is the same on every attempt at the same items, so a
+ * scope can make a repeat (after a crash or a stalled job) harmless.
+ */
+export type ICoalesceFlush<T> = (key: string, items: T[], flushId: string) => Promise<void>;
+
+/**
+ * A key's buffer. Once a flush starts sending it, it is `sending` and takes no more items:
+ * those that come before it is cleared wait in `next`, as the batch after it.
+ */
+export interface ICoalesceBatch {
+  flushId: string;
+  items: unknown[];
+  sending?: boolean;
+  next?: unknown[];
+}
 
 /** Folds a key's buffer as items join it, so a long batch is stored at the size it is sent. */
 export type ICoalesceReduce<T> = (items: T[]) => T[];
@@ -43,10 +59,15 @@ const FLUSH_GRACE_MS = ms('10m');
 // Per scope and key: when its window closes, and the items buffered behind it
 const windowKey = (id: string) => `coalesce:window:${id}` as const;
 const pendingKey = (id: string) => `coalesce:pending:${id}` as const;
+const sentKey = (flushId: string) => `coalesce:sent:${flushId}` as const;
 
 // The entry outlives the time it closes at: past it, the window is shut
 const openUntil = (closesAt: number | undefined, now: number) =>
   closesAt && closesAt > now ? closesAt : undefined;
+
+// A buffer stored as a bare list predates batch ids: it gets one, kept once it is written back
+const toBatch = (stored: ICoalesceBatch | unknown[] | undefined): ICoalesceBatch | undefined =>
+  Array.isArray(stored) ? { flushId: randomUUID(), items: stored } : stored;
 
 /**
  * Coalesces what arrives for one key: an item with no open window goes out at once and opens
@@ -82,10 +103,11 @@ export class CoalesceService {
     const id = `${scope}:${key}`;
     return this.withLock(id, async () => {
       const now = Date.now();
-      const [stored, pending] = (await this.cacheService.getMany([
+      const [stored, buffered] = (await this.cacheService.getMany([
         windowKey(id),
         pendingKey(id),
-      ])) as [number | undefined, unknown[] | undefined];
+      ])) as [number | undefined, ICoalesceBatch | unknown[] | undefined];
+      const pending = toBatch(buffered);
       const closesAt = openUntil(stored, now);
       if (!closesAt && !pending) {
         await this.setWindow(id, now + policy.windowMs, now);
@@ -102,13 +124,21 @@ export class CoalesceService {
       if (book) {
         await this.bookFlush({ scope, key }, nextClosesAt - now);
       }
-      const items = [...(pending ?? []), item];
       const reduce = this.reducers.get(scope);
-      await this.cacheService.setDetail(
-        pendingKey(id),
-        reduce ? reduce(items) : items,
-        (nextClosesAt - now + PENDING_GRACE_MS) / 1000
-      );
+      const ttl = (nextClosesAt - now + PENDING_GRACE_MS) / 1000;
+      let batch: ICoalesceBatch;
+      if (pending?.sending) {
+        // Its flush stopped part way and may have sent it: the item waits apart from it
+        const next = [...(pending.next ?? []), item];
+        batch = { ...pending, next: reduce ? reduce(next) : next };
+      } else {
+        const items = [...(pending?.items ?? []), item];
+        batch = {
+          flushId: pending?.flushId ?? randomUUID(),
+          items: reduce ? reduce(items) : items,
+        };
+      }
+      await this.cacheService.setDetail(pendingKey(id), batch, ttl);
       // The entry also marks the batch's flush as booked, closed or not
       if (book || (nextClosesAt !== closesAt && nextClosesAt > now)) {
         await this.setWindow(id, nextClosesAt, now);
@@ -128,27 +158,97 @@ export class CoalesceService {
     }
     const id = `${scope}:${key}`;
     await this.withLock(id, async () => {
+      let batch = toBatch(
+        (await this.cacheService.get(pendingKey(id))) as ICoalesceBatch | unknown[] | undefined
+      );
+      // A flush that stopped part way (a crash, a stalled job) may have sent it: it goes again
+      // under the same id, whatever the window, before the items that came after it.
+      if (batch?.sending) {
+        batch = await this.sendBatch(scope, key, flush, batch, lastAttempt);
+      }
       const now = Date.now();
       const closesAt = openUntil(await this.cacheService.get(windowKey(id)), now);
       if (closesAt) {
         await this.bookFlush({ scope, key }, closesAt - now);
         return;
       }
-      const items = await this.cacheService.get(pendingKey(id));
-      if (!items?.length) {
+      if (!batch?.items.length) {
         return;
       }
-      // Cleared only once sent, so a failed flush is retried rather than lost.
-      try {
-        await flush(key, items);
-      } catch (error) {
-        if (lastAttempt) {
-          await this.cacheService.del(windowKey(id));
-        }
-        throw error;
-      }
-      await this.cacheService.del(pendingKey(id));
+      await this.sendBatch(scope, key, flush, batch, lastAttempt);
     });
+  }
+
+  /**
+   * For a scope whose send cannot be repeated harmlessly: true the first time a flush id is
+   * claimed, false on every attempt after, so the batch goes out at most once.
+   */
+  async claimFlush(flushId: string): Promise<boolean> {
+    return this.cacheService.setnx(sentKey(flushId), true, PENDING_GRACE_MS / 1000);
+  }
+
+  /** Undoes claimFlush for a send known not to have gone out, so its retry sends it. */
+  async releaseFlush(flushId: string): Promise<void> {
+    await this.cacheService.del(sentKey(flushId));
+  }
+
+  /**
+   * Marks the batch as sending before the scope's flush sees it, so items that come before it
+   * is cleared form the next batch rather than join one that may be out already. Returns that
+   * next batch, if any.
+   */
+  private async sendBatch(
+    scope: string,
+    key: string,
+    flush: ICoalesceFlush<unknown>,
+    batch: ICoalesceBatch,
+    lastAttempt: boolean
+  ): Promise<ICoalesceBatch | undefined> {
+    const id = `${scope}:${key}`;
+    const resent = batch.sending;
+    if (!resent) {
+      await this.cacheService.setDetail(
+        pendingKey(id),
+        { ...batch, sending: true },
+        PENDING_GRACE_MS / 1000
+      );
+    }
+    try {
+      await flush(key, batch.items, batch.flushId);
+    } catch (error) {
+      // Read again: the lock may have run out while the flush waited
+      const current = toBatch(
+        (await this.cacheService.get(pendingKey(id))) as ICoalesceBatch | unknown[] | undefined
+      );
+      // Thrown means not sent, so items that came meanwhile join it again. Not for a batch an
+      // earlier attempt may have sent: its id would hide them.
+      if (!resent && current?.flushId === batch.flushId) {
+        const items = [...current.items, ...(current.next ?? [])];
+        const reduce = this.reducers.get(scope);
+        await this.cacheService.setDetail(
+          pendingKey(id),
+          { flushId: batch.flushId, items: reduce ? reduce(items) : items },
+          PENDING_GRACE_MS / 1000
+        );
+      }
+      if (lastAttempt) {
+        await this.cacheService.del(windowKey(id));
+      }
+      throw error;
+    }
+    const current = toBatch(
+      (await this.cacheService.get(pendingKey(id))) as ICoalesceBatch | unknown[] | undefined
+    );
+    if (current?.flushId !== batch.flushId) {
+      return current;
+    }
+    if (!current.next?.length) {
+      await this.cacheService.del(pendingKey(id));
+      return undefined;
+    }
+    const next = { flushId: randomUUID(), items: current.next };
+    await this.cacheService.setDetail(pendingKey(id), next, PENDING_GRACE_MS / 1000);
+    return next;
   }
 
   private async setWindow(id: string, closesAt: number, now: number) {

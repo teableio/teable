@@ -1,0 +1,18 @@
+apps/nestjs-backend/src/cache in teableio/teable
+
+What must hold:
+
+1. Each buffered item reaches the recipient at most once: as a notification row and its push, or as an email.
+   This holds when a flush is retried, when two pods run the same flush, and when the process crashes after
+   the send but before the buffer is cleared.
+
+What we assume:
+
+2. A pod may crash or be killed at any point, including between two cache writes and between sending a mail or
+   writing a notification and clearing the buffer.
+3. BullMQ delivers a delayed job at least once, after its delay, and retries it up to its configured attempts.
+   A job can still be run twice, for example when it stalls and is picked up again.
+4. The SMTP server may accept a mail and still report an error or time out, so a resend can reach the
+   recipient twice.
+5. PostgreSQL rejects a second notification row with the same id, and a skip-duplicates insert reports how
+   many rows it actually wrote.
