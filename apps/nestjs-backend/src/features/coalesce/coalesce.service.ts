@@ -170,9 +170,14 @@ export class CoalesceService {
   private async withLock<T>(id: string, task: () => Promise<T>): Promise<T> {
     let result!: T;
     while (
-      !(await this.distributedLockService.runExclusive(`coalesce:${id}`, 30, async () => {
-        result = await task();
-      }))
+      !(await this.distributedLockService.runExclusive(
+        `coalesce:${id}`,
+        30,
+        async () => {
+          result = await task();
+        },
+        { strict: true }
+      ))
     ) {
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
