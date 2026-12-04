@@ -216,6 +216,9 @@ export const createV2OrpcRouter = (options: IV2OrpcRouterOptions = {}): V2OrpcRo
       tags: readonly string[];
       details?: Record<string, unknown>;
       localization?: IDomainErrorLocalization;
+      /** Non-enumerable creation-site diagnostics kept by mapDomainErrorToHttpError. */
+      stack?: string;
+      cause?: unknown;
     }
   ): never => {
     let code = orpcCode;
@@ -224,9 +227,10 @@ export const createV2OrpcRouter = (options: IV2OrpcRouterOptions = {}): V2OrpcRo
     else if (errorBody.tags.includes('unauthorized')) code = 'UNAUTHORIZED';
     else if (errorBody.tags.includes('forbidden')) code = 'FORBIDDEN';
     else if (errorBody.tags.includes('not-found')) code = 'NOT_FOUND';
-    throw new ORPCError(code, {
+    const error = new ORPCError(code, {
       status: code === 'PAYMENT_REQUIRED' ? 402 : undefined,
       message: errorBody.message,
+      cause: errorBody.cause,
       data: {
         domainCode: errorBody.code,
         domainTags: errorBody.tags,
@@ -234,6 +238,9 @@ export const createV2OrpcRouter = (options: IV2OrpcRouterOptions = {}): V2OrpcRo
         localization: errorBody.localization,
       },
     });
+    // Report the domain failure site rather than this adapter frame; neither reaches the body.
+    if (errorBody.stack) error.stack = errorBody.stack;
+    throw error;
   };
 
   const throwMappedDomainError = (
@@ -292,7 +299,7 @@ export const createV2OrpcRouter = (options: IV2OrpcRouterOptions = {}): V2OrpcRo
     if (result.status === 404) return throwDomainError('NOT_FOUND', result.body.error);
     // A read that outran its budget is a dependency timeout, not an internal failure.
     if (result.status === 504) return throwDomainError('GATEWAY_TIMEOUT', result.body.error);
-    return throwDomainError('INTERNAL_SERVER_ERROR', result.body.error);
+    return throwMappedDomainError(result.status, result.body.error);
   };
 
   const runViewCommandRoute = async <TInput, TBody>(
@@ -358,7 +365,7 @@ export const createV2OrpcRouter = (options: IV2OrpcRouterOptions = {}): V2OrpcRo
       return throwDomainError('BAD_REQUEST', result.body.error);
     }
 
-    return throwDomainError('INTERNAL_SERVER_ERROR', result.body.error);
+    return throwMappedDomainError(result.status, result.body.error);
   });
 
   const tablesCreateTables = os.tables.createTables.handler(async ({ input }) => {
@@ -375,7 +382,7 @@ export const createV2OrpcRouter = (options: IV2OrpcRouterOptions = {}): V2OrpcRo
       return throwDomainError('BAD_REQUEST', result.body.error);
     }
 
-    return throwDomainError('INTERNAL_SERVER_ERROR', result.body.error);
+    return throwMappedDomainError(result.status, result.body.error);
   });
 
   const tablesCreateField = os.tables.createField.handler(async ({ input }) => {
@@ -396,7 +403,7 @@ export const createV2OrpcRouter = (options: IV2OrpcRouterOptions = {}): V2OrpcRo
       return throwDomainError('NOT_FOUND', result.body.error);
     }
 
-    return throwDomainError('INTERNAL_SERVER_ERROR', result.body.error);
+    return throwMappedDomainError(result.status, result.body.error);
   });
 
   const tablesCreateView = os.tables.createView.handler(async ({ input }) => {
@@ -417,7 +424,7 @@ export const createV2OrpcRouter = (options: IV2OrpcRouterOptions = {}): V2OrpcRo
       return throwDomainError('NOT_FOUND', result.body.error);
     }
 
-    return throwDomainError('INTERNAL_SERVER_ERROR', result.body.error);
+    return throwMappedDomainError(result.status, result.body.error);
   });
 
   const tablesDuplicateTable = os.tables.duplicateTable.handler(async ({ input }) => {
@@ -438,7 +445,7 @@ export const createV2OrpcRouter = (options: IV2OrpcRouterOptions = {}): V2OrpcRo
       return throwDomainError('NOT_FOUND', result.body.error);
     }
 
-    return throwDomainError('INTERNAL_SERVER_ERROR', result.body.error);
+    return throwMappedDomainError(result.status, result.body.error);
   });
 
   const tablesUpdateField = os.tables.updateField.handler(async ({ input }) => {
@@ -459,7 +466,7 @@ export const createV2OrpcRouter = (options: IV2OrpcRouterOptions = {}): V2OrpcRo
       return throwDomainError('NOT_FOUND', result.body.error);
     }
 
-    return throwDomainError('INTERNAL_SERVER_ERROR', result.body.error);
+    return throwMappedDomainError(result.status, result.body.error);
   });
 
   const tablesCreateRecord = os.tables.createRecord.handler(async ({ input }) => {
@@ -496,7 +503,7 @@ export const createV2OrpcRouter = (options: IV2OrpcRouterOptions = {}): V2OrpcRo
       return throwDomainError('NOT_FOUND', result.body.error);
     }
 
-    return throwDomainError('INTERNAL_SERVER_ERROR', result.body.error);
+    return throwMappedDomainError(result.status, result.body.error);
   });
 
   const tablesCreateRecords = os.tables.createRecords.handler(async ({ input }) => {
@@ -508,19 +515,7 @@ export const createV2OrpcRouter = (options: IV2OrpcRouterOptions = {}): V2OrpcRo
     const result = await executeCreateRecordsEndpoint(executionContext, input, commandBus);
 
     if (result.status === 201) return result.body;
-
-    if (result.status === 400) {
-      return throwDomainError('BAD_REQUEST', result.body.error);
-    }
-    if (result.status === 403) {
-      return throwDomainError('FORBIDDEN', result.body.error);
-    }
-
-    if (result.status === 404) {
-      return throwDomainError('NOT_FOUND', result.body.error);
-    }
-
-    return throwDomainError('INTERNAL_SERVER_ERROR', result.body.error);
+    return throwMappedDomainError(result.status, result.body.error);
   });
 
   const tablesUpdateRecord = os.tables.updateRecord.handler(async ({ input }) => {
@@ -544,7 +539,7 @@ export const createV2OrpcRouter = (options: IV2OrpcRouterOptions = {}): V2OrpcRo
       return throwDomainError('NOT_FOUND', result.body.error);
     }
 
-    return throwDomainError('INTERNAL_SERVER_ERROR', result.body.error);
+    return throwMappedDomainError(result.status, result.body.error);
   });
 
   const tablesUpdateRecords = os.tables.updateRecords.handler(async ({ input }) => {
@@ -568,7 +563,7 @@ export const createV2OrpcRouter = (options: IV2OrpcRouterOptions = {}): V2OrpcRo
       return throwDomainError('NOT_FOUND', result.body.error);
     }
 
-    return throwDomainError('INTERNAL_SERVER_ERROR', result.body.error);
+    return throwMappedDomainError(result.status, result.body.error);
   });
 
   const tablesReorderRecords = os.tables.reorderRecords.handler(async ({ input }) => {
@@ -589,7 +584,7 @@ export const createV2OrpcRouter = (options: IV2OrpcRouterOptions = {}): V2OrpcRo
       return throwDomainError('NOT_FOUND', result.body.error);
     }
 
-    return throwDomainError('INTERNAL_SERVER_ERROR', result.body.error);
+    return throwMappedDomainError(result.status, result.body.error);
   });
 
   const tablesDuplicateRecord = os.tables.duplicateRecord.handler(async ({ input }) => {
@@ -610,7 +605,7 @@ export const createV2OrpcRouter = (options: IV2OrpcRouterOptions = {}): V2OrpcRo
       return throwDomainError('NOT_FOUND', result.body.error);
     }
 
-    return throwDomainError('INTERNAL_SERVER_ERROR', result.body.error);
+    return throwMappedDomainError(result.status, result.body.error);
   });
 
   const tablesDuplicateField = os.tables.duplicateField.handler(async ({ input }) => {
@@ -631,7 +626,7 @@ export const createV2OrpcRouter = (options: IV2OrpcRouterOptions = {}): V2OrpcRo
       return throwDomainError('NOT_FOUND', result.body.error);
     }
 
-    return throwDomainError('INTERNAL_SERVER_ERROR', result.body.error);
+    return throwMappedDomainError(result.status, result.body.error);
   });
 
   const tablesPaste = os.tables.paste.handler(async ({ input }) => {
@@ -655,7 +650,7 @@ export const createV2OrpcRouter = (options: IV2OrpcRouterOptions = {}): V2OrpcRo
       return throwDomainError('NOT_FOUND', result.body.error);
     }
 
-    return throwDomainError('INTERNAL_SERVER_ERROR', result.body.error);
+    return throwMappedDomainError(result.status, result.body.error);
   });
 
   const tablesClear = os.tables.clear.handler(async ({ input }) => {
@@ -676,7 +671,7 @@ export const createV2OrpcRouter = (options: IV2OrpcRouterOptions = {}): V2OrpcRo
       return throwDomainError('NOT_FOUND', result.body.error);
     }
 
-    return throwDomainError('INTERNAL_SERVER_ERROR', result.body.error);
+    return throwMappedDomainError(result.status, result.body.error);
   });
 
   const tablesDeleteByRange = os.tables.deleteByRange.handler(async ({ input }) => {
@@ -697,7 +692,7 @@ export const createV2OrpcRouter = (options: IV2OrpcRouterOptions = {}): V2OrpcRo
       return throwDomainError('NOT_FOUND', result.body.error);
     }
 
-    return throwDomainError('INTERNAL_SERVER_ERROR', result.body.error);
+    return throwMappedDomainError(result.status, result.body.error);
   });
 
   const tablesDeleteRecords = os.tables.deleteRecords.handler(async ({ input }) => {
@@ -718,7 +713,7 @@ export const createV2OrpcRouter = (options: IV2OrpcRouterOptions = {}): V2OrpcRo
       return throwDomainError('NOT_FOUND', result.body.error);
     }
 
-    return throwDomainError('INTERNAL_SERVER_ERROR', result.body.error);
+    return throwMappedDomainError(result.status, result.body.error);
   });
 
   const tablesDeleteField = os.tables.deleteField.handler(async ({ input }) => {
@@ -743,7 +738,7 @@ export const createV2OrpcRouter = (options: IV2OrpcRouterOptions = {}): V2OrpcRo
       return throwDomainError('FORBIDDEN', result.body.error);
     }
 
-    return throwDomainError('INTERNAL_SERVER_ERROR', result.body.error);
+    return throwMappedDomainError(result.status, result.body.error);
   });
 
   const tablesGetById = os.tables.getById.handler(async ({ input }) => {
@@ -777,7 +772,7 @@ export const createV2OrpcRouter = (options: IV2OrpcRouterOptions = {}): V2OrpcRo
       return throwDomainError('NOT_FOUND', result.body.error);
     }
 
-    return throwDomainError('INTERNAL_SERVER_ERROR', result.body.error);
+    return throwMappedDomainError(result.status, result.body.error);
   });
 
   const tablesGetComputeActivity = os.tables.getComputeActivity.handler(async ({ input }) => {
@@ -798,7 +793,7 @@ export const createV2OrpcRouter = (options: IV2OrpcRouterOptions = {}): V2OrpcRo
       return throwDomainError('NOT_FOUND', result.body.error);
     }
 
-    return throwDomainError('INTERNAL_SERVER_ERROR', result.body.error);
+    return throwMappedDomainError(result.status, result.body.error);
   });
 
   const tablesGetRecord = os.tables.getRecord.handler(async ({ input }) => {
@@ -821,7 +816,7 @@ export const createV2OrpcRouter = (options: IV2OrpcRouterOptions = {}): V2OrpcRo
       return throwDomainError('NOT_FOUND', result.body.error);
     }
 
-    return throwDomainError('INTERNAL_SERVER_ERROR', result.body.error);
+    return throwMappedDomainError(result.status, result.body.error);
   });
 
   const tablesGetView = os.tables.getView.handler(async ({ input }) => {
@@ -842,7 +837,7 @@ export const createV2OrpcRouter = (options: IV2OrpcRouterOptions = {}): V2OrpcRo
       return throwDomainError('NOT_FOUND', result.body.error);
     }
 
-    return throwDomainError('INTERNAL_SERVER_ERROR', result.body.error);
+    return throwMappedDomainError(result.status, result.body.error);
   });
 
   const tablesDelete = os.tables.delete.handler(async ({ input }) => {
@@ -876,7 +871,7 @@ export const createV2OrpcRouter = (options: IV2OrpcRouterOptions = {}): V2OrpcRo
       return throwDomainError('NOT_FOUND', result.body.error);
     }
 
-    return throwDomainError('INTERNAL_SERVER_ERROR', result.body.error);
+    return throwMappedDomainError(result.status, result.body.error);
   });
 
   const tablesList = os.tables.list.handler(async ({ input }) => {
@@ -893,7 +888,7 @@ export const createV2OrpcRouter = (options: IV2OrpcRouterOptions = {}): V2OrpcRo
       return throwDomainError('BAD_REQUEST', result.body.error);
     }
 
-    return throwDomainError('INTERNAL_SERVER_ERROR', result.body.error);
+    return throwMappedDomainError(result.status, result.body.error);
   });
 
   const tablesListViews = os.tables.listViews.handler(async ({ input }) => {
@@ -914,7 +909,7 @@ export const createV2OrpcRouter = (options: IV2OrpcRouterOptions = {}): V2OrpcRo
       return throwDomainError('NOT_FOUND', result.body.error);
     }
 
-    return throwDomainError('INTERNAL_SERVER_ERROR', result.body.error);
+    return throwMappedDomainError(result.status, result.body.error);
   });
 
   const tablesListRecords = os.tables.listRecords.handler(async ({ input }) => {
@@ -948,7 +943,7 @@ export const createV2OrpcRouter = (options: IV2OrpcRouterOptions = {}): V2OrpcRo
       return throwDomainError('GATEWAY_TIMEOUT', result.body.error);
     }
 
-    return throwDomainError('INTERNAL_SERVER_ERROR', result.body.error);
+    return throwMappedDomainError(result.status, result.body.error);
   });
 
   const tablesRename = os.tables.rename.handler(async ({ input }) => {
@@ -969,7 +964,7 @@ export const createV2OrpcRouter = (options: IV2OrpcRouterOptions = {}): V2OrpcRo
       return throwDomainError('NOT_FOUND', result.body.error);
     }
 
-    return throwDomainError('INTERNAL_SERVER_ERROR', result.body.error);
+    return throwMappedDomainError(result.status, result.body.error);
   });
 
   const tablesUpdateProperties = os.tables.updateProperties.handler(async ({ input }) => {
@@ -984,7 +979,7 @@ export const createV2OrpcRouter = (options: IV2OrpcRouterOptions = {}): V2OrpcRo
     if (result.status === 400) return throwDomainError('BAD_REQUEST', result.body.error);
     if (result.status === 403) return throwDomainError('FORBIDDEN', result.body.error);
     if (result.status === 404) return throwDomainError('NOT_FOUND', result.body.error);
-    return throwDomainError('INTERNAL_SERVER_ERROR', result.body.error);
+    return throwMappedDomainError(result.status, result.body.error);
   });
 
   const tablesImportCsv = os.tables.importCsv.handler(async ({ input }) => {
@@ -1011,7 +1006,7 @@ export const createV2OrpcRouter = (options: IV2OrpcRouterOptions = {}): V2OrpcRo
       return throwDomainError('GATEWAY_TIMEOUT', result.body.error);
     }
 
-    return throwDomainError('INTERNAL_SERVER_ERROR', result.body.error);
+    return throwMappedDomainError(result.status, result.body.error);
   });
 
   const tablesImportRecords = os.tables.importRecords.handler(async ({ input }) => {
@@ -1038,7 +1033,7 @@ export const createV2OrpcRouter = (options: IV2OrpcRouterOptions = {}): V2OrpcRo
       return throwDomainError('GATEWAY_TIMEOUT', result.body.error);
     }
 
-    return throwDomainError('INTERNAL_SERVER_ERROR', result.body.error);
+    return throwMappedDomainError(result.status, result.body.error);
   });
 
   const tablesExplainCreateRecord = os.tables.explainCreateRecord.handler(async ({ input }) => {
@@ -1065,7 +1060,7 @@ export const createV2OrpcRouter = (options: IV2OrpcRouterOptions = {}): V2OrpcRo
       return throwDomainError('NOT_FOUND', result.body.error);
     }
 
-    return throwDomainError('INTERNAL_SERVER_ERROR', result.body.error);
+    return throwMappedDomainError(result.status, result.body.error);
   });
 
   const tablesExplainCreateField = os.tables.explainCreateField.handler(async ({ input }) => {
@@ -1088,7 +1083,7 @@ export const createV2OrpcRouter = (options: IV2OrpcRouterOptions = {}): V2OrpcRo
       return throwDomainError('NOT_FOUND', result.body.error);
     }
 
-    return throwDomainError('INTERNAL_SERVER_ERROR', result.body.error);
+    return throwMappedDomainError(result.status, result.body.error);
   });
 
   const tablesExplainUpdateField = os.tables.explainUpdateField.handler(async ({ input }) => {
@@ -1111,7 +1106,7 @@ export const createV2OrpcRouter = (options: IV2OrpcRouterOptions = {}): V2OrpcRo
       return throwDomainError('NOT_FOUND', result.body.error);
     }
 
-    return throwDomainError('INTERNAL_SERVER_ERROR', result.body.error);
+    return throwMappedDomainError(result.status, result.body.error);
   });
 
   const tablesExplainDeleteField = os.tables.explainDeleteField.handler(async ({ input }) => {
@@ -1134,7 +1129,7 @@ export const createV2OrpcRouter = (options: IV2OrpcRouterOptions = {}): V2OrpcRo
       return throwDomainError('NOT_FOUND', result.body.error);
     }
 
-    return throwDomainError('INTERNAL_SERVER_ERROR', result.body.error);
+    return throwMappedDomainError(result.status, result.body.error);
   });
 
   const tablesExplainDeleteTable = os.tables.explainDeleteTable.handler(async ({ input }) => {
@@ -1157,7 +1152,7 @@ export const createV2OrpcRouter = (options: IV2OrpcRouterOptions = {}): V2OrpcRo
       return throwDomainError('NOT_FOUND', result.body.error);
     }
 
-    return throwDomainError('INTERNAL_SERVER_ERROR', result.body.error);
+    return throwMappedDomainError(result.status, result.body.error);
   });
 
   const tablesExplainUpdateRecord = os.tables.explainUpdateRecord.handler(async ({ input }) => {
@@ -1184,7 +1179,7 @@ export const createV2OrpcRouter = (options: IV2OrpcRouterOptions = {}): V2OrpcRo
       return throwDomainError('NOT_FOUND', result.body.error);
     }
 
-    return throwDomainError('INTERNAL_SERVER_ERROR', result.body.error);
+    return throwMappedDomainError(result.status, result.body.error);
   });
 
   const tablesExplainDeleteRecords = os.tables.explainDeleteRecords.handler(async ({ input }) => {
@@ -1211,7 +1206,7 @@ export const createV2OrpcRouter = (options: IV2OrpcRouterOptions = {}): V2OrpcRo
       return throwDomainError('NOT_FOUND', result.body.error);
     }
 
-    return throwDomainError('INTERNAL_SERVER_ERROR', result.body.error);
+    return throwMappedDomainError(result.status, result.body.error);
   });
 
   /**
@@ -1273,7 +1268,7 @@ export const createV2OrpcRouter = (options: IV2OrpcRouterOptions = {}): V2OrpcRo
       return throwDomainError('NOT_FOUND', result.body.error);
     }
 
-    return throwDomainError('INTERNAL_SERVER_ERROR', result.body.error);
+    return throwMappedDomainError(result.status, result.body.error);
   });
 
   const complexityAssessMatrix = os.complexity.assessMatrix.handler(async ({ input }) => {
@@ -1303,7 +1298,7 @@ export const createV2OrpcRouter = (options: IV2OrpcRouterOptions = {}): V2OrpcRo
       return throwDomainError('NOT_FOUND', result.body.error);
     }
 
-    return throwDomainError('INTERNAL_SERVER_ERROR', result.body.error);
+    return throwMappedDomainError(result.status, result.body.error);
   });
 
   const tablesDeleteView = os.tables.deleteView.handler(({ input }) =>

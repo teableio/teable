@@ -236,58 +236,6 @@ WHERE con.contype = 'f'
       .toQuery();
   }
 
-  updateJsonColumn(
-    tableName: string,
-    columnName: string,
-    id: string,
-    key: string,
-    value: string
-  ): string {
-    return this.knex(tableName)
-      .where(this.knex.raw(`"${columnName}"->>'id' = ?`, [id]))
-      .update({
-        [columnName]: this.knex.raw(
-          `
-        jsonb_set(
-          "${columnName}",
-          '{${key}}',
-          to_jsonb(?::text)
-        )
-      `,
-          [value]
-        ),
-      })
-      .toQuery();
-  }
-
-  updateJsonArrayColumn(
-    tableName: string,
-    columnName: string,
-    id: string,
-    key: string,
-    value: string
-  ): string {
-    return this.knex(tableName)
-      .update({
-        [columnName]: this.knex.raw(
-          `
-          (
-            SELECT jsonb_agg(
-              CASE
-                WHEN elem->>'id' = ?
-                THEN jsonb_set(elem, '{${key}}', to_jsonb(?::text))
-                ELSE elem
-              END
-            )
-            FROM jsonb_array_elements("${columnName}") AS elem
-          )
-        `,
-          [id, value]
-        ),
-      })
-      .toQuery();
-  }
-
   modifyColumnSchema(
     tableName: string,
     oldFieldInstance: IFieldInstance,
@@ -432,28 +380,6 @@ WHERE con.contype = 'f'
         dbTableName,
       ])
       .toQuery();
-  }
-
-  alterAutoNumber(tableName: string): string[] {
-    const [schema, dbTableName] = this.splitTableName(tableName);
-    const seqName = `${schema}_${dbTableName}_seq`;
-    return [
-      this.knex.raw(`CREATE SEQUENCE ??`, [seqName]).toQuery(),
-      this.knex
-        .raw(`ALTER TABLE ??.?? ALTER COLUMN __auto_number SET DEFAULT nextval('??')`, [
-          schema,
-          dbTableName,
-          seqName,
-        ])
-        .toQuery(),
-      this.knex
-        .raw(`SELECT setval('??', (SELECT MAX(__auto_number) FROM ??.??))`, [
-          seqName,
-          schema,
-          dbTableName,
-        ])
-        .toQuery(),
-    ];
   }
 
   batchInsertSql(tableName: string, insertData: ReadonlyArray<unknown>): string {

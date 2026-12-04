@@ -13,6 +13,7 @@ import { ClsService } from 'nestjs-cls';
 import type { IClsStore } from '../../types/cls';
 import { PermissionService } from '../auth/permission.service';
 import { FieldReferenceAdmissionService } from '../field-reference-admission/field-reference-admission.service';
+import { SymmetricFieldTargetSchemaCapabilityProvider } from '../field-reference-admission/symmetric-field-target-schema-capability.service';
 import { V2ProjectionRegistrar, type IV2ProjectionRegistrar } from '../v2/v2-projection-registrar';
 import { CrossBaseLinkAccessFieldOperationPlugin } from './cross-base-link-access.field-operation.plugin';
 import { CrossBaseLinkAccessRecordWritePlugin } from './cross-base-link-access.record-write.plugin';
@@ -20,7 +21,6 @@ import { CrossBaseLinkAccessService } from './cross-base-link-access.service';
 import { CrossBaseLinkAccessTableOperationPlugin } from './cross-base-link-access.table-operation.plugin';
 import { LinkTitleRecordCreatePermissionPlugin } from './link-title-record-create-permission.plugin';
 import { SymmetricFieldPermissionFieldOperationPlugin } from './symmetric-field-permission.field-operation.plugin';
-import { SymmetricFieldTargetSchemaCapabilityProvider } from './symmetric-field-target-schema-capability.service';
 
 /**
  * Registers the cross-base link guards on every v2 container: the shared one,

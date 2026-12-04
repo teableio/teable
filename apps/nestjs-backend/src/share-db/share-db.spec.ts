@@ -96,18 +96,16 @@ describe('ShareDb', () => {
 
 describe('ShareDB internal field snapshot admission', () => {
   const fetchField = async (remote: boolean, userId?: string) => {
-    const storedRead = vi
-      .fn()
-      .mockResolvedValue([
-        {
-          id: 'fldInternal',
-          name: 'Internal',
-          type: 'singleLineText',
-          version: 7,
-          options: '{}',
-          meta: '{"secret":true}',
-        },
-      ]);
+    const storedRead = vi.fn().mockResolvedValue([
+      {
+        id: 'fldInternal',
+        name: 'Internal',
+        type: 'singleLineText',
+        version: 7,
+        options: '{}',
+        meta: '{"secret":true}',
+      },
+    ]);
     const nativeRead = vi
       .fn()
       .mockResolvedValue([
@@ -174,7 +172,9 @@ describe('ShareDB internal field snapshot admission', () => {
 });
 
 describe('ShareDB ops catch-up authorization', () => {
-  const setup = (overrides: { probe?: () => Promise<unknown>; sharedTableId?: string } = {}) => {
+  const setup = (
+    overrides: { probe?: () => Promise<unknown>; sharedTableId?: string; shareMeta?: string } = {}
+  ) => {
     const probe = vi.fn(overrides.probe ?? (() => Promise.resolve({ ids: [] })));
     const versionMap = vi.fn().mockResolvedValue({});
     const version = vi.fn().mockResolvedValue({ version: -1, type: RawOpType.Del });
@@ -183,9 +183,10 @@ describe('ShareDB ops catch-up authorization', () => {
       getVersionAndTypeMap: versionMap,
       getVersionAndType: version,
     };
+    const { sharedTableId, shareMeta = JSON.stringify({ includeRecords: true }) } = overrides;
     const findSharedView = vi
       .fn()
-      .mockResolvedValue(overrides.sharedTableId ? { tableId: overrides.sharedTableId } : null);
+      .mockResolvedValue(sharedTableId ? { tableId: sharedTableId, shareMeta } : null);
     const adapter = new ShareDbAdapter(
       { get: () => ({}), runWith: (_store: unknown, fn: () => unknown) => fn() } as never,
       readonly as never,
@@ -291,6 +292,15 @@ describe('ShareDB ops catch-up authorization', () => {
 
     expect(await bulk('rec_tblShared', options)).toBeFalsy();
     expect(probe).toHaveBeenCalledWith('tblShared', { take: 1 });
+  });
+
+  it('gives no records to the visitor of a share without them', async () => {
+    const { bulk, versionMap } = setup({ sharedTableId: 'tblShared', shareMeta: '{}' });
+    const options = { agentCustom: { shareId: 'shrForm' } };
+
+    expect(await bulk('rec_tblShared', options)).toBeTruthy();
+    expect(versionMap).not.toHaveBeenCalled();
+    expect(await bulk('fld_tblShared', options)).toBeFalsy();
   });
 
   it('does not ask for the trusted in-process transport', async () => {

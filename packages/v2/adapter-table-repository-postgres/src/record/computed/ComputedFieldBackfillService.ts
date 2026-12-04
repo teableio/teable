@@ -32,10 +32,14 @@ import {
   type FormulaCompileBudgetConfig,
 } from '@teable/v2-formula-sql-pg';
 import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
-import { sql, type Kysely, type RawBuilder, type Transaction } from 'kysely';
+import { sql, type CompiledQuery, type Kysely, type RawBuilder, type Transaction } from 'kysely';
 import { err, ok, safeTry } from 'neverthrow';
 import type { Result } from 'neverthrow';
 
+import {
+  defaultComputedRuntimeConfig,
+  type ComputedRuntimeConfig,
+} from '../../config/runtimeConfig';
 import { PostgresSchemaIntrospector } from '../../schema/rules';
 import {
   resolveColumnName,
@@ -44,11 +48,13 @@ import {
 import { v2RecordRepositoryPostgresTokens } from '../di/tokens';
 import type { DynamicDB } from '../query-builder';
 import { ComputedTableRecordQueryBuilder } from '../query-builder/computed';
+import type { BackfillStage, BackfillStageQueue } from './BackfillStageQueue';
 import { isComputedFieldType } from './ComputedUpdatePlanner';
 import type { ComputedUpdatePlanner } from './ComputedUpdatePlanner';
 import { isPersistedAsGeneratedColumn } from './isPersistedAsGeneratedColumn';
 import { buildFieldBackfillTaskInput } from './outbox/FieldBackfillOutboxPayload';
 import type { IComputedUpdateOutbox } from './outbox/IComputedUpdateOutbox';
+import { buildRecordRowLockQuery } from './recordRowLock';
 import { UpdateFromSelectBuilder } from './UpdateFromSelectBuilder';
 
 type ComputedFieldBackfillInput = {
@@ -63,6 +69,8 @@ const SYSTEM_USER_BACKFILL_BATCH_SIZE = 500;
 
 const isSystemUserField = (field: Field): boolean =>
   field.type().equals(FieldType.createdBy()) || field.type().equals(FieldType.lastModifiedBy());
+
+type FieldChunkStatement = { fields: ReadonlyArray<Field>; query: CompiledQuery };
 
 export type ComputedFieldBackfillBatchResult = ComputedFieldBackfillManyResult & {
   batch?: {
@@ -250,7 +258,9 @@ export class ComputedFieldBackfillService implements IComputedFieldBackfillServi
     @inject(formulaSqlPgTokens.compileBudget)
     private readonly formulaCompileBudget: FormulaCompileBudgetConfig = defaultFormulaCompileBudgetConfig,
     @inject(v2RecordRepositoryPostgresTokens.metaDb)
-    private readonly metaDb: Kysely<V1TeableDatabase> = db
+    private readonly metaDb: Kysely<V1TeableDatabase> = db,
+    @inject(v2RecordRepositoryPostgresTokens.computedRuntimeConfig)
+    private readonly runtimeConfig: ComputedRuntimeConfig = defaultComputedRuntimeConfig
   ) {}
 
   /**
@@ -294,6 +304,9 @@ export class ComputedFieldBackfillService implements IComputedFieldBackfillServi
    * Backfill multiple computed fields at once.
    * Useful when creating multiple fields in a single operation.
    *
+   * With a `queue`, fields that cannot be backfilled now are added to it instead of the outbox, and
+   * so are fields that read from those. Hand the queue to `enqueueStages` after the last call.
+   *
    * @param context Execution context
    * @param input The table and fields to backfill
    * @returns Result indicating success or error
@@ -305,6 +318,7 @@ export class ComputedFieldBackfillService implements IComputedFieldBackfillServi
       fields: ReadonlyArray<Field>;
       skipDistinctFilter?: boolean;
       includeOneManyTwoWay?: boolean;
+      queue?: BackfillStageQueue;
     }
   ): Promise<Result<ComputedFieldBackfillManyResult, DomainError>> {
     const computedFieldsResult = await this.collectBackfillFields(context, input);
@@ -316,6 +330,12 @@ export class ComputedFieldBackfillService implements IComputedFieldBackfillServi
       return ok({ fields: [] });
     }
 
+    const stage: BackfillStage = { table: input.table, fields: computedFields };
+    if (input.queue?.blocks(stage)) {
+      input.queue.add(stage);
+      return ok({ fields: computedFields });
+    }
+
     if (
       hasUnitOfWorkTransaction(context) &&
       computedFields.length > BACKFILL_SYNC_FIELD_CHUNK_SIZE
@@ -324,11 +344,7 @@ export class ComputedFieldBackfillService implements IComputedFieldBackfillServi
         tableId: input.table.id().toString(),
         fieldIds: computedFields.map((field) => field.id().toString()),
       });
-      const result = await this.enqueueMany(context, {
-        table: input.table,
-        fields: computedFields,
-        includeOneManyTwoWay: input.includeOneManyTwoWay,
-      });
+      const result = await this.deferStage(context, stage, input);
       return result.map(() => ({ fields: computedFields }));
     }
 
@@ -336,11 +352,7 @@ export class ComputedFieldBackfillService implements IComputedFieldBackfillServi
     const shouldAsync = await this.shouldUseAsyncMode(context, input.table);
 
     if (shouldAsync) {
-      const result = await this.enqueueMany(context, {
-        table: input.table,
-        fields: computedFields,
-        includeOneManyTwoWay: input.includeOneManyTwoWay,
-      });
+      const result = await this.deferStage(context, stage, input);
       return result.map(() => ({ fields: computedFields }));
     }
 
@@ -361,16 +373,39 @@ export class ComputedFieldBackfillService implements IComputedFieldBackfillServi
       return err(syncResult.error);
     }
 
-    const fallbackResult = await this.enqueueManyAfterSyncFailure(
+    const fallbackResult = await this.deferStageAfterSyncFailure(
       context,
-      {
-        table: input.table,
-        fields: computedFields,
-        includeOneManyTwoWay: input.includeOneManyTwoWay,
-      },
+      stage,
+      input,
       syncResult.error
     );
     return fallbackResult.map(() => ({ fields: computedFields }));
+  }
+
+  private async deferStage(
+    context: IExecutionContext,
+    stage: BackfillStage,
+    options: { includeOneManyTwoWay?: boolean; queue?: BackfillStageQueue }
+  ): Promise<Result<void, DomainError>> {
+    if (options.queue) {
+      options.queue.add(stage);
+      return ok(undefined);
+    }
+    return this.enqueueMany(context, {
+      ...stage,
+      includeOneManyTwoWay: options.includeOneManyTwoWay,
+    });
+  }
+
+  /** After a failed statement a transaction accepts nothing but a rollback. */
+  private async canStillWrite(context: IExecutionContext): Promise<boolean> {
+    if (!hasUnitOfWorkTransaction(context)) return true;
+    try {
+      await sql`select 1`.execute(this.resolveDb(context));
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   private async enqueueAfterSyncFailure(
@@ -398,22 +433,27 @@ export class ComputedFieldBackfillService implements IComputedFieldBackfillServi
     return ok(undefined);
   }
 
-  private async enqueueManyAfterSyncFailure(
+  private async deferStageAfterSyncFailure(
     context: IExecutionContext,
-    input: { table: Table; fields: ReadonlyArray<Field>; includeOneManyTwoWay?: boolean },
+    stage: BackfillStage,
+    options: { includeOneManyTwoWay?: boolean; queue?: BackfillStageQueue },
     error: DomainError
   ): Promise<Result<void, DomainError>> {
     this.logger.warn('computed:backfillMany:sync_failed_enqueue_fallback', {
-      tableId: input.table.id().toString(),
-      fieldIds: input.fields.map((field) => field.id().toString()),
+      tableId: stage.table.id().toString(),
+      fieldIds: stage.fields.map((field) => field.id().toString()),
       error: error.message,
     });
 
-    const enqueueResult = await this.enqueueMany(context, input);
+    // A queued stage reaches the outbox only after the rest of the cascade, so find out now whether
+    // the transaction has failed. Its retry depends on this error and not on those that follow.
+    if (options.queue && !(await this.canStillWrite(context))) return err(error);
+
+    const enqueueResult = await this.deferStage(context, stage, options);
     if (enqueueResult.isErr()) {
       this.logger.warn('computed:backfillMany:enqueue_fallback_failed', {
-        tableId: input.table.id().toString(),
-        fieldIds: input.fields.map((field) => field.id().toString()),
+        tableId: stage.table.id().toString(),
+        fieldIds: stage.fields.map((field) => field.id().toString()),
         error: error.message,
         fallbackError: enqueueResult.error.message,
       });
@@ -463,12 +503,34 @@ export class ComputedFieldBackfillService implements IComputedFieldBackfillServi
     return ok(undefined);
   }
 
+  /** Enqueue the stages of a cascade: one task per chain, which starts the next stage when done. */
+  async enqueueStages(
+    context: IExecutionContext,
+    queue: BackfillStageQueue
+  ): Promise<Result<void, DomainError>> {
+    for (const [first, ...laterStages] of queue.chains) {
+      if (!first) continue;
+      const result = await this.enqueueMany(context, {
+        ...first,
+        includeOneManyTwoWay: true,
+        laterStages,
+      });
+      if (result.isErr()) return err(result.error);
+    }
+    return ok(undefined);
+  }
+
   /**
    * Enqueue a backfill task for multiple fields.
    */
   async enqueueMany(
     context: IExecutionContext,
-    input: { table: Table; fields: ReadonlyArray<Field>; includeOneManyTwoWay?: boolean }
+    input: {
+      table: Table;
+      fields: ReadonlyArray<Field>;
+      includeOneManyTwoWay?: boolean;
+      laterStages?: ReadonlyArray<BackfillStage>;
+    }
   ): Promise<Result<void, DomainError>> {
     const computedFields = input.fields.filter((f) =>
       this.needsBackfill(f, input.includeOneManyTwoWay)
@@ -477,12 +539,18 @@ export class ComputedFieldBackfillService implements IComputedFieldBackfillServi
       return ok(undefined);
     }
 
+    const remainingStages = (input.laterStages ?? []).map((stage) => ({
+      baseId: stage.table.baseId().toString(),
+      tableId: stage.table.id().toString(),
+      fieldIds: stage.fields.map((field) => field.id().toString()),
+    }));
     const taskInput = buildFieldBackfillTaskInput({
       baseId: input.table.baseId(),
       tableId: input.table.id(),
       fieldIds: computedFields.map((f) => f.id()),
       hasher: this.hasher,
       runId: generatePrefixedId('bfr', 16),
+      ...(remainingStages.length > 0 ? { stageChain: { remainingStages } } : {}),
     });
 
     this.logger.debug('computed:backfillMany:enqueue', {
@@ -500,6 +568,7 @@ export class ComputedFieldBackfillService implements IComputedFieldBackfillServi
       taskId: result.value.taskId,
       tableId: input.table.id().toString(),
       fieldCount: computedFields.length,
+      laterStageCount: remainingStages.length,
     });
 
     return ok(undefined);
@@ -555,6 +624,7 @@ export class ComputedFieldBackfillService implements IComputedFieldBackfillServi
           forceLookupArrayOutput: true,
           resolveSystemUserSnapshotsFromUsers: true,
           allowFullTableSetBasedRollups: true,
+          conditionalQuery: this.runtimeConfig.conditionalQuery,
         })
           .from(input.table)
           .select([fieldId]);
@@ -822,6 +892,7 @@ export class ComputedFieldBackfillService implements IComputedFieldBackfillServi
         );
 
         const fieldChunks = planBackfillFieldChunks(input.table, filtered);
+        const batchStatements: FieldChunkStatement[] = [];
         for (let index = 0; index < fieldChunks.length; index += 1) {
           const fields = fieldChunks[index]!;
           const chunkFieldIds = fields.map((f) => f.id());
@@ -833,6 +904,7 @@ export class ComputedFieldBackfillService implements IComputedFieldBackfillServi
             resolveSystemUserSnapshotsFromUsers: true,
             systemUserSnapshots,
             allowFullTableSetBasedRollups: true,
+            conditionalQuery: this.runtimeConfig.conditionalQuery,
           })
             .from(input.table)
             .select(chunkFieldIds);
@@ -874,25 +946,21 @@ export class ComputedFieldBackfillService implements IComputedFieldBackfillServi
             sql: compiled.sql,
           });
 
-          try {
-            await db.executeQuery(compiled);
-          } catch (error) {
-            const fieldDetails = fields
-              .map((f) => {
-                const dbName = f.dbFieldName().andThen((n) => n.value());
-                return `${f.id().toString()}(dbFieldName=${dbName.isOk() ? dbName.value : 'unknown'})`;
-              })
-              .join(', ');
-            const pgCode = pgErrorCode(error);
-            return err(
-              domainError.infrastructure({
-                // 42703 (undefined_column) means the physical schema is behind the
-                // metadata, which the idempotent schema operation repair recreates.
-                ...(pgCode === '42703' ? { code: 'db.undefined_column' } : {}),
-                message: `Failed to backfill computed fields [${fieldDetails}] (table=${input.table.id().toString()}): ${error instanceof Error ? error.message : String(error)}`,
-                ...(pgCode ? { details: { pgCode } } : {}),
-              })
-            );
+          if (batchRecordIds) {
+            batchStatements.push({ fields, query: compiled });
+          } else {
+            yield* await this.runFieldChunk(db, input.table, { fields, query: compiled });
+          }
+        }
+
+        // A batch runs alongside record writes and takes no computed lock, so a value it
+        // overwrites is not computed again. It locks its rows last: the steps above read the
+        // metadata database, and record writes should not wait for that. A row changed in the
+        // meantime keeps the user its own write stored, which wins over the snapshots.
+        if (batchRecordIds) {
+          yield* await this.lockRecordBatch(db, input.table, batchRecordIds);
+          for (const statement of batchStatements) {
+            yield* await this.runFieldChunk(db, input.table, statement);
           }
         }
 
@@ -904,6 +972,59 @@ export class ComputedFieldBackfillService implements IComputedFieldBackfillServi
         return ok({ fields: filtered, batch: batchProgress });
       }.bind(this)
     );
+  }
+
+  private async lockRecordBatch(
+    db: Kysely<DynamicDB>,
+    table: Table,
+    recordIds: ReadonlyArray<RecordId>
+  ): Promise<Result<void, DomainError>> {
+    const tableName = table.dbTableName().andThen((name) => name.value());
+    if (tableName.isErr()) return err(tableName.error);
+    try {
+      await db.executeQuery(
+        buildRecordRowLockQuery(db, tableName.value, {
+          recordIds: recordIds.map((recordId) => recordId.toString()),
+        })
+      );
+      return ok(undefined);
+    } catch (error) {
+      const pgCode = pgErrorCode(error);
+      return err(
+        domainError.infrastructure({
+          message: `Failed to lock records for field backfill (table=${table.id().toString()}): ${error instanceof Error ? error.message : String(error)}`,
+          ...(pgCode ? { details: { pgCode } } : {}),
+        })
+      );
+    }
+  }
+
+  private async runFieldChunk(
+    db: Kysely<DynamicDB>,
+    table: Table,
+    { fields, query }: FieldChunkStatement
+  ): Promise<Result<void, DomainError>> {
+    try {
+      await db.executeQuery(query);
+      return ok(undefined);
+    } catch (error) {
+      const fieldDetails = fields
+        .map((f) => {
+          const dbName = f.dbFieldName().andThen((n) => n.value());
+          return `${f.id().toString()}(dbFieldName=${dbName.isOk() ? dbName.value : 'unknown'})`;
+        })
+        .join(', ');
+      const pgCode = pgErrorCode(error);
+      return err(
+        domainError.infrastructure({
+          // 42703 (undefined_column) means the physical schema is behind the
+          // metadata, which the idempotent schema operation repair recreates.
+          ...(pgCode === '42703' ? { code: 'db.undefined_column' } : {}),
+          message: `Failed to backfill computed fields [${fieldDetails}] (table=${table.id().toString()}): ${error instanceof Error ? error.message : String(error)}`,
+          ...(pgCode ? { details: { pgCode } } : {}),
+        })
+      );
+    }
   }
 
   /** Load only profiles referenced by this data-plane batch; users never lives in BYODB. */

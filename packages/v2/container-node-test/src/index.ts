@@ -345,7 +345,13 @@ export const createV2NodeTestContainer = async (
   const dbConfig: IV2PostgresDbConfig = { pg: { connectionString } };
 
   if (options.registerDb) {
-    await options.registerDb(c, dbConfig);
+    try {
+      await options.registerDb(c, dbConfig);
+    } catch (error) {
+      // The caller has no container handle yet; do not leave a started server behind.
+      await pgContainer?.stop();
+      throw error;
+    }
   }
 
   const ensureSchema = options.ensureSchema ?? true;

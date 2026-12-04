@@ -11,7 +11,7 @@ import { GroupPointType } from '@teable/openapi';
 import type { ITableFullVo } from '@teable/openapi';
 import { createTable, getRecords, initApp, permanentDeleteTable } from './utils/init-app';
 
-describe('OpenAPI Record-Group-DateTime-TimeZone (e2e)', async () => {
+describe('OpenAPI Record-Group-DateTime-TimeZone (e2e)', () => {
   let app: INestApplication;
   const baseId = globalThis.testConfig.baseId;
 

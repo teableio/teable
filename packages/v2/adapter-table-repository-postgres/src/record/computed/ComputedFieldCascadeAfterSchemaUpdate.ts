@@ -9,15 +9,16 @@ import type {
 } from '@teable/v2-core';
 import { listTablesInTransactionScope, v2CoreTokens } from '@teable/v2-core';
 import { inject, injectable } from '@teable/v2-di';
-import { ok, safeTry } from 'neverthrow';
+import { err, ok, safeTry } from 'neverthrow';
 import type { Result } from 'neverthrow';
 
 import { v2RecordRepositoryPostgresTokens } from '../di/tokens';
+import { BackfillStageQueue } from './BackfillStageQueue';
 import type {
   ComputedFieldBackfillManyResult,
   ComputedFieldBackfillService,
 } from './ComputedFieldBackfillService';
-import type { ComputedUpdatePlanner } from './ComputedUpdatePlanner';
+import type { ComputedUpdatePlan, ComputedUpdatePlanner } from './ComputedUpdatePlanner';
 
 export type CascadeInput = {
   table: Table;
@@ -38,9 +39,11 @@ export type CascadeInput = {
  * Orchestrates self-backfill and cascade of computed field updates
  * after a field schema change (type conversion, option rename, formula expression change, etc.).
  *
- * 1. Self-backfill: recompute fields whose own definition changed (formula, lookup, rollup)
- * 2. Plan: use ComputedUpdatePlanner to find dependent computed fields in dependency order
+ * 1. Plan: use ComputedUpdatePlanner to find dependent computed fields in dependency order
+ * 2. Self-backfill: recompute fields whose own definition changed (formula, lookup, rollup)
  * 3. Cascade: backfill each dependency level in order
+ * 4. Enqueue: hand the backfills that could not run right away, and those that read from them, to
+ *    the outbox in the same order
  */
 @injectable()
 export class ComputedFieldCascadeAfterSchemaUpdate {
@@ -57,16 +60,79 @@ export class ComputedFieldCascadeAfterSchemaUpdate {
     context: IExecutionContext,
     input: CascadeInput
   ): Promise<Result<void, DomainError>> {
+    const deferredFieldIdSet = new Set(
+      (input.deferredBackfillFieldIds ?? []).map((fieldId) => fieldId.toString())
+    );
+    const allChangedFieldIds = dedup(
+      [...input.selfBackfillFieldIds, ...input.valueChangedFieldIds].filter(
+        (fieldId) => !deferredFieldIdSet.has(fieldId.toString())
+      )
+    );
+    if (allChangedFieldIds.length === 0) return ok(undefined);
+
+    // Tables updated earlier in this transaction (e.g. the foreign side of a link
+    // conversion) are still provision_state='pending' and invisible to regular reads.
+    const scopedTablesById = new Map(
+      listTablesInTransactionScope(context).map((scopedTable) => [
+        scopedTable.id().toString(),
+        scopedTable,
+      ])
+    );
+    scopedTablesById.set(input.table.id().toString(), input.table);
+
+    const planResult = await this.planner.plan(
+      {
+        table: input.table,
+        changedFieldIds: allChangedFieldIds,
+        changedRecordIds: [], // all records affected
+        changeType: 'update',
+        cyclePolicy: 'skip',
+      },
+      context,
+      {
+        tableProvisionStates: ['ready', 'deleting'],
+        scopedPendingTableIds: [...scopedTablesById.values()].map((scopedTable) =>
+          scopedTable.id()
+        ),
+        includeComputedSeedFields: true,
+      }
+    );
+    if (planResult.isErr()) return err(planResult.error);
+
+    const queue = new BackfillStageQueue(planResult.value.edges);
+    const backfillResult = await this.backfillStages(context, input, {
+      plan: planResult.value,
+      allChangedFieldIds,
+      scopedTablesById,
+      queue,
+    });
+    if (queue.chains.length === 0) return backfillResult;
+    // A failed stage rolls the transaction back. Without one, those queued before it still have to run.
+    if (backfillResult.isErr() && context.transaction) return backfillResult;
+    const enqueueResult = await this.backfillService.enqueueStages(context, queue);
+    return backfillResult.andThen(() => enqueueResult);
+  }
+
+  private async backfillStages(
+    context: IExecutionContext,
+    input: CascadeInput,
+    cascade: {
+      plan: ComputedUpdatePlan;
+      allChangedFieldIds: ReadonlyArray<FieldId>;
+      scopedTablesById: ReadonlyMap<string, Table>;
+      queue: BackfillStageQueue;
+    }
+  ): Promise<Result<void, DomainError>> {
     const service = this; // NOSONAR typescript:S7740 -- generator functions cannot be arrow functions, so `this` must be captured
     return safeTry<void, DomainError>(async function* () {
       const {
         table,
         selfBackfillFieldIds,
-        valueChangedFieldIds,
         deferredBackfillFieldIds = [],
         preserveStoredFieldIds = [],
         hasDbStorageTypeChange,
       } = input;
+      const { plan, allChangedFieldIds, scopedTablesById, queue } = cascade;
       const backfilledFieldIdSet = new Set<string>();
       // Only explicit same-type configuration changes preserve history. A
       // deferred type-conversion replay must still initialize its new columns.
@@ -100,7 +166,6 @@ export class ComputedFieldCascadeAfterSchemaUpdate {
       };
 
       const eligibleSelfBackfillFieldIds = filterDeferredIds(selfBackfillFieldIds);
-      const eligibleValueChangedFieldIds = filterDeferredIds(valueChangedFieldIds);
 
       // Step 1: Self-backfill computed fields whose definition changed
       if (eligibleSelfBackfillFieldIds.length > 0) {
@@ -113,26 +178,11 @@ export class ComputedFieldCascadeAfterSchemaUpdate {
             fields,
             skipDistinctFilter: hasDbStorageTypeChange,
             includeOneManyTwoWay: true,
+            queue,
           });
           markBackfillResult(backfillResult);
         }
       }
-
-      const allChangedFieldIds = dedup([
-        ...eligibleSelfBackfillFieldIds,
-        ...eligibleValueChangedFieldIds,
-      ]);
-      if (allChangedFieldIds.length === 0) return ok(undefined);
-
-      // Tables updated earlier in this transaction (e.g. the foreign side of a link
-      // conversion) are still provision_state='pending' and invisible to regular reads.
-      const scopedTablesById = new Map(
-        listTablesInTransactionScope(context).map((scopedTable) => [
-          scopedTable.id().toString(),
-          scopedTable,
-        ])
-      );
-      scopedTablesById.set(table.id().toString(), table);
 
       const loadTable = async (tableId: TableId): Promise<Table | undefined> => {
         const scopedTable = scopedTablesById.get(tableId.toString());
@@ -170,6 +220,7 @@ export class ComputedFieldCascadeAfterSchemaUpdate {
             fields: tableFields,
             skipDistinctFilter: hasDbStorageTypeChange,
             includeOneManyTwoWay: true,
+            queue,
           });
           markBackfillResult(backfillResult);
         }
@@ -203,36 +254,18 @@ export class ComputedFieldCascadeAfterSchemaUpdate {
               fields: filterDeferredFields(symmetricFields),
               skipDistinctFilter: hasDbStorageTypeChange,
               includeOneManyTwoWay: true,
+              queue,
             });
             markBackfillResult(backfillResult);
           }
         }
       }
 
-      const plan = yield* await service.planner.plan(
-        {
-          table,
-          changedFieldIds: allChangedFieldIds,
-          changedRecordIds: [], // all records affected
-          changeType: 'update',
-          cyclePolicy: 'skip',
-        },
-        context,
-        {
-          tableProvisionStates: ['ready', 'deleting'],
-          scopedPendingTableIds: [...scopedTablesById.values()].map((scopedTable) =>
-            scopedTable.id()
-          ),
-          includeComputedSeedFields: true,
-        }
-      );
       // Steps-only by design: this cascade executes per-step backfills (no
       // propagation machinery), and its planner always includes the altered
       // table's own step (includeComputedSeedFields) — steps.length === 0 truly
       // means no work, unlike the strategy/worker paths where edge-only plans
       // are executable.
-      if (plan.steps.length === 0) return ok(undefined);
-
       const sortedSteps = [...plan.steps].sort((a, b) => a.level - b.level);
       for (const step of sortedSteps) {
         const targetTable = await loadTable(step.tableId);
@@ -248,6 +281,7 @@ export class ComputedFieldCascadeAfterSchemaUpdate {
           fields,
           skipDistinctFilter: hasDbStorageTypeChange,
           includeOneManyTwoWay: true,
+          queue,
         });
         markBackfillResult(backfillResult);
       }

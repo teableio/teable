@@ -12,6 +12,7 @@ export const deleteFieldInputSchema = z.object({
   baseId: z.string(),
   tableId: z.string(),
   fieldId: z.string(),
+  trashId: z.string().optional(),
 });
 
 export type IDeleteFieldCommandInput = z.input<typeof deleteFieldInputSchema>;
@@ -21,6 +22,7 @@ export class DeleteFieldCommand extends TableUpdateCommand {
     readonly baseId: BaseId,
     readonly tableId: TableId,
     readonly fieldId: FieldId,
+    readonly trashId: string | undefined,
     private readonly skipUndoRedoValue = false,
     private readonly skipTargetSnapshotValue = false,
     private readonly skipDeleteSnapshotSinkValue = false
@@ -60,6 +62,7 @@ export class DeleteFieldCommand extends TableUpdateCommand {
               baseId,
               tableId,
               fieldId,
+              parsed.data.trashId,
               options?.skipUndoRedo === true,
               options?.skipTargetSnapshot === true,
               options?.skipDeleteSnapshotSink === true

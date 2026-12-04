@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { BaseNodeResourceType, type IGetBaseVo } from '@teable/openapi';
+import { BaseNodeResourceType, type IBaseNodeTreeVo, type IGetBaseVo } from '@teable/openapi';
+import { ReactQueryKeys } from '@teable/sdk/config';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ROOT_ID } from '../../../base/base-node/hooks';
@@ -42,8 +43,8 @@ const buildTree = (): Record<string, TreeItemData> => ({
 
 const allNodeIds = Object.keys(buildTree()).filter((id) => id !== ROOT_ID);
 
-const { state, publishBase, getTemplateByBaseId } = vi.hoisted(() => ({
-  state: { treeItems: {} as Record<string, unknown> },
+const { getBaseNodeTree, publishBase, getTemplateByBaseId } = vi.hoisted(() => ({
+  getBaseNodeTree: vi.fn(),
   publishBase: vi.fn(),
   getTemplateByBaseId: vi.fn(),
 }));
@@ -52,13 +53,7 @@ vi.mock('@teable/openapi', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   publishBase,
   getTemplateByBaseId,
-  getBaseNodeTree: vi.fn(async () => ({ data: { nodes: [], maxFolderDepth: 2 } })),
-}));
-// The dialog reads the tree by id and shapes it itself; the test hands it the shaped tree.
-vi.mock('../../../base/base-node/hooks', async (importOriginal) => ({
-  ...(await importOriginal<Record<string, unknown>>()),
-  buildTreeItems: () => state.treeItems,
-  filterAutoHiddenFolders: (nodes: unknown) => nodes,
+  getBaseNodeTree,
 }));
 // The catalogue card itself is the template centre's; here only its cover matters.
 vi.mock('@/features/app/components/space/template/TemplateCard', () => ({
@@ -82,17 +77,16 @@ vi.mock('./TemplateSubmissionState', () => ({
 
 const testBase = { id: 'bseTest', name: 'Base' } as IGetBaseVo;
 
-const renderDialog = () => {
+const renderDialog = (base = testBase) => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const ui = () => (
+  render(
     <QueryClientProvider client={queryClient}>
-      <PublishBaseDialog base={testBase} onClose={() => undefined}>
+      <PublishBaseDialog base={base} onClose={() => undefined}>
         <button type="button">open-publish</button>
       </PublishBaseDialog>
     </QueryClientProvider>
   );
-  const result = render(ui());
-  return { rerender: () => result.rerender(ui()) };
+  return queryClient;
 };
 
 const getCheckbox = (name: string) => {
@@ -115,7 +109,14 @@ const expandLikePublish = (nodes: string[]) => {
 
 describe('PublishBaseDialog publish nodes', () => {
   beforeEach(() => {
-    state.treeItems = buildTree();
+    const nodes = Object.values(buildTree())
+      .filter((node) => node.id !== ROOT_ID)
+      .map((node) => ({
+        ...node,
+        parentId: node.parentId === ROOT_ID ? null : node.parentId,
+        children: node.children.map((id) => ({ id })),
+      }));
+    getBaseNodeTree.mockReset().mockResolvedValue({ data: { nodes, maxFolderDepth: 2 } });
     publishBase.mockReset().mockResolvedValue({ data: {} });
     getTemplateByBaseId.mockReset().mockResolvedValue({
       data: {
@@ -128,8 +129,17 @@ describe('PublishBaseDialog publish nodes', () => {
     });
   });
 
+  it('shows an explicitly granted empty folder to a restricted member', async () => {
+    const folder = createNode('granted', BaseNodeResourceType.Folder);
+    getBaseNodeTree.mockResolvedValue({ data: { nodes: [folder], maxFolderDepth: 2 } });
+    renderDialog({ ...testBase, restrictedAuthority: true });
+    fireEvent.click(screen.getByText('open-publish'));
+    fireEvent.click((await screen.findAllByRole('combobox'))[0]);
+    expect(await screen.findByTitle('Node granted')).toBeInTheDocument();
+  });
+
   it('keeps an unchecked parent folder cleared after nodes refresh and in the payload', async () => {
-    const { rerender } = renderDialog();
+    const queryClient = renderDialog();
     fireEvent.click(screen.getByText('open-publish'));
     await waitFor(() => expect(screen.getByText('common:allNodes')).toBeInTheDocument());
 
@@ -143,12 +153,17 @@ describe('PublishBaseDialog publish nodes', () => {
     expect(getCheckbox('Node childA').checked).toBe(false);
 
     // a base-node update (e.g. a rename pushed over the socket) produces a new tree object
-    state.treeItems = {
-      ...buildTree(),
-      other: { ...buildTree().other, resourceMeta: { name: 'Node other' } },
-    };
     await act(async () => {
-      rerender();
+      queryClient.setQueryData<IBaseNodeTreeVo>(
+        ReactQueryKeys.baseNodeTree(testBase.id),
+        (tree) =>
+          tree && {
+            ...tree,
+            nodes: tree.nodes.map((node) =>
+              node.id === 'other' ? { ...node, resourceMeta: { name: 'Renamed other' } } : node
+            ),
+          }
+      );
     });
 
     expect(getCheckbox('Node parent').checked).toBe(false);

@@ -19,6 +19,7 @@ update-field/
 │   ├── cascade-after-schema-update.spec.ts
 │   ├── dependency-cascade.spec.ts
 │   ├── force-v2-all-regressions.spec.ts
+│   ├── queued-cascade-order.spec.ts
 │   ├── record-value-seeding.spec.ts
 │   ├── schema-refresh-no-record-events.spec.ts
 │   └── ai-trigger-guard.spec.ts

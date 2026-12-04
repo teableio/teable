@@ -24,8 +24,6 @@ import {
   IGetCommentListQueryRo,
   IGetCommentCountRo,
 } from '@teable/openapi';
-import { ClsService } from 'nestjs-cls';
-import type { IClsStore } from '../../types/cls';
 import { ZodValidationPipe } from '../../zod.validation.pipe';
 import { AllowAnonymous } from '../auth/decorators/allow-anonymous.decorator';
 import { Permissions } from '../auth/decorators/permissions.decorator';
@@ -40,8 +38,7 @@ import { CommentOpenApiService } from './comment-open-api.service';
 export class CommentOpenApiController {
   constructor(
     private readonly commentOpenApiService: CommentOpenApiService,
-    private readonly commentOpenApiV2Service: CommentOpenApiV2Service,
-    private readonly cls: ClsService<IClsStore>
+    private readonly commentOpenApiV2Service: CommentOpenApiV2Service
   ) {}
 
   @Get('/:recordId/count')
@@ -64,10 +61,7 @@ export class CommentOpenApiController {
     @Param('tableId') tableId: string,
     @Body(new ZodValidationPipe(getCommentCountRoSchema)) ro: IGetCommentCountRo
   ) {
-    if (this.cls.get('useV2')) {
-      return this.commentOpenApiV2Service.getTableCommentCount(tableId, ro.recordIds);
-    }
-    return this.commentOpenApiService.getTableCommentCount(tableId, ro.recordIds);
+    return this.commentOpenApiV2Service.getTableCommentCount(tableId, ro.recordIds);
   }
 
   @Get('/:recordId/attachment/:path')

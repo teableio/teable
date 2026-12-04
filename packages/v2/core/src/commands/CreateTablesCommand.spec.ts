@@ -30,4 +30,18 @@ describe('CreateTablesCommand', () => {
     result._unsafeUnwrapErr();
     expect(result._unsafeUnwrapErr().message).toContain('Duplicate tableId');
   });
+
+  it('rejects duplicate field ids across tables', () => {
+    const baseId = `bse${'e'.repeat(16)}`;
+    const fieldId = `fld${'f'.repeat(16)}`;
+    const result = CreateTablesCommand.create({
+      baseId,
+      tables: [
+        { name: 'Table A', fields: [{ id: fieldId, type: 'singleLineText', name: 'A' }] },
+        { name: 'Table B', fields: [{ id: fieldId, type: 'singleLineText', name: 'B' }] },
+      ],
+    });
+
+    expect(result._unsafeUnwrapErr().message).toContain('Duplicate fieldId');
+  });
 });

@@ -51,16 +51,18 @@ describe('CreateViewCommand', () => {
     expect(result.isErr()).toBe(true);
   });
 
-  it('rejects a share password shorter than the public contract minimum', () => {
-    const result = CreateViewCommand.create({
-      tableId: `tbl${'b'.repeat(16)}`,
-      view: {
-        type: 'grid',
-        shareMeta: { password: 'ab' },
-      },
-    });
+  it('asks for at least six characters in a share password', () => {
+    const withPassword = (password: string) =>
+      CreateViewCommand.create({
+        tableId: `tbl${'b'.repeat(16)}`,
+        view: {
+          type: 'grid',
+          shareMeta: { password },
+        },
+      });
 
-    expect(result.isErr()).toBe(true);
+    expect(withPassword('abcde').isErr()).toBe(true);
+    expect(withPassword('abcdef').isOk()).toBe(true);
   });
 
   it('accepts an empty filter group for the legacy View contract', () => {

@@ -187,6 +187,17 @@ describe('LocalStorage', () => {
 
       await expect(storage.validateToken('valid-token', uploadMeta)).resolves.not.toThrow();
     });
+
+    it('keeps the signed JSON type for a body sent as octet-stream', async () => {
+      mockCacheService.get.mockResolvedValue({
+        ...localSignatureCache,
+        contentType: 'application/json',
+      });
+
+      await expect(
+        storage.validateToken('json-token', { ...uploadMeta, mimetype: 'application/octet-stream' })
+      ).resolves.toBe('application/json');
+    });
   });
 
   describe('saveTemporaryFile', () => {

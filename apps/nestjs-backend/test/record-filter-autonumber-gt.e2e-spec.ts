@@ -9,8 +9,8 @@ import { createField, createTable, initApp, permanentDeleteTable } from './utils
  * T7071: autoNumber view-filter UI sent string values; v2 numeric comparison
  * rejected them and Nest row-count returned 500.
  *
- * Keep this file out of `v2CoveredV1TableIntegrationFiles` so the
- * postgres-community host matrix actually runs it.
+ * Keep this file in the postgres-community host matrix so it runs against
+ * the Nest host.
  *
  * Fixture is sanitized and structure-equivalent: autoNumber field, isGreater,
  * string numeric value, Nest row-count + records API.

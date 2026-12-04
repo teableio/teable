@@ -9,12 +9,10 @@ import {
   Patch,
   Post,
   Query,
-  Req,
   UploadedFile,
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
-import { FileInterceptor } from '@nestjs/platform-express';
 import { FieldKeyType, HttpErrorCode } from '@teable/core';
 import { PrismaService } from '@teable/db-main-prisma';
 import {
@@ -56,14 +54,14 @@ import type {
 import { mapDomainErrorToHttpError, mapDomainErrorToHttpStatus } from '@teable/v2-contract-http';
 import { domainError } from '@teable/v2-core';
 import { ClsService } from 'nestjs-cls';
+import { z } from 'zod';
 import { CustomHttpException } from '../../../custom.exception';
-import { EmitControllerEvent } from '../../../event-emitter/decorators/emit-controller-event.decorator';
-import { Events } from '../../../event-emitter/events';
 import { PerformanceCacheService } from '../../../performance-cache';
 import { generateRecordCacheKey } from '../../../performance-cache/generate-keys';
 import type { IClsStore } from '../../../types/cls';
 import { filterHasMe } from '../../../utils/filter-has-me';
 import { ZodValidationPipe } from '../../../zod.validation.pipe';
+import { AttachmentFileInterceptor } from '../../attachments/attachment-file.interceptor';
 import { AllowAnonymous } from '../../auth/decorators/allow-anonymous.decorator';
 import { Permissions } from '../../auth/decorators/permissions.decorator';
 import { PermissionService } from '../../auth/permission.service';
@@ -73,13 +71,11 @@ import { V2IndicatorInterceptor } from '../../canary/interceptors/v2-indicator.i
 import { SpaceDataDbMigrationGuardService } from '../../space/space-data-db-migration-guard.service';
 import { InteractiveQueryCancellation } from '../../v2/interactive-query-cancellation.interceptor';
 import { throwV2Error } from '../../v2/v2-http-error';
-import { RecordService } from '../record.service';
 import { ShareViewScopeService } from '../share-view-scope.service';
 import { AccessTokenTakeLimitPipe } from './access-token-take-limit.pipe';
 import { FieldKeyPipe } from './field-key.pipe';
 import { RecordHistoryReadService } from './record-history-read.service';
 import { RecordOpenApiV2Service } from './record-open-api-v2.service';
-import { RecordOpenApiService } from './record-open-api.service';
 import { TqlPipe } from './tql.pipe';
 import { upsertRequiredPermissions } from './upsert-permissions';
 
@@ -89,8 +85,6 @@ import { upsertRequiredPermissions } from './upsert-permissions';
 @AllowAnonymous()
 export class RecordOpenApiController {
   constructor(
-    private readonly recordService: RecordService,
-    private readonly recordOpenApiService: RecordOpenApiService,
     private readonly performanceCacheService: PerformanceCacheService,
     private readonly prismaService: PrismaService,
     private readonly cls: ClsService<IClsStore>,
@@ -132,10 +126,7 @@ export class RecordOpenApiController {
     @Param('tableId') tableId: string,
     @Query(new ZodValidationPipe(recordGetCollaboratorsRoSchema)) query: IRecordGetCollaboratorsRo
   ): Promise<IRecordGetCollaboratorsVo> {
-    if (this.cls.get('useV2')) {
-      return this.recordOpenApiV2Service.getCollaborators(tableId, query);
-    }
-    return this.recordService.getRecordsCollaborators(tableId, query);
+    return this.recordOpenApiV2Service.getCollaborators(tableId, query);
   }
 
   @InteractiveQueryCancellation()
@@ -154,11 +145,7 @@ export class RecordOpenApiController {
   ): Promise<IRecordsVo> {
     await this.spaceDataDbMigrationGuardService.assertTableRecordSearchReadable(tableId, query);
 
-    if (this.cls.get('useV2')) {
-      return this.recordOpenApiV2Service.getRecords(tableId, query);
-    }
-
-    return await this.recordService.getRecords(tableId, query, true);
+    return this.recordOpenApiV2Service.getRecords(tableId, query);
   }
 
   @InteractiveQueryCancellation()
@@ -170,10 +157,7 @@ export class RecordOpenApiController {
     @Param('recordId') recordId: string,
     @Query(new ZodValidationPipe(getRecordQuerySchema)) query: IGetRecordQuery
   ): Promise<IRecord> {
-    if (this.cls.get('useV2')) {
-      return this.recordOpenApiV2Service.getRecord(tableId, recordId, query);
-    }
-    return await this.recordService.getRecord(tableId, recordId, query, true, true);
+    return this.recordOpenApiV2Service.getRecord(tableId, recordId, query);
   }
 
   @UseV2Feature('updateRecord')
@@ -182,30 +166,17 @@ export class RecordOpenApiController {
   async updateRecord(
     @Param('tableId') tableId: string,
     @Param('recordId') recordId: string,
-    @Body(new ZodValidationPipe(updateRecordRoSchema)) updateRecordRo: IUpdateRecordRo,
-    @Headers('x-window-id') windowId?: string,
-    @Headers('x-ai-internal') isAiInternal?: string
+    @Body(new ZodValidationPipe(updateRecordRoSchema)) updateRecordRo: IUpdateRecordRo
   ): Promise<IRecord> {
     await this.shareViewScopeService.assertUpdateRecord(tableId, recordId, updateRecordRo);
 
-    // Use V2 logic when canary config enables it for this space + feature
-    if (this.cls.get('useV2')) {
-      return this.recordOpenApiV2Service.updateRecord(tableId, recordId, updateRecordRo);
-    }
-
-    return await this.recordOpenApiService.updateRecord(
-      tableId,
-      recordId,
-      updateRecordRo,
-      windowId,
-      isAiInternal
-    );
+    return this.recordOpenApiV2Service.updateRecord(tableId, recordId, updateRecordRo);
   }
 
   @UseV2Feature('updateRecord')
   @Permissions('record|update')
   @Post(':recordId/:fieldId/uploadAttachment')
-  @UseInterceptors(FileInterceptor('file'))
+  @UseInterceptors(AttachmentFileInterceptor)
   async uploadAttachment(
     @Param('tableId') tableId: string,
     @Param('recordId') recordId: string,
@@ -222,17 +193,7 @@ export class RecordOpenApiController {
       },
     });
 
-    if (this.cls.get('useV2')) {
-      return await this.recordOpenApiV2Service.uploadAttachment(
-        tableId,
-        recordId,
-        fieldId,
-        file,
-        fileUrl
-      );
-    }
-
-    return await this.recordOpenApiService.uploadAttachment(
+    return await this.recordOpenApiV2Service.uploadAttachment(
       tableId,
       recordId,
       fieldId,
@@ -259,17 +220,7 @@ export class RecordOpenApiController {
       },
     });
 
-    if (this.cls.get('useV2')) {
-      return await this.recordOpenApiV2Service.insertAttachment(
-        tableId,
-        recordId,
-        fieldId,
-        body.attachments,
-        body.anchorId
-      );
-    }
-
-    return await this.recordOpenApiService.insertAttachment(
+    return await this.recordOpenApiV2Service.insertAttachment(
       tableId,
       recordId,
       fieldId,
@@ -283,30 +234,16 @@ export class RecordOpenApiController {
   @Patch()
   async updateRecords(
     @Param('tableId') tableId: string,
-    @Body(new ZodValidationPipe(updateRecordsRoSchema)) updateRecordsRo: IUpdateRecordsRo,
-    @Headers('x-window-id') windowId?: string,
-    @Headers('x-ai-internal') isAiInternal?: string
+    @Body(new ZodValidationPipe(updateRecordsRoSchema)) updateRecordsRo: IUpdateRecordsRo
   ): Promise<IRecord[]> {
     await this.shareViewScopeService.assertUpdateRecords(tableId, updateRecordsRo);
 
-    if (this.cls.get('useV2')) {
-      return await this.recordOpenApiV2Service.updateRecords(tableId, updateRecordsRo);
-    }
-
-    return (
-      await this.recordOpenApiService.updateRecords(
-        tableId,
-        updateRecordsRo,
-        windowId,
-        isAiInternal
-      )
-    ).records;
+    return await this.recordOpenApiV2Service.updateRecords(tableId, updateRecordsRo);
   }
 
   @UseV2Feature('createRecord')
   @Permissions('record|create')
   @Post()
-  @EmitControllerEvent(Events.OPERATION_RECORDS_CREATE, { skipWhenV2: true })
   async createRecords(
     @Param('tableId') tableId: string,
     @Body(new ZodValidationPipe(createRecordsRoSchema)) createRecordsRo: ICreateRecordsRo,
@@ -314,21 +251,7 @@ export class RecordOpenApiController {
   ): Promise<ICreateRecordsVo> {
     await this.shareViewScopeService.assertCreateRecords(tableId, createRecordsRo);
 
-    // Use V2 logic when canary config enables it for this space + feature
-    if (this.cls.get('useV2')) {
-      return await this.recordOpenApiV2Service.createRecords(
-        tableId,
-        createRecordsRo,
-        isAiInternal
-      );
-    }
-
-    return await this.recordOpenApiService.multipleCreateRecords(
-      tableId,
-      createRecordsRo,
-      undefined,
-      isAiInternal
-    );
+    return await this.recordOpenApiV2Service.createRecords(tableId, createRecordsRo, isAiInternal);
   }
 
   // v2-only: there is no v1 upsert, so a disabled canary fails closed instead of
@@ -413,26 +336,18 @@ export class RecordOpenApiController {
   ): Promise<IRecord> {
     await this.shareViewScopeService.assertFormSubmit(tableId, formSubmitRo);
 
-    if (this.cls.get('useV2')) {
-      return this.recordOpenApiV2Service.formSubmit(tableId, formSubmitRo);
-    }
-
-    return await this.recordOpenApiService.formSubmit(tableId, formSubmitRo);
+    return this.recordOpenApiV2Service.formSubmit(tableId, formSubmitRo);
   }
 
   @UseV2Feature('duplicateRecord')
   @Permissions('record|create', 'record|read')
   @Post(':recordId/duplicate')
-  @EmitControllerEvent(Events.OPERATION_RECORDS_CREATE, { skipWhenV2: true })
   async duplicateRecord(
     @Param('tableId') tableId: string,
     @Param('recordId') recordId: string,
     @Body(new ZodValidationPipe(optionalRecordOrderSchema)) order?: IRecordInsertOrderRo
   ) {
-    if (this.cls.get('useV2')) {
-      return await this.recordOpenApiV2Service.duplicateRecord(tableId, recordId, order);
-    }
-    return await this.recordOpenApiService.duplicateRecord(tableId, recordId, order);
+    return await this.recordOpenApiV2Service.duplicateRecord(tableId, recordId, order);
   }
 
   @UseV2Feature('deleteRecord')
@@ -445,13 +360,8 @@ export class RecordOpenApiController {
   ): Promise<IRecord> {
     await this.shareViewScopeService.assertDeleteRecords(tableId, [recordId]);
 
-    // Use V2 logic when canary config enables it for this space + feature
-    if (this.cls.get('useV2')) {
-      const result = await this.recordOpenApiV2Service.deleteRecords(tableId, [recordId], windowId);
-      return result.records[0];
-    }
-
-    return await this.recordOpenApiService.deleteRecord(tableId, recordId, windowId);
+    const result = await this.recordOpenApiV2Service.deleteRecords(tableId, [recordId], windowId);
+    return result.records[0];
   }
 
   @UseV2Feature('deleteRecord')
@@ -464,12 +374,7 @@ export class RecordOpenApiController {
   ): Promise<IRecordsVo> {
     await this.shareViewScopeService.assertDeleteRecords(tableId, query.recordIds);
 
-    // Use V2 logic when canary config enables it for this space + feature
-    if (this.cls.get('useV2')) {
-      return this.recordOpenApiV2Service.deleteRecords(tableId, query.recordIds, windowId);
-    }
-
-    return await this.recordOpenApiService.deleteRecords(tableId, query.recordIds, windowId);
+    return this.recordOpenApiV2Service.deleteRecords(tableId, query.recordIds, windowId);
   }
 
   @InteractiveQueryCancellation()
@@ -478,21 +383,10 @@ export class RecordOpenApiController {
   @Post('/socket/snapshot-bulk')
   async getSnapshotBulk(
     @Param('tableId') tableId: string,
-    @Body('ids') ids: string[],
+    @Body('ids', new ZodValidationPipe(z.array(z.string()))) ids: string[],
     @Body('projection') projection?: { [fieldNameOrId: string]: boolean }
   ) {
-    if (this.cls.get('useV2')) {
-      return this.recordOpenApiV2Service.getSocketSnapshotBulk(tableId, ids, projection);
-    }
-
-    return this.recordService.getSnapshotBulkWithPermission(
-      tableId,
-      ids,
-      projection,
-      undefined,
-      undefined,
-      true
-    );
+    return this.recordOpenApiV2Service.getSocketSnapshotBulk(tableId, ids, projection);
   }
 
   @InteractiveQueryCancellation()
@@ -505,20 +399,6 @@ export class RecordOpenApiController {
   ) {
     await this.spaceDataDbMigrationGuardService.assertTableRecordSearchReadable(tableId, query);
 
-    if (this.cls.get('useV2')) {
-      return this.getDocIdsWithCache(tableId, query, () =>
-        this.recordOpenApiV2Service.getSocketDocIds(tableId, query)
-      );
-    }
-
-    return this.getDocIdsWithCache(tableId, query);
-  }
-
-  private async getDocIdsWithCache(
-    tableId: string,
-    query: IGetRecordsRo,
-    load?: () => ReturnType<RecordOpenApiV2Service['getSocketDocIds']>
-  ) {
     const table = await this.prismaService.tableMeta.findUniqueOrThrow({
       where: {
         id: tableId,
@@ -553,7 +433,7 @@ export class RecordOpenApiController {
     );
     return this.performanceCacheService.wrap(
       cacheKey,
-      load ?? (() => this.recordService.getDocIdsByQuery(tableId, cacheQuery, true)),
+      () => this.recordOpenApiV2Service.getSocketDocIds(tableId, query),
       {
         ttl: 60 * 60, // 1 hour
       }
@@ -568,10 +448,7 @@ export class RecordOpenApiController {
     @Param('recordId') recordId: string,
     @Query(new ZodValidationPipe(getRecordsRoSchema), TqlPipe) query: IGetRecordsRo
   ): Promise<IRecordStatusVo> {
-    if (this.cls.get('useV2')) {
-      return this.recordOpenApiV2Service.getRecordStatus(tableId, recordId, query);
-    }
-    return await this.recordService.getRecordStatus(tableId, recordId, query);
+    return this.recordOpenApiV2Service.getRecordStatus(tableId, recordId, query);
   }
 
   @Permissions('record|update')
@@ -597,16 +474,11 @@ export class RecordOpenApiController {
   @UseV2Feature('buttonClick')
   @Post(':recordId/:fieldId/button-click')
   async buttonClick(
-    @Req() req: Express.Request,
     @Param('tableId') tableId: string,
     @Param('recordId') recordId: string,
     @Param('fieldId') fieldId: string
   ): Promise<IButtonClickVo> {
-    if (this.cls.get('useV2')) {
-      return this.recordOpenApiV2Service.buttonClick(tableId, recordId, fieldId);
-    }
-    const result = await this.recordOpenApiService.buttonClick(tableId, recordId, fieldId);
-    return { ...result, runId: '' };
+    return this.recordOpenApiV2Service.buttonClick(tableId, recordId, fieldId);
   }
 
   @Permissions('record|update')
@@ -626,9 +498,6 @@ export class RecordOpenApiController {
       },
     });
 
-    if (this.cls.get('useV2')) {
-      return this.recordOpenApiV2Service.buttonReset(tableId, recordId, fieldId);
-    }
-    return await this.recordOpenApiService.resetButton(tableId, recordId, fieldId);
+    return this.recordOpenApiV2Service.buttonReset(tableId, recordId, fieldId);
   }
 }

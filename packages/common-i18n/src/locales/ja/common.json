@@ -278,7 +278,7 @@
     "embedConfig": "埋め込み設定",
     "embedPreview": "埋め込みプレビュー",
     "copyCode": "コードをコピー",
-    "enterPassword": "パスワードを入力",
+    "enterPassword": "6文字以上",
     "passwordTitle": "パスワードを設定",
     "copyLinkAndPassword": "リンクとパスワードをコピー",
     "linkAndPasswordText": "{{brand}} リンク：{{url}} パスワード：{{password}}",
@@ -1788,6 +1788,20 @@
             "message": "{{name}} 様<br><br>Teable で開始したタスクが AI クレジット不足のため中断されました：<br><em>{{prompt}}</em><br><br>クレジットを追加するかプランをアップグレードすると、続きから再開できます。",
             "messageWithoutPrompt": "{{name}} 様<br><br>Teable で開始したタスクが AI クレジット不足のため中断されました。<br><br>クレジットを追加するかプランをアップグレードすると、続きから再開できます。",
             "buttonText": "詳細を見る"
+          }
+        },
+        "aiModelMigration": {
+          "replaced": {
+            "title": "{{baseName}} の AI モデルが置き換えられました",
+            "message": "プロジェクト \"{{baseName}}\"：{{fromModel}} の提供終了に伴い、これを使っていた次の項目は {{toModel}} を使うようになりました：{{names}}。あなたの対応は不要です。"
+          },
+          "disabled": {
+            "title": "{{baseName}} の AI が無効になりました",
+            "message": "プロジェクト \"{{baseName}}\"：{{fromModel}} は提供を終了しました。次の項目で使われていました：{{names}}。このうちオートメーションとルーティンは無効になり、AI フィールドは自動更新されなくなりました。別のモデルを選ぶと、再び有効にできます。"
+          },
+          "manual": {
+            "title": "{{baseName}} の AI モデルを変更してください",
+            "message": "プロジェクト \"{{baseName}}\"：{{fromModel}} はまもなく提供を終了しますが、次の項目は自動で変更できませんでした：{{names}}。{{toModel}} または別のモデルに変更してください。変更しないと、提供終了後に失敗します。"
           }
         }
       }

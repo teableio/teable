@@ -16,7 +16,6 @@ import { ClsService } from 'nestjs-cls';
 import type { IClsStore } from '../../types/cls';
 import { AuditScope } from '../audit/audit-scope';
 import { PermissionService } from '../auth/permission.service';
-import { PublicRowAdmissionBusyException } from './public-row-admission-busy.exception';
 import { V2ContainerService } from './v2-container.service';
 import { V2ExecutionContextFactory } from './v2-execution-context.factory';
 import { previewForeignTableAuthorizationFailure } from './v2-operation-preview-authorization';
@@ -31,6 +30,55 @@ type DependencyReader = (tableId: string) => Promise<boolean>;
 
 const inputString = (input: Record<string, unknown>, key: string) =>
   typeof input[key] === 'string' ? (input[key] as string) : undefined;
+
+interface IPendingTableCreationState {
+  readonly baseId: string;
+  readonly tableIds: Set<string>;
+  readonly existingClientTableIds: ReadonlySet<string>;
+}
+
+const REFERENCE_KEYS = new Set(['foreignTableId', 'sourceTableId', 'targetTableId']);
+
+const isExemptPendingReference = (
+  pendingCreation: IPendingTableCreationState | undefined,
+  refId: string,
+  refBaseId?: string
+): boolean =>
+  Boolean(
+    pendingCreation?.tableIds.has(refId) &&
+    (refBaseId === undefined || refBaseId === pendingCreation.baseId)
+  );
+
+const collectExplicitReferenceIds = (
+  input: Record<string, unknown>,
+  rootId?: string,
+  pendingCreation?: IPendingTableCreationState
+): Set<string> => {
+  const ids = new Set<string>();
+  const visit = (value: unknown): void => {
+    if (!value || typeof value !== 'object') return;
+    if (Array.isArray(value)) {
+      for (const child of value) visit(child);
+      return;
+    }
+    const record = value as Record<string, unknown>;
+    const refBaseId = inputString(record, 'baseId');
+    for (const [key, child] of Object.entries(record)) {
+      if (
+        REFERENCE_KEYS.has(key) &&
+        typeof child === 'string' &&
+        child !== rootId &&
+        !isExemptPendingReference(pendingCreation, child, refBaseId)
+      ) {
+        ids.add(child);
+      }
+      // Record cell payloads are data, never authority selectors.
+      if ((key !== 'fields' || Array.isArray(child)) && key !== 'records') visit(child);
+    }
+  };
+  visit(input);
+  return ids;
+};
 
 const httpErrorCode = (status: number): string | undefined => {
   switch (status) {
@@ -59,6 +107,10 @@ const httpErrorCode = (status: number): string | undefined => {
 export class V2PublicProcedureService {
   private readonly scope = new AsyncLocalStorage<IV2PublicProcedureInvocation>();
   private readonly allocations = new WeakMap<IV2PublicProcedureInvocation, Set<string>>();
+  private readonly pendingTableCreations = new WeakMap<
+    IV2PublicProcedureInvocation,
+    IPendingTableCreationState
+  >();
 
   constructor(
     private readonly containers: V2ContainerService,
@@ -148,16 +200,32 @@ export class V2PublicProcedureService {
         ? { ...configuredPolicy, includeInactive: false }
         : configuredPolicy;
     try {
-      const resourceId = await this.authorizeProcedure(path, policy, input);
+      const pendingCreation = await this.collectPendingTableCreationState(path, input);
+      const resourceId = await this.authorizeProcedure(path, policy, input, pendingCreation);
       const invocation = await this.createInvocation(path, policy, input, resourceId);
+      if (pendingCreation) this.pendingTableCreations.set(invocation, pendingCreation);
       const hook = this.hook();
       const execute = async () => {
-        registerPublicPermissionPlugins(invocation.container, this.permissions, () => ({
-          active: !!this.scope.getStore(),
-          tokenId: this.cls.get('accessTokenId'),
-          actorId: this.cls.get('user.id'),
-          compensation: this.cls.get('v2PublicCompensation'),
-        }));
+        registerPublicPermissionPlugins(invocation.container, this.permissions, () => {
+          const activeInvocation = this.scope.getStore();
+          return {
+            active: !!activeInvocation,
+            tokenId: this.cls.get('accessTokenId'),
+            actorId: this.cls.get('user.id'),
+            compensation: this.cls.get('v2PublicCompensation'),
+            pendingCreation: activeInvocation
+              ? this.pendingTableCreations.get(activeInvocation)
+              : undefined,
+            registerPendingCreatedTable: (baseId, tableId) => {
+              const entry = activeInvocation
+                ? this.pendingTableCreations.get(activeInvocation)
+                : undefined;
+              if (entry && entry.baseId === baseId && !entry.existingClientTableIds.has(tableId)) {
+                entry.tableIds.add(tableId);
+              }
+            },
+          };
+        });
         await hook?.before(invocation);
         const result = await next();
         const filtered = hook ? await hook.after(invocation, result.output) : result.output;
@@ -200,10 +268,40 @@ export class V2PublicProcedureService {
     }
   }
 
+  private async collectPendingTableCreationState(
+    path: ProcedurePath,
+    input: Record<string, unknown>
+  ): Promise<IPendingTableCreationState | undefined> {
+    if (path !== 'tables.create' && path !== 'tables.createTables') return undefined;
+    const baseId = inputString(input, 'baseId');
+    if (!baseId) return undefined;
+    const rawCandidates =
+      path === 'tables.create'
+        ? [inputString(input, 'tableId')]
+        : Array.isArray(input.tables)
+          ? input.tables.map((table) =>
+              table && typeof table === 'object'
+                ? inputString(table as Record<string, unknown>, 'tableId')
+                : undefined
+            )
+          : [];
+    const uniqueCandidates = [...new Set(rawCandidates.filter((id): id is string => Boolean(id)))];
+    const existingRows = uniqueCandidates.length
+      ? await this.prisma.tableMeta.findMany({
+          where: { id: { in: uniqueCandidates } },
+          select: { id: true },
+        })
+      : [];
+    const existingClientTableIds = new Set(existingRows.map((row) => row.id));
+    const tableIds = new Set(uniqueCandidates.filter((id) => !existingClientTableIds.has(id)));
+    return { baseId, tableIds, existingClientTableIds };
+  }
+
   private async authorizeProcedure(
     path: ProcedurePath,
     policy: ProcedurePolicy,
-    input: Record<string, unknown>
+    input: Record<string, unknown>,
+    pendingCreation?: IPendingTableCreationState
   ): Promise<string | undefined> {
     const tokenId = this.cls.get('accessTokenId');
     const resourceId =
@@ -220,7 +318,7 @@ export class V2PublicProcedureService {
     const baseId = inputString(input, 'baseId');
     if (path === 'tables.duplicateTable' && baseId)
       await this.permissions.validPermissions(baseId, ['table|create'], tokenId);
-    await this.authorizeExplicitReferences(path, input, resourceId);
+    await this.authorizeExplicitReferences(path, input, resourceId, pendingCreation);
     return resourceId;
   }
 
@@ -352,10 +450,12 @@ export class V2PublicProcedureService {
     resourceId?: string
   ): Promise<IV2PublicProcedureInvocation> {
     const tableId =
-      inputString(input, 'tableId') ??
-      (path === 'operations.preview' && input.input && typeof input.input === 'object'
-        ? inputString(input.input as Record<string, unknown>, 'tableId')
-        : undefined);
+      path === 'tables.create'
+        ? undefined
+        : (inputString(input, 'tableId') ??
+          (path === 'operations.preview' && input.input && typeof input.input === 'object'
+            ? inputString(input.input as Record<string, unknown>, 'tableId')
+            : undefined));
     const baseId =
       inputString(input, 'baseId') ??
       (path === 'bases.duplicate' ? inputString(input, 'sourceBaseId') : undefined);
@@ -440,11 +540,11 @@ export class V2PublicProcedureService {
     if (error instanceof ORPCError) throw error;
     if (error instanceof HttpException) {
       const status = error.getStatus();
-      const response =
-        error instanceof PublicRowAdmissionBusyException ? error.data : error.getResponse();
+      const response = error.getResponse();
       throw new ORPCError(httpErrorCode(status) ?? 'INTERNAL_SERVER_ERROR', {
         status,
         message: error.message,
+        cause: error,
         data: typeof response === 'object' ? response : undefined,
       });
     }
@@ -454,27 +554,10 @@ export class V2PublicProcedureService {
   private async authorizeExplicitReferences(
     path: ProcedurePath,
     input: Record<string, unknown>,
-    rootId?: string
+    rootId?: string,
+    pendingCreation?: IPendingTableCreationState
   ): Promise<void> {
-    const ids = new Set<string>();
-    const visit = (value: unknown): void => {
-      if (!value || typeof value !== 'object') return;
-      if (Array.isArray(value)) {
-        for (const child of value) visit(child);
-        return;
-      }
-      for (const [key, child] of Object.entries(value)) {
-        if (
-          (key === 'foreignTableId' || key === 'sourceTableId' || key === 'targetTableId') &&
-          typeof child === 'string' &&
-          child !== rootId
-        )
-          ids.add(child);
-        // Record cell payloads are data, never authority selectors.
-        if ((key !== 'fields' || Array.isArray(child)) && key !== 'records') visit(child);
-      }
-    };
-    visit(input);
+    const ids = collectExplicitReferenceIds(input, rootId, pendingCreation);
     try {
       for (const id of ids)
         await this.permissions.validPermissions(id, ['table|read'], this.cls.get('accessTokenId'));
@@ -488,7 +571,11 @@ export class V2PublicProcedureService {
         data: { domainCode: mapped.code, domainTags: mapped.tags },
       });
     }
-    if (typeof input.tableId === 'string' && typeof input.baseId === 'string') {
+    if (
+      typeof input.tableId === 'string' &&
+      typeof input.baseId === 'string' &&
+      !(path === 'tables.create' && pendingCreation?.tableIds.has(input.tableId))
+    ) {
       const table = await this.prisma.tableMeta.findUnique({
         where: { id: input.tableId },
         select: { baseId: true },

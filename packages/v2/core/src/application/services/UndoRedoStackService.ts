@@ -7,6 +7,7 @@ import { ApplyRecordOrdersCommand } from '../../commands/ApplyRecordOrdersComman
 import { ApplyViewSnapshotCommand } from '../../commands/ApplyViewSnapshotCommand';
 import { ArchiveRecordsCommand } from '../../commands/ArchiveRecordsCommand';
 import { DeleteFieldCommand } from '../../commands/DeleteFieldCommand';
+import { DeleteFieldsCommand } from '../../commands/DeleteFieldsCommand';
 import { DeleteRecordsCommand } from '../../commands/DeleteRecordsCommand';
 import { DeleteViewCommand } from '../../commands/DeleteViewCommand';
 import { DisableViewShareCommand } from '../../commands/DisableViewShareCommand';
@@ -48,6 +49,7 @@ import {
   type UndoRedoCommandLeafData,
   type UndoRedoReplayMode,
   type UndoRedoSetButtonValueCommandData,
+  type UndoRedoStackTop,
   type UndoRedoUpdateCommandData,
   type UndoRedoUpdateRecordsCommandData,
   type UndoScope,
@@ -647,6 +649,24 @@ export class UndoRedoStackService {
     return this.applyStackEntry(context, tableId, windowId, 'redo', options);
   }
 
+  /**
+   * Read when the interaction the next undo or redo would consume completed,
+   * without reserving it. The host compares this against the other engine's top
+   * so a window that writes through both engines replays in write order.
+   */
+  async peekEntry(
+    context: UndoRedoStackReplayContext,
+    tableId: TableId,
+    windowId: string | undefined,
+    mode: UndoRedoReplayMode
+  ): Promise<Result<UndoRedoStackTop | null, DomainError>> {
+    const scope = this.resolveScope(context, tableId, windowId);
+    if (scope.isErr()) {
+      return err(scope.error);
+    }
+    return this.undoRedoStore.peek(scope.value, mode);
+  }
+
   private async applyStackEntry(
     context: UndoRedoStackReplayContext,
     tableId: TableId,
@@ -1003,6 +1023,8 @@ export class UndoRedoStackService {
         return ApplyRecordOrdersCommand.create(commandData.payload);
       case 'DeleteField':
         return DeleteFieldCommand.create(commandData.payload);
+      case 'DeleteFields':
+        return DeleteFieldsCommand.create(commandData.payload);
       case 'ApplyFieldSnapshot':
         return ApplyFieldSnapshotCommand.create(commandData.payload);
       case 'ReplayFieldTypeConversion':

@@ -8,7 +8,6 @@ import {
 } from '../application/services/dispatchSameTxEvents';
 import { FieldOperationPluginRunner } from '../application/services/FieldOperationPluginRunner';
 import {
-  collectFieldCreationSideEffects,
   type FieldOperationSideEffectPluginExecutionSet,
   prepareFieldOperationSideEffectPlugins,
 } from '../application/services/FieldOperationSideEffectPluginSupport';
@@ -32,7 +31,6 @@ import type { BaseId } from '../domain/base/BaseId';
 import type { DomainError } from '../domain/shared/DomainError';
 import type { IDomainEvent } from '../domain/shared/DomainEvent';
 import { FieldKeyType } from '../domain/table/fields/FieldKeyType';
-import { validateForeignTablesForFields } from '../domain/table/fields/ForeignTableRelatedField';
 import type { LinkForeignTableReference } from '../domain/table/fields/visitors/LinkForeignTableReferenceVisitor';
 import type { Table } from '../domain/table/Table';
 import type { TableId } from '../domain/table/TableId';
@@ -53,6 +51,7 @@ import * as UnitOfWorkPort from '../ports/UnitOfWork';
 import { CommandHandler, type ICommandHandler } from './CommandHandler';
 import { buildTable, type CreateTableRecordSeed } from './CreateTableCommand';
 import { CreateTablesCommand } from './CreateTablesCommand';
+import { resolveCreateTablesFields } from './resolveCreateTablesFields';
 import { buildOperationBatchMutation } from './shared/batchMutationOrchestration';
 
 const sequence = <T>(
@@ -356,7 +355,9 @@ export class CreateTablesHandler implements ICommandHandler<
 
       // Build Table domain objects from commands
       const builtTables = yield* sequence(
-        tableCommands.map((tableCommand) => buildTable(tableCommand))
+        tableCommands.map((tableCommand) =>
+          buildTable(tableCommand, { skipFormulaResolution: true })
+        )
       );
       const tablePluginExecution = yield* await handler.tableOperationPluginRunner.prepare({
         kind: TableOperationKind.createMany,
@@ -384,7 +385,7 @@ export class CreateTablesHandler implements ICommandHandler<
         ])
       );
 
-      // Validate foreign tables for all fields
+      // Validate links, plan symmetric side effects, and resolve multi-hop computed fields.
       const foreignTables = [...externalTables, ...builtTables];
       const tablesForValidation = sortTablesByForeignDependencies(
         builtTables,
@@ -392,21 +393,16 @@ export class CreateTablesHandler implements ICommandHandler<
         command.baseId,
         internalTableIds
       );
-      for (const table of tablesForValidation) {
-        yield* validateForeignTablesForFields(table.getFields(), {
-          hostTable: table,
-          foreignTables,
-        });
-      }
       const domainContext = ExecutionContextPort.getDomainContext(context);
+      const resolvedFields = yield* resolveCreateTablesFields({
+        tablesForValidation,
+        externalTables,
+        domainContext,
+      });
       const sideEffectPluginExecutions: FieldOperationSideEffectPluginExecutionSet[] = [];
       for (const table of tablesForValidation) {
-        const plannedSideEffects = yield* collectFieldCreationSideEffects(
-          table,
-          table.getFields(),
-          foreignTables,
-          domainContext
-        );
+        const plannedSideEffects =
+          resolvedFields.plannedSideEffectsByTable.get(table.id().toString()) ?? [];
         const execution = yield* await prepareFieldOperationSideEffectPlugins({
           runner: handler.fieldOperationPluginRunner,
           executionContext: context,
@@ -487,7 +483,11 @@ export class CreateTablesHandler implements ICommandHandler<
 
             const tablesWithRecords: TableWithRecords[] = [];
             for (let index = 0; index < tableCommands.length; index += 1) {
-              const persistedTable = creationResult.persistedTables[index];
+              const initialPersistedTable = creationResult.persistedTables[index];
+              const persistedTable =
+                (initialPersistedTable
+                  ? creationResult.tableState.get(initialPersistedTable.id().toString())
+                  : undefined) ?? initialPersistedTable;
               const recordsFieldValues = tableCommands[index]?.records ?? [];
               if (persistedTable && recordsFieldValues.length > 0) {
                 tablesWithRecords.push({

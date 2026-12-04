@@ -63,7 +63,7 @@ import { useOrigin } from '@/features/app/hooks/useOrigin';
 import { useShortLink } from '@/features/app/hooks/useShortLink';
 import { asTranslate, type ITranslate } from '@/features/app/utils/translate';
 import { BaseNodeContext } from '../../../base/base-node/BaseNodeContext';
-import { buildTreeItems, filterAutoHiddenFolders, ROOT_ID } from '../../../base/base-node/hooks';
+import { buildTreeItems, ROOT_ID } from '../../../base/base-node/hooks';
 import { useAppPublishContext } from './AppPublishContext';
 import { normalizeCheckedItems } from './node-tree-check';
 import { NodeSelect } from './NodeSelect';
@@ -153,11 +153,11 @@ export const PublishBaseDialog = (props: IPublishBaseDialogProps) => {
       isLoading: treeLoading,
       isLoaded: Boolean(tree),
       maxFolderDepth: tree?.maxFolderDepth ?? 2,
-      treeItems: buildTreeItems(base.restrictedAuthority ? filterAutoHiddenFolders(nodes) : nodes),
+      treeItems: buildTreeItems(nodes),
       setTreeItems: noop,
       invalidateMenu: noop,
     };
-  }, [tree, treeLoading, base.restrictedAuthority]);
+  }, [tree, treeLoading]);
   const { treeItems } = nodeContext;
   const isCloud = useIsCloud();
   const appPublishContext = useAppPublishContext();
@@ -398,8 +398,9 @@ export const PublishBaseDialog = (props: IPublishBaseDialogProps) => {
     },
   });
 
-  // Initialize selected nodes on first load
+  // Only a project without a saved template starts with every node selected.
   useEffect(() => {
+    if (templateLoading || templateDetail) return;
     if (allNodeIds.length > 0 && !hasLoadedTemplate && selectedNodeIds.length === 0) {
       setSelectedNodeIds(allNodeIds);
 
@@ -411,7 +412,14 @@ export const PublishBaseDialog = (props: IPublishBaseDialogProps) => {
       setDefaultActiveNodeId(firstNonFolderNode || null);
       setHasLoadedTemplate(true);
     }
-  }, [allNodeIds, hasLoadedTemplate, selectedNodeIds.length, treeItems]);
+  }, [
+    allNodeIds,
+    hasLoadedTemplate,
+    selectedNodeIds.length,
+    templateDetail,
+    templateLoading,
+    treeItems,
+  ]);
 
   // Ensure defaultActiveNodeId is always within selectedNodeIds (selected non-folder nodes only)
   useEffect(() => {

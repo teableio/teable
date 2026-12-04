@@ -110,6 +110,7 @@ export interface ITableBuildProps {
 export type TableBuildOptions = {
   foreignTables?: ReadonlyArray<Table>;
   includeSelf?: boolean;
+  skipFormulaResolution?: boolean;
 };
 
 export type ITableFactory = (props: ITableBuildProps) => Table;
@@ -257,8 +258,10 @@ export class TableBuilder {
         if (setDbNameResult.isErr()) return err(setDbNameResult.error);
         const validationResult = this.validateForeignTables(table, options);
         if (validationResult.isErr()) return err(validationResult.error);
-        const resolveResult = resolveFormulaFields(table);
-        if (resolveResult.isErr()) return err(resolveResult.error);
+        if (!options?.skipFormulaResolution) {
+          const resolveResult = resolveFormulaFields(table);
+          if (resolveResult.isErr()) return err(resolveResult.error);
+        }
         return ok(table);
       })
     );

@@ -52,7 +52,12 @@ describe('undo/redo stream selected replay-stack attribution', () => {
     vi.restoreAllMocks();
   });
 
-  const fixture = (preferred: 'v1' | 'v2', v1Present: boolean, v2Present: boolean) => {
+  const fixture = (
+    preferred: 'v1' | 'v2',
+    v1Present: boolean,
+    v2Present: boolean,
+    timestamps: { v1?: string; v2?: string } = {}
+  ) => {
     const store: Record<string, unknown> = {
       useV2: preferred === 'v2',
       v2Reason: preferred === 'v2' ? 'env_force_v2_all' : 'disabled',
@@ -91,10 +96,12 @@ describe('undo/redo stream selected replay-stack attribution', () => {
       name: OperationName.DeleteRecords,
       params: { tableId },
       result: { records: [] },
+      createdAt: timestamps.v1,
     };
     const pop = vi
       .fn()
       .mockResolvedValue({ operation: v1Present ? operation : undefined, push: vi.fn() });
+    const peek = vi.fn().mockResolvedValue(v1Present ? operation : null);
     const replay = vi.fn(async () => {
       expect(response.headersSent).toBe(true);
       return operation;
@@ -107,8 +114,11 @@ describe('undo/redo stream selected replay-stack attribution', () => {
       },
       undoCommand: createUndoRedoCommand('DeleteRecords', { tableId, recordIds: [] }),
       redoCommand: createUndoRedoCommand('DeleteRecords', { tableId, recordIds: [] }),
-      createdAt: new Date().toISOString(),
+      createdAt: timestamps.v2 ?? new Date().toISOString(),
     };
+    const peekEntry = vi
+      .fn()
+      .mockResolvedValue(ok(v2Present ? { createdAt: entry.createdAt } : null));
     const v2Replay = vi.fn(async () => {
       expect(response.headersSent).toBe(false);
       return ok(v2Present ? entry : null);
@@ -116,14 +126,14 @@ describe('undo/redo stream selected replay-stack attribution', () => {
     const permission = vi.fn().mockResolvedValue([]);
     const service = new UndoRedoService(
       {
-        getContainerForTable: vi
-          .fn()
-          .mockResolvedValue({ resolve: () => ({ applyUndo: v2Replay, applyRedo: v2Replay }) }),
+        getContainerForTable: vi.fn().mockResolvedValue({
+          resolve: () => ({ applyUndo: v2Replay, applyRedo: v2Replay, peekEntry }),
+        }),
       } as never,
       { createContext: vi.fn().mockResolvedValue({ actorId: 'actor' }) } as never,
       cls as never,
       { get: vi.fn().mockResolvedValue(preferred) } as never,
-      { popUndo: pop, popRedo: pop } as never,
+      { popUndo: pop, popRedo: pop, peekUndo: peek, peekRedo: peek } as never,
       { undo: replay, redo: replay } as never,
       {} as never,
       {} as never,
@@ -136,6 +146,7 @@ describe('undo/redo stream selected replay-stack attribution', () => {
       writes,
       store,
       replay,
+      v2Replay,
       permission,
       operation,
     };
@@ -171,6 +182,85 @@ describe('undo/redo stream selected replay-stack attribution', () => {
       expect(f.headers['x-teable-v2']).toBe('true');
       expect(f.headers['x-teable-v2-reason']).toBe('undo_redo_engine');
       expect(f.store.useV2).toBe(true);
+    }
+  );
+
+  it('undo replays the newer entry when a window holds both stacks', async () => {
+    const older = new Date(Date.now() - 60_000).toISOString();
+    const newer = new Date().toISOString();
+
+    const v2Newest = fixture('v1', true, true, { v1: older, v2: newer });
+    await v2Newest.controller.undoStream(
+      windowId,
+      tableId,
+      v2Newest.response as unknown as Response
+    );
+    expect(v2Newest.v2Replay).toHaveBeenCalledOnce();
+    expect(v2Newest.replay).not.toHaveBeenCalled();
+    expect(v2Newest.headers[X_TEABLE_UNDO_REDO_ENGINE_HEADER]).toBe('v2');
+
+    const v1Newest = fixture('v2', true, true, { v1: newer, v2: older });
+    await v1Newest.controller.undoStream(
+      windowId,
+      tableId,
+      v1Newest.response as unknown as Response
+    );
+    expect(v1Newest.replay).toHaveBeenCalledOnce();
+    expect(v1Newest.v2Replay).not.toHaveBeenCalled();
+    expect(v1Newest.headers[X_TEABLE_UNDO_REDO_ENGINE_HEADER]).toBe('v1');
+  });
+
+  it('redo replays the older entry when a window holds both stacks', async () => {
+    const older = new Date(Date.now() - 60_000).toISOString();
+    const newer = new Date().toISOString();
+
+    // The redo top is the least recently undone entry of each stack, so the
+    // globally next redo is the oldest of the two.
+    const v1Oldest = fixture('v2', true, true, { v1: older, v2: newer });
+    await v1Oldest.controller.redoStream(
+      windowId,
+      tableId,
+      v1Oldest.response as unknown as Response
+    );
+    expect(v1Oldest.replay).toHaveBeenCalledOnce();
+    expect(v1Oldest.v2Replay).not.toHaveBeenCalled();
+    expect(v1Oldest.headers[X_TEABLE_UNDO_REDO_ENGINE_HEADER]).toBe('v1');
+
+    const v2Oldest = fixture('v1', true, true, { v1: newer, v2: older });
+    await v2Oldest.controller.redoStream(
+      windowId,
+      tableId,
+      v2Oldest.response as unknown as Response
+    );
+    expect(v2Oldest.v2Replay).toHaveBeenCalledOnce();
+    expect(v2Oldest.replay).not.toHaveBeenCalled();
+    expect(v2Oldest.headers[X_TEABLE_UNDO_REDO_ENGINE_HEADER]).toBe('v2');
+  });
+
+  it.each(['undoStream', 'redoStream'] as const)(
+    'keeps the preferred engine when a legacy top has no timestamp (%s)',
+    async (method) => {
+      const v2Time = new Date().toISOString();
+
+      const preferredV1 = fixture('v1', true, true, { v2: v2Time });
+      await preferredV1.controller[method](
+        windowId,
+        tableId,
+        preferredV1.response as unknown as Response
+      );
+      expect(preferredV1.replay).toHaveBeenCalledOnce();
+      expect(preferredV1.v2Replay).not.toHaveBeenCalled();
+      expect(preferredV1.headers[X_TEABLE_UNDO_REDO_ENGINE_HEADER]).toBe('v1');
+
+      const preferredV2 = fixture('v2', true, true, { v2: v2Time });
+      await preferredV2.controller[method](
+        windowId,
+        tableId,
+        preferredV2.response as unknown as Response
+      );
+      expect(preferredV2.v2Replay).toHaveBeenCalledOnce();
+      expect(preferredV2.replay).not.toHaveBeenCalled();
+      expect(preferredV2.headers[X_TEABLE_UNDO_REDO_ENGINE_HEADER]).toBe('v2');
     }
   );
 

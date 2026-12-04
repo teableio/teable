@@ -37,6 +37,7 @@ export const resolveFormulaFields = (
     ignoreMissingReferenceOnExisting?: boolean;
     strictFieldId?: FieldId;
     sourceBudget?: FormulaSourceBudget;
+    targetFieldIds?: ReadonlySet<string>;
   }
 ): Result<void, DomainError> => {
   const fields = table.getFields();
@@ -47,6 +48,7 @@ export const resolveFormulaFields = (
   const admittedExpressions = new Map<string, FormulaExpression>();
   for (const root of fields) {
     if (!(root instanceof FormulaFieldType)) continue;
+    if (options?.targetFieldIds && !options.targetFieldIds.has(root.id().toString())) continue;
     const budget = options?.sourceBudget ?? root.expression().admissionBudget();
     if (!budget) continue;
     const pending: Array<{ field: FormulaField; depth: number; exit?: boolean }> = [
@@ -98,6 +100,7 @@ export const resolveFormulaFields = (
 
   for (const field of fields) {
     if (!field.type().equals(FieldType.formula())) continue;
+    if (options?.targetFieldIds && !options.targetFieldIds.has(field.id().toString())) continue;
     const formulaField = field as FormulaField;
     const referenceResult = (
       admittedExpressions.get(field.id().toString()) ?? formulaField.expression()
@@ -157,10 +160,12 @@ export const resolveFormulaFields = (
     }
   }
 
-  for (const field of fields) {
-    const dependents = dependentsByFieldId.get(field.id().toString()) ?? [];
-    const setResult = field.setDependents(dependents);
-    if (setResult.isErr()) return err(setResult.error);
+  if (!options?.targetFieldIds) {
+    for (const field of fields) {
+      const dependents = dependentsByFieldId.get(field.id().toString()) ?? [];
+      const setResult = field.setDependents(dependents);
+      if (setResult.isErr()) return err(setResult.error);
+    }
   }
 
   const dependencyOrder = table.fieldsByDependencies();
@@ -180,7 +185,16 @@ export const resolveFormulaFields = (
   const valueTypes: Array<{ id: FieldId; valueType: FieldValueType }> = [];
 
   for (const field of fields) {
-    if (field.type().equals(FieldType.formula())) continue;
+    if (field.type().equals(FieldType.formula())) {
+      if (!options?.targetFieldIds || options.targetFieldIds.has(field.id().toString())) {
+        continue;
+      }
+      const formulaTypeResult = field.accept(valueTypeVisitor);
+      if (formulaTypeResult.isOk()) {
+        valueTypes.push({ id: field.id(), valueType: formulaTypeResult.value });
+      }
+      continue;
+    }
     const typeResult = field.accept(valueTypeVisitor);
     if (typeResult.isErr()) {
       if (
@@ -196,6 +210,7 @@ export const resolveFormulaFields = (
 
   for (const field of dependencyOrder.ordered) {
     if (!field.type().equals(FieldType.formula())) continue;
+    if (options?.targetFieldIds && !options.targetFieldIds.has(field.id().toString())) continue;
     const formulaField = field as FormulaField;
     if (formulaField.hasError().isError()) {
       continue;

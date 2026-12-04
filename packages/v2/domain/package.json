@@ -1,0 +1,75 @@
+{
+  "name": "@teable/v2-domain",
+  "version": "0.0.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "main": "dist/index.cjs",
+  "module": "dist/index.js",
+  "types": "src/index.ts",
+  "exports": {
+    ".": {
+      "@teable/source": "./src/index.ts",
+      "types": "./src/index.ts",
+      "import": "./dist/index.js",
+      "require": "./dist/index.cjs"
+    },
+    "./core": {
+      "@teable/source": "./src/core/index.ts",
+      "types": "./src/core/index.ts",
+      "import": "./dist/core/index.js",
+      "require": "./dist/core/index.cjs"
+    },
+    "./remote": {
+      "@teable/source": "./src/remote.ts",
+      "types": "./dist/remote.d.ts",
+      "import": "./dist/remote.js",
+      "require": "./dist/remote.cjs"
+    },
+    "./errors": {
+      "@teable/source": "./src/core/errors.ts",
+      "types": "./dist/errors.d.ts",
+      "import": "./dist/errors.js",
+      "require": "./dist/errors.cjs"
+    }
+  },
+  "files": [
+    "dist",
+    "src"
+  ],
+  "scripts": {
+    "generate:runtime-templates": "node scripts/embed-runtime-templates.mjs",
+    "check:runtime-templates": "node scripts/embed-runtime-templates.mjs --check",
+    "build": "pnpm run generate:runtime-templates && tsdown --tsconfig tsconfig.build.json",
+    "dev": "tsdown --tsconfig tsconfig.build.json --watch",
+    "clean": "rimraf ./dist ./coverage ./tsconfig.tsbuildinfo ./tsconfig.build.tsbuildinfo",
+    "lint": "oxlint && oxfmt --check",
+    "typecheck": "tsc --project ./tsconfig.json --noEmit",
+    "test-unit": "vitest run --silent",
+    "test-unit-cover": "pnpm test-unit --coverage",
+    "fix-all-files": "oxlint --fix && oxfmt"
+  },
+  "dependencies": {
+    "@teable/v2-core": "workspace:*",
+    "@teable/v2-data-query": "workspace:*",
+    "effect": "4.1.5",
+    "neverthrow": "8.2.0",
+    "yaml": "^2.7.0"
+  },
+  "devDependencies": {
+    "@teable/eslint-config-bases": "workspace:^",
+    "@teable/v2-adapter-table-repository-postgres": "workspace:*",
+    "@teable/v2-container-node-test": "workspace:*",
+    "@teable/v2-tsdown-config": "workspace:*",
+    "@types/node": "24.19.2",
+    "@vitest/coverage-v8": "4.1.12",
+    "oxfmt": "0.74.0",
+    "oxlint": "1.89.0",
+    "rimraf": "5.0.5",
+    "tsdown": "0.23.1",
+    "tsx": "4.23.15",
+    "typescript": "catalog:",
+    "vitest": "4.1.12"
+  }
+}

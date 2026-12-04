@@ -12,6 +12,8 @@ export interface FieldTrashSnapshot {
   readonly tableId: string;
   readonly fields: ReadonlyArray<unknown>;
   readonly records: ReadonlyArray<FieldTrashRecordSnapshot>;
+  /** The stored snapshot text, so a consumer can detect a recreated row. */
+  readonly generation?: string;
 }
 
 export interface IFieldTrashRepository {
@@ -24,6 +26,7 @@ export interface IFieldTrashRepository {
   deleteFieldTrash(
     context: IExecutionContext,
     tableId: string,
-    trashId: string
+    trashId: string,
+    expectedGeneration?: string
   ): Promise<Result<void, DomainError>>;
 }

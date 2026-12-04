@@ -22,7 +22,8 @@ export class NoopFieldTrashRepository implements IFieldTrashRepository {
   async deleteFieldTrash(
     _context: IExecutionContext,
     _tableId: string,
-    _trashId: string
+    _trashId: string,
+    _expectedGeneration?: string
   ): Promise<Result<void, DomainError>> {
     return err(
       domainError.unexpected({

@@ -121,6 +121,7 @@ export class DeleteFieldHandler implements ICommandHandler<DeleteFieldCommand, D
       }
 
       const table = tableResult.value;
+      const replayTrashId = context.undoRedo?.mode === 'redo' ? command.trashId : undefined;
       const fieldSpec = yield* Field.specs().withFieldId(command.fieldId).build();
       const targetField = table.getFields(fieldSpec)[0];
       if (!targetField) {
@@ -153,13 +154,18 @@ export class DeleteFieldHandler implements ICommandHandler<DeleteFieldCommand, D
             command.fieldId
           );
       let fieldDeleteSnapshotCompletion: IFieldDeleteSnapshotSinkCompletion | undefined;
-      if (snapshot && !command.skipDeleteSnapshotSink() && context.undoRedo?.mode == null) {
+      if (
+        snapshot &&
+        !command.skipDeleteSnapshotSink() &&
+        (context.undoRedo?.mode == null || replayTrashId)
+      ) {
         fieldDeleteSnapshotCompletion = yield* await handler.fieldDeleteSnapshotSink.prepare(
           context,
           {
             baseId: command.baseId.toString(),
             tableId: command.tableId.toString(),
             fieldIds: [command.fieldId.toString()],
+            trashId: replayTrashId,
             snapshots: [{ table, snapshot }],
           }
         );
@@ -282,6 +288,7 @@ export class DeleteFieldHandler implements ICommandHandler<DeleteFieldCommand, D
                 baseId: command.baseId.toString(),
                 tableId: command.tableId.toString(),
                 snapshot,
+                trashId: fieldDeleteSnapshotCompletion?.trashId,
               }),
             ]
           : []),
@@ -293,10 +300,12 @@ export class DeleteFieldHandler implements ICommandHandler<DeleteFieldCommand, D
           })
         ),
       ]);
+      const trashId = replayTrashId ?? fieldDeleteSnapshotCompletion?.trashId;
       const redoCommand = createUndoRedoCommand('DeleteField', {
         baseId: command.baseId.toString(),
         tableId: command.tableId.toString(),
         fieldId: command.fieldId.toString(),
+        ...(trashId ? { trashId } : {}),
       });
 
       if (!command.skipUndoRedo()) {

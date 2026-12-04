@@ -75,6 +75,27 @@ Property failures print seed, shrink path, scenario and a replay command, and CI
 uploads those details with test logs. Stable fixture ID ordering makes shrinking
 and replay independent of random sibling-stage and frontier ordering.
 
+## Field backfills
+
+- A field change backfills its dependents step by step, in dependency order. Steps that cannot run
+  in the transaction of the change go to the outbox, and so does every step that reads from one of
+  them. `BackfillStageQueue` makes them later stages of the same task, and a stage starts after the
+  last record batch of the one before it. A step that runs ahead of a queued one keeps old values
+  for good, because nothing computes it again.
+- A stage ends early when its table or fields are gone, or when it fails for good. The worker
+  enqueues the next stage in the transaction that settles this one. Only a periodic refresh stops
+  there: it reports the failure and starts over at its next run. Discarding queued tasks must spare
+  every stage of a chain, because only the worker goes on with the chain or reports how it ended.
+- A stage whose workers died until its attempts ran out is retired by the claim. Its later stages
+  stay with it in the dead letters and run when it is replayed.
+- The order holds within one cascade. An undo restores a field and its dependents in separate
+  commands, so a dependent can run ahead of the queued backfill it reads from (T8884).
+- Backfills take no computed lock. A record batch locks its rows in a statement of its own, after
+  the last metadata read and before the UPDATE. Without it, an UPDATE that waits for a record write
+  stores what it read before the wait. A backfill of the whole table, as in the transaction of a
+  field change, does not lock its rows, so a record write at the same time can still leave an old
+  value (T8881, T8883). The table whose field is updated is safe: the update holds its schema lease.
+
 ---
 
 ## Same-table formula output types

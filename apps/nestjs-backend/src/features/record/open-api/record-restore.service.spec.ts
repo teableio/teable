@@ -1,15 +1,9 @@
 import { domainError, RestoreRecordsCommand } from '@teable/v2-core';
 import { err, ok } from 'neverthrow';
 import { describe, expect, it, vi } from 'vitest';
-import { TRUSTED_CREATED_ACTOR } from '../../record-attribution/trusted-created-actor';
 import { collectLinkTargetIds } from './link-cell-value.util';
 import { filterLiveLinkEntries, RecordRestoreNativeService } from './record-restore-native.service';
 import type { IRestorableRecordSnapshot } from './record-restore-native.service';
-import {
-  RecordRestoreV1CompatibilityService,
-  RECORD_RESTORE_V1_CREATE_RECORDS,
-} from './record-restore-v1-compatibility.service';
-import { RecordRestoreService } from './record-restore.service';
 
 describe('collectLinkTargetIds', () => {
   it('collects ids from single and multi link cell values', () => {
@@ -99,61 +93,9 @@ const createNativeService = () => {
   };
 };
 
-const createRestoreService = (useV2 = true) => {
-  const nativeFixture = createNativeService();
-  nativeFixture.tableFindFirst.mockResolvedValue({ base: { spaceId: 'spc1', v2Enabled: useV2 } });
-  const shouldUseV2ForBaseWithReason = vi.fn().mockResolvedValue({ useV2 });
-  const nativeRestore = vi.spyOn(nativeFixture.service, 'restoreRecordSnapshots');
-  const legacyRestore = vi.fn().mockResolvedValue(undefined);
-  const service = new RecordRestoreService(
-    nativeFixture.prismaService as never,
-    { shouldUseV2ForBaseWithReason } as never,
-    nativeFixture.service,
-    { restoreRecordSnapshots: legacyRestore } as never
-  );
-  return {
-    ...nativeFixture,
-    service,
-    nativeRestore,
-    legacyRestore,
-    shouldUseV2ForBaseWithReason,
-  };
-};
-
-describe('RecordRestoreService', () => {
-  it('routes the original snapshots and attachment cleanup option only to the selected engine', async () => {
-    const fixture = createRestoreService();
-    const records = [
-      { id: recordId, fields: { fldText: 'original' }, version: 7, order: { viw1: 2 } },
-    ];
-    const options = { cleanupAttachmentRefs: true };
-
-    await fixture.service.restoreRecordSnapshots(tableId, records, options);
-
-    expect(fixture.nativeRestore).toHaveBeenCalledExactlyOnceWith(tableId, records, options);
-    expect(fixture.legacyRestore).not.toHaveBeenCalled();
-    expect(fixture.shouldUseV2ForBaseWithReason).toHaveBeenCalledWith(
-      { spaceId: 'spc1', v2Enabled: true },
-      'createRecord'
-    );
-  });
-
-  it('preserves v1 selection including missing table context without acquiring native execution', async () => {
-    const fixture = createRestoreService(false);
-    const records = [{ id: recordId, fields: {} }];
-    await fixture.service.restoreRecordSnapshots(tableId, records);
-    expect(fixture.legacyRestore).toHaveBeenCalledWith(tableId, records);
-    expect(fixture.nativeRestore).not.toHaveBeenCalled();
-
-    fixture.tableFindFirst.mockResolvedValueOnce(null);
-    fixture.shouldUseV2ForBaseWithReason.mockClear();
-    await fixture.service.restoreRecordSnapshots(tableId, records);
-    expect(fixture.shouldUseV2ForBaseWithReason).not.toHaveBeenCalled();
-    expect(fixture.legacyRestore).toHaveBeenCalledTimes(2);
-  });
-
+describe('RecordRestoreNativeService', () => {
   it('keeps physical live and same-batch links, drops missing links without mutating stored snapshots', async () => {
-    const fixture = createRestoreService();
+    const fixture = createNativeService();
     fixture.fieldFindMany.mockResolvedValue([
       { id: linkFieldId, options: JSON.stringify({ foreignTableId: tableId }) },
     ]);
@@ -186,7 +128,7 @@ describe('RecordRestoreService', () => {
   });
 
   it('nulls links into deleted foreign tables without probing their storage', async () => {
-    const fixture = createRestoreService();
+    const fixture = createNativeService();
     fixture.fieldFindMany.mockResolvedValue([
       { id: linkFieldId, options: JSON.stringify({ foreignTableId: 'tblDeleted' }) },
     ]);
@@ -198,8 +140,8 @@ describe('RecordRestoreService', () => {
     expect(fixture.execute.mock.calls[0][1].records[0].fields[linkFieldId]).toBeNull();
   });
 
-  it('propagates a physical liveness failure before either engine can restore altered snapshots', async () => {
-    const fixture = createRestoreService();
+  it('propagates a physical liveness failure before restoring altered snapshots', async () => {
+    const fixture = createNativeService();
     fixture.fieldFindMany.mockResolvedValue([
       { id: linkFieldId, options: JSON.stringify({ foreignTableId: tableId }) },
     ]);
@@ -211,29 +153,8 @@ describe('RecordRestoreService', () => {
       ])
     ).rejects.toBe(failure);
     expect(fixture.execute).not.toHaveBeenCalled();
-    expect(fixture.legacyRestore).not.toHaveBeenCalled();
   });
 
-  it('prepares dangling links before the explicit-v1 adapter without executing native commands', async () => {
-    const fixture = createRestoreService(false);
-    fixture.fieldFindMany.mockResolvedValue([
-      { id: linkFieldId, options: JSON.stringify({ foreignTableId: tableId }) },
-    ]);
-    const records = [{ id: recordId, fields: { [linkFieldId]: { id: 'recDead' } } }];
-
-    await fixture.service.restoreRecordSnapshots(tableId, records);
-
-    expect(fixture.legacyRestore).toHaveBeenCalledExactlyOnceWith(tableId, [
-      { id: recordId, fields: { [linkFieldId]: null } },
-    ]);
-    expect(records[0].fields[linkFieldId]).toEqual({ id: 'recDead' });
-    expect(fixture.nativeRestore).not.toHaveBeenCalled();
-    expect(fixture.getContainerForTable).not.toHaveBeenCalled();
-    expect(fixture.execute).not.toHaveBeenCalled();
-  });
-});
-
-describe('RecordRestoreNativeService', () => {
   it('executes the real restore command with snapshot metadata, zero version/order and attachment cleanup', async () => {
     const fixture = createNativeService();
     const snapshot: IRestorableRecordSnapshot = {
@@ -296,28 +217,5 @@ describe('RecordRestoreNativeService', () => {
     await expect(
       fixture.service.restoreRecordSnapshots(tableId, [{ id: recordId, fields: {} }])
     ).rejects.toMatchObject({ status: 403, message: 'Foreign table denied' });
-  });
-});
-
-describe('RecordRestoreV1CompatibilityService', () => {
-  it('uses the selected-v1 application owner with exact legacy restore flags and snapshots', async () => {
-    const multipleCreateRecords = vi.fn().mockResolvedValue(undefined);
-    const get = vi.fn().mockReturnValue({ multipleCreateRecords });
-    const service = new RecordRestoreV1CompatibilityService({ get } as never);
-    const records = [{ id: recordId, fields: {}, version: 4, order: { viw1: 1 } }];
-    expect(get).not.toHaveBeenCalled();
-    await service.restoreRecordSnapshots(tableId, records);
-    expect(get).toHaveBeenCalledExactlyOnceWith(RECORD_RESTORE_V1_CREATE_RECORDS, {
-      strict: false,
-    });
-    expect(multipleCreateRecords).toHaveBeenCalledExactlyOnceWith(
-      tableId,
-      {
-        fieldKeyType: 'id',
-        records: records.map((record) => ({ ...record, [TRUSTED_CREATED_ACTOR]: null })),
-        typecast: true,
-      },
-      true
-    );
   });
 });

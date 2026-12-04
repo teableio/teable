@@ -2,7 +2,6 @@ import { TableTrashType } from '@teable/openapi';
 import type { RestoreRecordsStreamCommand } from '@teable/v2-core';
 import { ok } from 'neverthrow';
 import { describe, expect, it, vi } from 'vitest';
-import { RecordRestoreService } from '../record/open-api/record-restore.service';
 import { TrashService } from './trash.service';
 
 describe('TrashService trusted stream creator provenance', () => {
@@ -64,7 +63,6 @@ describe('TrashService trusted stream creator provenance', () => {
       assertTableWritable: vi.fn(),
       trashDataPrismaForTable: async () => data,
       permissionService: { validPermissions: vi.fn() },
-      recordRestoreService: Object.create(RecordRestoreService.prototype),
       v2ContainerService: { getContainerForTable: async () => ({ resolve: () => ({ execute }) }) },
       v2ExecutionContextFactory: {
         createContext: async () => ({ initiator: { type: 'appUser', id: 'apuCurrent' } }),

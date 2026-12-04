@@ -455,7 +455,7 @@ describe('OpenAPI FieldController (e2e)', () => {
     }
   });
 
-  it.runIf(process.env.FORCE_V2_ALL === 'true')(
+  it.runIf(process.env.FORCE_V2_ALL !== 'false')(
     'should remove collation from a cross-table symmetric link that becomes multiple',
     async () => {
       const foreignTable = await createTable(baseId, { name: 'foreign table' });

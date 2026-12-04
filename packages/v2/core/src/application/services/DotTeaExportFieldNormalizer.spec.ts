@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
-import { normalizeDotTeaExportFieldsForSelfContainedBase } from './DotTeaExportFieldNormalizer';
+import {
+  getDegradedDotTeaExportFieldIds,
+  normalizeDotTeaExportFieldsForSelfContainedBase,
+} from './DotTeaExportFieldNormalizer';
 import type { DotTeaExportField } from './DotTeaExportFieldNormalizer';
 
 const baseField = (field: Partial<DotTeaExportField> & Pick<DotTeaExportField, 'id'>) => ({
@@ -136,5 +139,65 @@ describe('normalizeDotTeaExportFieldsForSelfContainedBase', () => {
 
     expect(field).toEqual(fields[0]);
     expect(field).not.toBe(fields[0]);
+  });
+});
+
+describe('getDegradedDotTeaExportFieldIds', () => {
+  it('lists cross-base links, dependent lookups, and conditional fields', () => {
+    const fields = [
+      baseField({
+        id: 'fldCrossBaseLink',
+        type: 'link',
+        options: { baseId: 'bseForeign', foreignTableId: 'tblForeign', lookupFieldId: 'fldName' },
+      }),
+      baseField({
+        id: 'fldSameBaseLink',
+        type: 'link',
+        options: { foreignTableId: 'tblLocal', lookupFieldId: 'fldName' },
+      }),
+      baseField({
+        id: 'fldCrossBaseLookup',
+        type: 'lookup',
+        isLookup: true,
+        lookupOptions: {
+          linkFieldId: 'fldCrossBaseLink',
+          lookupFieldId: 'fldName',
+          foreignTableId: 'tblForeign',
+        },
+      }),
+      baseField({
+        id: 'fldSameBaseLookup',
+        type: 'lookup',
+        isLookup: true,
+        lookupOptions: {
+          linkFieldId: 'fldSameBaseLink',
+          lookupFieldId: 'fldName',
+          foreignTableId: 'tblLocal',
+        },
+      }),
+      baseField({
+        id: 'fldConditionalRollup',
+        type: 'conditionalRollup',
+        options: { baseId: 'bseForeign', foreignTableId: 'tblForeign' },
+      }),
+    ];
+
+    expect([...getDegradedDotTeaExportFieldIds(fields)].sort()).toEqual([
+      'fldConditionalRollup',
+      'fldCrossBaseLink',
+      'fldCrossBaseLookup',
+    ]);
+  });
+
+  it('degrades nothing when cross-base export is allowed', () => {
+    const fields = [
+      baseField({
+        id: 'fldCrossBaseLink',
+        type: 'link',
+        options: { baseId: 'bseForeign' },
+      }),
+    ];
+
+    expect(getDegradedDotTeaExportFieldIds(fields, { allowCrossBase: true }).size).toBe(0);
   });
 });

@@ -12,7 +12,6 @@ import {
   NoopTableSchemaCoordination,
   registerAfterCommit,
   Table,
-  TableActionTriggerRequested,
   TableByIdSpec,
   TableId,
   tableDataSafetyLimitErrors,
@@ -108,8 +107,10 @@ import type { ComputedUpdateSeedTaskInput } from '../outbox/ComputedUpdateSeedPa
 import { buildSeedTaskChunk, deserializeSeedPayload } from '../outbox/ComputedUpdateSeedPayload';
 import {
   buildFieldBackfillTaskInput,
+  buildSetFieldTriggers,
   mergeStageNotificationTargets,
   takeNextValidBackfillStage,
+  type FieldBackfillOutboxTaskInput,
   type FieldBackfillPeriodicRefreshMeta,
   type FieldBackfillStageEntry,
 } from '../outbox/FieldBackfillOutboxPayload';
@@ -343,6 +344,13 @@ export type ComputedTaskExecutionCancellation = {
   runTransaction<T>(
     work: () => Promise<Result<T, DomainError>>
   ): Promise<ComputationTransactionOutcome<T>>;
+};
+
+type TaskFailureOptions = {
+  forceDeadLetter?: boolean;
+  failure?: ComputedTaskFailureClassification;
+  diagnostics?: ComputedTaskFailureDiagnostics;
+  remainingTargets?: ReadonlyArray<FieldComputeTarget>;
 };
 
 type LoadTaskTableResult =
@@ -2055,6 +2063,7 @@ export class ComputedUpdateWorker {
     error: DomainError;
     context: IExecutionContext;
     runLogContext: Record<string, unknown>;
+    complete: () => Promise<Result<boolean, DomainError>>;
   }): Promise<Result<boolean, DomainError> | undefined> {
     if (!isMissingColumnError(params.error)) return undefined;
 
@@ -2086,7 +2095,7 @@ export class ComputedUpdateWorker {
       return undefined;
     }
 
-    const doneResult = await this.markTaskDone(params.task, params.context);
+    const doneResult = await params.complete();
     if (doneResult.isErr()) return doneResult;
     this.logger.info('computed:worker:field_backfill_targets_removed_completed', {
       taskId: params.task.id,
@@ -2239,13 +2248,18 @@ export class ComputedUpdateWorker {
     task: AnyOutboxItem,
     message: string,
     context?: IExecutionContext,
-    options: {
-      forceDeadLetter?: boolean;
-      failure?: ComputedTaskFailureClassification;
-      diagnostics?: ComputedTaskFailureDiagnostics;
-      remainingTargets?: ReadonlyArray<FieldComputeTarget>;
-    } = {}
+    options: TaskFailureOptions = {}
   ): Promise<boolean> {
+    return (await this.markTaskFailed(task, message, context, options)).unwrapOr(false);
+  }
+
+  /** Within a transaction, return the error from it: part of the failure may be written already. */
+  private async markTaskFailed(
+    task: AnyOutboxItem,
+    message: string,
+    context?: IExecutionContext,
+    options: TaskFailureOptions = {}
+  ): Promise<Result<boolean, DomainError>> {
     const forceDeadLetter = options.forceDeadLetter ?? options.failure?.retryable === false;
     const result = await this.outbox.markFailed(task, message, context, {
       ...options.failure,
@@ -2258,7 +2272,7 @@ export class ComputedUpdateWorker {
         taskId: task.id,
         error: result.error.message,
       });
-      return false;
+      return result;
     }
 
     if (!result.value) {
@@ -2268,7 +2282,7 @@ export class ComputedUpdateWorker {
       });
     }
 
-    return result.value;
+    return result;
   }
 
   /**
@@ -2352,6 +2366,8 @@ export class ComputedUpdateWorker {
     tableId: TableId;
     context: IExecutionContext;
     logContext: Record<string, unknown>;
+    /** Settles the task when the table is gone. By default it is marked as done. */
+    complete?: () => Promise<Result<boolean, DomainError>>;
   }): Promise<Result<LoadTaskTableResult, DomainError>> {
     const tableSpec = TableByIdSpec.create(params.tableId);
     const activeResult = await this.tableRepository.findOne(params.context, tableSpec);
@@ -2370,7 +2386,8 @@ export class ComputedUpdateWorker {
     // compute, do not defer, do not dead-letter. Downstream skip happens in
     // the updater when the seed table is still live; this path completes a
     // task whose loaded table (typically the seed) is gone or recycled.
-    const doneResult = await this.markTaskDone(params.task, params.context);
+    const doneResult = await (params.complete?.() ??
+      this.markTaskDone(params.task, params.context));
     if (doneResult.isErr()) return err(doneResult.error);
     if (!doneResult.value) return ok({ status: 'blocked' });
 
@@ -2542,6 +2559,113 @@ export class ComputedUpdateWorker {
     }
   }
 
+  /** The task for the next stage of a chain, or undefined when the chain ends with this task. */
+  private buildNextStageTask(
+    task: FieldBackfillOutboxItem,
+    baseId: BaseId,
+    notifyTargets: FieldBackfillStageEntry[]
+  ): FieldBackfillOutboxTaskInput | undefined {
+    if (!task.stageChain) return undefined;
+    const { nextStage, remainingStages } = takeNextValidBackfillStage(
+      task.stageChain.remainingStages
+    );
+    if (!nextStage) return undefined;
+    return buildFieldBackfillTaskInput({
+      baseId: nextStage.baseId ?? baseId,
+      tableId: nextStage.tableId,
+      fieldIds: nextStage.fieldIds,
+      hasher: this.hasher,
+      runId: task.runId,
+      estimatedRowCount: task.estimatedRowCount,
+      stageChain: {
+        remainingStages,
+        notifyTargets,
+        ...(task.stageChain.periodicRefresh
+          ? { periodicRefresh: task.stageChain.periodicRefresh }
+          : {}),
+      },
+      sourceChangedAt: task.sourceChangedAt,
+      stageDepth: (task.stageDepth ?? 0) + 1,
+      predecessorTaskId: task.id,
+      traceparent: task.traceparent,
+      tracestate: task.tracestate,
+    });
+  }
+
+  /**
+   * Settle a stage that ends without its values: its table or fields are gone, or it failed for
+   * good. A periodic refresh ends with it and starts over next time. Other chains go on, because
+   * their later stages do not depend on this one alone. The next stage is enqueued in the
+   * transaction that settles this one, because nothing else would start it.
+   */
+  private async settleSkippedStage(params: {
+    task: FieldBackfillOutboxItem;
+    baseId: BaseId;
+    context: IExecutionContext;
+    settle: (context: IExecutionContext) => Promise<Result<boolean, DomainError>>;
+    continuations?: ContinuationRef[];
+  }): Promise<Result<boolean, DomainError>> {
+    const { task, baseId, context, settle, continuations } = params;
+    const nextStageTask = task.stageChain?.periodicRefresh
+      ? undefined
+      : this.buildNextStageTask(task, baseId, task.stageChain?.notifyTargets ?? []);
+    if (!nextStageTask) return settle(context);
+
+    let nextTaskId: string | undefined;
+    const settled = await this.unitOfWork.withTransaction(context, async (txContext) => {
+      nextTaskId = undefined;
+      const result = await settle(txContext);
+      if (result.isErr() || !result.value) return result;
+      const enqueued = await this.outbox.enqueueFieldBackfill(nextStageTask, txContext);
+      if (enqueued.isErr()) return err(enqueued.error);
+      nextTaskId = enqueued.value.taskId;
+      return result;
+    });
+    if (settled.isOk() && nextTaskId) continuations?.push({ taskId: nextTaskId });
+    return settled;
+  }
+
+  /** Tell whoever waits for a chain that it ended with a skipped stage. */
+  private async reportSkippedStage(
+    task: FieldBackfillOutboxItem,
+    baseId: BaseId,
+    reason: string,
+    context: IExecutionContext
+  ): Promise<void> {
+    const { stageChain } = task;
+    if (!stageChain) return;
+    if (stageChain.periodicRefresh) {
+      await this.notifyPeriodicRefreshFailed(task, reason);
+      return;
+    }
+    if (takeNextValidBackfillStage(stageChain.remainingStages).nextStage) return;
+    await this.publishStageTargets(task, baseId, stageChain.notifyTargets ?? [], context);
+  }
+
+  /** Make open pages reload the fields a finished chain has written. */
+  private async publishStageTargets(
+    task: FieldBackfillOutboxItem,
+    baseId: BaseId,
+    targets: ReadonlyArray<FieldBackfillStageEntry>,
+    context: IExecutionContext
+  ): Promise<void> {
+    const triggerEvents = buildSetFieldTriggers(targets, baseId);
+    if (triggerEvents.length === 0) return;
+    const publishResult = await this.eventBus.publishMany(
+      withoutTransaction(context),
+      triggerEvents
+    );
+    if (publishResult.isErr()) {
+      this.logger.warn('computed:worker:stage_trigger_failed', {
+        taskId: task.id,
+        error: publishResult.error.message,
+        computedRunId: task.runId,
+        computedTaskId: task.id,
+        taskType: 'field-backfill',
+      });
+    }
+  }
+
   /**
    * Process a field backfill task.
    * Loads the table, resolves field IDs, and executes the backfill.
@@ -2615,11 +2739,19 @@ export class ComputedUpdateWorker {
     const stagedContinuations: ContinuationRef[] = [];
     let committedNotifyTargets: FieldBackfillStageEntry[] | undefined;
     let committedPeriodicRefreshMeta: FieldBackfillPeriodicRefreshMeta | undefined;
-    let abandonedPeriodicRefreshReason: string | undefined;
+    let skippedStageReason: string | undefined;
+    const completeSkippedStage = (stageContinuations?: ContinuationRef[]) =>
+      this.settleSkippedStage({
+        task,
+        baseId: baseIdResult.value,
+        context,
+        settle: (settleContext) => this.markTaskDone(task, settleContext),
+        continuations: stageContinuations,
+      });
     const transactionOutcome = await this.runComputationTransaction(cancellation, async () => {
       committedNotifyTargets = undefined;
       committedPeriodicRefreshMeta = undefined;
-      abandonedPeriodicRefreshReason = undefined;
+      skippedStageReason = undefined;
       const preparedResult = await this.acquireSharedSchemaLease<LoadTaskTableResult>(
         context,
         baseIdResult.value,
@@ -2631,6 +2763,7 @@ export class ComputedUpdateWorker {
             tableId: tableIdResult.value,
             context,
             logContext: runLogContext,
+            complete: () => completeSkippedStage(stagedContinuations),
           });
           return tableResult.map((value) => ({ value, tableIds: [] }));
         }
@@ -2639,8 +2772,8 @@ export class ComputedUpdateWorker {
       const { lease, value: prepared } = preparedResult.value;
       try {
         if (prepared.status !== 'loaded') {
-          if (prepared.status === 'completed' && task.stageChain?.periodicRefresh) {
-            abandonedPeriodicRefreshReason = 'Target table unavailable or inactive during backfill';
+          if (prepared.status === 'completed') {
+            skippedStageReason = 'Target table unavailable or inactive during backfill';
           }
           return ok(prepared.status === 'completed');
         }
@@ -2651,38 +2784,31 @@ export class ComputedUpdateWorker {
           if (fieldResult.isOk()) fieldsToBackfill.push(fieldResult.value);
         }
         fieldCount = fieldsToBackfill.length;
-        if (fieldCount === 0 && !task.stageChain) {
+        if (fieldCount === 0) {
           this.logger.warn('computed:worker:field_backfill_no_fields', {
             taskId: task.id,
             ...runLogContext,
           });
-          return this.markTaskDone(task, context);
+          skippedStageReason = 'Target fields removed before backfill';
+          return await completeSkippedStage(stagedContinuations);
         }
         return await this.unitOfWork.withTransaction(context, async (txContext) => {
-          let batch:
-            | {
-                recordCount: number;
-                lastRecordId?: string;
-                hasMore: boolean;
-              }
-            | undefined;
+          const timeoutResult = await this.applyTaskStatementTimeout(txContext, runLogContext);
+          if (timeoutResult.isErr()) return err(timeoutResult.error);
 
-          if (fieldsToBackfill.length > 0) {
-            const timeoutResult = await this.applyTaskStatementTimeout(txContext, runLogContext);
-            if (timeoutResult.isErr()) return err(timeoutResult.error);
-
-            // Execute sync backfill for all fields
-            const backfillResult = await this.backfillService.executeSyncMany(txContext, {
-              table,
-              fields: fieldsToBackfill,
-              recordBatch: {
-                cursor: task.cursor,
-                size: this.outboxConfig.fieldBackfillBatchSize,
-              },
-            });
-            if (backfillResult.isErr()) return err(backfillResult.error);
-            batch = backfillResult.value.batch;
-          }
+          // Execute sync backfill for all fields. Whoever queued them has left out the
+          // two-way one-many links that need no backfill.
+          const backfillResult = await this.backfillService.executeSyncMany(txContext, {
+            table,
+            fields: fieldsToBackfill,
+            includeOneManyTwoWay: true,
+            recordBatch: {
+              cursor: task.cursor,
+              size: this.outboxConfig.fieldBackfillBatchSize,
+            },
+          });
+          if (backfillResult.isErr()) return err(backfillResult.error);
+          const { batch } = backfillResult.value;
 
           let pendingContinuation: ContinuationRef | undefined;
           let stageNotifyTargetsOnCommit: FieldBackfillStageEntry[] | undefined;
@@ -2716,41 +2842,16 @@ export class ComputedUpdateWorker {
               ...(enqueueResult.value.claimed ? { claimed: enqueueResult.value.claimed } : {}),
             };
           } else if (task.stageChain) {
-            const currentTarget: FieldBackfillStageEntry | undefined =
-              fieldsToBackfill.length > 0
-                ? {
-                    tableId: table.id().toString(),
-                    fieldIds: fieldsToBackfill.map((field) => field.id().toString()),
-                  }
-                : undefined;
             const accumulatedTargets = mergeStageNotificationTargets(
               task.stageChain.notifyTargets,
-              currentTarget
+              {
+                baseId: table.baseId().toString(),
+                tableId: table.id().toString(),
+                fieldIds: fieldsToBackfill.map((field) => field.id().toString()),
+              }
             );
-            const { nextStage, remainingStages } = takeNextValidBackfillStage(
-              task.stageChain.remainingStages
-            );
-            if (nextStage) {
-              const nextStageTask = buildFieldBackfillTaskInput({
-                baseId: table.baseId(),
-                tableId: nextStage.tableId,
-                fieldIds: nextStage.fieldIds,
-                hasher: this.hasher,
-                runId: task.runId,
-                estimatedRowCount: task.estimatedRowCount,
-                stageChain: {
-                  remainingStages,
-                  notifyTargets: accumulatedTargets,
-                  ...(task.stageChain.periodicRefresh
-                    ? { periodicRefresh: task.stageChain.periodicRefresh }
-                    : {}),
-                },
-                sourceChangedAt: task.sourceChangedAt,
-                stageDepth: (task.stageDepth ?? 0) + 1,
-                predecessorTaskId: task.id,
-                traceparent: task.traceparent,
-                tracestate: task.tracestate,
-              });
+            const nextStageTask = this.buildNextStageTask(task, table.baseId(), accumulatedTargets);
+            if (nextStageTask) {
               const enqueueResult = await this.outbox.enqueueFieldBackfill(
                 nextStageTask,
                 txContext,
@@ -2791,7 +2892,7 @@ export class ComputedUpdateWorker {
     if (transactionOutcome.status === 'cancelled') {
       committedNotifyTargets = undefined;
       committedPeriodicRefreshMeta = undefined;
-      abandonedPeriodicRefreshReason = undefined;
+      skippedStageReason = undefined;
       for (const continuation of stagedContinuations) {
         if (continuation.claimed) {
           await this.releaseClaimedTaskForHandoff(
@@ -2817,10 +2918,16 @@ export class ComputedUpdateWorker {
         error: executeResult.error,
         context,
         runLogContext,
+        complete: () => completeSkippedStage(continuations),
       });
       if (obsoleteCompletion) {
         if (obsoleteCompletion.isOk() && obsoleteCompletion.value) {
-          await this.notifyPeriodicRefreshFailed(task, 'Target fields removed during backfill');
+          await this.reportSkippedStage(
+            task,
+            baseIdResult.value,
+            'Target fields removed during backfill',
+            context
+          );
         }
         return obsoleteCompletion;
       }
@@ -2849,51 +2956,43 @@ export class ComputedUpdateWorker {
         ...runLogContext,
       });
       const isTerminalFailure = !failure.retryable || task.attempts + 1 >= task.maxAttempts;
-      const marked = await this.handleTaskFailure(task, error.message, context, {
-        forceDeadLetter: !failure.retryable,
-        failure,
-        diagnostics: buildFailureDiagnostics(task, error, failure, 'execute_backfill'),
+      const markFailed = (failureContext: IExecutionContext) =>
+        this.markTaskFailed(task, error.message, failureContext, {
+          forceDeadLetter: !failure.retryable,
+          failure,
+          diagnostics: buildFailureDiagnostics(task, error, failure, 'execute_backfill'),
+        });
+      if (!isTerminalFailure) {
+        await markFailed(context);
+        return err(error);
+      }
+      const settled = await this.settleSkippedStage({
+        task,
+        baseId: baseIdResult.value,
+        context,
+        settle: markFailed,
+        continuations,
       });
-      if (marked && isTerminalFailure) {
-        await this.notifyPeriodicRefreshFailed(task, error.message);
+      if (settled.isErr()) {
+        // Nothing was written. After its lease the task is claimed again or, without attempts left,
+        // moved to the dead letters together with its later stages.
+        this.logger.error('computed:worker:field_backfill_settle_failed', {
+          taskId: task.id,
+          error: settled.error.message,
+          ...runLogContext,
+        });
+      } else if (settled.value) {
+        await this.reportSkippedStage(task, baseIdResult.value, error.message, context);
       }
       return err(error);
     }
 
-    if (abandonedPeriodicRefreshReason && executeResult.value) {
-      await this.notifyPeriodicRefreshFailed(task, abandonedPeriodicRefreshReason);
+    if (skippedStageReason && executeResult.value) {
+      await this.reportSkippedStage(task, baseIdResult.value, skippedStageReason, context);
     }
 
-    if (committedNotifyTargets && committedNotifyTargets.length > 0) {
-      const triggerEvents: TableActionTriggerRequested[] = [];
-      for (const target of committedNotifyTargets) {
-        const targetTableIdResult = TableId.create(target.tableId);
-        if (targetTableIdResult.isErr() || target.fieldIds.length === 0) continue;
-        triggerEvents.push(
-          TableActionTriggerRequested.create({
-            baseId: baseIdResult.value,
-            tableId: targetTableIdResult.value,
-            actionKey: 'setField',
-            payload: {
-              tableId: target.tableId,
-              fieldIds: target.fieldIds,
-            },
-          })
-        );
-      }
-      if (triggerEvents.length > 0) {
-        const publishResult = await this.eventBus.publishMany(
-          withoutTransaction(context),
-          triggerEvents
-        );
-        if (publishResult.isErr()) {
-          this.logger.warn('computed:worker:periodic_refresh_trigger_failed', {
-            taskId: task.id,
-            error: publishResult.error.message,
-            ...runLogContext,
-          });
-        }
-      }
+    if (committedNotifyTargets) {
+      await this.publishStageTargets(task, baseIdResult.value, committedNotifyTargets, context);
     }
 
     if (committedPeriodicRefreshMeta) {
@@ -3413,13 +3512,14 @@ export class ComputedUpdateWorker {
   > {
     let maxDirtyRecords = this.outboxConfig.stageMaxDirtyRecords;
     let split = params.initialSplit;
-    // The existing field/step allowance covers one statement per field plus one
+    // The field/step allowance covers one statement per field, plus one row lock and one
     // version settlement per step. Additional record slices continue in another stage.
     const maxStatements =
       Math.max(
         this.outboxConfig.stageMaxFields,
         split.stagePlan.steps.reduce((count, step) => count + step.fieldIds.length, 0)
-      ) + Math.max(this.outboxConfig.stageMaxSteps, split.stagePlan.steps.length, 1);
+      ) +
+      2 * Math.max(this.outboxConfig.stageMaxSteps, split.stagePlan.steps.length, 1);
     const shrinkForStatements = (error: DomainError): boolean => {
       if (error.code !== 'computed.statement_budget_exceeded') return false;
       const observed = error.details?.dirtyRecordCount;

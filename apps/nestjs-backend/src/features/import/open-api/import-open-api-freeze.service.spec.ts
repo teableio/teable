@@ -1,7 +1,8 @@
-import { HttpErrorCode } from '@teable/core';
+import { FieldType, HttpErrorCode } from '@teable/core';
 import { SUPPORTEDTYPE } from '@teable/openapi';
 import { vi } from 'vitest';
 import { CustomHttpException } from '../../../custom.exception';
+import { DEFAULT_VIEWS } from '../../table/constant';
 import { ImportOpenApiV2Service } from './import-open-api-v2.service';
 import { ImportOpenApiService } from './import-open-api.service';
 
@@ -173,5 +174,77 @@ describe('Import open API write freeze', () => {
     expect(
       service.importTableCsvChunkQueueProcessor.queue.getJobCountByTypes
     ).not.toHaveBeenCalled();
+  });
+});
+
+describe('ImportOpenApiService.createSingleTable', () => {
+  const fields = Array.from({ length: 61 }, (_, i) => ({
+    type: FieldType.SingleLineText,
+    name: `Column ${i}`,
+  }));
+  const fixture = () => {
+    const table = { id: 'tblImport', name: 'Imported table' };
+    const createdFields = [{ ...fields[0], id: 'fldImport' }];
+    const createTable = vi.fn().mockResolvedValue(table);
+    const createFields = vi.fn();
+    const getTable = vi.fn().mockResolvedValue({ ...table });
+    const getFields = vi.fn().mockResolvedValue(createdFields);
+    const assertTableWritable = vi.fn();
+    const service = Object.assign(Object.create(ImportOpenApiService.prototype), {
+      tableOpenApiV2Service: { createTable, getTable },
+      fieldOpenApiV2Service: { createFields, getFields },
+      spaceDataDbMigrationGuard: { assertTableWritable },
+    }) as ImportOpenApiService;
+    return {
+      service,
+      createTable,
+      createFields,
+      getTable,
+      getFields,
+      assertTableWritable,
+      table,
+      createdFields,
+    };
+  };
+
+  it('creates the table and remaining field chunks with v2, then refreshes its fields', async () => {
+    const {
+      service,
+      createTable,
+      createFields,
+      getTable,
+      getFields,
+      assertTableWritable,
+      table,
+      createdFields,
+    } = fixture();
+
+    await expect(service.createSingleTable('bseImport', table.name, fields)).resolves.toEqual({
+      ...table,
+      fields: createdFields,
+    });
+
+    expect(createTable).toHaveBeenCalledWith('bseImport', {
+      name: table.name,
+      fields: fields.slice(0, 30),
+      views: DEFAULT_VIEWS,
+      records: [],
+    });
+    expect(assertTableWritable).toHaveBeenCalledTimes(2);
+    expect(assertTableWritable).toHaveBeenCalledWith(table.id);
+    expect(createFields).toHaveBeenNthCalledWith(1, table.id, fields.slice(30, 60));
+    expect(createFields).toHaveBeenNthCalledWith(2, table.id, fields.slice(60));
+    expect(getTable).toHaveBeenCalledWith('bseImport', table.id);
+    expect(getFields).toHaveBeenCalledWith(table.id, {});
+  });
+
+  it('rejects imports with more than 500 fields before creating a table', async () => {
+    const { service, createTable, table } = fixture();
+    const tooManyFields = Array.from({ length: 501 }, () => fields[0]);
+
+    await expect(service.createSingleTable('bseImport', table.name, tooManyFields)).rejects.toThrow(
+      'The number of fields in the table cannot exceed 500, current is 501'
+    );
+    expect(createTable).not.toHaveBeenCalled();
   });
 });

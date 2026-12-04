@@ -23,7 +23,7 @@ import { createFieldInstanceByRaw } from '../field/model/factory';
 import { PersistedComputedBackfillService } from '../record/computed/services/persisted-computed-backfill.service';
 import { RecordActorStorageService } from '../record-attribution/record-actor-storage.service';
 import { TableDuplicateService } from '../table/table-duplicate.service';
-import { BaseExportService } from './base-export.service';
+import { BaseExportStructureService } from './base-export-structure.service';
 import type { BaseImportProgressCallback } from './base-import-contract';
 import { BaseImportService } from './base-import.service';
 import { isCrossSpaceReferenceAllowed } from './cross-space-detection.util';
@@ -34,7 +34,9 @@ type DuplicatedBase = Awaited<ReturnType<BaseImportService['createBaseStructure'
 
 const v2DuplicateCopyBatchSize = 500;
 
-type DuplicateStructureConfig = Awaited<ReturnType<BaseExportService['generateBaseStructConfig']>>;
+type DuplicateStructureConfig = Awaited<
+  ReturnType<BaseExportStructureService['generateBaseStructConfig']>
+>;
 
 type IDataPrismaExecutor = {
   $executeRawUnsafe(query: string, ...values: unknown[]): Promise<number>;
@@ -70,7 +72,7 @@ export class BaseDuplicateService {
   constructor(
     private readonly prismaService: PrismaService,
     private readonly tableDuplicateService: TableDuplicateService,
-    private readonly baseExportService: BaseExportService,
+    private readonly baseExportService: BaseExportStructureService,
     private readonly baseImportService: BaseImportService,
     @InjectDbProvider() private readonly dbProvider: IDbProvider,
     @InjectModel(DATA_KNEX) private readonly knex: Knex,

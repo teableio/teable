@@ -3,10 +3,9 @@ import { EventEmitterModule } from '@nestjs/event-emitter';
 import { EventJobModule } from '../../../event-emitter/event-job/event-job.module';
 import { ShareDbModule } from '../../../share-db/share-db.module';
 import { StorageModule } from '../../attachments/plugins/storage.module';
-import { CanaryModule } from '../../canary/canary.module';
 import { NotificationModule } from '../../notification/notification.module';
-import { RecordOpenApiModule } from '../../record/open-api/record-open-api.module';
 import { RecordMutationPolicyModule } from '../../record-mutation-policy/record-mutation-policy.module';
+import { SpaceDataDbMigrationGuardModule } from '../../space/space-data-db-migration-guard.module';
 import { V2Module } from '../../v2/v2.module';
 import { ImportMetricsModule } from '../metrics/import-metrics.module';
 import {
@@ -30,8 +29,7 @@ import {
     EventJobModule.registerQueue(TABLE_IMPORT_CSV_QUEUE),
     EventJobModule.registerQueue(TABLE_IMPORT_RESULT_QUEUE),
     ShareDbModule,
-    CanaryModule,
-    RecordOpenApiModule,
+    SpaceDataDbMigrationGuardModule,
     V2Module,
     NotificationModule,
     StorageModule,

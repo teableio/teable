@@ -114,6 +114,36 @@ export class RestoreFieldStreamApplicationService {
       const plan = restorePlanResult.value;
       queue.push(this.createProgressEvent('preparing', plan.totalCount, 0, 0, -1));
 
+      // A redo can recreate this trash row under the same id while the stream waits;
+      // write only from the generation this stream read.
+      const currentTrashResult = await this.fieldTrashRepository.getFieldTrash(
+        context,
+        command.tableId.toString(),
+        command.trashId
+      );
+      if (currentTrashResult.isErr()) {
+        queue.push(
+          this.createErrorEvent(currentTrashResult.error, 'preparing', -1, plan.totalCount, 0, 0)
+        );
+        return;
+      }
+      if (currentTrashResult.value.generation !== plan.trash.generation) {
+        queue.push(
+          this.createErrorEvent(
+            domainError.conflict({
+              message: 'The field trash entry changed while restoring',
+              code: 'conflict.restore_field_stream.trash_generation_changed',
+            }),
+            'preparing',
+            -1,
+            plan.totalCount,
+            0,
+            0
+          )
+        );
+        return;
+      }
+
       const restoredTableResult = await this.restoreFields(context, command, plan.trash);
       if (restoredTableResult.isErr()) {
         queue.push(
@@ -146,7 +176,8 @@ export class RestoreFieldStreamApplicationService {
       const deleteResult = await this.fieldTrashRepository.deleteFieldTrash(
         context,
         command.tableId.toString(),
-        command.trashId
+        command.trashId,
+        plan.trash.generation
       );
       if (deleteResult.isErr()) {
         queue.push(

@@ -17,7 +17,10 @@
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
-import type { IV2NodeTestContainer } from '@teable/v2-container-node-test';
+import {
+  createStandaloneExecutionContext,
+  type IV2NodeTestContainer,
+} from '@teable/v2-container-node-test';
 import {
   createRecordOkResponseSchema,
   createTableOkResponseSchema,
@@ -25,19 +28,29 @@ import {
   updateRecordOkResponseSchema,
 } from '@teable/v2-contract-http';
 import { createV2ExpressRouter } from '@teable/v2-contract-http-express';
-import { getRandomString, type DomainError } from '@teable/v2-core';
+import {
+  BaseId,
+  FieldId,
+  TableId,
+  getRandomString,
+  v2CoreTokens,
+  type DomainError,
+  type IHasher,
+} from '@teable/v2-core';
 import express from 'express';
 import { sql } from 'kysely';
 import type { Result } from 'neverthrow';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import {
+  buildFieldBackfillTaskInput,
   v2RecordRepositoryPostgresTokens,
+  type ComputedFieldUpdater,
   type ComputedUpdateWorker,
   type IComputedUpdateOutbox,
+  type PeriodicFieldRefreshEngine,
 } from '../../adapter-table-repository-postgres/src';
 
-import { createStandaloneExecutionContext } from '@teable/v2-container-node-test';
 import { createE2eTestContainer } from './shared/createE2eTestContainer';
 
 type TestHarness = {
@@ -510,4 +523,308 @@ describe('[C14][S19] computed hybrid concurrent target writeback (e2e) T6300', (
     `.execute(harness.testContainer.db);
     expect(Number(dead.rows[0]?.cnt ?? 0)).toBe(0);
   }, 120_000);
+
+  // T8826: a cell can be written by a record update and again by background work. Background work
+  // that read its inputs before the record update committed must not put the old value back.
+  describe('background work overtaken by a record update', () => {
+    const createLinkedTables = async (harness: TestHarness) => {
+      const targetNameFieldId = createFieldId();
+      const sourceNameFieldId = createFieldId();
+      const linkFieldId = createFieldId();
+      const targetTable = await createTable(harness, {
+        baseId: harness.baseId,
+        name: 'Targets',
+        fields: [{ type: 'singleLineText', id: targetNameFieldId, name: 'Name', isPrimary: true }],
+        views: [{ type: 'grid' }],
+      });
+      const sourceTable = await createTable(harness, {
+        baseId: harness.baseId,
+        name: 'Sources',
+        fields: [
+          { type: 'singleLineText', id: sourceNameFieldId, name: 'Name', isPrimary: true },
+          {
+            type: 'link',
+            id: linkFieldId,
+            name: 'Targets',
+            options: {
+              relationship: 'manyMany',
+              foreignTableId: targetTable.id,
+              lookupFieldId: targetNameFieldId,
+            },
+          },
+        ],
+        views: [{ type: 'grid' }],
+      });
+      const first = await createRecord(harness, targetTable.id, { [targetNameFieldId]: 'First' });
+      const second = await createRecord(harness, targetTable.id, { [targetNameFieldId]: 'Second' });
+      const createSource = async (links: ReadonlyArray<{ id: string }>) => {
+        const source = await createRecord(harness, sourceTable.id, {
+          [sourceNameFieldId]: 'Source',
+          [linkFieldId]: links,
+        });
+        await waitForOutboxQuiesce(harness);
+        return source;
+      };
+      const readLinks = async (sourceId: string) => {
+        const records = await listRecordsWithoutDrain(harness, sourceTable.id);
+        return records.find((record) => record.id === sourceId)?.fields[linkFieldId];
+      };
+      return {
+        sourceTableId: sourceTable.id,
+        linkFieldId,
+        first: { id: first.id },
+        second: { id: second.id },
+        bothLinks: [
+          { id: first.id, title: 'First' },
+          { id: second.id, title: 'Second' },
+        ],
+        createSource,
+        readLinks,
+      };
+    };
+
+    /**
+     * Holds `write` after it has changed its row and before it asks for the computed locks, runs
+     * `work` until it reaches that row, then lets both finish.
+     */
+    const runDuringWrite = async <T, R>(
+      harness: TestHarness,
+      write: () => Promise<T>,
+      work: () => Promise<R>
+    ): Promise<[T, R]> => {
+      const { container, db } = harness.testContainer;
+      const updater = container.resolve<ComputedFieldUpdater>(
+        v2RecordRepositoryPostgresTokens.computedFieldUpdater
+      );
+      const realAcquire = updater.acquireLocks;
+      const writeHeld = Promise.withResolvers<void>();
+      const writeReleased = Promise.withResolvers<void>();
+      let held = false;
+      updater.acquireLocks = async function (...args) {
+        if (!held) {
+          held = true;
+          writeHeld.resolve();
+          await writeReleased.promise;
+        }
+        return realAcquire.apply(this, args);
+      };
+
+      const writing = write();
+      let working: Promise<R> | undefined;
+      try {
+        await Promise.race([writeHeld.promise, writing]);
+        expect(held).toBe(true);
+        working = work();
+        const isWaitingForRow = async () => {
+          const waiting = await sql<{ cnt: number }>`
+            SELECT count(*)::int as cnt
+            FROM pg_locks l
+            JOIN pg_stat_activity a ON a.pid = l.pid
+            WHERE a.datname = current_database()
+              AND NOT l.granted
+              AND l.locktype = 'transactionid'
+          `.execute(db);
+          return Number(waiting.rows[0]?.cnt ?? 0) > 0;
+        };
+        await expect.poll(isWaitingForRow, { timeout: 20_000, interval: 25 }).toBe(true);
+        writeReleased.resolve();
+        return await Promise.all([writing, working]);
+      } finally {
+        writeReleased.resolve();
+        updater.acquireLocks = realAcquire;
+        await Promise.allSettled([writing, working]);
+      }
+    };
+
+    const runQueuedTaskDuringWrite = async <T>(harness: TestHarness, write: () => Promise<T>) => {
+      const worker = harness.testContainer.container.resolve<ComputedUpdateWorker>(
+        v2RecordRepositoryPostgresTokens.computedUpdateWorker
+      );
+      const [written, ran] = await runDuringWrite(harness, write, () =>
+        worker.runOnce({ workerId: 't8826-older', limit: 1 })
+      );
+      expect(ran._unsafeUnwrap()).toBe(1);
+      return written;
+    };
+
+    const storeCell = async (
+      { testContainer: { db } }: TestHarness,
+      cell: { fieldId: string; recordId: string; value: string | null }
+    ) => {
+      const { rows: columns } = await sql<{ tableName: string; columnName: string }>`
+        SELECT t.db_table_name as "tableName", f.db_field_name as "columnName"
+        FROM field f
+        JOIN table_meta t ON t.id = f.table_id
+        WHERE f.id = ${cell.fieldId}
+      `.execute(db);
+      const { tableName, columnName } = columns[0]!;
+      await sql`
+        UPDATE ${sql.id(...tableName.split('.'))}
+        SET ${sql.id(columnName)} = ${cell.value}
+        WHERE __id = ${cell.recordId}
+      `.execute(db);
+    };
+
+    /** What a backfill is for: the inputs exist, the cell has not been filled from them yet. */
+    const queueBackfillOfEmptyCell = async (
+      harness: TestHarness,
+      cell: { tableId: string; fieldId: string; recordId: string }
+    ) => {
+      await storeCell(harness, { ...cell, value: null });
+      const { container } = harness.testContainer;
+      const outbox = container.resolve<IComputedUpdateOutbox>(
+        v2RecordRepositoryPostgresTokens.computedUpdateOutbox
+      );
+      const enqueued = await outbox.enqueueFieldBackfill(
+        buildFieldBackfillTaskInput({
+          baseId: BaseId.create(harness.baseId)._unsafeUnwrap(),
+          tableId: TableId.create(cell.tableId)._unsafeUnwrap(),
+          fieldIds: [FieldId.create(cell.fieldId)._unsafeUnwrap()],
+          hasher: container.resolve<IHasher>(v2CoreTokens.hasher),
+          runId: 't8826-backfill',
+          estimatedRowCount: 1,
+        }),
+        await createStandaloneExecutionContext(harness.testContainer)
+      );
+      enqueued._unsafeUnwrap();
+    };
+
+    it('keeps the committed links when an older recompute of the cell finishes last', async () => {
+      const harness = await createHarness({
+        computedUpdate: {
+          // Every recompute is queued, and only the worker call below runs one.
+          hybridConfig: { dispatchMode: 'external', syncPolicy: 'none' },
+        },
+      });
+      const tables = await createLinkedTables(harness);
+      const { sourceTableId, linkFieldId, first, second, bothLinks } = tables;
+      const source = await tables.createSource([first, second]);
+      expect(await tables.readLinks(source.id)).toEqual(bothLinks);
+
+      // The older work: clearing the cell queues its recompute.
+      await updateRecord(harness, sourceTableId, source.id, { [linkFieldId]: null });
+      const written = await runQueuedTaskDuringWrite(harness, () =>
+        updateRecord(harness, sourceTableId, source.id, { [linkFieldId]: [first, second] })
+      );
+      expect(written.fields[linkFieldId]).toEqual(bothLinks);
+
+      // Read before the write's own queued recompute runs: the committed links are already there.
+      expect(await tables.readLinks(source.id)).toEqual(bothLinks);
+      await waitForOutboxQuiesce(harness);
+      expect(await tables.readLinks(source.id)).toEqual(bothLinks);
+    }, 120_000);
+
+    it('keeps the committed links when a field backfill of the cell finishes last', async () => {
+      const harness = await createHarness({
+        computedUpdate: { hybridConfig: { dispatchMode: 'external' } },
+      });
+      const tables = await createLinkedTables(harness);
+      const { sourceTableId, linkFieldId, first, second, bothLinks } = tables;
+      const source = await tables.createSource([first]);
+      await queueBackfillOfEmptyCell(harness, {
+        tableId: sourceTableId,
+        fieldId: linkFieldId,
+        recordId: source.id,
+      });
+
+      await runQueuedTaskDuringWrite(harness, () =>
+        updateRecord(harness, sourceTableId, source.id, { [linkFieldId]: [first, second] })
+      );
+
+      // Nothing recomputes the cell after a backfill, so a stale value would stay.
+      await waitForOutboxQuiesce(harness);
+      expect(await tables.readLinks(source.id)).toEqual(bothLinks);
+    }, 120_000);
+
+    it('keeps the committed formula value when a field backfill of the cell finishes last', async () => {
+      const harness = await createHarness({
+        computedUpdate: { hybridConfig: { dispatchMode: 'external' } },
+      });
+      const nameFieldId = createFieldId();
+      const formulaFieldId = createFieldId();
+      const table = await createTable(harness, {
+        baseId: harness.baseId,
+        name: 'Formulas',
+        fields: [
+          { type: 'singleLineText', id: nameFieldId, name: 'Name', isPrimary: true },
+          {
+            type: 'formula',
+            id: formulaFieldId,
+            name: 'Upper',
+            options: { expression: `UPPER({${nameFieldId}})` },
+          },
+        ],
+        views: [{ type: 'grid' }],
+      });
+      const record = await createRecord(harness, table.id, { [nameFieldId]: 'before' });
+      await waitForOutboxQuiesce(harness);
+      await queueBackfillOfEmptyCell(harness, {
+        tableId: table.id,
+        fieldId: formulaFieldId,
+        recordId: record.id,
+      });
+
+      await runQueuedTaskDuringWrite(harness, () =>
+        updateRecord(harness, table.id, record.id, { [nameFieldId]: 'after' })
+      );
+
+      // The update computed the formula itself and queued nothing that would repair the cell.
+      await waitForOutboxQuiesce(harness);
+      const records = await listRecordsWithoutDrain(harness, table.id);
+      expect(records[0]?.fields[formulaFieldId]).toBe('AFTER');
+    }, 120_000);
+
+    it('keeps the committed formula value when a periodic refresh of the cell finishes last', async () => {
+      const harness = await createHarness({
+        computedUpdate: { hybridConfig: { dispatchMode: 'external' } },
+      });
+      const { container } = harness.testContainer;
+      const nameFieldId = createFieldId();
+      const dueFieldId = createFieldId();
+      const stateFieldId = createFieldId();
+      const table = await createTable(harness, {
+        baseId: harness.baseId,
+        name: 'Tasks',
+        fields: [
+          { type: 'singleLineText', id: nameFieldId, name: 'Name', isPrimary: true },
+          { type: 'date', id: dueFieldId, name: 'Due' },
+          {
+            type: 'formula',
+            id: stateFieldId,
+            name: 'State',
+            options: { expression: `IF(IS_BEFORE({${dueFieldId}}, TODAY()), "late", "open")` },
+          },
+        ],
+        views: [{ type: 'grid' }],
+      });
+      const record = await createRecord(harness, table.id, {
+        [nameFieldId]: 'Task',
+        [dueFieldId]: '2020-01-01T00:00:00.000Z',
+      });
+      await waitForOutboxQuiesce(harness);
+      // What a refresh is for: the due date has passed since the state was stored.
+      await storeCell(harness, { fieldId: stateFieldId, recordId: record.id, value: 'open' });
+
+      const engine = container.resolve<PeriodicFieldRefreshEngine>(
+        v2RecordRepositoryPostgresTokens.periodicFieldRefreshEngine
+      );
+      const context = await createStandaloneExecutionContext(harness.testContainer);
+      const [, refreshed] = await runDuringWrite(
+        harness,
+        () =>
+          updateRecord(harness, table.id, record.id, { [dueFieldId]: '2099-01-01T00:00:00.000Z' }),
+        () =>
+          engine.refreshField(context, {
+            baseId: BaseId.create(harness.baseId)._unsafeUnwrap(),
+            tableId: TableId.create(table.id)._unsafeUnwrap(),
+            fieldId: FieldId.create(stateFieldId)._unsafeUnwrap(),
+          })
+      );
+      expect(refreshed._unsafeUnwrap().mode).toBe('sync');
+
+      await waitForOutboxQuiesce(harness);
+      const records = await listRecordsWithoutDrain(harness, table.id);
+      expect(records[0]?.fields[stateFieldId]).toBe('open');
+    }, 120_000);
+  });
 });

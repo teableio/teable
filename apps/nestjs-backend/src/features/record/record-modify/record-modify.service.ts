@@ -1,12 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { FieldKeyType } from '@teable/core';
 import type { IMakeOptional } from '@teable/core';
-import type {
-  IRecord,
-  ICreateRecordsRo,
-  ICreateRecordsVo,
-  IRecordInsertOrderRo,
-} from '@teable/openapi';
+import type { ICreateRecordsRo, ICreateRecordsVo } from '@teable/openapi';
 import { V1EngineService } from '../../../tracing/decorators/v1-engine';
 import { SpaceDataDbMigrationGuardService } from '../../space/space-data-db-migration-guard.service';
 import { TableDomainQueryService } from '../../table-domain';
@@ -14,7 +9,6 @@ import type { IRecordInnerRo } from '../record.service';
 import type { IUpdateRecordsInternalRo } from '../type';
 import { RecordCreateService } from './record-create.service';
 import { RecordDeleteService } from './record-delete.service';
-import { RecordDuplicateService } from './record-duplicate.service';
 import { RecordUpdateService } from './record-update.service';
 
 @Injectable()
@@ -26,14 +20,12 @@ import { RecordUpdateService } from './record-update.service';
   'createRecordsOnlySql',
   'deleteRecord',
   'deleteRecords',
-  'duplicateRecord',
 ])
 export class RecordModifyService {
   constructor(
     private readonly createService: RecordCreateService,
     private readonly updateService: RecordUpdateService,
     private readonly deleteService: RecordDeleteService,
-    private readonly duplicateService: RecordDuplicateService,
     private readonly tableDomainQueryService: TableDomainQueryService,
     private readonly spaceDataDbMigrationGuard: SpaceDataDbMigrationGuardService
   ) {}
@@ -94,15 +86,5 @@ export class RecordModifyService {
   async deleteRecords(tableId: string, recordIds: string[], windowId?: string) {
     await this.assertTableWritable(tableId);
     return this.deleteService.deleteRecords(tableId, recordIds, windowId);
-  }
-
-  async duplicateRecord(
-    tableId: string,
-    recordId: string,
-    order: IRecordInsertOrderRo,
-    projection?: string[]
-  ): Promise<IRecord> {
-    await this.assertTableWritable(tableId);
-    return this.duplicateService.duplicateRecord(tableId, recordId, order, projection);
   }
 }

@@ -15,7 +15,6 @@ import { ComputedModule } from '../computed/computed.module';
 import { RecordModule } from '../record.module';
 import { RecordCreateService } from './record-create.service';
 import { RecordDeleteService } from './record-delete.service';
-import { RecordDuplicateService } from './record-duplicate.service';
 import { RecordModifyService } from './record-modify.service';
 import { RecordModifySharedService } from './record-modify.shared.service';
 import { RecordUpdateService } from './record-update.service';
@@ -43,7 +42,6 @@ import { RecordUpdateService } from './record-update.service';
     RecordCreateService,
     RecordUpdateService,
     RecordDeleteService,
-    RecordDuplicateService,
   ],
   exports: [RecordModifyService, RecordModifySharedService],
 })

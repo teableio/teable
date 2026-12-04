@@ -11,7 +11,6 @@ import {
   uploadAttachment,
   X_CANARY_HEADER,
 } from '@teable/openapi';
-import { SelectionService } from '../src/features/selection/selection.service';
 import {
   convertField,
   createField,
@@ -57,27 +56,10 @@ describe('Selection clear-by-id (v2, non-stream HTTP)', () => {
     });
     const [name, tail] = target.fields;
     const [selected, retained] = target.records;
-    const selectionService = app.get(SelectionService);
-    const legacyBuilder = selectionService.buildClearByIdUpdatePayload;
-    let response;
-    try {
-      // Retire the seam only for the prepared public request, never for fixture creation/readback.
-      Object.defineProperty(selectionService, 'buildClearByIdUpdatePayload', {
-        configurable: true,
-        writable: true,
-        value: undefined,
-      });
-      response = await clearById(target.id, {
-        viewId: target.views[0].id,
-        selection: { recordIds: [selected.id], fieldIds: [name.id] },
-      });
-    } finally {
-      Object.defineProperty(selectionService, 'buildClearByIdUpdatePayload', {
-        configurable: true,
-        writable: true,
-        value: legacyBuilder,
-      });
-    }
+    const response = await clearById(target.id, {
+      viewId: target.views[0].id,
+      selection: { recordIds: [selected.id], fieldIds: [name.id] },
+    });
     try {
       expect(response.status, JSON.stringify(response.data)).toBe(200);
       expect(response.headers['x-teable-v2']).toBe('true');

@@ -25,6 +25,9 @@ on:
       - '.github/**'
       - 'scripts/**'
 
+permissions:
+  contents: read
+
 jobs:
   prepare-release:
     runs-on: ubuntu-latest

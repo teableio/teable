@@ -4,9 +4,9 @@ import { Transform, type Readable } from 'node:stream';
 import { getUniqName, FieldType, HttpErrorCode } from '@teable/core';
 import type { IValidateTypes, IAnalyzeVo } from '@teable/openapi';
 import { SUPPORTEDTYPE, importTypeMap } from '@teable/openapi';
+import { csvEncodingSampleSize, detectCsvEncoding } from '@teable/v2-adapter-csv-parser-papaparse';
 import type { IImportParseResult, IImportSource } from '@teable/v2-core';
 import { ExcelImportAdapter, prepareExcelImportSource } from '@teable/v2-import';
-import jschardet from 'jschardet';
 import { toString, intersection } from 'lodash';
 import sizeof from 'object-sizeof';
 import Papa from 'papaparse';
@@ -110,18 +110,6 @@ const validateZodSchemaMap: Record<IValidateTypes, ZodType> = {
   [FieldType.SingleLineText]: z.string(),
 };
 
-const encodingSampleSize = 64 * 1024; // 64KB for encoding detection
-
-function isUtf8Compatible(encoding: string | null): boolean {
-  const normalized = (encoding || 'utf-8').toLowerCase();
-  return normalized === 'utf-8' || normalized === 'ascii';
-}
-
-function detectAndDecode(sample: Buffer): { isUtf8: boolean; encoding: string } {
-  const { encoding } = jschardet.detect(sample);
-  return { isUtf8: isUtf8Compatible(encoding), encoding: encoding || 'utf-8' };
-}
-
 /**
  * Detect the encoding of a stream by sampling the first N bytes,
  * then return a UTF-8 stream. If the source is already UTF-8/ASCII,
@@ -138,13 +126,13 @@ function createEncodingConvertStream(input: Readable): Transform {
         if (!detected) {
           sampleChunks.push(chunk);
           sampleSize += chunk.length;
-          if (sampleSize < encodingSampleSize) {
+          if (sampleSize < csvEncodingSampleSize) {
             callback();
             return;
           }
           const sample = Buffer.concat(sampleChunks, sampleSize);
-          const { isUtf8, encoding } = detectAndDecode(sample);
-          decoder = isUtf8 ? undefined : new TextDecoder(encoding, { fatal: false });
+          const encoding = detectCsvEncoding(sample);
+          decoder = encoding === 'utf-8' ? undefined : new TextDecoder(encoding);
           detected = true;
           sampleChunks = [];
           this.push(decoder ? Buffer.from(decoder.decode(sample, { stream: true })) : sample);
@@ -160,8 +148,10 @@ function createEncodingConvertStream(input: Readable): Transform {
       try {
         if (!detected && sampleSize > 0) {
           const sample = Buffer.concat(sampleChunks, sampleSize);
-          const { isUtf8, encoding } = detectAndDecode(sample);
-          this.push(isUtf8 ? sample : Buffer.from(new TextDecoder(encoding).decode(sample)));
+          const encoding = detectCsvEncoding(sample);
+          this.push(
+            encoding === 'utf-8' ? sample : Buffer.from(new TextDecoder(encoding).decode(sample))
+          );
           sampleChunks = [];
         } else if (decoder) {
           const remaining = decoder.decode();

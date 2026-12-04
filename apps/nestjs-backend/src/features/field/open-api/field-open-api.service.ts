@@ -70,7 +70,6 @@ import { Timing } from '../../../utils/timing';
 import { FieldCalculationService } from '../../calculation/field-calculation.service';
 import { FieldPeriodicRefreshStateService } from '../../field-periodic-refresh/field-periodic-refresh-state.service';
 import { FieldReferenceAdmissionService } from '../../field-reference-admission/field-reference-admission.service';
-import { GraphService } from '../../graph/graph.service';
 import { ComputedOrchestratorService } from '../../record/computed/services/computed-orchestrator.service';
 import { RecordOpenApiService } from '../../record/open-api/record-open-api.service';
 import { InjectRecordQueryBuilder, IRecordQueryBuilder } from '../../record/query-builder';
@@ -125,10 +124,6 @@ type CreateFieldsOptions = {
 
 @Injectable()
 @V1EngineService([
-  'planField',
-  'planFieldCreate',
-  'planFieldConvert',
-  'planDeleteField',
   'getDeleteFieldReferences',
   'getFields',
   'restoreReference',
@@ -152,7 +147,6 @@ export class FieldOpenApiService {
   private readonly fieldReferenceAdmission!: FieldReferenceAdmissionService;
 
   constructor(
-    private readonly graphService: GraphService,
     private readonly prismaService: PrismaService,
     private readonly databaseRouter: DatabaseRouter,
     private readonly fieldService: FieldService,
@@ -183,27 +177,10 @@ export class FieldOpenApiService {
     await this.spaceDataDbMigrationGuard?.assertTableWritable(tableId);
   }
 
-  async planField(tableId: string, fieldId: string) {
-    return await this.graphService.planField(tableId, fieldId);
-  }
-
   private isFieldReferenceCompatibilityError(
     error: unknown
   ): error is FieldReferenceCompatibilityException {
     return error instanceof FieldReferenceCompatibilityException;
-  }
-
-  async planFieldCreate(tableId: string, fieldRo: IFieldRo) {
-    return await this.graphService.planFieldCreate(tableId, fieldRo);
-  }
-
-  // need add delete relative check
-  async planFieldConvert(tableId: string, fieldId: string, updateFieldRo: IConvertFieldRo) {
-    return await this.graphService.planFieldConvert(tableId, fieldId, updateFieldRo);
-  }
-
-  async planDeleteField(tableId: string, fieldId: string) {
-    return await this.graphService.planDeleteField(tableId, fieldId);
   }
 
   async getDeleteFieldReferences(

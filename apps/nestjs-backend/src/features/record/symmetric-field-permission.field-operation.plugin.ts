@@ -15,7 +15,7 @@ import {
 import { ClsService } from 'nestjs-cls';
 import { CustomHttpException } from '../../custom.exception';
 import type { IClsStore } from '../../types/cls';
-import { SymmetricFieldTargetSchemaCapabilityProvider } from './symmetric-field-target-schema-capability.service';
+import { SymmetricFieldTargetSchemaCapabilityProvider } from '../field-reference-admission/symmetric-field-target-schema-capability.service';
 
 export const SYMMETRIC_FIELD_PERMISSION_FIELD_OPERATION_PLUGIN_NAME =
   'symmetricFieldPermissionFieldOperation';

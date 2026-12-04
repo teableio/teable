@@ -5,17 +5,17 @@ import { BaseModule } from '../base/base.module';
 import { CanaryModule } from '../canary/canary.module';
 import { RecordCommentCleanupModule } from '../comment/record-comment-cleanup.module';
 import { FieldOpenApiModule } from '../field/open-api/field-open-api.module';
-import { RecordOpenApiModule } from '../record/open-api/record-open-api.module';
-import { RecordModule } from '../record/record.module';
+import { RecordOpenApiV2Module } from '../record/open-api/record-open-api-v2.module';
+import { RecordRestoreModule } from '../record/open-api/record-restore.module';
 import { RecordRemovalColdCoreModule } from '../record-removal-cold/record-removal-cold.module';
+import { RecordStorageModule } from '../record-storage/record-storage.module';
 import { ShortLinkModule } from '../short-link/short-link.module';
 import { SpaceModule } from '../space/space.module';
-import { TableOpenApiModule } from '../table/open-api/table-open-api.module';
-import { UserModule } from '../user/user.module';
+import { TableOpenApiV2Module } from '../table/open-api/table-open-api-v2.module';
 import { TableLifecycleModule } from '../table-lifecycle/table-lifecycle.module';
-import { ViewOpenApiV2Module } from '../view/open-api/view-open-api-v2.module';
+import { UserModule } from '../user/user.module';
 import { V2Module } from '../v2/v2.module';
-import { ViewModule } from '../view/view.module';
+import { ViewOpenApiV2Module } from '../view/open-api/view-open-api-v2.module';
 import { TableTrashListener } from './listener/table-trash.listener';
 import { TRASH_RECORDED_HANDLERS, TrashListener } from './listener/trash.listener';
 import { TRASH_RESOURCE_HANDLERS } from './resource/trash-resource-handler';
@@ -37,15 +37,15 @@ import { V2TableTrashService } from './v2-table-trash.service';
     BaseModule,
     CanaryModule,
     DistributedLockModule,
-    TableOpenApiModule,
+    TableOpenApiV2Module,
     FieldOpenApiModule,
     RecordRemovalColdCoreModule,
     RecordCommentCleanupModule,
-    RecordOpenApiModule,
-    RecordModule,
+    RecordOpenApiV2Module,
+    RecordRestoreModule,
+    RecordStorageModule,
     ShortLinkModule,
     V2Module,
-    ViewModule,
     ViewOpenApiV2Module,
     TableLifecycleModule,
   ],

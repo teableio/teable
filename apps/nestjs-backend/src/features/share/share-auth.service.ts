@@ -14,6 +14,7 @@ import { PermissionService } from '../auth/permission.service';
 import { createFieldInstanceByRaw, type IFieldInstance } from '../field/model/factory';
 import { defaultShareMetaMap } from '../view/constant';
 import { createViewVoByRaw } from '../view/model/factory';
+import { SharePasswordAttemptsService } from './share-password-attempts.service';
 import { SharedViewAccessV2Service } from './shared-view-access-v2.service';
 
 export interface IShareViewInfo {
@@ -46,7 +47,8 @@ export class ShareAuthService {
     private readonly jwtService: TeableJwtService,
     private readonly cls: ClsService<IClsStore>,
     private readonly sharedViewAccessV2Service: SharedViewAccessV2Service,
-    private readonly audit: AuditScope
+    private readonly audit: AuditScope,
+    private readonly passwordAttempts: SharePasswordAttemptsService
   ) {}
 
   async validateJwtToken(token: string) {
@@ -83,7 +85,8 @@ export class ShareAuthService {
   /**
    * The password form of a shared view. Every attempt on a live share is audited, the wrong ones
    * as `share.view.auth-failed` so a guessing run stays visible; `actorId` is the visitor's own
-   * session user when they are signed in, else the row goes to 'anonymous'.
+   * session user when they are signed in, else the row goes to 'anonymous'. Past the limit on
+   * guesses it throws without comparing, and without a row.
    */
   async authShareView(
     shareId: string,
@@ -101,7 +104,7 @@ export class ShareAuthService {
       tableId: share.shareInfo.tableId,
       viewId: share.shareInfo.view?.id,
     };
-    if (pass !== share.password) {
+    if (!(await this.passwordAttempts.attempt('view', shareId, () => pass === share.password))) {
       await this.audit.emitAtomic({
         action: 'share.view.auth-failed',
         resourceId: shareId,

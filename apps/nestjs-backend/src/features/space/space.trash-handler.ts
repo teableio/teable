@@ -54,10 +54,7 @@ export class SpaceTrashHandler implements ITrashResourceHandler {
   }
 
   async restore(_baseId: string | null, resourceId: string) {
-    await this.prismaService.txClient().space.update({
-      where: { id: resourceId },
-      data: { deletedTime: null },
-    });
+    await this.spaceService.restoreSpace(resourceId);
   }
 
   /** The space service checks the caller's scope itself, unless the sweep purges. */

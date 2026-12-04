@@ -6,7 +6,6 @@ import { FieldReferenceAdmissionModule } from '../../field-reference-admission/f
 import { FieldModule } from '../../field/field.module';
 import { RecordModule } from '../../record/record.module';
 import { ShortLinkModule } from '../../short-link/short-link.module';
-import { TableDomainQueryModule } from '../../table-domain';
 import { V2Module } from '../../v2/v2.module';
 import { ViewModule } from '../view.module';
 import { ViewOpenApiV2Module } from './view-open-api-v2.module';
@@ -21,7 +20,6 @@ import { ViewOpenApiService } from './view-open-api.service';
     FieldModule,
     FieldCalculateModule,
     FieldReferenceAdmissionModule,
-    TableDomainQueryModule,
     V2Module,
     CanaryModule,
     ShortLinkModule,

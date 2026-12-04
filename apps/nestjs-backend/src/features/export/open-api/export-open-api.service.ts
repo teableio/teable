@@ -14,10 +14,8 @@ import { Events } from '../../../event-emitter/events';
 import type { IClsStore } from '../../../types/cls';
 import { AuditScope } from '../../audit/audit-scope';
 import { Audit } from '../../audit/audit.decorator';
-import { FieldService } from '../../field/field.service';
 import { FieldOpenApiV2Service } from '../../field/open-api/field-open-api-v2.service';
 import { RecordOpenApiV2Service } from '../../record/open-api/record-open-api-v2.service';
-import { RecordService } from '../../record/record.service';
 import { ExportMetricsService } from '../metrics/export-metrics.service';
 import { ExportTracingService } from '../metrics/export-tracing.service';
 import { CsvExportEncoder } from './csv-export-encoder';
@@ -34,10 +32,9 @@ export interface ITableCsvExport {
 export class ExportOpenApiService {
   private readonly logger = new Logger(ExportOpenApiService.name);
   constructor(
-    private readonly fieldService: FieldService,
-    private readonly recordService: RecordService,
     private readonly prismaService: PrismaService,
     private readonly audit: AuditScope,
+    // @Audit reads this.cls off the instance; the v2 path does not branch on it.
     private readonly cls: ClsService<IClsStore>,
     private readonly recordOpenApiV2Service: RecordOpenApiV2Service,
     private readonly fieldOpenApiV2Service: FieldOpenApiV2Service,
@@ -53,6 +50,7 @@ export class ExportOpenApiService {
     emit: true,
   })
   async exportCsvFromTable(response: Response, tableId: string, query?: IExportCsvRo) {
+    void this.cls;
     const { fileName, stream, run } = await this.prepareCsvExport(tableId, query);
     if (response.destroyed) {
       stream.destroy();
@@ -181,20 +179,14 @@ export class ExportOpenApiService {
 
     // set headers as first row
     const viewIdForQuery = ignoreViewQuery ? undefined : viewRaw?.id;
-    const useV2 = Boolean(this.cls.get('useV2'));
-    let allFields = useV2
-      ? await this.fieldOpenApiV2Service.getFields(tableId, {
-          viewId: viewIdForQuery,
-          filterHidden: Boolean(viewIdForQuery),
-        })
-      : await this.fieldService.getFieldsByQuery(tableId, {
-          viewId: viewIdForQuery,
-          filterHidden: Boolean(viewIdForQuery),
-        });
+    let allFields = await this.fieldOpenApiV2Service.getFields(tableId, {
+      viewId: viewIdForQuery,
+      filterHidden: Boolean(viewIdForQuery),
+    });
 
     // Sort fields based on:
     // 1. If ignoreViewQuery is true and queryColumnMeta is provided, sort by queryColumnMeta order
-    // 2. If viewId is provided (and ignoreViewQuery is false), getFieldsByQuery already sorted by view columnMeta
+    // 2. If viewId is provided (and ignoreViewQuery is false), getFields already sorted by view columnMeta
     // 3. Otherwise, keep table's original field order
     allFields = this.sortFieldsByColumnMeta(allFields, ignoreViewQuery, queryColumnMeta);
 
@@ -219,7 +211,7 @@ export class ExportOpenApiService {
       return true;
     };
     const getPage = async (skip: number, limit: number) => {
-      const options = {
+      const result = await this.recordOpenApiV2Service.getRecords(tableId, {
         take: limit,
         skip,
         viewId: viewIdForQuery,
@@ -228,13 +220,8 @@ export class ExportOpenApiService {
         groupBy: queryGroupBy,
         ignoreViewQuery,
         projection: projectionNames,
-      };
-      const result = useV2
-        ? await this.recordOpenApiV2Service.getRecords(tableId, {
-            ...options,
-            fieldKeyType: FieldKeyType.Name,
-          })
-        : await this.recordService.getRecords(tableId, options, true);
+        fieldKeyType: FieldKeyType.Name,
+      });
       return result.records;
     };
 

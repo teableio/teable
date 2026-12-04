@@ -52,7 +52,7 @@ import {
 import { InjectStorageAdapter } from './plugins/storage';
 import type { IObjectMeta, IPresignParams, IPresignRes } from './plugins/types';
 import { getSafeUploadContentType } from './plugins/utils';
-import { forceAttachmentDisposition, getExtensionPreview } from './utils';
+import { fileSizeExceeded, forceAttachmentDisposition, getExtensionPreview } from './utils';
 
 /**
  * Whether a share lets its visitor put a file into a record. The set of fields a
@@ -113,13 +113,13 @@ export class AttachmentsService {
       this.thresholdConfig.maxAttachmentUploadSize
     );
     try {
-      await localStorage.validateToken(token, file);
+      const mimetype = await localStorage.validateToken(token, file);
       const hash = await FileUtils.getHash(file.path);
       await localStorage.save(file.path, join(bucket, path));
 
       await this.cacheService.set(
         `attachment:upload:${token}`,
-        { mimetype: file.mimetype, hash, size: file.size },
+        { mimetype, hash, size: file.size },
         second(this.storageConfig.tokenExpireIn)
       );
     } catch (error) {
@@ -408,19 +408,7 @@ export class AttachmentsService {
   async uploadFile(file: Express.Multer.File): Promise<IAttachmentItem> {
     const MAX_FILE_SIZE = this.thresholdConfig.maxOpenapiAttachmentUploadSize;
     if (file.size > MAX_FILE_SIZE) {
-      const maxSize = (MAX_FILE_SIZE / (1024 * 1024)).toFixed(2);
-      throw new CustomHttpException(
-        `File size exceeds the maximum limit of ${maxSize} MB`,
-        HttpErrorCode.VALIDATION_ERROR,
-        {
-          localization: {
-            i18nKey: 'httpErrors.attachment.fileSizeExceedsMaximumLimit',
-            context: {
-              maxSize: `${maxSize}MB`,
-            },
-          },
-        }
-      );
+      this.throwFileSizeExceeded(MAX_FILE_SIZE);
     }
 
     const contentType =
@@ -435,7 +423,8 @@ export class AttachmentsService {
       contentType,
       internal: true,
     });
-    const fileStream = Readable.from(file.buffer);
+    // On disk when it came through a multipart request, in memory when the server made it.
+    const fileStream = file.path ? fse.createReadStream(file.path) : Readable.from(file.buffer);
     const filename = Buffer.from(file.originalname, 'latin1').toString('utf-8');
     this.logger.log(
       `Uploading file: ${filename}, size: ${contentLength} bytes, mimetype: ${contentType}`
@@ -509,17 +498,7 @@ export class AttachmentsService {
   }
 
   private throwFileSizeExceeded(maxFileSize: number): never {
-    const maxSize = (maxFileSize / (1024 * 1024)).toFixed(2);
-    throw new CustomHttpException(
-      `File size exceeds the maximum limit of ${maxSize} MB`,
-      HttpErrorCode.VALIDATION_ERROR,
-      {
-        localization: {
-          i18nKey: 'httpErrors.attachment.fileSizeExceedsMaximumLimit',
-          context: { maxSize: `${maxSize}MB` },
-        },
-      }
-    );
+    throw fileSizeExceeded(maxFileSize);
   }
 
   private createUrlRejectException(): CustomHttpException {

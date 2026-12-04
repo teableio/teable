@@ -6,14 +6,6 @@ import { TableController } from './table-open-api.controller';
 
 const { useV2Feature } = vi.hoisted(() => ({ useV2Feature: () => () => undefined }));
 
-vi.mock('../table.service', () => ({
-  TableService: class TableService {},
-}));
-
-vi.mock('./table-open-api.service', () => ({
-  TableOpenApiService: class TableOpenApiService {},
-}));
-
 vi.mock('../../table-index/table-index.service', () => ({
   TableIndexService: class TableIndexService {},
 }));
@@ -53,11 +45,8 @@ vi.mock('@teable/db-main-prisma', () => ({
 
 describe('TableController.archiveTable', () => {
   const createController = (useV2: boolean) => {
-    const tableOpenApiService = {
-      createTable: vi.fn().mockResolvedValue({ id: 'tbl-legacy' }),
-      duplicateTable: vi.fn().mockResolvedValue({ id: 'tbl-legacy-duplicate' }),
-      deleteTable: vi.fn(),
-      permanentDeleteTables: vi.fn(),
+    const tablePermissionService = {
+      getPermission: vi.fn().mockResolvedValue({ table: { ['table|read']: true } }),
     };
     const tableOpenApiV2Service = {
       createTable: vi.fn().mockResolvedValue({ id: 'tbl-v2' }),
@@ -68,16 +57,12 @@ describe('TableController.archiveTable', () => {
 
     const controller = new TableController(
       {} as never,
-      tableOpenApiService as never,
-      {} as never,
-      {} as never,
+      tablePermissionService as never,
       tableOpenApiV2Service as never,
       {} as never,
       {} as never,
       {} as never,
-      {} as never,
-      {} as never,
-      cls
+      {} as never
     );
 
     // The V2 feature guard writes `useV2` into the request-scoped CLS store, so
@@ -91,7 +76,7 @@ describe('TableController.archiveTable', () => {
     return {
       controller,
       run,
-      tableOpenApiService,
+      tablePermissionService,
       tableOpenApiV2Service,
     };
   };
@@ -101,47 +86,43 @@ describe('TableController.archiveTable', () => {
   });
 
   it('routes delete-table through v2 when useV2 is enabled', async () => {
-    const { controller, run, tableOpenApiService, tableOpenApiV2Service } = createController(true);
+    const { controller, run, tableOpenApiV2Service } = createController(true);
 
     await run(() => controller.archiveTable('bse1', 'tbl1'));
 
     expect(tableOpenApiV2Service.deleteTable).toHaveBeenCalledWith('bse1', 'tbl1');
-    expect(tableOpenApiService.deleteTable).not.toHaveBeenCalled();
   });
 
   it('routes create-table through v2 when useV2 is enabled', async () => {
-    const { controller, run, tableOpenApiService, tableOpenApiV2Service } = createController(true);
+    const { controller, run, tableOpenApiV2Service } = createController(true);
     const createTableRo = { name: 'Projects', fields: [] };
 
     const result = await run(() => controller.createTable('bse1', createTableRo));
 
     expect(tableOpenApiV2Service.createTable).toHaveBeenCalledWith('bse1', createTableRo);
-    expect(tableOpenApiService.createTable).not.toHaveBeenCalled();
     expect(result).toEqual({ id: 'tbl-v2' });
   });
 
-  it('keeps the legacy create-table path when useV2 is disabled', async () => {
-    const { controller, run, tableOpenApiService, tableOpenApiV2Service } = createController(false);
+  it('routes create-table through v2 when useV2 is disabled', async () => {
+    const { controller, run, tableOpenApiV2Service } = createController(false);
     const createTableRo = { name: 'Projects', fields: [] };
 
     const result = await run(() => controller.createTable('bse1', createTableRo));
 
-    expect(tableOpenApiService.createTable).toHaveBeenCalledWith('bse1', createTableRo);
-    expect(tableOpenApiV2Service.createTable).not.toHaveBeenCalled();
-    expect(result).toEqual({ id: 'tbl-legacy' });
+    expect(tableOpenApiV2Service.createTable).toHaveBeenCalledWith('bse1', createTableRo);
+    expect(result).toEqual({ id: 'tbl-v2' });
   });
 
-  it('keeps the legacy delete-table path when useV2 is disabled', async () => {
-    const { controller, run, tableOpenApiService, tableOpenApiV2Service } = createController(false);
+  it('routes delete-table through v2 when useV2 is disabled', async () => {
+    const { controller, run, tableOpenApiV2Service } = createController(false);
 
     await run(() => controller.archiveTable('bse1', 'tbl1'));
 
-    expect(tableOpenApiService.deleteTable).toHaveBeenCalledWith('bse1', 'tbl1');
-    expect(tableOpenApiV2Service.deleteTable).not.toHaveBeenCalled();
+    expect(tableOpenApiV2Service.deleteTable).toHaveBeenCalledWith('bse1', 'tbl1');
   });
 
   it('routes duplicate-table through v2 when useV2 is enabled', async () => {
-    const { controller, run, tableOpenApiService, tableOpenApiV2Service } = createController(true);
+    const { controller, run, tableOpenApiV2Service } = createController(true);
     const duplicateTableRo = { name: 'Projects Copy', includeRecords: true };
 
     const result = await run(() => controller.duplicateTable('bse1', 'tbl1', duplicateTableRo));
@@ -151,31 +132,37 @@ describe('TableController.archiveTable', () => {
       'tbl1',
       duplicateTableRo
     );
-    expect(tableOpenApiService.duplicateTable).not.toHaveBeenCalled();
     expect(result).toEqual({ id: 'tbl-v2-duplicate' });
   });
 
-  it('keeps the legacy duplicate-table path when useV2 is disabled', async () => {
-    const { controller, run, tableOpenApiService, tableOpenApiV2Service } = createController(false);
+  it('routes duplicate-table through v2 when useV2 is disabled', async () => {
+    const { controller, run, tableOpenApiV2Service } = createController(false);
     const duplicateTableRo = { name: 'Projects Copy', includeRecords: false };
 
     const result = await run(() => controller.duplicateTable('bse1', 'tbl1', duplicateTableRo));
 
-    expect(tableOpenApiService.duplicateTable).toHaveBeenCalledWith(
+    expect(tableOpenApiV2Service.duplicateTable).toHaveBeenCalledWith(
       'bse1',
       'tbl1',
       duplicateTableRo
     );
-    expect(tableOpenApiV2Service.duplicateTable).not.toHaveBeenCalled();
-    expect(result).toEqual({ id: 'tbl-legacy-duplicate' });
+    expect(result).toEqual({ id: 'tbl-v2-duplicate' });
   });
 
   it('routes permanent delete through v2 when useV2 is enabled', async () => {
-    const { controller, run, tableOpenApiService, tableOpenApiV2Service } = createController(true);
+    const { controller, run, tableOpenApiV2Service } = createController(true);
 
     await run(() => controller.permanentDeleteTable('bse1', 'tbl1'));
 
     expect(tableOpenApiV2Service.deleteTable).toHaveBeenCalledWith('bse1', 'tbl1', 'permanent');
-    expect(tableOpenApiService.permanentDeleteTables).not.toHaveBeenCalled();
+  });
+
+  it('delegates getPermission to TablePermissionService', async () => {
+    const { controller, run, tablePermissionService } = createController(true);
+
+    const result = await run(() => controller.getPermission('bse1', 'tbl1'));
+
+    expect(tablePermissionService.getPermission).toHaveBeenCalledWith('bse1', 'tbl1');
+    expect(result).toEqual({ table: { ['table|read']: true } });
   });
 });

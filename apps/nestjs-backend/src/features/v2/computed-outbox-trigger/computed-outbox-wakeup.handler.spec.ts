@@ -196,7 +196,9 @@ describe('ComputedOutboxWakeupHandler', () => {
       wakeupId: 'cuwp-cuo-successor',
       relayDueBeforeMs: Date.parse(wakeup.availableAt),
     };
-    const getNextPendingWakeup = vi.fn().mockResolvedValue({ isErr: () => false, value: successor });
+    const getNextPendingWakeup = vi
+      .fn()
+      .mockResolvedValue({ isErr: () => false, value: successor });
     const events: string[] = [];
     const publish = vi.fn(async () => events.push('publish'));
     const runWithPermit = vi.fn(
@@ -623,10 +625,9 @@ describe('ComputedOutboxWakeupHandler', () => {
         delivery = asDelivery(replay);
         vi.setSystemTime(replay.availableAt);
         if (delayMs === 400) {
-          const capacity = createClaimMissHandler(
-            { status: 'eligible' },
-            { runWithPermit: vi.fn().mockResolvedValue({ admitted: false }) } as never
-          );
+          const capacity = createClaimMissHandler({ status: 'eligible' }, {
+            runWithPermit: vi.fn().mockResolvedValue({ admitted: false }),
+          } as never);
           await expect(capacity.handler.handle(delivery)).resolves.toEqual({ status: 'deferred' });
           expect(capacity.runTaskById).not.toHaveBeenCalled();
           const deferred = capacity.publish.mock.calls[0][0];

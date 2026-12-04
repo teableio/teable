@@ -1,0 +1,35 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "extends": ["../../eslint-config-bases/src/bases/v2-import-boundary.json"],
+  "plugins": ["typescript", "oxc", "unicorn"],
+  "jsPlugins": ["./oxlint-plugins/domain-strict.mjs"],
+  "ignorePatterns": ["dist", "coverage", "**/*.d.ts", "src/generated/**"],
+  "settings": {
+    "import/resolver": {
+      "typescript": {}
+    }
+  },
+  "rules": {
+    "no-unused-vars": [
+      "warn",
+      {
+        "argsIgnorePattern": "^_",
+        "caughtErrors": "none",
+        "ignoreRestSiblings": true
+      }
+    ],
+    "typescript/no-explicit-any": "error",
+    "typescript/ban-ts-comment": "error",
+    "domain-strict/no-interface": "error",
+    "domain-strict/no-type-assertion": "error",
+    "domain-strict/no-ts-nocheck": "error",
+    "domain-strict/no-unbranded-id": "error",
+    "domain-strict/no-raw-primitive-type": "error",
+    "domain-strict/no-plain-error-class": "error",
+    "domain-strict/no-module-singleton-state": "error",
+    "domain-strict/no-untyped-effect": "error",
+    "domain-strict/no-impure-clock-random": "error",
+    "domain-strict/no-impure-import": "error",
+    "domain-strict/no-impure-io": "error"
+  }
+}

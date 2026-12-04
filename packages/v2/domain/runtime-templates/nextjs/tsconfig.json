@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json.schemastore.org/tsconfig",
+  "compilerOptions": {
+    "target": "ESNext",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "jsx": "react-jsx",
+    "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "esModuleInterop": true,
+    "allowSyntheticDefaultImports": true,
+    "lib": ["ESNext", "DOM"],
+    "paths": {
+      "effect": ["../../node_modules/effect/dist/index.d.ts"],
+      "effect/*": ["../../node_modules/effect/dist/*.d.ts"]
+    }
+  },
+  "include": ["./**/*.ts", "./**/*.tsx", "./env.d.ts", "../../src/shared/**/*.ts"]
+}

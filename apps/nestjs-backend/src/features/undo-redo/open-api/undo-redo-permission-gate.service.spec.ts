@@ -28,10 +28,15 @@ describe('UndoRedoService permission gate', () => {
     get: vi.fn((key: string) => clsStore[key]),
   };
   const cacheService = { get: vi.fn() };
-  const undoRedoStackService = { popUndo: vi.fn(), popRedo: vi.fn() };
+  const undoRedoStackService = {
+    popUndo: vi.fn(),
+    popRedo: vi.fn(),
+    peekUndo: vi.fn(),
+    peekRedo: vi.fn(),
+  };
   const undoRedoOperationService = { undo: vi.fn(), redo: vi.fn() };
   const permissionService = { validPermissions: vi.fn() };
-  const v2StackService = { applyUndo: vi.fn(), applyRedo: vi.fn() };
+  const v2StackService = { applyUndo: vi.fn(), applyRedo: vi.fn(), peekEntry: vi.fn() };
   const v2ContainerService = {
     getContainerForTable: vi.fn().mockResolvedValue({ resolve: () => v2StackService }),
   };
@@ -64,6 +69,15 @@ describe('UndoRedoService permission gate', () => {
     clsStore['user.id'] = 'usrxxx';
     clsStore['accessTokenId'] = 'acc_token';
     cacheService.get.mockResolvedValue('v1');
+    // Stack peeks are part of engine selection on every replay; keep each test's
+    // overrides from leaking into the next one.
+    v2ContainerService.getContainerForTable
+      .mockReset()
+      .mockResolvedValue({ resolve: () => v2StackService });
+    v2ContextFactory.createContext.mockReset().mockResolvedValue({ actorId: 'usrxxx' });
+    undoRedoStackService.peekUndo.mockReset().mockResolvedValue(undefined);
+    undoRedoStackService.peekRedo.mockReset().mockResolvedValue(undefined);
+    v2StackService.peekEntry.mockReset().mockResolvedValue(ok(null));
   });
 
   describe('v1 engine', () => {
@@ -77,6 +91,9 @@ describe('UndoRedoService permission gate', () => {
     beforeEach(() => {
       undoRedoStackService.popUndo.mockResolvedValue({ operation: deleteRecordsOperation, push });
       undoRedoStackService.popRedo.mockResolvedValue({ operation: deleteRecordsOperation, push });
+      undoRedoStackService.peekUndo.mockResolvedValue(deleteRecordsOperation);
+      undoRedoStackService.peekRedo.mockResolvedValue(deleteRecordsOperation);
+      v2StackService.peekEntry.mockResolvedValue(ok(null));
     });
 
     it('checks the actions the replay writes, with the token scope, before replaying', async () => {
@@ -105,7 +122,7 @@ describe('UndoRedoService permission gate', () => {
       expect(undoRedoOperationService.undo).not.toHaveBeenCalled();
       expect(push).not.toHaveBeenCalled();
       // A refused v1 replay must not fall through to the v2 engine either.
-      expect(v2ContainerService.getContainerForTable).not.toHaveBeenCalled();
+      expect(v2StackService.applyUndo).not.toHaveBeenCalled();
     });
 
     it('checks the inverse action set for redo', async () => {
@@ -223,6 +240,9 @@ describe('UndoRedoService permission gate', () => {
 
     beforeEach(() => {
       cacheService.get.mockResolvedValue('v2');
+      undoRedoStackService.peekUndo.mockResolvedValue(undefined);
+      undoRedoStackService.peekRedo.mockResolvedValue(undefined);
+      v2StackService.peekEntry.mockResolvedValue(ok({ createdAt: entry.createdAt }));
       v2StackService.applyUndo.mockImplementation((_ctx, _tableId, _windowId, options) =>
         engineReplay(options, 'undo')
       );
@@ -238,8 +258,8 @@ describe('UndoRedoService permission gate', () => {
         (await store.append(entry.scope, entry))._unsafeUnwrap();
         const execute = vi.fn();
         const stack = new UndoRedoStackService(store, { execute } as never);
-        v2ContainerService.getContainerForTable.mockResolvedValueOnce({ resolve: () => stack });
-        v2ContextFactory.createContext.mockResolvedValueOnce({ actorId: entry.scope.actorId });
+        v2ContainerService.getContainerForTable.mockResolvedValue({ resolve: () => stack });
+        v2ContextFactory.createContext.mockResolvedValue({ actorId: entry.scope.actorId });
 
         // The history was accepted before this request. Current authority is
         // resolved only now, never retained in the persisted history entry.
@@ -267,8 +287,8 @@ describe('UndoRedoService permission gate', () => {
         (await store.append(entry.scope, entry))._unsafeUnwrap();
         const execute = vi.fn();
         const stack = new UndoRedoStackService(store, { execute } as never);
-        v2ContainerService.getContainerForTable.mockResolvedValueOnce({ resolve: () => stack });
-        v2ContextFactory.createContext.mockResolvedValueOnce({ actorId: entry.scope.actorId });
+        v2ContainerService.getContainerForTable.mockResolvedValue({ resolve: () => stack });
+        v2ContextFactory.createContext.mockResolvedValue({ actorId: entry.scope.actorId });
 
         if (authority === 'share') {
           clsStore['shareViewId'] = `viw${'a'.repeat(16)}`;
@@ -315,8 +335,8 @@ describe('UndoRedoService permission gate', () => {
       )._unsafeUnwrap();
       const execute = vi.fn();
       const stack = new UndoRedoStackService(store, { execute } as never);
-      v2ContainerService.getContainerForTable.mockResolvedValueOnce({ resolve: () => stack });
-      v2ContextFactory.createContext.mockResolvedValueOnce({ actorId: entry.scope.actorId });
+      v2ContainerService.getContainerForTable.mockResolvedValue({ resolve: () => stack });
+      v2ContextFactory.createContext.mockResolvedValue({ actorId: entry.scope.actorId });
       permissionService.validPermissions
         .mockReset()
         .mockResolvedValueOnce(['record|create'])

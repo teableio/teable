@@ -42,7 +42,7 @@ describe('TrashService write freeze', () => {
   const baseService = {
     permanentDeleteBase: vi.fn(),
   };
-  const tableOpenApiService = {
+  const tableOpenApiV2Service = {
     permanentDeleteTables: vi.fn(),
     restoreTable: vi.fn(),
   };
@@ -67,9 +67,6 @@ describe('TrashService write freeze', () => {
       {} as never,
       {} as never,
       {} as never,
-      {} as never,
-      {} as never,
-      {} as never,
       dataDbClientManager as never,
       {} as never,
       {} as never,
@@ -81,13 +78,7 @@ describe('TrashService write freeze', () => {
     );
     (created as unknown as { resourceHandlers: unknown }).resourceHandlers =
       new TrashResourceHandlerRegistry([
-        new TableTrashHandler(
-          prismaService as never,
-          { get: vi.fn() } as never,
-          tableOpenApiService as never,
-          {} as never,
-          {} as never
-        ),
+        new TableTrashHandler(prismaService as never, tableOpenApiV2Service as never),
         new DashboardTrashHandler(prismaService as never),
         new FolderTrashHandler(prismaService as never, { get: vi.fn() } as never, {} as never),
         new SpaceTrashHandler(prismaService as never, spaceService as never),
@@ -116,7 +107,7 @@ describe('TrashService write freeze', () => {
 
     expect(migrationGuard.assertBaseWritable).toHaveBeenCalledWith('bsexxx');
     expect(baseService.permanentDeleteBase).not.toHaveBeenCalled();
-    expect(tableOpenApiService.restoreTable).not.toHaveBeenCalled();
+    expect(tableOpenApiV2Service.restoreTable).not.toHaveBeenCalled();
     expect(txClient.trash.deleteMany).not.toHaveBeenCalled();
   });
 
@@ -149,7 +140,7 @@ describe('TrashService write freeze', () => {
     ).rejects.toBe(freezeError);
 
     expect(migrationGuard.assertBaseWritable).toHaveBeenCalledWith('bsexxx');
-    expect(tableOpenApiService.permanentDeleteTables).not.toHaveBeenCalled();
+    expect(tableOpenApiV2Service.permanentDeleteTables).not.toHaveBeenCalled();
     expect(baseService.permanentDeleteBase).not.toHaveBeenCalled();
   });
 

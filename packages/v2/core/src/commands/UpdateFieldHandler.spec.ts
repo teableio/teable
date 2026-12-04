@@ -35,6 +35,11 @@ import type { IExecutionContext, IUnitOfWorkTransaction } from '../ports/Executi
 import { FieldOperationKind } from '../ports/FieldOperationPlugin';
 import { DefaultTableMapper } from '../ports/mappers/defaults/DefaultTableMapper';
 import type { IFindOptions } from '../ports/RepositoryQuery';
+import {
+  createTableSchemaCoordinationLease,
+  type ITableSchemaCoordination,
+  type TableSchemaCoordinationMode,
+} from '../ports/TableSchemaCoordination';
 import type { ITableRepository, TableUpdatePersistResult } from '../ports/TableRepository';
 import type { ITableSchemaRepository } from '../ports/TableSchemaRepository';
 import type { IUnitOfWork, UnitOfWorkOperation } from '../ports/UnitOfWork';
@@ -139,6 +144,7 @@ class FakeTableRepository implements ITableRepository {
   tables: Table[] = [];
   updated: Table[] = [];
   nextUpdateResult: TableUpdatePersistResult | void = undefined;
+  onFindOne?: () => void;
 
   async insert(_: IExecutionContext, table: Table): Promise<Result<Table, DomainError>> {
     this.tables.push(table);
@@ -157,6 +163,7 @@ class FakeTableRepository implements ITableRepository {
     _: IExecutionContext,
     spec: ISpecification<Table, ITableSpecVisitor>
   ): Promise<Result<Table, DomainError>> {
+    this.onFindOne?.();
     const match = this.tables.find((table) => spec.isSatisfiedBy(table));
     if (!match) return err(domainError.notFound({ message: 'Table not found' }));
     return ok(match);
@@ -195,6 +202,7 @@ class FakeTableRepository implements ITableRepository {
 }
 
 class FakeTableSchemaRepository implements ITableSchemaRepository {
+  onUpdate?: () => void;
   async ensureActorColumns(_: IExecutionContext, __: Table): Promise<Result<void, DomainError>> {
     return ok(undefined);
   }
@@ -215,6 +223,7 @@ class FakeTableSchemaRepository implements ITableSchemaRepository {
     table: Table,
     ___: ISpecification<Table, ITableSpecVisitor>
   ): Promise<Result<Table, DomainError>> {
+    this.onUpdate?.();
     return ok(table);
   }
 
@@ -237,6 +246,53 @@ class FakeEventBus implements IEventBus {
   ): Promise<Result<void, DomainError>> {
     this.published.push(...events);
     return ok(undefined);
+  }
+}
+
+class RecordingTableSchemaCoordination implements ITableSchemaCoordination {
+  readonly acquireCalls: Array<{
+    tableIds: ReadonlyArray<string>;
+    mode: TableSchemaCoordinationMode;
+  }> = [];
+  readonly tryAcquireCalls: Array<{
+    tableIds: ReadonlyArray<string>;
+    mode: TableSchemaCoordinationMode;
+  }> = [];
+  releaseCount = 0;
+  active = false;
+
+  constructor(private readonly failure?: DomainError) {}
+
+  async acquire(
+    _context: IExecutionContext,
+    tableIds: ReadonlyArray<string>,
+    mode: TableSchemaCoordinationMode
+  ) {
+    this.acquireCalls.push({ tableIds, mode });
+    if (this.failure) return err(this.failure);
+    this.active = true;
+    return ok(
+      createTableSchemaCoordinationLease(mode, tableIds, async () => {
+        this.active = false;
+        this.releaseCount += 1;
+      })
+    );
+  }
+
+  async tryAcquireInTransaction(
+    _context: IExecutionContext,
+    tableIds: ReadonlyArray<string>,
+    mode: TableSchemaCoordinationMode
+  ) {
+    this.tryAcquireCalls.push({ tableIds, mode });
+    if (this.failure) return err(this.failure);
+    this.active = true;
+    return ok(
+      createTableSchemaCoordinationLease(mode, tableIds, async () => {
+        this.active = false;
+        this.releaseCount += 1;
+      })
+    );
   }
 }
 
@@ -1406,5 +1462,133 @@ describe('UpdateFieldHandler', () => {
       foreignKeyName: '__fk_foreign',
     });
     expect(undoAppendCount).toBe(0);
+  });
+
+  describe('schema coordination', () => {
+    const createHandlerWithCoordination = (
+      tableRepository: FakeTableRepository,
+      coordination: ITableSchemaCoordination,
+      schemaRepository = new FakeTableSchemaRepository()
+    ) =>
+      new UpdateFieldHandler(
+        new FieldConversionPreparationService(tableRepository, tableMapper, {
+          async load() {
+            return ok([]);
+          },
+        } as unknown as ForeignTableLoaderService),
+        new TableUpdateFlow(
+          tableRepository,
+          schemaRepository,
+          new FakeEventBus(),
+          new FakeUnitOfWork()
+        ),
+        createNoopFieldUpdateSideEffectService(),
+        createFieldOperationPluginRunner(),
+        noopUndoRedoService,
+        noopFieldUndoRedoSnapshotService,
+        coordination
+      );
+
+    const typeConversionCommand = (tableId: string, fieldId: string) =>
+      UpdateFieldCommand.create({
+        tableId,
+        fieldId,
+        field: { type: 'number', updateMode: 'full' },
+      })._unsafeUnwrap();
+
+    it('holds an exclusive lease through a value-changing field update', async () => {
+      const { table, tableId, fieldId } = buildTable();
+      const tableRepository = new FakeTableRepository();
+      tableRepository.tables.push(table);
+      const coordination = new RecordingTableSchemaCoordination();
+      const schemaRepository = new FakeTableSchemaRepository();
+      const readUnderLease: boolean[] = [];
+      tableRepository.onFindOne = () => readUnderLease.push(coordination.active);
+      schemaRepository.onUpdate = () => expect(coordination.active).toBe(true);
+
+      const result = await createHandlerWithCoordination(
+        tableRepository,
+        coordination,
+        schemaRepository
+      ).handle(createContext(), typeConversionCommand(tableId.toString(), fieldId.toString()));
+
+      expect(result.isOk(), JSON.stringify(result)).toBe(true);
+      expect(coordination.acquireCalls).toEqual([
+        { tableIds: [tableId.toString()], mode: 'exclusive' },
+      ]);
+      expect(coordination.tryAcquireCalls).toEqual([]);
+      expect(readUnderLease.length).toBeGreaterThan(0);
+      expect(readUnderLease.every(Boolean)).toBe(true);
+      expect(coordination.releaseCount).toBe(1);
+    });
+
+    it('takes the lease for a metadata-only rename because it rewrites the metadata row', async () => {
+      const { table, tableId, fieldId } = buildTable();
+      const tableRepository = new FakeTableRepository();
+      tableRepository.tables.push(table);
+      const coordination = new RecordingTableSchemaCoordination();
+
+      const result = await createHandlerWithCoordination(tableRepository, coordination).handle(
+        createContext(),
+        UpdateFieldCommand.create({
+          tableId: tableId.toString(),
+          fieldId: fieldId.toString(),
+          field: { name: 'Renamed' },
+        })._unsafeUnwrap()
+      );
+
+      expect(result.isOk(), JSON.stringify(result)).toBe(true);
+      expect(coordination.acquireCalls).toEqual([
+        { tableIds: [tableId.toString()], mode: 'exclusive' },
+      ]);
+      expect(coordination.tryAcquireCalls).toEqual([]);
+    });
+
+    it('returns busy before persisting when the lease cannot be acquired', async () => {
+      const { table, tableId, fieldId } = buildTable();
+      const tableRepository = new FakeTableRepository();
+      tableRepository.tables.push(table);
+      const coordination = new RecordingTableSchemaCoordination(
+        domainError.conflict({
+          code: 'schema_coordination.busy',
+          message: 'Table schema coordination is waiting for an active operation',
+        })
+      );
+
+      const result = await createHandlerWithCoordination(tableRepository, coordination).handle(
+        createContext(),
+        typeConversionCommand(tableId.toString(), fieldId.toString())
+      );
+
+      expect(result._unsafeUnwrapErr().code).toBe('schema_coordination.busy');
+      expect(tableRepository.updated).toEqual([]);
+      expect(coordination.acquireCalls).toHaveLength(1);
+      expect(coordination.releaseCount).toBe(0);
+    });
+
+    it('uses the transaction-scoped lease for an update inside meta and data transactions', async () => {
+      const { table, tableId, fieldId } = buildTable();
+      const tableRepository = new FakeTableRepository();
+      tableRepository.tables.push(table);
+      const coordination = new RecordingTableSchemaCoordination();
+      const context: IExecutionContext = {
+        ...createContext(),
+        transactions: {
+          meta: { kind: 'unitOfWorkTransaction', scope: 'meta' },
+          data: { kind: 'unitOfWorkTransaction', scope: 'data' },
+        },
+      };
+
+      const result = await createHandlerWithCoordination(tableRepository, coordination).handle(
+        context,
+        typeConversionCommand(tableId.toString(), fieldId.toString())
+      );
+
+      expect(result.isOk(), JSON.stringify(result)).toBe(true);
+      expect(coordination.acquireCalls).toEqual([]);
+      expect(coordination.tryAcquireCalls).toEqual([
+        { tableIds: [tableId.toString()], mode: 'exclusive' },
+      ]);
+    });
   });
 });

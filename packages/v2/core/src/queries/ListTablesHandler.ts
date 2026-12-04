@@ -33,7 +33,14 @@ export class ListTablesHandler implements IQueryHandler<ListTablesQuery, ListTab
   ): Promise<Result<ListTablesResult, DomainError>> {
     const handler = this; // NOSONAR typescript:S7740 -- generator functions cannot be arrow functions, so `this` must be captured
     return safeTry<ListTablesResult, DomainError>(async function* () {
+      if (query.tableIds !== undefined && query.tableIds.length === 0) {
+        return ok(ListTablesResult.create([]));
+      }
+
       const specBuilder = TableAggregate.specs(query.baseId);
+      if (query.tableIds && query.tableIds.length > 0) {
+        specBuilder.byIds(query.tableIds);
+      }
       if (query.nameQuery) {
         specBuilder.byNameLike(query.nameQuery);
       }

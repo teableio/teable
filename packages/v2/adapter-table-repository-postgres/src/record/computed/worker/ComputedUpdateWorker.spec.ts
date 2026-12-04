@@ -4532,6 +4532,39 @@ describe('ComputedUpdateWorker dirty-record budget', () => {
     expect(markDone).toHaveBeenCalledWith(task, expect.anything(), expect.anything());
   });
 
+  it('allows one row lock and one version settlement per step in the statement budget', async () => {
+    const execute = vi.fn().mockResolvedValue(ok({ changesByStep: [] }));
+    const worker = new ComputedUpdateWorker(
+      createOutboxStub({
+        claimBatch: vi.fn().mockResolvedValue(ok([createMockTask(threeLevelLinkTraversalFields)])),
+      }),
+      {
+        ...defaultComputedUpdateOutboxConfig,
+        stageMaxSteps: 0,
+        stageMaxFields: 0,
+        stageMaxEdges: 0,
+        stageMaxDirtyRecords: 5000,
+        stageSmallRunComplexityThreshold: 0,
+      },
+      createUpdaterStub({ execute }),
+      {} as ComputedUpdatePlanner,
+      createUnitOfWork(),
+      createLogger(),
+      createHasher(),
+      createTableRepository(),
+      createBackfillService(),
+      createEventBus()
+    );
+
+    (await worker.runOnce({ workerId: 'worker-1', limit: 10 }))._unsafeUnwrap();
+
+    const [stagePlan, , , options] = execute.mock.calls[0];
+    const fieldCount = stagePlan.steps.flatMap(
+      (step: { fieldIds: ReadonlyArray<unknown> }) => step.fieldIds
+    ).length;
+    expect(options.maxStatements).toBe(fieldCount + 2 * stagePlan.steps.length);
+  });
+
   it('probes all dependency levels for a small explicit-seed insert', async () => {
     const task = createMockTask({
       ...threeLevelLinkTraversalFields,

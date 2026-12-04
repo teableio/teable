@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json.schemastore.org/tsconfig",
+  "display": "@teable/v2-domain",
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "experimentalDecorators": true,
+    "emitDecoratorMetadata": false,
+    "target": "esnext",
+    "lib": ["esnext", "dom"],
+    "esModuleInterop": true,
+    "allowSyntheticDefaultImports": true,
+    "isolatedModules": false,
+    "noEmit": false,
+    "incremental": true,
+    "resolveJsonModule": true,
+    "declaration": true,
+    "declarationDir": "dist",
+    "composite": true,
+    "outDir": "./dist",
+    "rootDir": "../../",
+    "paths": {
+      "@teable/v2-core": ["../core/src"],
+      "@teable/v2-data-query": ["../data-query/src"],
+      "@teable/v2-di": ["../di/src"],
+      "@teable/formula": ["../../formula/src"],
+      "@teable/i18n-keys": ["../../i18n-keys/src"]
+    },
+    "types": ["vitest/globals", "node"]
+  },
+  "include": [
+    "src",
+    "../core/src",
+    "../data-query/src",
+    "../di/src",
+    "../../core/src",
+    "../../formula/src",
+    "../../i18n-keys/src"
+  ],
+  "exclude": [
+    "**/node_modules",
+    "**/.*/",
+    "./dist",
+    "./coverage",
+    "./runtime-templates",
+    "../core/src/**/*.spec.ts",
+    "../data-query/src/**/*.spec.ts",
+    "../../core/src/**/*.spec.ts",
+    "../../formula/src/**/*.spec.ts"
+  ]
+}

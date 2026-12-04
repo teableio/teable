@@ -494,6 +494,50 @@ describe('mapTableToDto', () => {
       },
     });
   });
+
+  it('preserves view options such as kanban stackFieldId in mapTableToDto', () => {
+    const baseId = `bse${'a'.repeat(16)}`;
+    const tableId = `tbl${'b'.repeat(16)}`;
+    const primaryFieldId = `fld${'c'.repeat(16)}`;
+    const statusFieldId = `fld${'d'.repeat(16)}`;
+    const viewId = `viw${'e'.repeat(16)}`;
+
+    const dto: ITablePersistenceDTO = {
+      id: tableId,
+      baseId,
+      name: 'Deals',
+      dbTableName: `${baseId}.${tableId}`,
+      primaryFieldId,
+      fields: [
+        { id: primaryFieldId, name: 'Title', type: 'singleLineText' },
+        {
+          id: statusFieldId,
+          name: 'Stage',
+          type: 'singleSelect',
+          options: { choices: [{ id: 'cho1', name: 'Open', color: 'blueBright' }] },
+        },
+      ],
+      views: [
+        {
+          id: viewId,
+          type: 'kanban',
+          name: 'Board',
+          options: { stackFieldId: statusFieldId },
+          columnMeta: {
+            [primaryFieldId]: { order: 0 },
+            [statusFieldId]: { order: 1 },
+          },
+        },
+      ],
+    };
+
+    const table = new DefaultTableMapper().toDomain(dto)._unsafeUnwrap();
+    const mapped = mapTableToDto(table)._unsafeUnwrap();
+    expect(mapped.views[0]?.options).toEqual({ stackFieldId: statusFieldId });
+    expect(tableDtoSchema.parse(mapped).views[0]?.options).toEqual({
+      stackFieldId: statusFieldId,
+    });
+  });
 });
 
 describe('fieldDtoSchema', () => {

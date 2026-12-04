@@ -608,7 +608,8 @@ export interface IComputedUpdateOutbox {
    * on every attempt — and a dead letter replayed after the drop dies the same
    * way — so discarding them up front avoids futile retries and permanently
    * stranded anomaly entries. Processing tasks are left to their lease owners:
-   * they terminate through the normal markDone/markFailed lifecycle.
+   * they terminate through the normal markDone/markFailed lifecycle. So are the
+   * stages of a backfill chain, which the worker continues without this table.
    */
   discardBySeedTable(
     params: { baseId: string; seedTableId: string },
@@ -634,7 +635,8 @@ export interface IComputedUpdateOutbox {
    * Chunks whose whole target list is gone are discarded even while a worker is
    * running them: their column no longer exists, and once the row is gone the
    * worker's markFailed/markDone is skipped instead of dead-lettering a task
-   * that only describes the removed field.
+   * that only describes the removed field. Only the stages of a chain stay, for
+   * the worker to go on with the later ones and report how the chain ended.
    */
   discardFieldBackfills(
     params: { baseId: string; seedTableId: string; fieldIds: ReadonlyArray<string> },

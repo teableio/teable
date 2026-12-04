@@ -291,6 +291,8 @@ export const appAuthOidcConfigSchema = z.object({
       message: 'scope must include openid',
     })
     .optional(),
+  // Apps whose only sign-in method is SSO send visitors straight to the IdP.
+  autoSignIn: z.boolean().optional(),
 });
 
 export type IAppAuthOidcConfig = z.infer<typeof appAuthOidcConfigSchema>;

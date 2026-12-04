@@ -12,7 +12,6 @@ describe('BaseController', () => {
       {} as never,
       {} as never,
       {} as never,
-      {} as never,
       cls as never,
       {} as never
     );
@@ -39,7 +38,6 @@ describe('BaseController', () => {
       };
       const controller = new BaseController(
         baseService as never,
-        {} as never,
         {} as never,
         {} as never,
         {} as never,

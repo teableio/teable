@@ -57,26 +57,21 @@ import { ClsService } from 'nestjs-cls';
 import { ZodValidationPipe } from '../../..//zod.validation.pipe';
 import { EmitControllerEvent } from '../../../event-emitter/decorators/emit-controller-event.decorator';
 import { Events } from '../../../event-emitter/events';
+import { snapshotBulkIdsSchema } from '../../../share-db/snapshot-bulk-ids';
 import type { IClsStore } from '../../../types/cls';
 import { AllowAnonymous } from '../../auth/decorators/allow-anonymous.decorator';
 import { Permissions } from '../../auth/decorators/permissions.decorator';
 import { UseV2Feature } from '../../canary/decorators/use-v2-feature.decorator';
 import { V2FeatureGuard } from '../../canary/guards/v2-feature.guard';
 import { V2IndicatorInterceptor } from '../../canary/interceptors/v2-indicator.interceptor';
-import { TableDomainQueryService } from '../../table-domain';
 import { presentViewSnapshotsShareConfig, presentViewsShareConfig } from '../view-share-config';
-import { ViewService } from '../view.service';
 import { ViewOpenApiV2Service } from './view-open-api-v2.service';
-import { ViewOpenApiService } from './view-open-api.service';
 
 @Controller('api/table/:tableId/view')
 @AllowAnonymous()
 export class ViewOpenApiController {
   constructor(
-    private readonly viewService: ViewService,
-    private readonly viewOpenApiService: ViewOpenApiService,
     private readonly viewOpenApiV2Service: ViewOpenApiV2Service,
-    protected readonly tableDomainQueryService: TableDomainQueryService,
     private readonly cls: ClsService<IClsStore>
   ) {}
 
@@ -89,9 +84,7 @@ export class ViewOpenApiController {
     @Param('tableId') tableId: string,
     @Param('viewId') viewId: string
   ): Promise<IViewVo> {
-    const view = this.cls.get('useV2')
-      ? await this.viewOpenApiV2Service.getView(tableId, viewId)
-      : await this.viewService.getViewById(tableId, viewId);
+    const view = await this.viewOpenApiV2Service.getView(tableId, viewId);
     return presentViewsShareConfig([view], this.cls.get('permissions'))[0];
   }
 
@@ -101,9 +94,7 @@ export class ViewOpenApiController {
   @UseGuards(V2FeatureGuard)
   @UseInterceptors(V2IndicatorInterceptor)
   async getViews(@Param('tableId') tableId: string): Promise<IViewVo[]> {
-    const views = this.cls.get('useV2')
-      ? await this.viewOpenApiV2Service.getViews(tableId)
-      : await this.viewService.getViews(tableId);
+    const views = await this.viewOpenApiV2Service.getViews(tableId);
     return presentViewsShareConfig(views, this.cls.get('permissions'));
   }
 
@@ -117,10 +108,7 @@ export class ViewOpenApiController {
     @Param('tableId') tableId: string,
     @Body(new ZodValidationPipe(viewRoSchema)) viewRo: IViewRo
   ): Promise<IViewVo> {
-    if (this.cls.get('useV2')) {
-      return await this.viewOpenApiV2Service.createView(tableId, viewRo);
-    }
-    return await this.viewOpenApiService.createView(tableId, viewRo);
+    return await this.viewOpenApiV2Service.createView(tableId, viewRo);
   }
 
   @Permissions('view|delete')
@@ -133,10 +121,7 @@ export class ViewOpenApiController {
     @Param('viewId') viewId: string,
     @Headers('x-window-id') windowId?: string
   ) {
-    if (this.cls.get('useV2')) {
-      return await this.viewOpenApiV2Service.deleteView(tableId, viewId, windowId);
-    }
-    return await this.viewOpenApiService.deleteView(tableId, viewId, windowId);
+    return await this.viewOpenApiV2Service.deleteView(tableId, viewId, windowId);
   }
 
   @Permissions('view|update')
@@ -150,16 +135,7 @@ export class ViewOpenApiController {
     @Body(new ZodValidationPipe(viewNameRoSchema)) viewNameRo: IViewNameRo,
     @Headers('x-window-id') windowId?: string
   ): Promise<void> {
-    if (this.cls.get('useV2')) {
-      return await this.viewOpenApiV2Service.updateName(tableId, viewId, viewNameRo.name, windowId);
-    }
-    return await this.viewOpenApiService.setViewProperty(
-      tableId,
-      viewId,
-      'name',
-      viewNameRo.name,
-      windowId
-    );
+    return await this.viewOpenApiV2Service.updateName(tableId, viewId, viewNameRo.name, windowId);
   }
 
   @Permissions('view|update')
@@ -173,18 +149,9 @@ export class ViewOpenApiController {
     @Body(new ZodValidationPipe(viewDescriptionRoSchema)) viewDescriptionRo: IViewDescriptionRo,
     @Headers('x-window-id') windowId?: string
   ): Promise<void> {
-    if (this.cls.get('useV2')) {
-      return await this.viewOpenApiV2Service.updateDescription(
-        tableId,
-        viewId,
-        viewDescriptionRo.description,
-        windowId
-      );
-    }
-    return await this.viewOpenApiService.setViewProperty(
+    return await this.viewOpenApiV2Service.updateDescription(
       tableId,
       viewId,
-      'description',
       viewDescriptionRo.description,
       windowId
     );
@@ -201,18 +168,9 @@ export class ViewOpenApiController {
     @Body(new ZodValidationPipe(viewLockedRoSchema)) viewLockedRo: IViewLockedRo,
     @Headers('x-window-id') windowId?: string
   ): Promise<void> {
-    if (this.cls.get('useV2')) {
-      return await this.viewOpenApiV2Service.updateLocked(
-        tableId,
-        viewId,
-        viewLockedRo.isLocked,
-        windowId
-      );
-    }
-    return await this.viewOpenApiService.setViewProperty(
+    return await this.viewOpenApiV2Service.updateLocked(
       tableId,
       viewId,
-      'isLocked',
       viewLockedRo.isLocked,
       windowId
     );
@@ -228,10 +186,7 @@ export class ViewOpenApiController {
     @Param('viewId') viewId: string,
     @Body(new ZodValidationPipe(viewShareMetaRoSchema)) viewShareMetaRo: IViewShareMetaRo
   ): Promise<void> {
-    if (this.cls.get('useV2')) {
-      return await this.viewOpenApiV2Service.updateShareMeta(tableId, viewId, viewShareMetaRo);
-    }
-    return await this.viewOpenApiService.updateShareMeta(tableId, viewId, viewShareMetaRo);
+    return await this.viewOpenApiV2Service.updateShareMeta(tableId, viewId, viewShareMetaRo);
   }
 
   @Permissions('view|update')
@@ -244,10 +199,7 @@ export class ViewOpenApiController {
     @Param('viewId') viewId: string,
     @Body(new ZodValidationPipe(manualSortRoSchema)) updateViewOrderRo: IManualSortRo
   ): Promise<void> {
-    if (this.cls.get('useV2')) {
-      return await this.viewOpenApiV2Service.manualSort(tableId, viewId, updateViewOrderRo);
-    }
-    return await this.viewOpenApiService.manualSort(tableId, viewId, updateViewOrderRo);
+    return await this.viewOpenApiV2Service.manualSort(tableId, viewId, updateViewOrderRo);
   }
 
   @Permissions('view|update')
@@ -261,15 +213,7 @@ export class ViewOpenApiController {
     @Body(new ZodValidationPipe(columnMetaRoSchema)) updateViewColumnMetaRo: IColumnMetaRo,
     @Headers('x-window-id') windowId?: string
   ): Promise<void> {
-    if (this.cls.get('useV2')) {
-      return await this.viewOpenApiV2Service.updateColumnMeta(
-        tableId,
-        viewId,
-        updateViewColumnMetaRo,
-        windowId
-      );
-    }
-    return await this.viewOpenApiService.updateViewColumnMeta(
+    return await this.viewOpenApiV2Service.updateColumnMeta(
       tableId,
       viewId,
       updateViewColumnMetaRo,
@@ -288,19 +232,10 @@ export class ViewOpenApiController {
     @Body(new ZodValidationPipe(filterRoSchema)) updateViewFilterRo: IFilterRo,
     @Headers('x-window-id') windowId?: string
   ): Promise<void> {
-    if (this.cls.get('useV2')) {
-      return await this.viewOpenApiV2Service.updateFilter(
-        tableId,
-        viewId,
-        updateViewFilterRo,
-        windowId
-      );
-    }
-    return await this.viewOpenApiService.setViewProperty(
+    return await this.viewOpenApiV2Service.updateFilter(
       tableId,
       viewId,
-      'filter',
-      updateViewFilterRo.filter,
+      updateViewFilterRo,
       windowId
     );
   }
@@ -316,21 +251,7 @@ export class ViewOpenApiController {
     @Body(new ZodValidationPipe(viewSortRoSchema)) updateViewSortRo: IViewSortRo,
     @Headers('x-window-id') windowId?: string
   ): Promise<void> {
-    if (this.cls.get('useV2')) {
-      return await this.viewOpenApiV2Service.updateSort(
-        tableId,
-        viewId,
-        updateViewSortRo,
-        windowId
-      );
-    }
-    return await this.viewOpenApiService.setViewProperty(
-      tableId,
-      viewId,
-      'sort',
-      updateViewSortRo.sort,
-      windowId
-    );
+    return await this.viewOpenApiV2Service.updateSort(tableId, viewId, updateViewSortRo, windowId);
   }
 
   @Permissions('view|update')
@@ -344,19 +265,10 @@ export class ViewOpenApiController {
     @Body(new ZodValidationPipe(viewGroupRoSchema)) updateViewGroupRo: IViewGroupRo,
     @Headers('x-window-id') windowId?: string
   ): Promise<void> {
-    if (this.cls.get('useV2')) {
-      return await this.viewOpenApiV2Service.updateGroup(
-        tableId,
-        viewId,
-        updateViewGroupRo,
-        windowId
-      );
-    }
-    return await this.viewOpenApiService.setViewProperty(
+    return await this.viewOpenApiV2Service.updateGroup(
       tableId,
       viewId,
-      'group',
-      updateViewGroupRo.group,
+      updateViewGroupRo,
       windowId
     );
   }
@@ -372,15 +284,7 @@ export class ViewOpenApiController {
     @Body(new ZodValidationPipe(viewOptionsRoSchema)) updateViewOptionRo: IViewOptionsRo,
     @Headers('x-window-id') windowId?: string
   ): Promise<void> {
-    if (this.cls.get('useV2')) {
-      return await this.viewOpenApiV2Service.updateOptions(
-        tableId,
-        viewId,
-        updateViewOptionRo.options,
-        windowId
-      );
-    }
-    return await this.viewOpenApiService.patchViewOptions(
+    return await this.viewOpenApiV2Service.updateOptions(
       tableId,
       viewId,
       updateViewOptionRo.options,
@@ -399,10 +303,7 @@ export class ViewOpenApiController {
     @Body(new ZodValidationPipe(updateOrderRoSchema)) updateOrderRo: IUpdateOrderRo,
     @Headers('x-window-id') windowId?: string
   ): Promise<void> {
-    if (this.cls.get('useV2')) {
-      return await this.viewOpenApiV2Service.updateOrder(tableId, viewId, updateOrderRo, windowId);
-    }
-    return await this.viewOpenApiService.updateViewOrder(tableId, viewId, updateOrderRo, windowId);
+    return await this.viewOpenApiV2Service.updateOrder(tableId, viewId, updateOrderRo, windowId);
   }
 
   @Permissions('view|update')
@@ -414,21 +315,9 @@ export class ViewOpenApiController {
     @Param('tableId') tableId: string,
     @Param('viewId') viewId: string,
     @Body(new ZodValidationPipe(updateRecordOrdersRoSchema))
-    updateRecordOrdersRo: IUpdateRecordOrdersRo,
-    @Headers('x-window-id') windowId?: string
+    updateRecordOrdersRo: IUpdateRecordOrdersRo
   ): Promise<void> {
-    if (this.cls.get('useV2')) {
-      await this.viewOpenApiV2Service.updateRecordOrders(tableId, viewId, updateRecordOrdersRo);
-      return;
-    }
-
-    const table = await this.tableDomainQueryService.getTableDomainById(tableId);
-    return await this.viewOpenApiService.updateRecordOrders(
-      table,
-      viewId,
-      updateRecordOrdersRo,
-      windowId
-    );
+    await this.viewOpenApiV2Service.updateRecordOrders(tableId, viewId, updateRecordOrdersRo);
   }
 
   @Permissions('view|share')
@@ -440,10 +329,7 @@ export class ViewOpenApiController {
     @Param('tableId') tableId: string,
     @Param('viewId') viewId: string
   ): Promise<IRefreshShareViewVo> {
-    if (this.cls.get('useV2')) {
-      return await this.viewOpenApiV2Service.refreshShareId(tableId, viewId);
-    }
-    return await this.viewOpenApiService.refreshShareId(tableId, viewId);
+    return await this.viewOpenApiV2Service.refreshShareId(tableId, viewId);
   }
 
   @Permissions('view|share')
@@ -455,10 +341,7 @@ export class ViewOpenApiController {
     @Param('tableId') tableId: string,
     @Param('viewId') viewId: string
   ): Promise<IEnableShareViewVo> {
-    if (this.cls.get('useV2')) {
-      return await this.viewOpenApiV2Service.enableShare(tableId, viewId);
-    }
-    return await this.viewOpenApiService.enableShare(tableId, viewId);
+    return await this.viewOpenApiV2Service.enableShare(tableId, viewId);
   }
 
   @Permissions('view|update')
@@ -470,10 +353,7 @@ export class ViewOpenApiController {
     @Param('tableId') tableId: string,
     @Param('viewId') viewId: string
   ): Promise<void> {
-    if (this.cls.get('useV2')) {
-      return await this.viewOpenApiV2Service.disableShare(tableId, viewId);
-    }
-    return await this.viewOpenApiService.disableShare(tableId, viewId);
+    return await this.viewOpenApiV2Service.disableShare(tableId, viewId);
   }
 
   @Permissions('view|read')
@@ -485,10 +365,7 @@ export class ViewOpenApiController {
     @Param('tableId') tableId: string,
     @Param('viewId') viewId: string
   ): Promise<IGetViewFilterLinkRecordsVo> {
-    if (this.cls.get('useV2')) {
-      return this.viewOpenApiV2Service.getViewFilterLinkRecords(tableId, viewId);
-    }
-    return this.viewOpenApiService.getFilterLinkRecords(tableId, viewId);
+    return this.viewOpenApiV2Service.getViewFilterLinkRecords(tableId, viewId);
   }
 
   @Permissions('view|read')
@@ -496,10 +373,11 @@ export class ViewOpenApiController {
   @UseV2Feature('getViewSocketSnapshotBulk')
   @UseGuards(V2FeatureGuard)
   @UseInterceptors(V2IndicatorInterceptor)
-  async getSnapshotBulk(@Param('tableId') tableId: string, @Query('ids') ids: string[]) {
-    const snapshots = this.cls.get('useV2')
-      ? await this.viewOpenApiV2Service.getSnapshotBulk(tableId, ids)
-      : await this.viewService.getSnapshotBulk(tableId, ids);
+  async getSnapshotBulk(
+    @Param('tableId') tableId: string,
+    @Query('ids', new ZodValidationPipe(snapshotBulkIdsSchema)) ids: string[]
+  ) {
+    const snapshots = await this.viewOpenApiV2Service.getSnapshotBulk(tableId, ids);
     return presentViewSnapshotsShareConfig(snapshots, this.cls.get('permissions'));
   }
 
@@ -509,10 +387,7 @@ export class ViewOpenApiController {
   @UseGuards(V2FeatureGuard)
   @UseInterceptors(V2IndicatorInterceptor)
   async getDocIds(@Param('tableId') tableId: string) {
-    if (this.cls.get('useV2')) {
-      return this.viewOpenApiV2Service.getDocIds(tableId);
-    }
-    return this.viewService.getDocIdsByQuery(tableId);
+    return this.viewOpenApiV2Service.getDocIds(tableId);
   }
 
   @Permissions('view|create')
@@ -524,10 +399,7 @@ export class ViewOpenApiController {
     @Param('tableId') tableId: string,
     @Body(new ZodValidationPipe(viewInstallPluginRoSchema)) ro: IViewInstallPluginRo
   ): Promise<IViewInstallPluginVo> {
-    if (this.cls.get('useV2')) {
-      return this.viewOpenApiV2Service.installPlugin(tableId, ro);
-    }
-    return this.viewOpenApiService.pluginInstall(tableId, ro);
+    return this.viewOpenApiV2Service.installPlugin(tableId, ro);
   }
 
   @Get(':viewId/plugin')
@@ -539,10 +411,7 @@ export class ViewOpenApiController {
     @Param('tableId') tableId: string,
     @Param('viewId') viewId: string
   ): Promise<IGetViewInstallPluginVo> {
-    if (this.cls.get('useV2')) {
-      return this.viewOpenApiV2Service.getPluginInstall(tableId, viewId);
-    }
-    return this.viewOpenApiService.getPluginInstall(tableId, viewId);
+    return this.viewOpenApiV2Service.getPluginInstall(tableId, viewId);
   }
 
   @Permissions('view|update')
@@ -557,15 +426,7 @@ export class ViewOpenApiController {
     @Body(new ZodValidationPipe(viewPluginUpdateStorageRoSchema))
     ro: IViewPluginUpdateStorageRo
   ) {
-    if (this.cls.get('useV2')) {
-      return this.viewOpenApiV2Service.updatePluginStorage(
-        tableId,
-        viewId,
-        pluginInstallId,
-        ro.storage
-      );
-    }
-    return this.viewOpenApiService.updatePluginStorage(
+    return this.viewOpenApiV2Service.updatePluginStorage(
       tableId,
       viewId,
       pluginInstallId,
@@ -579,10 +440,6 @@ export class ViewOpenApiController {
   @UseGuards(V2FeatureGuard)
   @UseInterceptors(V2IndicatorInterceptor)
   async duplicateView(@Param('tableId') tableId: string, @Param('viewId') viewId: string) {
-    if (this.cls.get('useV2')) {
-      return this.viewOpenApiV2Service.duplicateView(tableId, viewId);
-    }
-
-    return this.viewOpenApiService.duplicateView(tableId, viewId);
+    return this.viewOpenApiV2Service.duplicateView(tableId, viewId);
   }
 }

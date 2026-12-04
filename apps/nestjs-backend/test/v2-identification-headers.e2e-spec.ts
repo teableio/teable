@@ -1,12 +1,14 @@
 /* eslint-disable sonarjs/no-duplicate-string */
 import type { INestApplication } from '@nestjs/common';
-import { FieldKeyType, FieldType, getRandomString, Relationship } from '@teable/core';
+import { FieldKeyType, FieldType, getRandomString, Relationship, ViewType } from '@teable/core';
 import {
   axios,
   createField,
+  createView,
   getRecord,
   getTaskStatusCollection,
   getRecords,
+  getViewList,
   OPERATION_REDO_STREAM,
   OPERATION_UNDO_STREAM,
   redo,
@@ -15,8 +17,8 @@ import {
   urlBuilder,
 } from '@teable/openapi';
 import type { ITableFullVo, IUndoRedoStreamDoneEvent, IUndoRedoStreamEvent } from '@teable/openapi';
-import { EventEmitterService } from '../src/event-emitter/event-emitter.service';
-import { Events } from '../src/event-emitter/events';
+import { CacheService } from '../src/cache/cache.service';
+import { OperationName } from '../src/cache/types';
 
 import {
   X_TEABLE_V2_FEATURE_HEADER,
@@ -106,7 +108,6 @@ describe('V2 identification headers for task-status-collection and undo/redo (T7
   let table: ITableFullVo;
   let windowId: string;
   let previousWindowId: (typeof axios.defaults.headers.common)[string];
-  let eventEmitterService: EventEmitterService;
 
   const baseId = globalThis.testConfig.baseId;
 
@@ -114,7 +115,6 @@ describe('V2 identification headers for task-status-collection and undo/redo (T7
     const appContext = await initApp();
     app = appContext.app;
     cookie = appContext.cookie;
-    eventEmitterService = app.get(EventEmitterService);
   });
 
   afterAll(async () => {
@@ -242,55 +242,34 @@ describe('V2 identification headers for task-status-collection and undo/redo (T7
   });
 
   it('attributes historical v1 undo and redo to v1 even on a v2-routed request', async () => {
-    const recordId = table.records[0].id;
-    const fieldId = table.fields[0].id;
-    const originalValue = table.records[0].fields[fieldId];
-    const forceV2All = process.env.FORCE_V2_ALL;
-    const enableCanary = process.env.ENABLE_CANARY_FEATURE;
+    const userId = globalThis.testConfig.userId;
+    const viewName = `historical v1 view ${getRandomString(4)}`;
 
-    // A real v1-mode write seeds historical replay without relying on an
-    // unsupported payload or replacing either engine's history.
-    process.env.FORCE_V2_ALL = 'false';
-    process.env.ENABLE_CANARY_FEATURE = 'false';
-    let releasePush: (() => void) | undefined;
-    try {
-      // The v1 stack is filled asynchronously: `UndoRedoStackService.push` emits
-      // OPERATION_PUSH only after the entry is persisted, so subscribe before the
-      // PATCH and wait for that push before replaying. The wait is bounded and
-      // explicitly disposed so a failed v1 persistence cannot strand the shared app.
-      const v1StackPush = new Promise<boolean>((resolve) => {
-        const emitter = eventEmitterService.eventEmitter;
-        const onPush = () => {
-          clearTimeout(timer);
-          emitter.off(Events.OPERATION_PUSH, onPush);
-          resolve(true);
-        };
-        const timer: ReturnType<typeof setTimeout> = setTimeout(() => {
-          emitter.off(Events.OPERATION_PUSH, onPush);
-          resolve(false);
-        }, 5000);
-        releasePush = () => {
-          clearTimeout(timer);
-          emitter.off(Events.OPERATION_PUSH, onPush);
-        };
-        emitter.once(Events.OPERATION_PUSH, onPush);
+    // View creation always runs through v2 now, so a v1-mode request can no
+    // longer seed the legacy stack. Create the view under another window and
+    // seed the legacy undo entry directly, which is the history an upgrade from
+    // an older backend leaves behind. A CreateView replay emits no windowed
+    // create/update event, so it cannot race its own stack rewrite.
+    const previousWindowId = axios.defaults.headers.common[windowIdHeader];
+    axios.defaults.headers.common[windowIdHeader] = `win${getRandomString(8)}`;
+    const view = await createView(table.id, { type: ViewType.Grid, name: viewName })
+      .then((response) => response.data)
+      .finally(() => {
+        axios.defaults.headers.common[windowIdHeader] = previousWindowId;
       });
-      const writeResponse = await updateRecord(table.id, recordId, {
-        fieldKeyType: FieldKeyType.Id,
-        record: { fields: { [fieldId]: 'historical v1 value' } },
-      });
-      expect(writeResponse.headers[X_TEABLE_V2_HEADER]).toBe('false');
-      expect(writeResponse.headers[X_TEABLE_V2_REASON_HEADER]).toBe('disabled');
-      // Checked after the header assertions so a routing regression fails fast
-      // instead of waiting on an event the v2 pipeline never emits.
-      expect(await v1StackPush, 'v1 history push was not observed within five seconds').toBe(true);
-    } finally {
-      releasePush?.();
-      if (forceV2All === undefined) delete process.env.FORCE_V2_ALL;
-      else process.env.FORCE_V2_ALL = forceV2All;
-      if (enableCanary === undefined) delete process.env.ENABLE_CANARY_FEATURE;
-      else process.env.ENABLE_CANARY_FEATURE = enableCanary;
-    }
+    await app.get(CacheService).set(
+      `operations:undo:${userId}:${table.id}:${windowId}`,
+      [
+        {
+          name: OperationName.CreateView,
+          params: { tableId: table.id },
+          result: { view },
+        },
+      ],
+      60
+    );
+
+    const viewIds = async () => (await getViewList(table.id)).data.map(({ id }) => id);
 
     // The v2 stack has nothing for this window, so the service replays the
     // legacy stack: the response reports that stack, not the canary decision.
@@ -300,10 +279,7 @@ describe('V2 identification headers for task-status-collection and undo/redo (T7
     expect(undoResponse.headers[X_TEABLE_V2_HEADER]).toBe('false');
     expect(undoResponse.headers[X_TEABLE_V2_REASON_HEADER]).toBe('undo_redo_engine');
     expect(undoResponse.headers[X_TEABLE_V2_FEATURE_HEADER]).toBe('undoRedo');
-    const undoneRecords = (await getRecords(table.id, { fieldKeyType: FieldKeyType.Id })).data;
-    expect(undoneRecords.records.find(({ id }) => id === recordId)?.fields[fieldId]).toEqual(
-      originalValue
-    );
+    expect(await viewIds()).not.toContain(view.id);
 
     // Nothing left to replay: no stack replayed, so the canary stamp stays.
     const emptyUndoResponse = await undo(table.id);
@@ -316,10 +292,11 @@ describe('V2 identification headers for task-status-collection and undo/redo (T7
     expect(redoResponse.headers[X_TEABLE_V2_HEADER]).toBe('false');
     expect(redoResponse.headers[X_TEABLE_V2_REASON_HEADER]).toBe('undo_redo_engine');
     expect(redoResponse.headers[X_TEABLE_V2_FEATURE_HEADER]).toBe('undoRedo');
-    const redoneRecords = (await getRecords(table.id, { fieldKeyType: FieldKeyType.Id })).data;
-    expect(redoneRecords.records.find(({ id }) => id === recordId)?.fields[fieldId]).toBe(
-      'historical v1 value'
-    );
+    expect((await getViewList(table.id)).data.find(({ id }) => id === view.id)).toMatchObject({
+      id: view.id,
+      name: viewName,
+      type: ViewType.Grid,
+    });
 
     const undoStream = await postSseStream(OPERATION_UNDO_STREAM, table.id, cookie, windowId);
     expect(undoStream.headers[X_TEABLE_UNDO_REDO_ENGINE_HEADER]).toBe('v1');
@@ -328,10 +305,12 @@ describe('V2 identification headers for task-status-collection and undo/redo (T7
     expect(undoStream.events).toContainEqual(
       expect.objectContaining({ id: 'done', engine: 'v1', status: 'fulfilled' })
     );
+    expect(await viewIds()).not.toContain(view.id);
 
     const redoStream = await postSseStream(OPERATION_REDO_STREAM, table.id, cookie, windowId);
     expect(redoStream.headers[X_TEABLE_UNDO_REDO_ENGINE_HEADER]).toBe('v1');
     expect(redoStream.headers[X_TEABLE_V2_HEADER]).toBe('false');
     expect(redoStream.headers[X_TEABLE_V2_REASON_HEADER]).toBe('undo_redo_engine');
+    expect(await viewIds()).toContain(view.id);
   });
 });

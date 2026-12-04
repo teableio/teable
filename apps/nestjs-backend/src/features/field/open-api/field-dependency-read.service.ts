@@ -326,13 +326,63 @@ export class FieldDependencyReadService {
 
   async planField(tableId: string, fieldId: string): Promise<IPlanFieldVo> {
     const { table, graph } = await this.load(tableId, [fieldId]);
-    const ids = new Set<string>([
-      fieldId,
-      ...graph.fieldsById.keys(),
-      ...graph.edges.flatMap((edge) => [edge.fromFieldId.toString(), edge.toFieldId.toString()]),
-    ]);
+    const affected = new Set<string>([fieldId]);
+    const grow = (
+      candidates: ReadonlyArray<{
+        fromFieldId: { toString(): string };
+        toFieldId: { toString(): string };
+      }>
+    ) => {
+      let grew = true;
+      while (grew) {
+        grew = false;
+        for (const edge of candidates) {
+          const from = edge.fromFieldId.toString();
+          const to = edge.toFieldId.toString();
+          if (affected.has(from) && !affected.has(to)) {
+            affected.add(to);
+            grew = true;
+          }
+        }
+      }
+    };
+    grow(graph.edges);
+    // The v1 plan also counts the queried field's direct upstream sources; only
+    // their edges into the queried field are included, not their other dependents.
+    for (const edge of graph.edges) {
+      if (edge.toFieldId.toString() === fieldId) {
+        affected.add(edge.fromFieldId.toString());
+      }
+    }
+    const selected = readLinkField(
+      unwrap(table.getField((field) => field.id().toString() === fieldId))
+    );
+    const synthetic: Array<(typeof graph.edges)[number]> = [];
+    if (selected) {
+      const symmetric = selected.symmetricFieldId();
+      if (symmetric && graph.fieldsById.has(symmetric.toString())) {
+        synthetic.push({
+          fromFieldId: selected.id(),
+          toFieldId: symmetric,
+          fromTableId: table.id(),
+          toTableId: selected.foreignTableId(),
+          kind: 'cross_record',
+        });
+        for (const edge of graph.edges) {
+          if (edge.semantic === 'lookup_link' && edge.fromFieldId.equals(symmetric)) {
+            synthetic.push({
+              ...edge,
+              fromFieldId: selected.id(),
+              fromTableId: table.id(),
+              semantic: undefined,
+            });
+          }
+        }
+      }
+    }
+    grow(synthetic);
     const fields = await this.prismaService.field.findMany({
-      where: { id: { in: [...ids] }, deletedTime: null },
+      where: { id: { in: [...affected] }, deletedTime: null },
       select: {
         id: true,
         name: true,
@@ -349,32 +399,19 @@ export class FieldDependencyReadService {
       select: { id: true, name: true, dbTableName: true },
     });
     const names = new Map(tables.map((table) => [table.id, table.dbTableName]));
-    const edges = graph.edges.filter((edge) => edge.semantic !== 'lookup_link');
-    const selected = readLinkField(
-      unwrap(table.getField((field) => field.id().toString() === fieldId))
-    );
-    if (selected) {
-      const symmetric = selected.symmetricFieldId();
-      if (symmetric && graph.fieldsById.has(symmetric.toString())) {
-        edges.push({
-          fromFieldId: selected.id(),
-          toFieldId: symmetric,
-          fromTableId: table.id(),
-          toTableId: selected.foreignTableId(),
-          kind: 'cross_record',
-        });
-        for (const edge of graph.edges) {
-          if (edge.semantic === 'lookup_link' && edge.fromFieldId.equals(symmetric)) {
-            edges.push({
-              ...edge,
-              fromFieldId: selected.id(),
-              fromTableId: table.id(),
-              semantic: undefined,
-            });
-          }
-        }
-      }
-    }
+    const hydrated = new Set(fields.map((field) => field.id));
+    const edges = [
+      ...graph.edges.filter(
+        (edge) =>
+          edge.semantic !== 'lookup_link' &&
+          hydrated.has(edge.fromFieldId.toString()) &&
+          hydrated.has(edge.toFieldId.toString())
+      ),
+      ...synthetic.filter(
+        (edge) =>
+          hydrated.has(edge.fromFieldId.toString()) && hydrated.has(edge.toFieldId.toString())
+      ),
+    ];
     const seen = new Set<string>();
     const visible = new Set<string>([fieldId]);
     const displayEdges = edges.flatMap((edge) => {

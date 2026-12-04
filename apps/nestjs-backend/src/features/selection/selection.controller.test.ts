@@ -11,7 +11,7 @@ import type {
   IPasteRo,
   ISelectionIdsRo,
 } from '@teable/openapi';
-import { IdReturnType, RangeType } from '@teable/openapi';
+import { RangeType } from '@teable/openapi';
 import type { Response } from 'express';
 import type { ClsService } from 'nestjs-cls';
 import type { Mocked } from 'vitest';
@@ -24,20 +24,11 @@ import {
 } from '../canary/interceptors/v2-indicator.interceptor';
 import type { FieldOpenApiV2Service } from '../field/open-api/field-open-api-v2.service';
 import type { RecordOpenApiV2Service } from '../record/open-api/record-open-api-v2.service';
-import type { RecordOpenApiService } from '../record/open-api/record-open-api.service';
 import type { ShareViewScopeService } from '../record/share-view-scope.service';
 import { SelectionController } from './selection.controller';
-import type { SelectionService } from './selection.service';
 
 describe('SelectionController', () => {
   let controller: SelectionController;
-  let selectionService: Mocked<
-    Pick<
-      SelectionService,
-      'clear' | 'clearById' | 'delete' | 'deleteById' | 'getIdsFromRanges' | 'paste' | 'pasteById'
-    >
-  >;
-  let recordOpenApiService: Mocked<Pick<RecordOpenApiService, 'duplicateRecord'>>;
   let recordOpenApiV2Service: Mocked<
     Pick<
       RecordOpenApiV2Service,
@@ -107,18 +98,6 @@ describe('SelectionController', () => {
   };
 
   beforeEach(() => {
-    selectionService = {
-      clear: vi.fn(),
-      clearById: vi.fn(),
-      delete: vi.fn(),
-      deleteById: vi.fn(),
-      getIdsFromRanges: vi.fn(),
-      paste: vi.fn(),
-      pasteById: vi.fn(),
-    };
-    recordOpenApiService = {
-      duplicateRecord: vi.fn(),
-    };
     recordOpenApiV2Service = {
       clearByIdStream: vi.fn(),
       clearStream: vi.fn(),
@@ -145,8 +124,6 @@ describe('SelectionController', () => {
     };
 
     controller = new SelectionController(
-      selectionService as unknown as SelectionService,
-      recordOpenApiService as unknown as RecordOpenApiService,
       recordOpenApiV2Service as unknown as RecordOpenApiV2Service,
       fieldOpenApiV2Service as unknown as FieldOpenApiV2Service,
       cls as unknown as ClsService<IClsStore>,
@@ -154,90 +131,10 @@ describe('SelectionController', () => {
     );
   });
 
-  it('streams the legacy synchronous delete result when useV2 is false', async () => {
-    cls.get.mockImplementation((key) => (key === 'useV2' ? false : undefined));
-    selectionService.delete.mockResolvedValue({
-      ids: ['recLegacy1', 'recLegacy2'],
-    });
-    const response = createMockSseResponse();
-
-    await controller.deleteStream('tblLegacy', rangesRo, 'window-1', response as never);
-    const events = collectSseEvents(response);
-
-    expect(selectionService.delete).toHaveBeenCalledWith('tblLegacy', rangesRo, {
-      windowId: 'window-1',
-    });
-    expect(recordOpenApiV2Service.deleteByRangeStream).not.toHaveBeenCalled();
-    expect(response.flushHeaders).toHaveBeenCalled();
-    expect(response.end).toHaveBeenCalled();
-    expect(events).toEqual([
-      {
-        id: 'progress',
-        phase: 'preparing',
-        batchIndex: -1,
-        totalCount: 2,
-        deletedCount: 0,
-        batchDeletedCount: 0,
-      },
-      {
-        id: 'done',
-        totalCount: 2,
-        deletedCount: 2,
-        data: {
-          deletedCount: 2,
-          deletedRecordIds: ['recLegacy1', 'recLegacy2'],
-        },
-      },
-    ]);
-  });
-
-  it('streams the legacy synchronous clear result when useV2 is false', async () => {
-    cls.get.mockImplementation((key) => (key === 'useV2' ? false : undefined));
-    selectionService.getIdsFromRanges.mockResolvedValue({
-      recordIds: ['recLegacy1', 'recLegacy2'],
-    } as never);
-    selectionService.clear.mockResolvedValue(null as never);
-    const response = createMockSseResponse();
-
-    await controller.clearStream('tblLegacy', rangesRo, 'window-1', response as never);
-    const events = collectSseEvents(response);
-
-    expect(selectionService.getIdsFromRanges).toHaveBeenCalledWith('tblLegacy', {
-      ...rangesRo,
-      returnType: IdReturnType.RecordId,
-    });
-    expect(selectionService.clear).toHaveBeenCalledWith('tblLegacy', rangesRo, {
-      windowId: 'window-1',
-    });
-    expect(recordOpenApiV2Service.clearStream).not.toHaveBeenCalled();
-    expect(events).toEqual([
-      {
-        id: 'progress',
-        phase: 'preparing',
-        batchIndex: -1,
-        totalCount: 2,
-        processedCount: 0,
-        clearedCount: 0,
-        batchProcessedCount: 0,
-        batchClearedCount: 0,
-      },
-      {
-        id: 'done',
-        totalCount: 2,
-        processedCount: 2,
-        clearedCount: 2,
-        data: {
-          clearedCount: 2,
-          clearedRecordIds: [],
-        },
-      },
-    ]);
-  });
-
-  it('streams v2 clear events when useV2 is true', async () => {
+  it.each([true, false])('streams v2 clear events with useV2=%s', async (useV2) => {
     cls.get.mockImplementation((key) => {
       const values: Record<string, unknown> = {
-        useV2: true,
+        useV2,
         v2Reason: 'canary',
         v2Feature: 'clear',
       };
@@ -270,12 +167,11 @@ describe('SelectionController', () => {
 
     recordOpenApiV2Service.clearStream.mockResolvedValue(createStream());
 
-    await controller.clearStream('tblV2', rangesRo, undefined, response as never);
+    await controller.clearStream('tblV2', rangesRo, 'window-1', response as never);
     const events = collectSseEvents(response);
 
     expect(recordOpenApiV2Service.clearStream).toHaveBeenCalledWith('tblV2', rangesRo);
-    expect(selectionService.clear).not.toHaveBeenCalled();
-    expect(response.setHeader).toHaveBeenCalledWith(X_TEABLE_V2_HEADER, 'true');
+    expect(response.setHeader).toHaveBeenCalledWith(X_TEABLE_V2_HEADER, String(useV2));
     expect(response.setHeader).toHaveBeenCalledWith(X_TEABLE_V2_REASON_HEADER, 'canary');
     expect(response.setHeader).toHaveBeenCalledWith(X_TEABLE_V2_FEATURE_HEADER, 'clear');
     expect(events).toEqual([
@@ -302,10 +198,10 @@ describe('SelectionController', () => {
     ]);
   });
 
-  it('streams v2 delete events when useV2 is true', async () => {
+  it.each([true, false])('streams v2 delete events with useV2=%s', async (useV2) => {
     cls.get.mockImplementation((key) => {
       const values: Record<string, unknown> = {
-        useV2: true,
+        useV2,
         v2Reason: 'canary',
         v2Feature: 'deleteRecord',
       };
@@ -335,13 +231,13 @@ describe('SelectionController', () => {
 
     recordOpenApiV2Service.deleteByRangeStream.mockResolvedValue(createStream());
 
-    await controller.deleteStream('tblV2', rangesRo, undefined, response as never);
+    await controller.deleteStream('tblV2', rangesRo, 'window-1', response as never);
     const events = collectSseEvents(response);
 
     expect(recordOpenApiV2Service.deleteByRangeStream).toHaveBeenCalledWith('tblV2', rangesRo);
-    expect(selectionService.delete).not.toHaveBeenCalled();
     expect(response.flushHeaders).toHaveBeenCalled();
-    expect(response.setHeader).toHaveBeenCalledWith(X_TEABLE_V2_HEADER, 'true');
+    expect(response.end).toHaveBeenCalled();
+    expect(response.setHeader).toHaveBeenCalledWith(X_TEABLE_V2_HEADER, String(useV2));
     expect(response.setHeader).toHaveBeenCalledWith(X_TEABLE_V2_REASON_HEADER, 'canary');
     expect(response.setHeader).toHaveBeenCalledWith(X_TEABLE_V2_FEATURE_HEADER, 'deleteRecord');
     expect(events).toEqual([
@@ -392,85 +288,8 @@ describe('SelectionController', () => {
     ]);
   });
 
-  it('streams the legacy synchronous duplicate result when useV2 is false', async () => {
-    cls.get.mockImplementation((key) => (key === 'useV2' ? false : undefined));
-    selectionService.getIdsFromRanges.mockResolvedValue({
-      recordIds: ['recSource1', 'recSource2'],
-    });
-    recordOpenApiService.duplicateRecord
-      .mockResolvedValueOnce({ id: 'recCopy1' } as never)
-      .mockResolvedValueOnce({ id: 'recCopy2' } as never);
-    const response = createMockSseResponse();
-
-    await controller.duplicateStream('tblLegacy', rangesRo, response as never);
-    const events = collectSseEvents(response);
-
-    expect(selectionService.getIdsFromRanges).toHaveBeenCalledWith('tblLegacy', {
-      ...rangesRo,
-      returnType: IdReturnType.RecordId,
-    });
-    expect(recordOpenApiService.duplicateRecord).toHaveBeenNthCalledWith(
-      1,
-      'tblLegacy',
-      'recSource1',
-      {
-        viewId: rangesRo.viewId,
-        anchorId: 'recSource2',
-        position: 'after',
-      },
-      undefined
-    );
-    expect(recordOpenApiService.duplicateRecord).toHaveBeenNthCalledWith(
-      2,
-      'tblLegacy',
-      'recSource2',
-      {
-        viewId: rangesRo.viewId,
-        anchorId: 'recCopy1',
-        position: 'after',
-      },
-      undefined
-    );
-    expect(recordOpenApiV2Service.duplicateByRangeStream).not.toHaveBeenCalled();
-    expect(events).toEqual([
-      {
-        id: 'progress',
-        phase: 'preparing',
-        batchIndex: -1,
-        totalCount: 2,
-        duplicatedCount: 0,
-        batchDuplicatedCount: 0,
-      },
-      {
-        id: 'progress',
-        phase: 'duplicating',
-        batchIndex: 0,
-        totalCount: 2,
-        duplicatedCount: 1,
-        batchDuplicatedCount: 1,
-      },
-      {
-        id: 'progress',
-        phase: 'duplicating',
-        batchIndex: 1,
-        totalCount: 2,
-        duplicatedCount: 2,
-        batchDuplicatedCount: 1,
-      },
-      {
-        id: 'done',
-        totalCount: 2,
-        duplicatedCount: 2,
-        data: {
-          duplicatedCount: 2,
-          duplicatedRecordIds: ['recCopy1', 'recCopy2'],
-        },
-      },
-    ]);
-  });
-
-  it('streams v2 duplicate events when useV2 is true', async () => {
-    cls.get.mockImplementation((key) => (key === 'useV2' ? true : undefined));
+  it.each([true, false])('streams v2 duplicate events with useV2=%s', async (useV2) => {
+    cls.get.mockImplementation((key) => (key === 'useV2' ? useV2 : undefined));
 
     async function* createStream(): AsyncIterable<IDuplicateSelectionStreamEvent> {
       yield {
@@ -499,6 +318,7 @@ describe('SelectionController', () => {
     const events = collectSseEvents(response);
 
     expect(recordOpenApiV2Service.duplicateByRangeStream).toHaveBeenCalledWith('tblV2', rangesRo);
+    expect(response.setHeader).toHaveBeenCalledWith(X_TEABLE_V2_HEADER, String(useV2));
     expect(events).toEqual([
       {
         id: 'progress',
@@ -520,58 +340,8 @@ describe('SelectionController', () => {
     ]);
   });
 
-  it('streams the legacy synchronous paste result when useV2 is false', async () => {
-    cls.get.mockImplementation((key) => (key === 'useV2' ? false : undefined));
-    selectionService.paste.mockResolvedValue([
-      [0, 0],
-      [0, 1],
-    ]);
-    const response = createMockSseResponse();
-
-    await controller.pasteStream('tblLegacy', pasteRo, 'window-2', response as never);
-    const events = collectSseEvents(response);
-
-    expect(selectionService.paste).toHaveBeenCalledWith('tblLegacy', pasteRo, {
-      windowId: 'window-2',
-    });
-    expect(recordOpenApiV2Service.pasteStream).not.toHaveBeenCalled();
-    expect(events).toEqual([
-      {
-        id: 'progress',
-        phase: 'preparing',
-        batchIndex: -1,
-        totalCount: 2,
-        processedCount: 0,
-        updatedCount: 0,
-        createdCount: 0,
-        batchProcessedCount: 0,
-      },
-      {
-        id: 'done',
-        totalCount: 2,
-        processedCount: 2,
-        updatedCount: 0,
-        createdCount: 0,
-        data: {
-          updatedCount: 0,
-          createdCount: 0,
-          createdRecordIds: [],
-          ranges: [
-            [0, 0],
-            [0, 1],
-          ],
-        },
-      },
-    ]);
-  });
-
-  it('streams v2 paste events when useV2 is true', async () => {
-    cls.get.mockImplementation((key) => {
-      const values: Record<string, unknown> = {
-        useV2: true,
-      };
-      return typeof key === 'string' ? values[key] : undefined;
-    });
+  it.each([true, false])('streams v2 paste events with useV2=%s', async (useV2) => {
+    cls.get.mockImplementation((key) => (key === 'useV2' ? useV2 : undefined));
 
     async function* createStream(): AsyncIterable<IPasteSelectionStreamEvent> {
       yield {
@@ -601,12 +371,14 @@ describe('SelectionController', () => {
     recordOpenApiV2Service.pasteStream.mockResolvedValue(createStream());
     const response = createMockSseResponse();
 
-    await controller.pasteStream('tblV2', pasteRo, undefined, response as never);
+    const windowId = useV2 ? undefined : 'window-2';
+    await controller.pasteStream('tblV2', pasteRo, windowId, response as never);
     const events = collectSseEvents(response);
 
     expect(recordOpenApiV2Service.pasteStream).toHaveBeenCalledWith('tblV2', pasteRo, {
-      windowId: undefined,
+      windowId,
     });
+    expect(response.setHeader).toHaveBeenCalledWith(X_TEABLE_V2_HEADER, String(useV2));
     expect(events).toEqual([
       {
         id: 'progress',
@@ -651,9 +423,6 @@ describe('SelectionController', () => {
     } as IPasteByIdStreamRo;
 
     const expectNoMutation = () => {
-      expect(selectionService.clearById).not.toHaveBeenCalled();
-      expect(selectionService.deleteById).not.toHaveBeenCalled();
-      expect(selectionService.pasteById).not.toHaveBeenCalled();
       expect(recordOpenApiV2Service.updateRecords).not.toHaveBeenCalled();
       expect(recordOpenApiV2Service.deleteRecordsByIds).not.toHaveBeenCalled();
       expect(recordOpenApiV2Service.clearByIdStream).not.toHaveBeenCalled();
@@ -740,24 +509,31 @@ describe('SelectionController', () => {
     });
   });
 
-  it('routes deleteByIdStream to legacy selectionService.deleteById when useV2 is false', async () => {
+  it('uses the v2 by-id delete stream with useV2=false', async () => {
     cls.get.mockImplementation((key) => (key === 'useV2' ? false : undefined));
-    selectionService.deleteById.mockResolvedValue({ ids: ['recLegacy1', 'recLegacy2'] });
-    const response = createMockSseResponse();
-    const ro = { selection: { recordIds: ['recLegacy1', 'recLegacy2'] } } as ISelectionIdsRo;
+    async function* createStream(): AsyncIterable<IDeleteSelectionStreamEvent> {
+      yield {
+        id: 'done',
+        totalCount: 2,
+        deletedCount: 2,
+        data: { deletedCount: 2, deletedRecordIds: ['recV21', 'recV22'] },
+      };
+    }
 
-    await controller.deleteByIdStream('tblLegacy', ro, response as never, 'win-legacy');
+    recordOpenApiV2Service.deleteByIdStream.mockResolvedValue(createStream());
+    const response = createMockSseResponse();
+    const ro: ISelectionIdsRo = { selection: { recordIds: ['recV21', 'recV22'] } };
+
+    await controller.deleteByIdStream('tblV2', ro, response as never, 'window-1');
     const events = collectSseEvents(response);
 
-    expect(selectionService.deleteById).toHaveBeenCalledWith('tblLegacy', ro, {
-      windowId: 'win-legacy',
-    });
-    expect(recordOpenApiV2Service.deleteByIdStream).not.toHaveBeenCalled();
+    expect(recordOpenApiV2Service.deleteByIdStream).toHaveBeenCalledWith('tblV2', ro);
+    expect(response.setHeader).toHaveBeenCalledWith(X_TEABLE_V2_HEADER, 'false');
     expect(events.at(-1)).toMatchObject({
       id: 'done',
       totalCount: 2,
       deletedCount: 2,
-      data: { deletedCount: 2, deletedRecordIds: ['recLegacy1', 'recLegacy2'] },
+      data: { deletedCount: 2, deletedRecordIds: ['recV21', 'recV22'] },
     });
   });
 });

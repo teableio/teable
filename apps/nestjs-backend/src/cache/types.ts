@@ -50,6 +50,10 @@ export interface ICacheStore {
   [key: `plugin:auth-code:${string}`]: IPluginAuthStore;
   [key: `signin:attempts:${string}`]: number;
   [key: `signin:lockout:${string}`]: boolean;
+  // Wrong passwords on a share link, per share and per share and visitor, and whether the share
+  // has taken so many that each visitor gets fewer tries.
+  [key: `share:password-attempts:${string}`]: number;
+  [key: `share:password-guessing:${string}`]: boolean;
   // Email one-time codes (sign-in / sign-up keyed by email, change-email keyed
   // by user id): the active code plus the wrong-guess counter that discards it
   // after too many attempts. The code lives only here — never inside a token
@@ -258,6 +262,12 @@ export interface IUndoRedoOperationBase {
   result?: unknown;
   userId?: string;
   operationId?: string;
+  /**
+   * ISO time the entry entered the undo stack. The host compares it with a v2
+   * entry's `createdAt` when one window's entries live on both engines.
+   * Entries written before this field existed leave it undefined.
+   */
+  createdAt?: string;
 }
 
 export interface IUpdateRecordsOperation extends IUndoRedoOperationBase {

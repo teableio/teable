@@ -51,4 +51,31 @@ describe('ListTablesQuery', () => {
 
     expect(queryResult._unsafeUnwrap().nameQuery?.toString()).toBe('Alpha');
   });
+
+  it('parses tableIds from arrays, comma-separated strings, and empty values while validating IDs', () => {
+    const baseId = BaseId.generate()._unsafeUnwrap().toString();
+    const tblA = `tbl${'a'.repeat(16)}`;
+    const tblB = `tbl${'b'.repeat(16)}`;
+
+    const fromArray = ListTablesQuery.create({
+      baseId,
+      tableIds: [tblA, ` ${tblB} `],
+    })._unsafeUnwrap();
+    expect(fromArray.tableIds?.map((id) => id.toString())).toEqual([tblA, tblB]);
+
+    const fromCsv = ListTablesQuery.create({
+      baseId,
+      tableIds: `${tblA}, ${tblB}`,
+    })._unsafeUnwrap();
+    expect(fromCsv.tableIds?.map((id) => id.toString())).toEqual([tblA, tblB]);
+
+    const fromEmpty = ListTablesQuery.create({ baseId, tableIds: [] })._unsafeUnwrap();
+    expect(fromEmpty.tableIds).toEqual([]);
+
+    const omitted = ListTablesQuery.create({ baseId })._unsafeUnwrap();
+    expect(omitted.tableIds).toBeUndefined();
+
+    const invalid = ListTablesQuery.create({ baseId, tableIds: 'not_a_table_id' });
+    expect(invalid.isErr()).toBe(true);
+  });
 });

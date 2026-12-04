@@ -1,13 +1,26 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { INestApplication } from '@nestjs/common';
-import { FieldKeyType, FieldType, IdPrefix } from '@teable/core';
-import { enableShareView, updateRecord } from '@teable/openapi';
+import { FieldKeyType, FieldType, IdPrefix, ViewType } from '@teable/core';
+import {
+  disableShareView,
+  enableShareView,
+  updateRecord,
+  updateViewColumnMeta,
+  updateViewName,
+  updateViewShareMeta,
+} from '@teable/openapi';
 import type { ITableFullVo } from '@teable/openapi';
 import type { Connection } from 'sharedb/lib/client';
 import type { ConnectionReceiveRequest } from 'sharedb/lib/sharedb';
 import { ShareDbService } from '../src/share-db/share-db.service';
 import { createNewUserAxios } from './utils/axios-instance/new-user';
-import { createTable, initApp, permanentDeleteTable } from './utils/init-app';
+import {
+  createTable,
+  createView,
+  initApp,
+  permanentDeleteTable,
+  updateField,
+} from './utils/init-app';
 
 type IWireMessage = {
   a?: string;
@@ -207,5 +220,180 @@ describe('ShareDB ops catch-up access (e2e)', () => {
       v: 1,
     });
     expect(reply.error).toBeDefined();
+  });
+
+  describe('what the visitor of a view share hears', () => {
+    let shared: ITableFullVo;
+    let sharedShareId: string;
+    let shownId: string;
+    let hiddenId: string;
+
+    const records = () => `${IdPrefix.Record}_${shared.id}`;
+    const row = () => shared.records[0].id;
+
+    const edit = (fields: Record<string, unknown>) =>
+      updateRecord(shared.id, row(), { fieldKeyType: FieldKeyType.Id, record: { fields } });
+
+    // The visible edit that follows proves the hidden one has been delivered, or held back.
+    const hearBothEdits = async (ops: unknown[], secret: string) => {
+      const marker = `marker ${secret}`;
+      await edit({ [hiddenId]: secret });
+      await edit({ [shownId]: marker });
+      await vi.waitFor(() => expect(JSON.stringify(ops)).toContain(marker), { timeout: 8000 });
+      return JSON.stringify(ops);
+    };
+
+    beforeAll(async () => {
+      shared = await createTable(baseId, {
+        name: 'shared with a hidden column',
+        fields: [
+          { name: 'Name', type: FieldType.SingleLineText },
+          { name: 'Salary', type: FieldType.SingleLineText },
+        ],
+        records: [{ fields: { Name: 'Alice', Salary: 'secret at first' } }],
+      });
+      [shownId, hiddenId] = ['Name', 'Salary'].map(
+        (name) => shared.fields.find((field) => field.name === name)!.id
+      );
+      await updateViewColumnMeta(shared.id, shared.defaultViewId!, [
+        { fieldId: hiddenId, columnMeta: { hidden: true } },
+      ]);
+      sharedShareId = (await enableShareView({ tableId: shared.id, viewId: shared.defaultViewId! }))
+        .data.shareId;
+    });
+
+    afterAll(async () => {
+      await permanentDeleteTable(baseId, shared.id);
+    });
+
+    it('is the visible columns only, on a document it subscribed to', async () => {
+      const visitor = connect({ shareId: sharedShareId });
+      const heard = liveOpsFor(visitor, records(), row());
+      expect((await subscribeAt(visitor, records(), row())).error).toBeUndefined();
+
+      const member = connect({ cookie: ownerCookie });
+      const heardByMember = liveOpsFor(member, records(), row());
+      expect((await subscribeAt(member, records(), row())).error).toBeUndefined();
+
+      const ops = await hearBothEdits(heard, 'doc secret');
+      expect(ops).not.toContain('secret at first');
+      expect(ops).not.toContain(hiddenId);
+      expect(ops.replaceAll('marker doc secret', '')).not.toContain('doc secret');
+      expect(await hearBothEdits(heardByMember, 'member secret')).toContain(hiddenId);
+    });
+
+    it('is the visible columns only, through a query subscription', async () => {
+      const visitor = connect({ shareId: sharedShareId });
+      await connected(visitor);
+      const { promise, resolve, reject } = Promise.withResolvers<void>();
+      const query = visitor.createSubscribeQuery(
+        records(),
+        { viewId: shared.defaultViewId },
+        {},
+        (err) => (err ? reject(err) : resolve())
+      );
+      await promise;
+      expect(query.results).toHaveLength(1);
+      const [doc] = query.results;
+      const heard: unknown[] = [];
+      doc.on('op', (op: unknown) => heard.push(op));
+
+      const ops = await hearBothEdits(heard, 'query secret');
+      expect(ops).not.toContain(hiddenId);
+      expect(JSON.stringify(doc.data)).not.toContain(hiddenId);
+      expect(doc.data.fields[shownId]).toBe('marker query secret');
+      query.destroy();
+    });
+
+    it('follows the view when a column is hidden or shown', async () => {
+      const visitor = connect({ shareId: sharedShareId });
+      const heard = liveOpsFor(visitor, records(), row());
+      const view = `${IdPrefix.View}_${shared.id}`;
+      const viewOps = liveOpsFor(visitor, view, shared.defaultViewId!);
+      expect((await subscribeAt(visitor, records(), row())).error).toBeUndefined();
+      expect((await subscribeAt(visitor, view, shared.defaultViewId!)).error).toBeUndefined();
+
+      const setHidden = async (hidden: boolean) => {
+        const before = viewOps.length;
+        await updateViewColumnMeta(shared.id, shared.defaultViewId!, [
+          { fieldId: hiddenId, columnMeta: { hidden } },
+        ]);
+        await vi.waitFor(() => expect(viewOps.length).toBeGreaterThan(before), { timeout: 8000 });
+      };
+      expect(await hearBothEdits(heard, 'still hidden')).not.toContain(hiddenId);
+      await setHidden(false);
+      expect(await hearBothEdits(heard, 'now shown')).toContain(hiddenId);
+      await setHidden(true);
+      heard.length = 0;
+      expect(await hearBothEdits(heard, 'hidden again')).not.toContain(hiddenId);
+    });
+
+    it('ends when the share is turned off', async () => {
+      const view = await createView(shared.id, { name: 'shared for now', type: ViewType.Grid });
+      const { shareId: endingShareId } = (
+        await enableShareView({ tableId: shared.id, viewId: view.id })
+      ).data;
+      const visitor = connect({ shareId: endingShareId });
+      const heard = liveOpsFor(visitor, records(), row());
+      const views = `${IdPrefix.View}_${shared.id}`;
+      const viewOps = liveOpsFor(visitor, views, view.id);
+      expect((await subscribeAt(visitor, records(), row())).error).toBeUndefined();
+      expect((await subscribeAt(visitor, views, view.id)).error).toBeUndefined();
+      await hearBothEdits(heard, 'while it is shared');
+
+      await disableShareView({ tableId: shared.id, viewId: view.id });
+      await vi.waitFor(() => expect(viewOps.length).toBeGreaterThan(0), { timeout: 8000 });
+      heard.length = 0;
+      await edit({ [shownId]: 'after it ended' });
+      await vi.waitFor(() => expect(heard.length).toBeGreaterThan(0), { timeout: 8000 });
+      expect(JSON.stringify(heard)).not.toContain('after it ended');
+    });
+
+    it('is everything when the share includes hidden columns', async () => {
+      const view = await createView(shared.id, { name: 'all columns', type: ViewType.Grid });
+      const { shareId: openShareId } = (
+        await enableShareView({ tableId: shared.id, viewId: view.id })
+      ).data;
+      await updateViewColumnMeta(shared.id, view.id, [
+        { fieldId: hiddenId, columnMeta: { hidden: true } },
+      ]);
+      await updateViewShareMeta(shared.id, view.id, {
+        includeRecords: true,
+        includeHiddenField: true,
+      });
+      const visitor = connect({ shareId: openShareId });
+      const heard = liveOpsFor(visitor, records(), row());
+      expect((await subscribeAt(visitor, records(), row())).error).toBeUndefined();
+      expect(await hearBothEdits(heard, 'shared on purpose')).toContain(hiddenId);
+    });
+
+    it('carries nothing of the hidden columns and of the other views themselves', async () => {
+      const other = await createView(shared.id, { name: 'not shared', type: ViewType.Grid });
+      const visitor = connect({ shareId: sharedShareId });
+      const fields = `${IdPrefix.Field}_${shared.id}`;
+      const views = `${IdPrefix.View}_${shared.id}`;
+      const fieldOps = liveOpsFor(visitor, fields, hiddenId);
+      const viewOps = liveOpsFor(visitor, views, other.id);
+      await subscribeAt(visitor, fields, hiddenId);
+      await subscribeAt(visitor, views, other.id);
+
+      await updateField(shared.id, hiddenId, { name: 'Renamed salary' });
+      await updateViewName(shared.id, other.id, { name: 'Renamed view' });
+      await sleep(1500);
+      expect(JSON.stringify([fieldOps, viewOps])).not.toContain('Renamed');
+    });
+
+    it('is no record at all when the share has none', async () => {
+      const form = await createView(shared.id, { name: 'form', type: ViewType.Form });
+      const { shareId: formShareId } = (
+        await enableShareView({ tableId: shared.id, viewId: form.id })
+      ).data;
+      const visitor = connect({ shareId: formShareId });
+      const heard = liveOpsFor(visitor, records(), row());
+      expect((await subscribeAt(visitor, records(), row())).error).toBeDefined();
+      await edit({ [shownId]: 'not for the form' });
+      await sleep(800);
+      expect(heard).toEqual([]);
+    });
   });
 });

@@ -1,5 +1,5 @@
 import { useMutation } from '@tanstack/react-query';
-import { sharePasswordSchema, type IShareViewMeta, ViewType } from '@teable/core';
+import { newSharePasswordSchema, type IShareViewMeta, ViewType } from '@teable/core';
 import { Edit, RefreshCcw, Qrcode } from '@teable/icons';
 import { useTablePermission, useView } from '@teable/sdk/hooks';
 import type { View } from '@teable/sdk/model';
@@ -399,7 +399,7 @@ export const SharePopover: React.FC<{
               <Button
                 size={'sm'}
                 onClick={confirmSharePassword}
-                disabled={!sharePasswordSchema.safeParse(sharePassword).success}
+                disabled={!newSharePasswordSchema.safeParse(sharePassword).success}
               >
                 {t('table:toolbar.others.share.save')}
               </Button>

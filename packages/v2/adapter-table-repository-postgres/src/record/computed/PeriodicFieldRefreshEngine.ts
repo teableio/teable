@@ -1,6 +1,5 @@
 import {
   FieldId,
-  TableActionTriggerRequested,
   TableByIdSpec,
   TableId,
   generatePrefixedId,
@@ -29,6 +28,7 @@ import type { ComputedFieldBackfillService } from './ComputedFieldBackfillServic
 import type { ComputedUpdatePlanner, UpdateStep } from './ComputedUpdatePlanner';
 import {
   buildFieldBackfillTaskInput,
+  buildSetFieldTriggers,
   mergeStageNotificationTargets,
   type FieldBackfillPeriodicRefreshMeta,
   type FieldBackfillStageEntry,
@@ -36,6 +36,7 @@ import {
 import type { IComputedUpdateOutbox } from './outbox/IComputedUpdateOutbox';
 
 export const DEFAULT_PERIODIC_REFRESH_SYNC_ROW_THRESHOLD = 2000;
+const SYNC_REFRESH_BATCH_SIZE = 500;
 
 export type PeriodicFieldRefreshInput = {
   baseId: BaseId;
@@ -192,7 +193,11 @@ export class PeriodicFieldRefreshEngine {
 
     if (!input.forceAsync && estimatedRowCount <= syncRowThreshold) {
       const notifyTargets = stages.reduce<FieldBackfillStageEntry[]>(
-        (acc, stage) => mergeStageNotificationTargets(acc, stage),
+        (acc, stage) =>
+          mergeStageNotificationTargets(acc, {
+            ...stage,
+            baseId: tableCache.get(stage.tableId)?.baseId().toString(),
+          }),
         []
       );
 
@@ -203,13 +208,23 @@ export class PeriodicFieldRefreshEngine {
           const stageFields = this.resolveStageFields(stageTable, stage.fieldIds);
           if (stageFields.length === 0) continue;
 
-          const backfillResult = await this.backfillService.executeSyncMany(txContext, {
-            table: stageTable,
-            fields: stageFields,
-          });
-          if (backfillResult.isErr()) {
-            return err(backfillResult.error);
-          }
+          // Records can change during the refresh. Only batches lock their rows, and without the
+          // lock the refresh would put back values from before such a change.
+          let cursor: string | undefined;
+          let hasMore: boolean;
+          do {
+            const backfillResult = await this.backfillService.executeSyncMany(txContext, {
+              table: stageTable,
+              fields: stageFields,
+              includeOneManyTwoWay: true,
+              recordBatch: { cursor, size: SYNC_REFRESH_BATCH_SIZE },
+            });
+            if (backfillResult.isErr()) {
+              return err(backfillResult.error);
+            }
+            cursor = backfillResult.value.batch?.lastRecordId;
+            hasMore = backfillResult.value.batch?.hasMore ?? false;
+          } while (hasMore);
         }
         return ok(undefined);
       });
@@ -282,24 +297,7 @@ export class PeriodicFieldRefreshEngine {
     baseId: BaseId,
     targets: ReadonlyArray<FieldBackfillStageEntry>
   ): Promise<void> {
-    if (targets.length === 0) return;
-
-    const events: TableActionTriggerRequested[] = [];
-    for (const target of targets) {
-      const tableIdResult = TableId.create(target.tableId);
-      if (tableIdResult.isErr() || target.fieldIds.length === 0) continue;
-      events.push(
-        TableActionTriggerRequested.create({
-          baseId,
-          tableId: tableIdResult.value,
-          actionKey: 'setField',
-          payload: {
-            tableId: target.tableId,
-            fieldIds: target.fieldIds,
-          },
-        })
-      );
-    }
+    const events = buildSetFieldTriggers(targets, baseId);
     if (events.length === 0) return;
 
     const publishResult = await this.eventBus.publishMany(withoutTransaction(context), events);

@@ -7,6 +7,23 @@ import { z } from '../zod';
 
 export const GET_BASE = '/base/{baseId}';
 
+/**
+ * Where a project runs when not on this platform: `next` is teable-next, which keeps the project's
+ * data and code and serves it at `/apps/:baseId` on this host.
+ */
+export const BASE_RUNTIME_NEXT = 'next' as const;
+
+export const baseRuntimeSchema = z.literal(BASE_RUNTIME_NEXT);
+
+/** A stored `base.runtime`, as the API reports it. */
+export const toBaseRuntime = (
+  value: string | null | undefined
+): typeof BASE_RUNTIME_NEXT | undefined =>
+  value === BASE_RUNTIME_NEXT ? BASE_RUNTIME_NEXT : undefined;
+
+/** Where a teable-next project opens: its builder, a page of teable-next on this host. */
+export const teableNextProjectUrl = (baseId: string) => `/apps/${encodeURIComponent(baseId)}`;
+
 export const v2ReasonSchema = z.enum([
   'env_force_v2_all',
   'config_force_v2_all',
@@ -56,6 +73,7 @@ export const getBaseItemSchema = z.object({
   isCanary: z.boolean().optional(),
   v2Status: baseV2StatusSchema.optional(),
   isShared: z.boolean().optional(),
+  runtime: baseRuntimeSchema.optional(),
 });
 
 export const getBaseVoSchema = getBaseItemSchema.extend({

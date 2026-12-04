@@ -2,7 +2,7 @@
 import { PassThrough } from 'node:stream';
 import { text } from 'node:stream/consumers';
 import { InjectQueue, OnWorkerEvent, WorkerHost } from '@nestjs/bullmq';
-import { Injectable, Logger, Optional } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import {
   FieldKeyType,
@@ -36,10 +36,9 @@ import { Processor } from '../../../utils/queue-processor';
 import StorageAdapter from '../../attachments/plugins/adapter';
 import { InjectStorageAdapter } from '../../attachments/plugins/storage';
 import { AuditScope } from '../../audit/audit-scope';
-import { CanaryService } from '../../canary/canary.service';
 import { NotificationService } from '../../notification/notification.service';
-import { RecordOpenApiService } from '../../record/open-api/record-open-api.service';
 import { RecordMutationPolicyService } from '../../record-mutation-policy/record-mutation-policy.service';
+import { SpaceDataDbMigrationGuardService } from '../../space/space-data-db-migration-guard.service';
 import { V2ContainerService } from '../../v2/v2-container.service';
 import { V2ExecutionContextFactory } from '../../v2/v2-execution-context.factory';
 import { throwV2Error } from '../../v2/v2-http-error';
@@ -98,7 +97,6 @@ export class ImportTableCsvQueueProcessor extends WorkerHost {
   private presences: LocalPresence<any>[] = [];
 
   constructor(
-    private readonly recordOpenApiService: RecordOpenApiService,
     private readonly shareDbService: ShareDbService,
     private readonly notificationService: NotificationService,
     private readonly cls: ClsService<IClsStore>,
@@ -111,7 +109,7 @@ export class ImportTableCsvQueueProcessor extends WorkerHost {
     private readonly v2ContextFactory: V2ExecutionContextFactory,
     private readonly eventEmitter: EventEmitter2,
     private readonly recordMutationPolicy: RecordMutationPolicyService,
-    @Optional() private readonly canaryService?: CanaryService
+    private readonly spaceDataDbMigrationGuard: SpaceDataDbMigrationGuardService
   ) {
     super();
   }
@@ -197,6 +195,7 @@ export class ImportTableCsvQueueProcessor extends WorkerHost {
     const context = await this.v2ContextFactory.createContext(container);
     const bus = container.resolve<ICommandBus>(v2CoreTokens.commandBus);
     return async (tableId: string, input: ICreateRecordsRo, ignoreMissingFields = false) => {
+      await this.spaceDataDbMigrationGuard.assertTableRecordWritable(tableId);
       const presentFields = ignoreMissingFields
         ? new Set(
             (
@@ -320,29 +319,7 @@ export class ImportTableCsvQueueProcessor extends WorkerHost {
       return;
     }
 
-    const base = await this.prismaService.base.findUniqueOrThrow({
-      where: { id: job.data.baseId },
-      select: { spaceId: true, v2Enabled: true },
-    });
-    const useV2 = this.canaryService
-      ? (await this.canaryService.shouldUseV2ForBaseWithReason(base, 'importCsv')).useV2
-      : Boolean(base.v2Enabled);
-    const nativeCreate = useV2 ? await this.createNativeRecordWriter(job.data.baseId) : undefined;
-    const createFn: (
-      tableId: string,
-      createRecordsRo: ICreateRecordsRo,
-      ignoreMissingFields?: boolean
-    ) => Promise<unknown> =
-      nativeCreate ??
-      (columnInfo
-        ? (tableId, createRecordsRo) =>
-            this.recordOpenApiService.createRecordsOnlySql(tableId, createRecordsRo)
-        : (tableId, createRecordsRo, ignoreMissingFields = false) =>
-            this.recordOpenApiService.multipleCreateRecords(
-              tableId,
-              createRecordsRo,
-              ignoreMissingFields
-            ));
+    const createFn = await this.createNativeRecordWriter(job.data.baseId);
 
     const fieldIdToName = new Map(fields.map((f) => [f.id, f.name ?? f.id]));
     const fieldIdToType = new Map(fields.map((f) => [f.id, f.type]));

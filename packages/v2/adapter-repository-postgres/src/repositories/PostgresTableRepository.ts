@@ -74,6 +74,26 @@ const outboundReferenceExistsExpr = sql<boolean>`exists (
 )`;
 
 const META_INSERT_BATCH_SIZE = 500;
+const PRE_ALLOCATED_ID_CHECK_BATCH_SIZE = 500;
+
+const isPostgresUniqueViolation = (error: unknown): boolean => {
+  let current: unknown = error;
+  for (let depth = 0; depth < 5 && current && typeof current === 'object'; depth += 1) {
+    if ('code' in current && (current as { code?: unknown }).code === '23505') {
+      return true;
+    }
+    current = 'cause' in current ? (current as { cause?: unknown }).cause : undefined;
+  }
+  return false;
+};
+
+const preAllocatedIdConflictError = (): DomainError =>
+  domainError.conflict({
+    code: 'table.id_conflict',
+    message: 'Pre-allocated table, field, or view ID already exists',
+  });
+
+const hasDuplicates = (ids: ReadonlyArray<string>): boolean => new Set(ids).size !== ids.length;
 
 // Reads resolve tables with the 'active' (ready-only) state. A schema update
 // that requires physical repair marks the table provision_state='pending' for
@@ -454,6 +474,13 @@ export class PostgresTableRepository implements core.ITableRepository {
           `
         : sql``;
 
+      const idCheckResult = await this.assertPreAllocatedIdsAvailable(trx, {
+        tableIds: [dto.id],
+        fieldIds: fieldRows.map((row) => row.id),
+        viewIds: viewRows.map((row) => row.id),
+      });
+      if (idCheckResult.isErr()) return err(idCheckResult.error);
+
       await sql`
         with table_insert as (
           insert into ${sql.ref('table_meta')} (${tableMetaColumns})
@@ -473,6 +500,9 @@ export class PostgresTableRepository implements core.ITableRepository {
         : await this.db.transaction().execute(async (trx) => persist(trx));
       if (persistResult.isErr()) return err(persistResult.error);
     } catch (error) {
+      if (isPostgresUniqueViolation(error)) {
+        return err(preAllocatedIdConflictError());
+      }
       return err(
         domainError.infrastructure({ message: `Failed to insert table: ${describeError(error)}` })
       );
@@ -538,6 +568,9 @@ export class PostgresTableRepository implements core.ITableRepository {
       const tableMetaRows: TableMetaRow[] = [];
       const fieldRows: FieldRow[] = [];
       const viewRows: ViewRow[] = [];
+      const preAllocatedTableIds: string[] = [];
+      const preAllocatedFieldIds: string[] = [];
+      const preAllocatedViewIds: string[] = [];
       const tableDbMetaById = new Map<string, ITableDbMeta>();
 
       for (const table of tables) {
@@ -581,6 +614,13 @@ export class PostgresTableRepository implements core.ITableRepository {
         );
 
         tableDbMetaById.set(table.id().toString(), tableDbMeta);
+        preAllocatedTableIds.push(dto.id);
+        for (const fieldRow of fieldValuesResult.value) {
+          preAllocatedFieldIds.push(fieldRow.id);
+        }
+        for (const view of dto.views) {
+          preAllocatedViewIds.push(view.id);
+        }
         tableMetaRows.push({
           id: dto.id,
           base_id: baseId,
@@ -629,6 +669,13 @@ export class PostgresTableRepository implements core.ITableRepository {
         );
       }
 
+      const idCheckResult = await this.assertPreAllocatedIdsAvailable(trx, {
+        tableIds: preAllocatedTableIds,
+        fieldIds: preAllocatedFieldIds,
+        viewIds: preAllocatedViewIds,
+      });
+      if (idCheckResult.isErr()) return err(idCheckResult.error);
+
       if (tableMetaRows.length > 0) {
         for (const rows of chunks(tableMetaRows, META_INSERT_BATCH_SIZE)) {
           await trx.insertInto('table_meta').values(rows).execute();
@@ -656,6 +703,9 @@ export class PostgresTableRepository implements core.ITableRepository {
       if (persistResult.isErr()) return err(persistResult.error);
       tableDbMetaById = persistResult.value;
     } catch (error) {
+      if (isPostgresUniqueViolation(error)) {
+        return err(preAllocatedIdConflictError());
+      }
       return err(
         domainError.infrastructure({ message: `Failed to insert tables: ${describeError(error)}` })
       );
@@ -2873,7 +2923,8 @@ export class PostgresTableRepository implements core.ITableRepository {
     // Only a legacy-shaped filter (filterSet) needs source preservation; a v2
     // canonical filter round-trips through query.filter and must not be fed to
     // the legacy source-filter schema.
-    const rawFilter = row.filter == null ? undefined : PostgresTableRepository.parseJsonValue(row.filter);
+    const rawFilter =
+      row.filter == null ? undefined : PostgresTableRepository.parseJsonValue(row.filter);
     const sourceFilter =
       rawFilter != null && typeof rawFilter === 'object' && 'filterSet' in rawFilter
         ? rawFilter
@@ -2886,8 +2937,10 @@ export class PostgresTableRepository implements core.ITableRepository {
       ...(group !== undefined ? { group } : {}),
       ...(sortResult.manualSort !== undefined ? { manualSort: sortResult.manualSort } : {}),
     };
-    const options = row.options === null ? undefined : PostgresTableRepository.parseJsonValue(row.options);
-    const shareMeta = row.share_meta === null ? undefined : PostgresTableRepository.parseJsonValue(row.share_meta);
+    const options =
+      row.options === null ? undefined : PostgresTableRepository.parseJsonValue(row.options);
+    const shareMeta =
+      row.share_meta === null ? undefined : PostgresTableRepository.parseJsonValue(row.share_meta);
     const base = {
       id: row.id,
       name: row.name,
@@ -2950,6 +3003,43 @@ export class PostgresTableRepository implements core.ITableRepository {
     });
 
     return this.sequenceResults(fieldResults).map(() => undefined);
+  }
+
+  private async assertPreAllocatedIdsAvailable(
+    trx: Kysely<V1TeableDatabase>,
+    ids: {
+      readonly tableIds: ReadonlyArray<string>;
+      readonly fieldIds: ReadonlyArray<string>;
+      readonly viewIds: ReadonlyArray<string>;
+    }
+  ): Promise<Result<void, DomainError>> {
+    if (hasDuplicates(ids.tableIds) || hasDuplicates(ids.fieldIds) || hasDuplicates(ids.viewIds)) {
+      return err(preAllocatedIdConflictError());
+    }
+
+    const checks: ReadonlyArray<readonly ['table_meta' | 'field' | 'view', ReadonlyArray<string>]> =
+      [
+        ['table_meta', ids.tableIds],
+        ['field', ids.fieldIds],
+        ['view', ids.viewIds],
+      ];
+
+    for (const [tableName, candidateIds] of checks) {
+      if (candidateIds.length === 0) continue;
+      for (const batch of chunks(candidateIds, PRE_ALLOCATED_ID_CHECK_BATCH_SIZE)) {
+        const existing = await trx
+          .selectFrom(tableName)
+          .select('id')
+          .where('id', 'in', [...batch])
+          .limit(1)
+          .executeTakeFirst();
+        if (existing) {
+          return err(preAllocatedIdConflictError());
+        }
+      }
+    }
+
+    return ok(undefined);
   }
 
   private async buildTableDbMeta(

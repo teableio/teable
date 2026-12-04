@@ -85,6 +85,16 @@ export type UndoRedoDeleteFieldPayload = {
   readonly baseId: string;
   readonly tableId: string;
   readonly fieldId: string;
+  /** The trash row to recreate on redo; trusted replay metadata. */
+  readonly trashId?: string;
+};
+
+export type UndoRedoDeleteFieldsPayload = {
+  readonly baseId: string;
+  readonly tableId: string;
+  readonly fieldIds: ReadonlyArray<string>;
+  /** The trash row to recreate on redo; trusted replay metadata. */
+  readonly trashId?: string;
 };
 
 export type UndoRedoFieldViewSnapshot = {
@@ -123,6 +133,8 @@ export type UndoRedoApplyFieldSnapshotPayload = {
   readonly baseId: string;
   readonly tableId: string;
   readonly snapshot: UndoRedoFieldSnapshot;
+  /** The table_trash row the delete wrote; undo consumes it after restoring the field. */
+  readonly trashId?: string;
   readonly expectedSnapshot?: UndoRedoFieldSnapshot;
   readonly relatedViewQueries?: ReadonlyArray<UndoRedoRelatedViewQueryReplay>;
 };
@@ -160,6 +172,7 @@ export type UndoRedoCommandLeafType =
   | 'RestoreArchivedRecords'
   | 'ApplyRecordOrders'
   | 'DeleteField'
+  | 'DeleteFields'
   | 'ApplyFieldSnapshot'
   | 'ReplayFieldTypeConversion'
   | 'ApplyViewSnapshot'
@@ -178,8 +191,9 @@ export const undoRedoCommandVersions = {
   ArchiveRecords: 1,
   RestoreArchivedRecords: 1,
   ApplyRecordOrders: 1,
-  DeleteField: 1,
-  ApplyFieldSnapshot: 1,
+  DeleteField: 2,
+  DeleteFields: 2,
+  ApplyFieldSnapshot: 2,
   ReplayFieldTypeConversion: 1,
   ApplyViewSnapshot: 1,
   DeleteView: 1,
@@ -269,6 +283,12 @@ export type UndoRedoDeleteFieldCommandData = {
   readonly payload: UndoRedoDeleteFieldPayload;
 };
 
+export type UndoRedoDeleteFieldsCommandData = {
+  readonly type: 'DeleteFields';
+  readonly version: number;
+  readonly payload: UndoRedoDeleteFieldsPayload;
+};
+
 export type UndoRedoApplyFieldSnapshotCommandData = {
   readonly type: 'ApplyFieldSnapshot';
   readonly version: number;
@@ -315,6 +335,7 @@ export type UndoRedoCommandLeafData =
   | UndoRedoRestoreArchivedRecordsCommandData
   | UndoRedoApplyRecordOrdersCommandData
   | UndoRedoDeleteFieldCommandData
+  | UndoRedoDeleteFieldsCommandData
   | UndoRedoApplyFieldSnapshotCommandData
   | UndoRedoReplayFieldTypeConversionCommandData
   | UndoRedoApplyViewSnapshotCommandData
@@ -340,6 +361,7 @@ export type UndoRedoCommandPayloadByType = {
   RestoreArchivedRecords: UndoRedoRestoreArchivedRecordsPayload;
   ApplyRecordOrders: UndoRedoApplyRecordOrdersPayload;
   DeleteField: UndoRedoDeleteFieldPayload;
+  DeleteFields: UndoRedoDeleteFieldsPayload;
   ApplyFieldSnapshot: UndoRedoApplyFieldSnapshotPayload;
   ReplayFieldTypeConversion: UndoRedoReplayFieldTypeConversionPayload;
   ApplyViewSnapshot: UndoRedoApplyViewSnapshotPayload;
@@ -359,6 +381,7 @@ export type UndoRedoCommandDataByType = {
   RestoreArchivedRecords: UndoRedoRestoreArchivedRecordsCommandData;
   ApplyRecordOrders: UndoRedoApplyRecordOrdersCommandData;
   DeleteField: UndoRedoDeleteFieldCommandData;
+  DeleteFields: UndoRedoDeleteFieldsCommandData;
   ApplyFieldSnapshot: UndoRedoApplyFieldSnapshotCommandData;
   ReplayFieldTypeConversion: UndoRedoReplayFieldTypeConversionCommandData;
   ApplyViewSnapshot: UndoRedoApplyViewSnapshotCommandData;
@@ -372,7 +395,6 @@ const normalizeUpdateRecordFields = (fields: Record<string, unknown>): Record<st
   Object.fromEntries(
     Object.entries(fields).map(([fieldId, value]) => [fieldId, value === undefined ? null : value])
   );
-
 const normalizeUpdateRecordsPayload = (
   payload: UndoRedoUpdateRecordsPayload
 ): UndoRedoUpdateRecordsPayload => ({
@@ -382,6 +404,9 @@ const normalizeUpdateRecordsPayload = (
     fields: normalizeUpdateRecordFields(record.fields),
   })),
 });
+
+const isTrashBearingPayload = (payload: unknown): payload is { trashId?: unknown } =>
+  typeof payload === 'object' && payload !== null && 'trashId' in payload;
 
 export const createUndoRedoCommand = <TType extends UndoRedoCommandType>(
   type: TType,
@@ -399,9 +424,21 @@ export const createUndoRedoCommand = <TType extends UndoRedoCommandType>(
           ) as UndoRedoCommandPayloadByType[TType])
         : payload;
 
+  const payloadTrashId = isTrashBearingPayload(normalizedPayload)
+    ? normalizedPayload.trashId
+    : undefined;
+
   return {
     type,
-    version: undoRedoCommandVersions[type],
+    // A worker without the trash-aware replay must reject these leaves before
+    // touching fields; entries without a trash id keep the version it knows.
+    version:
+      (type === 'ApplyFieldSnapshot' ||
+        type === 'DeleteField' ||
+        type === 'DeleteFields') &&
+      typeof payloadTrashId !== 'string'
+        ? 1
+        : undoRedoCommandVersions[type],
     payload: normalizedPayload,
   } as UndoRedoCommandDataByType[TType];
 };
@@ -413,6 +450,14 @@ export const isSupportedUndoRedoCommandVersion = (command: unknown): boolean => 
     !(command.type in undoRedoCommandVersions)
   ) {
     return false;
+  }
+  if (
+    (command.type === 'DeleteField' ||
+      command.type === 'DeleteFields' ||
+      command.type === 'ApplyFieldSnapshot') &&
+    command.version === 1
+  ) {
+    return true;
   }
   return command.version === undoRedoCommandVersions[command.type as UndoRedoCommandType];
 };
@@ -482,6 +527,16 @@ export type UndoRedoReservation = {
   readonly executedLeafIndex: number;
 };
 
+/**
+ * The interaction the next undo or redo would consume, reduced to the time it
+ * completed. A v2 streamed interaction is several entries grouped together and
+ * may straddle a legacy entry in the same window, so both replay directions
+ * rank it by its last entry; the host orders the two engines with this time.
+ */
+export type UndoRedoStackTop = {
+  readonly createdAt: string;
+};
+
 export interface IUndoRedoStore {
   append(
     scope: UndoScope,
@@ -494,6 +549,15 @@ export interface IUndoRedoStore {
     scope: UndoScope,
     options?: UndoRedoListOptions
   ): Promise<Result<ReadonlyArray<UndoEntry>, DomainError>>;
+  /**
+   * Read when the interaction the next undo or redo would consume completed,
+   * without reserving it or moving the cursor. Skips expired groups exactly as
+   * `reserve` does and never drops a redo branch.
+   */
+  peek(
+    scope: UndoScope,
+    mode: UndoRedoReplayMode
+  ): Promise<Result<UndoRedoStackTop | null, DomainError>>;
   reserve(
     scope: UndoScope,
     mode: UndoRedoReplayMode

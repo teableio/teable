@@ -17,6 +17,11 @@ import { Table as TableAggregate } from '../domain/table/Table';
 import { TableId } from '../domain/table/TableId';
 import { TableName } from '../domain/table/TableName';
 import type { IExecutionContext } from '../ports/ExecutionContext';
+import type { IFieldTrashRepository } from '../ports/FieldTrashRepository';
+import {
+  createUndoRedoCommand,
+  isSupportedUndoRedoCommandVersion,
+} from '../ports/UndoRedoStore';
 import { ApplyFieldSnapshotCommand } from './ApplyFieldSnapshotCommand';
 import { ApplyFieldSnapshotHandler } from './ApplyFieldSnapshotHandler';
 import { RedoCommand } from './RedoCommand';
@@ -88,6 +93,19 @@ class FakeFieldUndoRedoReplayService {
   }
 }
 
+class FakeFieldTrashRepository {
+  readonly deleted: Array<{ tableId: string; trashId: string }> = [];
+
+  async deleteFieldTrash(
+    _context: IExecutionContext,
+    tableId: string,
+    trashId: string
+  ): Promise<Result<void, DomainError>> {
+    this.deleted.push({ tableId, trashId });
+    return ok(undefined);
+  }
+}
+
 describe('undo/redo commands and handlers', () => {
   it('creates undo and redo commands from valid raw input and rejects invalid table ids', () => {
     const tableId = `tbl${'z'.repeat(16)}`;
@@ -146,6 +164,7 @@ describe('undo/redo commands and handlers', () => {
     const context = buildContext();
     const table = buildTable();
     const replayService = new FakeFieldUndoRedoReplayService(table);
+    const trashRepository = new FakeFieldTrashRepository();
     const baseId = table.baseId().toString();
     const tableId = table.id().toString();
     const fieldId = table.getFields()[0]!.id().toString();
@@ -159,7 +178,8 @@ describe('undo/redo commands and handlers', () => {
     };
 
     const applyHandler = new ApplyFieldSnapshotHandler(
-      replayService as unknown as FieldUndoRedoReplayService
+      replayService as unknown as FieldUndoRedoReplayService,
+      trashRepository as unknown as IFieldTrashRepository
     );
     const replayHandler = new ReplayFieldTypeConversionHandler(
       replayService as unknown as FieldUndoRedoReplayService
@@ -184,11 +204,92 @@ describe('undo/redo commands and handlers', () => {
 
     expect(applyResult._unsafeUnwrap().table).toBe(table);
     expect(replayResult._unsafeUnwrap().table).toBe(table);
+    expect(trashRepository.deleted).toEqual([]);
     expect(replayService.calls).toHaveLength(2);
     expect(replayService.calls[0]?.params).toEqual({ baseId, tableId, snapshot });
     expect(replayService.calls[1]?.params.snapshot.records).toEqual([
       { recordId: `rec${'e'.repeat(16)}`, value: 'restored' },
     ]);
+  });
+
+  it('consumes the delete trash entry after restoring the field', async () => {
+    const context = buildContext();
+    const table = buildTable();
+    const replayService = new FakeFieldUndoRedoReplayService(table);
+    const trashRepository = new FakeFieldTrashRepository();
+    const baseId = table.baseId().toString();
+    const tableId = table.id().toString();
+    const fieldId = table.getFields()[0]!.id().toString();
+    const trashId = 'trash-field-delete-1';
+
+    const applyHandler = new ApplyFieldSnapshotHandler(
+      replayService as unknown as FieldUndoRedoReplayService,
+      trashRepository as unknown as IFieldTrashRepository
+    );
+    const applyCommand = ApplyFieldSnapshotCommand.create({
+      baseId,
+      tableId,
+      trashId,
+      snapshot: {
+        field: { id: fieldId, name: 'Title', type: 'singleLineText' as const },
+        views: [],
+      },
+    })._unsafeUnwrap();
+
+    const applyResult = await applyHandler.handle(context, applyCommand);
+
+    expect(applyResult._unsafeUnwrap().table).toBe(table);
+    expect(trashRepository.deleted).toEqual([{ tableId, trashId }]);
+  });
+
+  it('versions trash-aware field commands above what older workers accept', () => {
+    const baseId = `bse${'v'.repeat(16)}`;
+    const tableId = `tbl${'v'.repeat(16)}`;
+    const fieldId = `fld${'v'.repeat(16)}`;
+    const snapshot = {
+      field: { id: fieldId, name: 'Title', type: 'singleLineText' as const },
+      views: [],
+    };
+
+    const plainSnapshot = createUndoRedoCommand('ApplyFieldSnapshot', {
+      baseId,
+      tableId,
+      snapshot,
+    });
+    const trashSnapshot = createUndoRedoCommand('ApplyFieldSnapshot', {
+      baseId,
+      tableId,
+      snapshot,
+      trashId: 'trash-field-1',
+    });
+    const plainDelete = createUndoRedoCommand('DeleteField', { baseId, tableId, fieldId });
+    const trashDelete = createUndoRedoCommand('DeleteField', {
+      baseId,
+      tableId,
+      fieldId,
+      trashId: 'trash-field-1',
+    });
+    const plainDeleteMany = createUndoRedoCommand('DeleteFields', {
+      baseId,
+      tableId,
+      fieldIds: [fieldId],
+    });
+    const trashDeleteMany = createUndoRedoCommand('DeleteFields', {
+      baseId,
+      tableId,
+      fieldIds: [fieldId],
+      trashId: 'trash-field-1',
+    });
+
+    expect(plainSnapshot.version).toBe(1);
+    expect(trashSnapshot.version).toBe(2);
+    expect(plainDelete.version).toBe(1);
+    expect(trashDelete.version).toBe(2);
+    expect(plainDeleteMany.version).toBe(1);
+    expect(trashDeleteMany.version).toBe(2);
+    // Entries written before the trash-aware replay stay readable.
+    expect(isSupportedUndoRedoCommandVersion({ ...trashSnapshot, version: 1 })).toBe(true);
+    expect(isSupportedUndoRedoCommandVersion({ ...trashDeleteMany, version: 1 })).toBe(true);
   });
 
   it('validates field snapshot replay input before handler execution', () => {

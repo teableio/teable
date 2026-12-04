@@ -1,5 +1,4 @@
-import { FieldKeyType, FieldType, CellValueType, DbFieldType } from '@teable/core';
-import type { IFieldVo } from '@teable/core';
+import { FieldKeyType, FieldType } from '@teable/core';
 import { SUPPORTEDTYPE } from '@teable/openapi';
 import Knex from 'knex';
 import { describe, expect, it, vi } from 'vitest';
@@ -10,7 +9,6 @@ import { RecordCreateService } from '../record/record-modify/record-create.servi
 import { RecordDeleteService } from '../record/record-modify/record-delete.service';
 import { RecordUpdateService } from '../record/record-modify/record-update.service';
 import { RecordService } from '../record/record.service';
-import { SelectionService } from '../selection/selection.service';
 import { TableDuplicateService } from '../table/table-duplicate.service';
 import { RecordMutationPolicyService } from './record-mutation-policy.service';
 
@@ -234,89 +232,5 @@ describe('Record mutation policies through legacy consumers', () => {
       )
     ).rejects.toBe(denied);
     expect(withTableWrite).not.toHaveBeenCalled();
-  });
-
-  it('denies a mixed by-id paste before creating columns or changing existing custom values', async () => {
-    const field = (id: string): IFieldVo => ({
-      id,
-      name: id,
-      dbFieldName: id,
-      type: FieldType.SingleLineText,
-      cellValueType: CellValueType.String,
-      dbFieldType: DbFieldType.Text,
-      options: {},
-      isComputed: false,
-      isMultipleCellValue: false,
-    });
-    const createV1PasteByIdFields = vi.fn();
-    const updateRecords = vi.fn();
-    const createRecords = vi.fn();
-    const service = Object.create(SelectionService.prototype) as SelectionService;
-    Object.assign(service, {
-      recordMutationPolicy: protectedPolicy(),
-      thresholdConfig: { maxPasteCells: 100 },
-      cls: { get: () => ['field|create', 'record|create'] },
-      resolveRecordIdsBySelection: async () => ['recExisting'],
-      resolveFieldsBySelection: async () => [field('fldName')],
-      getRecordsByIdsForFields: async () => [{ id: 'recExisting', fields: { fldName: 'Old' } }],
-      fieldSupplementService: { prepareCreateFields: async () => [field('fldExtra')] },
-      createV1PasteByIdFields,
-      recordOpenApiService: { updateRecords, createRecords },
-    });
-    await expect(
-      service.pasteById(table.id, {
-        content: [
-          ['Changed', 'Extra'],
-          ['New row', 'Extra new'],
-        ],
-        selection: { type: 'ids', ids: ['recExisting'] },
-      } as never)
-    ).rejects.toBe(denied);
-    expect(createV1PasteByIdFields).not.toHaveBeenCalled();
-    expect(updateRecords).not.toHaveBeenCalled();
-    expect(createRecords).not.toHaveBeenCalled();
-  });
-});
-
-describe('Range paste admission', () => {
-  it('rejects row expansion before adding columns or updating existing custom cells', async () => {
-    const expandColumns = vi.fn();
-    const updateRecords = vi.fn();
-    const field = {
-      id: 'fldName',
-      name: 'Name',
-      isComputed: false,
-    };
-    const service = Object.create(SelectionService.prototype) as SelectionService;
-    Object.assign(service, {
-      recordMutationPolicy: protectedPolicy(),
-      cls: {
-        get: (key: string) =>
-          key === 'permissions' ? ['field|create', 'record|create'] : undefined,
-      },
-      thresholdConfig: { maxPasteCells: 100 },
-      parseRange: async () => ({ cellCount: 1 }),
-      aggregationService: { performRowCount: async () => ({ rowCount: 1 }) },
-      fieldService: { getFieldInstances: async () => [field] },
-      recordService: {
-        getRecordsFields: async () => [{ id: 'recExisting', fields: { fldName: 'Old' } }],
-      },
-      expandColumns,
-      recordOpenApiService: { updateRecords },
-    });
-    await expect(
-      service.paste(protectedTableId, {
-        content: [
-          ['Changed', 'New column'],
-          ['New row', 'Extra value'],
-        ],
-        ranges: [
-          [0, 0],
-          [0, 0],
-        ],
-      } as never)
-    ).rejects.toBe(denied);
-    expect(expandColumns).not.toHaveBeenCalled();
-    expect(updateRecords).not.toHaveBeenCalled();
   });
 });

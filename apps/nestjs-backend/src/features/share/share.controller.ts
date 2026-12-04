@@ -61,6 +61,8 @@ import type {
 } from '@teable/openapi';
 import { Response } from 'express';
 import { ClsService } from 'nestjs-cls';
+import { z } from 'zod';
+import { snapshotBulkIdsSchema } from '../../share-db/snapshot-bulk-ids';
 import type { IClsStore } from '../../types/cls';
 import { ZodValidationPipe } from '../../zod.validation.pipe';
 import { AuditScope } from '../audit/audit-scope';
@@ -361,7 +363,10 @@ export class ShareController {
   @UseInterceptors(V2IndicatorInterceptor)
   @AllowAnonymous()
   @Get('/:shareId/socket/view/snapshot-bulk')
-  async getViewSnapshotBulk(@Request() req: any, @Query('ids') ids: string[]) {
+  async getViewSnapshotBulk(
+    @Request() req: any,
+    @Query('ids', new ZodValidationPipe(snapshotBulkIdsSchema)) ids: string[]
+  ) {
     const shareInfo = req.shareInfo as IShareViewInfo;
     return this.shareSocketService.getViewSnapshotBulk(shareInfo, ids);
   }
@@ -383,7 +388,10 @@ export class ShareController {
   @UseInterceptors(V2IndicatorInterceptor)
   @AllowAnonymous()
   @Get('/:shareId/socket/field/snapshot-bulk')
-  async getFieldSnapshotBulk(@Request() req: any, @Query('ids') ids: string[]) {
+  async getFieldSnapshotBulk(
+    @Request() req: any,
+    @Query('ids', new ZodValidationPipe(snapshotBulkIdsSchema)) ids: string[]
+  ) {
     const shareInfo = req.shareInfo as IShareViewInfo;
     return this.shareSocketService.getFieldSnapshotBulk(shareInfo, ids);
   }
@@ -412,7 +420,7 @@ export class ShareController {
   @Post('/:shareId/socket/record/snapshot-bulk')
   async getRecordSnapshotBulk(
     @Request() req: any,
-    @Body('ids') ids: string[],
+    @Body('ids', new ZodValidationPipe(z.array(z.string()))) ids: string[],
     @Body('projection') projection?: { [fieldNameOrId: string]: boolean }
   ) {
     const shareInfo = req.shareInfo as IShareViewInfo;

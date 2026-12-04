@@ -499,13 +499,48 @@ export class BaseImportCsvQueueProcessor extends WorkerHost {
     excludeDbFieldNames: string[],
     warnings: IBaseImportWarnings
   ) {
-    const { baseId, tableId, userId, fieldIdMap, attachmentsFields, fkMap, notNullFieldMap } =
-      config;
+    const { baseId, tableId, requiredUserFieldRelaxations } = config;
     await this.recordMutationPolicy.assertAllowed({
       tableId,
       operation: 'create',
       payload: { dbRecords: results },
     });
+    const write = () => this.writeChunk(results, config, excludeDbFieldNames, warnings);
+    const blockingFieldIds = await write();
+    if (!blockingFieldIds.size) return;
+    // Relaxing a field takes the table's exclusive schema lease, which is never granted while
+    // this chunk holds its shared write lease. The first pass wrote nothing and released the
+    // lease; the second one reads the metadata and authorizes the same rows again.
+    await this.relaxImportedRequiredUserFields(
+      baseId,
+      tableId,
+      blockingFieldIds,
+      requiredUserFieldRelaxations,
+      warnings
+    );
+    if ((await write()).size) throw new Error('Failed to relax imported required user field');
+  }
+
+  /**
+   * Writes the chunk under the table's shared lease. Returns the required User fields that would
+   * be left empty; when there are any, nothing was written.
+   */
+  private async writeChunk(
+    results: Record<string, unknown>[],
+    config: {
+      baseId: string;
+      tableId: string;
+      userId: string;
+      fieldIdMap: Record<string, string>;
+      fkMap: Record<string, string>;
+      attachmentsFields: { dbFieldName: string; id: string }[];
+      notNullFieldMap: Map<string, { dbFieldType: string; isMultipleCellValue: boolean }>;
+    },
+    excludeDbFieldNames: string[],
+    warnings: IBaseImportWarnings
+  ): Promise<ReadonlySet<string>> {
+    const { baseId, tableId, userId, fieldIdMap, attachmentsFields, fkMap, notNullFieldMap } =
+      config;
     return this.recordActorStorageService.withTableWrite(tableId, async (tableMeta) => {
       const initiator = resolveRecordInitiator(this.cls);
       const { dbTableName, fields: targetFields = [] } =
@@ -551,16 +586,18 @@ export class BaseImportCsvQueueProcessor extends WorkerHost {
           notNull: Boolean(notNull),
           isMultipleCellValue: Boolean(isMultipleCellValue),
         }));
-      const authorizedResults = targetUserFields.length
-        ? await this.authorizeImportedUserValues(
-            results,
-            tableId,
-            baseId,
-            targetUserFields,
-            warnings,
-            config.requiredUserFieldRelaxations
-          )
-        : results;
+      let authorizedResults = results;
+      if (targetUserFields.length) {
+        const authorized = await this.authorizeImportedUserValues(
+          results,
+          tableId,
+          baseId,
+          targetUserFields
+        );
+        if (authorized.blockingFieldIds.size) return authorized.blockingFieldIds;
+        authorizedResults = authorized.records;
+        warnings.skippedUserCells += authorized.skippedUserCells;
+      }
       const authoritativeExcludeDbFieldNames = new Set([
         ...excludeDbFieldNames,
         ...targetComputedDbFieldNames,
@@ -767,6 +804,7 @@ export class BaseImportCsvQueueProcessor extends WorkerHost {
       }
 
       await this.updateAttachmentTable(userId, attachmentsTableData);
+      return new Set<string>();
     });
   }
 
@@ -779,10 +817,13 @@ export class BaseImportCsvQueueProcessor extends WorkerHost {
       dbFieldName: string;
       isMultipleCellValue: boolean;
       notNull: boolean;
-    }>,
-    warnings: IBaseImportWarnings,
-    requiredUserFieldRelaxations: Map<string, Promise<void>>
-  ): Promise<Record<string, unknown>[]> {
+    }>
+  ): Promise<{
+    records: Record<string, unknown>[];
+    skippedUserCells: number;
+    /** Required fields that would be left empty for at least one record. */
+    blockingFieldIds: ReadonlySet<string>;
+  }> {
     const scopedIds = new Set<string>();
     const identityPairs: Array<{ id: string; email: string }> = [];
     const parsedCells = new Map<
@@ -816,7 +857,8 @@ export class BaseImportCsvQueueProcessor extends WorkerHost {
       identityPairs
     );
 
-    const affectedRequiredFields = new Set<string>();
+    let skippedUserCells = 0;
+    const blockingFieldIds = new Set<string>();
     const authorizedRecords = records.map((record) => {
       const authorized = { ...record };
       for (const field of userFields) {
@@ -834,10 +876,10 @@ export class BaseImportCsvQueueProcessor extends WorkerHost {
             canonical.push(this.toCanonicalUser(user));
           }
         }
-        if (canonical.length !== references.length) warnings.skippedUserCells += 1;
+        if (canonical.length !== references.length) skippedUserCells += 1;
         if (references.length > 0 && canonical.length === 0) {
           authorized[field.dbFieldName] = null;
-          if (field.notNull) affectedRequiredFields.add(field.id);
+          if (field.notNull) blockingFieldIds.add(field.id);
           continue;
         }
         authorized[field.dbFieldName] = JSON.stringify(
@@ -846,14 +888,7 @@ export class BaseImportCsvQueueProcessor extends WorkerHost {
       }
       return authorized;
     });
-    await this.relaxImportedRequiredUserFields(
-      baseId,
-      tableId,
-      affectedRequiredFields,
-      requiredUserFieldRelaxations,
-      warnings
-    );
-    return authorizedRecords;
+    return { records: authorizedRecords, skippedUserCells, blockingFieldIds };
   }
 
   private async relaxImportedRequiredUserFields(

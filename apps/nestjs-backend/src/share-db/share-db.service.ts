@@ -28,6 +28,7 @@ import {
   createCanReadViewShareConfig,
   registerViewShareConfigFilter,
 } from './view-share-config.middleware';
+import { registerViewShareVisitorOpsFilter } from './view-share-visitor-ops.middleware';
 
 const v2ProjectionOpSourcePrefix = '@@v2-projection:';
 const v2ProjectionSubmitSource = '@@v2-projection';
@@ -91,6 +92,9 @@ export class ShareDbService extends ShareDBClass {
       userOrganizationResolver: this.userOrganizationResolver,
     });
     registerViewShareConfigFilter(this, createCanReadViewShareConfig(this.prismaService));
+    registerViewShareVisitorOpsFilter(this, (agent, docType, tableId) =>
+      this.shareDbAdapter.listReadableDocIds(agent, docType, tableId)
+    );
     this.use('submit', this.onSubmit);
 
     // broadcast raw op events to client

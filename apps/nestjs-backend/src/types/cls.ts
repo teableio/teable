@@ -6,7 +6,7 @@ import type {
   IRecordRemovalReason,
   RecordInitiator,
 } from '@teable/v2-core';
-import type { ClsStore } from 'nestjs-cls';
+import type { ClsStore, Terminal } from 'nestjs-cls';
 import type { IAuditOperation } from '../features/audit/audit-scope';
 import type { IWorkflowContext } from '../features/auth/strategies/types';
 import type { IPerformanceCacheStore } from '../performance-cache';
@@ -108,7 +108,8 @@ export interface IClsStore extends ClsStore {
   // signup-time invite signal on OAuth paths (OauthStoreService.verify).
   oauthRedirectUri?: string;
   tx: {
-    client?: Prisma.TransactionClient;
+    // Terminal: nestjs-cls would otherwise type a dot path for every member of every model delegate.
+    client?: Terminal<Prisma.TransactionClient>;
     timeStr?: string;
     id?: string;
     rawOpMaps?: IRawOpMap[];
@@ -118,7 +119,8 @@ export interface IClsStore extends ClsStore {
     actorStorageScope?: IRecordActorStorageScope;
   };
   dataTx?: {
-    client?: Prisma.TransactionClient;
+    // Terminal: nestjs-cls would otherwise type a dot path for every member of every model delegate.
+    client?: Terminal<Prisma.TransactionClient>;
     timeStr?: string;
     id?: string;
     completionCallbacks?: Array<() => Promise<void>>;

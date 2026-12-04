@@ -3463,6 +3463,9 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
             .where('base_id', '=', baseId)
             .where('seed_table_id', '=', seedTableId)
             .where('status', '=', DEFAULT_STATUS)
+            // A stage of a chain stays for the worker. It skips the stage, goes on with the later
+            // ones and reports how the chain ended.
+            .where(sql<boolean>`${sql.ref('dirty_stats')} -> 'periodicRefreshStageChain' is null`)
             .returning(['id', 'dirty_stats'])
             .execute();
           // Dead letters seeded from the dropped table can only be replayed into
@@ -3558,7 +3561,8 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
    * lease owner mismatch path), so the failed chunk can no longer be recorded
    * as an anomaly. That is why this method, unlike `discardBySeedTable` (where
    * a dropped table self-heals through `table.not_found`), does not spare
-   * processing rows.
+   * processing rows. The stages of a chain stay in any case, so that the worker can
+   * go on with the later ones and report how the chain ended.
    *
    * Errors surface to the caller, including the deadlock path that
    * `runWithDeadlockRetry` cannot retry inside a caller-provided transaction, so
@@ -3655,6 +3659,8 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
               trimmedTaskIds.push(taskId);
               continue;
             }
+            // The worker skips a stage without fields, as when its table is gone.
+            if (parseFieldBackfillStageChain(row.dirty_stats)) continue;
 
             taskIds.push(taskId);
             ledgerScopeIds.push(parseLedgerScopeId(row.dirty_stats) ?? taskId);
@@ -5891,14 +5897,19 @@ const parseStageEntries = (raw: unknown): FieldBackfillStageEntry[] | undefined 
   const entries: FieldBackfillStageEntry[] = [];
   for (const item of raw) {
     if (!item || typeof item !== 'object') continue;
-    const candidate = item as { tableId?: unknown; fieldIds?: unknown };
+    const candidate = item as { tableId?: unknown; fieldIds?: unknown; baseId?: unknown };
     if (typeof candidate.tableId !== 'string' || !candidate.tableId) continue;
     if (!Array.isArray(candidate.fieldIds)) continue;
     const fieldIds = candidate.fieldIds.filter(
       (id): id is string => typeof id === 'string' && id.length > 0
     );
     if (fieldIds.length === 0) continue;
-    entries.push({ tableId: candidate.tableId, fieldIds });
+    const { baseId } = candidate;
+    entries.push({
+      tableId: candidate.tableId,
+      fieldIds,
+      ...(typeof baseId === 'string' && baseId ? { baseId } : {}),
+    });
   }
   return entries;
 };

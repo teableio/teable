@@ -354,7 +354,7 @@ export class RecordOpenApiV2Service {
       buildUndoRedoEnginePreferenceKey(userId, tableId, windowId)
     );
     if (options?.discardLegacyRedo) {
-      // A new create branches history even when the last undo came from v1.
+      // A new write branches history even when the last undo came from v1.
       await Promise.all([
         preference,
         this.cacheService.del(buildLegacyRedoKey(userId, tableId, windowId)),
@@ -2968,7 +2968,7 @@ export class RecordOpenApiV2Service {
         throw new HttpException(internalServerError, HttpStatus.INTERNAL_SERVER_ERROR);
       }
 
-      await this.clearUndoRedoEnginePreference(tableId);
+      await this.clearUndoRedoEnginePreference(tableId, { discardLegacyRedo: true });
 
       // Legacy PATCH returns a complete, read-masked snapshot, including linked
       // titles and hydrated attachment/user cells. Native mutation DTOs may omit
@@ -2999,6 +2999,7 @@ export class RecordOpenApiV2Service {
       viewId: string;
       includeHiddenFields: boolean;
       includeRecords: boolean;
+      viewFilterEnforced?: boolean;
     }
   ): Promise<IButtonClickVo> {
     await this.assertTableRecordWritable(tableId);
@@ -3140,7 +3141,7 @@ export class RecordOpenApiV2Service {
       throw new HttpException(internalServerError, HttpStatus.INTERNAL_SERVER_ERROR);
     }
 
-    await this.clearUndoRedoEnginePreference(tableId);
+    await this.clearUndoRedoEnginePreference(tableId, { discardLegacyRedo: true });
 
     if (!updateResult.body.data.records) {
       throw new HttpException(internalServerError, HttpStatus.INTERNAL_SERVER_ERROR);

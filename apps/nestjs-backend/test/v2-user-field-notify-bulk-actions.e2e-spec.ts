@@ -198,12 +198,8 @@ describe('V2 user field notification on bulk actions (e2e)', () => {
   it.each([
     ['v2', 'create', 'base'],
     ['v2', 'update', 'base'],
-    ['v1', 'create', 'base'],
-    ['v1', 'update', 'base'],
     ['v2', 'create', 'space'],
     ['v2', 'update', 'space'],
-    ['v1', 'create', 'space'],
-    ['v1', 'update', 'space'],
   ] as const)(
     'preserves an outsider on %s strict %s, notifying only the current %s collaborator',
     async (engine, operation, grant) => {

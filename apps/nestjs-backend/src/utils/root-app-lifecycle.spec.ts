@@ -111,6 +111,7 @@ const enterpriseBoundaries = [
     'AccessTokenLegacyCipherModule',
   ],
   ['./features/admin/admin.module', 'AdminModule'],
+  ['./features/admin/ai-model-migration/ai-model-migration.module', 'AiModelMigrationModule'],
   ['./features/admin/announcement/announcement.module', 'AnnouncementModule'],
   [
     './features/admin/app-custom-domain-backfill/app-custom-domain-backfill.module',
@@ -165,6 +166,7 @@ const enterpriseBoundaries = [
   ['./features/space-advanced/space-advanced.module', 'SpaceAdvancedModule'],
   ['./features/space-home/space-home.module', 'SpaceHomeModule'],
   ['./features/task/task.module', 'TaskModule'],
+  ['./features/teable-next/teable-next.module', 'TeableNextModule'],
   ['./features/template/share/template-share.module', 'TemplateShareModule'],
   ['./features/trash/cleanup/trash-cleanup.module', 'TrashCleanupModule'],
   ['./features/unsubscribe/open-api/unsubscribe-open-api.module', 'UnsubscribeOpenApiModule'],

@@ -28,6 +28,8 @@ describe('UndoRedoService write freeze', () => {
   const undoRedoStackService = {
     popUndo: vi.fn(),
     popRedo: vi.fn(),
+    peekUndo: vi.fn(),
+    peekRedo: vi.fn(),
   };
   const undoRedoOperationService = {
     undo: vi.fn(),
@@ -107,6 +109,11 @@ describe('UndoRedoService write freeze', () => {
     undoRedoStackService.popUndo.mockResolvedValue({
       operation,
       push,
+    });
+    undoRedoStackService.peekUndo.mockResolvedValue(operation);
+    undoRedoStackService.peekRedo.mockResolvedValue(operation);
+    v2ContainerService.getContainerForTable.mockResolvedValue({
+      resolve: () => ({ peekEntry: vi.fn().mockResolvedValue({ isOk: () => true, value: null }) }),
     });
     undoRedoOperationService.undo.mockResolvedValue(reverseOperation);
 

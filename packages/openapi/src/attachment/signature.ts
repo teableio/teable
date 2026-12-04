@@ -30,6 +30,8 @@ export enum UploadType {
   ArtifactThumbnail = 22,
   // Public files of the MCP servers users add, by kind: `mcp/icon/<server id>`, …
   Mcp = 23,
+  // Screenshots and files attached to feedback sent to the Teable team.
+  Feedback = 24,
 }
 
 export const signatureRoSchema = z.object({

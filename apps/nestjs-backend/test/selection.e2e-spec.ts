@@ -2045,18 +2045,11 @@ describe('OpenAPI SelectionController (e2e)', () => {
           },
         ],
       });
-      // The orderBy decides WHICH rows the ranges map to (same ids in both
-      // engines). The response id order differs: v1 returns ids in selection
-      // order, while v2's DeleteByRange returns them in the repository's
-      // delete-capture order (its pre-delete select has no ORDER BY).
+      // orderBy selects the rows. The response IDs are in repository delete-capture order.
       const expectedIds = [table.records[1].id, table.records[0].id];
-      if (isForceV2) {
-        expect([...result.data.ids].sort((a, b) => Number(a > b) - Number(a < b))).toEqual(
-          [...expectedIds].sort((a, b) => Number(a > b) - Number(a < b))
-        );
-      } else {
-        expect(result.data.ids).toEqual(expectedIds);
-      }
+      expect([...result.data.ids].sort((a, b) => Number(a > b) - Number(a < b))).toEqual(
+        [...expectedIds].sort((a, b) => Number(a > b) - Number(a < b))
+      );
     });
 
     it('should delete selected data with view filter', async () => {
@@ -4499,63 +4492,6 @@ describe('OpenAPI SelectionController (e2e)', () => {
         await permanentDeleteTable(baseId, streamTable.id);
       }
     });
-
-    it.skipIf(isForceV2)(
-      'should allow paste-stream when v2 canary is disabled and fall back to v1 paste',
-      async () => {
-        const streamTable = await createTable(baseId, {
-          name: 'paste-stream-v1-fallback',
-          fields: [
-            { name: 'name', type: FieldType.SingleLineText },
-            { name: 'number', type: FieldType.Number },
-          ],
-          records: [{ fields: { name: 'stream-v1-1', number: 1 } }],
-        });
-
-        try {
-          const nameFieldId = streamTable.fields.find((field) => field.name === 'name')!.id;
-
-          const { progressEvents, doneEvent, errorEvents } = await pasteStreamWithCanary(
-            streamTable.id,
-            {
-              viewId: streamTable.views[0].id,
-              ranges: [
-                [0, 0],
-                [1, 1],
-              ],
-              content: [
-                ['fallback-1', 11],
-                ['fallback-2', 22],
-              ],
-            },
-            false
-          );
-
-          expect(errorEvents).toHaveLength(0);
-          expect(progressEvents.length).toBeGreaterThan(0);
-          expect(progressEvents[0]).toMatchObject({
-            phase: 'preparing',
-            processedCount: 0,
-          });
-          expect(doneEvent?.processedCount).toBe(2);
-          expect(doneEvent?.data.ranges).toEqual([
-            [0, 0],
-            [1, 1],
-          ]);
-
-          const recordsAfter = await getRecords(streamTable.id, {
-            fieldKeyType: FieldKeyType.Id,
-          });
-          expect(recordsAfter.data.records).toHaveLength(2);
-          expect(recordsAfter.data.records.map((record) => record.fields[nameFieldId])).toEqual([
-            'fallback-1',
-            'fallback-2',
-          ]);
-        } finally {
-          await permanentDeleteTable(baseId, streamTable.id);
-        }
-      }
-    );
   });
 
   describe('api/table/:tableId/selection/*-by-id-stream (SSE)', () => {

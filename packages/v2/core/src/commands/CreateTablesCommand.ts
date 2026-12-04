@@ -42,6 +42,24 @@ const collectDuplicateTableIds = (
   return duplicates;
 };
 
+const collectDuplicateFieldIds = (
+  tables: ReadonlyArray<{ readonly fields: ReadonlyArray<{ readonly id?: string }> }>
+): ReadonlyArray<string> => {
+  const seen = new Set<string>();
+  const duplicates: string[] = [];
+  for (const table of tables) {
+    for (const field of table.fields) {
+      if (!field.id) continue;
+      if (seen.has(field.id)) {
+        duplicates.push(field.id);
+        continue;
+      }
+      seen.add(field.id);
+    }
+  }
+  return duplicates;
+};
+
 export class CreateTablesCommand {
   private constructor(
     readonly baseId: BaseId,
@@ -78,6 +96,14 @@ export class CreateTablesCommand {
           return err(
             domainError.validation({
               message: 'Duplicate tableId in CreateTablesCommand input',
+            })
+          );
+
+        const duplicateFieldIds = collectDuplicateFieldIds(parsed.data.tables);
+        if (duplicateFieldIds.length > 0)
+          return err(
+            domainError.validation({
+              message: 'Duplicate fieldId in CreateTablesCommand input',
             })
           );
 

@@ -1,11 +1,15 @@
-import { ok, safeTry, type Result } from 'neverthrow';
+import { err, ok, safeTry, type Result } from 'neverthrow';
 
-import type { DomainError } from '../../shared/DomainError';
+import { domainError, type DomainError } from '../../shared/DomainError';
 import type { Table } from '../Table';
 import type { TableUpdateResult } from '../TableMutator';
 import type { View } from '../views/View';
 import type { ViewId } from '../views/ViewId';
-import { ViewProperties, type ViewShareMetaValue } from '../views/ViewProperties';
+import {
+  newViewSharePasswordSchema,
+  ViewProperties,
+  type ViewShareMetaValue,
+} from '../views/ViewProperties';
 
 export type UpdateViewShareMetaMethodResult = {
   readonly view: View;
@@ -28,6 +32,21 @@ export function updateViewShareMeta(
 
     if (JSON.stringify(previousShareMeta) === JSON.stringify(nextShareMeta)) {
       return ok({ view, previousShareMeta, nextShareMeta });
+    }
+
+    // The whole metadata is sent on every change, so the password in it is mostly the current one.
+    const password = nextShareMeta?.password;
+    if (
+      password !== undefined &&
+      password !== previousShareMeta?.password &&
+      !newViewSharePasswordSchema.safeParse(password).success
+    ) {
+      return err(
+        domainError.validation({
+          code: 'view.share_password_too_short',
+          message: 'A new share password must be at least 6 characters',
+        })
+      );
     }
 
     const updateResult = yield* table.update((mutator) =>

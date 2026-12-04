@@ -96,7 +96,6 @@ import { getErrorLocalization } from '../v2/v2-http-error';
 import { BaseDuplicateV2Service } from './base-duplicate-v2.service';
 import { observeBaseExportDisconnect } from './base-export-stream';
 import { BaseExportV2Service } from './base-export-v2.service';
-import { BaseExportService } from './base-export.service';
 import { formatBaseImportError } from './base-import-contract';
 import { BaseImportV2Service } from './base-import-v2.service';
 import { BaseImportService } from './base-import.service';
@@ -110,7 +109,6 @@ const SHARE_USER_MAX_TAKE = 100;
 export class BaseController {
   constructor(
     private readonly baseService: BaseService,
-    private readonly baseExportService: BaseExportService,
     private readonly baseExportV2Service: BaseExportV2Service,
     private readonly baseImportService: BaseImportService,
     private readonly baseImportV2Service: BaseImportV2Service,
@@ -580,15 +578,7 @@ export class BaseController {
 
     try {
       await this.baseService.getBaseById(baseId);
-      if (await this.baseService.shouldUseV2BaseExport(baseId)) {
-        return await this.baseExportV2Service.exportBaseZip(
-          baseId,
-          includeDataValue,
-          undefined,
-          signal
-        );
-      }
-      return await this.baseExportService.exportBaseZip(
+      return await this.baseExportV2Service.exportBaseZip(
         baseId,
         includeDataValue,
         undefined,
@@ -642,9 +632,12 @@ export class BaseController {
           detail: event?.detail ?? detail,
         });
       };
-      const result = (await this.baseService.shouldUseV2BaseExport(baseId))
-        ? await this.baseExportV2Service.exportBaseZip(baseId, includeDataValue, onProgress, signal)
-        : await this.baseExportService.exportBaseZip(baseId, includeDataValue, onProgress, signal);
+      const result = await this.baseExportV2Service.exportBaseZip(
+        baseId,
+        includeDataValue,
+        onProgress,
+        signal
+      );
       if (!result) {
         throw new Error('Export project stream ended without result');
       }

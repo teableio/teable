@@ -2,7 +2,10 @@ import { inject, injectable } from '@teable/v2-di';
 import { err, ok, safeTry } from 'neverthrow';
 import type { Result } from 'neverthrow';
 
-import { FieldConversionPreparationService } from '../application/services/FieldConversionPreparationService';
+import {
+  type FieldConversionPreparation,
+  FieldConversionPreparationService,
+} from '../application/services/FieldConversionPreparationService';
 import { FieldOperationPluginRunner } from '../application/services/FieldOperationPluginRunner';
 import { prepareFieldOperationSideEffectPlugins } from '../application/services/FieldOperationSideEffectPluginSupport';
 import { FieldUndoRedoSnapshotService } from '../application/services/FieldUndoRedoSnapshotService';
@@ -27,6 +30,11 @@ import { TableUpdateFieldTypeSpec } from '../domain/table/specs/TableUpdateField
 import type { Table } from '../domain/table/Table';
 import * as ExecutionContextPort from '../ports/ExecutionContext';
 import { FieldOperationKind, FieldOperationTargetKind } from '../ports/FieldOperationPlugin';
+import {
+  NoopTableSchemaCoordination,
+  withTableSchemaCoordination,
+  type ITableSchemaCoordination,
+} from '../ports/TableSchemaCoordination';
 import { v2CoreTokens } from '../ports/tokens';
 import { TraceSpan } from '../ports/TraceSpan';
 import { createUndoRedoCommand } from '../ports/UndoRedoStore';
@@ -59,7 +67,9 @@ export class UpdateFieldHandler implements ICommandHandler<UpdateFieldCommand, U
     @inject(v2CoreTokens.undoRedoService)
     private readonly undoRedoStackService: UndoRedoStackService,
     @inject(v2CoreTokens.fieldUndoRedoSnapshotService)
-    private readonly fieldUndoRedoSnapshotService: FieldUndoRedoSnapshotService
+    private readonly fieldUndoRedoSnapshotService: FieldUndoRedoSnapshotService,
+    @inject(v2CoreTokens.tableSchemaCoordination)
+    private readonly tableSchemaCoordination: ITableSchemaCoordination = new NoopTableSchemaCoordination()
   ) {}
 
   private isValuePreservingConversion(
@@ -117,12 +127,37 @@ export class UpdateFieldHandler implements ICommandHandler<UpdateFieldCommand, U
     context: ExecutionContextPort.IExecutionContext,
     command: UpdateFieldCommand
   ): Promise<Result<UpdateFieldResult, DomainError>> {
+    // Every field update persists field metadata from a table snapshot. Even a
+    // rename, default-value, or formatting change replaces the stored options
+    // row, and a dbFieldName change renames the physical column. Hold the
+    // table's exclusive schema lease across the metadata read, DDL, and write
+    // so a concurrent record write cannot commit from the previous snapshot.
+    // Inside an existing transaction the helper uses its nonblocking
+    // transaction-scoped acquisition, so a busy table returns a conflict
+    // instead of waiting on a lock the transaction may already be holding.
+    return withTableSchemaCoordination(
+      context,
+      this.tableSchemaCoordination,
+      [command.tableId.toString()],
+      'exclusive',
+      async (coordinatedContext) => {
+        const preparation = await this.fieldConversionPreparationService.prepare(
+          coordinatedContext,
+          command
+        );
+        if (preparation.isErr()) return err(preparation.error);
+        return this.execute(coordinatedContext, command, preparation.value);
+      }
+    );
+  }
+
+  private async execute(
+    context: ExecutionContextPort.IExecutionContext,
+    command: UpdateFieldCommand,
+    preparation: FieldConversionPreparation
+  ): Promise<Result<UpdateFieldResult, DomainError>> {
     const handler = this; // NOSONAR typescript:S7740 -- generator functions cannot be arrow functions, so `this` must be captured
     return safeTry<UpdateFieldResult, DomainError>(async function* () {
-      const preparation = yield* await handler.fieldConversionPreparationService.prepare(
-        context,
-        command
-      );
       const { table, previousField, foreignTables, updateSpecs, plannedSideEffects } = preparation;
       yield* handler.ensureTypeConversionSpecDbFieldNames(updateSpecs);
       const hasTypeConversion = preparation.isTypeConversion;

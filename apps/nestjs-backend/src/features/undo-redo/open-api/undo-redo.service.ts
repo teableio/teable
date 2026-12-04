@@ -19,12 +19,13 @@ import type {
   UndoRedoReplayProgress,
   UndoRedoReplayResult,
   UndoRedoStackService as V2UndoRedoStackService,
+  UndoRedoStackTop,
 } from '@teable/v2-core';
 import { ClsService } from 'nestjs-cls';
 import { err, ok } from 'neverthrow';
 import type { Result } from 'neverthrow';
 import { CacheService } from '../../../cache/cache.service';
-import type { ICacheStore } from '../../../cache/types';
+import type { ICacheStore, IUndoRedoOperation } from '../../../cache/types';
 import { CustomHttpException } from '../../../custom.exception';
 import { DataDbClientManager } from '../../../global/data-db-client-manager.service';
 import type { IClsStore } from '../../../types/cls';
@@ -191,8 +192,8 @@ export class UndoRedoService {
   async undo(tableId: string, windowId: string): Promise<IUndoRedoResponse<IUndoVo>> {
     await this.assertTableWritable(tableId);
 
-    const preferredEngine = await this.getPreferredEngine(tableId, windowId);
-    if (preferredEngine === 'v1') {
+    const engine = await this.pickReplayEngine(tableId, windowId, 'undo');
+    if (engine === 'v1') {
       const v1Result = await this.executeV1Undo(tableId, windowId);
       if (v1Result.body.status !== 'empty') {
         return v1Result;
@@ -217,8 +218,8 @@ export class UndoRedoService {
   async redo(tableId: string, windowId: string): Promise<IUndoRedoResponse<IRedoVo>> {
     await this.assertTableWritable(tableId);
 
-    const preferredEngine = await this.getPreferredEngine(tableId, windowId);
-    if (preferredEngine === 'v1') {
+    const engine = await this.pickReplayEngine(tableId, windowId, 'redo');
+    if (engine === 'v1') {
       const v1Result = await this.executeV1Redo(tableId, windowId);
       if (v1Result.body.status !== 'empty') {
         return v1Result;
@@ -270,9 +271,9 @@ export class UndoRedoService {
     mode: IUndoRedoMode,
     onReplaySelected?: IUndoRedoReplaySelected
   ): AsyncIterable<IUndoRedoStreamEvent> {
-    const preferredEngine = await this.getPreferredEngine(tableId, windowId);
+    const engine = await this.pickReplayEngine(tableId, windowId, mode);
 
-    if (preferredEngine === 'v1') {
+    if (engine === 'v1') {
       const v1Result =
         mode === 'undo'
           ? await this.executeV1Undo(tableId, windowId, onReplaySelected)
@@ -318,6 +319,90 @@ export class UndoRedoService {
       return undefined;
     }
     return this.cacheService.get(key);
+  }
+
+  private async peekV1Entry(
+    tableId: string,
+    windowId: string,
+    mode: IUndoRedoMode
+  ): Promise<IUndoRedoOperation | null> {
+    return mode === 'undo'
+      ? this.undoRedoStackService.peekUndo(tableId, windowId)
+      : this.undoRedoStackService.peekRedo(tableId, windowId);
+  }
+
+  private async peekV2Entry(
+    tableId: string,
+    windowId: string,
+    mode: IUndoRedoMode
+  ): Promise<UndoRedoStackTop | null> {
+    const tableIdResult = TableId.create(tableId);
+    if (tableIdResult.isErr()) {
+      return null;
+    }
+    try {
+      const container = await this.v2ContainerService.getContainerForTable(tableId);
+      const stackService = container.resolve<V2UndoRedoStackService>(
+        v2CoreTokens.undoRedoService
+      );
+      const context = await this.v2ContextFactory.createContext(container);
+      context.windowId = windowId;
+      const peeked = await stackService.peekEntry(
+        toUndoRedoStackReplayContext(context),
+        tableIdResult.value,
+        windowId,
+        mode
+      );
+      return peeked.isOk() ? peeked.value : null;
+    } catch (error) {
+      // An unreadable v2 stack must not turn an otherwise valid legacy replay
+      // into a failure; fall back to the preferred engine for this call.
+      this.logger.warn(
+        `failed to peek the v2 undo stack on ${tableId}: ${
+          error instanceof Error ? error.message : String(error)
+        }`
+      );
+      return null;
+    }
+  }
+
+  // A window can hold both stacks on a base whose record writes stay on v1
+  // while archive, trash and field operations run on v2. Undo replays the
+  // newest entry and redo the oldest one, so both keep write order; the engine
+  // preference only breaks ties when an entry predates the timestamps (or two
+  // share one).
+  private async pickReplayEngine(
+    tableId: string,
+    windowId: string,
+    mode: IUndoRedoMode
+  ): Promise<IUndoRedoEngine> {
+    const [preferredEngine, v1Entry, v2Entry] = await Promise.all([
+      this.getPreferredEngine(tableId, windowId),
+      this.peekV1Entry(tableId, windowId, mode),
+      this.peekV2Entry(tableId, windowId, mode),
+    ]);
+
+    if (v1Entry && v2Entry) {
+      const v1CreatedAt = Date.parse(v1Entry.createdAt ?? '');
+      const v2CreatedAt = Date.parse(v2Entry.createdAt);
+      if (
+        Number.isFinite(v1CreatedAt) &&
+        Number.isFinite(v2CreatedAt) &&
+        v1CreatedAt !== v2CreatedAt
+      ) {
+        const v1IsNext =
+          mode === 'undo' ? v1CreatedAt > v2CreatedAt : v1CreatedAt < v2CreatedAt;
+        return v1IsNext ? 'v1' : 'v2';
+      }
+      return preferredEngine ?? 'v2';
+    }
+    if (v1Entry) {
+      return 'v1';
+    }
+    if (v2Entry) {
+      return 'v2';
+    }
+    return preferredEngine ?? 'v2';
   }
 
   private async executeV1Undo(

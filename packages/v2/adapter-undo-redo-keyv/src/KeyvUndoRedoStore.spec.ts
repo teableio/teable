@@ -173,6 +173,49 @@ describe('KeyvUndoRedoStore', () => {
     expect(redoEntry?.requestId).toBe('req-2');
   });
 
+  it('peeks the next undo and redo interaction without moving the cursor', async () => {
+    const store = new KeyvUndoRedoStore(new Keyv());
+    const scope = buildScope();
+
+    await store.append(scope, buildEntry(scope, 1));
+    await store.append(scope, buildEntry(scope, 2));
+
+    expect((await store.peek(scope, 'undo'))._unsafeUnwrap()?.createdAt).toBe(
+      buildEntry(scope, 2).createdAt
+    );
+    expect((await store.peek(scope, 'redo'))._unsafeUnwrap()).toBeNull();
+
+    (await store.undo(scope))._unsafeUnwrap();
+
+    expect((await store.peek(scope, 'undo'))._unsafeUnwrap()?.createdAt).toBe(
+      buildEntry(scope, 1).createdAt
+    );
+    expect((await store.peek(scope, 'redo'))._unsafeUnwrap()?.createdAt).toBe(
+      buildEntry(scope, 2).createdAt
+    );
+
+    // Peeking is read-only: the next replay still consumes the peeked entry.
+    expect((await store.undo(scope))._unsafeUnwrap()?.requestId).toBe('req-1');
+    expect((await store.redo(scope))._unsafeUnwrap()?.requestId).toBe('req-1');
+  });
+
+  it('ranks a grouped interaction by its completion time in both directions', async () => {
+    const store = new KeyvUndoRedoStore(new Keyv());
+    const scope = buildScope();
+    const start = { ...buildEntry(scope, 1), groupId: 'stream' };
+    const finish = { ...buildEntry(scope, 2), groupId: 'stream' };
+
+    await store.append(scope, { ...start, groupPosition: 'start' });
+    await store.append(scope, { ...finish, groupPosition: 'continue' });
+
+    expect((await store.peek(scope, 'undo'))._unsafeUnwrap()?.createdAt).toBe(finish.createdAt);
+
+    (await store.undo(scope))._unsafeUnwrap();
+
+    // Redo starts at the group's first entry but ranks the whole interaction.
+    expect((await store.peek(scope, 'redo'))._unsafeUnwrap()?.createdAt).toBe(finish.createdAt);
+  });
+
   it('drops redo history after appending past the cursor', async () => {
     const store = new KeyvUndoRedoStore(new Keyv());
     const scope = buildScope();

@@ -278,7 +278,7 @@
     "embedConfig": "Einbettungskonfiguration",
     "embedPreview": "Einbetten Vorschau",
     "copyCode": "Code kopieren",
-    "enterPassword": "Passwort eingeben",
+    "enterPassword": "Mindestens 6 Zeichen",
     "passwordTitle": "Passwort festlegen",
     "copyLinkAndPassword": "Link und Passwort kopieren",
     "linkAndPasswordText": "{{brand}}-Link: {{url}} Passwort: {{password}}",
@@ -1799,6 +1799,20 @@
             "message": "Hallo {{name}},<br><br>Eine Aufgabe, die Sie in Teable gestartet haben, wurde angehalten, weil Ihr KI-Guthaben aufgebraucht ist:<br><em>{{prompt}}</em><br><br>Laden Sie Guthaben auf oder wechseln Sie zu einem höheren Tarif, um dort weiterzumachen, wo sie aufgehört hat.",
             "messageWithoutPrompt": "Hallo {{name}},<br><br>Eine Aufgabe, die Sie in Teable gestartet haben, wurde angehalten, weil Ihr KI-Guthaben aufgebraucht ist.<br><br>Laden Sie Guthaben auf oder wechseln Sie zu einem höheren Tarif, um dort weiterzumachen, wo sie aufgehört hat.",
             "buttonText": "Details ansehen"
+          }
+        },
+        "aiModelMigration": {
+          "replaced": {
+            "title": "Ein KI-Modell wurde in {{baseName}} ersetzt",
+            "message": "Projekt \"{{baseName}}\": {{fromModel}} wird abgeschaltet. Was es verwendet hat, nutzt jetzt {{toModel}}: {{names}}. Sie müssen nichts tun."
+          },
+          "disabled": {
+            "title": "KI wurde in {{baseName}} deaktiviert",
+            "message": "Projekt \"{{baseName}}\": {{fromModel}} wurde abgeschaltet und wurde hier verwendet: {{names}}. Die Automatisierungen und Routinen darunter sind jetzt deaktiviert, und die KI-Felder werden nicht mehr automatisch aktualisiert. Wählen Sie ein anderes Modell, um sie wieder zu aktivieren."
+          },
+          "manual": {
+            "title": "Ändern Sie das KI-Modell in {{baseName}}",
+            "message": "Projekt \"{{baseName}}\": {{fromModel}} wird abgeschaltet, und Folgendes konnte nicht für Sie geändert werden: {{names}}. Stellen Sie es auf {{toModel}} oder ein anderes Modell um, sonst schlägt es fehl, sobald das Modell nicht mehr verfügbar ist."
           }
         }
       }

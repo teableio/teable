@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { domainError, type DomainError } from '../domain/shared/DomainError';
 import type { TableCreateViewInput } from '../domain/table/Table';
 import { TableId } from '../domain/table/TableId';
+import { newViewSharePasswordSchema } from '../domain/table/views/ViewProperties';
 import { viewRecordFilterSchema } from '../domain/table/views/ViewQueryDefaults';
 import { viewSortItemSchema } from '../domain/table/views/ViewSort';
 import { ViewSourceFilter, viewSourceFilterSchema } from '../domain/table/views/ViewSourceFilter';
@@ -40,7 +41,7 @@ const createViewConfigSchema = z.object({
     .object({
       allowCopy: z.boolean().optional(),
       includeHiddenField: z.boolean().optional(),
-      password: z.string().min(3).optional(),
+      password: newViewSharePasswordSchema.optional(),
       includeRecords: z.boolean().optional(),
       submit: z.object({ requireLogin: z.boolean().optional() }).optional(),
       allowEdit: z.boolean().optional(),

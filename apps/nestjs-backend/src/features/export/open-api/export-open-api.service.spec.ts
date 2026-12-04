@@ -27,7 +27,7 @@ function deferred<T = void>() {
   return { promise, resolve, reject };
 }
 /** Only the data-query boundary is synthetic; field conversion, CSV and Node streams are real. */
-function fixture(useV2: boolean, totalRows: number, text = 'synthetic, "quoted"\r\n下一行🙂') {
+function fixture(totalRows: number, text = 'synthetic, "quoted"\r\n下一行🙂') {
   const getRecords = vi.fn(async (_id: string, query: { skip?: number; take?: number }) => {
     const skip = query.skip ?? 0;
     const take = Math.min(query.take ?? 1000, Math.max(0, totalRows - skip));
@@ -39,11 +39,9 @@ function fixture(useV2: boolean, totalRows: number, text = 'synthetic, "quoted"\
     };
   });
   const service = new ExportOpenApiService(
-    { getFieldsByQuery: async () => fields } as never,
-    { getRecords } as never,
     { tableMeta: { findUnique: async () => ({ name: 'Synthetic CSV' }) } } as never,
     { emitAtomic: vi.fn() } as never,
-    { get: (key: string) => key === 'useV2' && useV2 } as never,
+    { get: () => undefined } as never,
     { getRecords } as never,
     { getFields: async () => fields } as never
   );
@@ -78,11 +76,10 @@ function stalledConsumer() {
   };
 }
 
-// T8188 / Y3629: both query paths share the same CSV transport contract.
-describe.each([false, true])('CSV export stream (useV2=%s)', (useV2) => {
+describe('CSV export stream', () => {
   it('bounds page fetching while the consumer is stalled, then resumes without losing rows', async () => {
     // One page is much larger than the stream high-water mark, even on Node 22+.
-    const { service, getRecords } = fixture(useV2, 8000, 'x'.repeat(1024));
+    const { service, getRecords } = fixture(8000, 'x'.repeat(1024));
     const prepared = await service.prepareCsvExport(tableId);
     const consumer = stalledConsumer();
     const consumed = finished(consumer.sink);
@@ -114,7 +111,7 @@ describe.each([false, true])('CSV export stream (useV2=%s)', (useV2) => {
   });
 
   it('stops fetching and settles the producer when a stalled stream is destroyed', async () => {
-    const { service, getRecords } = fixture(useV2, 12000, 'x'.repeat(1024));
+    const { service, getRecords } = fixture(12000, 'x'.repeat(1024));
     const prepared = await service.prepareCsvExport(tableId);
     const consumer = stalledConsumer();
     prepared.stream.pipe(consumer.sink);
@@ -140,7 +137,7 @@ describe.each([false, true])('CSV export stream (useV2=%s)', (useV2) => {
   });
 
   it('does not fetch another page when disconnected during an in-flight query', async () => {
-    const { service, getRecords } = fixture(useV2, 5000);
+    const { service, getRecords } = fixture(5000);
     const enteredQuery = deferred();
     const releaseQuery = deferred();
     const originalQuery = getRecords.getMockImplementation()!;
@@ -167,7 +164,7 @@ describe.each([false, true])('CSV export stream (useV2=%s)', (useV2) => {
   });
 
   it('preserves BOM, header, escaping, Unicode, order and every row across page boundaries', async () => {
-    const { service, text } = fixture(useV2, 2507);
+    const { service, text } = fixture(2507);
     const prepared = await service.prepareCsvExport(tableId);
     const chunks: Buffer[] = [];
     const sink = new Writable({
@@ -202,7 +199,7 @@ describe.each([false, true])('CSV export stream (useV2=%s)', (useV2) => {
     // No DB/network delay to accidentally provide fairness on behalf of the producer.
     const exports = await Promise.all(
       Array.from({ length: 4 }, async () => {
-        const { service } = fixture(useV2, 12000, 'small');
+        const { service } = fixture(12000, 'small');
         return service.prepareCsvExport(tableId);
       })
     );

@@ -6,11 +6,11 @@ import {
 } from '@teable/v2-core';
 import { describe, expect, it, vi } from 'vitest';
 import { CustomHttpException } from '../../custom.exception';
+import { SymmetricFieldTargetSchemaCapabilityProvider } from '../field-reference-admission/symmetric-field-target-schema-capability.service';
 import {
   SYMMETRIC_FIELD_PERMISSION_FORBIDDEN,
   SymmetricFieldPermissionFieldOperationPlugin,
 } from './symmetric-field-permission.field-operation.plugin';
-import { SymmetricFieldTargetSchemaCapabilityProvider } from './symmetric-field-target-schema-capability.service';
 
 const SOURCE_TABLE_ID = `tbl${'s'.repeat(16)}`;
 const TARGET_TABLE_ID = `tbl${'t'.repeat(16)}`;

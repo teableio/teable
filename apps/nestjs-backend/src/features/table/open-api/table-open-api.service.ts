@@ -1,27 +1,16 @@
 import { Inject, NotFoundException, Injectable, Logger, Optional } from '@nestjs/common';
 import type {
-  FieldAction,
   IFieldRo,
   IFieldVo,
   ILinkFieldOptions,
   ILookupOptionsVo,
   IViewRo,
-  RecordAction,
-  IRole,
-  TableAction,
-  ViewAction,
-  BasePermission,
 } from '@teable/core';
 import {
-  ActionPrefix,
   FieldKeyType,
   FieldType,
   HttpErrorCode,
-  IdPrefix,
-  TemplateRolePermission,
-  actionPrefixMap,
   getRandomString,
-  getBasePermission,
   isLinkLookupOptions,
 } from '@teable/core';
 import { PrismaService, ProvisionState } from '@teable/db-main-prisma';
@@ -31,7 +20,6 @@ import type {
   IDuplicateTableRo,
   ITableDeleteReferencesVo,
   ITableFullVo,
-  ITablePermissionVo,
   ITableVo,
   IUpdateOrderRo,
 } from '@teable/openapi';
@@ -47,7 +35,6 @@ import { DatabaseRouter } from '../../../global/database-router.service';
 import { V1EngineService } from '../../../tracing/decorators/v1-engine';
 import type { IClsStore } from '../../../types/cls';
 import { baseDisplayName } from '../../../utils/base-name';
-import { getMaxLevelRole } from '../../../utils/get-max-level-role';
 import { updateOrder } from '../../../utils/update-order';
 import { AuditScope } from '../../audit/audit-scope';
 import { Audit } from '../../audit/audit.decorator';
@@ -69,8 +56,6 @@ import { TABLE_PERMANENT_DELETE_ACTION } from './table-audit.constants';
 import { TableMutationCacheInvalidator } from './table-mutation-cache-invalidator';
 
 @Injectable()
-// Untraced host: getPermission — Host role and permission resolution.
-// Untraced host: getPermissionByRole — Host role-to-permission mapping.
 @V1EngineService([
   'createTable',
   'duplicateTable',
@@ -936,89 +921,5 @@ export class TableOpenApiService {
       },
       shuffle: this.shuffle.bind(this),
     });
-  }
-
-  async getPermission(baseId: string, tableId: string): Promise<ITablePermissionVo> {
-    const baseShare = this.cls.get('baseShare');
-    if (this.cls.get('template') || this.cls.get('template.baseId') === baseId) {
-      return this.getPermissionByPermissionMap(
-        TemplateRolePermission as Record<BasePermission, boolean>
-      );
-    }
-    if (baseShare?.baseId === baseId) {
-      const clsPermissions = new Set(this.cls.get('permissions'));
-      // Build permission map from CLS permissions (already curated by permission service)
-      const permissionMap = { ...TemplateRolePermission } as Record<BasePermission, boolean>;
-      for (const perm of Object.keys(permissionMap) as BasePermission[]) {
-        if (clsPermissions.has(perm)) {
-          permissionMap[perm as BasePermission] = true;
-        }
-      }
-      return this.getPermissionByPermissionMap(permissionMap);
-    }
-    // A user can hold a role on the base (personally or through a department)
-    // and a higher one on the space at the same time. Request authorization
-    // (PermissionService.getPermissionByBaseId) grants the union of both, so
-    // the table permission map must derive from the highest role as well,
-    // otherwise the UI renders a department's viewer grant as read-only while
-    // the space owner is actually allowed to write.
-    const { spaceId } = await this.permissionService.getUpperIdByBaseId(baseId);
-    const baseRole = await this.permissionService.getRoleByBaseId(baseId);
-    const spaceRole = await this.permissionService.getRoleBySpaceId(spaceId);
-    const roles = [baseRole, spaceRole].filter((r): r is IRole => Boolean(r));
-    const role = roles.length ? getMaxLevelRole(roles.map((roleName) => ({ roleName }))) : null;
-    if (!role) {
-      throw new CustomHttpException(`Role not found`, HttpErrorCode.NOT_FOUND, {
-        localization: {
-          i18nKey: 'httpErrors.role.notFound',
-        },
-      });
-    }
-    return this.getPermissionByRole(tableId, role);
-  }
-
-  private async getPermissionByPermissionMap(permissionMap: Record<BasePermission, boolean>) {
-    const tablePermission = actionPrefixMap[ActionPrefix.Table].reduce(
-      (acc, action) => {
-        acc[action] = permissionMap[action];
-        return acc;
-      },
-      {} as Record<TableAction, boolean>
-    );
-    const viewPermission = actionPrefixMap[ActionPrefix.View].reduce(
-      (acc, action) => {
-        acc[action] = permissionMap[action];
-        return acc;
-      },
-      {} as Record<ViewAction, boolean>
-    );
-
-    const recordPermission = actionPrefixMap[ActionPrefix.Record].reduce(
-      (acc, action) => {
-        acc[action] = permissionMap[action];
-        return acc;
-      },
-      {} as Record<RecordAction, boolean>
-    );
-
-    const fieldPermission = actionPrefixMap[ActionPrefix.Field].reduce(
-      (acc, action) => {
-        acc[action] = permissionMap[action];
-        return acc;
-      },
-      {} as Record<FieldAction, boolean>
-    );
-
-    return {
-      table: tablePermission,
-      field: fieldPermission,
-      record: recordPermission,
-      view: viewPermission,
-    };
-  }
-
-  async getPermissionByRole(tableId: string, role: IRole) {
-    const permissionMap = getBasePermission(role);
-    return this.getPermissionByPermissionMap(permissionMap);
   }
 }

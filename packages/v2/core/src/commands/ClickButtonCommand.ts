@@ -17,6 +17,7 @@ const clickButtonInputSchema = z.object({
       viewId: z.string(),
       includeHiddenFields: z.boolean().default(false),
       includeRecords: z.boolean().default(false),
+      viewFilterEnforced: z.boolean().optional(),
     })
     .optional(),
 });
@@ -33,6 +34,7 @@ export class ClickButtonCommand {
           readonly viewId: ViewId;
           readonly includeHiddenFields: boolean;
           readonly includeRecords: boolean;
+          readonly viewFilterEnforced?: boolean;
         }
       | undefined
   ) {}
@@ -58,6 +60,7 @@ export class ClickButtonCommand {
             viewId: yield* ViewId.create(parsed.data.shareScope.viewId),
             includeHiddenFields: parsed.data.shareScope.includeHiddenFields,
             includeRecords: parsed.data.shareScope.includeRecords,
+            viewFilterEnforced: parsed.data.shareScope.viewFilterEnforced,
           }
         : undefined;
       return ok(new ClickButtonCommand(tableId, recordId, fieldId, shareScope));

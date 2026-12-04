@@ -5,9 +5,11 @@ import { buffer } from 'node:stream/consumers';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { FieldType } from '@teable/core';
 import type { IBaseJson } from '@teable/openapi';
+import { v2CoreTokens } from '@teable/v2-core';
 import archiver from 'archiver';
 import Knex from 'knex';
 import { ClsService } from 'nestjs-cls';
+import { ok } from 'neverthrow';
 import type { Mock } from 'vitest';
 import { vi } from 'vitest';
 
@@ -16,8 +18,12 @@ import type { INewAuditOperationInput } from '../../audit/audit-scope';
 import { RecordMutationPolicyService } from '../../record-mutation-policy/record-mutation-policy.service';
 
 import { BASE_IMPORT_DATA_COMPLETE, BASE_IMPORT_DATA_STATUS } from '../base-import-completion';
+import type { IBaseImportWarnings } from '../base-import-warnings';
 import { BaseImportCsvQueueProcessor } from './base-import-csv.processor';
 import { BaseImportJunctionCsvQueueProcessor } from './base-import-junction.processor';
+
+const importTableId = `tbl${'a'.repeat(16)}`;
+const ownerFieldId = `fld${'b'.repeat(16)}`;
 
 const createCsvZipStream = (entries: Record<string, string>) => {
   const archive = archiver('zip', { zlib: { level: 0 } });
@@ -617,6 +623,114 @@ describe('BaseImportCsvQueueProcessor', () => {
     expect(dataInsert).toBeDefined();
     expect(dataInsert).toContain('"fldText"');
     expect(dataInsert).not.toContain('fldGhost');
+
+    await dataKnex.destroy();
+  });
+
+  it('relaxes a required User field after releasing the write lease, then writes the chunk once', async () => {
+    const steps: string[] = [];
+    const executedSql: string[] = [];
+    const dataKnex = Knex({ client: 'pg' });
+    const dataPrisma = {
+      $queryRawUnsafe: vi
+        .fn()
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([{ name: '__id' }, { name: 'fldOwner' }]),
+      $executeRawUnsafe: vi.fn(async (sql: string) => {
+        executedSql.push(sql);
+        return 1;
+      }),
+    };
+    let notNull = true;
+    let leased = false;
+    // A field update takes the exclusive lease, so it can never be granted inside the shared one.
+    const execute = vi.fn(async () => {
+      expect(leased).toBe(false);
+      steps.push('relax');
+      notNull = false;
+      return ok(undefined);
+    });
+    const container = {
+      resolve: (token: unknown) =>
+        token === v2CoreTokens.commandBus
+          ? { execute }
+          : { listUsersByIdentityPairs: async () => ok([]) },
+    };
+    const processor = Object.create(BaseImportCsvQueueProcessor.prototype) as {
+      handleChunk: (
+        results: Record<string, unknown>[],
+        config: Record<string, unknown>,
+        excludeDbFieldNames: string[],
+        warnings: IBaseImportWarnings
+      ) => Promise<void>;
+    };
+    Object.assign(processor, {
+      recordMutationPolicy: new RecordMutationPolicyService(),
+      cls: { get: vi.fn() },
+      prismaService: {
+        tableMeta: {
+          findUniqueOrThrow: vi.fn(async () => ({
+            dbTableName: 'bse_data.tbl_imported',
+            fields: [{ id: ownerFieldId, dbFieldName: 'fldOwner', type: FieldType.User, notNull }],
+          })),
+        },
+        field: { findFirstOrThrow: vi.fn(async () => ({ type: FieldType.User, notNull })) },
+        txClient: () => ({ attachmentsTable: { createMany: vi.fn() } }),
+      },
+      dbProvider: {
+        getForeignKeysInfo: () => 'SELECT * FROM foreign_keys',
+        columnInfo: () => 'SELECT * FROM columns',
+      },
+      dataDbClientManager: {
+        dataPrismaForBase: vi.fn().mockResolvedValue(dataPrisma),
+        dataKnexForBase: vi.fn().mockResolvedValue(dataKnex),
+      },
+      v2ContainerService: { getContainerForBase: vi.fn().mockResolvedValue(container) },
+      v2ContextFactory: { createContext: vi.fn().mockResolvedValue({}) },
+      recordActorStorageService: {
+        withTableWrite: async (_id: string, callback: (table: object) => Promise<unknown>) => {
+          leased = true;
+          steps.push('lease');
+          try {
+            return await callback({ actorStorageVersion: 0 });
+          } finally {
+            leased = false;
+          }
+        },
+      },
+      eventEmitterService: { persistRecordCreateOperationAudit: vi.fn() },
+    });
+    const warnings = { skippedUserCells: 0, skippedLinkCells: 0, relaxedRequiredUserFields: 0 };
+
+    await processor.handleChunk(
+      [
+        {
+          __id: 'recImported',
+          fldOwner: JSON.stringify({ id: 'usrUnknown', title: 'Unknown', email: 'a@b.invalid' }),
+        },
+      ],
+      {
+        baseId: 'bseImport',
+        tableId: importTableId,
+        userId: 'usrImport',
+        fieldIdMap: {},
+        viewIdMap: {},
+        fkMap: {},
+        attachmentsFields: [],
+        notNullFieldMap: new Map(),
+        requiredUserFieldRelaxations: new Map(),
+      },
+      [],
+      warnings
+    );
+
+    expect(steps).toEqual(['lease', 'relax', 'lease']);
+    expect(executedSql.filter((sql) => sql.includes('insert into'))).toHaveLength(1);
+    expect(warnings).toEqual({
+      skippedUserCells: 1,
+      skippedLinkCells: 0,
+      relaxedRequiredUserFields: 1,
+    });
 
     await dataKnex.destroy();
   });

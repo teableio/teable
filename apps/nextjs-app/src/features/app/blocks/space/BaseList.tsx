@@ -293,7 +293,7 @@ export const BaseList = (props: IBaseListProps) => {
         />
         <CollapsibleContent>
           <AnchorContext.Provider value={{ baseId: base.id }}>
-            <BaseNodeProvider isRestrictedAuthority={base.restrictedAuthority}>
+            <BaseNodeProvider>
               <div className={cn('bg-muted', isManual ? 'px-8' : 'px-2')}>
                 <BaseNodeTree
                   mode="view"

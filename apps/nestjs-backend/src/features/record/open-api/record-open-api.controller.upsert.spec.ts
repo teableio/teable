@@ -31,8 +31,6 @@ const buildController = (options?: {
   const controller = new RecordOpenApiController(
     {} as never,
     {} as never,
-    {} as never,
-    {} as never,
     cls,
     v2Service as never,
     shareViewScopeService as never,

@@ -3,9 +3,8 @@ import { AuthModule } from '../auth/auth.module';
 import { PermissionModule } from '../auth/permission.module';
 import { BaseModule } from '../base/base.module';
 import { CanaryModule } from '../canary';
-import { FieldModule } from '../field/field.module';
+import { SharePasswordAttemptsService } from '../share/share-password-attempts.service';
 import { ShortLinkModule } from '../short-link/short-link.module';
-import { ViewModule } from '../view/view.module';
 import { BaseShareAuthService } from './base-share-auth.service';
 import { BaseShareOpenController } from './base-share-open.controller';
 import { BaseShareController } from './base-share.controller';
@@ -15,19 +14,12 @@ import { BaseShareAuthGuard } from './guard/base-share-auth.guard';
 import { BaseShareJwtStrategy } from './strategies/jwt.strategy';
 
 @Module({
-  imports: [
-    AuthModule,
-    PermissionModule,
-    BaseModule,
-    CanaryModule,
-    FieldModule,
-    ShortLinkModule,
-    ViewModule,
-  ],
+  imports: [AuthModule, PermissionModule, BaseModule, CanaryModule, ShortLinkModule],
   controllers: [BaseShareController, BaseShareOpenController],
   providers: [
     BaseShareService,
     BaseShareAuthService,
+    SharePasswordAttemptsService,
     BaseShareJwtStrategy,
     BaseShareAuthGuard,
     BaseShareAuthLocalGuard,

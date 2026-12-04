@@ -66,6 +66,7 @@ export const applyFieldSnapshotInputSchema = z.object({
   baseId: z.string(),
   tableId: z.string(),
   snapshot: fieldSnapshotSchema,
+  trashId: z.string().optional(),
   expectedSnapshot: fieldSnapshotSchema.optional(),
   relatedViewQueries: z.array(relatedViewQueryReplaySchema).optional(),
 });
@@ -98,7 +99,8 @@ export class ApplyFieldSnapshotCommand extends TableUpdateCommand {
     readonly tableId: TableId,
     readonly snapshot: z.output<typeof fieldSnapshotSchema>,
     readonly expectedSnapshot: z.output<typeof fieldSnapshotSchema> | undefined,
-    readonly relatedViewQueries: z.output<typeof relatedViewQueryReplaySchema>[] | undefined
+    readonly relatedViewQueries: z.output<typeof relatedViewQueryReplaySchema>[] | undefined,
+    readonly trashId: string | undefined
   ) {
     super(baseId, tableId);
   }
@@ -122,7 +124,8 @@ export class ApplyFieldSnapshotCommand extends TableUpdateCommand {
             tableId,
             parsed.data.snapshot,
             parsed.data.expectedSnapshot,
-            parsed.data.relatedViewQueries
+            parsed.data.relatedViewQueries,
+            parsed.data.trashId
           )
       )
     );

@@ -29,6 +29,7 @@ import {
   createField,
   createRecords,
   CREATE_RECORD,
+  CREATE_VIEW,
   createView,
   deleteBaseCollaborator,
   deleteField,
@@ -66,6 +67,8 @@ import {
   redo,
   enableShareView,
   undo,
+  UPDATE_RECORD,
+  UPDATE_RECORDS,
   updateRecord,
   updateRecordOrders,
   updateRecords,
@@ -89,11 +92,16 @@ import type { AxiosInstance } from 'axios';
 import { onTestFinished } from 'vitest';
 import { CacheService } from '../src/cache/cache.service';
 import { OperationName } from '../src/cache/types';
+import { CanaryService } from '../src/features/canary/canary.service';
 import { EventEmitterService } from '../src/event-emitter/event-emitter.service';
 import { Events } from '../src/event-emitter/events';
 import { X_TEABLE_V2_HEADER } from '../src/features/canary/interceptors/v2-indicator.interceptor';
 import { RecordService } from '../src/features/record/record.service';
-import { SymmetricFieldTargetSchemaCapabilityProvider } from '../src/features/record/symmetric-field-target-schema-capability.service';
+import { SymmetricFieldTargetSchemaCapabilityProvider } from '../src/features/field-reference-admission/symmetric-field-target-schema-capability.service';
+import {
+  buildLegacyRedoKey,
+  buildUndoRedoEnginePreferenceKey,
+} from '../src/features/undo-redo/open-api/undo-redo-engine-preference';
 import { X_TEABLE_UNDO_REDO_ENGINE_HEADER } from '../src/features/undo-redo/open-api/undo-redo.service';
 import { createNewUserAxios } from './utils/axios-instance/new-user';
 import { createEventPromise } from './utils/event-promise';
@@ -191,8 +199,7 @@ describe('Undo Redo (e2e)', () => {
         position: 'after',
       },
     });
-    const expectedUndoRedoEngine =
-      createRecordsRes.headers[X_TEABLE_V2_HEADER] === 'true' ? 'v2' : 'v1';
+    const expectedUndoRedoEngine = 'v2';
     const record1 = createRecordsRes.data.records[0];
 
     const allRecords = await getRecords(table.id, {
@@ -288,7 +295,7 @@ describe('Undo Redo (e2e)', () => {
     }
   );
 
-  it.skipIf(!canRunCanaryV2).each(['create', 'duplicate'] as const)(
+  it.skipIf(!canRunCanaryV2).each(['create', 'duplicate', 'update', 'bulk-update'] as const)(
     'a v2 %s invalidates only the writing window’s legacy redo',
     async (action) => {
       const tableId = table.id;
@@ -323,11 +330,29 @@ describe('Undo Redo (e2e)', () => {
               { records: [{ fields: {} }] },
               config(writer)
             )
-          : await axios.post(
-              urlBuilder(DUPLICATE_URL, { tableId, recordId }),
-              undefined,
-              config(writer)
-            );
+          : action === 'update'
+            ? await axios.patch(
+                urlBuilder(UPDATE_RECORD, { tableId, recordId }),
+                {
+                  fieldKeyType: FieldKeyType.Id,
+                  record: { fields: { [fieldId]: 'updated' } },
+                },
+                config(writer)
+              )
+            : action === 'bulk-update'
+              ? await axios.patch(
+                  urlBuilder(UPDATE_RECORDS, { tableId }),
+                  {
+                    fieldKeyType: FieldKeyType.Id,
+                    records: [{ id: recordId, fields: { [fieldId]: 'updated' } }],
+                  },
+                  config(writer)
+                )
+              : await axios.post(
+                  urlBuilder(DUPLICATE_URL, { tableId, recordId }),
+                  undefined,
+                  config(writer)
+                );
       expect(write.headers[X_TEABLE_V2_HEADER]).toBe('true');
       const redoUrl = urlBuilder(OPERATION_REDO, { tableId });
       expect((await axios.post<IUndoVo>(redoUrl, undefined, config(writer))).data.status).toBe(
@@ -341,6 +366,77 @@ describe('Undo Redo (e2e)', () => {
       ).toBe('legacy redo');
     }
   );
+
+  // A v1-routed legacy base still runs the v2 handlers, which capture their own
+  // undo entry. The controller-level v1 event must not add a second one, or the
+  // stale entry survives until the v2 stack empties and later undo calls fail.
+  it('records one undo entry per record and view created on a v1-routed base', async () => {
+    const route = vi
+      .spyOn(app.get(CanaryService), 'shouldUseV2ForBaseWithReason')
+      .mockResolvedValue({ useV2: false, reason: 'disabled' });
+    onTestFinished(() => route.mockRestore());
+
+    const tableId = table.id;
+    const viewId = table.views[0].id;
+    const window = 'win' + getRandomString(8);
+    const config = {
+      headers: { [windowIdHeader]: window, [X_CANARY_HEADER]: 'false' },
+    };
+
+    const created = await axios.post(
+      urlBuilder(CREATE_RECORD, { tableId }),
+      {
+        fieldKeyType: FieldKeyType.Id,
+        records: [{ fields: {} }],
+        order: { viewId, anchorId: table.records[0].id, position: 'after' },
+      },
+      config
+    );
+    expect(created.headers[X_TEABLE_V2_HEADER]).toBe('false');
+    const createdId: string = created.data.records[0].id;
+
+    const userId = globalThis.testConfig.userId;
+    const cache = app.get(CacheService);
+    const redoKey = buildLegacyRedoKey(userId, tableId, window);
+    const engineKey = buildUndoRedoEnginePreferenceKey(userId, tableId, window);
+    await cache.set(redoKey, [], 60);
+    await cache.set(engineKey, 'v1', 60);
+
+    const view = await axios.post(
+      urlBuilder(CREATE_VIEW, { tableId }),
+      { name: 'legacy undo view', type: ViewType.Grid },
+      config
+    );
+    expect(view.headers[X_TEABLE_V2_HEADER]).toBe('false');
+    const createdViewId: string = view.data.id;
+    // The new view branches history, so the window's legacy redo and engine
+    // preference must not outlive it.
+    expect(await cache.get(redoKey)).toBeUndefined();
+    expect(await cache.get(engineKey)).toBeUndefined();
+
+    const replay = async (route: typeof OPERATION_UNDO | typeof OPERATION_REDO) =>
+      (await axios.post<IUndoVo>(urlBuilder(route, { tableId }), undefined, config)).data.status;
+
+    expect(await replay(OPERATION_UNDO)).toBe('fulfilled');
+    expect((await getViewList(tableId)).data.some(({ id }) => id === createdViewId)).toBe(false);
+    expect(await replay(OPERATION_UNDO)).toBe('fulfilled');
+    expect(
+      (await getRecords(tableId, { viewId })).data.records.some(({ id }) => id === createdId)
+    ).toBe(false);
+    expect(
+      await app.get(CacheService).get(`operations:undo:${userId}:${tableId}:${window}`)
+    ).toBeUndefined();
+    // The stale v1 create entries used to fail both of these replays.
+    expect(await replay(OPERATION_UNDO)).toBe('empty');
+    expect(await replay(OPERATION_UNDO)).toBe('empty');
+
+    expect(await replay(OPERATION_REDO)).toBe('fulfilled');
+    expect(
+      (await getRecords(tableId, { viewId })).data.records.some(({ id }) => id === createdId)
+    ).toBe(true);
+    expect(await replay(OPERATION_REDO)).toBe('fulfilled');
+    expect((await getViewList(tableId)).data.some(({ id }) => id === createdViewId)).toBe(true);
+  });
 
   it.skipIf(!isForceV2)('should undo / redo a v2 Button click', async () => {
     const button = (
@@ -1477,14 +1573,12 @@ describe('Undo Redo (e2e)', () => {
   });
 
   it('should undo / redo create view', async () => {
-    const createResponse = await awaitWithEvent(() =>
-      createView(table.id, {
-        type: ViewType.Grid,
-        name: 'view1',
-      })
-    );
+    const createResponse = await createView(table.id, {
+      type: ViewType.Grid,
+      name: 'view1',
+    });
     const view = createResponse.data;
-    const expectedEngine = createResponse.headers[X_TEABLE_V2_HEADER] === 'true' ? 'v2' : 'v1';
+    const expectedEngine = 'v2';
 
     const undoRes = await undo(table.id);
     expect(undoRes.headers[X_TEABLE_UNDO_REDO_ENGINE_HEADER]).toBe(expectedEngine);
@@ -1568,16 +1662,14 @@ describe('Undo Redo (e2e)', () => {
 
   it('should undo / redo delete view', async () => {
     const view = (
-      await awaitWithEvent(() =>
-        createView(table.id, {
-          type: ViewType.Grid,
-          name: 'view1',
-        })
-      )
+      await createView(table.id, {
+        type: ViewType.Grid,
+        name: 'view1',
+      })
     ).data;
 
-    const deleteResponse = await awaitWithEvent(() => deleteView(table.id, view.id));
-    const expectedEngine = deleteResponse.headers[X_TEABLE_V2_HEADER] === 'true' ? 'v2' : 'v1';
+    await deleteView(table.id, view.id);
+    const expectedEngine = 'v2';
 
     const undoResponse = await undo(table.id);
     expect(undoResponse.headers[X_TEABLE_UNDO_REDO_ENGINE_HEADER]).toBe(expectedEngine);
@@ -2050,18 +2142,17 @@ describe('Undo Redo (e2e)', () => {
   it('should undo / redo update view order', async () => {
     const view = table.views[0];
     const view1 = (
-      await awaitWithEvent(() =>
-        createView(table.id, {
-          type: ViewType.Grid,
-          name: 'view1',
-        })
-      )
+      await createView(table.id, {
+        type: ViewType.Grid,
+        name: 'view1',
+      })
     ).data;
 
-    const updateResponse = await awaitWithEvent(() =>
-      updateViewOrder(table.id, view.id, { anchorId: view1.id, position: 'after' })
-    );
-    const expectedEngine = updateResponse.headers[X_TEABLE_V2_HEADER] === 'true' ? 'v2' : 'v1';
+    await updateViewOrder(table.id, view.id, {
+      anchorId: view1.id,
+      position: 'after',
+    });
+    const expectedEngine = 'v2';
 
     const undoResponse = await undo(table.id);
     expect(undoResponse.headers[X_TEABLE_UNDO_REDO_ENGINE_HEADER]).toBe(expectedEngine);

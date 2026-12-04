@@ -15,7 +15,7 @@ import type { ClsService } from 'nestjs-cls';
 import { CustomHttpException } from '../../custom.exception';
 import type { IClsStore } from '../../types/cls';
 import type { PermissionService } from '../auth/permission.service';
-import type { SymmetricFieldTargetSchemaCapabilityProvider } from './symmetric-field-target-schema-capability.service';
+import type { SymmetricFieldTargetSchemaCapabilityProvider } from '../field-reference-admission/symmetric-field-target-schema-capability.service';
 
 /**
  * A missing link title creates a row in a different authorization target from

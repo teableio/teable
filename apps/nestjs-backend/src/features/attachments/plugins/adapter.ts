@@ -52,6 +52,7 @@ export default abstract class StorageAdapter {
       case UploadType.WorkflowRunCold:
       case UploadType.AuditLogCold:
       case UploadType.UserDataExport:
+      case UploadType.Feedback:
         return storageConfig().privateBucket;
       case UploadType.Avatar:
       case UploadType.OAuth:
@@ -120,6 +121,8 @@ export default abstract class StorageAdapter {
         return 'user-data-export';
       case UploadType.Mcp:
         return 'mcp';
+      case UploadType.Feedback:
+        return 'feedback';
       default:
         throw new CustomHttpException('Invalid upload type', HttpErrorCode.VALIDATION_ERROR, {
           localization: {

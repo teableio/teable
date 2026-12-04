@@ -4,6 +4,12 @@ import { z } from 'zod';
 import { domainError, type DomainError } from '../../shared/DomainError';
 import { ValueObject } from '../../shared/ValueObject';
 
+/**
+ * A share password being set. The one a view already has may be shorter: `viewShareMetaSchema`
+ * keeps the minimum it was set under.
+ */
+export const newViewSharePasswordSchema = z.string().min(6);
+
 const viewShareMetaSchema = z
   .object({
     allowCopy: z.boolean().optional(),

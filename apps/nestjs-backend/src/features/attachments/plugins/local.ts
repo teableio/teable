@@ -140,7 +140,8 @@ export class LocalStorage implements StorageAdapter {
     };
   }
 
-  async validateToken(token: string, file: ILocalFileUpload) {
+  /** Returns the type to store: the signed one when JSON came as octet-stream. */
+  async validateToken(token: string, file: ILocalFileUpload): Promise<string> {
     const validateMeta = await this.cacheService.get(`attachment:local-signature:${token}`);
     if (!validateMeta) {
       throw new CustomHttpException('Invalid token', HttpErrorCode.VALIDATION_ERROR, {
@@ -182,6 +183,7 @@ export class LocalStorage implements StorageAdapter {
         }
       );
     }
+    return mimetype && isBodyParserFallback(mimetype, contentType) ? contentType : mimetype;
   }
 
   private fileSizeExceeded(maxFileSize: number): CustomHttpException {

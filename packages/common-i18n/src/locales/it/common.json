@@ -278,7 +278,7 @@
     "embedConfig": "Configurazione incorporamento",
     "embedPreview": "Anteprima incorporamento",
     "copyCode": "Copia codice",
-    "enterPassword": "Inserisci password",
+    "enterPassword": "Almeno 6 caratteri",
     "passwordTitle": "Imposta password",
     "copyLinkAndPassword": "Copia link e password",
     "linkAndPasswordText": "Link {{brand}}: {{url}} Password: {{password}}",
@@ -1810,6 +1810,20 @@
             "message": "Ciao {{name}},<br><br>Un'attività che hai avviato in Teable si è interrotta perché i tuoi crediti IA sono esauriti:<br><em>{{prompt}}</em><br><br>Aggiungi crediti o passa a un piano superiore, poi riprendi da dove si era fermata.",
             "messageWithoutPrompt": "Ciao {{name}},<br><br>Un'attività che hai avviato in Teable si è interrotta perché i tuoi crediti IA sono esauriti.<br><br>Aggiungi crediti o passa a un piano superiore, poi riprendi da dove si era fermata.",
             "buttonText": "Visualizza dettagli"
+          }
+        },
+        "aiModelMigration": {
+          "replaced": {
+            "title": "Un modello IA è stato sostituito in {{baseName}}",
+            "message": "Progetto \"{{baseName}}\": {{fromModel}} sta per essere ritirato, quindi ciò che lo usava ora usa {{toModel}}: {{names}}. Non devi fare nulla."
+          },
+          "disabled": {
+            "title": "L'IA è stata disattivata in {{baseName}}",
+            "message": "Progetto \"{{baseName}}\": {{fromModel}} è stato ritirato ed era usato da: {{names}}. Le automazioni e le routine tra questi sono ora disattivate, e i campi IA non si aggiornano più automaticamente. Scegli un altro modello per riattivarli."
+          },
+          "manual": {
+            "title": "Cambia il modello IA in {{baseName}}",
+            "message": "Progetto \"{{baseName}}\": {{fromModel}} sta per essere ritirato e questi elementi non sono stati modificati al posto tuo: {{names}}. Passali a {{toModel}} o a un altro modello, altrimenti smetteranno di funzionare quando il modello non sarà più disponibile."
           }
         }
       }

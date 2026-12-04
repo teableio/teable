@@ -70,15 +70,15 @@ import { CanaryService, type IV2Decision } from '../canary/canary.service';
 import { RecordCommentCleanupService } from '../comment/record-comment-cleanup.service';
 import type { IFieldInstance } from '../field/model/factory';
 import { createFieldInstanceByRaw } from '../field/model/factory';
-import { FieldOpenApiV2Service } from '../field/open-api/field-open-api-v2.service';
 import { FieldOpenApiService } from '../field/open-api/field-open-api.service';
 import { restoreFieldRecordValues } from '../field/restore-field-record-values';
 import { CROSS_BASE_LINK_FOREIGN_TABLE_READ_FORBIDDEN } from '../record/cross-base-link-access.service';
 import { RecordOpenApiV2Service } from '../record/open-api/record-open-api-v2.service';
-import { RecordOpenApiService } from '../record/open-api/record-open-api.service';
-import { RecordRestoreService } from '../record/open-api/record-restore.service';
-import type { IRestorableRecordSnapshot } from '../record/open-api/record-restore-native.service';
-import { RecordService } from '../record/record.service';
+import {
+  RecordRestoreNativeService,
+  toV2RestoreRecord,
+  type IRestorableRecordSnapshot,
+} from '../record/open-api/record-restore-native.service';
 import type { IColdRemovalRow } from '../record-removal-cold/part-codec';
 import type { IRemovalColdBoundary } from '../record-removal-cold/record-removal-cold-read.service';
 import {
@@ -91,6 +91,7 @@ import {
   isTombstonedAt,
   RecordRemovalTombstoneService,
 } from '../record-removal-cold/record-removal-tombstone.service';
+import { RecordStoragePresenceService } from '../record-storage/record-storage-presence.service';
 import {
   RESOURCE_DESCRIPTORS,
   ResourceLevel,
@@ -106,7 +107,6 @@ import { UserService } from '../user/user.service';
 import { V2ContainerService } from '../v2/v2-container.service';
 import { V2ExecutionContextFactory } from '../v2/v2-execution-context.factory';
 import { ViewOpenApiV2Service } from '../view/open-api/view-open-api-v2.service';
-import { ViewService } from '../view/view.service';
 import { recordTrashResetLockKey } from './record-trash-row';
 import type { IRecordsRestoreHook } from './records-restore.hook';
 import { RECORDS_RESTORE_HOOK } from './records-restore.hook';
@@ -336,12 +336,9 @@ export class TrashService {
     protected readonly permissionService: PermissionService,
     protected readonly spaceService: SpaceService,
     protected readonly fieldOpenApiService: FieldOpenApiService,
-    protected readonly fieldOpenApiV2Service: FieldOpenApiV2Service,
-    protected readonly recordOpenApiService: RecordOpenApiService,
     protected readonly recordOpenApiV2Service: RecordOpenApiV2Service,
-    protected readonly recordRestoreService: RecordRestoreService,
-    protected readonly recordService: RecordService,
-    protected readonly viewService: ViewService,
+    protected readonly recordRestoreService: RecordRestoreNativeService,
+    protected readonly recordStoragePresenceService: RecordStoragePresenceService,
     protected readonly v2ContainerService: V2ContainerService,
     protected readonly v2ExecutionContextFactory: V2ExecutionContextFactory,
     protected readonly canaryService: CanaryService,
@@ -2041,9 +2038,7 @@ export class TrashService {
     const snapshots = readyRows.map(
       ({ snapshot }) => JSON.parse(snapshot) as IRestorableRecordSnapshot
     );
-    const records = snapshots.map((snapshot) =>
-      this.recordRestoreService.toV2RestoreRecord(snapshot)
-    );
+    const records = snapshots.map(toV2RestoreRecord);
     const trustedCreatedActorsByRecordId = new Map(
       snapshots.map(
         (snapshot) =>
@@ -2390,22 +2385,57 @@ export class TrashService {
 
     const snapshot = JSON.parse(originSnapshot);
 
+    // A redo can recreate this row under the same id while this restore waits; restore
+    // only from the generation read above and consume only that generation.
+    const currentTrash = await lookupDataPrisma.tableTrash.findUnique({
+      where: { id: trashId },
+      select: { snapshot: true },
+    });
+    if (!currentTrash || currentTrash.snapshot !== originSnapshot) {
+      throw new CustomHttpException(
+        'The table trash entry changed while restoring',
+        HttpErrorCode.CONFLICT,
+        {
+          localization: {
+            i18nKey: 'httpErrors.baseNode.projectBusy',
+          },
+        }
+      );
+    }
+
     switch (resourceType) {
       case TableTrashType.View: {
-        await this.viewService.restoreView(tableId, snapshot[0]);
+        const [viewId] = snapshot as string[];
+        try {
+          await this.viewOpenApiV2Service.restoreView(tableId, viewId);
+        } catch (error) {
+          if (
+            error instanceof CustomHttpException &&
+            (error.data?.domainCode === 'view.not_found' ||
+              error.data?.domainCode === 'view.already_exists')
+          ) {
+            throw new CustomHttpException(
+              `View not found with id: ${viewId} and tableId: ${tableId}`,
+              HttpErrorCode.NOT_FOUND,
+              { localization: { i18nKey: 'httpErrors.view.notFound' } }
+            );
+          }
+          throw error;
+        }
         break;
       }
       case TableTrashType.Field: {
         const { fields, records } = snapshot as ICreateFieldsOperation['result'];
+        // Legacy snapshots can restore full view column metadata and dependent references.
+        // The v2 create contract cannot replay those together with field creation.
         await this.fieldOpenApiService.createFields(tableId, fields);
         if (records) {
-          const existingSnapshots = await this.recordService.getSnapshotBulk(
+          const existingIdSet = await this.recordStoragePresenceService.getExistingRecordIds(
             tableId,
-            records.map((r) => r.id)
+            records.map((record) => record.id)
           );
-          const existingIdSet = new Set(existingSnapshots.map((s) => s.data.id));
-          const filteredRecords = records.filter((r) => existingIdSet.has(r.id));
-          await restoreFieldRecordValues(tableId, filteredRecords, this.recordOpenApiService);
+          const filteredRecords = records.filter((record) => existingIdSet.has(record.id));
+          await restoreFieldRecordValues(tableId, filteredRecords, this.recordOpenApiV2Service);
         }
         break;
       }
@@ -2438,7 +2468,9 @@ export class TrashService {
           this.isReadyRecordTrashSnapshot(snapshot)
         );
         this.assertRecordTrashSnapshotsReady(trashId, recordIds, readyRows);
-        const records = readyRows.map(({ snapshot }) => JSON.parse(snapshot));
+        const records = readyRows.map(
+          ({ snapshot }) => JSON.parse(snapshot) as IRestorableRecordSnapshot
+        );
 
         await this.recordRestoreService.restoreRecordSnapshots(tableId, records);
         await this.trashDataPrismaTransactionForTable(tableId, async (prisma) => {
@@ -2467,8 +2499,8 @@ export class TrashService {
         );
     }
 
-    await dataPrisma.tableTrash.delete({
-      where: { id: trashId },
+    await dataPrisma.tableTrash.deleteMany({
+      where: { id: trashId, snapshot: originSnapshot },
     });
   }
 
