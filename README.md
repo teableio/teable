@@ -94,6 +94,10 @@ to end.
 Already running standalone Teable? The runtime plane installs next to it and
 your data stays in place: [migration guide](https://github.com/teableio/teable-deployment/blob/main/migration/2026-07-basic-to-full-featured.md).
 
+You can also deploy it on your own server with Appdonia:
+
+[![Deploy on Appdonia](https://appdonia.com/images/badges/deploy-on-appdonia.svg)](https://appdonia.com/self-host/teable)
+
 ## Development
 
 #### 1. Initialize
