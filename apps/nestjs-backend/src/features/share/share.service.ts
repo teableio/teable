@@ -31,7 +31,6 @@ import { convertViewVoAttachmentUrl } from '../../utils/convert-view-vo-attachme
 import { getPublicFullStorageUrl } from '../attachments/plugins/utils';
 import { FieldOpenApiV2Service } from '../field/open-api/field-open-api-v2.service';
 import { RecordOpenApiV2Service } from '../record/open-api/record-open-api-v2.service';
-import { RecordOpenApiService } from '../record/open-api/record-open-api.service';
 import { ViewOpenApiV2Service } from '../view/open-api/view-open-api-v2.service';
 import type { IShareViewInfo } from './share-auth.service';
 import { isLinkRecordSelectionQuery } from './share-link-query.util';
@@ -98,7 +97,6 @@ const withScopedShareSearch = <T extends { search?: IShareQueryFieldRefs['search
 export class ShareService {
   constructor(
     private readonly fieldOpenApiV2Service: FieldOpenApiV2Service,
-    private readonly recordOpenApiService: RecordOpenApiService,
     private readonly recordOpenApiV2Service: RecordOpenApiV2Service,
     private readonly shareSocketService: ShareSocketService,
     private readonly viewOpenApiV2Service: ViewOpenApiV2Service,
@@ -279,15 +277,11 @@ export class ShareService {
     const formSubmitRo = { viewId: view.id, fields, typecast };
     const includeHiddenField = Boolean(view.shareMeta?.includeHiddenField);
 
-    if (this.cls.get('useV2')) {
-      return this.recordOpenApiV2Service.formSubmit(
-        tableId,
-        formSubmitRo,
-        includeHiddenField ? { shareId: shareInfo.shareId } : undefined
-      );
-    }
-
-    return this.recordOpenApiService.formSubmit(tableId, formSubmitRo, { includeHiddenField });
+    return this.recordOpenApiV2Service.formSubmit(
+      tableId,
+      formSubmitRo,
+      includeHiddenField ? { shareId: shareInfo.shareId } : undefined
+    );
   }
 
   async copy(shareInfo: IShareViewInfo, shareViewCopyRo: IShareViewCopyQuery) {
@@ -412,19 +406,22 @@ export class ShareService {
   }
 
   async buttonClick(shareInfo: IShareViewInfo, recordId: string, fieldId: string) {
-    if (this.cls.get('useV2')) {
-      const viewId = shareInfo.view?.id;
-      if (!viewId) {
-        throw new CustomHttpException('Shared view not found', HttpErrorCode.NOT_FOUND);
-      }
-      return this.recordOpenApiV2Service.buttonClick(shareInfo.tableId, recordId, fieldId, {
-        viewId,
-        includeHiddenFields: Boolean(shareInfo.shareMeta?.includeHiddenField),
-        includeRecords: Boolean(shareInfo.shareMeta?.includeRecords),
-      });
+    const viewId = shareInfo.view?.id;
+    if (!viewId) {
+      throw new CustomHttpException('Shared view not found', HttpErrorCode.NOT_FOUND);
     }
-    await this.shareSocketService.validFieldSnapshotPermission(shareInfo, [fieldId]);
-    await this.shareSocketService.validRecordSnapshotPermission(shareInfo, [recordId]);
-    return this.recordOpenApiService.buttonClick(shareInfo.tableId, recordId, fieldId);
+    const legacyFilterEnforced = !this.cls.get('useV2');
+    if (legacyFilterEnforced) {
+      // Legacy routing keeps the field-aware snapshot checks; the v2 command's
+      // sanitizer can drop or narrow a legacy view condition.
+      await this.shareSocketService.validFieldSnapshotPermission(shareInfo, [fieldId]);
+      await this.shareSocketService.validRecordSnapshotPermission(shareInfo, [recordId]);
+    }
+    return this.recordOpenApiV2Service.buttonClick(shareInfo.tableId, recordId, fieldId, {
+      viewId,
+      includeHiddenFields: Boolean(shareInfo.shareMeta?.includeHiddenField),
+      includeRecords: Boolean(shareInfo.shareMeta?.includeRecords),
+      viewFilterEnforced: legacyFilterEnforced,
+    });
   }
 }

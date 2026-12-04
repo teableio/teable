@@ -95,6 +95,24 @@ describe('MemoryUndoRedoStore', () => {
     expect(list.map((entry) => redoRecordId(entry))).toEqual([redoRecordId(entry3)]);
   });
 
+  it('peeks the next undo and redo interaction without moving the cursor', async () => {
+    const store = new MemoryUndoRedoStore();
+    const scope = buildScope();
+    const entry1 = buildEntry(scope, `rec${'1'.repeat(16)}`);
+    const entry2 = buildEntry(scope, `rec${'2'.repeat(16)}`);
+
+    (await store.append(scope, entry1))._unsafeUnwrap();
+    (await store.append(scope, entry2))._unsafeUnwrap();
+
+    expect((await store.peek(scope, 'undo'))._unsafeUnwrap()?.createdAt).toBe(entry2.createdAt);
+    expect((await store.peek(scope, 'redo'))._unsafeUnwrap()).toBeNull();
+
+    (await store.undo(scope))._unsafeUnwrap();
+
+    expect((await store.peek(scope, 'undo'))._unsafeUnwrap()?.createdAt).toBe(entry1.createdAt);
+    expect((await store.peek(scope, 'redo'))._unsafeUnwrap()?.createdAt).toBe(entry2.createdAt);
+  });
+
   it('undos and redoes contiguous grouped entries as a single batch', async () => {
     const store = new MemoryUndoRedoStore();
     const scope = buildScope();

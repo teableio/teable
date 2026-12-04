@@ -3,7 +3,6 @@ import type { INestApplication } from '@nestjs/common';
 import type { ISelectFieldOptions } from '@teable/core';
 import { FieldType, Relationship, Role } from '@teable/core';
 import { axios, createBase, emailBaseInvitation, X_CANARY_HEADER } from '@teable/openapi';
-import { SelectionService } from '../src/features/selection/selection.service';
 import { createNewUserAxios } from './utils/axios-instance/new-user';
 import {
   createField,
@@ -50,22 +49,14 @@ describe('Selection temporaryPaste (native v2 HTTP)', () => {
     });
     tables.push(table.id);
     const before = await getRecords(table.id);
-    const service = app.get(SelectionService);
-    const legacy = service.temporaryPaste;
-    let response;
-    try {
-      Object.defineProperty(service, 'temporaryPaste', { configurable: true, value: undefined });
-      response = await preview(table.id, {
-        viewId: table.views[0].id,
-        ranges: [
-          [0, 0],
-          [0, 0],
-        ],
-        content: 'candidate\t42\tnew-choice',
-      });
-    } finally {
-      Object.defineProperty(service, 'temporaryPaste', { configurable: true, value: legacy });
-    }
+    const response = await preview(table.id, {
+      viewId: table.views[0].id,
+      ranges: [
+        [0, 0],
+        [0, 0],
+      ],
+      content: 'candidate\t42\tnew-choice',
+    });
     expect(response.status, JSON.stringify(response.data)).toBe(200);
     expect(response.headers['x-teable-v2']).toBe('true');
     expect(response.data).toEqual([

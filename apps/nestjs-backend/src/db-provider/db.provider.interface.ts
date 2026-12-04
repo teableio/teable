@@ -94,22 +94,6 @@ export interface IDbProvider {
     operationType?: DropColumnOperationType
   ): string[];
 
-  updateJsonColumn(
-    tableName: string,
-    columnName: string,
-    id: string,
-    key: string,
-    value: string
-  ): string;
-
-  updateJsonArrayColumn(
-    tableName: string,
-    columnName: string,
-    id: string,
-    key: string,
-    value: string
-  ): string;
-
   // sql response format: { name: string }[], name for columnName.
   columnInfo(tableName: string): string;
 
@@ -154,8 +138,6 @@ export interface IDbProvider {
     tableName: string,
     withData?: boolean
   ): string;
-
-  alterAutoNumber(tableName: string): string[];
 
   batchInsertSql(tableName: string, insertData: ReadonlyArray<unknown>): string;
 

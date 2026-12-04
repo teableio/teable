@@ -6,13 +6,11 @@ const backendRoot = join(__dirname, '../..');
 
 const tableScopedDataPlaneFiles = [
   'src/event-emitter/listeners/record-history.listener.ts',
-  'src/features/aggregation/aggregation.service.ts',
   'src/features/base/base-duplicate-v2.service.ts',
   'src/features/base/base-import-computed.service.ts',
   'src/features/base/base-import-v2.service.ts',
   'src/features/base/base-query/base-query.service.ts',
   'src/features/base/base.service.ts',
-  'src/features/base/base-export.service.ts',
   'src/features/base-sql-executor/base-sql-executor.service.ts',
   'src/features/calculation/batch.service.ts',
   'src/features/calculation/field-calculation.service.ts',
@@ -24,7 +22,6 @@ const tableScopedDataPlaneFiles = [
   'src/features/field/field-duplicate/field-duplicate.service.ts',
   'src/features/field/field.service.ts',
   'src/features/field/open-api/field-open-api.service.ts',
-  'src/features/graph/graph.service.ts',
   'src/features/integrity/foreign-key.service.ts',
   'src/features/integrity/link-field.service.ts',
   'src/features/integrity/link-integrity.service.ts',

@@ -1,9 +1,19 @@
-import { ActorId, BaseId, FieldName, Table, TableId, TableName, ok } from '@teable/v2-core';
+import {
+  ActorId,
+  BaseId,
+  FieldName,
+  Table,
+  TableId,
+  TableName,
+  domainError,
+  err,
+  ok,
+} from '@teable/v2-core';
 import type { IExecutionContext, ITableRepository } from '@teable/v2-core';
 import { describe, expect, it, vi } from 'vitest';
 
-import { ComputedFieldCascadeAfterSchemaUpdate } from '../ComputedFieldCascadeAfterSchemaUpdate';
 import type { ComputedFieldBackfillService } from '../ComputedFieldBackfillService';
+import { ComputedFieldCascadeAfterSchemaUpdate } from '../ComputedFieldCascadeAfterSchemaUpdate';
 import type { ComputedUpdatePlan, ComputedUpdatePlanner } from '../ComputedUpdatePlanner';
 
 const createTable = () => {
@@ -212,6 +222,88 @@ describe('ComputedFieldCascadeAfterSchemaUpdate', () => {
       expect.objectContaining({
         fields: [table.getFields()[0]],
       })
+    );
+  });
+
+  describe('with stages that wait for the outbox', () => {
+    const createCascade = (
+      table: Table,
+      backfillMany: ComputedFieldBackfillService['backfillMany']
+    ) => {
+      const plan: ComputedUpdatePlan = {
+        baseId: table.baseId(),
+        seedTableId: table.id(),
+        seedRecordIds: [],
+        extraSeedRecords: [],
+        steps: table
+          .getFields()
+          .map((field, level) => ({ tableId: table.id(), level, fieldIds: [field.id()] })),
+        edges: [],
+        estimatedComplexity: 2,
+        changeType: 'update',
+        sameTableBatches: [],
+      };
+      const enqueueStages = vi.fn<ComputedFieldBackfillService['enqueueStages']>(async () =>
+        ok(undefined)
+      );
+      const service = new ComputedFieldCascadeAfterSchemaUpdate(
+        { plan: vi.fn(async () => ok(plan)) } as unknown as ComputedUpdatePlanner,
+        { backfillMany, enqueueStages } as unknown as ComputedFieldBackfillService,
+        { findOne: vi.fn() } as unknown as ITableRepository
+      );
+      const changedFieldId = table.getFields()[0]!.id();
+      return {
+        enqueueStages,
+        cascade: (transaction?: IExecutionContext['transaction']) =>
+          service.cascade(
+            { actorId: ActorId.create('usr_test')._unsafeUnwrap(), transaction },
+            { table, selfBackfillFieldIds: [changedFieldId], valueChangedFieldIds: [] }
+          ),
+      };
+    };
+
+    it('enqueues them once, after the last backfill', async () => {
+      const table = createTable();
+      const backfillMany = vi.fn<ComputedFieldBackfillService['backfillMany']>(
+        async (_context, { table, fields, queue }) => {
+          queue!.add({ table, fields });
+          return ok({ fields });
+        }
+      );
+      const { cascade, enqueueStages } = createCascade(table, backfillMany);
+
+      expect((await cascade()).isOk()).toBe(true);
+
+      expect(backfillMany).toHaveBeenCalledTimes(2);
+      expect(enqueueStages).toHaveBeenCalledTimes(1);
+      expect(enqueueStages.mock.calls[0]![1].chains).toEqual([
+        table.getFields().map((field) => ({ table, fields: [field] })),
+      ]);
+      expect(enqueueStages.mock.invocationCallOrder[0]).toBeGreaterThan(
+        backfillMany.mock.invocationCallOrder[1]!
+      );
+    });
+
+    it.each([
+      { transaction: undefined, enqueued: 1 },
+      { transaction: { kind: 'unitOfWorkTransaction' } as const, enqueued: 0 },
+    ])(
+      'returns the error of a later stage and enqueues $enqueued chain(s) with transaction $transaction',
+      async ({ transaction, enqueued }) => {
+        const failure = domainError.infrastructure({ message: 'column is missing' });
+        const backfillMany = vi
+          .fn<ComputedFieldBackfillService['backfillMany']>()
+          .mockImplementationOnce(async (_context, { table, fields, queue }) => {
+            queue!.add({ table, fields });
+            return ok({ fields });
+          })
+          .mockResolvedValueOnce(err(failure));
+        const { cascade, enqueueStages } = createCascade(createTable(), backfillMany);
+
+        expect((await cascade(transaction))._unsafeUnwrapErr()).toBe(failure);
+
+        expect(enqueueStages).toHaveBeenCalledTimes(enqueued);
+      }
     );
   });
 });

@@ -1,4 +1,4 @@
-import { HttpException, HttpStatus, Injectable, Optional } from '@nestjs/common';
+import { HttpException, HttpStatus, Injectable, Logger, Optional } from '@nestjs/common';
 import type {
   IColumnMetaRo,
   IFilterRo,
@@ -89,9 +89,17 @@ import {
   v2CoreTokens,
 } from '@teable/v2-core';
 
+import { ClsService } from 'nestjs-cls';
+import { CacheService } from '../../../cache/cache.service';
+import type { ICacheStore } from '../../../cache/types';
+import type { IClsStore } from '../../../types/cls';
 import { convertViewVoAttachmentUrl } from '../../../utils/convert-view-vo-attachment-url';
 import { CrossBaseLinkAccessService } from '../../record/cross-base-link-access.service';
 import { SpaceDataDbMigrationGuardService } from '../../space/space-data-db-migration-guard.service';
+import {
+  buildLegacyRedoKey,
+  buildUndoRedoEnginePreferenceKey,
+} from '../../undo-redo/open-api/undo-redo-engine-preference';
 import { V2ContainerService } from '../../v2/v2-container.service';
 import { V2ExecutionContextFactory } from '../../v2/v2-execution-context.factory';
 import { throwV2Error } from '../../v2/v2-http-error';
@@ -100,13 +108,32 @@ const internalServerError = 'Internal server error';
 
 @Injectable()
 export class ViewOpenApiV2Service {
+  private readonly logger = new Logger(ViewOpenApiV2Service.name);
+
   constructor(
     private readonly v2ContainerService: V2ContainerService,
     private readonly v2ContextFactory: V2ExecutionContextFactory,
     private readonly crossBaseLinkAccess: CrossBaseLinkAccessService,
+    private readonly cls: ClsService<IClsStore>,
+    private readonly cacheService: CacheService<ICacheStore>,
     @Optional()
     private readonly spaceDataDbMigrationGuard?: SpaceDataDbMigrationGuardService
   ) {}
+
+  // A create branches history even when the window last replayed v1 history.
+  // Record create and duplicate already discard both keys; the removed v1 view
+  // listener used to discard the legacy redo stack for view creation.
+  private async clearUndoRedoBranch(tableId: string): Promise<void> {
+    const userId = this.cls.get('user.id');
+    const windowId = this.cls.get('windowId');
+    if (!userId || !windowId) {
+      return;
+    }
+    await Promise.all([
+      this.cacheService.del(buildUndoRedoEnginePreferenceKey(userId, tableId, windowId)),
+      this.cacheService.del(buildLegacyRedoKey(userId, tableId, windowId)),
+    ]);
+  }
 
   /**
    * The filter-link queries read titles from every table the filter's link fields
@@ -167,6 +194,17 @@ export class ViewOpenApiV2Service {
       );
     }
 
+    // History cleanup must not turn a committed create into an HTTP failure:
+    // a retry would create a second view. A stale redo branch is recoverable.
+    try {
+      await this.clearUndoRedoBranch(tableId);
+    } catch (error) {
+      this.logger.error(
+        `undo/redo branch cleanup failed after creating a view on ${tableId}: ${
+          error instanceof Error ? error.message : String(error)
+        }`
+      );
+    }
     return this.getView(tableId, result.value.viewId.toString());
   }
 
@@ -826,9 +864,8 @@ export class ViewOpenApiV2Service {
 
   async getSnapshotBulk(
     tableId: string,
-    ids: ReadonlyArray<string> | string | undefined
+    viewIds: ReadonlyArray<string>
   ): Promise<ISnapshotBase<IViewVo>[]> {
-    const viewIds = Array.isArray(ids) ? [...ids] : typeof ids === 'string' ? [ids] : [];
     const container = await this.v2ContainerService.getContainerForTable(tableId);
     const queryBus = container.resolve<IQueryBus>(v2CoreTokens.queryBus);
     const context = await this.v2ContextFactory.createContext(container);

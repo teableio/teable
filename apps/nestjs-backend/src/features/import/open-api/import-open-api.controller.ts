@@ -80,11 +80,7 @@ export class ImportController {
     @Param('baseId') baseId: string,
     @Body(new ZodValidationPipe(importOptionRoSchema)) importRo: IImportOptionRo
   ): Promise<ITableFullVo[]> {
-    if (this.cls.get('useV2')) {
-      return await this.importOpenApiV2Service.createTableFromImport(baseId, importRo);
-    }
-
-    return await this.importOpenService.createTableFromImport(baseId, importRo);
+    return await this.importOpenApiV2Service.createTableFromImport(baseId, importRo);
   }
 
   @Post(':baseId/stream')
@@ -96,9 +92,7 @@ export class ImportController {
     @Body(new ZodValidationPipe(importOptionRoSchema)) importRo: IImportOptionRo,
     @Res() response: Response
   ): Promise<void> {
-    const stream = this.cls.get('useV2')
-      ? this.importOpenApiV2Service.createTableFromImportStream(baseId, importRo)
-      : this.createLegacyImportTableStream(baseId, importRo);
+    const stream = this.importOpenApiV2Service.createTableFromImportStream(baseId, importRo);
 
     await this.streamImportResponse(response, stream, (message) =>
       this.createImportStreamErrorEvent(message)
@@ -114,13 +108,7 @@ export class ImportController {
     @Body(new ZodValidationPipe(inplaceImportOptionRoSchema))
     inplaceImportRo: IInplaceImportOptionRo
   ): Promise<void> {
-    // Use V2 logic when canary config enables it for this space + feature
-    if (this.cls.get('useV2')) {
-      await this.importOpenApiV2Service.importRecords(baseId, tableId, inplaceImportRo);
-      return;
-    }
-
-    return await this.importOpenService.inplaceImportTable(baseId, tableId, inplaceImportRo);
+    await this.importOpenApiV2Service.importRecords(baseId, tableId, inplaceImportRo);
   }
 
   @UseV2Feature('importRecords')
@@ -133,9 +121,7 @@ export class ImportController {
     inplaceImportRo: IInplaceImportOptionRo,
     @Res() response: Response
   ): Promise<void> {
-    const stream = this.cls.get('useV2')
-      ? this.importOpenApiV2Service.importRecordsStream(baseId, tableId, inplaceImportRo)
-      : this.createLegacyInplaceImportStream(baseId, tableId, inplaceImportRo);
+    const stream = this.importOpenApiV2Service.importRecordsStream(baseId, tableId, inplaceImportRo);
 
     await this.streamImportResponse(response, stream, (message) =>
       this.createImportStreamErrorEvent(message)
@@ -221,61 +207,6 @@ export class ImportController {
       clearInterval(heartbeat);
       response.end();
     }
-  }
-
-  protected async *createLegacyImportTableStream(
-    baseId: string,
-    importRo: IImportOptionRo,
-    maxRowCount?: number
-  ): AsyncIterable<IImportStreamEvent> {
-    yield this.createImportStreamProgressEvent();
-    const tables = await this.importOpenService.createTableFromImport(
-      baseId,
-      importRo,
-      maxRowCount
-    );
-    yield {
-      id: 'done',
-      totalCount: 0,
-      processedCount: 0,
-      importedCount: 0,
-      data: {
-        tables,
-        tableId: tables[0]?.id,
-      },
-    };
-  }
-
-  protected async *createLegacyInplaceImportStream(
-    baseId: string,
-    tableId: string,
-    inplaceImportRo: IInplaceImportOptionRo
-  ): AsyncIterable<IImportStreamEvent> {
-    yield this.createImportStreamProgressEvent();
-    await this.importOpenService.inplaceImportTable(baseId, tableId, inplaceImportRo);
-    yield {
-      id: 'done',
-      totalCount: 0,
-      processedCount: 0,
-      importedCount: 0,
-      data: { tableId },
-    };
-  }
-
-  protected createImportStreamProgressEvent(): IImportStreamEvent {
-    return {
-      id: 'progress',
-      phase: 'preparing',
-      sheetIndex: 0,
-      sheetCount: 1,
-      batchIndex: -1,
-      totalCount: 0,
-      processedCount: 0,
-      importedCount: 0,
-      sheetTotalCount: 0,
-      sheetProcessedCount: 0,
-      batchProcessedCount: 0,
-    };
   }
 
   protected createImportStreamErrorEvent(message: string): IImportStreamEvent {

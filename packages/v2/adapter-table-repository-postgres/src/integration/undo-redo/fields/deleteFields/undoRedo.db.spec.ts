@@ -90,9 +90,11 @@ describe('undo-redo/deleteFields (db)', () => {
       .at(-1);
 
     expect(entry?.undoCommand.type).toBe('Batch');
-    expect(entry?.redoCommand.type).toBe('Batch');
+    expect(entry?.redoCommand.type).toBe('DeleteFields');
     expect(entry?.undoCommand.type === 'Batch' ? entry.undoCommand.payload : []).toHaveLength(2);
-    expect(entry?.redoCommand.type === 'Batch' ? entry.redoCommand.payload : []).toHaveLength(2);
+    expect(
+      entry?.redoCommand.type === 'DeleteFields' ? [...entry.redoCommand.payload.fieldIds] : []
+    ).toEqual([amountField.id().toString(), formulaFieldId]);
 
     const deletedTable = await loadTable(harness, table);
     expect(listFieldIdsByViewOrder(deletedTable, viewId)).toEqual([titleField.id().toString()]);
@@ -120,11 +122,7 @@ describe('undo-redo/deleteFields (db)', () => {
     expect(undoneRow?.[amountDbName]).toBe(666);
 
     await harness.redo(table.id().toString());
-    expect(harness.probe.names()).toEqual([
-      'RedoCommand',
-      'DeleteFieldCommand',
-      'DeleteFieldCommand',
-    ]);
+    expect(harness.probe.names()).toEqual(['RedoCommand', 'DeleteFieldsCommand']);
 
     const redoneTable = await loadTable(harness, table);
     expect(listFieldIdsByViewOrder(redoneTable, viewId)).toEqual([titleField.id().toString()]);

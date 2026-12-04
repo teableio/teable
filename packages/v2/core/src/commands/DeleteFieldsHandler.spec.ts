@@ -105,14 +105,15 @@ const snapshotFieldIds = (commands: ReadonlyArray<UndoRedoCommandData>): string[
     return command.payload.snapshot.field.id;
   });
 
-const deleteFieldIds = (commands: ReadonlyArray<UndoRedoCommandData>): string[] =>
-  commands.map((command) => {
-    expect(command.type).toBe('DeleteField');
-    if (command.type !== 'DeleteField') {
-      throw new Error('Expected DeleteField command');
-    }
-    return command.payload.fieldId;
-  });
+const deleteFieldsLeafIds = (commands: ReadonlyArray<UndoRedoCommandData>): string[] => {
+  const [leaf] = commands;
+  if (leaf?.type !== 'DeleteFields') {
+    throw new Error(
+      `Expected one DeleteFields command, got ${commands.map((command) => command.type).join(', ')}`
+    );
+  }
+  return [...leaf.payload.fieldIds];
+};
 
 const buildTable = (baseId: BaseId, tableId: TableId, fieldIds: readonly FieldId[]) => {
   const builder = Table.builder()
@@ -629,8 +630,11 @@ describe('DeleteFieldsHandler', () => {
     ]);
 
     const redoLeaves = flattenUndoRedoCommands(entry!.entry.redoCommand);
-    expect(redoLeaves.map((leaf) => leaf.type)).toEqual(['DeleteField', 'DeleteField']);
-    expect(deleteFieldIds(redoLeaves)).toEqual([targetFieldA.toString(), targetFieldB.toString()]);
+    expect(redoLeaves.map((leaf) => leaf.type)).toEqual(['DeleteFields']);
+    expect(deleteFieldsLeafIds(redoLeaves)).toEqual([
+      targetFieldA.toString(),
+      targetFieldB.toString(),
+    ]);
   });
 
   it('accumulates cleanup for multiple self-link symmetric deletions on one table', async () => {
@@ -788,7 +792,9 @@ describe('DeleteFieldsHandler', () => {
       expect(undoFieldIds.filter((fieldId) => fieldId === targetField.toString())).toHaveLength(1);
     }
     expect(
-      deleteFieldIds(flattenUndoRedoCommands(harness.undoRedoService.entries[0]!.entry.redoCommand))
+      deleteFieldsLeafIds(
+        flattenUndoRedoCommands(harness.undoRedoService.entries[0]!.entry.redoCommand)
+      )
     ).toEqual(bothHalves.map((fieldId) => fieldId.toString()));
   });
 

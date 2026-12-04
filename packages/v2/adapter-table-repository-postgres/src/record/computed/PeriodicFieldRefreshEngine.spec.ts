@@ -17,6 +17,7 @@ import {
   type ILogger,
   type ITableRepository,
   type IUnitOfWork,
+  type TableActionTriggerRequested,
 } from '@teable/v2-core';
 import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
 import {
@@ -44,8 +45,13 @@ const TABLE_1_ID = `tbl${'c'.repeat(16)}`;
 const FIELD_0_ID = `fld${'d'.repeat(16)}`;
 const FIELD_1_ID = `fld${'e'.repeat(16)}`;
 
-const makeTable = (tableIdStr: string, fieldIdStr: string, dbTable: string) => {
-  const baseId = BaseId.create(BASE_ID)._unsafeUnwrap();
+const makeTable = (
+  tableIdStr: string,
+  fieldIdStr: string,
+  dbTable: string,
+  baseIdStr = BASE_ID
+) => {
+  const baseId = BaseId.create(baseIdStr)._unsafeUnwrap();
   const tableId = TableId.create(tableIdStr)._unsafeUnwrap();
   const fieldId = FieldId.create(fieldIdStr)._unsafeUnwrap();
   const field = { id: () => fieldId } as unknown as Field;
@@ -103,19 +109,25 @@ const createFakeDb = (rowCount: number): Kysely<V1TeableDatabase> => {
 
 describe('PeriodicFieldRefreshEngine', () => {
   it('executes sync backfill in dependency order when estimated rows <= threshold and publishes setField trigger only', async () => {
+    const otherBaseId = `bse${'z'.repeat(16)}`;
     const t0 = makeTable(TABLE_0_ID, FIELD_0_ID, 'tbl_0');
-    const t1 = makeTable(TABLE_1_ID, FIELD_1_ID, 'tbl_1');
+    const t1 = makeTable(TABLE_1_ID, FIELD_1_ID, 'tbl_1', otherBaseId);
     const baseId = BaseId.create(BASE_ID)._unsafeUnwrap();
 
-    const executedStages: Array<{ tableId: string; fieldIds: string[] }> = [];
+    const executedStages: Array<{ tableId: string; fieldIds: string[]; cursor?: string }> = [];
     const backfillService = {
-      executeSyncMany: vi.fn(
-        async (_ctx, input: { table: Table; fields: ReadonlyArray<Field> }) => {
+      executeSyncMany: vi.fn<ComputedFieldBackfillService['executeSyncMany']>(
+        async (_ctx, { table, fields, recordBatch }) => {
+          const cursor = recordBatch!.cursor;
+          expect(recordBatch!.size).toBe(500);
           executedStages.push({
-            tableId: input.table.id().toString(),
-            fieldIds: input.fields.map((f) => f.id().toString()),
+            tableId: table.id().toString(),
+            fieldIds: fields.map((f) => f.id().toString()),
+            cursor,
           });
-          return ok({ fields: input.fields });
+          // The first table has grown since its rows were counted.
+          const hasMore = table === t0.table && !cursor;
+          return ok({ fields, batch: { recordCount: 1, lastRecordId: 'rec_last', hasMore } });
         }
       ),
     } as unknown as ComputedFieldBackfillService;
@@ -177,8 +189,9 @@ describe('PeriodicFieldRefreshEngine', () => {
       updatedTableIds: [TABLE_0_ID, TABLE_1_ID],
     });
     expect(executedStages).toEqual([
-      { tableId: TABLE_0_ID, fieldIds: [FIELD_0_ID] },
-      { tableId: TABLE_1_ID, fieldIds: [FIELD_1_ID] },
+      { tableId: TABLE_0_ID, fieldIds: [FIELD_0_ID], cursor: undefined },
+      { tableId: TABLE_0_ID, fieldIds: [FIELD_0_ID], cursor: 'rec_last' },
+      { tableId: TABLE_1_ID, fieldIds: [FIELD_1_ID], cursor: undefined },
     ]);
     expect(outbox.enqueueFieldBackfill).not.toHaveBeenCalled();
     expect(published).toHaveLength(2);
@@ -186,6 +199,9 @@ describe('PeriodicFieldRefreshEngine', () => {
       expect(ev.name.toString()).toBe('TableActionTriggerRequested');
       expect(ev.actionKey).toBe('setField');
     }
+    expect(
+      (published as TableActionTriggerRequested[]).map((event) => event.baseId.toString())
+    ).toEqual([BASE_ID, otherBaseId]);
   });
 
   it('enqueues Stage 0 with downstream stageChain when estimated rows exceed threshold', async () => {

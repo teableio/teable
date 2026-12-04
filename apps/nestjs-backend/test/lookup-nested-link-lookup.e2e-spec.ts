@@ -26,10 +26,6 @@ describe('Lookup on lookup-to-link chain (e2e)', () => {
   });
 
   describe('lookup targeting a lookup link field', () => {
-    beforeAll(() => {
-      process.env.DEBUG_LOOKUP_SQL = '1';
-    });
-
     let productTable: ITableFullVo;
     let packageTable: ITableFullVo;
     let tieringTable: ITableFullVo;
@@ -206,9 +202,6 @@ describe('Lookup on lookup-to-link chain (e2e)', () => {
       const lookupValue = billingRecord.fields[billingProductLookup.id] as
         | { id: string; title?: string }
         | Array<{ id: string; title?: string }>;
-
-      // eslint-disable-next-line no-console
-      console.log('billing fields snapshot', billingRecord.fields);
 
       expect(lookupValue).toBeDefined();
 

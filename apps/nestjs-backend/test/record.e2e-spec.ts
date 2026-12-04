@@ -21,11 +21,11 @@ import {
   type ITableFullVo,
 } from '@teable/openapi';
 import { vi } from 'vitest';
-import { CanaryService } from '../src/features/canary/canary.service';
 import {
   X_TEABLE_V2_FEATURE_HEADER,
   X_TEABLE_V2_HEADER,
 } from '../src/features/canary/interceptors/v2-indicator.interceptor';
+import { RecordOpenApiV2Service } from '../src/features/record/open-api/record-open-api-v2.service';
 import { RecordOpenApiService } from '../src/features/record/open-api/record-open-api.service';
 import {
   convertField,
@@ -71,7 +71,7 @@ describe('OpenAPI RecordController (e2e)', () => {
     });
 
     it.skipIf(globalThis.testConfig.driver !== DriverClient.Pg).each(['40P01', '40001'])(
-      'retries a v1 PATCH after COMMIT fails once with SQLSTATE %s',
+      'retries a PATCH after COMMIT fails once with SQLSTATE %s',
       async (code) => {
         const prisma = app.get(PrismaService);
         const field = table.fields[0];
@@ -85,12 +85,9 @@ describe('OpenAPI RecordController (e2e)', () => {
         const sequence = `"${schema}"."commit_retry_${suffix}"`;
         const triggerFunction = `"${schema}"."reject_commit_${suffix}"`;
         const trigger = `reject_commit_${suffix}`;
-        // FORCE_V2_ALL overrides canary headers in CI. Pin only routing here;
-        // the legacy controller, service, transaction and PostgreSQL stay real.
-        const route = vi
-          .spyOn(app.get(CanaryService), 'shouldUseV2ForBaseWithReason')
-          .mockResolvedValue({ useV2: false, reason: 'disabled' });
-        const legacyUpdate = vi.spyOn(app.get(RecordOpenApiService), 'updateRecord');
+        // The controller always runs the v2 handler now; the service, transaction
+        // and PostgreSQL stay real, and the deferred trigger fails the first COMMIT.
+        const v2Update = vi.spyOn(app.get(RecordOpenApiV2Service), 'updateRecord');
 
         try {
           await prisma.$executeRawUnsafe(`CREATE SEQUENCE ${sequence}`);
@@ -116,7 +113,7 @@ describe('OpenAPI RecordController (e2e)', () => {
           `);
 
           const result = await updateRecordByApi(table.id, recordId, field.id, 'committed retry');
-          expect(legacyUpdate).toHaveBeenCalled();
+          expect(v2Update).toHaveBeenCalled();
           expect(result.fields[field.id]).toBe('committed retry');
           expect((await getRecord(table.id, recordId)).fields[field.id]).toBe('committed retry');
           expect(
@@ -125,8 +122,7 @@ describe('OpenAPI RecordController (e2e)', () => {
             )
           ).toEqual([{ attempts: 2 }]);
         } finally {
-          route.mockRestore();
-          legacyUpdate.mockRestore();
+          v2Update.mockRestore();
           try {
             await prisma.$executeRawUnsafe(`DROP FUNCTION IF EXISTS ${triggerFunction}() CASCADE`);
           } finally {

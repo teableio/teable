@@ -12,6 +12,7 @@ import {
   type UndoRedoListOptions,
   type UndoRedoReplayMode,
   type UndoRedoReservation,
+  type UndoRedoStackTop,
   type UndoScope,
 } from '../UndoRedoStore';
 
@@ -145,6 +146,34 @@ export class MemoryUndoRedoStore implements IUndoRedoStore {
     const limit = options?.limit;
     const end = limit === undefined ? state.entries.length : offset + Math.max(0, limit);
     return ok(state.entries.slice(offset, end));
+  }
+
+  async peek(
+    scope: UndoScope,
+    mode: UndoRedoReplayMode
+  ): Promise<Result<UndoRedoStackTop | null, DomainError>> {
+    const state = this.getState(scope);
+    const reservation = state.reservation;
+    // A succeeded replay that has not committed its cursor still counts as done
+    // when we look the other way; `reserve` commits it in the same situation.
+    const cursor =
+      reservation?.executionStatus === 'succeeded' && reservation.mode !== mode
+        ? reservation.cursorAfterCommit
+        : state.cursor;
+
+    if (mode === 'undo') {
+      if (cursor <= 0) {
+        return ok(null);
+      }
+      const group = this.resolveUndoGroup(state.entries, cursor - 1);
+      return ok({ createdAt: state.entries[group.endIndex - 1]!.createdAt });
+    }
+
+    if (cursor >= state.entries.length) {
+      return ok(null);
+    }
+    const group = this.resolveRedoGroup(state.entries, cursor);
+    return ok({ createdAt: state.entries[group.endIndex - 1]!.createdAt });
   }
 
   async reserve(

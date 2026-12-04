@@ -345,44 +345,6 @@ export const findAdjacentNonFolderNode = (
   return null;
 };
 
-const hasChildrenNode = (parentId: string, nodes: IBaseNodeVo[]): boolean => {
-  const parentNode = nodes.find((node) => node.id === parentId);
-  if (!parentNode) return false;
-
-  // Check if parent has any children
-  if (!parentNode.children || parentNode.children.length === 0) {
-    return false;
-  }
-
-  // Check each child node
-  for (const child of parentNode.children) {
-    const childNode = nodes.find((node) => node.id === child.id);
-    if (!childNode) continue;
-
-    // If child is not a folder, we found a non-folder node
-    if (childNode.resourceType !== BaseNodeResourceType.Folder) {
-      return true;
-    }
-
-    // If child is a folder, recursively check if it has non-folder children
-    if (hasChildrenNode(childNode.id, nodes)) {
-      return true;
-    }
-  }
-
-  return false;
-};
-
-/** A folder carries no permission of its own: it is visible only while something readable is left inside. */
-export const filterAutoHiddenFolders = (nodes: IBaseNodeVo[]): IBaseNodeVo[] => {
-  return nodes.filter((node) => {
-    if (node.resourceType === BaseNodeResourceType.Folder) {
-      return hasChildrenNode(node.id, nodes);
-    }
-    return true;
-  });
-};
-
 /** Whether the node's name contains the query (lowercased). */
 const nameMatches = (node: TreeItemData, query: string) =>
   getNodeName(node).toLocaleLowerCase().includes(query);

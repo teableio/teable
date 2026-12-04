@@ -12,6 +12,10 @@ import type { Kysely } from 'kysely';
 import { err, ok } from 'neverthrow';
 import type { Result } from 'neverthrow';
 
+import {
+  defaultComputedRuntimeConfig,
+  type ComputedRuntimeConfig,
+} from '../../config/runtimeConfig';
 import { v2RecordRepositoryPostgresTokens } from '../di/tokens';
 import { ComputedTableRecordQueryBuilder } from './computed';
 import type { DynamicDB, ITableRecordQueryBuilder } from './ITableRecordQueryBuilder';
@@ -46,7 +50,9 @@ export class TableRecordQueryBuilderManager {
     @inject(v2CoreTokens.tableRepository)
     private readonly tableRepository: ITableRepository,
     @inject(formulaSqlPgTokens.typeValidationStrategy)
-    private readonly typeValidationStrategy: IPgTypeValidationStrategy
+    private readonly typeValidationStrategy: IPgTypeValidationStrategy,
+    @inject(v2RecordRepositoryPostgresTokens.computedRuntimeConfig)
+    private readonly runtimeConfig: ComputedRuntimeConfig = defaultComputedRuntimeConfig
   ) {}
 
   /**
@@ -79,6 +85,7 @@ export class TableRecordQueryBuilderManager {
               typeValidationStrategy: this.typeValidationStrategy,
               preferStoredLastModifiedFormula: true,
               forceLookupArrayOutput: true,
+              conditionalQuery: this.runtimeConfig.conditionalQuery,
             }).from(table);
 
       const prepareSpan = context.tracer?.startSpan('teable.queryBuilder.prepare');

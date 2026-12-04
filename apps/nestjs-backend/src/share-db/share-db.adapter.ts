@@ -13,6 +13,7 @@ import type {
   ILocalization,
   IOtOperation,
   IRecord,
+  IShareViewMeta,
   ISnapshotBase,
 } from '@teable/core';
 import { FieldType, getRandomString, IdPrefix, RecordOpBuilder } from '@teable/core';
@@ -95,6 +96,9 @@ const COLLECTION_READ_ACCESS = Symbol('collection read access');
 // A role change reaches a connection's ops catch-up within this time; the next REST read
 // shows it at once.
 const COLLECTION_ACCESS_TTL_MS = 60_000;
+
+const includesRecords = (shareMeta: string | null): boolean =>
+  Boolean(shareMeta && (JSON.parse(shareMeta) as IShareViewMeta | null)?.includeRecords);
 
 const getLocalization = (data: unknown): ILocalization | undefined => {
   if (!data || typeof data !== 'object' || !('localization' in data)) return;
@@ -374,9 +378,13 @@ export class ShareDbAdapter extends ShareDb.DB {
       if (throughViewShare) {
         const sharedView = await this.prismaService?.txClient().view.findFirst({
           where: { shareId: authHeaders.shareViewId, enableShare: true, deletedTime: null },
-          select: { tableId: true },
+          select: { tableId: true, shareMeta: true },
         });
         if (sharedView?.tableId !== collectionId) {
+          return false;
+        }
+        // Without records in the share its queries answer with no ids, which reads as allowed.
+        if (docType === IdPrefix.Record && !includesRecords(sharedView.shareMeta)) {
           return false;
         }
       }
@@ -391,6 +399,23 @@ export class ShareDbAdapter extends ShareDb.DB {
       this.logger.debug(`collection read probe refused ${collection}: ${error}`);
       return false;
     }
+  }
+
+  /**
+   * The fields or views of a table a connection may read, from the same route that serves its
+   * own queries.
+   */
+  async listReadableDocIds(
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    agent: any,
+    docType: IdPrefix.Field | IdPrefix.View,
+    tableId: string
+  ): Promise<string[]> {
+    const authHeaders = this.getAuthHeaders(agent?.custom);
+    const { ids } = await this.cls.runWith({ ...this.cls.get(), ...authHeaders }, () =>
+      this.getReadonlyService(docType).getDocIdsByQuery(tableId, {})
+    );
+    return ids;
   }
 
   queryPoll(...args: Parameters<ShareDbAdapter['queryPollAsync']>): void {

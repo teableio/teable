@@ -56,6 +56,21 @@ describe('LocalStrategy', () => {
     expect(cacheService.incr).not.toHaveBeenCalled();
   });
 
+  it('counts an account once, in whatever case its email is typed', async () => {
+    authService.validateUserByEmailWithTurnstile.mockResolvedValue(null);
+    cacheService.incr.mockResolvedValue(1);
+    localStrategy['authConfig'].signin = {
+      lockoutEnabled: true,
+      maxLoginAttempts: 5,
+      accountLockoutMinutes: 10,
+    };
+    await expect(
+      localStrategy.validate(mokeReq, testEmail.toUpperCase(), testPassword)
+    ).rejects.toThrow('Email or password is incorrect');
+    expect(cacheService.get).toHaveBeenCalledWith(`signin:lockout:${testEmail}`);
+    expect(cacheService.incr).toHaveBeenCalledWith(`signin:attempts:${testEmail}`, 600);
+  });
+
   it('should throw error when account is already locked', async () => {
     authService.validateUserByEmailWithTurnstile.mockResolvedValue(null);
     localStrategy['authConfig'].signin = {

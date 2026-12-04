@@ -38,6 +38,14 @@ describe('filterAutoHiddenFolders', () => {
   it('ends on a corrupt parent cycle instead of recursing forever', () => {
     expect(filterAutoHiddenFolders([folder('fA', 'fB'), folder('fB', 'fA')])).toEqual([]);
   });
+
+  it('keeps an explicitly granted empty folder when explicitFolderGrants is provided', () => {
+    const nodes = [folder('fGrantedEmpty'), folder('fOtherEmpty')];
+
+    expect(
+      filterAutoHiddenFolders(nodes, { resfGrantedEmpty: ['base|read'] }).map(({ id }) => id)
+    ).toEqual(['fGrantedEmpty']);
+  });
 });
 
 describe('filterVisibleNodes', () => {
@@ -84,5 +92,56 @@ describe('filterVisibleNodes', () => {
 
   it('shows a node share visitor nothing once the shared node is gone', () => {
     expect(filterVisibleNodes(nodes, { permissionSet, shareNodeId: 'fDeleted' })).toEqual([]);
+  });
+
+  it('keeps legacy folder visibility when the folder permission map is undefined', () => {
+    const visible = filterVisibleNodes(
+      [
+        folder('fEmpty'),
+        folder('fWithTable'),
+        node('t1', BaseNodeResourceType.Table, 'fWithTable'),
+      ],
+      {
+        permissionSet,
+        nodePermissionMaps: {
+          [BaseNodeResourceType.Table]: { rest1: ['table|read'] },
+        },
+        hideInaccessibleFolders: true,
+      }
+    );
+
+    expect(visible.map(({ id }) => id)).toEqual(['fWithTable', 't1']);
+  });
+
+  it('enforces explicit opt-in folder grants and denies when the folder map is defined', () => {
+    const folderNodes = [
+      folder('fGrantedEmpty'),
+      folder('fGrantedWithTable'),
+      node('tInGranted', BaseNodeResourceType.Table, 'fGrantedWithTable'),
+      folder('fDeniedWithTable'),
+      node('tInDenied', BaseNodeResourceType.Table, 'fDeniedWithTable'),
+    ];
+    const visible = filterVisibleNodes(folderNodes, {
+      permissionSet,
+      hideInaccessibleFolders: true,
+      nodePermissionMaps: {
+        [BaseNodeResourceType.Table]: {
+          restInGranted: ['table|read'],
+          restInDenied: ['table|read'],
+        },
+        [BaseNodeResourceType.Folder]: {
+          resfGrantedEmpty: ['base|read'],
+          resfGrantedWithTable: ['base|read'],
+          resfDeniedWithTable: [],
+        },
+      },
+    });
+
+    expect(visible.map(({ id }) => id)).toEqual([
+      'fGrantedEmpty',
+      'fGrantedWithTable',
+      'tInGranted',
+      'tInDenied',
+    ]);
   });
 });

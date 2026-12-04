@@ -7,6 +7,7 @@ import { V2Module } from '../v2/v2.module';
 import { ViewOpenApiV2Service } from '../view/open-api/view-open-api-v2.service';
 import { ShareAuthGuard } from './guard/auth.guard';
 import { ShareAuthService } from './share-auth.service';
+import { SharePasswordAttemptsService } from './share-password-attempts.service';
 import { SharedViewAccessV2Service } from './shared-view-access-v2.service';
 import { JwtStrategy } from './strategies/jwt.strategy';
 
@@ -25,6 +26,7 @@ import { JwtStrategy } from './strategies/jwt.strategy';
   providers: [
     JwtStrategy,
     ShareAuthService,
+    SharePasswordAttemptsService,
     ViewOpenApiV2Service,
     SharedViewAccessV2Service,
     DbProvider,

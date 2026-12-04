@@ -10,6 +10,7 @@ import { CustomHttpException } from '../../../custom.exception';
 import type { ISigninFailedReason } from '../../user/user.service';
 import { UserService } from '../../user/user.service';
 import { LocalAuthService, TurnstileRejectedException } from '../local-auth/local-auth.service';
+import { signinLockoutKeys } from '../signin-lockout';
 import { pickUserMe } from '../utils';
 
 /**
@@ -107,8 +108,7 @@ export class LocalStrategy extends PassportStrategy(Strategy) {
           }
         );
       }
-      const lockoutKey = `signin:lockout:${email}` as const;
-      const attemptsKey = `signin:attempts:${email}` as const;
+      const { lockout: lockoutKey, attempts: attemptsKey } = signinLockoutKeys(email);
       // Cache TTLs are in seconds
       const lockoutSeconds = accountLockoutMinutes * 60;
       const lockError = new CustomHttpException(

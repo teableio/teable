@@ -19,8 +19,10 @@ import {
   IDuplicateBaseRo,
   ICreateBaseFromTemplateRo,
   LastVisitResourceType,
+  toBaseRuntime,
 } from '@teable/openapi';
 import type {
+  BASE_RUNTIME_NEXT,
   IBaseErdVo,
   ICreateBaseFromTemplateVo,
   ICreateBaseRo,
@@ -66,7 +68,6 @@ import { buildBaseNodeDefaultUrl } from '../base-node/base-node-url.helper';
 import { CanaryService } from '../canary';
 import type { IV2Decision } from '../canary';
 import { CollaboratorService } from '../collaborator/collaborator.service';
-import { BaseErdService } from '../graph/base-erd.service';
 import { firstPublishHistory } from '../model/template';
 import { invalidateSearchIndexesForDataDbRouting } from '../space/search-index-routing-invalidation';
 import { SpaceDataDbMigrationGuardService } from '../space/space-data-db-migration-guard.service';
@@ -82,6 +83,7 @@ import { auditBaseCreated } from './base-create-audit';
 import { BaseDataDbMoveService } from './base-data-db-move.service';
 import { BaseDuplicateV2Service } from './base-duplicate-v2.service';
 import { BaseDuplicateService } from './base-duplicate.service';
+import { BaseErdService } from './base-erd.service';
 import type { BaseImportProgressCallback } from './base-import-contract';
 import {
   computeCrossSpaceFieldLevels,
@@ -247,18 +249,6 @@ export class BaseService {
     };
   }
 
-  /**
-   * Export/import zip format follows physical schema (v2Enabled), not canary reason.
-   * FORCE_V2_ALL may report reason env_force_v2_all while the base is still physically V2.
-   */
-  async shouldUseV2BaseExport(baseId: string): Promise<boolean> {
-    const base = await this.prismaService.base.findFirst({
-      select: { v2Enabled: true },
-      where: { id: baseId, deletedTime: null },
-    });
-    return Boolean(base?.v2Enabled);
-  }
-
   async getBaseById(baseId: string) {
     const base = await this.prismaService.base
       .findFirstOrThrow({
@@ -269,6 +259,7 @@ export class BaseService {
           spaceId: true,
           v2Enabled: true,
           createdBy: true,
+          runtime: true,
         },
         where: {
           id: baseId,
@@ -308,6 +299,7 @@ export class BaseService {
           : undefined,
       isCanary: isCanary || undefined,
       v2Status,
+      runtime: toBaseRuntime(base.runtime),
     };
   }
 
@@ -365,6 +357,7 @@ export class BaseService {
         createdTime: true,
         lastModifiedTime: true,
         v2Enabled: true,
+        runtime: true,
       },
       where: {
         deletedTime: null,
@@ -419,7 +412,7 @@ export class BaseService {
     const sharedBaseIds = new Set(sharedBaseList.map((s) => s.baseId));
 
     return baseListWithV2Status.map((base) => {
-      const { v2Enabled, ...baseInfo } = base;
+      const { v2Enabled, runtime, ...baseInfo } = base;
       // Show the real base creator; only when their user record is unresolvable
       // (e.g. permanently deleted) fall back to a space owner.
       const displayUserId = userMap[base.createdBy]
@@ -429,6 +422,7 @@ export class BaseService {
 
       return {
         ...baseInfo,
+        runtime: toBaseRuntime(runtime),
         role: roleMap[base.id] || roleMap[base.spaceId],
         isShared: sharedBaseIds.has(base.id),
         lastModifiedTime: base.lastModifiedTime?.toISOString(),
@@ -453,7 +447,11 @@ export class BaseService {
 
   async createBase(
     createBaseRo: ICreateBaseRo,
-    execution?: { onAllocated?: (baseId: string) => void }
+    execution?: {
+      onAllocated?: (baseId: string) => void;
+      /** Where the new base runs; only a new, empty project may run anywhere but here. */
+      runtime?: typeof BASE_RUNTIME_NEXT;
+    }
   ) {
     const userId = this.cls.get('user.id');
     const { name, spaceId, icon } = createBaseRo;
@@ -471,12 +469,14 @@ export class BaseService {
         v2Enabled: true,
         createdBy: userId,
         provisionState: ProvisionState.pending,
+        runtime: execution?.runtime,
       },
       select: {
         id: true,
         name: true,
         icon: true,
         spaceId: true,
+        runtime: true,
       },
     });
     execution?.onAllocated?.(base.id);
@@ -511,8 +511,16 @@ export class BaseService {
     }
 
     await this.markBaseVisited(base.id, spaceId);
-    return base;
+    return { ...base, runtime: toBaseRuntime(base.runtime) };
   }
+  /** Bring a base back from the trash; the trash checks first that it may come back. */
+  async restoreBase(baseId: string) {
+    await this.prismaService.txClient().base.update({
+      where: { id: baseId },
+      data: { deletedTime: null },
+    });
+  }
+
   /** Compensates only a host-owned allocation after native table cleanup has completed. */
   async cleanupAllocatedBase(baseId: string): Promise<void> {
     if (await this.prismaService.tableMeta.count({ where: { baseId } })) {

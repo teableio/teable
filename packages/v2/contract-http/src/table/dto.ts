@@ -67,6 +67,7 @@ export const viewDtoSchema = z.object({
   description: z.string().optional(),
   icon: z.string().optional(),
   type: z.enum(['grid', 'calendar', 'kanban', 'form', 'gallery', 'plugin']),
+  options: z.unknown().optional(),
   columnMeta: columnMetaSchema,
 });
 
@@ -1191,6 +1192,7 @@ export const mapTableToDto = (table: Table): Result<ITableDto, DomainError> => {
         id: view.id().toString(),
         name: view.name().toString(),
         type: view.type().toString(),
+        ...(view.options() !== undefined ? { options: view.options() } : {}),
         columnMeta: columnMeta.toDto(),
       }))
     )

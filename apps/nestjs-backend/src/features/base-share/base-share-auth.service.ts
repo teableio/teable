@@ -7,6 +7,7 @@ import type { IClsStore } from '../../types/cls';
 import { hashSharePassword } from '../../utils/share-password-hash';
 import { AuditScope } from '../audit/audit-scope';
 import { TeableJwtService } from '../auth/jwt/teable-jwt.service';
+import { SharePasswordAttemptsService } from '../share/share-password-attempts.service';
 
 export interface IBaseShareInfo {
   shareId: string;
@@ -29,7 +30,8 @@ export class BaseShareAuthService {
     private readonly prismaService: PrismaService,
     private readonly jwtService: TeableJwtService,
     private readonly cls: ClsService<IClsStore>,
-    private readonly audit: AuditScope
+    private readonly audit: AuditScope,
+    private readonly passwordAttempts: SharePasswordAttemptsService
   ) {}
 
   async validateJwtToken(token: string) {
@@ -70,7 +72,8 @@ export class BaseShareAuthService {
   /**
    * The password form of a shared project. Every attempt on a live share is audited, the wrong
    * ones as `share.base.auth-failed` so a guessing run stays visible; `actorId` is the visitor's
-   * own session user when they are signed in, else the row goes to 'anonymous'.
+   * own session user when they are signed in, else the row goes to 'anonymous'. Past the limit on
+   * guesses it throws without comparing, and without a row.
    */
   async authBaseShare(shareId: string, pass: string, actorId?: string): Promise<string | null> {
     const share = await this.getSharePassword(shareId);
@@ -79,7 +82,7 @@ export class BaseShareAuthService {
     }
     const userId = actorId ?? this.cls.get('user.id') ?? 'anonymous';
     const params = { shareId, baseId: share.baseId };
-    if (pass !== share.password) {
+    if (!(await this.passwordAttempts.attempt('base', shareId, () => pass === share.password))) {
       await this.audit.emitAtomic({
         action: 'share.base.auth-failed',
         resourceId: shareId,

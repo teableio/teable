@@ -86,6 +86,51 @@ const asTextField = (field: DotTeaExportField, options?: { forceTextStorage?: bo
     : {}),
 });
 
+type FieldDegradation = 'link' | 'relative' | 'conditional';
+
+const classifyDegradedField = (
+  field: DotTeaExportField,
+  crossBaseLinkFieldIds: ReadonlySet<string>
+): FieldDegradation | undefined => {
+  if (isDirectCrossBaseLinkField(field)) {
+    return 'link';
+  }
+
+  if (isRelativeCrossBaseField(field, crossBaseLinkFieldIds)) {
+    return 'relative';
+  }
+
+  if (isDirectCrossBaseConditionalField(field)) {
+    return 'conditional';
+  }
+
+  return undefined;
+};
+
+/**
+ * IDs of the fields that a self-contained export turns into single line text. The data
+ * exporter uses the same classification to write those cells as text instead of raw JSON.
+ */
+export const getDegradedDotTeaExportFieldIds = (
+  fields: ReadonlyArray<DotTeaExportField>,
+  options?: DotTeaExportFieldNormalizationOptions
+): ReadonlySet<string> => {
+  if (options?.allowCrossBase) {
+    return new Set();
+  }
+
+  const crossBaseLinkFieldIds = new Set(
+    fields.filter(isDirectCrossBaseLinkField).map((field) => field.id)
+  );
+  const degradedIds = new Set<string>();
+  for (const field of fields) {
+    if (classifyDegradedField(field, crossBaseLinkFieldIds)) {
+      degradedIds.add(field.id);
+    }
+  }
+  return degradedIds;
+};
+
 export const normalizeDotTeaExportFieldsForSelfContainedBase = (
   fields: ReadonlyArray<DotTeaExportField>,
   options?: DotTeaExportFieldNormalizationOptions
@@ -97,23 +142,16 @@ export const normalizeDotTeaExportFieldsForSelfContainedBase = (
   const crossBaseLinkFieldIds = new Set(
     fields.filter(isDirectCrossBaseLinkField).map((field) => field.id)
   );
-  const normalizedIds = new Set<string>();
 
   return fields.map((field) => {
-    if (isDirectCrossBaseLinkField(field)) {
-      normalizedIds.add(field.id);
-      return asTextField(field);
+    switch (classifyDegradedField(field, crossBaseLinkFieldIds)) {
+      case 'link':
+        return asTextField(field);
+      case 'relative':
+      case 'conditional':
+        return asTextField(field, { forceTextStorage: true });
+      default:
+        return { ...field };
     }
-
-    if (isRelativeCrossBaseField(field, crossBaseLinkFieldIds)) {
-      normalizedIds.add(field.id);
-      return asTextField(field, { forceTextStorage: true });
-    }
-
-    if (!normalizedIds.has(field.id) && isDirectCrossBaseConditionalField(field)) {
-      return asTextField(field, { forceTextStorage: true });
-    }
-
-    return { ...field };
   });
 };

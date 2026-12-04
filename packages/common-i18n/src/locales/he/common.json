@@ -278,7 +278,7 @@
     "embedConfig": "הגדרות הטמעה",
     "embedPreview": "תצוגה מקדימה",
     "copyCode": "העתקת הקוד",
-    "enterPassword": "הזנת סיסמה",
+    "enterPassword": "לפחות 6 תווים",
     "passwordTitle": "הגדרת סיסמה",
     "copyLinkAndPassword": "העתקת קישור וסיסמה",
     "linkAndPasswordText": "קישור {{brand}}: {{url}} סיסמה: {{password}}",
@@ -1810,6 +1810,20 @@
             "message": "שלום {{name}},<br><br>משימה שהתחלת ב-Teable נעצרה כי נגמרו קרדיטי ה-AI:<br><em>{{prompt}}</em><br><br>אפשר להוסיף קרדיטים או לשדרג את התוכנית ולהמשיך מהמקום שבו נעצרה.",
             "messageWithoutPrompt": "שלום {{name}},<br><br>משימה שהתחלת ב-Teable נעצרה כי נגמרו קרדיטי ה-AI.<br><br>אפשר להוסיף קרדיטים או לשדרג את התוכנית ולהמשיך מהמקום שבו נעצרה.",
             "buttonText": "לצפייה בפרטים"
+          }
+        },
+        "aiModelMigration": {
+          "replaced": {
+            "title": "מודל AI הוחלף ב-{{baseName}}",
+            "message": "פרויקט \"{{baseName}}\": {{fromModel}} יוצא משימוש, ולכן מה שהשתמש בו משתמש עכשיו ב-{{toModel}}: {{names}}. אין שום דבר שעליך לעשות."
+          },
+          "disabled": {
+            "title": "ה-AI הושבת ב-{{baseName}}",
+            "message": "פרויקט \"{{baseName}}\": {{fromModel}} יצא משימוש, ואלה השתמשו בו: {{names}}. האוטומציות והרוטינות שביניהם מושבתות כעת, ושדות ה-AI כבר לא מתעדכנים אוטומטית. כדי להפעיל אותם מחדש יש לבחור מודל אחר."
+          },
+          "manual": {
+            "title": "יש להחליף את מודל ה-AI ב-{{baseName}}",
+            "message": "פרויקט \"{{baseName}}\": {{fromModel}} יוצא משימוש, ואת אלה לא ניתן היה לשנות עבורך: {{names}}. יש לשנות אותם ל-{{toModel}} או למודל אחר, אחרת הם ייכשלו כשהמודל יוסר."
           }
         }
       }

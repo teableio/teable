@@ -37,7 +37,6 @@ vi.mock('@/features/app/hooks/useShortLink', () => ({
 vi.mock('../../../base/base-node/hooks', () => ({
   ROOT_ID: 'root',
   buildTreeItems: () => ({}),
-  filterAutoHiddenFolders: (nodes: unknown) => nodes,
 }));
 vi.mock('./AppPublishContext', () => ({ useAppPublishContext: () => ({ publishApp: vi.fn() }) }));
 vi.mock('./NodeSelect', () => ({ NodeSelect: () => null }));

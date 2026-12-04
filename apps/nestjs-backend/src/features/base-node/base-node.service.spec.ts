@@ -170,46 +170,31 @@ describe('BaseNodeService', () => {
           defaultViewId: 'viwV2',
         }),
       };
-      const tableDuplicateService = {
-        duplicateTable: vi.fn().mockResolvedValue({
-          id: 'tbl-v1-copy',
-          name: tableName,
-          icon: tableIcon,
-          defaultViewId: 'viwLegacy',
-        }),
-      };
       const routingService = new BaseNodeService(
         {} as never,
         {} as never,
         {} as never,
         {} as never,
         {} as never,
-        { get: vi.fn(), set: vi.fn() } as never,
+        {
+          get: vi.fn((key: string) => (key === 'useV2' ? useV2 : undefined)),
+          set: vi.fn(),
+        } as never,
         {} as never,
         {} as never,
         new BaseNodeResourceHandlerRegistry([
-          new TableNodeHandler(
-            {} as never,
-            { get: vi.fn((key: string) => (key === 'useV2' ? useV2 : undefined)) } as never,
-            {} as never,
-            tableOpenApiV2Service as never,
-            tableDuplicateService as never,
-            {} as never,
-            {} as never
-          ),
+          new TableNodeHandler({} as never, tableOpenApiV2Service as never, {} as never),
         ])
       );
 
       return {
         routingService,
         tableOpenApiV2Service,
-        tableDuplicateService,
       };
     };
 
     it('routes table duplication through v2 when useV2 is enabled', async () => {
-      const { routingService, tableOpenApiV2Service, tableDuplicateService } =
-        createDuplicateRoutingService(true);
+      const { routingService, tableOpenApiV2Service } = createDuplicateRoutingService(true);
       const duplicateRo = { name: tableName, includeRecords: true };
 
       const result = await (
@@ -221,7 +206,6 @@ describe('BaseNodeService', () => {
         tableId,
         duplicateRo
       );
-      expect(tableDuplicateService.duplicateTable).not.toHaveBeenCalled();
       expect(result).toEqual({
         id: 'tbl-v2-copy',
         name: tableName,
@@ -230,26 +214,24 @@ describe('BaseNodeService', () => {
       });
     });
 
-    it('keeps the legacy duplicate path when useV2 is disabled', async () => {
-      const { routingService, tableOpenApiV2Service, tableDuplicateService } =
-        createDuplicateRoutingService(false);
+    it('routes table duplication through v2 when useV2 is disabled', async () => {
+      const { routingService, tableOpenApiV2Service } = createDuplicateRoutingService(false);
       const duplicateRo = { name: tableName, includeRecords: false };
 
       const result = await (
         routingService as unknown as IDuplicateResourceInvoker
       ).duplicateResource(baseId, BaseNodeResourceType.Table, tableId, duplicateRo);
 
-      expect(tableDuplicateService.duplicateTable).toHaveBeenCalledWith(
+      expect(tableOpenApiV2Service.duplicateTable).toHaveBeenCalledWith(
         baseId,
         tableId,
         duplicateRo
       );
-      expect(tableOpenApiV2Service.duplicateTable).not.toHaveBeenCalled();
       expect(result).toEqual({
-        id: 'tbl-v1-copy',
+        id: 'tbl-v2-copy',
         name: tableName,
         icon: tableIcon,
-        defaultViewId: 'viwLegacy',
+        defaultViewId: 'viwV2',
       });
     });
   });
@@ -421,15 +403,7 @@ describe('BaseNodeService', () => {
         {} as never,
         new BaseNodeResourceHandlerRegistry([
           new FolderNodeHandler(prismaService as never, {} as never, {} as never),
-          new TableNodeHandler(
-            prismaService as never,
-            {} as never,
-            {} as never,
-            {} as never,
-            {} as never,
-            {} as never,
-            {} as never
-          ),
+          new TableNodeHandler(prismaService as never, {} as never, {} as never),
           new DashboardNodeHandler(prismaService as never, {} as never),
         ])
       );

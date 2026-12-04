@@ -101,6 +101,17 @@ describe('getV2UndoRedoRequiredActions', () => {
     expect(getV2UndoRedoRequiredActions(entry, 'redo')).toEqual(['field|delete']);
   });
 
+  it('maps a batch field deletion through the bulk redo command', () => {
+    const deleteFields = createUndoRedoCommand('DeleteFields', {
+      baseId: 'bsexxxxxxxxxxxxxxxx',
+      tableId,
+      fieldIds: [fieldId, 'fldyyyyyyyyyyyyyyyy'],
+    });
+    const entry = { undoCommand: fieldSnapshot, redoCommand: deleteFields };
+    expect(getV2UndoRedoRequiredActions(entry, 'undo')).toEqual(['field|create']);
+    expect(getV2UndoRedoRequiredActions(entry, 'redo')).toEqual(['field|delete']);
+  });
+
   it('maps a field edit (snapshot on both sides) to field|update', () => {
     const entry = { undoCommand: fieldSnapshot, redoCommand: fieldSnapshot };
     expect(getV2UndoRedoRequiredActions(entry, 'undo')).toEqual(['field|update']);

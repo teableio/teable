@@ -22,6 +22,7 @@ import { isRecordCreatedEvent } from '../domain/table/events/RecordCreated';
 import { isRecordsBatchCreatedEvent } from '../domain/table/events/RecordsBatchCreated';
 import { FieldId } from '../domain/table/fields/FieldId';
 import { FieldName } from '../domain/table/fields/FieldName';
+import { FieldValueTypeVisitor } from '../domain/table/fields/visitors/FieldValueTypeVisitor';
 import type { RecordId } from '../domain/table/records/RecordId';
 import type { RecordUpdateResult } from '../domain/table/records/RecordUpdateResult';
 import type { ITableRecordConditionSpecVisitor } from '../domain/table/records/specs/ITableRecordConditionSpecVisitor';
@@ -883,5 +884,492 @@ describe('CreateTablesHandler', () => {
     expect(tableRepository.inserted.some((table) => table.id().toString() === hostTableId)).toBe(
       true
     );
+  });
+
+  const makeHandler = () => {
+    const tableRepository = new FakeTableRepository();
+    const schemaRepository = new FakeTableSchemaRepository();
+    const recordRepository = new FakeTableRecordRepository();
+    const eventBus = new FakeEventBus();
+    const unitOfWork = new FakeUnitOfWork();
+    const tableUpdateFlow = new TableUpdateFlow(
+      tableRepository,
+      schemaRepository,
+      eventBus,
+      unitOfWork
+    );
+    const fieldCreationSideEffectService = new FieldCreationSideEffectService(tableUpdateFlow);
+    const foreignTableLoaderService = new ForeignTableLoaderService(tableRepository);
+    const tableCreationService = new TableCreationService(
+      tableRepository,
+      schemaRepository,
+      fieldCreationSideEffectService
+    );
+    const handler = new CreateTablesHandler(
+      tableRepository,
+      recordRepository,
+      foreignTableLoaderService,
+      tableCreationService,
+      eventBus,
+      unitOfWork,
+      createRecordMutationSpecResolver(tableRepository),
+      undefined,
+      createTableLimitPluginRunner(tableRepository)
+    );
+    return { handler, tableRepository, schemaRepository, recordRepository };
+  };
+
+  it('resolves forward lookup, rollup, and formulas depending on them in one CreateTablesCommand', async () => {
+    const baseId = `bse${'a'.repeat(16)}`;
+    const customersId = `tbl${'b'.repeat(16)}`;
+    const ordersId = `tbl${'c'.repeat(16)}`;
+    const custNameId = `fld${'d'.repeat(16)}`;
+    const custTierId = `fld${'e'.repeat(16)}`;
+    const custSpendId = `fld${'f'.repeat(16)}`;
+    const ordTitleId = `fld${'g'.repeat(16)}`;
+    const ordAmountId = `fld${'h'.repeat(16)}`;
+    const ordCustomerLinkId = `fld${'i'.repeat(16)}`;
+    const ordCustomerSymId = `fld${'j'.repeat(16)}`;
+    const ordTierLookupId = `fld${'k'.repeat(16)}`;
+    const ordBonusFormulaId = `fld${'l'.repeat(16)}`;
+    const ordAmountRollupId = `fld${'m'.repeat(16)}`;
+    const ordTotalFormulaId = `fld${'n'.repeat(16)}`;
+
+    const commandResult = CreateTablesCommand.create({
+      baseId,
+      tables: [
+        {
+          tableId: customersId,
+          name: 'Customers',
+          fields: [
+            { type: 'singleLineText', id: custNameId, name: 'Name', isPrimary: true },
+            { type: 'singleLineText', id: custTierId, name: 'Tier' },
+            { type: 'number', id: custSpendId, name: 'CreditLimit' },
+          ],
+          views: [{ type: 'grid' }],
+        },
+        {
+          tableId: ordersId,
+          name: 'Orders',
+          fields: [
+            { type: 'singleLineText', id: ordTitleId, name: 'Order', isPrimary: true },
+            { type: 'number', id: ordAmountId, name: 'Amount' },
+            {
+              type: 'link',
+              id: ordCustomerLinkId,
+              name: 'Customer',
+              options: {
+                relationship: 'manyOne',
+                foreignTableId: customersId,
+                lookupFieldId: custNameId,
+                symmetricFieldId: ordCustomerSymId,
+              },
+            },
+            {
+              type: 'lookup',
+              id: ordTierLookupId,
+              name: 'CustomerTier',
+              options: {
+                linkFieldId: ordCustomerLinkId,
+                foreignTableId: customersId,
+                lookupFieldId: custTierId,
+              },
+            },
+            {
+              type: 'rollup',
+              id: ordAmountRollupId,
+              name: 'CustomerCredit',
+              options: { expression: 'sum({values})' },
+              config: {
+                linkFieldId: ordCustomerLinkId,
+                foreignTableId: customersId,
+                lookupFieldId: custSpendId,
+              },
+            },
+            {
+              type: 'formula',
+              id: ordBonusFormulaId,
+              name: 'TierLabel',
+              options: { expression: `CONCATENATE({${ordTierLookupId}}, "-VIP")` },
+            },
+            {
+              type: 'formula',
+              id: ordTotalFormulaId,
+              name: 'RemainingCredit',
+              options: { expression: `{${ordAmountRollupId}} - {${ordAmountId}}` },
+            },
+          ],
+          views: [{ type: 'grid' }],
+        },
+      ],
+    });
+
+    const { handler } = makeHandler();
+    const result = await handler.handle(createContext(), commandResult._unsafeUnwrap());
+    const payload = result._unsafeUnwrap();
+    const ordersTable = payload.tables.find((t) => t.id().toString() === ordersId)!;
+    const visitor = new FieldValueTypeVisitor();
+
+    const tierLookup = ordersTable.getFields().find((f) => f.id().toString() === ordTierLookupId)!;
+    const creditRollup = ordersTable
+      .getFields()
+      .find((f) => f.id().toString() === ordAmountRollupId)!;
+    const tierFormula = ordersTable
+      .getFields()
+      .find((f) => f.id().toString() === ordBonusFormulaId)!;
+    const creditFormula = ordersTable
+      .getFields()
+      .find((f) => f.id().toString() === ordTotalFormulaId)!;
+
+    expect(tierLookup.accept(visitor)._unsafeUnwrap().cellValueType.toString()).toBe('string');
+    expect(creditRollup.accept(visitor)._unsafeUnwrap().cellValueType.toString()).toBe('number');
+    expect(tierFormula.accept(visitor)._unsafeUnwrap().cellValueType.toString()).toBe('string');
+    expect(creditFormula.accept(visitor)._unsafeUnwrap().cellValueType.toString()).toBe('number');
+  });
+
+  it('resolves inverse symmetric-link rollup/lookup and self-link inverse rollup in one CreateTablesCommand', async () => {
+    const baseId = `bse${'o'.repeat(16)}`;
+    const customersId = `tbl${'p'.repeat(16)}`;
+    const ordersId = `tbl${'q'.repeat(16)}`;
+    const custNameId = `fld${'r'.repeat(16)}`;
+    const custTotalSpendId = `fld${'s'.repeat(16)}`;
+    const custOrderTitlesId = `fld${'t'.repeat(16)}`;
+    const custParentLinkId = `fld${'u'.repeat(16)}`;
+    const custChildrenSymId = `fld${'v'.repeat(16)}`;
+    const custChildCountId = `fld${'w'.repeat(16)}`;
+    const ordNameId = `fld${'x'.repeat(16)}`;
+    const ordSubtotalId = `fld${'y'.repeat(16)}`;
+    const ordCustomerLinkId = `fld${'z'.repeat(16)}`;
+    const ordCustomerSymId = `fld${'1'.repeat(16)}`;
+
+    const commandResult = CreateTablesCommand.create({
+      baseId,
+      tables: [
+        {
+          tableId: customersId,
+          name: 'Customers',
+          fields: [
+            { type: 'singleLineText', id: custNameId, name: 'Name', isPrimary: true },
+            {
+              type: 'link',
+              id: custParentLinkId,
+              name: 'ParentCustomer',
+              options: {
+                relationship: 'manyOne',
+                foreignTableId: customersId,
+                lookupFieldId: custNameId,
+                symmetricFieldId: custChildrenSymId,
+              },
+            },
+            {
+              type: 'rollup',
+              id: custTotalSpendId,
+              name: 'TotalSpend',
+              options: { expression: 'sum({values})' },
+              config: {
+                linkFieldId: ordCustomerSymId,
+                foreignTableId: ordersId,
+                lookupFieldId: ordSubtotalId,
+              },
+            },
+            {
+              type: 'lookup',
+              id: custOrderTitlesId,
+              name: 'OrderTitles',
+              options: {
+                linkFieldId: ordCustomerSymId,
+                foreignTableId: ordersId,
+                lookupFieldId: ordNameId,
+              },
+            },
+            {
+              type: 'rollup',
+              id: custChildCountId,
+              name: 'SubAccountCount',
+              options: { expression: 'counta({values})' },
+              config: {
+                linkFieldId: custChildrenSymId,
+                foreignTableId: customersId,
+                lookupFieldId: custNameId,
+              },
+            },
+          ],
+          views: [{ type: 'grid' }],
+        },
+        {
+          tableId: ordersId,
+          name: 'Orders',
+          fields: [
+            { type: 'singleLineText', id: ordNameId, name: 'Title', isPrimary: true },
+            { type: 'number', id: ordSubtotalId, name: 'Subtotal' },
+            {
+              type: 'link',
+              id: ordCustomerLinkId,
+              name: 'Customer',
+              options: {
+                relationship: 'manyOne',
+                foreignTableId: customersId,
+                lookupFieldId: custNameId,
+                symmetricFieldId: ordCustomerSymId,
+              },
+            },
+          ],
+          views: [{ type: 'grid' }],
+        },
+      ],
+    });
+
+    const { handler } = makeHandler();
+    const result = await handler.handle(createContext(), commandResult._unsafeUnwrap());
+    const payload = result._unsafeUnwrap();
+    const customersTable = payload.tables.find((t) => t.id().toString() === customersId)!;
+    const visitor = new FieldValueTypeVisitor();
+
+    const totalSpend = customersTable
+      .getFields()
+      .find((f) => f.id().toString() === custTotalSpendId)!;
+    const orderTitles = customersTable
+      .getFields()
+      .find((f) => f.id().toString() === custOrderTitlesId)!;
+    const subCount = customersTable
+      .getFields()
+      .find((f) => f.id().toString() === custChildCountId)!;
+
+    expect(totalSpend.accept(visitor)._unsafeUnwrap().cellValueType.toString()).toBe('number');
+    expect(orderTitles.accept(visitor)._unsafeUnwrap().cellValueType.toString()).toBe('string');
+    expect(subCount.accept(visitor)._unsafeUnwrap().cellValueType.toString()).toBe('number');
+    // Symmetric link fields should have been materialized on Customers
+    expect(customersTable.getFields().some((f) => f.id().toString() === ordCustomerSymId)).toBe(
+      true
+    );
+    expect(customersTable.getFields().some((f) => f.id().toString() === custChildrenSymId)).toBe(
+      true
+    );
+  });
+
+  it('resolves a 4-layer cross-table computed chain in a single CreateTablesCommand', async () => {
+    const baseId = `bse${'2'.repeat(16)}`;
+    const tItemId = `tbl${'3'.repeat(16)}`;
+    const tOrderId = `tbl${'4'.repeat(16)}`;
+    const tCustId = `tbl${'5'.repeat(16)}`;
+    const tDashId = `tbl${'6'.repeat(16)}`;
+
+    const fItemName = `fld${'7'.repeat(16)}`;
+    const fItemQty = `fld${'8'.repeat(16)}`;
+    const fItemPrice = `fld${'9'.repeat(16)}`;
+    const fItemLineTotal = `fld0a${'a'.repeat(14)}`;
+
+    const fOrderName = `fld0b${'b'.repeat(14)}`;
+    const fOrderItemsLink = `fld0c${'c'.repeat(14)}`;
+    const fOrderItemsSym = `fld0d${'d'.repeat(14)}`;
+    const fOrderSum = `fld0e${'e'.repeat(14)}`;
+
+    const fCustName = `fld0f${'f'.repeat(14)}`;
+    const fCustOrdersLink = `fld0g${'g'.repeat(14)}`;
+    const fCustOrdersSym = `fld0h${'h'.repeat(14)}`;
+    const fCustLtv = `fld0i${'i'.repeat(14)}`;
+
+    const fDashName = `fld0j${'j'.repeat(14)}`;
+    const fDashCustLink = `fld0k${'k'.repeat(14)}`;
+    const fDashCustSym = `fld0l${'l'.repeat(14)}`;
+    const fDashLtvLookup = `fld0m${'m'.repeat(14)}`;
+    const fDashTaxed = `fld0n${'n'.repeat(14)}`;
+
+    const commandResult = CreateTablesCommand.create({
+      baseId,
+      tables: [
+        {
+          tableId: tItemId,
+          name: 'LineItems',
+          fields: [
+            { type: 'singleLineText', id: fItemName, name: 'SKU', isPrimary: true },
+            { type: 'number', id: fItemQty, name: 'Qty' },
+            { type: 'number', id: fItemPrice, name: 'Price' },
+            {
+              type: 'formula',
+              id: fItemLineTotal,
+              name: 'LineTotal',
+              options: { expression: `{${fItemQty}} * {${fItemPrice}}` },
+            },
+          ],
+          views: [{ type: 'grid' }],
+        },
+        {
+          tableId: tOrderId,
+          name: 'Orders',
+          fields: [
+            { type: 'singleLineText', id: fOrderName, name: 'Order', isPrimary: true },
+            {
+              type: 'link',
+              id: fOrderItemsLink,
+              name: 'Items',
+              options: {
+                relationship: 'oneMany',
+                foreignTableId: tItemId,
+                lookupFieldId: fItemName,
+                symmetricFieldId: fOrderItemsSym,
+              },
+            },
+            {
+              type: 'rollup',
+              id: fOrderSum,
+              name: 'OrderTotal',
+              options: { expression: 'sum({values})' },
+              config: {
+                linkFieldId: fOrderItemsLink,
+                foreignTableId: tItemId,
+                lookupFieldId: fItemLineTotal,
+              },
+            },
+          ],
+          views: [{ type: 'grid' }],
+        },
+        {
+          tableId: tCustId,
+          name: 'Customers',
+          fields: [
+            { type: 'singleLineText', id: fCustName, name: 'Name', isPrimary: true },
+            {
+              type: 'link',
+              id: fCustOrdersLink,
+              name: 'Orders',
+              options: {
+                relationship: 'oneMany',
+                foreignTableId: tOrderId,
+                lookupFieldId: fOrderName,
+                symmetricFieldId: fCustOrdersSym,
+              },
+            },
+            {
+              type: 'rollup',
+              id: fCustLtv,
+              name: 'LTV',
+              options: { expression: 'sum({values})' },
+              config: {
+                linkFieldId: fCustOrdersLink,
+                foreignTableId: tOrderId,
+                lookupFieldId: fOrderSum,
+              },
+            },
+          ],
+          views: [{ type: 'grid' }],
+        },
+        {
+          tableId: tDashId,
+          name: 'Dashboards',
+          fields: [
+            { type: 'singleLineText', id: fDashName, name: 'Label', isPrimary: true },
+            {
+              type: 'link',
+              id: fDashCustLink,
+              name: 'Customer',
+              options: {
+                relationship: 'manyOne',
+                foreignTableId: tCustId,
+                lookupFieldId: fCustName,
+                symmetricFieldId: fDashCustSym,
+              },
+            },
+            {
+              type: 'lookup',
+              id: fDashLtvLookup,
+              name: 'CustomerLTV',
+              options: {
+                linkFieldId: fDashCustLink,
+                foreignTableId: tCustId,
+                lookupFieldId: fCustLtv,
+              },
+            },
+            {
+              type: 'formula',
+              id: fDashTaxed,
+              name: 'NetLTV',
+              options: { expression: `{${fDashLtvLookup}} * 0.9` },
+            },
+          ],
+          views: [{ type: 'grid' }],
+        },
+      ],
+    });
+
+    const { handler } = makeHandler();
+    const result = await handler.handle(createContext(), commandResult._unsafeUnwrap());
+    const payload = result._unsafeUnwrap();
+    const dashTable = payload.tables.find((t) => t.id().toString() === tDashId)!;
+    const visitor = new FieldValueTypeVisitor();
+    const netLtvField = dashTable.getFields().find((f) => f.id().toString() === fDashTaxed)!;
+    expect(netLtvField.accept(visitor)._unsafeUnwrap().cellValueType.toString()).toBe('number');
+  });
+
+  it('rejects cross-table computed dependency cycles cleanly', async () => {
+    const baseId = `bse${'4'.repeat(16)}`;
+    const tAId = `tbl1a${'a'.repeat(14)}`;
+    const tBId = `tbl1b${'b'.repeat(14)}`;
+    const fAName = `fld1c${'c'.repeat(14)}`;
+    const fALink = `fld1d${'d'.repeat(14)}`;
+    const fASym = `fld1e${'e'.repeat(14)}`;
+    const fALookup = `fld1f${'f'.repeat(14)}`;
+    const fBName = `fld1g${'g'.repeat(14)}`;
+    const fBRollup = `fld1h${'h'.repeat(14)}`;
+
+    const commandResult = CreateTablesCommand.create({
+      baseId,
+      tables: [
+        {
+          tableId: tAId,
+          name: 'CycleA',
+          fields: [
+            { type: 'singleLineText', id: fAName, name: 'Name', isPrimary: true },
+            {
+              type: 'link',
+              id: fALink,
+              name: 'LinkB',
+              options: {
+                relationship: 'manyOne',
+                foreignTableId: tBId,
+                lookupFieldId: fBName,
+                symmetricFieldId: fASym,
+              },
+            },
+            {
+              type: 'lookup',
+              id: fALookup,
+              name: 'FromB',
+              options: {
+                linkFieldId: fALink,
+                foreignTableId: tBId,
+                lookupFieldId: fBRollup,
+              },
+            },
+          ],
+          views: [{ type: 'grid' }],
+        },
+        {
+          tableId: tBId,
+          name: 'CycleB',
+          fields: [
+            { type: 'singleLineText', id: fBName, name: 'Name', isPrimary: true },
+            {
+              type: 'rollup',
+              id: fBRollup,
+              name: 'FromA',
+              options: { expression: 'sum({values})' },
+              config: {
+                linkFieldId: fASym,
+                foreignTableId: tAId,
+                lookupFieldId: fALookup,
+              },
+            },
+          ],
+          views: [{ type: 'grid' }],
+        },
+      ],
+    });
+
+    const { handler } = makeHandler();
+    const result = await handler.handle(createContext(), commandResult._unsafeUnwrap());
+    const error = result._unsafeUnwrapErr();
+    expect(error.code).toBe('field.computed_dependency_cycle');
+    expect(error.message).toContain('Computed field dependency cycle detected');
   });
 });

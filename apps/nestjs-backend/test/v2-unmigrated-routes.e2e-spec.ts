@@ -612,6 +612,21 @@ describe('T6893 remaining table APIs v2 dual-path (e2e)', () => {
     ]);
   });
 
+  it.each([{}, { ids: null }, { ids: 'recUnwrapped' }])(
+    'rejects the record socket snapshot body %j',
+    async (body) => {
+      const share = await enableShareView({ tableId, viewId });
+      const urls = [
+        `/table/${tableId}/record/socket/snapshot-bulk`,
+        `/share/${share.data.shareId}/socket/record/snapshot-bulk`,
+      ];
+      for (const url of urls) {
+        const response = await axios.post(url, body, { validateStatus: () => true });
+        expect(response.status).toBe(400);
+      }
+    }
+  );
+
   it('reads shared field socket snapshots and doc ids through v2', async () => {
     const share = await enableShareView({ tableId, viewId });
     const shareId = share.data.shareId;

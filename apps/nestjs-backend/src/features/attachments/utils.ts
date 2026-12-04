@@ -1,11 +1,35 @@
-import { isAudio, isHeic, isImage, isInlineSafeMimetype, isSvg, isVideo } from '@teable/core';
+import {
+  HttpErrorCode,
+  isAudio,
+  isHeic,
+  isImage,
+  isInlineSafeMimetype,
+  isSvg,
+  isVideo,
+} from '@teable/core';
 import type { ResizeOptions } from 'sharp';
+import { CustomHttpException } from '../../custom.exception';
 import {
   ATTACHMENT_LEGACY_THUMBNAIL_MIMETYPE,
   ATTACHMENT_THUMBNAIL_EXTENSION,
   ATTACHMENT_THUMBNAIL_MAX_SIDE,
   ATTACHMENT_THUMBNAIL_MIMETYPE,
 } from './constant';
+
+/** The error for an attachment larger than the configured limit, in bytes. */
+export const fileSizeExceeded = (maxFileSize: number): CustomHttpException => {
+  const maxSize = (maxFileSize / (1024 * 1024)).toFixed(2);
+  return new CustomHttpException(
+    `File size exceeds the maximum limit of ${maxSize} MB`,
+    HttpErrorCode.VALIDATION_ERROR,
+    {
+      localization: {
+        i18nKey: 'httpErrors.attachment.fileSizeExceedsMaximumLimit',
+        context: { maxSize: `${maxSize}MB` },
+      },
+    }
+  );
+};
 
 const PREVIEWABLE_DOCUMENT_MIMETYPES: ReadonlySet<string> = new Set([
   'application/pdf',

@@ -1,4 +1,4 @@
-import { generateSharePassword, sharePasswordSchema } from '@teable/core';
+import { generateSharePassword, newSharePasswordSchema } from '@teable/core';
 import { Check, Edit, RefreshCcw, X } from '@teable/icons';
 import {
   Button,
@@ -61,7 +61,7 @@ export const SharePasswordReveal = ({
   const { button: buttonProps, icon: iconClassName, row: rowClassName } = sizeStyles[size];
 
   if (draft !== undefined) {
-    const isValid = sharePasswordSchema.safeParse(draft).success;
+    const isValid = newSharePasswordSchema.safeParse(draft).success;
     return (
       <form
         className={rowClassName}

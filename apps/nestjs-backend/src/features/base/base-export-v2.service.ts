@@ -2,7 +2,7 @@
 import { PassThrough, Readable } from 'node:stream';
 import { Injectable, Logger } from '@nestjs/common';
 import * as Sentry from '@sentry/nestjs';
-import type { ILocalization } from '@teable/core';
+import type { IFieldVo, ILocalization } from '@teable/core';
 import { getRandomString, omitAttachmentPublic } from '@teable/core';
 import { UploadType } from '@teable/openapi';
 import type { ExportBaseProgressCallback, IExportBaseVo } from '@teable/openapi';
@@ -11,6 +11,7 @@ import { iterateAttachmentTableRefs } from '@teable/v2-adapter-table-repository-
 import {
   FieldKeyType,
   createPaginatedExportStream,
+  getDegradedDotTeaExportFieldIds,
   ListTableRecordsQuery,
   normalizeDotTeaExportFieldsForSelfContainedBase,
   v2CoreTokens,
@@ -38,6 +39,7 @@ import { NotificationService } from '../notification/notification.service';
 import { V2ContainerService } from '../v2/v2-container.service';
 import { V2ExecutionContextFactory } from '../v2/v2-execution-context.factory';
 import { BaseExportCoordinator } from './base-export-coordinator';
+import { createLegacyExportCellSerializer } from './base-export-degraded-cell';
 import {
   appendBaseExportEntry,
   createBaseExportCsvStream,
@@ -125,6 +127,7 @@ type AttachmentMetadataRow = {
 
 const csvChunkSize = 500;
 const autoNumberColumn = '__auto_number';
+const pendingRowOrderFieldPrefix = '__pending_row_order_';
 const fileSuffix = 'tea';
 
 const parseJson = (value: string | null | undefined): unknown => {
@@ -492,31 +495,51 @@ export class BaseExportV2Service {
     };
   }
 
+  private toDotTeaExportField(field: FieldRow) {
+    return {
+      id: field.id,
+      name: field.name,
+      description: field.description ?? undefined,
+      type: field.type,
+      options: parseJson(field.options),
+      dbFieldName: field.db_field_name,
+      notNull: field.not_null ?? undefined,
+      unique: field.unique ?? undefined,
+      isPrimary: field.is_primary ?? undefined,
+      hasError: field.has_error ?? undefined,
+      order: field.order,
+      lookupOptions: parseJson(field.lookup_options),
+      isLookup: field.is_lookup ?? undefined,
+      isConditionalLookup: field.is_conditional_lookup ?? undefined,
+      aiConfig: parseJson(field.ai_config),
+      meta: parseJson(field.meta),
+      dbFieldType: field.db_field_type,
+      cellValueType: field.cell_value_type,
+      isMultipleCellValue: field.is_multiple_cell_value ?? undefined,
+      createdTime: toIsoString(field.created_time),
+    };
+  }
+
   private generateFieldConfig(fields: FieldRow[]) {
     return normalizeDotTeaExportFieldsForSelfContainedBase(
-      fields.map((field) => ({
-        id: field.id,
-        name: field.name,
-        description: field.description ?? undefined,
-        type: field.type,
-        options: parseJson(field.options),
-        dbFieldName: field.db_field_name,
-        notNull: field.not_null ?? undefined,
-        unique: field.unique ?? undefined,
-        isPrimary: field.is_primary ?? undefined,
-        hasError: field.has_error ?? undefined,
-        order: field.order,
-        lookupOptions: parseJson(field.lookup_options),
-        isLookup: field.is_lookup ?? undefined,
-        isConditionalLookup: field.is_conditional_lookup ?? undefined,
-        aiConfig: parseJson(field.ai_config),
-        meta: parseJson(field.meta),
-        dbFieldType: field.db_field_type,
-        cellValueType: field.cell_value_type,
-        isMultipleCellValue: field.is_multiple_cell_value ?? undefined,
-        createdTime: toIsoString(field.created_time),
-      }))
+      fields.map((field) => this.toDotTeaExportField(field))
     ).map(omitAttachmentPublic);
+  }
+
+  private toFieldVo(field: FieldRow): IFieldVo {
+    return {
+      id: field.id,
+      name: field.name,
+      type: field.type as IFieldVo['type'],
+      dbFieldName: field.db_field_name,
+      options: parseJson(field.options) as IFieldVo['options'],
+      lookupOptions: parseJson(field.lookup_options) as IFieldVo['lookupOptions'],
+      isLookup: field.is_lookup ?? undefined,
+      isConditionalLookup: field.is_conditional_lookup ?? undefined,
+      cellValueType: field.cell_value_type as IFieldVo['cellValueType'],
+      dbFieldType: field.db_field_type as IFieldVo['dbFieldType'],
+      isMultipleCellValue: field.is_multiple_cell_value ?? undefined,
+    };
   }
 
   private generateViewConfig(views: ViewRow[]) {
@@ -732,6 +755,9 @@ export class BaseExportV2Service {
   ) {
     const queryBus = this.getQueryBus(container);
     const context = await this.v2ContextFactory.createContext(container);
+    const degradedFieldIds = getDegradedDotTeaExportFieldIds(
+      fields.map((field) => this.toDotTeaExportField(field))
+    );
 
     for (const [index, table] of tables.entries()) {
       signal.throwIfAborted();
@@ -752,6 +778,7 @@ export class BaseExportV2Service {
         filePath,
         table,
         tableFields,
+        degradedFieldIds,
         signal,
         onProgress
       );
@@ -774,6 +801,7 @@ export class BaseExportV2Service {
     filePath: string,
     table: TableRow,
     fields: FieldRow[],
+    degradedFieldIds: ReadonlySet<string>,
     signal: AbortSignal,
     onProgress?: ExportBaseProgressCallback
   ) {
@@ -785,9 +813,25 @@ export class BaseExportV2Service {
     const fieldDbNames = fields
       .map((field) => field.db_field_name)
       .filter((name) => !buttonDbFieldNames.has(name));
+    const degradedFields = fields.filter((field) => degradedFieldIds.has(field.id));
+    const degradedLinkFkNames = new Set(
+      degradedFields
+        .filter((field) => field.type === 'link')
+        .map((field) => `__fk_${field.id}`)
+    );
+    const degradedCellSerializers = new Map(
+      degradedFields.map((field) => [
+        field.db_field_name,
+        createLegacyExportCellSerializer(this.toFieldVo(field)),
+      ])
+    );
     const headers = [
       ...columns.filter(
-        (name) => !EXCLUDE_SYSTEM_FIELDS.includes(name) && !buttonDbFieldNames.has(name)
+        (name) =>
+          !EXCLUDE_SYSTEM_FIELDS.includes(name) &&
+          !name.startsWith(pendingRowOrderFieldPrefix) &&
+          !buttonDbFieldNames.has(name) &&
+          !degradedLinkFkNames.has(name)
       ),
       ...fieldDbNames.filter((name) => !columns.includes(name)),
     ];
@@ -805,6 +849,7 @@ export class BaseExportV2Service {
           fields,
           headers,
           physicalHeaders,
+          degradedCellSerializers,
           signal,
           onProgress
         ),
@@ -823,6 +868,7 @@ export class BaseExportV2Service {
     fields: FieldRow[],
     headers: string[],
     physicalHeaders: string[],
+    degradedCellSerializers: ReadonlyMap<string, (value: unknown) => unknown>,
     signal: AbortSignal,
     onProgress?: ExportBaseProgressCallback
   ): AsyncGenerator<readonly unknown[]> {
@@ -859,9 +905,16 @@ export class BaseExportV2Service {
       for (const rawRow of rawRows) {
         signal.throwIfAborted();
         const values = recordFields?.get(String(rawRow.__id ?? ''));
-        yield headers.map((header) =>
-          serializeCsvValue(rawRow[header] !== undefined ? rawRow[header] : values?.[header])
-        );
+        yield headers.map((header) => {
+          const value = rawRow[header] !== undefined ? rawRow[header] : values?.[header];
+          const serializeDegradedCell = degradedCellSerializers.get(header);
+          // Legacy export wrote a degraded cross-base field as text: no JSON for a link, and
+          // no repeated title for a multiple-value lookup. Falsy cells keep the raw value so
+          // 0 and false do not become the empty string.
+          return serializeDegradedCell && value
+            ? serializeCsvValue(serializeDegradedCell(value))
+            : serializeCsvValue(value);
+        });
       }
       batch += 1;
       processedRows += rawRows.length;

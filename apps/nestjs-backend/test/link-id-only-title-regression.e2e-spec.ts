@@ -162,8 +162,14 @@ describe('asynchronous link title realtime (e2e)', () => {
   });
 
   afterEach(async () => {
-    if (launchesTable) await permanentDeleteTable(baseId, launchesTable.id);
-    if (releasesTable) await permanentDeleteTable(baseId, releasesTable.id);
+    if (launchesTable) {
+      await permanentDeleteTable(baseId, launchesTable.id);
+      launchesTable = undefined;
+    }
+    if (releasesTable) {
+      await permanentDeleteTable(baseId, releasesTable.id);
+      releasesTable = undefined;
+    }
   });
 
   it.each([Relationship.ManyOne, Relationship.ManyMany])(

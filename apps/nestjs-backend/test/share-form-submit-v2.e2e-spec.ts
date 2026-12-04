@@ -482,22 +482,18 @@ describe('Share form-submit V2 canary routing (e2e) T6145', () => {
       expect(persisted.fields[hiddenId] ?? null).toBeNull();
     });
 
-    it('records the existing v1 versus v2 visible-required difference explicitly', async () => {
+    it('rejects a submit that omits a visible required field on the legacy route', async () => {
+      // Canary off is the self-hosted legacy path; it now shares the v2 validation, so this
+      // would return 201 and write a record on develop.
+      process.env.FORCE_V2_ALL = 'false';
       await updateViewShareMeta(fixture.id, viewId, { includeHiddenField: true });
       await updateViewColumnMeta(fixture.id, viewId, [
         { fieldId: visibleId, columnMeta: { visible: true, required: true } },
       ]);
       const payload = { fields: { [hiddenId]: 'required differential' } };
-      process.env.FORCE_V2_ALL = 'false';
-      const legacy = await submit(payload);
-      expect(legacy.status).toBe(201);
-      expectEngine(legacy.headers, false);
-      expect((await getRecord(fixture.id, legacy.data.id)).fields[hiddenId]).toBe(
-        'required differential'
-      );
-      process.env.FORCE_V2_ALL = 'true';
+      const before = (await getRecords(fixture.id)).records.map(({ id }) => id);
       expect((await getError(() => submit(payload)))?.status).toBe(400);
-      expect((await getRecords(fixture.id)).records.map(({ id }) => id)).toEqual([legacy.data.id]);
+      expect((await getRecords(fixture.id)).records.map(({ id }) => id)).toEqual(before);
     });
 
     it('preserves v1 typecast behavior and persisted values for authorized hidden numeric input', async () => {

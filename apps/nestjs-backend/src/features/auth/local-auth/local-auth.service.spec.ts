@@ -10,7 +10,7 @@ const createFixture = async ({ password = 'old-password' }: { password?: string 
   const salt = password == null ? null : await bcrypt.genSalt(4);
   const stored = salt == null ? null : await bcrypt.hash(password ?? '', salt);
   const user = { id: USER_ID, email: EMAIL, password: stored, salt, accounts: [] };
-  const update = vi.fn().mockResolvedValue(undefined);
+  const update = vi.fn().mockResolvedValue(user);
   const prismaService = { txClient: () => ({ user: { update } }) };
   const userService = {
     getUserById: vi.fn().mockResolvedValue(user),
@@ -131,6 +131,45 @@ describe('LocalAuthService password audit', () => {
       'Password is already set'
     );
     expect(fixture.audit.emitAtomic).not.toHaveBeenCalled();
+  });
+});
+
+describe('LocalAuthService sign-in lockout', () => {
+  const lockedOut = async (account?: { password?: string | null }) => {
+    const fixture = await createFixture(account);
+    fixture.cacheStore.set(`signin:attempts:${EMAIL}`, 4);
+    fixture.cacheStore.set(`signin:lockout:${EMAIL}`, true);
+    fixture.cacheStore.set('signin:lockout:someone-else@example.com', true);
+    fixture.cacheStore.set('reset-password-email:code123', { userId: USER_ID });
+    const locks = () => [...fixture.cacheStore.keys()].filter((key) => key.startsWith('signin:'));
+    return { ...fixture, locks };
+  };
+
+  it('ends for the account when its password is reset, changed or first set', async () => {
+    const reset = await lockedOut();
+    await reset.service.resetPassword('code123', 'new-pass1');
+
+    const changed = await lockedOut();
+    await changed.service.changePassword({ password: 'old-password', newPassword: 'new-pass1' });
+
+    const added = await lockedOut({ password: null });
+    await added.service.addPassword('new-pass1');
+
+    for (const { locks } of [reset, changed, added]) {
+      expect(locks()).toEqual(['signin:lockout:someone-else@example.com']);
+    }
+  });
+
+  it('stays when the password does not change after all', async () => {
+    const fixture = await lockedOut();
+    const before = fixture.locks();
+
+    await expect(fixture.service.resetPassword('nope', 'new-pass1')).rejects.toThrow();
+    await expect(
+      fixture.service.changePassword({ password: 'guess', newPassword: 'new-pass1' })
+    ).rejects.toThrow();
+
+    expect(fixture.locks()).toEqual(before);
   });
 });
 

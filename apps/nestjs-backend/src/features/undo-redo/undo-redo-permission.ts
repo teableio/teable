@@ -106,7 +106,9 @@ const recreatesField = (
 ) =>
   opposite.some(
     (other) =>
-      other.type === 'DeleteField' && other.payload.fieldId === leaf.payload.snapshot.field.id
+      (other.type === 'DeleteField' && other.payload.fieldId === leaf.payload.snapshot.field.id) ||
+      (other.type === 'DeleteFields' &&
+        other.payload.fieldIds.includes(leaf.payload.snapshot.field.id))
   );
 
 const recreatesView = (
@@ -138,6 +140,8 @@ const v2LeafActions = (
     case 'ApplyRecordOrders':
       return [leaf.payload.source === 'recordUpdate' ? 'record|update' : 'view|update'];
     case 'DeleteField':
+      return ['field|delete'];
+    case 'DeleteFields':
       return ['field|delete'];
     case 'ApplyFieldSnapshot':
       return [recreatesField(leaf, opposite) ? 'field|create' : 'field|update'];

@@ -9,7 +9,6 @@ import {
   notify as apiNotify,
   analyzeFile as apiAnalyzeFile,
   importTableFromFile as apiImportTableFromFile,
-  getImportStatus as apiGetImportStatus,
   createBase as apiCreateBase,
   createSpace as apiCreateSpace,
   deleteBase as apiDeleteBase,
@@ -50,7 +49,6 @@ enum TestFileFormat {
 
 const defaultTestSheetKey = 'Sheet1';
 const xTeableV2Header = 'x-teable-v2';
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const testSupportTypeMap = {
   [TestFileFormat.CSV]: {
@@ -895,6 +893,102 @@ describe('OpenAPI ImportController (e2e)', () => {
       });
     });
 
+    it.each(['GB2312', 'UTF-8', 'UTF-8 BOM'])(
+      'T8848 persists the previewed %s text through both V2 CSV import streams',
+      async (encoding) => {
+        await withForceV2All(async () => {
+          const csv = '线路名称,运行塔号,地形\r\n虚构甲线,001,平地\r\n虚构乙线,002,丘陵\r\n';
+          // The 62-byte synthetic GB2312 attachment from T8848.
+          const file =
+            encoding === 'GB2312'
+              ? Buffer.from(
+                  'z9/Ct8P7s8Ys1MvQ0Mv+usUstdjQzg0K0Om5ubzXz98sMDAxLMa9tdgNCtDpubnS0s/fLDAwMizH8MHqDQo=',
+                  'base64'
+                )
+              : Buffer.from(encoding === 'UTF-8 BOM' ? `\uFEFF${csv}` : csv);
+          const attachmentUrl = await uploadCsv(file, `t8848-${encoding.replaceAll(' ', '-')}.csv`);
+          const fileType = SUPPORTEDTYPE.CSV;
+          const sheetKey = CsvImporter.DEFAULT_SHEETKEY;
+          const {
+            data: { worksheets },
+          } = await apiAnalyzeFile({ attachmentUrl, fileType });
+          const previewHeaders = worksheets[sheetKey].columns.map((column) => column.name);
+          expect(previewHeaders).toEqual(['线路名称', '运行塔号', '地形']);
+
+          const { data: space } = await apiCreateSpace({ name: `t8848-${encoding}` });
+          const { data: base } = await apiCreateBase({ spaceId: space.id });
+          const baseId = base.id;
+          const columns = previewHeaders.map((name, sourceColumnIndex) => ({
+            name,
+            sourceColumnIndex,
+            type: FieldType.SingleLineText as const,
+          }));
+          const { data: existingTable } = await apiCreateTable(baseId, {
+            fields: columns.map(({ name, type }) => ({ name, type })),
+            records: [],
+          });
+          bases.push([baseId, existingTable.id]);
+
+          const create = await consumeImportStream(
+            urlBuilder(IMPORT_TABLE_STREAM, { baseId }),
+            'POST',
+            {
+              attachmentUrl,
+              fileType,
+              worksheets: {
+                [sheetKey]: {
+                  name: sheetKey,
+                  columns,
+                  useFirstRowAsHeader: true,
+                  importData: true,
+                },
+              },
+              tz: importTimeZone,
+            }
+          );
+          const createdTableId = create.doneEvent?.data.tableId;
+          if (createdTableId) bases.push([baseId, createdTableId]);
+          expect(create.headers.get(xTeableV2Header)).toBe('true');
+          expect(create.errorEvents).toEqual([]);
+          expect(create.doneEvent).toMatchObject({ id: 'done', importedCount: 2 });
+          expect(createdTableId).toBeDefined();
+
+          const append = await consumeImportStream(
+            urlBuilder(INPLACE_IMPORT_TABLE_STREAM, { baseId, tableId: existingTable.id }),
+            'PATCH',
+            {
+              attachmentUrl,
+              fileType,
+              insertConfig: {
+                sourceWorkSheetKey: sheetKey,
+                excludeFirstRow: true,
+                sourceColumnMap: Object.fromEntries(
+                  existingTable.fields.map((field) => [
+                    field.id,
+                    previewHeaders.indexOf(field.name),
+                  ])
+                ),
+              },
+            }
+          );
+          expect(append.headers.get(xTeableV2Header)).toBe('true');
+          expect(append.errorEvents).toEqual([]);
+          expect(append.doneEvent).toMatchObject({ id: 'done', importedCount: 2 });
+
+          for (const tableId of [createdTableId!, existingTable.id]) {
+            const { fields, records } = await apiGetTableById(baseId, tableId, {
+              includeContent: true,
+            });
+            expect(fields.map((field) => field.name)).toEqual(previewHeaders);
+            expect(records?.map((record) => record.fields)).toEqual([
+              { 线路名称: '虚构甲线', 运行塔号: '001', 地形: '平地' },
+              { 线路名称: '虚构乙线', 运行塔号: '002', 地形: '丘陵' },
+            ]);
+          }
+        });
+      }
+    );
+
     const buildCsvImportRo = () => {
       const format = TestFileFormat.CSV;
       const fileType = testSupportTypeMap[format].fileType;
@@ -1022,7 +1116,7 @@ describe('OpenAPI ImportController (e2e)', () => {
       }
     });
 
-    it('should query import status until completed for imported table', async () => {
+    it('should finish importing records before returning the created table', async () => {
       const spaceRes = await apiCreateSpace({ name: 'status-check' });
       const spaceId = spaceRes?.data?.id;
       const baseRes = await apiCreateBase({ spaceId });
@@ -1061,37 +1155,13 @@ describe('OpenAPI ImportController (e2e)', () => {
       const tableId = importRes.data[0].id;
       bases.push([baseId, tableId]);
 
-      if (importRes.headers[xTeableV2Header] === 'true') {
+      if (importRes.headers[xTeableV2Header] != null) {
         expect(importRes.headers['x-teable-v2-reason']).not.toBe('unsupported_feature');
-        const { records } = await apiGetTableById(baseId, tableId, {
-          includeContent: true,
-        });
-        expect(records?.length).toBe(2);
-        return;
       }
-
-      const timeoutMs = 30000;
-      const intervalMs = 1000;
-      const start = Date.now();
-      let latestStatus: string | undefined;
-
-      while (Date.now() - start < timeoutMs) {
-        const { data } = await apiGetImportStatus(tableId);
-        latestStatus = data.status;
-        if (data.status === 'completed' || data.status === 'failed') {
-          expect(data.successCount).toBeDefined();
-          expect(data.failedCount).toBeDefined();
-          expect((data.successCount ?? 0) + (data.failedCount ?? 0)).toBeGreaterThan(0);
-          expect(data.status).toBe('completed');
-          return;
-        }
-        expect(data.status).not.toBe('not_found');
-        await sleep(intervalMs);
-      }
-
-      throw new Error(
-        `Import status polling timed out, latest status: ${latestStatus ?? 'unknown'}`
-      );
+      const { records } = await apiGetTableById(baseId, tableId, {
+        includeContent: true,
+      });
+      expect(records?.length).toBe(2);
     });
   });
 

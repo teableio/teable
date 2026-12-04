@@ -6,11 +6,11 @@ import { ReactQueryKeys } from '@teable/sdk/config';
 import { usePresenceConnection } from '@teable/sdk/hooks';
 import { isEmpty, get } from 'lodash';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { buildTreeItems, filterAutoHiddenFolders } from './helper';
+import { buildTreeItems } from './helper';
 
 export type TreeItemData = Omit<IBaseNodeVo, 'children'> & { children: string[] };
 
-export const useBaseNode = (baseId: string, isRestrictedAuthority?: boolean) => {
+export const useBaseNode = (baseId: string) => {
   const connection = usePresenceConnection();
   const channel = getBaseNodeChannel(baseId);
   const queryClient = useQueryClient();
@@ -21,9 +21,7 @@ export const useBaseNode = (baseId: string, isRestrictedAuthority?: boolean) => 
       ReactQueryKeys.baseNodeTree(baseId)
     );
     if (cachedData?.nodes && cachedData.nodes.length > 0) {
-      return buildTreeItems(
-        isRestrictedAuthority ? filterAutoHiddenFolders(cachedData.nodes) : cachedData.nodes
-      );
+      return buildTreeItems(cachedData.nodes);
     }
     return {};
   });
@@ -54,13 +52,9 @@ export const useBaseNode = (baseId: string, isRestrictedAuthority?: boolean) => 
   useEffect(() => {
     const nodes = queryData?.nodes;
     if (!nodes) return;
-    setTreeItems(
-      nodes.length > 0
-        ? buildTreeItems(isRestrictedAuthority ? filterAutoHiddenFolders(nodes) : nodes)
-        : {}
-    );
+    setTreeItems(nodes.length > 0 ? buildTreeItems(nodes) : {});
     setBuiltFrom(nodes);
-  }, [queryData?.nodes, setTreeItems, isRestrictedAuthority]);
+  }, [queryData?.nodes, setTreeItems]);
 
   // The channel's presence is looked up here, not in render, and never destroyed: a destroyed
   // ShareDB presence re-subscribes fine but drops out of the connection's routing once the

@@ -17,7 +17,8 @@ const createFixture = (
     prismaService as never,
     {} as never,
     cls as never,
-    audit as never
+    audit as never,
+    { attempt: (_kind: string, _id: string, matches: () => boolean) => matches() } as never
   );
   const rows = () => audit.emitAtomic.mock.calls.map(([row]) => row);
   return { service, audit, rows };

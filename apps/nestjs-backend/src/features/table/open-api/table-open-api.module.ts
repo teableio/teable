@@ -6,7 +6,6 @@ import { CanaryModule } from '../../canary/canary.module';
 import { FieldCalculateModule } from '../../field/field-calculate/field-calculate.module';
 import { FieldDuplicateModule } from '../../field/field-duplicate/field-duplicate.module';
 import { FieldOpenApiModule } from '../../field/open-api/field-open-api.module';
-import { GraphLegacyModule } from '../../graph/graph-legacy.module';
 import { RecordOpenApiModule } from '../../record/open-api/record-open-api.module';
 import { RecordModule } from '../../record/record.module';
 import { RecordHistoryColdCoreModule } from '../../record-history-cold/record-history-cold.module';
@@ -42,7 +41,6 @@ import { TableOpenApiService } from './table-open-api.service';
     RecordHistoryColdCoreModule,
     ShareDbModule,
     CalculationModule,
-    GraphLegacyModule,
     V2Module,
     CanaryModule,
     ViewModule,

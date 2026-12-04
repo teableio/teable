@@ -12,6 +12,7 @@ export const deleteFieldsInputSchema = z.object({
   baseId: z.string(),
   tableId: z.string(),
   fieldIds: z.array(z.string()).min(1),
+  trashId: z.string().optional(),
 });
 
 export type IDeleteFieldsCommandInput = z.input<typeof deleteFieldsInputSchema>;
@@ -20,7 +21,8 @@ export class DeleteFieldsCommand extends TableUpdateCommand {
   private constructor(
     readonly baseId: BaseId,
     readonly tableId: TableId,
-    readonly fieldIds: ReadonlyArray<FieldId>
+    readonly fieldIds: ReadonlyArray<FieldId>,
+    readonly trashId: string | undefined
   ) {
     super(baseId, tableId);
   }
@@ -39,7 +41,13 @@ export class DeleteFieldsCommand extends TableUpdateCommand {
     return BaseId.create(parsed.data.baseId).andThen((baseId) =>
       TableId.create(parsed.data.tableId).andThen((tableId) =>
         createFieldIds(parsed.data.fieldIds).map(
-          (fieldIds) => new DeleteFieldsCommand(baseId, tableId, dedupeFieldIds(fieldIds))
+          (fieldIds) =>
+            new DeleteFieldsCommand(
+              baseId,
+              tableId,
+              dedupeFieldIds(fieldIds),
+              parsed.data.trashId
+            )
         )
       )
     );

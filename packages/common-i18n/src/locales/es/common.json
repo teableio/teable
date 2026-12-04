@@ -278,7 +278,7 @@
     "embedConfig": "Configuración de incrustación",
     "embedPreview": "Vista previa incrustada",
     "copyCode": "Copiar código",
-    "enterPassword": "Introducir contraseña",
+    "enterPassword": "Al menos 6 caracteres",
     "passwordTitle": "Establecer contraseña",
     "copyLinkAndPassword": "Copiar enlace y contraseña",
     "linkAndPasswordText": "Enlace de {{brand}}: {{url}} Contraseña: {{password}}",
@@ -1810,6 +1810,20 @@
             "message": "Hola {{name}}:<br><br>Una tarea que iniciaste en Teable se detuvo porque te quedaste sin créditos de IA:<br><em>{{prompt}}</em><br><br>Añade créditos o mejora tu plan y continúa donde se quedó.",
             "messageWithoutPrompt": "Hola {{name}}:<br><br>Una tarea que iniciaste en Teable se detuvo porque te quedaste sin créditos de IA.<br><br>Añade créditos o mejora tu plan y continúa donde se quedó.",
             "buttonText": "Ver detalles"
+          }
+        },
+        "aiModelMigration": {
+          "replaced": {
+            "title": "Se ha reemplazado un modelo de IA en {{baseName}}",
+            "message": "Proyecto \"{{baseName}}\": {{fromModel}} se va a retirar, así que lo que lo usaba ahora usa {{toModel}}: {{names}}. No tienes que hacer nada."
+          },
+          "disabled": {
+            "title": "Se ha desactivado la IA en {{baseName}}",
+            "message": "Proyecto \"{{baseName}}\": {{fromModel}} se ha retirado y lo usaban: {{names}}. Las automatizaciones y rutinas que hay entre ellos están ahora desactivadas, y los campos de IA ya no se actualizan automáticamente. Elige otro modelo para volver a activarlos."
+          },
+          "manual": {
+            "title": "Cambia el modelo de IA en {{baseName}}",
+            "message": "Proyecto \"{{baseName}}\": {{fromModel}} se va a retirar y esto no se ha podido cambiar por ti: {{names}}. Cámbialo a {{toModel}} o a otro modelo; si no, fallará cuando el modelo deje de estar disponible."
           }
         }
       }

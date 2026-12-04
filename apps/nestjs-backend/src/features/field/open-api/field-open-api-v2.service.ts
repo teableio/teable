@@ -814,9 +814,8 @@ export class FieldOpenApiV2Service {
 
   async getSnapshotBulk(
     tableId: string,
-    ids: ReadonlyArray<string> | string | undefined
+    fieldIds: ReadonlyArray<string>
   ): Promise<ISnapshotBase<IFieldVo>[]> {
-    const fieldIds = Array.isArray(ids) ? [...ids] : typeof ids === 'string' ? [ids] : [];
     if (fieldIds.length === 0) {
       return [];
     }

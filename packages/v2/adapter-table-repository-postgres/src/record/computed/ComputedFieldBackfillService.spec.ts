@@ -17,6 +17,7 @@ import {
 import { err, ok } from 'neverthrow';
 import { describe, expect, it, vi } from 'vitest';
 
+import { BackfillStageQueue } from './BackfillStageQueue';
 import {
   ComputedFieldBackfillService,
   defaultFieldBackfillConfig,
@@ -31,9 +32,9 @@ const FIELD_ID = `fld${'d'.repeat(16)}`;
 const SYMMETRIC_FIELD_ID = `fld${'f'.repeat(16)}`;
 const LINK_VALUE_COLUMN = 'Link_value';
 
-const createTestTable = (): Table => {
-  const id = TableId.create(HOST_TABLE_ID)._unsafeUnwrap();
-  const baseId = BaseId.create(BASE_ID)._unsafeUnwrap();
+const createTestTable = (tableId = HOST_TABLE_ID, inBase = BASE_ID): Table => {
+  const id = TableId.create(tableId)._unsafeUnwrap();
+  const baseId = BaseId.create(inBase)._unsafeUnwrap();
   return {
     id: () => id,
     baseId: () => baseId,
@@ -643,5 +644,93 @@ describe('ComputedFieldBackfillService collectBackfillFields', () => {
       })
     );
     expect((service as any).outbox.enqueueFieldBackfill).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('ComputedFieldBackfillService with a stage queue', () => {
+  const transaction = { transaction: { kind: 'unitOfWorkTransaction' } } as IExecutionContext;
+  const fieldIds = ['g', 'h', 'i', 'j'].map((letter) => `fld${letter.repeat(16)}`);
+  const [first, second, dependent, unrelated] = fieldIds.map((id) => createComputedField(id));
+  const source = createTestTable();
+  const target = createTestTable(FOREIGN_TABLE_ID, `bse${'z'.repeat(16)}`);
+  const createQueue = () =>
+    new BackfillStageQueue([
+      {
+        fromFieldId: first!.id(),
+        toFieldId: dependent!.id(),
+        fromTableId: source.id(),
+        toTableId: target.id(),
+        order: 1,
+      },
+    ]);
+
+  it('holds back what reads from a queued backfill and runs the rest right away', async () => {
+    const service = createService();
+    const executeSyncMany = vi
+      .spyOn(service, 'executeSyncMany')
+      .mockImplementation(async (_context, { fields }) => ok({ fields }));
+    const queue = createQueue();
+
+    for (const stage of [
+      { table: source, fields: [first!, second!] },
+      { table: target, fields: [dependent!] },
+      { table: createTestTable(`tbl${'e'.repeat(16)}`), fields: [unrelated!] },
+    ]) {
+      const result = await service.backfillMany(transaction, { ...stage, queue });
+      expect(result._unsafeUnwrap()).toEqual({ fields: stage.fields });
+    }
+
+    expect(queue.chains).toEqual([
+      [
+        { table: source, fields: [first, second] },
+        { table: target, fields: [dependent] },
+      ],
+    ]);
+    expect(executeSyncMany.mock.calls.map(([, { fields }]) => fields)).toEqual([[unrelated]]);
+    expect(service['outbox'].enqueueFieldBackfill).not.toHaveBeenCalled();
+  });
+
+  it('queues large tables too', async () => {
+    const service = createService({ mode: 'hybrid', hybridThreshold: 5000 });
+    vi.spyOn(service as any, 'estimateTableRowCount').mockResolvedValue(5001);
+    const queue = createQueue();
+
+    await service.backfillMany(transaction, { table: source, fields: [first!], queue });
+
+    expect(queue.chains).toEqual([[{ table: source, fields: [first] }]]);
+    expect(service['outbox'].enqueueFieldBackfill).not.toHaveBeenCalled();
+  });
+
+  it('enqueues one task per chain, with the later stages in it', async () => {
+    const service = createService();
+    const queue = createQueue();
+    queue.add({ table: source, fields: [first!, second!] });
+    queue.add({ table: target, fields: [dependent!] });
+    const other = createTestTable(`tbl${'e'.repeat(16)}`);
+    queue.add({ table: other, fields: [unrelated!] });
+
+    expect((await service.enqueueStages(transaction, queue)).isOk()).toBe(true);
+
+    const tasks = vi
+      .mocked(service['outbox'].enqueueFieldBackfill)
+      .mock.calls.map(([task]) => task);
+    expect(tasks).toEqual([
+      expect.objectContaining({
+        baseId: BASE_ID,
+        tableId: HOST_TABLE_ID,
+        fieldIds: fieldIds.slice(0, 2),
+        stageChain: {
+          remainingStages: [
+            {
+              baseId: `bse${'z'.repeat(16)}`,
+              tableId: FOREIGN_TABLE_ID,
+              fieldIds: [fieldIds[2]],
+            },
+          ],
+        },
+      }),
+      expect.objectContaining({ tableId: `tbl${'e'.repeat(16)}`, fieldIds: [fieldIds[3]] }),
+    ]);
+    expect(tasks[1]).not.toHaveProperty('stageChain');
   });
 });

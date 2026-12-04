@@ -11,6 +11,7 @@ import {
   type ITableRepository,
   type IUnitOfWork,
   type Table,
+  type TableActionTriggerRequested,
 } from '@teable/v2-core';
 import { err, ok } from 'neverthrow';
 import { describe, expect, it, vi } from 'vitest';
@@ -57,8 +58,8 @@ const createUnitOfWork = (): IUnitOfWork => ({
     }),
 });
 
-const makeTable = (tableIdStr: string, fieldIdStr: string) => {
-  const baseId = BaseId.create(BASE_ID)._unsafeUnwrap();
+const makeTable = (tableIdStr: string, fieldIdStr: string, baseIdStr = BASE_ID) => {
+  const baseId = BaseId.create(baseIdStr)._unsafeUnwrap();
   const tableId = TableId.create(tableIdStr)._unsafeUnwrap();
   const fieldId = FieldId.create(fieldIdStr)._unsafeUnwrap();
   const field = { id: () => fieldId } as unknown as Field;
@@ -193,8 +194,10 @@ describe('ComputedUpdateWorker periodic stage barrier', () => {
   });
 
   it('enqueues downstream stage strictly when !batch.hasMore and emits only TableActionTriggerRequested on final stage', async () => {
+    const otherBaseId = `bse${'z'.repeat(16)}`;
     const t0 = makeTable(TABLE_0_ID, FIELD_0_ID);
-    const t1 = makeTable(TABLE_1_ID, FIELD_1_ID);
+    const t1 = makeTable(TABLE_1_ID, FIELD_1_ID, otherBaseId);
+    const stage0Target = { baseId: BASE_ID, tableId: TABLE_0_ID, fieldIds: [FIELD_0_ID] };
 
     const stage0 = baseTask({
       id: 'cuo-stage-0',
@@ -206,12 +209,10 @@ describe('ComputedUpdateWorker periodic stage barrier', () => {
     });
     const stage1 = baseTask({
       id: 'cuo-stage-1',
+      baseId: otherBaseId,
       tableId: TABLE_1_ID,
       fieldIds: [FIELD_1_ID],
-      stageChain: {
-        remainingStages: [],
-        notifyTargets: [{ tableId: TABLE_0_ID, fieldIds: [FIELD_0_ID] }],
-      },
+      stageChain: { remainingStages: [], notifyTargets: [stage0Target] },
     });
 
     const executeSyncMany = vi
@@ -260,14 +261,14 @@ describe('ComputedUpdateWorker periodic stage barrier', () => {
     expect(enqueueFieldBackfill.mock.calls[0]![0]).toMatchObject({
       tableId: TABLE_1_ID,
       fieldIds: [FIELD_1_ID],
-      stageChain: {
-        remainingStages: [],
-        notifyTargets: [{ tableId: TABLE_0_ID, fieldIds: [FIELD_0_ID] }],
-      },
+      stageChain: { remainingStages: [], notifyTargets: [stage0Target] },
     });
 
     // Only TableActionTriggerRequested('setField') emitted after final stage — never RecordsBatchUpdated.
     expect(published).toHaveLength(2);
+    expect(
+      (published as TableActionTriggerRequested[]).map((event) => event.baseId.toString())
+    ).toEqual([BASE_ID, otherBaseId]);
     for (const event of published as Array<{ name: { toString(): string }; actionKey?: string }>) {
       expect(event.name.toString()).toBe('TableActionTriggerRequested');
       expect(event.actionKey).toBe('setField');
@@ -483,4 +484,191 @@ describe('ComputedUpdateWorker periodic stage barrier', () => {
     );
     expect(lifecycleSink.onCompleted).not.toHaveBeenCalled();
   });
+});
+
+describe('ComputedUpdateWorker stage chain of a field change', () => {
+  const OTHER_BASE_ID = `bse${'z'.repeat(16)}`;
+  const written = { tableId: `tbl${'g'.repeat(16)}`, fieldIds: [`fld${'h'.repeat(16)}`] };
+  const nextStage = { baseId: OTHER_BASE_ID, tableId: TABLE_1_ID, fieldIds: [FIELD_1_ID] };
+  const { table } = makeTable(TABLE_0_ID, FIELD_0_ID);
+  const notFound = err(domainError.notFound({ code: 'table.not_found', message: 'Not found' }));
+
+  const withoutFields = { ...table, getField: () => notFound };
+
+  /** Runs a task whose backfill fails. */
+  const run = async (
+    task: Partial<FieldBackfillOutboxItem>,
+    {
+      error = 'operator does not exist',
+      loadTable = (_load: number): unknown => ok(table),
+      enqueueResult = ok({ taskId: 'cuo-next', merged: false }) as unknown,
+      markFailedResult = ok(true) as unknown,
+    } = {}
+  ) => {
+    let loads = 0;
+    const { bus, published } = createEventBus();
+    const enqueueFieldBackfill = vi.fn().mockResolvedValue(enqueueResult);
+    const markDone = vi.fn().mockResolvedValue(ok(true));
+    const markFailed = vi.fn().mockResolvedValue(markFailedResult);
+    const claimById = vi.fn().mockResolvedValue(ok(null));
+    const unitOfWork = createUnitOfWork();
+    const withTransaction = vi.spyOn(unitOfWork, 'withTransaction');
+    const lifecycleSink: IPeriodicFieldRefreshLifecycleSink = {
+      onCompleted: vi.fn().mockResolvedValue(undefined),
+      onFailed: vi.fn().mockResolvedValue(undefined),
+    };
+    const worker = new ComputedUpdateWorker(
+      createOutboxStub({
+        claimBatch: vi.fn().mockResolvedValue(ok([baseTask(task)])),
+        claimById,
+        enqueueFieldBackfill,
+        markDone,
+        markFailed,
+      }),
+      defaultComputedUpdateOutboxConfig,
+      createUpdaterStub(),
+      {} as ComputedUpdatePlanner,
+      unitOfWork,
+      createNoopLogger(),
+      createHasher(),
+      {
+        findOne: async () => loadTable((loads += 1)),
+        find: async () => ok([table]),
+      } as unknown as ITableRepository,
+      {
+        executeSyncMany: async () => err(domainError.infrastructure({ message: error })),
+      } as unknown as ComputedFieldBackfillService,
+      bus,
+      undefined,
+      undefined,
+      lifecycleSink
+    );
+    await worker.runOnce({ workerId: 'worker-1', limit: 10 });
+    const transactionOf = (call: unknown[] | undefined, contextIndex: number) =>
+      (call?.[contextIndex] as IExecutionContext | undefined)?.transaction;
+    return {
+      enqueued: enqueueFieldBackfill.mock.calls.map(([input]) => input),
+      enqueuedIn: transactionOf(enqueueFieldBackfill.mock.lastCall, 1),
+      settledIn:
+        transactionOf(markDone.mock.lastCall, 1) ?? transactionOf(markFailed.mock.lastCall, 2),
+      lastTransaction: await withTransaction.mock.results.at(-1)?.value,
+      claimed: claimById.mock.calls.map(([{ taskId }]) => taskId),
+      published: published as TableActionTriggerRequested[],
+      lifecycleSink,
+    };
+  };
+
+  const earlyEnds = [
+    { stage: 'failed for good', task: { attempts: 7 } },
+    { stage: 'lost its table', outcome: { loadTable: () => notFound } },
+    { stage: 'lost its fields before it ran', outcome: { loadTable: () => ok(withoutFields) } },
+    {
+      stage: 'lost its fields while it ran',
+      outcome: {
+        error: 'column "removed" does not exist',
+        loadTable: (load: number) => ok(load === 1 ? table : withoutFields),
+      },
+    },
+  ];
+
+  it.each(earlyEnds)(
+    'goes on with the next stage, in its own base, after one that $stage',
+    async (end) => {
+      const stageChain = { remainingStages: [nextStage], notifyTargets: [written] };
+
+      const { enqueued, enqueuedIn, settledIn, claimed, published } = await run(
+        { ...end.task, stageChain },
+        end.outcome
+      );
+
+      expect(enqueued).toEqual([
+        expect.objectContaining({
+          ...nextStage,
+          stageChain: { remainingStages: [], notifyTargets: [written] },
+          predecessorTaskId: 'cuo-stage-0',
+        }),
+      ]);
+      // Neither may be committed without the other.
+      expect(enqueuedIn).toBeDefined();
+      expect(settledIn).toBe(enqueuedIn);
+      expect(claimed).toEqual(['cuo-next']);
+      expect(published).toEqual([]);
+    }
+  );
+
+  it.each(earlyEnds)('rolls back when no next stage can follow one that $stage', async (end) => {
+    const lostConnection = err(domainError.infrastructure({ message: 'connection lost' }));
+    const stageChain = { remainingStages: [nextStage], notifyTargets: [written] };
+
+    const { lastTransaction, claimed, published } = await run(
+      { ...end.task, stageChain },
+      { ...end.outcome, enqueueResult: lostConnection }
+    );
+
+    expect(lastTransaction).toEqual(lostConnection);
+    expect(claimed).toEqual([]);
+    expect(published).toEqual([]);
+  });
+
+  it('rolls back when a stage that failed for good cannot be marked as failed', async () => {
+    // By then the dead letter may be written and the task deleted.
+    const deadlock = err(domainError.infrastructure({ message: 'deadlock detected' }));
+
+    const { lastTransaction, enqueued, claimed, published } = await run(
+      { attempts: 7, stageChain: { remainingStages: [nextStage], notifyTargets: [written] } },
+      { markFailedResult: deadlock }
+    );
+
+    expect(lastTransaction).toEqual(deadlock);
+    expect(enqueued).toEqual([]);
+    expect(claimed).toEqual([]);
+    expect(published).toEqual([]);
+  });
+
+  it('does not go on while the stage still has attempts left', async () => {
+    const { enqueued } = await run({ stageChain: { remainingStages: [nextStage] } });
+
+    expect(enqueued).toEqual([]);
+  });
+
+  it.each(earlyEnds)(
+    'publishes what the earlier stages wrote when the last one $stage',
+    async (end) => {
+      const { enqueued, published } = await run(
+        { ...end.task, stageChain: { remainingStages: [], notifyTargets: [written] } },
+        end.outcome
+      );
+
+      expect(enqueued).toEqual([]);
+      expect(published.map((event) => event.payload)).toEqual([written]);
+    }
+  );
+
+  it.each(earlyEnds)(
+    'leaves a periodic refresh to its next run after a stage that $stage',
+    async (end) => {
+      const periodicRefresh = {
+        sourceFieldId: FIELD_0_ID,
+        sourceTableId: TABLE_0_ID,
+        rangeHash: 'r:month_2026_09',
+        localDate: '2026-09-01',
+        timeZone: 'UTC',
+        containsNowPrecision: false,
+        triggeredAtIso: '2026-09-01T00:05:00.000Z',
+      };
+
+      const { enqueued, published, lifecycleSink } = await run(
+        {
+          ...end.task,
+          stageChain: { remainingStages: [nextStage], notifyTargets: [written], periodicRefresh },
+        },
+        end.outcome
+      );
+
+      expect(lifecycleSink.onFailed).toHaveBeenCalledTimes(1);
+      expect(lifecycleSink.onCompleted).not.toHaveBeenCalled();
+      expect(enqueued).toEqual([]);
+      expect(published).toEqual([]);
+    }
+  );
 });

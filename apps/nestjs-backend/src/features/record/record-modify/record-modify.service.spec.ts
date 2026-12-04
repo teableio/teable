@@ -25,9 +25,6 @@ describe('RecordModifyService write freeze', () => {
     deleteRecord: vi.fn(),
     deleteRecords: vi.fn(),
   };
-  const duplicateService = {
-    duplicateRecord: vi.fn(),
-  };
   const tableDomainQueryService = {
     getTableDomainById: vi.fn(),
   };
@@ -40,7 +37,6 @@ describe('RecordModifyService write freeze', () => {
       createService as never,
       updateService as never,
       deleteService as never,
-      duplicateService as never,
       tableDomainQueryService as never,
       migrationGuard as never
     );
@@ -60,21 +56,13 @@ describe('RecordModifyService write freeze', () => {
     expect(tableDomainQueryService.getTableDomainById).not.toHaveBeenCalled();
   });
 
-  it('rejects record update/delete/duplicate before delegating when the space is migrating', async () => {
+  it('rejects record update/delete before delegating when the space is migrating', async () => {
     await expect(service().updateRecords('tblxxx', { records: [] })).rejects.toBe(freezeError);
     await expect(service().deleteRecords('tblxxx', ['recxxx'])).rejects.toBe(freezeError);
-    await expect(
-      service().duplicateRecord('tblxxx', 'recxxx', {
-        viewId: 'viwxxx',
-        anchorId: 'recanchor',
-        position: 'after',
-      })
-    ).rejects.toBe(freezeError);
 
-    expect(migrationGuard.assertTableRecordWritable).toHaveBeenCalledTimes(3);
+    expect(migrationGuard.assertTableRecordWritable).toHaveBeenCalledTimes(2);
     expect(updateService.updateRecords).not.toHaveBeenCalled();
     expect(deleteService.deleteRecords).not.toHaveBeenCalled();
-    expect(duplicateService.duplicateRecord).not.toHaveBeenCalled();
   });
 
   it('allows non-migrating tables to continue through the normal write path', async () => {

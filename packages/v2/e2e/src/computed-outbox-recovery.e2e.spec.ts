@@ -1108,14 +1108,25 @@ describe('[C14][S19] computed outbox recovery (e2e)', () => {
     const db = harness.testContainer.db;
     const tasks = await db
       .selectFrom('computed_update_outbox')
-      .select('affected_field_ids')
+      .select(['affected_field_ids', 'dirty_stats'])
       .where('base_id', '=', harness.baseId)
       .where('seed_table_id', '=', table.id)
       .where('change_type', '=', 'field-backfill')
       .execute();
-    expect(tasks.map((task) => [...task.affected_field_ids].sort())).toContainEqual(
-      [firstOutputId, secondOutputId].sort()
-    );
+    // Each level reads the one before it, so one task takes them in turn. The outputs share a stage.
+    expect(tasks).toMatchObject([
+      {
+        affected_field_ids: [convertedDateId],
+        dirty_stats: {
+          periodicRefreshStageChain: {
+            remainingStages: [
+              { fieldIds: [formattedDateId] },
+              { fieldIds: expect.arrayContaining([firstOutputId, secondOutputId]) },
+            ],
+          },
+        },
+      },
+    ]);
 
     // A single URL encoder needs a materialized CTE. Lower the limit only once
     // the conversion has queued the work, so initial record computation can finish.

@@ -278,7 +278,7 @@
     "embedConfig": "Embed config",
     "embedPreview": "Preview",
     "copyCode": "Copy code",
-    "enterPassword": "Enter password",
+    "enterPassword": "At least 6 characters",
     "passwordTitle": "Set password",
     "copyLinkAndPassword": "Copy link and password",
     "linkAndPasswordText": "{{brand}} link: {{url}} Password: {{password}}",
@@ -1799,6 +1799,20 @@
             "message": "Hi {{name}},<br><br>A task you started in Teable stopped because your AI credits ran out:<br><em>{{prompt}}</em><br><br>Add credits or upgrade your plan, then continue where it left off.",
             "messageWithoutPrompt": "Hi {{name}},<br><br>A task you started in Teable stopped because your AI credits ran out.<br><br>Add credits or upgrade your plan, then continue where it left off.",
             "buttonText": "View details"
+          }
+        },
+        "aiModelMigration": {
+          "replaced": {
+            "title": "An AI model was replaced in {{baseName}}",
+            "message": "Project \"{{baseName}}\": {{fromModel}} is being retired, so what used it now uses {{toModel}}: {{names}}. There is nothing you need to do."
+          },
+          "disabled": {
+            "title": "AI was switched off in {{baseName}}",
+            "message": "Project \"{{baseName}}\": {{fromModel}} has been retired, and these used it: {{names}}. The automations and routines among them are now off, and the AI fields no longer update automatically. Choose another model to turn them back on."
+          },
+          "manual": {
+            "title": "Change the AI model in {{baseName}}",
+            "message": "Project \"{{baseName}}\": {{fromModel}} is being retired, and these could not be changed for you: {{names}}. Change them to {{toModel}} or another model, or they will fail once the model is gone."
           }
         }
       }

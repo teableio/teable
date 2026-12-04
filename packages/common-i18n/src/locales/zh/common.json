@@ -278,7 +278,7 @@
     "embedConfig": "嵌入配置",
     "embedPreview": "预览",
     "copyCode": "复制代码",
-    "enterPassword": "输入密码",
+    "enterPassword": "至少6个字符",
     "passwordTitle": "设置密码",
     "copyLinkAndPassword": "复制链接和密码",
     "linkAndPasswordText": "{{brand}} 链接：{{url}} 密码：{{password}}",
@@ -1788,6 +1788,20 @@
             "message": "{{name}} 你好，<br><br>你在 Teable 中发起的请求因 AI 算力不足而中断：<br><em>{{prompt}}</em><br><br>补充算力或升级套餐后，即可接着继续。",
             "messageWithoutPrompt": "{{name}} 你好，<br><br>你在 Teable 中发起的请求因 AI 算力不足而中断。<br><br>补充算力或升级套餐后，即可接着继续。",
             "buttonText": "查看详情"
+          }
+        },
+        "aiModelMigration": {
+          "replaced": {
+            "title": "{{baseName}} 里的 AI 模型已更换",
+            "message": "项目 \"{{baseName}}\" 里的 {{names}} 原先使用 {{fromModel}}。该模型即将下线，已统一改为 {{toModel}}，不需要你操作。"
+          },
+          "disabled": {
+            "title": "{{baseName}} 里的 AI 已停用",
+            "message": "项目 \"{{baseName}}\" 里的 {{names}} 原先使用 {{fromModel}}。该模型已下线，其中的自动化和任务已停用，AI 字段的自动更新已关闭。重新选择模型后可以再开启。"
+          },
+          "manual": {
+            "title": "请更换 {{baseName}} 里的 AI 模型",
+            "message": "项目 \"{{baseName}}\" 里的 {{names}} 仍在使用 {{fromModel}}，没法替你改。该模型即将下线，请改为 {{toModel}} 或其他模型，否则下线后会失败。"
           }
         }
       }

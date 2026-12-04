@@ -116,6 +116,7 @@ export class DeleteFieldsHandler implements ICommandHandler<
     const handler = this; // NOSONAR typescript:S7740 -- generator functions cannot be arrow functions, so `this` must be captured
     return safeTry<DeleteFieldsResult, DomainError>(async function* () {
       const events: IDomainEvent[] = [];
+      const replayTrashId = context.undoRedo?.mode === 'redo' ? command.trashId : undefined;
       const targetFieldIds = new Set(command.fieldIds.map((fieldId) => fieldId.toString()));
       const relatedUndoSnapshotKeys = new Set<string>();
       const targetUndoLeaves: UndoRedoCommandLeafData[] = [];
@@ -149,13 +150,14 @@ export class DeleteFieldsHandler implements ICommandHandler<
         );
       }
       let fieldDeleteSnapshotCompletion: IFieldDeleteSnapshotSinkCompletion | undefined;
-      if (context.undoRedo?.mode == null) {
+      if (context.undoRedo?.mode == null || replayTrashId) {
         fieldDeleteSnapshotCompletion = yield* await handler.fieldDeleteSnapshotSink.prepare(
           context,
           {
             baseId: command.baseId.toString(),
             tableId: command.tableId.toString(),
             fieldIds: command.fieldIds.map((fieldId) => fieldId.toString()),
+            trashId: replayTrashId,
             snapshots: targetSnapshots.map((snapshot) => ({
               table: initialTable,
               snapshot,
@@ -301,20 +303,35 @@ export class DeleteFieldsHandler implements ICommandHandler<
 
       events.push(...updateResult.events);
 
-      const redoLeaves = command.fieldIds.map((fieldId) =>
-        createUndoRedoCommand('DeleteField', {
-          baseId: command.baseId.toString(),
-          tableId: command.tableId.toString(),
-          fieldId: fieldId.toString(),
-        })
-      );
+      // One delete batch wrote one trash row. Consume it on the last target
+      // snapshot so a partial undo keeps the entry until every field is back.
+      const trashId = replayTrashId ?? fieldDeleteSnapshotCompletion?.trashId;
+      const targetUndoLeavesWithTrash = trashId
+        ? targetUndoLeaves.map((leaf, index) =>
+            index === targetUndoLeaves.length - 1 && leaf.type === 'ApplyFieldSnapshot'
+              ? createUndoRedoCommand('ApplyFieldSnapshot', { ...leaf.payload, trashId })
+              : leaf
+          )
+        : targetUndoLeaves;
+
+      // Redo replays the bulk delete so every target snapshot is captured before any
+      // field is removed; per-field leaves lose reciprocal self-link fields.
+      const redoCommand = createUndoRedoCommand('DeleteFields', {
+        baseId: command.baseId.toString(),
+        tableId: command.tableId.toString(),
+        fieldIds: command.fieldIds.map((fieldId) => fieldId.toString()),
+        ...(trashId ? { trashId } : {}),
+      });
 
       yield* await handler.undoRedoStackService.appendEntry(
         toUndoRedoStackAppendContext(context),
         updateResult.table.id(),
         {
-          undoCommand: composeUndoRedoCommands([...targetUndoLeaves, ...relatedUndoLeaves]),
-          redoCommand: composeUndoRedoCommands(redoLeaves),
+          undoCommand: composeUndoRedoCommands([
+            ...targetUndoLeavesWithTrash,
+            ...relatedUndoLeaves,
+          ]),
+          redoCommand,
         }
       );
 

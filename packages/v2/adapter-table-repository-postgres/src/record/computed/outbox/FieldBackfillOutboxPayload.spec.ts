@@ -77,6 +77,7 @@ describe('FieldBackfillOutboxPayload', () => {
   });
 
   it('merges notification targets and skips invalid/empty stages in stageChain', () => {
+    const base2 = `bse${'e'.repeat(16)}`;
     const table2 = `tbl${'f'.repeat(16)}`;
     const field2 = `fld${'g'.repeat(16)}`;
 
@@ -86,16 +87,32 @@ describe('FieldBackfillOutboxPayload', () => {
         fieldIds: [FIELD_ID, field2],
       })
     ).toEqual([{ tableId: TABLE_ID, fieldIds: [FIELD_ID, field2] }]);
+    expect(
+      mergeStageNotificationTargets(
+        [{ baseId: BASE_ID, tableId: TABLE_ID, fieldIds: [FIELD_ID] }],
+        {
+          baseId: base2,
+          tableId: table2,
+          fieldIds: [field2],
+        }
+      )
+    ).toEqual([
+      { baseId: BASE_ID, tableId: TABLE_ID, fieldIds: [FIELD_ID] },
+      { baseId: base2, tableId: table2, fieldIds: [field2] },
+    ]);
 
     const shifted = takeNextValidBackfillStage([
       { tableId: 'invalid-table', fieldIds: [FIELD_ID] },
       { tableId: TABLE_ID, fieldIds: [] },
-      { tableId: table2, fieldIds: [field2, 'bad-field'] },
-      { tableId: TABLE_ID, fieldIds: [FIELD_ID] },
+      { baseId: base2, tableId: table2, fieldIds: [field2, 'bad-field'] },
+      { baseId: BASE_ID, tableId: TABLE_ID, fieldIds: [FIELD_ID] },
     ]);
 
+    expect(shifted.nextStage?.baseId?.toString()).toBe(base2);
     expect(shifted.nextStage?.tableId.toString()).toBe(table2);
     expect(shifted.nextStage?.fieldIds.map((id) => id.toString())).toEqual([field2]);
-    expect(shifted.remainingStages).toEqual([{ tableId: TABLE_ID, fieldIds: [FIELD_ID] }]);
+    expect(shifted.remainingStages).toEqual([
+      { baseId: BASE_ID, tableId: TABLE_ID, fieldIds: [FIELD_ID] },
+    ]);
   });
 });

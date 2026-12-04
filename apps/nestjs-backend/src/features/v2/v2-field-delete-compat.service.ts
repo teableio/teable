@@ -79,6 +79,7 @@ type IV2FieldDeleteCompatCompletionInput = {
   tableId: string;
   userId: string;
   operationId: string;
+  replayOperationId?: string;
   snapshots: ReadonlyArray<FieldDeleteSnapshotItem>;
   referencesByFieldId: ReadonlyMap<string, ReadonlyArray<string>>;
 };
@@ -287,11 +288,71 @@ const getReferencesByFieldId = (
   return referencesByFieldId;
 };
 
+type ILegacyTrashSnapshot = {
+  payload: ILegacyDeleteFieldsPayloadSnapshot;
+  replayOperationId?: string;
+};
+
+const parseLegacyTrashSnapshot = (raw: string | undefined): ILegacyTrashSnapshot | undefined => {
+  if (!raw) return undefined;
+  try {
+    const parsed = JSON.parse(raw) as Partial<ILegacyDeleteFieldsPayloadSnapshot> & {
+      replayOperationId?: string;
+    };
+    if (!Array.isArray(parsed.fields)) return undefined;
+    return {
+      payload: { fields: parsed.fields, records: parsed.records },
+      ...(parsed.replayOperationId ? { replayOperationId: parsed.replayOperationId } : {}),
+    };
+  } catch {
+    return undefined;
+  }
+};
+
+// A redo runs one DeleteField leaf per field, all sharing the batch's trash id;
+// merge their snapshots so the recreated entry still holds the whole batch.
+const mergeLegacyPayload = (
+  existing: ILegacyDeleteFieldsPayloadSnapshot,
+  incoming: ILegacyDeleteFieldsPayloadSnapshot
+): ILegacyDeleteFieldsPayloadSnapshot => {
+  const fields = new Map(existing.fields.map((field) => [field.id, field]));
+  for (const field of incoming.fields) {
+    fields.set(field.id, field);
+  }
+  const records = new Map(
+    (existing.records ?? []).map((record) => [
+      record.id,
+      { id: record.id, fields: { ...record.fields } },
+    ])
+  );
+  for (const record of incoming.records ?? []) {
+    const prior = records.get(record.id);
+    records.set(record.id, {
+      id: record.id,
+      fields: { ...(prior?.fields ?? {}), ...record.fields },
+    });
+  }
+  return {
+    fields: [...fields.values()],
+    ...(records.size ? { records: [...records.values()] } : {}),
+  };
+};
+
+const serializeLegacyTrashSnapshot = (
+  payload: ILegacyDeleteFieldsPayloadSnapshot,
+  replayOperationId?: string
+): string => JSON.stringify({ ...payload, ...(replayOperationId ? { replayOperationId } : {}) });
+
 export class V2FieldDeleteCompatCompletion implements IFieldDeleteSnapshotSinkCompletion {
   constructor(
     private readonly v2ContainerService: V2ContainerService,
     private readonly input: IV2FieldDeleteCompatCompletionInput
   ) {}
+
+  /** The table_trash row this completion writes; undo consumes it after restoring fields. */
+  get trashId(): string {
+    return this.input.operationId;
+  }
 
   async complete(_context: IExecutionContext): Promise<Result<void, DomainError>> {
     const container = await this.v2ContainerService.getContainerForTable(this.input.tableId);
@@ -306,20 +367,58 @@ export class V2FieldDeleteCompatCompletion implements IFieldDeleteSnapshotSinkCo
       return err(legacyPayloadResult.error);
     }
     const legacyPayload = legacyPayloadResult.value;
+    const { operationId, tableId, userId, replayOperationId } = this.input;
 
-    await db
-      .insertInto('table_trash')
-      .values({
-        id: this.input.operationId,
-        table_id: this.input.tableId,
-        created_by: this.input.userId,
-        resource_type: ResourceType.Field,
-        snapshot: JSON.stringify({
-          fields: legacyPayload.fields,
-          records: legacyPayload.records,
-        }),
-      })
-      .execute();
+    if (!replayOperationId) {
+      await db
+        .insertInto('table_trash')
+        .values({
+          id: operationId,
+          table_id: tableId,
+          created_by: userId,
+          resource_type: ResourceType.Field,
+          snapshot: serializeLegacyTrashSnapshot(legacyPayload),
+        })
+        .execute();
+      return ok(undefined);
+    }
+
+    const existing = await db
+      .selectFrom('table_trash')
+      .where('id', '=', operationId)
+      .where('table_id', '=', tableId)
+      .where('resource_type', '=', ResourceType.Field)
+      .select(['snapshot'])
+      .executeTakeFirst();
+    const existingSnapshot = parseLegacyTrashSnapshot(existing?.snapshot);
+    // Merge across the leaves of one batch redo, including a retry that took a new
+    // reservation id; a row written by an original delete is replaced instead.
+    const payloadToWrite =
+      existingSnapshot?.replayOperationId != null
+        ? mergeLegacyPayload(existingSnapshot.payload, legacyPayload)
+        : legacyPayload;
+    const snapshot = serializeLegacyTrashSnapshot(payloadToWrite, replayOperationId);
+
+    if (existing) {
+      await db
+        .updateTable('table_trash')
+        .set({ snapshot, created_by: userId })
+        .where('id', '=', operationId)
+        .where('table_id', '=', tableId)
+        .where('resource_type', '=', ResourceType.Field)
+        .execute();
+    } else {
+      await db
+        .insertInto('table_trash')
+        .values({
+          id: operationId,
+          table_id: tableId,
+          created_by: userId,
+          resource_type: ResourceType.Field,
+          snapshot,
+        })
+        .execute();
+    }
 
     return ok(undefined);
   }
@@ -335,6 +434,15 @@ export class V2FieldDeleteSnapshotSink implements IFieldDeleteSnapshotSink {
     context: IExecutionContext,
     input: FieldDeleteSnapshotSinkInput
   ): Promise<Result<IFieldDeleteSnapshotSinkCompletion | undefined, DomainError>> {
+    if (
+      input.trashId &&
+      (context.undoRedo?.mode !== 'redo' || !context.undoRedo.operationId)
+    ) {
+      return err(
+        domainError.validation({ message: 'Field trash replay requires a redo operation' })
+      );
+    }
+
     const references = await this.metaDb
       .selectFrom('reference')
       .select(['from_field_id', 'to_field_id'])
@@ -345,7 +453,8 @@ export class V2FieldDeleteSnapshotSink implements IFieldDeleteSnapshotSink {
       new V2FieldDeleteCompatCompletion(this.v2ContainerService, {
         tableId: input.tableId,
         userId: context.actorId.toString(),
-        operationId: generateOperationId(),
+        operationId: input.trashId ?? generateOperationId(),
+        replayOperationId: input.trashId ? context.undoRedo?.operationId : undefined,
         snapshots: [...input.snapshots],
         referencesByFieldId: getReferencesByFieldId(references),
       })

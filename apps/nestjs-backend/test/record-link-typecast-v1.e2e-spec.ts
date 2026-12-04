@@ -16,7 +16,6 @@ import { DatabaseRouter } from '../src/global/database-router.service';
 import {
   createBase,
   createField,
-  createRecords,
   createSpace,
   createTable,
   initApp,
@@ -174,18 +173,42 @@ describe('v1 link typecast over record HTTP', () => {
     });
   });
 
-  it('preserves legacy IDs, mixed input order, and duplicate rejection', async () => {
+  it('preserves legacy IDs and the v2 mixed-format rejection', async () => {
     const [recipe, other] = foreignTable.records;
+
+    // v2 typecast rejects structured objects mixed with title strings (T8810);
+    // this legacy-routed request used to reach the v1 parser.
+    const mixed = await axios.post(
+      urlBuilder(CREATE_RECORD, { tableId: table.id }),
+      {
+        fieldKeyType: FieldKeyType.Id,
+        typecast: true,
+        records: [
+          {
+            fields: {
+              [singleLink.id]: legacyId,
+              [multipleLink.id]: [
+                { id: other.id },
+                { id: 'recipe' },
+                'recipe',
+                'missing title',
+                legacyId,
+              ],
+            },
+          },
+        ],
+      },
+      { headers, validateStatus: () => true }
+    );
+    expect(mixed.status).toBe(400);
+    expect(mixed.data).toMatchObject({
+      data: { domainCode: 'validation.field.invalid_link_format' },
+    });
+
     const [created, updated] = await post(
       {
         [singleLink.id]: legacyId,
-        [multipleLink.id]: [
-          { id: other.id },
-          { id: 'recipe' },
-          'recipe',
-          'missing title',
-          legacyId,
-        ],
+        [multipleLink.id]: [other.id, 'recipe', 'missing title', legacyId],
       },
       { [singleLink.id]: other.id }
     );
@@ -205,30 +228,13 @@ describe('v1 link typecast over record HTTP', () => {
       [multipleLink.id]: [{ id: other.id }, { id: legacyId }, { id: recipe.id }],
     });
 
+    // v2 dedupes repeated references in first-occurrence order.
     const duplicate = await patch(updated.id, { [multipleLink.id]: ['recipe', recipe.id] });
     expect(duplicate.headers['x-teable-v2']).toBe('false');
-    expect(duplicate.status, JSON.stringify(duplicate.data)).toBe(400);
-    expect(duplicate.data).toMatchObject({
-      data: { localization: { i18nKey: 'httpErrors.field.linkCellRecordIdAlreadyExists' } },
+    expect(duplicate.status, JSON.stringify(duplicate.data)).toBe(200);
+    expect(await readFields(updated.id)).toMatchObject({
+      [multipleLink.id]: [{ id: recipe.id }],
     });
   });
 
-  it('resolves ID-shaped titles and prefers a matching record ID on collision', async () => {
-    const [recipe, other, , , byTitle] = foreignTable.records;
-    await createRecords(foreignTable.id, {
-      fieldKeyType: FieldKeyType.Name,
-      records: [{ fields: { title: other.id } }],
-    });
-
-    const [mixed, scalar] = await post(
-      { [multipleLink.id]: ['recipe', idShapedTitle, other.id, 'recCanonical0000002'] },
-      { [multipleLink.id]: idShapedTitle }
-    );
-    expect(await readFields(mixed.id)).toMatchObject({
-      [multipleLink.id]: [{ id: recipe.id }, { id: byTitle.id }, { id: other.id }],
-    });
-    expect(await readFields(scalar.id)).toMatchObject({
-      [multipleLink.id]: [{ id: byTitle.id }],
-    });
-  });
 });

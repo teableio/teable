@@ -2,9 +2,9 @@
 // @ts-nocheck
 import { Controller, ForbiddenException, HttpException, Req } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
+import { trace } from '@opentelemetry/api';
 import { Implement, implement, ORPCError } from '@orpc/nest';
 import { DecoratedProcedure, isProcedure, type AnyRouter } from '@orpc/server';
-import type { Request } from 'express';
 import { convertFieldRoSchema, type Action } from '@teable/core';
 import { PrismaService } from '@teable/db-main-prisma';
 import type { IGetRecordsRo } from '@teable/openapi';
@@ -21,6 +21,7 @@ import {
   mapDomainErrorToHttpStatus,
   v2MemberContract,
 } from '@teable/v2-contract-http';
+import { createV2OrpcRouter } from '@teable/v2-contract-http-implementation';
 import {
   executeComplexityAssessEndpoint,
   executeComplexityAssessMatrixEndpoint,
@@ -29,7 +30,6 @@ import {
   executePasteEndpoint,
   executeDuplicateBaseEndpoint,
 } from '@teable/v2-contract-http-implementation/handlers';
-import { createV2OrpcRouter } from '@teable/v2-contract-http-implementation';
 import {
   domainError,
   isForbiddenError,
@@ -47,7 +47,9 @@ import type {
   'resolution-mode': 'import',
 };
 import type { DependencyContainer } from '@teable/v2-di';
+import type { Request } from 'express';
 import { ClsService } from 'nestjs-cls';
+import { CacheService } from '../../cache/cache.service';
 import {
   IThresholdConfig,
   resolveMaxPasteCells,
@@ -57,14 +59,11 @@ import { DisabledPermission } from '../auth/decorators/disabled-permission.decor
 import { TokenAccess } from '../auth/decorators/token.decorator';
 import { PermissionService } from '../auth/permission.service';
 import { getBaseShareHeader, getShareViewHeader, getTemplateHeader } from '../auth/utils';
-import { BaseService } from '../base/base.service';
 import { BasePersonalOrderService } from '../base/base-personal-order.service';
-import { CacheService } from '../../cache/cache.service';
-import { V2WorkflowService } from './workflows/v2-workflow.service';
+import { BaseService } from '../base/base.service';
 import { FieldOpenApiV2Service } from '../field/open-api/field-open-api-v2.service';
 import { V2ContainerService } from './v2-container.service';
 import { V2ExecutionContextFactory } from './v2-execution-context.factory';
-import { V2PublicProcedureService } from './v2-public-procedure.service';
 import {
   captureFieldPreviewSource,
   captureFieldPreviewRoute,
@@ -78,6 +77,8 @@ import {
   V2_OPERATION_PREVIEW_PERMISSIONS,
 } from './v2-operation-preview-authorization';
 import { withNestOperationPreviewRoutes } from './v2-operation-preview-capabilities';
+import { V2PublicProcedureService } from './v2-public-procedure.service';
+import { V2WorkflowService } from './workflows/v2-workflow.service';
 
 const throwOrpcErrorByStatus = (
   status: number,
@@ -112,6 +113,32 @@ const previewInputTableId = (value: unknown): string | undefined => {
   return 'tableId' in value && typeof value.tableId === 'string' ? value.tableId : undefined;
 };
 
+const DOMAIN_HEADER_ATTRS = [
+  ['x-teable-domain-command', 'teable.domain.command'],
+  ['x-teable-domain-mode', 'teable.domain.mode'],
+  ['x-teable-domain-run-id', 'teable.domain.run_id'],
+] as const;
+
+const SAFE_DOMAIN_HEADER_RE = /^[\w.:-]{1,64}$/;
+
+const readSafeDomainHeader = (req: Request | undefined, headerName: string): string | undefined => {
+  const raw = req?.headers?.[headerName];
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  return SAFE_DOMAIN_HEADER_RE.test(trimmed) ? trimmed : undefined;
+};
+
+const tagActiveSpanFromDomainHeaders = (req?: Request): void => {
+  const span = trace.getActiveSpan();
+  if (!span) return;
+  for (const [headerName, attrName] of DOMAIN_HEADER_ATTRS) {
+    const value = readSafeDomainHeader(req, headerName);
+    if (value) {
+      span.setAttribute(attrName, value);
+    }
+  }
+};
+
 @Controller('api/v2')
 export class V2Controller {
   constructor(
@@ -133,9 +160,11 @@ export class V2Controller {
   @TokenAccess()
   @DisabledPermission()
   member(@Req() request: Request) {
-    if (getBaseShareHeader(request) || getShareViewHeader(request) || getTemplateHeader(request)) throw new ForbiddenException();
+    if (getBaseShareHeader(request) || getShareViewHeader(request) || getTemplateHeader(request))
+      throw new ForbiddenException();
     const windowId = request.headers['x-window-id'];
     if (typeof windowId === 'string') this.cls.set('windowId', windowId);
+    tagActiveSpanFromDomainHeaders(request);
     const router = createV2OrpcRouter({
       createContainer: () => this.publicProcedures.current().container,
       createExecutionContext: () => this.publicProcedures.current().context,
@@ -143,27 +172,53 @@ export class V2Controller {
         create: async (input) => {
           let allocatedId: string | undefined;
           try {
-            const base = await this.bases.createBase(input, { onAllocated: (id) => { allocatedId = id; this.publicProcedures.registerAllocatedBase(id); } });
+            const base = await this.bases.createBase(input, {
+              onAllocated: (id) => {
+                allocatedId = id;
+                this.publicProcedures.registerAllocatedBase(id);
+              },
+            });
             return { ok: true, data: { base } };
           } catch (error) {
-            if (allocatedId) await this.publicProcedures.compensateAllocatedBase(allocatedId, [], () => this.bases.cleanupAllocatedBase(allocatedId!));
+            if (allocatedId)
+              await this.publicProcedures.compensateAllocatedBase(allocatedId, [], () =>
+                this.bases.cleanupAllocatedBase(allocatedId!)
+              );
             throw error;
           }
         },
         list: async ({ offset, limit, orderBy, ...filter }) => {
-          const candidates = orderBy === 'personal'
-            ? await this.baseOrder.sortForUser(await this.bases.getAllBaseList(filter))
-            : await this.bases.getAllBaseList({ ...filter, skip: offset, take: limit + 1 });
-          const page = orderBy === 'personal' ? candidates.slice(offset, offset + limit + 1) : candidates;
+          const candidates =
+            orderBy === 'personal'
+              ? await this.baseOrder.sortForUser(await this.bases.getAllBaseList(filter))
+              : await this.bases.getAllBaseList({ ...filter, skip: offset, take: limit + 1 });
+          const page =
+            orderBy === 'personal' ? candidates.slice(offset, offset + limit + 1) : candidates;
           return { ok: true, data: { bases: page.slice(0, limit), hasMore: page.length > limit } };
         },
         duplicate: async (input) => {
-          const source = await this.prisma.base.findUniqueOrThrow({ where: { id: input.sourceBaseId }, select: { spaceId: true, name: true } });
+          const source = await this.prisma.base.findUniqueOrThrow({
+            where: { id: input.sourceBaseId },
+            select: { spaceId: true, name: true },
+          });
           let allocatedId: string | undefined;
           try {
-            const target = await this.bases.createBase({ spaceId: source.spaceId, name: input.name ?? `${source.name ?? ''} (Copy)` }, { onAllocated: (id) => { allocatedId = id; this.publicProcedures.registerAllocatedBase(id); } });
+            const target = await this.bases.createBase(
+              { spaceId: source.spaceId, name: input.name ?? `${source.name ?? ''} (Copy)` },
+              {
+                onAllocated: (id) => {
+                  allocatedId = id;
+                  this.publicProcedures.registerAllocatedBase(id);
+                },
+              }
+            );
             const { context, container } = this.publicProcedures.current();
-            const result = await executeDuplicateBaseEndpoint(context, { ...input, targetBaseId: target.id }, container.resolve<ICommandBus>(v2CoreTokens.commandBus), { adoptExistingTarget: true });
+            const result = await executeDuplicateBaseEndpoint(
+              context,
+              { ...input, targetBaseId: target.id },
+              container.resolve<ICommandBus>(v2CoreTokens.commandBus),
+              { adoptExistingTarget: true }
+            );
             if (result.status !== 201) throwOrpcErrorByStatus(result.status, result.body.error);
             return result.body;
           } catch (error) {
@@ -176,52 +231,82 @@ export class V2Controller {
       prepareListRecords: async (input) => {
         if (!input.queryId) return input;
         const cached = await this.cache.get(`query-params:${input.queryId}`);
-        return cached ? { ...input, collapsedGroupIds: (cached.queryParams as IGetRecordsRo)?.collapsedGroupIds } : input;
+        return cached
+          ? {
+              ...input,
+              collapsedGroupIds: (cached.queryParams as IGetRecordsRo)?.collapsedGroupIds,
+            }
+          : input;
       },
     });
     const os = implement(v2MemberContract);
     // Nest mounts each leaf separately and does not supply its logical router path.
     // router() enhances leaves into plain Procedure objects; restore the builder before use().
-    const bind = (node: AnyRouter, path: string[] = []): AnyRouter => Object.fromEntries(
-      Object.entries(node).map(([key, value]) => [key, isProcedure(value)
-        ? new DecoratedProcedure(value['~orpc']).use(async ({ next }, input) => this.publicProcedures.invoke([...path, key], input, () => next()))
-        : bind(value, [...path, key])])
+    const bind = (node: AnyRouter, path: string[] = []): AnyRouter =>
+      Object.fromEntries(
+        Object.entries(node).map(([key, value]) => [
+          key,
+          isProcedure(value)
+            ? new DecoratedProcedure(value['~orpc']).use(async ({ next }, input) =>
+                this.publicProcedures.invoke([...path, key], input, () => next())
+              )
+            : bind(value, [...path, key]),
+        ])
+      );
+    return bind(
+      os.router({
+        bases: router.bases,
+        workflows: router.workflows,
+        tables: {
+          ...router.tables,
+          paste: os.tables.paste.handler(async ({ input }) => {
+            const { container, context } = this.publicProcedures.current();
+            const result = await executePasteEndpoint(
+              context,
+              input,
+              container.resolve<ICommandBus>(v2CoreTokens.commandBus),
+              resolveMaxPasteCells(this.thresholdConfig.maxPasteCells)
+            );
+            if (result.status === 200) return result.body;
+            throwOrpcErrorByStatus(result.status, result.body.error);
+          }),
+        },
+        operations: {
+          preview: this.operationPreview(),
+          capabilities: this.operationPreviewCapabilities(),
+        },
+        complexity: {
+          assess: this.complexityAssess(),
+          assessMatrix: this.complexityAssessMatrix(),
+        },
+      })
     );
-    return bind(os.router({
-      bases: router.bases,
-      workflows: router.workflows,
-      tables: {
-        ...router.tables,
-        paste: os.tables.paste.handler(async ({ input }) => {
-          const { container, context } = this.publicProcedures.current();
-          const result = await executePasteEndpoint(
-            context,
-            input,
-            container.resolve<ICommandBus>(v2CoreTokens.commandBus),
-            resolveMaxPasteCells(this.thresholdConfig.maxPasteCells)
-          );
-          if (result.status === 200) return result.body;
-          throwOrpcErrorByStatus(result.status, result.body.error);
-        }),
-      },
-      operations: { preview: this.operationPreview(), capabilities: this.operationPreviewCapabilities() },
-      complexity: { assess: this.complexityAssess(), assessMatrix: this.complexityAssessMatrix() },
-    }));
   }
 
   private async rollbackAllocatedDuplicate(baseId: string): Promise<void> {
     const { container, context } = this.publicProcedures.current();
-    const tableIds = await this.prisma.tableMeta.findMany({ where: { baseId }, select: { id: true } });
-    await this.publicProcedures.compensateAllocatedBase(baseId, tableIds.map((table) => table.id), async () => {
-      const bus = container.resolve<ICommandBus>(v2CoreTokens.commandBus);
-      for (const table of tableIds.reverse()) {
-        const command = DeleteTableCommand.create({ baseId, tableId: table.id, mode: 'permanent' });
-        if (command.isErr()) throw new Error(command.error.message);
-        const deleted = await bus.execute(context, command.value);
-        if (deleted.isErr()) throw new Error(deleted.error.message);
-      }
-      await this.bases.cleanupAllocatedBase(baseId);
+    const tableIds = await this.prisma.tableMeta.findMany({
+      where: { baseId },
+      select: { id: true },
     });
+    await this.publicProcedures.compensateAllocatedBase(
+      baseId,
+      tableIds.map((table) => table.id),
+      async () => {
+        const bus = container.resolve<ICommandBus>(v2CoreTokens.commandBus);
+        for (const table of tableIds.reverse()) {
+          const command = DeleteTableCommand.create({
+            baseId,
+            tableId: table.id,
+            mode: 'permanent',
+          });
+          if (command.isErr()) throw new Error(command.error.message);
+          const deleted = await bus.execute(context, command.value);
+          if (deleted.isErr()) throw new Error(deleted.error.message);
+        }
+        await this.bases.cleanupAllocatedBase(baseId);
+      }
+    );
   }
 
   private async previewContainerFor(_request: IOperationPreviewRequestDto) {
@@ -246,17 +331,33 @@ export class V2Controller {
   ): Promise<IExecutionContext | undefined> {
     if (!isPreviewOperation(request.operation)) return;
     if (request.operation === 'base.duplicate') {
-      const input = request.input && typeof request.input === 'object' ? request.input as Record<string, unknown> : {};
+      const input =
+        request.input && typeof request.input === 'object'
+          ? (request.input as Record<string, unknown>)
+          : {};
       if (typeof input.sourceBaseId !== 'string') throw new ORPCError('BAD_REQUEST');
       await this.assertCommunityPreviewPermissions(input.sourceBaseId, ['base|read']);
-      const tables = await this.prisma.tableMeta.findMany({ where: { baseId: input.sourceBaseId, deletedTime: null }, select: { id: true } });
-      for (const table of tables) await this.assertCommunityPreviewPermissions(table.id, ['table|read', 'field|read', 'view|read', 'record|read']);
+      const tables = await this.prisma.tableMeta.findMany({
+        where: { baseId: input.sourceBaseId, deletedTime: null },
+        select: { id: true },
+      });
+      for (const table of tables)
+        await this.assertCommunityPreviewPermissions(table.id, [
+          'table|read',
+          'field|read',
+          'view|read',
+          'record|read',
+        ]);
       return;
     }
     const permissions = V2_OPERATION_PREVIEW_PERMISSIONS[request.operation];
     const tableId = previewInputTableId(request.input);
     if (!permissions || !tableId) return;
-    await this.assertCommunityPreviewPermissions(tableId, [...permissions, 'table|read', 'field|read']);
+    await this.assertCommunityPreviewPermissions(tableId, [
+      ...permissions,
+      'table|read',
+      'field|read',
+    ]);
     if (request.operation !== 'field.convert') return;
     return this.previewFieldConversionContext(request, container);
   }
@@ -445,7 +546,6 @@ export class V2Controller {
     });
   }
 
-
   private async authorizedTableIdsForBase(tableId: string): Promise<string[]> {
     const seed = await this.prisma.tableMeta.findUnique({
       where: { id: tableId },
@@ -552,5 +652,4 @@ export class V2Controller {
       throwOrpcErrorByStatus(result.status, result.body.error);
     });
   }
-
 }

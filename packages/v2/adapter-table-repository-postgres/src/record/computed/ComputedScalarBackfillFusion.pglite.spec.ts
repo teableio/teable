@@ -124,6 +124,19 @@ describe('deterministic scalar backfill fusion', () => {
           await service.executeSyncMany(context, { table, fields, skipDistinctFilter, recordBatch })
         )._unsafeUnwrap({ withStackTrace: true });
         expect(updateCount()).toBe(1);
+        // A queued batch locks its rows before it reads them; a whole-table run does not.
+        const statements = execute.mock.calls.map(([query]) => query);
+        const lockIndex = statements.findIndex((query) => query.sql.includes('for no key update'));
+        if (batch) {
+          expect(statements[lockIndex]?.parameters).toEqual([
+            ['rec0000000000000001', 'rec0000000000000002', 'rec0000000000000003'],
+          ]);
+          expect(lockIndex).toBeLessThan(
+            statements.findIndex((query) => query.sql.includes('update "public"."scalar_fusion"'))
+          );
+        } else {
+          expect(lockIndex).toBe(-1);
+        }
         expect((await pglite.query('SELECT * FROM scalar_fusion ORDER BY __id')).rows).toEqual(
           expected
         );

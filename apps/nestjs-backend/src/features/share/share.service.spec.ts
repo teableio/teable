@@ -51,7 +51,6 @@ describe('ShareService.getShareView', () => {
     });
     const service = new ShareService(
       { getFields: fieldRead } as never,
-      {} as never,
       { getRecords: recordRead } as never,
       { assertQueryFieldsVisible: vi.fn().mockResolvedValue(undefined) } as never,
       { getPluginInstall: pluginRead } as never,
@@ -245,7 +244,6 @@ describe('ShareService record-sharing guards', () => {
     const service = new ShareService(
       {} as never,
       {} as never,
-      {} as never,
       { assertQueryFieldsVisible } as never,
       {} as never,
       { getCalendarDailyCollection, getCopy: copy } as never,
@@ -304,6 +302,89 @@ describe('ShareService record-sharing guards', () => {
   });
 });
 
+describe('ShareService form submit and button click', () => {
+  const fixture = (useV2 = true) => {
+    const formSubmit = vi.fn();
+    const buttonClick = vi.fn();
+    const validFieldSnapshotPermission = vi.fn();
+    const validRecordSnapshotPermission = vi.fn();
+    const service = new ShareService(
+      {} as never,
+      { formSubmit, buttonClick } as never,
+      { validFieldSnapshotPermission, validRecordSnapshotPermission } as never,
+      {} as never,
+      {} as never,
+      { get: vi.fn((key: string) => (key === 'useV2' ? useV2 : undefined)) } as never
+    );
+    return {
+      service,
+      formSubmit,
+      buttonClick,
+      validFieldSnapshotPermission,
+      validRecordSnapshotPermission,
+    };
+  };
+
+  it.each([false, true])(
+    'passes share context for form submissions with includeHiddenField=%s',
+    async (includeHiddenField) => {
+      const { service, formSubmit } = fixture();
+      const shareInfo = {
+        shareId: 'shrForm',
+        tableId: 'tblForm',
+        view: { id: 'viwForm', type: ViewType.Form, shareMeta: { includeHiddenField } },
+      } as IShareViewInfo;
+      const input = { fields: { fldText: 'value' }, typecast: true };
+
+      await service.formSubmit(shareInfo, input);
+
+      expect(formSubmit).toHaveBeenCalledWith(
+        'tblForm',
+        { viewId: 'viwForm', ...input },
+        includeHiddenField ? { shareId: 'shrForm' } : undefined
+      );
+    }
+  );
+
+  const buttonShareInfo = {
+    tableId: 'tblButton',
+    view: { id: 'viwButton', type: ViewType.Grid },
+    shareMeta: { includeRecords: true, includeHiddenField: false },
+  } as IShareViewInfo;
+
+  it('skips the legacy snapshot checks when v2 routing is active', async () => {
+    const { service, buttonClick, validFieldSnapshotPermission, validRecordSnapshotPermission } =
+      fixture(true);
+
+    await service.buttonClick(buttonShareInfo, 'recButton', 'fldButton');
+
+    expect(validFieldSnapshotPermission).not.toHaveBeenCalled();
+    expect(validRecordSnapshotPermission).not.toHaveBeenCalled();
+    expect(buttonClick).toHaveBeenCalledWith('tblButton', 'recButton', 'fldButton', {
+      viewId: 'viwButton',
+      includeHiddenFields: false,
+      includeRecords: true,
+      viewFilterEnforced: false,
+    });
+  });
+
+  it('runs the legacy snapshot checks before the v2 command', async () => {
+    const { service, buttonClick, validFieldSnapshotPermission, validRecordSnapshotPermission } =
+      fixture(false);
+
+    await service.buttonClick(buttonShareInfo, 'recButton', 'fldButton');
+
+    expect(validFieldSnapshotPermission).toHaveBeenCalledWith(buttonShareInfo, ['fldButton']);
+    expect(validRecordSnapshotPermission).toHaveBeenCalledWith(buttonShareInfo, ['recButton']);
+    expect(buttonClick).toHaveBeenCalledWith('tblButton', 'recButton', 'fldButton', {
+      viewId: 'viwButton',
+      includeHiddenFields: false,
+      includeRecords: true,
+      viewFilterEnforced: true,
+    });
+  });
+});
+
 describe('ShareService visible-field search scoping', () => {
   const createSearchFixture = () => {
     const fieldRead = vi.fn().mockResolvedValue([
@@ -323,7 +404,6 @@ describe('ShareService visible-field search scoping', () => {
     );
     const service = new ShareService(
       { getFields: fieldRead } as never,
-      {} as never,
       { getRecords: recordRead } as never,
       shareSocketService,
       {} as never,

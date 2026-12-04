@@ -9,7 +9,6 @@ import { EventEmitterService } from '../src/event-emitter/event-emitter.service'
 import { Events } from '../src/event-emitter/events';
 import type StorageAdapter from '../src/features/attachments/plugins/adapter';
 import { BaseExportV2Service } from '../src/features/base/base-export-v2.service';
-import { BaseExportService } from '../src/features/base/base-export.service';
 import { NotificationService } from '../src/features/notification/notification.service';
 import type { IClsStore } from '../src/types/cls';
 import { createBase, initApp, permanentDeleteBase, runWithTestUser } from './utils/init-app';
@@ -18,7 +17,7 @@ const sentry = createRequire(import.meta.url)('@sentry/nestjs') as typeof Sentry
 
 describe('Base export sentry reporting (e2e)', () => {
   let app: INestApplication;
-  let baseExportService: BaseExportService;
+  let baseExportV2Service: BaseExportV2Service;
   let clsService: ClsService<IClsStore>;
   let baseId: string;
   const sentryEvents: Sentry.ErrorEvent[] = [];
@@ -30,7 +29,7 @@ describe('Base export sentry reporting (e2e)', () => {
     const appCtx = await initApp();
     app = appCtx.app;
     clsService = app.get(ClsService);
-    baseExportService = app.get(BaseExportService);
+    baseExportV2Service = app.get(BaseExportV2Service);
     const base = await createBase({
       name: `sentry-export-${Date.now()}`,
       spaceId: globalThis.testConfig.spaceId,
@@ -87,7 +86,7 @@ describe('Base export sentry reporting (e2e)', () => {
     const emitted = vi.spyOn(app.get(EventEmitterService), 'emit');
 
     await expect(
-      runWithTestUser(clsService, () => baseExportService.exportBaseZip(baseId, false))
+      runWithTestUser(clsService, () => baseExportV2Service.exportBaseZip(baseId, false))
     ).rejects.toBe(exportError);
 
     expect(await sentryClient.flush(2_000)).toBe(true);
@@ -99,11 +98,10 @@ describe('Base export sentry reporting (e2e)', () => {
           ],
         }),
         tags: expect.objectContaining({
-          feature: 'base-export',
-          'export.stage': 'processExport',
+          feature: 'base-export-v2',
         }),
         contexts: expect.objectContaining({
-          'base-export': expect.objectContaining({
+          'base-export-v2': expect.objectContaining({
             baseId,
             baseName: expect.any(String),
             includeData: false,
@@ -133,17 +131,17 @@ describe('Base export sentry reporting (e2e)', () => {
   });
 
   it.each(
-    ['v1', 'v2'].flatMap((engine) =>
-      ['success', 'failed'].map((outcome) => ({ engine, outcome }))
+    [true, false].flatMap((v2Enabled) =>
+      ['success', 'failed'].map((outcome) => ({ v2Enabled, outcome }))
     )
   )(
-    '$engine reports $outcome notification rejection without publishing another outcome',
-    async ({ engine, outcome }) => {
+    'v2Enabled=$v2Enabled reports $outcome notification rejection without publishing another outcome',
+    async ({ v2Enabled, outcome }) => {
       await app.get(PrismaService).base.update({
         where: { id: baseId },
-        data: { v2Enabled: engine === 'v2' },
+        data: { v2Enabled },
       });
-      const service = engine === 'v2' ? app.get(BaseExportV2Service) : baseExportService;
+      const service = baseExportV2Service;
       const exportError = new Error('Synthetic export upload error before failed notification');
       const notificationError = new Error('Synthetic terminal notification delivery error');
       const storage = app.get<StorageAdapter>(Symbol.for('ObjectStorage'));
@@ -177,7 +175,7 @@ describe('Base export sentry reporting (e2e)', () => {
           (error) => [expect.objectContaining({ type: error.name, value: error.message })]
         )
       );
-      const feature = engine === 'v2' ? 'base-export-v2' : 'base-export';
+      const feature = 'base-export-v2';
       for (const event of sentryEvents) {
         expect(event).toEqual(
           expect.objectContaining({

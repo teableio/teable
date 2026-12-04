@@ -23,7 +23,6 @@ vi.mock('@teable/openapi', async (importOriginal) => ({
 vi.mock('../../../base/base-node/hooks', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   buildTreeItems: () => state.treeItems,
-  filterAutoHiddenFolders: (nodes: unknown) => nodes,
 }));
 vi.mock('@teable/ui-lib/shadcn/ui/sonner', () => ({
   toast: { error: toastError, success: vi.fn() },

@@ -161,6 +161,7 @@ const PRIMARY_TARGET_TABLE_ID = `tbl${'d'.repeat(16)}`;
 const SECONDARY_SPACE_ID = `spc${'t'.repeat(16)}`;
 const SECONDARY_BASE_ID = `bse${'e'.repeat(16)}`;
 const SECONDARY_SEED_TABLE_ID = `tbl${'f'.repeat(16)}`;
+const LATER_STAGE = { tableId: PRIMARY_TARGET_TABLE_ID, fieldIds: [`fld${'9'.repeat(16)}`] };
 const SECONDARY_TARGET_TABLE_ID = `tbl${'g'.repeat(16)}`;
 
 const insertOutboxRow = async (
@@ -716,6 +717,19 @@ describe('ComputedUpdateOutbox deadlock (pglite integration)', () => {
   it.each([
     { name: 'ordinary', stageChain: undefined },
     { name: 'staged', stageChain: { remainingStages: [], notifyTargets: [] } },
+    {
+      name: 'cross-base staged',
+      stageChain: {
+        remainingStages: [
+          {
+            baseId: SECONDARY_BASE_ID,
+            tableId: PRIMARY_TARGET_TABLE_ID,
+            fieldIds: [`fld${'h'.repeat(16)}`],
+          },
+        ],
+        notifyTargets: [],
+      },
+    },
   ])('claims a legacy $name field backfill without settlement metadata', async ({ stageChain }) => {
     const outbox = createTestOutbox(db);
     const input = buildFieldBackfillTaskInput({
@@ -737,6 +751,45 @@ describe('ComputedUpdateOutbox deadlock (pglite integration)', () => {
     expect(claimed.id).toBe(taskId);
     expect(claimed.cursor).toBe(input.cursor);
     expect(claimed.stageChain).toEqual(stageChain);
+  });
+
+  it('keeps a failed stage when the transaction that enqueues the next one rolls back', async () => {
+    const outbox = createTestOutbox(db);
+    const stage = (tableId: string, fieldId: string) =>
+      buildFieldBackfillTaskInput({
+        baseId: BaseId.create(PRIMARY_BASE_ID)._unsafeUnwrap(),
+        tableId: TableId.create(tableId)._unsafeUnwrap(),
+        fieldIds: [FieldId.create(fieldId)._unsafeUnwrap()],
+        hasher: new NoopHasher(),
+        runId: 'chain-run',
+        stageChain: { remainingStages: [] },
+      });
+    const { taskId } = (
+      await outbox.enqueueFieldBackfill(stage(PRIMARY_SEED_TABLE_ID, `fld${'c'.repeat(16)}`))
+    )._unsafeUnwrap();
+    const task = (await outbox.claimById({ taskId, workerId: 'chain-worker' }))._unsafeUnwrap()!;
+    const idsIn = async (table: 'computed_update_outbox' | 'computed_update_dead_letter') =>
+      (await db.selectFrom(table).select('id').execute()).map(({ id }) => id);
+    const failAndGoOn = async (end: 'commit' | 'rollback') => {
+      const trx = await db.startTransaction().execute();
+      const context = { transaction: new PostgresUnitOfWorkTransaction(trx as never, 'data') };
+      const failed = await outbox.markFailed(task, 'broken', context, { directDeadLetter: true });
+      expect(failed._unsafeUnwrap()).toBe(true);
+      const next = await outbox.enqueueFieldBackfill(
+        stage(PRIMARY_TARGET_TABLE_ID, `fld${'h'.repeat(16)}`),
+        context
+      );
+      await trx[end]().execute();
+      return next._unsafeUnwrap().taskId;
+    };
+
+    await failAndGoOn('rollback');
+    expect(await idsIn('computed_update_outbox')).toEqual([taskId]);
+    expect(await idsIn('computed_update_dead_letter')).toEqual([]);
+
+    const nextTaskId = await failAndGoOn('commit');
+    expect(await idsIn('computed_update_outbox')).toEqual([nextTaskId]);
+    expect(await idsIn('computed_update_dead_letter')).toEqual([taskId]);
   });
 
   it('fences out tasks whose space is bound to an external data database', async () => {
@@ -2744,6 +2797,18 @@ describe('ComputedUpdateOutbox deadlock (pglite integration)', () => {
       dirtyStats: { ledgerScopeId: 'cuo-chain-root' },
     });
     await insertOutboxRow(db, {
+      id: 'cuo-last-stage',
+      status: 'pending',
+      rowChangeType: 'field-backfill',
+      dirtyStats: { periodicRefreshStageChain: { remainingStages: [] } },
+    });
+    await insertOutboxRow(db, {
+      id: 'cuo-later-stages',
+      status: 'pending',
+      rowChangeType: 'field-backfill',
+      dirtyStats: { periodicRefreshStageChain: { remainingStages: [LATER_STAGE] } },
+    });
+    await insertOutboxRow(db, {
       id: 'cuo-discard-processing',
       status: 'processing',
       lockedAt: new Date(),
@@ -2822,6 +2887,8 @@ describe('ComputedUpdateOutbox deadlock (pglite integration)', () => {
     const remainingTasks = await db.selectFrom('computed_update_outbox').select(['id']).execute();
     expect(remainingTasks.map((row) => row.id).sort()).toEqual([
       'cuo-discard-processing',
+      'cuo-last-stage',
+      'cuo-later-stages',
       'cuo-other-base',
       'cuo-other-table',
     ]);
@@ -2890,6 +2957,22 @@ describe('ComputedUpdateOutbox deadlock (pglite integration)', () => {
       rowChangeType: 'field-backfill',
       affectedFieldIds: [removedFieldId],
     });
+    for (const status of ['pending', 'processing'] as const) {
+      await insertOutboxRow(db, {
+        id: `cuo-later-stages-${status}`,
+        status,
+        rowChangeType: 'field-backfill',
+        affectedFieldIds: [removedFieldId],
+        dirtyStats: { periodicRefreshStageChain: { remainingStages: [LATER_STAGE] } },
+      });
+      await insertOutboxRow(db, {
+        id: `cuo-last-stage-${status}`,
+        status,
+        rowChangeType: 'field-backfill',
+        affectedFieldIds: [removedFieldId],
+        dirtyStats: { periodicRefreshStageChain: { remainingStages: [] } },
+      });
+    }
     await insertOutboxRow(db, {
       id: 'cuo-update-removed',
       status: 'pending',
@@ -2971,6 +3054,10 @@ describe('ComputedUpdateOutbox deadlock (pglite integration)', () => {
       'cuo-backfill-mixed-processing',
       'cuo-backfill-other-field',
       'cuo-backfill-other-table',
+      'cuo-last-stage-pending',
+      'cuo-last-stage-processing',
+      'cuo-later-stages-pending',
+      'cuo-later-stages-processing',
       'cuo-update-removed',
     ]);
     // A chunk already running keeps its targets untouched (only its vanished

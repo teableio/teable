@@ -14,10 +14,14 @@ export type FieldDeleteSnapshotSinkInput = {
   readonly baseId: string;
   readonly tableId: string;
   readonly fieldIds: ReadonlyArray<string>;
+  /** Set when a redo recreates the row an undo consumed; the id is reused. */
+  readonly trashId?: string;
   readonly snapshots: ReadonlyArray<FieldDeleteSnapshotItem>;
 };
 
 export interface IFieldDeleteSnapshotSinkCompletion {
+  /** The table_trash row this delete wrote, when one was written. */
+  readonly trashId?: string;
   complete(context: IExecutionContext): Promise<Result<void, DomainError>>;
 }
 

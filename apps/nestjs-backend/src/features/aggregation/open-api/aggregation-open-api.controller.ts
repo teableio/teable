@@ -61,7 +61,6 @@ import { TqlPipe } from '../../record/open-api/tql.pipe';
 import { SpaceDataDbMigrationGuardService } from '../../space/space-data-db-migration-guard.service';
 import { InteractiveQueryCancellation } from '../../v2/interactive-query-cancellation.interceptor';
 import { AggregationOpenApiV2Service } from './aggregation-open-api-v2.service';
-import { AggregationOpenApiService } from './aggregation-open-api.service';
 
 @Controller('api/table/:tableId/aggregation')
 @AllowAnonymous()
@@ -69,7 +68,6 @@ import { AggregationOpenApiService } from './aggregation-open-api.service';
 @UseInterceptors(V2IndicatorInterceptor)
 export class AggregationOpenApiController {
   constructor(
-    private readonly aggregationOpenApiService: AggregationOpenApiService,
     private readonly aggregationOpenApiV2Service: AggregationOpenApiV2Service,
     private readonly prismaService: PrismaService,
     private readonly cls: ClsService<IClsStore>,
@@ -129,7 +127,6 @@ export class AggregationOpenApiController {
         }
       );
     };
-    if (!this.cls.get('useV2')) return load();
     return this.aggregationOpenApiV2Service.withProvisionReadyCache<T>(
       tableId,
       async () => {
@@ -148,12 +145,9 @@ export class AggregationOpenApiController {
     @Param('tableId') tableId: string,
     @Query(new ZodValidationPipe(aggregationRoSchema), TqlPipe) query?: IAggregationRo
   ): Promise<IAggregationVo> {
-    return await this.getAggregationWithCache('aggregation', tableId, query, async () => {
-      if (this.cls.get('useV2')) {
-        return this.aggregationOpenApiV2Service.getAggregation(tableId, query);
-      }
-      return this.aggregationOpenApiService.getAggregation(tableId, query);
-    });
+    return await this.getAggregationWithCache('aggregation', tableId, query, async () =>
+      this.aggregationOpenApiV2Service.getAggregation(tableId, query)
+    );
   }
 
   @InteractiveQueryCancellation()
@@ -164,12 +158,9 @@ export class AggregationOpenApiController {
     @Param('tableId') tableId: string,
     @Query(new ZodValidationPipe(rowCountRoSchema), TqlPipe) query?: IRowCountRo
   ): Promise<IRowCountVo> {
-    return await this.getAggregationWithCache('row_count', tableId, query, async () => {
-      if (this.cls.get('useV2')) {
-        return this.aggregationOpenApiV2Service.getRowCount(tableId, query);
-      }
-      return this.aggregationOpenApiService.getRowCount(tableId, query);
-    });
+    return await this.getAggregationWithCache('row_count', tableId, query, async () =>
+      this.aggregationOpenApiV2Service.getRowCount(tableId, query)
+    );
   }
 
   @InteractiveQueryCancellation()
@@ -180,12 +171,9 @@ export class AggregationOpenApiController {
     @Param('tableId') tableId: string,
     @Query(new ZodValidationPipe(recordIndexRoSchema), TqlPipe) query: IRecordIndexRo
   ): Promise<IRecordIndexVo> {
-    return await this.getAggregationWithCache('record_index', tableId, query, () => {
-      if (this.cls.get('useV2')) {
-        return this.aggregationOpenApiV2Service.getRecordIndex(tableId, query);
-      }
-      return this.aggregationOpenApiService.getRecordIndex(tableId, query);
-    });
+    return await this.getAggregationWithCache('record_index', tableId, query, () =>
+      this.aggregationOpenApiV2Service.getRecordIndex(tableId, query)
+    );
   }
 
   @InteractiveQueryCancellation()
@@ -198,12 +186,9 @@ export class AggregationOpenApiController {
   ): Promise<ISearchCountVo> {
     await this.spaceDataDbMigrationGuardService.assertTableRecordSearchReadable(tableId, query);
 
-    return await this.getAggregationWithCache('search_count', tableId, query, async () => {
-      if (this.cls.get('useV2')) {
-        return this.aggregationOpenApiV2Service.getSearchCount(tableId, query);
-      }
-      return this.aggregationOpenApiService.getSearchCount(tableId, query);
-    });
+    return await this.getAggregationWithCache('search_count', tableId, query, async () =>
+      this.aggregationOpenApiV2Service.getSearchCount(tableId, query)
+    );
   }
 
   @InteractiveQueryCancellation()
@@ -243,12 +228,9 @@ export class AggregationOpenApiController {
   ): Promise<ISearchIndexVo> {
     await this.spaceDataDbMigrationGuardService.assertTableRecordSearchReadable(tableId, query);
 
-    return await this.getAggregationWithCache('search_index', tableId, query, async () => {
-      if (this.cls.get('useV2')) {
-        return this.aggregationOpenApiV2Service.getSearchIndex(tableId, query);
-      }
-      return this.aggregationOpenApiService.getRecordIndexBySearchOrder(tableId, query);
-    });
+    return await this.getAggregationWithCache('search_index', tableId, query, async () =>
+      this.aggregationOpenApiV2Service.getSearchIndex(tableId, query)
+    );
   }
 
   @InteractiveQueryCancellation()
@@ -259,12 +241,9 @@ export class AggregationOpenApiController {
     @Param('tableId') tableId: string,
     @Query(new ZodValidationPipe(groupPointsRoSchema), TqlPipe) query?: IGroupPointsRo
   ): Promise<IGroupPointsVo> {
-    return await this.getAggregationWithCache('group_points', tableId, query, async () => {
-      if (this.cls.get('useV2')) {
-        return this.aggregationOpenApiV2Service.getGroupPoints(tableId, query);
-      }
-      return this.aggregationOpenApiService.getGroupPoints(tableId, query, true);
-    });
+    return await this.getAggregationWithCache('group_points', tableId, query, async () =>
+      this.aggregationOpenApiV2Service.getGroupPoints(tableId, query)
+    );
   }
 
   @InteractiveQueryCancellation()
@@ -280,12 +259,7 @@ export class AggregationOpenApiController {
       'calendar_daily_collection',
       tableId,
       query,
-      async () => {
-        if (this.cls.get('useV2')) {
-          return this.aggregationOpenApiV2Service.getCalendarDailyCollection(tableId, query);
-        }
-        return this.aggregationOpenApiService.getCalendarDailyCollection(tableId, query);
-      }
+      async () => this.aggregationOpenApiV2Service.getCalendarDailyCollection(tableId, query)
     );
   }
 
@@ -298,10 +272,7 @@ export class AggregationOpenApiController {
     @Query(new ZodValidationPipe(selectionAggregationRoSchema), TqlPipe)
     query: ISelectionAggregationRo
   ): Promise<IAggregationVo> {
-    if (this.cls.get('useV2')) {
-      return this.aggregationOpenApiV2Service.getSelectionAggregation(tableId, query);
-    }
-    return await this.aggregationOpenApiService.getSelectionAggregation(tableId, query);
+    return this.aggregationOpenApiV2Service.getSelectionAggregation(tableId, query);
   }
 
   @Get('/task-status-collection')

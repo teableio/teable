@@ -9,6 +9,7 @@ import type {
   UndoRedoListOptions,
   UndoRedoReplayMode,
   UndoRedoReservation,
+  UndoRedoStackTop,
   UndoScope,
 } from '../UndoRedoStore';
 
@@ -34,6 +35,13 @@ export class NoopUndoRedoStore implements IUndoRedoStore {
     _options?: UndoRedoListOptions
   ): Promise<Result<ReadonlyArray<UndoEntry>, DomainError>> {
     return ok([]);
+  }
+
+  async peek(
+    _scope: UndoScope,
+    _mode: UndoRedoReplayMode
+  ): Promise<Result<UndoRedoStackTop | null, DomainError>> {
+    return ok(null);
   }
 
   async reserve(

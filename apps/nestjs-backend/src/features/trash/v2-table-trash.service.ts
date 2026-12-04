@@ -113,6 +113,7 @@ export class V2FieldTrashRepository implements IFieldTrashRepository {
         tableId: row.table_id,
         fields: snapshot.fields,
         records: Array.isArray(snapshot.records) ? snapshot.records : [],
+        generation: row.snapshot,
       });
     } catch (error) {
       return err(
@@ -126,13 +127,19 @@ export class V2FieldTrashRepository implements IFieldTrashRepository {
   async deleteFieldTrash(
     _context: IExecutionContext,
     tableId: string,
-    trashId: string
+    trashId: string,
+    expectedGeneration?: string
   ): Promise<Result<void, DomainError>> {
-    await this.db
+    let query = this.db
       .deleteFrom('table_trash')
       .where('id', '=', trashId)
-      .where('table_id', '=', tableId)
-      .execute();
+      .where('table_id', '=', tableId);
+    // A restore read this row before it replayed; a redo may have recreated it under
+    // the same id since. Only consume the generation the restore actually read.
+    if (expectedGeneration !== undefined) {
+      query = query.where('snapshot', '=', expectedGeneration);
+    }
+    await query.execute();
 
     return ok(undefined);
   }

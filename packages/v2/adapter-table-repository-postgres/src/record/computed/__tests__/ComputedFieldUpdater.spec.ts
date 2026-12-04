@@ -342,7 +342,7 @@ const createLinkTables = () => {
   };
 };
 
-const createLookupRollupCascadeTables = () => {
+const createLookupRollupCascadeTables = (extraLookupCount = 0) => {
   const baseId = BaseId.create(BASE_ID)._unsafeUnwrap();
   const sourceTableId = TableId.create(CASCADE_SOURCE_TABLE_ID)._unsafeUnwrap();
   const middleTableId = TableId.create(CASCADE_MIDDLE_TABLE_ID)._unsafeUnwrap();
@@ -450,9 +450,36 @@ const createLookupRollupCascadeTables = () => {
       sourceTable.getField((field) => field.id().equals(sourceScoreFieldId))._unsafeUnwrap()
     )
     .done();
+  const extraLookupFieldIds = Array.from({ length: extraLookupCount }, (_, index) =>
+    FieldId.create(`fld${index.toString().padStart(16, '0')}`)._unsafeUnwrap()
+  );
+  for (const [index, fieldId] of extraLookupFieldIds.entries()) {
+    middleBuilder
+      .field()
+      .lookup()
+      .withId(fieldId)
+      .withName(FieldName.create(`SourceNames ${index}`)._unsafeUnwrap())
+      .withLookupOptions(middleLookupOptions)
+      .withInnerField(
+        sourceTable.getField((field) => field.id().equals(sourceNameFieldId))._unsafeUnwrap()
+      )
+      .done();
+  }
   middleBuilder.view().defaultGrid().done();
 
   const middleTable = middleBuilder.build()._unsafeUnwrap();
+  for (const [index, fieldId] of extraLookupFieldIds.entries()) {
+    middleTable
+      .getField((field) => field.id().equals(fieldId))
+      ._unsafeUnwrap()
+      .setDbFieldName(DbFieldName.rehydrate(`col_lookup_extra_${index}`)._unsafeUnwrap())
+      ._unsafeUnwrap();
+  }
+  middleTable
+    .getField((field) => field.id().equals(middleLinkFieldId))
+    ._unsafeUnwrap()
+    .setDbFieldName(DbFieldName.rehydrate('col_link_b')._unsafeUnwrap())
+    ._unsafeUnwrap();
   middleTable
     .getField((field) => field.id().equals(middleLookupFieldId))
     ._unsafeUnwrap()
@@ -523,6 +550,7 @@ const createLookupRollupCascadeTables = () => {
     sourceScoreFieldId,
     middleLinkFieldId,
     middleLookupFieldId,
+    extraLookupFieldIds,
     middleRollupFieldId,
     targetLinkFieldId,
     targetLookupFieldId,
@@ -1163,6 +1191,18 @@ describe('ComputedFieldUpdater', () => {
             "tblbbbbbbbbbbbbbbbb",
           ],
           "sql": "select count(*) as "count" from "pg_temp"."tmp_computed_dirty" where "table_id" = $1",
+        },
+        {
+          "parameters": [
+            "tblbbbbbbbbbbbbbbbb",
+          ],
+          "sql": "select count(*) as "locked" from (
+          select 1
+          from "bseaaaaaaaaaaaaaaaa"."tblbbbbbbbbbbbbbbbb" as "t"
+          where "t"."__id" in (select "record_id" from "pg_temp"."tmp_computed_dirty" where "table_id" = $1)
+          order by "t"."__id"
+          for no key update of "t"
+        ) as "locked_rows"",
         },
         {
           "parameters": [
@@ -3113,6 +3153,8 @@ describe('ComputedFieldUpdater', () => {
       query.sql.includes('inner join lateral')
     );
     expect(lateralUpdates).toHaveLength(3);
+    // Lookup cells are only written under the computed locks, so their rows are not locked.
+    expect(driver.queries.filter((query) => query.sql.includes('for no key update'))).toEqual([]);
     const expectedChunkSizes = [500, 500, 1];
     for (const [index, query] of lateralUpdates.entries()) {
       expect(query.sql).toContain('inner join "pg_temp"."tmp_computed_dirty" as "__dirty"');
@@ -3121,6 +3163,106 @@ describe('ComputedFieldUpdater', () => {
       expect(recordIdParameters).toHaveLength(1);
       expect(recordIdParameters[0]).toHaveLength(expectedChunkSizes[index]);
     }
+  });
+
+  it('locks each record slice once, before the first statement of a step that writes links', async () => {
+    const { baseId, sourceTable, middleTable, middleLinkFieldId, extraLookupFieldIds } =
+      createLookupRollupCascadeTables(16);
+    const { db, driver } = createRecordingDb();
+    const updater = new ComputedFieldUpdater(
+      createTableRepository([sourceTable, middleTable]),
+      createLogger(),
+      db as unknown as Kysely<V1TeableDatabase>,
+      undefined,
+      createTypeValidationStrategy()
+    );
+    const recordIds = createSequentialRecordIds(1001).map((recordId) => recordId.toString());
+    const slices = [recordIds.slice(0, 500), recordIds.slice(500, 1000), recordIds.slice(1000)];
+    driver.dirtyCounts.push(1001);
+    (
+      updater as unknown as {
+        getDirtyRecordIdChunks: () => Promise<ReadonlyArray<ReadonlyArray<string>>>;
+      }
+    ).getDirtyRecordIdChunks = async () => slices;
+
+    const result = await updater.execute(
+      {
+        baseId,
+        seedTableId: middleTable.id(),
+        seedRecordIds: createSequentialRecordIds(1001),
+        extraSeedRecords: [],
+        // The link is in the second field chunk; the lookups before it read the same links.
+        steps: [
+          {
+            tableId: middleTable.id(),
+            fieldIds: [...extraLookupFieldIds, middleLinkFieldId],
+            level: 0,
+          },
+        ],
+        edges: [],
+        estimatedComplexity: 1,
+        changeType: 'update',
+        sameTableBatches: [],
+      },
+      { actorId: ActorId.create(ACTOR_ID)._unsafeUnwrap() },
+      undefined,
+      { collectChanges: true }
+    );
+    result._unsafeUnwrap();
+
+    const isRowLock = (query: CompiledQuery) => query.sql.includes('for no key update');
+    const statements = driver.queries.filter(
+      (query) => isRowLock(query) || query.sql.includes(' RETURNING ')
+    );
+    expect(statements.map((query) => (isRowLock(query) ? 'lock' : 'update'))).toEqual(
+      slices.flatMap(() => ['lock', 'update', 'update'])
+    );
+    const locks = statements.filter(isRowLock);
+    expect(locks.map((query) => query.parameters)).toEqual(slices.map((slice) => [slice]));
+    // One array parameter keeps the statement text the same for every slice size.
+    expect(new Set(locks.map((query) => query.sql)).size).toBe(1);
+  });
+
+  it('counts the row lock of a link step against the statement budget', async () => {
+    const { baseId, sourceTable, middleTable, middleLinkFieldId } =
+      createLookupRollupCascadeTables();
+    const run = async (maxStatements: number) => {
+      const { db } = createRecordingDb();
+      const updater = new ComputedFieldUpdater(
+        createTableRepository([sourceTable, middleTable]),
+        createLogger(),
+        db as unknown as Kysely<V1TeableDatabase>,
+        undefined,
+        createTypeValidationStrategy()
+      );
+      return db.transaction().execute((transaction) =>
+        updater.execute(
+          {
+            baseId,
+            seedTableId: middleTable.id(),
+            seedRecordIds: createSequentialRecordIds(1),
+            extraSeedRecords: [],
+            steps: [{ tableId: middleTable.id(), fieldIds: [middleLinkFieldId], level: 0 }],
+            edges: [],
+            estimatedComplexity: 1,
+            changeType: 'update',
+            sameTableBatches: [],
+          },
+          {
+            actorId: ActorId.create(ACTOR_ID)._unsafeUnwrap(),
+            transaction: { kind: 'unitOfWorkTransaction', db: transaction },
+          } as IExecutionContext,
+          undefined,
+          { maxStatements }
+        )
+      );
+    };
+
+    expect((await run(1))._unsafeUnwrapErr()).toMatchObject({
+      code: 'computed.statement_budget_exceeded',
+      details: { attempted: 2, max: 1 },
+    });
+    expect((await run(2)).isOk()).toBe(true);
   });
 
   it('executes distinct-host-key conditional aggregates without record-id chunks', async () => {

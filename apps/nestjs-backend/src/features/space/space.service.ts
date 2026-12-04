@@ -30,6 +30,7 @@ import {
   IntegrationType,
   UploadType,
   isMaskedSecret,
+  toBaseRuntime,
 } from '@teable/openapi';
 import { Knex } from 'knex';
 import { keyBy, map } from 'lodash';
@@ -362,6 +363,14 @@ export class SpaceService {
     });
   }
 
+  /** Bring a space back from the trash. */
+  async restoreSpace(spaceId: string) {
+    await this.prismaService.txClient().space.update({
+      where: { id: spaceId },
+      data: { deletedTime: null },
+    });
+  }
+
   async deleteSpace(spaceId: string) {
     await this.assertSpaceWritable(spaceId);
     const userId = this.cls.get('user.id');
@@ -414,6 +423,7 @@ export class SpaceService {
         lastModifiedTime: true,
         createdTime: true,
         v2Enabled: true,
+        runtime: true,
       },
       where: {
         spaceId,
@@ -441,11 +451,12 @@ export class SpaceService {
     const sharedBaseIds = new Set(sharedBaseList.map((s) => s.baseId));
 
     return baseListWithV2Status.map((base) => {
-      const { v2Enabled, ...baseInfo } = base;
+      const { v2Enabled, runtime, ...baseInfo } = base;
       const role = roleMap[base.id] || roleMap[base.spaceId];
       const createdUser = userMap[base.createdBy];
       return {
         ...baseInfo,
+        runtime: toBaseRuntime(runtime),
         role,
         isShared: sharedBaseIds.has(base.id),
         lastModifiedTime: base.lastModifiedTime?.toISOString(),
@@ -491,6 +502,18 @@ export class SpaceService {
     return `${createdTimeStr}_${id}`;
   }
 
+  protected async prepareSearchVisibilityContext(_baseIds: string[]): Promise<unknown> {
+    return undefined;
+  }
+
+  protected applySearchVisibilityFilter(
+    _resourceType: ResourceType,
+    subQuery: Knex.QueryBuilder,
+    _visibilityContext: unknown
+  ): Knex.QueryBuilder | null {
+    return subQuery;
+  }
+
   async search(spaceId: string, query: ISpaceSearchRo): Promise<ISpaceSearchVo> {
     const { search, pageSize = 10, cursor, type: filterType } = query;
 
@@ -504,6 +527,7 @@ export class SpaceService {
       return { list: [], total: 0, nextCursor: null };
     }
 
+    const visibilityContext = await this.prepareSearchVisibilityContext(baseIds);
     const tableMapping = this.getTableMapping();
     const searchableTypes = Object.keys(tableMapping).map((key) => key as ResourceType);
     const typesToSearch = filterType ? [filterType] : searchableTypes;
@@ -537,7 +561,7 @@ export class SpaceService {
 
       subQuery = subQuery.whereNull('deleted_time');
 
-      return subQuery;
+      return this.applySearchVisibilityFilter(resourceType, subQuery, visibilityContext);
     };
 
     const validQueries = typesToSearch

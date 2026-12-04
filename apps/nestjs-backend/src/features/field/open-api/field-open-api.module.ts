@@ -5,7 +5,6 @@ import { CalculationModule } from '../../calculation/calculation.module';
 import { CanaryModule } from '../../canary/canary.module';
 import { FieldPeriodicRefreshModule } from '../../field-periodic-refresh/field-periodic-refresh.module';
 import { FieldReferenceAdmissionModule } from '../../field-reference-admission/field-reference-admission.module';
-import { GraphLegacyModule } from '../../graph/graph-legacy.module';
 import { ComputedModule } from '../../record/computed/computed.module';
 import { RecordOpenApiModule } from '../../record/open-api/record-open-api.module';
 import { RecordQueryBuilderModule } from '../../record/query-builder';
@@ -32,7 +31,6 @@ import { FieldOpenApiService } from './field-open-api.service';
     FieldCalculateModule,
     FieldReferenceAdmissionModule,
     ViewModule,
-    GraphLegacyModule,
     RecordQueryBuilderModule,
     ComputedModule,
     V2Module,

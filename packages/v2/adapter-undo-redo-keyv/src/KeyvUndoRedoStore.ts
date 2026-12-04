@@ -17,6 +17,7 @@ import type {
   UndoRedoCommandData,
   UndoRedoReplayMode,
   UndoRedoReservation,
+  UndoRedoStackTop,
   UndoScope,
 } from '@teable/v2-core';
 import { composeUndoRedoCommands, domainError, flattenUndoRedoCommands } from '@teable/v2-core';
@@ -384,6 +385,49 @@ export class KeyvUndoRedoStore implements IUndoRedoStore {
       );
     }
     return ok(entries);
+  }
+
+  async peek(
+    scope: UndoScope,
+    mode: UndoRedoReplayMode
+  ): Promise<Result<UndoRedoStackTop | null, DomainError>> {
+    return this.enqueueScope(scope, async () => {
+      const loaded = await this.loadState(scope);
+      if (loaded.isErr()) return err(loaded.error);
+      const state = loaded.value;
+      const reservation = state.reservation;
+      // A succeeded replay that has not committed its cursor still counts as done
+      // when we look the other way; `reserveUnlocked` commits it in the same case.
+      const succeededOtherDirection =
+        reservation?.executionStatus === 'succeeded' && reservation.mode !== mode;
+      let cursor = succeededOtherDirection ? reservation.cursorAfterCommit : state.cursor;
+
+      let target = this.groupAtEntryIndex(state, mode === 'undo' ? cursor - 1 : cursor);
+      // `reserveUnlocked` keeps an existing reservation's target even when that
+      // group expired; only a reservation-free stack skips to the next live group.
+      if (!reservation || succeededOtherDirection) {
+        while (target && this.isExpired(target.group)) {
+          cursor = mode === 'undo' ? target.startIndex : target.endIndex;
+          target = this.groupAtEntryIndex(state, mode === 'undo' ? cursor - 1 : cursor);
+        }
+      }
+      if (!target) return ok(null);
+      if (target.group.unavailable) return err(this.entryMissing());
+
+      // Rank a grouped interaction by its last entry: a streamed group can
+      // straddle a legacy entry in the same window, and both replay directions
+      // must rank the whole interaction the same way.
+      const rankIndex = target.endIndex - 1;
+      const sequence = Number(state.entryIds[rankIndex]);
+      if (!Number.isSafeInteger(sequence)) return err(this.entryMissing());
+      if (state.inline) {
+        const entry = state.inline.entries[sequence - 1];
+        return entry ? ok({ createdAt: entry.createdAt }) : err(this.entryMissing());
+      }
+      const value = await this.keyv.get(this.entryKey(scope, sequence));
+      const entry = await this.decodeEntryValue(scope, value);
+      return entry.isErr() ? err(entry.error) : ok({ createdAt: entry.value.createdAt });
+    });
   }
 
   async reserve(scope: UndoScope, mode: UndoRedoReplayMode) {

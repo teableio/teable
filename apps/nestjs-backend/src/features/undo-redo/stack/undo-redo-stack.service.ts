@@ -51,6 +51,24 @@ export class UndoRedoStackService {
     );
   }
 
+  /**
+   * The entry the next legacy undo would replay, without consuming it. A
+   * window can hold legacy and v2 entries at once on a base whose record
+   * writes stay on v1 while an endpoint runs on v2; the host compares
+   * `createdAt` between the two stacks so replay stays in write order.
+   */
+  async peekUndo(tableId: string, windowId: string): Promise<IUndoRedoOperation | null> {
+    const userId = this.cls.get('user.id');
+    const undoStack = await this.getUndoStack(userId, tableId, windowId);
+    return undoStack.at(-1) ?? null;
+  }
+
+  async peekRedo(tableId: string, windowId: string): Promise<IUndoRedoOperation | null> {
+    const userId = this.cls.get('user.id');
+    const redoStack = await this.getRedoStack(userId, tableId, windowId);
+    return redoStack.at(-1) ?? null;
+  }
+
   async push(
     userId: string,
     tableId: string,
@@ -60,7 +78,12 @@ export class UndoRedoStackService {
     const maxUndoStackSize = this.thresholdConfig.maxUndoStackSize;
     let undoStack = await this.getUndoStack(userId, tableId, windowId);
 
-    undoStack.push(operation);
+    // Stamp new entries so the host can order this stack against the v2 stack.
+    // Entries replayed between stacks keep the timestamp they were pushed with.
+    const entry = operation.createdAt
+      ? operation
+      : ({ ...operation, createdAt: new Date().toISOString() } as IUndoRedoOperation);
+    undoStack.push(entry);
     if (undoStack.length > this.thresholdConfig.maxUndoStackSize) {
       undoStack = undoStack.slice(-maxUndoStackSize);
     }
@@ -70,7 +93,7 @@ export class UndoRedoStackService {
     // Clear redo stack when a new operation is pushed
     await this.cacheService.del(buildLegacyRedoKey(userId, tableId, windowId));
 
-    this.eventEmitterService.emit(Events.OPERATION_PUSH, operation);
+    this.eventEmitterService.emit(Events.OPERATION_PUSH, entry);
   }
 
   async mergeLastOperation(

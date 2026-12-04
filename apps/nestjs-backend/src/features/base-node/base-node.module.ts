@@ -7,7 +7,6 @@ import { CollaboratorModule } from '../collaborator/collaborator.module';
 import { DashboardModule } from '../dashboard/dashboard.module';
 import { ShortLinkModule } from '../short-link/short-link.module';
 import { SpaceDataDbMigrationGuardModule } from '../space/space-data-db-migration-guard.module';
-import { TableOpenApiModule } from '../table/open-api/table-open-api.module';
 import { TableOpenApiV2Module } from '../table/open-api/table-open-api-v2.module';
 import { TableMoveModule } from '../table/table-move.module';
 import { BaseDependencyGraphService } from './base-dependency-graph.service';
@@ -27,7 +26,6 @@ import { COMMUNITY_BASE_NODE_RESOURCE_HANDLERS } from './resource/base-node-reso
     ShareDbModule,
     CanaryModule,
     DashboardModule,
-    TableOpenApiModule,
     TableOpenApiV2Module,
     TableMoveModule,
     ShortLinkModule,

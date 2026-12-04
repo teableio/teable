@@ -19,13 +19,12 @@ import { ShareDbService } from '../../../share-db/share-db.service';
 import type { IClsStore } from '../../../types/cls';
 import { AuditScope } from '../../audit/audit-scope';
 import { BaseNodeService } from '../../base-node/base-node.service';
-import { FieldOpenApiService } from '../../field/open-api/field-open-api.service';
+import { FieldOpenApiV2Service } from '../../field/open-api/field-open-api-v2.service';
 import { NotificationService } from '../../notification/notification.service';
-import { RecordOpenApiService } from '../../record/open-api/record-open-api.service';
 import { RecordMutationPolicyService } from '../../record-mutation-policy/record-mutation-policy.service';
 import { SpaceDataDbMigrationGuardService } from '../../space/space-data-db-migration-guard.service';
 import { DEFAULT_VIEWS, DEFAULT_FIELDS } from '../../table/constant';
-import { TableOpenApiService } from '../../table/open-api/table-open-api.service';
+import { TableOpenApiV2Service } from '../../table/open-api/table-open-api-v2.service';
 import { ImportMetricsService } from '../metrics/import-metrics.service';
 import {
   ImportTableCsvChunkQueueProcessor,
@@ -57,14 +56,13 @@ const maxWaitingImports = Number(process.env.IMPORT_MAX_WAITING_JOBS ?? Infinity
 export class ImportOpenApiService {
   private readonly logger = new Logger(ImportOpenApiService.name);
   constructor(
-    private readonly tableOpenApiService: TableOpenApiService,
+    private readonly tableOpenApiV2Service: TableOpenApiV2Service,
     private readonly cls: ClsService<IClsStore>,
     private readonly prismaService: PrismaService,
-    private readonly recordOpenApiService: RecordOpenApiService,
     private readonly notificationService: NotificationService,
     private readonly shareDbService: ShareDbService,
     private readonly importTableCsvChunkQueueProcessor: ImportTableCsvChunkQueueProcessor,
-    private readonly fieldOpenApiService: FieldOpenApiService,
+    private readonly fieldOpenApiV2Service: FieldOpenApiV2Service,
     private readonly cacheService: CacheService,
     private readonly audit: AuditScope,
     private readonly baseNodeService: BaseNodeService,
@@ -268,7 +266,7 @@ export class ImportOpenApiService {
 
     for (const chunk of chunkFields) {
       if (!tableId) {
-        const table = await this.tableOpenApiService.createTable(baseId, {
+        const table = await this.tableOpenApiV2Service.createTable(baseId, {
           name,
           fields: chunk,
           views: DEFAULT_VIEWS,
@@ -278,11 +276,12 @@ export class ImportOpenApiService {
         continue;
       }
 
-      await this.fieldOpenApiService.createFieldsByRo(tableId, chunk);
+      await this.spaceDataDbMigrationGuard?.assertTableWritable(tableId);
+      await this.fieldOpenApiV2Service.createFields(tableId, chunk);
     }
 
-    const table = (await this.tableOpenApiService.getTable(baseId, tableId!)) as ITableFullVo;
-    const fields = await this.fieldOpenApiService.getFields(tableId!, {});
+    const table = (await this.tableOpenApiV2Service.getTable(baseId, tableId!)) as ITableFullVo;
+    const fields = await this.fieldOpenApiV2Service.getFields(tableId!, {});
 
     table.fields = fields;
 

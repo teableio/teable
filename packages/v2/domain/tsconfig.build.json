@@ -1,0 +1,18 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "declaration": true,
+    "declarationMap": true,
+    "sourceMap": true
+  },
+  "exclude": [
+    "node_modules",
+    "dist",
+    "src/__fixtures__",
+    "src/__test-helpers__",
+    "runtime-templates",
+    "src/cli.ts",
+    "**/*.spec.ts",
+    "**/*.test.ts"
+  ]
+}

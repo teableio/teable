@@ -1,4 +1,4 @@
-import { sharePasswordSchema } from '@teable/core';
+import { newSharePasswordSchema } from '@teable/core';
 import { z } from '../zod';
 
 export const baseShareVoSchema = z.object({
@@ -23,7 +23,7 @@ export type ICreateBaseShareRo = z.infer<typeof createBaseShareRoSchema>;
 
 export const updateBaseShareRoSchema = baseShareVoSchema
   .pick({ allowSave: true, allowCopy: true, allowEdit: true, enabled: true })
-  .extend({ password: sharePasswordSchema.nullable().optional() })
+  .extend({ password: newSharePasswordSchema.nullable().optional() })
   .partial();
 
 export type IUpdateBaseShareRo = z.infer<typeof updateBaseShareRoSchema>;

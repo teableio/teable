@@ -1,12 +1,17 @@
 import type { RouteConfig } from '@asteasolutions/zod-to-openapi';
-import { shareViewMetaSchema } from '@teable/core';
+import { sharePasswordSchema, shareViewMetaSchema } from '@teable/core';
 import { axios } from '../axios';
 import { registerRoute, urlBuilder } from '../utils';
 import { z } from '../zod';
 
 export const VIEW_SHARE_META = '/table/{tableId}/view/{viewId}/share-meta';
 
-export const viewShareMetaRoSchema = shareViewMetaSchema;
+export const viewShareMetaRoSchema = shareViewMetaSchema.extend({
+  password: sharePasswordSchema.optional().meta({
+    description:
+      'At least 6 characters when it is a new password. The one the view already has can be sent back as it is.',
+  }),
+});
 
 export type IViewShareMetaRo = z.infer<typeof viewShareMetaRoSchema>;
 

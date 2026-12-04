@@ -32,7 +32,17 @@ describe('StorageAdapter.getCacheControl', () => {
     [UploadType.WorkflowRunCold],
     [UploadType.AuditLogCold],
     [UploadType.UserDataExport],
+    [UploadType.Feedback],
   ])('private-bucket type %s gets no object-level cache-control', (type) => {
     expect(StorageAdapter.getCacheControl(type)).toBeUndefined();
+  });
+});
+
+describe('StorageAdapter feedback uploads', () => {
+  it('keeps feedback files in the private bucket under feedback/', () => {
+    expect(StorageAdapter.getDir(UploadType.Feedback)).toBe('feedback');
+    expect(StorageAdapter.isPublicBucket(StorageAdapter.getBucket(UploadType.Feedback))).toBe(
+      false
+    );
   });
 });

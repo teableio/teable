@@ -81,7 +81,7 @@ export class BaseTrashHandler implements ITrashResourceHandler {
         { localization: { i18nKey: 'httpErrors.trash.parentSpaceTrashed' } }
       );
     }
-    await prisma.base.update({ where: { id: resourceId }, data: { deletedTime: null } });
+    await this.baseService.restoreBase(resourceId);
   }
 
   /** The base service checks the caller's scope itself, unless the sweep purges. */

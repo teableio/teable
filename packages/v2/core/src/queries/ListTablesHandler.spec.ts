@@ -74,6 +74,39 @@ describe('ListTablesHandler', () => {
     expect(payload.tables.map((table) => table.name().toString())).toEqual(['Alpha']);
   });
 
+  it('filters by tableIds and short-circuits empty tableIds lists', async () => {
+    const tableA = buildTable('d', 'Alpha');
+    const tableB = buildTable('d', 'Beta');
+    const tableC = buildTable('d', 'Gamma');
+
+    const repo = new MemoryTableRepository();
+    const context = createContext();
+    await repo.insert(context, tableA);
+    await repo.insert(context, tableB);
+    await repo.insert(context, tableC);
+
+    const handler = new ListTablesHandler(repo);
+
+    const filteredQuery = ListTablesQuery.create({
+      baseId: tableA.baseId().toString(),
+      tableIds: `${tableA.id().toString()},${tableC.id().toString()}`,
+      sortBy: 'name',
+      sortDirection: 'asc',
+    })._unsafeUnwrap();
+    const filtered = (await handler.handle(context, filteredQuery))._unsafeUnwrap();
+    expect(filtered.tables.map((t) => t.id().toString())).toEqual([
+      tableA.id().toString(),
+      tableC.id().toString(),
+    ]);
+
+    const emptyQuery = ListTablesQuery.create({
+      baseId: tableA.baseId().toString(),
+      tableIds: [],
+    })._unsafeUnwrap();
+    const emptyRes = (await handler.handle(context, emptyQuery))._unsafeUnwrap();
+    expect(emptyRes.tables).toEqual([]);
+  });
+
   it('returns repository errors', async () => {
     const baseIdResult = BaseId.create(`bse${'c'.repeat(16)}`);
     const baseId = baseIdResult._unsafeUnwrap();

@@ -8,7 +8,7 @@ import {
 import { describe, beforeAll, expect, it } from 'vitest';
 import { getSharedTestContext, type SharedTestContext } from './shared/globalTestContext';
 
-describe.skip('v2 http cross-base lookup (e2e)', () => {
+describe('v2 http cross-base lookup (e2e)', () => {
   let ctx: SharedTestContext;
   let fieldIdCounter = 0;
 
@@ -33,7 +33,7 @@ describe.skip('v2 http cross-base lookup (e2e)', () => {
     if (!parsed.success || !parsed.data.ok) {
       throw new Error(`Failed to create base: ${JSON.stringify(rawBody)}`);
     }
-    return parsed.data.data.baseId;
+    return parsed.data.data.base.id;
   };
 
   const createTableWithBaseId = async (targetBaseId: string, payload: Record<string, unknown>) => {
@@ -60,7 +60,7 @@ describe.skip('v2 http cross-base lookup (e2e)', () => {
       body: JSON.stringify({ baseId: targetBaseId, tableId, field }),
     });
     const rawBody = await response.json();
-    if (response.status !== 201) {
+    if (response.status !== 200) {
       throw new Error(`CreateField failed: ${JSON.stringify(rawBody)}`);
     }
     const parsed = createFieldOkResponseSchema.safeParse(rawBody);
@@ -68,7 +68,7 @@ describe.skip('v2 http cross-base lookup (e2e)', () => {
     if (!parsed.success || !parsed.data.ok) {
       throw new Error(`Failed to create field: ${JSON.stringify(rawBody)}`);
     }
-    return parsed.data.data.field;
+    return parsed.data.data.table;
   };
 
   const updateRecordWithBaseId = async (
@@ -130,11 +130,13 @@ describe.skip('v2 http cross-base lookup (e2e)', () => {
       });
 
       // Create host table with one-way link
+      const orderNameFieldId = createFieldId();
       const linkFieldId = createFieldId();
 
       const hostTable = await createTableWithBaseId(ctx.baseId, {
         name: 'Orders',
         fields: [
+          { type: 'singleLineText', id: orderNameFieldId, name: 'OrderName' },
           {
             type: 'link',
             id: linkFieldId,
@@ -142,6 +144,7 @@ describe.skip('v2 http cross-base lookup (e2e)', () => {
             options: {
               relationship: 'manyOne',
               foreignTableId: foreignTable.id,
+              lookupFieldId: productNameFieldId,
               isOneWay: true,
             },
           },
@@ -166,7 +169,7 @@ describe.skip('v2 http cross-base lookup (e2e)', () => {
       const updatedHostRecords = await listRecordsWithBaseId(ctx.baseId, hostTable.id);
       const updatedHostRecord = updatedHostRecords[0];
 
-      expect(updatedHostRecord.fields[linkFieldId]).toEqual([{ id: foreignRecord.id }]);
+      expect(updatedHostRecord.fields[linkFieldId]).toMatchObject({ id: foreignRecord.id });
     });
   });
 
@@ -189,12 +192,14 @@ describe.skip('v2 http cross-base lookup (e2e)', () => {
       });
 
       // Create host table with link and lookup
+      const orderNameFieldId = createFieldId();
       const linkFieldId = createFieldId();
       const lookupFieldId = createFieldId();
 
       const hostTable = await createTableWithBaseId(ctx.baseId, {
         name: 'Orders',
         fields: [
+          { type: 'singleLineText', id: orderNameFieldId, name: 'OrderName' },
           {
             type: 'link',
             id: linkFieldId,
@@ -202,6 +207,7 @@ describe.skip('v2 http cross-base lookup (e2e)', () => {
             options: {
               relationship: 'manyOne',
               foreignTableId: foreignTable.id,
+              lookupFieldId: productNameFieldId,
               isOneWay: true,
             },
           },
@@ -211,11 +217,10 @@ describe.skip('v2 http cross-base lookup (e2e)', () => {
 
       // Create lookup field for product name
       await createFieldWithBaseId(ctx.baseId, hostTable.id, {
-        type: 'singleLineText',
+        type: 'lookup',
         id: lookupFieldId,
         name: 'Product Name (Lookup)',
-        isLookup: true,
-        lookupOptions: {
+        options: {
           linkFieldId,
           foreignTableId: foreignTable.id,
           lookupFieldId: productNameFieldId,
@@ -259,12 +264,14 @@ describe.skip('v2 http cross-base lookup (e2e)', () => {
       });
 
       // Create second table: Packages (links to Products)
+      const packageNameFieldId = createFieldId();
       const packageLinkFieldId = createFieldId();
       const packageLookupFieldId = createFieldId();
 
       const packagesTable = await createTableWithBaseId(foreignBaseId, {
         name: 'Packages',
         fields: [
+          { type: 'singleLineText', id: packageNameFieldId, name: 'PackageName' },
           {
             type: 'link',
             id: packageLinkFieldId,
@@ -272,6 +279,7 @@ describe.skip('v2 http cross-base lookup (e2e)', () => {
             options: {
               relationship: 'manyOne',
               foreignTableId: productsTable.id,
+              lookupFieldId: productNameFieldId,
               isOneWay: false,
             },
           },
@@ -281,11 +289,10 @@ describe.skip('v2 http cross-base lookup (e2e)', () => {
 
       // Add lookup field to Packages
       await createFieldWithBaseId(foreignBaseId, packagesTable.id, {
-        type: 'singleLineText',
+        type: 'lookup',
         id: packageLookupFieldId,
         name: 'Product Name (Lookup)',
-        isLookup: true,
-        lookupOptions: {
+        options: {
           linkFieldId: packageLinkFieldId,
           foreignTableId: productsTable.id,
           lookupFieldId: productNameFieldId,
@@ -307,12 +314,14 @@ describe.skip('v2 http cross-base lookup (e2e)', () => {
       await ctx.testContainer.processOutbox();
 
       // Create third table: Tiers (links to Packages)
+      const tierNameFieldId = createFieldId();
       const tierLinkFieldId = createFieldId();
       const tierLookupFieldId = createFieldId();
 
       const tiersTable = await createTableWithBaseId(foreignBaseId, {
         name: 'Tiers',
         fields: [
+          { type: 'singleLineText', id: tierNameFieldId, name: 'TierName' },
           {
             type: 'link',
             id: tierLinkFieldId,
@@ -320,6 +329,7 @@ describe.skip('v2 http cross-base lookup (e2e)', () => {
             options: {
               relationship: 'manyOne',
               foreignTableId: packagesTable.id,
+              lookupFieldId: packageNameFieldId,
               isOneWay: false,
             },
           },
@@ -329,11 +339,10 @@ describe.skip('v2 http cross-base lookup (e2e)', () => {
 
       // Add nested lookup to Tiers (lookup of lookup)
       await createFieldWithBaseId(foreignBaseId, tiersTable.id, {
-        type: 'singleLineText',
+        type: 'lookup',
         id: tierLookupFieldId,
         name: 'Product (Nested Lookup)',
-        isLookup: true,
-        lookupOptions: {
+        options: {
           linkFieldId: tierLinkFieldId,
           foreignTableId: packagesTable.id,
           lookupFieldId: packageLookupFieldId,
@@ -359,12 +368,14 @@ describe.skip('v2 http cross-base lookup (e2e)', () => {
       expect(updatedTierRecord.fields[tierLookupFieldId]).toEqual(['Premium Widget']);
 
       // Now create host table in main base that links to Tiers
+      const subscriptionNameFieldId = createFieldId();
       const hostLinkFieldId = createFieldId();
       const hostLookupFieldId = createFieldId();
 
       const hostTable = await createTableWithBaseId(ctx.baseId, {
         name: 'Subscriptions',
         fields: [
+          { type: 'singleLineText', id: subscriptionNameFieldId, name: 'SubscriptionName' },
           {
             type: 'link',
             id: hostLinkFieldId,
@@ -372,6 +383,7 @@ describe.skip('v2 http cross-base lookup (e2e)', () => {
             options: {
               relationship: 'manyOne',
               foreignTableId: tiersTable.id,
+              lookupFieldId: tierNameFieldId,
               isOneWay: true,
             },
           },
@@ -381,11 +393,10 @@ describe.skip('v2 http cross-base lookup (e2e)', () => {
 
       // Add cross-base nested lookup to host
       await createFieldWithBaseId(ctx.baseId, hostTable.id, {
-        type: 'singleLineText',
+        type: 'lookup',
         id: hostLookupFieldId,
         name: 'Product (Cross-Base Nested Lookup)',
-        isLookup: true,
-        lookupOptions: {
+        options: {
           linkFieldId: hostLinkFieldId,
           foreignTableId: tiersTable.id,
           lookupFieldId: tierLookupFieldId,
@@ -449,6 +460,7 @@ describe.skip('v2 http cross-base lookup (e2e)', () => {
       await updateRecordWithBaseId(foreignBaseId, productPackagesTable.id, packageRecords[0].id, {
         [productLinkFieldId]: { id: productRecords[0].id },
       });
+      await ctx.testContainer.processOutbox();
 
       const tierFieldId = createFieldId();
       const packageIdLinkFieldId = createFieldId();
@@ -473,11 +485,10 @@ describe.skip('v2 http cross-base lookup (e2e)', () => {
       });
 
       await createFieldWithBaseId(foreignBaseId, packageTieringTable.id, {
-        type: 'link',
+        type: 'lookup',
         id: packageTieringProductLookupId,
         name: 'Product (lookup)',
-        isLookup: true,
-        lookupOptions: {
+        options: {
           linkFieldId: packageIdLinkFieldId,
           foreignTableId: productPackagesTable.id,
           lookupFieldId: productLinkFieldId,
@@ -488,6 +499,8 @@ describe.skip('v2 http cross-base lookup (e2e)', () => {
       await updateRecordWithBaseId(foreignBaseId, packageTieringTable.id, tieringRecords[0].id, {
         [packageIdLinkFieldId]: { id: packageRecords[0].id },
       });
+      await ctx.testContainer.processOutbox();
+      await ctx.testContainer.processOutbox();
 
       const subscriptionNameFieldId = createFieldId();
       const tieringLinkFieldId = createFieldId();
@@ -514,11 +527,10 @@ describe.skip('v2 http cross-base lookup (e2e)', () => {
       });
 
       await createFieldWithBaseId(ctx.baseId, subscriptionTable.id, {
-        type: 'link',
+        type: 'lookup',
         id: subscriptionProductLookupId,
         name: 'Lookup Product',
-        isLookup: true,
-        lookupOptions: {
+        options: {
           linkFieldId: tieringLinkFieldId,
           foreignTableId: packageTieringTable.id,
           lookupFieldId: packageTieringProductLookupId,

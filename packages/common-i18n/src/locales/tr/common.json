@@ -278,7 +278,7 @@
     "embedConfig": "Yerleştirme yapılandırması",
     "embedPreview": "Yerleştirme önizlemesi",
     "copyCode": "Kodu kopyala",
-    "enterPassword": "Şifre girin",
+    "enterPassword": "En az 6 karakter",
     "passwordTitle": "Şifre belirle",
     "copyLinkAndPassword": "Bağlantıyı ve şifreyi kopyala",
     "linkAndPasswordText": "{{brand}} bağlantısı: {{url}} Şifre: {{password}}",
@@ -1799,6 +1799,20 @@
             "message": "Merhaba {{name}},<br><br>Teable'da başlattığınız bir görev, AI kredileriniz bittiği için durdu:<br><em>{{prompt}}</em><br><br>Kredi ekleyin veya planınızı yükseltin, ardından kaldığı yerden devam edin.",
             "messageWithoutPrompt": "Merhaba {{name}},<br><br>Teable'da başlattığınız bir görev, AI kredileriniz bittiği için durdu.<br><br>Kredi ekleyin veya planınızı yükseltin, ardından kaldığı yerden devam edin.",
             "buttonText": "Ayrıntıları görüntüle"
+          }
+        },
+        "aiModelMigration": {
+          "replaced": {
+            "title": "{{baseName}} içinde bir AI modeli değiştirildi",
+            "message": "Proje \"{{baseName}}\": {{fromModel}} kullanımdan kaldırılıyor; bu nedenle onu kullananlar artık {{toModel}} kullanıyor: {{names}}. Sizin bir şey yapmanıza gerek yok."
+          },
+          "disabled": {
+            "title": "{{baseName}} içinde AI devre dışı bırakıldı",
+            "message": "Proje \"{{baseName}}\": {{fromModel}} kullanımdan kaldırıldı ve şunlar onu kullanıyordu: {{names}}. Bunların arasındaki otomasyonlar ve rutinler artık devre dışı, AI alanları da artık otomatik güncellenmiyor. Yeniden etkinleştirmek için başka bir model seçin."
+          },
+          "manual": {
+            "title": "{{baseName}} içindeki AI modelini değiştirin",
+            "message": "Proje \"{{baseName}}\": {{fromModel}} kullanımdan kaldırılıyor ve şunlar sizin yerinize değiştirilemedi: {{names}}. Bunları {{toModel}} veya başka bir modele geçirin; aksi halde model kaldırıldığında çalışmazlar."
           }
         }
       }

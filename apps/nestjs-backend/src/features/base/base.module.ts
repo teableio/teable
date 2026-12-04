@@ -5,14 +5,10 @@ import { StorageModule } from '../attachments/plugins/storage.module';
 import { CanaryModule } from '../canary';
 import { CollaboratorModule } from '../collaborator/collaborator.module';
 import { FieldDuplicateModule } from '../field/field-duplicate/field-duplicate.module';
-import { FieldModule } from '../field/field.module';
-import { FieldOpenApiModule } from '../field/open-api/field-open-api.module';
 import { FieldOpenApiV2Module } from '../field/open-api/field-open-api-v2.module';
-import { GraphModule } from '../graph/graph.module';
 import { InvitationModule } from '../invitation/invitation.module';
 import { NotificationModule } from '../notification/notification.module';
 import { ComputedModule } from '../record/computed/computed.module';
-import { RecordModule } from '../record/record.module';
 import { RecordMutationPolicyModule } from '../record-mutation-policy/record-mutation-policy.module';
 import { ActorStorageRoutingService } from '../space/actor-storage-routing.service';
 import { SpaceDataDbCopyModule } from '../space/space-data-db-copy.module';
@@ -26,10 +22,10 @@ import { BaseDataDbMoveService } from './base-data-db-move.service';
 import { BaseDuplicatePreviewRegistrar } from './base-duplicate-preview.service';
 import { BaseDuplicateV2Service } from './base-duplicate-v2.service';
 import { BaseDuplicateService } from './base-duplicate.service';
+import { BaseErdService } from './base-erd.service';
 import { BaseExportCoordinatorModule } from './base-export-coordinator.module';
 import { BaseExportV2Service } from './base-export-v2.service';
 import { BaseExportStructureService } from './base-export-structure.service';
-import { BaseExportService } from './base-export.service';
 import { BaseImportAttachmentsCsvModule } from './base-import-processor/base-import-attachments-csv.module';
 import { BaseImportAttachmentsModule } from './base-import-processor/base-import-attachments.module';
 import { BaseImportCsvModule } from './base-import-processor/base-import-csv.module';
@@ -47,15 +43,12 @@ import { BaseService } from './base.service';
   imports: [
     CanaryModule,
     CollaboratorModule,
-    FieldModule,
-    FieldOpenApiModule,
     FieldOpenApiV2Module,
     FieldDuplicateModule,
     TableModule,
     ViewOpenApiModule,
     InvitationModule,
     TableOpenApiModule,
-    RecordModule,
     ComputedModule,
     StorageModule,
     AttachmentsStorageModule,
@@ -66,7 +59,6 @@ import { BaseService } from './base.service';
     BaseImportCsvModule,
     BaseImportAttachmentsCsvModule,
     TableLifecycleModule,
-    GraphModule,
     V2Module,
     BaseExportCoordinatorModule,
     SpaceDataDbCopyModule,
@@ -80,7 +72,7 @@ import { BaseService } from './base.service';
     BasePersonalOrderService,
     { provide: BASE_META_MOVE_SERVICE, useExisting: BaseService },
     BaseDataDbMoveService,
-    BaseExportService,
+    BaseErdService,
     BaseExportV2Service,
     BaseExportStructureService,
     BaseImportV2Service,
@@ -93,10 +85,10 @@ import { BaseService } from './base.service';
     BaseService,
     BasePersonalOrderService,
     BaseDataDbMoveService,
+    BaseErdService,
     BaseDuplicatePreviewRegistrar,
     BaseDuplicateService,
     BaseDuplicateV2Service,
-    BaseExportService,
     BaseExportV2Service,
     BaseExportStructureService,
     BaseImportComputedModule,

@@ -22,6 +22,7 @@ export type CreateButtonClickPlanParams = {
     readonly viewId: ViewId;
     readonly includeHiddenFields: boolean;
     readonly includeRecords: boolean;
+    readonly viewFilterEnforced?: boolean;
   };
 };
 
@@ -133,7 +134,9 @@ export function createButtonClickPlan(
             );
           }
         }
-        viewFilter = (yield* view.queryDefaults()).filter();
+        viewFilter = params.shareScope.viewFilterEnforced
+          ? undefined
+          : (yield* view.queryDefaults()).filter();
       }
 
       const field = yield* this.getField((candidate) => candidate.id().equals(params.fieldId));

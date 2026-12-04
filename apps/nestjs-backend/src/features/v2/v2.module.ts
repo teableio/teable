@@ -1,7 +1,7 @@
 import { Module } from '@nestjs/common';
 import { DiscoveryService } from '@nestjs/core';
 import { ORPCModule } from '@orpc/nest';
-import { PUBLIC_ROW_ADMISSION_BUSY_CODE } from '@teable/v2-contract-http';
+import { onError } from '@orpc/server';
 import { LoggerModule } from '../../logger/logger.module';
 import { ShareDbModule } from '../../share-db/share-db.module';
 import { AttachmentsStorageModule } from '../attachments/attachments-storage.module';
@@ -36,6 +36,7 @@ import { V2DeletionReferenceEvidenceNormalizer } from './v2-deletion-reference-e
 import { V2ExecutionContextFactory } from './v2-execution-context.factory';
 import { V2FieldDeleteCompatService } from './v2-field-delete-compat.service';
 import { V2OpenApiController } from './v2-openapi.controller';
+import { reportV2ServerError } from './v2-orpc-server-error';
 import { V2PublicProcedureService } from './v2-public-procedure.service';
 import { V2RecordHistoryService } from './v2-record-history.service';
 import { V2RecordQueryPlanService } from './v2-record-query-plan.service';
@@ -131,25 +132,11 @@ export const toV2HttpError = (
 @Module({
   imports: [
     ORPCModule.forRoot({
+      interceptors: [onError((error) => reportV2ServerError(error))],
       customErrorResponseBodyEncoder: (error) => ({
         ok: false,
         error: toV2HttpError(error.toJSON()),
       }),
-      sendResponseInterceptors: [
-        ({ standardResponse, next }) => {
-          const { body, status } = standardResponse;
-          if (
-            status === 503 &&
-            isRecord(body) &&
-            body.ok === false &&
-            isRecord(body.error) &&
-            body.error.code === PUBLIC_ROW_ADMISSION_BUSY_CODE
-          ) {
-            standardResponse.headers['retry-after'] = '1';
-          }
-          return next();
-        },
-      ],
     }),
     LoggerModule.register(),
     AttachmentsStorageModule,

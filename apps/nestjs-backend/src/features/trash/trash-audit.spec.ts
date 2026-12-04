@@ -43,9 +43,8 @@ describe('TrashService audit rows', () => {
     base: { findUnique: vi.fn() },
     baseNodeFolder: { findMany: vi.fn(async () => []) },
   };
-  const spaceService = { permanentDeleteSpace: vi.fn() };
+  const spaceService = { permanentDeleteSpace: vi.fn(), restoreSpace: vi.fn() };
   const baseService = { permanentDeleteBase: vi.fn() };
-  const tableOpenApiService = { permanentDeleteTables: vi.fn() };
   const tableOpenApiV2Service = { permanentDeleteTables: vi.fn() };
   const permissionService = { validPermissions: vi.fn() };
 
@@ -70,21 +69,12 @@ describe('TrashService audit rows', () => {
       {} as never,
       {} as never,
       {} as never,
-      {} as never,
-      {} as never,
-      {} as never,
       {} as never
     );
     (service as any).audit = audit;
     const cls = { get: vi.fn().mockReturnValue(undefined) };
     (service as any).resourceHandlers = new TrashResourceHandlerRegistry([
-      new TableTrashHandler(
-        prismaService as never,
-        cls as never,
-        tableOpenApiService as never,
-        tableOpenApiV2Service as never,
-        { shouldUseV2ForBaseWithReason: vi.fn(async () => ({ useV2: true })) } as never
-      ),
+      new TableTrashHandler(prismaService as never, tableOpenApiV2Service as never),
       new DashboardTrashHandler(prismaService as never),
       new FolderTrashHandler(prismaService as never, cls as never, permissionService as never),
       new SpaceTrashHandler(prismaService as never, spaceService as never),
@@ -109,10 +99,8 @@ describe('TrashService audit rows', () => {
 
       await createService().restoreTrash('trh1');
 
-      expect(txClient.space.update).toHaveBeenCalledWith({
-        where: { id: 'spc1' },
-        data: { deletedTime: null },
-      });
+      // The space service brings it back, so the edition can follow the restore.
+      expect(spaceService.restoreSpace).toHaveBeenCalledWith('spc1');
       expect(audit.emitAtomic).toHaveBeenCalledWith({
         action: 'space.restore',
         resourceId: 'spc1',
@@ -235,7 +223,6 @@ describe('TrashService audit rows', () => {
       await createService().delete('trh1');
 
       expect(tableOpenApiV2Service.permanentDeleteTables).toHaveBeenCalledWith('bse1', ['tbl1']);
-      expect(tableOpenApiService.permanentDeleteTables).not.toHaveBeenCalled();
       expect(audit.emitAtomic).not.toHaveBeenCalled();
     });
 

@@ -6,7 +6,7 @@ import { PrismaService } from '@teable/db-main-prisma';
 import type { IUndoRedoOperation } from '../../../cache/types';
 import { OperationName } from '../../../cache/types';
 import { IThresholdConfig, ThresholdConfig } from '../../../configs/threshold.config';
-import { Events, IEventRawContext } from '../../../event-emitter/events';
+import { Events } from '../../../event-emitter/events';
 import type { IDeleteRecordsPayload } from '../../../event-emitter/events/delete-records-payload';
 import { DataDbClientManager } from '../../../global/data-db-client-manager.service';
 import { FieldOpenApiV2Service } from '../../field/open-api/field-open-api-v2.service';
@@ -26,9 +26,7 @@ import {
 import { ConvertFieldV2Operation } from '../operations/convert-field-v2.operation';
 import { ConvertFieldOperation, IConvertFieldPayload } from '../operations/convert-field.operation';
 import { CreateFieldsOperation, ICreateFieldsPayload } from '../operations/create-fields.operation';
-import type { ICreateRecordsPayload } from '../operations/create-records.operation';
 import { CreateRecordsOperation } from '../operations/create-records.operation';
-import type { ICreateViewPayload } from '../operations/create-view.operation';
 import { CreateViewOperation } from '../operations/create-view.operation';
 import { DeleteFieldsOperation, IDeleteFieldsPayload } from '../operations/delete-fields.operation';
 import { DeleteRecordsOperation } from '../operations/delete-records.operation';
@@ -190,17 +188,6 @@ export class UndoRedoOperationService {
     }
   }
 
-  @OnEvent(Events.OPERATION_RECORDS_CREATE)
-  private async onCreateRecords(payload: IEventRawContext) {
-    const windowId = payload.reqHeaders['x-window-id'] as string;
-    const userId = payload.reqUser?.id;
-    if (!windowId || !userId) {
-      return;
-    }
-    const operation = await this.createRecords.event2Operation(payload as ICreateRecordsPayload);
-    await this.undoRedoStackService.push(userId, operation.params.tableId, windowId, operation);
-  }
-
   @OnEvent(Events.OPERATION_RECORDS_ARCHIVE)
   private async onArchiveRecords(payload: IArchiveRecordsPayload) {
     const { windowId, userId, tableId } = payload;
@@ -297,17 +284,6 @@ export class UndoRedoOperationService {
       return;
     }
     const operation = await this.deleteView.event2Operation(payload as IDeleteViewPayload);
-    await this.undoRedoStackService.push(userId, operation.params.tableId, windowId, operation);
-  }
-
-  @OnEvent(Events.OPERATION_VIEW_CREATE)
-  private async onCreateView(payload: IEventRawContext) {
-    const windowId = payload.reqHeaders['x-window-id'] as string;
-    const userId = payload.reqUser?.id;
-    if (!windowId || !userId) {
-      return;
-    }
-    const operation = await this.createView.event2Operation(payload as ICreateViewPayload);
     await this.undoRedoStackService.push(userId, operation.params.tableId, windowId, operation);
   }
 

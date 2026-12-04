@@ -2,6 +2,7 @@ import type { RouteConfig } from '@asteasolutions/zod-to-openapi';
 import { axios } from '../axios';
 import { registerRoute } from '../utils';
 import { z } from '../zod';
+import { baseRuntimeSchema } from './get';
 
 export const CREATE_BASE = '/base';
 
@@ -17,6 +18,7 @@ export const createBaseVoSchema = z.object({
   id: z.string(),
   name: z.string().nullable(),
   spaceId: z.string(),
+  runtime: baseRuntimeSchema.optional(),
 });
 
 export type ICreateBaseVo = z.infer<typeof createBaseVoSchema>;

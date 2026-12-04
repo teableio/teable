@@ -2,7 +2,6 @@ import swc from 'unplugin-swc';
 import tsconfigPaths from 'vite-tsconfig-paths';
 import { configDefaults, defineConfig } from 'vitest/config';
 import { resolveE2eMaxWorkers } from './test/utils/e2e-shared';
-import { v2CoveredV1TableIntegrationFiles } from './v2-covered-v1-table-integrations';
 import { coverageTestFileExcludes } from './vitest-coverage-exclude';
 
 // Set timezone to UTC for deterministic datetime test results
@@ -29,12 +28,6 @@ const e2eMaxWorkers = resolveE2eMaxWorkers();
 const timeout = process.env.CI ? 60000 : 10000;
 // Anchored at test/ so the glob never has to crawl node_modules.
 const testFiles = ['test/**/*.{e2e-test,e2e-spec}.{js,ts}'];
-// Retired v1 table suites (covered by the v2 e2e package) are skipped, as in the EE
-// community-host run. Set E2E_INCLUDE_RETIRED_V1=1 to run one of them locally.
-const retiredV1Files =
-  process.env.E2E_INCLUDE_RETIRED_V1 === '1'
-    ? []
-    : v2CoveredV1TableIntegrationFiles.map((file) => `test/${file}`);
 
 export default defineConfig({
   resolve: {
@@ -84,6 +77,6 @@ export default defineConfig({
     logHeapUsage: true,
     reporters: ['verbose'],
     include: testFiles,
-    exclude: [...configDefaults.exclude, '**/.next/**', ...retiredV1Files],
+    exclude: [...configDefaults.exclude, '**/.next/**'],
   },
 });

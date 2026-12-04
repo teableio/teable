@@ -47,8 +47,7 @@ import type {
   ITriggerFieldPeriodicRefreshVo,
   IUpdateFieldPeriodicRefreshVo,
 } from '@teable/openapi';
-import { ClsService } from 'nestjs-cls';
-import type { IClsStore } from '../../../types/cls';
+import { snapshotBulkIdsSchema } from '../../../share-db/snapshot-bulk-ids';
 import { ZodValidationPipe } from '../../../zod.validation.pipe';
 import { AllowAnonymous } from '../../auth/decorators/allow-anonymous.decorator';
 import { Permissions } from '../../auth/decorators/permissions.decorator';
@@ -57,10 +56,8 @@ import { V2FeatureGuard } from '../../canary/guards/v2-feature.guard';
 import { V2IndicatorInterceptor } from '../../canary/interceptors/v2-indicator.interceptor';
 import { FieldPeriodicRefreshService } from '../../field-periodic-refresh/field-periodic-refresh.service';
 import { TableIndexService } from '../../table-index/table-index.service';
-import { FieldService } from '../field.service';
 import { FieldDependencyReadService } from './field-dependency-read.service';
 import { FieldOpenApiV2Service } from './field-open-api-v2.service';
-import { FieldOpenApiService } from './field-open-api.service';
 
 @UseGuards(V2FeatureGuard)
 @UseInterceptors(V2IndicatorInterceptor)
@@ -68,12 +65,9 @@ import { FieldOpenApiService } from './field-open-api.service';
 @AllowAnonymous()
 export class FieldOpenApiController {
   constructor(
-    private readonly fieldService: FieldService,
-    private readonly fieldOpenApiService: FieldOpenApiService,
     private readonly fieldOpenApiV2Service: FieldOpenApiV2Service,
     private readonly tableIndexService: TableIndexService,
     private readonly fieldDependencyReadService: FieldDependencyReadService,
-    private readonly cls: ClsService<IClsStore>,
     @Optional()
     protected readonly fieldPeriodicRefreshService?: FieldPeriodicRefreshService
   ) {}
@@ -86,10 +80,7 @@ export class FieldOpenApiController {
     @Query(new ZodValidationPipe(fieldDeleteReferencesQuerySchema))
     query: IFieldDeleteReferencesQuery
   ): Promise<IFieldDeleteReferencesVo> {
-    if (this.cls.get('useV2')) {
-      return this.fieldDependencyReadService.getDeleteFieldReferences(tableId, query.fieldIds);
-    }
-    return this.fieldOpenApiService.getDeleteFieldReferences(tableId, query.fieldIds);
+    return this.fieldDependencyReadService.getDeleteFieldReferences(tableId, query.fieldIds);
   }
 
   @Permissions('field|read')
@@ -99,10 +90,7 @@ export class FieldOpenApiController {
     @Param('tableId') tableId: string,
     @Param('fieldId') fieldId: string
   ): Promise<IPlanFieldVo> {
-    if (this.cls.get('useV2')) {
-      return this.fieldDependencyReadService.planField(tableId, fieldId);
-    }
-    return await this.fieldOpenApiService.planField(tableId, fieldId);
+    return this.fieldDependencyReadService.planField(tableId, fieldId);
   }
 
   @Permissions('field|read')
@@ -112,10 +100,7 @@ export class FieldOpenApiController {
     @Param('tableId') tableId: string,
     @Param('fieldId') fieldId: string
   ): Promise<IFieldVo> {
-    if (this.cls.get('useV2')) {
-      return await this.fieldOpenApiV2Service.getField(tableId, fieldId);
-    }
-    return await this.fieldService.getField(tableId, fieldId);
+    return await this.fieldOpenApiV2Service.getField(tableId, fieldId);
   }
 
   @Permissions('field|read')
@@ -125,10 +110,7 @@ export class FieldOpenApiController {
     @Param('tableId') tableId: string,
     @Query(new ZodValidationPipe(getFieldsQuerySchema)) query: IGetFieldsQuery
   ): Promise<IFieldVo[]> {
-    if (this.cls.get('useV2')) {
-      return await this.fieldOpenApiV2Service.getFields(tableId, query);
-    }
-    return await this.fieldOpenApiService.getFields(tableId, query);
+    return await this.fieldOpenApiV2Service.getFields(tableId, query);
   }
 
   @Permissions('field|create')
@@ -138,10 +120,7 @@ export class FieldOpenApiController {
     @Param('tableId') tableId: string,
     @Body(new ZodValidationPipe(createFieldRequestSchema)) fieldRo: IFieldRo
   ): Promise<IPlanFieldVo> {
-    if (this.cls.get('useV2')) {
-      return await this.fieldOpenApiV2Service.planFieldCreate(tableId, fieldRo);
-    }
-    return await this.fieldOpenApiService.planFieldCreate(tableId, fieldRo);
+    return await this.fieldOpenApiV2Service.planFieldCreate(tableId, fieldRo);
   }
 
   @Permissions('field|create')
@@ -149,13 +128,9 @@ export class FieldOpenApiController {
   @Post()
   async createField(
     @Param('tableId') tableId: string,
-    @Body(new ZodValidationPipe(createFieldRequestSchema)) fieldRo: IFieldRo,
-    @Headers('x-window-id') windowId: string
+    @Body(new ZodValidationPipe(createFieldRequestSchema)) fieldRo: IFieldRo
   ): Promise<IFieldVo> {
-    if (this.cls.get('useV2')) {
-      return await this.fieldOpenApiV2Service.createField(tableId, fieldRo);
-    }
-    return await this.fieldOpenApiService.createField(tableId, fieldRo, windowId);
+    return await this.fieldOpenApiV2Service.createField(tableId, fieldRo);
   }
 
   @Permissions('field|update')
@@ -166,10 +141,7 @@ export class FieldOpenApiController {
     @Param('fieldId') fieldId: string,
     @Body(new ZodValidationPipe(convertFieldRoSchema)) updateFieldRo: IConvertFieldRo
   ): Promise<IPlanFieldConvertVo> {
-    if (this.cls.get('useV2')) {
-      return await this.fieldOpenApiV2Service.planFieldConvert(tableId, fieldId, updateFieldRo);
-    }
-    return await this.fieldOpenApiService.planFieldConvert(tableId, fieldId, updateFieldRo);
+    return await this.fieldOpenApiV2Service.planFieldConvert(tableId, fieldId, updateFieldRo);
   }
 
   @Permissions('field|update')
@@ -181,12 +153,9 @@ export class FieldOpenApiController {
     @Body(new ZodValidationPipe(convertFieldRoSchema)) updateFieldRo: IConvertFieldRo,
     @Headers('x-window-id') windowId: string
   ) {
-    if (this.cls.get('useV2')) {
-      return await this.fieldOpenApiV2Service.convertField(tableId, fieldId, updateFieldRo, {
-        suppressWindowId: !windowId,
-      });
-    }
-    return await this.fieldOpenApiService.convertField(tableId, fieldId, updateFieldRo, windowId);
+    return await this.fieldOpenApiV2Service.convertField(tableId, fieldId, updateFieldRo, {
+      suppressWindowId: !windowId,
+    });
   }
 
   @Permissions('field|update')
@@ -197,20 +166,14 @@ export class FieldOpenApiController {
     @Param('fieldId') fieldId: string,
     @Body(new ZodValidationPipe(updateFieldRoSchema)) updateFieldRo: IUpdateFieldRo
   ) {
-    if (this.cls.get('useV2')) {
-      return await this.fieldOpenApiV2Service.updateField(tableId, fieldId, updateFieldRo);
-    }
-    return await this.fieldOpenApiService.updateField(tableId, fieldId, updateFieldRo);
+    return await this.fieldOpenApiV2Service.updateField(tableId, fieldId, updateFieldRo);
   }
 
   @Permissions('field|delete')
   @UseV2Feature('deleteField')
   @Delete(':fieldId/plan')
   async planDeleteField(@Param('tableId') tableId: string, @Param('fieldId') fieldId: string) {
-    if (this.cls.get('useV2')) {
-      return this.fieldDependencyReadService.planDeleteField(tableId, fieldId);
-    }
-    return await this.fieldOpenApiService.planDeleteField(tableId, fieldId);
+    return this.fieldDependencyReadService.planDeleteField(tableId, fieldId);
   }
 
   @Permissions('field|delete')
@@ -219,14 +182,10 @@ export class FieldOpenApiController {
   async deleteField(
     @Param('tableId') tableId: string,
     @Param('fieldId') fieldId: string,
-    @Headers('x-window-id') windowId: string
+    @Headers('x-window-id') _windowId: string
   ) {
-    if (this.cls.get('useV2')) {
-      await this.fieldOpenApiV2Service.deleteField(tableId, fieldId);
-      await this.tableIndexService.removeQueryIndexesForFieldStandalone(tableId, fieldId);
-      return;
-    }
-    await this.fieldOpenApiService.deleteField(tableId, fieldId, windowId);
+    await this.fieldOpenApiV2Service.deleteField(tableId, fieldId);
+    await this.tableIndexService.removeQueryIndexesForFieldStandalone(tableId, fieldId);
   }
 
   @Permissions('field|delete')
@@ -235,16 +194,12 @@ export class FieldOpenApiController {
   async deleteFields(
     @Param('tableId') tableId: string,
     @Query(new ZodValidationPipe(deleteFieldsQuerySchema)) query: IDeleteFieldsQuery,
-    @Headers('x-window-id') windowId: string
+    @Headers('x-window-id') _windowId: string
   ) {
-    if (this.cls.get('useV2')) {
-      await this.fieldOpenApiV2Service.deleteFields(tableId, query.fieldIds);
-      for (const fieldId of query.fieldIds) {
-        await this.tableIndexService.removeQueryIndexesForFieldStandalone(tableId, fieldId);
-      }
-      return;
+    await this.fieldOpenApiV2Service.deleteFields(tableId, query.fieldIds);
+    for (const fieldId of query.fieldIds) {
+      await this.tableIndexService.removeQueryIndexesForFieldStandalone(tableId, fieldId);
     }
-    await this.fieldOpenApiService.deleteFields(tableId, query.fieldIds, windowId);
   }
 
   @Permissions('field|update')
@@ -254,20 +209,17 @@ export class FieldOpenApiController {
     @Param('tableId') tableId: string,
     @Param('fieldId') fieldId: string
   ): Promise<IGetViewFilterLinkRecordsVo> {
-    if (this.cls.get('useV2')) {
-      return this.fieldOpenApiV2Service.getFilterLinkRecords(tableId, fieldId);
-    }
-    return this.fieldOpenApiService.getFilterLinkRecords(tableId, fieldId);
+    return this.fieldOpenApiV2Service.getFilterLinkRecords(tableId, fieldId);
   }
 
   @Permissions('field|read')
   @UseV2Feature('getFields')
   @Get('/socket/snapshot-bulk')
-  async getSnapshotBulk(@Param('tableId') tableId: string, @Query('ids') ids: string[]) {
-    if (this.cls.get('useV2')) {
-      return this.fieldOpenApiV2Service.getSnapshotBulk(tableId, ids);
-    }
-    return this.fieldService.getSnapshotBulk(tableId, ids);
+  async getSnapshotBulk(
+    @Param('tableId') tableId: string,
+    @Query('ids', new ZodValidationPipe(snapshotBulkIdsSchema)) ids: string[]
+  ) {
+    return this.fieldOpenApiV2Service.getSnapshotBulk(tableId, ids);
   }
 
   @Permissions('field|read')
@@ -277,11 +229,8 @@ export class FieldOpenApiController {
     @Param('tableId') tableId: string,
     @Query(new ZodValidationPipe(getFieldsQuerySchema)) query: IGetFieldsQuery
   ) {
-    if (this.cls.get('useV2')) {
-      const fields = await this.fieldOpenApiV2Service.getFields(tableId, query);
-      return { ids: fields.map((field) => field.id) };
-    }
-    return this.fieldService.getDocIdsByQuery(tableId, query);
+    const fields = await this.fieldOpenApiV2Service.getFields(tableId, query);
+    return { ids: fields.map((field) => field.id) };
   }
 
   @Permissions('field|create')
@@ -293,15 +242,7 @@ export class FieldOpenApiController {
     @Body(new ZodValidationPipe(duplicateFieldRoSchema)) duplicateFieldRo: IDuplicateFieldRo,
     @Headers('x-window-id') windowId: string
   ) {
-    if (this.cls.get('useV2')) {
-      return this.fieldOpenApiV2Service.duplicateField(
-        tableId,
-        fieldId,
-        duplicateFieldRo,
-        windowId
-      );
-    }
-    return this.fieldOpenApiService.duplicateField(tableId, fieldId, duplicateFieldRo, windowId);
+    return this.fieldOpenApiV2Service.duplicateField(tableId, fieldId, duplicateFieldRo, windowId);
   }
 
   @Permissions('record|update')

@@ -5,12 +5,9 @@ import { BaseNodeContext } from './BaseNodeContext';
 import { useBaseNode } from './hooks';
 import { ROOT_ID } from './hooks/helper';
 
-export const BaseNodeProvider: React.FC<{
-  children: React.ReactNode;
-  isRestrictedAuthority?: boolean;
-}> = ({ children, isRestrictedAuthority }) => {
+export const BaseNodeProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const baseId = useBaseId() as string;
-  const context = useBaseNode(baseId, isRestrictedAuthority);
+  const context = useBaseNode(baseId);
   const shareNodeId = useShareNodeId();
 
   // Filter treeItems based on share nodeId (include the node and all its descendants)

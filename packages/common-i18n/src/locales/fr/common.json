@@ -278,7 +278,7 @@
     "embedConfig": "Configuration d'intégration",
     "embedPreview": "Aperçu de l'intégration",
     "copyCode": "Copier le code",
-    "enterPassword": "Saisir le mot de passe",
+    "enterPassword": "Au moins 6 caractères",
     "passwordTitle": "Définir le mot de passe",
     "copyLinkAndPassword": "Copier le lien et le mot de passe",
     "linkAndPasswordText": "Lien {{brand}} : {{url}} Mot de passe : {{password}}",
@@ -1810,6 +1810,20 @@
             "message": "Bonjour {{name}},<br><br>Une tâche que vous avez lancée dans Teable s'est arrêtée car vos crédits IA sont épuisés :<br><em>{{prompt}}</em><br><br>Ajoutez des crédits ou passez à une offre supérieure, puis reprenez là où elle s'est arrêtée.",
             "messageWithoutPrompt": "Bonjour {{name}},<br><br>Une tâche que vous avez lancée dans Teable s'est arrêtée car vos crédits IA sont épuisés.<br><br>Ajoutez des crédits ou passez à une offre supérieure, puis reprenez là où elle s'est arrêtée.",
             "buttonText": "Voir les détails"
+          }
+        },
+        "aiModelMigration": {
+          "replaced": {
+            "title": "Un modèle IA a été remplacé dans {{baseName}}",
+            "message": "Projet \"{{baseName}}\" : {{fromModel}} va être retiré ; ce qui l’utilisait utilise désormais {{toModel}} : {{names}}. Vous n’avez rien à faire."
+          },
+          "disabled": {
+            "title": "L’IA a été désactivée dans {{baseName}}",
+            "message": "Projet \"{{baseName}}\" : {{fromModel}} a été retiré, et il était utilisé par : {{names}}. Les automatisations et routines concernées sont maintenant désactivées, et les champs IA ne se mettent plus à jour automatiquement. Choisissez un autre modèle pour les réactiver."
+          },
+          "manual": {
+            "title": "Changez le modèle IA dans {{baseName}}",
+            "message": "Projet \"{{baseName}}\" : {{fromModel}} va être retiré, et ces éléments n’ont pas pu être modifiés pour vous : {{names}}. Passez-les à {{toModel}} ou à un autre modèle, sinon ils échoueront une fois le modèle retiré."
           }
         }
       }

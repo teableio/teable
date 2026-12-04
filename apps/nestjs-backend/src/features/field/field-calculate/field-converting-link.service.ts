@@ -468,11 +468,13 @@ export class FieldConvertingLinkService {
     const foreignRecords = await this.getRecords(foreignTableId, lookupField);
 
     // TODO: maybe have same title in foreignTable, should use id to map
-    const primaryNameToIdMap = foreignRecords.reduce<{ [name: string]: string }>((pre, record) => {
-      const str = lookupField.cellValue2String(record.fields[lookupField.id]);
-      pre[str] = record.id;
-      return pre;
-    }, {});
+    // A Map, not an object: a title such as "constructor" must not resolve to Object.prototype.
+    const primaryNameToId = new Map(
+      foreignRecords.map((record) => [
+        lookupField.cellValue2String(record.fields[lookupField.id]),
+        record.id,
+      ])
+    );
 
     const recordOpsMap: IOpsMap = { [tableId]: {}, [foreignTableId]: {} };
     const globalCheckSet = new Set<string>();
@@ -514,9 +516,8 @@ export class FieldConvertingLinkService {
       }
 
       newCellValueTitle.forEach((title) => {
-        if (primaryNameToIdMap[title]) {
-          pushNewCellValue({ id: primaryNameToIdMap[title], title });
-        }
+        const id = primaryNameToId.get(title);
+        if (id) pushNewCellValue({ id, title });
       });
 
       if (!recordOpsMap[tableId][record.id]) {

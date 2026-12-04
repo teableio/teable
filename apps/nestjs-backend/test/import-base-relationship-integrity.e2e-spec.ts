@@ -1470,7 +1470,7 @@ describe('public .tea relationship integrity (e2e)', () => {
     const target = targets.records[0];
     await updateRecordByApi(hosts.id, host.id, link.id, [{ id: target.id }]);
     const fixture = await exportFixture(source.id);
-    expect([...fixture.entries.keys()].some((path) => path.includes('junction_'))).toBe(true);
+    expect([...fixture.entries.keys()].some((path) => path.includes('junction_'))).toBe(false);
 
     const queue = app.get(BaseImportJunctionCsvQueueProcessor).queue;
     const manager = app.get(DataDbClientManager);

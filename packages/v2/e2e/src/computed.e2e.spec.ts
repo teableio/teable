@@ -4985,17 +4985,6 @@ describe('v2 computed field updates (e2e)', () => {
     test.todo(
       'Link convert (one-way → two-way) backfill: Implement after v2 link conversion + update-columns backfill is supported'
     );
-
-    /**
-     * Scenario: Link null handling does not produce [{"id": null, "title": null}] artifacts.
-     * v1 reference: link-field-null-handling.e2e-spec.ts
-     *
-     * NOTE: This may belong in a dedicated "link serialization" e2e suite; add here only if we want
-     * computed/lookup consumers to explicitly assert the absence of null-link artifacts.
-     */
-    test.todo(
-      'Link null handling artifacts: Need to verify empty links do not serialize as [{id:null,title:null}] and do not break computed consumers'
-    );
   });
 
   // ===========================================================================
@@ -8680,10 +8669,8 @@ describe('v2 computed field updates (e2e)', () => {
      * Tests that conditionalRollup correctly uses field reference filters:
      * - filter: { fieldId: foreignCategory, operator: 'is', value: { type: 'field', fieldId: hostCategoryFilter } }
      * - When host field value changes, the rollup recomputes to include/exclude different foreign records
-     *
-     * TODO: v2 does not yet support cross-table field reference in condition filter
      */
-    it.skip('updates conditionalRollup when host field reference filter value changes', async () => {
+    it('updates conditionalRollup when host field reference filter value changes', async () => {
       // Foreign table: Source of rollup values with category
       const foreignNameFieldId = createFieldId();
       const foreignAmountFieldId = createFieldId();
@@ -8771,11 +8758,11 @@ describe('v2 computed field updates (e2e)', () => {
       expect(printTableSnapshot(hostTable.name, fieldNames, beforeRecords, fieldIds))
         .toMatchInlineSnapshot(`
           "[CR_FieldRef_Host]
-          -------------------------------------
+          -----------------------------------------
           #  | Name  | CategoryFilter | CategorySum
-          -------------------------------------
+          -----------------------------------------
           R0 | Host1 | Hardware       | 150
-          -------------------------------------"
+          -----------------------------------------"
         `);
 
       // Update host.CategoryFilter to 'Software' - should trigger rollup recomputation
@@ -8791,11 +8778,11 @@ describe('v2 computed field updates (e2e)', () => {
       expect(printTableSnapshot(hostTable.name, fieldNames, afterRecords, fieldIds))
         .toMatchInlineSnapshot(`
           "[CR_FieldRef_Host]
-          -------------------------------------
+          -----------------------------------------
           #  | Name  | CategoryFilter | CategorySum
-          -------------------------------------
+          -----------------------------------------
           R0 | Host1 | Software       | 70
-          -------------------------------------"
+          -----------------------------------------"
         `);
 
       // Verify computed update plan
@@ -8825,10 +8812,8 @@ describe('v2 computed field updates (e2e)', () => {
      * Tests numeric comparison with field reference:
      * - filter: { fieldId: foreignAmount, operator: 'isGreater', value: { type: 'field', fieldId: hostMinimumAmount } }
      * - When host threshold field changes, the rollup recomputes
-     *
-     * TODO: v2 does not yet support cross-table field reference in condition filter
      */
-    it.skip('updates conditionalRollup when host numeric threshold field changes', async () => {
+    it('updates conditionalRollup when host numeric threshold field changes', async () => {
       // Foreign table: Source with numeric values
       const foreignNameFieldId = createFieldId();
       const foreignAmountFieldId = createFieldId();
@@ -8908,11 +8893,11 @@ describe('v2 computed field updates (e2e)', () => {
       expect(printTableSnapshot(hostTable.name, fieldNames, beforeRecords, fieldIds))
         .toMatchInlineSnapshot(`
           "[CR_NumericRef_Host]
-          -------------------------------------
+          ------------------------------------------
           #  | Name  | MinAmount | SumAboveThreshold
-          -------------------------------------
+          ------------------------------------------
           R0 | Host1 | 40        | 150
-          -------------------------------------"
+          ------------------------------------------"
         `);
 
       // Update threshold to 60 (items > 60: only 100)
@@ -8927,11 +8912,11 @@ describe('v2 computed field updates (e2e)', () => {
       expect(printTableSnapshot(hostTable.name, fieldNames, afterRecords, fieldIds))
         .toMatchInlineSnapshot(`
           "[CR_NumericRef_Host]
-          -------------------------------------
+          ------------------------------------------
           #  | Name  | MinAmount | SumAboveThreshold
-          -------------------------------------
+          ------------------------------------------
           R0 | Host1 | 60        | 100
-          -------------------------------------"
+          ------------------------------------------"
         `);
     });
   });
@@ -9997,10 +9982,8 @@ describe('v2 computed field updates (e2e)', () => {
      * Tests that conditionalLookup correctly uses field reference filters:
      * - filter: { fieldId: foreignStatus, operator: 'is', value: { type: 'field', fieldId: hostStatusFilter } }
      * - When host field value changes, the lookup recomputes to include/exclude different foreign records
-     *
-     * TODO: v2 does not yet support cross-table field reference in condition filter
      */
-    it.skip('updates conditionalLookup when host field reference filter value changes', async () => {
+    it('updates conditionalLookup when host field reference filter value changes', async () => {
       // Foreign table: Source of lookup values with status
       const foreignNameFieldId = createFieldId();
       const foreignTitleFieldId = createFieldId();
@@ -10085,11 +10068,11 @@ describe('v2 computed field updates (e2e)', () => {
       expect(printTableSnapshot(hostTable.name, fieldNames, beforeRecords, fieldIds))
         .toMatchInlineSnapshot(`
           "[CL_FieldRef_Host]
-          -------------------------------------
+          ------------------------------------------
           #  | Name  | StatusFilter | MatchingTitles
-          -------------------------------------
+          ------------------------------------------
           R0 | Host1 | Active       | [Alpha, Beta]
-          -------------------------------------"
+          ------------------------------------------"
         `);
 
       // Update host.StatusFilter to 'Closed' - should trigger lookup recomputation
@@ -10105,11 +10088,11 @@ describe('v2 computed field updates (e2e)', () => {
       expect(printTableSnapshot(hostTable.name, fieldNames, afterRecords, fieldIds))
         .toMatchInlineSnapshot(`
           "[CL_FieldRef_Host]
-          -------------------------------------
+          ------------------------------------------
           #  | Name  | StatusFilter | MatchingTitles
-          -------------------------------------
+          ------------------------------------------
           R0 | Host1 | Closed       | [Gamma]
-          -------------------------------------"
+          ------------------------------------------"
         `);
 
       // Verify computed update plan
@@ -10139,10 +10122,8 @@ describe('v2 computed field updates (e2e)', () => {
      * Tests numeric comparison with field reference in conditionalLookup:
      * - filter: { fieldId: foreignScore, operator: 'isGreater', value: { type: 'field', fieldId: hostThreshold } }
      * - When host threshold changes, lookup recomputes
-     *
-     * TODO: v2 does not yet support cross-table field reference in condition filter
      */
-    it.skip('updates conditionalLookup when host numeric threshold field changes', async () => {
+    it('updates conditionalLookup when host numeric threshold field changes', async () => {
       // Foreign table with numeric scores
       const foreignNameFieldId = createFieldId();
       const foreignScoreFieldId = createFieldId();
@@ -10219,11 +10200,11 @@ describe('v2 computed field updates (e2e)', () => {
       expect(printTableSnapshot(hostTable.name, fieldNames, beforeRecords, fieldIds))
         .toMatchInlineSnapshot(`
           "[CL_NumericRef_Host]
-          -------------------------------------
+          ------------------------------------
           #  | Name  | Threshold | ScoresAbove
-          -------------------------------------
+          ------------------------------------
           R0 | Host1 | 40        | [100, 50]
-          -------------------------------------"
+          ------------------------------------"
         `);
 
       // Update threshold to 60 (items > 60: only 100)
@@ -10238,11 +10219,11 @@ describe('v2 computed field updates (e2e)', () => {
       expect(printTableSnapshot(hostTable.name, fieldNames, afterRecords, fieldIds))
         .toMatchInlineSnapshot(`
           "[CL_NumericRef_Host]
-          -------------------------------------
+          ------------------------------------
           #  | Name  | Threshold | ScoresAbove
-          -------------------------------------
+          ------------------------------------
           R0 | Host1 | 60        | [100]
-          -------------------------------------"
+          ------------------------------------"
         `);
     });
 
@@ -10276,10 +10257,8 @@ describe('v2 computed field updates (e2e)', () => {
 
     /**
      * Scenario: ConditionalLookup with lookup field in condition.
-     *
-     * TODO: v2 may not support filtering by lookup field values in conditionalLookup
      */
-    it.skip('updates conditionalLookup when condition uses lookup field', async () => {
+    it('updates conditionalLookup when condition uses lookup field', async () => {
       const customerNameFieldId = createFieldId();
       const customerStatusFieldId = createFieldId();
       const customersTable = await ctx.createTable({

@@ -51,6 +51,23 @@ const createClientWithQueryError = (error: DomainError) => {
   );
 };
 
+const createCommandClient = (error: DomainError) => {
+  const commandBus = { execute: vi.fn(async () => err(error)) };
+  const container = {
+    resolve: (token: unknown) => {
+      if (token === v2CoreTokens.commandBus) return commandBus;
+      throw new Error(`unexpected token: ${String(token)}`);
+    },
+  } as unknown as IHandlerResolver;
+  return createRouterClient(
+    createV2OrpcRouter({
+      createContainer: () => container,
+      createExecutionContext: () => ({ actorId: ActorId.create('system')._unsafeUnwrap() }),
+    }),
+    { context: {} }
+  );
+};
+
 /**
  * The mapper decides the status; this dispatch is what the ORPC/OpenAPI surface
  * actually sends. Without the `GATEWAY_TIMEOUT` branch every non-400/403/404
@@ -58,7 +75,25 @@ const createClientWithQueryError = (error: DomainError) => {
  * budget would still reach the client as a 500.
  */
 describe('v2 orpc domain error dispatch', () => {
-  it.each([
+  type RouterClient = ReturnType<typeof createCommandClient>;
+  const RECORD_ID = `rec${'a'.repeat(16)}`;
+  const procedures: Array<{ name: string; call: (client: RouterClient) => Promise<unknown> }> = [
+    {
+      name: 'createRecord',
+      call: (client) => client.tables.createRecord({ tableId: TABLE_ID, fields: {} }),
+    },
+    {
+      name: 'createRecords',
+      call: (client) =>
+        client.tables.createRecords({ tableId: TABLE_ID, records: [{ fields: {} }] }),
+    },
+    {
+      name: 'updateRecord',
+      call: (client) =>
+        client.tables.updateRecord({ tableId: TABLE_ID, recordId: RECORD_ID, fields: {} }),
+    },
+  ];
+  const failures = [
     {
       error: domainError.conflict({
         code: 'schema_coordination.busy',
@@ -69,36 +104,31 @@ describe('v2 orpc domain error dispatch', () => {
       status: 409,
     },
     {
+      error: domainError.infrastructure({ code: 'vcs.write_busy', message: 'Writes are paused' }),
+      code: 'SERVICE_UNAVAILABLE',
+      status: 503,
+    },
+    {
       error: domainError.unexpected({ code: 'db.failure', message: 'Unexpected database failure' }),
       code: 'INTERNAL_SERVER_ERROR',
       status: 500,
     },
-  ])(
-    'dispatches createRecord $code without losing domain details',
-    async ({ error, code, status }) => {
-      const commandBus = { execute: vi.fn(async () => err(error)) };
-      const container = {
-        resolve: (token: unknown) => {
-          if (token === v2CoreTokens.commandBus) return commandBus;
-          throw new Error(`unexpected token: ${String(token)}`);
-        },
-      } as unknown as IHandlerResolver;
-      const client = createRouterClient(
-        createV2OrpcRouter({
-          createContainer: () => container,
-          createExecutionContext: () => ({ actorId: ActorId.create('system')._unsafeUnwrap() }),
-        }),
-        { context: {} }
-      );
+  ];
 
-      await expect(
-        client.tables.createRecord({ tableId: TABLE_ID, fields: {} })
-      ).rejects.toMatchObject({
+  it.each(
+    procedures.flatMap((procedure) => failures.map((failure) => ({ procedure, ...failure })))
+  )(
+    'dispatches $procedure.name $code without losing domain details',
+    async ({ procedure, error, code, status }) => {
+      const thrown = await procedure.call(createCommandClient(error)).catch((e: unknown) => e);
+      expect(thrown).toMatchObject({
         code,
         status,
         message: error.message,
         data: { domainCode: error.code, domainTags: error.tags, details: error.details },
       });
+      // Server-side reporting groups by where the domain error was created.
+      expect((thrown as Error).stack).toBe(error.stack);
     }
   );
 

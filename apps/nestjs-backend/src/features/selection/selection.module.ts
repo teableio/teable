@@ -1,28 +1,11 @@
-import { Module, forwardRef } from '@nestjs/common';
-import { AggregationModule } from '../aggregation/aggregation.module';
+import { Module } from '@nestjs/common';
 import { CanaryModule } from '../canary/canary.module';
-import { FieldCalculateModule } from '../field/field-calculate/field-calculate.module';
-import { FieldModule } from '../field/field.module';
-import { FieldOpenApiModule } from '../field/open-api/field-open-api.module';
-import { RecordOpenApiModule } from '../record/open-api/record-open-api.module';
-import { RecordModule } from '../record/record.module';
-import { RecordMutationPolicyModule } from '../record-mutation-policy/record-mutation-policy.module';
+import { FieldOpenApiV2Module } from '../field/open-api/field-open-api-v2.module';
+import { RecordOpenApiV2Module } from '../record/open-api/record-open-api-v2.module';
 import { SelectionController } from './selection.controller';
-import { SelectionService } from './selection.service';
 
 @Module({
-  imports: [
-    RecordModule,
-    FieldModule,
-    AggregationModule,
-    forwardRef(() => RecordOpenApiModule),
-    forwardRef(() => FieldOpenApiModule),
-    FieldCalculateModule,
-    CanaryModule,
-    RecordMutationPolicyModule,
-  ],
+  imports: [RecordOpenApiV2Module, FieldOpenApiV2Module, CanaryModule],
   controllers: [SelectionController],
-  providers: [SelectionService],
-  exports: [SelectionService],
 })
 export class SelectionModule {}

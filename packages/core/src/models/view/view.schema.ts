@@ -13,7 +13,11 @@ import { groupSchema } from './group';
 import { viewOptionsSchema } from './option.schema';
 import { sortSchema } from './sort';
 
+/** A share password in use. Those set before the minimum went up stay valid. */
 export const sharePasswordSchema = z.string().min(3);
+
+/** A share password being set. */
+export const newSharePasswordSchema = z.string().min(6);
 
 export const shareViewMetaSubmitSchema = z.object({
   requireLogin: z.boolean().optional(),
@@ -64,6 +68,11 @@ export const viewRoSchema = viewVoSchema
     lastModifiedBy: true,
     createdTime: true,
     lastModifiedTime: true,
+  })
+  .extend({
+    shareMeta: shareViewMetaSchema
+      .extend({ password: newSharePasswordSchema.optional() })
+      .optional(),
   })
   .partial({
     name: true,

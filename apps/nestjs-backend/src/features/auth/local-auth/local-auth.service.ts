@@ -32,6 +32,7 @@ import type { ISigninFailedReason } from '../../user/user.service';
 import { UserService } from '../../user/user.service';
 import { TeableJwtService } from '../jwt/teable-jwt.service';
 import { SessionStoreService } from '../session/session-store.service';
+import { signinLockoutKeys } from '../signin-lockout';
 import { TurnstileService } from '../turnstile/turnstile.service';
 
 type EmailCodeKind = 'signin' | 'signup' | 'change-email';
@@ -85,6 +86,16 @@ export class LocalAuthService {
   ) {
     const _hashPassword = await bcrypt.hash(password || '', salt || '');
     return _hashPassword === hashPassword;
+  }
+
+  /**
+   * Forgets the wrong passwords tried on an account once it has a new one. They were about the old
+   * one, and its owner, signed out everywhere by then, would find one typo in the new password
+   * answered with a lockout.
+   */
+  private async clearSigninLockout(email: string) {
+    const { attempts, lockout } = signinLockoutKeys(email);
+    await Promise.all([this.cacheService.del(attempts), this.cacheService.del(lockout)]);
   }
 
   private async getUserByIdOrThrow(userId: string) {
@@ -626,6 +637,7 @@ export class LocalAuthService {
     });
     // clear session
     await this.sessionStoreService.clearByUserId(userId);
+    await this.clearSigninLockout(user.email);
   }
 
   async sendResetPasswordEmail(email: string) {
@@ -693,15 +705,17 @@ export class LocalAuthService {
       });
     }
     const { salt, hashPassword } = await this.encodePassword(newPassword);
-    await this.prismaService.txClient().user.update({
+    const { email } = await this.prismaService.txClient().user.update({
       where: { id: userId, deletedTime: null },
       data: {
         password: hashPassword,
         salt,
       },
+      select: { email: true },
     });
     // clear session
     await this.sessionStoreService.clearByUserId(userId);
+    await this.clearSigninLockout(email);
     // Signed out and identified only by the emailed code: the row belongs to its owner.
     await this.audit.emitAtomic({
       action: 'user.password.reset',
@@ -736,6 +750,7 @@ export class LocalAuthService {
     });
     // clear session
     await this.sessionStoreService.clearByUserId(userId);
+    await this.clearSigninLockout(user.email);
   }
 
   async changeEmail(email: string, token: string, code: string) {

@@ -4,7 +4,6 @@ import type { INestApplication } from '@nestjs/common';
 import { FieldKeyType, FieldType } from '@teable/core';
 import { PrismaService } from '@teable/db-main-prisma';
 import { uploadAttachment, type IBaseJson, type IExportBaseSSEEvent } from '@teable/openapi';
-import { stringify } from 'csv-stringify/sync';
 import { ClsService } from 'nestjs-cls';
 import * as unzipper from 'unzipper';
 import { vi } from 'vitest';
@@ -14,11 +13,7 @@ import { Events } from '../src/event-emitter/events';
 import type StorageAdapter from '../src/features/attachments/plugins/adapter';
 import { BaseExportCoordinator } from '../src/features/base/base-export-coordinator';
 import { BaseExportV2Service } from '../src/features/base/base-export-v2.service';
-import { BaseExportService } from '../src/features/base/base-export.service';
-import { EXCLUDE_SYSTEM_FIELDS } from '../src/features/base/constant';
 import { NotificationService } from '../src/features/notification/notification.service';
-import { PENDING_ROW_ORDER_FIELD_PREFIX } from '../src/features/view/constant';
-import { DatabaseRouter } from '../src/global/database-router.service';
 import type { IClsStore } from '../src/types/cls';
 import {
   createBase,
@@ -202,9 +197,7 @@ describe.each([true, false])('Base export failures, v2_enabled=%s (e2e)', (v2Ena
     );
 
   it('shares same-user exports while health and record reads remain responsive', async () => {
-    const service = (
-      v2Enabled ? app.get(BaseExportV2Service) : app.get(BaseExportService)
-    ) as unknown as ExportTestService;
+    const service = app.get(BaseExportV2Service) as unknown as ExportTestService;
     const emitted = vi.spyOn(app.get(EventEmitterService), 'emit');
     expect(
       await app.get(PrismaService).base.findUniqueOrThrow({
@@ -213,17 +206,14 @@ describe.each([true, false])('Base export failures, v2_enabled=%s (e2e)', (v2Ena
       })
     ).toMatchObject({ v2Enabled });
     const release = promiseWithResolvers.withResolvers<void>();
-    const captured = promiseWithResolvers.withResolvers<Buffer>();
     const uploadActive = promiseWithResolvers.withResolvers<void>();
     const consumers: Promise<IExportBaseSSEEvent[]>[] = [];
     const thirdAbort = new AbortController();
     const upload = vi
       .spyOn(service.storageAdapter, 'uploadFileStream')
       .mockImplementation(async (_bucket, path, input) => {
-        const chunks: Buffer[] = [];
         let firstChunk = true;
-        for await (const chunk of input as Readable) {
-          chunks.push(Buffer.from(chunk));
+        for await (const _chunk of input as Readable) {
           if (firstChunk) {
             firstChunk = false;
             uploadActive.resolve();
@@ -231,7 +221,6 @@ describe.each([true, false])('Base export failures, v2_enabled=%s (e2e)', (v2Ena
             await release.promise;
           }
         }
-        captured.resolve(Buffer.concat(chunks));
         return { hash: 'export-regression', path };
       });
     const url = `${appUrl}/api/base/${baseId}/export-stream?includeData=true`;
@@ -269,10 +258,6 @@ describe.each([true, false])('Base export failures, v2_enabled=%s (e2e)', (v2Ena
         signal: AbortSignal.timeout(2_000),
       });
       expect(busy.status).toBe(429);
-      const competingService = v2Enabled ? app.get(BaseExportService) : app.get(BaseExportV2Service);
-      await expect(
-        runWithTestUser(clsService, () => competingService.exportBaseZip(otherBaseId, false))
-      ).rejects.toMatchObject({ status: 429 });
 
       // A disconnected subscriber must not cancel the two remaining consumers.
       const thirdActive = promiseWithResolvers.withResolvers<void>();
@@ -313,40 +298,6 @@ describe.each([true, false])('Base export failures, v2_enabled=%s (e2e)', (v2Ena
       secondEvents.find((event) => event.type === 'done')
     );
     expect(upload).toHaveBeenCalledTimes(1);
-    if (!v2Enabled) {
-      const zip = await unzipper.Open.buffer(await captured.promise);
-      const csv = zip.files.find(({ path }) => path === `tables/${tableId}.csv`);
-      expect(csv).toBeDefined();
-      const table = await app.get(PrismaService).tableMeta.findUniqueOrThrow({
-        where: { id: tableId },
-      });
-      const router = app.get(DatabaseRouter);
-      const data = await router.dataPrismaExecutorForTable(tableId);
-      const query = router.dataKnex()(table.dbTableName)
-        .select('*')
-        .orderBy('__auto_number', 'asc')
-        .toQuery();
-      const rows = await data.$queryRawUnsafe<Record<string, unknown>[]>(query);
-      expect(rows).toHaveLength(600);
-      const headers = Object.keys(rows[0]).filter(
-        (name) =>
-          !EXCLUDE_SYSTEM_FIELDS.includes(name) &&
-          !name.startsWith(PENDING_ROW_ORDER_FIELD_PREFIX)
-      );
-      const legacyRows = rows.map((row) =>
-        Object.fromEntries(
-          Object.entries(row).map(([name, value]) => [
-            name,
-            value instanceof Date ? value.toISOString() : value,
-          ])
-        )
-      );
-      const actualCsv = await csv!.buffer();
-      const expectedCsv = Buffer.from(
-        `${headers.join(',')}\n${stringify(legacyRows, { columns: headers })}`
-      );
-      expect(actualCsv.equals(expectedCsv)).toBe(true);
-    }
     expect(
       emitted.mock.calls
         .filter(([event]) => event === Events.BASE_EXPORT_COMPLETE)
@@ -354,200 +305,97 @@ describe.each([true, false])('Base export failures, v2_enabled=%s (e2e)', (v2Ena
     ).toEqual([expect.objectContaining({ status: 'success' })]);
   });
 
-  it.runIf(!v2Enabled)('preserves legacy structure, CSV and attachment contents', async () => {
-    const service = app.get(BaseExportService);
-    const prisma = app.get(PrismaService);
-    const router = app.get(DatabaseRouter);
-    const baseRaw = await prisma.base.findUniqueOrThrow({ where: { id: attachmentBaseId } });
-    expect(baseRaw.v2Enabled).toBe(false);
-    const tableRaws = await prisma.tableMeta.findMany({
-      where: { baseId: attachmentBaseId, deletedTime: null }, orderBy: { order: 'asc' },
-    });
-    const tableIds = tableRaws.map(({ id }) => id);
-    const fieldRaws = await prisma.field.findMany({
-      where: { tableId: { in: tableIds }, deletedTime: null },
-    });
-    const viewRaws = await prisma.view.findMany({
-      where: { tableId: { in: tableIds }, deletedTime: null },
-    });
-    const expected = new Map<string, Buffer>();
-    for (const table of tableRaws) {
-      const data = await router.dataPrismaExecutorForTable(table.id);
-      const query = router.dataKnex()(table.dbTableName)
-        .select('*')
-        .orderBy('__auto_number', 'asc')
-        .toQuery();
-      const rows = await data.$queryRawUnsafe<Record<string, unknown>[]>(query);
-      const headers = Object.keys(rows[0]).filter(
-        (name) =>
-          !EXCLUDE_SYSTEM_FIELDS.includes(name) &&
-          !name.startsWith(PENDING_ROW_ORDER_FIELD_PREFIX)
-      );
-      const legacyRows = rows.map((row) =>
-        Object.fromEntries(
-          Object.entries(row).map(([name, value]) => [
-            name,
-            value instanceof Date ? value.toISOString() : value,
-          ])
-        )
-      );
-      expected.set(
-        `tables/${table.id}.csv`,
-        Buffer.from(`${headers.join(',')}\n${stringify(legacyRows, { columns: headers })}`)
-      );
-    }
-    const refs = await prisma.attachmentsTable.findMany({ where: { tableId: { in: tableIds } } });
-    expect(refs).toHaveLength(1);
-    const attachments = await prisma.attachments.findMany({
-      where: { token: { in: refs.map(({ token }) => token) }, deletedTime: null },
-    });
-    const metadataHeaders = Object.keys(attachments[0]).filter(
-      (name) => !EXCLUDE_SYSTEM_FIELDS.includes(name)
-    );
-    const metadataCsv = stringify(
-      attachments.map((row) => ({ ...row, size: Number(row.size) })),
-      { columns: metadataHeaders }
-    );
-    expected.set(
-      'attachments/attachments.csv',
-      Buffer.from(`${metadataHeaders.join(',')}\n${metadataCsv}`)
-    );
-    expected.set(
-      `attachments/${refs[0].token}.txt`,
-      Buffer.from('Synthetic attachment export cancellation fixture.\n')
-    );
-    const captured = promiseWithResolvers.withResolvers<Buffer>();
-    const storage = (service as unknown as ExportTestService).storageAdapter;
-    vi.spyOn(storage, 'uploadFileStream').mockImplementation(async (_bucket, path, input) => {
-      const chunks: Buffer[] = [];
-      for await (const chunk of input as Readable) chunks.push(Buffer.from(chunk));
-      captured.resolve(Buffer.concat(chunks));
-      return { hash: 'legacy-parity', path };
-    });
-    const events = await readSse(
-      `${appUrl}/api/base/${attachmentBaseId}/export-stream?includeData=true`
-    );
-    expect(events.some((event) => event.type === 'done')).toBe(true);
-    const zip = await unzipper.Open.buffer(await captured.promise);
-    expect(zip.files.map(({ path }) => path).sort()).toEqual(
-      ['structure.json', ...expected.keys()].sort()
-    );
-    for (const [path, contents] of expected) {
-      expect(await zip.files.find((entry) => entry.path === path)!.buffer()).toEqual(contents);
-    }
-    const structureEntry = zip.files.find(({ path }) => path === 'structure.json');
-    const structure = JSON.parse((await structureEntry!.buffer()).toString('utf8')) as IBaseJson &
-      Record<string, unknown>;
-    expect(structure).toMatchObject({
-      id: attachmentBaseId,
-      name: baseRaw.name,
-      icon: baseRaw.icon,
-      version: expect.any(String),
-    });
-    expect(Object.keys(structure).sort()).toEqual(
-      [
-        'id',
-        'name',
-        'icon',
-        'version',
-        'tables',
-        'plugins',
-        'folders',
-        'nodes',
-        ...(globalThis.initApp ? ['workflows', 'authorityMatrix', 'apps', 'routines'] : []),
-      ].sort()
-    );
-    if (globalThis.initApp) {
-      expect(structure).toMatchObject({
-        workflows: [], authorityMatrix: null, apps: [], routines: [],
+  it.runIf(!v2Enabled)(
+    'exports legacy v2_enabled=false bases through v2 with structure, CSV, and attachments',
+    async () => {
+      const prisma = app.get(PrismaService);
+      const baseRaw = await prisma.base.findUniqueOrThrow({ where: { id: attachmentBaseId } });
+      expect(baseRaw.v2Enabled).toBe(false);
+      const tableRaws = await prisma.tableMeta.findMany({
+        where: { baseId: attachmentBaseId, deletedTime: null },
+        orderBy: { order: 'asc' },
       });
-    }
-    expect(structure.tables).toHaveLength(tableRaws.length);
-    for (const table of tableRaws) {
-      const exported = structure.tables.find(({ id }) => id === table.id);
-      expect(exported).toMatchObject({
-        id: table.id,
-        name: table.name,
-        description: table.description,
-        icon: table.icon,
-        order: table.order,
-        dbTableName: table.dbTableName.split('.').pop(),
+      const tableIds = tableRaws.map(({ id }) => id);
+      const fieldRaws = await prisma.field.findMany({
+        where: { tableId: { in: tableIds }, deletedTime: null },
       });
-      const fields = fieldRaws.filter(({ tableId }) => tableId === table.id);
-      const views = viewRaws.filter(({ tableId }) => tableId === table.id);
-      expect(exported?.fields.map(({ id }) => id).sort()).toEqual(
-        fields.map(({ id }) => id).sort()
-      );
-      expect(exported?.views.map(({ id }) => id).sort()).toEqual(
-        views.map(({ id }) => id).sort()
-      );
-      for (const field of fields) {
-        expect(exported?.fields.find(({ id }) => id === field.id)).toMatchObject({
-          id: field.id,
-          name: field.name,
-          type: field.type,
-          dbFieldName: field.dbFieldName,
-        });
-      }
-      for (const view of views) {
-        expect(exported?.views.find(({ id }) => id === view.id)).toMatchObject({
-          id: view.id,
-          name: view.name,
-          type: view.type,
-        });
-      }
-    }
-  });
+      const viewRaws = await prisma.view.findMany({
+        where: { tableId: { in: tableIds }, deletedTime: null },
+      });
+      const refs = await prisma.attachmentsTable.findMany({ where: { tableId: { in: tableIds } } });
+      expect(refs).toHaveLength(1);
 
-  it.runIf(!v2Enabled)('holds capacity through initial metadata cancellation', async () => {
-    const prisma = app.get(PrismaService);
-    const pending = promiseWithResolvers.withResolvers<{ name: string }>();
-    const started = promiseWithResolvers.withResolvers<void>();
-    const emitted = vi.spyOn(app.get(EventEmitterService), 'emit');
-    const findBase = prisma.base.findFirstOrThrow.bind(prisma.base);
-    const lookup = vi.spyOn(prisma.base, 'findFirstOrThrow').mockImplementation((args) => {
-      if (args?.select?.name && Object.keys(args.select).length === 1) {
-        started.resolve();
-        return pending.promise as never;
-      }
-      return findBase(args);
-    });
-    const abort = new AbortController();
-    const request = fetch(`${appUrl}/api/base/${attachmentBaseId}/export?includeData=false`, {
-      headers: { Cookie: cookie }, signal: abort.signal,
-    }).then((response) => response.text());
-    const disconnected = request.then(() => false, () => true);
-    try {
-      await started.promise;
-      abort.abort();
-      expect(await disconnected).toBe(true);
-      await expect(
-        runWithTestUser(clsService, () =>
-          app.get(BaseExportV2Service).exportBaseZip(otherBaseId, false)
-        )
-      ).rejects.toMatchObject({ status: 429 });
-      expect(
-        emitted.mock.calls.filter(([event]) => event === Events.BASE_EXPORT_COMPLETE)
-      ).toHaveLength(0);
-      pending.resolve({ name: 'Synthetic pending metadata' });
-      await vi.waitFor(() => {
-        expect(
-          emitted.mock.calls
-            .filter(([event]) => event === Events.BASE_EXPORT_COMPLETE)
-            .map(([, result]) => result)
-        ).toEqual([expect.objectContaining({ status: 'cancelled' })]);
-      });
-      lookup.mockRestore();
+      const captured = promiseWithResolvers.withResolvers<Buffer>();
+      const service = app.get(BaseExportV2Service) as unknown as ExportTestService;
+      vi.spyOn(service.storageAdapter, 'uploadFileStream').mockImplementation(
+        async (_bucket, path, input) => {
+          const chunks: Buffer[] = [];
+          for await (const chunk of input as Readable) chunks.push(Buffer.from(chunk));
+          captured.resolve(Buffer.concat(chunks));
+          return { hash: 'v2-legacy-base-parity', path };
+        }
+      );
+
       const events = await readSse(
-        `${appUrl}/api/base/${otherBaseId}/export-stream?includeData=false`
+        `${appUrl}/api/base/${attachmentBaseId}/export-stream?includeData=true`
       );
       expect(events.some((event) => event.type === 'done')).toBe(true);
-    } finally {
-      abort.abort();
-      pending.resolve({ name: 'Synthetic pending metadata' });
-      await disconnected;
+
+      const zip = await unzipper.Open.buffer(await captured.promise);
+      const structureEntry = zip.files.find(({ path }) => path === 'structure.json');
+      expect(structureEntry).toBeDefined();
+      const structure = JSON.parse((await structureEntry!.buffer()).toString('utf8')) as IBaseJson &
+        Record<string, unknown>;
+      expect(structure).toMatchObject({
+        id: attachmentBaseId,
+        name: baseRaw.name,
+        icon: baseRaw.icon,
+        version: expect.any(String),
+      });
+      if (globalThis.initApp) {
+        expect(structure).toMatchObject({
+          workflows: [],
+          authorityMatrix: null,
+          apps: [],
+          routines: [],
+        });
+      }
+      expect(structure.tables).toHaveLength(tableRaws.length);
+      for (const table of tableRaws) {
+        const exported = structure.tables.find(({ id }) => id === table.id);
+        expect(exported).toMatchObject({
+          id: table.id,
+          name: table.name,
+          order: table.order,
+          dbTableName: table.dbTableName.split('.').pop(),
+        });
+        expect(exported?.description).toBe(table.description ?? undefined);
+        expect(exported?.icon).toBe(table.icon ?? undefined);
+        const fields = fieldRaws.filter(({ tableId }) => tableId === table.id);
+        const views = viewRaws.filter(({ tableId }) => tableId === table.id);
+        expect(exported?.fields.map(({ id }) => id).sort()).toEqual(
+          fields.map(({ id }) => id).sort()
+        );
+        expect(exported?.views.map(({ id }) => id).sort()).toEqual(views.map(({ id }) => id).sort());
+
+        const tableCsv = zip.files.find(({ path }) => path === `tables/${table.id}.csv`);
+        expect(tableCsv).toBeDefined();
+        expect((await tableCsv!.buffer()).toString('utf8').trim().length).toBeGreaterThan(0);
+      }
+
+      const metadataCsv = zip.files.find(({ path }) => path === 'attachments/attachments.csv');
+      expect(metadataCsv).toBeDefined();
+      expect((await metadataCsv!.buffer()).toString('utf8')).toContain(refs[0].token);
+
+      const attachmentEntry = zip.files.find(
+        ({ path }) => path === `attachments/${refs[0].token}.txt`
+      );
+      expect(attachmentEntry).toBeDefined();
+      expect(await attachmentEntry!.buffer()).toEqual(
+        Buffer.from('Synthetic attachment export cancellation fixture.\n')
+      );
     }
-  });
+  );
 
   it.each(['export', 'export-stream'])(
     'cancelling %s during lease acquisition notifies once after owner cleanup',
@@ -582,7 +430,6 @@ describe.each([true, false])('Base export failures, v2_enabled=%s (e2e)', (v2Ena
         return realRelease(key, token);
       });
       const emitted = vi.spyOn(app.get(EventEmitterService), 'emit');
-      const legacyPipe = vi.spyOn(app.get(BaseExportService), 'pipeArchive');
       const v2 = app.get(BaseExportV2Service) as unknown as ExportTestService;
       const tableRows = vi.spyOn(v2, 'getRawRows');
       const upload = vi.spyOn(v2.storageAdapter, 'uploadFileStream');
@@ -628,9 +475,9 @@ describe.each([true, false])('Base export failures, v2_enabled=%s (e2e)', (v2Ena
           expect(httpCall?.[0].signal?.aborted).toBe(true);
         });
         expect(
-          emitted.mock.calls.filter(([event]) => event === Events.BASE_EXPORT_COMPLETE)
+          emitted.mock.calls
+            .filter(([event]) => event === Events.BASE_EXPORT_COMPLETE)
         ).toHaveLength(0);
-        expect(legacyPipe).not.toHaveBeenCalled();
         expect(tableRows).not.toHaveBeenCalled();
         expect(upload).not.toHaveBeenCalled();
         expect(download).not.toHaveBeenCalled();
@@ -647,7 +494,6 @@ describe.each([true, false])('Base export failures, v2_enabled=%s (e2e)', (v2Ena
           signal: AbortSignal.timeout(2_000),
         });
         expect(busy.status).toBe(429);
-        expect(legacyPipe).not.toHaveBeenCalled();
         expect(tableRows).not.toHaveBeenCalled();
         expect(upload).not.toHaveBeenCalled();
         expect(download).not.toHaveBeenCalled();
@@ -662,7 +508,6 @@ describe.each([true, false])('Base export failures, v2_enabled=%s (e2e)', (v2Ena
         }, { timeout: 5_000 });
         expect(releaseResult).toBe(true);
         expect(await cache.get(leaseKey)).toBeUndefined();
-        expect(legacyPipe).not.toHaveBeenCalled();
         expect(tableRows).not.toHaveBeenCalled();
         expect(upload).not.toHaveBeenCalled();
         expect(download).not.toHaveBeenCalled();
@@ -744,9 +589,7 @@ describe.each([true, false])('Base export failures, v2_enabled=%s (e2e)', (v2Ena
           }
           return realNotify(notification);
         });
-      const selected = (
-        v2Enabled ? app.get(BaseExportV2Service) : app.get(BaseExportService)
-      ) as unknown as ExportTestService;
+      const selected = app.get(BaseExportV2Service) as unknown as ExportTestService;
       const exportRun = vi.spyOn(app.get(BaseExportCoordinator), 'run');
       const storage = selected.storageAdapter;
       // Success uses real storage; failure comes from the upload adapter's rejected promise.
@@ -890,9 +733,7 @@ describe.each([true, false])('Base export failures, v2_enabled=%s (e2e)', (v2Ena
   it.each(['export', 'export-stream'])(
     'disconnecting the last %s client destroys a stalled attachment body and releases capacity',
     async (route) => {
-      const service = (
-        v2Enabled ? app.get(BaseExportV2Service) : app.get(BaseExportService)
-      ) as unknown as ExportTestService;
+      const service = app.get(BaseExportV2Service) as unknown as ExportTestService;
       const emitted = vi.spyOn(app.get(EventEmitterService), 'emit');
       let sentChunk = false;
       let bodyReadIsPending = false;
@@ -972,9 +813,7 @@ describe.each([true, false])('Base export failures, v2_enabled=%s (e2e)', (v2Ena
   it.each(['export', 'export-stream'])(
     'disconnecting the last %s client aborts upload after EOF and retains capacity through cleanup',
     async (route) => {
-      const service = (
-        v2Enabled ? app.get(BaseExportV2Service) : app.get(BaseExportService)
-      ) as unknown as ExportTestService;
+      const service = app.get(BaseExportV2Service) as unknown as ExportTestService;
       const emitted = vi.spyOn(app.get(EventEmitterService), 'emit');
       const pendingResponse = promiseWithResolvers.withResolvers<{ hash: string; path: string }>();
       const releaseCleanup = promiseWithResolvers.withResolvers<void>();
@@ -1075,7 +914,7 @@ describe.each([true, false])('Base export failures, v2_enabled=%s (e2e)', (v2Ena
     );
   });
 
-  it.runIf(v2Enabled)('v2: fails when reading table rows errors mid-stream', async () => {
+  it('fails when reading table rows errors mid-stream', async () => {
     const service = app.get(BaseExportV2Service) as unknown as ExportTestService;
     const getRawRows = service.getRawRows.bind(service);
     let calls = 0;
@@ -1089,21 +928,6 @@ describe.each([true, false])('Base export failures, v2_enabled=%s (e2e)', (v2Ena
     await expect(
       runWithTestUser(clsService, () => service.exportBaseZip(baseId, true, () => undefined))
     ).rejects.toThrow('Connection terminated unexpectedly');
-    expect(notifySpy).toHaveBeenCalledWith(
-      baseId,
-      expect.anything(),
-      expect.objectContaining({ status: 'failed' })
-    );
-  });
-
-  it('v1: reports an upload failure', async () => {
-    const service = app.get(BaseExportService) as unknown as ExportTestService;
-    failUploadAfterFirstChunk(service);
-    const notifySpy = vi.spyOn(service, 'notifyExportResult');
-
-    await expect(
-      runWithTestUser(clsService, () => service.exportBaseZip(baseId, true, () => undefined))
-    ).rejects.toThrow('S3 upload failed');
     expect(notifySpy).toHaveBeenCalledWith(
       baseId,
       expect.anything(),

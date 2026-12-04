@@ -21,7 +21,8 @@ const createFixture = (shareInfo?: {
     {} as never,
     cls as never,
     sharedViewAccessV2Service as never,
-    audit as never
+    audit as never,
+    { attempt: (_kind: string, _id: string, matches: () => boolean) => matches() } as never
   );
   return { service, prismaService, sharedViewAccessV2Service, audit };
 };
@@ -222,7 +223,8 @@ describe('ShareAuthService.getLinkViewInfo', () => {
       {} as never,
       cls as never,
       sharedViewAccessV2Service as never,
-      { emitAtomic: vi.fn() } as never
+      { emitAtomic: vi.fn() } as never,
+      {} as never
     );
     return { service, prismaService, permissionService, sharedViewAccessV2Service };
   };

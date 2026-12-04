@@ -110,6 +110,7 @@ import { toErrorLogFields } from './errorLog';
 import { planFormulaUpdateBatches, type FormulaUpdateQueryPlan } from './FormulaUpdateBatchPlanner';
 import { isPersistedAsGeneratedColumn } from './isPersistedAsGeneratedColumn';
 import { pushAll } from './pushAll';
+import { buildRecordRowLockQuery, type RecordRowLockTarget } from './recordRowLock';
 import { UpdateFromSelectBuilder, type UpdatedRecordRow } from './UpdateFromSelectBuilder';
 
 const DIRTY_TABLE = 'pg_temp.tmp_computed_dirty';
@@ -132,6 +133,11 @@ const quoteIdentifier = (value: string): string => `"${value.replaceAll('"', '""
 type ComputedUpdateQueryPlan = {
   selectQuery: QB;
   fieldIds: ReadonlyArray<FieldId>;
+  /**
+   * Rows to lock before this plan runs. Set on the first plan of each record slice when the step
+   * writes link cells, so every field chunk of the slice reads the same committed links.
+   */
+  lockTarget?: RecordRowLockTarget;
   returning?: FormulaUpdateQueryPlan['returning'];
   formulaBudget?: FormulaCompileBudgetOptions;
   compiled?: CompiledQuery;
@@ -2445,8 +2451,14 @@ export class ComputedFieldUpdater {
 
             if (!queryPlans) {
               queryPlans = [];
+              const writesLinkCells = genericFieldIds.some((fieldId) =>
+                table
+                  .getField((field) => field.id().equals(fieldId))
+                  .map((field) => field.type().equals(FieldType.link()))
+                  .unwrapOr(false)
+              );
               for (const recordIds of recordIdChunks) {
-                for (const fieldChunk of fieldChunks) {
+                for (const [fieldChunkIndex, fieldChunk] of fieldChunks.entries()) {
                   const builder = new ComputedTableRecordQueryBuilder(db, {
                     typeValidationStrategy: this.typeValidationStrategy,
                     forceLookupArrayOutput: true,
@@ -2469,14 +2481,28 @@ export class ComputedFieldUpdater {
                     tableId: step.tableId.toString(),
                     stepLevel: step.level,
                   });
-                  queryPlans.push({ selectQuery, fieldIds: fieldChunk });
+                  queryPlans.push({
+                    selectQuery,
+                    fieldIds: fieldChunk,
+                    ...(writesLinkCells && fieldChunkIndex === 0
+                      ? {
+                          lockTarget: recordIds
+                            ? { recordIds }
+                            : {
+                                recordIdQuery: sql`select ${sql.ref(DIRTY_RECORD_ID_COL)} from ${sql.table(DIRTY_TABLE)} where ${sql.ref(DIRTY_TABLE_ID_COL)} = ${step.tableId.toString()}`,
+                              },
+                        }
+                      : {}),
+                  });
                 }
               }
             }
           }
           if (genericFieldIds.length > 0 && formulaPlans) pushAll(queryPlans, formulaPlans);
           const plannedStatementCount =
-            queryPlans.length + (deferVersion && queryPlans.length ? 1 : 0);
+            queryPlans.length +
+            queryPlans.filter((plan) => plan.lockTarget).length +
+            (deferVersion && queryPlans.length ? 1 : 0);
           if (
             statementBudget.max > 0 &&
             statementBudget.used + plannedStatementCount > statementBudget.max
@@ -2498,6 +2524,15 @@ export class ComputedFieldUpdater {
           const recordChanges: RecordChangeData[] = [];
           const executedSqls: Array<{ sql: string; parameterCount: number }> = [];
           const rejectedCells: ComputedCellLimitRejection[] = [];
+          const lockRows = async (target: RecordRowLockTarget): Promise<void> => {
+            await this.executeComputedQuery(db, buildRecordRowLockQuery(db, tableName, target), {
+              source: 'computed_row_lock',
+              tableId: step.tableId.toString(),
+              tableName,
+              fieldIds: genericFieldIds.map((fieldId) => fieldId.toString()),
+              stepLevel: step.level,
+            });
+          };
           const bumpVersions = async (
             ids: ReadonlyArray<string>
           ): Promise<Result<void, DomainError>> => {
@@ -2553,7 +2588,8 @@ export class ComputedFieldUpdater {
             const mergedRecordChanges = new Map<string, RecordChangeData>();
 
             for (let i = 0; i < queryPlans.length; i++) {
-              const { selectQuery, fieldIds: chunkFieldIds, returning } = queryPlans[i];
+              const { selectQuery, fieldIds: chunkFieldIds, returning, lockTarget } = queryPlans[i];
+              if (lockTarget) await lockRows(lockTarget);
               const compiledResult =
                 returning ??
                 (yield* updateBuilder.buildWithReturning({
@@ -2690,7 +2726,13 @@ export class ComputedFieldUpdater {
 
           const versionRecordIds = new Set<string>();
           for (let i = 0; i < queryPlans.length; i++) {
-            const { selectQuery, fieldIds: chunkFieldIds, compiled: preparedQuery } = queryPlans[i];
+            const {
+              selectQuery,
+              fieldIds: chunkFieldIds,
+              compiled: preparedQuery,
+              lockTarget,
+            } = queryPlans[i];
+            if (lockTarget) await lockRows(lockTarget);
             const compiled =
               preparedQuery ??
               (yield* updateBuilder.build({

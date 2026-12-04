@@ -1,6 +1,7 @@
 import {
   BaseId,
   FieldId,
+  TableActionTriggerRequested,
   TableId,
   type DomainError,
   type IHasher,
@@ -25,6 +26,8 @@ export type OutboxTaskType = 'computed-update' | 'field-backfill' | 'seed';
 export type FieldBackfillStageEntry = {
   tableId: string;
   fieldIds: string[];
+  /** Base of the table. Without it the stage belongs to the base of the task it follows. */
+  baseId?: string;
 };
 
 export type FieldBackfillPeriodicRefreshMeta = {
@@ -55,7 +58,7 @@ export type FieldBackfillOutboxPayload = {
   estimatedRowCount?: number;
   /** Last record id committed by the preceding cursor-ordered batch. */
   cursor?: string;
-  /** Ordered downstream backfill stages for staged periodic/manual refresh cascades. */
+  /** Stages that follow this one: downstream fields of a refresh or of a changed field. */
   stageChain?: FieldBackfillStageChain;
 };
 
@@ -205,31 +208,45 @@ export const mergeStageNotificationTargets = (
   existing: ReadonlyArray<FieldBackfillStageEntry> | undefined,
   current?: FieldBackfillStageEntry
 ): FieldBackfillStageEntry[] => {
-  const byTable = new Map<string, string[]>();
+  const byTable = new Map<string, FieldBackfillStageEntry>();
   const append = (entry?: FieldBackfillStageEntry) => {
     if (!entry || entry.fieldIds.length === 0) return;
-    const prev = byTable.get(entry.tableId) ?? [];
-    for (const fieldId of entry.fieldIds) {
-      if (!prev.includes(fieldId)) {
-        prev.push(fieldId);
-      }
-    }
-    if (prev.length > 0) {
-      byTable.set(entry.tableId, prev);
-    }
+    const prev = byTable.get(entry.tableId);
+    byTable.set(entry.tableId, {
+      ...prev,
+      ...entry,
+      fieldIds: [...new Set([...(prev?.fieldIds ?? []), ...entry.fieldIds])],
+    });
   };
   for (const entry of existing ?? []) append(entry);
   append(current);
-  return [...byTable.entries()].map(([tableId, fieldIds]) => ({ tableId, fieldIds }));
+  return [...byTable.values()];
 };
 
+/** The events that make open pages reload the written fields, each in the base of its table. */
+export const buildSetFieldTriggers = (
+  targets: ReadonlyArray<FieldBackfillStageEntry>,
+  defaultBaseId: BaseId
+): TableActionTriggerRequested[] =>
+  targets.flatMap(({ baseId, tableId, fieldIds }) => {
+    const tableIdResult = TableId.create(tableId);
+    if (tableIdResult.isErr() || fieldIds.length === 0) return [];
+    return TableActionTriggerRequested.create({
+      baseId: baseId ? BaseId.create(baseId).unwrapOr(defaultBaseId) : defaultBaseId,
+      tableId: tableIdResult.value,
+      actionKey: 'setField',
+      payload: { tableId, fieldIds },
+    });
+  });
+
 /**
- * Find and validate the next executable stage in a periodic refresh stage chain.
+ * Find and validate the next executable stage in a stage chain.
  */
 export const takeNextValidBackfillStage = (
   remainingStages: ReadonlyArray<FieldBackfillStageEntry>
 ): {
   nextStage?: {
+    baseId?: BaseId;
     tableId: TableId;
     fieldIds: FieldId[];
   };
@@ -248,14 +265,16 @@ export const takeNextValidBackfillStage = (
       }
     }
     if (validFieldIds.length === 0) continue;
+    const baseIdResult = entry.baseId ? BaseId.create(entry.baseId) : undefined;
 
     return {
       nextStage: {
+        ...(baseIdResult?.isOk() ? { baseId: baseIdResult.value } : {}),
         tableId: tableIdResult.value,
         fieldIds: validFieldIds,
       },
       remainingStages: remainingStages.slice(i + 1).map((stage) => ({
-        tableId: stage.tableId,
+        ...stage,
         fieldIds: [...stage.fieldIds],
       })),
     };

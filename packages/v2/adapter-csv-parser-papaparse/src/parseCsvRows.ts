@@ -9,6 +9,7 @@ import { CsvDelimiterDetector } from './CsvDelimiterDetector';
 import type { CsvReplayStore } from './CsvReplayStore';
 import type { CsvSourceSnapshot } from './CsvSourceSnapshot';
 import { canSnapshotCsvSource, snapshotCsvSource } from './CsvSourceSnapshot';
+import { csvEncodingSampleSize, detectCsvEncoding } from './detectCsvEncoding';
 
 const chunkSize = 64 * 1024;
 const formatSampleSize = 1024 * 1024;
@@ -51,10 +52,11 @@ export async function* parseCsvRows(
     if (snapshotResult.isErr()) throw snapshotResult.error;
     snapshot = snapshotResult.value;
   }
+  // An explicit encoding takes precedence. Sniffing only staged files keeps
+  // bounded URL previews lazy and leaves inline sources on their UTF-8 default.
   const input = readCsvText(
-    snapshot === undefined ? source : { type: 'stream', data: snapshot.read() },
-    options.encoding,
-    fetchFn
+    snapshot ? snapshot.read() : readCsvSource(source, fetchFn),
+    options.encoding ?? (snapshot ? undefined : 'utf-8')
   )[Symbol.asyncIterator]();
   let replay: CsvReplayStore | undefined;
   try {
@@ -271,12 +273,11 @@ class CsvChunkParser {
 }
 
 async function* readCsvText(
-  source: CsvSource,
-  encoding: CsvEncoding = 'utf-8',
-  fetchFn: ISsrfSafeFetchFn = safeFetch
+  chunks: AsyncIterable<Uint8Array | string>,
+  encoding: string | undefined
 ) {
   let firstText = true;
-  for await (let text of decodeCsvText(source, encoding, fetchFn)) {
+  for await (let text of decodeCsvText(chunks, encoding)) {
     if (!text) continue;
     if (firstText) {
       firstText = false;
@@ -286,20 +287,47 @@ async function* readCsvText(
   }
 }
 
-async function* decodeCsvText(source: CsvSource, encoding: CsvEncoding, fetchFn: ISsrfSafeFetchFn) {
-  const decoder = new TextDecoder(encoding);
-  for await (const chunk of readCsvSource(source, fetchFn)) {
-    for (let offset = 0; offset < chunk.length; offset += chunkSize) {
-      if (typeof chunk === 'string') {
-        yield decoder.decode() + chunk.slice(offset, offset + chunkSize);
+async function* decodeCsvText(
+  chunks: AsyncIterable<Uint8Array | string>,
+  encoding: string | undefined
+) {
+  let decoder = encoding === undefined ? undefined : new TextDecoder(encoding);
+  let sample: Uint8Array | undefined;
+  let sampleLength = 0;
+  for await (const chunk of chunks) {
+    if (typeof chunk === 'string') {
+      for (let offset = 0; offset < chunk.length; offset += chunkSize) {
+        yield (decoder?.decode() ?? '') + chunk.slice(offset, offset + chunkSize);
+      }
+      continue;
+    }
+
+    let offset = 0;
+    if (!decoder) {
+      if (!sample && chunk.length >= csvEncodingSampleSize) {
+        decoder = new TextDecoder(detectCsvEncoding(chunk));
       } else {
-        yield decoder.decode(chunk.subarray(offset, offset + chunkSize), {
-          stream: true,
-        });
+        sample ??= new Uint8Array(csvEncodingSampleSize);
+        offset = Math.min(chunk.length, csvEncodingSampleSize - sampleLength);
+        sample.set(chunk.subarray(0, offset), sampleLength);
+        sampleLength += offset;
+        if (sampleLength < csvEncodingSampleSize) continue;
+        decoder = new TextDecoder(detectCsvEncoding(sample));
+        yield decoder.decode(sample, { stream: true });
+        sample = undefined;
       }
     }
+
+    for (; offset < chunk.length; offset += chunkSize) {
+      yield decoder.decode(chunk.subarray(offset, offset + chunkSize), { stream: true });
+    }
   }
-  yield decoder.decode();
+  if (decoder) {
+    yield decoder.decode();
+  } else if (sampleLength > 0 && sample) {
+    const bytes = sample.subarray(0, sampleLength);
+    yield new TextDecoder(detectCsvEncoding(bytes)).decode(bytes);
+  }
 }
 
 async function* readCsvSource(

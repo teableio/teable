@@ -53,9 +53,7 @@ import {
   duplicateTableRoSchema,
   IDuplicateTableRo,
 } from '@teable/openapi';
-import { ClsService } from 'nestjs-cls';
 import { z } from 'zod';
-import type { IClsStore } from '../../../types/cls';
 import { ZodValidationPipe } from '../../../zod.validation.pipe';
 import {
   AllowAnonymous,
@@ -71,12 +69,9 @@ import { TableIndexService } from '../../table-index/table-index.service';
 import { V2ActorColumnsService } from '../../v2/v2-actor-columns.service';
 import { TableBaseScopeGuard } from '../guard/table-base-scope.guard';
 import { TableDuplicatePolicyService } from '../table-duplicate-policy.service';
-import { TableDuplicateService } from '../table-duplicate.service';
 import { TablePermissionService } from '../table-permission.service';
-import { TableService } from '../table.service';
 import { TableMetadataOrderService } from './table-metadata-order.service';
 import { TableOpenApiV2Service } from './table-open-api-v2.service';
-import { TableOpenApiService } from './table-open-api.service';
 import { TablePipe } from './table.pipe';
 
 @UseGuards(V2FeatureGuard, TableBaseScopeGuard)
@@ -85,27 +80,20 @@ import { TablePipe } from './table.pipe';
 @AllowAnonymous()
 export class TableController {
   constructor(
-    private readonly tableService: TableService,
-    private readonly tableOpenApiService: TableOpenApiService,
     private readonly tableIndexService: TableIndexService,
     private readonly tablePermissionService: TablePermissionService,
     private readonly tableOpenApiV2Service: TableOpenApiV2Service,
-    private readonly tableDuplicateService: TableDuplicateService,
     private readonly actorColumnsService: V2ActorColumnsService,
     private readonly tableDuplicatePolicyService: TableDuplicatePolicyService,
     private readonly tableMetadataOrderService: TableMetadataOrderService,
-    private readonly fieldDependencyReadService: FieldDependencyReadService,
-    private readonly cls: ClsService<IClsStore>
+    private readonly fieldDependencyReadService: FieldDependencyReadService
   ) {}
 
   @Permissions('table|read')
   @UseV2Feature('getDefaultViewId')
   @Get(':tableId/default-view-id')
   async getDefaultViewId(@Param('tableId') tableId: string): Promise<{ id: string }> {
-    if (this.cls.get('useV2')) {
-      return await this.tableOpenApiV2Service.getDefaultViewId(tableId);
-    }
-    return await this.tableService.getDefaultViewId(tableId);
+    return await this.tableOpenApiV2Service.getDefaultViewId(tableId);
   }
 
   @Permissions('table|read')
@@ -116,10 +104,7 @@ export class TableController {
     @Param('baseId') baseId: string,
     @Param('tableId') tableId: string
   ): Promise<ITableVo> {
-    if (this.cls.get('useV2')) {
-      return await this.tableOpenApiV2Service.getTable(baseId, tableId);
-    }
-    return await this.tableOpenApiService.getTable(baseId, tableId);
+    return await this.tableOpenApiV2Service.getTable(baseId, tableId);
   }
 
   @Permissions('table|read')
@@ -127,10 +112,7 @@ export class TableController {
   @AllowBaseShare()
   @Get()
   async getTables(@Param('baseId') baseId: string): Promise<ITableListVo> {
-    if (this.cls.get('useV2')) {
-      return await this.tableOpenApiV2Service.getTables(baseId);
-    }
-    return await this.tableOpenApiService.getTables(baseId);
+    return await this.tableOpenApiV2Service.getTables(baseId);
   }
 
   @Permissions('table|update')
@@ -141,10 +123,7 @@ export class TableController {
     @Param('tableId') tableId: string,
     @Body(new ZodValidationPipe(tableNameRoSchema)) tableNameRo: ITableNameRo
   ) {
-    if (this.cls.get('useV2')) {
-      return await this.tableOpenApiV2Service.updateName(baseId, tableId, tableNameRo.name);
-    }
-    return await this.tableOpenApiService.updateName(baseId, tableId, tableNameRo.name);
+    return await this.tableOpenApiV2Service.updateName(baseId, tableId, tableNameRo.name);
   }
 
   @Permissions('table|update')
@@ -155,10 +134,7 @@ export class TableController {
     @Param('tableId') tableId: string,
     @Body(new ZodValidationPipe(tableIconRoSchema)) tableIconRo: ITableIconRo
   ) {
-    if (this.cls.get('useV2')) {
-      return await this.tableOpenApiV2Service.updateIcon(baseId, tableId, tableIconRo.icon);
-    }
-    return await this.tableOpenApiService.updateIcon(baseId, tableId, tableIconRo.icon);
+    return await this.tableOpenApiV2Service.updateIcon(baseId, tableId, tableIconRo.icon);
   }
 
   @Permissions('table|update')
@@ -169,14 +145,7 @@ export class TableController {
     @Param('tableId') tableId: string,
     @Body(new ZodValidationPipe(tableDescriptionRoSchema)) tableDescriptionRo: ITableDescriptionRo
   ) {
-    if (this.cls.get('useV2')) {
-      return await this.tableOpenApiV2Service.updateDescription(
-        baseId,
-        tableId,
-        tableDescriptionRo.description
-      );
-    }
-    return await this.tableOpenApiService.updateDescription(
+    return await this.tableOpenApiV2Service.updateDescription(
       baseId,
       tableId,
       tableDescriptionRo.description
@@ -191,18 +160,7 @@ export class TableController {
     @Param('tableId') tableId: string,
     @Body(new ZodValidationPipe(dbTableNameRoSchema)) dbTableNameRo: IDbTableNameRo
   ) {
-    if (this.cls.get('useV2')) {
-      return this.tableOpenApiV2Service.updateDbTableName(
-        baseId,
-        tableId,
-        dbTableNameRo.dbTableName
-      );
-    }
-    return await this.tableOpenApiService.updateDbTableName(
-      baseId,
-      tableId,
-      dbTableNameRo.dbTableName
-    );
+    return this.tableOpenApiV2Service.updateDbTableName(baseId, tableId, dbTableNameRo.dbTableName);
   }
 
   @Permissions('table|update')
@@ -213,10 +171,7 @@ export class TableController {
     @Param('tableId') tableId: string,
     @Body(new ZodValidationPipe(updateOrderRoSchema)) updateOrderRo: IUpdateOrderRo
   ) {
-    if (this.cls.get('useV2')) {
-      return this.tableMetadataOrderService.updateOrder(baseId, tableId, updateOrderRo);
-    }
-    return await this.tableOpenApiService.updateOrder(baseId, tableId, updateOrderRo);
+    return this.tableMetadataOrderService.updateOrder(baseId, tableId, updateOrderRo);
   }
 
   @Post()
@@ -226,10 +181,7 @@ export class TableController {
     @Param('baseId') baseId: string,
     @Body(new ZodValidationPipe(tableRoSchema), TablePipe) createTableRo: ICreateTableWithDefault
   ): Promise<ITableFullVo> {
-    if (this.cls.get('useV2')) {
-      return await this.tableOpenApiV2Service.createTable(baseId, createTableRo);
-    }
-    return await this.tableOpenApiService.createTable(baseId, createTableRo);
+    return await this.tableOpenApiV2Service.createTable(baseId, createTableRo);
   }
 
   @UseV2Feature('duplicateTable')
@@ -242,10 +194,7 @@ export class TableController {
     @Body(new ZodValidationPipe(duplicateTableRoSchema), TablePipe)
     duplicateTableRo: IDuplicateTableRo
   ): Promise<IDuplicateTableVo> {
-    if (this.cls.get('useV2')) {
-      return await this.tableOpenApiV2Service.duplicateTable(baseId, tableId, duplicateTableRo);
-    }
-    return await this.tableOpenApiService.duplicateTable(baseId, tableId, duplicateTableRo);
+    return await this.tableOpenApiV2Service.duplicateTable(baseId, tableId, duplicateTableRo);
   }
 
   @Permissions('table|read')
@@ -255,20 +204,15 @@ export class TableController {
     @Param('baseId') baseId: string,
     @Param('tableId') tableId: string
   ): Promise<ITableDeleteReferencesVo> {
-    if (this.cls.get('useV2')) {
-      return this.fieldDependencyReadService.getDeleteTableReferences(baseId, tableId);
-    }
-    return await this.tableOpenApiService.getDeleteTableReferences(tableId);
+    return this.fieldDependencyReadService.getDeleteTableReferences(baseId, tableId);
   }
 
   @Permissions('table|read')
   @UseV2Feature('duplicateTable')
   @Get(':tableId/duplicate-check')
   async duplicateTableCheck(@Param('tableId') tableId: string): Promise<IDuplicateTableCheckVo> {
-    const service = this.cls.get('useV2')
-      ? this.tableDuplicatePolicyService
-      : this.tableDuplicateService;
-    const affectedFields = await service.previewCrossSpaceAffectedFields(tableId);
+    const affectedFields =
+      await this.tableDuplicatePolicyService.previewCrossSpaceAffectedFields(tableId);
     return { affectedFields };
   }
 
@@ -279,10 +223,10 @@ export class TableController {
     @Param('tableId') tableId: string,
     @Param('fieldId') fieldId: string
   ): Promise<IDuplicateFieldCheckVo> {
-    const service = this.cls.get('useV2')
-      ? this.tableDuplicatePolicyService
-      : this.tableDuplicateService;
-    const affectedFields = await service.previewFieldDuplicateCrossSpace(tableId, fieldId);
+    const affectedFields = await this.tableDuplicatePolicyService.previewFieldDuplicateCrossSpace(
+      tableId,
+      fieldId
+    );
     return { affectedFields };
   }
 
@@ -290,29 +234,21 @@ export class TableController {
   @Delete(':tableId')
   @Permissions('table|delete')
   async archiveTable(@Param('baseId') baseId: string, @Param('tableId') tableId: string) {
-    if (this.cls.get('useV2')) {
-      await this.tableOpenApiV2Service.deleteTable(baseId, tableId);
-      return;
-    }
-    return await this.tableOpenApiService.deleteTable(baseId, tableId);
+    await this.tableOpenApiV2Service.deleteTable(baseId, tableId);
   }
 
   @UseV2Feature('deleteTable')
   @Delete(':tableId/permanent')
   @Permissions('table|delete')
   async permanentDeleteTable(@Param('baseId') baseId: string, @Param('tableId') tableId: string) {
-    if (this.cls.get('useV2')) {
-      await this.tableOpenApiV2Service.deleteTable(baseId, tableId, 'permanent');
-      return;
-    }
-    return this.tableOpenApiService.permanentDeleteTables(baseId, [tableId]);
+    await this.tableOpenApiV2Service.deleteTable(baseId, tableId, 'permanent');
   }
 
   @Permissions('table|read')
   @AllowBaseShare()
   @Get(':tableId/permission')
   async getPermission(@Param('baseId') baseId: string, @Param('tableId') tableId: string) {
-    return await this.tableOpenApiService.getPermission(baseId, tableId);
+    return await this.tablePermissionService.getPermission(baseId, tableId);
   }
 
   @Permissions('table|read')
@@ -327,9 +263,7 @@ export class TableController {
       baseId,
       ids
     );
-    const snapshotBulk = this.cls.get('useV2')
-      ? await this.tableOpenApiV2Service.getSnapshotBulk(baseId, ids)
-      : await this.tableService.getSnapshotBulk(baseId, ids);
+    const snapshotBulk = await this.tableOpenApiV2Service.getSnapshotBulk(baseId, ids);
     return snapshotBulk.map((snapshot) => {
       return {
         ...snapshot,
@@ -346,10 +280,7 @@ export class TableController {
   @AllowBaseShare()
   @Get('/socket/doc-ids')
   async getDocIds(@Param('baseId') baseId: string) {
-    if (this.cls.get('useV2')) {
-      return this.tableOpenApiV2Service.getDocIds(baseId);
-    }
-    return this.tableService.getDocIdsByQuery(baseId);
+    return this.tableOpenApiV2Service.getDocIds(baseId);
   }
 
   @Post(':tableId/index')

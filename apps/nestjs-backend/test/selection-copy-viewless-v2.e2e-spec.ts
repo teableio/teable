@@ -20,9 +20,7 @@ import {
   type ITableFullVo,
   type IUserMeVo,
 } from '@teable/openapi';
-import { vi } from 'vitest';
 import { thresholdConfig, type IThresholdConfig } from '../src/configs/threshold.config';
-import { SelectionService } from '../src/features/selection/selection.service';
 import { createField, createTable, initApp, permanentDeleteTable } from './utils/init-app';
 
 describe('Viewless selection copy HTTP contract (T8468)', () => {
@@ -122,33 +120,26 @@ describe('Viewless selection copy HTTP contract (T8468)', () => {
   };
 
   it('serves viewless clipboard cells when the retired copy engine is unavailable', async () => {
-    const unavailableLegacyCopy = vi
-      .spyOn(app.get(SelectionService), 'copy')
-      .mockRejectedValue(new Error('Retired copy engine is unavailable'));
-    try {
-      const response = await copy(
-        table.id,
-        {
-          ranges: [
-            [0, 0],
-            [1, 1],
-          ],
-        },
-        true
-      );
-      expect(response.status, JSON.stringify(response.data)).toBe(200);
-      expect(response.data.content).toBe('zeta\t30\nalpha\t10');
-      expect(response.data.header.map((field) => field.id)).toEqual([
-        table.fields[0].id,
-        table.fields[1].id,
-      ]);
-      expect(response.data.header.map((field) => field.type)).toEqual([
-        FieldType.SingleLineText,
-        FieldType.Number,
-      ]);
-    } finally {
-      unavailableLegacyCopy.mockRestore();
-    }
+    const response = await copy(
+      table.id,
+      {
+        ranges: [
+          [0, 0],
+          [1, 1],
+        ],
+      },
+      true
+    );
+    expect(response.status, JSON.stringify(response.data)).toBe(200);
+    expect(response.data.content).toBe('zeta\t30\nalpha\t10');
+    expect(response.data.header.map((field) => field.id)).toEqual([
+      table.fields[0].id,
+      table.fields[1].id,
+    ]);
+    expect(response.data.header.map((field) => field.type)).toEqual([
+      FieldType.SingleLineText,
+      FieldType.Number,
+    ]);
   });
 
   it('uses table row and field coordinates instead of the saved default view', async () => {

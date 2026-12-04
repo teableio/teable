@@ -6,6 +6,7 @@ import { FieldUndoRedoReplayService } from '../application/services/FieldUndoRed
 import type { DomainError } from '../domain/shared/DomainError';
 import type { Table } from '../domain/table/Table';
 import * as ExecutionContextPort from '../ports/ExecutionContext';
+import type { IFieldTrashRepository } from '../ports/FieldTrashRepository';
 import { v2CoreTokens } from '../ports/tokens';
 import { TeableSpanAttributes } from '../ports/Tracer';
 import { TraceSpan } from '../ports/TraceSpan';
@@ -28,7 +29,9 @@ export class ApplyFieldSnapshotHandler implements ICommandHandler<
 > {
   constructor(
     @inject(v2CoreTokens.fieldUndoRedoReplayService)
-    private readonly fieldUndoRedoReplayService: FieldUndoRedoReplayService
+    private readonly fieldUndoRedoReplayService: FieldUndoRedoReplayService,
+    @inject(v2CoreTokens.fieldTrashRepository)
+    private readonly fieldTrashRepository: IFieldTrashRepository
   ) {}
 
   @TraceSpan({
@@ -51,6 +54,15 @@ export class ApplyFieldSnapshotHandler implements ICommandHandler<
         ...(command.expectedSnapshot ? { expectedSnapshot: command.expectedSnapshot } : {}),
         ...(command.relatedViewQueries ? { relatedViewQueries: command.relatedViewQueries } : {}),
       });
+      // The delete wrote this snapshot as a recycle-bin entry. Undo restored the
+      // field, so consuming the entry keeps the trash free of a live field.
+      if (command.trashId) {
+        yield* await handler.fieldTrashRepository.deleteFieldTrash(
+          context,
+          command.tableId.toString(),
+          command.trashId
+        );
+      }
 
       return ok(ApplyFieldSnapshotResult.create(table));
     });

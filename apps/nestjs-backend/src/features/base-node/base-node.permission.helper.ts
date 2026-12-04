@@ -1,3 +1,4 @@
+import type { Action } from '@teable/core';
 import { HttpErrorCode } from '@teable/core';
 import { BaseNodeResourceType } from '@teable/openapi';
 import { CustomHttpException } from '../../custom.exception';
@@ -37,12 +38,15 @@ type IBaseNodeVisibilityEntry = {
 };
 
 /**
- * Drops the folders the member cannot access, given the nodes they can read. A folder has no
- * permission of its own, so it is accessible only while some readable non-folder node lies below
- * it. Mirrors `filterAutoHiddenFolders` in the nextjs-app base-node helper, which applies the same
- * rule on the client; run here, those folders never leave the server.
+ * Drops the folders the member cannot access, given the nodes they can read. By default a folder
+ * has no permission of its own, so it is accessible only while some readable non-folder node lies
+ * below it. When `explicitFolderGrants` is provided (opt-in folder matrix rules), an explicitly
+ * granted folder is also kept even if empty.
  */
-export const filterAutoHiddenFolders = <T extends IBaseNodeVisibilityEntry>(nodes: T[]): T[] => {
+export const filterAutoHiddenFolders = <T extends IBaseNodeVisibilityEntry>(
+  nodes: T[],
+  explicitFolderGrants?: Record<string, Action[]>
+): T[] => {
   const childrenByParent = new Map<string, T[]>();
   for (const node of nodes) {
     if (!node.parentId) continue;
@@ -63,7 +67,10 @@ export const filterAutoHiddenFolders = <T extends IBaseNodeVisibilityEntry>(node
     return result;
   };
   return nodes.filter(
-    (node) => node.resourceType !== BaseNodeResourceType.Folder || folderHasContent(node.id)
+    (node) =>
+      node.resourceType !== BaseNodeResourceType.Folder ||
+      Boolean(explicitFolderGrants?.[node.resourceId]?.includes('base|read')) ||
+      folderHasContent(node.id)
   );
 };
 
@@ -103,7 +110,12 @@ export const filterVisibleNodes = <T extends IBaseNodeVisibilityEntry>(
   const readableNodes = scopedNodes.filter((node) =>
     checkBaseNodePermission(node, BaseNodeAction.Read, context)
   );
-  return context.hideInaccessibleFolders ? filterAutoHiddenFolders(readableNodes) : readableNodes;
+  return context.hideInaccessibleFolders
+    ? filterAutoHiddenFolders(
+        readableNodes,
+        context.nodePermissionMaps?.[BaseNodeResourceType.Folder]
+      )
+    : readableNodes;
 };
 
 export const checkBaseNodePermissionCreate = (
