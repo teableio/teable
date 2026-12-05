@@ -23,7 +23,7 @@ services:
         condition: service_healthy
 
   teable-db:
-    image: postgres:15.4
+    image: postgres:16
     restart: always
     ports:
       - '42345:5432'
