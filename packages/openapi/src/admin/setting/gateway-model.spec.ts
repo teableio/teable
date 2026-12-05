@@ -30,6 +30,27 @@ describe('gateway model schemas', () => {
     }
   });
 
+  it.each(['tencent', 'future-provider'])(
+    'accepts unknown gateway provider metadata from %s',
+    ownedBy => {
+      const parsed = gatewayModelSchema.parse({
+        id: `${ownedBy}/some-model`,
+        label: 'Some Model',
+        ownedBy,
+      });
+      expect(parsed.ownedBy).toBe(ownedBy);
+    }
+  );
+
+  it('rejects an empty gateway provider value', () => {
+    const result = gatewayModelSchema.safeParse({
+      id: 'custom/some-model',
+      label: 'Some Model',
+      ownedBy: '',
+    });
+    expect(result.success).toBe(false);
+  });
+
   it('accepts a normal gateway model id', () => {
     const result = gatewayModelSchema.safeParse({
       id: 'anthropic/claude-sonnet-4',
