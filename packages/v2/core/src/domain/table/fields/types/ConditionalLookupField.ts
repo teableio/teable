@@ -243,6 +243,31 @@ export class ConditionalLookupField
     return this.conditionalLookupOptionsValue.foreignTableId();
   }
 
+  /**
+   * Whether every field this lookup reads still exists on the host and foreign
+   * tables. A replay that clears hasError must not backfill while a referenced
+   * field is gone: the computed SQL drops the unresolved predicate and would
+   * write values the filter excluded (T8887).
+   */
+  hasResolvableReferences(hostTable: Table, foreignTable: Table): boolean {
+    const foreignFieldIds = new Set(foreignTable.getFields().map((field) => field.id().toString()));
+    if (!foreignFieldIds.has(this.lookupFieldId().toString())) {
+      return false;
+    }
+
+    const condition = this.conditionalLookupOptionsValue.condition();
+    const sortFieldId = condition.sort()?.fieldId();
+    if (sortFieldId && !foreignFieldIds.has(sortFieldId.toString())) {
+      return false;
+    }
+
+    // Resolve the predicate exactly as the computed SQL does: left-hand fields
+    // come from the foreign table, value references from the host table. A
+    // host-only left-hand field or a missing reference fails here instead of
+    // letting the builder drop the predicate later.
+    return condition.toRecordConditionSpec(foreignTable, hostTable).isOk();
+  }
+
   baseId(): BaseId | undefined {
     return this.conditionalLookupOptionsValue.baseId();
   }

@@ -1673,6 +1673,20 @@
               }
             }
           },
+          "appHosting": {
+            "gracePeriod": {
+              "title": "Space {{spaceName}} hat kein Guthaben mehr - Kulanzzeit für veröffentlichte Apps läuft",
+              "message": "Space {{spaceName}} hat kein Guthaben mehr; veröffentlichte Apps werden in {{remainingHours}} Stunden pausiert. Nach dem Aufladen laufen sie automatisch weiter, und die zwischenzeitliche Nutzung wird abgezogen."
+            },
+            "exhausted": {
+              "title": "Space {{spaceName}} hat kein Guthaben mehr",
+              "message": "Space {{spaceName}} hat kein Guthaben mehr. Veröffentlichte Apps bleiben online, und die Nutzung in diesem Zeitraum wird beim nächsten Aufladen von Guthaben abgezogen."
+            },
+            "paused": {
+              "title": "Veröffentlichte Apps im Space {{spaceName}} wurden pausiert",
+              "message": "Die Kulanzzeit für Guthaben im Space {{spaceName}} ist abgelaufen, sodass veröffentlichte Apps pausiert wurden. Laden Sie Guthaben auf, um sie automatisch ohne erneutes Bereitstellen fortzusetzen."
+            }
+          },
           "customDomain": {
             "expired": {
               "title": "Business-Plan für Space {{spaceName}} abgelaufen: benutzerdefinierte Domain wird deaktiviert",
@@ -2064,6 +2078,7 @@
     "collapsedStatus": {
       "open": "KI-Chat öffnen",
       "working": "KI arbeitet",
+      "waitingInput": "Wartet auf Ihre Antwort",
       "completed": "KI-Aufgabe abgeschlossen",
       "failed": "KI-Aufgabe fehlgeschlagen"
     }

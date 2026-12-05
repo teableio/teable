@@ -1670,6 +1670,20 @@
               }
             }
           },
+          "appHosting": {
+            "gracePeriod": {
+              "title": "空间 {{spaceName}} 算力已用完 - 已发布应用宽限期生效中",
+              "message": "空间 {{spaceName}} 的算力已用完，已发布应用将在 {{remainingHours}} 小时后暂停访问。补充算力后自动恢复，期间用量将自动扣除。"
+            },
+            "exhausted": {
+              "title": "空间 {{spaceName}} 算力已用完",
+              "message": "空间 {{spaceName}} 的算力已用完。已发布应用仍可正常访问，期间产生的用量将在补充算力后自动扣除。"
+            },
+            "paused": {
+              "title": "空间 {{spaceName}} 的已发布应用已暂停访问",
+              "message": "空间 {{spaceName}} 的算力宽限期已过，已发布应用已暂停访问。补充算力后将自动恢复，无需重新发布。"
+            }
+          },
           "customDomain": {
             "expired": {
               "title": "空间 {{spaceName}} 的商业版已到期，自定义域名即将失效",
@@ -2050,6 +2064,7 @@
     "collapsedStatus": {
       "open": "打开 AI 对话",
       "working": "AI 正在工作",
+      "waitingInput": "等待你回复",
       "completed": "AI 任务已完成",
       "failed": "AI 任务失败"
     }

@@ -1684,6 +1684,20 @@
               }
             }
           },
+          "appHosting": {
+            "gracePeriod": {
+              "title": "El espacio {{spaceName}} se ha quedado sin créditos - periodo de gracia para aplicaciones publicadas activo",
+              "message": "El espacio {{spaceName}} se quedó sin créditos; las aplicaciones publicadas se pausarán en {{remainingHours}} horas. Se reanudarán automáticamente al añadir créditos y entonces se descontará el uso previo."
+            },
+            "exhausted": {
+              "title": "El espacio {{spaceName}} se ha quedado sin créditos",
+              "message": "El espacio {{spaceName}} se ha quedado sin créditos. Sus aplicaciones publicadas siguen en línea y el uso durante este periodo se descontará al añadir créditos."
+            },
+            "paused": {
+              "title": "Se pausaron las apps publicadas en el espacio {{spaceName}}",
+              "message": "Finalizó el período de gracia de créditos del espacio {{spaceName}}, por lo que sus apps publicadas están pausadas. Agrega créditos para reanudarlas automáticamente sin volver a publicar."
+            }
+          },
           "customDomain": {
             "expired": {
               "title": "El plan Business del espacio {{spaceName}} ha caducado: el dominio personalizado se desactivará",
@@ -2078,6 +2092,7 @@
     "collapsedStatus": {
       "open": "Abrir chat de IA",
       "working": "La IA está trabajando",
+      "waitingInput": "Esperando tu respuesta",
       "completed": "Tarea de IA completada",
       "failed": "La tarea de IA falló"
     }

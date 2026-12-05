@@ -19,6 +19,7 @@ import * as unzipper from 'unzipper';
 import { EventEmitterService } from '../src/event-emitter/event-emitter.service';
 import { Events } from '../src/event-emitter/events';
 import { AttachmentsService } from '../src/features/attachments/attachments.service';
+import { BASE_IMPORT_DATA_COMPLETE } from '../src/features/base/base-import-completion';
 import { createAwaitWithEventWithResult } from './utils/event-promise';
 import { createBase, getFields, getRecords, initApp, permanentDeleteBase } from './utils/init-app';
 
@@ -234,6 +235,18 @@ describe('Base export of v1-built cross-base links (e2e)', () => {
     return { zip: await unzipper.Open.buffer(Buffer.from(await response.arrayBuffer())), notify };
   };
 
+  // The V1 import responds once the structure exists and loads the rows from a queue.
+  const importPackage = async (notify: IAttachmentItem) => {
+    const { eventEmitter } = app.get(EventEmitterService);
+    const [response] = await Promise.all([
+      importBase({ notify: { ...(notify as unknown as INotifyVo) }, spaceId }),
+      eventEmitter.waitFor(BASE_IMPORT_DATA_COMPLETE, 30_000),
+    ]);
+    const importedBaseId = response.data.base.id;
+    importedBaseIds.push(importedBaseId);
+    return importedBaseId;
+  };
+
   it('writes cross-base link, reverse link, and lookup cells as text', async () => {
     const { zip } = await exportBaseZip(sourceBaseId);
     const structure = JSON.parse(
@@ -286,15 +299,9 @@ describe('Base export of v1-built cross-base links (e2e)', () => {
 
   it('imports the package back as single line text with the titles intact', async () => {
     const { notify } = await exportBaseZip(sourceBaseId);
-    const imported = (
-      await importBase({
-        notify: { ...(notify as unknown as INotifyVo) },
-        spaceId,
-      })
-    ).data;
-    importedBaseIds.push(imported.base.id);
+    const importedBaseId = await importPackage(notify);
 
-    const tableList = (await getTableList(imported.base.id)).data;
+    const tableList = (await getTableList(importedBaseId)).data;
     const importedTable = tableList.find(({ name }) => name === 'Orders')!;
     const fields = await getFields(importedTable.id);
     const importedLink = fields.find(({ name }) => name === 'Vendor')!;
@@ -313,15 +320,9 @@ describe('Base export of v1-built cross-base links (e2e)', () => {
 
   it('imports the reverse base as single line text with the orders intact', async () => {
     const { notify } = await exportBaseZip(targetBaseId);
-    const imported = (
-      await importBase({
-        notify: { ...(notify as unknown as INotifyVo) },
-        spaceId,
-      })
-    ).data;
-    importedBaseIds.push(imported.base.id);
+    const importedBaseId = await importPackage(notify);
 
-    const tableList = (await getTableList(imported.base.id)).data;
+    const tableList = (await getTableList(importedBaseId)).data;
     const importedTable = tableList.find(({ name }) => name === 'Vendors')!;
     const fields = await getFields(importedTable.id);
     const importedReverse = fields.find(({ name }) => name === reverseLinkField.name)!;

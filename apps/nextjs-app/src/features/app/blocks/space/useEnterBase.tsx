@@ -1,6 +1,7 @@
 import type { UrlObject } from 'node:url';
 import { useQueryClient } from '@tanstack/react-query';
 import { ChevronsLeft } from '@teable/icons';
+import { BASE_RUNTIME_NEXT, teableNextProjectUrl } from '@teable/openapi';
 import type { IBaseEntryMapVo } from '@teable/openapi';
 import { Skeleton } from '@teable/ui-lib/shadcn';
 import { useRouter } from 'next/router';
@@ -22,6 +23,8 @@ export interface IEnterBaseTarget {
   id: string;
   name?: string | null;
   icon?: string | null;
+  /** `next` for a teable-next project, which opens in its builder. */
+  runtime?: string;
 }
 
 /**
@@ -168,6 +171,11 @@ export const useEnterBase = () => {
       // Ignore re-entry (double clicks, clicks landing on the overlay) so an
       // in-flight navigation is never aborted and restarted
       if (enteringRef.current) return;
+      if (base.runtime === BASE_RUNTIME_NEXT) {
+        // Its builder is teable-next's page on this host, not this app's: no table to mock.
+        window.location.assign(teableNextProjectUrl(base.id));
+        return;
+      }
       const isBareBaseUrl =
         !url ||
         (typeof url === 'string' && url === `/base/${base.id}`) ||

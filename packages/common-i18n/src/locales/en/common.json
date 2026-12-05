@@ -1681,6 +1681,20 @@
               }
             }
           },
+          "appHosting": {
+            "gracePeriod": {
+              "title": "Space {{spaceName}} is out of credits - published apps grace period in effect",
+              "message": "Space {{spaceName}} is out of credits; published apps will pause in {{remainingHours}} hours. Add credits to resume automatically; usage until then will be deducted when you add credits."
+            },
+            "exhausted": {
+              "title": "Space {{spaceName}} is out of credits",
+              "message": "Space {{spaceName}} has run out of credits. Its published apps stay online, and usage during this time will be deducted when you add credits."
+            },
+            "paused": {
+              "title": "Published apps in space {{spaceName}} have been paused",
+              "message": "The credit grace period for space {{spaceName}} has ended, so its published apps are now paused. Add credits to resume them automatically without redeploying."
+            }
+          },
           "customDomain": {
             "expired": {
               "title": "Space {{spaceName}} Business plan expired: custom domain will be disabled",
@@ -2064,6 +2078,7 @@
     "collapsedStatus": {
       "open": "Open AI chat",
       "working": "AI is working",
+      "waitingInput": "Waiting for your reply",
       "completed": "AI task completed",
       "failed": "AI task failed"
     }
