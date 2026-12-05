@@ -105,7 +105,10 @@ export const buildLinkCandidatePlan = async (
     if (rawFilter !== null && rawFilter !== undefined) {
       const conditionResult = FieldCondition.create({ filter: rawFilter });
       if (conditionResult.isOk()) {
-        const specResult = conditionResult.value.toRecordConditionSpec(table);
+        const specResult = conditionResult.value.toApplicableRecordConditionSpec(
+          table,
+          context.actorId.toString()
+        );
         if (specResult.isOk()) {
           linkFilterSpec = specResult.value;
         } else {

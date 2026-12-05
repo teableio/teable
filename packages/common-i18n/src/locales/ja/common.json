@@ -1662,6 +1662,20 @@
               }
             }
           },
+          "appHosting": {
+            "gracePeriod": {
+              "title": "スペース {{spaceName}} のクレジットが尽きました - 公開アプリの猶予期間中",
+              "message": "スペース {{spaceName}} のクレジットが尽きたため、公開アプリは {{remainingHours}} 時間後に一時停止されます。クレジットを追加すると自動で再開し、この期間の利用分も差し引かれます。"
+            },
+            "exhausted": {
+              "title": "スペース {{spaceName}} のクレジットが尽きました",
+              "message": "スペース {{spaceName}} のクレジットが尽きました。公開アプリは引き続き公開され、この期間の利用分はクレジット追加時に自動で差し引かれます。"
+            },
+            "paused": {
+              "title": "スペース {{spaceName}} の公開アプリを一時停止しました",
+              "message": "スペース {{spaceName}} のクレジット猶予期間が終了したため、公開アプリへのアクセスを一時停止しました。クレジットを追加すると再デプロイなしで自動的に再開されます。"
+            }
+          },
           "customDomain": {
             "expired": {
               "title": "スペース {{spaceName}} のビジネスプランが期限切れ：カスタムドメインは間もなく無効になります",
@@ -2050,6 +2064,7 @@
     "collapsedStatus": {
       "open": "AIチャットを開く",
       "working": "AIが処理中です",
+      "waitingInput": "あなたの返信を待っています",
       "completed": "AIタスクが完了しました",
       "failed": "AIタスクに失敗しました"
     }

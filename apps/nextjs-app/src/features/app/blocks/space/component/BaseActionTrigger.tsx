@@ -16,6 +16,7 @@ import {
   UserPlus,
 } from '@teable/icons';
 import {
+  BASE_RUNTIME_NEXT,
   BaseNodeResourceType,
   BillingProductLevel,
   cancelBaseDataDbMoveJob,
@@ -200,6 +201,26 @@ const usePublishedAppCount = (baseId: string, enabled: boolean) => {
   ).length;
 };
 
+/**
+ * The menu a project gets: a teable-next project keeps its tables, code, sharing and access in
+ * teable-next, so only its name, its space and deleting it apply here.
+ */
+const forProject = <T extends IBaseActionTrigger>(props: T): T =>
+  props.base.runtime === BASE_RUNTIME_NEXT
+    ? {
+        ...props,
+        showDuplicate: false,
+        showExport: false,
+        showShare: false,
+        showInvite: false,
+        showAuthorityMatrix: false,
+        showDesign: false,
+        showTrash: false,
+        showTemplate: false,
+        showPublish: false,
+      }
+    : props;
+
 export const BaseActionTrigger: React.FC<React.PropsWithChildren<IBaseActionTrigger>> = (props) => {
   const {
     base,
@@ -220,7 +241,7 @@ export const BaseActionTrigger: React.FC<React.PropsWithChildren<IBaseActionTrig
     onDelete,
     onRename,
     align = 'end',
-  } = props;
+  } = forProject(props);
   const { t } = useTranslation(['common', 'space', 'sdk']);
   const { resolvedTheme } = useTheme();
   const router = useRouter();

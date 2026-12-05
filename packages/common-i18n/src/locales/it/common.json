@@ -1684,6 +1684,20 @@
               }
             }
           },
+          "appHosting": {
+            "gracePeriod": {
+              "title": "Lo spazio {{spaceName}} ha esaurito i crediti - periodo di tolleranza per le app pubblicate attivo",
+              "message": "Lo spazio {{spaceName}} ha esaurito i crediti; le app pubblicate verranno sospese tra {{remainingHours}} ore. Riprenderanno automaticamente quando aggiungerai crediti e l'utilizzo fino ad allora verrà detratto."
+            },
+            "exhausted": {
+              "title": "Lo spazio {{spaceName}} ha esaurito i crediti",
+              "message": "Lo spazio {{spaceName}} ha esaurito i crediti. Le app pubblicate restano online e l'utilizzo durante questo periodo verrà detratto quando aggiungerai crediti."
+            },
+            "paused": {
+              "title": "Le app pubblicate nello spazio {{spaceName}} sono state messe in pausa",
+              "message": "Il periodo di grazia dei crediti per lo spazio {{spaceName}} è terminato, quindi le app pubblicate sono in pausa. Aggiungi crediti per riattivarle automaticamente senza ridistribuire."
+            }
+          },
           "customDomain": {
             "expired": {
               "title": "Piano Business dello spazio {{spaceName}} scaduto: il dominio personalizzato verrà disattivato",
@@ -2078,6 +2092,7 @@
     "collapsedStatus": {
       "open": "Apri chat AI",
       "working": "L’AI è al lavoro",
+      "waitingInput": "In attesa della tua risposta",
       "completed": "Attività AI completata",
       "failed": "Attività AI non riuscita"
     }
