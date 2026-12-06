@@ -384,3 +384,38 @@ describe('BaseActionTrigger export feedback', () => {
     });
   });
 });
+
+describe('BaseActionTrigger for a teable-next project', () => {
+  it('offers only renaming it, moving it and deleting it: its tables and sharing are in teable-next', async () => {
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <BaseActionTrigger
+          base={{ ...base, id: 'bseNextApp', runtime: 'next' }}
+          showRename
+          showDelete
+          showDuplicate
+          showExport
+          showMove
+          showShare
+          showInvite
+          showAuthorityMatrix
+          showDesign
+          showTrash
+          showTemplate
+          showPublish
+        >
+          <button type="button">Project actions</button>
+        </BaseActionTrigger>
+      </QueryClientProvider>
+    );
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Project actions' }), {
+      button: 0,
+      ctrlKey: false,
+    });
+    await screen.findByRole('menuitem', { name: enCommon.actions.rename });
+    const items = screen.getAllByRole('menuitem').map((item) => item.textContent);
+    expect(items).toHaveLength(3);
+    expect(items.slice(0, 2)).toEqual([enCommon.actions.rename, enCommon.actions.move]);
+    expect(screen.queryAllByRole('separator')).toHaveLength(1);
+  });
+});

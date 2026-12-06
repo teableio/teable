@@ -95,7 +95,17 @@ import type { Result } from 'neverthrow';
  * - **selfBackfillFieldIds**: Computed fields whose definition changed and need own recomputation
  * - **valueChangedFieldIds**: Fields whose stored values were changed by SQL (dependents need cascade)
  */
+export type FieldValueChangeCollectorOptions = {
+  /**
+   * True while an undo/redo snapshot replay owns the field's stored error state.
+   * Only a replay may turn a rebuilt field's hasError into a recompute signal.
+   */
+  undoRedoReplay?: boolean;
+};
+
 export class FieldValueChangeCollectorVisitor implements ITableSpecVisitor<void> {
+  constructor(private readonly options: FieldValueChangeCollectorOptions = {}) {}
+
   private readonly selfBackfillFieldIdSet = new Map<string, FieldId>();
   private readonly valueChangedFieldIdSet = new Map<string, FieldId>();
   private readonly deferredBackfillFieldIdSet = new Map<string, FieldId>();
@@ -346,10 +356,12 @@ export class FieldValueChangeCollectorVisitor implements ITableSpecVisitor<void>
 
       const oldField = spec.oldField() as {
         type(): { toString(): string };
+        hasError(): { isError(): boolean };
         conditionalLookupOptions?: () => { equals(other: unknown): boolean };
       };
       const newField = spec.newField() as {
         type(): { toString(): string };
+        hasError(): { isError(): boolean };
         conditionalLookupOptions?: () => { equals(other: unknown): boolean };
       };
       const isConditionalLookupOptionsOnlyUpdate =
@@ -358,7 +370,17 @@ export class FieldValueChangeCollectorVisitor implements ITableSpecVisitor<void>
         typeof oldField.conditionalLookupOptions === 'function' &&
         typeof newField.conditionalLookupOptions === 'function' &&
         oldField.conditionalLookupOptions().equals(newField.conditionalLookupOptions());
-      if (isConditionalLookupOptionsOnlyUpdate) {
+      // Rebuilding a field from its definition also drops a stored hasError. On an
+      // undo/redo replay that drop is the only signal that a failed conditionalLookup
+      // recovered: the replay restored the missing dependency first, so the values
+      // written while it was gone must be recomputed (T8887). Ordinary updates keep
+      // the options-only skip; a lookup whose referenced fields are still missing
+      // must not backfill without its predicate.
+      const replayClearsError =
+        this.options.undoRedoReplay === true &&
+        oldField.hasError().isError() &&
+        !newField.hasError().isError();
+      if (isConditionalLookupOptionsOnlyUpdate && !replayClearsError) {
         return ok(undefined);
       }
 

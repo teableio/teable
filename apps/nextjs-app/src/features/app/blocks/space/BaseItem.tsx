@@ -10,10 +10,10 @@ import {
   Share2,
 } from '@teable/icons';
 import type { IGetBaseVo } from '@teable/openapi';
-import { PinType } from '@teable/openapi';
+import { BASE_RUNTIME_NEXT, PinType } from '@teable/openapi';
 import { useLanDayjs } from '@teable/sdk/hooks';
 import { Avatar, AvatarFallback, AvatarImage, Button, cn, Input } from '@teable/ui-lib/shadcn';
-import { ArrowRight, LayoutTemplate } from 'lucide-react';
+import { AppWindow, ArrowRight, LayoutTemplate } from 'lucide-react';
 import { useTranslation } from 'next-i18next';
 import type { FC } from 'react';
 import { useState, useRef, useEffect } from 'react';
@@ -72,6 +72,8 @@ export const BaseItem: FC<IBaseItemProps> = (props) => {
   const hasMovePermission = !base.restrictedAuthority && hasPermission(base.role, 'space|create');
 
   const stopPropagation = (e: React.MouseEvent) => e.stopPropagation();
+  // A teable-next project is an app, with no tables here to unfold: a click opens its builder.
+  const isApp = base.runtime === BASE_RUNTIME_NEXT;
 
   const startEditing = () => {
     setIsEditing(true);
@@ -106,7 +108,7 @@ export const BaseItem: FC<IBaseItemProps> = (props) => {
         'relative group flex h-12 items-center cursor-pointer hover:bg-accent dark:hover:bg-popover',
         className
       )}
-      onClick={() => onToggleExpand?.()}
+      onClick={() => (isApp ? onEnterBase?.() : onToggleExpand?.())}
     >
       {showDragHandle && (
         <div
@@ -117,21 +119,25 @@ export const BaseItem: FC<IBaseItemProps> = (props) => {
           <DraggableHandle className="size-3.5 text-muted-foreground opacity-0 group-hover:opacity-100" />
         </div>
       )}
-      <Button
-        variant="ghost"
-        size="xs"
-        className="size-4 shrink-0 p-0"
-        onClick={(e) => {
-          stopPropagation(e);
-          onToggleExpand?.();
-        }}
-      >
-        {isExpanded ? (
-          <ChevronDown className="size-4 text-muted-foreground" />
-        ) : (
-          <ChevronRight className="size-4 text-muted-foreground" />
-        )}
-      </Button>
+      {isApp ? (
+        <span className="size-4 shrink-0" />
+      ) : (
+        <Button
+          variant="ghost"
+          size="xs"
+          className="size-4 shrink-0 p-0"
+          onClick={(e) => {
+            stopPropagation(e);
+            onToggleExpand?.();
+          }}
+        >
+          {isExpanded ? (
+            <ChevronDown className="size-4 text-muted-foreground" />
+          ) : (
+            <ChevronRight className="size-4 text-muted-foreground" />
+          )}
+        </Button>
+      )}
       {/* Name Column */}
       <div className="flex h-8 w-full flex-1 items-center gap-2 overflow-hidden px-2">
         <div
@@ -149,6 +155,8 @@ export const BaseItem: FC<IBaseItemProps> = (props) => {
               <Emoji emoji={base.icon} size="1rem" />
             ) : isTemplateProject ? (
               <LayoutTemplate className="size-4" />
+            ) : isApp ? (
+              <AppWindow className="size-4" />
             ) : (
               <LayoutGrid className="size-4" />
             )}

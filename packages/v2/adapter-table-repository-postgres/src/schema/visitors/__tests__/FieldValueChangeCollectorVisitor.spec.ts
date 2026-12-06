@@ -1,4 +1,6 @@
 import {
+  ConditionalLookupField,
+  ConditionalLookupOptions,
   DbFieldName,
   FieldId,
   FieldName,
@@ -162,6 +164,81 @@ describe('FieldValueChangeCollectorVisitor', () => {
       expect(visitor.selfBackfillFields().map((id) => id.toString())).toEqual([fieldIdStr]);
       // Not a type conversion, so no valueChanged
       expect(visitor.valueChangedFields()).toEqual([]);
+    });
+
+    it('skips self-backfill for a conditionalLookup whose options did not change', () => {
+      const conditionalLookupId = mkFieldId('condLookupNoop');
+      const buildConditionalLookup = () =>
+        ConditionalLookupField.create({
+          id: conditionalLookupId,
+          name: mkFieldName('Conditional Lookup'),
+          innerField: createTextField('condInner', 'Inner', 'inner_col')._unsafeUnwrap(),
+          conditionalLookupOptions: ConditionalLookupOptions.create({
+            foreignTableId: `tbl${'c'.repeat(16)}`,
+            lookupFieldId: createValidFieldId('condSource'),
+            condition: {
+              filter: {
+                conjunction: 'and',
+                filterSet: [
+                  { fieldId: createValidFieldId('condFilter'), operator: 'is', value: 'x' },
+                ],
+              },
+            },
+          })._unsafeUnwrap(),
+        })._unsafeUnwrap();
+
+      const spec = TableUpdateFieldTypeSpec.create(
+        buildConditionalLookup(),
+        buildConditionalLookup()
+      );
+      const visitor = new FieldValueChangeCollectorVisitor();
+      spec.accept(visitor);
+
+      expect(visitor.valueChangedFields()).toEqual([]);
+      expect(visitor.selfBackfillFields()).toEqual([]);
+    });
+
+    it('self-backfills a conditionalLookup whose stored error cleared without an options change (T8887)', () => {
+      const conditionalLookupId = mkFieldId('condLookupRecovered');
+      const buildConditionalLookup = () =>
+        ConditionalLookupField.create({
+          id: conditionalLookupId,
+          name: mkFieldName('Conditional Lookup'),
+          innerField: createTextField('condInner2', 'Inner', 'inner_col2')._unsafeUnwrap(),
+          conditionalLookupOptions: ConditionalLookupOptions.create({
+            foreignTableId: `tbl${'d'.repeat(16)}`,
+            lookupFieldId: createValidFieldId('condSource2'),
+            condition: {
+              filter: {
+                conjunction: 'and',
+                filterSet: [
+                  { fieldId: createValidFieldId('condFilter2'), operator: 'is', value: 'x' },
+                ],
+              },
+            },
+          })._unsafeUnwrap(),
+        })._unsafeUnwrap();
+
+      const oldField = buildConditionalLookup();
+      oldField.setHasError(FieldHasError.error());
+      const newField = buildConditionalLookup();
+
+      const spec = TableUpdateFieldTypeSpec.create(oldField, newField);
+      const visitor = new FieldValueChangeCollectorVisitor({ undoRedoReplay: true });
+      spec.accept(visitor);
+
+      // The replay rebuilds the field without hasError; the options compare equal,
+      // so the collected self-backfill is the only recompute signal.
+      expect(visitor.selfBackfillFields().map((id) => id.toString())).toEqual([
+        conditionalLookupId.toString(),
+      ]);
+      expect(visitor.valueChangedFields()).toEqual([]);
+
+      // A normal update keeps the options-only skip: the lookup can still be
+      // broken here, and backfilling it would drop an unresolvable predicate.
+      const ordinaryVisitor = new FieldValueChangeCollectorVisitor();
+      spec.accept(ordinaryVisitor);
+      expect(ordinaryVisitor.selfBackfillFields()).toEqual([]);
     });
 
     it('should detect hasDbStorageTypeChange when cellValueType changes (text -> number)', () => {
