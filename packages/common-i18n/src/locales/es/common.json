@@ -1684,6 +1684,20 @@
               }
             }
           },
+          "appHosting": {
+            "gracePeriod": {
+              "title": "El espacio {{spaceName}} se ha quedado sin créditos - periodo de gracia para aplicaciones publicadas activo",
+              "message": "El espacio {{spaceName}} se quedó sin créditos; las aplicaciones publicadas se pausarán en {{remainingHours}} horas. Se reanudarán automáticamente al añadir créditos y entonces se descontará el uso previo."
+            },
+            "exhausted": {
+              "title": "El espacio {{spaceName}} se ha quedado sin créditos",
+              "message": "El espacio {{spaceName}} se ha quedado sin créditos. Sus aplicaciones publicadas siguen en línea y el uso durante este periodo se descontará al añadir créditos."
+            },
+            "paused": {
+              "title": "Se pausaron las apps publicadas en el espacio {{spaceName}}",
+              "message": "Finalizó el período de gracia de créditos del espacio {{spaceName}}, por lo que sus apps publicadas están pausadas. Agrega créditos para reanudarlas automáticamente sin volver a publicar."
+            }
+          },
           "customDomain": {
             "expired": {
               "title": "El plan Business del espacio {{spaceName}} ha caducado: el dominio personalizado se desactivará",
@@ -1825,6 +1839,18 @@
             "title": "Cambia el modelo de IA en {{baseName}}",
             "message": "Proyecto \"{{baseName}}\": {{fromModel}} se va a retirar y esto no se ha podido cambiar por ti: {{names}}. Cámbialo a {{toModel}} o a otro modelo; si no, fallará cuando el modelo deje de estar disponible."
           }
+        },
+        "teableNext": {
+          "published": {
+            "title": "{{app}} v{{version}} ya está publicada",
+            "message": "{{user}} publicó la versión {{version}} de {{app}}.",
+            "messageWithoutUser": "La versión {{version}} de {{app}} ya está publicada."
+          },
+          "app": {
+            "message": "{{app}}: {{title}}",
+            "messageWithBody": "{{app}}: {{title}}<br>{{body}}"
+          },
+          "open": "Abrir {{app}}"
         }
       }
     }
@@ -2075,9 +2101,12 @@
     "versionPushTooLargeDescription": "Estos cambios superan el límite de tamaño de guardado y no se pudieron guardar como una nueva versión.",
     "versionPushTooLargeAction": "Enviar a la IA",
     "versionPushTooLargePrompt": "No se pudo guardar la versión de la aplicación porque Git push superó el límite de tamaño. Revisa primero si el proyecto contiene artefactos de pruebas, archivos de depuración o adjuntos demasiado grandes. Confirma la causa antes de eliminar contenido innecesario y conserva el código de la aplicación y los recursos necesarios. Los archivos grandes pueden estar ya en el historial de commits aún no enviados, por lo que eliminarlos o añadirlos a .gitignore podría no ser suficiente. Si es necesario limpiar el historial, modifica únicamente los commits que aún no se hayan enviado.\nDetalles del error: {{error}}",
+    "versionHistoryFull": "El historial de versiones está lleno",
+    "versionHistoryFullDescription": "El historial de versiones de esta aplicación se guarda en un repositorio Git que superó su límite de tamaño, por lo que no se pueden guardar ni publicar nuevos cambios. Limpia las versiones antiguas para continuar.",
     "collapsedStatus": {
       "open": "Abrir chat de IA",
       "working": "La IA está trabajando",
+      "waitingInput": "Esperando tu respuesta",
       "completed": "Tarea de IA completada",
       "failed": "La tarea de IA falló"
     }

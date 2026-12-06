@@ -1673,6 +1673,20 @@
               }
             }
           },
+          "appHosting": {
+            "gracePeriod": {
+              "title": "Space {{spaceName}} hat kein Guthaben mehr - Kulanzzeit für veröffentlichte Apps läuft",
+              "message": "Space {{spaceName}} hat kein Guthaben mehr; veröffentlichte Apps werden in {{remainingHours}} Stunden pausiert. Nach dem Aufladen laufen sie automatisch weiter, und die zwischenzeitliche Nutzung wird abgezogen."
+            },
+            "exhausted": {
+              "title": "Space {{spaceName}} hat kein Guthaben mehr",
+              "message": "Space {{spaceName}} hat kein Guthaben mehr. Veröffentlichte Apps bleiben online, und die Nutzung in diesem Zeitraum wird beim nächsten Aufladen von Guthaben abgezogen."
+            },
+            "paused": {
+              "title": "Veröffentlichte Apps im Space {{spaceName}} wurden pausiert",
+              "message": "Die Kulanzzeit für Guthaben im Space {{spaceName}} ist abgelaufen, sodass veröffentlichte Apps pausiert wurden. Laden Sie Guthaben auf, um sie automatisch ohne erneutes Bereitstellen fortzusetzen."
+            }
+          },
           "customDomain": {
             "expired": {
               "title": "Business-Plan für Space {{spaceName}} abgelaufen: benutzerdefinierte Domain wird deaktiviert",
@@ -1814,6 +1828,18 @@
             "title": "Ändern Sie das KI-Modell in {{baseName}}",
             "message": "Projekt \"{{baseName}}\": {{fromModel}} wird abgeschaltet, und Folgendes konnte nicht für Sie geändert werden: {{names}}. Stellen Sie es auf {{toModel}} oder ein anderes Modell um, sonst schlägt es fehl, sobald das Modell nicht mehr verfügbar ist."
           }
+        },
+        "teableNext": {
+          "published": {
+            "title": "{{app}} v{{version}} ist live",
+            "message": "{{user}} hat Version {{version}} von {{app}} veröffentlicht.",
+            "messageWithoutUser": "Version {{version}} von {{app}} ist live."
+          },
+          "app": {
+            "message": "{{app}}: {{title}}",
+            "messageWithBody": "{{app}}: {{title}}<br>{{body}}"
+          },
+          "open": "{{app}} öffnen"
         }
       }
     }
@@ -2061,9 +2087,12 @@
     "versionPushTooLargeDescription": "Diese Änderungen überschreiten die Größenbegrenzung beim Speichern und konnten nicht als neue Version gespeichert werden.",
     "versionPushTooLargeAction": "An KI senden",
     "versionPushTooLargePrompt": "Die App-Version konnte nicht gespeichert werden, da Git push die Größenbegrenzung überschritten hat. Prüfe das Projekt zuerst auf übergroße Testartefakte, Debug-Dateien oder Anhänge. Ermittle die Ursache, bevor du unnötige Inhalte entfernst, und erhalte den Anwendungscode sowie benötigte Ressourcen. Große Dateien können bereits in noch nicht gepushten Commits enthalten sein. Sie zu löschen oder zu .gitignore hinzuzufügen, reicht daher möglicherweise nicht aus. Falls die Historie bereinigt werden muss, ändere nur noch nicht gepushte Commits.\nFehlerdetails: {{error}}",
+    "versionHistoryFull": "Versionsverlauf ist voll",
+    "versionHistoryFullDescription": "Der Versionsverlauf dieser App wird in einem Git-Repository gespeichert, das sein Größenlimit überschritten hat. Neue Änderungen können daher weder gespeichert noch veröffentlicht werden. Bereinige alte Versionen, um fortzufahren.",
     "collapsedStatus": {
       "open": "KI-Chat öffnen",
       "working": "KI arbeitet",
+      "waitingInput": "Wartet auf Ihre Antwort",
       "completed": "KI-Aufgabe abgeschlossen",
       "failed": "KI-Aufgabe fehlgeschlagen"
     }

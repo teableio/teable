@@ -78,7 +78,7 @@ export class AggregationOpenApiController {
   private async getAggregationWithCache<T>(
     cacheKeyPrefix: string,
     tableId: string,
-    query: { filter?: IFilter; viewId?: string } | undefined,
+    query: { filter?: IFilter; viewId?: string; filterLinkCellCandidate?: unknown } | undefined,
     fn: () => Promise<T>
   ) {
     const getCacheKey = async () => {
@@ -104,7 +104,9 @@ export class AggregationOpenApiController {
         viewFilter = view.filter;
       }
       const cacheQuery =
-        filterHasMe(query?.filter) || filterHasMe(viewFilter)
+        filterHasMe(query?.filter) ||
+        filterHasMe(viewFilter) ||
+        Boolean(query?.filterLinkCellCandidate)
           ? { ...query, currentUserId: this.cls.get('user.id') }
           : query;
 
