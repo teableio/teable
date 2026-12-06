@@ -421,7 +421,7 @@ export class RecordOpenApiController {
       viewFilter = view.filter;
     }
     const cacheQuery =
-      filterHasMe(query.filter) || filterHasMe(viewFilter)
+      filterHasMe(query.filter) || filterHasMe(viewFilter) || Boolean(query.filterLinkCellCandidate)
         ? { ...query, currentUserId: this.cls.get('user.id') }
         : query;
 

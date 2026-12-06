@@ -194,15 +194,17 @@ export const AccessSelect = (props: IFormAccess) => {
                           ?.map((base) => (
                             <CommandItem
                               key={base.id}
-                              value={`${base.id}-${getBaseDisplayName(base.name, tCommon)}`}
-                              title={getBaseDisplayName(base.name, tCommon)}
+                              value={`${base.id}-${getBaseDisplayName(base.name, tCommon, base.runtime)}`}
+                              title={getBaseDisplayName(base.name, tCommon, base.runtime)}
                               onSelect={() => {
                                 setBases((prev) => [...prev, base.id]);
                                 setOpen(false);
                                 onChangeInner(undefined, base.id);
                               }}
                             >
-                              <span dir={contentDir}>{getBaseDisplayName(base.name, tCommon)}</span>
+                              <span dir={contentDir}>
+                                {getBaseDisplayName(base.name, tCommon, base.runtime)}
+                              </span>
                             </CommandItem>
                           ))}
                       </CommandGroup>
@@ -234,8 +236,8 @@ export const AccessSelect = (props: IFormAccess) => {
                               <CommandItem
                                 className="gap-1"
                                 key={base.id}
-                                value={`${base.id}-${getBaseDisplayName(base.name, tCommon)}`}
-                                title={getBaseDisplayName(base.name, tCommon)}
+                                value={`${base.id}-${getBaseDisplayName(base.name, tCommon, base.runtime)}`}
+                                title={getBaseDisplayName(base.name, tCommon, base.runtime)}
                                 onSelect={() => {
                                   setBases((prev) => [...prev, base.id]);
                                   setOpen(false);
@@ -248,7 +250,7 @@ export const AccessSelect = (props: IFormAccess) => {
                                   <LayoutGrid className="size-4 shrink-0" />
                                 )}
                                 <div className="truncate">
-                                  {getBaseDisplayName(base.name, tCommon)}
+                                  {getBaseDisplayName(base.name, tCommon, base.runtime)}
                                 </div>
                               </CommandItem>
                             ))}

@@ -30,6 +30,8 @@ describe('getNotificationCategory', () => {
     ['rewardApproved.title', 'reward'],
     ['template.approved.title', 'template'],
     ['userDataExport.accountExported.title', 'dataExport'],
+    ['teableNext.published.message', 'app'],
+    ['teableNext.app.messageWithBody', 'app'],
   ])('tells system notifications apart by key: %s → %s', (key, expected) => {
     expect(
       getNotificationCategory({

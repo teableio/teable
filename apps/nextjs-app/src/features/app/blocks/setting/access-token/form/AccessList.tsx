@@ -110,7 +110,9 @@ export const AccessList = (props: IAccessListProps) => {
                     ) : (
                       <LayoutGrid className="size-4 shrink-0" />
                     )}
-                    <span dir={contentDir}>{getBaseDisplayName(base.name, tCommon)}</span>
+                    <span dir={contentDir}>
+                      {getBaseDisplayName(base.name, tCommon, base.runtime)}
+                    </span>
                   </div>
                   <Button
                     variant={'ghost'}

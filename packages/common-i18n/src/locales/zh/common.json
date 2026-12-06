@@ -644,6 +644,7 @@
   "noDescription": "暂无描述",
   "untitled": "未命名",
   "untitledBase": "未命名项目",
+  "untitledApp": "未命名应用",
   "name": "名称",
   "description": "描述",
   "required": "必填",
@@ -1670,6 +1671,20 @@
               }
             }
           },
+          "appHosting": {
+            "gracePeriod": {
+              "title": "空间 {{spaceName}} 算力已用完 - 已发布应用宽限期生效中",
+              "message": "空间 {{spaceName}} 的算力已用完，已发布应用将在 {{remainingHours}} 小时后暂停访问。补充算力后自动恢复，期间用量将自动扣除。"
+            },
+            "exhausted": {
+              "title": "空间 {{spaceName}} 算力已用完",
+              "message": "空间 {{spaceName}} 的算力已用完。已发布应用仍可正常访问，期间产生的用量将在补充算力后自动扣除。"
+            },
+            "paused": {
+              "title": "空间 {{spaceName}} 的已发布应用已暂停访问",
+              "message": "空间 {{spaceName}} 的算力宽限期已过，已发布应用已暂停访问。补充算力后将自动恢复，无需重新发布。"
+            }
+          },
           "customDomain": {
             "expired": {
               "title": "空间 {{spaceName}} 的商业版已到期，自定义域名即将失效",
@@ -1803,6 +1818,18 @@
             "title": "请更换 {{baseName}} 里的 AI 模型",
             "message": "项目 \"{{baseName}}\" 里的 {{names}} 仍在使用 {{fromModel}}，没法替你改。该模型即将下线，请改为 {{toModel}} 或其他模型，否则下线后会失败。"
           }
+        },
+        "teableNext": {
+          "published": {
+            "title": "{{app}} v{{version}} 已上线",
+            "message": "{{user}} 发布了 {{app}} 的版本 v{{version}}。",
+            "messageWithoutUser": "{{app}} 的版本 v{{version}} 已上线。"
+          },
+          "app": {
+            "message": "{{app}}：{{title}}",
+            "messageWithBody": "{{app}}：{{title}}<br>{{body}}"
+          },
+          "open": "打开 {{app}}"
         }
       }
     }
@@ -2047,9 +2074,12 @@
     "versionPushTooLargeDescription": "本次修改超出保存大小限制，未能保存为新版本",
     "versionPushTooLargeAction": "发送给 AI",
     "versionPushTooLargePrompt": "应用版本因 Git push 超出大小限制而保存失败。请优先排查项目中是否存在过大的 artifact 测试产物、调试文件或附件，确认原因后清理不必要的内容，保留业务代码和必要资源。注意大文件可能已进入未推送的提交历史，仅删除文件或加入 .gitignore 不一定能解决；如需整理历史，仅处理未推送的提交。\n错误信息：{{error}}",
+    "versionHistoryFull": "版本历史已满",
+    "versionHistoryFullDescription": "应用的版本历史保存在 Git 仓库中，仓库已超出容量上限，新的修改无法保存和发布。清理旧版本后即可继续。",
     "collapsedStatus": {
       "open": "打开 AI 对话",
       "working": "AI 正在工作",
+      "waitingInput": "等待你回复",
       "completed": "AI 任务已完成",
       "failed": "AI 任务失败"
     }

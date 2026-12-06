@@ -89,6 +89,20 @@
     "deniedTitle": "İstek reddedildi",
     "deniedDescription": "Bu cihaza erişim izni verilmedi. Bu sayfayı kapatabilirsiniz."
   },
+  "deviceSummary": {
+    "title": "{{name}} hesabınızı kullanabilsin mi?",
+    "capabilities": "Her projedeki izinleriniz dahilinde şunları yapabilecek:",
+    "codeLabel": "Kod",
+    "allow": "İzin ver",
+    "revoke": "Erişimini istediğiniz zaman Ayarlar › Entegrasyonlar bölümünden iptal edebilirsiniz.",
+    "teableNextCli": {
+      "ability1": "Projelerinizi görme ve yeniden adlandırma; uygulamalarını değiştirme, önizleme ve yayımlama",
+      "ability2": "Projelerinizdeki verileri okuma ve değiştirme",
+      "ability3": "Adınızı ve e-posta adresinizi görme",
+      "codeHint": "teable-next login komutunun gösterdiği kodla aynı olmalı.",
+      "warning": "Yalnızca az önce teable-next login çalıştırdıysanız ya da yapay zekâ ajanınızdan bunu istediyseniz izin verin. Bu bağlantıyı size başka biri gönderdiyse bu sayfayı kapatın."
+    }
+  },
   "help": {
     "link": "https://help.teable.ai/en/api-doc/oauth",
     "title": "Daha fazla bilgi"

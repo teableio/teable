@@ -1619,6 +1619,57 @@ describe('ListTableRecordsHandler', () => {
     expect(captured.spec).toBeDefined();
   });
 
+  it('replaces Me in link field custom filter with actorId during candidate query (T6703)', async () => {
+    const table = buildUserFilterTable();
+    const assigneeField = table
+      .getField((field) => field.name().toString() === 'Assignee')
+      ._unsafeUnwrap();
+    const hostTable = buildHostTableReferencing(table, 'manyMany', {
+      filter: {
+        conjunction: 'and',
+        filterSet: [
+          {
+            fieldId: assigneeField.id().toString(),
+            operator: 'is',
+            value: 'Me',
+          },
+        ],
+      } as unknown as LinkFieldConfigValue['filter'],
+    });
+    const tableRepository = new MemoryTableRepository();
+    await tableRepository.insert(createContext(), table);
+    await tableRepository.insert(createContext(), hostTable);
+    const hostLinkField = hostTable
+      .getField((field) => field.name().toString() === 'Incoming Link')
+      ._unsafeUnwrap();
+
+    const captured: { spec?: Parameters<ITableRecordQueryRepository['find']>[2] } = {};
+    const recordQueryRepo: ITableRecordQueryRepository = {
+      find: async (_context, _table, spec) => {
+        captured.spec = spec;
+        return ok({ records: [], total: 0 });
+      },
+      findOne: async () => err(domainError.notFound({ message: 'Not found' })),
+      async *findStream() {},
+    };
+
+    const queryResult = ListTableRecordsQuery.create({
+      tableId: table.id().toString(),
+      fieldKeyType: FieldKeyType.Id,
+      filterLinkCellCandidate: hostLinkField.id().toString(),
+    });
+    const handler = new ListTableRecordsHandler(tableRepository, recordQueryRepo, new NoopLogger());
+    const context = { actorId: ActorId.create('usrCurrent')._unsafeUnwrap() };
+    const result = await handler.handle(context, queryResult._unsafeUnwrap());
+
+    expect(result.isOk()).toBe(true);
+    expect(captured.spec).toBeDefined();
+    const visitor = new RecordingSpecVisitor();
+    captured.spec!.accept(visitor)._unsafeUnwrap();
+    expect(visitor.visited).toContain('userIs');
+    expect(visitor.userValues).toEqual(['usrCurrent']);
+  });
+
   it('applies filterByViewId from link field as effective view when no viewId in query (T3109)', async () => {
     const table = buildTable();
     const statusField = table

@@ -2,7 +2,7 @@
 /* eslint-disable sonarjs/no-duplicate-string */
 import crypto from 'node:crypto';
 import type { INestApplication } from '@nestjs/common';
-import { cliOAuthApp, HttpError, mcpOAuthScopes } from '@teable/core';
+import { cliOAuthApp, HttpError, mcpOAuthScopes, teableNextCliOAuthApp } from '@teable/core';
 import { PrismaService } from '@teable/db-main-prisma';
 import {
   CREATE_BASE,
@@ -1751,6 +1751,36 @@ describe('OpenAPI OAuthController (e2e)', () => {
       const replay = await pollToken(device_code);
       expect(replay.status).toBe(400);
       expect(replay.data).toEqual({ error: 'expired_token' });
+    });
+
+    it('links the teable-next CLI to its code, and no other app', async () => {
+      const cli = await requestDeviceCode({
+        // eslint-disable-next-line @typescript-eslint/naming-convention
+        client_id: cliOAuthApp.clientId,
+      });
+      expect(cli.data.verification_uri_complete).toBeUndefined();
+
+      const next = await requestDeviceCode({
+        // eslint-disable-next-line @typescript-eslint/naming-convention
+        client_id: teableNextCliOAuthApp.clientId,
+      });
+      expect(next.status).toBe(200);
+      expect(next.data.verification_uri_complete).toBe(
+        `${next.data.verification_uri}?code=${next.data.user_code}`
+      );
+
+      // The page the link opens says plainly what the app can do, in place of its scopes.
+      const appInfo = await axios.get(`/oauth/device/${next.data.user_code}`);
+      expect(appInfo.data).toMatchObject({
+        name: teableNextCliOAuthApp.name,
+        scopes: teableNextCliOAuthApp.scopes,
+        summary: 'teableNextCli',
+      });
+
+      await axios.post('/oauth/device/decision', { userCode: next.data.user_code, approve: true });
+      const tokens = await pollToken(next.data.device_code, teableNextCliOAuthApp.clientId);
+      expect(tokens.status).toBe(200);
+      expect(tokens.data.scopes).toEqual(teableNextCliOAuthApp.scopes);
     });
 
     it('answers authorization_pending, then slow_down to a hasty poll', async () => {

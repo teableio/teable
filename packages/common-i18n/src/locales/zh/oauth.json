@@ -89,6 +89,20 @@
     "deniedTitle": "已拒绝",
     "deniedDescription": "该设备未获得访问权限，可以关闭本页面。"
   },
+  "deviceSummary": {
+    "title": "允许 {{name}} 使用你的账号？",
+    "capabilities": "它将能按你在各项目中的权限：",
+    "codeLabel": "授权码",
+    "allow": "允许",
+    "revoke": "你可以随时在“设置 › 集成”中撤销它的访问权限。",
+    "teableNextCli": {
+      "ability1": "查看和重命名你的项目，修改、预览和发布其中的应用",
+      "ability2": "读取和修改你项目中的数据",
+      "ability3": "查看你的名字和邮箱地址",
+      "codeHint": "应与 teable-next login 显示的授权码一致。",
+      "warning": "只有在你刚运行了 teable-next login，或让你的 AI 助手运行了它时，才点允许。如果这个链接是别人发给你的，请关闭本页。"
+    }
+  },
   "help": {
     "link": "https://help.teable.ai/zh/api-doc/oauth",
     "title": "了解更多"

@@ -7,6 +7,7 @@ import type {
   IFieldVo,
   IFormColumn,
   IFormColumnMeta,
+  IFormView,
   ILinkFieldOptions,
   IPluginViewOptions,
   IViewRo,
@@ -3736,6 +3737,25 @@ describe('OpenAPI ViewController (e2e)', () => {
       expect(legacyOptionsSpy).not.toHaveBeenCalled();
       expect(legacyOpsSpy).not.toHaveBeenCalled();
       expectNoLegacyViewEvent(eventSpy);
+    });
+
+    it('normalizes Form view coverUrl and logoUrl to full storage URLs', async () => {
+      const created = await createViewApi(table.id, {
+        name: 'Form URL Normalization',
+        type: ViewType.Form,
+      });
+      const viewId = created.data.id;
+      const relativeUrl = '/form/test';
+
+      await updateViewOptions(table.id, viewId, {
+        options: { coverUrl: relativeUrl, logoUrl: relativeUrl },
+      });
+
+      const options = (await getView(table.id, viewId)).options as IFormView['options'];
+      expect(options.coverUrl?.startsWith('http://')).toBe(true);
+      expect(options.coverUrl?.endsWith(relativeUrl)).toBe(true);
+      expect(options.logoUrl?.startsWith('http://')).toBe(true);
+      expect(options.logoUrl?.endsWith(relativeUrl)).toBe(true);
     });
 
     it('updates complete Plugin options and enforces the subtype contract', async () => {

@@ -8,7 +8,8 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
-import { getRandomString, HttpErrorCode, nullsToUndefined } from '@teable/core';
+import type { IDeviceSummary } from '@teable/core';
+import { deviceSummaryOf, getRandomString, HttpErrorCode, nullsToUndefined } from '@teable/core';
 import { PrismaService } from '@teable/db-main-prisma';
 import { difference } from 'lodash';
 import { CacheService } from '../../cache/cache.service';
@@ -36,6 +37,8 @@ export interface IDeviceCodeVo {
   deviceCode: string;
   userCode: string;
   verificationUri: string;
+  /** The page with the code in it (RFC 8628 §3.3.1), for an app with a device summary. */
+  verificationUriComplete?: string;
   expiresIn: number;
   interval: number;
 }
@@ -46,6 +49,8 @@ export interface IDeviceAppVo {
   homepage: string;
   logo?: string;
   scopes: string[];
+  /** A plain account of what the app may do, shown in place of its scopes. */
+  summary?: IDeviceSummary;
 }
 
 /**
@@ -218,14 +223,19 @@ export class OAuthDeviceService {
     // the code outlive the `expires_in` handed to the client.
     await this.cacheService.setDetail(`oauth:device:${deviceCode}`, state, expiresIn);
 
-    // No `verification_uri_complete` (RFC 8628 optional): a link that carries
-    // the code is the shape device-code phishing wants, and having to transcribe
-    // a code from your own terminal is what makes this flow safe. Nothing here
-    // needs it — a QR code would, and can add it back.
+    // `verification_uri_complete` (RFC 8628 §3.3.1) only for a first-party app
+    // with a device summary: a link that carries the code is the shape device-code
+    // phishing wants, so every other app's code is typed in by hand. The summary
+    // is what makes one click safe enough: the page says in plain words what the
+    // app will be able to do, and shows the code to compare with the terminal.
+    const verificationUri = `${params.origin}${DEVICE_VERIFICATION_PATH}`;
     return {
       deviceCode,
       userCode,
-      verificationUri: `${params.origin}${DEVICE_VERIFICATION_PATH}`,
+      verificationUri,
+      ...(deviceSummaryOf(params.clientId) && {
+        verificationUriComplete: `${verificationUri}?code=${userCode}`,
+      }),
       expiresIn,
       interval: this.oauth2Config.deviceCodeInterval,
     };
@@ -288,6 +298,7 @@ export class OAuthDeviceService {
       homepage: app.homepage,
       logo: app.logo,
       scopes: entry.state.scopes,
+      summary: deviceSummaryOf(entry.state.clientId),
     };
   }
 

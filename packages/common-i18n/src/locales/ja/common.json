@@ -644,6 +644,7 @@
   "noDescription": "説明なし",
   "untitled": "無題",
   "untitledBase": "無題のプロジェクト",
+  "untitledApp": "無題のアプリ",
   "name": "名称",
   "description": "説明",
   "required": "必須",
@@ -1662,6 +1663,20 @@
               }
             }
           },
+          "appHosting": {
+            "gracePeriod": {
+              "title": "スペース {{spaceName}} のクレジットが尽きました - 公開アプリの猶予期間中",
+              "message": "スペース {{spaceName}} のクレジットが尽きたため、公開アプリは {{remainingHours}} 時間後に一時停止されます。クレジットを追加すると自動で再開し、この期間の利用分も差し引かれます。"
+            },
+            "exhausted": {
+              "title": "スペース {{spaceName}} のクレジットが尽きました",
+              "message": "スペース {{spaceName}} のクレジットが尽きました。公開アプリは引き続き公開され、この期間の利用分はクレジット追加時に自動で差し引かれます。"
+            },
+            "paused": {
+              "title": "スペース {{spaceName}} の公開アプリを一時停止しました",
+              "message": "スペース {{spaceName}} のクレジット猶予期間が終了したため、公開アプリへのアクセスを一時停止しました。クレジットを追加すると再デプロイなしで自動的に再開されます。"
+            }
+          },
           "customDomain": {
             "expired": {
               "title": "スペース {{spaceName}} のビジネスプランが期限切れ：カスタムドメインは間もなく無効になります",
@@ -1803,6 +1818,18 @@
             "title": "{{baseName}} の AI モデルを変更してください",
             "message": "プロジェクト \"{{baseName}}\"：{{fromModel}} はまもなく提供を終了しますが、次の項目は自動で変更できませんでした：{{names}}。{{toModel}} または別のモデルに変更してください。変更しないと、提供終了後に失敗します。"
           }
+        },
+        "teableNext": {
+          "published": {
+            "title": "{{app}} v{{version}} を公開しました",
+            "message": "{{user}} が {{app}} のバージョン {{version}} を公開しました。",
+            "messageWithoutUser": "{{app}} のバージョン {{version}} が公開されました。"
+          },
+          "app": {
+            "message": "{{app}}：{{title}}",
+            "messageWithBody": "{{app}}：{{title}}<br>{{body}}"
+          },
+          "open": "{{app}} を開く"
         }
       }
     }
@@ -2047,9 +2074,12 @@
     "versionPushTooLargeDescription": "今回の変更は保存サイズの上限を超えているため、新しいバージョンとして保存できませんでした。",
     "versionPushTooLargeAction": "AI に送信",
     "versionPushTooLargePrompt": "Git push がサイズ上限を超えたため、アプリのバージョンを保存できませんでした。まず、プロジェクト内に大きすぎるテスト生成物、デバッグファイル、添付ファイルがないか調べてください。原因を確認してから不要な内容を削除し、アプリのコードと必要なリソースは保持してください。大きなファイルが未プッシュのコミット履歴に含まれている場合、ファイルを削除したり .gitignore に追加したりするだけでは解決しないことがあります。履歴の整理が必要な場合は、未プッシュのコミットのみを変更してください。\nエラー詳細：{{error}}",
+    "versionHistoryFull": "バージョン履歴がいっぱいです",
+    "versionHistoryFullDescription": "このアプリのバージョン履歴は Git リポジトリに保存されています。リポジトリが容量の上限を超えたため、新しい変更を保存・公開できません。古いバージョンを整理すると続けられます。",
     "collapsedStatus": {
       "open": "AIチャットを開く",
       "working": "AIが処理中です",
+      "waitingInput": "あなたの返信を待っています",
       "completed": "AIタスクが完了しました",
       "failed": "AIタスクに失敗しました"
     }

@@ -6,6 +6,7 @@ import { useSession } from '@teable/sdk/hooks';
 import { Spin } from '@teable/ui-lib/base';
 import { Button, Card, Input } from '@teable/ui-lib/shadcn';
 import { toast } from '@teable/ui-lib/shadcn/ui/sonner';
+import { useRouter } from 'next/router';
 import { useTranslation } from 'next-i18next';
 import { useState } from 'react';
 import { TeableLogo } from '@/components/TeableLogo';
@@ -14,6 +15,7 @@ import { UserAvatar } from '@/features/app/components/user/UserAvatar';
 import { usePreviewUrl } from '@/features/app/hooks/usePreviewUrl';
 import { isSafeWebUrl } from '@/features/app/utils/is-safe-web-url';
 import { oauthAppConfig } from '@/features/i18n/oauth-app.config';
+import { DeviceSummaryCard } from './DeviceSummaryCard';
 
 /**
  * The server distinguishes already-decided (400), an app whose owner turned
@@ -41,17 +43,23 @@ function formatUserCode(value: string): string {
 /**
  * Approval page of the device authorization grant: a CLI that cannot receive a
  * browser redirect shows a user code, and the person types it here to hand that
- * CLI their permissions.
+ * CLI their permissions. A first-party app with a plain summary (the teable-next
+ * CLI) prints a link with the code in it (`?code=`), which opens its one-screen
+ * card; a code in the link of any other app is ignored, and typed in instead.
  */
 export const OAuthDevicePage = () => {
   const { user } = useSession();
   const { t } = useTranslation(oauthAppConfig.i18nNamespaces);
   const getPreviewUrl = usePreviewUrl();
+  const { query } = useRouter();
+  const linked = typeof query.code === 'string' ? formatUserCode(query.code) : '';
 
   const [input, setInput] = useState('');
   // Only set once the user commits a code — typing must not fire a lookup per
   // keystroke, and a wrong code has to report itself rather than silently retry.
-  const [userCode, setUserCode] = useState('');
+  const [userCode, setUserCode] = useState(linked);
+  // The code came in the link, not from the person's hands.
+  const [fromLink, setFromLink] = useState(linked !== '');
   // Part of the query key so resubmitting the *same* code retries the lookup:
   // with `retry: false` an errored query would otherwise sit on its stale
   // error and the button would appear to do nothing.
@@ -120,7 +128,20 @@ export const OAuthDevicePage = () => {
     );
   }
 
-  if (!userCode || error) {
+  if (app?.summary && !error) {
+    return (
+      <DeviceSummaryCard
+        app={app}
+        summary={app.summary}
+        userCode={userCode}
+        user={user}
+        isPending={isPending}
+        onDecide={decide}
+      />
+    );
+  }
+
+  if (!userCode || error || (fromLink && app)) {
     return shell(
       <>
         <h2 className="text-center text-xl font-semibold">{t('oauth:device.title')}</h2>
@@ -130,6 +151,7 @@ export const OAuthDevicePage = () => {
           onSubmit={(event) => {
             event.preventDefault();
             setUserCode(input);
+            setFromLink(false);
             setAttempt((n) => n + 1);
           }}
         >

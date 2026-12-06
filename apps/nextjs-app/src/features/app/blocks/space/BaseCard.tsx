@@ -10,7 +10,7 @@ import { useContentDir } from '@teable/sdk/hooks';
 import { Button, Card, CardContent, cn, Input } from '@teable/ui-lib/shadcn';
 import { useTranslation } from 'next-i18next';
 import { useState, type FC, useRef } from 'react';
-import { getBaseDisplayName } from '@/features/app/utils/base-name';
+import { getBaseDisplayName, getUntitledBaseName } from '@/features/app/utils/base-name';
 import { spaceConfig } from '@/features/i18n/space.config';
 import { Emoji } from '../../components/emoji/Emoji';
 import { EmojiPicker } from '../../components/emoji/EmojiPicker';
@@ -145,7 +145,7 @@ export const BaseCard: FC<IBaseCard> = (props) => {
                   className="flex-1"
                   size="sm"
                   value={baseName}
-                  placeholder={t('common:untitledBase')}
+                  placeholder={getUntitledBaseName(t, base.runtime)}
                   onChange={(e) => setBaseName(e.target.value)}
                   onBlur={toggleRenameBase}
                   onClick={clickStopPropagation}
@@ -158,9 +158,9 @@ export const BaseCard: FC<IBaseCard> = (props) => {
                   <h3
                     dir={contentDir}
                     className="line-clamp-2 text-sm"
-                    title={getBaseDisplayName(base.name, t)}
+                    title={getBaseDisplayName(base.name, t, base.runtime)}
                   >
-                    {getBaseDisplayName(base.name, t)}
+                    {getBaseDisplayName(base.name, t, base.runtime)}
                   </h3>
                   {base.isShared && <Share2 className="size-3.5 shrink-0 text-muted-foreground" />}
                 </div>

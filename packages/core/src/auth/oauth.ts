@@ -120,6 +120,55 @@ export const cliOAuthApp = {
   allowDeviceFlow: true,
 };
 
+/**
+ * First-party OAuth application for the teable-next CLI (`@teable/next-cli`), which starts,
+ * checks out, previews and publishes Teable apps (projects that run in teable-next) from a
+ * terminal or a person's agent. Seeded like the Teable CLI's.
+ *
+ * It signs in with the device flow only: `teable-next login` prints a link and a code, and the
+ * person allows it in the browser where they are signed in. It asks for what its commands use:
+ * the projects (an app's code and versions are its project's), their data (an app's methods,
+ * through teable-next), and who the person is.
+ */
+export const teableNextCliOAuthApp = {
+  clientId: 'cltl3cl6ucr2i8o0qu3',
+  name: 'teable-next CLI',
+  homepage: 'https://www.npmjs.com/package/@teable/next-cli',
+  description:
+    'Official CLI for Teable apps — start, check out, preview and publish them from your terminal or your agent.',
+  logo: 'logo/email-logo',
+  redirectUris: [] as string[],
+  scopes: [
+    'base|read',
+    'base|update',
+    'record|read',
+    'record|update',
+    'user|email_read',
+  ] satisfies Action[],
+  allowDeviceFlow: true,
+  /**
+   * The approval page takes this app's code from the link the CLI prints and asks for one
+   * click, saying in plain words what the app can do (`oauth:deviceSummary.teableNextCli`)
+   * instead of listing scopes. Only a first-party app whose few scopes fit in a sentence has
+   * one: anyone can start a flow under a client id, and a link that carries the code is the
+   * shape device-code phishing takes, so the page must make the stakes plain.
+   */
+  deviceSummary: 'teableNextCli' as const,
+};
+
+/** The OAuth apps every deployment seeds on startup (the backend's OAuthAppInitService). */
+export const firstPartyOAuthApps = [cliOAuthApp, teableNextCliOAuthApp];
+
+/** A plain account of what a first-party app may do, by its key under `oauth:deviceSummary`. */
+export type IDeviceSummary = typeof teableNextCliOAuthApp.deviceSummary;
+
+/**
+ * The plain account the device approval page shows for `clientId`, which also lets the page
+ * take the code from a link (`verification_uri_complete`); undefined for every other app.
+ */
+export const deviceSummaryOf = (clientId: string): IDeviceSummary | undefined =>
+  clientId === teableNextCliOAuthApp.clientId ? teableNextCliOAuthApp.deviceSummary : undefined;
+
 // Account-level scopes a self-registered (anonymous) client must never hold:
 // stored third-party credentials and the user's email are not Teable data.
 const NOT_FOR_MCP_ACTIONS: readonly UserAction[] = ['user|integrations', 'user|email_read'];

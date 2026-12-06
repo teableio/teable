@@ -46,6 +46,8 @@ const SYSTEM_CATEGORY_BY_KEY: [string, INotificationCategory][] = [
   ['billing', 'billing'],
   ['reward', 'reward'],
   ['template', 'template'],
+  // A teable-next app's own, and its versions going live
+  ['teableNext', 'app'],
 ];
 
 export const getNotificationI18nKey = (messageI18n: string | null | undefined) => {

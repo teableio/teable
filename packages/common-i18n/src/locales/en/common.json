@@ -645,6 +645,7 @@
   "noDescription": "No description",
   "untitled": "Untitled",
   "untitledBase": "Untitled project",
+  "untitledApp": "Untitled app",
   "name": "Name",
   "description": "Description",
   "required": "Required",
@@ -1681,6 +1682,20 @@
               }
             }
           },
+          "appHosting": {
+            "gracePeriod": {
+              "title": "Space {{spaceName}} is out of credits - published apps grace period in effect",
+              "message": "Space {{spaceName}} is out of credits; published apps will pause in {{remainingHours}} hours. Add credits to resume automatically; usage until then will be deducted when you add credits."
+            },
+            "exhausted": {
+              "title": "Space {{spaceName}} is out of credits",
+              "message": "Space {{spaceName}} has run out of credits. Its published apps stay online, and usage during this time will be deducted when you add credits."
+            },
+            "paused": {
+              "title": "Published apps in space {{spaceName}} have been paused",
+              "message": "The credit grace period for space {{spaceName}} has ended, so its published apps are now paused. Add credits to resume them automatically without redeploying."
+            }
+          },
           "customDomain": {
             "expired": {
               "title": "Space {{spaceName}} Business plan expired: custom domain will be disabled",
@@ -1814,6 +1829,18 @@
             "title": "Change the AI model in {{baseName}}",
             "message": "Project \"{{baseName}}\": {{fromModel}} is being retired, and these could not be changed for you: {{names}}. Change them to {{toModel}} or another model, or they will fail once the model is gone."
           }
+        },
+        "teableNext": {
+          "published": {
+            "title": "{{app}} v{{version}} is live",
+            "message": "{{user}} published version {{version}} of {{app}}.",
+            "messageWithoutUser": "Version {{version}} of {{app}} is live."
+          },
+          "app": {
+            "message": "{{app}}: {{title}}",
+            "messageWithBody": "{{app}}: {{title}}<br>{{body}}"
+          },
+          "open": "Open {{app}}"
         }
       }
     }
@@ -2061,9 +2088,12 @@
     "versionPushTooLargeDescription": "These changes exceed the save size limit and could not be saved as a new version.",
     "versionPushTooLargeAction": "Send to AI",
     "versionPushTooLargePrompt": "The app version could not be saved because Git push exceeded the size limit. First check the project for oversized artifact test outputs, debug files, or attachments. Confirm the cause before removing unnecessary content, and preserve app code and required resources. Large files may already be in unpushed commit history, so deleting them or adding them to .gitignore may not be enough. If history needs to be cleaned up, only modify unpushed commits.\nError details: {{error}}",
+    "versionHistoryFull": "Version history is full",
+    "versionHistoryFullDescription": "This app's version history is stored in a Git repository, which has exceeded its size limit, so new changes can't be saved or published. Clean up old versions to continue.",
     "collapsedStatus": {
       "open": "Open AI chat",
       "working": "AI is working",
+      "waitingInput": "Waiting for your reply",
       "completed": "AI task completed",
       "failed": "AI task failed"
     }

@@ -24,12 +24,14 @@ import {
   TableByIdSpec,
   domainError,
   isDomainError,
+  isUndoRedoReplay,
   listTablesInTransactionScope,
   resolveLatestTableInTransactionScope,
   scheduleTableUpdateDeferredTask,
   v2CoreTokens,
   SelectOption,
   RecordsBatchUpdated,
+  ConditionalLookupField,
 } from '@teable/v2-core';
 import { inject, injectable } from '@teable/v2-di';
 import {
@@ -1014,7 +1016,12 @@ export class PostgresTableSchemaRepository implements ITableSchemaRepository {
         }
       }
 
-      const valueChanges = yield* repository.collectFieldValueChanges(mutateSpec);
+      const valueChanges = yield* repository.collectFieldValueChanges(context, mutateSpec);
+      const selfBackfillFieldIds = await repository.filterReplayConditionalLookupBackfills(
+        context,
+        table,
+        valueChanges.selfBackfillFieldIds
+      );
 
       const backfillVisitor = new TableAddFieldCollectorVisitor();
       yield* mutateSpec.accept(backfillVisitor);
@@ -1041,12 +1048,12 @@ export class PostgresTableSchemaRepository implements ITableSchemaRepository {
       // replace fields via duplicate() which drops the dbFieldName.
       yield* ensureDbFieldNames(table.getFields());
       if (
-        valueChanges.selfBackfillFieldIds.length > 0 ||
+        selfBackfillFieldIds.length > 0 ||
         valueChanges.valueChangedFieldIds.length > 0
       ) {
         yield* await repository.cascadeService.cascade(context, {
           table,
-          selfBackfillFieldIds: valueChanges.selfBackfillFieldIds,
+          selfBackfillFieldIds,
           valueChangedFieldIds: valueChanges.valueChangedFieldIds,
           deferredBackfillFieldIds: valueChanges.deferredBackfillFieldIds,
           preserveStoredFieldIds: valueChanges.preserveStoredFieldIds,
@@ -1094,9 +1101,12 @@ export class PostgresTableSchemaRepository implements ITableSchemaRepository {
   }
 
   private collectFieldValueChanges(
+    context: IExecutionContext,
     mutateSpec: ISpecification<Table, ITableSpecVisitor>
   ): Result<FieldValueChangeSet, DomainError> {
-    const valueChangeVisitor = new FieldValueChangeCollectorVisitor();
+    const valueChangeVisitor = new FieldValueChangeCollectorVisitor({
+      undoRedoReplay: isUndoRedoReplay(context),
+    });
     const acceptResult = mutateSpec.accept(valueChangeVisitor);
     if (acceptResult.isErr()) return err(acceptResult.error);
 
@@ -1108,6 +1118,61 @@ export class PostgresTableSchemaRepository implements ITableSchemaRepository {
       removedFieldIds: valueChangeVisitor.removedFields(),
       hasDbStorageTypeChange: valueChangeVisitor.hasDbStorageTypeChange(),
     });
+  }
+
+  /**
+   * A replay rebuild can clear a conditional lookup's stored error while a field
+   * its condition reads is still missing. Backfilling such a lookup makes the
+   * computed SQL drop the unresolved predicate and persist unfiltered values, so
+   * keep it out of this replay until the dependency is restored (T8887).
+   */
+  private async filterReplayConditionalLookupBackfills(
+    context: IExecutionContext,
+    hostTable: Table,
+    fieldIds: ReadonlyArray<FieldId>
+  ): Promise<ReadonlyArray<FieldId>> {
+    if (!isUndoRedoReplay(context) || fieldIds.length === 0) {
+      return fieldIds;
+    }
+
+    const scopedTables = listTablesInTransactionScope(context);
+    const kept: FieldId[] = [];
+    for (const fieldId of fieldIds) {
+      const field = hostTable.getFields().find((candidate) => candidate.id().equals(fieldId));
+      if (!(field instanceof ConditionalLookupField)) {
+        kept.push(fieldId);
+        continue;
+      }
+
+      const foreignTable = await this.loadConditionalLookupForeignTable(
+        context,
+        field.foreignTableId(),
+        scopedTables
+      );
+      // Unverifiable metadata (for example a cross-base foreign table) keeps the
+      // existing replay behavior instead of blocking a valid recovery.
+      if (!foreignTable || field.hasResolvableReferences(hostTable, foreignTable)) {
+        kept.push(fieldId);
+      }
+    }
+    return kept;
+  }
+
+  private async loadConditionalLookupForeignTable(
+    context: IExecutionContext,
+    foreignTableId: TableId,
+    scopedTables: ReadonlyArray<Table>
+  ): Promise<Table | undefined> {
+    const scopedTable = scopedTables.find((table) => table.id().equals(foreignTableId));
+    if (scopedTable) {
+      return scopedTable;
+    }
+    const result = await this.tableRepository.findOne(
+      context,
+      TableByIdSpec.create(foreignTableId),
+      { state: 'activeWithPending' }
+    );
+    return result.isOk() ? result.value : undefined;
   }
 
   @TraceSpan()

@@ -56,7 +56,11 @@ export const QueryBuilder = () => {
   const [activeTab, setActiveTab] = useState<string>('api-builder');
 
   const baseCandidates = useMemo(
-    () => baseListReq?.map((base) => ({ id: base.id, name: getBaseDisplayName(base.name, t) })),
+    () =>
+      baseListReq?.map((base) => ({
+        id: base.id,
+        name: getBaseDisplayName(base.name, t, base.runtime),
+      })),
     [baseListReq, t]
   );
 

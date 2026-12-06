@@ -1025,3 +1025,103 @@ describe('ConditionalLookupField.onDependencyUpdated', () => {
     expect(field.isMultipleCellValue()._unsafeUnwrap().isMultiple()).toBe(false);
   });
 });
+
+describe('ConditionalLookupField.hasResolvableReferences', () => {
+  const buildTable = (seed: string, fields: ReadonlyArray<{ id: FieldId; name: string }>) => {
+    const builder = Table.builder()
+      .withId(createTableId(seed))
+      .withBaseId(createBaseId(seed))
+      .withName(TableName.create(`Table ${seed}`)._unsafeUnwrap());
+    fields.forEach((field, index) => {
+      const fieldBuilder = builder
+        .field()
+        .singleLineText()
+        .withId(field.id)
+        .withName(FieldName.create(field.name)._unsafeUnwrap());
+      if (index === 0) {
+        fieldBuilder.primary().done();
+      } else {
+        fieldBuilder.done();
+      }
+    });
+    builder.view().defaultGrid().done();
+    return builder.build()._unsafeUnwrap();
+  };
+
+  const buildLookup = (
+    foreignTableId: string,
+    lookupFieldId: FieldId,
+    filterFieldId: FieldId,
+    filterValue: unknown = 'included',
+    isSymbol = false
+  ) =>
+    ConditionalLookupField.create({
+      id: createFieldId('q'),
+      name: FieldName.create('Conditional Lookup')._unsafeUnwrap(),
+      innerField: SingleLineTextField.create({
+        id: createFieldId('p'),
+        name: FieldName.create('Inner')._unsafeUnwrap(),
+      })._unsafeUnwrap(),
+      conditionalLookupOptions: ConditionalLookupOptions.create({
+        foreignTableId,
+        lookupFieldId: lookupFieldId.toString(),
+        condition: {
+          filter: {
+            conjunction: 'and',
+            filterSet: [
+              {
+                fieldId: filterFieldId.toString(),
+                operator: 'is',
+                value: filterValue,
+                ...(isSymbol ? { isSymbol: true } : {}),
+              },
+            ],
+          },
+        },
+      })._unsafeUnwrap(),
+    })._unsafeUnwrap();
+
+  const hostLabelFieldId = createFieldId('a');
+  const hostExtraFieldId = createFieldId('f');
+  const host = buildTable('r', [
+    { id: hostLabelFieldId, name: 'Host Label' },
+    { id: hostExtraFieldId, name: 'Host Extra' },
+  ]);
+  const tagFieldId = createFieldId('b');
+  const amountFieldId = createFieldId('c');
+  const foreign = buildTable('s', [
+    { id: tagFieldId, name: 'Tag' },
+    { id: amountFieldId, name: 'Amount' },
+  ]);
+
+  it('accepts a lookup whose target, predicate and host references all exist', () => {
+    const lookup = buildLookup(foreign.id().toString(), amountFieldId, tagFieldId);
+    expect(lookup.hasResolvableReferences(host, foreign)).toBe(true);
+  });
+
+  it('accepts a host field used as a predicate value', () => {
+    const lookup = buildLookup(
+      foreign.id().toString(),
+      amountFieldId,
+      tagFieldId,
+      hostLabelFieldId.toString(),
+      true
+    );
+    expect(lookup.hasResolvableReferences(host, foreign)).toBe(true);
+  });
+
+  it('rejects a predicate whose left-hand field only exists on the host table', () => {
+    const lookup = buildLookup(foreign.id().toString(), amountFieldId, hostExtraFieldId);
+    expect(lookup.hasResolvableReferences(host, foreign)).toBe(false);
+  });
+
+  it('rejects a lookup whose predicate field is gone', () => {
+    const lookup = buildLookup(foreign.id().toString(), amountFieldId, createFieldId('d'));
+    expect(lookup.hasResolvableReferences(host, foreign)).toBe(false);
+  });
+
+  it('rejects a lookup whose target field is gone', () => {
+    const lookup = buildLookup(foreign.id().toString(), createFieldId('e'), tagFieldId);
+    expect(lookup.hasResolvableReferences(host, foreign)).toBe(false);
+  });
+});
