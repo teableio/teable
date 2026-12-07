@@ -391,6 +391,24 @@ export const domainError = {
   },
 
   /**
+   * Copy an error with extra details merged in. Code, tags, localization, stack
+   * and cause are preserved.
+   */
+  withDetails: (error: DomainError, details: Readonly<Record<string, unknown>>): DomainError =>
+    createError(
+      {
+        code: error.code,
+        message: error.message,
+        tags: error.tags,
+        details: { ...error.details, ...details },
+        localization: error.localization,
+        stack: error.stack,
+        cause: error.cause,
+      },
+      domainError.withDetails
+    ),
+
+  /**
    * Convert a DomainError into a real Error for throw/Sentry boundaries.
    * Domain code still returns Result; only adapters should call this.
    */

@@ -2,12 +2,15 @@ import { err, ok } from 'neverthrow';
 import type { Result } from 'neverthrow';
 import { describe, expect, it } from 'vitest';
 
+import { RecordBulkDeleteService } from '../application/services/RecordBulkDeleteService';
 import type { RecordWritePluginRunner } from '../application/services/RecordWritePluginRunner';
 import { TableQueryService } from '../application/services/TableQueryService';
+import type { UndoRedoStackService } from '../application/services/UndoRedoStackService';
 import { BaseId } from '../domain/base/BaseId';
 import { ActorId } from '../domain/shared/ActorId';
 import { domainError, type DomainError } from '../domain/shared/DomainError';
 import type { IDomainEvent } from '../domain/shared/DomainEvent';
+import { AndSpec } from '../domain/shared/specification/AndSpec';
 import type { ISpecification } from '../domain/shared/specification/ISpecification';
 import { RecordsDeleted } from '../domain/table/events/RecordsDeleted';
 import { FieldId } from '../domain/table/fields/FieldId';
@@ -44,6 +47,7 @@ import type {
   RecordStoredSnapshot,
 } from '../ports/TableRecordRepository';
 import type { ITableRepository } from '../ports/TableRepository';
+import { NoopTableSchemaCoordination } from '../ports/TableSchemaCoordination';
 import type { IUnitOfWork, UnitOfWorkOperation } from '../ports/UnitOfWork';
 import { DeleteRecordsCommand } from './DeleteRecordsCommand';
 import { DeleteRecordsHandler } from './DeleteRecordsHandler';
@@ -305,15 +309,26 @@ const createDeleteHandler = (
   recordRepository: ITableRecordRepository,
   queryRepository: ITableRecordQueryRepository,
   eventBus: IEventBus = new FakeEventBus()
-) =>
-  new DeleteRecordsHandler(
+) => {
+  const domainWriteTransaction = new EventBusDomainWriteTransaction(new FakeUnitOfWork(), eventBus);
+  return new DeleteRecordsHandler(
     tableQueryService,
     recordWritePluginRunner,
     recordRepository,
     queryRepository,
     noopUndoRedoService,
-    new EventBusDomainWriteTransaction(new FakeUnitOfWork(), eventBus)
+    domainWriteTransaction,
+    new RecordBulkDeleteService(
+      recordWritePluginRunner,
+      recordRepository,
+      queryRepository,
+      noopUndoRedoService,
+      domainWriteTransaction,
+      new NoopTableSchemaCoordination(),
+      tableQueryService
+    )
   );
+};
 
 describe('DeleteRecordsHandler', () => {
   it('deletes records and publishes event with record snapshots', async () => {
@@ -639,5 +654,116 @@ describe('DeleteRecordsHandler', () => {
     expect(recordRepository.lastSpec).toBeUndefined();
     expect(recordRepository.deletedRecords).toHaveLength(0);
     expect(eventBus.published).toHaveLength(0);
+  });
+});
+
+describe('DeleteRecordsHandler batched conditional delete', () => {
+  const records = ['a', 'b', 'c'].map((letter) => ({
+    id: `rec${letter.repeat(16)}`,
+    fields: {},
+    version: 1,
+    createdByActorType: 'user' as const,
+    createdByActorId: `usr${letter.repeat(16)}`,
+    lastModifiedByActorType: null,
+    lastModifiedByActorId: null,
+  }));
+
+  const setup = (yieldResults: Array<Result<boolean, DomainError>>) => {
+    const { table, tableId, textFieldId } = buildTable();
+    const tableRepository = new FakeTableRepository();
+    tableRepository.tables.push(table);
+    const changedTable = buildTable().table;
+    const queryRepository = new FakeTableRecordQueryRepository();
+    queryRepository.records = records;
+    const recordRepository = new FakeTableRecordRepository();
+    // Each batch deletes the ids it targets: the left side of `ids AND recheck`.
+    const deleteTables: Table[] = [];
+    recordRepository.deleteMany = async (_context, deleteTable, spec) => {
+      deleteTables.push(deleteTable);
+      const idsSpec = spec instanceof AndSpec ? spec.leftSpec() : spec;
+      const ids = idsSpec instanceof RecordByIdsSpec ? idsSpec.recordIds() : [];
+      return ok({
+        deletedRecords: records
+          .filter((record) => ids.some((id) => id.toString() === record.id))
+          .map((record) => ({
+            recordId: record.id,
+            fields: record.fields,
+            createdByActorType: record.createdByActorType,
+            createdByActorId: record.createdByActorId,
+          })),
+      });
+    };
+    const undoEntries: Array<ReadonlyArray<Record<string, unknown>>> = [];
+    const undoRedoService = {
+      appendRecordDelete: async (
+        _context: unknown,
+        params: { deletedRecords: ReadonlyArray<Record<string, unknown>> }
+      ) => {
+        undoEntries.push(params.deletedRecords);
+        return ok(undefined);
+      },
+    } as unknown as UndoRedoStackService;
+    const coordination = new NoopTableSchemaCoordination();
+    coordination.yieldToPendingSchemaChanges = async () => {
+      const result = yieldResults.shift() ?? ok(false);
+      if (result.isOk() && result.value) tableRepository.tables = [changedTable];
+      return result;
+    };
+    const tableQueryService = new TableQueryService(tableRepository);
+    const runner = createRecordWritePluginRunner();
+    const domainWriteTransaction = new EventBusDomainWriteTransaction(
+      new FakeUnitOfWork(),
+      new FakeEventBus()
+    );
+    const handler = new DeleteRecordsHandler(
+      tableQueryService,
+      runner,
+      recordRepository,
+      queryRepository,
+      undoRedoService,
+      domainWriteTransaction,
+      new RecordBulkDeleteService(
+        runner,
+        recordRepository,
+        queryRepository,
+        undoRedoService,
+        domainWriteTransaction,
+        coordination,
+        tableQueryService,
+        { batchSize: 1 }
+      )
+    );
+    const command = DeleteRecordsCommand.create({
+      tableId: tableId.toString(),
+      filter: { fieldId: textFieldId.toString(), operator: 'isNotEmpty', value: null },
+    })._unsafeUnwrap();
+    return { handler, command, changedTable, deleteTables, undoEntries };
+  };
+
+  it('reloads the table after a schema change ran between batches', async () => {
+    const { handler, command, changedTable, deleteTables, undoEntries } = setup([ok(true)]);
+
+    const result = await handler.handle(createContext(), command);
+
+    expect(result._unsafeUnwrap().deletedRecordIds).toEqual(records.map((record) => record.id));
+    expect(deleteTables.map((used) => used === changedTable)).toEqual([false, true, true]);
+    // Undo keeps who created each record, as a delete in one transaction does.
+    expect(undoEntries.flat().map((entry) => entry.createdByActorId)).toEqual(
+      records.map((record) => record.createdByActorId)
+    );
+  });
+
+  it('stops at a failed yield and reports the rows already deleted', async () => {
+    const { handler, command, deleteTables } = setup([
+      ok(false),
+      err(domainError.conflict({ code: 'schema_coordination.busy', message: 'busy' })),
+    ]);
+
+    const result = await handler.handle(createContext(), command);
+
+    const error = result._unsafeUnwrapErr();
+    expect(error.code).toBe('schema_coordination.busy');
+    expect(error.details).toMatchObject({ deletedCount: 2 });
+    expect(deleteTables).toHaveLength(2);
   });
 });

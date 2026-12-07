@@ -79,6 +79,7 @@ import {
 } from '../record/open-api/record-open-api-v2.service';
 import { TqlPipe } from '../record/open-api/tql.pipe';
 import { ShareViewScopeService } from '../record/share-view-scope.service';
+import { SearchAdmissionService } from '../search-admission/search-admission.service';
 import { buildRawCopyContent } from './raw-copy-content';
 
 type IPasteByIdMutationSnapshot = {
@@ -93,7 +94,8 @@ export class SelectionController {
     private readonly recordOpenApiV2Service: RecordOpenApiV2Service,
     private readonly fieldOpenApiV2Service: FieldOpenApiV2Service,
     private readonly cls: ClsService<IClsStore>,
-    protected readonly shareViewScopeService: ShareViewScopeService
+    protected readonly shareViewScopeService: ShareViewScopeService,
+    protected readonly searchAdmissionService: SearchAdmissionService
   ) {}
 
   protected applySelectionStreamResponseHeaders(response?: Response) {
@@ -327,6 +329,12 @@ export class SelectionController {
     @Param('tableId') tableId: string,
     @Query(new ZodValidationPipe(rangesToIdQuerySchema), TqlPipe) query: IRangesToIdQuery
   ): Promise<IRangesToIdVo> {
+    if (query.search?.[0]) {
+      await this.searchAdmissionService.assertSearchAllowed(tableId, {
+        route: 'grid',
+        executor: 'v2',
+      });
+    }
     return this.getIdsFromRangesWithV2(tableId, query);
   }
 
@@ -337,6 +345,12 @@ export class SelectionController {
     @Param('tableId') tableId: string,
     @Query(new ZodValidationPipe(rangesQuerySchema), TqlPipe) query: IRangesRo
   ): Promise<ICopyVo> {
+    if (query.search?.[0]) {
+      await this.searchAdmissionService.assertSearchAllowed(tableId, {
+        route: 'grid',
+        executor: 'v2',
+      });
+    }
     return this.copyWithV2(tableId, query);
   }
 
@@ -347,6 +361,12 @@ export class SelectionController {
     @Param('tableId') tableId: string,
     @Body(new ZodValidationPipe(copyByIdRoSchema), TqlPipe) copyRo: ICopyByIdRo
   ): Promise<ICopyVo> {
+    if (copyRo.search?.[0] && copyRo.selection.recordIds == null) {
+      await this.searchAdmissionService.assertSearchAllowed(tableId, {
+        route: 'grid',
+        executor: 'v2',
+      });
+    }
     return this.copyByIdWithV2(tableId, copyRo);
   }
 

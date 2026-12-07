@@ -27,6 +27,7 @@ import { TeableJwtModule } from '../features/auth/jwt/teable-jwt.module';
 import { PermissionModule } from '../features/auth/permission.module';
 import { DataLoaderModule } from '../features/data-loader/data-loader.module';
 import { ModelModule } from '../features/model/model.module';
+import { SearchAdmissionService } from '../features/search-admission/search-admission.service';
 import { DataDbHealthService } from '../features/space/data-db-health.service';
 import { DataDbMigrationService } from '../features/space/data-db-migration.service';
 import { SpaceDataDbMigrationGuardService } from '../features/space/space-data-db-migration-guard.service';
@@ -118,6 +119,7 @@ const globalModules = {
     DataDbMigrationService,
     DataDbHealthService,
     SpaceDataDbMigrationGuardService,
+    SearchAdmissionService,
     DatabaseRouter,
     RequestInfoMiddleware,
     SessionCsrfMiddleware,
@@ -143,6 +145,7 @@ const globalModules = {
     DataDbMigrationService,
     DataDbHealthService,
     SpaceDataDbMigrationGuardService,
+    SearchAdmissionService,
     DatabaseRouter,
     InteractiveQueryCancellationInterceptor,
     KnexModule,

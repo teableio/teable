@@ -1,7 +1,8 @@
 import { setTimeout } from 'node:timers/promises';
 import type { INestApplication } from '@nestjs/common';
-import { FieldType, IdPrefix } from '@teable/core';
-import { axios } from '@teable/openapi';
+import { Colors, FieldType, IdPrefix } from '@teable/core';
+import type { ISelectFieldOptions } from '@teable/core';
+import { axios, pasteById } from '@teable/openapi';
 import type { ITableFullVo } from '@teable/openapi';
 import type { Connection, Doc } from 'sharedb/lib/client';
 import type { ConnectionReceiveRequest } from 'sharedb/lib/sharedb';
@@ -29,7 +30,7 @@ const unsubscribe = (doc: Doc<Record<string, unknown>>) => {
 const json0InstructionKeys = ['oi', 'od', 'li', 'ld', 'lm', 'na', 't', 'si', 'sd'];
 
 /** Subset of a ShareDB wire message: a recovery op carries what the client applies next. */
-type ShareDbWireOpMessage = { a?: unknown; c?: unknown; d?: unknown; op?: unknown[] };
+type ShareDbWireOpMessage = { a?: unknown; c?: unknown; d?: unknown; v?: unknown; op?: unknown[] };
 
 const isJson0Component = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null;
@@ -195,6 +196,74 @@ describe('Table socket gap recovery (e2e)', () => {
     } finally {
       connection?.close();
       if (table) await permanentDeleteTable(baseId, table.id);
+    }
+  });
+
+  it('pushes the new select option to a subscribed field after paste overflow T8852', async () => {
+    const table = await createTable(baseId, {
+      name: 'Paste overflow',
+      fields: [
+        { name: 'Title', type: FieldType.SingleLineText },
+        {
+          name: 'Status',
+          type: FieldType.SingleSelect,
+          options: {
+            choices: [
+              { name: 'todo', color: Colors.Orange },
+              { name: 'done', color: Colors.Green },
+            ],
+          },
+        },
+      ],
+      records: [{ fields: { Title: 'Row 1' } }, { fields: { Title: 'Row 2' } }],
+    });
+
+    const [title, status] = table.fields;
+    const collection = `${IdPrefix.Field}_${table.id}`;
+    const connection = shareDbService.connect(undefined, {
+      url: `ws://localhost:${process.env.PORT}/socket`,
+      headers: { cookie },
+    });
+    try {
+      const doc: Doc<Record<string, unknown>> = connection.get(collection, status.id);
+      await subscribe(doc);
+      const previousVersion = doc.version ?? 0;
+      expect(previousVersion).toBeGreaterThan(0);
+      const optionOpVersions: unknown[] = [];
+      connection.on('receive', ({ data }: ConnectionReceiveRequest) => {
+        const message: ShareDbWireOpMessage | undefined = data;
+        if (
+          message?.a === 'op' &&
+          message.c === collection &&
+          message.d === status.id &&
+          message.op?.some(
+            (op) => isJson0Component(op) && Array.isArray(op.p) && op.p[0] === 'options'
+          )
+        ) {
+          optionOpVersions.push(message.v);
+        }
+      });
+
+      const response = await pasteById(table.id, {
+        viewId: table.views[0].id,
+        selection: { recordIds: [table.records[1].id], fieldIds: [title.id, status.id] },
+        content: [
+          ['Row 2 updated', 'done'],
+          ['Row 3 overflow', 'brandNewOpt'],
+        ],
+      });
+      expect(response.headers['x-teable-v2']).toBe('true');
+      expect(response.data.createdRecordIds).toHaveLength(1);
+      await waitForDoc(() => doc.version === previousVersion + 1);
+      expect((doc.data?.options as ISelectFieldOptions).choices.map(({ name }) => name)).toEqual([
+        'todo',
+        'done',
+        'brandNewOpt',
+      ]);
+      expect(optionOpVersions).toEqual([previousVersion]);
+    } finally {
+      connection.close();
+      await permanentDeleteTable(baseId, table.id);
     }
   });
 });

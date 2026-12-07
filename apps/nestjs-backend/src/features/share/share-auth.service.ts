@@ -22,6 +22,11 @@ export interface IShareViewInfo {
   tableId: string;
   view?: IViewVo;
   linkOptions?: Pick<ILinkFieldOptions, 'filterByViewId' | 'visibleFieldIds' | 'filter'>;
+  /**
+   * For a link-field share, the link field that links into `tableId`: the shared field,
+   * or the link a shared lookup field looks up.
+   */
+  linkFieldId?: string;
   shareMeta?: IShareViewMeta;
 }
 
@@ -163,6 +168,7 @@ export class ShareAuthService {
         shareId: linkFieldId,
         tableId: target.tableId,
         linkOptions: target.linkOptions,
+        linkFieldId: target.linkFieldId,
         shareMeta: {
           allowCopy: true,
           includeRecords: true,
@@ -209,13 +215,14 @@ export class ShareAuthService {
       false
     );
 
-    const { tableId, linkOptions } = await this.resolveLinkShareTarget(field);
-    await this.assertBaseShareReaches(baseShareId, tableId);
+    const target = await this.resolveLinkShareTarget(field);
+    await this.assertBaseShareReaches(baseShareId, target.tableId);
 
     return {
       shareId: linkFieldId,
-      tableId,
-      linkOptions,
+      tableId: target.tableId,
+      linkOptions: target.linkOptions,
+      linkFieldId: target.linkFieldId,
       shareMeta: {
         allowCopy: true,
         includeRecords: true,
@@ -290,6 +297,7 @@ export class ShareAuthService {
     visited = new Set<string>()
   ): Promise<{
     tableId: string;
+    linkFieldId: string;
     linkOptions: Pick<ILinkFieldOptions, 'filterByViewId' | 'visibleFieldIds' | 'filter'>;
   }> {
     if (visited.has(field.id)) {
@@ -305,15 +313,8 @@ export class ShareAuthService {
     }
     visited.add(field.id);
 
-    const options = field.options as ILinkFieldOptions | undefined;
-    if (options?.foreignTableId) {
-      const { filterByViewId, visibleFieldIds, filter } = options;
-      return {
-        tableId: options.foreignTableId,
-        linkOptions: { filterByViewId, visibleFieldIds, filter },
-      };
-    }
-
+    // A lookup (or conditional lookup) of a link copies the link's options, foreignTableId
+    // included; unwrap it first so the share follows the link it looks up.
     const lookupFieldId = field.lookupOptions?.lookupFieldId;
     if (field.isLookup && lookupFieldId) {
       const innerRaw = await this.prismaService.field.findFirst({
@@ -343,6 +344,16 @@ export class ShareAuthService {
         );
       }
       return this.resolveLinkShareTarget(inner, visited);
+    }
+
+    const options = field.options as ILinkFieldOptions | undefined;
+    if (options?.foreignTableId) {
+      const { filterByViewId, visibleFieldIds, filter } = options;
+      return {
+        tableId: options.foreignTableId,
+        linkFieldId: field.id,
+        linkOptions: { filterByViewId, visibleFieldIds, filter },
+      };
     }
 
     throw new CustomHttpException(

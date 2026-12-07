@@ -4,6 +4,7 @@ import { Lifecycle } from '@teable/v2-di';
 import { AttachmentValueDecoratorService } from '../application/services/AttachmentValueDecoratorService';
 import { AttachmentValueResolverService } from '../application/services/AttachmentValueResolverService';
 import { BulkRecordPreparationService } from '../application/services/BulkRecordPreparationService';
+import { defaultConditionalRecordWriteConfig } from '../application/services/ConditionalRecordWriteConfig';
 import { DeleteByRangeApplicationService } from '../application/services/DeleteByRangeApplicationService';
 import { DuplicateRecordsApplicationService } from '../application/services/DuplicateRecordsApplicationService';
 import { DuplicateTablePreparationService } from '../application/services/DuplicateTablePreparationService';
@@ -22,6 +23,7 @@ import { LinkTitleResolverService } from '../application/services/LinkTitleResol
 import { PasteLinkAutoResolveService } from '../application/services/PasteLinkAutoResolveService';
 import { PastePreparationService } from '../application/services/PastePreparationService';
 import { RecordBatchCreationService } from '../application/services/RecordBatchCreationService';
+import { RecordBulkDeleteService } from '../application/services/RecordBulkDeleteService';
 import { RecordBulkUpdateService } from '../application/services/RecordBulkUpdateService';
 import { NullRecordChangedValueDecoratorService } from '../application/services/RecordChangedValueDecoratorService';
 import { RecordCreationService } from '../application/services/RecordCreationService';
@@ -618,6 +620,12 @@ export const registerV2CoreServices = (
     });
   }
 
+  if (!container.isRegistered(v2CoreTokens.recordBulkDeleteService)) {
+    container.register(v2CoreTokens.recordBulkDeleteService, RecordBulkDeleteService, {
+      lifecycle,
+    });
+  }
+
   if (!container.isRegistered(v2CoreTokens.updateRecordApplicationService)) {
     container.register(
       v2CoreTokens.updateRecordApplicationService,
@@ -732,6 +740,14 @@ export const registerV2CoreServices = (
   // layer that writes the record_trash rows opts in (see IUndoRedoReplayConfig).
   if (!container.isRegistered(v2CoreTokens.undoRedoReplayConfig)) {
     container.registerInstance(v2CoreTokens.undoRedoReplayConfig, defaultUndoRedoReplayConfig);
+  }
+
+  // Conditional record write batches: the composition root may supply its own.
+  if (!container.isRegistered(v2CoreTokens.conditionalRecordWriteConfig)) {
+    container.registerInstance(
+      v2CoreTokens.conditionalRecordWriteConfig,
+      defaultConditionalRecordWriteConfig
+    );
   }
 
   // UndoRedoStackService - per-window undo/redo stack append/replay

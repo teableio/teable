@@ -11,7 +11,10 @@ interface IShareAwareQueryParams<TData> {
   enabled: boolean;
   common: IShareAwareBranch<TData>;
   share: IShareAwareBranch<TData>;
-  options?: Pick<UseQueryOptions<TData, Error, TData, QueryKey>, 'retry' | 'placeholderData'>;
+  options?: Pick<
+    UseQueryOptions<TData, Error, TData, QueryKey>,
+    'retry' | 'placeholderData' | 'staleTime'
+  >;
 }
 
 /**
@@ -26,10 +29,10 @@ export const useShareAwareQuery = <TData>({
   common,
   share,
   options,
-}: IShareAwareQueryParams<TData>): { data: TData | undefined; activeQueryKey: QueryKey } => {
+}: IShareAwareQueryParams<TData>) => {
   const isShare = Boolean(shareId);
 
-  const { data: commonData } = useQuery({
+  const commonResult = useQuery({
     queryKey: common.queryKey,
     queryFn: common.queryFn,
     enabled: !isShare && enabled,
@@ -38,7 +41,7 @@ export const useShareAwareQuery = <TData>({
     ...options,
   });
 
-  const { data: shareData } = useQuery({
+  const shareResult = useQuery({
     queryKey: share.queryKey,
     queryFn: share.queryFn,
     enabled: isShare && enabled,
@@ -47,8 +50,10 @@ export const useShareAwareQuery = <TData>({
     ...options,
   });
 
+  const { data, error } = isShare ? shareResult : commonResult;
   return {
-    data: isShare ? shareData : commonData,
+    data,
+    error,
     activeQueryKey: isShare ? share.queryKey : common.queryKey,
   };
 };

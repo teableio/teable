@@ -67,7 +67,10 @@ export const TABLE_ROUTE_EDITIONS: Record<string, 'EE'> = {
   'DELETE /api/table/:tableId/archive/reset': 'EE',
   'PUT /api/base/:baseId/table/:tableId/search-acceleration': 'EE',
   'GET /api/base/:baseId/table/:tableId/search-acceleration-status': 'EE',
+  'GET /api/base/:baseId/table/:tableId/search-acceleration/quota-preview': 'EE',
+  'GET /api/base/:baseId/table/:tableId/search-admission': 'EE',
   'GET /api/share/:shareId/search-acceleration-status': 'EE',
+  'GET /api/share/:shareId/search-admission': 'EE',
   'GET /api/table/:tableId/archive/items': 'EE',
   'POST /api/table/:tableId/archive/export-stream': 'EE',
   'POST /api/table/:tableId/record/archive': 'EE',
@@ -156,8 +159,8 @@ export const TABLE_ROUTE_LEDGER = {
   'POST /api/base/:baseId/sign-attachment-urls': 'host',
   'POST /api/base/:baseId/sql-query': 'host',
   'POST /api/base/create-from-template': 'v2-only',
-  'POST /api/base/duplicate': 'v2',
-  'POST /api/base/duplicate-stream': 'v2',
+  'POST /api/base/duplicate': 'v2-only',
+  'POST /api/base/duplicate-stream': 'v2-only',
   'POST /api/base/import': 'v2',
   'POST /api/base/import-preview': 'host',
   'POST /api/base/import-stream': 'v2',
@@ -183,10 +186,10 @@ export const TABLE_ROUTE_LEDGER = {
   'PATCH /api/base/:baseId/node/folder/:folderId': 'host',
   'POST /api/base/:baseId/node/folder': 'host',
   // BaseShareOpenController
-  // Shared-base access and copy; copy dispatches to v2 or the legacy duplicator.
+  // Shared-base access and copy; copy routes through v2 only.
   'GET /api/share/:shareId/base': 'host',
   'POST /api/share/:shareId/base/auth': 'host',
-  'POST /api/share/:shareId/base/copy': 'v2',
+  'POST /api/share/:shareId/base/copy': 'v2-only',
   // CommentController
   // Comments are host state.
   'DELETE /api/comment/:tableId/:recordId/:commentId': 'host',
@@ -332,6 +335,7 @@ export const TABLE_ROUTE_LEDGER = {
   'POST /api/table/:tableId/selection/delete-by-id': 'v2-only',
   // ShareSearchAccelerationStatusController
   'GET /api/share/:shareId/search-acceleration-status': 'host',
+  'GET /api/share/:shareId/search-admission': 'host',
   // ShareController
   // Shared-view routes; view access/auth can select v2, sockets are ShareDB host transport.
   'GET /api/share/:shareId/socket/field/doc-ids': 'v2',
@@ -374,6 +378,8 @@ export const TABLE_ROUTE_LEDGER = {
   'GET /api/base/:baseId/table/:tableId/index/query-policy': 'host',
   'GET /api/base/:baseId/table/:tableId/permission': 'host',
   'GET /api/base/:baseId/table/:tableId/search-acceleration-status': 'host',
+  'GET /api/base/:baseId/table/:tableId/search-acceleration/quota-preview': 'host',
+  'GET /api/base/:baseId/table/:tableId/search-admission': 'host',
   'GET /api/base/:baseId/table/:tableId/search-vector-status': 'host',
   'GET /api/base/:baseId/table/socket/doc-ids': 'v2-only',
   'GET /api/base/:baseId/table/socket/snapshot-bulk': 'v2-only',

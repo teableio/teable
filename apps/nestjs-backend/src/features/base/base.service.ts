@@ -11,6 +11,7 @@ import {
 import type { Prisma } from '@teable/db-main-prisma';
 import { PrismaService, ProvisionState } from '@teable/db-main-prisma';
 import {
+  BASE_RUNTIME_NEXT,
   CollaboratorType,
   CreateRecordAction,
   ResourceType,
@@ -22,7 +23,6 @@ import {
   toBaseRuntime,
 } from '@teable/openapi';
 import type {
-  BASE_RUNTIME_NEXT,
   IBaseErdVo,
   ICreateBaseFromTemplateVo,
   ICreateBaseRo,
@@ -82,7 +82,6 @@ import {
 import { auditBaseCreated } from './base-create-audit';
 import { BaseDataDbMoveService } from './base-data-db-move.service';
 import { BaseDuplicateV2Service } from './base-duplicate-v2.service';
-import { BaseDuplicateService } from './base-duplicate.service';
 import { BaseErdService } from './base-erd.service';
 import type { BaseImportProgressCallback } from './base-import-contract';
 import {
@@ -131,7 +130,6 @@ export class BaseService {
     private readonly dataDbClientManager: DataDbClientManager,
     private readonly cls: ClsService<IClsStore>,
     private readonly collaboratorService: CollaboratorService,
-    private readonly baseDuplicateService: BaseDuplicateService,
     private readonly baseDuplicateV2Service: BaseDuplicateV2Service,
     private readonly permissionService: PermissionService,
     private readonly tableLifecycleCleanupService: TableLifecycleCleanupService,
@@ -688,47 +686,7 @@ export class BaseService {
     duplicateBaseRo: IDuplicateBaseRo
   ): Promise<IV2Decision> {
     await this.assertDuplicateBaseAdmission(duplicateBaseRo);
-    return this.canaryService.shouldUseV2WithReason(duplicateBaseRo.spaceId, 'duplicateBase');
-  }
-
-  /**
-   * `auditBaseCreate`: the caller has no controller BASE_CREATE event to record the new base (the
-   * duplicate-stream route answers over SSE), so its `base.create` row is written here, inside the
-   * `base.duplicate` operation. The plain duplicate route leaves it unset: its event writes the row.
-   */
-  @Audit({
-    rootAction: CreateRecordAction.BaseDuplicate,
-    resourceId: (ro: IDuplicateBaseRo) => ro.fromBaseId,
-    params: (ro: IDuplicateBaseRo) => ro as unknown as Record<string, unknown>,
-  })
-  async duplicateBase(
-    duplicateBaseRo: IDuplicateBaseRo,
-    options: { auditBaseCreate?: boolean } = {}
-  ) {
-    const { fromBaseId, spaceId } = duplicateBaseRo;
-    await this.assertDuplicateBaseAdmission(duplicateBaseRo);
-
-    this.logger.log(`base-duplicate-service: Start to duplicating base: ${fromBaseId}`);
-
-    const base = await this.prismaService.$tx(
-      async () => {
-        const result = await this.baseDuplicateService.duplicateBase(duplicateBaseRo);
-        return result.base;
-      },
-      { timeout: this.thresholdConfig.bigTransactionTimeout }
-    );
-    // Terminal signal: transaction committed, operation scope closed. Per-row audit emits
-    // inside duplicateBase are fire-and-forget; subscribers needing all audit rows
-    // in DB should briefly poll after this event.
-    if (options.auditBaseCreate) {
-      await auditBaseCreated(this.audit, base);
-    }
-    this.eventEmitterService.emit(Events.BASE_DUPLICATE_COMPLETE, {
-      baseId: base.id,
-      fromBaseId,
-    });
-    await this.markBaseVisited(base.id, spaceId);
-    return base;
+    return { useV2: true, reason: 'native_only' };
   }
 
   @Audit({
@@ -743,8 +701,8 @@ export class BaseService {
     this.logger.log(`base-duplicate-service-v2: Start to duplicating base: ${fromBaseId}`);
 
     const result = await this.baseDuplicateV2Service.duplicateBase(duplicateBaseRo);
-    // Terminal signal mirroring v1 duplicateBase(): subscribers (and e2e tests) poll
-    // on this event so they wake up only after the duplicate is fully committed.
+    // Terminal signal: subscribers (and e2e tests) poll on this event so they wake
+    // up only after the duplicate is fully committed.
     this.eventEmitterService.emit(Events.BASE_DUPLICATE_COMPLETE, {
       baseId: result.base.id,
       fromBaseId,
@@ -788,6 +746,10 @@ export class BaseService {
       onProgress
     );
     await auditBaseCreated(this.audit, result.base);
+    this.eventEmitterService.emit(Events.BASE_DUPLICATE_COMPLETE, {
+      baseId: result.base.id,
+      fromBaseId,
+    });
     await this.markBaseVisited(result.base.id, spaceId);
     return result;
   }
@@ -1252,10 +1214,14 @@ export class BaseService {
     await this.checkBaseCreatePermission(targetSpaceId);
     const source = await this.prismaService.base.findUnique({
       where: { id: baseId },
-      select: { name: true, spaceId: true },
+      select: { name: true, spaceId: true, runtime: true },
     });
 
-    const dataDbCheck = await this.baseDataDbMoveService?.resolveDataDbCheck(baseId, targetSpaceId);
+    // A teable-next project keeps its data in Cloudflare DO SQLite, not in a Postgres data DB.
+    const dataDbCheck =
+      source?.runtime === BASE_RUNTIME_NEXT
+        ? undefined
+        : await this.baseDataDbMoveService?.resolveDataDbCheck(baseId, targetSpaceId);
     if (dataDbCheck?.requiresPhysicalMove) {
       if (!this.baseDataDbMoveService) {
         throw new CustomHttpException(
@@ -1372,6 +1338,13 @@ export class BaseService {
   }
 
   async checkMoveBase(baseId: string, targetSpaceId: string): Promise<IMoveBaseCheckVo> {
+    const source = await this.prismaService.base.findUnique({
+      where: { id: baseId },
+      select: { runtime: true },
+    });
+    if (source?.runtime === BASE_RUNTIME_NEXT) {
+      return { affectedFields: [] };
+    }
     const [affectedFields, dataDb] = await Promise.all([
       this.previewMoveBaseCrossSpace(baseId, targetSpaceId),
       this.baseDataDbMoveService?.resolveDataDbCheck(baseId, targetSpaceId),

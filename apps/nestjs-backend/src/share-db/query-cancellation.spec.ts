@@ -1,3 +1,4 @@
+import { SEARCH_REQUIRES_ACCELERATION } from '@teable/openapi';
 import ShareDB from 'sharedb';
 import type { Connection } from 'sharedb/lib/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -262,6 +263,75 @@ describe('ShareDB query cancellation lifecycle (installed client/backend/MemoryD
     expect(db.pending).toEqual([]);
     expect(streams()).toBe(0);
     vi.useRealTimers();
+  });
+
+  it('sends live search refusal only to the ready query that was denied', async () => {
+    const { db, connection: first, connect, doc, messages, clientErrors, streams } = await setup();
+    const second = await connect();
+    const denied = first.createSubscribeQuery(collection, {}, {});
+    const deniedError = vi.fn();
+    denied.on('error', deniedError);
+    const deniedInitial = await db.take('initial');
+    deniedInitial.finish();
+    const allowed = second.createSubscribeQuery(collection, {}, {});
+    const allowedError = vi.fn();
+    allowed.on('error', allowedError);
+    (await db.take('initial')).finish();
+    await vi.waitFor(() => expect(denied.ready && allowed.ready).toBe(true));
+    expect(denied.id).toBe(allowed.id);
+
+    db.delayPoll = true;
+    await new Promise<void>((resolve, reject) => {
+      doc.submitOp([{ p: ['value'], na: 1 }], {}, (error) => (error ? reject(error) : resolve()));
+    });
+    const reads = [await db.take('poll'), await db.take('poll')];
+    const deniedSignal = getQueryCancellationSignal(deniedInitial.options);
+    const refused = reads.find(
+      (read) => getQueryCancellationSignal(read.options) === deniedSignal
+    )!;
+    const successful = reads.find((read) => read !== refused)!;
+    const error = { code: SEARCH_REQUIRES_ACCELERATION, message: 'Search requires acceleration' };
+    refused.finish(Object.assign(new Error('Internal error text'), { code: error.code }));
+    successful.finish();
+
+    await vi.waitFor(() =>
+      expect(deniedError).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(error))
+    );
+    expect(allowedError).not.toHaveBeenCalled();
+    expect(clientErrors).toEqual([]);
+    expect(messages.filter(({ message }) => message.a === 'q' && message.error)).toEqual([
+      { agent: first.agent, message: { a: 'q', id: queryId(denied), error } },
+    ]);
+    expect(deniedSignal?.aborted).toBe(true);
+    expect(first.agent.subscribedQueries[queryId(denied)]).toBeUndefined();
+    expect(second.agent.subscribedQueries[queryId(allowed)]).toBeDefined();
+    await vi.waitFor(() => expect(allowed.results[0].data).toEqual({ value: 2 }));
+    expect(streams()).toBe(1);
+  });
+
+  it('drops a live search refusal after its query unsubscribes', async () => {
+    const { db, connection, doc, messages, clientErrors, streams } = await setup();
+    const query = connection.createSubscribeQuery(collection, {}, {});
+    const onError = vi.fn();
+    query.on('error', onError);
+    (await db.take('initial')).finish();
+    await vi.waitFor(() => expect(query.ready).toBe(true));
+
+    db.delayPoll = true;
+    await new Promise<void>((resolve, reject) => {
+      doc.submitOp([{ p: ['value'], na: 1 }], {}, (error) => (error ? reject(error) : resolve()));
+    });
+    const poll = await db.take('poll');
+    query.destroy();
+    await vi.waitFor(() => expect(getQueryCancellationSignal(poll.options)?.aborted).toBe(true));
+    poll.finish(
+      Object.assign(new Error('Internal error text'), { code: SEARCH_REQUIRES_ACCELERATION })
+    );
+    await flush();
+    expect(messages.filter(({ message }) => message.a === 'q' && message.error)).toEqual([]);
+    expect(onError).not.toHaveBeenCalled();
+    expect(clientErrors).toEqual([]);
+    expect(streams()).toBe(0);
   });
 
   it('isolates identical query IDs on different agents and keeps the other subscription live', async () => {

@@ -37,7 +37,7 @@ interface IRequesterLocale {
   acceptLanguage?: string;
 }
 
-async function queryWithError(error: HttpError, locale: IRequesterLocale = {}) {
+async function queryWithError(error: HttpError, locale: IRequesterLocale = {}, subscribe = false) {
   const { cookieLang, urlLang, acceptLanguage } = locale;
   const cls = {
     get: () => ({}),
@@ -63,7 +63,7 @@ async function queryWithError(error: HttpError, locale: IRequesterLocale = {}) {
   // Capture the installed server's actual reply after getReplyErrorObject, not
   // the adapter callback. JSON round-trip matches the WebSocket payload boundary.
   backend.on('send', (_agent, message) => {
-    if (message.a === 'qf') replies.push(JSON.parse(JSON.stringify(message)));
+    if (message.a === (subscribe ? 'qs' : 'qf')) replies.push(JSON.parse(JSON.stringify(message)));
   });
   const connection = backend.connect(undefined, {
     headers: {
@@ -81,7 +81,11 @@ async function queryWithError(error: HttpError, locale: IRequesterLocale = {}) {
   });
   await vi.waitFor(() => expect(connection.state).toBe('connected'));
   const clientError = await new Promise<Error | null | undefined>((resolve) => {
-    connection.createFetchQuery('rec_tblPending', {}, {}, (queryError) => resolve(queryError));
+    if (subscribe) {
+      connection.createSubscribeQuery('rec_tblPending', { search: ['needle'] }, {}, resolve);
+    } else {
+      connection.createFetchQuery('rec_tblPending', {}, {}, resolve);
+    }
   });
   return { replies, clientError };
 }
@@ -115,6 +119,44 @@ describe('ShareDbAdapter error transport (installed server and client)', () => {
       code: 'table.provision_pending',
       message: 'Physical table is not ready',
     });
+  });
+
+  it('preserves only the approved search denial on the real subscription wire', async () => {
+    const { replies, clientError } = await queryWithError(
+      new HttpError(
+        {
+          message: 'Search requires acceleration',
+          code: HttpErrorCode.RESTRICTED_RESOURCE,
+          data: { feature: 'searchAcceleration', reason: 'search_requires_acceleration' },
+        },
+        403
+      ),
+      {},
+      true
+    );
+    const error = { code: 'search_requires_acceleration', message: 'Search requires acceleration' };
+    expect(replies).toEqual([expect.objectContaining({ a: 'qs', error })]);
+    expect(clientError).toMatchObject(error);
+  });
+
+  it('does not relabel normal forbidden subscription errors as search admission', async () => {
+    const { replies, clientError } = await queryWithError(
+      new HttpError(
+        {
+          message: 'Search requires acceleration',
+          code: HttpErrorCode.RESTRICTED_RESOURCE,
+        },
+        403
+      ),
+      {},
+      true
+    );
+    const error = {
+      code: HttpErrorCode.RESTRICTED_RESOURCE,
+      message: 'Search requires acceleration',
+    };
+    expect(replies).toEqual([expect.objectContaining({ a: 'qs', error })]);
+    expect(clientError).toMatchObject(error);
   });
 
   it('does not classify an ordinary database outage as pending from its message', async () => {

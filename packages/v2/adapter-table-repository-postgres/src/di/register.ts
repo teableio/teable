@@ -74,6 +74,7 @@ import {
   PostgresCollaboratorDirectoryService,
   PostgresUserLookupService,
 } from '../record/repository';
+import { resolveBoundedRecordWriteConfig } from '../record/repository/recordWriteBudget';
 import { FormulaAdmissionFieldOperationPlugin } from '../schema/admission/FormulaAdmissionFieldOperationPlugin';
 import { FormulaAdmissionService } from '../schema/admission/FormulaAdmissionService';
 import {
@@ -129,6 +130,15 @@ export interface IV2TableRepositoryPostgresConfig {
    */
   recordQuery?: {
     statementBudgetMs?: number;
+  };
+  /**
+   * Bounds of bounded record writes (batched conditional updates and deletes),
+   * in ms: the row-lock wait and the run time of each locking or rewriting
+   * statement. Missing or non-positive values default to 5,000 and 30,000.
+   */
+  boundedRecordWrite?: {
+    lockTimeoutMs?: number;
+    statementTimeoutMs?: number;
   };
   /**
    * Explicit runtime configuration for the computed pipeline. The composition
@@ -218,6 +228,10 @@ export const registerV2TableRepositoryPostgresAdapter = (
         ? Math.floor(statementBudgetMs)
         : 0,
   });
+  c.registerInstance(
+    v2RecordRepositoryPostgresTokens.boundedRecordWriteConfig,
+    resolveBoundedRecordWriteConfig(config.boundedRecordWrite)
+  );
 
   c.register(v2CoreTokens.baseDataBulkCopier, PostgresBaseDataBulkCopier, {
     lifecycle: Lifecycle.Singleton,

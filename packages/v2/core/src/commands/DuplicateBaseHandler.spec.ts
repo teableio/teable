@@ -1,13 +1,19 @@
 import { err, ok, type Result } from 'neverthrow';
 import { describe, expect, it, vi } from 'vitest';
 
+import { ForeignTableLoaderService } from '../application/services/ForeignTableLoaderService';
 import { TableCreationService } from '../application/services/TableCreationService';
 import { BaseId } from '../domain/base/BaseId';
 import { domainError } from '../domain/shared/DomainError';
-import type { Table } from '../domain/table/Table';
+import { FieldId } from '../domain/table/fields/FieldId';
+import { FieldName } from '../domain/table/fields/FieldName';
+import { Table } from '../domain/table/Table';
+import { TableId } from '../domain/table/TableId';
+import { TableName } from '../domain/table/TableName';
 import type { BaseDataBulkCopyPlan, BaseDataBulkCopyProgress } from '../ports/BaseDataBulkCopier';
 import type { IExecutionContext } from '../ports/ExecutionContext';
 import { DefaultTableMapper } from '../ports/mappers/defaults/DefaultTableMapper';
+import { MemoryTableRepository } from '../ports/memory/MemoryTableRepository';
 import type { RecordRestoreSystemValues } from '../ports/TableRecordRepository';
 import type { UnitOfWorkOperation, IUnitOfWorkOptions } from '../ports/UnitOfWork';
 import { DuplicateBaseCommand } from './DuplicateBaseCommand';
@@ -1546,6 +1552,164 @@ describe('DuplicateBaseHandler', () => {
     expect(records).toHaveBeenCalledWith(sourceTableId, { phase: 'insert' });
     expect(events).toContainEqual(
       expect.objectContaining({ id: 'done', recordCopyMode: 'stream' })
+    );
+  });
+
+  it('loads cross-base lookup external tables without constraining by the destination baseId', async () => {
+    const externalBaseId = BaseId.create(`bse${'e'.repeat(16)}`)._unsafeUnwrap();
+    const externalTableId = TableId.create(`tbl${'e'.repeat(16)}`)._unsafeUnwrap();
+    const externalTitleFieldId = FieldId.create(`fld${'e'.repeat(16)}`)._unsafeUnwrap();
+    const sourceBaseId = `bse${'a'.repeat(16)}`;
+    const sourceTableId = `tbl${'a'.repeat(16)}`;
+    const sourceTitleFieldId = `fld${'a'.repeat(16)}`;
+    const sourceLinkFieldId = `fld${'b'.repeat(16)}`;
+    const sourceLookupFieldId = `fld${'c'.repeat(16)}`;
+    const sourceViewId = `viw${'a'.repeat(16)}`;
+
+    const externalBuilder = Table.builder()
+      .withId(externalTableId)
+      .withBaseId(externalBaseId)
+      .withName(TableName.create('Vendors')._unsafeUnwrap());
+    externalBuilder
+      .field()
+      .singleLineText()
+      .withId(externalTitleFieldId)
+      .withName(FieldName.create('Title')._unsafeUnwrap())
+      .primary()
+      .done();
+    externalBuilder.view().defaultGrid().done();
+    const externalTable = externalBuilder.build()._unsafeUnwrap();
+
+    const memoryRepo = new MemoryTableRepository();
+    await memoryRepo.insert({} as IExecutionContext, externalTable);
+    const foreignTableLoaderService = new ForeignTableLoaderService(memoryRepo);
+
+    const tableCreationService = {
+      persistMetadata: vi.fn(async (_context: unknown, input: { tables: ReadonlyArray<unknown> }) =>
+        ok({ persistedTables: input.tables })
+      ),
+      provisionData: vi.fn(async (_context: unknown, input: { tables: ReadonlyArray<unknown> }) =>
+        ok({
+          persistedTables: input.tables,
+          tableState: new Map(),
+          sideEffectEvents: [],
+        })
+      ),
+    };
+    const unitOfWork = {
+      withTransaction: vi.fn((_context: unknown, callback: (tx: unknown) => Promise<unknown>) =>
+        callback({ tx: true })
+      ),
+    };
+    const handler = createHandler({
+      foreignTableLoaderService,
+      tableCreationService,
+      tableRepository: {
+        setProvisionStateMany: vi.fn(async () => ok(undefined)),
+      },
+      eventBus: { publishMany: vi.fn(async () => ok(undefined)) },
+      unitOfWork,
+      tableOperationPluginRunner: {
+        prepare: vi.fn(async () => ok({ guard: vi.fn(async () => ok(undefined)) })),
+      },
+    });
+
+    const sourceSnapshot = {
+      id: sourceTableId,
+      baseId: sourceBaseId,
+      name: 'Orders',
+      dbTableName: `${sourceBaseId}.${sourceTableId}`,
+      primaryFieldId: sourceTitleFieldId,
+      fields: [
+        {
+          id: sourceTitleFieldId,
+          name: 'Title',
+          type: 'singleLineText' as const,
+          dbFieldName: 'title',
+          dbFieldType: 'TEXT',
+          options: {},
+        },
+        {
+          id: sourceLinkFieldId,
+          name: 'Vendor',
+          type: 'link' as const,
+          dbFieldName: 'vendor',
+          dbFieldType: 'JSON',
+          options: {
+            baseId: externalBaseId.toString(),
+            relationship: 'manyOne' as const,
+            foreignTableId: externalTableId.toString(),
+            lookupFieldId: externalTitleFieldId.toString(),
+            isOneWay: true,
+            fkHostTableName: `${sourceBaseId}.${sourceTableId}`,
+            selfKeyName: '__id',
+            foreignKeyName: `__fk_${sourceLinkFieldId}`,
+          },
+        },
+        {
+          id: sourceLookupFieldId,
+          name: 'Vendor title',
+          type: 'singleLineText' as const,
+          dbFieldName: 'vendor_title',
+          dbFieldType: 'TEXT',
+          isLookup: true,
+          isComputed: true,
+          lookupOptions: {
+            foreignTableId: externalTableId.toString(),
+            linkFieldId: sourceLinkFieldId,
+            lookupFieldId: externalTitleFieldId.toString(),
+          },
+          options: {},
+        },
+      ],
+      views: [
+        {
+          id: sourceViewId,
+          name: 'Grid',
+          type: 'grid' as const,
+          columnMeta: {},
+        },
+      ],
+    };
+
+    const command = DuplicateBaseCommand.createFromSource({
+      baseId,
+      source: {
+        structure: {
+          id: sourceBaseId,
+          tables: [
+            {
+              id: sourceTableId,
+              name: 'Orders',
+              fields: [
+                { id: sourceTitleFieldId, name: 'Title', type: 'singleLineText' },
+                { id: sourceLinkFieldId, name: 'Vendor', type: 'link' },
+                { id: sourceLookupFieldId, name: 'Vendor title', type: 'singleLineText' },
+              ],
+            },
+          ],
+        },
+        tableSnapshots: new Map([[sourceTableId, sourceSnapshot as never]]),
+        records: async function* () {
+          yield undefined as never;
+        },
+      },
+      withRecords: false,
+    })._unsafeUnwrap();
+
+    const stream = (await handler.handle({} as never, command))._unsafeUnwrap();
+    const events = [];
+    for await (const event of stream) {
+      if (event.id === 'error') throw new Error(event.message);
+      events.push(event);
+    }
+
+    expect(events).toContainEqual(expect.objectContaining({ id: 'done', baseId }));
+    expect(tableCreationService.persistMetadata).toHaveBeenCalledOnce();
+    expect(tableCreationService.persistMetadata.mock.calls[0]?.[1]).toEqual(
+      expect.objectContaining({
+        externalTables: [externalTable],
+      })
     );
   });
 });

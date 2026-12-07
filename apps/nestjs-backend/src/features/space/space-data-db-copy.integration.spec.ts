@@ -976,7 +976,6 @@ describeWithPostgres('SpaceDataDbCopyService integration', () => {
         {} as never,
         {} as never,
         {} as never,
-        {} as never,
         { withConversions } as never,
         {} as never,
         {} as never,

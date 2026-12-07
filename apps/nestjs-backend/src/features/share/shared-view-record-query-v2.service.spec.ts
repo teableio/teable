@@ -1057,7 +1057,7 @@ describe('SharedViewRecordQueryV2Service', () => {
     expect(countQuery?.ignoreViewQuery).toBeUndefined();
   });
 
-  it('gives the link candidate scope priority over a caller filter', async () => {
+  it('narrows the link candidate scope with a caller filter', async () => {
     const fixture = createFixture(1);
 
     await fixture.service.getRowCount(
@@ -1085,7 +1085,15 @@ describe('SharedViewRecordQueryV2Service', () => {
     expect(countQuery?.viewId).toBe(candidateViewId);
     expect(countQuery?.filter).toEqual({
       conjunction: 'and',
-      items: [{ fieldId, operator: 'is', value: 'candidate' }],
+      items: [
+        {
+          conjunction: 'and',
+          items: [
+            { conjunction: 'and', items: [{ fieldId, operator: 'is', value: 'candidate' }] },
+            { conjunction: 'and', items: [{ fieldId, operator: 'is', value: 'caller' }] },
+          ],
+        },
+      ],
     });
   });
 

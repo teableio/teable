@@ -474,4 +474,78 @@ describe('V2PgTableSchemaCoordination', () => {
     );
     expect(released.rows[0]?.acquired).toBe(true);
   });
+
+  describe('yieldToPendingSchemaChanges', () => {
+    const settledFlag = (promise: Promise<unknown>) => {
+      const state = { settled: false };
+      void promise.finally(() => {
+        state.settled = true;
+      });
+      return state;
+    };
+
+    it('returns at once and holds nothing when no schema change is pending', async () => {
+      const yielded = await coordination.yieldToPendingSchemaChanges(createContext(), [TABLE_B]);
+      expect(yielded._unsafeUnwrap()).toBe(false);
+      const exclusive = (
+        await coordination.acquire(createContext(), [TABLE_B], 'exclusive')
+      )._unsafeUnwrap();
+      await exclusive.release();
+    });
+
+    it("waits for another process's exclusive lease to be released", async () => {
+      const otherPool = new V2PgTableSchemaCoordination({
+        connectionString: container!.getConnectionUri(),
+        applicationName: `${APPLICATION_NAME}-yield-holder`,
+      });
+      try {
+        const exclusive = (
+          await otherPool.acquire(createContext(), [TABLE_B], 'exclusive')
+        )._unsafeUnwrap();
+        const yielding = coordination.yieldToPendingSchemaChanges(createContext(), [TABLE_B]);
+        const yieldState = settledFlag(yielding);
+        await waitForAdvisoryWaiter(observer);
+        expect(yieldState.settled).toBe(false);
+
+        await exclusive.release();
+        expect((await yielding)._unsafeUnwrap()).toBe(true);
+      } finally {
+        await otherPool.destroy();
+      }
+    });
+
+    it("waits for another process's exclusive request queued behind a shared holder", async () => {
+      const writerPool = new V2PgTableSchemaCoordination({
+        connectionString: container!.getConnectionUri(),
+        applicationName: `${APPLICATION_NAME}-yield-writer`,
+      });
+      const schemaPool = new V2PgTableSchemaCoordination({
+        connectionString: container!.getConnectionUri(),
+        applicationName: `${APPLICATION_NAME}-yield-schema`,
+      });
+      try {
+        // A record write holds a shared lease; a schema change queues behind it.
+        const shared = (
+          await writerPool.acquire(createContext(), [TABLE_B], 'shared')
+        )._unsafeUnwrap();
+        const exclusiveRequest = schemaPool.acquire(createContext(), [TABLE_B], 'exclusive');
+        await waitForAdvisoryWaiter(observer, `${APPLICATION_NAME}-yield-schema`);
+
+        // A shared request would be compatible with the holder, but not with the
+        // queued exclusive request: the yield lets that request go first.
+        const yielding = coordination.yieldToPendingSchemaChanges(createContext(), [TABLE_B]);
+        const yieldState = settledFlag(yielding);
+        await waitForAdvisoryWaiter(observer);
+
+        await shared.release();
+        const exclusive = (await exclusiveRequest)._unsafeUnwrap();
+        expect(yieldState.settled).toBe(false);
+        await exclusive.release();
+        expect((await yielding)._unsafeUnwrap()).toBe(true);
+      } finally {
+        await writerPool.destroy();
+        await schemaPool.destroy();
+      }
+    });
+  });
 });

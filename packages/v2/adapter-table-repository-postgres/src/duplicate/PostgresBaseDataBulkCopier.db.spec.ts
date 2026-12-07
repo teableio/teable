@@ -728,4 +728,149 @@ describe('PostgresBaseDataBulkCopier (db)', () => {
     expect(await fkState('fk_tgt_child', cleanTargetConstraint)).toEqual([{ validated: true }]);
     expect(await fkState('fk_tgt_child', orphanTargetConstraint)).toEqual([{ validated: false }]);
   });
+
+  it('preserves internal FKs and view row orders while downgrading cross-base links and skipping legacy pending order columns', async () => {
+    const { container, baseId } = getV2NodeTestContainer();
+    const copier = container.resolve<IBaseDataBulkCopier>(v2CoreTokens.baseDataBulkCopier);
+    const db = container.resolve<Kysely<V1TeableDatabase>>(v2PostgresDbTokens.db);
+    const context = { actorId: ActorId.create('system')._unsafeUnwrap() };
+    const schema = baseId.toString();
+    await sql.raw(`CREATE SCHEMA IF NOT EXISTS ${quoteIdentifier(schema)}`).execute(db);
+
+    const src = `${schema}.legacy_mixed_src`;
+    const tgt = `${schema}.legacy_mixed_tgt`;
+    await sql
+      .raw(
+        `CREATE TABLE ${qualified(src)} (
+          "__id" text PRIMARY KEY,
+          "__auto_number" serial,
+          "__version" integer,
+          "__row_viwsrc0000000001" double precision,
+          "__pending_row_order_viwsrc0000000001" double precision,
+          "title" text,
+          "vendor" jsonb,
+          "orders" jsonb,
+          "__fk_fldcross00000001" text,
+          "__fk_fldcross00000001_order" double precision,
+          "__fk_fldlocal00000001" text,
+          "__fk_fldlocal00000001_order" double precision
+        )`
+      )
+      .execute(db);
+    await sql
+      .raw(
+        `CREATE TABLE ${qualified(tgt)} (
+          "__id" text PRIMARY KEY,
+          "__auto_number" serial,
+          "__version" integer,
+          "__row_viwtgt0000000001" double precision,
+          "title" text,
+          "vendor" text,
+          "orders" text,
+          "__fk_fldlocalnew00001" text
+        )`
+      )
+      .execute(db);
+    await sql
+      .raw(
+        `INSERT INTO ${qualified(src)} (
+          "__id", "__version", "__row_viwsrc0000000001", "__pending_row_order_viwsrc0000000001",
+          "title", "vendor", "orders",
+          "__fk_fldcross00000001", "__fk_fldcross00000001_order",
+          "__fk_fldlocal00000001", "__fk_fldlocal00000001_order"
+        ) VALUES (
+          'recmix1', 1, 42.5, 99.0,
+          'Row 1',
+          '{"id":"recV1","title":"供应商甲"}'::jsonb,
+          '[{"id":"recO1","title":"订单1"},{"id":"recO2","title":"订单2"}]'::jsonb,
+          'recV1', 3.0,
+          'recLocal1', 7.5
+        )`
+      )
+      .execute(db);
+
+    const plan: BaseDataBulkCopyPlan = {
+      targetBaseId: schema,
+      tables: [
+        {
+          sourceTableId: 'tblLegacySrc',
+          targetTableId: TableId.generate()._unsafeUnwrap().toString(),
+          targetTableName: 'Mixed Legacy',
+          sourceDbTableName: src,
+          targetDbTableName: tgt,
+          excludedTargetColumns: [],
+          linkValueColumns: [
+            {
+              dbFieldName: 'vendor',
+              selfKeyName: '__id',
+              foreignKeyName: '__fk_fldcross00000001',
+              isMultipleCellValue: false,
+            },
+            {
+              dbFieldName: 'orders',
+              selfKeyName: '__fk_fldrev0000000001',
+              foreignKeyName: '__fk_fldorders0000001',
+              isMultipleCellValue: true,
+            },
+          ],
+        },
+      ],
+      junctions: [],
+      viewIdMap: { viwsrc0000000001: 'viwtgt0000000001' },
+      fieldIdMap: {
+        fldcross00000001: 'fldcrossnew00001',
+        fldlocal00000001: 'fldlocalnew00001',
+      },
+      batchSize: 10,
+    };
+
+    const result = await copier.copyBaseData(context, plan);
+    expect(
+      result.isOk(),
+      result.isErr() ? `${result.error.code}:${result.error.message}` : ''
+    ).toBe(true);
+
+    const rows = await sql<{
+      id: string;
+      rowOrder: number;
+      vendor: string | null;
+      orders: string | null;
+      localFk: string | null;
+      localFkOrder: number | null;
+    }>`
+      SELECT "__id" AS id,
+             "__row_viwtgt0000000001" AS "rowOrder",
+             "vendor",
+             "orders",
+             "__fk_fldlocalnew00001" AS "localFk",
+             "__fk_fldlocalnew00001_order" AS "localFkOrder"
+      FROM ${sql.raw(qualified(tgt))}
+    `.execute(db);
+    expect(rows.rows).toEqual([
+      {
+        id: 'recmix1',
+        rowOrder: 42.5,
+        vendor: '供应商甲',
+        orders: '订单1, 订单2',
+        localFk: 'recLocal1',
+        localFkOrder: 7.5,
+      },
+    ]);
+
+    const targetColumns = await sql<{ columnName: string; dataType: string }>`
+      SELECT column_name AS "columnName", data_type AS "dataType"
+      FROM information_schema.columns
+      WHERE table_schema = ${schema} AND table_name = 'legacy_mixed_tgt'
+    `.execute(db);
+    const columnNames = targetColumns.rows.map((row) => row.columnName);
+    const columnTypes = new Map(targetColumns.rows.map((row) => [row.columnName, row.dataType]));
+    expect(columnNames).toContain('__fk_fldlocalnew00001_order');
+    expect(columnTypes.get('__fk_fldlocalnew00001_order')).toBe('double precision');
+    expect(columnNames).not.toContain('__fk_fldlocal00000001_order');
+    expect(columnNames).not.toContain('__fk_fldcrossnew00001');
+    expect(columnNames).not.toContain('__fk_fldcrossnew00001_order');
+    expect(columnNames).not.toContain('__fk_fldcross00000001');
+    expect(columnNames).not.toContain('__fk_fldcross00000001_order');
+    expect(columnNames).not.toContain('__pending_row_order_viwsrc0000000001');
+  });
 });

@@ -4,6 +4,7 @@ import { ModuleRef } from '@nestjs/core';
 import { ORPCError } from '@orpc/server';
 import type { Action } from '@teable/core';
 import { PrismaService } from '@teable/db-main-prisma';
+import { isSearchAccelerationRequiredError, SEARCH_REQUIRES_ACCELERATION } from '@teable/openapi';
 import {
   mapDomainErrorToHttpError,
   mapTableToDto,
@@ -13,9 +14,11 @@ import {
 } from '@teable/v2-contract-http';
 import { Table, TableId, v2CoreTokens, type ITableRepository } from '@teable/v2-core';
 import { ClsService } from 'nestjs-cls';
+import { CustomHttpException } from '../../custom.exception';
 import type { IClsStore } from '../../types/cls';
 import { AuditScope } from '../audit/audit-scope';
 import { PermissionService } from '../auth/permission.service';
+import { SearchAdmissionService } from '../search-admission/search-admission.service';
 import { V2ContainerService } from './v2-container.service';
 import { V2ExecutionContextFactory } from './v2-execution-context.factory';
 import { previewForeignTableAuthorizationFailure } from './v2-operation-preview-authorization';
@@ -119,7 +122,8 @@ export class V2PublicProcedureService {
     private readonly cls: ClsService<IClsStore>,
     private readonly prisma: PrismaService,
     private readonly audit: AuditScope,
-    private readonly moduleRef: ModuleRef
+    private readonly moduleRef: ModuleRef,
+    private readonly searchAdmission: SearchAdmissionService
   ) {}
 
   current(): IV2PublicProcedureInvocation {
@@ -227,6 +231,15 @@ export class V2PublicProcedureService {
           };
         });
         await hook?.before(invocation);
+        // Only the validated, authorized table resource may be observed by admission.
+        if (
+          resourceId &&
+          policy.resource === 'table' &&
+          ((Array.isArray(input.search) && !!input.search[0]) ||
+            (path === 'tables.listRecords' && input.searchFilter === true && !!input.filter))
+        ) {
+          await this.searchAdmission.assertSearchAllowed(resourceId, { route: 'native-v2' });
+        }
         const result = await next();
         const filtered = hook ? await hook.after(invocation, result.output) : result.output;
         const output = await this.filterMemberMetadata(filtered);
@@ -538,6 +551,22 @@ export class V2PublicProcedureService {
 
   private rethrowPublicError(error: unknown): never {
     if (error instanceof ORPCError) throw error;
+    if (
+      error instanceof CustomHttpException &&
+      isSearchAccelerationRequiredError({
+        status: error.getStatus(),
+        code: error.code,
+        data: error.data,
+      })
+    ) {
+      throw new ORPCError('FORBIDDEN', {
+        message: error.message,
+        data: {
+          domainCode: 'restricted_resource',
+          details: { feature: 'searchAcceleration', reason: SEARCH_REQUIRES_ACCELERATION },
+        },
+      });
+    }
     if (error instanceof HttpException) {
       const status = error.getStatus();
       const response = error.getResponse();

@@ -8,6 +8,31 @@ export const SEARCH_ACCELERATION_LARGE_TABLE_CONFIRMATION_REQUIRED =
   'search_acceleration_large_table_confirmation_required';
 export const SEARCH_ACCELERATION_QUOTA_EXCEEDED = 'quota_exceeded';
 
+const quotaPreviewPath = `${SET_TABLE_SEARCH_ACCELERATION}/quota-preview`;
+const quotaPreviewSchema = z.object({
+  quota: z.object({ current: z.number(), increment: z.number(), limit: z.number() }).nullable(),
+});
+export type ITableSearchAccelerationQuotaPreviewVo = z.infer<typeof quotaPreviewSchema>;
+
+export const GetTableSearchAccelerationQuotaPreviewRoute: RouteConfig = registerRoute({
+  method: 'get',
+  path: quotaPreviewPath,
+  summary: 'Preview the enable-time space row quota for a search acceleration manager',
+  request: { params: z.object({ baseId: z.string(), tableId: z.string() }) },
+  responses: {
+    200: {
+      description: 'Current projected impact, or null when no enable-time quota applies',
+      content: { 'application/json': { schema: quotaPreviewSchema } },
+    },
+    503: { description: 'Required quota observations are unavailable' },
+  },
+  tags: ['table'],
+});
+export const getTableSearchAccelerationQuotaPreview = (baseId: string, tableId: string) =>
+  axios.get<ITableSearchAccelerationQuotaPreviewVo>(
+    urlBuilder(quotaPreviewPath, { baseId, tableId })
+  );
+
 export const tableSearchAccelerationSwitchRoSchema = z.object({
   enabled: z.boolean(),
   confirmLargeTable: z.boolean().optional(),

@@ -88,7 +88,12 @@ const lookupFieldId = `fld${'b'.repeat(16)}`;
 const innerLinkFieldId = `fld${'c'.repeat(16)}`;
 const filterByViewId = `viw${'v'.repeat(16)}`;
 
-const createLinkField = (params: { foreignTableId: string; filterByViewId?: string }) => ({
+const createLinkField = (params: {
+  id: string;
+  foreignTableId: string;
+  filterByViewId?: string;
+}) => ({
+  id: () => FieldId.create(params.id)._unsafeUnwrap(),
   type: () => FieldType.link(),
   foreignTableId: () => TableId.create(params.foreignTableId)._unsafeUnwrap(),
   filterByViewId: () =>
@@ -97,8 +102,8 @@ const createLinkField = (params: { foreignTableId: string; filterByViewId?: stri
   config: () => ({ filter: () => undefined }),
 });
 
-const createLookupField = (innerFieldId: string) => ({
-  type: () => FieldType.lookup(),
+const createLookupField = (innerFieldId: string, type = FieldType.lookup()) => ({
+  type: () => type,
   lookupFieldId: () => FieldId.create(innerFieldId)._unsafeUnwrap(),
 });
 
@@ -155,7 +160,7 @@ describe('SharedViewAccessV2Service.findLinkShareTarget', () => {
       tables: {
         [hostTableId]: createTableStub(
           hostTableId,
-          createLinkField({ foreignTableId: targetTableId, filterByViewId })
+          createLinkField({ id: linkFieldId, foreignTableId: targetTableId, filterByViewId })
         ),
       },
     });
@@ -163,6 +168,7 @@ describe('SharedViewAccessV2Service.findLinkShareTarget', () => {
     await expect(fixture.service.findLinkShareTarget(linkFieldId)).resolves.toEqual({
       hostTableId,
       tableId: targetTableId,
+      linkFieldId,
       linkOptions: { filterByViewId, visibleFieldIds: undefined, filter: undefined },
     });
     expect(fixture.db.selectFrom).toHaveBeenCalledWith('field');
@@ -171,17 +177,20 @@ describe('SharedViewAccessV2Service.findLinkShareTarget', () => {
     expect(fixture.findOne.mock.calls[0]?.[1]).toBeInstanceOf(TableByIdSpec);
   });
 
-  it('walks lookup-of-link Fields after loading each host Table', async () => {
+  it.each([
+    ['lookup', FieldType.lookup()],
+    ['conditional lookup', FieldType.conditionalLookup()],
+  ])('walks %s-of-link Fields after loading each host Table', async (_kind, type) => {
     const fixture = createLinkShareFixture({
       fieldTableIds: {
         [lookupFieldId]: hostTableId,
         [innerLinkFieldId]: middleTableId,
       },
       tables: {
-        [hostTableId]: createTableStub(hostTableId, createLookupField(innerLinkFieldId)),
+        [hostTableId]: createTableStub(hostTableId, createLookupField(innerLinkFieldId, type)),
         [middleTableId]: createTableStub(
           middleTableId,
-          createLinkField({ foreignTableId: targetTableId, filterByViewId })
+          createLinkField({ id: innerLinkFieldId, foreignTableId: targetTableId, filterByViewId })
         ),
       },
     });
@@ -189,6 +198,8 @@ describe('SharedViewAccessV2Service.findLinkShareTarget', () => {
     await expect(fixture.service.findLinkShareTarget(lookupFieldId)).resolves.toEqual({
       hostTableId,
       tableId: targetTableId,
+      // the lookup's records are the ones its inner link links to
+      linkFieldId: innerLinkFieldId,
       linkOptions: { filterByViewId, visibleFieldIds: undefined, filter: undefined },
     });
     expect(fixture.findOne).toHaveBeenCalledTimes(2);

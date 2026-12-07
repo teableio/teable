@@ -940,10 +940,13 @@ export class CollaboratorService {
         resourceType,
       });
 
-      // validate user can operator target user
+      // The rule of removal: someone else's role is changed by an owner, or by a higher role.
+      // Between two collaborators of the same role neither may demote the other, which would
+      // let them remove the other next. Setting the role they already have changes nothing.
       if (
         currentUserId !== principalId &&
-        currentColl.roleName !== targetColl.roleName &&
+        currentColl.roleName !== Role.Owner &&
+        role !== targetColl.roleName &&
         !canManageRole(currentColl.roleName as IRole, targetColl.roleName)
       ) {
         throw new CustomHttpException(

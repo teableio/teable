@@ -72,12 +72,6 @@ const createPlanner = (previewFacts: DuplicateBaseV2PreviewFacts) => {
     knownCoverage: [],
     unknownCoverage: [],
   });
-  const previewDuplicateBaseV1DataRoute = vi.fn().mockResolvedValue({
-    blockers: [],
-    warnings: [],
-    knownCoverage: ['host.cross-database.copy'],
-    unknownCoverage: [],
-  });
   const planDuplicateBaseV2Preview = vi.fn().mockResolvedValue({
     resolvedConcerns: [],
     effects: [],
@@ -88,11 +82,10 @@ const createPlanner = (previewFacts: DuplicateBaseV2PreviewFacts) => {
   });
   const previewDuplicateBaseV2 = vi.fn().mockResolvedValue({
     useV2: true,
-    reason: 'space_feature',
+    reason: 'native_only',
   });
   const duplicateService = {
     previewDuplicateBaseV2Admission,
-    previewDuplicateBaseV1DataRoute,
     prepareDuplicateBaseV2,
     planDuplicateBaseV2Preview,
     duplicateBaseV2: write,
@@ -103,13 +96,11 @@ const createPlanner = (previewFacts: DuplicateBaseV2PreviewFacts) => {
   const baseService = {
     previewDuplicateBaseV2,
     duplicateBaseV2: write,
-    duplicateBase: write,
     event,
     hook,
   } as unknown as BaseService;
   return {
     planner: new BaseDuplicatePreviewPlanner(duplicateService, baseService),
-    previewDuplicateBaseV1DataRoute,
     previewDuplicateBaseV2Admission,
     prepareDuplicateBaseV2,
     planDuplicateBaseV2Preview,
@@ -262,26 +253,15 @@ describe('BaseDuplicatePreviewPlanner', () => {
     expect(plan.coverage.unknown).not.toContain('host.billing.quota');
   });
 
-  it('uses the destination-selected legacy engine guard before structure or row-count reads', async () => {
+  it('always selects v2 execution and marks cross-database copy as known', async () => {
     const harness = createPlanner(facts());
-    harness.previewDuplicateBaseV2.mockResolvedValue({
-      useV2: false,
-      reason: 'feature_not_enabled',
-    });
-    harness.previewDuplicateBaseV1DataRoute.mockResolvedValue({
-      blockers: [{ code: 'base.duplicate.v1.cross_database_records_blocked' }],
-      warnings: [],
-      knownCoverage: ['host.cross-database.copy'],
-      unknownCoverage: [],
-    });
     const input = parseBaseDuplicatePreviewInput(duplicateRo)._unsafeUnwrap();
 
     const plan = (await harness.planner.preview(context, input, options))._unsafeUnwrap();
 
     expect(harness.previewDuplicateBaseV2).toHaveBeenCalledWith(context, duplicateRo);
-    expect(harness.previewDuplicateBaseV1DataRoute).toHaveBeenCalledWith(duplicateRo);
-    expect(plan.blockers).toEqual([{ code: 'base.duplicate.v1.cross_database_records_blocked' }]);
-    expect(harness.prepareDuplicateBaseV2).not.toHaveBeenCalled();
+    expect(plan.effects[0]).toMatchObject({ code: 'base.duplicate.execution.v2_selected' });
+    expect(plan.coverage.known).toContain('host.cross-database.copy');
   });
 
   it('returns edition blockers before reading structure or row counts', async () => {
@@ -449,36 +429,6 @@ describe('BaseDuplicateV2Service prepareDuplicateBaseV2', () => {
       reason: 'source-row-count-unavailable',
     });
     expect(harness.execute).not.toHaveBeenCalled();
-  });
-
-  it('blocks the legacy record-copy path when ready routing proves different data databases', async () => {
-    const harness = setup(vi.fn());
-    harness.dataDbClientManager.getDataDatabaseForBasePreviewReadOnly.mockResolvedValue({
-      cacheKey: 'source-db',
-    });
-    harness.dataDbClientManager.getDataDatabaseForSpacePreviewReadOnly.mockResolvedValue({
-      cacheKey: 'destination-db',
-    });
-
-    const admission = await harness.service.previewDuplicateBaseV1DataRoute(duplicateRo);
-
-    expect(admission.blockers).toEqual([
-      expect.objectContaining({ code: 'base.duplicate.v1.cross_database_records_blocked' }),
-    ]);
-    expect(harness.dataDbClientManager.dataPrismaForBase).not.toHaveBeenCalled();
-  });
-
-  it('reports unknown legacy record-copy evidence when ready routing metadata is unavailable', async () => {
-    const harness = setup(vi.fn());
-    harness.dataDbClientManager.getDataDatabaseForBasePreviewReadOnly.mockResolvedValue(null);
-
-    const admission = await harness.service.previewDuplicateBaseV1DataRoute(duplicateRo);
-
-    expect(admission.blockers).toEqual([]);
-    expect(admission.unknownCoverage).toContain('host.cross-database.copy');
-    expect(admission.warnings).toEqual([
-      expect.objectContaining({ code: 'base.duplicate.cross_database.route_unknown' }),
-    ]);
   });
 
   it('derives conditional and dependent conversion counts from the exported field projection', () => {

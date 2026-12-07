@@ -51,7 +51,6 @@ import {
 describe('T6893 remaining table APIs v2 dual-path (e2e)', () => {
   let app: INestApplication;
   let fieldOpenApiService: FieldOpenApiService;
-  let tableOpenApiService: TableOpenApiService;
   let tableId: string;
   let fieldId: string;
   let dateFieldId: string;
@@ -69,7 +68,6 @@ describe('T6893 remaining table APIs v2 dual-path (e2e)', () => {
     app = appContext.app;
     thresholds = app.get(thresholdConfig.KEY);
     fieldOpenApiService = app.get(FieldOpenApiService);
-    tableOpenApiService = app.get(TableOpenApiService);
   });
 
   afterAll(async () => {
@@ -273,7 +271,7 @@ describe('T6893 remaining table APIs v2 dual-path (e2e)', () => {
 
   it('reads a table through v2 without the legacy table open-api service', async () => {
     const legacyGet = vi
-      .spyOn(tableOpenApiService, 'getTable')
+      .spyOn(TableOpenApiService.prototype, 'getTable')
       .mockRejectedValue(new Error('legacy TableOpenApiService.getTable must not be used'));
 
     const response = await getTableById(baseId, tableId);

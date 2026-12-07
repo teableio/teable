@@ -8,12 +8,10 @@ import { FieldDuplicateModule } from '../field/field-duplicate/field-duplicate.m
 import { FieldOpenApiV2Module } from '../field/open-api/field-open-api-v2.module';
 import { InvitationModule } from '../invitation/invitation.module';
 import { NotificationModule } from '../notification/notification.module';
-import { ComputedModule } from '../record/computed/computed.module';
 import { RecordMutationPolicyModule } from '../record-mutation-policy/record-mutation-policy.module';
 import { ActorStorageRoutingService } from '../space/actor-storage-routing.service';
 import { SpaceDataDbCopyModule } from '../space/space-data-db-copy.module';
 import { SpaceDataDbMigrationGuardModule } from '../space/space-data-db-migration-guard.module';
-import { TableOpenApiModule } from '../table/open-api/table-open-api.module';
 import { TableModule } from '../table/table.module';
 import { TableLifecycleModule } from '../table-lifecycle/table-lifecycle.module';
 import { V2Module } from '../v2/v2.module';
@@ -21,15 +19,14 @@ import { ViewOpenApiModule } from '../view/open-api/view-open-api.module';
 import { BaseDataDbMoveService } from './base-data-db-move.service';
 import { BaseDuplicatePreviewRegistrar } from './base-duplicate-preview.service';
 import { BaseDuplicateV2Service } from './base-duplicate-v2.service';
-import { BaseDuplicateService } from './base-duplicate.service';
 import { BaseErdService } from './base-erd.service';
 import { BaseExportCoordinatorModule } from './base-export-coordinator.module';
-import { BaseExportV2Service } from './base-export-v2.service';
 import { BaseExportStructureService } from './base-export-structure.service';
+import { BaseExportV2Service } from './base-export-v2.service';
+import { BaseImportComputedModule } from './base-import-computed.module';
 import { BaseImportAttachmentsCsvModule } from './base-import-processor/base-import-attachments-csv.module';
 import { BaseImportAttachmentsModule } from './base-import-processor/base-import-attachments.module';
 import { BaseImportCsvModule } from './base-import-processor/base-import-csv.module';
-import { BaseImportComputedModule } from './base-import-computed.module';
 import { BaseImportV2Service } from './base-import-v2.service';
 import { BaseImportService } from './base-import.service';
 import { BASE_META_MOVE_SERVICE } from './base-meta-move.service';
@@ -48,8 +45,6 @@ import { BaseService } from './base.service';
     TableModule,
     ViewOpenApiModule,
     InvitationModule,
-    TableOpenApiModule,
-    ComputedModule,
     StorageModule,
     AttachmentsStorageModule,
     NotificationModule,
@@ -78,7 +73,6 @@ import { BaseService } from './base.service';
     BaseImportV2Service,
     BaseImportService,
     BaseDuplicatePreviewRegistrar,
-    BaseDuplicateService,
     BaseDuplicateV2Service,
   ],
   exports: [
@@ -87,7 +81,6 @@ import { BaseService } from './base.service';
     BaseDataDbMoveService,
     BaseErdService,
     BaseDuplicatePreviewRegistrar,
-    BaseDuplicateService,
     BaseDuplicateV2Service,
     BaseExportV2Service,
     BaseExportStructureService,

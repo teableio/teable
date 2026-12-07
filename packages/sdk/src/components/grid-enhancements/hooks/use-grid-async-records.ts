@@ -1,7 +1,11 @@
 import type { IRecord, ISearchHitIndex } from '@teable/core';
 import { computeSearchHitIndex } from '@teable/core';
 import type { IGetRecordsRo, IGroupHeaderRef, IGroupPointsVo } from '@teable/openapi';
-import { getSearchMatches, getShareViewSearchMatches } from '@teable/openapi';
+import {
+  getSearchMatches,
+  getShareViewSearchMatches,
+  isSearchAccelerationRequiredError,
+} from '@teable/openapi';
 import { debounce, isEqual } from 'lodash';
 import {
   useCallback,
@@ -75,7 +79,7 @@ export const useGridAsyncRecords = (
   const view = useView();
   const tableId = useTableId();
   const { isPersonalView } = usePersonalView();
-  const { searchQuery, hideNotMatchRow } = useSearch();
+  const { searchQuery, filteringSearchQuery, hideNotMatchRow, admission } = useSearch();
   const fields = useFields();
   const { records, extra, fillProjectedRecordFields, subscribeProjection, queryScopeKey } =
     useRecords(recordsQuery, initRecords, { sparseColumnFill: true });
@@ -128,7 +132,7 @@ export const useGridAsyncRecords = (
     return fields.map(({ id }) => id).filter((id) => !picked || picked.has(id));
   }, [fields, searchQuery]);
 
-  const searchRequestKey = JSON.stringify([
+  const admissionScope = JSON.stringify([
     tableId,
     shareId,
     view?.id,
@@ -137,10 +141,13 @@ export const useGridAsyncRecords = (
     hideNotMatchRow,
     outerQuery,
     searchQuery,
-    loadedRecordIdsKey,
+    admission?.attemptKey,
     searchFilter,
     searchProjection,
   ]);
+  const searchRequestKey = JSON.stringify([admissionScope, loadedRecordIdsKey]);
+  const denied = admission?.required;
+  const registerDenial = admission?.registerDenial;
   const searchKey = JSON.stringify([searchRequestKey, searchRevision]);
   const searchRetryRef = useRef({ key: searchRequestKey, attempt: 0 });
   const [serverSearchHits, setServerSearchHits] = useState<{
@@ -148,8 +155,16 @@ export const useGridAsyncRecords = (
     hits: ISearchHitIndex;
   }>();
   useEffect(() => {
-    if (hideNotMatchRow || !searchQuery?.[0] || !tableId || !view || !loadedRecordIds.length)
+    if (
+      denied ||
+      hideNotMatchRow ||
+      !searchQuery?.[0] ||
+      !tableId ||
+      !view ||
+      !loadedRecordIds.length
+    ) {
       return;
+    }
     let cancelled = false;
     const fixedScope = {
       search: searchQuery,
@@ -172,6 +187,7 @@ export const useGridAsyncRecords = (
         const response = shareId
           ? await getShareViewSearchMatches(shareId, scope)
           : await getSearchMatches(tableId, scope);
+        if (cancelled) return;
         hits.push(...response.data.matches.map(({ recordId, fieldId }) => ({ recordId, fieldId })));
       }
       if (!cancelled) {
@@ -182,6 +198,10 @@ export const useGridAsyncRecords = (
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
     void fetchHits().catch((error: unknown) => {
       if (cancelled) return;
+      if (isSearchAccelerationRequiredError(error)) {
+        registerDenial?.();
+        return;
+      }
       console.error('Failed to load grid search matches', error);
       const retry = searchRetryRef.current;
       const attempt = retry.key === searchRequestKey ? retry.attempt : 0;
@@ -197,12 +217,14 @@ export const useGridAsyncRecords = (
     };
     // The serialized key contains the complete bounded request identity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [searchKey]);
-  const searchHitIndex = hideNotMatchRow
-    ? computeSearchHitIndex(Object.values(loadedRecordMap), fields, searchQuery)
-    : serverSearchHits?.key === searchKey
-      ? serverSearchHits.hits
-      : undefined;
+  }, [searchKey, denied, registerDenial]);
+  const searchHitIndex = denied
+    ? undefined
+    : hideNotMatchRow
+      ? computeSearchHitIndex(Object.values(loadedRecordMap), fields, searchQuery)
+      : serverSearchHits?.key === searchKey
+        ? serverSearchHits.hits
+        : undefined;
 
   const [groupPoints, setGroupPoints] = useState<IGroupPointsVo>(
     () => (extra == null ? initGroupPoints : extraData?.groupPoints) ?? null
@@ -253,6 +275,12 @@ export const useGridAsyncRecords = (
   // personal-view changes also flow through outerQuery — the scope wipe handles
   // them and takes precedence in the combined effect below; collapse toggles
   // are carved out of that key and patched in place instead.
+  const filterSearchRetryKey = filteringSearchQuery ? admission?.retryKey : undefined;
+  const hideNotMatchSearchKey = useMemo(
+    () =>
+      filteringSearchQuery ? JSON.stringify([filteringSearchQuery, filterSearchRetryKey]) : '',
+    [filteringSearchQuery, filterSearchRetryKey]
+  );
   const viewQueryScopeKey = useMemo(
     () =>
       JSON.stringify({
@@ -262,9 +290,9 @@ export const useGridAsyncRecords = (
         group: view?.group,
         // opening the search box enables hide-not-match UI state before any
         // probe exists; that must not count as a row-set change (T7211)
-        search: hideNotMatchRow && searchQuery ? searchQuery : null,
+        search: hideNotMatchSearchKey,
       }),
-    [view, hideNotMatchRow, searchQuery]
+    [view, hideNotMatchSearchKey]
   );
   const [visiblePages, setVisiblePages] = useState<IRectangle>(defaultVisiblePages);
   const [viewportReady, setViewportReady] = useState(false);
@@ -284,7 +312,6 @@ export const useGridAsyncRecords = (
     [queryScopeKey, initQuery]
   );
   const previousRecordsSubscriptionKeyRef = useRef(recordsSubscriptionKey);
-  const hideNotMatchSearchKey = hideNotMatchRow && searchQuery ? JSON.stringify(searchQuery) : '';
   const previousHideNotMatchSearchKeyRef = useRef(hideNotMatchSearchKey);
   const lastMergedSkipRef = useRef(0);
   const loadedRecordMapRef = useRef(loadedRecordMap);
@@ -575,7 +602,7 @@ export const useGridAsyncRecords = (
   useEffect(() => {
     loadedFieldsByRecordIdRef.current = new Map();
     setLoadedFieldsByRecordId((prev) => (prev.size === 0 ? prev : new Map()));
-  }, [subscribeProjectionKey, recordsScopeKey, query.skip, query.take]);
+  }, [subscribeProjectionKey, recordsScopeKey, filterSearchRetryKey, query.skip, query.take]);
 
   useEffect(() => {
     const next = pruneLoadedFieldsToRecordIds(

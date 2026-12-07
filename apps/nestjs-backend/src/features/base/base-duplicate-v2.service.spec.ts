@@ -5,13 +5,12 @@ import { BaseDuplicateMode } from '@teable/openapi';
 import { v2CoreTokens, type DuplicateBaseRecordReadOptions } from '@teable/v2-core';
 import { GlobalModule } from '../../global/global.module';
 import { BaseDuplicateV2Service } from './base-duplicate-v2.service';
-import { BaseDuplicateService } from './base-duplicate.service';
 import type { IBaseImportProgress } from './base-import-contract';
 import { BaseModule } from './base.module';
 import type { ILinkFieldTableMap } from './utils';
 
-describe('BaseDuplicateService', () => {
-  let service: BaseDuplicateService;
+describe('BaseDuplicateV2Service', () => {
+  let service: BaseDuplicateV2Service;
   let module: TestingModule;
 
   beforeEach(async () => {
@@ -19,7 +18,7 @@ describe('BaseDuplicateService', () => {
       imports: [GlobalModule, BaseModule],
     }).compile();
 
-    service = module.get<BaseDuplicateService>(BaseDuplicateService);
+    service = module.get<BaseDuplicateV2Service>(BaseDuplicateV2Service);
   });
 
   afterEach(async () => {
@@ -85,9 +84,9 @@ describe('BaseDuplicateV2Service copied record attribution', () => {
   );
 });
 
-describe('BaseDuplicateService dateTimeZoneConversions', () => {
+describe('BaseDuplicateV2Service dateTimeZoneConversions', () => {
   const conversionsFor = (options: unknown, targetTimeZone = 'Asia/Shanghai') => {
-    const service = Object.create(BaseDuplicateService.prototype) as BaseDuplicateService;
+    const service = Object.create(BaseDuplicateV2Service.prototype) as BaseDuplicateV2Service;
     const internals = service as unknown as {
       dateTimeZoneConversions: (
         structure: unknown,
@@ -309,7 +308,6 @@ describe('BaseDuplicateV2Service normalizeDuplicateStructureForV2', () => {
 
 describe('BaseDuplicateV2Service duplicateBase', () => {
   type IServiceArgs = ConstructorParameters<typeof BaseDuplicateV2Service>;
-  type ILegacyServiceArgs = ConstructorParameters<typeof BaseDuplicateService>;
   const duplicateBaseName = 'Duplicated base';
   const sourceTableName = 'Source table';
   const sourceDbTableName = 'bseSource.tblSource';
@@ -1064,19 +1062,7 @@ describe('BaseDuplicateV2Service duplicateBase', () => {
     vi.spyOn(internals, 'getV2BulkCopySourceLinkFields').mockResolvedValue([]);
     vi.spyOn(internals, 'normalizeDuplicateStructureForV2').mockReturnValue(structure);
     vi.spyOn(internals, 'createDuplicateBaseSource').mockReturnValue(source);
-    const legacyTableData = vi
-      .spyOn(
-        BaseDuplicateService.prototype as unknown as IDuplicateServiceInternals,
-        'duplicateTableData'
-      )
-      .mockResolvedValue(12);
     vi.spyOn(internals, 'duplicateAttachments').mockResolvedValue(undefined);
-    const legacyLinkJunction = vi
-      .spyOn(
-        BaseDuplicateService.prototype as unknown as IDuplicateServiceInternals,
-        'duplicateLinkJunction'
-      )
-      .mockResolvedValue(undefined);
 
     const result = await service.duplicateBase(
       {
@@ -1092,10 +1078,6 @@ describe('BaseDuplicateV2Service duplicateBase', () => {
 
     // Record copying runs inside the command now; its progress events are
     // forwarded to the caller as-is, in both bulk and stream modes.
-    expect(legacyTableData).not.toHaveBeenCalled();
-    expect(legacyLinkJunction).not.toHaveBeenCalled();
-    legacyTableData.mockRestore();
-    legacyLinkJunction.mockRestore();
     expect(commandBus.execute.mock.calls[0]?.[1]).toMatchObject({ withRecords: true });
     expect(progressEvents).toEqual(
       expect.arrayContaining([
@@ -1106,155 +1088,6 @@ describe('BaseDuplicateV2Service duplicateBase', () => {
       ])
     );
     expect(result.recordsLength).toBe(12);
-  });
-
-  it('should aggregate table copy batches into global duplicate progress', async () => {
-    let held = false;
-    let transactionActive = false;
-    const dataPrisma = {
-      $queryRawUnsafe: vi.fn((query: string) => {
-        if (query.includes('source_a') && query.includes('count')) {
-          return Promise.resolve([{ count: 3 }]);
-        }
-        if (query.includes('source_b') && query.includes('count')) {
-          return Promise.resolve([{ count: 2 }]);
-        }
-        return Promise.resolve([]);
-      }),
-      $executeRawUnsafe: vi.fn().mockResolvedValue(0),
-    };
-    const scopedDataPrisma = {
-      ...dataPrisma,
-      $tx: vi.fn(async (callback: (prisma: typeof dataPrisma) => Promise<unknown>) => {
-        expect(held).toBe(true);
-        transactionActive = true;
-        try {
-          return await callback(dataPrisma);
-        } finally {
-          transactionActive = false;
-        }
-      }),
-    };
-    const recordActorStorageService = {
-      withTablesWrite: vi.fn(async (tableIds, callback, options) => {
-        expect(tableIds).toEqual(['tblTargetA', 'tblTargetB']);
-        expect(options).toEqual({ provisioning: true });
-        expect(transactionActive).toBe(false);
-        held = true;
-        try {
-          return await callback([]);
-        } finally {
-          expect(transactionActive).toBe(false);
-          held = false;
-        }
-      }),
-    };
-    const tableDuplicateService = {
-      duplicateTableData: vi.fn(
-        async (
-          sourceDbTableName: string,
-          _targetDbTableName: string,
-          _viewIdMap: Record<string, string>,
-          _fieldIdMap: Record<string, string>,
-          _crossBaseLinkInfo: unknown[],
-          _dataPrisma: unknown,
-          options?: {
-            createdTableActorStorage?: true;
-            onProgress?: (progress: {
-              batchProcessedRows: number;
-              currentBatch: number;
-              processedRows: number;
-              totalRows: number;
-            }) => void;
-          }
-        ) => {
-          expect(held).toBe(true);
-          expect(transactionActive).toBe(true);
-          expect(_dataPrisma).toBe(dataPrisma);
-          expect(options?.createdTableActorStorage).toBe(true);
-          const batchProcessedRows = sourceDbTableName === 'source_a' ? 3 : 2;
-          options?.onProgress?.({
-            batchProcessedRows,
-            currentBatch: 1,
-            processedRows: batchProcessedRows,
-            totalRows: batchProcessedRows,
-          });
-          return batchProcessedRows;
-        }
-      ),
-    };
-    const metaPrisma = {
-      tableMeta: {
-        findMany: vi.fn().mockResolvedValue([
-          { id: 'tblA', dbTableName: 'source_a', name: 'A' },
-          { id: 'tblB', dbTableName: 'source_b', name: 'B' },
-          { id: 'tblTargetA', dbTableName: 'target_a', name: 'A Copy' },
-          { id: 'tblTargetB', dbTableName: 'target_b', name: 'B Copy' },
-        ]),
-      },
-    };
-    const knex = vi.fn((tableName: string) => ({
-      count: vi.fn().mockReturnValue({
-        toQuery: () => `select count(*) from ${tableName}`,
-      }),
-    }));
-    const progressEvents: unknown[] = [];
-    const service = new BaseDuplicateService(
-      {
-        txClient: vi.fn().mockReturnValue(metaPrisma),
-      } as unknown as ILegacyServiceArgs[0],
-      tableDuplicateService as unknown as ILegacyServiceArgs[1],
-      {} as ILegacyServiceArgs[2],
-      {} as ILegacyServiceArgs[3],
-      {
-        getForeignKeysInfo: vi.fn().mockReturnValue('select foreign keys'),
-      } as unknown as ILegacyServiceArgs[4],
-      knex as unknown as ILegacyServiceArgs[5],
-      {} as ILegacyServiceArgs[6],
-      {} as ILegacyServiceArgs[7],
-      {
-        dataPrismaForBase: vi.fn().mockResolvedValue(scopedDataPrisma),
-      } as unknown as ILegacyServiceArgs[8],
-      {} as ILegacyServiceArgs[9],
-      recordActorStorageService as unknown as ILegacyServiceArgs[10]
-    );
-    const internals = service as unknown as IDuplicateServiceInternals;
-
-    const recordsLength = await internals.duplicateTableData(
-      'bseTarget',
-      { tblA: 'tblTargetA', tblB: 'tblTargetB' },
-      {},
-      {},
-      {},
-      (event: string | IBaseImportProgress) => progressEvents.push(event)
-    );
-
-    expect(recordsLength).toBe(5);
-    expect(recordActorStorageService.withTablesWrite).toHaveBeenCalledOnce();
-    expect(scopedDataPrisma.$tx).toHaveBeenCalledOnce();
-    expect(held).toBe(false);
-    expect(progressEvents).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ phase: 'table_data_start', processedRows: 0, totalRows: 5 }),
-        expect.objectContaining({
-          phase: 'table_data_progress',
-          tableId: 'tblTargetA',
-          tableName: 'A',
-          processedRows: 3,
-          batchProcessedRows: 3,
-          totalRows: 5,
-        }),
-        expect.objectContaining({
-          phase: 'table_data_progress',
-          tableId: 'tblTargetB',
-          tableName: 'B',
-          processedRows: 5,
-          batchProcessedRows: 2,
-          totalRows: 5,
-        }),
-        expect.objectContaining({ phase: 'table_data_done', processedRows: 5, totalRows: 5 }),
-      ])
-    );
   });
 
   it('should read source records from the full source db table name', async () => {
@@ -1808,5 +1641,164 @@ describe('BaseDuplicateV2Service duplicateBase', () => {
         }),
       })
     );
+  });
+
+  it('includes foreignKeyName on degraded cross-base link column metadata', async () => {
+    const fieldFindMany = vi.fn().mockResolvedValue([
+      {
+        id: 'fldCross',
+        tableId: 'tblSource',
+        dbFieldName: 'Vendor',
+        isMultipleCellValue: false,
+        meta: null,
+        options: JSON.stringify({
+          baseId: 'bseForeign',
+          foreignTableId: 'tblForeign',
+          relationship: Relationship.ManyOne,
+          selfKeyName: '__id',
+          foreignKeyName: '__fk_fldCross',
+        }),
+      },
+    ]);
+    const service = new BaseDuplicateV2Service(
+      {
+        txClient: vi.fn().mockReturnValue({
+          field: { findMany: fieldFindMany },
+        }),
+      } as unknown as IServiceArgs[0],
+      {} as IServiceArgs[1],
+      {} as IServiceArgs[2],
+      {} as IServiceArgs[3],
+      {} as IServiceArgs[4],
+      {} as IServiceArgs[5],
+      {} as IServiceArgs[6],
+      {} as IServiceArgs[7],
+      {} as IServiceArgs[8],
+      {} as IServiceArgs[9]
+    );
+    const internals = service as unknown as IDuplicateServiceInternals;
+
+    const map = await internals.getV2CrossBaseLinkFieldTableMap({ tblSource: 'tblSource' });
+
+    expect(map.tblSource).toEqual([
+      {
+        dbFieldName: 'Vendor',
+        selfKeyName: '__id',
+        foreignKeyName: '__fk_fldCross',
+        isMultipleCellValue: false,
+      },
+    ]);
+  });
+
+  it('serializes non-string jsonb/date values for degraded SingleLineText fields on stream copy', () => {
+    const service = Object.create(BaseDuplicateV2Service.prototype) as unknown as {
+      toDuplicateBaseRecordInput: (
+        table: {
+          fields: Array<{ id: string; type: string; dbFieldName: string; dbFieldType?: string }>;
+        },
+        row: Record<string, unknown>
+      ) => { fields: Record<string, unknown> };
+    };
+    const dateValue = new Date('2026-01-02T03:04:05.000Z');
+    const result = service.toDuplicateBaseRecordInput(
+      {
+        fields: [
+          {
+            id: 'fldLookup',
+            type: FieldType.SingleLineText,
+            dbFieldName: 'vendor_title',
+            dbFieldType: 'TEXT',
+          },
+          {
+            id: 'fldDateLookup',
+            type: FieldType.SingleLineText,
+            dbFieldName: 'vendor_date',
+            dbFieldType: 'TEXT',
+          },
+          {
+            id: 'fldEmpty',
+            type: FieldType.SingleLineText,
+            dbFieldName: 'empty_lookup',
+            dbFieldType: 'TEXT',
+          },
+        ],
+      },
+      {
+        __id: 'recSource',
+        vendor_title: ['供应商甲'],
+        vendor_date: dateValue,
+        empty_lookup: null,
+      }
+    );
+
+    expect(result.fields).toEqual({
+      fldLookup: '["供应商甲"]',
+      fldDateLookup: '2026-01-02T03:04:05.000Z',
+      fldEmpty: null,
+    });
+  });
+
+  it('downgrades title-less cross-base link objects to null without leaking raw JSON on stream copy', () => {
+    const service = Object.create(BaseDuplicateV2Service.prototype) as unknown as {
+      toCrossBaseLinkTitle: (value: unknown, isMultipleCellValue: boolean) => unknown;
+      toDuplicateBaseRecordInput: (
+        table: {
+          fields: Array<{
+            id: string;
+            type: FieldType;
+            dbFieldName: string;
+            dbFieldType: string;
+          }>;
+        },
+        row: Record<string, unknown>
+      ) => { fields: Record<string, unknown> };
+    };
+
+    const singleTitleless = service.toCrossBaseLinkTitle({ id: 'rec1' }, false);
+    const singleNullTitle = service.toCrossBaseLinkTitle({ id: 'rec2', title: null }, false);
+    const singleTitled = service.toCrossBaseLinkTitle({ id: 'rec3', title: 'Vendor A' }, false);
+    const multiTitleless = service.toCrossBaseLinkTitle([{ id: 'rec1' }], true);
+
+    expect(singleTitleless).toBeNull();
+    expect(singleNullTitle).toBeNull();
+    expect(singleTitled).toBe('Vendor A');
+    expect(multiTitleless).toBe('');
+
+    const recordInput = service.toDuplicateBaseRecordInput(
+      {
+        fields: [
+          {
+            id: 'fldSingleLink',
+            type: FieldType.SingleLineText,
+            dbFieldName: 'vendor_link',
+            dbFieldType: 'TEXT',
+          },
+          {
+            id: 'fldNullTitleLink',
+            type: FieldType.SingleLineText,
+            dbFieldName: 'vendor_null_title',
+            dbFieldType: 'TEXT',
+          },
+          {
+            id: 'fldMultiLink',
+            type: FieldType.SingleLineText,
+            dbFieldName: 'vendor_multi_link',
+            dbFieldType: 'TEXT',
+          },
+        ],
+      },
+      {
+        __id: 'recSource',
+        vendor_link: singleTitleless,
+        vendor_null_title: singleNullTitle,
+        vendor_multi_link: multiTitleless,
+      }
+    );
+
+    expect(recordInput.fields).toEqual({
+      fldSingleLink: null,
+      fldNullTitleLink: null,
+      fldMultiLink: '',
+    });
   });
 });

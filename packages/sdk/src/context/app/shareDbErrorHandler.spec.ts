@@ -179,6 +179,22 @@ describe('handleShareDbReceive', () => {
     connection.close();
   });
 
+  it('leaves search admission feedback to the grid instead of toasting a socket refusal', () => {
+    const socket = new FakeShareDbSocket();
+    const connection = new Connection(socket as never);
+    connection.on('receive', (request) => handleShareDbReceive(request, t));
+    handshake(socket);
+
+    inject(socket, {
+      a: 'qs',
+      id: 1,
+      error: { code: 'search_requires_acceleration', message: 'Search requires acceleration' },
+    });
+
+    expect(toastError).not.toHaveBeenCalled();
+    connection.close();
+  });
+
   it('still toasts ordinary record-channel ShareDB errors', () => {
     const socket = new FakeShareDbSocket();
     const connection = new Connection(socket as never);

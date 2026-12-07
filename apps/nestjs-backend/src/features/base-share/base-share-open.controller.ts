@@ -38,7 +38,6 @@ import { PermissionGuard } from '../auth/guard/permission.guard';
 import { PermissionService } from '../auth/permission.service';
 import { auditBaseCreated } from '../base/base-create-audit';
 import { BaseDuplicateV2Service } from '../base/base-duplicate-v2.service';
-import { BaseDuplicateService } from '../base/base-duplicate.service';
 import { UseV2Feature } from '../canary/decorators/use-v2-feature.decorator';
 import { V2FeatureGuard } from '../canary/guards/v2-feature.guard';
 import { V2IndicatorInterceptor } from '../canary/interceptors/v2-indicator.interceptor';
@@ -53,9 +52,9 @@ export class BaseShareOpenController {
   constructor(
     private readonly baseShareAuthService: BaseShareAuthService,
     private readonly prismaService: PrismaService,
-    private readonly baseDuplicateService: BaseDuplicateService,
     private readonly baseDuplicateV2Service: BaseDuplicateV2Service,
     private readonly permissionService: PermissionService,
+    // Read at runtime by @Audit on runShareBaseCopy.
     private readonly cls: ClsService<IClsStore>,
     private readonly audit: AuditScope,
     private readonly eventEmitterService: EventEmitterService
@@ -108,7 +107,7 @@ export class BaseShareOpenController {
   }
 
   @HttpCode(200)
-  @UseV2Feature('duplicateBase')
+  @UseV2Feature('duplicateBase', { always: true })
   @UseGuards(BaseShareAuthGuard, V2FeatureGuard, PermissionGuard)
   @UseInterceptors(V2IndicatorInterceptor)
   @Permissions('base|create')
@@ -212,17 +211,11 @@ export class BaseShareOpenController {
       nodes,
       baseId: targetBaseId,
     };
-    const { base } = this.cls.get('useV2')
-      ? await this.baseDuplicateV2Service.duplicateBase(
-          duplicateRo,
-          false,
-          BaseDuplicateMode.CopyShareBase
-        )
-      : await this.baseDuplicateService.duplicateBase(
-          duplicateRo,
-          false,
-          BaseDuplicateMode.CopyShareBase
-        );
+    const { base } = await this.baseDuplicateV2Service.duplicateBase(
+      duplicateRo,
+      false,
+      BaseDuplicateMode.CopyShareBase
+    );
     // Audit rows emitted by atomic events inside baseDuplicateService.duplicateBase. A copy into a
     // new base also records that base (no controller BASE_CREATE event fires on this route) — with
     // where it came from, since copying a shared base takes its data out of the sharer's space.

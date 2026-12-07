@@ -6,12 +6,12 @@ import type { IExecutionContext } from './ExecutionContext';
 /**
  * A link cell column on a source table whose values need special handling
  * during a physical copy: cross-base and disconnected links are downgraded to
- * their title text, and the column's self key drives the legacy allow-list for
- * `__row_*` / `__fk_*` source columns.
+ * their title text, and their physical `__fk_*` columns are excluded from copy.
  */
 export interface BulkCopyLinkValueColumn {
   dbFieldName: string;
   selfKeyName: string;
+  foreignKeyName?: string;
   isMultipleCellValue: boolean;
 }
 

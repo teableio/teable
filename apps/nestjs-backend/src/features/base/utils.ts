@@ -198,6 +198,7 @@ export const replaceDefaultUrl = (
 export interface ILinkFieldTableInfo {
   dbFieldName: string;
   selfKeyName: string;
+  foreignKeyName?: string;
   isMultipleCellValue: boolean;
 }
 

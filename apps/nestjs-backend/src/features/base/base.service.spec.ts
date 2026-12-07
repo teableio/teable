@@ -44,7 +44,6 @@ describe('BaseService', () => {
           {} as never,
           {} as never,
           {} as never,
-          {} as never,
           canaryService as never,
           {} as never,
           {} as never,
@@ -160,7 +159,6 @@ describe('BaseService', () => {
         {} as never,
         cls as never,
         collaboratorService as never,
-        {} as never,
         {} as never,
         permissionService as never,
         {} as never,
@@ -326,7 +324,6 @@ describe('BaseService', () => {
           cls as never,
           {} as never,
           {} as never,
-          {} as never,
           permissionService as never,
           {} as never,
           {} as never,
@@ -444,7 +441,6 @@ describe('BaseService', () => {
           {} as never,
           {} as never,
           {} as never,
-          {} as never,
           tableOpenApiService as never,
           {} as never,
           {} as never,
@@ -474,7 +470,6 @@ describe('BaseService', () => {
         dropTables: vi.fn().mockResolvedValue(undefined),
       };
       const service = new BaseService(
-        {} as never,
         {} as never,
         {} as never,
         {} as never,
@@ -513,7 +508,6 @@ describe('BaseService', () => {
       const service = new BaseService(
         {} as never,
         dataDbClientManager as never,
-        {} as never,
         {} as never,
         {} as never,
         {} as never,
@@ -591,7 +585,6 @@ describe('BaseService', () => {
       const service = new BaseService(
         {} as never,
         dataDbClientManager as never,
-        {} as never,
         {} as never,
         {} as never,
         {} as never,
@@ -691,7 +684,6 @@ describe('BaseService', () => {
         cls as never,
         {} as never,
         {} as never,
-        {} as never,
         permissionService as never,
         {} as never,
         {} as never,
@@ -713,11 +705,8 @@ describe('BaseService', () => {
         withRecords: true,
       });
 
-      expect(decision).toEqual({ useV2: false, reason: 'feature_not_enabled' });
-      expect(canaryService.shouldUseV2WithReason).toHaveBeenCalledWith(
-        'spcTarget',
-        'duplicateBase'
-      );
+      expect(decision).toEqual({ useV2: true, reason: 'native_only' });
+      expect(canaryService.shouldUseV2WithReason).not.toHaveBeenCalled();
 
       expect(migrationGuard.assertBaseWritable).toHaveBeenCalledWith('bseSource');
       expect(migrationGuard.assertBaseWritable).toHaveBeenCalledWith('bseTarget');

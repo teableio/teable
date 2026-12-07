@@ -52,7 +52,7 @@ export const useRecords = (
     [allFields]
   );
 
-  const { filteringSearchQuery } = useSearch();
+  const { filteringSearchQuery, admission } = useSearch();
 
   const { recordReadFilter } = useContext(TablePermissionContext);
   const view = useView();
@@ -164,19 +164,25 @@ export const useRecords = (
     [tableId]
   );
 
+  const attemptKey =
+    filteringSearchQuery && queryParams.search === filteringSearchQuery
+      ? admission?.attemptKey
+      : undefined;
   const { instances, extra, fillProjectedRecordFields } = useInstances({
     collection: `${IdPrefix.Record}_${tableId}`,
     factory,
     queryParams,
     initData,
+    searchAttemptKey: attemptKey,
+    onSearchDenial: attemptKey ? admission?.registerDenial : undefined,
   });
   // Identity of the live record subscription. A query params object that
   // normalizes to this same key reuses the running ShareDB query, so the server
   // pushes no second `ready` snapshot — consumers that reset local state on a
   // query change must compare this key, not the params object.
   const queryScopeKey = useMemo(
-    () => makeQueryScopeKey(`${IdPrefix.Record}_${tableId}`, queryParams),
-    [tableId, queryParams]
+    () => makeQueryScopeKey(`${IdPrefix.Record}_${tableId}`, queryParams, attemptKey),
+    [tableId, queryParams, attemptKey]
   );
   // A new pagination query changes the fill callback before its subscription
   // delivers. Do not make the grid treat those previous-window rows as new data.

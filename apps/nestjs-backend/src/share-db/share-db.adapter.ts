@@ -19,6 +19,7 @@ import type {
 import { FieldType, getRandomString, IdPrefix, RecordOpBuilder } from '@teable/core';
 import { PrismaService, type Field as StoredField } from '@teable/db-main-prisma';
 import type { ITableVo } from '@teable/openapi';
+import { isSearchAccelerationRequiredError, SEARCH_REQUIRES_ACCELERATION } from '@teable/openapi';
 import { isTableProvisionPendingError, TABLE_PROVISION_PENDING_CODE } from '@teable/v2-core';
 // Cancellation classification only; this import does not make HTTP requests.
 // eslint-disable-next-line no-restricted-imports
@@ -247,6 +248,13 @@ export class ShareDbAdapter extends ShareDb.DB {
   private toShareDbError(error: Error, options?: any) {
     const exception = exceptionParse(error);
     const data = 'data' in error ? error.data : undefined;
+    // ShareDB transports code/message only. Preserve this exact structured HTTP denial
+    // so the grid can render its own search status without a duplicate global error.
+    if (isSearchAccelerationRequiredError(error)) {
+      exception.code = SEARCH_REQUIRES_ACCELERATION;
+      exception.message = 'Search requires acceleration';
+      return exception;
+    }
     // ShareDB serializes only code/message, so the client cannot translate
     // data.localization itself; send the message in the requester's language.
     const localized = this.translateLocalization(data, options);

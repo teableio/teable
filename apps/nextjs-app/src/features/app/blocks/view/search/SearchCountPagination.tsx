@@ -8,6 +8,7 @@ import {
   getShareViewSearchCellCount,
   getShareViewSearchIndex,
   getShareViewSearchMatches,
+  isSearchAccelerationRequiredError,
 } from '@teable/openapi';
 import { type GridView } from '@teable/sdk';
 import {
@@ -54,12 +55,18 @@ interface PageData {
   nextCursor: number | null;
 }
 
+function isAtEndOfSearch(results: ISearchMap, currentIndex: number, isEnd: boolean) {
+  if (!isEnd) return false;
+  const resultCount = Object.keys(results).length;
+  return resultCount === 0 || currentIndex === resultCount;
+}
+
 export const SearchCountPagination = forwardRef<
   ISearchCountPaginationRef,
   ISearchCountPaginationProps
 >((props: ISearchCountPaginationProps, ref) => {
   const { shareView } = props;
-  const { value, searchQuery, hideNotMatchRow } = useSearch();
+  const { value, searchQuery, hideNotMatchRow, admission } = useSearch();
   const tableId = useTableId();
   const view = useView() as GridView;
   const fields = useFields();
@@ -88,6 +95,7 @@ export const SearchCountPagination = forwardRef<
   const searchViewCondition = view ? pick(view, ['sort', 'filter', 'group']) : {};
   const searchScopeKey = JSON.stringify([
     tableId,
+    shareView ? view?.shareId : undefined,
     hideNotMatchRow,
     view?.id,
     searchQuery,
@@ -95,6 +103,7 @@ export const SearchCountPagination = forwardRef<
     searchedFieldIds,
     searchProjection,
     personalViewCommonQuery,
+    admission?.attemptKey,
   ]);
   const searchScopeRef = useRef(searchScopeKey);
   searchScopeRef.current = searchScopeKey;
@@ -162,19 +171,23 @@ export const SearchCountPagination = forwardRef<
     return { data: data.matches, nextCursor: data.nextSkip } as PageData;
   };
 
-  const { data, isFetching, isLoading, isError, fetchNextPage, refetch } = useInfiniteQuery({
+  const { data, error, isFetching, isLoading, isError, fetchNextPage, refetch } = useInfiniteQuery({
     queryKey: ['search_index', shareView, searchScopeKey],
     queryFn,
     refetchOnMount: 'always',
     refetchOnWindowFocus: false,
     refetchOnReconnect: 'always',
-    enabled: !!value,
+    enabled: Boolean(searchQuery && tableId && view && !admission?.required),
     initialPageParam: 0,
     getNextPageParam: (lastPage) => {
       return lastPage.nextCursor;
     },
   });
-  const { data: countData, refetch: refetchCount } = useQuery({
+  const {
+    data: countData,
+    error: countError,
+    refetch: refetchCount,
+  } = useQuery({
     queryKey: ['search_cell_count', shareView, searchScopeKey],
     queryFn: async () => {
       const filter = isPersonalView
@@ -196,21 +209,29 @@ export const SearchCountPagination = forwardRef<
           });
       return response.data;
     },
-    enabled: Boolean(value && tableId && view && !hideNotMatchRow),
+    enabled: Boolean(searchQuery && tableId && view && !hideNotMatchRow && !admission?.required),
     refetchOnWindowFocus: false,
   });
+  const required = isSearchAccelerationRequiredError(error);
+  const countRequired = !hideNotMatchRow && isSearchAccelerationRequiredError(countError);
+  const denied = required || countRequired;
+  const blocked = denied || admission?.required;
+  const registerDenial = admission?.registerDenial;
+  useEffect(() => {
+    if (denied) registerDenial?.();
+  }, [denied, registerDenial]);
   const lastPage = data?.pages.at(-1);
   const isEnd = lastPage != null && lastPage.nextCursor == null;
 
   const allSearchResults = useMemo(() => {
     const finalResult: ISearchMap = {};
-    const result = data?.pages.flatMap((page) => page.data) ?? [];
+    const result = blocked ? [] : (data?.pages.flatMap((page) => page.data) ?? []);
     result.forEach((result, index) => {
       const indexNumber = index + 1;
       finalResult[indexNumber] = result;
     });
     return finalResult;
-  }, [data?.pages]);
+  }, [blocked, data?.pages]);
 
   // mirror of the focused hit so the debounced refetch reads the latest value
   const currentHitRef = useRef<NonNullable<ISearchIndexVo>[number] | undefined>(undefined);
@@ -218,7 +239,7 @@ export const SearchCountPagination = forwardRef<
 
   const switchIndex = (direction: PageDirection) => {
     const newIndex = currentIndex + direction;
-    if (isFetching || isLoading) {
+    if (isFetching || isLoading || blocked) {
       return;
     }
     pendingAnchorRef.current = null;
@@ -287,6 +308,7 @@ export const SearchCountPagination = forwardRef<
   useEffect(() => {
     if (
       value &&
+      !blocked &&
       data &&
       !isFetching &&
       !isError &&
@@ -295,7 +317,7 @@ export const SearchCountPagination = forwardRef<
     ) {
       void fetchNextPage();
     }
-  }, [value, data, isFetching, isError, isEnd, allSearchResults, fetchNextPage]);
+  }, [value, data, isFetching, isError, isEnd, allSearchResults, fetchNextPage, blocked]);
 
   // any record change can alter the hit list; the server list is the single
   // source of truth, so just refetch (throttled) and let the anchor keep the
@@ -303,12 +325,13 @@ export const SearchCountPagination = forwardRef<
   const throttledRefetch = useMemo(
     () =>
       throttle(() => {
+        if (blocked) return;
         const currentHit = currentHitRef.current;
         pendingAnchorRef.current = currentHit ? pick(currentHit, ['recordId', 'fieldId']) : null;
         refetch();
         if (!hideNotMatchRow) refetchCount();
       }, 1000),
-    [hideNotMatchRow, refetch, refetchCount]
+    [blocked, hideNotMatchRow, refetch, refetchCount]
   );
 
   useEffect(() => () => throttledRefetch.cancel(), [throttledRefetch]);
@@ -323,6 +346,7 @@ export const SearchCountPagination = forwardRef<
 
   return (
     value &&
+    !blocked &&
     (isLoading ? (
       <Spin className="size-3 shrink-0" />
     ) : (
@@ -352,11 +376,7 @@ export const SearchCountPagination = forwardRef<
             switchIndex(PageDirection.Next);
           }}
           className="size-5 p-0"
-          disabled={
-            isFetching ||
-            (currentIndex === Object.values(allSearchResults).length && isEnd) ||
-            (Object.values(allSearchResults).length === 0 && isEnd)
-          }
+          disabled={isFetching || isAtEndOfSearch(allSearchResults, currentIndex, isEnd)}
         >
           <ChevronRight className="size-4 shrink-0" />
         </Button>

@@ -4,11 +4,15 @@ import type { Result } from 'neverthrow';
 
 import { domainError, type DomainError } from '../../domain/shared/DomainError';
 import type { IDomainEvent } from '../../domain/shared/DomainEvent';
+import { generateUuid } from '../../domain/shared/IdGenerator';
 import type {
   RecordFieldChangeDTO,
   RecordUpdateDTO,
 } from '../../domain/table/events/RecordFieldValuesDTO';
-import { RecordsBatchUpdated } from '../../domain/table/events/RecordsBatchUpdated';
+import {
+  RecordsBatchUpdated,
+  type IRecordsBatchUpdatedOrchestration,
+} from '../../domain/table/events/RecordsBatchUpdated';
 import type { FieldKeyType } from '../../domain/table/fields/FieldKeyType';
 import {
   isLastModifiedSystemField,
@@ -76,8 +80,13 @@ import {
   prepareBulkRecordExplicitScope,
   prepareBulkRecordSelector,
   resolveBulkRecordUpdates,
+  type BulkRecordConditionSpec,
   type BulkRecordExplicitScope,
 } from './BulkRecordPreparationService';
+import {
+  defaultConditionalRecordWriteConfig,
+  type IConditionalRecordWriteConfig,
+} from './ConditionalRecordWriteConfig';
 import { FieldKeyResolverService } from './FieldKeyResolverService';
 import {
   type IForeignTableLoaderService,
@@ -120,11 +129,16 @@ type BulkUpdateExecutionResult = {
   readonly records?: ReadonlyArray<TableRecord>;
   readonly fieldKeyMapping?: FieldKeyMapping;
   readonly recordActorsByRecord?: ReadonlyMap<string, RecordActorAttribution>;
+  /**
+   * Set when a later selector page failed after earlier pages committed. The
+   * committed pages still get their undo entry before the error is returned.
+   */
+  readonly partialFailure?: DomainError;
 };
 
 type BulkUpdateWriteResult = Omit<
   BulkUpdateExecutionResult,
-  'pluginExecution' | 'events' | 'fieldKeyMapping'
+  'pluginExecution' | 'events' | 'fieldKeyMapping' | 'partialFailure'
 >;
 
 export type ExplicitResolvedUpdate = {
@@ -211,7 +225,8 @@ const emptyUndoRedoPlan = (): RecordWriteUndoRedoPlan => ({
 
 const buildBulkUpdateDomainEvents = (
   table: Table,
-  result: Pick<BulkUpdateWriteResult, 'tableEvents' | 'extraEvents' | 'eventData'>
+  result: Pick<BulkUpdateWriteResult, 'tableEvents' | 'extraEvents' | 'eventData'>,
+  orchestration?: IRecordsBatchUpdatedOrchestration
 ): IDomainEvent[] => {
   const events: IDomainEvent[] = [...result.tableEvents, ...result.extraEvents];
   if (result.eventData.length > 0) {
@@ -221,14 +236,101 @@ const buildBulkUpdateDomainEvents = (
         baseId: table.baseId(),
         updates: result.eventData,
         source: 'user',
+        ...(orchestration ? { orchestration } : {}),
       })
     );
   }
   return events;
 };
 
-const toBulkUpdateWrite = (table: Table, result: BulkUpdateWriteResult) =>
-  domainWrite.fromEvents(result, buildBulkUpdateDomainEvents(table, result), { tables: [table] });
+const toBulkUpdateWrite = <T extends BulkUpdateWriteResult>(
+  table: Table,
+  result: T,
+  orchestration?: IRecordsBatchUpdatedOrchestration
+) =>
+  domainWrite.fromEvents(result, buildBulkUpdateDomainEvents(table, result, orchestration), {
+    tables: [table],
+  });
+
+/** Which keyset page of a filter update to write. */
+type SelectorPagePosition = {
+  /** One id for every page of the same update. */
+  readonly operationId: string;
+  readonly index: number;
+  /** Rows per page: the conditional write batch size. */
+  readonly pageSize: number;
+  readonly afterRecordId?: string;
+  /** Rows matched by the earlier pages of the same update. */
+  readonly matchedBefore: number;
+};
+
+/** What a page found: its matched rows and whether more rows match after it. */
+type SelectorPageFacts = {
+  /** Rows matched by this page, including rows that already held the value. */
+  readonly matchedCount: number;
+  /** Cursor for the next page. */
+  readonly lastMatchedRecordId?: string;
+  readonly hasMore: boolean;
+};
+
+type SelectorPageWrite = BulkUpdateWriteResult &
+  SelectorPageFacts & {
+    /** The table after this page, including typecast select options it added. */
+    readonly tableAfterPage: Table;
+  };
+
+type CommittedSelectorPage = {
+  readonly value: SelectorPageWrite;
+  readonly events: ReadonlyArray<IDomainEvent>;
+};
+
+/**
+ * Batch event metadata of one page of a filter update, as known when the page
+ * commits. The total is open-ended: `totalRecordCount` counts the rows matched
+ * so far, and `totalChunkCount` counts this page plus one more while rows still
+ * match after it, so no page but the last has `chunkIndex === totalChunkCount - 1`.
+ * A page that changes no row publishes no event, so an update that ends on such
+ * a page has no event marking its last chunk. Every page carries the update's
+ * operation id. An update that fits in one page reports none, like any single
+ * update.
+ */
+const toSelectorPageOrchestration = (
+  position: SelectorPagePosition,
+  page: SelectorPageFacts
+): IRecordsBatchUpdatedOrchestration | undefined =>
+  position.index === 0 && !page.hasMore
+    ? undefined
+    : {
+        operationId: position.operationId,
+        groupId: position.operationId,
+        totalRecordCount: position.matchedBefore + page.matchedCount,
+        totalChunkCount: position.index + (page.hasMore ? 2 : 1),
+        chunkIndex: position.index,
+        scope: 'chunk',
+      };
+
+const mergeCommittedSelectorPages = (
+  pages: ReadonlyArray<CommittedSelectorPage>,
+  pluginExecution: RecordWritePluginExecution,
+  partialFailure: DomainError | undefined
+): BulkUpdateExecutionResult => ({
+  updatedCount: pages.reduce((total, page) => total + page.value.updatedCount, 0),
+  tableEvents: pages.flatMap((page) => page.value.tableEvents),
+  extraEvents: [],
+  eventData: pages.flatMap((page) => page.value.eventData),
+  sideEffectUndoRedoPlan: {
+    undoCommands: pages.flatMap((page) => page.value.sideEffectUndoRedoPlan.undoCommands),
+    redoCommands: pages.flatMap((page) => page.value.sideEffectUndoRedoPlan.redoCommands),
+  },
+  orderUndoCommands: [],
+  orderRedoCommands: [],
+  recordActorsByRecord: new Map(
+    pages.flatMap((page) => [...(page.value.recordActorsByRecord ?? [])])
+  ),
+  pluginExecution,
+  events: pages.flatMap((page) => page.events),
+  ...(partialFailure ? { partialFailure } : {}),
+});
 
 /**
  * Interprets a transaction body executed in the caller's transaction. Events stay
@@ -511,7 +613,9 @@ export class RecordBulkUpdateService {
     @inject(v2CoreTokens.logger)
     private readonly logger: ILogger,
     @inject(v2CoreTokens.foreignTableLoaderService)
-    private readonly foreignTableLoaderService: IForeignTableLoaderService = new NullForeignTableLoaderService()
+    private readonly foreignTableLoaderService: IForeignTableLoaderService = new NullForeignTableLoaderService(),
+    @inject(v2CoreTokens.conditionalRecordWriteConfig)
+    private readonly conditionalRecordWriteConfig: IConditionalRecordWriteConfig = defaultConditionalRecordWriteConfig
   ) {}
 
   async update(
@@ -600,6 +704,9 @@ export class RecordBulkUpdateService {
 
       await executionResult.pluginExecution.afterCommit();
       activeSpan?.setAttribute('record.update.updatedCount', executionResult.updatedCount);
+      if (executionResult.partialFailure) {
+        return err(executionResult.partialFailure);
+      }
       return ok({
         updatedCount: executionResult.updatedCount,
         events: executionResult.events,
@@ -740,13 +847,73 @@ export class RecordBulkUpdateService {
       );
       const filterSpec = selectorPreparation.scopedSpec;
 
+      // A filter update commits one keyset page of matched rows per transaction, so
+      // its row locks are held for one page only. A failure stops the update; pages
+      // already committed stay committed. An explicit recordIds selector keeps one
+      // transaction.
+      const isConditional = input.filter !== undefined;
+      const pageSize = service.conditionalRecordWriteConfig.batchSize;
+      const operationId = context.requestId ?? generateUuid();
+      const pages: CommittedSelectorPage[] = [];
+      let partialFailure: DomainError | undefined;
+      let table = input.table;
+      let afterRecordId: string | undefined;
+      let matchedBefore = 0;
+      for (let index = 0; ; index += 1) {
+        const pageResult = await service.updateSelectorPage(context, input, {
+          table,
+          filterSpec,
+          resolvedFieldValues,
+          pluginExecution,
+          position: isConditional
+            ? { operationId, index, pageSize, afterRecordId, matchedBefore }
+            : undefined,
+        });
+        if (pageResult.isErr()) {
+          if (pages.length === 0) return err(pageResult.error);
+          partialFailure = domainError.withDetails(pageResult.error, {
+            updatedCount: pages.reduce((total, page) => total + page.value.updatedCount, 0),
+          });
+          break;
+        }
+        const page = pageResult.value.value;
+        pages.push(pageResult.value);
+        if (!isConditional || !page.hasMore) break;
+        table = page.tableAfterPage;
+        afterRecordId = page.lastMatchedRecordId;
+        matchedBefore += page.matchedCount;
+      }
+
+      return ok(mergeCommittedSelectorPages(pages, pluginExecution, partialFailure));
+    });
+  }
+
+  /**
+   * Writes one selector update page in its own transaction: the next keyset page
+   * of a filter update, or every matched row when there is no position.
+   */
+  private async updateSelectorPage(
+    context: IExecutionContext,
+    input: IRecordBulkUpdateInput,
+    page: {
+      readonly table: Table;
+      readonly filterSpec: BulkRecordConditionSpec;
+      readonly resolvedFieldValues: RecordWriteFieldValues;
+      readonly pluginExecution: RecordWritePluginExecution;
+      readonly position: SelectorPagePosition | undefined;
+    }
+  ): Promise<Result<CommittedSelectorPage, DomainError>> {
+    const service = this; // NOSONAR typescript:S7740 -- generator functions cannot be arrow functions, so `this` must be captured
+    const { table, filterSpec, resolvedFieldValues, pluginExecution, position } = page;
+
+    return safeTry<CommittedSelectorPage, DomainError>(async function* () {
       const committed = yield* await service.domainWriteTransaction.execute(
         context,
         async (transactionContext) =>
           safeTry(async function* () {
             const preparedWrite = yield* await service.prepareTableForWrite(
               transactionContext,
-              input.table,
+              table,
               [resolvedFieldValues],
               input.typecast
             );
@@ -795,12 +962,29 @@ export class RecordBulkUpdateService {
                 enqueueDeferredComputedUpdates: input.enqueueDeferredComputedUpdates,
                 ...(input.typecast ? { fillLinkTitles: true } : {}),
                 ...(fillLinkTitleForeignTables.size > 0 ? { fillLinkTitleForeignTables } : {}),
+                ...(position
+                  ? {
+                      selectorBatch: {
+                        afterRecordId: position.afterRecordId,
+                        limit: position.pageSize,
+                      },
+                      boundedWrite: true,
+                    }
+                  : {}),
               }
             );
+            const pageInfo: SelectorPageFacts = {
+              matchedCount: mutationResult.matchedCount ?? 0,
+              lastMatchedRecordId: mutationResult.lastMatchedRecordId,
+              hasMore: mutationResult.hasMore ?? false,
+            };
+            const orchestration = position
+              ? toSelectorPageOrchestration(position, pageInfo)
+              : undefined;
 
             if (mutationResult.updatedRecordIds.length === 0) {
               return ok(
-                toBulkUpdateWrite(input.table, {
+                toBulkUpdateWrite(table, {
                   updatedCount: 0,
                   tableEvents: [],
                   extraEvents: [],
@@ -809,13 +993,15 @@ export class RecordBulkUpdateService {
                   orderUndoCommands: [],
                   orderRedoCommands: [],
                   recordActorsByRecord: mutationResult.recordActorsByRecord,
+                  ...pageInfo,
+                  tableAfterPage: table,
                 })
               );
             }
 
             const committedWrite = yield* await service.commitPreparedTableWrite(
               transactionContext,
-              input.table,
+              table,
               preparedWrite
             );
 
@@ -824,7 +1010,7 @@ export class RecordBulkUpdateService {
               updatedFieldValues.set(entry.fieldId.toString(), entry.value.toValue());
             }
             const computedFieldIds = new Set(
-              input.table
+              table
                 .getFields()
                 .filter((field) => isOmittedComputedEventField(field))
                 .map((field) => field.id().toString())
@@ -860,21 +1046,26 @@ export class RecordBulkUpdateService {
             }
 
             return ok(
-              toBulkUpdateWrite(input.table, {
-                updatedCount: mutationResult.totalUpdated,
-                tableEvents: committedWrite.tableEvents,
-                extraEvents: [],
-                eventData,
-                sideEffectUndoRedoPlan: committedWrite.sideEffectUndoRedoPlan,
-                orderUndoCommands: [],
-                orderRedoCommands: [],
-                recordActorsByRecord: mutationResult.recordActorsByRecord,
-              })
+              toBulkUpdateWrite(
+                table,
+                {
+                  updatedCount: mutationResult.totalUpdated,
+                  tableEvents: committedWrite.tableEvents,
+                  extraEvents: [],
+                  eventData,
+                  sideEffectUndoRedoPlan: committedWrite.sideEffectUndoRedoPlan,
+                  orderUndoCommands: [],
+                  orderRedoCommands: [],
+                  recordActorsByRecord: mutationResult.recordActorsByRecord,
+                  ...pageInfo,
+                  tableAfterPage: committedWrite.tableForWrite,
+                },
+                orchestration
+              )
             );
           })
       );
-
-      return ok({ ...committed.value, pluginExecution, events: committed.events });
+      return ok({ value: committed.value, events: committed.events });
     });
   }
 

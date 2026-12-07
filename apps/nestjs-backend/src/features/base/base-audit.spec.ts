@@ -16,7 +16,6 @@ describe('BaseService audit rows', () => {
     userLastVisit: { upsert: vi.fn(() => Promise.resolve()) },
   };
   const cls = { get: vi.fn((key: string) => (key === 'user.id' ? 'usr1' : undefined)) };
-  const baseDuplicateService = { duplicateBase: vi.fn() };
   const baseDuplicateV2Service = { duplicateBase: vi.fn() };
   const permissionService = { validPermissions: vi.fn() };
   const eventEmitterService = { emit: vi.fn() };
@@ -31,7 +30,6 @@ describe('BaseService audit rows', () => {
       {} as never,
       cls as never,
       {} as never,
-      baseDuplicateService as never,
       baseDuplicateV2Service as never,
       permissionService as never,
       {} as never,
@@ -110,23 +108,7 @@ describe('BaseService audit rows', () => {
     const duplicateRo = { fromBaseId: 'bseSrc', spaceId: 'spc1', withRecords: true };
     const newBase = { id: 'bseNew', name: 'Copy', spaceId: 'spc1' };
 
-    it('writes base.create for the duplicate stream (v1) only when asked to', async () => {
-      baseDuplicateService.duplicateBase.mockResolvedValue({ base: newBase });
-      const service = createService();
-
-      await service.duplicateBase(duplicateRo as never);
-      expect(audit.emitAtomic).not.toHaveBeenCalled();
-
-      await service.duplicateBase(duplicateRo as never, { auditBaseCreate: true });
-      expect(audit.emitAtomic).toHaveBeenCalledWith({
-        action: 'base.create',
-        resourceId: 'bseNew',
-        params: { baseId: 'bseNew', spaceId: 'spc1' },
-        payload: { base: newBase },
-      });
-    });
-
-    it('opens base.duplicate and writes base.create for the duplicate stream (v2)', async () => {
+    it('opens base.duplicate, emits completion, and writes base.create for the duplicate stream (v2)', async () => {
       baseDuplicateV2Service.duplicateBase.mockResolvedValueOnce({ base: newBase });
 
       await createService().duplicateBaseV2WithProgress(duplicateRo as never);
@@ -138,6 +120,22 @@ describe('BaseService audit rows', () => {
       expect(audit.emitAtomic).toHaveBeenCalledWith(
         expect.objectContaining({ action: 'base.create', resourceId: 'bseNew' })
       );
+      expect(eventEmitterService.emit).toHaveBeenCalledWith('base.duplicate.complete', {
+        baseId: 'bseNew',
+        fromBaseId: 'bseSrc',
+      });
+    });
+
+    it('does not write duplicate base.create on plain duplicateBaseV2 (controller emits BASE_CREATE)', async () => {
+      baseDuplicateV2Service.duplicateBase.mockResolvedValueOnce({ base: newBase });
+
+      await createService().duplicateBaseV2(duplicateRo as never);
+
+      expect(audit.emitAtomic).not.toHaveBeenCalled();
+      expect(eventEmitterService.emit).toHaveBeenCalledWith('base.duplicate.complete', {
+        baseId: 'bseNew',
+        fromBaseId: 'bseSrc',
+      });
     });
   });
 

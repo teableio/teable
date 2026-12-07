@@ -33,7 +33,7 @@ import { FieldOpenApiV2Service } from '../field/open-api/field-open-api-v2.servi
 import { RecordOpenApiV2Service } from '../record/open-api/record-open-api-v2.service';
 import { ViewOpenApiV2Service } from '../view/open-api/view-open-api-v2.service';
 import type { IShareViewInfo } from './share-auth.service';
-import { isLinkRecordSelectionQuery } from './share-link-query.util';
+import { isLinkRecordSelectionQuery, mergeLinkShareFilter } from './share-link-query.util';
 import {
   ShareSocketService,
   scopeSearchToVisibleFields,
@@ -203,15 +203,21 @@ export class ShareService {
     if (query?.search && visibleFieldIds && !visibleFieldIds.length) {
       return { rowCount: 0 };
     }
+    const scopedQuery = query
+      ? await this.shareSocketService.scopeLinkShareSelection(shareInfo, query)
+      : query;
+    if (query && !scopedQuery) {
+      return { rowCount: 0 };
+    }
     return this.sharedViewRecordQueryV2Service.getRowCount(
       shareInfo,
-      query ? withScopedShareSearch(query, visibleFieldIds) : query
+      scopedQuery ? withScopedShareSearch(scopedQuery, visibleFieldIds) : scopedQuery
     );
   }
 
   async getViewRecords(
     shareInfo: IShareViewInfo,
-    query?: IShareViewRecordsRo
+    requestQuery: IShareViewRecordsRo = {}
   ): Promise<IRecordsVo> {
     const { tableId, view, linkOptions, shareMeta } = shareInfo;
 
@@ -219,8 +225,12 @@ export class ShareService {
       return { records: [] };
     }
 
-    const visibleFieldIds = await this.assertShareQueryFieldsVisible(shareInfo, query);
-    if (query?.search && visibleFieldIds && !visibleFieldIds.length) {
+    const visibleFieldIds = await this.assertShareQueryFieldsVisible(shareInfo, requestQuery);
+    if (requestQuery.search && visibleFieldIds && !visibleFieldIds.length) {
+      return { records: [] };
+    }
+    const query = await this.shareSocketService.scopeLinkShareSelection(shareInfo, requestQuery);
+    if (!query) {
       return { records: [] };
     }
     const { id, group } = view ?? {};
@@ -229,7 +239,7 @@ export class ShareService {
     const shareVisibleFields = await this.getShareVisibleFields(shareInfo);
     const projection = resolveShareRecordProjection(
       shareVisibleFields,
-      query?.projection,
+      query.projection,
       Boolean(linkOptions)
     );
     // An empty projection reads as "every field" downstream.
@@ -237,22 +247,24 @@ export class ShareService {
       return { records: [] };
     }
     const isLinkSelectionQuery = Boolean(linkOptions) && isLinkRecordSelectionQuery(query);
-    const filter = isLinkSelectionQuery ? undefined : (query?.filter ?? linkFilter);
+    const filter = isLinkSelectionQuery
+      ? undefined
+      : mergeLinkShareFilter(linkFilter, query.filter);
 
     return this.recordOpenApiV2Service.getRecords(tableId, {
       viewId: isLinkSelectionQuery ? id : viewId,
       ignoreViewQuery: isLinkSelectionQuery || undefined,
-      skip: query?.skip ?? 0,
-      take: query?.take ?? 100,
+      skip: query.skip ?? 0,
+      take: query.take ?? 100,
       filter,
-      orderBy: query?.orderBy,
-      groupBy: query?.groupBy ?? group,
+      orderBy: query.orderBy,
+      groupBy: query.groupBy ?? group,
       fieldKeyType: FieldKeyType.Id,
       projection,
-      search: scopeSearchToVisibleFields(query?.search, visibleFieldIds),
-      filterLinkCellCandidate: query?.filterLinkCellCandidate,
-      filterLinkCellSelected: query?.filterLinkCellSelected,
-      selectedRecordIds: query?.selectedRecordIds,
+      search: scopeSearchToVisibleFields(query.search, visibleFieldIds),
+      filterLinkCellCandidate: query.filterLinkCellCandidate,
+      filterLinkCellSelected: query.filterLinkCellSelected,
+      selectedRecordIds: query.selectedRecordIds,
     });
   }
 

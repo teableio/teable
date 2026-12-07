@@ -29,6 +29,11 @@ export interface IV2PgTableSchemaCoordinationOptions {
   connectionTimeoutMillis?: number;
   /** Positive local admission and PostgreSQL advisory-lock wait bound. Defaults to 3000ms. */
   lockTimeoutMillis?: number;
+  /**
+   * Total wait of `yieldToPendingSchemaChanges` for the schema changes ahead of
+   * it, across lock-timeout retries. Defaults to 15000ms.
+   */
+  yieldTimeoutMillis?: number;
   /** Transaction-local `application_name` while a coordination lease is held. */
   applicationName?: string;
 }
@@ -36,6 +41,7 @@ export interface IV2PgTableSchemaCoordinationOptions {
 const DEFAULT_MAX_CONNECTIONS = 8;
 const DEFAULT_CONNECTION_TIMEOUT_MILLIS = 10_000;
 const DEFAULT_LOCK_TIMEOUT_MILLIS = 3_000;
+const DEFAULT_YIELD_TIMEOUT_MILLIS = 15_000;
 const DEFAULT_APPLICATION_NAME = 'teable-v2-schema-coordination';
 const POOL_DESTROYED_MESSAGE = 'Table schema coordination pool has been destroyed';
 
@@ -379,6 +385,72 @@ export class V2PgTableSchemaCoordination {
     if (!rows[0]?.locked) return err(busyError(requested, mode));
     // PostgreSQL owns these locks until the outer transaction ends.
     return ok(createTableSchemaCoordinationLease(mode, requested));
+  }
+
+  /**
+   * Lets the schema changes that hold or wait for an exclusive lease on these
+   * tables finish first. A shared request queues behind exclusive requests
+   * already waiting, both in the local admission queue and in PostgreSQL, so
+   * acquiring a shared lease and releasing it at once returns after every earlier
+   * schema change. When no exclusive lease is held or waiting, a one-statement
+   * probe returns without that round trip. Lock-timeout failures are retried
+   * until `yieldTimeoutMillis`. Resolves to `true` when it waited.
+   */
+  async yieldToPendingSchemaChanges(
+    context: IExecutionContext,
+    tableIds: ReadonlyArray<string>,
+    signal?: AbortSignal
+  ): Promise<Result<boolean, DomainError>> {
+    if (signal?.aborted) return err(cancelledError());
+    const requested = Array.from(new Set(tableIds)).sort();
+    if (requested.length === 0) return ok(false);
+    // A caller covered by its own lease cannot let a schema change pass it.
+    const scoped = resolveScopedTableSchemaLease(context, requested, 'shared');
+    if (scoped) return scoped.isOk() ? ok(false) : err(scoped.error);
+    if (this.destroyed) return err(destroyedError());
+    if (!(await this.hasPendingSchemaChange(requested, signal))) return ok(false);
+
+    const deadline = Date.now() + (this.options.yieldTimeoutMillis ?? DEFAULT_YIELD_TIMEOUT_MILLIS);
+    for (;;) {
+      const lease = await this.acquire(context, requested, 'shared', signal);
+      if (lease.isOk()) {
+        await lease.value.release();
+        return ok(true);
+      }
+      if (lease.error.code !== 'schema_coordination.busy' || Date.now() >= deadline) {
+        return err(lease.error);
+      }
+    }
+  }
+
+  /** Whether an exclusive lease on any of these tables is held or waiting. */
+  private async hasPendingSchemaChange(
+    tableIds: ReadonlyArray<string>,
+    signal?: AbortSignal
+  ): Promise<boolean> {
+    for (const tableId of tableIds) {
+      const state = this.tableAdmissions.get(tableId);
+      if (state && (state.mode === 'exclusive' || state.waiters.size > 0)) return true;
+    }
+    const client = await this.checkoutCoordinationClient(signal);
+    // The full wait reports the failure.
+    if (client.isErr()) return true;
+    try {
+      // Outside a transaction block the try-locks end with the statement.
+      // PostgreSQL refuses a request that conflicts with a waiting request as
+      // well as one that conflicts with a held lock, so this sees queued
+      // exclusive requests of other processes too.
+      const { rows } = await client.value.query<{ free: boolean }>(
+        `SELECT bool_and(pg_try_advisory_xact_lock_shared(hashtextextended(key, 0))) AS free
+         FROM unnest($1::text[]) AS keys(key)`,
+        [tableIds.map(tableSchemaLockKey)]
+      );
+      client.value.release();
+      return rows[0]?.free !== true;
+    } catch {
+      client.value.release(true);
+      return true;
+    }
   }
 
   private async waitForTable(

@@ -668,57 +668,6 @@ export class BaseDuplicateV2Service {
     }
   }
 
-  async previewDuplicateBaseV1DataRoute(
-    input: IDuplicateBaseRo
-  ): Promise<DuplicateBaseV2HostPreviewAdmission> {
-    if (!input.withRecords) {
-      return {
-        blockers: [],
-        warnings: [],
-        knownCoverage: ['host.cross-database.copy'],
-        unknownCoverage: [],
-      };
-    }
-
-    const [source, destination] = await Promise.all([
-      this.dataDbClientManager.getDataDatabaseForBasePreviewReadOnly(input.fromBaseId),
-      this.dataDbClientManager.getDataDatabaseForSpacePreviewReadOnly(input.spaceId),
-    ]);
-    if (!source || !destination) {
-      return {
-        blockers: [],
-        warnings: [
-          {
-            code: 'base.duplicate.cross_database.route_unknown',
-            message:
-              'Existing routing metadata is not ready enough to verify legacy record-copy compatibility.',
-          },
-        ],
-        knownCoverage: [],
-        unknownCoverage: ['host.cross-database.copy'],
-      };
-    }
-    if (source.cacheKey !== destination.cacheKey) {
-      return {
-        blockers: [
-          {
-            code: 'base.duplicate.v1.cross_database_records_blocked',
-            message: 'The selected legacy write path cannot copy records across data databases.',
-          },
-        ],
-        warnings: [],
-        knownCoverage: ['host.cross-database.copy'],
-        unknownCoverage: [],
-      };
-    }
-    return {
-      blockers: [],
-      warnings: [],
-      knownCoverage: ['host.cross-database.copy'],
-      unknownCoverage: [],
-    };
-  }
-
   async previewDuplicateBaseV2Admission(
     _context: IExecutionContext,
     _input: IDuplicateBaseRo
@@ -1520,7 +1469,19 @@ export class BaseDuplicateV2Service {
   }
 
   private toDuplicateRecordFieldValue(field: DuplicateV2FieldConfig, value: unknown) {
-    return this.isJsonDbField(field.dbFieldType) ? this.parseJsonCellValue(value) : value;
+    if (this.isJsonDbField(field.dbFieldType)) {
+      return this.parseJsonCellValue(value);
+    }
+    // Degraded cross-base/disconnected lookups and rollups become SingleLineText
+    // on the target while their source Postgres column may still be jsonb/date.
+    // Match the SQL bulk-copy cast when streaming rows across data databases.
+    if (field.type === FieldType.SingleLineText && value != null && typeof value !== 'string') {
+      if (value instanceof Date) {
+        return value.toISOString();
+      }
+      return typeof value === 'object' ? JSON.stringify(value) : String(value);
+    }
+    return value;
   }
 
   private toDuplicateBaseRecordInput(table: DuplicateV2TableConfig, row: Record<string, unknown>) {
@@ -1815,6 +1776,9 @@ export class BaseDuplicateV2Service {
           {
             dbFieldName,
             selfKeyName: parsedOptions.selfKeyName,
+            ...(parsedOptions.foreignKeyName
+              ? { foreignKeyName: parsedOptions.foreignKeyName }
+              : {}),
             isMultipleCellValue: !!isMultipleCellValue,
           },
         ];
@@ -2362,9 +2326,17 @@ export class BaseDuplicateV2Service {
       return isMultipleCellValue ? titles.join(', ') : titles[0];
     }
 
-    return value && typeof value === 'object' && 'title' in value
-      ? String((value as { title?: unknown }).title ?? '')
-      : value;
+    if (value && typeof value === 'object') {
+      if ('title' in value) {
+        const title = (value as { title?: unknown }).title;
+        return title == null ? null : String(title);
+      }
+      if ('id' in value) {
+        return null;
+      }
+    }
+
+    return value;
   }
 
   private async duplicateAttachments(

@@ -3,6 +3,7 @@ import { Test } from '@nestjs/testing';
 import { ViewType } from '@teable/core';
 import { vi } from 'vitest';
 import { GlobalModule } from '../../global/global.module';
+import { SearchAdmissionService } from '../search-admission/search-admission.service';
 import type { IShareViewInfo } from './share-auth.service';
 import { ShareSocketService } from './share-socket.service';
 import { ShareModule } from './share.module';
@@ -42,6 +43,7 @@ describe('ShareService.getShareView', () => {
       records: [{ id: 'recOne', fields: { fldPrimary: 'One', fldVisible: 'Visible' } }],
       extra: { groupPoints: [] },
     });
+    const scopeLinkShareSelection = vi.fn(async (_shareInfo: unknown, query: unknown) => query);
     const pluginRead = vi.fn().mockResolvedValue({
       pluginId: 'plgOne',
       pluginInstallId: 'pliOne',
@@ -52,7 +54,10 @@ describe('ShareService.getShareView', () => {
     const service = new ShareService(
       { getFields: fieldRead } as never,
       { getRecords: recordRead } as never,
-      { assertQueryFieldsVisible: vi.fn().mockResolvedValue(undefined) } as never,
+      {
+        assertQueryFieldsVisible: vi.fn().mockResolvedValue(undefined),
+        scopeLinkShareSelection,
+      } as never,
       { getPluginInstall: pluginRead } as never,
       { getRowCount: vi.fn() } as never,
       { get: vi.fn() } as never
@@ -61,6 +66,7 @@ describe('ShareService.getShareView', () => {
       service,
       fieldRead,
       recordRead,
+      scopeLinkShareSelection,
       pluginRead,
       legacyFieldRead,
       legacyRecordRead,
@@ -218,6 +224,66 @@ describe('ShareService.getShareView', () => {
         filter: undefined,
         selectedRecordIds: ['recSelected'],
         projection: ['fldPrimary', 'fldVisible'],
+      })
+    );
+  });
+
+  const linkShareInfo: IShareViewInfo = {
+    shareId: 'fldLink',
+    tableId: 'tblForeign',
+    linkFieldId: 'fldLink',
+    linkOptions: {
+      filterByViewId: 'viwCandidates',
+      filter: {
+        conjunction: 'and',
+        filterSet: [{ fieldId: 'fldVisible', operator: 'is', value: 'candidate' }],
+      },
+    },
+    shareMeta: { includeRecords: true },
+  };
+
+  it('reads selected link records only as far as the share exposes them', async () => {
+    const fixture = createFixture();
+    fixture.scopeLinkShareSelection.mockResolvedValueOnce({ selectedRecordIds: ['recLinked'] });
+
+    await fixture.service.getViewRecords(linkShareInfo, {
+      selectedRecordIds: ['recLinked', 'recOutside'],
+    });
+
+    expect(fixture.recordRead).toHaveBeenCalledWith(
+      'tblForeign',
+      expect.objectContaining({ selectedRecordIds: ['recLinked'], ignoreViewQuery: true })
+    );
+
+    fixture.scopeLinkShareSelection.mockResolvedValueOnce(undefined);
+    fixture.recordRead.mockClear();
+    const none = await fixture.service.getViewRecords(linkShareInfo, {
+      selectedRecordIds: ['recOutside'],
+    });
+
+    expect(none).toEqual({ records: [] });
+    expect(fixture.recordRead).not.toHaveBeenCalled();
+  });
+
+  it("narrows a link share's own filter with the caller's filter instead of replacing it", async () => {
+    const fixture = createFixture();
+    const callerFilter = { conjunction: 'and' as const, filterSet: [] };
+
+    await fixture.service.getViewRecords(linkShareInfo, { filter: callerFilter });
+
+    expect(fixture.recordRead).toHaveBeenCalledWith(
+      'tblForeign',
+      expect.objectContaining({
+        viewId: 'viwCandidates',
+        filter: {
+          conjunction: 'and',
+          filterSet: [
+            {
+              conjunction: 'and',
+              filterSet: [linkShareInfo.linkOptions!.filter, callerFilter],
+            },
+          ],
+        },
       })
     );
   });
@@ -400,7 +466,8 @@ describe('ShareService visible-field search scoping', () => {
     const shareSocketService = new ShareSocketService(
       {} as never,
       { getSocketDocIds: vi.fn() } as never,
-      { getFields: fieldRead } as never
+      { getFields: fieldRead } as never,
+      new SearchAdmissionService()
     );
     const service = new ShareService(
       { getFields: fieldRead } as never,

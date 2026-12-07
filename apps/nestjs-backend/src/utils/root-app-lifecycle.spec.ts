@@ -79,6 +79,10 @@ const communityBoundaries = [
   ['./features/share/share.module', 'ShareModule'],
   ['./features/short-link/short-link.module', 'ShortLinkModule'],
   ['./features/space/space.module', 'SpaceModule'],
+  [
+    './features/table/open-api/table-open-api-controller-v2.module',
+    'TableOpenApiControllerV2Module',
+  ],
   ['./features/template/template-open-api.module', 'TemplateOpenApiModule'],
   ['./features/trash/trash.module', 'TrashModule'],
   ['./features/undo-redo/open-api/undo-redo.module', 'UndoRedoModule'],

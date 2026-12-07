@@ -30,8 +30,10 @@ const hostFiles = new Set([
   'features/table/table-snapshot-read.service.ts',
   'features/table/table-duplicate-policy.service.ts',
   'features/table/table-permission.service.ts',
+  'features/table/open-api/table-duplicate-preview-registrar.service.ts',
   'features/table/open-api/table-metadata-order.service.ts',
   'features/table/open-api/table-mutation-cache.module.ts',
+  'features/table/open-api/table-open-api.controller.ts',
   'features/field/open-api/field-dependency-read.service.ts',
   'features/record/open-api/record-history-read.module.ts',
   'features/record/open-api/record-history-read.service.ts',
@@ -66,10 +68,7 @@ const injectionHelpers = new Set([
   'RECORD_QUERY_DIALECT_SYMBOL',
   'RecordQueryDialectProvider',
 ]);
-const mixedImplementations = new Set([
-  'features/base/base-duplicate.service.ts',
-  'features/base/base-import.service.ts',
-]);
+const mixedImplementations = new Set(['features/base/base-import.service.ts']);
 const portable = (path) => path.replaceAll('\\', '/');
 
 function backendPath(path) {

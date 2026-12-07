@@ -68,6 +68,7 @@ import { PermissionService } from '../../auth/permission.service';
 import { UseV2Feature } from '../../canary/decorators/use-v2-feature.decorator';
 import { V2FeatureGuard } from '../../canary/guards/v2-feature.guard';
 import { V2IndicatorInterceptor } from '../../canary/interceptors/v2-indicator.interceptor';
+import { SearchAdmissionService } from '../../search-admission/search-admission.service';
 import { SpaceDataDbMigrationGuardService } from '../../space/space-data-db-migration-guard.service';
 import { InteractiveQueryCancellation } from '../../v2/interactive-query-cancellation.interceptor';
 import { throwV2Error } from '../../v2/v2-http-error';
@@ -95,7 +96,8 @@ export class RecordOpenApiController {
     protected readonly shareViewScopeService: ShareViewScopeService,
     protected readonly spaceDataDbMigrationGuardService: SpaceDataDbMigrationGuardService,
     protected readonly permissionService: PermissionService,
-    protected readonly recordHistoryReadService: RecordHistoryReadService
+    protected readonly recordHistoryReadService: RecordHistoryReadService,
+    protected readonly searchAdmissionService: SearchAdmissionService
   ) {}
 
   @UseV2Feature('getRecordHistory')
@@ -145,6 +147,12 @@ export class RecordOpenApiController {
   ): Promise<IRecordsVo> {
     await this.spaceDataDbMigrationGuardService.assertTableRecordSearchReadable(tableId, query);
 
+    if (query.search?.[0]) {
+      await this.searchAdmissionService.assertSearchAllowed(tableId, {
+        route: 'grid',
+        executor: 'v2',
+      });
+    }
     return this.recordOpenApiV2Service.getRecords(tableId, query);
   }
 
@@ -399,6 +407,12 @@ export class RecordOpenApiController {
   ) {
     await this.spaceDataDbMigrationGuardService.assertTableRecordSearchReadable(tableId, query);
 
+    if (query.search?.[0]) {
+      await this.searchAdmissionService.assertSearchAllowed(tableId, {
+        route: 'grid',
+        executor: 'v2',
+      });
+    }
     const table = await this.prismaService.tableMeta.findUniqueOrThrow({
       where: {
         id: tableId,

@@ -65,6 +65,7 @@ import type {
   UpdateManyStreamBatchInput,
   UpdateManyResult,
   UpdateManyStreamResult,
+  UpdateOptions,
 } from '../ports/TableRecordRepository';
 import type { ITableRepository } from '../ports/TableRepository';
 import {
@@ -345,16 +346,22 @@ class FakeTableRecordRepository implements ITableRecordRepository {
     return ok({});
   }
 
+  /** Results returned by successive updateMany calls before falling back to updateManyResult. */
+  updateManyResultQueue: UpdateManyResult[] = [];
+  readonly updateManyOptions: Array<UpdateOptions | undefined> = [];
+
   async updateMany(
     _: IExecutionContext,
     __: Table,
     spec: ISpecification<TableRecord, ITableRecordConditionSpecVisitor>,
-    mutateSpec: ICellValueSpec
+    mutateSpec: ICellValueSpec,
+    options?: UpdateOptions
   ): Promise<Result<UpdateManyResult, DomainError>> {
     this.updateManyCalls += 1;
     this.lastSpec = spec;
     this.lastMutateSpec = mutateSpec;
-    return ok(this.updateManyResult);
+    this.updateManyOptions.push(options);
+    return ok(this.updateManyResultQueue.shift() ?? this.updateManyResult);
   }
 
   async updateManyStream(
@@ -643,6 +650,7 @@ const createHandler = (
     recordChangedValueDecoratorService?: IRecordChangedValueDecoratorService;
     tableSchemaCoordination?: ITableSchemaCoordination;
     orderColumnPreparer?: IRecordOrderColumnPreparer;
+    conditionalBatchSize?: number;
   }
 ) => {
   for (const record of options?.queryRepository?.records ?? []) {
@@ -665,7 +673,9 @@ const createHandler = (
     createTableUpdateFlow(tableRepository, eventBus, unitOfWork),
     new EventBusDomainWriteTransaction(unitOfWork, eventBus),
     undoRedoService as unknown as UndoRedoStackService,
-    new NoopLogger()
+    new NoopLogger(),
+    undefined,
+    options?.conditionalBatchSize ? { batchSize: options.conditionalBatchSize } : undefined
   );
 
   return new UpdateRecordsHandler(
@@ -860,6 +870,47 @@ describe('UpdateRecordsHandler', () => {
         oldValue: 1,
         newValue: 99,
       },
+    ]);
+  });
+
+  it('pages a filter update by the configured batch size until no rows remain', async () => {
+    const { table, tableId, textFieldId, numberFieldId } = buildTable();
+    const tableRepository = new FakeTableRepository();
+    tableRepository.tables.push(table);
+    const recordRepository = new FakeTableRecordRepository();
+    const noChange = { totalUpdated: 0, updatedRecordIds: [], updatedRecords: [] };
+    const lastOfFirstPage = `rec${'b'.repeat(16)}`;
+    const lastOfSecondPage = `rec${'d'.repeat(16)}`;
+    // The second page is full, but nothing matches after it: no third page.
+    recordRepository.updateManyResultQueue = [
+      { ...noChange, matchedCount: 2, lastMatchedRecordId: lastOfFirstPage, hasMore: true },
+      { ...noChange, matchedCount: 2, lastMatchedRecordId: lastOfSecondPage, hasMore: false },
+    ];
+    const handler = createHandler(
+      tableRepository,
+      recordRepository,
+      new FakeEventBus(),
+      new FakeUnitOfWork(),
+      new FakeUndoRedoService(),
+      { conditionalBatchSize: 2 }
+    );
+    const command = UpdateRecordsCommand.create({
+      tableId: tableId.toString(),
+      fields: { [numberFieldId.toString()]: 99 },
+      filter: { fieldId: textFieldId.toString(), operator: 'contains', value: 'task' },
+    })._unsafeUnwrap();
+
+    const result = await handler.handle(createContext(), command);
+
+    expect(result.isOk()).toBe(true);
+    expect(
+      recordRepository.updateManyOptions.map((options) => ({
+        selectorBatch: options?.selectorBatch,
+        boundedWrite: options?.boundedWrite,
+      }))
+    ).toEqual([
+      { selectorBatch: { afterRecordId: undefined, limit: 2 }, boundedWrite: true },
+      { selectorBatch: { afterRecordId: lastOfFirstPage, limit: 2 }, boundedWrite: true },
     ]);
   });
 
