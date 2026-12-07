@@ -89,6 +89,20 @@
     "deniedTitle": "Solicitud denegada",
     "deniedDescription": "No se ha concedido acceso a ese dispositivo. Puedes cerrar esta página."
   },
+  "deviceSummary": {
+    "title": "¿Permitir que {{name}} use tu cuenta?",
+    "capabilities": "Con tus permisos en cada proyecto, podrá:",
+    "codeLabel": "Código",
+    "allow": "Permitir",
+    "revoke": "Puedes revocar su acceso en cualquier momento en Configuración › Integraciones.",
+    "teableNextCli": {
+      "ability1": "Ver y renombrar tus proyectos, y modificar, previsualizar y publicar sus aplicaciones",
+      "ability2": "Leer y modificar los datos de tus proyectos",
+      "ability3": "Ver tu nombre y tu dirección de correo electrónico",
+      "codeHint": "Debe coincidir con el código que mostró teable-next login.",
+      "warning": "Permítelo solo si acabas de ejecutar teable-next login o se lo has pedido a tu agente de IA. Si alguien te envió este enlace, cierra esta página."
+    }
+  },
   "help": {
     "link": "https://help.teable.ai/en/api-doc/oauth",
     "title": "Más información"

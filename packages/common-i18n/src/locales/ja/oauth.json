@@ -89,6 +89,20 @@
     "deniedTitle": "リクエストが拒否されました",
     "deniedDescription": "このデバイスへのアクセスは許可されませんでした。このページを閉じてください。"
   },
+  "deviceSummary": {
+    "title": "{{name}} にアカウントの利用を許可しますか？",
+    "capabilities": "各プロジェクトでのあなたの権限の範囲で、次のことができるようになります：",
+    "codeLabel": "認可コード",
+    "allow": "許可",
+    "revoke": "アクセスはいつでも「設定 › 統合」で取り消せます。",
+    "teableNextCli": {
+      "ability1": "プロジェクトの表示と名前の変更、そのアプリの変更・プレビュー・公開",
+      "ability2": "プロジェクト内のデータの読み取りと変更",
+      "ability3": "あなたの名前とメールアドレスの表示",
+      "codeHint": "teable-next login が表示したコードと一致しているはずです。",
+      "warning": "teable-next login を実行した直後、または AI エージェントに実行を頼んだ場合にのみ許可してください。このリンクが他の人から送られてきた場合は、このページを閉じてください。"
+    }
+  },
   "help": {
     "link": "https://help.teable.ai/en/api-doc/oauth",
     "title": "詳細を見る"

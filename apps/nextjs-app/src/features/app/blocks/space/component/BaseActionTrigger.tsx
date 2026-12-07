@@ -16,6 +16,7 @@ import {
   UserPlus,
 } from '@teable/icons';
 import {
+  BASE_RUNTIME_NEXT,
   BaseNodeResourceType,
   BillingProductLevel,
   cancelBaseDataDbMoveJob,
@@ -200,6 +201,26 @@ const usePublishedAppCount = (baseId: string, enabled: boolean) => {
   ).length;
 };
 
+/**
+ * The menu a project gets: a teable-next project keeps its tables, code, sharing and access in
+ * teable-next, so only its name, its space and deleting it apply here.
+ */
+const forProject = <T extends IBaseActionTrigger>(props: T): T =>
+  props.base.runtime === BASE_RUNTIME_NEXT
+    ? {
+        ...props,
+        showDuplicate: false,
+        showExport: false,
+        showShare: false,
+        showInvite: false,
+        showAuthorityMatrix: false,
+        showDesign: false,
+        showTrash: false,
+        showTemplate: false,
+        showPublish: false,
+      }
+    : props;
+
 export const BaseActionTrigger: React.FC<React.PropsWithChildren<IBaseActionTrigger>> = (props) => {
   const {
     base,
@@ -220,7 +241,7 @@ export const BaseActionTrigger: React.FC<React.PropsWithChildren<IBaseActionTrig
     onDelete,
     onRename,
     align = 'end',
-  } = props;
+  } = forProject(props);
   const { t } = useTranslation(['common', 'space', 'sdk']);
   const { resolvedTheme } = useTheme();
   const router = useRouter();
@@ -299,11 +320,11 @@ export const BaseActionTrigger: React.FC<React.PropsWithChildren<IBaseActionTrig
     const newSpace = spaceList?.find((space) => space.id === spaceId)?.name;
     toast.success(t('space:tip.moveBaseSuccessTitle'), {
       description: t('space:tip.moveBaseSuccessDescription', {
-        baseName: getBaseDisplayName(base.name, t),
+        baseName: getBaseDisplayName(base.name, t, base.runtime),
         spaceName: newSpace,
       }),
     });
-  }, [base.id, base.name, base.spaceId, queryClient, spaceId, spaceList, t]);
+  }, [base.id, base.name, base.runtime, base.spaceId, queryClient, spaceId, spaceList, t]);
 
   const { mutate: moveBaseFn, isPending: moveBaseLoading } = useMutation({
     mutationFn: ({ baseId }: { baseId: string }) =>
@@ -676,7 +697,7 @@ export const BaseActionTrigger: React.FC<React.PropsWithChildren<IBaseActionTrig
       <ConfirmDialog
         open={deleteConfirm}
         onOpenChange={setDeleteConfirm}
-        title={t('base.deleteTip', { name: getBaseDisplayName(base.name, t) })}
+        title={t('base.deleteTip', { name: getBaseDisplayName(base.name, t, base.runtime) })}
         onCancel={() => setDeleteConfirm(false)}
         content={
           <>
@@ -714,7 +735,7 @@ export const BaseActionTrigger: React.FC<React.PropsWithChildren<IBaseActionTrig
             <DialogTitle className="flex min-w-0 items-center gap-2 pe-6">
               <span className="shrink-0">{t('space:tip.exportTitle')}</span>
               <LayoutGrid className="size-5 shrink-0" />
-              <span className="truncate">{getBaseDisplayName(base.name, t)}</span>
+              <span className="truncate">{getBaseDisplayName(base.name, t, base.runtime)}</span>
             </DialogTitle>
           </DialogHeader>
 
@@ -821,7 +842,7 @@ export const BaseActionTrigger: React.FC<React.PropsWithChildren<IBaseActionTrig
         onOpenChange={setMoveConfirm}
         content={moveBaseContent}
         title={t('space:baseModal.moveBaseToAnotherSpace', {
-          baseName: getBaseDisplayName(base.name, t),
+          baseName: getBaseDisplayName(base.name, t, base.runtime),
         })}
         cancelText={t('actions.cancel')}
         confirmText={t('actions.confirm')}
@@ -972,7 +993,7 @@ export const BaseActionTrigger: React.FC<React.PropsWithChildren<IBaseActionTrig
 
       <BaseShareDialog
         baseId={base.id}
-        baseName={getBaseDisplayName(base.name, t)}
+        baseName={getBaseDisplayName(base.name, t, base.runtime)}
         isBaseShared={!!base.isShared}
         open={shareOpen}
         onOpenChange={setShareOpen}

@@ -1,4 +1,4 @@
-import { cliOAuthApp } from '@teable/core';
+import { cliOAuthApp, firstPartyOAuthApps, teableNextCliOAuthApp } from '@teable/core';
 import type { PrismaService } from '@teable/db-main-prisma';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DistributedLockService } from '../../distributed-lock';
@@ -18,22 +18,22 @@ describe('OAuthAppInitService', () => {
   const lockService = distributedLock as unknown as DistributedLockService;
   const newService = () => new OAuthAppInitService(prismaService, lockService);
 
-  /** The serialized `oauth_app` payload derived from `cliOAuthApp`. */
-  const data = {
-    name: cliOAuthApp.name,
-    homepage: cliOAuthApp.homepage,
-    description: cliOAuthApp.description,
-    logo: cliOAuthApp.logo,
-    redirectUris: JSON.stringify(cliOAuthApp.redirectUris),
-    scopes: JSON.stringify(cliOAuthApp.scopes),
-    allowDeviceFlow: cliOAuthApp.allowDeviceFlow,
-  };
+  /** The serialized `oauth_app` payload derived from a first-party descriptor. */
+  const dataOf = (app: (typeof firstPartyOAuthApps)[number]) => ({
+    name: app.name,
+    homepage: app.homepage,
+    description: app.description,
+    logo: app.logo,
+    redirectUris: JSON.stringify(app.redirectUris),
+    scopes: JSON.stringify(app.scopes),
+    allowDeviceFlow: app.allowDeviceFlow,
+  });
 
   afterEach(() => {
     vi.clearAllMocks();
   });
 
-  it('seeds the CLI OAuth app under a distributed lock', async () => {
+  it('seeds every first-party OAuth app under a distributed lock', async () => {
     oAuthApp.upsert.mockResolvedValue({});
 
     await newService().onModuleInit();
@@ -43,11 +43,37 @@ describe('OAuthAppInitService', () => {
       60,
       expect.any(Function)
     );
-    expect(oAuthApp.upsert).toHaveBeenCalledWith({
-      where: { clientId: cliOAuthApp.clientId },
-      create: { clientId: cliOAuthApp.clientId, createdBy: 'system', ...data },
-      update: data,
-    });
+    expect(firstPartyOAuthApps).toEqual([cliOAuthApp, teableNextCliOAuthApp]);
+    for (const app of firstPartyOAuthApps) {
+      expect(oAuthApp.upsert).toHaveBeenCalledWith({
+        where: { clientId: app.clientId },
+        create: { clientId: app.clientId, createdBy: 'system', ...dataOf(app) },
+        update: dataOf(app),
+      });
+    }
+  });
+
+  it('seeds the teable-next CLI for the device flow only, with the scopes its commands use', async () => {
+    oAuthApp.upsert.mockResolvedValue({});
+
+    await newService().onModuleInit();
+
+    expect(oAuthApp.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { clientId: teableNextCliOAuthApp.clientId },
+        update: expect.objectContaining({
+          redirectUris: '[]',
+          scopes: JSON.stringify([
+            'base|read',
+            'base|update',
+            'record|read',
+            'record|update',
+            'user|email_read',
+          ]),
+          allowDeviceFlow: true,
+        }),
+      })
+    );
   });
 
   it('ignores a concurrent-create unique conflict (P2002)', async () => {

@@ -89,6 +89,20 @@
     "deniedTitle": "Request denied",
     "deniedDescription": "That device was not granted access. You can close this page."
   },
+  "deviceSummary": {
+    "title": "Allow {{name}} to use your account?",
+    "capabilities": "With your permissions in each project, it will be able to:",
+    "codeLabel": "Code",
+    "allow": "Allow",
+    "revoke": "You can revoke its access at any time in Settings › Integrations.",
+    "teableNextCli": {
+      "ability1": "See and rename your projects, and change, preview and publish their apps",
+      "ability2": "Read and change the data in your projects",
+      "ability3": "See your name and email address",
+      "codeHint": "It should match the code teable-next login showed.",
+      "warning": "Only allow this if you just ran teable-next login, or asked your AI agent to. If someone sent you this link, close this page."
+    }
+  },
   "help": {
     "link": "https://help.teable.ai/en/api-doc/oauth",
     "title": "Learn more"

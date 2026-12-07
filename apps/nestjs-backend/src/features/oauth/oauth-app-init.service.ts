@@ -1,15 +1,15 @@
 import { Injectable, Logger, type OnModuleInit } from '@nestjs/common';
-import { cliOAuthApp } from '@teable/core';
+import { firstPartyOAuthApps } from '@teable/core';
 import { PrismaService } from '@teable/db-main-prisma';
 import { DistributedLockService } from '../../distributed-lock';
 
 /**
- * Seeds the first-party CLI OAuth app on startup so `@teable/cli`'s
- * Authorization Code + PKCE login works against any Teable deployment without
- * manually registering an OAuth app.
+ * Seeds the first-party OAuth apps on startup (`firstPartyOAuthApps`: the Teable CLI's and the
+ * teable-next CLI's) so that their logins work against any Teable deployment without manually
+ * registering an OAuth app.
  *
- * Idempotent: upserts the `oauth_app` row to match `cliOAuthApp`. A distributed
- * lock keeps only one instance seeding in a multi-pod deployment.
+ * Idempotent: upserts each `oauth_app` row to match its descriptor. A distributed lock keeps
+ * only one instance seeding in a multi-pod deployment.
  */
 @Injectable()
 export class OAuthAppInitService implements OnModuleInit {
@@ -21,14 +21,18 @@ export class OAuthAppInitService implements OnModuleInit {
   ) {}
 
   async onModuleInit() {
-    // 60s lock — ample for a single upsert; auto-expires if this instance dies.
-    await this.distributedLock.runExclusive('oauth-app-init', 60, () => this.seedCliOAuthApp());
+    // 60s lock — ample for a few upserts; auto-expires if this instance dies.
+    await this.distributedLock.runExclusive('oauth-app-init', 60, async () => {
+      for (const app of firstPartyOAuthApps) {
+        await this.seed(app);
+      }
+    });
   }
 
-  /** Seed/reconcile the first-party CLI OAuth app row. Idempotent. */
-  private async seedCliOAuthApp() {
+  /** Seed/reconcile one first-party OAuth app row. Idempotent. */
+  private async seed(app: (typeof firstPartyOAuthApps)[number]) {
     const { clientId, name, homepage, description, logo, redirectUris, scopes, allowDeviceFlow } =
-      cliOAuthApp;
+      app;
     const data = {
       name,
       homepage,
@@ -46,7 +50,7 @@ export class OAuthAppInitService implements OnModuleInit {
         create: { clientId, createdBy: 'system', ...data },
         update: data,
       });
-      this.logger.log(`Initialized CLI OAuth app: ${clientId}`);
+      this.logger.log(`Initialized ${name} OAuth app: ${clientId}`);
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
     } catch (error: any) {
       // The lock is skipped when Redis errors, so a concurrent upsert from another

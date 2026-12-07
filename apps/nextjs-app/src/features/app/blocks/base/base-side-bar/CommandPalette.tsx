@@ -210,7 +210,7 @@ const SpacePalette = (props: CommandPaletteProps) => {
       return [
         {
           id: `base:${base.id}`,
-          label: getBaseDisplayName(base.name, t),
+          label: getBaseDisplayName(base.name, t, base.runtime),
           href: `/base/${base.id}`,
           icon: base.icon ? (
             <Emoji emoji={base.icon} size="1em" />

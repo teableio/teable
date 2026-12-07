@@ -34,6 +34,15 @@ const lastUsedTimeUpdateIntervalMs = 5 * 60 * 1000;
 export const generateSign = () =>
   `${currentSignTag()}${SIGN_TAG_SEPARATOR}${getRandomString(SIGN_RANDOM_LENGTH)}`;
 
+/**
+ * The client of an access token minted for an agent sandbox's work in one project, which a
+ * sandbox's own token asks for (teable-next's TEABLE_TOKEN for a session's agent). It acts as its
+ * user within its bases and scopes, and keeps the sandbox's marker (`authSource`), which the
+ * strategy sets again for it: everything gated on "the user did this themselves" stays shut.
+ * Listed with no one's personal access tokens, as every token with a client is not.
+ */
+export const SANDBOX_ACCESS_TOKEN_CLIENT_ID = 'sandbox';
+
 // Settings an update can change; the audit row records each one that did, before and after.
 const auditedTokenSettings = [
   'name',
@@ -141,6 +150,7 @@ export class AccessTokenService {
     return {
       userId: accessTokenEntity.userId,
       accessTokenId: accessTokenEntity.id,
+      clientId: accessTokenEntity.clientId ?? undefined,
     };
   }
 

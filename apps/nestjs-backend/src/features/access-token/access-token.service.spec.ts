@@ -12,7 +12,11 @@ import { AccessTokenModel } from '../model/access-token';
 import { AccessTokenLegacyCipherService } from './access-token-legacy-cipher.service';
 import { currentSignTag } from './access-token.encryptor';
 import { AccessTokenModule } from './access-token.module';
-import { AccessTokenService, generateSign } from './access-token.service';
+import {
+  AccessTokenService,
+  generateSign,
+  SANDBOX_ACCESS_TOKEN_CLIENT_ID,
+} from './access-token.service';
 
 describe('AccessTokenService', () => {
   let accessTokenService: AccessTokenService;
@@ -99,6 +103,23 @@ describe('AccessTokenService', () => {
       });
       expect(performanceCacheService.del).not.toHaveBeenCalled();
       expect(prismaService.accessToken.findUnique).not.toHaveBeenCalled();
+    });
+
+    it('says which client a token was minted for, so a sandbox token keeps its marker', async () => {
+      accessTokenModel.getAccessTokenRawById.mockResolvedValue({
+        userId: 'user123',
+        id: '456',
+        sign: 'SIGN',
+        clientId: SANDBOX_ACCESS_TOKEN_CLIENT_ID,
+        expiredTime: new Date(Date.now() + 60_000),
+      } as any);
+      prismaService.accessToken.updateMany.mockResolvedValue({ count: 1 } as any);
+      const result = await accessTokenService.validate({ accessTokenId: '456', sign: 'SIGN' });
+      expect(result).toEqual({
+        userId: 'user123',
+        accessTokenId: '456',
+        clientId: SANDBOX_ACCESS_TOKEN_CLIENT_ID,
+      });
     });
 
     it('should throw UnauthorizedException when cached token was deleted before lastUsedTime update', async () => {

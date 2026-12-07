@@ -128,6 +128,9 @@ export class OAuthServerController {
         device_code: result.deviceCode,
         user_code: result.userCode,
         verification_uri: result.verificationUri,
+        ...(result.verificationUriComplete && {
+          verification_uri_complete: result.verificationUriComplete,
+        }),
         expires_in: result.expiresIn,
         interval: result.interval,
       });
@@ -144,7 +147,7 @@ export class OAuthServerController {
     /* eslint-enable @typescript-eslint/naming-convention */
   }
 
-  /** What the approval page shows for a user code the person just typed. */
+  /** What the approval page shows for a user code the person typed or followed a link with. */
   @EnsureLogin()
   @Get('device/:userCode')
   async deviceApp(@Param('userCode') userCode: string): Promise<DeviceAppGetVo> {

@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import enCommon from '@teable/common-i18n/src/locales/en/common.json';
+import enSdk from '@teable/common-i18n/src/locales/en/sdk.json';
 import enSpace from '@teable/common-i18n/src/locales/en/space.json';
 import { HttpErrorCode, NotificationSeverityEnum, NotificationTypeEnum } from '@teable/core';
 import type { INotificationBuffer } from '@teable/core';
@@ -32,7 +33,7 @@ beforeAll(async () => {
     lng: 'en',
     fallbackLng: 'en',
     defaultNS: 'common',
-    resources: { en: { common: enCommon, space: enSpace } },
+    resources: { en: { common: enCommon, space: enSpace, sdk: enSdk } },
   });
 });
 vi.mock('next/router', () => ({ useRouter: () => router }));
@@ -44,6 +45,8 @@ vi.mock('@teable/openapi', async (importOriginal) => ({
   ...(await importOriginal<typeof OpenApi>()),
   getNotificationSummary: () =>
     Promise.resolve({ data: { unreadCount: 1, criticalAdminNotices: [], unreadInvites: [] } }),
+  // The delete confirmation counts the project's published apps.
+  getBaseNodeTree: () => Promise.resolve({ data: { nodes: [] } }),
 }));
 vi.mock('@/features/app/hooks/usePublicFileEnabled', () => ({
   usePublicFileEnabled: () => false,
@@ -382,5 +385,69 @@ describe('BaseActionTrigger export feedback', () => {
       );
       streamController?.close();
     });
+  });
+});
+
+describe('BaseActionTrigger for a teable-next project', () => {
+  it('offers only renaming it, moving it and deleting it: its tables and sharing are in teable-next', async () => {
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <BaseActionTrigger
+          base={{ ...base, id: 'bseNextApp', runtime: 'next' }}
+          showRename
+          showDelete
+          showDuplicate
+          showExport
+          showMove
+          showShare
+          showInvite
+          showAuthorityMatrix
+          showDesign
+          showTrash
+          showTemplate
+          showPublish
+        >
+          <button type="button">Project actions</button>
+        </BaseActionTrigger>
+      </QueryClientProvider>
+    );
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Project actions' }), {
+      button: 0,
+      ctrlKey: false,
+    });
+    await screen.findByRole('menuitem', { name: enCommon.actions.rename });
+    const items = screen.getAllByRole('menuitem').map((item) => item.textContent);
+    expect(items).toHaveLength(3);
+    expect(items.slice(0, 2)).toEqual([enCommon.actions.rename, enCommon.actions.move]);
+    expect(screen.queryAllByRole('separator')).toHaveLength(1);
+  });
+
+  it('calls an unnamed one an app where its deletion is confirmed', async () => {
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <BaseActionTrigger
+          base={{ ...base, id: 'bseNextApp', name: null, runtime: 'next' }}
+          showRename={false}
+          showDelete
+          showDuplicate={false}
+          showExport={false}
+          showMove={false}
+        >
+          <button type="button">Project actions</button>
+        </BaseActionTrigger>
+      </QueryClientProvider>
+    );
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Project actions' }), {
+      button: 0,
+      ctrlKey: false,
+    });
+    fireEvent.click(
+      await screen.findByRole('menuitem', { name: enSdk.permission.actionDescription.baseDelete })
+    );
+    expect(
+      await screen.findByRole('dialog', {
+        name: enCommon.base.deleteTip.replace('{{name}}', enCommon.untitledApp),
+      })
+    ).toBeVisible();
   });
 });

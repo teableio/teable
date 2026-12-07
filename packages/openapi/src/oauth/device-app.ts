@@ -1,3 +1,4 @@
+import { teableNextCliOAuthApp } from '@teable/core';
 import { axios } from '../axios';
 import { registerRoute, urlBuilder } from '../utils';
 import { z } from '../zod';
@@ -10,6 +11,8 @@ export const deviceAppGetVoSchema = z.object({
   homepage: z.string().url(),
   logo: z.string().url().optional(),
   scopes: z.array(z.string()),
+  // a first-party app's plain account of what it may do, shown in place of its scopes
+  summary: z.enum([teableNextCliOAuthApp.deviceSummary]).optional(),
 });
 
 export type DeviceAppGetVo = z.infer<typeof deviceAppGetVoSchema>;

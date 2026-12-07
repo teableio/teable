@@ -43,7 +43,7 @@ import {
   useTemplateProjectInfo,
 } from '@/features/app/components/space/template/host-context';
 import { useIsCloud } from '@/features/app/hooks/useIsCloud';
-import { getBaseDisplayName } from '@/features/app/utils/base-name';
+import { getBaseDisplayName, getUntitledBaseName } from '@/features/app/utils/base-name';
 import { tableConfig } from '@/features/i18n/table.config';
 import { PublishBaseDialog } from '../../table/table-header/publish-base/PublishBaseDialog';
 import { useSharedNodeIds } from './BaseNodeShareIndicator';
@@ -201,9 +201,9 @@ const BaseDropdownMenu = ({
                     <span
                       dir={contentDir}
                       className="truncate"
-                      title={getBaseDisplayName(base.name, t)}
+                      title={getBaseDisplayName(base.name, t, base.runtime)}
                     >
-                      {getBaseDisplayName(base.name, t)}
+                      {getBaseDisplayName(base.name, t, base.runtime)}
                     </span>
                   </Link>
                 </DropdownMenuItem>
@@ -406,7 +406,7 @@ export const BaseSidebarHeaderLeft = ({ creditUsage }: { creditUsage?: React.Rea
               className="flex-1 shrink"
               size="sm"
               value={baseName}
-              placeholder={t('common:untitledBase')}
+              placeholder={getUntitledBaseName(t)}
               onChange={(e) => setBaseName(e.target.value)}
               onBlur={toggleRenameBase}
             />

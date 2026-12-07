@@ -645,6 +645,7 @@
   "noDescription": "Açıklama yok",
   "untitled": "Başlıksız",
   "untitledBase": "Adsız proje",
+  "untitledApp": "Başlıksız uygulama",
   "name": "İsim",
   "description": "Açıklama",
   "required": "Zorunlu",
@@ -1673,6 +1674,20 @@
               }
             }
           },
+          "appHosting": {
+            "gracePeriod": {
+              "title": "{{spaceName}} alanının kredisi bitti - yayınlanan uygulamalar için ek süre devrede",
+              "message": "{{spaceName}} alanının kredisi bitti; yayınlanan uygulamalar {{remainingHours}} saat sonra duraklatılacak. Kredi eklediğinizde otomatik olarak devam eder ve o zamana kadarki kullanım düşülür."
+            },
+            "exhausted": {
+              "title": "{{spaceName}} alanının kredisi bitti",
+              "message": "{{spaceName}} alanının kredisi bitti. Yayınlanan uygulamalar çevrimiçi kalır ve bu süredeki kullanım kredi eklediğinizde düşülür."
+            },
+            "paused": {
+              "title": "{{spaceName}} alanındaki yayınlanan uygulamalar duraklatıldı",
+              "message": "{{spaceName}} alanı için kredi ek süresi sona erdiğinden yayınlanan uygulamalar duraklatıldı. Yeniden dağıtmaya gerek kalmadan otomatik devam ettirmek için kredi ekleyin."
+            }
+          },
           "customDomain": {
             "expired": {
               "title": "{{spaceName}} alanının İş planı sona erdi: özel alan adı devre dışı bırakılacak",
@@ -1814,6 +1829,18 @@
             "title": "{{baseName}} içindeki AI modelini değiştirin",
             "message": "Proje \"{{baseName}}\": {{fromModel}} kullanımdan kaldırılıyor ve şunlar sizin yerinize değiştirilemedi: {{names}}. Bunları {{toModel}} veya başka bir modele geçirin; aksi halde model kaldırıldığında çalışmazlar."
           }
+        },
+        "teableNext": {
+          "published": {
+            "title": "{{app}} v{{version}} yayında",
+            "message": "{{user}}, {{app}} uygulamasının {{version}} sürümünü yayınladı.",
+            "messageWithoutUser": "{{app}} uygulamasının {{version}} sürümü yayında."
+          },
+          "app": {
+            "message": "{{app}}: {{title}}",
+            "messageWithBody": "{{app}}: {{title}}<br>{{body}}"
+          },
+          "open": "{{app}} uygulamasını aç"
         }
       }
     }
@@ -2061,9 +2088,12 @@
     "versionPushTooLargeDescription": "Bu değişiklikler kayıt boyutu sınırını aştığı için yeni bir sürüm olarak kaydedilemedi.",
     "versionPushTooLargeAction": "Yapay zekaya gönder",
     "versionPushTooLargePrompt": "Git push boyut sınırını aştığı için uygulama sürümü kaydedilemedi. Önce projede aşırı büyük test çıktıları, hata ayıklama dosyaları veya ekler olup olmadığını kontrol et. Gereksiz içeriği kaldırmadan önce nedeni doğrula; uygulama kodunu ve gerekli kaynakları koru. Büyük dosyalar henüz gönderilmemiş commit geçmişinde bulunuyor olabilir; bu nedenle dosyaları silmek veya .gitignore dosyasına eklemek yeterli olmayabilir. Geçmişi temizlemek gerekiyorsa yalnızca henüz gönderilmemiş commitleri değiştir.\nHata ayrıntıları: {{error}}",
+    "versionHistoryFull": "Sürüm geçmişi dolu",
+    "versionHistoryFullDescription": "Bu uygulamanın sürüm geçmişi bir Git deposunda saklanıyor ve depo boyut sınırını aştı, bu yüzden yeni değişiklikler kaydedilemiyor veya yayınlanamıyor. Devam etmek için eski sürümleri temizleyin.",
     "collapsedStatus": {
       "open": "AI sohbetini aç",
       "working": "AI çalışıyor",
+      "waitingInput": "Yanıtınız bekleniyor",
       "completed": "AI görevi tamamlandı",
       "failed": "AI görevi başarısız oldu"
     }

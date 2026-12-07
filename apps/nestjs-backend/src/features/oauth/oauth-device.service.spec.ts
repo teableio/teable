@@ -1,4 +1,5 @@
 import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
+import { teableNextCliOAuthApp } from '@teable/core';
 import type { PrismaService } from '@teable/db-main-prisma';
 import type { CacheService } from '../../cache/cache.service';
 import type { IOAuthDeviceState } from '../../cache/types';
@@ -113,6 +114,40 @@ describe('OAuthDeviceService', () => {
         clientId: CLIENT_ID,
         status: 'pending',
         scopes: APP_SCOPES,
+      });
+    });
+
+    it('gives no link with the code in it to an app without a device summary', async () => {
+      const result = await request();
+
+      expect(result.verificationUriComplete).toBeUndefined();
+      expect((await service.getDeviceApp(result.userCode)).summary).toBeUndefined();
+    });
+
+    it('links the teable-next CLI to the page with its code, which says plainly what it can do', async () => {
+      findUnique.mockResolvedValue({
+        clientId: teableNextCliOAuthApp.clientId,
+        name: teableNextCliOAuthApp.name,
+        homepage: teableNextCliOAuthApp.homepage,
+        logo: null,
+        scopes: JSON.stringify(teableNextCliOAuthApp.scopes),
+        allowDeviceFlow: true,
+      });
+
+      const result = await service.requestDeviceCode({
+        clientId: teableNextCliOAuthApp.clientId,
+        origin: 'https://app.example.com',
+        ip: '203.0.113.7',
+      });
+
+      expect(result.verificationUri).toBe('https://app.example.com/oauth/device');
+      expect(result.verificationUriComplete).toBe(
+        `https://app.example.com/oauth/device?code=${result.userCode}`
+      );
+      await expect(service.getDeviceApp(result.userCode)).resolves.toMatchObject({
+        name: 'teable-next CLI',
+        scopes: teableNextCliOAuthApp.scopes,
+        summary: 'teableNextCli',
       });
     });
 

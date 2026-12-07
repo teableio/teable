@@ -646,6 +646,7 @@
   "noDescription": "Pas de description",
   "untitled": "Sans titre",
   "untitledBase": "Projet sans titre",
+  "untitledApp": "Application sans titre",
   "name": "Nom",
   "description": "Description",
   "required": "Requis",
@@ -1684,6 +1685,20 @@
               }
             }
           },
+          "appHosting": {
+            "gracePeriod": {
+              "title": "L'espace {{spaceName}} n'a plus de crédits - période de grâce des applications publiées en cours",
+              "message": "L'espace {{spaceName}} n'a plus de crédits ; les applications publiées seront suspendues dans {{remainingHours}} heures. Elles reprendront automatiquement dès l'ajout de crédits et l'utilisation jusque-là sera alors déduite."
+            },
+            "exhausted": {
+              "title": "L'espace {{spaceName}} n'a plus de crédits",
+              "message": "L'espace {{spaceName}} n'a plus de crédits. Ses applications publiées restent en ligne et l'utilisation pendant cette période sera déduite lors du prochain ajout de crédits."
+            },
+            "paused": {
+              "title": "Les applications publiées dans l’espace {{spaceName}} ont été mises en pause",
+              "message": "La période de grâce des crédits pour l’espace {{spaceName}} est terminée, ses applications publiées sont donc en pause. Ajoutez des crédits pour les réactiver automatiquement sans redéployer."
+            }
+          },
           "customDomain": {
             "expired": {
               "title": "Plan Business de l'espace {{spaceName}} expiré : le domaine personnalisé sera désactivé",
@@ -1825,6 +1840,18 @@
             "title": "Changez le modèle IA dans {{baseName}}",
             "message": "Projet \"{{baseName}}\" : {{fromModel}} va être retiré, et ces éléments n’ont pas pu être modifiés pour vous : {{names}}. Passez-les à {{toModel}} ou à un autre modèle, sinon ils échoueront une fois le modèle retiré."
           }
+        },
+        "teableNext": {
+          "published": {
+            "title": "{{app}} v{{version}} est en ligne",
+            "message": "{{user}} a publié la version {{version}} de {{app}}.",
+            "messageWithoutUser": "La version {{version}} de {{app}} est en ligne."
+          },
+          "app": {
+            "message": "{{app}} : {{title}}",
+            "messageWithBody": "{{app}} : {{title}}<br>{{body}}"
+          },
+          "open": "Ouvrir {{app}}"
         }
       }
     }
@@ -2075,9 +2102,12 @@
     "versionPushTooLargeDescription": "Ces modifications dépassent la taille maximale autorisée et n’ont pas pu être enregistrées en tant que nouvelle version.",
     "versionPushTooLargeAction": "Envoyer à l’IA",
     "versionPushTooLargePrompt": "La version de l’application n’a pas pu être enregistrée, car Git push a dépassé la limite de taille. Vérifie d’abord si le projet contient des artefacts de test, des fichiers de débogage ou des pièces jointes trop volumineux. Confirme la cause avant de supprimer le contenu inutile et préserve le code de l’application ainsi que les ressources nécessaires. Les fichiers volumineux peuvent déjà figurer dans l’historique des commits non poussés ; les supprimer ou les ajouter à .gitignore peut donc ne pas suffire. Si l’historique doit être nettoyé, ne modifie que les commits qui n’ont pas encore été poussés.\nDétails de l’erreur : {{error}}",
+    "versionHistoryFull": "L’historique des versions est plein",
+    "versionHistoryFullDescription": "L'historique des versions de cette application est stocké dans un dépôt Git qui a dépassé sa limite de taille : les nouvelles modifications ne peuvent être ni enregistrées ni publiées. Nettoyez les anciennes versions pour continuer.",
     "collapsedStatus": {
       "open": "Ouvrir le chat IA",
       "working": "L’IA travaille",
+      "waitingInput": "En attente de votre réponse",
       "completed": "Tâche IA terminée",
       "failed": "Échec de la tâche IA"
     }
