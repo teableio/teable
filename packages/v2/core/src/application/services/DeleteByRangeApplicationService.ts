@@ -10,15 +10,9 @@ import {
   resolveGroupByToOrderBy,
   resolveOrderBy,
 } from '../../commands/shared/orderBy';
-import { persistDeletedTrashMarkers } from '../../commands/shared/persistDeletedTrashMarkers';
-import { ensureRecordIdsWithinScope } from '../../commands/shared/recordWriteScope';
-import {
-  DEFAULT_DELETE_STREAM_BATCH_SIZE,
-  resolveDeleteStreamBatchSize,
-} from '../../commands/shared/streamBatchSize';
+import { resolveDeleteStreamBatchSize } from '../../commands/shared/streamBatchSize';
 import {
   domainError,
-  isNotFoundError,
   type DomainError,
   type IDomainErrorLocalization,
 } from '../../domain/shared/DomainError';
@@ -28,37 +22,25 @@ import { OffsetPagination } from '../../domain/shared/pagination/OffsetPaginatio
 import { PageLimit } from '../../domain/shared/pagination/PageLimit';
 import { PageOffset } from '../../domain/shared/pagination/PageOffset';
 import type { ISpecification } from '../../domain/shared/specification/ISpecification';
-import { measureJsonBytes } from '../../domain/shared/TableDataSafetyLimits';
-import {
-  RecordsDeleted,
-  type IDeletedRecordSnapshot,
-  type IRecordsDeletedOrchestration,
-} from '../../domain/table/events/RecordsDeleted';
+import type { IDeletedRecordSnapshot } from '../../domain/table/events/RecordsDeleted';
 import type { FieldId } from '../../domain/table/fields/FieldId';
-import { FieldType } from '../../domain/table/fields/FieldType';
-import { LinkField } from '../../domain/table/fields/types/LinkField';
 import { RecordId } from '../../domain/table/records/RecordId';
 import type { ITableRecordConditionSpecVisitor } from '../../domain/table/records/specs/ITableRecordConditionSpecVisitor';
-import { RecordByIdsSpec } from '../../domain/table/records/specs/RecordByIdsSpec';
-import { TableRecord } from '../../domain/table/records/TableRecord';
+import type { TableRecord } from '../../domain/table/records/TableRecord';
 import type { Table } from '../../domain/table/Table';
 import type { TableId } from '../../domain/table/TableId';
 import type { ViewId } from '../../domain/table/views/ViewId';
-import { domainWrite, type IDomainWriteTransaction } from '../../ports/DomainWriteTransaction';
 import type {
   ExecutionContextBackgroundTask,
   IExecutionContext,
 } from '../../ports/ExecutionContext';
-import { RecordWriteOperationKind } from '../../ports/RecordWritePlugin';
 import type {
   ITableRecordQueryRepository,
   TableRecordOrderBy,
 } from '../../ports/TableRecordQueryRepository';
 import type { TableRecordReadModel } from '../../ports/TableRecordReadModel';
-import type { ITableRecordRepository, DeleteManyResult } from '../../ports/TableRecordRepository';
 import { v2CoreTokens } from '../../ports/tokens';
 import type { SpanAttributes } from '../../ports/Tracer';
-import type { UndoEntryGroupInput } from '../../ports/UndoRedoStore';
 import type { RecordSortValue } from '../../queries/ListTableRecordsQuery';
 import type { RecordFilter } from '../../queries/RecordFilterDto';
 import {
@@ -70,266 +52,25 @@ import {
   type RecordQuerySearch,
   type RecordSearch,
 } from '../../queries/RecordSearch';
-import { requireStoredRecordSnapshots } from './RecordMutationSnapshotContract';
+import { RecordBulkDeleteService } from './RecordBulkDeleteService';
+import {
+  collectSelfReferentialLinkFieldIds,
+  computeNextAdaptiveChunkSize,
+  drainBackgroundTasks,
+  prepareDeleteChunkFromRecords,
+  RecordIdBatchCursor,
+  resolveInitialAdaptiveBatchSize,
+  type DeletePersistOutcome,
+  type DeletePluginOrchestration,
+  type PreparedDeleteChunk,
+  type SelfLinkSnapshotPatch,
+} from './recordDeleteBatches';
 import type { RecordWritePluginExecution } from './RecordWritePluginRunner';
-import { RecordWritePluginRunner } from './RecordWritePluginRunner';
 import { TableQueryService } from './TableQueryService';
-import { toUndoRedoStackAppendContext, UndoRedoStackService } from './UndoRedoStackService';
 
 const DEFAULT_DELETE_QUERY_PAGE_SIZE = 500;
 const MAX_DELETE_STREAM_ID_PAGE_SIZE = 2_000;
-const SELF_LINK_PREFETCH_BATCH_SIZE = 2_000;
-const WIDE_TABLE_INITIAL_DELETE_STREAM_BATCH_SIZE = 50;
-const MIN_ADAPTIVE_DELETE_STREAM_BATCH_SIZE = 5;
-const MAX_DELETE_STREAM_CHUNK_SNAPSHOT_BYTES = 3 * 1024 * 1024;
-const UPSCALE_DELETE_STREAM_CHUNK_SNAPSHOT_BYTES = 750 * 1024;
 const MAX_STREAM_DONE_DELETED_RECORD_IDS = 5_000;
-
-const collectSelfReferentialLinkFieldIds = (table: Table): ReadonlyArray<FieldId> =>
-  table
-    .getFields()
-    .filter(
-      (field): field is LinkField =>
-        field instanceof LinkField && field.foreignTableId().equals(table.id())
-    )
-    .map((field) => field.id());
-
-const collectRequiredSelfReferentialLinkFieldIds = (table: Table): ReadonlyArray<string> =>
-  table
-    .getFields()
-    .filter(
-      (field): field is LinkField =>
-        field instanceof LinkField &&
-        field.foreignTableId().equals(table.id()) &&
-        field.notNull().toBoolean()
-    )
-    .map((field) => field.id().toString());
-
-const extractLinkedRecordIds = (value: unknown): ReadonlyArray<string> => {
-  if (!value) {
-    return [];
-  }
-  if (typeof value === 'string') {
-    return [value];
-  }
-  if (Array.isArray(value)) {
-    const ids: string[] = [];
-    for (const item of value) {
-      if (typeof item === 'string') {
-        ids.push(item);
-      } else if (item && typeof item === 'object' && 'id' in item) {
-        const id = (item as { id?: unknown }).id;
-        if (typeof id === 'string') {
-          ids.push(id);
-        }
-      }
-    }
-    return ids;
-  }
-  if (typeof value === 'object' && 'id' in value) {
-    const id = (value as { id?: unknown }).id;
-    return typeof id === 'string' ? [id] : [];
-  }
-  return [];
-};
-
-const orderTargetRecordIdsForRequiredSelfLinks = (
-  table: Table,
-  targetRecordIds: ReadonlyArray<RecordId>,
-  selfLinkFieldsById: ReadonlyMap<string, Readonly<Record<string, unknown>>> | undefined
-): {
-  readonly orderedRecordIds: ReadonlyArray<RecordId>;
-  readonly acyclicPrefixLength: number;
-  readonly componentEnds: ReadonlyArray<number>;
-} => {
-  const requiredFieldIds = collectRequiredSelfReferentialLinkFieldIds(table);
-  if (requiredFieldIds.length === 0 || !selfLinkFieldsById?.size || targetRecordIds.length <= 1) {
-    return {
-      orderedRecordIds: targetRecordIds,
-      acyclicPrefixLength: targetRecordIds.length,
-      componentEnds: [],
-    };
-  }
-
-  const recordIdByString = new Map<string, RecordId>();
-  const inDegree = new Map<string, number>();
-  const dependsOn = new Map<string, Set<string>>();
-
-  for (const recordId of targetRecordIds) {
-    const idStr = recordId.toString();
-    recordIdByString.set(idStr, recordId);
-    inDegree.set(idStr, 0);
-  }
-
-  for (const recordId of targetRecordIds) {
-    const sourceId = recordId.toString();
-    const fields = selfLinkFieldsById.get(sourceId);
-    if (!fields) continue;
-    let targets = dependsOn.get(sourceId);
-    for (const fieldId of requiredFieldIds) {
-      for (const linkedId of extractLinkedRecordIds(fields[fieldId])) {
-        if (linkedId === sourceId || !recordIdByString.has(linkedId)) {
-          continue;
-        }
-        if (!targets) {
-          targets = new Set<string>();
-          dependsOn.set(sourceId, targets);
-        }
-        if (!targets.has(linkedId)) {
-          targets.add(linkedId);
-          inDegree.set(linkedId, (inDegree.get(linkedId) ?? 0) + 1);
-        }
-      }
-    }
-  }
-
-  const queue: string[] = [];
-  for (const recordId of targetRecordIds) {
-    const idStr = recordId.toString();
-    if ((inDegree.get(idStr) ?? 0) === 0) {
-      queue.push(idStr);
-    }
-  }
-
-  const orderedRecordIds: RecordId[] = [];
-  let head = 0;
-  while (head < queue.length) {
-    const current = queue[head++]!;
-    orderedRecordIds.push(recordIdByString.get(current)!);
-    const targets = dependsOn.get(current);
-    if (!targets) continue;
-    for (const target of targets) {
-      const nextDegree = (inDegree.get(target) ?? 0) - 1;
-      inDegree.set(target, nextDegree);
-      if (nextDegree === 0) {
-        queue.push(target);
-      }
-    }
-  }
-
-  const acyclicPrefixLength = orderedRecordIds.length;
-  const componentEnds =
-    acyclicPrefixLength < targetRecordIds.length
-      ? appendRemainingDependencyComponents(dependsOn, inDegree, recordIdByString, orderedRecordIds)
-      : [];
-
-  return { orderedRecordIds, acyclicPrefixLength, componentEnds };
-};
-
-/** Append strongly connected components in source-before-target order. */
-const appendRemainingDependencyComponents = (
-  dependsOn: ReadonlyMap<string, ReadonlySet<string>>,
-  inDegree: ReadonlyMap<string, number>,
-  recordIdByString: ReadonlyMap<string, RecordId>,
-  orderedRecordIds: RecordId[]
-): number[] => {
-  // Iterative Kosaraju on Kahn's remainder avoids recursive stacks on large cycles.
-  const dependents = new Map<string, string[]>();
-  const finished: string[] = [];
-  const seen = new Set<string>();
-  const stack: Array<{ id: string; targets: Iterator<string, undefined> | undefined }> = [];
-  for (const [root, degree] of inDegree) {
-    if (degree === 0 || seen.has(root)) continue;
-    seen.add(root);
-    stack.push({ id: root, targets: dependsOn.get(root)?.values() });
-    while (stack.length > 0) {
-      const frame = stack[stack.length - 1]!;
-      const next = frame.targets?.next();
-      if (!next || next.done) {
-        finished.push(frame.id);
-        stack.pop();
-        continue;
-      }
-      const target = next.value;
-      if (inDegree.get(target) === 0) continue;
-      const sources = dependents.get(target);
-      if (sources) sources.push(frame.id);
-      else dependents.set(target, [frame.id]);
-      if (!seen.has(target)) {
-        seen.add(target);
-        stack.push({ id: target, targets: dependsOn.get(target)?.values() });
-      }
-    }
-  }
-
-  // Walk the reversed edges in decreasing finish order. Consume `seen` as we assign rows.
-  const componentEnds: number[] = [];
-  const pending: string[] = [];
-  for (let index = finished.length - 1; index >= 0; index--) {
-    const root = finished[index]!;
-    if (!seen.delete(root)) continue;
-    pending.push(root);
-    while (pending.length > 0) {
-      const id = pending.pop()!;
-      orderedRecordIds.push(recordIdByString.get(id)!);
-      const sources = dependents.get(id);
-      if (!sources) continue;
-      for (const source of sources) {
-        if (seen.delete(source)) pending.push(source);
-      }
-    }
-    componentEnds.push(orderedRecordIds.length);
-  }
-  return componentEnds;
-};
-
-const resolveInitialAdaptiveBatchSize = (
-  table: Table,
-  planBatchSize: number,
-  totalCount: number,
-  explicitBatchSize: number | undefined
-): number => {
-  // Keep lightweight deletes (<= 200 rows) in a single atomic transaction
-  // even on wide tables so partial failures roll back cleanly.
-  if (explicitBatchSize !== undefined || totalCount <= DEFAULT_DELETE_STREAM_BATCH_SIZE) {
-    return planBatchSize;
-  }
-  const hasWideField = table
-    .getFields()
-    .some(
-      (field) =>
-        field.type().equals(FieldType.longText()) || field.type().equals(FieldType.attachment())
-    );
-  return hasWideField
-    ? Math.min(planBatchSize, WIDE_TABLE_INITIAL_DELETE_STREAM_BATCH_SIZE)
-    : planBatchSize;
-};
-
-const drainBackgroundTasks = async (
-  tasks: ReadonlyArray<ExecutionContextBackgroundTask>
-): Promise<void> => {
-  if (tasks.length === 0) {
-    return;
-  }
-  await Promise.allSettled(tasks.map((task) => Promise.resolve().then(() => task())));
-};
-
-const computeNextAdaptiveChunkSize = (
-  recordSnapshots: ReadonlyArray<IDeletedRecordSnapshot>,
-  currentBatchSize: number
-): number => {
-  if (recordSnapshots.length === 0) {
-    return currentBatchSize;
-  }
-  const snapshotBytes = measureJsonBytes(recordSnapshots);
-  const avgRowBytes = Math.max(1, Math.ceil(snapshotBytes / recordSnapshots.length));
-  if (snapshotBytes > MAX_DELETE_STREAM_CHUNK_SNAPSHOT_BYTES) {
-    const scaled = Math.floor(MAX_DELETE_STREAM_CHUNK_SNAPSHOT_BYTES / avgRowBytes);
-    return Math.max(
-      MIN_ADAPTIVE_DELETE_STREAM_BATCH_SIZE,
-      Math.min(DEFAULT_DELETE_STREAM_BATCH_SIZE, scaled)
-    );
-  }
-  if (
-    snapshotBytes < UPSCALE_DELETE_STREAM_CHUNK_SNAPSHOT_BYTES &&
-    currentBatchSize < DEFAULT_DELETE_STREAM_BATCH_SIZE &&
-    recordSnapshots.length >= currentBatchSize
-  ) {
-    const scaled = Math.floor(UPSCALE_DELETE_STREAM_CHUNK_SNAPSHOT_BYTES / avgRowBytes);
-    return Math.min(DEFAULT_DELETE_STREAM_BATCH_SIZE, Math.max(currentBatchSize * 2, scaled));
-  }
-  return currentBatchSize;
-};
 
 const toRangeTypeSpanAttribute = (rangeType: RangeType): 'columns' | 'rows' | 'cells' =>
   rangeType ?? 'cells';
@@ -385,34 +126,6 @@ type PreparedDeleteStreamPlan =
       readonly excludedRecordIds: ReadonlySet<string>;
     };
 
-type SelfLinkSnapshotPatch = {
-  readonly fieldIds: ReadonlyArray<FieldId>;
-  readonly byRecordId?: ReadonlyMap<string, Readonly<Record<string, unknown>>>;
-};
-
-type PreparedDeleteChunk = {
-  readonly batchIndex: number;
-  readonly recordIds: ReadonlyArray<RecordId>;
-  readonly deletedRecordIds: ReadonlyArray<string>;
-  readonly recordSnapshots: ReadonlyArray<IDeletedRecordSnapshot>;
-  /** Loaded rows that remain in the table and must advance later chunk offsets. */
-  readonly skippedRowCount: number;
-};
-
-type DeletePluginOrchestration = {
-  readonly mode: 'direct' | 'stream';
-  readonly scope: 'operation' | 'chunk';
-  readonly operationId: string;
-  readonly totalRecordCount: number;
-  readonly totalChunkCount: number;
-  readonly chunkIndex?: number;
-};
-
-type DeletePersistOutcome = {
-  readonly recordSnapshots: ReadonlyArray<IDeletedRecordSnapshot>;
-  readonly events: ReadonlyArray<IDomainEvent>;
-};
-
 export interface DeleteByRangeResult {
   deletedCount: number;
   deletedRecordIds: ReadonlyArray<string>;
@@ -460,16 +173,10 @@ export class DeleteByRangeApplicationService {
   constructor(
     @inject(v2CoreTokens.tableQueryService)
     private readonly tableQueryService: TableQueryService,
-    @inject(v2CoreTokens.recordWritePluginRunner)
-    private readonly recordWritePluginRunner: RecordWritePluginRunner,
-    @inject(v2CoreTokens.tableRecordRepository)
-    private readonly tableRecordRepository: ITableRecordRepository,
     @inject(v2CoreTokens.tableRecordQueryRepository)
     private readonly tableRecordQueryRepository: ITableRecordQueryRepository,
-    @inject(v2CoreTokens.undoRedoService)
-    private readonly undoRedoStackService: UndoRedoStackService,
-    @inject(v2CoreTokens.domainWriteTransaction)
-    private readonly domainWriteTransaction: IDomainWriteTransaction
+    @inject(v2CoreTokens.recordBulkDeleteService)
+    private readonly recordBulkDeleteService: RecordBulkDeleteService
   ) {}
 
   async delete(
@@ -511,7 +218,7 @@ export class DeleteByRangeApplicationService {
         'teable.delete_mode': 'direct',
       },
       () =>
-        this.prepareDeletePluginExecution(
+        this.recordBulkDeleteService.preparePluginExecution(
           context,
           plan.table,
           plan.recordIds,
@@ -539,7 +246,7 @@ export class DeleteByRangeApplicationService {
         'teable.delete_mode': 'direct',
       },
       () =>
-        this.validateDeletePluginScope(
+        this.recordBulkDeleteService.validatePluginScope(
           context,
           plan.table,
           plan.recordIds,
@@ -559,7 +266,12 @@ export class DeleteByRangeApplicationService {
         'teable.delete_mode': 'direct',
       },
       () =>
-        this.deleteManyInSingleTransaction(context, plan, pluginExecutionResult.value, operationId)
+        this.recordBulkDeleteService.deleteBatchInTransaction(
+          context,
+          plan,
+          pluginExecutionResult.value,
+          operationId
+        )
     );
     if (persistResult.isErr()) {
       return err(persistResult.error);
@@ -614,7 +326,8 @@ export class DeleteByRangeApplicationService {
         return;
       }
 
-      const plan = planResult.value;
+      // Reassigned with the reloaded table after a schema change ran between chunks.
+      let plan = planResult.value;
       yield this.createProgressEvent('preparing', plan.totalCount, 0, 0, -1);
 
       if (!plan.totalCount) {
@@ -655,7 +368,7 @@ export class DeleteByRangeApplicationService {
           'teable.plugin_scope': 'operation',
         },
         () =>
-          this.prepareDeletePluginExecution(
+          this.recordBulkDeleteService.preparePluginExecution(
             context,
             plan.table,
             [],
@@ -692,7 +405,7 @@ export class DeleteByRangeApplicationService {
         selfLinkFieldIds.length > 0 &&
         plan.targetRecordIds.length > currentBatchSize
       ) {
-        const selfLinkResult = await this.loadSelfReferentialLinkFieldsById(
+        const selfLinkResult = await this.recordBulkDeleteService.loadSelfLinkValues(
           context,
           plan.table,
           plan.targetRecordIds,
@@ -716,24 +429,15 @@ export class DeleteByRangeApplicationService {
           ? { fieldIds: selfLinkFieldIds, byRecordId: selfLinkFieldsById }
           : undefined;
 
-      const {
-        orderedRecordIds: orderedTargetRecordIds,
-        acyclicPrefixLength,
-        componentEnds,
-      } = plan.mode === 'ids'
-        ? orderTargetRecordIdsForRequiredSelfLinks(
-            plan.table,
-            plan.targetRecordIds,
-            selfLinkFieldsById
-          )
-        : { orderedRecordIds: [], acyclicPrefixLength: 0, componentEnds: [] };
+      const idBatches =
+        plan.mode === 'ids'
+          ? RecordIdBatchCursor.create(plan.table, plan.targetRecordIds, selfLinkFieldsById)
+          : undefined;
 
       let previousPluginExecution = operationPluginExecutionResult.value;
       let chunkIndex = 0;
 
-      // Mutable iteration cursor covering both explicit-ID slices and dynamic range pages.
-      let idCursor = 0;
-      let componentCursor = 0;
+      // Mutable iteration cursor covering dynamic range pages; explicit ids use idBatches.
       let rangeIndex = 0;
       let rangeRemaining =
         plan.mode === 'ranges' && plan.sortedRanges.length > 0
@@ -758,13 +462,35 @@ export class DeleteByRangeApplicationService {
       };
 
       const hasMoreChunks = () =>
-        plan.mode === 'ids'
-          ? idCursor < orderedTargetRecordIds.length
-          : rangeIndex < plan.sortedRanges.length && rangeRemaining > 0;
+        idBatches
+          ? idBatches.hasMore()
+          : plan.mode === 'ranges' && rangeIndex < plan.sortedRanges.length && rangeRemaining > 0;
 
       while (hasMoreChunks()) {
         if (context.abortSignal?.aborted) {
           return;
+        }
+        if (chunkIndex > 0) {
+          // Schema changes queued on the table run before the next chunk instead of
+          // waiting behind the whole stream; the chunk then uses the table as it is.
+          const yielded = await this.recordBulkDeleteService.yieldToSchemaChanges(
+            context,
+            plan.table
+          );
+          if (yielded.isErr()) {
+            if (context.abortSignal?.aborted) {
+              return;
+            }
+            yield this.createErrorEvent(yielded.error, {
+              phase: 'preparing',
+              batchIndex: chunkIndex,
+              totalCount: plan.totalCount,
+              deletedCount,
+              recordIds: [],
+            });
+            return;
+          }
+          plan = { ...plan, table: yielded.value };
         }
 
         let requestedRowCount = 0;
@@ -772,25 +498,10 @@ export class DeleteByRangeApplicationService {
         let rangePullCount = 0;
         let sliceRecordIds: ReadonlyArray<RecordId> = [];
 
-        if (plan.mode === 'ids') {
-          const batchEnd = idCursor + currentBatchSize;
-          let nextSliceEnd: number;
-          if (idCursor < acyclicPrefixLength) {
-            nextSliceEnd = Math.min(batchEnd, acyclicPrefixLength);
-          } else {
-            // A required-link component is indivisible, even when it exceeds the batch size.
-            nextSliceEnd = componentEnds[componentCursor++]!;
-            while (
-              componentCursor < componentEnds.length &&
-              componentEnds[componentCursor]! <= batchEnd
-            ) {
-              nextSliceEnd = componentEnds[componentCursor++]!;
-            }
-          }
-          sliceRecordIds = orderedTargetRecordIds.slice(idCursor, nextSliceEnd);
-          idCursor += sliceRecordIds.length;
+        if (idBatches) {
+          sliceRecordIds = idBatches.next(currentBatchSize);
           requestedRowCount = sliceRecordIds.length;
-        } else {
+        } else if (plan.mode === 'ranges') {
           const [startRow] = plan.sortedRanges[rangeIndex]!;
           activeRangeStartRow = startRow + rangeSkippedOrFailed;
           rangePullCount = Math.min(currentBatchSize, rangeRemaining);
@@ -799,8 +510,7 @@ export class DeleteByRangeApplicationService {
           requestedRowCount = rangePullCount;
         }
 
-        const remainingCount =
-          plan.mode === 'ids' ? plan.targetRecordIds.length - idCursor : rangeTotalRemaining;
+        const remainingCount = idBatches ? idBatches.remaining() : rangeTotalRemaining;
         const estimatedTotalChunks = Math.max(
           chunkIndex + 1 + (remainingCount > 0 ? Math.ceil(remainingCount / currentBatchSize) : 0),
           chunkIndex + 1
@@ -817,7 +527,13 @@ export class DeleteByRangeApplicationService {
           },
           () =>
             plan.mode === 'ids'
-              ? this.loadDeleteChunkByIds(context, plan, chunkIndex, sliceRecordIds)
+              ? this.recordBulkDeleteService.loadBatchByIds(
+                  context,
+                  plan.table,
+                  chunkIndex,
+                  sliceRecordIds,
+                  plan.excludedRecordIds
+                )
               : this.loadDeleteChunkByRange(
                   context,
                   plan,
@@ -871,7 +587,7 @@ export class DeleteByRangeApplicationService {
             'teable.plugin_scope': 'chunk',
           },
           () =>
-            this.prepareDeletePluginExecution(
+            this.recordBulkDeleteService.preparePluginExecution(
               context,
               plan.table,
               chunk.recordIds,
@@ -919,7 +635,12 @@ export class DeleteByRangeApplicationService {
             'teable.delete_mode': 'stream',
           },
           () =>
-            this.validateDeletePluginScope(context, plan.table, chunk.recordIds, pluginExecution)
+            this.recordBulkDeleteService.validatePluginScope(
+              context,
+              plan.table,
+              chunk.recordIds,
+              pluginExecution
+            )
         );
         if (scopeValidationResult.isErr()) {
           if (plan.mode === 'ranges') {
@@ -956,7 +677,7 @@ export class DeleteByRangeApplicationService {
             'teable.table_id': plan.table.id().toString(),
           },
           () =>
-            this.deleteManyInSingleTransaction(
+            this.recordBulkDeleteService.deleteBatchInTransaction(
               chunkContext,
               { ...chunk, table: plan.table },
               pluginExecution,
@@ -1017,7 +738,7 @@ export class DeleteByRangeApplicationService {
             'teable.table_id': plan.table.id().toString(),
           },
           () =>
-            this.recordDeleteUndoRedoEntry(
+            this.recordBulkDeleteService.recordUndoEntry(
               context,
               plan.table,
               persistedRecordSnapshots,
@@ -1450,45 +1171,6 @@ export class DeleteByRangeApplicationService {
     return ok(collectedIds);
   }
 
-  private async loadSelfReferentialLinkFieldsById(
-    context: IExecutionContext,
-    table: Table,
-    recordIds: ReadonlyArray<RecordId>,
-    selfLinkFieldIds: ReadonlyArray<FieldId>
-  ): Promise<Result<ReadonlyMap<string, Readonly<Record<string, unknown>>>, DomainError>> {
-    const byRecordId = new Map<string, Readonly<Record<string, unknown>>>();
-    for (let offset = 0; offset < recordIds.length; offset += SELF_LINK_PREFETCH_BATCH_SIZE) {
-      if (context.abortSignal?.aborted) {
-        return err(
-          domainError.conflict({
-            code: 'delete_by_range_stream.aborted',
-            message: 'Delete stream aborted while reading self-link snapshots',
-          })
-        );
-      }
-      const sliceIds = recordIds.slice(offset, offset + SELF_LINK_PREFETCH_BATCH_SIZE);
-      const queryResult = await this.tableRecordQueryRepository.find(
-        context,
-        table,
-        RecordByIdsSpec.create(sliceIds),
-        {
-          mode: 'stored',
-          projectionFieldIds: selfLinkFieldIds,
-          valuesOnly: true,
-          includeOrders: false,
-          includeTotal: false,
-        }
-      );
-      if (queryResult.isErr()) {
-        return err(queryResult.error);
-      }
-      for (const row of queryResult.value.records) {
-        byRecordId.set(row.id, row.fields);
-      }
-    }
-    return ok(byRecordId);
-  }
-
   private parseTargetRecordIds(
     recordIds: ReadonlyArray<string>
   ): Result<ReadonlyArray<RecordId>, DomainError> {
@@ -1515,48 +1197,6 @@ export class DeleteByRangeApplicationService {
       parsed.add(recordIdResult.value.toString());
     }
     return ok(parsed);
-  }
-
-  private async loadDeleteChunkByIds(
-    context: IExecutionContext,
-    plan: PreparedDeleteStreamPlan,
-    batchIndex: number,
-    recordIds: ReadonlyArray<RecordId>
-  ): Promise<Result<PreparedDeleteChunk, DomainError>> {
-    // Existence check only: ids-only read, and no SQL array_position
-    // ordering (an O(ids²) sort per chunk) — the plan's id order is
-    // restored in-process below.
-    const queryResult = await this.tableRecordQueryRepository.find(
-      context,
-      plan.table,
-      RecordByIdsSpec.create(recordIds),
-      {
-        mode: 'stored',
-        projectionFieldIds: [],
-        includeOrders: false,
-        includeTotal: false,
-        idsOnly: true,
-      }
-    );
-    if (queryResult.isErr()) {
-      return err(queryResult.error);
-    }
-
-    const rowsById = new Map(queryResult.value.records.map((record) => [record.id, record]));
-    const orderedRecords = recordIds.flatMap((recordId) => {
-      const row = rowsById.get(recordId.toString());
-      return row ? [row] : [];
-    });
-
-    return ok(
-      this.prepareDeleteChunkFromRecords(
-        plan.table,
-        batchIndex,
-        orderedRecords,
-        plan.excludedRecordIds,
-        { includeFallbackSnapshots: false }
-      )
-    );
   }
 
   private async loadDeleteChunkByRange(
@@ -1586,7 +1226,7 @@ export class DeleteByRangeApplicationService {
     }
 
     return ok(
-      this.prepareDeleteChunkFromRecords(
+      prepareDeleteChunkFromRecords(
         plan.table,
         batchIndex,
         queryResult.value,
@@ -1594,63 +1234,6 @@ export class DeleteByRangeApplicationService {
         { includeFallbackSnapshots: false }
       )
     );
-  }
-
-  private async prepareDeletePluginExecution(
-    context: IExecutionContext,
-    table: Table,
-    recordIds: ReadonlyArray<RecordId>,
-    recordSnapshots: ReadonlyArray<IDeletedRecordSnapshot>,
-    orchestration: DeletePluginOrchestration,
-    options?: {
-      previousExecution?: RecordWritePluginExecution;
-      skipScopeValidation?: boolean;
-      payloadRecordCount?: number;
-      filter?: RecordFilter;
-    }
-  ): Promise<Result<RecordWritePluginExecution | undefined, DomainError>> {
-    const pluginExecutionResult = await this.recordWritePluginRunner.prepare(
-      {
-        kind: RecordWriteOperationKind.deleteMany,
-        executionContext: context,
-        table,
-        orchestration,
-        payload: {
-          recordIds,
-          recordCount: options?.payloadRecordCount ?? recordIds.length,
-          ...(options?.filter != null ? { filter: options.filter } : {}),
-        },
-        isTransactionBound: false,
-      },
-      { previousExecution: options?.previousExecution }
-    );
-    if (pluginExecutionResult.isErr()) {
-      return err(pluginExecutionResult.error);
-    }
-
-    const pluginExecution = pluginExecutionResult.value;
-    const guardResult = await pluginExecution.guard();
-    if (guardResult.isErr()) {
-      return err(guardResult.error);
-    }
-
-    const pluginRecordSpecResult = pluginExecution.getRecordSpec();
-    if (pluginRecordSpecResult.isErr()) {
-      return err(pluginRecordSpecResult.error);
-    }
-
-    if (!options?.skipScopeValidation) {
-      const scopeResult = await this.ensureRecordsWithinPluginScope(
-        table,
-        recordSnapshots,
-        pluginRecordSpecResult.value
-      );
-      if (scopeResult.isErr()) {
-        return err(scopeResult.error);
-      }
-    }
-
-    return ok(pluginExecution);
   }
 
   private async collectRecordsToDelete(
@@ -1889,180 +1472,6 @@ export class DeleteByRangeApplicationService {
     return [normalizedStart, normalizedEnd] as const;
   }
 
-  private async ensureRecordsWithinPluginScope(
-    table: Table,
-    recordSnapshots: ReadonlyArray<IDeletedRecordSnapshot>,
-    pluginRecordSpec: ISpecification<TableRecord, ITableRecordConditionSpecVisitor> | undefined
-  ): Promise<Result<void, DomainError>> {
-    if (!pluginRecordSpec || !recordSnapshots.length) {
-      return ok(undefined);
-    }
-
-    let authorizedRecordCount = 0;
-    for (const snapshot of recordSnapshots) {
-      const recordResult = TableRecord.fromRawFieldValues({
-        id: snapshot.id,
-        tableId: table.id(),
-        fields: snapshot.fields,
-      });
-      if (recordResult.isErr()) {
-        return err(recordResult.error);
-      }
-
-      if (pluginRecordSpec.isSatisfiedBy(recordResult.value)) {
-        authorizedRecordCount += 1;
-      }
-    }
-
-    if (authorizedRecordCount === recordSnapshots.length) {
-      return ok(undefined);
-    }
-
-    return err(
-      domainError.forbidden({
-        code: 'record_write_plugin.scope_forbidden',
-        message: 'Record write target includes rows outside the allowed scope.',
-        details: {
-          operation: RecordWriteOperationKind.deleteMany,
-          tableId: table.id().toString(),
-          requestedRecordCount: recordSnapshots.length,
-          authorizedRecordCount,
-        },
-      })
-    );
-  }
-
-  private async deleteManyInSingleTransaction(
-    context: IExecutionContext,
-    plan: PreparedDeletePlan | (PreparedDeleteChunk & { table: Table }),
-    pluginExecution?: RecordWritePluginExecution,
-    operationId?: string,
-    orchestration?: IRecordsDeletedOrchestration,
-    selfLinkPatch?: SelfLinkSnapshotPatch
-  ): Promise<Result<DeletePersistOutcome, DomainError>> {
-    const committed = await this.domainWriteTransaction.execute<{
-      recordSnapshots: ReadonlyArray<IDeletedRecordSnapshot>;
-    }>(context, async (transactionContext) => {
-      if (pluginExecution) {
-        const beforePersistResult = await pluginExecution.beforePersist(transactionContext);
-        if (beforePersistResult.isErr()) {
-          return err(beforePersistResult.error);
-        }
-      }
-
-      const deleteResult = await this.tableRecordRepository.deleteMany(
-        transactionContext,
-        plan.table,
-        RecordByIdsSpec.create(plan.recordIds)
-      );
-      let persistedDelete: DeleteManyResult;
-      if (deleteResult.isErr()) {
-        if (isNotFoundError(deleteResult.error)) {
-          persistedDelete = {};
-        } else {
-          return err(deleteResult.error);
-        }
-      } else {
-        persistedDelete = deleteResult.value;
-        const deletedRecordIds = persistedDelete.deletedRecords?.map((record) => record.recordId);
-        if (deletedRecordIds?.length) {
-          const markerResult = await persistDeletedTrashMarkers(
-            this.tableRecordRepository,
-            transactionContext,
-            plan.table,
-            {
-              recordIds: deletedRecordIds,
-              createdBy: context.actorId.toString(),
-              createdTime: new Date().toISOString(),
-              operationId,
-            }
-          );
-          if (markerResult.isErr()) {
-            return err(markerResult.error);
-          }
-        }
-      }
-
-      const snapshotsResult = this.resolveDeletedSnapshots(
-        plan.table,
-        plan.recordSnapshots,
-        persistedDelete,
-        selfLinkPatch
-      );
-      if (snapshotsResult.isErr()) {
-        return err(snapshotsResult.error);
-      }
-
-      const recordSnapshots = snapshotsResult.value;
-      const recordIds = recordSnapshots.map((snapshot) =>
-        RecordId.create(snapshot.id)._unsafeUnwrap()
-      );
-      const events =
-        recordSnapshots.length === 0
-          ? []
-          : [
-              RecordsDeleted.create({
-                tableId: plan.table.id(),
-                baseId: plan.table.baseId(),
-                recordIds,
-                recordSnapshots,
-                orchestration: orchestration ?? {
-                  operationId,
-                  totalRecordCount: recordIds.length,
-                  totalChunkCount: 1,
-                  chunkIndex: 0,
-                  scope: 'operation',
-                },
-              }),
-            ];
-
-      return ok(domainWrite.fromEvents({ recordSnapshots }, events));
-    });
-    if (committed.isErr()) {
-      return err(committed.error);
-    }
-
-    const write = committed.value;
-    return ok({
-      recordSnapshots: write.value.recordSnapshots,
-      events: write.events,
-    });
-  }
-
-  private prepareDeleteChunkFromRecords(
-    table: Table,
-    batchIndex: number,
-    records: ReadonlyArray<TableRecordReadModel>,
-    excludedRecordIds?: ReadonlySet<string>,
-    options?: { includeFallbackSnapshots?: boolean }
-  ): PreparedDeleteChunk {
-    const recordIds: RecordId[] = [];
-    const deletedRecordIds: string[] = [];
-    const recordSnapshots: IDeletedRecordSnapshot[] = [];
-    const includeFallbackSnapshots = options?.includeFallbackSnapshots ?? true;
-    for (const record of records) {
-      if (excludedRecordIds?.has(record.id)) {
-        continue;
-      }
-      const recordIdResult = RecordId.create(record.id);
-      if (recordIdResult.isOk()) {
-        recordIds.push(recordIdResult.value);
-        deletedRecordIds.push(record.id);
-        if (includeFallbackSnapshots) {
-          recordSnapshots.push(buildDeletedRecordSnapshot(table, record));
-        }
-      }
-    }
-
-    return {
-      batchIndex,
-      recordIds,
-      deletedRecordIds,
-      recordSnapshots,
-      skippedRowCount: records.length - recordIds.length,
-    };
-  }
-
   private async finalizeDeletePlan(
     context: IExecutionContext,
     plan: PreparedDeletePlan,
@@ -2070,7 +1479,12 @@ export class DeleteByRangeApplicationService {
     pluginExecution?: RecordWritePluginExecution
   ): Promise<Result<DeleteByRangeResult, DomainError>> {
     const { recordSnapshots, events } = persist;
-    const undoRedoResult = await this.recordUndoRedoEntry(context, plan.table, recordSnapshots);
+    const undoRedoResult = await this.recordBulkDeleteService.recordUndoEntry(
+      context,
+      plan.table,
+      recordSnapshots,
+      recordSnapshots.map((snapshot) => snapshot.id)
+    );
     if (undoRedoResult.isErr()) {
       return err(undoRedoResult.error);
     }
@@ -2086,133 +1500,8 @@ export class DeleteByRangeApplicationService {
     });
   }
 
-  private resolveDeletedSnapshots(
-    table: Table,
-    fallbackSnapshots: ReadonlyArray<IDeletedRecordSnapshot>,
-    deleteResult: DeleteManyResult,
-    selfLinkPatch?: SelfLinkSnapshotPatch
-  ): Result<ReadonlyArray<IDeletedRecordSnapshot>, DomainError> {
-    const persistedDeletedRecords = deleteResult.deletedRecords;
-
-    const storedSnapshotsResult = requireStoredRecordSnapshots(
-      {
-        operation: 'delete',
-        tableId: table.id().toString(),
-        ...(fallbackSnapshots.length > 0 ? { expectedCount: fallbackSnapshots.length } : {}),
-      },
-      persistedDeletedRecords
-    );
-    if (storedSnapshotsResult.isOk()) {
-      const snapshots = storedSnapshotsResult.value.map((snapshot) =>
-        buildDeletedRecordSnapshot(table, snapshot)
-      );
-      if (!selfLinkPatch?.byRecordId || selfLinkPatch.fieldIds.length === 0) {
-        return ok(snapshots);
-      }
-      return ok(
-        snapshots.map((snapshot) => {
-          const savedFields = selfLinkPatch.byRecordId?.get(snapshot.id);
-          if (!savedFields) {
-            return snapshot;
-          }
-          let updatedFields: Record<string, unknown> | undefined;
-          for (const fieldId of selfLinkPatch.fieldIds) {
-            const fieldKey = fieldId.toString();
-            if (Object.prototype.hasOwnProperty.call(savedFields, fieldKey)) {
-              if (!updatedFields) {
-                updatedFields = { ...snapshot.fields };
-              }
-              updatedFields[fieldKey] = savedFields[fieldKey];
-            }
-          }
-          return updatedFields ? { ...snapshot, fields: updatedFields } : snapshot;
-        })
-      );
-    }
-    if (Array.isArray(persistedDeletedRecords) && fallbackSnapshots.length > 0) {
-      return ok(fallbackSnapshots);
-    }
-    return err(storedSnapshotsResult.error);
-  }
-
   private resolveDeletePreReadProjectionFieldIds(table: Table): ReadonlyArray<FieldId> {
     return [table.primaryFieldId()];
-  }
-
-  private async validateDeletePluginScope(
-    context: IExecutionContext,
-    table: Table,
-    recordIds: ReadonlyArray<RecordId>,
-    pluginExecution?: RecordWritePluginExecution
-  ): Promise<Result<void, DomainError>> {
-    if (!pluginExecution || !recordIds.length) {
-      return ok(undefined);
-    }
-
-    const pluginRecordSpecResult = pluginExecution.getRecordSpec();
-    if (pluginRecordSpecResult.isErr()) {
-      return err(pluginRecordSpecResult.error);
-    }
-
-    if (!pluginRecordSpecResult.value) {
-      return ok(undefined);
-    }
-
-    return ensureRecordIdsWithinScope(
-      context,
-      table,
-      recordIds,
-      pluginRecordSpecResult.value,
-      this.tableRecordQueryRepository,
-      RecordWriteOperationKind.deleteMany,
-      { projectionFieldIds: this.resolveDeletePreReadProjectionFieldIds(table) }
-    );
-  }
-
-  private async recordUndoRedoEntry(
-    context: IExecutionContext,
-    table: Table,
-    recordSnapshots: ReadonlyArray<IDeletedRecordSnapshot>
-  ): Promise<Result<void, DomainError>> {
-    return this.recordDeleteUndoRedoEntry(
-      context,
-      table,
-      recordSnapshots,
-      recordSnapshots.map((snapshot) => snapshot.id)
-    );
-  }
-
-  private async recordDeleteUndoRedoEntry(
-    context: IExecutionContext,
-    table: Table,
-    recordSnapshots: ReadonlyArray<IDeletedRecordSnapshot>,
-    deletedRecordIds: ReadonlyArray<string>,
-    group?: { groupId: string; attempted: boolean }
-  ): Promise<Result<void, DomainError>> {
-    if (!recordSnapshots.length) {
-      return ok(undefined);
-    }
-    const groupInput: UndoEntryGroupInput = group
-      ? { groupId: group.groupId, groupPosition: group.attempted ? 'continue' : 'start' }
-      : {};
-    if (group) group.attempted = true;
-
-    return this.undoRedoStackService.appendRecordDelete(toUndoRedoStackAppendContext(context), {
-      tableId: table.id(),
-      deletedRecords: recordSnapshots.map((snapshot) => ({
-        recordId: snapshot.id,
-        fields: snapshot.fields,
-        ...(snapshot.version !== undefined ? { version: snapshot.version } : {}),
-        ...(snapshot.orders ? { orders: snapshot.orders } : {}),
-        ...(snapshot.autoNumber !== undefined ? { autoNumber: snapshot.autoNumber } : {}),
-        ...(snapshot.createdTime ? { createdTime: snapshot.createdTime } : {}),
-        ...(snapshot.createdBy ? { createdBy: snapshot.createdBy } : {}),
-        ...(snapshot.lastModifiedTime ? { lastModifiedTime: snapshot.lastModifiedTime } : {}),
-        ...(snapshot.lastModifiedBy ? { lastModifiedBy: snapshot.lastModifiedBy } : {}),
-      })),
-      deletedRecordIds,
-      ...groupInput,
-    });
   }
 
   private createProgressEvent(

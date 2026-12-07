@@ -127,7 +127,8 @@ describe('SelectionController', () => {
       recordOpenApiV2Service as unknown as RecordOpenApiV2Service,
       fieldOpenApiV2Service as unknown as FieldOpenApiV2Service,
       cls as unknown as ClsService<IClsStore>,
-      shareViewScopeService as unknown as ShareViewScopeService
+      shareViewScopeService as unknown as ShareViewScopeService,
+      { assertSearchAllowed: vi.fn() } as never
     );
   });
 

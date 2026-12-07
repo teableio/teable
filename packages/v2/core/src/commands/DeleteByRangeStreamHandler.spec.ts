@@ -3,6 +3,7 @@ import type { Result } from 'neverthrow';
 import { describe, expect, it } from 'vitest';
 
 import { DeleteByRangeApplicationService } from '../application/services/DeleteByRangeApplicationService';
+import { RecordBulkDeleteService } from '../application/services/RecordBulkDeleteService';
 import { TableQueryService } from '../application/services/TableQueryService';
 import type {
   RecordDeleteUndoRedoInput,
@@ -48,6 +49,10 @@ import type {
   RecordStoredSnapshot,
 } from '../ports/TableRecordRepository';
 import type { ITableRepository } from '../ports/TableRepository';
+import {
+  NoopTableSchemaCoordination,
+  type ITableSchemaCoordination,
+} from '../ports/TableSchemaCoordination';
 import type { ISpan, ITracer, SpanAttributes } from '../ports/Tracer';
 import { createUndoRedoCommand, type UndoEntryGroupInput } from '../ports/UndoRedoStore';
 import type { IUnitOfWork, UnitOfWorkOperation } from '../ports/UnitOfWork';
@@ -181,6 +186,7 @@ class FakeTableRecordRepository implements ITableRecordRepository {
   failDeleteByBatchIndex = new Map<number, DomainError>();
   deleteContexts: Array<IExecutionContext> = [];
   deleteRecordIdsByBatch: string[][] = [];
+  deleteTables: Table[] = [];
 
   constructor(private readonly queryRepository?: FakeTableRecordQueryRepository) {}
 
@@ -227,10 +233,11 @@ class FakeTableRecordRepository implements ITableRecordRepository {
 
   async deleteMany(
     context: IExecutionContext,
-    __: Table,
+    table: Table,
     spec: ISpecification<TableRecord, ITableRecordConditionSpecVisitor>
   ): Promise<Result<{ deletedRecords?: ReadonlyArray<RecordStoredSnapshot> }, DomainError>> {
     this.deleteContexts.push(context);
+    this.deleteTables.push(table);
 
     const matchingIds =
       spec instanceof RecordByIdsSpec
@@ -417,16 +424,22 @@ const createHandler = (args: {
   eventBus?: FakeEventBus;
   undoRedoService?: FakeUndoRedoService;
   plugins?: Parameters<typeof createRecordWritePluginRunner>[0];
+  coordination?: ITableSchemaCoordination;
 }) => {
   const eventBus = args.eventBus ?? new FakeEventBus();
   const undoRedoService = args.undoRedoService ?? new FakeUndoRedoService();
   const applicationService = new DeleteByRangeApplicationService(
     new TableQueryService(args.tableRepository),
-    createRecordWritePluginRunner(args.plugins),
-    args.recordRepository ?? new FakeTableRecordRepository(args.queryRepository),
     args.queryRepository,
-    undoRedoService as unknown as UndoRedoStackService,
-    new EventBusDomainWriteTransaction(new FakeUnitOfWork(), eventBus)
+    new RecordBulkDeleteService(
+      createRecordWritePluginRunner(args.plugins),
+      args.recordRepository ?? new FakeTableRecordRepository(args.queryRepository),
+      args.queryRepository,
+      undoRedoService as unknown as UndoRedoStackService,
+      new EventBusDomainWriteTransaction(new FakeUnitOfWork(), eventBus),
+      args.coordination ?? new NoopTableSchemaCoordination(),
+      new TableQueryService(args.tableRepository)
+    )
   );
 
   return { handler: new DeleteByRangeStreamHandler(applicationService), eventBus, undoRedoService };
@@ -467,6 +480,62 @@ describe('DeleteByRangeStreamHandler', () => {
     ]);
     expect(events.filter((event) => event.id === 'error')).toHaveLength(1);
     expect(events.at(-1)).toMatchObject({ id: 'done', deletedCount: 2 });
+  });
+
+  it('lets queued schema changes run before every chunk but the first, then reloads the table', async () => {
+    const { table, tableId, viewId } = buildTable();
+    const tableRepository = new FakeTableRepository();
+    tableRepository.tables.push(table);
+    // The table as a schema change that runs before the second chunk leaves it.
+    const changedTable = buildTable().table;
+    const queryRepository = new FakeTableRecordQueryRepository();
+    queryRepository.records = ['a', 'b', 'c'].map((letter) => ({
+      id: `rec${letter.repeat(16)}`,
+      fields: { title: letter },
+      version: 1,
+      createdByActorType: null,
+      createdByActorId: null,
+      lastModifiedByActorType: null,
+      lastModifiedByActorId: null,
+    }));
+    queryRepository.total = 3;
+    const recordRepository = new FakeTableRecordRepository(queryRepository);
+    // How many chunks were already deleted at each yield.
+    const deletedChunksAtYield: number[] = [];
+    const coordination = new NoopTableSchemaCoordination();
+    coordination.yieldToPendingSchemaChanges = async () => {
+      deletedChunksAtYield.push(recordRepository.deleteRecordIdsByBatch.length);
+      const waited = deletedChunksAtYield.length === 1;
+      if (waited) tableRepository.tables = [changedTable];
+      return ok(waited);
+    };
+    const { handler } = createHandler({
+      tableRepository,
+      queryRepository,
+      recordRepository,
+      coordination,
+    });
+    const command = DeleteByRangeStreamCommand.create({
+      tableId: tableId.toString(),
+      viewId,
+      ranges: [[0, 2]],
+      type: 'rows',
+      batchSize: 1,
+    })._unsafeUnwrap();
+
+    const result = await handler.handle(createContext(), command);
+    for await (const event of result._unsafeUnwrap()) {
+      expect(event.id).not.toBe('error');
+    }
+
+    expect(recordRepository.deleteRecordIdsByBatch).toHaveLength(3);
+    expect(deletedChunksAtYield).toEqual([1, 2]);
+    // Only a yield that waited reloads; later chunks keep the reloaded table.
+    expect(recordRepository.deleteTables.map((used) => used === changedTable)).toEqual([
+      false,
+      true,
+      true,
+    ]);
   });
 
   it('streams progress events and a final done event', async () => {

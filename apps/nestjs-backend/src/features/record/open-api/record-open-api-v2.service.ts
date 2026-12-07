@@ -1159,12 +1159,19 @@ export class RecordOpenApiV2Service {
       : { ids: result.records.map((record) => record.id) };
   }
 
+  /**
+   * Returns the given ids that fail `filter`. With `viewId` they must also pass that
+   * view's own filter; with `filterLinkCellSelected` (a link field id) they must also be
+   * linked from that field.
+   */
   async getDiffIdsByIdAndFilter(
     tableId: string,
     recordIds: string[],
-    filter?: IFilter | null
+    filter?: IFilter | null,
+    scope: { viewId?: string; filterLinkCellSelected?: string } = {}
   ): Promise<string[]> {
     if (!recordIds.length) return [];
+    const { viewId, filterLinkCellSelected } = scope;
     const container = await this.v2ContainerService.getContainerForTable(tableId);
     const context = await this.v2ContextFactory.createContext(container);
     const table = await this.loadV2Table(context, container, tableId);
@@ -1172,7 +1179,8 @@ export class RecordOpenApiV2Service {
       kind: RecordQueryOperationKind.getByIds,
       recordIds,
       projectionFieldIds: [],
-      ignoreViewQuery: true,
+      viewId,
+      ignoreViewQuery: !viewId,
       keepPrimaryKey: false,
     });
     let normalizedFilter: RecordFilter | undefined;
@@ -1203,7 +1211,9 @@ export class RecordOpenApiV2Service {
           limit: chunk.length,
           projection: [],
           includeTotal: false,
-          ignoreViewQuery: true,
+          ...(viewId ? { viewId } : {}),
+          ignoreViewQuery: !viewId,
+          ...(filterLinkCellSelected ? { filterLinkCellSelected } : {}),
           fieldKeyType: FieldKeyType.Id,
         },
         context,

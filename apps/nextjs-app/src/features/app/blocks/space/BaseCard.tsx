@@ -4,10 +4,17 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { hasPermission } from '@teable/core';
 import { LayoutGrid, MoreHorizontal, Share2 } from '@teable/icons';
 import type { IGetBaseVo } from '@teable/openapi';
-import { PinType, deleteBase, permanentDeleteBase, updateBase } from '@teable/openapi';
+import {
+  BASE_RUNTIME_NEXT,
+  PinType,
+  deleteBase,
+  permanentDeleteBase,
+  updateBase,
+} from '@teable/openapi';
 import { ReactQueryKeys } from '@teable/sdk/config';
 import { useContentDir } from '@teable/sdk/hooks';
 import { Button, Card, CardContent, cn, Input } from '@teable/ui-lib/shadcn';
+import { AppWindow } from 'lucide-react';
 import { useTranslation } from 'next-i18next';
 import { useState, type FC, useRef } from 'react';
 import { getBaseDisplayName, getUntitledBaseName } from '@/features/app/utils/base-name';
@@ -125,6 +132,8 @@ export const BaseCard: FC<IBaseCard> = (props) => {
             <div className="size-12 rounded-lg bg-background bg-gradient-to-br from-background to-muted p-3 outline outline-1 outline-border transition-all group-hover:outline-border hover:shadow-lg">
               {base.icon ? (
                 <Emoji emoji={base.icon} size={24} />
+              ) : base.runtime === BASE_RUNTIME_NEXT ? (
+                <AppWindow className="size-6" />
               ) : (
                 <LayoutGrid className="size-6" />
               )}

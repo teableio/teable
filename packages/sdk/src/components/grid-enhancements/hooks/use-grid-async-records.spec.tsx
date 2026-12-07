@@ -1,4 +1,4 @@
-import { SortFunc, type IRecord } from '@teable/core';
+import { HttpErrorCode, SortFunc, type IRecord } from '@teable/core';
 import type { IGetRecordsRo, IGroupPointsVo } from '@teable/openapi';
 import { getSearchMatches, getShareViewSearchMatches } from '@teable/openapi';
 import { act, renderHook, waitFor } from '@testing-library/react';
@@ -112,6 +112,50 @@ describe('useGridAsyncRecords', () => {
         skip: 0,
       })
     );
+  });
+
+  it('retries a denied viewport highlight request and uses the fresh matches', async () => {
+    const searchQuery: [string, string, boolean] = ['needle', 'fldName', false];
+    const registerDenial = vi.fn();
+    const admission = { required: false, attemptKey: 'first', retry: vi.fn(), registerDenial };
+    const search = {
+      searchQuery,
+      admission,
+      filteringSearchQuery: undefined,
+      setFieldId: vi.fn(),
+      setValue: vi.fn(),
+      reset: vi.fn(),
+      setHideNotMatchRow: vi.fn(),
+    };
+    mockedUseSearch.mockReturnValue(search);
+    mockedUseView.mockReturnValue({ id: 'viwTest' } as never);
+    mockedUseRecords.mockReturnValue(mockUseRecordsResult([createRecord('recA')]));
+    const searchMatches = vi.mocked(getSearchMatches);
+    searchMatches.mockClear();
+    searchMatches.mockRejectedValueOnce({
+      status: 403,
+      code: HttpErrorCode.RESTRICTED_RESOURCE,
+      data: { feature: 'searchAcceleration', reason: 'search_requires_acceleration' },
+    });
+
+    const { result, rerender } = renderHook(() => useGridAsyncRecords());
+    await waitFor(() => expect(registerDenial).toHaveBeenCalledTimes(1));
+    expect(result.current.searchHitIndex).toBeUndefined();
+    expect(searchMatches).toHaveBeenCalledTimes(1);
+
+    searchMatches.mockResolvedValueOnce({
+      data: { matches: [{ recordId: 'recA', fieldId: 'fldName', index: 1 }], nextSkip: null },
+    } as never);
+    mockedUseSearch.mockReturnValue({
+      ...search,
+      admission: { ...admission, attemptKey: 'retry', retryKey: 'retry' },
+    });
+    rerender();
+    await waitFor(() =>
+      expect(result.current.searchHitIndex).toEqual([{ recordId: 'recA', fieldId: 'fldName' }])
+    );
+    expect(searchMatches).toHaveBeenCalledTimes(2);
+    expect(searchMatches.mock.calls[1]).toEqual(searchMatches.mock.calls[0]);
   });
 
   it('uses the shared view local filter and visible fields for server highlights', async () => {
@@ -475,9 +519,9 @@ describe('useGridAsyncRecords', () => {
 
   it('clears the current page when hide-not-match search changes', async () => {
     const searchState: {
-      searchQuery: [string, string, boolean] | undefined;
+      filteringSearchQuery: [string, string, boolean] | undefined;
       hideNotMatchRow: boolean;
-    } = { searchQuery: undefined, hideNotMatchRow: true };
+    } = { filteringSearchQuery: undefined, hideNotMatchRow: true };
     const records = [createRecord('recDefault')];
     mockedUseSearch.mockImplementation(() => searchState as ReturnType<typeof useSearch>);
     mockedUseRecords.mockImplementation(() => mockUseRecordsResult(records));
@@ -488,12 +532,52 @@ describe('useGridAsyncRecords', () => {
     const { result, rerender } = renderHook(() => useGridAsyncRecords());
     expect(result.current.recordMap[0]?.id).toBe('recDefault');
 
-    searchState.searchQuery = ['probe', 'fldName', true];
+    searchState.filteringSearchQuery = ['probe', 'fldName', true];
     rerender();
 
     await waitFor(() => {
       expect(result.current.recordMap).toEqual({});
     });
+  });
+
+  it('renders freshly delivered normal rows and groups while the filter search stays denied', () => {
+    const searchQuery = ['probe', 'fldName', true] as [string, string, boolean];
+    const admission = {
+      required: false,
+      attemptKey: 'first',
+      retry: vi.fn(),
+      registerDenial: vi.fn(),
+    };
+    const search = {
+      searchQuery,
+      filteringSearchQuery: searchQuery,
+      hideNotMatchRow: true,
+      admission,
+      setFieldId: vi.fn(),
+      setValue: vi.fn(),
+      reset: vi.fn(),
+      setHideNotMatchRow: vi.fn(),
+    };
+    mockedUseSearch.mockReturnValue(search);
+    mockedUseRecords.mockReturnValue(mockUseRecordsResult([], undefined, 'search'));
+    const { result, rerender } = renderHook(() => useGridAsyncRecords());
+
+    mockedUseSearch.mockReturnValue({
+      ...search,
+      filteringSearchQuery: undefined,
+      admission: { ...admission, required: true },
+    });
+    mockedUseRecords.mockReturnValue(mockUseRecordsResult([], undefined, 'normal'));
+    rerender();
+
+    const groupPoints = [{ id: 'grpNormal' }] as IGroupPointsVo;
+    mockedUseRecords.mockReturnValue(
+      mockUseRecordsResult([createRecord('recNormal')], { groupPoints }, 'normal')
+    );
+    rerender();
+    expect(result.current.recordMap[0]?.id).toBe('recNormal');
+    expect(result.current.groupPoints).toEqual(groupPoints);
+    expect(result.current.searchHitIndex).toBeUndefined();
   });
 
   it('keeps the current page when hide-not-match is enabled without a search value', async () => {

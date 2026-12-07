@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, ServiceUnavailableException } from '@nestjs/common';
 import { HttpErrorCode, isFieldReferenceValue } from '@teable/core';
 import type {
   IFieldVo,
@@ -9,16 +9,24 @@ import type {
   IGetFieldsQuery,
 } from '@teable/core';
 import type { IGetRecordsRo, IShareViewRecordsRo } from '@teable/openapi';
+import { isSearchAccelerationRequiredError } from '@teable/openapi';
 import { difference, isEqual } from 'lodash';
 import { CustomHttpException } from '../../custom.exception';
 import { FieldOpenApiV2Service } from '../field/open-api/field-open-api-v2.service';
 import { RecordOpenApiV2Service } from '../record/open-api/record-open-api-v2.service';
+import { SearchAdmissionService } from '../search-admission/search-admission.service';
 import { ViewOpenApiV2Service } from '../view/open-api/view-open-api-v2.service';
 import type { IShareViewInfo } from './share-auth.service';
-import { isLinkRecordSelectionQuery } from './share-link-query.util';
+import { isLinkRecordSelectionQuery, mergeLinkShareFilter } from './share-link-query.util';
 
 // The client-supplied parts of a share read that can name fields.
 type IShareSearch = NonNullable<IGetRecordsRo['search']>;
+
+// The parts of a share read that pick already-linked or explicitly chosen records.
+export type ILinkSelectionQuery = Pick<
+  IShareViewRecordsRo,
+  'filterLinkCellSelected' | 'filterLinkCellCandidate' | 'selectedRecordIds'
+>;
 
 export interface IShareQueryFieldRefs {
   filter?: IFilter | null;
@@ -71,7 +79,8 @@ export class ShareSocketService {
   constructor(
     private readonly viewOpenApiV2Service: ViewOpenApiV2Service,
     private readonly recordOpenApiV2Service: RecordOpenApiV2Service,
-    private readonly fieldOpenApiV2Service: FieldOpenApiV2Service
+    private readonly fieldOpenApiV2Service: FieldOpenApiV2Service,
+    private readonly searchAdmissionService: SearchAdmissionService
   ) {}
 
   async getViewDocIdsByQuery(shareInfo: IShareViewInfo) {
@@ -153,6 +162,9 @@ export class ShareSocketService {
   ): Promise<string[] | undefined> {
     const { view, linkOptions, shareMeta } = shareInfo;
     if (shareMeta?.includeHiddenField && !linkOptions) {
+      if (shareMeta.includeRecords && query?.search?.[0]) {
+        await this.assertSharedSearchAllowed(shareInfo.tableId);
+      }
       return undefined;
     }
     const visibleFields = await this.getShareVisibleFields(shareInfo);
@@ -189,8 +201,32 @@ export class ShareSocketService {
         if (!isVisible(key) && !visibleNames.has(key)) this.throwFieldHidden();
       });
     }
+    if (shareMeta?.includeRecords && visibleFieldIds.length && query.search?.[0]) {
+      await this.assertSharedSearchAllowed(shareInfo.tableId);
+    }
 
     return visibleFieldIds;
+  }
+
+  private async assertSharedSearchAllowed(tableId: string): Promise<void> {
+    try {
+      await this.searchAdmissionService.assertSearchAllowed(tableId, {
+        route: 'grid',
+        executor: 'v2',
+      });
+    } catch (error) {
+      if (
+        error instanceof CustomHttpException &&
+        isSearchAccelerationRequiredError({
+          status: error.getStatus(),
+          code: error.code,
+          data: error.data,
+        })
+      ) {
+        throw error;
+      }
+      throw new ServiceUnavailableException('Search is temporarily unavailable', { cause: error });
+    }
   }
 
   private throwFieldHidden(): never {
@@ -242,28 +278,35 @@ export class ShareSocketService {
     // viewId/ignoreViewQuery are not part of IShareViewRecordsRo, so the view
     // scope set below cannot be dropped by the caller.
     const visibleFieldIds = await this.assertQueryFieldsVisible(shareInfo, query);
-    if (query.search && visibleFieldIds && !visibleFieldIds.length) {
+    const scopedQuery = await this.scopeLinkShareSelection(shareInfo, query);
+    if (!scopedQuery) {
       return { ids: [] };
     }
-    const scopedSearch = scopeSearchToVisibleFields(query.search, visibleFieldIds);
+    if (scopedQuery.search && visibleFieldIds && !visibleFieldIds.length) {
+      return { ids: [] };
+    }
+    const scopedSearch = scopeSearchToVisibleFields(scopedQuery.search, visibleFieldIds);
 
     const { id } = view ?? {};
     const { filterByViewId } = linkOptions ?? {};
     // Queries that load already-linked records (filterLinkCellSelected or explicit
     // selectedRecordIds) must return them in full, even when they fall outside the link
     // field's view scope. The view scope/filter only constrains the candidate list. T4864.
-    const isLinkSelectionQuery = Boolean(linkOptions) && isLinkRecordSelectionQuery(query);
+    // scopeLinkShareSelection has already kept them to the records the share exposes.
+    const isLinkSelectionQuery = Boolean(linkOptions) && isLinkRecordSelectionQuery(scopedQuery);
     const viewId = isLinkSelectionQuery ? id : (filterByViewId ?? id);
-    const filter = isLinkSelectionQuery ? undefined : (linkOptions?.filter ?? query.filter);
-    let projection = query.projection;
+    const filter = isLinkSelectionQuery
+      ? undefined
+      : mergeLinkShareFilter(linkOptions?.filter, scopedQuery.filter);
+    let projection = scopedQuery.projection;
 
     if (linkOptions) {
-      projection = (await this.getFieldDocIdsByQuery(shareInfo, query)).ids;
+      projection = (await this.getFieldDocIdsByQuery(shareInfo, scopedQuery)).ids;
     }
 
     return this.recordOpenApiV2Service.getSocketDocIds(tableId, {
-      ...query,
-      ...(query.search !== undefined ? { search: scopedSearch } : {}),
+      ...scopedQuery,
+      ...(scopedQuery.search !== undefined ? { search: scopedSearch } : {}),
       viewId,
       filter,
       projection,
@@ -303,33 +346,85 @@ export class ShareSocketService {
   }
 
   async validRecordSnapshotPermission(shareInfo: IShareViewInfo, ids: string[]) {
-    const { tableId, shareMeta, view } = shareInfo;
+    const { tableId, shareMeta, view, linkOptions } = shareInfo;
     if (!shareMeta?.includeRecords) {
-      throw new CustomHttpException(
-        `Record(${ids.join(',')}) permission not allowed: read`,
-        HttpErrorCode.RESTRICTED_RESOURCE,
-        {
-          localization: {
-            i18nKey: 'httpErrors.shareSocket.recordPermissionNotAllowed',
-          },
-        }
-      );
+      throw this.recordNotAllowed(`Record(${ids.join(',')}) permission not allowed: read`);
     }
-    const diff = await this.recordOpenApiV2Service.getDiffIdsByIdAndFilter(
+    // A link-field share has no view; its rows are bounded by the link scope instead.
+    const diff = linkOptions
+      ? await this.getLinkShareHiddenRecordIds(shareInfo, ids)
+      : await this.recordOpenApiV2Service.getDiffIdsByIdAndFilter(tableId, ids, view?.filter);
+    if (diff.length) {
+      throw this.recordNotAllowed(`Record(${diff.join(',')}) permission not allowed: read`);
+    }
+  }
+
+  /**
+   * A link-field share exposes the records in the link field's scope (the view it
+   * filters by and its own filter), and the records the field already links to, which
+   * keep showing after they leave that scope (T4864). Returns the given ids that are
+   * neither.
+   */
+  async getLinkShareHiddenRecordIds(shareInfo: IShareViewInfo, ids: string[]): Promise<string[]> {
+    const { tableId, linkOptions } = shareInfo;
+    if (!linkOptions || !ids.length) return [];
+    const outOfScope = await this.recordOpenApiV2Service.getDiffIdsByIdAndFilter(
       tableId,
       ids,
-      view?.filter
+      linkOptions.filter,
+      { viewId: linkOptions.filterByViewId ?? undefined }
     );
-    if (diff.length) {
-      throw new CustomHttpException(
-        `Record(${diff.join(',')}) permission not allowed: read`,
-        HttpErrorCode.RESTRICTED_RESOURCE,
-        {
-          localization: {
-            i18nKey: 'httpErrors.shareSocket.recordPermissionNotAllowed',
-          },
-        }
-      );
+    if (!outOfScope.length) return [];
+    return this.recordOpenApiV2Service.getDiffIdsByIdAndFilter(tableId, outOfScope, undefined, {
+      filterLinkCellSelected: this.getLinkShareFieldId(shareInfo),
+    });
+  }
+
+  /**
+   * On a link-field share, link filters may only name the share's own link field: another
+   * field's candidates or links would reveal that field's links and filter. Selection
+   * queries skip the link scope so already-linked records keep showing (T4864); keep them
+   * to what the share exposes: the records its own link field links to, or, for explicit
+   * ids, the ones getLinkShareHiddenRecordIds lets through. Returns undefined when none of
+   * the requested records is exposed.
+   */
+  async scopeLinkShareSelection<T extends ILinkSelectionQuery>(
+    shareInfo: IShareViewInfo,
+    query: T
+  ): Promise<T | undefined> {
+    if (!shareInfo.linkOptions) return query;
+    this.assertOwnLinkField(shareInfo, query.filterLinkCellCandidate);
+    this.assertOwnLinkField(shareInfo, query.filterLinkCellSelected);
+    // With selectedRecordIds as well, filterLinkCellSelected returns only the linked ones.
+    if (!isLinkRecordSelectionQuery(query) || query.filterLinkCellSelected) return query;
+
+    const ids = query.selectedRecordIds ?? [];
+    const hidden = await this.getLinkShareHiddenRecordIds(shareInfo, ids);
+    if (!hidden.length) return query;
+    const exposed = difference(ids, hidden);
+    return exposed.length ? { ...query, selectedRecordIds: exposed } : undefined;
+  }
+
+  private getLinkShareFieldId(shareInfo: IShareViewInfo) {
+    return shareInfo.linkFieldId ?? shareInfo.shareId;
+  }
+
+  private assertOwnLinkField(
+    shareInfo: IShareViewInfo,
+    linkFilter: ILinkSelectionQuery['filterLinkCellSelected']
+  ) {
+    if (!linkFilter) return;
+    const fieldId = Array.isArray(linkFilter) ? linkFilter[0] : linkFilter;
+    if (fieldId !== this.getLinkShareFieldId(shareInfo)) {
+      throw this.recordNotAllowed(`Link field ${fieldId} is not readable through this share`);
     }
+  }
+
+  private recordNotAllowed(message: string) {
+    return new CustomHttpException(message, HttpErrorCode.RESTRICTED_RESOURCE, {
+      localization: {
+        i18nKey: 'httpErrors.shareSocket.recordPermissionNotAllowed',
+      },
+    });
   }
 }

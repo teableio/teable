@@ -10,6 +10,7 @@ import { sql } from 'kysely';
 import { err, ok } from 'neverthrow';
 
 import { toInfrastructureError } from './helpers';
+import { PostgresTableSearchAccessPathMetadataPublisher } from './searchVectorMetadata';
 import type { UnknownPostgresDatabase } from './types';
 
 type SearchVectorStatusRow = {
@@ -19,6 +20,7 @@ type SearchVectorStatusRow = {
   readonly provider: string;
   readonly language_config: string | null;
   readonly field_ids: unknown;
+  readonly base_id: string;
   readonly table_name: string | null;
   readonly search_index: unknown;
 };
@@ -76,9 +78,12 @@ const parseFieldIds = (raw: unknown): readonly FieldId[] => {
 };
 
 export class PostgresTableSearchVectorStatusReader implements TableSearchVectorStatusReader {
-  constructor(private readonly metaDb: Kysely<UnknownPostgresDatabase>) {}
+  constructor(
+    private readonly metaDb: Kysely<UnknownPostgresDatabase>,
+    private readonly dataDb: Kysely<UnknownPostgresDatabase>
+  ) {}
 
-  async read(_context: IExecutionContext, tableId: string) {
+  async read(_context: IExecutionContext, tableId: string, options?: { verifyPhysical?: boolean }) {
     try {
       const relation = await sql<{ relation_name: string | null }>`
         SELECT to_regclass('public.table_query_search_vector_config')::text AS relation_name
@@ -88,6 +93,7 @@ export class PostgresTableSearchVectorStatusReader implements TableSearchVectorS
       const result = await sql<SearchVectorStatusRow>`
         SELECT config.status, config.semantics, config.access_path, config.provider,
                config.language_config, config.field_ids,
+               config.base_id,
                table_meta.db_table_name AS table_name,
                table_meta.search_index AS search_index
         FROM table_query_search_vector_config AS config
@@ -104,14 +110,27 @@ export class PostgresTableSearchVectorStatusReader implements TableSearchVectorS
       if (!row) return ok(disabledStatus(tableId));
 
       const state = parseState(row.status);
-      const serving = isServingSearchSnapshot(row.search_index, row.table_name);
+      const publishedServing = isServingSearchSnapshot(row.search_index, row.table_name);
       const snapshot = decodeTableSearchIndex(row.search_index);
+      let serving = publishedServing;
+      if (options?.verifyPhysical && publishedServing && snapshot && row.table_name) {
+        const separator = row.table_name.indexOf('.');
+        serving = await PostgresTableSearchAccessPathMetadataPublisher.isPublishedSnapshotServing(
+          this.dataDb,
+          {
+            schema: separator < 0 ? row.base_id : row.table_name.slice(0, separator),
+            tableName: row.table_name.slice(separator + 1),
+          },
+          snapshot
+        );
+      }
+      const servingSnapshot = !options?.verifyPhysical || serving ? snapshot : undefined;
       // While a snapshot serves, its fields are the coverage reads actually use.
       const coveredFieldIds = (
-        snapshot
+        servingSnapshot
           ? [
-              ...(snapshot.document?.ready ? snapshot.document.fields : []),
-              ...(snapshot.residual?.ready ? snapshot.residual.fields : []),
+              ...(servingSnapshot.document?.ready ? servingSnapshot.document.fields : []),
+              ...(servingSnapshot.residual?.ready ? servingSnapshot.residual.fields : []),
             ].map((field) => field.fieldId)
           : row.semantics === 'substring'
             ? []
@@ -121,16 +140,17 @@ export class PostgresTableSearchVectorStatusReader implements TableSearchVectorS
       return ok({
         tableId,
         state:
-          snapshot &&
-          ((snapshot.document && !snapshot.document.ready) ||
-            (snapshot.residual && !snapshot.residual.ready))
+          (publishedServing && !serving) ||
+          (snapshot &&
+            ((snapshot.document && !snapshot.document.ready) ||
+              (snapshot.residual && !snapshot.residual.ready)))
             ? 'stale'
             : state,
-        documentFieldIds: snapshot?.document?.ready
-          ? snapshot.document.fields.map((field) => field.fieldId)
+        documentFieldIds: servingSnapshot?.document?.ready
+          ? servingSnapshot.document.fields.map((field) => field.fieldId)
           : [],
-        residualFieldIds: snapshot?.residual?.ready
-          ? snapshot.residual.fields.map((field) => field.fieldId)
+        residualFieldIds: servingSnapshot?.residual?.ready
+          ? servingSnapshot.residual.fields.map((field) => field.fieldId)
           : [],
         configured: true,
         serving,

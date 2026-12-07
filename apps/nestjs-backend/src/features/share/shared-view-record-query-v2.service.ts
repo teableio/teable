@@ -73,7 +73,7 @@ import { TableQuerySearchVectorRuntimeService } from '../v2/table-query-search-v
 import { V2ContainerService } from '../v2/v2-container.service';
 import { V2ExecutionContextFactory } from '../v2/v2-execution-context.factory';
 import type { IShareViewInfo } from './share-auth.service';
-import { isLinkRecordSelectionQuery } from './share-link-query.util';
+import { isLinkRecordSelectionQuery, mergeLinkShareFilter } from './share-link-query.util';
 
 @Injectable()
 export class SharedViewRecordQueryV2Service {
@@ -437,7 +437,7 @@ export class SharedViewRecordQueryV2Service {
     const queryBus = container.resolve<IQueryBus>(v2CoreTokens.queryBus);
     const table = await this.loadTable(tableId, container, context);
     const viewId = linkOptions?.filterByViewId ?? view?.id;
-    const rawFilter = linkOptions?.filter ?? query.filter;
+    const rawFilter = mergeLinkShareFilter(linkOptions?.filter, query.filter);
     const filter = await this.normalizeFilter(
       tableId,
       rawFilter,
@@ -496,7 +496,9 @@ export class SharedViewRecordQueryV2Service {
     const table = await this.loadTable(tableId, container, context);
     const isLinkSelectionQuery = Boolean(linkOptions) && isLinkRecordSelectionQuery(query);
     const viewId = isLinkSelectionQuery ? view?.id : (linkOptions?.filterByViewId ?? view?.id);
-    const rawFilter = isLinkSelectionQuery ? undefined : (query.filter ?? linkOptions?.filter);
+    const rawFilter = isLinkSelectionQuery
+      ? undefined
+      : mergeLinkShareFilter(linkOptions?.filter, query.filter);
     const filter = await this.normalizeFilter(
       tableId,
       rawFilter,
@@ -566,7 +568,9 @@ export class SharedViewRecordQueryV2Service {
     const table = await this.loadTable(tableId, container, context);
     const isLinkSelection = Boolean(linkOptions) && isLinkRecordSelectionQuery(query);
     const viewId = isLinkSelection ? view?.id : (linkOptions?.filterByViewId ?? view?.id);
-    const rawFilter = isLinkSelection ? undefined : (query.filter ?? linkOptions?.filter);
+    const rawFilter = isLinkSelection
+      ? undefined
+      : mergeLinkShareFilter(linkOptions?.filter, query.filter);
     const filter = await this.normalizeFilter(
       tableId,
       rawFilter,
@@ -746,7 +750,9 @@ export class SharedViewRecordQueryV2Service {
 
     const isLinkSelectionQuery = Boolean(linkOptions) && isLinkRecordSelectionQuery(query);
     const viewId = isLinkSelectionQuery ? view?.id : (linkOptions?.filterByViewId ?? view?.id);
-    const rawFilter = isLinkSelectionQuery ? undefined : (linkOptions?.filter ?? query.filter);
+    const rawFilter = isLinkSelectionQuery
+      ? undefined
+      : mergeLinkShareFilter(linkOptions?.filter, query.filter);
     const filter = await this.normalizeFilter(
       tableId,
       rawFilter,

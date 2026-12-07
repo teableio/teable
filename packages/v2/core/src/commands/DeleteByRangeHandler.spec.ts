@@ -3,6 +3,7 @@ import type { Result } from 'neverthrow';
 import { describe, expect, it } from 'vitest';
 
 import { DeleteByRangeApplicationService } from '../application/services/DeleteByRangeApplicationService';
+import { RecordBulkDeleteService } from '../application/services/RecordBulkDeleteService';
 import { TableQueryService } from '../application/services/TableQueryService';
 import { BaseId } from '../domain/base/BaseId';
 import { ActorId } from '../domain/shared/ActorId';
@@ -44,6 +45,7 @@ import type {
   RecordStoredSnapshot,
 } from '../ports/TableRecordRepository';
 import type { ITableRepository } from '../ports/TableRepository';
+import { NoopTableSchemaCoordination } from '../ports/TableSchemaCoordination';
 import type { ISpan, ITracer, SpanAttributes } from '../ports/Tracer';
 import type { IUnitOfWork, UnitOfWorkOperation } from '../ports/UnitOfWork';
 import { DeleteByRangeCommand } from './DeleteByRangeCommand';
@@ -383,13 +385,18 @@ const createHandler = (args: {
 }) => {
   const deleteByRangeApplicationService = new DeleteByRangeApplicationService(
     new TableQueryService(args.tableRepository),
-    createRecordWritePluginRunner(args.plugins),
-    args.recordRepository ?? new FakeTableRecordRepository(args.queryRepository),
     args.queryRepository,
-    noopUndoRedoService,
-    new EventBusDomainWriteTransaction(
-      args.unitOfWork ?? new FakeUnitOfWork(),
-      args.eventBus ?? new FakeEventBus()
+    new RecordBulkDeleteService(
+      createRecordWritePluginRunner(args.plugins),
+      args.recordRepository ?? new FakeTableRecordRepository(args.queryRepository),
+      args.queryRepository,
+      noopUndoRedoService,
+      new EventBusDomainWriteTransaction(
+        args.unitOfWork ?? new FakeUnitOfWork(),
+        args.eventBus ?? new FakeEventBus()
+      ),
+      new NoopTableSchemaCoordination(),
+      new TableQueryService(args.tableRepository)
     )
   );
 

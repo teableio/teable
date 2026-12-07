@@ -8,6 +8,7 @@ export const v2RecordRepositoryPostgresTokens = {
     'v2.adapter.recordRepositoryPostgres.tableRecordQueryBuilderManager'
   ),
   recordQueryConfig: Symbol('v2.adapter.recordRepositoryPostgres.recordQueryConfig'),
+  boundedRecordWriteConfig: Symbol('v2.adapter.recordRepositoryPostgres.boundedRecordWriteConfig'),
   computedDependencyGraph: Symbol('v2.adapter.recordRepositoryPostgres.computedDependencyGraph'),
   computedUpdatePlanner: Symbol('v2.adapter.recordRepositoryPostgres.computedUpdatePlanner'),
   computedFieldUpdater: Symbol('v2.adapter.recordRepositoryPostgres.computedFieldUpdater'),

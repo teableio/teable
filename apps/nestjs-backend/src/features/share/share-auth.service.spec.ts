@@ -263,6 +263,42 @@ describe('ShareAuthService.getLinkViewInfo', () => {
     });
   });
 
+  it.each([
+    ['a lookup', { isLookup: true }],
+    ['a conditional lookup', { isLookup: true, isConditionalLookup: true }],
+  ])("follows the link %s looks up even when its options copy the link's", async (_kind, flags) => {
+    const innerLink = linkFieldRaw({
+      id: 'fldInnerLink',
+      tableId: 'tblMiddle',
+      options: JSON.stringify({
+        relationship: 'manyOne',
+        foreignTableId: 'tblTarget',
+        filterByViewId: 'viwTarget',
+      }),
+    });
+    // Persisted lookups of a link carry a copy of the link's options, foreignTableId too.
+    const lookupOfLink = linkFieldRaw({
+      id: 'fldLookupOfLink',
+      tableId: 'tblHost',
+      isComputed: true,
+      ...flags,
+      options: JSON.stringify({ relationship: 'manyOne', foreignTableId: 'tblTarget' }),
+      lookupOptions: JSON.stringify({
+        foreignTableId: 'tblMiddle',
+        linkFieldId: 'fldHostLink',
+        lookupFieldId: 'fldInnerLink',
+      }),
+    });
+    const fixture = createLinkFixture(lookupOfLink, innerLink);
+
+    await expect(fixture.service.getLinkViewInfo('fldLookupOfLink')).resolves.toMatchObject({
+      shareId: 'fldLookupOfLink',
+      tableId: 'tblTarget',
+      linkFieldId: 'fldInnerLink',
+      linkOptions: { filterByViewId: 'viwTarget' },
+    });
+  });
+
   it('resolves v2 link shares through Kysely without Prisma Field', async () => {
     const fixture = createLinkFixture({}, undefined, {
       hostTableId: 'tblHost',

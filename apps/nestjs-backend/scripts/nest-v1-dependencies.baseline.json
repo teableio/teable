@@ -97,70 +97,6 @@
   },
   {
     "scope": "external-consumer",
-    "source": "community/apps/nestjs-backend/src/features/base-share/base-share-open.controller.ts",
-    "target": "community/apps/nestjs-backend/src/features/base/base-duplicate.service.ts",
-    "symbol": "BaseDuplicateService",
-    "kind": "import",
-    "owner": ""
-  },
-  {
-    "scope": "external-consumer",
-    "source": "community/apps/nestjs-backend/src/features/base-share/base-share-open.controller.ts",
-    "target": "community/apps/nestjs-backend/src/features/base/base-duplicate.service.ts",
-    "symbol": "BaseDuplicateService",
-    "kind": "injection",
-    "owner": "BaseShareOpenController"
-  },
-  {
-    "scope": "external-consumer",
-    "source": "community/apps/nestjs-backend/src/features/base/base-duplicate.service.ts",
-    "target": "community/apps/nestjs-backend/src/features/base/base-import.service.ts",
-    "symbol": "BaseImportService",
-    "kind": "import",
-    "owner": ""
-  },
-  {
-    "scope": "external-consumer",
-    "source": "community/apps/nestjs-backend/src/features/base/base-duplicate.service.ts",
-    "target": "community/apps/nestjs-backend/src/features/base/base-import.service.ts",
-    "symbol": "BaseImportService",
-    "kind": "injection",
-    "owner": "BaseDuplicateService"
-  },
-  {
-    "scope": "external-consumer",
-    "source": "community/apps/nestjs-backend/src/features/base/base-duplicate.service.ts",
-    "target": "community/apps/nestjs-backend/src/features/record/computed/services/persisted-computed-backfill.service.ts",
-    "symbol": "PersistedComputedBackfillService",
-    "kind": "import",
-    "owner": ""
-  },
-  {
-    "scope": "external-consumer",
-    "source": "community/apps/nestjs-backend/src/features/base/base-duplicate.service.ts",
-    "target": "community/apps/nestjs-backend/src/features/record/computed/services/persisted-computed-backfill.service.ts",
-    "symbol": "PersistedComputedBackfillService",
-    "kind": "injection",
-    "owner": "BaseDuplicateService"
-  },
-  {
-    "scope": "external-consumer",
-    "source": "community/apps/nestjs-backend/src/features/base/base-duplicate.service.ts",
-    "target": "community/apps/nestjs-backend/src/features/table/table-duplicate.service.ts",
-    "symbol": "TableDuplicateService",
-    "kind": "import",
-    "owner": ""
-  },
-  {
-    "scope": "external-consumer",
-    "source": "community/apps/nestjs-backend/src/features/base/base-duplicate.service.ts",
-    "target": "community/apps/nestjs-backend/src/features/table/table-duplicate.service.ts",
-    "symbol": "TableDuplicateService",
-    "kind": "injection",
-    "owner": "BaseDuplicateService"
-  },
-  {
-    "scope": "external-consumer",
     "source": "community/apps/nestjs-backend/src/features/base/base-import.service.ts",
     "target": "community/apps/nestjs-backend/src/features/field/field-duplicate/field-duplicate.service.ts",
     "symbol": "FieldDuplicateService",
@@ -226,30 +162,6 @@
   {
     "scope": "external-consumer",
     "source": "community/apps/nestjs-backend/src/features/base/base.module.ts",
-    "target": "community/apps/nestjs-backend/src/features/base/base-duplicate.service.ts",
-    "symbol": "BaseDuplicateService",
-    "kind": "import",
-    "owner": ""
-  },
-  {
-    "scope": "external-consumer",
-    "source": "community/apps/nestjs-backend/src/features/base/base.module.ts",
-    "target": "community/apps/nestjs-backend/src/features/base/base-duplicate.service.ts",
-    "symbol": "BaseDuplicateService",
-    "kind": "provider",
-    "owner": "BaseModule:exports"
-  },
-  {
-    "scope": "external-consumer",
-    "source": "community/apps/nestjs-backend/src/features/base/base.module.ts",
-    "target": "community/apps/nestjs-backend/src/features/base/base-duplicate.service.ts",
-    "symbol": "BaseDuplicateService",
-    "kind": "provider",
-    "owner": "BaseModule:providers"
-  },
-  {
-    "scope": "external-consumer",
-    "source": "community/apps/nestjs-backend/src/features/base/base.module.ts",
     "target": "community/apps/nestjs-backend/src/features/base/base-import.service.ts",
     "symbol": "BaseImportService",
     "kind": "import",
@@ -290,38 +202,6 @@
   {
     "scope": "external-consumer",
     "source": "community/apps/nestjs-backend/src/features/base/base.module.ts",
-    "target": "community/apps/nestjs-backend/src/features/record/computed/computed.module.ts",
-    "symbol": "ComputedModule",
-    "kind": "import",
-    "owner": ""
-  },
-  {
-    "scope": "external-consumer",
-    "source": "community/apps/nestjs-backend/src/features/base/base.module.ts",
-    "target": "community/apps/nestjs-backend/src/features/record/computed/computed.module.ts",
-    "symbol": "ComputedModule",
-    "kind": "provider",
-    "owner": "BaseModule:imports"
-  },
-  {
-    "scope": "external-consumer",
-    "source": "community/apps/nestjs-backend/src/features/base/base.module.ts",
-    "target": "community/apps/nestjs-backend/src/features/table/open-api/table-open-api.module.ts",
-    "symbol": "TableOpenApiModule",
-    "kind": "import",
-    "owner": ""
-  },
-  {
-    "scope": "external-consumer",
-    "source": "community/apps/nestjs-backend/src/features/base/base.module.ts",
-    "target": "community/apps/nestjs-backend/src/features/table/open-api/table-open-api.module.ts",
-    "symbol": "TableOpenApiModule",
-    "kind": "provider",
-    "owner": "BaseModule:imports"
-  },
-  {
-    "scope": "external-consumer",
-    "source": "community/apps/nestjs-backend/src/features/base/base.module.ts",
     "target": "community/apps/nestjs-backend/src/features/table/table.module.ts",
     "symbol": "TableModule",
     "kind": "import",
@@ -350,22 +230,6 @@
     "symbol": "ViewOpenApiModule",
     "kind": "provider",
     "owner": "BaseModule:imports"
-  },
-  {
-    "scope": "external-consumer",
-    "source": "community/apps/nestjs-backend/src/features/base/base.service.ts",
-    "target": "community/apps/nestjs-backend/src/features/base/base-duplicate.service.ts",
-    "symbol": "BaseDuplicateService",
-    "kind": "import",
-    "owner": ""
-  },
-  {
-    "scope": "external-consumer",
-    "source": "community/apps/nestjs-backend/src/features/base/base.service.ts",
-    "target": "community/apps/nestjs-backend/src/features/base/base-duplicate.service.ts",
-    "symbol": "BaseDuplicateService",
-    "kind": "injection",
-    "owner": "BaseService"
   },
   {
     "scope": "external-consumer",
@@ -398,118 +262,6 @@
     "symbol": "FieldOpenApiService",
     "kind": "injection",
     "owner": "TrashService"
-  },
-  {
-    "scope": "external-consumer",
-    "source": "enterprise/backend-ee/src/features/community/base/base-duplicate.module.ts",
-    "target": "community/apps/nestjs-backend/src/features/record/computed/computed.module.ts",
-    "symbol": "ComputedModule",
-    "kind": "import",
-    "owner": ""
-  },
-  {
-    "scope": "external-consumer",
-    "source": "enterprise/backend-ee/src/features/community/base/base-duplicate.module.ts",
-    "target": "community/apps/nestjs-backend/src/features/record/computed/computed.module.ts",
-    "symbol": "ComputedModule",
-    "kind": "provider",
-    "owner": "BaseDuplicateModule:imports"
-  },
-  {
-    "scope": "external-consumer",
-    "source": "enterprise/backend-ee/src/features/community/base/base-duplicate.module.ts",
-    "target": "community/apps/nestjs-backend/src/features/table/open-api/table-open-api.module.ts",
-    "symbol": "TableOpenApiModule",
-    "kind": "import",
-    "owner": ""
-  },
-  {
-    "scope": "external-consumer",
-    "source": "enterprise/backend-ee/src/features/community/base/base-duplicate.module.ts",
-    "target": "community/apps/nestjs-backend/src/features/table/open-api/table-open-api.module.ts",
-    "symbol": "TableOpenApiModule",
-    "kind": "provider",
-    "owner": "BaseDuplicateModule:imports"
-  },
-  {
-    "scope": "external-consumer",
-    "source": "enterprise/backend-ee/src/features/community/base/base-duplicate.module.ts",
-    "target": "enterprise/backend-ee/src/features/community/base/base-duplicate.service.ts",
-    "symbol": "BaseDuplicateService",
-    "kind": "import",
-    "owner": ""
-  },
-  {
-    "scope": "external-consumer",
-    "source": "enterprise/backend-ee/src/features/community/base/base-duplicate.module.ts",
-    "target": "enterprise/backend-ee/src/features/community/base/base-duplicate.service.ts",
-    "symbol": "BaseDuplicateService",
-    "kind": "provider",
-    "owner": "BaseDuplicateModule:exports"
-  },
-  {
-    "scope": "external-consumer",
-    "source": "enterprise/backend-ee/src/features/community/base/base-duplicate.module.ts",
-    "target": "enterprise/backend-ee/src/features/community/base/base-duplicate.service.ts",
-    "symbol": "BaseDuplicateService",
-    "kind": "provider",
-    "owner": "BaseDuplicateModule:providers"
-  },
-  {
-    "scope": "external-consumer",
-    "source": "enterprise/backend-ee/src/features/community/base/base-duplicate.service.ts",
-    "target": "community/apps/nestjs-backend/src/features/base/base-duplicate.service.ts",
-    "symbol": "BaseDuplicateService",
-    "kind": "import",
-    "owner": ""
-  },
-  {
-    "scope": "external-consumer",
-    "source": "enterprise/backend-ee/src/features/community/base/base-duplicate.service.ts",
-    "target": "community/apps/nestjs-backend/src/features/record/computed/services/persisted-computed-backfill.service.ts",
-    "symbol": "PersistedComputedBackfillService",
-    "kind": "import",
-    "owner": ""
-  },
-  {
-    "scope": "external-consumer",
-    "source": "enterprise/backend-ee/src/features/community/base/base-duplicate.service.ts",
-    "target": "community/apps/nestjs-backend/src/features/record/computed/services/persisted-computed-backfill.service.ts",
-    "symbol": "PersistedComputedBackfillService",
-    "kind": "injection",
-    "owner": "BaseDuplicateService"
-  },
-  {
-    "scope": "external-consumer",
-    "source": "enterprise/backend-ee/src/features/community/base/base-duplicate.service.ts",
-    "target": "community/apps/nestjs-backend/src/features/table/table-duplicate.service.ts",
-    "symbol": "TableDuplicateService",
-    "kind": "import",
-    "owner": ""
-  },
-  {
-    "scope": "external-consumer",
-    "source": "enterprise/backend-ee/src/features/community/base/base-duplicate.service.ts",
-    "target": "community/apps/nestjs-backend/src/features/table/table-duplicate.service.ts",
-    "symbol": "TableDuplicateService",
-    "kind": "injection",
-    "owner": "BaseDuplicateService"
-  },
-  {
-    "scope": "external-consumer",
-    "source": "enterprise/backend-ee/src/features/community/base/base-duplicate.service.ts",
-    "target": "enterprise/backend-ee/src/features/community/base/base-import.service.ts",
-    "symbol": "BaseImportService",
-    "kind": "import",
-    "owner": ""
-  },
-  {
-    "scope": "external-consumer",
-    "source": "enterprise/backend-ee/src/features/community/base/base-duplicate.service.ts",
-    "target": "enterprise/backend-ee/src/features/community/base/base-import.service.ts",
-    "symbol": "BaseImportService",
-    "kind": "injection",
-    "owner": "BaseDuplicateService"
   },
   {
     "scope": "external-consumer",
@@ -638,38 +390,6 @@
     "symbol": "ViewOpenApiService",
     "kind": "injection",
     "owner": "BaseImportService"
-  },
-  {
-    "scope": "external-consumer",
-    "source": "enterprise/backend-ee/src/features/community/base/base.service.ts",
-    "target": "enterprise/backend-ee/src/features/community/base/base-duplicate.service.ts",
-    "symbol": "BaseDuplicateService",
-    "kind": "import",
-    "owner": ""
-  },
-  {
-    "scope": "external-consumer",
-    "source": "enterprise/backend-ee/src/features/community/base/base.service.ts",
-    "target": "enterprise/backend-ee/src/features/community/base/base-duplicate.service.ts",
-    "symbol": "BaseDuplicateService",
-    "kind": "injection",
-    "owner": "BaseService"
-  },
-  {
-    "scope": "external-consumer",
-    "source": "enterprise/backend-ee/src/features/override/controller/base-share-open.controller.ts",
-    "target": "enterprise/backend-ee/src/features/community/base/base-duplicate.service.ts",
-    "symbol": "BaseDuplicateService",
-    "kind": "import",
-    "owner": ""
-  },
-  {
-    "scope": "external-consumer",
-    "source": "enterprise/backend-ee/src/features/override/controller/base-share-open.controller.ts",
-    "target": "enterprise/backend-ee/src/features/community/base/base-duplicate.service.ts",
-    "symbol": "BaseDuplicateService",
-    "kind": "injection",
-    "owner": "BaseShareOpenController"
   },
   {
     "scope": "external-consumer",

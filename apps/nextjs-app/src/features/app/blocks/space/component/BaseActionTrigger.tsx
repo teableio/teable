@@ -203,13 +203,12 @@ const usePublishedAppCount = (baseId: string, enabled: boolean) => {
 
 /**
  * The menu a project gets: a teable-next project keeps its tables, code, sharing and access in
- * teable-next, so only its name, its space and deleting it apply here.
+ * teable-next, so renaming, duplicating, moving and deleting it apply here.
  */
 const forProject = <T extends IBaseActionTrigger>(props: T): T =>
   props.base.runtime === BASE_RUNTIME_NEXT
     ? {
         ...props,
-        showDuplicate: false,
         showExport: false,
         showShare: false,
         showInvite: false,

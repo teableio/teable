@@ -17,6 +17,7 @@ import { ActorId } from '../domain/shared/ActorId';
 import { domainError, type DomainError } from '../domain/shared/DomainError';
 import type { IDomainEvent } from '../domain/shared/DomainEvent';
 import type { ISpecification } from '../domain/shared/specification/ISpecification';
+import { FieldOptionsAdded } from '../domain/table/events/FieldOptionsAdded';
 import { isRecordsBatchCreatedEvent } from '../domain/table/events/RecordsBatchCreated';
 import { FieldId } from '../domain/table/fields/FieldId';
 import { FieldName } from '../domain/table/fields/FieldName';
@@ -55,7 +56,7 @@ import type {
   RecordActorAttribution,
   RecordStoredSnapshot,
 } from '../ports/TableRecordRepository';
-import type { ITableRepository } from '../ports/TableRepository';
+import type { ITableRepository, TableUpdatePersistResult } from '../ports/TableRepository';
 import type { ITableSchemaCoordination } from '../ports/TableSchemaCoordination';
 import type { ITableSchemaRepository } from '../ports/TableSchemaRepository';
 import type { IUnitOfWork, UnitOfWorkOperation } from '../ports/UnitOfWork';
@@ -142,6 +143,7 @@ class FakeTableRepository implements ITableRepository {
   failFind: DomainError | undefined;
   findOneCalls = 0;
   queuedFindResults: Table[] = [];
+  updateResult?: TableUpdatePersistResult;
 
   async insert(_context: IExecutionContext, table: Table) {
     this.tables.push(table);
@@ -180,13 +182,13 @@ class FakeTableRepository implements ITableRepository {
     _context: IExecutionContext,
     table: Table,
     _mutateSpec: ISpecification<Table, ITableSpecVisitor>
-  ): Promise<Result<void, DomainError>> {
+  ): Promise<Result<TableUpdatePersistResult | void, DomainError>> {
     const index = this.tables.findIndex((entry) => entry.id().equals(table.id()));
     if (index >= 0) {
       this.tables[index] = table;
     }
     this.updated.push(table);
-    return ok(undefined);
+    return ok(this.updateResult);
   }
 
   /**
@@ -2007,6 +2009,9 @@ describe('CreateRecordsHandler', () => {
   it('re-emits batch and side-effect events when DomainWriteTransaction retries after COMMIT-time abort', async () => {
     const { table, singleSelectFieldId, textFieldId } = createTestTable(baseId, tableId);
     const tableRepository = new FakeTableRepository();
+    tableRepository.updateResult = {
+      fieldVersionChanges: [{ fieldId: singleSelectFieldId, oldVersion: 7, newVersion: 8 }],
+    };
     tableRepository.tables.push(table);
     const tableQueryService = new TableQueryService(tableRepository);
     const recordRepository = new FakeTableRecordRepository();
@@ -2090,10 +2095,11 @@ describe('CreateRecordsHandler', () => {
     expect(attempts).toBe(2);
     const value = result._unsafeUnwrap();
     expect(value.events.some(isRecordsBatchCreatedEvent)).toBe(true);
-    expect(value.events.some((event) => event.name.toString() === 'FieldOptionsAdded')).toBe(true);
     expect(eventBus.published.filter(isRecordsBatchCreatedEvent)).toHaveLength(1);
-    expect(
-      eventBus.published.filter((event) => event.name.toString() === 'FieldOptionsAdded')
-    ).toHaveLength(1);
+    const optionEvents = eventBus.published.filter((event) => event instanceof FieldOptionsAdded);
+    expect(optionEvents).toEqual([expect.objectContaining({ oldVersion: 7, newVersion: 8 })]);
+    expect(value.events.filter((event) => event instanceof FieldOptionsAdded)).toEqual(
+      optionEvents
+    );
   });
 });

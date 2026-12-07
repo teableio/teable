@@ -3,7 +3,13 @@ import { ANONYMOUS_USER_ID, HttpErrorCode } from '@teable/core';
 import type { ILinkFieldOptions } from '@teable/core';
 import { v2MetaDbTokens } from '@teable/v2-adapter-db-postgres-pg';
 import { ActorId, FieldId, FieldType, TableByIdSpec, TableId, v2CoreTokens } from '@teable/v2-core';
-import type { IExecutionContext, ITableRepository, LinkField, LookupField } from '@teable/v2-core';
+import type {
+  ConditionalLookupField,
+  IExecutionContext,
+  ITableRepository,
+  LinkField,
+  LookupField,
+} from '@teable/v2-core';
 import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
 import type { Kysely } from 'kysely';
 import { CustomHttpException } from '../../custom.exception';
@@ -16,6 +22,8 @@ const publicShareActorId = ActorId.create(ANONYMOUS_USER_ID)._unsafeUnwrap();
 export type ILinkShareTarget = {
   hostTableId: string;
   tableId: string;
+  /** The link field that links into `tableId`; for a lookup field, the link it looks up. */
+  linkFieldId: string;
   linkOptions: Pick<ILinkFieldOptions, 'filterByViewId' | 'visibleFieldIds' | 'filter'>;
 };
 
@@ -145,6 +153,7 @@ export class SharedViewAccessV2Service {
       return {
         hostTableId: table.id().toString(),
         tableId: linkField.foreignTableId().toString(),
+        linkFieldId: linkField.id().toString(),
         linkOptions: {
           filterByViewId: linkField.filterByViewId()?.toString(),
           visibleFieldIds:
@@ -156,8 +165,11 @@ export class SharedViewAccessV2Service {
       };
     }
 
-    if (field.type().equals(FieldType.lookup())) {
-      const lookupField = field as LookupField;
+    if (
+      field.type().equals(FieldType.lookup()) ||
+      field.type().equals(FieldType.conditionalLookup())
+    ) {
+      const lookupField = field as LookupField | ConditionalLookupField;
       const inner = await this.resolveLinkShareTarget(
         db,
         tableRepository,
@@ -167,6 +179,7 @@ export class SharedViewAccessV2Service {
       return {
         hostTableId: table.id().toString(),
         tableId: inner.tableId,
+        linkFieldId: inner.linkFieldId,
         linkOptions: inner.linkOptions,
       };
     }

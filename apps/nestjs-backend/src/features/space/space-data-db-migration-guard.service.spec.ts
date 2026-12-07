@@ -332,7 +332,8 @@ describe('SpaceDataDbMigrationGuardService', () => {
       {} as never,
       {} as never,
       {} as never,
-      searchGuard as never
+      searchGuard as never,
+      {} as never
     );
     const shareController = new ShareController(
       {} as never,

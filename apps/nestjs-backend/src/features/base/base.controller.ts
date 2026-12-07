@@ -218,7 +218,7 @@ export class BaseController {
   }
 
   @Post('duplicate')
-  @UseV2Feature('duplicateBase')
+  @UseV2Feature('duplicateBase', { always: true })
   @UseGuards(V2FeatureGuard)
   @UseInterceptors(V2IndicatorInterceptor)
   @Permissions('base|create')
@@ -228,14 +228,11 @@ export class BaseController {
     @Body(new ZodValidationPipe(duplicateBaseRoSchema))
     duplicateBaseRo: IDuplicateBaseRo
   ): Promise<ICreateBaseVo> {
-    if (this.cls.get('useV2')) {
-      return await this.baseService.duplicateBaseV2(duplicateBaseRo);
-    }
-    return await this.baseService.duplicateBase(duplicateBaseRo);
+    return await this.baseService.duplicateBaseV2(duplicateBaseRo);
   }
 
   @Post('duplicate-stream')
-  @UseV2Feature('duplicateBase')
+  @UseV2Feature('duplicateBase', { always: true })
   @UseGuards(V2FeatureGuard)
   @UseInterceptors(V2IndicatorInterceptor)
   @Permissions('base|create')
@@ -268,20 +265,16 @@ export class BaseController {
 
     try {
       sendEvent({ type: 'progress', phase: 'duplicate_started' });
-      const result = this.cls.get('useV2')
-        ? await this.baseService.duplicateBaseV2WithProgress(
-            duplicateBaseRo,
-            (phase: string | { phase: string }, detail?: string) => {
-              sendEvent(
-                typeof phase === 'string'
-                  ? { type: 'progress', phase, detail }
-                  : { type: 'progress', ...phase }
-              );
-            }
-          )
-        : {
-            base: await this.baseService.duplicateBase(duplicateBaseRo, { auditBaseCreate: true }),
-          };
+      const result = await this.baseService.duplicateBaseV2WithProgress(
+        duplicateBaseRo,
+        (phase: string | { phase: string }, detail?: string) => {
+          sendEvent(
+            typeof phase === 'string'
+              ? { type: 'progress', phase, detail }
+              : { type: 'progress', ...phase }
+          );
+        }
+      );
 
       sendEvent({ type: 'done', data: result.base });
     } catch (error) {

@@ -158,7 +158,7 @@ export const FieldMenu = () => {
   const usage = useBaseUsage();
   const chatEnabled = Boolean(baseAiEnable && usage?.limit?.chatAIEnable);
   const { personalViewCommonQuery, isPersonalView } = usePersonalView();
-  const { searchQuery } = useSearch();
+  const { searchQuery, admission } = useSearch();
   const isViewLocked = Boolean(view?.isLocked && !isPersonalView);
   const emptyFieldMenu = !view || !fields?.length || !allFields.length;
   const [deleteFieldDialog, setDeleteFieldDialog] = useState<{
@@ -257,8 +257,8 @@ export const FieldMenu = () => {
         : undefined
       : personalViewCommonQuery;
 
-    const downloadQuery =
-      searchQuery || baseQuery ? { ...baseQuery, search: searchQuery } : undefined;
+    const search = admission?.required ? undefined : searchQuery;
+    const downloadQuery = search || baseQuery ? { ...baseQuery, search } : undefined;
 
     openDownloadDialog({
       tableId,

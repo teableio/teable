@@ -235,6 +235,16 @@ describe('TableIndexService search vector status', () => {
     expect(reader.read).toHaveBeenCalledWith({ requestId: 'test' }, tableId);
   });
 
+  it('requests physical validation for recovery status', async () => {
+    const { service, reader } = createService({ registered: true, result: statusWith() });
+
+    await service.getSearchVectorStatus(tableId, 'published', 'physical');
+
+    expect(reader.read).toHaveBeenCalledWith({ requestId: 'test' }, tableId, {
+      verifyPhysical: true,
+    });
+  });
+
   it('does not report a ready config as active while the runtime gate is off', async () => {
     const { service } = createService({ registered: true, runtimeEnabled: false });
 

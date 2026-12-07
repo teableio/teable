@@ -33,6 +33,7 @@ const quoteIdentifier = (value: string): string => `"${value.replaceAll('"', '""
 
 const ROW_ORDER_COLUMN_PREFIX = '__row_';
 const FK_COLUMN_PREFIX = '__fk_fld';
+const FK_ORDER_COLUMN_SUFFIX = '_order';
 const LINK_COLUMN_PREFIX = '__fk_';
 const AUTO_NUMBER_COLUMN = '__auto_number';
 
@@ -388,15 +389,19 @@ export class PostgresBaseDataBulkCopier implements IBaseDataBulkCopier {
       sourceColumns.includes('__created_by_actor_type') &&
       sourceColumns.includes('__created_by_actor_id');
 
-    // Legacy allow-list: when the table has cross-base/disconnected link value
-    // columns, only their self keys are considered for __row_*/__fk_* copying.
-    const linkSelfKeyNames = table.linkValueColumns
-      .map((column) => column.selfKeyName)
-      .filter((selfKeyName) => selfKeyName && selfKeyName !== '__id');
-    const linkColumnScope =
-      table.linkValueColumns.length === 0
-        ? sourceColumns
-        : sourceColumns.filter((name) => linkSelfKeyNames.includes(name));
+    // Exclude only the physical __fk_ (and companion __fk_*_order) columns
+    // belonging to degraded cross-base / disconnected links; keep all other
+    // internal __fk_ / __fk_*_order columns and every view __row_ order column
+    // on the table intact.
+    const degradedFkColumns = new Set(
+      table.linkValueColumns.flatMap((column) =>
+        [column.foreignKeyName, column.selfKeyName]
+          .filter((keyName): keyName is string =>
+            Boolean(keyName && keyName.startsWith(FK_COLUMN_PREFIX))
+          )
+          .flatMap((keyName) => [keyName, `${keyName}${FK_ORDER_COLUMN_SUFFIX}`])
+      )
+    );
 
     const titleDowngradeByColumn = new Map(
       table.linkValueColumns.map((column) => [column.dbFieldName, column.isMultipleCellValue])
@@ -411,20 +416,27 @@ export class PostgresBaseDataBulkCopier implements IBaseDataBulkCopier {
         sourceColumns.includes(name)
     );
 
-    const oldRowColumns = linkColumnScope.filter((name) =>
-      name.startsWith(ROW_ORDER_COLUMN_PREFIX)
-    );
+    const oldRowColumns = sourceColumns.filter((name) => name.startsWith(ROW_ORDER_COLUMN_PREFIX));
     const newRowColumns = oldRowColumns.map((name) => {
       const sourceViewId = name.slice(ROW_ORDER_COLUMN_PREFIX.length);
       const targetViewId = plan.viewIdMap[sourceViewId];
       return targetViewId ? `${ROW_ORDER_COLUMN_PREFIX}${targetViewId}` : name;
     });
 
-    const oldFkColumns = linkColumnScope.filter((name) => name.startsWith(FK_COLUMN_PREFIX));
+    const oldFkColumns = sourceColumns.filter(
+      (name) => name.startsWith(FK_COLUMN_PREFIX) && !degradedFkColumns.has(name)
+    );
     const newFkColumns = oldFkColumns.map((name) => {
-      const sourceFieldId = name.slice(LINK_COLUMN_PREFIX.length);
+      const isOrderColumn = name.endsWith(FK_ORDER_COLUMN_SUFFIX);
+      const baseName = isOrderColumn ? name.slice(0, -FK_ORDER_COLUMN_SUFFIX.length) : name;
+      const sourceFieldId = baseName.slice(LINK_COLUMN_PREFIX.length);
       const targetFieldId = plan.fieldIdMap[sourceFieldId];
-      return targetFieldId ? `__fk_${targetFieldId}` : name;
+      if (!targetFieldId) {
+        return name;
+      }
+      return isOrderColumn
+        ? `${LINK_COLUMN_PREFIX}${targetFieldId}${FK_ORDER_COLUMN_SUFFIX}`
+        : `${LINK_COLUMN_PREFIX}${targetFieldId}`;
     });
 
     for (const name of newRowColumns) {
@@ -536,9 +548,10 @@ export class PostgresBaseDataBulkCopier implements IBaseDataBulkCopier {
     columnName: string
   ): Promise<void> {
     if (!(await this.columnExists(trx, dbTableName, columnName))) {
+      const columnType = columnName.endsWith(FK_ORDER_COLUMN_SUFFIX) ? 'double precision' : 'text';
       await sql
         .raw(
-          `ALTER TABLE ${qualifiedTableName(dbTableName)} ADD COLUMN ${quoteIdentifier(columnName)} text`
+          `ALTER TABLE ${qualifiedTableName(dbTableName)} ADD COLUMN ${quoteIdentifier(columnName)} ${columnType}`
         )
         .execute(trx);
     }
@@ -573,12 +586,19 @@ export class PostgresBaseDataBulkCopier implements IBaseDataBulkCopier {
       // Cross-base/disconnected links were downgraded to text fields on the
       // target: their json cell values degrade to the linked record title.
       if (!isMultipleCellValue) {
-        return sql.raw(`${quoteIdentifier(column)} ->> 'title' AS ${quoteIdentifier(column)}`);
+        return sql.raw(`CASE
+        WHEN ${quoteIdentifier(column)} IS NULL THEN NULL
+        WHEN jsonb_typeof(CAST(${quoteIdentifier(column)} AS jsonb)) = 'object' THEN CAST(${quoteIdentifier(column)} AS jsonb) ->> 'title'
+        WHEN jsonb_typeof(CAST(${quoteIdentifier(column)} AS jsonb)) = 'array' THEN (SELECT elem ->> 'title' FROM jsonb_array_elements(CAST(${quoteIdentifier(column)} AS jsonb)) AS elem LIMIT 1)
+        ELSE CAST(${quoteIdentifier(column)} AS text)
+      END AS ${quoteIdentifier(column)}`);
       }
       return sql.raw(`CASE
         WHEN ${quoteIdentifier(column)} IS NULL THEN NULL
-        ELSE (SELECT string_agg(elem ->> 'title', ', ')
-              FROM json_array_elements(CAST(${quoteIdentifier(column)} AS json)) AS elem)
+        WHEN jsonb_typeof(CAST(${quoteIdentifier(column)} AS jsonb)) = 'array' THEN (SELECT string_agg(elem ->> 'title', ', ')
+              FROM jsonb_array_elements(CAST(${quoteIdentifier(column)} AS jsonb)) AS elem)
+        WHEN jsonb_typeof(CAST(${quoteIdentifier(column)} AS jsonb)) = 'object' THEN CAST(${quoteIdentifier(column)} AS jsonb) ->> 'title'
+        ELSE CAST(${quoteIdentifier(column)} AS text)
       END AS ${quoteIdentifier(column)}`);
     });
 

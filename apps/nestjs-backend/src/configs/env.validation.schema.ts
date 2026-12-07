@@ -153,6 +153,8 @@ export const envValidationSchema = Joi.object({
     )
     .default(false),
 
+  BACKEND_SEARCH_ACCELERATION_ADMISSION_ENABLED: Joi.string().valid('true', 'false').empty(''),
+
   // Table Query Ops (search access path and index advisor) is configured per deployment and read
   // when a v2 container is created, so an invalid value used to fall back to the code default
   // silently. Values are validated below; absence stays meaningful and gets no default.

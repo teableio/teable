@@ -549,7 +549,12 @@ const tablesListRecordsContract = oc
     summary: 'List table records',
     tags: ['tables'],
   })
-  .input(listTableRecordsInputSchema)
+  .input(
+    listTableRecordsInputSchema.safeExtend({
+      // A tool can express a search using a filter (for example, an exact match).
+      searchFilter: booleanQuerySchema.optional(),
+    })
+  )
   .output(listTableRecordsOkResponseSchema);
 
 const tablesListContract = oc

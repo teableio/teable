@@ -1,3 +1,6 @@
+import { mergeFilter } from '@teable/core';
+import type { IFilter } from '@teable/core';
+
 /**
  * A link "selection" query loads records that are already linked or explicitly chosen
  * (via `filterLinkCellSelected` or `selectedRecordIds`), as opposed to the candidate
@@ -18,3 +21,12 @@ export const isLinkRecordSelectionQuery = (query?: {
 }): boolean =>
   Boolean(query?.filterLinkCellSelected) ||
   (Boolean(query?.selectedRecordIds?.length) && !query?.filterLinkCellCandidate);
+
+/**
+ * On a link-field share a caller's filter narrows the link field's own filter; it must
+ * never replace it. Without a link filter (a view share) the caller's filter stands.
+ */
+export const mergeLinkShareFilter = (
+  linkFilter: IFilter | null | undefined,
+  queryFilter: IFilter | null | undefined
+): IFilter | undefined => mergeFilter(linkFilter ?? undefined, queryFilter ?? undefined);

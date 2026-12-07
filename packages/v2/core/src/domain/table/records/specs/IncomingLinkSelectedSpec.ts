@@ -48,6 +48,31 @@ export class IncomingLinkSelectedSpec<
     );
   }
 
+  /**
+   * Selects the current table's records that a link field links to. A not-null check on
+   * the current row is enough only when the link keeps the host record id on that row:
+   * the fk host table is the current table and the foreign key is its `__id` (a two-way
+   * one-to-many, or the non-hosting side of a one-to-one). Everything else, including a
+   * self-link whose key sits on the host row or in a junction table, looks the current
+   * id up in the fk host table.
+   */
+  static forLink(params: {
+    currentTableName: string;
+    selfKeyName: string;
+    fkHostTableName: string;
+    foreignKeyName: string;
+    hostTableName?: string;
+    hostCondition?: IncomingLinkHostCondition;
+  }): IncomingLinkSelectedSpec {
+    const { currentTableName, ...rest } = params;
+    const keyOnCurrentRow =
+      rest.fkHostTableName === currentTableName && rest.foreignKeyName === '__id';
+    return IncomingLinkSelectedSpec.create({
+      ...rest,
+      mode: keyOnCurrentRow ? 'currentColumnNotNull' : 'hostReferenceExists',
+    });
+  }
+
   mode(): IncomingLinkSelectedMode {
     return this.modeValue;
   }

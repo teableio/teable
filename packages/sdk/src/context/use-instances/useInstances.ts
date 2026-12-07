@@ -1,8 +1,16 @@
 import { FieldKeyType, IdPrefix, type IRecord, getActionTriggerChannel } from '@teable/core';
 import type { IGetRecordsRo } from '@teable/openapi';
-import { getRecords, getShareViewRecords } from '@teable/openapi';
-import { useCallback, useContext, useEffect, useReducer, useRef, useState } from 'react';
-import type { Doc, Query } from 'sharedb/lib/client';
+import { getRecords, getShareViewRecords, SEARCH_REQUIRES_ACCELERATION } from '@teable/openapi';
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useReducer,
+  useRef,
+  useState,
+} from 'react';
+import type { Connection, Doc, Error as ShareDbError, Query } from 'sharedb/lib/client';
 import type { Presence } from 'sharedb/lib/sharedb';
 import { useConnection } from '../../hooks/use-connection';
 import { usePresenceConnection } from '../../hooks/use-presence-connection';
@@ -31,22 +39,30 @@ export interface IUseInstancesProps<T, R> {
   initData?: T[];
   factory: (data: T, doc?: Doc<T>) => R;
   queryParams: unknown;
+  searchAttemptKey?: string;
+  onSearchDenial?: () => void;
 }
 
 export type IUseInstancesResult<R> = IInstanceState<R> & {
   fillProjectedRecordFields: (fieldIds: string[]) => Promise<boolean>;
 };
 
+const deniedSearchQueries = new WeakSet<Query>();
+
 const queryDestroy = (query: Query | undefined, cb?: () => void) => {
   if (!query) {
     return;
   }
-  const destroy = () =>
-    query.destroy(() => {
-      query.removeAllListeners();
-      cb?.();
-      query.results?.forEach((doc) => doc.listenerCount('op batch') === 0 && doc.destroy());
-    });
+  const finish = () => {
+    query.removeAllListeners();
+    cb?.();
+    query.results?.forEach((doc) => doc.listenerCount('op batch') === 0 && doc.destroy());
+  };
+  if (deniedSearchQueries.has(query)) {
+    queueMicrotask(finish);
+    return;
+  }
+  const destroy = () => query.destroy(finish);
   // Only record subscriptions have server-side pending-query cancellation ownership.
   if (query.collection?.startsWith(`${IdPrefix.Record}_`) || !query.sent || query.ready) {
     destroy();
@@ -58,6 +74,12 @@ const queryDestroy = (query: Query | undefined, cb?: () => void) => {
 // Global cache to dedupe identical subscribe queries across hook instances
 type CachedQuery = { query: Query; refCount: number };
 const subscribeQueryCache = new Map<string, CachedQuery>();
+
+const isSearchDenial = (error: unknown) =>
+  typeof error === 'object' &&
+  error !== null &&
+  'code' in error &&
+  error.code === SEARCH_REQUIRES_ACCELERATION;
 
 type ActionTriggerPayload = {
   tableId?: string;
@@ -134,25 +156,48 @@ const normalizeForKey = (value: any): any => {
  * for the first one only. Consumers that need to know whether a fresh delivery
  * is coming must compare this key rather than the raw query params.
  */
-export const makeQueryScopeKey = (collection: string, queryParams: unknown) =>
-  `${collection}|${JSON.stringify(normalizeForKey(queryParams))}`;
+export const makeQueryScopeKey = (
+  collection: string,
+  queryParams: unknown,
+  searchAttemptKey = ''
+) =>
+  `${collection}|${JSON.stringify(normalizeForKey(queryParams))}${searchAttemptKey ? `|search-attempt:${searchAttemptKey}` : ''}`;
 
-const makeQueryKey = (collection: string, queryParams: unknown, refreshToken = 0) =>
-  `${makeQueryScopeKey(collection, queryParams)}|refresh:${refreshToken}`;
+const makeQueryKey = (
+  collection: string,
+  queryParams: unknown,
+  schemaRefreshToken: number,
+  searchAttemptKey: string
+) =>
+  `${makeQueryScopeKey(collection, queryParams, searchAttemptKey)}|refresh:${schemaRefreshToken}`;
 
 const acquireQuery = <T>(
   collection: string,
-  connection: ReturnType<typeof useConnection>['connection'],
+  connection: Connection,
   queryParams: unknown,
-  refreshToken = 0
+  schemaRefreshToken: number,
+  searchAttemptKey: string
 ) => {
-  const key = makeQueryKey(collection, queryParams, refreshToken);
+  const key = makeQueryKey(collection, queryParams, schemaRefreshToken, searchAttemptKey);
   const cached = subscribeQueryCache.get(key);
   if (cached) {
     cached.refCount += 1;
     return { key, query: cached.query };
   }
-  const query = connection!.createSubscribeQuery<T>(collection, queryParams);
+  const query = connection.createSubscribeQuery<T>(collection, queryParams);
+  if (searchAttemptKey) {
+    // Keep typed denials on the originating query. Other errors still use the connection handler.
+    query.on('error', (error) => {
+      if (isSearchDenial(error)) {
+        if (deniedSearchQueries.has(query)) return;
+        deniedSearchQueries.add(query);
+        // A refused query must not automatically subscribe again on socket reconnect.
+        query.destroy();
+      } else {
+        connection.emit('error', error);
+      }
+    });
+  }
   subscribeQueryCache.set(key, { query, refCount: 1 });
   return { key, query };
 };
@@ -434,6 +479,8 @@ export function useInstances<T, R extends { id: string }>({
   factory,
   queryParams,
   initData,
+  searchAttemptKey = '',
+  onSearchDenial,
 }: IUseInstancesProps<T, R>): IUseInstancesResult<R> {
   const { connection, connected } = useConnection();
   const presenceConnection = usePresenceConnection();
@@ -740,8 +787,8 @@ export function useInstances<T, R extends { id: string }>({
     }
 
     // Compute normalized key and short-circuit if unchanged and connection didn't change
-    const nextKey = makeQueryKey(collection, queryParams, schemaRefreshToken);
-    const nextScopeKey = makeQueryScopeKey(collection, queryParams);
+    const nextKey = makeQueryKey(collection, queryParams, schemaRefreshToken, searchAttemptKey);
+    const nextScopeKey = makeQueryScopeKey(collection, queryParams, searchAttemptKey);
     const connectionChanged = lastConnectionRef.current !== connection;
 
     const acquireNextQuery = () => {
@@ -753,7 +800,8 @@ export function useInstances<T, R extends { id: string }>({
         collection,
         connection,
         queryParams,
-        schemaRefreshToken
+        schemaRefreshToken,
+        searchAttemptKey
       );
       currentKeyRef.current = key;
       currentScopeKeyRef.current = nextScopeKey;
@@ -801,7 +849,7 @@ export function useInstances<T, R extends { id: string }>({
     return () => {
       canceled = true;
     };
-  }, [connection, collection, queryParams, schemaRefreshToken]);
+  }, [connection, collection, queryParams, schemaRefreshToken, searchAttemptKey]);
 
   useEffect(() => {
     const listeners = opListeners.current;
@@ -821,6 +869,38 @@ export function useInstances<T, R extends { id: string }>({
       releaseQuery(currentKey, () => listeners.clear());
     };
   }, []);
+
+  useLayoutEffect(() => {
+    if (
+      !searchAttemptKey ||
+      !onSearchDenial ||
+      !query ||
+      query !== preQueryRef.current ||
+      connection !== lastConnectionRef.current ||
+      currentKeyRef.current !==
+        makeQueryKey(collection, queryParams, schemaRefreshToken, searchAttemptKey)
+    ) {
+      return;
+    }
+
+    const listener = (error: ShareDbError) => {
+      if (isSearchDenial(error)) onSearchDenial();
+    };
+    query.on('error', listener);
+    // A response can arrive after acquiring the query but before this subscriber mounts.
+    if (deniedSearchQueries.has(query)) onSearchDenial();
+    return () => {
+      query.removeListener('error', listener);
+    };
+  }, [
+    connection,
+    collection,
+    queryParams,
+    schemaRefreshToken,
+    searchAttemptKey,
+    query,
+    onSearchDenial,
+  ]);
 
   useEffect(() => {
     if (!query) {

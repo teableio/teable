@@ -6,6 +6,45 @@ import { z } from '../zod';
 export const GET_TABLE_SEARCH_ACCELERATION_STATUS =
   '/base/{baseId}/table/{tableId}/search-acceleration-status';
 export const GET_SHARE_SEARCH_ACCELERATION_STATUS = '/share/{shareId}/search-acceleration-status';
+const GET_TABLE_SEARCH_ADMISSION = '/base/{baseId}/table/{tableId}/search-admission';
+const GET_SHARE_SEARCH_ADMISSION = '/share/{shareId}/search-admission';
+
+const shareSearchAdmissionSchema = z.object({ required: z.boolean() });
+const tableSearchAdmissionSchema = shareSearchAdmissionSchema.extend({ applicable: z.boolean() });
+export type ITableSearchAdmissionVo = z.infer<typeof tableSearchAdmissionSchema>;
+export type IShareSearchAdmissionVo = z.infer<typeof shareSearchAdmissionSchema>;
+
+export const GetTableSearchAdmissionRoute: RouteConfig = registerRoute({
+  method: 'get',
+  path: GET_TABLE_SEARCH_ADMISSION,
+  summary: 'Preview search availability for an authorized table reader',
+  request: { params: z.object({ baseId: z.string(), tableId: z.string() }) },
+  responses: {
+    200: {
+      description: 'Current grid search admission decision',
+      content: { 'application/json': { schema: tableSearchAdmissionSchema } },
+    },
+  },
+  tags: ['table'],
+});
+export const GetShareSearchAdmissionRoute: RouteConfig = registerRoute({
+  method: 'get',
+  path: GET_SHARE_SEARCH_ADMISSION,
+  summary: 'Preview search availability for a shared view',
+  request: { params: z.object({ shareId: z.string() }) },
+  responses: {
+    200: {
+      description: 'Whether a search available to this visitor would require acceleration',
+      content: { 'application/json': { schema: shareSearchAdmissionSchema } },
+    },
+  },
+  tags: ['share'],
+});
+export const getTableSearchAdmission = (baseId: string, tableId: string) =>
+  axios.get<ITableSearchAdmissionVo>(urlBuilder(GET_TABLE_SEARCH_ADMISSION, { baseId, tableId }));
+export const getShareSearchAdmission = (shareId: string) =>
+  axios.get<IShareSearchAdmissionVo>(urlBuilder(GET_SHARE_SEARCH_ADMISSION, { shareId }));
+
 /**
  * Tables at or above this row count need search acceleration; below it, acceleration stays
  * free and is not offered. This is a product rule, kept separate from the UI-only

@@ -233,7 +233,7 @@ export const registerV2TableSearchAccessPathPostgresAdapter = <
   const dataDb = options.dataDb as unknown as Kysely<UnknownPostgresDatabase>;
   container.registerInstance<TableSearchVectorStatusReader>(
     v2TableOpsTokens.searchVectorStatusReader,
-    new PostgresTableSearchVectorStatusReader(metaDb)
+    new PostgresTableSearchVectorStatusReader(metaDb, dataDb)
   );
   container.registerInstance<TableSearchAccessPathCapabilityReader>(
     v2TableOpsTokens.searchAccessPathCapabilityReader,

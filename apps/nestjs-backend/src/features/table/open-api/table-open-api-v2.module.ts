@@ -8,6 +8,7 @@ import { V2Module } from '../../v2/v2.module';
 import { TableDuplicatePolicyService } from '../table-duplicate-policy.service';
 import { TablePermissionService } from '../table-permission.service';
 import { TableSnapshotReadModule } from '../table-snapshot-read.module';
+import { TableDuplicatePreviewRegistrar } from './table-duplicate-preview-registrar.service';
 import { TableMetadataOrderService } from './table-metadata-order.service';
 import { TableOpenApiV2Service } from './table-open-api-v2.service';
 
@@ -24,6 +25,7 @@ import { TableOpenApiV2Service } from './table-open-api-v2.service';
   providers: [
     TableOpenApiV2Service,
     TableDuplicatePolicyService,
+    TableDuplicatePreviewRegistrar,
     TableMetadataOrderService,
     TablePermissionService,
   ],

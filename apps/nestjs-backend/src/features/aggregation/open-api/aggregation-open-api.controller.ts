@@ -58,6 +58,7 @@ import { UseV2Feature } from '../../canary/decorators/use-v2-feature.decorator';
 import { V2FeatureGuard } from '../../canary/guards/v2-feature.guard';
 import { V2IndicatorInterceptor } from '../../canary/interceptors/v2-indicator.interceptor';
 import { TqlPipe } from '../../record/open-api/tql.pipe';
+import { SearchAdmissionService } from '../../search-admission/search-admission.service';
 import { SpaceDataDbMigrationGuardService } from '../../space/space-data-db-migration-guard.service';
 import { InteractiveQueryCancellation } from '../../v2/interactive-query-cancellation.interceptor';
 import { AggregationOpenApiV2Service } from './aggregation-open-api-v2.service';
@@ -72,15 +73,29 @@ export class AggregationOpenApiController {
     private readonly prismaService: PrismaService,
     private readonly cls: ClsService<IClsStore>,
     private readonly performanceCacheService: PerformanceCacheService,
-    protected readonly spaceDataDbMigrationGuardService: SpaceDataDbMigrationGuardService
+    protected readonly spaceDataDbMigrationGuardService: SpaceDataDbMigrationGuardService,
+    protected readonly searchAdmissionService: SearchAdmissionService
   ) {}
 
   private async getAggregationWithCache<T>(
     cacheKeyPrefix: string,
     tableId: string,
-    query: { filter?: IFilter; viewId?: string; filterLinkCellCandidate?: unknown } | undefined,
+    query:
+      | {
+          filter?: IFilter;
+          viewId?: string;
+          search?: readonly unknown[];
+          filterLinkCellCandidate?: unknown;
+        }
+      | undefined,
     fn: () => Promise<T>
   ) {
+    if (this.cls.get('useV2') && query?.search?.[0]) {
+      await this.searchAdmissionService.assertSearchAllowed(tableId, {
+        route: 'grid',
+        executor: 'v2',
+      });
+    }
     const getCacheKey = async () => {
       const table = await this.prismaService.tableMeta.findUniqueOrThrow({
         where: {
@@ -217,6 +232,12 @@ export class AggregationOpenApiController {
     @Body(new ZodValidationPipe(searchMatchesRoSchema), TqlPipe) query: ISearchMatchesRo
   ): Promise<ISearchMatchesVo> {
     await this.spaceDataDbMigrationGuardService.assertTableRecordSearchReadable(tableId, query);
+    if (query.search?.[0]) {
+      await this.searchAdmissionService.assertSearchAllowed(tableId, {
+        route: 'grid',
+        executor: 'v2',
+      });
+    }
     return this.aggregationOpenApiV2Service.getSearchMatches(tableId, query);
   }
 
@@ -274,6 +295,12 @@ export class AggregationOpenApiController {
     @Query(new ZodValidationPipe(selectionAggregationRoSchema), TqlPipe)
     query: ISelectionAggregationRo
   ): Promise<IAggregationVo> {
+    if (query.search?.[0]) {
+      await this.searchAdmissionService.assertSearchAllowed(tableId, {
+        route: 'grid',
+        executor: 'v2',
+      });
+    }
     return this.aggregationOpenApiV2Service.getSelectionAggregation(tableId, query);
   }
 

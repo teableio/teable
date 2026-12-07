@@ -1,8 +1,9 @@
 /* eslint-disable @typescript-eslint/naming-convention */
 /**
  * Y3905: a conditional delete that matches more rows than the PostgreSQL
- * per-statement bind-parameter ceiling (65535) must still commit in one
- * operation, including incoming link cleanup over the same selection.
+ * per-statement bind-parameter ceiling (65535) must still complete in one
+ * request, including incoming link cleanup over the same selection. Since T8854
+ * the request commits the selection in bounded chunks.
  *
  * A single statement that binds one parameter per matched id cannot pass on a
  * real PostgreSQL server, so a successful commit with the exact committed count
@@ -51,7 +52,7 @@ describe.skipIf(isPgliteConnection())(
       }
     }, 120_000);
 
-    it('Y3905 deletes more than 65535 conditional matches with linked cleanup in one commit', async () => {
+    it('Y3905 deletes more than 65535 conditional matches with linked cleanup in one request', async () => {
       const table = await ctx.createTable({
         baseId: ctx.baseId,
         name: `Conditional Delete Parameter Bound ${Date.now()}`,

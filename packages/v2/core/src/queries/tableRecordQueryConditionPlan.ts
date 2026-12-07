@@ -226,9 +226,6 @@ const buildIncomingLinkSelectedPlan = async (
     const currentTableDbName = yield* table
       .dbTableName()
       .andThen((dbTableName) => dbTableName.value());
-    const hostTableDbName = yield* linkFieldResult.hostTable
-      .dbTableName()
-      .andThen((dbTableName) => dbTableName.value());
     const selfKeyName = yield* linkFieldResult.linkField.selfKeyNameString();
     const fkHostTableName = yield* linkFieldResult.linkField.fkHostTableNameString();
     const foreignKeyName = yield* linkFieldResult.linkField.foreignKeyNameString();
@@ -251,18 +248,12 @@ const buildIncomingLinkSelectedPlan = async (
     }
 
     return ok({
-      spec:
-        fkHostTableName === currentTableDbName || hostTableDbName === currentTableDbName
-          ? IncomingLinkSelectedSpec.create({
-              mode: 'currentColumnNotNull',
-              selfKeyName,
-            })
-          : IncomingLinkSelectedSpec.create({
-              mode: 'hostReferenceExists',
-              selfKeyName,
-              fkHostTableName,
-              foreignKeyName,
-            }),
+      spec: IncomingLinkSelectedSpec.forLink({
+        currentTableName: currentTableDbName,
+        selfKeyName,
+        fkHostTableName,
+        foreignKeyName,
+      }),
     });
   });
 };

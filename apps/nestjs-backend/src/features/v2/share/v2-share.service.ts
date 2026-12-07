@@ -21,6 +21,7 @@ import type { IClsStore } from '../../../types/cls';
 import { AuditScope } from '../../audit/audit-scope';
 import { PermissionService } from '../../auth/permission.service';
 import { RecordOpenApiV2Service } from '../../record/open-api/record-open-api-v2.service';
+import { SearchAdmissionService } from '../../search-admission/search-admission.service';
 import { ShareAuthService, type IShareViewInfo } from '../../share/share-auth.service';
 import { V2ContainerService } from '../v2-container.service';
 import { V2ExecutionContextFactory } from '../v2-execution-context.factory';
@@ -45,7 +46,9 @@ export class V2ShareService {
     private readonly records: RecordOpenApiV2Service,
     private readonly cls: ClsService<IClsStore>,
     private readonly audit: AuditScope,
-    @Optional() @Inject(V2_SHARE_WRITE_ADMISSION)
+    private readonly searchAdmission: SearchAdmissionService,
+    @Optional()
+    @Inject(V2_SHARE_WRITE_ADMISSION)
     private readonly writeAdmission?: IV2ShareWriteAdmission
   ) {}
 
@@ -121,13 +124,34 @@ export class V2ShareService {
 
   private async list(scope: Scope, input: Input<'listRecords'>, selectedRecordIds?: string[]) {
     this.validateQuery(scope, input);
-    const query = this.unwrap(ListTableRecordsQuery.create({
-      tableId: scope.tableId, viewId: scope.viewId, fieldKeyType: FieldKeyType.Id,
-      filter: input.filter, sort: input.sort, search: input.search,
-      projection: input.projection ?? scope.visible, selectedRecordIds,
-      limit: input.limit, offset: input.offset, includeTotal: false,
-    }, { table: scope.table, queryScope: scope.queryScope, searchFieldIds: scope.visible, requireReadableSearchFields: true }));
-    return this.unwrap(await scope.bus.execute<ListTableRecordsQuery, ListTableRecordsResult>(scope.context, query));
+    const query = this.unwrap(
+      ListTableRecordsQuery.create(
+        {
+          tableId: scope.tableId,
+          viewId: scope.viewId,
+          fieldKeyType: FieldKeyType.Id,
+          filter: input.filter,
+          sort: input.sort,
+          search: input.search,
+          projection: input.projection ?? scope.visible,
+          selectedRecordIds,
+          limit: input.limit,
+          offset: input.offset,
+          includeTotal: false,
+        },
+        {
+          table: scope.table,
+          queryScope: scope.queryScope,
+          searchFieldIds: scope.visible,
+          requireReadableSearchFields: true,
+        }
+      )
+    );
+    if (input.search?.[0])
+      await this.searchAdmission.assertSearchAllowed(scope.tableId, { route: 'native-v2' });
+    return this.unwrap(
+      await scope.bus.execute<ListTableRecordsQuery, ListTableRecordsResult>(scope.context, query)
+    );
   }
 
   private async visibleIds(scope: Scope, shareId: string, recordIds: string[]) {
@@ -186,17 +210,62 @@ export class V2ShareService {
       countRecords: async (input) => {
         const scope = await this.scope(input.shareId, req, 'record|read');
         this.validateQuery(scope, input);
-        const query = this.unwrap(CountTableRecordsQuery.create({ tableId: scope.tableId, viewId: scope.viewId, filter: input.filter, search: input.search, projection: input.projection ?? scope.visible, fieldKeyType: FieldKeyType.Id }, { table: scope.table, queryScope: scope.queryScope, searchFieldIds: scope.visible }));
-        const result = this.unwrap(await scope.bus.execute<CountTableRecordsQuery, CountTableRecordsResult>(scope.context, query));
+        const query = this.unwrap(
+          CountTableRecordsQuery.create(
+            {
+              tableId: scope.tableId,
+              viewId: scope.viewId,
+              filter: input.filter,
+              search: input.search,
+              projection: input.projection ?? scope.visible,
+              fieldKeyType: FieldKeyType.Id,
+            },
+            { table: scope.table, queryScope: scope.queryScope, searchFieldIds: scope.visible }
+          )
+        );
+        if (input.search?.[0])
+          await this.searchAdmission.assertSearchAllowed(scope.tableId, { route: 'native-v2' });
+        const result = this.unwrap(
+          await scope.bus.execute<CountTableRecordsQuery, CountTableRecordsResult>(
+            scope.context,
+            query
+          )
+        );
         return { count: result.count };
       },
       aggregateRecords: async (input) => {
         const scope = await this.scope(input.shareId, req, 'record|read');
         this.validateQuery(scope, input);
-        this.assertFields(scope, input.metrics.map(({ fieldId }) => fieldId));
-        const query = this.unwrap(AggregateTableRecordsQuery.create({ tableId: scope.tableId, viewId: scope.viewId, filter: input.filter, search: input.search, fields: input.metrics }, { table: scope.table, queryScope: scope.queryScope }));
-        const result = this.unwrap(await scope.bus.execute<AggregateTableRecordsQuery, AggregateTableRecordsResult>(scope.context, query));
-        return { aggregations: result.values.map(({ fieldId, statisticFunc, value }) => ({ fieldId: fieldId.toString(), total: { aggFunc: statisticFunc, value } })) };
+        this.assertFields(
+          scope,
+          input.metrics.map(({ fieldId }) => fieldId)
+        );
+        const query = this.unwrap(
+          AggregateTableRecordsQuery.create(
+            {
+              tableId: scope.tableId,
+              viewId: scope.viewId,
+              filter: input.filter,
+              search: input.search,
+              fields: input.metrics,
+            },
+            { table: scope.table, queryScope: scope.queryScope }
+          )
+        );
+        if (input.search?.[0])
+          await this.searchAdmission.assertSearchAllowed(scope.tableId, { route: 'native-v2' });
+        const result = this.unwrap(
+          await scope.bus.execute<AggregateTableRecordsQuery, AggregateTableRecordsResult>(
+            scope.context,
+            query
+          )
+        );
+        return {
+          aggregations: result.values.map(({ fieldId, statisticFunc, value }) => ({
+            fieldId: fieldId.toString(),
+            total: { aggFunc: statisticFunc, value },
+          })),
+        };
       },
       copy: async (input) => {
         const scope = await this.scope(input.shareId, req, 'record|copy');

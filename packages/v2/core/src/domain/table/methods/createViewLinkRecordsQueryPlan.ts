@@ -129,19 +129,13 @@ export class ViewLinkRecordsQueryPlan {
             ? { hostTableName: hostTableDbName, hostCondition: options.hostCondition }
             : {};
           return ok(
-            fkHostTableName === currentTableDbName || hostTableDbName === currentTableDbName
-              ? IncomingLinkSelectedSpec.create({
-                  mode: 'currentColumnNotNull',
-                  selfKeyName,
-                  ...host,
-                })
-              : IncomingLinkSelectedSpec.create({
-                  mode: 'hostReferenceExists',
-                  selfKeyName,
-                  fkHostTableName,
-                  foreignKeyName,
-                  ...host,
-                })
+            IncomingLinkSelectedSpec.forLink({
+              currentTableName: currentTableDbName,
+              selfKeyName,
+              fkHostTableName,
+              foreignKeyName,
+              ...host,
+            })
           );
         }
 

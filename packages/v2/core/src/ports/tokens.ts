@@ -41,6 +41,7 @@ export const v2CoreTokens = {
   pasteStreamApplicationService: Symbol('v2.core.pasteStreamApplicationService'),
   restoreFieldStreamApplicationService: Symbol('v2.core.restoreFieldStreamApplicationService'),
   recordBulkUpdateService: Symbol('v2.core.recordBulkUpdateService'),
+  recordBulkDeleteService: Symbol('v2.core.recordBulkDeleteService'),
   updateRecordApplicationService: Symbol('v2.core.updateRecordApplicationService'),
   updateRecordsApplicationService: Symbol('v2.core.updateRecordsApplicationService'),
   recordUpsertService: Symbol('v2.core.recordUpsertService'),
@@ -103,4 +104,5 @@ export const v2CoreTokens = {
   undoRedoStore: Symbol('v2.core.undoRedoStore'),
   undoRedoService: Symbol('v2.core.undoRedoService'),
   undoRedoReplayConfig: Symbol('v2.core.undoRedoReplayConfig'),
+  conditionalRecordWriteConfig: Symbol('v2.core.conditionalRecordWriteConfig'),
 } as const;

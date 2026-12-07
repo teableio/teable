@@ -410,6 +410,15 @@ describeWithPostgres('PostgresTableSearchVectorAdvisor', () => {
       const serving = await sql<{
         search_index: ITableSearchIndex;
       }>`SELECT search_index FROM table_meta WHERE id = ${tableId}`.execute(db);
+      const physical = { schema: schemaName, tableName: 'records' };
+      const publishedSnapshot = serving.rows[0]!.search_index;
+      expect(
+        await PostgresTableSearchAccessPathMetadataPublisher.isPublishedSnapshotServing(
+          db,
+          physical,
+          publishedSnapshot
+        )
+      ).toBe(true);
 
       changeVersionDuringHydration = true;
       expect((await publisher.refresh({} as never, tableId)).isErr()).toBe(true);
@@ -438,6 +447,13 @@ describeWithPostgres('PostgresTableSearchVectorAdvisor', () => {
         { index_name: rebuilt.indexName, status: 'ready' },
         { index_name: payload.indexName, status: 'stale' },
       ]);
+      expect(
+        await PostgresTableSearchAccessPathMetadataPublisher.isPublishedSnapshotServing(
+          db,
+          physical,
+          publishedSnapshot
+        )
+      ).toBe(true);
       await sql
         .raw(`DROP INDEX ${quoteIdentifier(schemaName)}.${quoteIdentifier(rebuilt.indexName)}`)
         .execute(db);
@@ -445,6 +461,13 @@ describeWithPostgres('PostgresTableSearchVectorAdvisor', () => {
       await sql
         .raw(`DROP INDEX ${quoteIdentifier(schemaName)}.${quoteIdentifier(payload.indexName)}`)
         .execute(db);
+      expect(
+        await PostgresTableSearchAccessPathMetadataPublisher.isPublishedSnapshotServing(
+          db,
+          physical,
+          publishedSnapshot
+        )
+      ).toBe(false);
       expect((await publisher.refresh({} as never, tableId))._unsafeUnwrap()).toMatchObject({
         document: { ready: false },
       });
@@ -472,6 +495,13 @@ describeWithPostgres('PostgresTableSearchVectorAdvisor', () => {
           expression: buildIndexedSearchExpression(residualFields),
         },
       };
+      expect(
+        await PostgresTableSearchAccessPathMetadataPublisher.isPublishedSnapshotServing(
+          db,
+          physical,
+          missingResidual
+        )
+      ).toBe(false);
       await sql`UPDATE table_query_search_vector_config
         SET serving_snapshot = ${JSON.stringify(missingResidual)}::jsonb
         WHERE table_id = ${tableId} AND index_name = ${rebuilt.indexName}`.execute(db);

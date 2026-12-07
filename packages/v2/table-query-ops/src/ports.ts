@@ -377,7 +377,8 @@ export type TableSearchVectorStatus = {
 export interface TableSearchVectorStatusReader {
   read(
     context: IExecutionContext,
-    tableId: string
+    tableId: string,
+    options?: { verifyPhysical?: boolean }
   ): Promise<Result<TableSearchVectorStatus, DomainError>>;
 }
 

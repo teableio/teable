@@ -227,6 +227,31 @@ export interface UpdateManyResult {
     /** Persisted values normalized by storage, such as SQL-filled link titles. */
     changedFields?: ReadonlyMap<string, unknown>;
   }>;
+  /**
+   * Rows matched by the selector, including rows whose values were already equal.
+   * Set when `UpdateOptions.selectorBatch` is given.
+   */
+  readonly matchedCount?: number;
+  /**
+   * Greatest matched record id in storage order: the cursor for the next selector
+   * batch. Set when `UpdateOptions.selectorBatch` is given and a row matched.
+   */
+  readonly lastMatchedRecordId?: string;
+  /**
+   * Whether rows after `lastMatchedRecordId` still match the selector, checked in
+   * the same transaction. Set when `UpdateOptions.selectorBatch` is given.
+   */
+  readonly hasMore?: boolean;
+}
+
+/**
+ * One keyset page of a selector update.
+ */
+export interface SelectorUpdateBatch {
+  /** Exclusive lower bound on the record id, in storage record id order. */
+  readonly afterRecordId?: string;
+  /** Maximum number of rows matched (and locked) by this page. */
+  readonly limit: number;
 }
 
 /**
@@ -503,6 +528,29 @@ export interface UpdateOptions {
    * Foreign tables referenced by missing-title link payloads.
    */
   fillLinkTitleForeignTables?: ReadonlyMap<string, Table>;
+
+  /**
+   * Selector updates only: limit the statement to one keyset page ordered by
+   * record id. The result reports `matchedCount` and `lastMatchedRecordId`.
+   */
+  selectorBatch?: SelectorUpdateBatch;
+
+  /**
+   * Bounded write: the selector statement fails with `db.lock_timeout` or
+   * `db.statement_timeout` instead of waiting long on row locks or running long.
+   * For writes committed in batches, where one stuck batch should stop the write
+   * rather than hold it open. The bounds belong to the adapter.
+   */
+  boundedWrite?: boolean;
+}
+
+export interface DeleteManyOptions {
+  /**
+   * Bounded write: the delete's locking and rewriting statements fail with
+   * `db.lock_timeout` or `db.statement_timeout` instead of waiting long on row
+   * locks or running long. The bounds belong to the adapter.
+   */
+  boundedWrite?: boolean;
 }
 
 /**
@@ -670,7 +718,8 @@ export interface ITableRecordRepository {
   deleteMany(
     context: IExecutionContext,
     table: Table,
-    spec: ISpecification<TableRecord, ITableRecordConditionSpecVisitor>
+    spec: ISpecification<TableRecord, ITableRecordConditionSpecVisitor>,
+    options?: DeleteManyOptions
   ): Promise<Result<DeleteManyResult, DomainError>>;
 
   deleteManyStream(

@@ -1,5 +1,5 @@
 /* eslint-disable sonarjs/no-identical-functions */
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { IHttpError } from '@teable/core';
 import { getUniqName, hasPermission } from '@teable/core';
 import { FileCsv, FileExcel, History, Code2, Download, Share2 } from '@teable/icons';
@@ -11,7 +11,7 @@ import type {
   IDuplicateBaseNodeRo,
   IDuplicateTableCheckVo,
 } from '@teable/openapi';
-import { BaseNodeResourceType, SUPPORTEDTYPE } from '@teable/openapi';
+import { BaseNodeResourceType, SUPPORTEDTYPE, getTableSearchAdmission } from '@teable/openapi';
 import { UsageLimitModalType, useUsageLimitModalStore } from '@teable/sdk/components/billing/store';
 import { raiseRecordPanel } from '@teable/sdk/components/expand-record/raiseRecordPanel';
 import { RecordHistory } from '@teable/sdk/components/expand-record/RecordHistory';
@@ -115,7 +115,11 @@ import {
 } from './BaseNodeMore.utils';
 import { MoveNodeToBaseDialog } from './MoveNodeToBaseDialog';
 import { NodeShareDialog } from './NodeShareDialog';
-import { TableSearchAccelerationDialog } from './TableSearchAccelerationDialog';
+import {
+  TableSearchAccelerationDialog,
+  useAccelerationPermissions,
+  useAccelerationStatus,
+} from './TableSearchAccelerationDialog';
 
 const useNode = (resourceId: string) => {
   const { treeItems } = useBaseNodeContext();
@@ -789,11 +793,44 @@ const TableDuplicatePreviewEvidence = ({
   return <OperationPreviewPanel {...previewProps} />;
 };
 
+function SearchAccelerationMenuItem({ mobile, onClick }: { mobile: boolean; onClick: () => void }) {
+  const { t } = useTranslation(tableConfig.i18nNamespaces);
+  const label = t('table:searchAcceleration.title');
+  return mobile ? (
+    <ListMenuItem icon={<Search className="size-4" />} label={label} onClick={onClick} />
+  ) : (
+    <DropdownMenuItem onClick={onClick}>
+      <Search className="me-2 size-4" />
+      {label}
+    </DropdownMenuItem>
+  );
+}
+
+function ExistingSearchAccelerationItem({
+  baseId,
+  tableId,
+  spaceId,
+  children,
+}: {
+  baseId: string;
+  tableId: string;
+  spaceId: string;
+  children: ReactNode;
+}) {
+  const access = useAccelerationPermissions(baseId, tableId, spaceId);
+  const status = useAccelerationStatus(baseId, tableId, false, access.canWrite);
+  return access.canWrite && status.isSuccess && status.data.intentState !== 'disabled'
+    ? children
+    : null;
+}
+
 const useSearchAccelerationSettings = (
   tableId: string,
   tableName: string,
   canRead: boolean | undefined,
-  mobile: boolean
+  canUpdate: boolean | undefined,
+  mobile: boolean,
+  menuOpen: boolean
 ) => {
   const base = useBase();
   const { forceV2All } = useEnv();
@@ -801,31 +838,43 @@ const useSearchAccelerationSettings = (
   const anonymous = useIsAnonymous();
   const readOnlyPreview = useIsReadOnlyPreview();
   const [open, setOpen] = useState(false);
-  const { t } = useTranslation(tableConfig.i18nNamespaces);
-  if (
-    !base ||
-    !canShowSearchAccelerationSettings({
-      base,
-      forceV2All,
-      canRead,
-      isShared: Boolean(shareUrlPrefix),
-      anonymous,
-      readOnlyPreview,
-    })
-  ) {
-    return {};
-  }
-  const label = t('table:searchAcceleration.title');
-  const onClick = () => setOpen(true);
+  const baseId = base?.id ?? '';
+  const memberSurface = canRead && !shareUrlPrefix && !anonymous && !readOnlyPreview;
+  const shouldCheck = Boolean(baseId && memberSurface && (mobile || menuOpen));
+  const eligible = canShowSearchAccelerationSettings({
+    base,
+    forceV2All,
+    canRead,
+    isShared: Boolean(shareUrlPrefix),
+    anonymous,
+    readOnlyPreview,
+  });
+  const admission = useQuery({
+    queryKey: ['table-search-admission', baseId, tableId],
+    queryFn: () => getTableSearchAdmission(baseId, tableId).then((res) => res.data),
+    enabled: eligible && (shouldCheck || open),
+    retry: false,
+    staleTime: 10_000,
+    gcTime: 10_000,
+    meta: { preventGlobalError: true },
+  });
+
+  const applicable = eligible && admission.isSuccess && admission.data.applicable;
+  // Look up existing intent for managers only, even when admission no longer applies.
+  const checkExisting =
+    shouldCheck &&
+    canUpdate === true &&
+    base?.searchAccelerationSwitchEnabled !== undefined &&
+    (!eligible || (!admission.isPending && !admission.isFetching && !applicable));
+  if (!base || !memberSurface) return {};
+  const item = <SearchAccelerationMenuItem mobile={mobile} onClick={() => setOpen(true)} />;
+  const existingItem = checkExisting ? (
+    <ExistingSearchAccelerationItem baseId={baseId} tableId={tableId} spaceId={base.spaceId}>
+      {item}
+    </ExistingSearchAccelerationItem>
+  ) : null;
   return {
-    item: mobile ? (
-      <ListMenuItem icon={<Search className="size-4" />} label={label} onClick={onClick} />
-    ) : (
-      <DropdownMenuItem onClick={onClick}>
-        <Search className="me-2 size-4" />
-        {label}
-      </DropdownMenuItem>
-    ),
+    item: applicable ? item : existingItem,
     dialog: open && (
       <TableSearchAccelerationDialog
         key={tableId}
@@ -833,6 +882,9 @@ const useSearchAccelerationSettings = (
         tableId={tableId}
         tableName={tableName}
         spaceId={base.spaceId}
+        searchRequired={applicable && admission.data?.required}
+        allowEnable={applicable}
+        switchEnabled={base.searchAccelerationSwitchEnabled === true}
         onOpenChange={setOpen}
       />
     ),
@@ -899,7 +951,9 @@ export const TableOperation = (props: ITableOperationProps) => {
     resourceId,
     tableName,
     table?.permission?.['table|read'],
-    variant === 'list'
+    table?.permission?.['table|update'],
+    variant === 'list',
+    open
   );
   const { trigger } = useDownload({ downloadUrl: `/api/export/${resourceId}`, key: 'table' });
 

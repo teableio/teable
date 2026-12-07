@@ -16,7 +16,6 @@ import {
 import { domainError, type DomainError, type IExecutionContext } from '@teable/v2-core';
 import type { DependencyContainer } from '@teable/v2-di';
 import { err, ok, type Result } from 'neverthrow';
-import type { IV2Decision } from '../canary';
 import { V2ProjectionRegistrar, type IV2ProjectionRegistrar } from '../v2/v2-projection-registrar';
 import {
   BaseDuplicateV2Service,
@@ -283,14 +282,10 @@ export class BaseDuplicatePreviewPlanner implements IHostPreviewAdapter<BaseDupl
     input: BaseDuplicatePreviewInput,
     _options: PreviewOptions
   ): Promise<Result<OperationPreviewPlan, DomainError>> {
-    let engineDecision: IV2Decision;
     try {
       // This is the normalized source/destination authorization used by the write route. It must
       // precede edition-specific policy so hidden bases cannot be distinguished by policy output.
-      engineDecision = await this.baseService.previewDuplicateBaseV2(
-        context,
-        input.duplicateBaseRo
-      );
+      await this.baseService.previewDuplicateBaseV2(context, input.duplicateBaseRo);
     } catch {
       return ok({
         effects: [],
@@ -352,49 +347,6 @@ export class BaseDuplicatePreviewPlanner implements IHostPreviewAdapter<BaseDupl
       });
     }
 
-    if (!engineDecision.useV2) {
-      try {
-        const legacyRouteAdmission =
-          await this.baseDuplicateService.previewDuplicateBaseV1DataRoute(input.duplicateBaseRo);
-        admission = {
-          blockers: [...admission.blockers, ...legacyRouteAdmission.blockers],
-          warnings: [...admission.warnings, ...legacyRouteAdmission.warnings],
-          knownCoverage: [...admission.knownCoverage, ...legacyRouteAdmission.knownCoverage],
-          unknownCoverage: [...admission.unknownCoverage, ...legacyRouteAdmission.unknownCoverage],
-        };
-      } catch {
-        admission = {
-          ...admission,
-          warnings: [
-            ...admission.warnings,
-            {
-              code: 'base.duplicate.cross_database.route_unknown',
-              message: 'Legacy record-copy routing compatibility could not be established.',
-            },
-          ],
-          unknownCoverage: [...admission.unknownCoverage, 'host.cross-database.copy'],
-        };
-      }
-    }
-    if (admission.blockers.length > 0) {
-      return ok({
-        effects: [],
-        blockers: admission.blockers,
-        warnings: admission.warnings,
-        coverage: {
-          known: [
-            'host.authorization',
-            'host.destination-execution-engine',
-            ...admission.knownCoverage,
-          ],
-          unknown: admission.unknownCoverage,
-        },
-        complexity: null,
-        authorization: 'checked',
-        consistency: 'best-effort',
-      });
-    }
-
     let preparation: DuplicateBaseV2Preparation;
     try {
       preparation = await this.baseDuplicateService.prepareDuplicateBaseV2(input.duplicateBaseRo);
@@ -422,17 +374,12 @@ export class BaseDuplicatePreviewPlanner implements IHostPreviewAdapter<BaseDupl
       );
     }
     const resolvedConcerns = new Set(host.resolvedConcerns);
-    if (engineDecision.useV2 || admission.knownCoverage.includes('host.cross-database.copy')) {
-      resolvedConcerns.add('cross-database.copy');
-    }
+    resolvedConcerns.add('cross-database.copy');
     const incomplete = incompleteHostEvidence(facts, resolvedConcerns);
-    const engineCode = engineDecision.useV2
-      ? 'base.duplicate.execution.v2_selected'
-      : 'base.duplicate.execution.v1_selected';
     return ok({
       effects: [
         {
-          code: engineCode,
+          code: 'base.duplicate.execution.v2_selected',
           kind: 'host.effect',
           measures: { selectedPaths: exact(1, 'execution-paths') },
         },
@@ -456,8 +403,8 @@ export class BaseDuplicatePreviewPlanner implements IHostPreviewAdapter<BaseDupl
             ...admission.knownCoverage,
             ...host.knownCoverage,
             ...(facts.records.basis === 'exact' ? ['records.source-row-count'] : []),
-            ...(engineDecision.useV2 ? ['host.cross-database.copy'] : []),
-            ...(!facts.input.withRecords ? ['host.attachments', 'host.cross-database.copy'] : []),
+            'host.cross-database.copy',
+            ...(!facts.input.withRecords ? ['host.attachments'] : []),
           ]),
         ],
         unknown: [
@@ -489,8 +436,7 @@ export const createBaseDuplicatePreviewRegistration = (
     requiredPermissionScope: 'target base|create; source base|update',
     detailLevels: ['summary', 'full'],
     limitations: [
-      'The destination-space canary decision selects the same legacy or v2 engine as the write route.',
-      'Legacy cross-database record-copy compatibility is reported only when ready routing metadata proves it.',
+      'POST /base/duplicate routes exclusively through the v2 engine.',
       'Attachment, workflow, authority, share, app/runtime, billing/quota, and cross-database copy evidence may remain unknown.',
       'Physical bulk-versus-stream copy mode is decided only after target metadata exists.',
     ],

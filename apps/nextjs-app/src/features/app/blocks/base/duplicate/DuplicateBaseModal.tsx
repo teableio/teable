@@ -3,9 +3,11 @@ import type { IHttpError } from '@teable/core';
 import { hasPermission } from '@teable/core';
 import { Check, LayoutGrid } from '@teable/icons';
 import {
+  BASE_RUNTIME_NEXT,
   duplicateBase,
   duplicateBaseStream,
   getSpaceList,
+  teableNextProjectUrl,
   type DuplicateBaseProgressCallback,
   type IDuplicateBaseProgressEvent,
   type IDuplicateBaseRo,
@@ -29,6 +31,7 @@ import {
 } from '@teable/ui-lib/shadcn';
 import { toast } from '@teable/ui-lib/shadcn/ui/sonner';
 import type { IOperationPreviewRequestDto } from '@teable/v2-contract-http/operationPreview';
+import { AppWindow } from 'lucide-react';
 import { useRouter } from 'next/router';
 import { useTranslation } from 'next-i18next';
 import { useEffect, useMemo, useState } from 'react';
@@ -58,15 +61,18 @@ const DuplicateBase = ({ base }: { base: IGetBaseVo }) => {
   const [targetSpaceId, setTargetSpaceId] = useState('');
   const router = useRouter();
   const { t } = useTranslation(spaceConfig.i18nNamespaces);
+  const isNextProject = base.runtime === BASE_RUNTIME_NEXT;
   const [baseName, setBaseName] = useState(
-    `${getBaseDisplayName(base.name, t)} (${t('space:baseModal.copy')})`
+    `${getBaseDisplayName(base.name, t, base.runtime)} (${t('space:baseModal.copy')})`
   );
   const [successDuplicate, setSuccessDuplicate] = useState(false);
   const [newBaseId, setNewBaseId] = useState<string>();
   const [duplicateProgress, setDuplicateProgress] = useState<IDuplicateBaseProgressEvent | null>(
     null
   );
-  const useStreamDuplicate = base.v2Status?.useV2 ?? Boolean(base.isCanary);
+  const useStreamDuplicate = isNextProject
+    ? false
+    : (base.v2Status?.useV2 ?? Boolean(base.isCanary));
 
   const { data: spaceList } = useQuery({
     queryKey: ReactQueryKeys.spaceList(),
@@ -85,7 +91,11 @@ const DuplicateBase = ({ base }: { base: IGetBaseVo }) => {
     input: pendingWriteInput,
     options: { detail: 'full' },
   };
-  const previewQuery = useOperationPreview(previewRequest, Boolean(targetSpaceId));
+  const previewQuery = useOperationPreview(
+    previewRequest,
+    Boolean(targetSpaceId) && !isNextProject
+  );
+  const canConfirm = isNextProject ? Boolean(targetSpaceId) : previewQuery.canConfirm;
 
   const { mutateAsync: duplicateBaseMutator, isPending: isLoading } = useMutation<
     DuplicateBaseMutationResult,
@@ -141,7 +151,7 @@ const DuplicateBase = ({ base }: { base: IGetBaseVo }) => {
       toast.error(t('space:baseModal.missTargetTip'));
       return;
     }
-    if (isLoading || !previewQuery.canConfirm) return;
+    if (isLoading || !canConfirm) return;
 
     setDuplicateProgress(
       useStreamDuplicate
@@ -178,7 +188,7 @@ const DuplicateBase = ({ base }: { base: IGetBaseVo }) => {
       <DialogHeader>
         <DialogTitle>
           {t('space:baseModal.duplicate', {
-            baseName: getBaseDisplayName(base.name, t),
+            baseName: getBaseDisplayName(base.name, t, base.runtime),
           })}
         </DialogTitle>
       </DialogHeader>
@@ -187,6 +197,8 @@ const DuplicateBase = ({ base }: { base: IGetBaseVo }) => {
           <div className="size-14 min-w-14 text-[3.5rem] leading-none">
             <Emoji emoji={base.icon} size={56} />
           </div>
+        ) : isNextProject ? (
+          <AppWindow className="size-14 min-w-14" />
         ) : (
           <LayoutGrid className="size-14 min-w-14" />
         )}
@@ -234,7 +246,7 @@ const DuplicateBase = ({ base }: { base: IGetBaseVo }) => {
             onChange={(id) => setTargetSpaceId(id)}
           />
         </div>
-        {targetSpaceId && (
+        {targetSpaceId && !isNextProject && (
           <OperationPreviewPanel
             preview={previewQuery.data}
             error={previewQuery.error}
@@ -255,16 +267,20 @@ const DuplicateBase = ({ base }: { base: IGetBaseVo }) => {
           onClick={() => {
             if (successDuplicate && newBaseId) {
               closeModal();
-              router.push({
-                pathname: '/base/[baseId]',
-                query: { baseId: newBaseId },
-              });
+              if (isNextProject) {
+                window.location.assign(teableNextProjectUrl(newBaseId));
+              } else {
+                router.push({
+                  pathname: '/base/[baseId]',
+                  query: { baseId: newBaseId },
+                });
+              }
             } else {
               onSubmit();
             }
           }}
           className="flex items-center gap-2"
-          disabled={isLoading || (!successDuplicate && !previewQuery.canConfirm)}
+          disabled={isLoading || (!successDuplicate && !canConfirm)}
         >
           {successDuplicate
             ? t('space:baseModal.duplicateBaseSucceedAndJump')

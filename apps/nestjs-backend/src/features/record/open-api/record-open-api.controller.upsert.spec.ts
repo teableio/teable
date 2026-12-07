@@ -36,6 +36,7 @@ const buildController = (options?: {
     shareViewScopeService as never,
     {} as never,
     permissionService as never,
+    {} as never,
     {} as never
   );
 

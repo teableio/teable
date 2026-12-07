@@ -1,4 +1,5 @@
 import { IdPrefix } from '@teable/core';
+import { SEARCH_REQUIRES_ACCELERATION } from '@teable/openapi';
 import type ShareDB from 'sharedb';
 
 const cancellationScope = Symbol('shareDbQueryCancellation');
@@ -78,7 +79,7 @@ export function registerQueryCancellation(backend: ShareDB): void {
     const emitter = agent.subscribedQueries[scope.id];
     // A late reply must not unsubscribe a newer use of the same query ID.
     if (emitter && getScope(emitter.options) === scope) {
-      emitter.destroy();
+      if (emitter !== scope.emitter) emitter.destroy();
       delete agent.subscribedQueries[scope.id];
     }
   };
@@ -139,6 +140,31 @@ export function registerQueryCancellation(backend: ShareDB): void {
           emitter.onError = (pollError) => {
             if (scope.controller.signal.aborted && pollError instanceof ShareDbQueryCancelledError)
               return;
+            if ('code' in pollError && pollError.code === SEARCH_REQUIRES_ACCELERATION) {
+              // ShareDB normally logs live poll errors without delivering them. Its query-update
+              // action can carry an error for this query without touching the rest of the session.
+              if (
+                scope.controller.signal.aborted ||
+                scopes.get(agent)?.get(scope.id) !== scope ||
+                (agent as QueryAgent).subscribedQueries[scope.id] !== emitter
+              ) {
+                return;
+              }
+              scope.controller.abort();
+              remove(scope);
+              destroyEmitter(scope);
+              // _finishPoll can rearm an interval after this callback returns.
+              queueMicrotask(() => emitter.destroy());
+              agent.send({
+                a: 'q',
+                id: scope.id,
+                error: {
+                  code: SEARCH_REQUIRES_ACCELERATION,
+                  message: 'Search requires acceleration',
+                },
+              });
+              return;
+            }
             onError(pollError);
           };
         } finally {

@@ -389,7 +389,7 @@ describe('BaseActionTrigger export feedback', () => {
 });
 
 describe('BaseActionTrigger for a teable-next project', () => {
-  it('offers only renaming it, moving it and deleting it: its tables and sharing are in teable-next', async () => {
+  it('offers renaming, duplicating, moving and deleting: its tables and sharing are in teable-next', async () => {
     render(
       <QueryClientProvider client={new QueryClient()}>
         <BaseActionTrigger
@@ -417,8 +417,12 @@ describe('BaseActionTrigger for a teable-next project', () => {
     });
     await screen.findByRole('menuitem', { name: enCommon.actions.rename });
     const items = screen.getAllByRole('menuitem').map((item) => item.textContent);
-    expect(items).toHaveLength(3);
-    expect(items.slice(0, 2)).toEqual([enCommon.actions.rename, enCommon.actions.move]);
+    expect(items).toHaveLength(4);
+    expect(items.slice(0, 3)).toEqual([
+      enCommon.actions.rename,
+      enCommon.actions.duplicate,
+      enCommon.actions.move,
+    ]);
     expect(screen.queryAllByRole('separator')).toHaveLength(1);
   });
 

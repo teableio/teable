@@ -10,18 +10,16 @@ import { RecordOpenApiModule } from '../../record/open-api/record-open-api.modul
 import { RecordModule } from '../../record/record.module';
 import { RecordHistoryColdCoreModule } from '../../record-history-cold/record-history-cold.module';
 import { RecordMutationPolicyModule } from '../../record-mutation-policy/record-mutation-policy.module';
+import { TableIndexModule } from '../../table-index/table-index.module';
+import { TableLifecycleModule } from '../../table-lifecycle/table-lifecycle.module';
 import { V2Module } from '../../v2/v2.module';
 import { ViewOpenApiModule } from '../../view/open-api/view-open-api.module';
 import { ViewModule } from '../../view/view.module';
 import { TableDuplicateService } from '../table-duplicate.service';
-import { TableIndexModule } from '../../table-index/table-index.module';
-import { TableLifecycleModule } from '../../table-lifecycle/table-lifecycle.module';
 import { TableMoveModule } from '../table-move.module';
 import { TableModule } from '../table.module';
-import { TableDuplicatePreviewRegistrar } from './table-duplicate-preview-registrar.service';
 import { TableMutationCacheModule } from './table-mutation-cache.module';
 import { TableOpenApiV2Module } from './table-open-api-v2.module';
-import { TableController } from './table-open-api.controller';
 import { TableOpenApiService } from './table-open-api.service';
 
 @Module({
@@ -46,13 +44,7 @@ import { TableOpenApiService } from './table-open-api.service';
     ViewModule,
     RecordMutationPolicyModule,
   ],
-  controllers: [TableController],
-  providers: [
-    DbProvider,
-    TableOpenApiService,
-    TableDuplicatePreviewRegistrar,
-    TableDuplicateService,
-  ],
+  providers: [DbProvider, TableOpenApiService, TableDuplicateService],
   exports: [TableOpenApiService, TableOpenApiV2Module, TableDuplicateService, TableMoveModule],
 })
 export class TableOpenApiModule {}

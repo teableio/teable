@@ -208,6 +208,8 @@ export class CreateRecordsHandler implements ICommandHandler<
       );
       const tableForCreate = sideEffectResult.table;
       const tableUpdateResult = sideEffectResult.updateResult;
+      // Capture field events before record creation appends events to the same aggregate.
+      const initialSideEffectEvents = tableUpdateResult?.table.pullDomainEvents() ?? [];
       const sideEffectUndoRedoPlan =
         yield* await handler.recordWriteUndoRedoPlanService.captureSelectOptionSideEffects(
           context,
@@ -260,9 +262,6 @@ export class CreateRecordsHandler implements ICommandHandler<
       }
       // 4. Persist all records within a transaction
       const initialCreateEvents = tableForCreate.pullDomainEvents();
-      const initialSideEffectEvents = tableUpdateResult
-        ? tableUpdateResult.table.pullDomainEvents()
-        : [];
       const committed = yield* await handler.domainWriteTransaction.execute(
         context,
         async (transactionContext) => {

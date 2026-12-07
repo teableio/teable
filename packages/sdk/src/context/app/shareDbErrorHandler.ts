@@ -1,4 +1,5 @@
 import { ErrorCodeToStatusMap, HttpError, HttpErrorCode } from '@teable/core';
+import { SEARCH_REQUIRES_ACCELERATION } from '@teable/openapi';
 import type { ILocaleFunction } from './i18n';
 import { errorRequestHandler } from './queryClient';
 import { isTableProvisionPending } from './tableProvisionError';
@@ -52,6 +53,16 @@ export const toShareDbHttpError = (error: unknown): HttpError => {
 };
 
 export const handleShareDbError = (error: unknown, t?: ILocaleFunction) => {
+  // The active ShareDB query reports the actionable, attempt-scoped denial.
+  if (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    error.code === SEARCH_REQUIRES_ACCELERATION
+  ) {
+    return;
+  }
+
   const httpError = toShareDbHttpError(error);
 
   if (httpError.code === HttpErrorCode.UNAUTHORIZED_SHARE) {

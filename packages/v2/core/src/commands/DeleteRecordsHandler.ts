@@ -7,6 +7,7 @@ import {
   prepareBulkRecordExplicitScope,
   prepareBulkRecordSelector,
 } from '../application/services/BulkRecordPreparationService';
+import { RecordBulkDeleteService } from '../application/services/RecordBulkDeleteService';
 import { requireStoredRecordSnapshots } from '../application/services/RecordMutationSnapshotContract';
 import { RecordWritePluginRunner } from '../application/services/RecordWritePluginRunner';
 import { TableQueryService } from '../application/services/TableQueryService';
@@ -68,7 +69,9 @@ export class DeleteRecordsHandler implements ICommandHandler<
     @inject(v2CoreTokens.undoRedoService)
     private readonly undoRedoStackService: UndoRedoStackService,
     @inject(v2CoreTokens.domainWriteTransaction)
-    private readonly domainWriteTransaction: IDomainWriteTransaction
+    private readonly domainWriteTransaction: IDomainWriteTransaction,
+    @inject(v2CoreTokens.recordBulkDeleteService)
+    private readonly recordBulkDeleteService: RecordBulkDeleteService
   ) {}
 
   @TraceSpan()
@@ -156,6 +159,26 @@ export class DeleteRecordsHandler implements ICommandHandler<
         { recordIds: command.recordIds, filter: command.filter },
         pluginRecordSpec
       );
+      if (command.filter) {
+        // A conditional delete matching more rows than one batch commits in batches,
+        // so each batch holds its row locks only for its own short transaction.
+        const service = handler.recordBulkDeleteService;
+        const matchedRecordIds = yield* await service.collectMatchingRecordIds(
+          context,
+          table,
+          scopedDeleteSpec
+        );
+        if (matchedRecordIds.length > service.conditionalBatchSize) {
+          const deleted = yield* await service.deleteMatchingRecordsInBatches(context, {
+            table,
+            recordIds: matchedRecordIds,
+            pluginExecution,
+            recheckSpec: scopedDeleteSpec,
+          });
+          return ok(DeleteRecordsResult.create(deleted.deletedRecordIds, deleted.events));
+        }
+      }
+
       let deleteReportedNotFound = false;
       const operationId = context.requestId ?? generateUuid();
 
@@ -171,7 +194,8 @@ export class DeleteRecordsHandler implements ICommandHandler<
             const deleteResult = await handler.tableRecordRepository.deleteMany(
               transactionContext,
               table,
-              scopedDeleteSpec
+              scopedDeleteSpec,
+              command.filter ? { boundedWrite: true } : undefined
             );
 
             if (deleteResult.isErr()) {

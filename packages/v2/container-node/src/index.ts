@@ -39,6 +39,7 @@ import { registerCommandExplainModule } from '@teable/v2-command-explain';
 import {
   AsyncMemoryEventBus,
   BackgroundTaskTracker,
+  DEFAULT_CONDITIONAL_RECORD_WRITE_BATCH_SIZE,
   DomainWriteTransaction,
   FieldCreated,
   FieldUpdated,
@@ -67,6 +68,7 @@ import {
   TableDataSafetyLimitCommandBusMiddleware,
   v2CoreTokens,
   viewDeletedProjectionCodec,
+  type IConditionalRecordWriteConfig,
   type ICommandBusMiddleware,
   type IComputedOutboxAdmin,
   type IHasher,
@@ -115,6 +117,22 @@ export interface IV2NodePgContainerOptions {
    * `V2_RECORD_QUERY_STATEMENT_BUDGET_MS`; 0 or unset keeps them unbudgeted.
    */
   recordQueryStatementBudgetMs?: number;
+  /**
+   * Rows a conditional (filter) record update or delete writes per transaction.
+   * Falls back to `V2_CONDITIONAL_RECORD_WRITE_BATCH_SIZE`, then 1,000.
+   */
+  conditionalRecordWriteBatchSize?: number;
+  /**
+   * Row-lock wait bound of a batched conditional write's locking statements, in
+   * ms. Falls back to `V2_BOUNDED_RECORD_WRITE_LOCK_TIMEOUT_MS`, then 5,000.
+   */
+  boundedRecordWriteLockTimeoutMs?: number;
+  /**
+   * Run-time bound of a batched conditional write's locking and rewriting
+   * statements, in ms. Falls back to `V2_BOUNDED_RECORD_WRITE_STATEMENT_TIMEOUT_MS`,
+   * then 30,000.
+   */
+  boundedRecordWriteStatementTimeoutMs?: number;
   /** @deprecated Use `tableMaxRowLimit`. */
   maxFreeRowLimit?: number;
   logger?: ILogger;
@@ -360,6 +378,7 @@ export const registerV2NodePgDependencies = async (
         parsePositiveInteger(process.env.V2_RECORD_QUERY_STATEMENT_BUDGET_MS) ??
         0,
     },
+    boundedRecordWrite: resolveBoundedRecordWriteOptions(options),
     runtime: options.runtime ?? computedRuntimeConfigFromEnv(process.env),
   });
 
@@ -541,6 +560,11 @@ export const registerV2NodePgDependencies = async (
     restorePurgeGuard: Boolean(options.undoRedoRestorePurgeGuard),
   });
 
+  c.registerInstance(
+    v2CoreTokens.conditionalRecordWriteConfig,
+    resolveConditionalRecordWriteConfig(options)
+  );
+
   if (options.computedOutboxAdmin) {
     c.registerInstance(v2CoreTokens.computedOutboxAdmin, options.computedOutboxAdmin);
   }
@@ -564,6 +588,28 @@ export const registerV2NodePgDependencies = async (
 
   return c;
 };
+
+/** Rows per conditional write batch: the option, then the environment, then 1,000. */
+const resolveConditionalRecordWriteConfig = (
+  options: IV2NodePgContainerOptions
+): IConditionalRecordWriteConfig => ({
+  batchSize:
+    options.conditionalRecordWriteBatchSize ??
+    parsePositiveInteger(process.env.V2_CONDITIONAL_RECORD_WRITE_BATCH_SIZE) ??
+    DEFAULT_CONDITIONAL_RECORD_WRITE_BATCH_SIZE,
+});
+
+/** Bounded record write limits; a missing value keeps the adapter default. */
+const resolveBoundedRecordWriteOptions = (
+  options: IV2NodePgContainerOptions
+): IV2TableRepositoryPostgresConfig['boundedRecordWrite'] => ({
+  lockTimeoutMs:
+    options.boundedRecordWriteLockTimeoutMs ??
+    parsePositiveInteger(process.env.V2_BOUNDED_RECORD_WRITE_LOCK_TIMEOUT_MS),
+  statementTimeoutMs:
+    options.boundedRecordWriteStatementTimeoutMs ??
+    parsePositiveInteger(process.env.V2_BOUNDED_RECORD_WRITE_STATEMENT_TIMEOUT_MS),
+});
 
 const resolveTableMaxRowLimit = (value?: number): number | undefined => {
   if (typeof value === 'number' && value > 0) return value;

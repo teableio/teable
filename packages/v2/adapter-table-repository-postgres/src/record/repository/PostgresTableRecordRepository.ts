@@ -107,6 +107,13 @@ import {
   createDeferredInsertSeedSpool,
   type IDeferredInsertSeedSpool,
 } from './PostgresTableRecordRepository.seed-spool';
+import {
+  applyRecordWriteBudget,
+  executeMappingWriteTimeouts,
+  resolveBoundedRecordWriteConfig,
+  toRecordWriteTimeoutError,
+  type IBoundedRecordWriteConfig,
+} from './recordWriteBudget';
 
 // System columns (kept for update operations)
 const RECORD_ID_COLUMN = '__id';
@@ -312,7 +319,8 @@ const cleanupRestoredRecordTrash = async (
     .where('resource_type', '=', RECORD_TRASH_RESOURCE_TYPE);
   const candidates = (await indexes.select(['id', 'snapshot']).execute()).flatMap((item) => {
     const id = asString(item.id);
-    return id && parseTrashedRecordIds(item.snapshot).some((recordId) => removedIndexIds.has(recordId))
+    return id &&
+      parseTrashedRecordIds(item.snapshot).some((recordId) => removedIndexIds.has(recordId))
       ? [id]
       : [];
   });
@@ -1180,7 +1188,9 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
     @inject(v2RecordRepositoryPostgresTokens.computedUpdatePauseRegistry)
     private readonly pauseRegistry: IComputedUpdatePauseRegistry = noopComputedUpdatePauseRegistry,
     @inject(v2CoreTokens.sameTxProjectionDispatcher)
-    private readonly sameTxProjectionDispatcher: core.ISameTxProjectionDispatcher = new core.NoopSameTxProjectionDispatcher()
+    private readonly sameTxProjectionDispatcher: core.ISameTxProjectionDispatcher = new core.NoopSameTxProjectionDispatcher(),
+    @inject(v2RecordRepositoryPostgresTokens.boundedRecordWriteConfig)
+    private readonly boundedRecordWriteConfig: IBoundedRecordWriteConfig = resolveBoundedRecordWriteConfig()
   ) {}
 
   private async enqueueAdmittedSeedTask(
@@ -1942,7 +1952,8 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
           }
           await this.touchTableMeta(context, table.id().toString(), actorId);
           if (
-            options?.cleanupTrashRecordIds?.length || options?.discardedTrashIndexRecordIds?.length
+            options?.cleanupTrashRecordIds?.length ||
+            options?.discardedTrashIndexRecordIds?.length
           ) {
             await cleanupRestoredRecordTrash(
               db,
@@ -3391,15 +3402,25 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
             ...actorReturningSelections(table, tableName),
           ];
 
+          // A selector batch matches one keyset page: the rows after the cursor, in
+          // record id order, up to the page size.
+          const afterRecordId = options?.selectorBatch?.afterRecordId;
+          const pageSize = options?.selectorBatch?.limit;
           const matchedQuery = db
             .selectFrom(tableName)
             .select(matchedSelects)
             .where(whereExpression)
+            .$if(afterRecordId !== undefined, (qb) =>
+              qb.where(RECORD_ID_COLUMN, '>', afterRecordId as string)
+            )
             .orderBy(RECORD_ID_COLUMN)
+            .$if(pageSize !== undefined, (qb) => qb.limit(pageSize as number))
             .forNoKeyUpdate();
           let updateQuery = db
             .updateTable(tableName)
-            .from('matched')
+            // `matched` is declared in the raw WITH below, so a schema-scoped handle
+            // (BYODB internal schema) must not qualify it as a physical table.
+            .from(sql.table('matched').as('matched'))
             .set(setClauses)
             .whereRef(RECORD_ID_COLUMN, '=', 'matched.matched_id');
           if (distinctUserFieldWhere) {
@@ -3419,6 +3440,12 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
             ...physicalLinkOwnerColumns.map(({ newAlias }) => sql`NULL`.as(newAlias)),
             ...ACTOR_COLUMNS.map((column) => sql.ref(`matched.${column}`).as(column)),
           ];
+          const restoreWriteBudget = await applyRecordWriteBudget(
+            db,
+            options?.boundedWrite ? this.boundedRecordWriteConfig : undefined
+          );
+          // Every matched row comes back once, as updated or as a no-op, in record id
+          // order (the database's own collation), so the last row is the page cursor.
           const result = await sql<Record<string, unknown>>`
             WITH matched AS MATERIALIZED (${matchedQuery}),
             updated AS (${updateQuery.returning(returningSelects)})
@@ -3426,7 +3453,25 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
             UNION ALL
             SELECT ${sql.join(noopSelects)}, FALSE AS mutation_applied FROM matched
             WHERE NOT EXISTS (SELECT 1 FROM updated WHERE updated.record_id = matched.matched_id)
+            ORDER BY record_id
           `.execute(db);
+          const lastMatchedRecordId = result.rows.at(-1)?.record_id as string | undefined;
+          // A short page is the last one; after a full page, look for one more match.
+          const hasMore =
+            pageSize !== undefined &&
+            lastMatchedRecordId !== undefined &&
+            result.rows.length >= pageSize
+              ? (
+                  await db
+                    .selectFrom(tableName)
+                    .select(sql<number>`1`.as('one'))
+                    .where(whereExpression)
+                    .where(RECORD_ID_COLUMN, '>', lastMatchedRecordId)
+                    .limit(1)
+                    .execute()
+                ).length > 0
+              : false;
+          await restoreWriteBudget();
           const rows = result.rows;
           const recordActorsByRecord = new Map<string, core.RecordActorAttribution>();
 
@@ -3547,8 +3592,17 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
             totalUpdated: updatedRecordIds.length,
             updatedRecordIds,
             updatedRecords,
+            ...(options?.selectorBatch
+              ? {
+                  matchedCount: rows.length,
+                  lastMatchedRecordId,
+                  hasMore,
+                }
+              : {}),
           });
         } catch (error) {
+          const timeoutError = toRecordWriteTimeoutError(error);
+          if (timeoutError) return err(timeoutError);
           return err(
             wrapDatabaseError(error, 'update', {
               tableName,
@@ -3740,7 +3794,9 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
             'record.update.batchColumnCount': columnUpdateData.size,
             'record.update.batchAdditionalStatementCount': additionalStatements.length,
             'record.update.batchJunctionReplacementCount': junctionTableReplacements.length,
-            'record.update.batchLinkedLockCount': coveredRelationCount ? 0 : linkedRecordLocks.length,
+            'record.update.batchLinkedLockCount': coveredRelationCount
+              ? 0
+              : linkedRecordLocks.length,
             'record.update.batchLinkRestoreRelationLockCount': coveredRelationCount,
             'record.update.batchValueFieldCount': impact.valueFieldIds.length,
             'record.update.batchLinkFieldCount': impact.impactHint.linkFieldIds.length,
@@ -4678,7 +4734,8 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
   async deleteMany(
     context: core.IExecutionContext,
     table: core.Table,
-    spec: core.ISpecification<core.TableRecord, core.ITableRecordConditionSpecVisitor>
+    spec: core.ISpecification<core.TableRecord, core.ITableRecordConditionSpecVisitor>,
+    options?: core.DeleteManyOptions
   ): Promise<Result<DeleteManyResult, DomainError>> {
     return safeTry<DeleteManyResult, DomainError>(
       async function* (this: PostgresTableRecordRepository) {
@@ -4708,21 +4765,29 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
           deleteChangedFieldIds,
           'delete'
         );
+        // A bounded delete bounds the selection lock through the DELETE, then restores
+        // the previous limits.
+        const restoreWriteBudget = await applyRecordWriteBudget(
+          db,
+          options?.boundedWrite ? this.boundedRecordWriteConfig : undefined
+        );
         // Capture full originals under the selection lock, before self-link cleanup
         // can null their foreign keys and stored link cells.
-        const recordRows = await db
-          .selectFrom(tableName)
-          .selectAll()
-          .select([
-            sql.ref(RECORD_ID_COLUMN).as('record_id'),
-            ...beforeImageCapturePlan.trackedFields.map(({ dbFieldName, oldValueAlias }) =>
-              sql.ref(dbFieldName).as(oldValueAlias)
-            ),
-          ])
-          .where(whereExpression)
-          .orderBy(RECORD_ID_COLUMN, 'asc')
-          .forUpdate()
-          .execute();
+        const recordRows = yield* await executeMappingWriteTimeouts(() =>
+          db
+            .selectFrom(tableName)
+            .selectAll()
+            .select([
+              sql.ref(RECORD_ID_COLUMN).as('record_id'),
+              ...beforeImageCapturePlan.trackedFields.map(({ dbFieldName, oldValueAlias }) =>
+                sql.ref(dbFieldName).as(oldValueAlias)
+              ),
+            ])
+            .where(whereExpression)
+            .orderBy(RECORD_ID_COLUMN, 'asc')
+            .forUpdate()
+            .execute()
+        );
 
         const recordIds: core.RecordId[] = [];
         const recordIdStrings: string[] = [];
@@ -4759,6 +4824,8 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
         }
 
         if (recordIds.length === 0) {
+          // Callers may treat not-found as unchanged and keep the transaction.
+          await restoreWriteBudget();
           return err(
             core.domainError.notFound({
               code: 'record.not_found',
@@ -4901,6 +4968,7 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
             return ok(rows);
           });
           if (deletedRowsResult.isErr()) return err(deletedRowsResult.error);
+          await restoreWriteBudget();
           const deletedRows = deletedRowsResult.value;
           const deletedSnapshots: core.RecordStoredSnapshot[] = [];
           const deletedRecordIdSet = new Set<string>();
@@ -4955,6 +5023,8 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
           await this.touchTableMeta(context, table.id().toString(), actorId);
           return ok({ deletedCount: deletedRows.length, deletedRecords: deletedSnapshots });
         } catch (error) {
+          const timeoutError = toRecordWriteTimeoutError(error);
+          if (timeoutError) return err(timeoutError);
           if (isForeignKeyViolation(error)) {
             const located = await loadIncomingLinkDeleteError(metaDb, error);
             if (located) return err(located);
@@ -6285,6 +6355,8 @@ const executeOutgoingLinkDeleteOp = async (
       });
       return ok(undefined);
     }
+    const timeoutError = toRecordWriteTimeoutError(error);
+    if (timeoutError) return err(timeoutError);
     return err(
       domainError.infrastructure({
         message: `Failed to clean outgoing link records: ${describeError(error)}`,
@@ -6409,22 +6481,32 @@ const lockLinkRestoreRelations = async (
     const relations = new Set([source]);
     const targets = new Set<string>();
     for (const field of table.getFields()) {
-      if (!touchedFieldIds.has(field.id().toString()) || !field.type().equals(core.FieldType.link())) continue;
+      if (
+        !touchedFieldIds.has(field.id().toString()) ||
+        !field.type().equals(core.FieldType.link())
+      )
+        continue;
       const link = field as core.LinkField;
       targets.add(link.foreignTableId().toString());
       relations.add(yield* link.fkHostTableName().value());
     }
     if (!targets.size) return ok(0);
     try {
-      const rows = await metaDb.selectFrom('table_meta').select('db_table_name')
-        .where('id', 'in', [...targets]).where('deleted_time', 'is', null).execute();
+      const rows = await metaDb
+        .selectFrom('table_meta')
+        .select('db_table_name')
+        .where('id', 'in', [...targets])
+        .where('deleted_time', 'is', null)
+        .execute();
       if (rows.length !== targets.size) {
         return err(domainError.infrastructure({ message: 'Cannot lock all link restore targets' }));
       }
       for (const row of rows) relations.add(String(row.db_table_name));
       // Take the same order in concurrent restores, before reading or modifying any edges.
       const names = [...relations].sort().map((name) => sql.table(name));
-      const { rows: [prior] } = await sql<{ timeout: string; ms: number }>`
+      const {
+        rows: [prior],
+      } = await sql<{ timeout: string; ms: number }>`
         SELECT current_setting('lock_timeout') AS timeout, setting::int AS ms
         FROM pg_settings WHERE name = 'lock_timeout'`.execute(db);
       if (prior.ms === 0 || prior.ms > 5000) await sql`SET LOCAL lock_timeout = '5s'`.execute(db);
@@ -6434,7 +6516,11 @@ const lockLinkRestoreRelations = async (
       }
       return ok(names.length);
     } catch (error) {
-      return err(domainError.infrastructure({ message: `Failed to lock link restore relations: ${describeError(error)}` }));
+      return err(
+        domainError.infrastructure({
+          message: `Failed to lock link restore relations: ${describeError(error)}`,
+        })
+      );
     }
   });
 
@@ -8302,6 +8388,8 @@ const executeIncomingLinkCleanup = async (
 
     return ok(undefined);
   } catch (error) {
+    const timeoutError = toRecordWriteTimeoutError(error);
+    if (timeoutError) return err(timeoutError);
     return err(
       domainError.infrastructure({
         message: `Failed to execute incoming link cleanup: ${describeError(error)}`,

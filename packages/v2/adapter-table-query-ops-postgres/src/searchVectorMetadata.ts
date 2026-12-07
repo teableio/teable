@@ -1,8 +1,8 @@
 import {
   buildIndexedSearchExpression,
   decodeTableSearchIndex,
+  renderGeneratedSearchTextProjectionSql,
 } from '@teable/v2-adapter-db-postgres-shared';
-import { inspectResidualSearchIndex } from './searchResidual';
 import {
   TableByIdSpec,
   TableId,
@@ -12,12 +12,12 @@ import {
   type IExecutionContext,
   type IRecordSearchAccessPath,
   type ITableRepository,
+  type ITableSearchField,
   type ITableSearchIndex,
 } from '@teable/v2-core';
 import {
   buildTableSearchAccessPathDefinition,
   resolveTableSearchAccessPath,
-  type TableSearchAccessPathDefinition,
 } from '@teable/v2-table-query-ops';
 import type { Kysely } from 'kysely';
 import { sql } from 'kysely';
@@ -28,7 +28,7 @@ import {
   quoteIdentifier,
   toInfrastructureError,
 } from './helpers';
-import { renderGeneratedSearchTextProjectionSql } from '@teable/v2-adapter-db-postgres-shared';
+import { inspectResidualSearchIndex } from './searchResidual';
 import { buildSearchDocumentDefinitionMarker, buildSearchDocumentExpression } from './searchVector';
 import type { UnknownPostgresDatabase } from './types';
 
@@ -279,7 +279,8 @@ export class PostgresTableSearchAccessPathMetadataPublisher {
             )
         );
         const indexed = matching.length
-          ? await this.resolveIndexedAccessPath(
+          ? await PostgresTableSearchAccessPathMetadataPublisher.resolveIndexedAccessPath(
+              this.dataDb,
               physical,
               document.indexName,
               { generatedColumnName: document.generatedColumnName, provider: document.provider },
@@ -318,12 +319,49 @@ export class PostgresTableSearchAccessPathMetadataPublisher {
     return ok(fallback);
   }
 
-  private async resolveIndexedAccessPath(
+  /** Verify the physical branches used by the published snapshot without changing metadata. */
+  static async isPublishedSnapshotServing(
+    dataDb: Kysely<UnknownPostgresDatabase>,
+    physical: { schema: string; tableName: string },
+    snapshot: ITableSearchIndex
+  ): Promise<boolean> {
+    const { document, residual } = snapshot;
+    if (!document?.ready && !residual?.ready) return false;
+
+    if (document?.ready) {
+      const indexed = await this.resolveIndexedAccessPath(
+        dataDb,
+        physical,
+        document.indexName,
+        document,
+        document.fields
+      );
+      if (indexed?.length !== document.fields.length) return false;
+    }
+    if (residual?.ready) {
+      if (residual.expression !== buildIndexedSearchExpression(residual.fields)) return false;
+      const inventory = await inspectResidualSearchIndex(
+        dataDb,
+        physical,
+        residual.indexName,
+        residual.fields,
+        {
+          provider: residual.provider,
+          operatorClass: residual.provider === 'pg_bigm' ? 'gin_bigm_ops' : 'gin_trgm_ops',
+        }
+      );
+      if (!inventory.ready) return false;
+    }
+    return true;
+  }
+
+  private static async resolveIndexedAccessPath(
+    dataDb: Kysely<UnknownPostgresDatabase>,
     physical: { schema: string; tableName: string },
     indexName: string,
     configured: { readonly generatedColumnName: string; readonly provider: 'pg_trgm' | 'pg_bigm' },
-    compatible: TableSearchAccessPathDefinition['fields']
-  ): Promise<TableSearchAccessPathDefinition['fields'] | undefined> {
+    compatible: readonly ITableSearchField[]
+  ): Promise<readonly ITableSearchField[] | undefined> {
     const inventory = await sql<{
       generation_expression: string;
       definition_marker: string | null;
@@ -359,7 +397,7 @@ export class PostgresTableSearchAccessPathMetadataPublisher {
         AND operator_class.opcname = ${configured.provider === 'pg_bigm' ? 'gin_bigm_ops' : 'gin_trgm_ops'}
         AND extension.extname = ${configured.provider}
       LIMIT 1
-    `.execute(this.dataDb);
+    `.execute(dataDb);
     const catalog = inventory.rows[0];
     if (!catalog) return undefined;
     // Existing documents may have only a self-dependency in pg_depend.
@@ -376,7 +414,7 @@ export class PostgresTableSearchAccessPathMetadataPublisher {
     if (catalog.definition_marker !== marker) {
       // On schema drift, ask Postgres to render the current per-field
       // projections, then retain only expressions the stored document still
-      // contains. This management-only EXPLAIN never executes user rows.
+      // contains. This EXPLAIN plans the projections without reading user rows.
       const projections = indexedFields.map(
         (field) =>
           `coalesce(${renderGeneratedSearchTextProjectionSql(quoteIdentifier(field.fieldDbName), field.textProjection)}, '')`
@@ -388,7 +426,7 @@ export class PostgresTableSearchAccessPathMetadataPublisher {
         SELECT ${sql.raw(projections.join(', '))}
         FROM ${sql.raw(makePhysicalTableSql(physical.schema, physical.tableName))}
         LIMIT 0
-      `.execute(this.dataDb);
+      `.execute(dataDb);
       const plan = explained.rows[0]?.['QUERY PLAN']?.[0]?.Plan;
       const expressions = plan?.Plans?.[0]?.Output ?? plan?.Output ?? [];
       indexedFields = indexedFields.filter((_, index) => {

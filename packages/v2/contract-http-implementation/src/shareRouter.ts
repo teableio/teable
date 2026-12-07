@@ -43,8 +43,34 @@ export const createV2ShareRouter = (host?: IShareHostBindings) => {
           data: domainCode ? { domainCode } : undefined,
         });
       }
-      if (status === 403)
+      if (status === 403) {
+        if (
+          error &&
+          typeof error === 'object' &&
+          'code' in error &&
+          error.code === 'restricted_resource' &&
+          'data' in error
+        ) {
+          const details = error.data;
+          if (
+            details &&
+            typeof details === 'object' &&
+            'feature' in details &&
+            details.feature === 'searchAcceleration' &&
+            'reason' in details &&
+            details.reason === 'search_requires_acceleration'
+          ) {
+            throw new ORPCError('FORBIDDEN', {
+              message: 'Search requires acceleration',
+              data: {
+                domainCode: 'restricted_resource',
+                details: { feature: 'searchAcceleration', reason: 'search_requires_acceleration' },
+              },
+            });
+          }
+        }
         throw new ORPCError('FORBIDDEN', { message: 'Share operation is not allowed' });
+      }
       if (status === 404)
         throw new ORPCError('NOT_FOUND', { message: 'Shared resource not found' });
       if (status === 409)

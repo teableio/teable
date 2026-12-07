@@ -416,7 +416,9 @@ export class DuplicateBaseHandler implements ICommandHandler<
         (ref) => !isInternalReference(ref, command.baseId, internalTableIds)
       );
       const externalTables = yield* await handler.foreignTableLoaderService.load(context, {
-        baseId: command.baseId,
+        // Cross-base references are allowed for external tables (e.g. cross-base
+        // lookup/rollup fields whose reference carries foreignTableId without baseId).
+        // Do not constrain by the newly created destination baseId here.
         references: externalReferences,
       });
 

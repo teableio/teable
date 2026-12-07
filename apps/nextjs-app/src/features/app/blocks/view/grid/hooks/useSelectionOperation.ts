@@ -200,7 +200,8 @@ export const useSelectionOperation = (props?: {
   const { shareId: shareViewId } = useContext(ShareViewContext);
   const fields = useFields();
   const view = useView();
-  const { searchQuery: search } = useSearch();
+  const { searchQuery, admission } = useSearch();
+  const search = admission?.required ? undefined : searchQuery;
   const { personalViewCommonQuery } = usePersonalView();
   const rowCount = useRowCount();
 

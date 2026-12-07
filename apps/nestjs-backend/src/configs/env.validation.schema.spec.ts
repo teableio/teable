@@ -99,6 +99,7 @@ describe('envValidationSchema', () => {
     'V2_TABLE_QUERY_OPS_ALLOWED_TASK_KINDS',
     'V2_TABLE_QUERY_OPS_WORKER_ID',
     'V2_TABLE_QUERY_OPS_ANALYZER_BATCH_SIZE',
+    'BACKEND_SEARCH_ACCELERATION_ADMISSION_ENABLED',
   ])('treats an empty %s as unset instead of failing startup', (key) => {
     const { error, value } = envValidationSchema.validate(
       createEnv({
@@ -109,6 +110,24 @@ describe('envValidationSchema', () => {
     expect(error).toBeUndefined();
     expect(value[key]).toBeUndefined();
   });
+
+  it.each(['true', 'false', 'TRUE', '1'])(
+    'validates the exact search admission flag: %s',
+    (flag) => {
+      const { error, value } = envValidationSchema.validate(
+        createEnv({
+          PRISMA_DATABASE_URL: 'postgresql://teable:teable@127.0.0.1:5432/teable',
+          BACKEND_SEARCH_ACCELERATION_ADMISSION_ENABLED: flag,
+        })
+      );
+      if (flag === 'true' || flag === 'false') {
+        expect(error).toBeUndefined();
+        expect(value.BACKEND_SEARCH_ACCELERATION_ADMISSION_ENABLED).toBe(flag);
+      } else {
+        expect(error).toBeDefined();
+      }
+    }
+  );
 
   it('keeps an unset table query ops switch unset', () => {
     const { error, value } = envValidationSchema.validate(

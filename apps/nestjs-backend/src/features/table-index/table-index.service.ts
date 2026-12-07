@@ -90,7 +90,8 @@ export class TableIndexService {
 
   async getSearchVectorStatus(
     tableId: string,
-    projection?: 'published'
+    projection?: 'published',
+    validation?: 'physical'
   ): Promise<ITableSearchVectorStatusVo> {
     const disabled: ITableSearchVectorStatusVo = {
       tableId,
@@ -110,7 +111,10 @@ export class TableIndexService {
     const reader = container.resolve<TableSearchVectorStatusReader>(
       v2TableOpsTokens.searchVectorStatusReader
     );
-    const result = await reader.read(context, tableId);
+    const result =
+      validation === 'physical'
+        ? await reader.read(context, tableId, { verifyPhysical: true })
+        : await reader.read(context, tableId);
     if (result.isErr()) {
       this.logger.error(result.error.message, result.error);
       throw new CustomHttpException(

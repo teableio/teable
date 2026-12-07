@@ -1,6 +1,56 @@
+import { EventEmitter } from 'node:events';
+import {
+  ALWAYS_USE_V2_KEY,
+  USE_V2_FEATURE_KEY,
+} from '../canary/decorators/use-v2-feature.decorator';
 import { BaseController } from './base.controller';
 
 describe('BaseController', () => {
+  it('routes duplicateBase and duplicateBaseStream unconditionally through v2', async () => {
+    for (const method of ['duplicateBase', 'duplicateBaseStream'] as const) {
+      const descriptor = Object.getOwnPropertyDescriptor(BaseController.prototype, method);
+      expect(Reflect.getMetadata(USE_V2_FEATURE_KEY, descriptor?.value)).toBe('duplicateBase');
+      expect(Reflect.getMetadata(ALWAYS_USE_V2_KEY, descriptor?.value)).toBe(true);
+    }
+
+    const duplicated = { id: 'bseCopy', name: 'Copy', spaceId: 'spc1' };
+    const baseService = {
+      duplicateBaseV2: vi.fn().mockResolvedValue(duplicated),
+      duplicateBaseV2WithProgress: vi.fn().mockResolvedValue({ base: duplicated }),
+    };
+    const cls = { get: vi.fn().mockReturnValue(false) };
+    const controller = new BaseController(
+      baseService as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      cls as never,
+      {} as never
+    );
+    const ro = { fromBaseId: 'bseSrc', spaceId: 'spc1', withRecords: true };
+
+    await expect(controller.duplicateBase(ro)).resolves.toEqual(duplicated);
+    expect(baseService.duplicateBaseV2).toHaveBeenCalledWith(ro);
+
+    const res = Object.assign(new EventEmitter(), {
+      setHeader: vi.fn(),
+      flushHeaders: vi.fn(),
+      write: vi.fn(),
+      end: vi.fn(),
+      writableEnded: false,
+      destroyed: false,
+    });
+    await controller.duplicateBaseStream(ro, res as never);
+    expect(baseService.duplicateBaseV2WithProgress).toHaveBeenCalledWith(ro, expect.any(Function));
+    expect(res.write).toHaveBeenCalledWith(
+      `data: ${JSON.stringify({ type: 'done', data: duplicated })}\n\n`
+    );
+    expect(res.end).toHaveBeenCalledOnce();
+  });
+
   it('requires full project scope before starting an export', async () => {
     const baseService = { getBaseById: vi.fn() };
     const cls = { get: vi.fn().mockReturnValue({ baseId: 'bseFixture', nodeId: 'bnoFixture' }) };

@@ -434,6 +434,193 @@ describe('PostgresTableRecordRepository.updateMany (pglite)', () => {
     ]);
   });
 
+  it('updates selector-matched rows through a schema-scoped handle', async () => {
+    // BYODB data databases hand the repository `db.withSchema(internalSchema)`.
+    const internalSchema = 'teable_internal_scope';
+    const { table, schemaName, tableName, amountFieldId, statusFieldId } =
+      await createTableWithStorage(db, 'update-many-scoped');
+    createdSchemas.push(schemaName, internalSchema);
+    await sql`CREATE SCHEMA ${sql.id(internalSchema)}`.execute(db);
+
+    const fullTableName = `${schemaName}.${tableName}`;
+    const recordA = createId('rec', 'scoped-a');
+    const recordB = createId('rec', 'scoped-b');
+    await sql`
+      INSERT INTO ${sql.table(fullTableName)} (
+        __id, __created_time, __created_by, __last_modified_time, __last_modified_by,
+        __version, col_title, col_amount, col_status
+      )
+      VALUES
+        (${recordA}, NOW(), 'seed', NOW(), 'seed', 1, 'Low', 2, 'Open'),
+        (${recordB}, NOW(), 'seed', NOW(), 'seed', 1, 'High', 10, 'Open')
+    `.execute(db);
+
+    const filterSpec = buildRecordConditionSpec(table, {
+      fieldId: amountFieldId,
+      operator: 'isGreater',
+      value: 5,
+    })._unsafeUnwrap();
+    const mutateSpec = table
+      .updateRecord(RecordId.create(recordA)._unsafeUnwrap(), new Map([[statusFieldId, 'Done']]))
+      ._unsafeUnwrap().mutateSpec;
+
+    const scopedDb = db.withSchema(internalSchema) as unknown as Kysely<DynamicDB>;
+    const repository = createRepository(scopedDb, table);
+    const result = await repository.updateMany(
+      { actorId: ActorId.create('tester')._unsafeUnwrap() },
+      table,
+      filterSpec,
+      mutateSpec
+    );
+
+    expect(result.isErr() ? result.error.message : undefined).toBeUndefined();
+    expect(result._unsafeUnwrap().updatedRecordIds.map((id) => id.toString())).toEqual([recordB]);
+    const rows = await sql<{ __id: string; col_status: string | null }>`
+      SELECT __id, col_status FROM ${sql.table(fullTableName)} ORDER BY __id
+    `.execute(db);
+    expect(rows.rows).toEqual([
+      { __id: recordA, col_status: 'Open' },
+      { __id: recordB, col_status: 'Done' },
+    ]);
+  });
+
+  it('pages a selector update by record id and counts unchanged matches', async () => {
+    const { table, schemaName, tableName, statusFieldId } = await createTableWithStorage(
+      db,
+      'update-many-pages'
+    );
+    createdSchemas.push(schemaName);
+    const fullTableName = `${schemaName}.${tableName}`;
+    const ids = ['p1', 'p2', 'p3', 'p4', 'p5'].map((seed) => createId('rec', seed));
+    // p2 already holds the target value: it is matched and locked but not updated.
+    for (const [index, id] of ids.entries()) {
+      await sql`
+        INSERT INTO ${sql.table(fullTableName)} (
+          __id, __created_time, __created_by, __last_modified_time, __last_modified_by,
+          __version, col_title, col_amount, col_status
+        )
+        VALUES (${id}, NOW(), 'seed', NOW(), 'seed', 1, 'Row', 1, ${index === 1 ? 'Done' : 'Open'})
+      `.execute(db);
+    }
+    const filterSpec = buildRecordConditionSpec(table, {
+      fieldId: table.getFields()[1]!.id().toString(),
+      operator: 'is',
+      value: 1,
+    })._unsafeUnwrap();
+    const mutateSpec = table
+      .updateRecord(RecordId.create(ids[0]!)._unsafeUnwrap(), new Map([[statusFieldId, 'Done']]))
+      ._unsafeUnwrap().mutateSpec;
+    const repository = createRepository(db as unknown as Kysely<DynamicDB>, table);
+    const updatePage = async (afterRecordId?: string) =>
+      (
+        await repository.updateMany(
+          { actorId: ActorId.create('tester')._unsafeUnwrap() },
+          table,
+          filterSpec,
+          mutateSpec,
+          { selectorBatch: { afterRecordId, limit: 2 }, skipComputedUpdates: true }
+        )
+      )._unsafeUnwrap();
+
+    const first = await updatePage();
+    expect(first.matchedCount).toBe(2);
+    expect(first.lastMatchedRecordId).toBe(ids[1]);
+    expect(first.updatedRecordIds.map((id) => id.toString())).toEqual([ids[0]]);
+    expect(first.hasMore).toBe(true);
+
+    const second = await updatePage(first.lastMatchedRecordId);
+    expect(second.matchedCount).toBe(2);
+    expect(second.lastMatchedRecordId).toBe(ids[3]);
+    expect(second.hasMore).toBe(true);
+
+    const third = await updatePage(second.lastMatchedRecordId);
+    expect(third.matchedCount).toBe(1);
+    expect(third.lastMatchedRecordId).toBe(ids[4]);
+    expect(third.hasMore).toBe(false);
+
+    const done = await updatePage(third.lastMatchedRecordId);
+    expect(done.matchedCount).toBe(0);
+    expect(done.lastMatchedRecordId).toBeUndefined();
+    expect(done.hasMore).toBe(false);
+
+    // A full page with nothing after it is the last page too.
+    const fullLast = await updatePage(ids[2]);
+    expect(fullLast.matchedCount).toBe(2);
+    expect(fullLast.hasMore).toBe(false);
+
+    const rows = await sql<{ col_status: string }>`
+      SELECT col_status FROM ${sql.table(fullTableName)} ORDER BY __id
+    `.execute(db);
+    expect(rows.rows.map((row) => row.col_status)).toEqual([
+      'Done',
+      'Done',
+      'Done',
+      'Done',
+      'Done',
+    ]);
+  });
+
+  it('restores the transaction lock and statement settings after a bounded update', async () => {
+    const { table, schemaName, tableName, amountFieldId, statusFieldId } =
+      await createTableWithStorage(db, 'update-many-budget');
+    createdSchemas.push(schemaName);
+    const recordId = createId('rec', 'budget-a');
+    await sql`
+      INSERT INTO ${sql.table(`${schemaName}.${tableName}`)} (
+        __id, __created_time, __created_by, __last_modified_time, __last_modified_by,
+        __version, col_title, col_amount, col_status
+      )
+      VALUES (${recordId}, NOW(), 'seed', NOW(), 'seed', 1, 'Row', 10, 'Open')
+    `.execute(db);
+    const filterSpec = buildRecordConditionSpec(table, {
+      fieldId: amountFieldId,
+      operator: 'isGreater',
+      value: 5,
+    })._unsafeUnwrap();
+    const mutateSpec = table
+      .updateRecord(RecordId.create(recordId)._unsafeUnwrap(), new Map([[statusFieldId, 'Done']]))
+      ._unsafeUnwrap().mutateSpec;
+    const repository = createRepository(db as unknown as Kysely<DynamicDB>, table);
+    const readSettings = async (executor: Kysely<V1TeableDatabase>) =>
+      (
+        await sql<{ lock_timeout: string; statement_timeout: string }>`
+          SELECT current_setting('lock_timeout') AS lock_timeout,
+                 current_setting('statement_timeout') AS statement_timeout
+        `.execute(executor)
+      ).rows[0];
+
+    const outcome = await db.transaction().execute(async (trx) => {
+      // A stricter statement bound already in effect must survive the budget.
+      await sql`SELECT set_config('statement_timeout', '2s', true)`.execute(trx);
+      const before = await readSettings(trx);
+      const budgetQueryStart = queries.length;
+      const result = await repository.updateMany(
+        {
+          actorId: ActorId.create('tester')._unsafeUnwrap(),
+          transaction: new PostgresUnitOfWorkTransaction(trx, 'data'),
+        },
+        table,
+        filterSpec,
+        mutateSpec,
+        {
+          boundedWrite: true,
+          skipComputedUpdates: true,
+        }
+      );
+      return {
+        result,
+        before,
+        after: await readSettings(trx),
+        budgetQueries: queries.slice(budgetQueryStart),
+      };
+    });
+
+    expect(outcome.result._unsafeUnwrap().totalUpdated).toBe(1);
+    expect(outcome.after).toEqual(outcome.before);
+    expect(outcome.before).toEqual({ lock_timeout: '0', statement_timeout: '2s' });
+    expect(outcome.budgetQueries.some((query) => query.includes('set_config'))).toBe(true);
+  });
+
   it('updates explicit recordIds without touching other rows', async () => {
     const { table, schemaName, tableName, statusFieldId } = await createTableWithStorage(
       db,

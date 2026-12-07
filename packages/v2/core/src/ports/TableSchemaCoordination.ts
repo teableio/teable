@@ -67,6 +67,25 @@ export interface ITableSchemaCoordination {
     tableIds: ReadonlyArray<string>,
     mode: TableSchemaCoordinationMode
   ): Promise<Result<ITableSchemaCoordinationLease, DomainError>>;
+  /**
+   * Waits until the schema changes that hold or are waiting for a lease on these
+   * tables have finished, then returns without holding a lease. A record write
+   * that commits in several transactions calls it between them, so a schema
+   * change queued during the write runs before the next transaction instead of
+   * timing out behind the whole write. Returns at once when nothing is pending,
+   * or when the caller already holds a lease on these tables (a schema change
+   * cannot pass it). How long to wait is the adapter's policy. An adapter
+   * without it has no waiting schema changes to let through.
+   *
+   * Resolves to `true` when it waited for a schema change: metadata the caller
+   * read before the call may be stale and must be reloaded.
+   */
+  yieldToPendingSchemaChanges?(
+    context: IExecutionContext,
+    tableIds: ReadonlyArray<string>,
+    /** Cancels the wait. */
+    signal?: AbortSignal
+  ): Promise<Result<boolean, DomainError>>;
 }
 
 export const createTableSchemaCoordinationLease = (
@@ -205,6 +224,11 @@ export class NoopTableSchemaCoordination extends TableSchemaCoordination {
     mode: TableSchemaCoordinationMode
   ): Promise<Result<ITableSchemaCoordinationLease, DomainError>> {
     return this.acquire(context, tableIds, mode, context.abortSignal);
+  }
+
+  /** No lease ever waits here, so no schema change is pending. */
+  async yieldToPendingSchemaChanges(): Promise<Result<boolean, DomainError>> {
+    return ok(false);
   }
 
   protected async acquireLocks(

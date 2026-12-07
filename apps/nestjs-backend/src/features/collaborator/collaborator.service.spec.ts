@@ -2,6 +2,7 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import type { TestingModule } from '@nestjs/testing';
 import { Test } from '@nestjs/testing';
 import { APP_ROBOT_ID, Role, getPermissions } from '@teable/core';
+import type { IRole } from '@teable/core';
 import { PrismaService } from '@teable/db-main-prisma';
 import { CollaboratorType, PrincipalType } from '@teable/openapi';
 import { ClsService } from 'nestjs-cls';
@@ -295,6 +296,64 @@ describe('CollaboratorService', () => {
           params: { spaceId: mockSpace.id, ...invitee, oldRole: Role.Editor },
         }),
       ]);
+    });
+  });
+
+  describe('changing the role of another collaborator', () => {
+    const peer = { principalId: 'usr2', principalType: PrincipalType.User };
+    const runAs = <T>(role: IRole, fn: () => Promise<T>) =>
+      clsService.runWith(
+        {
+          user: mockUser,
+          tx: {},
+          permissions: getPermissions(role),
+          origin: { ip: '127.0.0.1', byApi: false, userAgent: 'test', referer: 'test' },
+        },
+        fn
+      );
+    const update = (callerRole: IRole, targetRole: IRole, role: IRole) => {
+      prismaService.collaborator.findMany.mockResolvedValue([
+        { principalId: mockUser.id, roleName: callerRole },
+        { principalId: peer.principalId, roleName: targetRole },
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      ] as any);
+      return runAs(callerRole, () =>
+        collaboratorService.updateCollaborator({
+          ...peer,
+          role,
+          resourceId: mockSpace.id,
+          resourceType: CollaboratorType.Space,
+        })
+      );
+    };
+
+    beforeEach(() => {
+      vi.spyOn(eventEmitter, 'emitAsync').mockResolvedValue([]);
+      prismaService.$queryRawUnsafe.mockResolvedValue([
+        { principal_id: mockUser.id },
+        { principal_id: 'usr3' },
+      ]);
+      prismaService.collaborator.updateMany.mockReset();
+      prismaService.collaborator.updateMany.mockResolvedValue({ count: 1 });
+    });
+
+    it.each([Role.Creator, Role.Editor, Role.Commenter])(
+      'is refused between two of role %s',
+      async (role) => {
+        await expect(update(role, role, Role.Viewer)).rejects.toMatchObject({ status: 403 });
+        expect(prismaService.collaborator.updateMany).not.toHaveBeenCalled();
+      }
+    );
+
+    it('is left to an owner, even over another owner, and to a higher role', async () => {
+      await update(Role.Owner, Role.Owner, Role.Editor);
+      await update(Role.Creator, Role.Editor, Role.Viewer);
+      expect(prismaService.collaborator.updateMany).toHaveBeenCalledTimes(2);
+    });
+
+    it('lets a collaborator set the role a peer already has, which changes nothing', async () => {
+      await update(Role.Editor, Role.Editor, Role.Editor);
+      expect(prismaService.collaborator.updateMany).toHaveBeenCalledTimes(1);
     });
   });
 

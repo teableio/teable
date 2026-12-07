@@ -1,10 +1,11 @@
 import type { IFilter, ISort } from '@teable/core';
 import { extractFieldIdsFromFilter, SortFunc } from '@teable/core';
 import type { ShareViewGetVo } from '@teable/openapi';
-import { renderHook } from '@testing-library/react';
+import { act, renderHook } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { SearchProvider } from '../context/query';
 import { ShareViewContext } from '../context/table/ShareViewContext';
 import { useInstances } from '../context/use-instances';
 import { useFields } from './use-fields';
@@ -33,14 +34,12 @@ vi.mock('./use-fields', () => ({
       : mockFields.filter((field) => field.canReadFieldRecord !== false)
   ),
 }));
-vi.mock('./use-search', () => ({ useSearch: vi.fn(() => ({ filteringSearchQuery: undefined })) }));
 vi.mock('./use-table-id', () => ({ useTableId: vi.fn(() => 'tblTest') }));
 vi.mock('./use-view-id', () => ({ useViewId: vi.fn(() => 'viwShare') }));
 vi.mock('./use-view', () => ({ useView: vi.fn() }));
 
 const mockedUseView = vi.mocked(useView);
 const mockedUseInstances = vi.mocked(useInstances);
-const mockedUseSearch = vi.mocked(useSearch);
 
 const storedFilter: IFilter = {
   conjunction: 'and',
@@ -94,17 +93,46 @@ describe('useRecords subscription query', () => {
     expect(extractFieldIdsFromFilter(query.filter, true)).toContain('fldStored');
   });
 
-  it('keeps the inlined view filter when hide-not-match search is active', () => {
-    mockedUseSearch.mockReturnValue({
-      filteringSearchQuery: ['Cup', 'fldType', true],
-    } as ReturnType<typeof useSearch>);
-    mockView({ id: 'viwShare', filter: storedFilter });
+  it.each([false, true])('restores the ordinary subscription after denial (share=%s)', (shared) => {
+    mockView({ id: 'viwShare', filter: shared ? visitorFilter : storedFilter });
+    const viewScope = shared
+      ? shareWrapper({ id: 'viwShare', filter: storedFilter, sort: storedSort })
+      : React.Fragment;
+    const { result } = renderHook(
+      () => {
+        useRecords();
+        return useSearch();
+      },
+      {
+        wrapper: ({ children }) =>
+          React.createElement(viewScope, null, <SearchProvider>{children}</SearchProvider>),
+      }
+    );
 
-    renderHook(() => useRecords());
+    const normal = getSubscribedQuery();
+    act(() => {
+      result.current.setFieldId('fldStored');
+      result.current.setHideNotMatchRow(true);
+      result.current.setValue('Cup');
+    });
+    const filtered = { ...normal, search: ['Cup', 'fldStored', true] };
+    expect(getSubscribedQuery()).toEqual(filtered);
 
-    const query = getSubscribedQuery();
-    expect(query.search).toEqual(['Cup', 'fldType', true]);
-    expect(extractFieldIdsFromFilter(query.filter, true)).toContain('fldStored');
+    const rejectedAttempt = mockedUseInstances.mock.calls.at(-1)?.[0];
+    expect(rejectedAttempt?.onSearchDenial).toBeTypeOf('function');
+    act(() => rejectedAttempt?.onSearchDenial?.());
+    expect(getSubscribedQuery()).toEqual(normal);
+    expect(result.current.admission?.required).toBe(true);
+    expect(result.current.searchQuery).toEqual(filtered.search);
+
+    act(() => result.current.admission?.retry());
+    expect(getSubscribedQuery()).toEqual(filtered);
+    expect(mockedUseInstances.mock.calls.at(-1)?.[0].searchAttemptKey).not.toBe(
+      rejectedAttempt?.searchAttemptKey
+    );
+    act(() => rejectedAttempt?.onSearchDenial?.());
+    expect(getSubscribedQuery()).toEqual(filtered);
+    expect(result.current.admission?.required).toBe(false);
   });
 
   it('inlines the stored share view filter/sort the proxy nulls out, merged with the visitor filter', () => {
