@@ -27,6 +27,8 @@ import { TrashService } from '../src/features/trash/trash.service';
 import { DataDbClientManager } from '../src/global/data-db-client-manager.service';
 import { createNewUserAxios } from './utils/axios-instance/new-user';
 import { createAwaitWithEvent } from './utils/event-promise';
+import { verifyFieldlessRestore } from './utils/fieldless-restore';
+import { verifyFieldlessPurge, verifyTrashedBaseReference } from './utils/fieldless-table-trash';
 import {
   initApp,
   createSpace,
@@ -464,6 +466,19 @@ describe('Trash (e2e)', () => {
       const restored = await restoreTrash(trash.trashItems[0].id);
 
       expect(restored.status).toEqual(201);
+    });
+
+    it.each(['absent', 'archived'] as const)(
+      'Y6529 restores the original view and records for a Creator when legacy fields are %s',
+      async (state) => verifyFieldlessRestore(app.get(PrismaService), spaceId, baseId, state)
+    );
+
+    it('Y7246 purges fieldless legacy tables individually and with healthy trash', async () => {
+      await verifyFieldlessPurge(app, baseId);
+    });
+
+    it('Y7247 excludes references owned by a trashed project', async () => {
+      await verifyTrashedBaseReference(app, spaceId, baseId);
     });
 
     it('should expose restore-table canary headers when restoring a table trash item', async () => {

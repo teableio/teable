@@ -1632,13 +1632,26 @@
           "title": "Abrechnungsbenachrichtigung",
           "credit": {
             "warning80": {
-              "title": "Space {{spaceName}} KI-Guthaben 80 % verwendet",
-              "message": "Space {{spaceName}} hat 80 % des KI-Guthabens verwendet. Erwägen Sie ein Upgrade oder den Kauf weiterer Guthaben."
+              "title": "Space {{spaceName}} hat 80 % seines Guthabens in diesem Zeitraum verbraucht",
+              "message": "Space {{spaceName}} hat 80 % seines Guthabens für diesen Abrechnungszeitraum verbraucht. Ist es aufgebraucht, pausieren Funktionen, die Guthaben verbrauchen; upgraden Sie Ihren Plan, um weiterzumachen."
             },
             "warning90": {
               "title": "Space {{spaceName}} KI-Guthaben 90 % verwendet",
               "message": "Space {{spaceName}} hat 90 % des KI-Guthabens verwendet. Upgraden Sie bald, um Unterbrechungen zu vermeiden."
             },
+            "warning50": {
+              "title": "Space {{spaceName}} hat 50 % seines Guthabens in diesem Zeitraum verbraucht",
+              "message": "Space {{spaceName}} hat 50 % seines Guthabens für diesen Abrechnungszeitraum verbraucht. Auf der Abrechnungsseite sehen Sie, welche Funktionen es nutzen."
+            },
+            "exhausted": {
+              "title": "Space {{spaceName}} hat sein Guthaben für diesen Zeitraum aufgebraucht",
+              "message": "Space {{spaceName}} hat sein gesamtes Guthaben für diesen Abrechnungszeitraum verbraucht, daher pausieren Funktionen, die Guthaben verbrauchen. Upgraden Sie Ihren Plan, um sie fortzusetzen."
+            },
+            "freeExhausted": {
+              "title": "Space {{spaceName}} hat kein Guthaben mehr",
+              "message": "Space {{spaceName}} hat sein gesamtes Guthaben verbraucht, daher pausieren Funktionen, die Guthaben verbrauchen. Upgraden Sie Ihren Plan, um jeden Monat Guthaben zu erhalten, oder teilen Sie Ihre Vorlage, um mehr zu verdienen."
+            },
+            "upgradeButton": "Plan upgraden",
             "anomaly": {
               "dailySpike": {
                 "title": "Space {{spaceName}}: ungewöhnlicher Anstieg des KI-Guthabens erkannt",

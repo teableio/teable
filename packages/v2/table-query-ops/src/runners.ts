@@ -84,17 +84,25 @@ const startTaskInterval = (
     const slot = slots.indexOf(false);
     if (stopped || slot < 0) return;
     slots[slot] = true;
-    void Promise.resolve().then(() => stopped ? undefined : run(slot)).catch((error: unknown) => {
-      logger?.warn('Table query ops task worker failed', {
-        error: error instanceof Error ? error.message : String(error),
+    void Promise.resolve()
+      .then(() => (stopped ? undefined : run(slot)))
+      .catch((error: unknown) => {
+        logger?.warn('Table query ops task worker failed', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      })
+      .finally(() => {
+        slots[slot] = false;
       });
-    }).finally(() => {
-      slots[slot] = false;
-    });
   };
   const timer = setInterval(tick, intervalMs);
   tick();
-  return { stop: () => { stopped = true; clearInterval(timer); } };
+  return {
+    stop: () => {
+      stopped = true;
+      clearInterval(timer);
+    },
+  };
 };
 
 export const startTableQueryOpsAnalyzerIfEnabled = (
@@ -121,9 +129,16 @@ export const startTableQueryOpsTaskWorkerIfEnabled = (
   return startTaskInterval(
     config.intervalMs,
     config.scope === 'manual_search' ? 1 : 2,
-    (slot) => runTaskWorkerOnce(container, context, config,
-      slot === 1 && (config.scope ?? 'all') === 'all' ? 'search_maintenance' : config.scope ?? 'all',
-      resolveExecution),
+    (slot) =>
+      runTaskWorkerOnce(
+        container,
+        context,
+        config,
+        slot === 1 && (config.scope ?? 'all') === 'all'
+          ? 'search_maintenance'
+          : (config.scope ?? 'all'),
+        resolveExecution
+      ),
     resolveOptionalLogger(container)
   );
 };

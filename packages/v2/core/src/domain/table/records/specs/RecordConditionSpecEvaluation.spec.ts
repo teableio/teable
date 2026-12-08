@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import type { Field } from '../../fields/Field';
 import { FieldId } from '../../fields/FieldId';
@@ -7,6 +7,7 @@ import { CheckboxField } from '../../fields/types/CheckboxField';
 import { ConditionalLookupField } from '../../fields/types/ConditionalLookupField';
 import { ConditionalLookupOptions } from '../../fields/types/ConditionalLookupOptions';
 import { DateField } from '../../fields/types/DateField';
+import { DateTimeFormatting } from '../../fields/types/DateTimeFormatting';
 import { LookupField } from '../../fields/types/LookupField';
 import { LookupOptions } from '../../fields/types/LookupOptions';
 import { MultipleSelectField } from '../../fields/types/MultipleSelectField';
@@ -24,6 +25,7 @@ import { CheckboxConditionSpec } from './CheckboxConditionSpec';
 import { ConditionalLookupConditionSpec } from './ConditionalLookupConditionSpec';
 import { DateConditionSpec } from './DateConditionSpec';
 import { FormulaConditionSpec } from './FormulaConditionSpec';
+import type { DateConditionOperator } from './RecordConditionOperators';
 import { MultipleSelectConditionSpec } from './MultipleSelectConditionSpec';
 import { NumberConditionSpec } from './NumberConditionSpec';
 import {
@@ -286,19 +288,226 @@ describe('RecordConditionSpec evaluation', () => {
     expect(before.isSatisfiedBy(record)).toBe(true);
     expect(exact.isSatisfiedBy(record)).toBe(true);
 
-    const missingExact = RecordConditionDateValue.create({
-      mode: 'today',
-      timeZone: 'utc',
-    })._unsafeUnwrap();
-    const missingExactSpec = DateConditionSpec.create(dateField, 'is', missingExact);
-    expect(missingExactSpec.isSatisfiedBy(record)).toBe(false);
-
     const badRecord = TableRecord.create({
       id: recordId('c'),
       tableId: tableId('a'),
       fieldValues: [{ fieldId: dateField.id(), value: cell('not-a-date') }],
     })._unsafeUnwrap();
     expect(before.isSatisfiedBy(badRecord)).toBe(false);
+  });
+
+  it('resolves relative date modes to the same day boundaries as SQL', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-07T02:00:00.000Z')); // 10:00 in Asia/Shanghai
+    try {
+      const { dateField } = buildBaseRecord();
+      const timeZone = 'Asia/Shanghai';
+
+      const dateValue = (config: Record<string, unknown>) =>
+        RecordConditionDateValue.create({ timeZone, ...config })._unsafeUnwrap();
+      const spec = (operator: DateConditionOperator, config: Record<string, unknown>) =>
+        DateConditionSpec.create(dateField, operator, dateValue(config));
+      const recordAt = (iso: string) =>
+        TableRecord.create({
+          id: recordId('e'),
+          tableId: tableId('a'),
+          fieldValues: [{ fieldId: dateField.id(), value: cell(iso) }],
+        })._unsafeUnwrap();
+
+      const isToday = spec('is', { mode: 'today' });
+      expect(isToday.isSatisfiedBy(recordAt('2026-12-07T15:30:00.000Z'))).toBe(true); // 23:30 local
+      expect(isToday.isSatisfiedBy(recordAt('2026-12-07T16:30:00.000Z'))).toBe(false); // next day
+      expect(isToday.isSatisfiedBy(recordAt('2026-12-06T15:59:00.000Z'))).toBe(false); // prior day
+
+      const isAfterToday = spec('isAfter', { mode: 'today' });
+      expect(isAfterToday.isSatisfiedBy(recordAt('2026-12-07T16:30:00.000Z'))).toBe(true);
+      expect(isAfterToday.isSatisfiedBy(recordAt('2026-12-07T15:30:00.000Z'))).toBe(false);
+
+      const isBeforeToday = spec('isBefore', { mode: 'today' });
+      expect(isBeforeToday.isSatisfiedBy(recordAt('2026-12-06T15:30:00.000Z'))).toBe(true);
+      expect(isBeforeToday.isSatisfiedBy(recordAt('2026-12-07T00:00:00.000Z'))).toBe(false);
+      // The Shanghai day starts at 16:00Z; isBefore must exclude the boundary.
+      expect(isBeforeToday.isSatisfiedBy(recordAt('2026-12-06T16:00:00.000Z'))).toBe(false);
+
+      const isOnOrBeforeToday = spec('isOnOrBefore', { mode: 'today' });
+      expect(isOnOrBeforeToday.isSatisfiedBy(recordAt('2026-12-07T15:59:59.999Z'))).toBe(true);
+      expect(isOnOrBeforeToday.isSatisfiedBy(recordAt('2026-12-07T16:00:00.000Z'))).toBe(false);
+
+      const isOnOrAfterToday = spec('isOnOrAfter', { mode: 'today' });
+      expect(isOnOrAfterToday.isSatisfiedBy(recordAt('2026-12-06T16:00:00.000Z'))).toBe(true);
+      expect(isOnOrAfterToday.isSatisfiedBy(recordAt('2026-12-06T15:59:59.999Z'))).toBe(false);
+
+      const yesterdayOnly = spec('isWithIn', { mode: 'yesterday' });
+      expect(yesterdayOnly.isSatisfiedBy(recordAt('2026-12-06T15:30:00.000Z'))).toBe(true);
+      expect(yesterdayOnly.isSatisfiedBy(recordAt('2026-12-07T00:00:00.000Z'))).toBe(false);
+
+      const threeDaysAgo = spec('is', { mode: 'daysAgo', numberOfDays: 3 });
+      expect(threeDaysAgo.isSatisfiedBy(recordAt('2026-12-04T10:00:00.000Z'))).toBe(true);
+      expect(threeDaysAgo.isSatisfiedBy(recordAt('2026-12-05T10:00:00.000Z'))).toBe(false);
+
+      const exactShanghaiDay = spec('is', {
+        mode: 'exactDate',
+        exactDate: '2026-12-07T00:00:00.000Z',
+      });
+      expect(exactShanghaiDay.isSatisfiedBy(recordAt('2026-12-06T20:00:00.000Z'))).toBe(true);
+      expect(exactShanghaiDay.isSatisfiedBy(recordAt('2026-12-07T16:30:00.000Z'))).toBe(false);
+
+      const december = spec('is', {
+        mode: 'dateRange',
+        exactDate: '2026-12-01T00:00:00.000Z',
+        exactDateEnd: '2026-12-31T00:00:00.000Z',
+      });
+      expect(december.isSatisfiedBy(recordAt('2026-12-20T00:00:00.000Z'))).toBe(true);
+      expect(december.isSatisfiedBy(recordAt('2027-01-05T00:00:00.000Z'))).toBe(false);
+
+      const recordWithoutDate = TableRecord.create({
+        id: recordId('g'),
+        tableId: tableId('a'),
+        fieldValues: [],
+      })._unsafeUnwrap();
+      expect(isToday.isSatisfiedBy(recordWithoutDate)).toBe(false);
+      expect(isAfterToday.isSatisfiedBy(recordWithoutDate)).toBe(false);
+      expect(spec('isNot', { mode: 'today' }).isSatisfiedBy(recordWithoutDate)).toBe(true);
+
+      const invertedRange = spec('is', {
+        mode: 'dateRange',
+        exactDate: '2026-12-31T00:00:00.000Z',
+        exactDateEnd: '2026-12-01T00:00:00.000Z',
+      });
+      expect(invertedRange.isSatisfiedBy(recordWithoutDate)).toBe(true);
+      expect(invertedRange.isSatisfiedBy(recordAt('2027-06-01T00:00:00.000Z'))).toBe(true);
+      expect(spec('isNot', {
+        mode: 'dateRange',
+        exactDate: '2026-12-01T00:00:00.000Z',
+        exactDateEnd: '2026-12-31T00:00:00.000Z',
+      }).isSatisfiedBy(recordWithoutDate)).toBe(true);
+
+      const arrayRecord = (values: unknown[]) =>
+        TableRecord.create({
+          id: recordId('h'),
+          tableId: tableId('a'),
+          fieldValues: [{ fieldId: dateField.id(), value: cell(values) }],
+        })._unsafeUnwrap();
+
+      expect(isAfterToday.isSatisfiedBy(arrayRecord(['2026-12-09T00:00:00.000Z']))).toBe(true);
+      expect(isAfterToday.isSatisfiedBy(arrayRecord(['2026-12-05T00:00:00.000Z']))).toBe(false);
+      expect(isToday.isSatisfiedBy(arrayRecord(['2026-12-06T20:00:00.000Z']))).toBe(true);
+      expect(
+        isBeforeToday.isSatisfiedBy(
+          arrayRecord(['2026-12-01T00:00:00.000Z', '2026-12-20T00:00:00.000Z'])
+        )
+      ).toBe(true);
+      expect(
+        spec('isNot', { mode: 'today' }).isSatisfiedBy(
+          arrayRecord(['2026-12-09T00:00:00.000Z'])
+        )
+      ).toBe(true);
+      expect(
+        spec('isNot', { mode: 'today' }).isSatisfiedBy(
+          arrayRecord(['2026-12-07T00:00:00.000Z'])
+        )
+      ).toBe(false);
+      expect(spec('isNot', { mode: 'today' }).isSatisfiedBy(arrayRecord([]))).toBe(true);
+      expect(spec('isNot', { mode: 'today' }).isSatisfiedBy(arrayRecord([null]))).toBe(true);
+
+      const microsecondSpec = spec('is', {
+        mode: 'exactDateTime',
+        exactDate: '2026-12-07T00:00:00.000Z',
+      });
+      expect(microsecondSpec.isSatisfiedBy(recordAt('2026-12-07T00:00:00.000Z'))).toBe(true);
+      expect(microsecondSpec.isSatisfiedBy(recordAt('2026-12-07T00:00:00.0005Z'))).toBe(false);
+      expect(
+        spec('isAfter', {
+          mode: 'exactDateTime',
+          exactDate: '2026-12-07T00:00:00.000Z',
+        }).isSatisfiedBy(recordAt('2026-12-07T00:00:00.0005Z'))
+      ).toBe(true);
+
+      const instantLiteral = DateConditionSpec.create(
+        dateField,
+        'is',
+        RecordConditionLiteralValue.create('2026-12-07T00:00:00+00:00')._unsafeUnwrap()
+      );
+      expect(instantLiteral.isSatisfiedBy(recordAt('2026-12-07T00:00:00.000Z'))).toBe(true);
+      expect(
+        DateConditionSpec.create(
+          dateField,
+          'isNot',
+          RecordConditionLiteralValue.create('2026-12-07T00:00:00+00:00')._unsafeUnwrap()
+        ).isSatisfiedBy(recordAt('2026-12-07T00:00:00.000Z'))
+      ).toBe(false);
+
+      const fractionalLiteral = DateConditionSpec.create(
+        dateField,
+        'isBefore',
+        RecordConditionLiteralValue.create(1796601600000.5)._unsafeUnwrap()
+      );
+      expect(fractionalLiteral.isSatisfiedBy(recordAt('2026-12-07T00:00:00.000Z'))).toBe(true);
+
+      expect(
+        isBeforeToday.isSatisfiedBy(
+          arrayRecord(['2026-12-20T00:00:00.000Z', '2026-12-01T00:00:00.000Z'])
+        )
+      ).toBe(true);
+
+      const conditionalDateField = ConditionalLookupField.create({
+        id: fieldId('r'),
+        name: fieldName('ConditionalDate'),
+        innerField: dateField,
+        conditionalLookupOptions: ConditionalLookupOptions.create({
+          foreignTableId: tableId('r').toString(),
+          lookupFieldId: dateField.id().toString(),
+          condition: {
+            filter: {
+              conjunction: 'and',
+              filterSet: [{ fieldId: dateField.id().toString(), operator: 'isNotEmpty' }],
+            },
+          },
+        })._unsafeUnwrap(),
+        isMultipleCellValue: true,
+      })._unsafeUnwrap();
+      const conditionalSpec = ConditionalLookupConditionSpec.create(
+        conditionalDateField,
+        'isAfter',
+        dateValue({ mode: 'today' })
+      );
+      const conditionalRecord = (values: unknown[]) =>
+        TableRecord.create({
+          id: recordId('i'),
+          tableId: tableId('a'),
+          fieldValues: [{ fieldId: conditionalDateField.id(), value: cell(values) }],
+        })._unsafeUnwrap();
+      // SQL routes this operator to IS EMPTY for conditional lookups.
+      expect(
+        conditionalSpec.isSatisfiedBy(conditionalRecord(['2026-12-09T00:00:00.000Z']))
+      ).toBe(false);
+      expect(conditionalSpec.isSatisfiedBy(conditionalRecord([]))).toBe(true);
+
+      const monthField = DateField.create({
+        id: fieldId('q'),
+        name: fieldName('Month'),
+        formatting: DateTimeFormatting.create({
+          date: 'YYYY-MM',
+          time: 'None',
+          timeZone,
+        })._unsafeUnwrap(),
+      })._unsafeUnwrap();
+      const decemberMonth = DateConditionSpec.create(
+        monthField,
+        'is',
+        dateValue({ mode: 'exactFormatDate', exactDate: '2026-12-07T00:00:00.000Z' })
+      );
+      const monthRecord = (iso: string) =>
+        TableRecord.create({
+          id: recordId('f'),
+          tableId: tableId('a'),
+          fieldValues: [{ fieldId: monthField.id(), value: cell(iso) }],
+        })._unsafeUnwrap();
+      expect(decemberMonth.isSatisfiedBy(monthRecord('2026-12-20T00:00:00.000Z'))).toBe(true);
+      expect(decemberMonth.isSatisfiedBy(monthRecord('2027-01-05T00:00:00.000Z'))).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('evaluates array operators with list and scalar values', () => {

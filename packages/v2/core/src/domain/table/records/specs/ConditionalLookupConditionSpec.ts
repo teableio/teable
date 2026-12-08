@@ -6,10 +6,26 @@ import type { Field } from '../../fields/Field';
 import { FieldType } from '../../fields/FieldType';
 import type { ConditionalLookupField } from '../../fields/types/ConditionalLookupField';
 import type { TableRecord } from '../TableRecord';
+import { isEmptyCellValue } from '../values/isEmptyCellValue';
 import type { ITableRecordConditionSpecVisitor } from './ITableRecordConditionSpecVisitor';
 import type { RecordConditionOperator } from './RecordConditionOperators';
 import { evaluateCheckboxLiteralCondition, RecordValueConditionSpec } from './RecordConditionSpec';
 import { isRecordConditionLiteralValue, type RecordConditionValue } from './RecordConditionValues';
+
+// The SQL visitor routes numeric/date operators on a conditional lookup to
+// `visitConditionalLookupIsEmpty`; mirror that decision in memory so field
+// masks and write scopes agree with the row query.
+const emptinessConditionalLookupOperators: ReadonlySet<RecordConditionOperator> = new Set([
+  'isGreater',
+  'isGreaterEqual',
+  'isLess',
+  'isLessEqual',
+  'isWithIn',
+  'isBefore',
+  'isAfter',
+  'isOnOrBefore',
+  'isOnOrAfter',
+]);
 
 const isCheckboxConditionalLookup = (field: Field): boolean => {
   if (!field.type().equals(FieldType.conditionalLookup())) {
@@ -44,6 +60,9 @@ export class ConditionalLookupConditionSpec extends RecordValueConditionSpec<Rec
   }
 
   override isSatisfiedBy(record: TableRecord): boolean {
+    if (emptinessConditionalLookupOperators.has(this.operator())) {
+      return isEmptyCellValue(record.fields().get(this.field().id())?.toValue());
+    }
     const value = this.value();
     if (
       this.operator() === 'is' &&

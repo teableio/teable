@@ -10,11 +10,12 @@ import {
 } from '../../domain/shared/DomainError';
 import type { IExecutionContext } from '../../ports/ExecutionContext';
 import * as SchemaOperationRepositoryPort from '../../ports/SchemaOperationRepository';
-import type {
-  SchemaOperationPhase,
-  SchemaOperationRecord,
-  SchemaOperationStatus,
-  SchemaOperationType,
+import {
+  normalizeSchemaOperationWorkerLane,
+  type SchemaOperationPhase,
+  type SchemaOperationRecord,
+  type SchemaOperationStatus,
+  type SchemaOperationType,
 } from '../../ports/SchemaOperationRepository';
 import { v2CoreTokens } from '../../ports/tokens';
 
@@ -35,6 +36,7 @@ export interface ISchemaOperationHandler {
 
 export type SchemaOperationRunnerOptions = {
   workerId?: string;
+  workerLane?: string;
   now?: Date;
   staleRunningBefore?: Date;
 };
@@ -145,9 +147,27 @@ export class SchemaOperationRunnerService {
       return ok({ status: 'idle', reason: 'no_handler' });
     }
 
+    const requestedLane =
+      options.workerLane !== undefined
+        ? normalizeSchemaOperationWorkerLane(options.workerLane)
+        : undefined;
+    if (
+      requestedLane !== undefined &&
+      repository.workerLane !== undefined &&
+      requestedLane !== normalizeSchemaOperationWorkerLane(repository.workerLane)
+    ) {
+      return err(
+        domainError.conflict({
+          code: 'schema_operation.worker_lane_mismatch',
+          message: 'Schema operation claim lane does not match repository worker lane',
+        })
+      );
+    }
+
     const now = options.now ?? new Date();
     const claimed = await repository.claimNextRunnable(context, {
       lockedBy: options.workerId ?? context.requestId ?? context.actorId.toString(),
+      ...(requestedLane !== undefined ? { workerLane: requestedLane } : {}),
       now,
       staleRunningBefore: options.staleRunningBefore,
       types: claimTypes,
@@ -169,6 +189,40 @@ export class SchemaOperationRunnerService {
   ): Promise<Result<SchemaOperationRunNextResult, DomainError>> {
     const repository = this.schemaOperationRepository;
     const now = options.now ?? new Date();
+
+    const requestedLane =
+      options.workerLane !== undefined
+        ? normalizeSchemaOperationWorkerLane(options.workerLane)
+        : undefined;
+    const repositoryLane =
+      repository.workerLane !== undefined
+        ? normalizeSchemaOperationWorkerLane(repository.workerLane)
+        : undefined;
+    if (
+      requestedLane !== undefined &&
+      repositoryLane !== undefined &&
+      requestedLane !== repositoryLane
+    ) {
+      return err(
+        domainError.conflict({
+          code: 'schema_operation.worker_lane_mismatch',
+          message: 'Schema operation execution lane does not match repository worker lane',
+        })
+      );
+    }
+    const expectedLane = requestedLane ?? repositoryLane;
+    if (
+      expectedLane !== undefined &&
+      operation.workerLane !== undefined &&
+      normalizeSchemaOperationWorkerLane(operation.workerLane) !== expectedLane
+    ) {
+      return err(
+        domainError.conflict({
+          code: 'schema_operation.worker_lane_mismatch',
+          message: 'Schema operation belongs to a different worker lane',
+        })
+      );
+    }
 
     const handler =
       this.hostHandlers.get(operation.type) ??

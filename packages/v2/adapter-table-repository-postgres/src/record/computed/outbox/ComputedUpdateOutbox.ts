@@ -76,6 +76,7 @@ import {
 } from './ComputedUpdateOutboxPayload';
 import type { ComputedUpdateSeedTaskInput } from './ComputedUpdateSeedPayload';
 import { buildSeedTaskChunk, mergeSeedPayloads } from './ComputedUpdateSeedPayload';
+import { DEPENDENT_REPAIR_PLAN_HASH_PREFIX } from './FieldBackfillOutboxPayload';
 import type {
   FieldBackfillOutboxTaskInput,
   FieldBackfillPeriodicRefreshMeta,
@@ -307,6 +308,14 @@ type MarkDoneOutcome = {
 export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
   private pendingSeedUniqueIndexAvailable?: boolean;
   private runHistoryTableAvailable?: boolean;
+  /**
+   * Undefined until a claim path first proves the archive table exists. Legacy or
+   * synthetic data schemas may lack it; on the first missing-relation error the
+   * operation retries with the live-row gate only and future calls skip the
+   * archive join. Production schemas always have it, so their query count is
+   * unchanged.
+   */
+  private deadLetterGateSupported?: boolean;
   private lastRunHistoryPruneAtMs = 0;
   private lastStageLedgerCompactAtMs = 0;
   // A streamed write keeps its first locked merge target, including a contention
@@ -1179,6 +1188,10 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
             .updateTable(OUTBOX_TABLE)
             .set({
               affected_field_ids: mergedFieldIds,
+              origin_run_ids: mergeOriginRunIds(parseStringArray(existing.origin_run_ids), [
+                String(task.runId),
+                ...(task.originRunIds ?? []),
+              ]),
               updated_at: now,
             })
             .where('id', '=', taskId)
@@ -1606,6 +1619,25 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
     return row != null;
   }
 
+  /**
+   * Final gate check on the row that will actually be claimed. Pending-family
+   * consolidation runs after the claim query filtered candidates and can merge
+   * rows into the survivor, so the hold is re-evaluated on the final row.
+   */
+  private async isDependentRepairHeld(
+    trx: Kysely<DynamicDB> | Transaction<DynamicDB>,
+    row: OutboxRow
+  ): Promise<boolean> {
+    if (!String(row.plan_hash).includes(DEPENDENT_REPAIR_PLAN_HASH_PREFIX)) return false;
+    const held = await trx
+      .selectFrom(`${OUTBOX_TABLE} as o`)
+      .select(sql<number>`1`.as('one'))
+      .where('o.id', '=', String(row.id))
+      .where((eb) => eb.not(this.dependentRepairReadyCondition(eb)))
+      .executeTakeFirst();
+    return held != null;
+  }
+
   /** Coalesce only locked, due pending siblings; never hydrate an unbounded ledger. */
   private async consolidatePendingFamily(
     trx: Kysely<DynamicDB> | Transaction<DynamicDB>,
@@ -1616,6 +1648,7 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
   ): Promise<Result<OutboxRow, DomainError>> {
     if (
       row.status !== DEFAULT_STATUS ||
+      String(row.plan_hash).includes(DEPENDENT_REPAIR_PLAN_HASH_PREFIX) ||
       hasProtectedMergeState((parseJsonValue(row.dirty_stats) ?? {}) as object)
     ) {
       return ok(row);
@@ -2058,11 +2091,24 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
     const includeSpaceScope = this.db === this.metaDb;
     const notPaused = buildComputedTaskNotPausedCondition(eb, 'o', now, { includeSpaceScope });
     return includeSpaceScope
-      ? eb.and([notPaused, buildComputedTaskNotForeignBoundCondition(eb, 'o')])
-      : notPaused;
+      ? eb.and([
+          notPaused,
+          buildComputedTaskNotForeignBoundCondition(eb, 'o'),
+          this.dependentRepairReadyCondition(eb),
+        ])
+      : eb.and([notPaused, this.dependentRepairReadyCondition(eb)]);
   }
 
   async getNextPendingWakeup(
+    baseId: string,
+    dueBefore: Date
+  ): Promise<Result<ComputedOutboxWakeup | null, DomainError>> {
+    return this.withDeadLetterGateFallback(() =>
+      this.executeGetNextPendingWakeup(baseId, dueBefore)
+    );
+  }
+
+  private async executeGetNextPendingWakeup(
     baseId: string,
     dueBefore: Date
   ): Promise<Result<ComputedOutboxWakeup | null, DomainError>> {
@@ -2118,6 +2164,13 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
   }
 
   async claimBatch(
+    params: ClaimBatchParams,
+    context?: IExecutionContext
+  ): Promise<Result<ReadonlyArray<AnyOutboxItem>, DomainError>> {
+    return this.withDeadLetterGateFallback(() => this.executeClaimBatch(params, context));
+  }
+
+  private async executeClaimBatch(
     params: ClaimBatchParams,
     context?: IExecutionContext
   ): Promise<Result<ReadonlyArray<AnyOutboxItem>, DomainError>> {
@@ -2294,7 +2347,7 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
           const unpausedRows = includeSpaceScopeInSql
             ? candidateRows
             : await this.filterRowsPausedBySpace(trx, candidateRows, now, context);
-          const rows = await this.filterRowsByConcurrency(trx, unpausedRows, reclaimBefore);
+          let rows = await this.filterRowsByConcurrency(trx, unpausedRows, reclaimBefore);
 
           if (rows.length === 0) return ok({ tasks: [], activity: null, deadLetterActivities });
 
@@ -2310,6 +2363,14 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
             if (consolidated.isErr()) return err(consolidated.error);
             rows[index] = consolidated.value;
           }
+          const heldRepairIds = new Set<string>();
+          for (const row of rows) {
+            if (await this.isDependentRepairHeld(trx, row)) heldRepairIds.add(String(row.id));
+          }
+          if (heldRepairIds.size > 0) {
+            rows = rows.filter((row) => !heldRepairIds.has(String(row.id)));
+          }
+          if (rows.length === 0) return ok({ tasks: [], activity: null, deadLetterActivities });
 
           const reclaimedIdSet = new Set(retryableStale.map((row) => String(row.id)));
           const ids = rows.map((row) => String(row.id));
@@ -2549,6 +2610,13 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
     params: ClaimByIdParams,
     context?: IExecutionContext
   ): Promise<Result<AnyOutboxItem | null, DomainError>> {
+    return this.withDeadLetterGateFallback(() => this.executeClaimById(params, context));
+  }
+
+  private async executeClaimById(
+    params: ClaimByIdParams,
+    context?: IExecutionContext
+  ): Promise<Result<AnyOutboxItem | null, DomainError>> {
     const span = context?.tracer?.startSpan('teable.outbox.claimById', {
       'outbox.taskId': params.taskId,
       'outbox.workerId': params.workerId,
@@ -2578,6 +2646,7 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
               .where('o.id', '=', params.taskId)
               .where('o.worker_lane', '=', this.config.workerLane)
               .where('o.status', 'in', [DEFAULT_STATUS, 'processing'])
+              .where((eb) => this.dependentRepairReadyCondition(eb))
               .forUpdate()
               .skipLocked()
               .executeTakeFirst();
@@ -2591,6 +2660,7 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
               .where('o.id', '=', params.taskId)
               .where('o.worker_lane', '=', this.config.workerLane)
               .where('o.status', 'in', [DEFAULT_STATUS, 'processing'])
+              .where((eb) => this.dependentRepairReadyCondition(eb))
               .executeTakeFirst();
             if (!locator) return ok(null);
 
@@ -2628,6 +2698,7 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
           const consolidated = await this.consolidatePendingFamily(trx, row, now, [], context);
           if (consolidated.isErr()) return err(consolidated.error);
           row = consolidated.value;
+          if (await this.isDependentRepairHeld(trx, row)) return ok(null);
 
           // Taking over a lease that expired without a graceful markFailed
           // means the previous run died mid-task (OOM kill / SIGKILL): charge
@@ -2772,6 +2843,15 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
     taskId: string,
     context?: IExecutionContext
   ): Promise<Result<OutboxTaskClaimEligibility | null, DomainError>> {
+    return this.withDeadLetterGateFallback(() =>
+      this.executeGetTaskClaimEligibility(taskId, context)
+    );
+  }
+
+  private async executeGetTaskClaimEligibility(
+    taskId: string,
+    context?: IExecutionContext
+  ): Promise<Result<OutboxTaskClaimEligibility | null, DomainError>> {
     try {
       const now = new Date();
       const reclaimBefore = new Date(now.getTime() - this.config.processingLeaseMs);
@@ -2779,12 +2859,14 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
       const row = (await db
         .selectFrom(OUTBOX_TABLE)
         .select([
+          'id',
           'status',
           'next_run_at',
           'locked_at',
           'base_id',
           'seed_table_id',
           'affected_table_ids',
+          'plan_hash',
         ])
         .where('id', '=', taskId)
         .where('worker_lane', '=', this.config.workerLane)
@@ -2836,6 +2918,13 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
     const pauseRetryAt = await this.getPauseRetryAt(db, row, now, context);
     if (pauseRetryAt !== undefined) {
       return { status: 'deferred', reason: 'paused', retryAt: pauseRetryAt };
+    }
+
+    // A gated dependent repair must not consume writer permits or open a claim
+    // transaction that is guaranteed to return null. Wakeup handlers ask for
+    // eligibility before admission, so the hold belongs in this check too.
+    if (await this.isDependentRepairHeld(db, row)) {
+      return { status: 'deferred', reason: 'dependent_gate', retryAt: null };
     }
 
     if (status === DEFAULT_STATUS) {
@@ -3750,6 +3839,184 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
     });
   }
 
+  /**
+   * The outstanding field-backfill rows that already recompute one of the
+   * given fields. Undo uses every run among them to order a restored dependent
+   * field behind all deferred work on the columns it reads (T8884).
+   */
+  async findOutstandingFieldBackfillTask(
+    params: { baseId: string; tableId: string; fieldIds: ReadonlyArray<string> },
+    context?: IExecutionContext
+  ): Promise<Result<{ taskIds: string[]; runIds: string[] } | null, DomainError>> {
+    const fieldIds = [...new Set(params.fieldIds.map((fieldId) => String(fieldId)))].filter(
+      Boolean
+    );
+    if (fieldIds.length === 0) return ok(null);
+    try {
+      const db = resolvePostgresDbOrTx(this.db, context) as unknown as Kysely<DynamicDB>;
+      const rows = await db
+        .selectFrom(OUTBOX_TABLE)
+        .select(['id', 'run_id', 'origin_run_ids'])
+        .where('base_id', '=', params.baseId)
+        .where('worker_lane', '=', this.config.workerLane)
+        .where('seed_table_id', '=', params.tableId)
+        .where('change_type', '=', FIELD_BACKFILL_CHANGE_TYPE)
+        .where('status', 'in', [DEFAULT_STATUS, PROCESSING_STATUS])
+        .where(sql<boolean>`${sql.ref('affected_field_ids')} && ${sql.val(fieldIds)}::text[]`)
+        .orderBy('created_at')
+        .execute();
+
+      // A source that already exhausted its retries lives only in the archive.
+      // A repair queued after that point must still discover it, otherwise the
+      // repair is ungated and runs on the partially rebuilt column.
+      let archiveRows: typeof rows = [];
+      if (this.deadLetterGateSupported !== false) {
+        try {
+          archiveRows = await db
+            .selectFrom(DEAD_LETTER_TABLE)
+            .select(['id', 'run_id', 'origin_run_ids'])
+            .where('base_id', '=', params.baseId)
+            .where('worker_lane', '=', this.config.workerLane)
+            .where('seed_table_id', '=', params.tableId)
+            .where('change_type', '=', FIELD_BACKFILL_CHANGE_TYPE)
+            .where(sql<boolean>`${sql.ref('affected_field_ids')} && ${sql.val(fieldIds)}::text[]`)
+            .orderBy('created_at')
+            .execute();
+        } catch (error) {
+          const archiveError = toUnexpectedOutboxError(error);
+          if (isMissingDeadLetterTableError(archiveError)) {
+            this.deadLetterGateSupported = false;
+            this.logger.warn('computed:outbox:dead_letter_gate_unavailable', {
+              error: archiveError.message,
+            });
+          } else {
+            return err(archiveError);
+          }
+        }
+      }
+
+      const outstandingRows = [...rows, ...archiveRows];
+      if (outstandingRows.length === 0) return ok(null);
+      return ok({
+        taskIds: outstandingRows.map((row) => String(row.id)),
+        runIds: [
+          ...new Set(
+            outstandingRows.flatMap((row) => [
+              String(row.run_id),
+              ...parseStringArray(row.origin_run_ids),
+            ])
+          ),
+        ],
+      });
+    } catch (error) {
+      return err(toUnexpectedOutboxError(error));
+    }
+  }
+
+  /**
+   * A repair waits for the source backfill runs observed when it was queued.
+   * Every cursor batch of a source chain inherits its `run_id`, and the worker
+   * inserts each continuation in the transaction that removes the finished
+   * batch row, so matching a run never sees a gap between batches (T8884).
+   * Capturing explicit runs (instead of columns or timestamps) keeps the wait
+   * graph acyclic: a run only ever names rows that already existed, dependent
+   * repairs never merge, and a run absorbed by a dedupe merge stays matchable
+   * through origin_run_ids. Unrelated refresh runs cannot starve the repair.
+   * Rows queued before this gate existed carry no gate runs and keep the
+   * predecessor-row hold they were admitted under.
+   */
+  /**
+   * Retry a gate-dependent claim once without the archive join when the data DB
+   * predates computed_update_dead_letter. No probe query runs on schemas that
+   * have it, so measured claim paths keep their single-statement shape.
+   */
+  private async withDeadLetterGateFallback<T>(
+    run: () => Promise<Result<T, DomainError>>
+  ): Promise<Result<T, DomainError>> {
+    if (this.deadLetterGateSupported === false) return run();
+    const result = await run();
+    if (result.isErr() && isMissingDeadLetterTableError(result.error)) {
+      this.deadLetterGateSupported = false;
+      this.logger.warn('computed:outbox:dead_letter_gate_unavailable', {
+        error: result.error.message,
+      });
+      return run();
+    }
+    return result;
+  }
+
+  private dependentRepairReadyCondition(eb: ExpressionBuilder<DynamicDB, keyof DynamicDB>) {
+    const includeDeadLetterGate = this.deadLetterGateSupported !== false;
+    const heldBySourceChain = eb.and([
+      eb('o.plan_hash', 'like', `%${DEPENDENT_REPAIR_PLAN_HASH_PREFIX}%`),
+      eb.or([
+        eb.exists(
+          eb
+            .selectFrom(`${OUTBOX_TABLE} as p`)
+            .select(sql<number>`1`.as('one'))
+            .whereRef('p.base_id', '=', 'o.base_id')
+            .whereRef('p.worker_lane', '=', 'o.worker_lane')
+            .whereRef('p.id', '<>', 'o.id')
+            .where('p.status', 'in', [DEFAULT_STATUS, PROCESSING_STATUS])
+            .where(
+              sql<boolean>`(
+              (
+                (coalesce(o.dirty_stats, '{}'::jsonb) ? 'dependentGateRunIds')
+                and p.change_type = ${FIELD_BACKFILL_CHANGE_TYPE}
+                and (
+                  p.run_id = any(
+                    array(select jsonb_array_elements_text(o.dirty_stats -> 'dependentGateRunIds'))
+                  )
+                  or p.origin_run_ids && array(
+                    select jsonb_array_elements_text(o.dirty_stats -> 'dependentGateRunIds')
+                  )
+                )
+              )
+              or (
+                not (coalesce(o.dirty_stats, '{}'::jsonb) ? 'dependentGateRunIds')
+                and p.id = o.predecessor_task_id
+              )
+            )`
+            )
+        ),
+        // A terminally failed source chain leaves the live outbox for the dead-letter
+        // archive. Its rows did not finish, so dependents must stay held; the replay
+        // path records the archived chain ids in origin_run_ids (and keeps the gate
+        // runs on a recovered repair), which keeps the hold through the new chain.
+        includeDeadLetterGate
+          ? eb.exists(
+              eb
+                .selectFrom(`${DEAD_LETTER_TABLE} as d`)
+                .select(sql<number>`1`.as('one'))
+                .whereRef('d.base_id', '=', 'o.base_id')
+                .whereRef('d.worker_lane', '=', 'o.worker_lane')
+                .where('d.change_type', '=', FIELD_BACKFILL_CHANGE_TYPE)
+                .where(
+                  sql<boolean>`(
+                    (
+                      (coalesce(o.dirty_stats, '{}'::jsonb) ? 'dependentGateRunIds')
+                      and (
+                        d.run_id = any(
+                          array(select jsonb_array_elements_text(o.dirty_stats -> 'dependentGateRunIds'))
+                        )
+                        or d.origin_run_ids && array(
+                          select jsonb_array_elements_text(o.dirty_stats -> 'dependentGateRunIds')
+                        )
+                      )
+                    )
+                    or (
+                      not (coalesce(o.dirty_stats, '{}'::jsonb) ? 'dependentGateRunIds')
+                      and d.id = o.predecessor_task_id
+                    )
+                  )`
+                )
+            )
+          : eb.val(false),
+      ]),
+    ]);
+    return eb.not(heldBySourceChain);
+  }
+
   async releaseForRetry(
     params: ReleaseForRetryParams,
     context?: IExecutionContext
@@ -3899,7 +4166,10 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
             .updateTable(OUTBOX_TABLE)
             .set({
               status: DEFAULT_STATUS,
-              ...(mergeLockAcquired ? {} : { plan_hash: uniquifyPlanHash(params.task.planHash) }),
+              ...(mergeLockAcquired &&
+              !String(params.task.planHash ?? '').includes(DEPENDENT_REPAIR_PLAN_HASH_PREFIX)
+                ? {}
+                : { plan_hash: uniquifyPlanHash(params.task.planHash) }),
               next_run_at: nextRunAt,
               last_error: params.reason,
               locked_at: null,
@@ -4632,6 +4902,10 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
       .updateTable(OUTBOX_TABLE)
       .set({
         affected_field_ids: mergedFieldIds,
+        origin_run_ids: mergeOriginRunIds(parseStringArray(existing.origin_run_ids), [
+          String(task.runId),
+          ...(task.originRunIds ?? []),
+        ]),
         estimated_complexity: Math.max(
           Number(existing.estimated_complexity ?? 0),
           task.estimatedRowCount ?? 0
@@ -4804,11 +5078,14 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
         dirty_stats: toJsonValue({
           fieldBackfillCursor: task.cursor,
           ...(task.stageChain ? { periodicRefreshStageChain: task.stageChain } : {}),
+          ...(task.dependentGateRunIds?.length
+            ? { dependentGateRunIds: task.dependentGateRunIds }
+            : {}),
           traceparent: task.traceparent,
           tracestate: task.tracestate,
         }),
         run_id: task.runId,
-        origin_run_ids: [],
+        origin_run_ids: task.originRunIds ?? [],
         run_total_steps: 1,
         run_completed_steps_before: 0,
         affected_table_ids: [task.tableId],
@@ -5743,6 +6020,13 @@ const buildPendingMergeFamilyCondition = (
   incoming?: object
 ) => {
   const state = (incoming ?? {}) as Record<string, unknown>;
+  // A dependent repair carries its own gate and never merges: merging would
+  // either drop a run from the gate or hand its wait to another row's identity.
+  const candidateIsNotDependentRepair = eb.not(
+    eb('plan_hash', 'like', `%${DEPENDENT_REPAIR_PLAN_HASH_PREFIX}%`)
+  );
+  // Runs absorbed by a merge are recorded in origin_run_ids, which the
+  // dependent-repair gate also matches, so dedupe keeps every gate alive.
   const candidateHasNoCheckpoint = eb.and([
     sql<boolean>`not (coalesce(dirty_stats, '{}'::jsonb) ?| array[
       'ledgerScopeId', 'seedAllCursors', 'partialStageBudget', 'fieldBackfillCursor'
@@ -5800,12 +6084,14 @@ const buildPendingMergeFamilyCondition = (
       ...(compatible.ledgerScopeId === null ? [noImplicitRootOwnedByCandidate] : []),
     ]);
     return eb.and([
+      candidateIsNotDependentRepair,
       eb('plan_hash', '=', planHash),
       eb.or([candidateHasNoCheckpoint, candidateHasSameCheckpoint]),
     ]);
   }
 
   return eb.and([
+    candidateIsNotDependentRepair,
     eb.or([
       eb('plan_hash', '=', planHash),
       sql<boolean>`regexp_replace(plan_hash, ${CONTENTION_SUFFIX}, '') = ${logicalPlanHash(planHash)}`,
@@ -5873,6 +6159,11 @@ const toFieldBackfillOutboxItem = (row: OutboxRow): FieldBackfillOutboxItem => {
     sourceChangedAt: parseDateColumn(row.source_changed_at),
     stageDepth: Number(row.stage_depth ?? 0),
     predecessorTaskId: row.predecessor_task_id ? String(row.predecessor_task_id) : undefined,
+    originRunIds: parseStringArray(row.origin_run_ids),
+    ...(() => {
+      const gateRunIds = parseDependentGateRunIds(row.dirty_stats);
+      return gateRunIds.length ? { dependentGateRunIds: gateRunIds } : {};
+    })(),
     createdAt: new Date(String(row.created_at)),
     updatedAt: new Date(String(row.updated_at)),
   };
@@ -5890,6 +6181,15 @@ const parseFieldBackfillCursor = (value: unknown): string | undefined => {
   if (!parsed || typeof parsed !== 'object') return undefined;
   const cursor = (parsed as { fieldBackfillCursor?: unknown }).fieldBackfillCursor;
   return typeof cursor === 'string' && cursor.length > 0 ? cursor : undefined;
+};
+
+const parseDependentGateRunIds = (value: unknown): string[] => {
+  const parsed = parseJsonValue(value);
+  if (!parsed || typeof parsed !== 'object') return [];
+  const gateRunIds = (parsed as { dependentGateRunIds?: unknown }).dependentGateRunIds;
+  return Array.isArray(gateRunIds)
+    ? gateRunIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
+    : [];
 };
 
 const parseStageEntries = (raw: unknown): FieldBackfillStageEntry[] | undefined => {
@@ -6257,10 +6557,15 @@ const buildDeadLetterValues = (
       dirty_stats: toJsonValue({
         fieldBackfillCursor: backfillTask.cursor,
         ...(backfillTask.stageChain ? { periodicRefreshStageChain: backfillTask.stageChain } : {}),
+        ...(backfillTask.dependentGateRunIds?.length
+          ? { dependentGateRunIds: backfillTask.dependentGateRunIds }
+          : {}),
         traceparent: backfillTask.traceparent,
         tracestate: backfillTask.tracestate,
       }),
-      origin_run_ids: [],
+      // Keep merge provenance: a dead-lettered continuation may be the only row
+      // that still carries a run absorbed by an earlier dedupe merge.
+      origin_run_ids: backfillTask.originRunIds ?? [],
       run_total_steps: 1,
       run_completed_steps_before: 0,
       affected_table_ids: [backfillTask.tableId],
@@ -6326,4 +6631,16 @@ const buildDeadLetterValues = (
     affected_field_ids: computedTask.affectedFieldIds,
     sync_max_level: computedTask.syncMaxLevel,
   };
+};
+
+const toUnexpectedOutboxError = (error: unknown): DomainError =>
+  domainError.infrastructure({
+    message: `Field backfill stage update failed: ${
+      error instanceof Error ? error.message : String(error)
+    }`,
+  });
+
+const isMissingDeadLetterTableError = (error: DomainError): boolean => {
+  const message = error.message ?? '';
+  return message.includes('computed_update_dead_letter') && message.includes('does not exist');
 };

@@ -2283,3 +2283,210 @@ it.runIf(process.env.TEABLE_V2_RUN_PG_INTEGRATION === '1')(
   },
   120_000
 );
+
+it.runIf(process.env.TEABLE_V2_RUN_PG_INTEGRATION === '1')(
+  'recovered field-backfill keeps its chain id and holds a dependent repair until the replay completes',
+  async () => {
+    const runtime = await createV2NodeTestContainer({
+      connectionString: process.env.TEABLE_V2_TEST_DATABASE_URL,
+    });
+    const config = runtime.container.resolve<ComputedUpdateOutboxConfig>(
+      v2RecordRepositoryPostgresTokens.computedUpdateOutboxConfig
+    );
+    const outbox = runtime.container.resolve<IComputedUpdateOutbox>(
+      v2RecordRepositoryPostgresTokens.computedUpdateOutbox
+    );
+    const sourceTaskId = `cuo${getRandomString(16)}`;
+    const repairTaskId = `cuo${getRandomString(16)}`;
+    const sourceTableId = `tbl${getRandomString(16)}`;
+    const dependentTableId = `tbl${getRandomString(16)}`;
+    const sourceFieldId = `fld${getRandomString(16)}`;
+    const dependentFieldId = `fld${getRandomString(16)}`;
+    const sourceRunId = `cur${getRandomString(16)}`;
+    const repairRunId = `cur${getRandomString(16)}`;
+    const now = new Date();
+
+    const insertDead = async (params: {
+      taskId: string;
+      tableId: string;
+      fieldId: string;
+      runId: string;
+      planHash: string;
+      dirtyStats: Record<string, unknown>;
+    }) =>
+      sql`insert into computed_update_dead_letter
+        (id,worker_lane,base_id,seed_table_id,seed_record_ids,change_type,steps,edges,status,
+         attempts,max_attempts,next_run_at,estimated_complexity,plan_hash,dirty_stats,run_id,
+         origin_run_ids,run_total_steps,run_completed_steps_before,affected_table_ids,
+         affected_field_ids,stage_depth,failed_at,created_at,updated_at)
+        values(${params.taskId},${config.workerLane},${runtime.baseId.toString()},
+          ${params.tableId},null,'field-backfill','[]'::jsonb,'[]'::jsonb,'dead',1,
+          ${config.maxAttempts},${now},1,${params.planHash},
+          ${JSON.stringify(params.dirtyStats)}::jsonb,${params.runId},array[${params.runId}],1,0,
+          array[${params.tableId}],array[${params.fieldId}],0,${now},${now},${now})`.execute(
+        runtime.db
+      );
+
+    try {
+      await insertDead({
+        taskId: sourceTaskId,
+        tableId: sourceTableId,
+        fieldId: sourceFieldId,
+        runId: sourceRunId,
+        planHash: `field-backfill:source:${sourceTaskId}`,
+        dirtyStats: {},
+      });
+      await insertDead({
+        taskId: repairTaskId,
+        tableId: dependentTableId,
+        fieldId: dependentFieldId,
+        runId: repairRunId,
+        planHash: `dependent-repair:${repairTaskId}`,
+        dirtyStats: { dependentGateRunIds: [sourceRunId] },
+      });
+
+      const deadRows = await sql<IComputedOutboxDeadLetterRow>`select
+        id as "taskId",worker_lane as "workerLane",base_id as "baseId",seed_table_id as "seedTableId",
+        seed_record_ids as "seedRecordIds",change_type as "changeType",steps,edges,
+        max_attempts as "maxAttempts",estimated_complexity as "estimatedComplexity",
+        plan_hash as "planHash",dirty_stats as "dirtyStats",run_id as "runId",
+        origin_run_ids as "originRunIds",run_total_steps as "runTotalSteps",
+        run_completed_steps_before as "runCompletedStepsBefore",
+        affected_table_ids as "affectedTableIds",affected_field_ids as "affectedFieldIds",
+        sync_max_level as "syncMaxLevel",source_changed_at as "sourceChangedAt",
+        stage_depth as "stageDepth",predecessor_task_id as "predecessorTaskId",
+        created_at as "createdAt"
+        from computed_update_dead_letter where id=any(${[sourceTaskId, repairTaskId]}::text[])
+        order by id`.execute(runtime.db);
+      const knex = createKnex({ client: 'pg', connection: runtime.connectionString });
+      try {
+        await knex.transaction((trx) =>
+          restoreComputedOutboxDeadLetterRows(trx, deadRows.rows as IComputedOutboxDeadLetterRow[])
+        );
+      } finally {
+        await knex.destroy();
+      }
+
+      const restored = await sql<{
+        id: string;
+        runId: string;
+        originRunIds: string[];
+        gateRunIds: string[];
+      }>`select id,run_id as "runId",origin_run_ids as "originRunIds",
+        coalesce(dirty_stats->'dependentGateRunIds','[]'::jsonb) as "gateRunIds"
+        from computed_update_outbox where id=any(${[sourceTaskId, repairTaskId]}::text[])
+        order by id`.execute(runtime.db);
+      const sourceRow = restored.rows.find((row) => row.id === sourceTaskId);
+      const repairRow = restored.rows.find((row) => row.id === repairTaskId);
+      expect(sourceRow?.runId).not.toBe(sourceRunId);
+      expect(sourceRow?.originRunIds).toContain(sourceRunId);
+      expect(repairRow?.gateRunIds).toEqual([sourceRunId]);
+
+      // The repair must wait for the replayed chain, not run against the partially
+      // rebuilt source column.
+      expect(
+        (
+          await outbox.claimById(
+            { taskId: repairTaskId, workerId: 'recovery-order-probe' },
+            undefined
+          )
+        )._unsafeUnwrap()
+      ).toBeNull();
+      await outbox.markDone(sourceTaskId);
+      expect(
+        (
+          await outbox.claimById(
+            { taskId: repairTaskId, workerId: 'recovery-order-probe' },
+            undefined
+          )
+        )._unsafeUnwrap()?.id
+      ).toBe(repairTaskId);
+      await outbox.markDone(repairTaskId);
+    } finally {
+      await sql`delete from computed_update_outbox where id=any(${[sourceTaskId, repairTaskId]}::text[])`.execute(
+        runtime.db
+      );
+      await runtime.dispose();
+    }
+  },
+  120_000
+);
+
+it.runIf(process.env.TEABLE_V2_RUN_PG_INTEGRATION === '1')(
+  'discarding a dead-lettered source releases its dependent repair',
+  async () => {
+    const runtime = await createV2NodeTestContainer({
+      connectionString: process.env.TEABLE_V2_TEST_DATABASE_URL,
+    });
+    const config = runtime.container.resolve<ComputedUpdateOutboxConfig>(
+      v2RecordRepositoryPostgresTokens.computedUpdateOutboxConfig
+    );
+    const outbox = runtime.container.resolve<IComputedUpdateOutbox>(
+      v2RecordRepositoryPostgresTokens.computedUpdateOutbox
+    );
+    const sourceTaskId = `cuo${getRandomString(16)}`;
+    const repairTaskId = `cuo${getRandomString(16)}`;
+    const sourceTableId = `tbl${getRandomString(16)}`;
+    const dependentTableId = `tbl${getRandomString(16)}`;
+    const sourceFieldId = `fld${getRandomString(16)}`;
+    const dependentFieldId = `fld${getRandomString(16)}`;
+    const sourceRunId = `cur${getRandomString(16)}`;
+    const repairRunId = `cur${getRandomString(16)}`;
+    const now = new Date();
+
+    try {
+      await sql`insert into computed_update_dead_letter
+        (id,worker_lane,base_id,seed_table_id,seed_record_ids,change_type,steps,edges,status,
+         attempts,max_attempts,next_run_at,estimated_complexity,plan_hash,dirty_stats,run_id,
+         origin_run_ids,run_total_steps,run_completed_steps_before,affected_table_ids,
+         affected_field_ids,stage_depth,failed_at,created_at,updated_at)
+        values(${sourceTaskId},${config.workerLane},${runtime.baseId.toString()},
+          ${sourceTableId},null,'field-backfill','[]'::jsonb,'[]'::jsonb,'dead',1,
+          ${config.maxAttempts},${now},1,${`field-backfill:discard:${sourceTaskId}`},
+          '{}'::jsonb,${sourceRunId},array[${sourceRunId}],1,0,array[${sourceTableId}],
+          array[${sourceFieldId}],0,${now},${now},${now})`.execute(runtime.db);
+      await sql`insert into computed_update_outbox
+        (id,worker_lane,base_id,seed_table_id,seed_record_ids,change_type,steps,edges,status,
+         attempts,max_attempts,next_run_at,estimated_complexity,plan_hash,dirty_stats,run_id,
+         origin_run_ids,run_total_steps,run_completed_steps_before,affected_table_ids,
+         affected_field_ids,stage_depth,created_at,updated_at)
+        values(${repairTaskId},${config.workerLane},${runtime.baseId.toString()},
+          ${dependentTableId},null,'field-backfill','[]'::jsonb,'[]'::jsonb,'pending',0,
+          ${config.maxAttempts},${now},1,${`dependent-repair:${repairTaskId}`},
+          ${JSON.stringify({ dependentGateRunIds: [sourceRunId] })}::jsonb,${repairRunId},
+          array[${repairRunId}],1,0,array[${dependentTableId}],array[${dependentFieldId}],0,
+          ${now},${now})`.execute(runtime.db);
+
+      expect(
+        (
+          await outbox.claimById({ taskId: repairTaskId, workerId: 'discard-probe' }, undefined)
+        )._unsafeUnwrap()
+      ).toBeNull();
+
+      await runtime.db.transaction().execute(async (trx) => {
+        await sql`select computed_outbox_authorize_discard(array[${sourceTaskId}]::text[])`.execute(
+          trx
+        );
+        await sql`delete from computed_update_dead_letter where id=${sourceTaskId}`.execute(trx);
+      });
+
+      // Discard is the explicit give-up path: it drops the gate and the dependent
+      // repair is claimable against the source's current state.
+      expect(
+        (
+          await outbox.claimById({ taskId: repairTaskId, workerId: 'discard-probe' }, undefined)
+        )._unsafeUnwrap()?.id
+      ).toBe(repairTaskId);
+      await outbox.markDone(repairTaskId);
+    } finally {
+      await sql`delete from computed_update_outbox where id=any(${[sourceTaskId, repairTaskId]}::text[])`.execute(
+        runtime.db
+      );
+      await sql`delete from computed_update_dead_letter where id=${sourceTaskId}`.execute(
+        runtime.db
+      );
+      await runtime.dispose();
+    }
+  },
+  120_000
+);

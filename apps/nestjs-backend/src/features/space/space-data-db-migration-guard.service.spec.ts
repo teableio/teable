@@ -88,15 +88,18 @@ describe('SpaceDataDbMigrationGuardService', () => {
     await expect(service.assertSpaceWritable('spcxxx')).resolves.toBeUndefined();
   });
 
-  it('degrades expensive search reads while a migration is active', async () => {
+  it.each([
+    { spaceId: 'spcxxx', inventory: null },
+    { spaceId: 'spcother', inventory: { spaceIds: ['spcxxx'] } },
+    { spaceId: 'spcother', inventory: { relatedSpaces: { spaces: [{ spaceId: 'spcxxx' }] } } },
+  ])('degrades searches for a space covered by an active migration: %j', async (job) => {
     prismaService.tableMeta.findUnique.mockResolvedValue({
       baseId: 'bsexxx',
       base: { spaceId: 'spcxxx' },
     });
-    prismaService.spaceDataDbMigrationJob.findFirst.mockResolvedValue({
-      id: 'sdmjxxx',
-      state: 'copying',
-    });
+    prismaService.spaceDataDbMigrationJob.findMany.mockResolvedValue([
+      { id: 'sdmjxxx', state: 'copying', ...job },
+    ]);
     const service = new SpaceDataDbMigrationGuardService(prismaService as never);
 
     await expect(
@@ -109,6 +112,53 @@ describe('SpaceDataDbMigrationGuardService', () => {
       }),
     });
     await expect(service.assertTableRecordSearchReadable('tblxxx', {})).resolves.toBeUndefined();
+  });
+
+  it('allows searches without looking up the table when no migration is active', async () => {
+    const service = new SpaceDataDbMigrationGuardService(prismaService as never);
+    await expect(
+      service.assertTableRecordSearchReadable('tblxxx', { search: ['needle'] })
+    ).resolves.toBeUndefined();
+    expect(prismaService.tableMeta.findUnique).not.toHaveBeenCalled();
+  });
+
+  it('allows searches when active migrations cover only other spaces', async () => {
+    prismaService.tableMeta.findUnique.mockResolvedValue({ base: { spaceId: 'spcxxx' } });
+    prismaService.spaceDataDbMigrationJob.findMany.mockResolvedValue([
+      {
+        id: 'sdmjother',
+        state: 'copying',
+        spaceId: 'spcother',
+        inventory: { spaceIds: ['spcanother'] },
+      },
+    ]);
+    const service = new SpaceDataDbMigrationGuardService(prismaService as never);
+    await expect(
+      service.assertTableRecordSearchReadable('tblxxx', { search: ['needle'] })
+    ).resolves.toBeUndefined();
+  });
+
+  it('allows searches before the migration jobs table has been deployed', async () => {
+    const missingTable = Object.assign(
+      new Error(
+        'The table `public.space_data_db_migration_job` does not exist in the current database.'
+      ),
+      { code: 'P2021' }
+    );
+    prismaService.spaceDataDbMigrationJob.findMany.mockRejectedValueOnce(missingTable);
+    const service = new SpaceDataDbMigrationGuardService(prismaService as never);
+    await expect(
+      service.assertTableRecordSearchReadable('tblxxx', { search: ['needle'] })
+    ).resolves.toBeUndefined();
+  });
+
+  it('propagates migration read failures other than a missing jobs table', async () => {
+    const failure = new Error('connection lost');
+    prismaService.spaceDataDbMigrationJob.findMany.mockRejectedValueOnce(failure);
+    const service = new SpaceDataDbMigrationGuardService(prismaService as never);
+    await expect(
+      service.assertTableRecordSearchReadable('tblxxx', { search: ['needle'] })
+    ).rejects.toBe(failure);
   });
 
   it('allows record writes during the online copy phase while schema writes stay blocked', async () => {

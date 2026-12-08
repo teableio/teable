@@ -6,6 +6,7 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import { getPluginEmail, IdPrefix, Role } from '@teable/core';
 import { PrismaService } from '@teable/db-main-prisma';
 import type {
+  CreateSpaceInvitationLinkVo,
   ICreateSpaceVo,
   IUserMeVo,
   ListSpaceCollaboratorVo,
@@ -28,7 +29,9 @@ import {
   updateSpaceAvatar as apiUpdateSpaceAvatar,
   updateSpaceInvitationLink as apiUpdateSpaceInvitationLink,
   CREATE_SPACE,
+  CREATE_SPACE_INVITATION_LINK,
   EMAIL_SPACE_INVITATION,
+  LIST_SPACE_INVITATION_LINK,
   urlBuilder,
   listSpaceInvitationLink,
   updateSpaceCollaborator,
@@ -309,6 +312,56 @@ describe('OpenAPI SpaceController (e2e)', () => {
 
       const list: ListSpaceInvitationLinkVo = (await apiListSpaceInvitationLink(space2Id)).data;
       expect(list.find((v) => v.invitationId === newInvitationId)).toBeUndefined();
+    });
+
+    it('keeps invitation links above the caller out of their list, delete and update', async () => {
+      // userRequest owns space2; the test user is one of its Creators.
+      const ownerLink = (
+        await userRequest.post<CreateSpaceInvitationLinkVo>(
+          urlBuilder(CREATE_SPACE_INVITATION_LINK, { spaceId: space2Id }),
+          { role: Role.Owner }
+        )
+      ).data;
+      const creatorLink = (
+        await apiCreateSpaceInvitationLink({
+          spaceId: space2Id,
+          createSpaceInvitationLinkRo: { role: Role.Creator },
+        })
+      ).data;
+      const ownerList = async () =>
+        (
+          await userRequest.get<ListSpaceInvitationLinkVo>(
+            urlBuilder(LIST_SPACE_INVITATION_LINK, { spaceId: space2Id })
+          )
+        ).data;
+
+      const creatorList = (await apiListSpaceInvitationLink(space2Id)).data;
+      expect(creatorList.map((link) => link.invitationId)).toEqual([creatorLink.invitationId]);
+      expect((await ownerList()).map((link) => link.invitationId).sort()).toEqual(
+        [ownerLink.invitationId, creatorLink.invitationId].sort()
+      );
+
+      const deleteError = await getError(() =>
+        apiDeleteSpaceInvitationLink({ spaceId: space2Id, invitationId: ownerLink.invitationId })
+      );
+      expect(deleteError?.status).toBe(404);
+      const updateError = await getError(() =>
+        apiUpdateSpaceInvitationLink({
+          spaceId: space2Id,
+          invitationId: ownerLink.invitationId,
+          updateSpaceInvitationLinkRo: { role: Role.Editor },
+        })
+      );
+      expect(updateError?.status).toBe(404);
+      expect(
+        (await ownerList()).find((link) => link.invitationId === ownerLink.invitationId)?.role
+      ).toBe(Role.Owner);
+
+      await apiDeleteSpaceInvitationLink({
+        spaceId: space2Id,
+        invitationId: creatorLink.invitationId,
+      });
+      expect((await apiListSpaceInvitationLink(space2Id)).data).toEqual([]);
     });
 
     it('/api/space/:spaceId/invitation/email (POST)', async () => {

@@ -71,6 +71,13 @@ export const AggregationProvider: FC<IAggregationProviderProps> = ({ children, q
     [filteringSearchQuery, viewId, query, groupKey, shareId, view?.filter, shareFieldStats]
   );
   const ignoreViewQuery = aggQuery?.ignoreViewQuery ?? false;
+  // Without configured statistics the grid has no summary values to fetch.
+  // Row counts and group points use separate queries.
+  const hasStatistics = useMemo(() => {
+    if (aggQuery.field) return Object.values(aggQuery.field).some((ids) => ids?.length);
+    if (shareId) return false;
+    return getAggregatedFieldIds(view?.columnMeta as IGridColumnMeta | undefined).length > 0;
+  }, [aggQuery.field, shareId, view?.columnMeta]);
 
   // Use different query keys for common and share queries to avoid conflicts
   const commonQueryKey = useMemo(
@@ -84,7 +91,7 @@ export const AggregationProvider: FC<IAggregationProviderProps> = ({ children, q
 
   const { data: resAggregations, activeQueryKey } = useShareAwareQuery<IAggregationVo>({
     shareId,
-    enabled: Boolean(tableId && visible),
+    enabled: Boolean(tableId && visible && hasStatistics),
     common: {
       queryKey: commonQueryKey,
       queryFn: ({ signal }) =>
@@ -160,12 +167,12 @@ export const AggregationProvider: FC<IAggregationProviderProps> = ({ children, q
   useViewListener(viewId, viewMatches, throttleUpdateAggregations);
 
   const aggregations = useMemo(() => {
-    if (!resAggregations) return {};
+    if (!hasStatistics || !resAggregations) return {};
 
     const { aggregations } = resAggregations;
     return {
       aggregations: aggregations ?? [],
     };
-  }, [resAggregations]);
+  }, [hasStatistics, resAggregations]);
   return <AggregationContext.Provider value={aggregations}>{children}</AggregationContext.Provider>;
 };

@@ -1,4 +1,5 @@
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { collectQueryFieldIds, extractFieldIdsFromFilter } from '@teable/core';
 import { ChevronRight, ChevronLeft } from '@teable/icons';
 import type { ISearchIndexByQueryRo, ISearchIndexVo } from '@teable/openapi';
 import {
@@ -11,6 +12,7 @@ import {
   isSearchAccelerationRequiredError,
 } from '@teable/openapi';
 import { type GridView } from '@teable/sdk';
+import { TablePermissionContext } from '@teable/sdk/context/table-permission/TablePermissionContext';
 import {
   useTableId,
   useView,
@@ -28,6 +30,7 @@ import {
   forwardRef,
   useImperativeHandle,
   useCallback,
+  useContext,
   useMemo,
   useRef,
 } from 'react';
@@ -42,6 +45,10 @@ enum PageDirection {
 type ISearchMap = Record<number, NonNullable<ISearchIndexVo>[number]>;
 
 const PaginationBuffer = 100;
+
+// A healthy cross-region probe can take ~400ms to first byte plus another
+// 350ms for the body and time on the server. Bound the whole HTTP exchange.
+const SEARCH_PROBE_TIMEOUT_MS = 2_000;
 
 type ISearchCountPaginationProps = Pick<ISearchButtonProps, 'shareView'>;
 
@@ -66,8 +73,10 @@ export const SearchCountPagination = forwardRef<
   ISearchCountPaginationProps
 >((props: ISearchCountPaginationProps, ref) => {
   const { shareView } = props;
-  const { value, searchQuery, hideNotMatchRow, admission } = useSearch();
+  const { value, searchQuery, hideNotMatchRow, admission, refreshOwner, refreshHighlights } =
+    useSearch();
   const tableId = useTableId();
+  const { recordReadFilter } = useContext(TablePermissionContext);
   const view = useView() as GridView;
   const fields = useFields();
   const [currentIndex, setCurrentIndex] = useState(1);
@@ -132,6 +141,9 @@ export const SearchCountPagination = forwardRef<
     [fields, gridRef, setSearchCursor]
   );
 
+  const navigationProjection = hideNotMatchRow
+    ? personalViewCommonQuery?.projection
+    : searchProjection;
   const queryFn = async ({ pageParam = 0 }) => {
     if (pageParam === null) return { data: [], nextCursor: null };
     const baseQueryRo: ISearchIndexByQueryRo = {
@@ -145,7 +157,7 @@ export const SearchCountPagination = forwardRef<
       filter: isPersonalView
         ? personalViewCommonQuery?.filter
         : (personalViewCommonQuery?.filter ?? view.filter),
-      ...(!hideNotMatchRow && { projection: searchProjection }),
+      ...(navigationProjection !== undefined && { projection: navigationProjection }),
     };
 
     if (hideNotMatchRow) {
@@ -319,9 +331,14 @@ export const SearchCountPagination = forwardRef<
     }
   }, [value, data, isFetching, isError, isEnd, allSearchResults, fetchNextPage, blocked]);
 
-  // any record change can alter the hit list; the server list is the single
-  // source of truth, so just refetch (throttled) and let the anchor keep the
-  // focused cell stable across the reload
+  useEffect(() => {
+    if (!value || !refreshOwner || !view) return;
+    refreshOwner.current = view.id;
+    return () => {
+      refreshOwner.current = undefined;
+    };
+  }, [value, refreshOwner, view]);
+
   const throttledRefetch = useMemo(
     () =>
       throttle(() => {
@@ -329,18 +346,117 @@ export const SearchCountPagination = forwardRef<
         const currentHit = currentHitRef.current;
         pendingAnchorRef.current = currentHit ? pick(currentHit, ['recordId', 'fieldId']) : null;
         refetch();
-        if (!hideNotMatchRow) refetchCount();
+        if (!hideNotMatchRow) {
+          refetchCount();
+          refreshHighlights?.();
+        }
       }, 1000),
-    [blocked, hideNotMatchRow, refetch, refetchCount]
+    [blocked, hideNotMatchRow, refetch, refetchCount, refreshHighlights]
   );
 
   useEffect(() => () => throttledRefetch.cancel(), [throttledRefetch]);
 
+  const probe = useRef<(changes: string[], signal: AbortSignal) => Promise<boolean>>(
+    async () => true
+  );
+  probe.current = async (changes, signal) => {
+    if (!tableId || !searchQuery || !view || !isEnd || !data || isFetching || isError) return true;
+    const previous = Object.values(allSearchResults);
+    if (previous.length > 100) return true;
+    const query = {
+      ...personalViewCommonQuery,
+      search: searchQuery,
+      filter: (isPersonalView ? personalViewCommonQuery?.filter : view.filter) ?? undefined,
+      orderBy: viewOrderBy,
+      groupBy: view.group ?? undefined,
+      projection: navigationProjection,
+      take: 1,
+      refreshProbe: {
+        changes,
+        previous: previous.map(({ recordId, fieldId }) => ({ recordId, fieldId })),
+      },
+    };
+    const response = shareView
+      ? await getShareViewSearchMatches(view.shareId!, query, { signal })
+      : await getSearchMatches(tableId, { ...query, viewId: view.id }, { signal });
+    return response.data.refreshRequired !== false;
+  };
+  const probeQueue = useMemo(() => {
+    const changes = new Set<string>();
+    let active = true;
+    let current: AbortController | undefined;
+    const drain = throttle(
+      async (): Promise<void> => {
+        // The in-flight probe drains the queued receipts in its finally block.
+        if (!changes.size || current) return;
+        const controller = new AbortController();
+        current = controller;
+        const deadline = setTimeout(() => controller.abort(), SEARCH_PROBE_TIMEOUT_MS);
+        const batch = [...changes];
+        changes.clear();
+        try {
+          if ((batch.length > 32 || (await probe.current(batch, controller.signal))) && active) {
+            changes.clear();
+            throttledRefetch();
+          }
+        } catch {
+          if (active) {
+            changes.clear();
+            throttledRefetch();
+          }
+        } finally {
+          clearTimeout(deadline);
+          current = undefined;
+          if (active && changes.size) void drain();
+        }
+      },
+      250,
+      { leading: false }
+    );
+    return {
+      add: (change: string) => {
+        if (changes.size <= 32) changes.add(change);
+        void drain();
+      },
+      start: () => {
+        active = true;
+      },
+      stop: () => {
+        active = false;
+        current?.abort();
+        changes.clear();
+        drain.cancel();
+      },
+    };
+  }, [searchScopeKey, throttledRefetch]);
+  useEffect(() => {
+    probeQueue.start();
+    return probeQueue.stop;
+  }, [probeQueue]);
+
   useTableListener(
     tableId,
     ['setRecord', 'addRecord', 'deleteRecord', 'addField', 'setField', 'deleteField'],
-    () => {
-      if (value) throttledRefetch();
+    (action, payload) => {
+      if (!value || blocked) return;
+      const dependencies = collectQueryFieldIds({
+        filter: (isPersonalView ? personalViewCommonQuery?.filter : view?.filter) ?? undefined,
+        orderBy: personalViewCommonQuery?.orderBy ?? viewOrderBy,
+        groupBy: personalViewCommonQuery?.groupBy ?? view?.group,
+      });
+      for (const id of extractFieldIdsFromFilter(recordReadFilter, true)) dependencies?.add(id);
+      if (
+        action === 'setRecord' &&
+        typeof payload?.searchChange === 'string' &&
+        Array.isArray(payload.fieldIds) &&
+        payload.fieldIds.length &&
+        dependencies &&
+        !payload.fieldIds.some((id: string) => dependencies.has(id))
+      ) {
+        probeQueue.add(payload.searchChange);
+      } else {
+        throttledRefetch();
+      }
     }
   );
 

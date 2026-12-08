@@ -40,7 +40,7 @@ export class JwtStrategy extends PassportStrategy(Strategy, SHARE_JWT_STRATEGY) 
     return cookieObj?.[shareId] ?? null;
   }
 
-  async validate(req: Request & { useV2?: boolean }, payload: IJwtShareInfo) {
+  async validate(req: Request, payload: IJwtShareInfo) {
     const { shareId, pwHash } = payload;
     // A token is minted for one share (GHSA-w677-p6hx-85vw). Without this check a
     // visitor who knows the password of their own share could present that token
@@ -49,11 +49,7 @@ export class JwtStrategy extends PassportStrategy(Strategy, SHARE_JWT_STRATEGY) 
     if (!shareId || shareId !== JwtStrategy.requestedShareId(req)) {
       throw new UnauthorizedException();
     }
-    const authShareId = await this.shareAuthService.authShareViewByHash(
-      shareId,
-      pwHash,
-      req.useV2 === true
-    );
+    const authShareId = await this.shareAuthService.authShareViewByHash(shareId, pwHash);
     if (!authShareId) {
       throw new UnauthorizedException();
     }

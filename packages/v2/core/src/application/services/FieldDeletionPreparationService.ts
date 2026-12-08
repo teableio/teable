@@ -242,7 +242,9 @@ export class FieldDeletionPreparationService {
       };
 
       const allTablesSpec = yield* Table.specs(input.baseId).build();
-      const allTables = yield* await service.tableRepository.find(context, allTablesSpec);
+      const allTables = yield* await service.tableRepository.find(context, allTablesSpec, {
+        omitFieldless: true,
+      });
       const tableCandidatesById = new Map<string, Table>(
         allTables.map((candidate) => [candidate.id().toString(), candidate] as const)
       );

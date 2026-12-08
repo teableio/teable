@@ -47,6 +47,7 @@ type IReferenceRow = Pick<IV2FieldDeleteCompatDb['reference'], 'from_field_id' |
 type ILegacyColumnMeta = NonNullable<UndoRedoFieldSnapshot['views'][number]['columnMeta']>;
 
 type ILegacyDeletedField = Omit<IFieldVo, 'columnMeta'> & {
+  config?: unknown;
   columnMeta?: Record<string, ILegacyColumnMeta>;
   references?: string[];
 };
@@ -69,8 +70,11 @@ type ISnapshotFieldExtra = {
 type IFieldDtoExtra = {
   cellValueType?: string;
   isMultipleCellValue?: boolean;
+  isLookup?: boolean;
+  isConditionalLookup?: boolean;
   meta?: unknown;
   options?: unknown;
+  config?: unknown;
   aiConfig?: unknown;
   lookupOptions?: unknown;
 };
@@ -133,12 +137,52 @@ const fieldLookupOptions = (fieldDto: ITableFieldPersistenceDTO): IFieldVo['look
   return isRecord(lookupOptions) ? (lookupOptions as IFieldVo['lookupOptions']) : undefined;
 };
 
+const rollupLegacyLookupOptions = (config: unknown): IFieldVo['lookupOptions'] => {
+  if (!isRecord(config)) {
+    return undefined;
+  }
+
+  const lookupOptions = {
+    ...(typeof config.linkFieldId === 'string' ? { linkFieldId: config.linkFieldId } : {}),
+    ...(typeof config.foreignTableId === 'string' ? { foreignTableId: config.foreignTableId } : {}),
+    ...(typeof config.lookupFieldId === 'string' ? { lookupFieldId: config.lookupFieldId } : {}),
+    ...(config.filter !== undefined ? { filter: config.filter } : {}),
+    ...(config.sort !== undefined ? { sort: config.sort } : {}),
+    ...(typeof config.limit === 'number' ? { limit: config.limit } : {}),
+  };
+
+  return Object.keys(lookupOptions).length > 0
+    ? (lookupOptions as IFieldVo['lookupOptions'])
+    : undefined;
+};
+
+const conditionalRollupLegacyOptions = (
+  options: IFieldVo['options'],
+  config: unknown
+): IFieldVo['options'] => {
+  if (!isRecord(config)) {
+    return options;
+  }
+
+  const condition = isRecord(config.condition) ? config.condition : undefined;
+  return {
+    ...(isRecord(options) ? options : {}),
+    ...(typeof config.baseId === 'string' ? { baseId: config.baseId } : {}),
+    ...(typeof config.foreignTableId === 'string' ? { foreignTableId: config.foreignTableId } : {}),
+    ...(typeof config.lookupFieldId === 'string' ? { lookupFieldId: config.lookupFieldId } : {}),
+    ...(condition?.filter !== undefined ? { filter: condition.filter } : {}),
+    ...(condition?.sort !== undefined ? { sort: condition.sort } : {}),
+    ...(typeof condition?.limit === 'number' ? { limit: condition.limit } : {}),
+  } as IFieldVo['options'];
+};
+
 const conditionalLookupLegacyOptions = (
   options: Record<string, unknown>
 ): IFieldVo['lookupOptions'] => {
   const condition = isRecord(options.condition) ? options.condition : undefined;
   const lookupOptions = {
     ...(typeof options.isUnique === 'boolean' ? { isUnique: options.isUnique } : {}),
+    ...(typeof options.baseId === 'string' ? { baseId: options.baseId } : {}),
     ...(typeof options.foreignTableId === 'string'
       ? { foreignTableId: options.foreignTableId }
       : {}),
@@ -160,7 +204,7 @@ const conditionalLookupLegacyOptions = (
 const legacyFieldFromDto = (
   fieldDto: ITableFieldPersistenceDTO,
   snapshot: UndoRedoFieldSnapshot
-): IFieldVo => {
+): ILegacyDeletedField => {
   if (fieldDto.type === 'conditionalLookup') {
     const options = isRecord(fieldDto.options) ? fieldDto.options : {};
     const innerType = (fieldDto.innerType ?? FieldType.SingleLineText) as IFieldVo['type'];
@@ -191,18 +235,28 @@ const legacyFieldFromDto = (
   const dbFieldType = Object.values(DbFieldType).includes(fieldDto.dbFieldType as DbFieldType)
     ? (fieldDto.dbFieldType as DbFieldType)
     : getDbFieldType(type, cellValueType, isMultipleCellValue);
+  const rawOptions = fieldOptions(fieldDto);
+  const options =
+    fieldDto.type === 'conditionalRollup'
+      ? conditionalRollupLegacyOptions(rawOptions, extra.config)
+      : rawOptions;
+  const lookupOptions =
+    snapshotExtra.lookupOptions ??
+    fieldLookupOptions(fieldDto) ??
+    (fieldDto.type === 'rollup' ? rollupLegacyLookupOptions(extra.config) : undefined);
 
   return {
     id: fieldDto.id,
     name: fieldDto.name,
     type,
     description: fieldDescription(fieldDto),
-    options: fieldOptions(fieldDto),
+    options,
+    ...(isRecord(extra.config) ? { config: extra.config } : {}),
     meta: fieldMeta(fieldDto),
     aiConfig: fieldAiConfig(fieldDto),
-    isLookup: snapshotExtra.isLookup,
-    isConditionalLookup: snapshotExtra.isConditionalLookup,
-    lookupOptions: snapshotExtra.lookupOptions ?? fieldLookupOptions(fieldDto),
+    isLookup: snapshotExtra.isLookup ?? extra.isLookup,
+    isConditionalLookup: snapshotExtra.isConditionalLookup ?? extra.isConditionalLookup,
+    lookupOptions,
     notNull: fieldDto.notNull,
     unique: fieldDto.unique,
     isPrimary: snapshot.field.isPrimary,
@@ -434,10 +488,7 @@ export class V2FieldDeleteSnapshotSink implements IFieldDeleteSnapshotSink {
     context: IExecutionContext,
     input: FieldDeleteSnapshotSinkInput
   ): Promise<Result<IFieldDeleteSnapshotSinkCompletion | undefined, DomainError>> {
-    if (
-      input.trashId &&
-      (context.undoRedo?.mode !== 'redo' || !context.undoRedo.operationId)
-    ) {
+    if (input.trashId && (context.undoRedo?.mode !== 'redo' || !context.undoRedo.operationId)) {
       return err(
         domainError.validation({ message: 'Field trash replay requires a redo operation' })
       );

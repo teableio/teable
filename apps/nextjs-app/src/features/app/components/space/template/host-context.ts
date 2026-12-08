@@ -125,7 +125,10 @@ export interface ITemplateProjectHost {
   useInfo: (baseId: string, enabled?: boolean) => ITemplateProjectInfo | undefined;
   /** Undefined until known, and for a space the user cannot list. */
   useSpaceProjects: (spaceId: string | undefined) => ISpaceTemplateProjects | undefined;
-  /** After the project's name where it heads the page: the mark of a template project. */
+  /**
+   * After the project's name where it heads the page: the mark of a template project. It reads
+   * that one project, so a list of projects marks its rows from `useSpaceProjects` instead.
+   */
   renderTag: (baseId: string) => React.ReactNode;
   /** Under the sidebar header: where the template stands, and the way to try and submit it. */
   renderSidebarBlock: (base: IGetBaseVo) => React.ReactNode;

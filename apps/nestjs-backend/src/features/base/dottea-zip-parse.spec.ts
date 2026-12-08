@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 
 // A stored entry written from a stream has a data descriptor, so a streaming parser only finds
 // its end by scanning for the descriptor signature. Zip-based attachments (docx/pptx/xlsx)
-// contain that signature in their own bytes. unzipper is patched (patches/unzipper@0.12.3.patch)
+// contain that signature in their own bytes. unzipper is patched (patches/unzipper@0.12.5.patch)
 // to accept a match only when the descriptor's size equals the bytes read; without the patch
 // the parser stops inside the entry and fails with "invalid signature" / "write after end".
 const dataDescriptorSignature = Buffer.from([0x50, 0x4b, 0x07, 0x08]);

@@ -7,6 +7,7 @@ import utc from 'dayjs/plugin/utc';
 import type { AppContext, AppProps as NextAppProps } from 'next/app';
 import App from 'next/app';
 import Head from 'next/head';
+import type { SSRConfig } from 'next-i18next';
 import { appWithTranslation } from 'next-i18next';
 import { useEffect } from 'react';
 import { CookieConsentBanner } from '@/components/CookieConsentBanner';
@@ -17,6 +18,8 @@ import RouterProgressBar from '@/components/RouterProgress';
 import { SideBarScript } from '@/features/app/components/sidebar/SideBarScript';
 import { useMobileServiceWorker } from '@/features/app/hooks/useMobileServiceWorker';
 import { HttpErrorPage } from '@/features/system/pages';
+import { withRawKeyReport } from '@/lib/i18n/reportRawKeys';
+import { useCompleteTrimmedBundles } from '@/lib/i18n/useCompleteTrimmedBundles';
 import type { IServerEnv } from '@/lib/server-env';
 import type { NextPageWithLayout } from '@/lib/type';
 import { colors } from '@/themes/colors';
@@ -45,12 +48,14 @@ export type AppProps<T> = NextAppProps<T> & {
   err?: Error;
 };
 
-type AppPropsWithLayout = AppProps<{
-  user?: IUser;
-  env?: IServerEnv;
-  err?: Error;
-  httpError?: IHttpError;
-}> & {
+type AppPropsWithLayout = AppProps<
+  {
+    user?: IUser;
+    env?: IServerEnv;
+    err?: Error;
+    httpError?: IHttpError;
+  } & SSRConfig
+> & {
   Component: NextPageWithLayout;
 };
 
@@ -60,6 +65,7 @@ type AppPropsWithLayout = AppProps<{
 const MyApp = (appProps: AppPropsWithLayout) => {
   const { Component, err: nextJsError, pageProps } = appProps;
   const { user, env = {}, err: pageError, httpError } = pageProps;
+  useCompleteTrimmedBundles(pageProps._nextI18Next);
   const appBuildVersion = env.buildVersion ?? process.env.APP_VERSION ?? 'develop';
   // Use the layout defined at the page level, if available
   const getLayout = Component.getLayout ?? ((page) => page);
@@ -127,6 +133,4 @@ MyApp.getInitialProps = async (appContext: AppContext) => {
   return { ...appProps };
 };
 
-export default appWithTranslation(MyApp, {
-  ...nextI18nextConfig,
-});
+export default appWithTranslation(MyApp, withRawKeyReport(nextI18nextConfig));

@@ -108,35 +108,34 @@ export const TABLE_ROUTE_LEDGER = {
   'GET /api/table/:tableId/aggregation/search-count': 'v2-only',
   'GET /api/table/:tableId/aggregation/search-index': 'v2-only',
   'GET /api/table/:tableId/aggregation/selection': 'v2-only',
-  'GET /api/table/:tableId/aggregation/task-status-collection': 'v2',
+  'GET /api/table/:tableId/aggregation/task-status-collection': 'host',
   'POST /api/table/:tableId/aggregation/search-matches': 'v2-only',
   // AirtableImportController
-  // Airtable: analyze is host; stream is mixed v2 plus legacy view configuration (A23).
-  // tasks runs the same import as stream in the background; reading a task is host.
+  // Airtable: analyze and task reads are host; stream and tasks create tables/views/records through v2 only.
   'GET /api/base/import-airtable/tasks/:taskId': 'host',
   'POST /api/base/import-airtable/analyze': 'host',
-  'POST /api/base/import-airtable/stream': 'v2',
-  'POST /api/base/import-airtable/tasks': 'v2',
+  'POST /api/base/import-airtable/stream': 'v2-only',
+  'POST /api/base/import-airtable/tasks': 'v2-only',
   // ArchiveController
-  // Record archive writes are v2; archive listing/export/reset still use v1.
-  'DELETE /api/table/:tableId/archive/items': 'v1:T8416',
-  'DELETE /api/table/:tableId/archive/reset': 'v1:T8416',
-  'GET /api/table/:tableId/archive/items': 'v1:T8416',
-  'POST /api/table/:tableId/archive/export-stream': 'v1:T8416',
-  'POST /api/table/:tableId/archive/restore': 'v2',
-  'POST /api/table/:tableId/record/archive': 'v2',
-  'POST /api/table/:tableId/record/archive-stream': 'v2',
+  // Record archive and restore writes use v2 only; archive listing, export, purge, and reset operate on host archive storage.
+  'DELETE /api/table/:tableId/archive/items': 'host',
+  'DELETE /api/table/:tableId/archive/reset': 'host',
+  'GET /api/table/:tableId/archive/items': 'host',
+  'POST /api/table/:tableId/archive/export-stream': 'host',
+  'POST /api/table/:tableId/archive/restore': 'v2-only',
+  'POST /api/table/:tableId/record/archive': 'v2-only',
+  'POST /api/table/:tableId/record/archive-stream': 'v2-only',
   // BaseController
   // Base host routes; duplicate/import/export/template routes reach the table engine.
-  'DELETE /api/base/:baseId': 'v1:T8416', // A18
+  'DELETE /api/base/:baseId': 'host',
   'DELETE /api/base/:baseId/collaborators': 'host',
   'DELETE /api/base/:baseId/invitation/link/:invitationId': 'host',
-  'DELETE /api/base/:baseId/permanent': 'v1:T8416', // A18
+  'DELETE /api/base/:baseId/permanent': 'host',
   'DELETE /api/base/personal-order/:spaceId': 'host',
   'GET /api/base/:baseId': 'host',
   'GET /api/base/:baseId/collaborators': 'host',
   'GET /api/base/:baseId/collaborators/users': 'host',
-  'GET /api/base/:baseId/duplicate-check': 'v1:T8416',
+  'GET /api/base/:baseId/duplicate-check': 'host',
   'GET /api/base/:baseId/erd': 'host',
   'GET /api/base/:baseId/export': 'v2-only',
   'GET /api/base/:baseId/export-stream': 'v2-only',
@@ -161,14 +160,14 @@ export const TABLE_ROUTE_LEDGER = {
   'POST /api/base/create-from-template': 'v2-only',
   'POST /api/base/duplicate': 'v2-only',
   'POST /api/base/duplicate-stream': 'v2-only',
-  'POST /api/base/import': 'v2',
+  'POST /api/base/import': 'v2-only',
   'POST /api/base/import-preview': 'host',
-  'POST /api/base/import-stream': 'v2',
+  'POST /api/base/import-stream': 'v2-only',
   'PUT /api/base/:baseId/move': 'host',
   'PUT /api/base/:baseId/order': 'host',
   'PUT /api/base/:baseId/personal-order': 'host',
   // BaseNodeController
-  // Node reads and folders are host. Table creates, duplicates, and deletes use v2 only.
+  // Node reads, folders, and cross-base moves are host. Table creates, updates, duplicates, and deletes use v2 only.
   'DELETE /api/base/:baseId/node/:nodeId': 'v2-only',
   'DELETE /api/base/:baseId/node/:nodeId/permanent': 'v2-only',
   'DELETE /api/base/:baseId/node/:nodeId/stream': 'v2-only',
@@ -178,9 +177,9 @@ export const TABLE_ROUTE_LEDGER = {
   'GET /api/base/:baseId/node/tree': 'host',
   'POST /api/base/:baseId/node': 'v2-only',
   'POST /api/base/:baseId/node/:nodeId/duplicate': 'v2-only',
-  'POST /api/base/:baseId/node/:nodeId/move-check': 'v1:T8416',
-  'PUT /api/base/:baseId/node/:nodeId': 'v1:T8416',
-  'PUT /api/base/:baseId/node/:nodeId/move': 'v1:T8416',
+  'POST /api/base/:baseId/node/:nodeId/move-check': 'host',
+  'PUT /api/base/:baseId/node/:nodeId': 'v2-only',
+  'PUT /api/base/:baseId/node/:nodeId/move': 'host',
   // BaseNodeFolderController
   // Folder organization is host state.
   'PATCH /api/base/:baseId/node/folder/:folderId': 'host',
@@ -206,8 +205,8 @@ export const TABLE_ROUTE_LEDGER = {
   'POST /api/comment/:tableId/:recordId/subscribe': 'host',
   'POST /api/comment/:tableId/count': 'host',
   // ExportController
-  // CSV export.
-  'GET /api/export/:tableId': 'v2',
+  // CSV export uses v2 only.
+  'GET /api/export/:tableId': 'v2-only',
   // FieldController
   // Field schema engine. All field schema routes use v2 only; auto-fill and periodic-refresh config are host.
   'DELETE /api/table/:tableId/field': 'v2-only',
@@ -337,28 +336,28 @@ export const TABLE_ROUTE_LEDGER = {
   'GET /api/share/:shareId/search-acceleration-status': 'host',
   'GET /api/share/:shareId/search-admission': 'host',
   // ShareController
-  // Shared-view routes; view access/auth can select v2, sockets are ShareDB host transport.
-  'GET /api/share/:shareId/socket/field/doc-ids': 'v2',
-  'GET /api/share/:shareId/socket/field/snapshot-bulk': 'v2',
-  'GET /api/share/:shareId/socket/view/doc-ids': 'v2',
-  'GET /api/share/:shareId/socket/view/snapshot-bulk': 'v2',
-  'GET /api/share/:shareId/view': 'v2',
-  'GET /api/share/:shareId/view/aggregations': 'v2',
-  'GET /api/share/:shareId/view/calendar-daily-collection': 'v2',
-  'GET /api/share/:shareId/view/collaborators': 'v2',
-  'GET /api/share/:shareId/view/copy': 'v2',
-  'GET /api/share/:shareId/view/group-points': 'v2',
-  'GET /api/share/:shareId/view/link-records': 'v2',
-  'GET /api/share/:shareId/view/records': 'v2',
-  'GET /api/share/:shareId/view/row-count': 'v2',
+  // Shared-view access, queries, writes, and socket snapshots use v2 only.
+  'GET /api/share/:shareId/socket/field/doc-ids': 'v2-only',
+  'GET /api/share/:shareId/socket/field/snapshot-bulk': 'v2-only',
+  'GET /api/share/:shareId/socket/view/doc-ids': 'v2-only',
+  'GET /api/share/:shareId/socket/view/snapshot-bulk': 'v2-only',
+  'GET /api/share/:shareId/view': 'v2-only',
+  'GET /api/share/:shareId/view/aggregations': 'v2-only',
+  'GET /api/share/:shareId/view/calendar-daily-collection': 'v2-only',
+  'GET /api/share/:shareId/view/collaborators': 'v2-only',
+  'GET /api/share/:shareId/view/copy': 'v2-only',
+  'GET /api/share/:shareId/view/group-points': 'v2-only',
+  'GET /api/share/:shareId/view/link-records': 'v2-only',
+  'GET /api/share/:shareId/view/records': 'v2-only',
+  'GET /api/share/:shareId/view/row-count': 'v2-only',
   'GET /api/share/:shareId/view/search-cell-count': 'v2-only',
-  'GET /api/share/:shareId/view/search-count': 'v2',
-  'GET /api/share/:shareId/view/search-index': 'v2',
-  'POST /api/share/:shareId/socket/record/doc-ids': 'v2',
-  'POST /api/share/:shareId/socket/record/snapshot-bulk': 'v2',
-  'POST /api/share/:shareId/view/auth': 'v2',
-  'POST /api/share/:shareId/view/form-submit': 'v2',
-  'POST /api/share/:shareId/view/record/:recordId/:fieldId/button-click': 'v2',
+  'GET /api/share/:shareId/view/search-count': 'v2-only',
+  'GET /api/share/:shareId/view/search-index': 'v2-only',
+  'POST /api/share/:shareId/socket/record/doc-ids': 'v2-only',
+  'POST /api/share/:shareId/socket/record/snapshot-bulk': 'v2-only',
+  'POST /api/share/:shareId/view/auth': 'v2-only',
+  'POST /api/share/:shareId/view/form-submit': 'v2-only',
+  'POST /api/share/:shareId/view/record/:recordId/:fieldId/button-click': 'v2-only',
   'POST /api/share/:shareId/view/search-matches': 'v2-only',
   // TableController
   // Table structure uses v2. Index, order, and permission routes are host infrastructure.
@@ -417,19 +416,19 @@ export const TABLE_ROUTE_LEDGER = {
   'PUT /api/template/:templateId/order': 'host',
   'PUT /api/template/category/:templateCategoryId/order': 'host',
   // TemplateInstallController
-  // Template install/uninstall now orchestrate native v2 duplication and v2 table deletion.
+  // Template install/uninstall orchestrate native v2 duplication and v2 table deletion only.
   // The post-install guide counts rows through v2 table queries only; ticking a step is host.
-  'DELETE /api/base/:baseId/template/installs/:installId': 'v2',
+  'DELETE /api/base/:baseId/template/installs/:installId': 'v2-only',
   'GET /api/base/:baseId/template/installs': 'host',
   'GET /api/base/:baseId/template/installs/:installId': 'host',
   'PATCH /api/base/:baseId/template/installs/:installId/guide/steps/:stepId': 'host',
   'POST /api/base/:baseId/template/installs/:installId/guide/evaluate': 'v2-only',
   'POST /api/base/:baseId/template/installs/:installId/report': 'host',
-  'POST /api/template/install': 'v2',
+  'POST /api/template/install': 'v2-only',
   // TrashController
-  // Trash reads are host; restore can select v2; purge/reset still v1 (A19).
-  'DELETE /api/trash/:trashId': 'v1:T8416',
-  'DELETE /api/trash/reset-items': 'v1:T8416',
+  // Trash reads are host; purge and reset run on v2/host without a legacy alternative; restore can still fall back when v2 is disabled.
+  'DELETE /api/trash/:trashId': 'v2-only',
+  'DELETE /api/trash/reset-items': 'v2-only',
   'GET /api/trash': 'host',
   'GET /api/trash/:trashId/records': 'host',
   'GET /api/trash/items': 'host',

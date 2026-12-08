@@ -257,9 +257,6 @@ describe('OpenAPI BaseController for base import (e2e)', () => {
   let appUrl: string;
   let cookie: string;
   let sourceBaseId: string;
-  // The v2 importer emits a different progress phase stream: it starts with
-  // 'importing_v2' and has no per-table 'creating_table' phase.
-  const isForceV2 = process.env.FORCE_V2_ALL === 'true';
   const spaceId = globalThis.testConfig.spaceId;
   const userId = globalThis.testConfig.userId;
   let eventEmitterService: EventEmitterService;
@@ -502,7 +499,7 @@ describe('OpenAPI BaseController for base import (e2e)', () => {
         received: IComparableView[],
         expected: IComparableView[]
       ) => {
-        if (!isForceV2 || received.length !== expected.length) {
+        if (received.length !== expected.length) {
           expect(received).toEqual(expected);
           return;
         }
@@ -2833,7 +2830,7 @@ describe('OpenAPI BaseController for base import (e2e)', () => {
       expect(phases).toContain('creating_base');
       // The v2 importer opens with 'importing_v2' and never emits the v1
       // per-table 'creating_table' phase.
-      expect(phases).toContain(isForceV2 ? 'importing_v2' : 'creating_table');
+      expect(phases).toContain('importing_v2');
       expect(phases).toContain('structure_created');
 
       // 7. Verify: received done event with proper structure

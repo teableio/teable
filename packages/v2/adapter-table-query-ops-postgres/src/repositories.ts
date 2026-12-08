@@ -7,13 +7,17 @@ import {
   TableQueryRecommendation,
   TableQueryRemediationTask,
   TableQueryShape,
+  tableQueryPublishedPlanSchema,
   type ExecutablePhase1RemediationKind,
   type TableQueryObservationBatchSink,
+  type TableQueryObservationReader,
   type TableQueryOpsTaskWorkerScope,
+  type TableQueryPublishedWorkload,
+  type TableQueryPublishedWorkloadInput,
   type TableQuerySearchHeatByTable,
   type TableQuerySqlDiagnostic,
 } from '@teable/v2-table-query-ops';
-import type { Kysely } from 'kysely';
+import type { Insertable, Kysely } from 'kysely';
 import { sql } from 'kysely';
 import { err, ok, type Result } from 'neverthrow';
 
@@ -36,13 +40,112 @@ const defaultObservationRepositoryOptions = {
   statementTimeoutMs: 500,
 } as const;
 const PHYSICAL_STATS_STATEMENT_TIMEOUT_MS = 2_000;
+const OBSERVATION_PRUNE_BATCH_SIZE = 1_000;
+const PUBLISHED_OBSERVATION_PRUNE_MAX_BATCHES = 10;
 
 type TableQueryObservationRow = Omit<
   TableQueryObservationDatabase['table_query_observation_shard'],
   'writer_id'
 >;
 
-export class PostgresTableQueryObservationRepository implements TableQueryObservationBatchSink {
+type TableQueryPublishedObservationRow = Insertable<
+  TableQueryObservationDatabase['table_query_published_observation_shard']
+>;
+
+const compareText = (left: string, right: string): number =>
+  left < right ? -1 : Number(left > right);
+
+// Writers can share a shard. Acquire row locks in the same primary-key order on every process.
+const comparePublishedObservationKeys = (
+  left: TableQueryPublishedObservationRow,
+  right: TableQueryPublishedObservationRow
+): number =>
+  compareText(left.base_id, right.base_id) ||
+  compareText(left.table_id, right.table_id) ||
+  compareText(left.shape_hash, right.shape_hash) ||
+  left.window_start.getTime() - right.window_start.getTime() ||
+  compareText(left.writer_id, right.writer_id);
+
+const toPublishedObservationRow = (
+  observation: TableQueryObservationWindow,
+  writerId: string
+): TableQueryPublishedObservationRow | undefined => {
+  const identity = observation.shape().snapshot().publishedQuery;
+  if (!identity) return undefined;
+
+  const snapshot = observation.snapshot();
+  const coverage = snapshot.publishedQueryCoverageSamples;
+  return {
+    space_id: snapshot.spaceId ?? null,
+    base_id: snapshot.baseId,
+    table_id: snapshot.tableId,
+    query_id: identity.queryId,
+    revision: identity.revision,
+    shape_hash: snapshot.shapeHash,
+    window_start: snapshot.windowStart,
+    writer_id: writerId,
+    request_count: snapshot.requestCount,
+    total_duration_ms: snapshot.totalDurationMs,
+    max_duration_ms: snapshot.maxDurationMs,
+    shape: toJsonb(snapshot.shape),
+    plan: snapshot.publishedQueryPlan ? toJsonb(snapshot.publishedQueryPlan) : null,
+    plan_observed_at_ms: snapshot.publishedQueryPlanObservedAtMs ?? null,
+    covered_plan: coverage?.covered ? toJsonb(coverage.covered) : null,
+    uncovered_plan: coverage?.uncovered ? toJsonb(coverage.uncovered) : null,
+  };
+};
+
+type PublishedWorkloadRow = {
+  space_id: string | null;
+  base_id: string;
+  table_id: string;
+  shape_hash: string;
+  shape: unknown;
+  published_query_plan: unknown;
+  covered_plan: unknown;
+  uncovered_plan: unknown;
+  request_count: string | number;
+  total_duration_ms: number;
+  max_duration_ms: number;
+  window_start: Date;
+};
+
+const readPublishedPlan = (value: unknown) => {
+  const parsed = tableQueryPublishedPlanSchema.safeParse(value);
+  return parsed.success ? parsed.data : undefined;
+};
+
+const rowToPublishedWorkload = (
+  row: PublishedWorkloadRow
+): Result<TableQueryPublishedWorkload | undefined, DomainError> => {
+  const shapeResult = TableQueryShape.create(row.shape);
+  if (shapeResult.isErr()) return err(shapeResult.error);
+  const shape = shapeResult.value.snapshot();
+  const publishedQuery = shape.publishedQuery;
+  if (!publishedQuery) return ok(undefined);
+
+  const covered = readPublishedPlan(row.covered_plan);
+  const uncovered = readPublishedPlan(row.uncovered_plan);
+  return ok({
+    spaceId: row.space_id ?? undefined,
+    baseId: row.base_id,
+    tableId: row.table_id,
+    queryId: publishedQuery.queryId,
+    revision: publishedQuery.revision,
+    shapeHash: row.shape_hash,
+    shape: { ...shape, publishedQuery },
+    requestCount: Number(row.request_count),
+    totalDurationMs: Number(row.total_duration_ms),
+    maxDurationMs: Number(row.max_duration_ms),
+    windowStart: new Date(row.window_start),
+    publishedQueryPlan: readPublishedPlan(row.published_query_plan),
+    publishedQueryPlans: covered || uncovered ? { covered, uncovered } : undefined,
+  });
+};
+
+export class PostgresTableQueryObservationRepository
+  implements TableQueryObservationBatchSink, TableQueryObservationReader
+{
   private readonly lockTimeoutMs: number;
   private readonly statementTimeoutMs: number;
   private readonly readStatementTimeoutMs: number;
@@ -79,155 +182,278 @@ export class PostgresTableQueryObservationRepository implements TableQueryObserv
   ): Promise<Result<void, DomainError>> {
     if (input.observations.length === 0) return ok(undefined);
     try {
-      await this.db.transaction().execute(async (trx) => {
-        await sql`
-          SELECT
-            set_config('lock_timeout', ${`${this.lockTimeoutMs}ms`}, true),
-            set_config('statement_timeout', ${`${this.statementTimeoutMs}ms`}, true)
-        `.execute(trx);
-        await trx
-          .insertInto('table_query_observation_shard')
-          .values(
-            input.observations.map((observation) => {
-              const snapshot = observation.snapshot();
-              const queryKind = observation.shape().queryKind();
-              const diagnostics = snapshot.sqlDiagnostics?.map((item) =>
-                item.sampled
-                  ? item
-                  : {
-                      source: item.source,
-                      statementKind: item.statementKind,
-                      fingerprint: item.fingerprint,
-                      parameterCount: item.parameterCount,
-                      sampled: false,
-                    }
-              );
-              return {
-                space_id: snapshot.spaceId ?? null,
-                base_id: snapshot.baseId,
-                table_id: snapshot.tableId,
-                query_kind: queryKind,
-                shape_hash: snapshot.shapeHash,
-                window_start: snapshot.windowStart,
-                writer_id: input.writerId,
-                window_size_seconds: snapshot.windowSizeSeconds,
-                request_count: snapshot.requestCount,
-                slow_count: snapshot.slowCount,
-                timeout_count: snapshot.timeoutCount,
-                db_error_count: snapshot.dbErrorCount,
-                total_duration_ms: snapshot.totalDurationMs,
-                max_duration_ms: snapshot.maxDurationMs,
-                total_db_duration_ms: snapshot.totalDbDurationMs ?? null,
-                max_db_duration_ms: snapshot.maxDbDurationMs ?? null,
-                shape: toJsonb(snapshot.shape),
-                sql_diagnostics: diagnostics?.length ? toJsonb(diagnostics) : null,
-              };
-            })
-          )
-          .onConflict((oc) =>
-            oc
-              .columns(['table_id', 'query_kind', 'shape_hash', 'window_start', 'writer_id'])
-              .doUpdateSet({
-                request_count: sql`table_query_observation_shard.request_count + excluded.request_count`,
-                slow_count: sql`table_query_observation_shard.slow_count + excluded.slow_count`,
-                timeout_count: sql`table_query_observation_shard.timeout_count + excluded.timeout_count`,
-                db_error_count: sql`table_query_observation_shard.db_error_count + excluded.db_error_count`,
-                total_duration_ms: sql`table_query_observation_shard.total_duration_ms + excluded.total_duration_ms`,
-                max_duration_ms: sql`greatest(table_query_observation_shard.max_duration_ms, excluded.max_duration_ms)`,
-                total_db_duration_ms: sql`CASE
-                  WHEN table_query_observation_shard.total_db_duration_ms IS NULL
-                    AND excluded.total_db_duration_ms IS NULL THEN NULL
-                  ELSE coalesce(table_query_observation_shard.total_db_duration_ms, 0)
-                    + coalesce(excluded.total_db_duration_ms, 0)
-                END`,
-                max_db_duration_ms: sql`CASE
-                  WHEN table_query_observation_shard.max_db_duration_ms IS NULL
-                    AND excluded.max_db_duration_ms IS NULL THEN NULL
-                  ELSE greatest(
-                    coalesce(table_query_observation_shard.max_db_duration_ms, 0),
-                    coalesce(excluded.max_db_duration_ms, 0)
-                  )
-                END`,
-                sql_diagnostics: sql`CASE
-                  WHEN table_query_observation_shard.sql_diagnostics @? '$[*] ? (@.sampled == true)'
-                    AND NOT coalesce(excluded.sql_diagnostics @? '$[*] ? (@.sampled == true)', false)
-                  THEN table_query_observation_shard.sql_diagnostics
-                  ELSE coalesce(excluded.sql_diagnostics, table_query_observation_shard.sql_diagnostics)
-                END`,
-                last_modified_time: sql`now()`,
-              })
-          )
-          .execute();
-      });
+      const published: TableQueryPublishedObservationRow[] = [];
+      const managed: TableQueryObservationWindow[] = [];
+      for (const observation of input.observations) {
+        const row = toPublishedObservationRow(observation, input.writerId);
+        if (row) published.push(row);
+        else managed.push(observation);
+      }
+      const writes = await Promise.allSettled([
+        managed.length > 0 ? this.recordManagedBatch(input.writerId, managed) : undefined,
+        published.length > 0
+          ? this.recordPublishedBatch(published.sort(comparePublishedObservationKeys))
+          : undefined,
+      ]);
+      for (const write of writes) {
+        if (write.status === 'rejected') throw write.reason;
+      }
       return ok(undefined);
     } catch (error) {
       return err(toInfrastructureError(error, 'Failed to record table query observation batch'));
     }
   }
 
-  async pruneBefore(before: Date): Promise<Result<number, DomainError>> {
-    try {
-      const deletedCount = await this.db.connection().execute(async (lockedDb) => {
-        const lock = await sql<{ acquired: boolean }>`
-          SELECT pg_try_advisory_lock(
-            hashtextextended('teable:table_query_observation:prune', 0)
-          ) AS acquired
-        `.execute(lockedDb);
-        if (!lock.rows[0]?.acquired) return 0;
-
-        try {
-          const batchSize = 1_000;
-          let total = 0;
-          for (;;) {
-            const count = await lockedDb.transaction().execute(async (trx) => {
-              await sql`
-                SELECT
-                  set_config('lock_timeout', ${`${this.lockTimeoutMs}ms`}, true),
-                  set_config('statement_timeout', ${`${Math.max(this.statementTimeoutMs, 2_000)}ms`}, true)
-              `.execute(trx);
-              const batch = await sql<{ deleted_count: string | number }>`
-                WITH candidates AS (
-                  SELECT target.ctid
-                  FROM table_query_observation_shard AS target
-                  WHERE target.window_start < ${before}
-                    AND (
-                      target.query_kind <> 'search'
-                      OR EXISTS (
-                        SELECT 1
-                        FROM table_query_observation_shard AS newer
-                        WHERE newer.table_id = target.table_id
-                          AND newer.query_kind = 'search'
-                          AND newer.window_start > target.window_start
-                      )
-                    )
-                  ORDER BY target.window_start ASC
-                  LIMIT ${batchSize}
-                  FOR UPDATE OF target SKIP LOCKED
-                ), deleted AS (
-                  DELETE FROM table_query_observation_shard AS target
-                  USING candidates
-                  WHERE target.ctid = candidates.ctid
-                  RETURNING 1
+  private async recordManagedBatch(
+    writerId: string,
+    observations: ReadonlyArray<TableQueryObservationWindow>
+  ): Promise<void> {
+    await this.db.transaction().execute(async (trx) => {
+      await sql`
+        SELECT
+          set_config('lock_timeout', ${`${this.lockTimeoutMs}ms`}, true),
+          set_config('statement_timeout', ${`${this.statementTimeoutMs}ms`}, true)
+      `.execute(trx);
+      await trx
+        .insertInto('table_query_observation_shard')
+        .values(
+          observations.map((observation) => {
+            const snapshot = observation.snapshot();
+            const queryKind = observation.shape().queryKind();
+            const diagnostics = snapshot.sqlDiagnostics?.map((item) =>
+              item.sampled
+                ? item
+                : {
+                    source: item.source,
+                    statementKind: item.statementKind,
+                    fingerprint: item.fingerprint,
+                    parameterCount: item.parameterCount,
+                    sampled: false,
+                  }
+            );
+            return {
+              space_id: snapshot.spaceId ?? null,
+              base_id: snapshot.baseId,
+              table_id: snapshot.tableId,
+              query_kind: queryKind,
+              shape_hash: snapshot.shapeHash,
+              window_start: snapshot.windowStart,
+              writer_id: writerId,
+              window_size_seconds: snapshot.windowSizeSeconds,
+              request_count: snapshot.requestCount,
+              slow_count: snapshot.slowCount,
+              timeout_count: snapshot.timeoutCount,
+              db_error_count: snapshot.dbErrorCount,
+              total_duration_ms: snapshot.totalDurationMs,
+              max_duration_ms: snapshot.maxDurationMs,
+              total_db_duration_ms: snapshot.totalDbDurationMs ?? null,
+              max_db_duration_ms: snapshot.maxDbDurationMs ?? null,
+              shape: toJsonb(snapshot.shape),
+              sql_diagnostics: diagnostics?.length ? toJsonb(diagnostics) : null,
+            };
+          })
+        )
+        .onConflict((oc) =>
+          oc
+            .columns(['table_id', 'query_kind', 'shape_hash', 'window_start', 'writer_id'])
+            .doUpdateSet({
+              request_count: sql`table_query_observation_shard.request_count + excluded.request_count`,
+              slow_count: sql`table_query_observation_shard.slow_count + excluded.slow_count`,
+              timeout_count: sql`table_query_observation_shard.timeout_count + excluded.timeout_count`,
+              db_error_count: sql`table_query_observation_shard.db_error_count + excluded.db_error_count`,
+              total_duration_ms: sql`table_query_observation_shard.total_duration_ms + excluded.total_duration_ms`,
+              max_duration_ms: sql`greatest(table_query_observation_shard.max_duration_ms, excluded.max_duration_ms)`,
+              total_db_duration_ms: sql`CASE
+                WHEN table_query_observation_shard.total_db_duration_ms IS NULL
+                  AND excluded.total_db_duration_ms IS NULL THEN NULL
+                ELSE coalesce(table_query_observation_shard.total_db_duration_ms, 0)
+                  + coalesce(excluded.total_db_duration_ms, 0)
+              END`,
+              max_db_duration_ms: sql`CASE
+                WHEN table_query_observation_shard.max_db_duration_ms IS NULL
+                  AND excluded.max_db_duration_ms IS NULL THEN NULL
+                ELSE greatest(
+                  coalesce(table_query_observation_shard.max_db_duration_ms, 0),
+                  coalesce(excluded.max_db_duration_ms, 0)
                 )
-                SELECT count(*) AS deleted_count FROM deleted
-              `.execute(trx);
-              return Number(batch.rows[0]?.deleted_count ?? 0);
-            });
-            total += count;
-            if (count < batchSize) return total;
-          }
-        } finally {
-          await sql`
-            SELECT pg_advisory_unlock(
-              hashtextextended('teable:table_query_observation:prune', 0)
-            )
-          `.execute(lockedDb);
-        }
-      });
-      return ok(deletedCount);
+              END`,
+              sql_diagnostics: sql`CASE
+                WHEN table_query_observation_shard.sql_diagnostics @? '$[*] ? (@.sampled == true)'
+                  AND NOT coalesce(excluded.sql_diagnostics @? '$[*] ? (@.sampled == true)', false)
+                THEN table_query_observation_shard.sql_diagnostics
+                ELSE coalesce(excluded.sql_diagnostics, table_query_observation_shard.sql_diagnostics)
+              END`,
+              last_modified_time: sql`now()`,
+            })
+        )
+        .execute();
+    });
+  }
+
+  private async recordPublishedBatch(
+    observations: ReadonlyArray<TableQueryPublishedObservationRow>
+  ): Promise<void> {
+    await this.db.transaction().execute(async (trx) => {
+      await sql`
+        SELECT
+          set_config('lock_timeout', ${`${this.lockTimeoutMs}ms`}, true),
+          set_config('statement_timeout', ${`${this.statementTimeoutMs}ms`}, true)
+      `.execute(trx);
+      await trx
+        .insertInto('table_query_published_observation_shard')
+        .values(observations)
+        .onConflict((oc) =>
+          oc
+            .columns(['base_id', 'table_id', 'shape_hash', 'window_start', 'writer_id'])
+            .doUpdateSet({
+              request_count: sql`table_query_published_observation_shard.request_count + excluded.request_count`,
+              total_duration_ms: sql`table_query_published_observation_shard.total_duration_ms + excluded.total_duration_ms`,
+              max_duration_ms: sql`greatest(table_query_published_observation_shard.max_duration_ms, excluded.max_duration_ms)`,
+              plan: sql`CASE
+                WHEN excluded.plan_observed_at_ms >=
+                  coalesce(table_query_published_observation_shard.plan_observed_at_ms, -1)
+                THEN excluded.plan
+                ELSE table_query_published_observation_shard.plan
+              END`,
+              plan_observed_at_ms: sql`greatest(
+                table_query_published_observation_shard.plan_observed_at_ms,
+                excluded.plan_observed_at_ms
+              )`,
+              covered_plan: sql`CASE
+                WHEN (excluded.covered_plan->>'observedAtMs')::bigint >=
+                  coalesce((table_query_published_observation_shard.covered_plan->>'observedAtMs')::bigint, -1)
+                THEN excluded.covered_plan
+                ELSE table_query_published_observation_shard.covered_plan
+              END`,
+              uncovered_plan: sql`CASE
+                WHEN (excluded.uncovered_plan->>'observedAtMs')::bigint >=
+                  coalesce((table_query_published_observation_shard.uncovered_plan->>'observedAtMs')::bigint, -1)
+                THEN excluded.uncovered_plan
+                ELSE table_query_published_observation_shard.uncovered_plan
+              END`,
+            })
+        )
+        .execute();
+    });
+  }
+
+  async pruneBefore(before: Date, signal?: AbortSignal): Promise<Result<number, DomainError>> {
+    const managed = await this.pruneObservationShard(
+      'table_query_observation_shard',
+      before,
+      signal
+    );
+    const published = await this.pruneObservationShard(
+      'table_query_published_observation_shard',
+      before,
+      signal
+    );
+    if (managed.isErr()) return err(managed.error);
+    if (published.isErr()) return err(published.error);
+    return ok(managed.value + published.value);
+  }
+
+  private async pruneObservationShard(
+    table: 'table_query_observation_shard' | 'table_query_published_observation_shard',
+    before: Date,
+    signal?: AbortSignal
+  ): Promise<Result<number, DomainError>> {
+    const managed = table === 'table_query_observation_shard';
+    const lockKey = managed
+      ? 'teable:table_query_observation:prune'
+      : 'teable:table_query_published_observation:prune';
+    const batchLimit = managed ? Number.POSITIVE_INFINITY : PUBLISHED_OBSERVATION_PRUNE_MAX_BATCHES;
+    try {
+      let total = 0;
+      while (!signal?.aborted) {
+        const count = await this.pruneObservationPass(table, before, lockKey, batchLimit, signal);
+        total += count;
+        if (count < batchLimit * OBSERVATION_PRUNE_BATCH_SIZE) break;
+      }
+      return ok(total);
     } catch (error) {
-      return err(toInfrastructureError(error, 'Failed to prune table query observation shards'));
+      return err(
+        toInfrastructureError(
+          error,
+          managed
+            ? 'Failed to prune managed observation shards'
+            : 'Failed to prune published observation shards'
+        )
+      );
     }
+  }
+
+  private async pruneObservationPass(
+    table: 'table_query_observation_shard' | 'table_query_published_observation_shard',
+    before: Date,
+    lockKey: string,
+    batchLimit: number,
+    signal?: AbortSignal
+  ): Promise<number> {
+    return this.db.connection().execute(async (lockedDb) => {
+      if (signal?.aborted) return 0;
+      const lock = await sql<{ acquired: boolean }>`
+        SELECT pg_try_advisory_lock(hashtextextended(${lockKey}, 0)) AS acquired
+      `.execute(lockedDb);
+      if (!lock.rows[0]?.acquired) return 0;
+
+      try {
+        let total = 0;
+        for (let i = 0; i < batchLimit && !signal?.aborted; i++) {
+          const count = await this.pruneObservationBatch(lockedDb, table, before);
+          total += count;
+          if (count < OBSERVATION_PRUNE_BATCH_SIZE) break;
+        }
+        return total;
+      } finally {
+        await sql`SELECT pg_advisory_unlock(hashtextextended(${lockKey}, 0))`.execute(lockedDb);
+      }
+    });
+  }
+
+  private async pruneObservationBatch(
+    lockedDb: Kysely<TableQueryObservationDatabase>,
+    table: 'table_query_observation_shard' | 'table_query_published_observation_shard',
+    before: Date
+  ): Promise<number> {
+    const latestSearchGuard =
+      table === 'table_query_observation_shard'
+        ? sql`AND (
+            target.query_kind <> 'search'
+            OR EXISTS (
+              SELECT 1
+              FROM table_query_observation_shard AS newer
+              WHERE newer.table_id = target.table_id
+                AND newer.query_kind = 'search'
+                AND newer.window_start > target.window_start
+            )
+          )`
+        : sql``;
+    return lockedDb.transaction().execute(async (trx) => {
+      await sql`
+        SELECT
+          set_config('lock_timeout', ${`${this.lockTimeoutMs}ms`}, true),
+          set_config('statement_timeout', ${`${Math.max(this.statementTimeoutMs, 2_000)}ms`}, true)
+      `.execute(trx);
+      const batch = await sql<{ deleted_count: string | number }>`
+        WITH candidates AS (
+          SELECT target.ctid
+          FROM ${sql.table(table)} AS target
+          WHERE target.window_start < ${before}
+            ${latestSearchGuard}
+          ORDER BY target.window_start ASC
+          LIMIT ${OBSERVATION_PRUNE_BATCH_SIZE}
+          FOR UPDATE OF target SKIP LOCKED
+        ), deleted AS (
+          DELETE FROM ${sql.table(table)} AS target
+          USING candidates
+          WHERE target.ctid = candidates.ctid
+          RETURNING 1
+        )
+        SELECT count(*) AS deleted_count FROM deleted
+      `.execute(trx);
+      return Number(batch.rows[0]?.deleted_count ?? 0);
+    });
   }
 
   async findRecent(
@@ -280,6 +506,70 @@ export class PostgresTableQueryObservationRepository implements TableQueryObserv
       return ok(windows);
     } catch (error) {
       return err(toInfrastructureError(error, 'Failed to read table query observations'));
+    }
+  }
+
+  async findPublishedQueryWorkload(
+    _context: IExecutionContext,
+    input: TableQueryPublishedWorkloadInput
+  ): Promise<Result<ReadonlyArray<TableQueryPublishedWorkload>, DomainError>> {
+    try {
+      const tableFilter = input.tableId ? sql`AND table_id = ${input.tableId}` : sql``;
+      const rankOrder =
+        input.sortBy === 'requestCount'
+          ? sql`request_count DESC, total_duration_ms DESC`
+          : sql`total_duration_ms DESC, request_count DESC`;
+      const result = await this.db.transaction().execute(async (trx) => {
+        await sql`
+          SELECT set_config('statement_timeout', ${`${this.readStatementTimeoutMs}ms`}, true)
+        `.execute(trx);
+        return sql<PublishedWorkloadRow>`
+          SELECT
+            space_id,
+            base_id,
+            table_id,
+            shape_hash,
+            (array_agg(shape ORDER BY window_start DESC, writer_id))[1] AS shape,
+            (array_agg(plan ORDER BY plan_observed_at_ms DESC NULLS LAST, window_start DESC, writer_id)
+              FILTER (WHERE plan IS NOT NULL))[1] AS published_query_plan,
+            (array_agg(covered_plan->'plan'
+              ORDER BY (covered_plan->>'observedAtMs')::bigint DESC, window_start DESC, writer_id)
+              FILTER (WHERE covered_plan IS NOT NULL))[1] AS covered_plan,
+            (array_agg(uncovered_plan->'plan'
+              ORDER BY (uncovered_plan->>'observedAtMs')::bigint DESC, window_start DESC, writer_id)
+              FILTER (WHERE uncovered_plan IS NOT NULL))[1] AS uncovered_plan,
+            SUM(request_count) AS request_count,
+            SUM(total_duration_ms) AS total_duration_ms,
+            MAX(max_duration_ms) AS max_duration_ms,
+            MAX(window_start) AS window_start
+          FROM table_query_published_observation_shard
+          WHERE base_id = ${input.baseId}
+            ${tableFilter}
+            AND window_start >= ${input.since}
+            AND window_start < ${input.until}
+          GROUP BY space_id, base_id, table_id, query_id, revision, shape_hash
+          HAVING SUM(request_count) > 0
+          ORDER BY ${rankOrder}, table_id, shape_hash, space_id
+          LIMIT ${input.limit}
+        `.execute(trx);
+      });
+      const workload: TableQueryPublishedWorkload[] = [];
+      for (const row of result.rows) {
+        const item = rowToPublishedWorkload(row);
+        if (item.isErr()) return err(item.error);
+        if (item.value) workload.push(item.value);
+      }
+      return ok(workload);
+    } catch (error) {
+      if (error instanceof Error && 'code' in error && error.code === '42P01') {
+        return err(
+          domainError.infrastructure({
+            code: 'published_query.observation_table_missing',
+            message: 'Published query observation storage has not been initialized',
+          })
+        );
+      }
+      return err(toInfrastructureError(error, 'Failed to rank published query workload'));
     }
   }
 
@@ -827,7 +1117,7 @@ export class PostgresTableQueryRemediationTaskRepository {
               AND active.locked_at >= ${reservationCutoff}))) < 2
         AND (NOT ((${(snapshot.payload as { trigger?: string } | null)?.trigger ?? null} IS NOT DISTINCT FROM 'schema_change'
             AND ${snapshot.kind} IN ('create_search_access_path', 'rebuild_search_access_path', 'create_search_vector', 'rebuild_search_vector'))
-          OR (${snapshot.kind} = 'drop_search_access_path' AND ${((snapshot.payload as { trigger?: string } | null)?.trigger ?? null)} IS NOT DISTINCT FROM 'reclaim'))
+          OR (${snapshot.kind} = 'drop_search_access_path' AND ${(snapshot.payload as { trigger?: string } | null)?.trigger ?? null} IS NOT DISTINCT FROM 'reclaim'))
           OR NOT EXISTS (
             SELECT 1 FROM table_query_remediation_task AS active
             WHERE active.id <> ${snapshot.id}
@@ -1086,8 +1376,11 @@ export class PostgresTableQueryRemediationTaskRepository {
         `.execute(trx);
         // Scan at most once per 30 seconds per repository, only when no task was
         // claimed. One exhausted legacy task is made resumable per idle scan.
-        if (!claimed.rows.length && input.now.getTime() >= this.nextLegacyCoverageScan &&
-          (input.scope === 'all' || input.scope === 'search_maintenance')) {
+        if (
+          !claimed.rows.length &&
+          input.now.getTime() >= this.nextLegacyCoverageScan &&
+          (input.scope === 'all' || input.scope === 'search_maintenance')
+        ) {
           await sql`
             UPDATE table_query_remediation_task AS task
             SET status = 'queued', resume_attempt = true,

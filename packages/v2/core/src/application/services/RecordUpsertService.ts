@@ -625,7 +625,7 @@ export class RecordUpsertService {
           );
         }
         for (let offset = 0; offset < pendingIndexes.length; offset += 1) {
-          const record = creation.records[offset]!;
+          const record = creation.storedRecords?.[offset] ?? creation.records[offset]!;
           const recordId = record.id().toString();
           createdIds.push(recordId);
           outcomes[pendingIndexes[offset]!] = {

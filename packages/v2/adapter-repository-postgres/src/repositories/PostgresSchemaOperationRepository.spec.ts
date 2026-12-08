@@ -1,11 +1,21 @@
-import { ActorId, type IExecutionContext } from '@teable/v2-core';
+import {
+  ActorId,
+  BaseId,
+  DefaultTableMapper,
+  FieldName,
+  Table,
+  TableId,
+  TableName,
+  type IExecutionContext,
+} from '@teable/v2-core';
 import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
 import { PostgreSqlContainer } from '@testcontainers/postgresql';
-import { Kysely, PostgresDialect } from 'kysely';
+import { Kysely, PostgresDialect, sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { ensureV1MetaSchema } from '../db/schema';
 import { PostgresSchemaOperationRepository } from './PostgresSchemaOperationRepository';
+import { PostgresTableRepository } from './PostgresTableRepository';
 
 type StartedPostgreSqlContainer = Awaited<ReturnType<PostgreSqlContainer['start']>>;
 
@@ -283,5 +293,415 @@ describe('PostgresSchemaOperationRepository (pg)', () => {
       phase: 'error',
       status: 'dead',
     });
+  });
+
+  it('isolates upsert, claimNextRunnable, list, and manualRetry by workerLane', async () => {
+    const prodRepo = new PostgresSchemaOperationRepository(db, 'production');
+    const stagingRepo = new PostgresSchemaOperationRepository(db, 'staging');
+    const prodType = 'test.lane_isolation.create';
+    const stagingType = 'test.lane_isolation.update';
+    const now = new Date('2026-12-07T10:00:00.000Z');
+    const staleBefore = new Date('2026-12-07T09:55:00.000Z');
+
+    const prodCreated = (
+      await prodRepo.upsert(context(), {
+        type: prodType,
+        status: 'error',
+        phase: 'error',
+        target: {
+          resourceType: 'table',
+          resourceId: 'tblLaneProd0000001',
+          baseId: 'bseLaneIsolation',
+          tableId: 'tblLaneProd0000001',
+        },
+        idempotencyKey: 'lane-prod:table:tblLaneProd0000001',
+        payload: { tableId: 'tblLaneProd0000001', recordCount: 0 },
+        lastError: 'prod needs repair',
+        nextRunAt: now,
+      })
+    )._unsafeUnwrap();
+    expect(prodCreated.workerLane).toBe('production');
+
+    const stagingCreated = (
+      await stagingRepo.upsert(context(), {
+        type: stagingType,
+        status: 'pending',
+        phase: 'waiting_for_lock',
+        target: {
+          resourceType: 'table',
+          resourceId: 'tblLaneStaging0001',
+          baseId: 'bseLaneIsolation',
+          tableId: 'tblLaneStaging0001',
+        },
+        idempotencyKey: 'lane-staging:table:tblLaneStaging0001',
+        payload: { tableId: 'tblLaneStaging0001' },
+        nextRunAt: now,
+      })
+    )._unsafeUnwrap();
+    expect(stagingCreated.workerLane).toBe('staging');
+
+    // Staging worker must only claim staging rows, never production rows.
+    const stagingClaim = (
+      await stagingRepo.claimNextRunnable(context(), {
+        lockedBy: 'staging-worker',
+        now,
+        staleRunningBefore: staleBefore,
+        types: [prodType, stagingType],
+      })
+    )._unsafeUnwrap();
+    expect(stagingClaim).toMatchObject({
+      id: stagingCreated.id,
+      workerLane: 'staging',
+      status: 'running',
+    });
+
+    const stagingSecondClaim = (
+      await stagingRepo.claimNextRunnable(context(), {
+        lockedBy: 'staging-worker',
+        now,
+        staleRunningBefore: staleBefore,
+        types: [prodType, stagingType],
+      })
+    )._unsafeUnwrap();
+    expect(stagingSecondClaim).toBeUndefined();
+
+    // Production worker cannot steal stale running staging rows even past staleBefore.
+    const futureNow = new Date('2026-12-07T10:10:00.000Z');
+    const prodClaim = (
+      await prodRepo.claimNextRunnable(context(), {
+        lockedBy: 'prod-worker',
+        now: futureNow,
+        staleRunningBefore: new Date('2026-12-07T10:05:00.000Z'),
+        types: [prodType, stagingType],
+      })
+    )._unsafeUnwrap();
+    expect(prodClaim).toMatchObject({
+      id: prodCreated.id,
+      workerLane: 'production',
+      status: 'running',
+    });
+
+    const prodSecondClaim = (
+      await prodRepo.claimNextRunnable(context(), {
+        lockedBy: 'prod-worker',
+        now: futureNow,
+        staleRunningBefore: new Date('2026-12-07T10:05:00.000Z'),
+        types: [prodType, stagingType],
+      })
+    )._unsafeUnwrap();
+    expect(prodSecondClaim).toBeUndefined();
+
+    // Listing without workerLanes sees all lanes; filtering by workerLanes narrows cleanly.
+    const allListed = (
+      await prodRepo.list(context(), {
+        baseIds: ['bseLaneIsolation'],
+        limit: 10,
+      })
+    )._unsafeUnwrap();
+    expect(allListed.total).toBe(2);
+
+    const stagingListed = (
+      await prodRepo.list(context(), {
+        baseIds: ['bseLaneIsolation'],
+        workerLanes: ['staging'],
+        limit: 10,
+      })
+    )._unsafeUnwrap();
+    expect(stagingListed.total).toBe(1);
+    expect(stagingListed.items[0]?.id).toBe(stagingCreated.id);
+
+    // manualRetry preserves the persisted lane even if called from a different lane repository.
+    const retriedFromProd = (
+      await prodRepo.manualRetry(context(), {
+        selector: { id: stagingCreated.id },
+        now: futureNow,
+      })
+    )._unsafeUnwrap();
+    expect(retriedFromProd).toMatchObject({
+      id: stagingCreated.id,
+      workerLane: 'staging',
+      status: 'error',
+    });
+
+    // Cross-lane upsert fails closed without mutating active pending/running rows on another lane.
+    const activeStagingOp = (
+      await stagingRepo.upsert(context(), {
+        type: 'table.update',
+        status: 'pending',
+        phase: 'metadata_pending',
+        target: {
+          resourceType: 'table',
+          resourceId: 'tblActiveLaneGuard1',
+          baseId: 'bseLaneIsolation',
+          tableId: 'tblActiveLaneGuard1',
+        },
+        idempotencyKey: 'lane-active:table:tblActiveLaneGuard1',
+        nextRunAt: now,
+      })
+    )._unsafeUnwrap();
+    const conflictWhileActive = await prodRepo.upsert(context(), {
+      type: 'table.update',
+      status: 'error',
+      phase: 'error',
+      lastError: 'should not overwrite active staging op',
+      target: {
+        resourceType: 'table',
+        resourceId: 'tblActiveLaneGuard1',
+        baseId: 'bseLaneIsolation',
+        tableId: 'tblActiveLaneGuard1',
+      },
+      idempotencyKey: 'lane-active:table:tblActiveLaneGuard1',
+      nextRunAt: now,
+    });
+    expect(conflictWhileActive.isErr()).toBe(true);
+    expect(conflictWhileActive._unsafeUnwrapErr().code).toBe(
+      'schema_operation.worker_lane_conflict'
+    );
+    const activeAfterConflict = (
+      await stagingRepo.list(context(), { tableIds: ['tblActiveLaneGuard1'], limit: 1 })
+    )._unsafeUnwrap().items[0];
+    expect(activeAfterConflict).toMatchObject({
+      id: activeStagingOp.id,
+      workerLane: 'staging',
+      status: 'pending',
+      phase: 'metadata_pending',
+      lastError: null,
+    });
+
+    // Real actor-columns row: enqueueActorColumns preserves active lane on conflict and
+    // failActorColumns rejects cross-lane settlement while allowing same-lane settlement.
+    const actorBaseId = 'bseLaneActorBase1';
+    const actorTableId = 'tblLaneActorTbl01';
+    await db
+      .insertInto('space')
+      .values({ id: 'spcLaneActor0001', name: 'Lane Actor Space', created_by: 'system' })
+      .execute();
+    await db
+      .insertInto('base')
+      .values({
+        id: actorBaseId,
+        space_id: 'spcLaneActor0001',
+        name: 'Lane Actor Base',
+        order: 1,
+        created_by: 'system',
+      })
+      .execute();
+    await db
+      .insertInto('table_meta')
+      .values({
+        id: actorTableId,
+        base_id: actorBaseId,
+        name: 'Lane Actor Table',
+        db_table_name: `${actorBaseId}.${actorTableId}`,
+        version: 1,
+        order: 1,
+        created_by: 'system',
+      })
+      .execute();
+
+    const stagingTarget = (
+      await stagingRepo.getActorColumnsTarget(context(), actorBaseId, actorTableId, 'staging-route')
+    )._unsafeUnwrap();
+    const prodTarget = (
+      await prodRepo.getActorColumnsTarget(context(), actorBaseId, actorTableId, 'prod-route')
+    )._unsafeUnwrap();
+    const enqueuedActor = (
+      await stagingRepo.enqueueActorColumns(context(), stagingTarget)
+    )._unsafeUnwrap();
+    expect(enqueuedActor.workerLane).toBe('staging');
+
+    const conflictActor = (
+      await prodRepo.enqueueActorColumns(context(), prodTarget)
+    )._unsafeUnwrap();
+    expect(conflictActor.id).toBe(enqueuedActor.id);
+    expect(conflictActor.workerLane).toBe('staging');
+    expect(conflictActor.payload).toMatchObject({ runtimeRouteKey: 'staging-route' });
+
+    const claimedActor = (
+      await stagingRepo.claimNextRunnable(context(), {
+        lockedBy: 'staging-actor-worker',
+        now: new Date(enqueuedActor.nextRunAt.getTime() + 1_000),
+        staleRunningBefore: staleBefore,
+        types: ['table.actor_columns.enable'],
+      })
+    )._unsafeUnwrap();
+    expect(claimedActor).toMatchObject({
+      id: enqueuedActor.id,
+      workerLane: 'staging',
+      status: 'running',
+    });
+
+    const crossLaneFail = await prodRepo.failActorColumns(context(), claimedActor!, {
+      status: 'error',
+      phase: 'error',
+      lastError: 'should not settle',
+    });
+    expect(crossLaneFail.isErr()).toBe(true);
+    expect(crossLaneFail._unsafeUnwrapErr().code).toBe('actor_columns.fence_lost');
+
+    const sameLaneFail = await stagingRepo.failActorColumns(context(), claimedActor!, {
+      status: 'error',
+      phase: 'error',
+      lastError: 'settled on owning lane',
+    });
+    expect(sameLaneFail.isOk()).toBe(true);
+    expect(sameLaneFail._unsafeUnwrap()).toMatchObject({
+      id: enqueuedActor.id,
+      workerLane: 'staging',
+      status: 'error',
+      lastError: 'settled on owning lane',
+    });
+  });
+
+  it('stamps and guards worker_lane in PostgresTableRepository.setProvisionState', async () => {
+    const mapper = new DefaultTableMapper();
+    const builder = Table.builder()
+      .withBaseId(BaseId.create(`bse${'t'.repeat(16)}`)._unsafeUnwrap())
+      .withId(TableId.create(`tbl${'t'.repeat(16)}`)._unsafeUnwrap())
+      .withName(TableName.create('Provision Lane Test')._unsafeUnwrap());
+    builder
+      .field()
+      .singleLineText()
+      .withName(FieldName.create('Title')._unsafeUnwrap())
+      .primary()
+      .done();
+    builder.view().defaultGrid().done();
+    const table = builder.build()._unsafeUnwrap();
+    const tableId = table.id().toString();
+    const baseId = table.baseId().toString();
+    const idempotencyKey = `table.update:table:${tableId}:provision-lane`;
+
+    const stagingTableRepo = new PostgresTableRepository(db, mapper, undefined, 'staging');
+    const prodTableRepo = new PostgresTableRepository(db, mapper, undefined, 'production');
+    const opsRepo = new PostgresSchemaOperationRepository(db, 'production');
+
+    (
+      await stagingTableRepo.setProvisionState(context(), table, 'pending', {
+        operationType: 'table.update',
+        idempotencyKey,
+        status: 'pending',
+        phase: 'metadata_pending',
+      })
+    )._unsafeUnwrap();
+
+    const initial = (await opsRepo.list(context(), { tableIds: [tableId], limit: 1 }))._unsafeUnwrap()
+      .items[0];
+    expect(initial).toMatchObject({
+      target: {
+        baseId,
+        tableId,
+      },
+      workerLane: 'staging',
+      status: 'pending',
+      phase: 'metadata_pending',
+    });
+
+    // Active pending operation preserves all fields of staging ownership on conflict from production.
+    (
+      await prodTableRepo.setProvisionState(context(), table, 'error', {
+        operationType: 'table.update',
+        idempotencyKey,
+        status: 'error',
+        phase: 'error',
+        lastError: 'should not overwrite active staging operation',
+      })
+    )._unsafeUnwrap();
+    const duringActive = (
+      await opsRepo.list(context(), { tableIds: [tableId], limit: 1 })
+    )._unsafeUnwrap().items[0];
+    expect(duringActive).toMatchObject({
+      workerLane: 'staging',
+      status: 'pending',
+      phase: 'metadata_pending',
+      lastError: null,
+    });
+
+    // Terminal operation adopts the re-enqueuing lane.
+    (await opsRepo.markDead(context(), { selector: { idempotencyKey }, reason: 'done' }))._unsafeUnwrap();
+    (
+      await prodTableRepo.setProvisionState(context(), table, 'pending', {
+        operationType: 'table.update',
+        idempotencyKey,
+        status: 'pending',
+        phase: 'metadata_pending',
+      })
+    )._unsafeUnwrap();
+    const afterTerminal = (
+      await opsRepo.list(context(), { tableIds: [tableId], limit: 1 })
+    )._unsafeUnwrap().items[0];
+    expect(afterTerminal?.workerLane).toBe('production');
+  });
+
+  it('backfills worker_lane and index when ensureV1MetaSchema upgrades a legacy schema_operation table', async () => {
+    const legacySchema = 'legacy_schema_op_upgrade';
+    await sql`CREATE SCHEMA IF NOT EXISTS ${sql.id(legacySchema)}`.execute(db);
+    await sql`
+      CREATE TABLE ${sql.table(`${legacySchema}.schema_operation`)} (
+        id text PRIMARY KEY,
+        type text NOT NULL,
+        status text NOT NULL,
+        phase text NOT NULL,
+        resource_type text NOT NULL,
+        resource_id text NOT NULL,
+        base_id text,
+        table_id text,
+        idempotency_key text NOT NULL UNIQUE,
+        payload jsonb,
+        result jsonb,
+        attempts integer NOT NULL DEFAULT 0,
+        max_attempts integer NOT NULL DEFAULT 8,
+        next_run_at timestamptz NOT NULL DEFAULT now(),
+        locked_at timestamptz,
+        locked_by text,
+        last_error text,
+        created_time timestamptz NOT NULL DEFAULT now(),
+        created_by text NOT NULL,
+        last_modified_time timestamptz,
+        last_modified_by text
+      )
+    `.execute(db);
+
+    await sql`
+      INSERT INTO ${sql.table(`${legacySchema}.schema_operation`)} (
+        id, type, status, phase, resource_type, resource_id, idempotency_key, created_by
+      ) VALUES (
+        'sgoLegacyRow000001', 'table.create', 'pending', 'metadata_pending',
+        'table', 'tblLegacyRow000001', 'legacy:table:tblLegacyRow000001', 'system'
+      )
+    `.execute(db);
+
+    await db.transaction().execute(async (trx) => {
+      await sql`SELECT set_config('search_path', ${legacySchema}, true)`.execute(trx);
+      await ensureV1MetaSchema(trx);
+      await ensureV1MetaSchema(trx);
+    });
+
+    const columnInfo = await sql<{ column_default: string | null; is_nullable: string }>`
+      SELECT column_default, is_nullable
+      FROM information_schema.columns
+      WHERE table_schema = ${legacySchema}
+        AND table_name = 'schema_operation'
+        AND column_name = 'worker_lane'
+    `.execute(db);
+    expect(columnInfo.rows[0]).toMatchObject({
+      is_nullable: 'NO',
+    });
+    expect(columnInfo.rows[0]?.column_default).toContain('production');
+
+    const backfilledRow = await sql<{ worker_lane: string }>`
+      SELECT worker_lane
+      FROM ${sql.table(`${legacySchema}.schema_operation`)}
+      WHERE id = 'sgoLegacyRow000001'
+    `.execute(db);
+    expect(backfilledRow.rows[0]?.worker_lane).toBe('production');
+
+    const indexInfo = await sql<{ indexname: string }>`
+      SELECT indexname
+      FROM pg_indexes
+      WHERE schemaname = ${legacySchema}
+        AND tablename = 'schema_operation'
+        AND indexname = 'schema_operation_worker_lane_status_next_run_at_idx'
+    `.execute(db);
+    expect(indexInfo.rows).toHaveLength(1);
   });
 });

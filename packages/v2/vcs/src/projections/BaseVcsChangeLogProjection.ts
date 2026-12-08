@@ -41,6 +41,7 @@ import {
 } from '@teable/v2-core';
 import { injectable } from '@teable/v2-di';
 
+import { fieldlessTableHistoryConflict } from '../domain/fieldlessTableHistoryConflict';
 import type { IBaseVcsLogRepository } from '../ports/server';
 import { buildVcsChangesFromEvent, type BaseVcsTrackedEvent } from './extractDirtyKeys';
 
@@ -165,12 +166,20 @@ export class BaseVcsChangeLogProjection implements IEventHandler<BaseVcsTrackedE
 
     const enabledRes = await this.logRepository.isEnabled(context, event.baseId, {
       includePendingEnable: true,
+      ...(event instanceof TableTrashed && event.fieldIds.length === 0
+        ? ({ lockEnrollment: true } as const)
+        : {}),
     });
     if (enabledRes.isErr()) {
       return err(enabledRes.error);
     }
     if (!enabledRes.value) {
       return ok(undefined);
+    }
+
+    // Enrollment can start after the command's admission check. Abort before its metadata delete.
+    if (event instanceof TableTrashed && event.fieldIds.length === 0) {
+      return err(fieldlessTableHistoryConflict());
     }
 
     const tableId = event.tableId.toString();

@@ -306,6 +306,7 @@ model TableQueryObservationShard {
 model SchemaOperation {
   id               String    @id
   type             String
+  workerLane       String    @default("production") @map("worker_lane")
   status           String
   phase            String
   resourceType     String    @map("resource_type")
@@ -327,6 +328,7 @@ model SchemaOperation {
   lastModifiedBy   String?   @map("last_modified_by")
 
   @@index([status, nextRunAt])
+  @@index([workerLane, status, nextRunAt], map: "schema_operation_worker_lane_status_next_run_at_idx")
   @@index([resourceType, resourceId, status], map: "schema_operation_resource_status_idx")
   @@index([baseId, status],                   map: "schema_operation_base_status_idx")
   @@index([tableId, status],                  map: "schema_operation_table_status_idx")

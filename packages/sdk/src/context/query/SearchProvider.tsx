@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { useCallback, useContext, useId, useMemo, useState } from 'react';
+import { useCallback, useContext, useId, useMemo, useReducer, useRef, useState } from 'react';
 import { AnchorContext } from '../anchor';
 import { SearchContext } from './SearchContext';
 
@@ -12,6 +12,8 @@ export const SearchProvider: React.FC<ISearchProviderProps> = ({ children }) => 
   const [fieldId, setFieldId] = useState<string | undefined>();
   const [value, setValue] = useState<string | undefined>();
   const [hideNotMatchRow, setHideNotMatchRow] = useState<boolean>(false);
+  const refreshOwner = useRef<string>(undefined);
+  const [highlightRevision, refreshHighlights] = useReducer((n: number) => n + 1, 0);
 
   const reset = useCallback(() => {
     setFieldId(undefined);
@@ -71,6 +73,9 @@ export const SearchProvider: React.FC<ISearchProviderProps> = ({ children }) => 
         reset,
         hideNotMatchRow,
         setHideNotMatchRow,
+        refreshOwner,
+        highlightRevision,
+        refreshHighlights,
         admission: searchQuery
           ? {
               required: attempt.required,

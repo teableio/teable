@@ -2,6 +2,12 @@ export * from './executor';
 export * from './helpers';
 export * from './indexInspection';
 export * from './planValidation';
+export {
+  inspectMatchingPublishedQueryIndexes,
+  inspectPublishedQueryEvidence,
+  readPublishedQueryRelationIndexes,
+  summarizePublishedQueryPlan,
+} from './publishedQueryEvidence';
 export * from './register';
 export * from './repositories';
 export * from './schema';

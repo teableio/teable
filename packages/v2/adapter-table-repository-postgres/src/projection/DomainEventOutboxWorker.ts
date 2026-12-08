@@ -648,7 +648,8 @@ export class DomainEventOutboxWorker {
     failure: ProjectionDeliveryError
   ): Promise<Result<void, DomainError>> {
     const exhausted =
-      failure.retryability === 'terminal' || delivery.attempts >= delivery.maxAttempts;
+      failure.retryability === 'terminal' ||
+      (failure.retryability !== 'deferred' && delivery.attempts >= delivery.maxAttempts);
     if (exhausted) {
       try {
         const owned = await this.db.transaction().execute(async (trx) => {
@@ -687,6 +688,7 @@ export class DomainEventOutboxWorker {
     const released = await this.completeOwnedDelivery(this.db, delivery, {
       status: 'pending',
       lastError: failure.message,
+      deferred: failure.retryability === 'deferred',
     });
     if (!released) {
       return err(
@@ -710,6 +712,7 @@ export class DomainEventOutboxWorker {
     patch: {
       status: 'succeeded' | 'dead' | 'pending';
       lastError: string | null;
+      deferred?: boolean;
     }
   ): Promise<boolean> {
     const result =
@@ -721,7 +724,8 @@ export class DomainEventOutboxWorker {
               lease_token = NULL,
               lease_expires_at = NULL,
               last_error = ${patch.lastError},
-              next_attempt_at = now() + interval '1 seconds'
+              attempts = attempts - ${patch.deferred ? 1 : 0},
+              next_attempt_at = now() + (${patch.deferred ? 30 : 1} * interval '1 second')
             WHERE id = ${delivery.id}
               AND lease_token = ${delivery.leaseToken}
               AND status = 'processing'

@@ -11,6 +11,7 @@ export const decideObservationPersist = (
   minRequestCount: number = DEFAULT_OBSERVATION_MIN_REQUEST_COUNT
 ): ObservationPersistDecision => {
   const snapshot = observation.snapshot();
+  if (snapshot.shape.publishedQuery) return 'persist';
   const interesting =
     snapshot.slowCount > 0 ||
     snapshot.timeoutCount > 0 ||

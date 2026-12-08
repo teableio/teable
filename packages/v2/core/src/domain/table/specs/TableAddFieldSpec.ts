@@ -14,6 +14,7 @@ export class TableAddFieldSpec<
     private readonly fieldValue: Field,
     private readonly options?: {
       domainContext?: IDomainContext;
+      requireFreshId?: boolean;
     }
   ) {
     super();
@@ -23,9 +24,14 @@ export class TableAddFieldSpec<
     field: Field,
     options?: {
       domainContext?: IDomainContext;
+      requireFreshId?: boolean;
     }
   ): TableAddFieldSpec {
     return new TableAddFieldSpec(field, options);
+  }
+
+  requiresFreshId(): boolean {
+    return this.options?.requireFreshId === true;
   }
 
   field(): Field {

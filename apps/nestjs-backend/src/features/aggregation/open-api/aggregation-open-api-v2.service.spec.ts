@@ -1,6 +1,7 @@
 import { SortFunc } from '@teable/core';
 import {
   AggregateTableRecordsQuery,
+  AndSpec,
   AggregateTableRecordsResult,
   CountTableRecordsQuery,
   CountTableRecordsResult,
@@ -9,6 +10,7 @@ import {
   GetCalendarDailyCollectionResult,
   ListTableRecordsQuery,
   ListTableRecordsResult,
+  RecordByIdsSpec,
   RecordId,
   v2CoreTokens,
 } from '@teable/v2-core';
@@ -30,6 +32,7 @@ describe('AggregationOpenApiV2Service', () => {
     aggregateValues?: Parameters<typeof AggregateTableRecordsResult.create>[0];
     aggregateGroups?: Parameters<typeof AggregateTableRecordsResult.create>[1];
     pluginScope?: Record<string, unknown>;
+    changedIds?: string[];
     searchMatches?: NonNullable<Parameters<typeof ListTableRecordsResult.create>[5]>;
     records?: Parameters<typeof ListTableRecordsResult.create>[0];
     hasMore?: boolean;
@@ -115,7 +118,8 @@ describe('AggregationOpenApiV2Service', () => {
       { getContainerForTable } as never,
       { createContext } as never,
       { maxGroupPoints: 5_000 } as never,
-      runtime
+      runtime,
+      { get: vi.fn().mockResolvedValue(options?.changedIds) } as never
     );
 
     return {
@@ -612,6 +616,22 @@ describe('AggregationOpenApiV2Service', () => {
     expect(countQuery?.projection).toEqual([fieldId]);
   });
 
+  it('returns no navigation hits when the personal and permitted projections are disjoint', async () => {
+    const fixture = createFixture();
+    await expect(
+      fixture.service.getSearchIndex(
+        tableId,
+        {
+          take: 1,
+          search: ['Cup', '', true],
+          projection: [fieldId],
+        },
+        []
+      )
+    ).resolves.toBeNull();
+    expect(fixture.queries).toEqual([]);
+  });
+
   it('preserves an empty host permission projection as a fail-closed search scope', async () => {
     const fixture = createFixture({ total: 0 });
 
@@ -623,6 +643,38 @@ describe('AggregationOpenApiV2Service', () => {
     expect(countQuery?.projection).toEqual([]);
     expect(countQuery?.searchFieldIds).toBeUndefined();
   });
+
+  it.each([true, false])(
+    'intersects a %s-mode candidate probe with the authorized rows',
+    async (filterMode) => {
+      const changed = RecordId.create(`rec${'x'.repeat(16)}`)._unsafeUnwrap();
+      const excluded = `rec${'y'.repeat(16)}`;
+      const allowed = RecordByIdsSpec.create([changed]);
+      const fixture = createFixture({
+        changedIds: [changed.toString()],
+        pluginScope: { recordSpec: allowed },
+      });
+      await fixture.service.getSearchMatches(tableId, {
+        viewId,
+        take: 1,
+        search: ['Cup', '', filterMode],
+        filterLinkCellCandidate: fieldId,
+        selectedRecordIds: [excluded],
+        refreshProbe: { changes: ['test-receipt'], previous: [] },
+      });
+      const list = fixture.queries.find(
+        (q): q is ListTableRecordsQuery => q instanceof ListTableRecordsQuery
+      );
+      expect(list?.viewId).toBe(viewId);
+      expect(list?.filterLinkCellCandidate).toBe(fieldId);
+      expect(list?.selectedRecordIds).toEqual([excluded]);
+      const scope = list?.queryScope?.recordSpec;
+      expect(scope).toBeInstanceOf(AndSpec);
+      if (!(scope instanceof AndSpec)) throw new Error('Missing probe intersection');
+      expect(scope.leftSpec()).toBe(allowed);
+      expect(scope.rightSpec()).toEqual(RecordByIdsSpec.create([changed]));
+    }
+  );
 
   it('preserves an empty host permission projection for match scans', async () => {
     const fixture = createFixture();

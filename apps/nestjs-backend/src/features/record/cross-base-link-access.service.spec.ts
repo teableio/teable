@@ -283,6 +283,64 @@ describe('CrossBaseLinkAccessService', () => {
     });
   });
 
+  describe('readableTableIdsFromBase', () => {
+    const sameBaseTableId = `tbl${'s'.repeat(16)}`;
+    const tableMeta = [
+      { id: sameBaseTableId, baseId: HOST_BASE_ID },
+      { id: FOREIGN_TABLE_ID, baseId: FOREIGN_BASE_ID },
+    ];
+    const candidates = [sameBaseTableId, FOREIGN_TABLE_ID];
+    const refuse = () => vi.fn().mockRejectedValue(new ForbiddenException());
+
+    it('keeps the tables of the base and drops another base the caller cannot read', async () => {
+      const { service, validPermissions } = buildService({
+        tableMeta,
+        validPermissions: refuse(),
+      });
+
+      const readable = await service.readableTableIdsFromBase(HOST_BASE_ID, candidates);
+
+      expect([...readable]).toEqual([sameBaseTableId]);
+      expect(validPermissions).toHaveBeenCalledTimes(1);
+      expect(validPermissions).toHaveBeenCalledWith(
+        FOREIGN_TABLE_ID,
+        ['record|read'],
+        ACCESS_TOKEN_ID
+      );
+    });
+
+    // Owner of the base it is scoped to, and of nothing else.
+    it.each([
+      ['an automation or app robot', { userId: APP_ROBOT_ID }],
+      [
+        'a base-scoped internal token carrying a real user',
+        { clsValues: { tempAuthBaseId: HOST_BASE_ID } },
+      ],
+    ])('checks %s against the other base', async (_label, extra) => {
+      const { service } = buildService({ ...extra, tableMeta, validPermissions: refuse() });
+
+      const readable = await service.readableTableIdsFromBase(HOST_BASE_ID, candidates);
+
+      expect([...readable]).toEqual([sameBaseTableId]);
+    });
+
+    it.each([
+      ['an internal job without a user', { userId: undefined }],
+      ['a share view', { clsValues: { shareViewId: 'shrShareView' } }],
+    ])('keeps everything for %s', async (_label, extra) => {
+      const { service, validPermissions } = buildService({
+        ...extra,
+        tableMeta,
+        validPermissions: refuse(),
+      });
+
+      const readable = await service.readableTableIdsFromBase(HOST_BASE_ID, candidates);
+
+      expect([...readable]).toEqual(candidates);
+      expect(validPermissions).not.toHaveBeenCalled();
+    });
+  });
+
   describe('assertForeignTablesReadableFromBase', () => {
     it('checks record|read on each foreign table outside the base the table is created in', async () => {
       const { service, validPermissions, tableMetaFindMany } = buildService({

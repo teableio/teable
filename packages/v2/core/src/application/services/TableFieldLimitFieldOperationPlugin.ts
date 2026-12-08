@@ -19,6 +19,7 @@ import {
 type PreparedTableFieldLimitState = {
   readonly domainContext: IDomainContext;
   readonly sourceTable: Table;
+  readonly addedFieldCount: number;
 };
 
 export class TableFieldLimitFieldOperationPlugin implements IFieldOperationPlugin<PreparedTableFieldLimitState> {
@@ -38,6 +39,8 @@ export class TableFieldLimitFieldOperationPlugin implements IFieldOperationPlugi
     const contextLimitsResult = await this.limitComposer.compose(context.executionContext);
     if (contextLimitsResult.isErr()) return err(contextLimitsResult.error);
     const domainContext = getDomainContext(context.executionContext) ?? {};
+    const candidate =
+      context.kind === FieldOperationKind.create ? context.payload.candidateField : undefined;
     return ok({
       domainContext: {
         ...domainContext,
@@ -47,6 +50,10 @@ export class TableFieldLimitFieldOperationPlugin implements IFieldOperationPlugi
         },
       },
       sourceTable: context.table,
+      addedFieldCount:
+        candidate && context.table.getFields().some((field) => field.id().equals(candidate.id()))
+          ? 0
+          : 1,
     });
   }
 
@@ -60,6 +67,7 @@ export class TableFieldLimitFieldOperationPlugin implements IFieldOperationPlugi
 
     return ensureTableFieldCountWithinLimit(preparedState.sourceTable, {
       domainContext: preparedState.domainContext,
+      addedFieldCount: preparedState.addedFieldCount,
     });
   }
 }

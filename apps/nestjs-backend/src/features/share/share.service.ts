@@ -1,7 +1,7 @@
 /* eslint-disable sonarjs/no-duplicate-string */
 import { Injectable } from '@nestjs/common';
-import type { IFieldVo, IViewVo } from '@teable/core';
-import { FieldKeyType, HttpErrorCode, ViewType, isAnonymous } from '@teable/core';
+import type { IFieldVo, IFilter, IGroup, ISortItem, IViewVo } from '@teable/core';
+import { FieldKeyType, HttpErrorCode, ViewType, isAnonymous, mergeFilter } from '@teable/core';
 import type {
   IShareViewCalendarDailyCollectionRo,
   ShareViewFormSubmitRo,
@@ -36,6 +36,7 @@ import type { IShareViewInfo } from './share-auth.service';
 import { isLinkRecordSelectionQuery, mergeLinkShareFilter } from './share-link-query.util';
 import {
   ShareSocketService,
+  resolveScopedShareSearch,
   scopeSearchToVisibleFields,
   type IShareQueryFieldRefs,
 } from './share-socket.service';
@@ -116,43 +117,145 @@ export class ShareService {
     });
   }
 
-  async getShareView(shareInfo: IShareViewInfo): Promise<ShareViewGetVo> {
-    const { shareId, tableId, view, linkOptions, shareMeta } = shareInfo;
-    const { filterByViewId, filter } = linkOptions ?? {};
-    const viewId = filterByViewId ?? view?.id;
-    const filteredFields = await this.getShareVisibleFields(shareInfo);
+  /**
+   * Link picker reads are marked as share-view context, so the normal matrix
+   * gates do not run. Carry the target policy resolved by ShareAuthService
+   * into the share query instead: drop fields the caller cannot read and
+   * retain the target row filter.
+   */
+  private withoutHiddenTargetFields<T extends { id: string }>(
+    shareInfo: IShareViewInfo,
+    fields: T[]
+  ): T[] {
+    const hiddenFieldIds = shareInfo.targetAccess?.hiddenFieldIds;
+    if (!hiddenFieldIds?.length) return fields;
+    const hidden = new Set(hiddenFieldIds);
+    return fields.filter((field) => !hidden.has(field.id));
+  }
 
-    let records: IRecordsVo['records'] = [];
-    let extra: ShareViewGetVo['extra'];
-    if (shareMeta?.includeRecords && filteredFields.length) {
-      const recordsData = await this.recordOpenApiV2Service.getRecords(tableId, {
-        viewId,
-        skip: 0,
-        take: 50,
-        filter,
-        groupBy: view?.group,
-        fieldKeyType: FieldKeyType.Id,
-        projection: filteredFields.map((field) => field.id),
-      });
-      records = recordsData.records;
-      extra = recordsData.extra;
+  private withTargetRowFilter(
+    shareInfo: IShareViewInfo,
+    filter: IFilter | undefined
+  ): IFilter | undefined {
+    const rowFilter = shareInfo.targetAccess?.rowFilter;
+    return rowFilter ? mergeFilter(filter, rowFilter) : filter;
+  }
+
+  private async resolveTargetViewQuery(
+    shareInfo: IShareViewInfo,
+    viewId: string | undefined,
+    baseFilter: IFilter | undefined,
+    visibleFieldIds?: string[]
+  ): Promise<{
+    filter: IFilter | undefined;
+    orderBy?: ISortItem[];
+    groupBy?: IGroup;
+    ignoreViewQuery?: true;
+  }> {
+    const hiddenFieldIds = shareInfo.targetAccess?.hiddenFieldIds;
+    if (!viewId || !hiddenFieldIds?.length) return { filter: baseFilter };
+    const targetView = await this.viewOpenApiV2Service.getView(shareInfo.tableId, viewId);
+    const hidden = new Set(hiddenFieldIds);
+    const visible = visibleFieldIds ? new Set(visibleFieldIds) : undefined;
+    const isAllowed = (fieldId: string) => !visible || visible.has(fieldId);
+    const manualSort = Boolean(targetView.sort?.manualSort);
+    const viewSort = manualSort ? [] : (targetView.sort?.sortObjs ?? []);
+    const viewGroup = targetView.group ?? [];
+    // Replaying always drops the view id: a cleared manual sort can still leave
+    // its row-order ranking as a tie-breaker, which must not leak hidden fields.
+    // Keep the owner's saved view filter, but replay it without sort/group keys
+    // that the caller cannot read; the native query would otherwise evaluate them.
+    return {
+      filter: mergeFilter(baseFilter, targetView.filter),
+      orderBy: viewSort.length
+        ? viewSort.filter((item) => !hidden.has(item.fieldId) && isAllowed(item.fieldId))
+        : undefined,
+      groupBy: viewGroup.filter((item) => !hidden.has(item.fieldId) && isAllowed(item.fieldId)),
+      ignoreViewQuery: true,
+    };
+  }
+
+  private getRecordsWithViewScope(
+    tableId: string,
+    recordQuery: Parameters<RecordOpenApiV2Service['getRecords']>[1],
+    ignoreViewQuery?: boolean
+  ) {
+    return ignoreViewQuery
+      ? this.recordOpenApiV2Service.getRecords(tableId, recordQuery, {
+          filterSource: 'savedView',
+        })
+      : this.recordOpenApiV2Service.getRecords(tableId, recordQuery);
+  }
+
+  private async getInitialShareViewRecords(
+    shareInfo: IShareViewInfo,
+    viewId: string | undefined,
+    filteredFields: IFieldVo[]
+  ): Promise<Pick<IRecordsVo, 'records' | 'extra'>> {
+    const { tableId, view, linkOptions, shareMeta } = shareInfo;
+    if (!shareMeta?.includeRecords || !filteredFields.length) {
+      return { records: [] };
     }
+    const visibleFieldIds = filteredFields.map((field) => field.id);
+    const viewQuery = await this.resolveTargetViewQuery(
+      shareInfo,
+      viewId,
+      linkOptions?.filter,
+      visibleFieldIds
+    );
+    const recordQuery = {
+      viewId: viewQuery.ignoreViewQuery ? undefined : viewId,
+      skip: 0,
+      take: 50,
+      filter: this.withTargetRowFilter(shareInfo, viewQuery.filter),
+      ...(viewQuery.orderBy ? { orderBy: viewQuery.orderBy } : {}),
+      groupBy: viewQuery.groupBy ?? view?.group,
+      ...(viewQuery.ignoreViewQuery ? { ignoreViewQuery: true } : {}),
+      fieldKeyType: FieldKeyType.Id,
+      projection: visibleFieldIds,
+    };
+    const recordsData = await this.getRecordsWithViewScope(
+      tableId,
+      recordQuery,
+      viewQuery.ignoreViewQuery
+    );
+    return { records: recordsData.records, extra: recordsData.extra };
+  }
 
-    if (view?.type === ViewType.Plugin && viewId) {
-      const pluginInstall = await this.viewOpenApiV2Service.getPluginInstall(tableId, viewId);
-      const plugin = {
+  private async getSharePluginExtra(
+    tableId: string,
+    viewId: string | undefined,
+    viewType: ViewType | undefined
+  ): Promise<ShareViewGetVo['extra']> {
+    if (viewType !== ViewType.Plugin || !viewId) {
+      return undefined;
+    }
+    const pluginInstall = await this.viewOpenApiV2Service.getPluginInstall(tableId, viewId);
+    return {
+      plugin: {
         pluginId: pluginInstall.pluginId,
         pluginInstallId: pluginInstall.pluginInstallId,
         name: pluginInstall.name,
         storage: pluginInstall.storage,
         url: pluginInstall.url,
-      };
-      if (extra) {
-        extra.plugin = plugin;
-      } else {
-        extra = { plugin };
-      }
-    }
+      },
+    };
+  }
+
+  async getShareView(shareInfo: IShareViewInfo): Promise<ShareViewGetVo> {
+    const { shareId, tableId, view, linkOptions, shareMeta } = shareInfo;
+    const viewId = linkOptions?.filterByViewId ?? view?.id;
+    const filteredFields = this.withoutHiddenTargetFields(
+      shareInfo,
+      await this.getShareVisibleFields(shareInfo)
+    );
+    const { records, extra: recordsExtra } = await this.getInitialShareViewRecords(
+      shareInfo,
+      viewId,
+      filteredFields
+    );
+    const pluginExtra = await this.getSharePluginExtra(tableId, viewId, view?.type);
+    const extra = pluginExtra ? { ...recordsExtra, ...pluginExtra } : recordsExtra;
 
     return {
       shareMeta: omitSharePassword(shareMeta),
@@ -215,6 +318,32 @@ export class ShareService {
     );
   }
 
+  private buildViewRecordsQuery(
+    shareInfo: IShareViewInfo,
+    query: IShareViewRecordsRo,
+    selectedViewId: string | undefined,
+    isLinkSelectionQuery: boolean,
+    viewQuery: Awaited<ReturnType<ShareService['resolveTargetViewQuery']>>,
+    projection: string[],
+    search: IShareViewRecordsRo['search']
+  ): Parameters<RecordOpenApiV2Service['getRecords']>[1] {
+    return {
+      viewId: viewQuery.ignoreViewQuery ? undefined : selectedViewId,
+      ignoreViewQuery: isLinkSelectionQuery || viewQuery.ignoreViewQuery || undefined,
+      skip: query.skip ?? 0,
+      take: query.take ?? 100,
+      filter: this.withTargetRowFilter(shareInfo, viewQuery.filter),
+      orderBy: query.orderBy?.length ? query.orderBy : viewQuery.orderBy,
+      groupBy: query.groupBy?.length ? query.groupBy : (viewQuery.groupBy ?? shareInfo.view?.group),
+      fieldKeyType: FieldKeyType.Id,
+      projection,
+      search,
+      filterLinkCellCandidate: query.filterLinkCellCandidate,
+      filterLinkCellSelected: query.filterLinkCellSelected,
+      selectedRecordIds: query.selectedRecordIds,
+    };
+  }
+
   async getViewRecords(
     shareInfo: IShareViewInfo,
     requestQuery: IShareViewRecordsRo = {}
@@ -233,10 +362,11 @@ export class ShareService {
     if (!query) {
       return { records: [] };
     }
-    const { id, group } = view ?? {};
-    const { filterByViewId, filter: linkFilter } = linkOptions ?? {};
-    const viewId = filterByViewId ?? id;
-    const shareVisibleFields = await this.getShareVisibleFields(shareInfo);
+    const viewId = linkOptions?.filterByViewId ?? view?.id;
+    const shareVisibleFields = this.withoutHiddenTargetFields(
+      shareInfo,
+      await this.getShareVisibleFields(shareInfo)
+    );
     const projection = resolveShareRecordProjection(
       shareVisibleFields,
       query.projection,
@@ -247,25 +377,28 @@ export class ShareService {
       return { records: [] };
     }
     const isLinkSelectionQuery = Boolean(linkOptions) && isLinkRecordSelectionQuery(query);
-    const filter = isLinkSelectionQuery
-      ? undefined
-      : mergeLinkShareFilter(linkFilter, query.filter);
-
-    return this.recordOpenApiV2Service.getRecords(tableId, {
-      viewId: isLinkSelectionQuery ? id : viewId,
-      ignoreViewQuery: isLinkSelectionQuery || undefined,
-      skip: query.skip ?? 0,
-      take: query.take ?? 100,
-      filter,
-      orderBy: query.orderBy,
-      groupBy: query.groupBy ?? group,
-      fieldKeyType: FieldKeyType.Id,
+    const selectedViewId = isLinkSelectionQuery ? view?.id : viewId;
+    const viewQuery = await this.resolveTargetViewQuery(
+      shareInfo,
+      selectedViewId,
+      isLinkSelectionQuery ? undefined : mergeLinkShareFilter(linkOptions?.filter, query.filter),
+      shareVisibleFields.map((field) => field.id)
+    );
+    const search = resolveScopedShareSearch(
+      query.search,
+      visibleFieldIds ? shareVisibleFields : undefined
+    );
+    const recordQuery = this.buildViewRecordsQuery(
+      shareInfo,
+      query,
+      selectedViewId,
+      isLinkSelectionQuery,
+      viewQuery,
       projection,
-      search: scopeSearchToVisibleFields(query.search, visibleFieldIds),
-      filterLinkCellCandidate: query.filterLinkCellCandidate,
-      filterLinkCellSelected: query.filterLinkCellSelected,
-      selectedRecordIds: query.selectedRecordIds,
-    });
+      search
+    );
+
+    return this.getRecordsWithViewScope(tableId, recordQuery, viewQuery.ignoreViewQuery);
   }
 
   async formSubmit(shareInfo: IShareViewInfo, shareViewFormSubmitRo: ShareViewFormSubmitRo) {

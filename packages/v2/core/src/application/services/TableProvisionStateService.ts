@@ -15,7 +15,7 @@ export const setTableProvisionState = async (
   unitOfWork: IUnitOfWork,
   tableRepository: ITableRepository,
   context: IExecutionContext,
-  table: Table,
+  table: Pick<Table, 'id' | 'baseId'>,
   state: TableProvisionState,
   operation?: TableProvisionOperationOptions
 ): Promise<Result<void, DomainError>> => {

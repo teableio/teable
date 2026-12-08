@@ -26,6 +26,24 @@ export type TableQueryObservationDatabase = {
     created_time?: Date;
     last_modified_time?: Date | null;
   };
+  table_query_published_observation_shard: {
+    space_id: string | null;
+    base_id: string;
+    table_id: string;
+    query_id: string;
+    revision: number;
+    shape_hash: string;
+    window_start: Date;
+    writer_id: string;
+    request_count: number;
+    total_duration_ms: number;
+    max_duration_ms: number;
+    shape: unknown;
+    plan: unknown;
+    plan_observed_at_ms: number | null;
+    covered_plan: unknown;
+    uncovered_plan: unknown;
+  };
 };
 
 export type TableQueryOpsDatabase = {
@@ -270,6 +288,56 @@ const ensureTableQueryObservationSchemaStatements = async (
     .ifNotExists()
     .on('table_query_observation_shard')
     .columns(['base_id', 'window_start'])
+    .execute();
+
+  // Keep advisory counters invisible to older managed Table Query Ops workers during rollout.
+  await db.schema
+    .createTable('table_query_published_observation_shard')
+    .ifNotExists()
+    .addColumn('space_id', 'text')
+    .addColumn('base_id', 'text', (col) => col.notNull())
+    .addColumn('table_id', 'text', (col) => col.notNull())
+    .addColumn('query_id', 'text', (col) => col.notNull())
+    .addColumn('revision', 'integer', (col) => col.notNull())
+    .addColumn('shape_hash', 'text', (col) => col.notNull())
+    .addColumn('window_start', 'timestamptz', (col) => col.notNull())
+    .addColumn('writer_id', 'text', (col) => col.notNull())
+    .addColumn('request_count', 'integer', (col) => col.notNull())
+    .addColumn('total_duration_ms', doublePrecision, (col) => col.notNull())
+    .addColumn('max_duration_ms', doublePrecision, (col) => col.notNull())
+    .addColumn('shape', 'jsonb', (col) => col.notNull())
+    .addColumn('plan', 'jsonb')
+    .addColumn('plan_observed_at_ms', 'bigint')
+    .addColumn('covered_plan', 'jsonb')
+    .addColumn('uncovered_plan', 'jsonb')
+    .addPrimaryKeyConstraint('table_query_published_observation_shard_pkey', [
+      'base_id',
+      'table_id',
+      'shape_hash',
+      'window_start',
+      'writer_id',
+    ])
+    .execute();
+
+  await db.schema
+    .createIndex('table_query_published_observation_shard_base_start_idx')
+    .ifNotExists()
+    .on('table_query_published_observation_shard')
+    .columns(['base_id', 'window_start'])
+    .execute();
+
+  await db.schema
+    .createIndex('table_query_published_observation_shard_table_start_idx')
+    .ifNotExists()
+    .on('table_query_published_observation_shard')
+    .columns(['base_id', 'table_id', 'window_start'])
+    .execute();
+
+  await db.schema
+    .createIndex('table_query_published_observation_shard_window_start_idx')
+    .ifNotExists()
+    .on('table_query_published_observation_shard')
+    .column('window_start')
     .execute();
 };
 

@@ -135,7 +135,10 @@ export class FieldSchemaRulesVisitor extends AbstractFieldVisitor<ReadonlyArray<
   visitFormulaField(field: FormulaField): Result<ReadonlyArray<ISchemaRule>, DomainError> {
     const rules: ISchemaRule[] = [...ColumnExistsRule.createRulesFromField(field)];
 
-    const dependencies = field.dependencies();
+    const dependencies =
+      field.dependencies().length > 0
+        ? field.dependencies()
+        : field.expression().getReferencedFieldIds().unwrapOr([]);
     if (dependencies.length > 0) {
       rules.push(
         ReferenceRule.multiple(

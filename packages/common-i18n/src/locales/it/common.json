@@ -1643,13 +1643,26 @@
           "title": "Notifica fatturazione",
           "credit": {
             "warning80": {
-              "title": "Spazio {{spaceName}} crediti IA 80 % utilizzati",
-              "message": "Lo spazio {{spaceName}} ha utilizzato l'80 % dei crediti IA. Considera l'upgrade o l'acquisto di crediti aggiuntivi."
+              "title": "Lo spazio {{spaceName}} ha utilizzato l'80 % dei crediti in questo ciclo",
+              "message": "Lo spazio {{spaceName}} ha utilizzato l'80 % dei crediti di questo ciclo di fatturazione. Quando si esauriscono, le funzionalità che usano crediti vanno in pausa; passa a un piano superiore per continuare."
             },
             "warning90": {
               "title": "Spazio {{spaceName}} crediti IA 90 % utilizzati",
               "message": "Lo spazio {{spaceName}} ha utilizzato il 90 % dei crediti IA. Aggiorna presto per evitare interruzioni."
             },
+            "warning50": {
+              "title": "Lo spazio {{spaceName}} ha utilizzato il 50 % dei crediti in questo ciclo",
+              "message": "Lo spazio {{spaceName}} ha utilizzato il 50 % dei crediti di questo ciclo di fatturazione. Nella pagina di fatturazione puoi vedere quali funzionalità li utilizzano."
+            },
+            "exhausted": {
+              "title": "Lo spazio {{spaceName}} ha esaurito i crediti di questo ciclo",
+              "message": "Lo spazio {{spaceName}} ha esaurito i crediti di questo ciclo di fatturazione, quindi le funzionalità che usano crediti sono in pausa. Passa a un piano superiore per riattivarle."
+            },
+            "freeExhausted": {
+              "title": "Lo spazio {{spaceName}} ha esaurito i crediti",
+              "message": "Lo spazio {{spaceName}} ha esaurito i crediti, quindi le funzionalità che usano crediti sono in pausa. Passa a un piano superiore per ricevere crediti ogni mese, oppure condividi il tuo modello per guadagnarne altri."
+            },
+            "upgradeButton": "Passa a un piano superiore",
             "anomaly": {
               "dailySpike": {
                 "title": "Spazio {{spaceName}}: picco insolito di crediti IA rilevato",

@@ -8,8 +8,12 @@ import type {
 } from '../../../queries/RecordFilterDto';
 import { type DomainError } from '../../shared/DomainError';
 import { resolveEffectiveField } from '../fields/effectiveField';
+import type { Field } from '../fields/Field';
+import { CreatedTimeField } from '../fields/types/CreatedTimeField';
+import { DateField } from '../fields/types/DateField';
 import { DateTimeFormatting } from '../fields/types/DateTimeFormatting';
 import { FormulaField } from '../fields/types/FormulaField';
+import { LastModifiedTimeField } from '../fields/types/LastModifiedTimeField';
 import { FieldValueTypeVisitor } from '../fields/visitors/FieldValueTypeVisitor';
 import type { Table } from '../Table';
 import type { ViewQueryGroupItem } from '../views/ViewQueryDefaults';
@@ -39,6 +43,24 @@ const structuredIds = (value: unknown): unknown => {
     return String((value as { id: unknown }).id);
   }
   return value;
+};
+
+const resolveCollapsedDateFormatting = (
+  effectiveField: Field,
+  isMultiple: boolean
+): DateTimeFormatting | undefined => {
+  if (
+    effectiveField instanceof DateField ||
+    effectiveField instanceof CreatedTimeField ||
+    effectiveField instanceof LastModifiedTimeField
+  ) {
+    return effectiveField.formatting();
+  }
+  if (effectiveField instanceof FormulaField && !isMultiple) {
+    const formatting = effectiveField.formatting();
+    return formatting instanceof DateTimeFormatting ? formatting : undefined;
+  }
+  return undefined;
 };
 
 /**
@@ -100,7 +122,7 @@ export function createCollapsedGroupExclusionFilter(
             (fieldType === 'formula' && valueType.cellValueType.toString() === 'boolean')
           ) {
             operator = 'is';
-            value = value ? false : null;
+            value = !value;
           } else if (value == null) {
             operator = 'isNotEmpty';
           } else if (
@@ -110,34 +132,43 @@ export function createCollapsedGroupExclusionFilter(
             typeof value.count === 'number'
           ) {
             value = value.count;
-          } else if (
-            effectiveField instanceof FormulaField &&
-            !valueType.isMultipleCellValue.isMultiple()
-          ) {
-            const formatting = effectiveField.formatting();
-            if (formatting instanceof DateTimeFormatting) {
-              // Formula date group keys identify display buckets, not exact timestamps.
-              value = {
-                mode: 'exactFormatDate',
-                exactDate: value instanceof Date ? value.toISOString() : value,
-                timeZone: formatting.timeZone().toString(),
-              };
+          } else {
+            const bucketFormatting = resolveCollapsedDateFormatting(
+              effectiveField,
+              valueType.isMultipleCellValue.isMultiple()
+            );
+            if (bucketFormatting) {
+              // Date and system-timestamp group keys identify display buckets
+              // (for direct fields and lookup wrappers alike), so exclude the
+              // entire formatted range. A multi-value lookup can carry several
+              // instants, where one header cannot name a single bucket.
+              let bucketValue = value;
+              if (Array.isArray(value)) {
+                bucketValue = value.length === 1 ? value[0] : undefined;
+              }
+              if (bucketValue !== undefined) {
+                value = {
+                  mode: 'exactFormatDate',
+                  exactDate: bucketValue instanceof Date ? bucketValue.toISOString() : bucketValue,
+                  timeZone: bucketFormatting.timeZone().toString(),
+                };
+              }
+            } else if (
+              valueType.isMultipleCellValue.isMultiple() &&
+              [
+                'singleSelect',
+                'multipleSelect',
+                'user',
+                'createdBy',
+                'lastModifiedBy',
+                'link',
+              ].includes(fieldType)
+            ) {
+              operator = 'isNotExactly';
+              value = structuredIds(value);
+            } else if (['user', 'createdBy', 'lastModifiedBy', 'link'].includes(fieldType)) {
+              value = structuredIds(value);
             }
-          } else if (
-            valueType.isMultipleCellValue.isMultiple() &&
-            [
-              'singleSelect',
-              'multipleSelect',
-              'user',
-              'createdBy',
-              'lastModifiedBy',
-              'link',
-            ].includes(fieldType)
-          ) {
-            operator = 'isNotExactly';
-            value = structuredIds(value);
-          } else if (['user', 'createdBy', 'lastModifiedBy', 'link'].includes(fieldType)) {
-            value = structuredIds(value);
           }
 
           conditions.push({ fieldId: group.fieldId, operator, value: value as never });

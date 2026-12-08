@@ -21,6 +21,7 @@ import {
   ListFieldsResult,
   ListTableRecordsQuery,
   ListTableRecordsResult,
+  RecordByIdsSpec,
   RecordId,
   v2CoreTokens,
 } from '@teable/v2-core';
@@ -117,7 +118,9 @@ describe('SharedViewRecordQueryV2Service', () => {
     const createContext = vi.fn().mockResolvedValue({
       actorId: { toString: () => `usr${'u'.repeat(16)}` },
     });
-    const cacheGet = vi.fn(async (): Promise<Record<string, unknown> | undefined> => undefined);
+    const cacheGet = vi.fn(
+      async (): Promise<Record<string, unknown> | string[] | undefined> => undefined
+    );
     const runtime = new TableQuerySearchVectorRuntimeService({ get: () => 'auto' } as never);
     const service = new SharedViewRecordQueryV2Service(
       { getContainerForTable } as never,
@@ -921,6 +924,39 @@ describe('SharedViewRecordQueryV2Service', () => {
     });
     expect(countQuery?.searchFieldIds).toEqual([secondFieldId.toString(), fieldId]);
   });
+
+  it.each([false, true])(
+    'keeps bounded grid searches inside the shared view and visible fields (filter mode: %s)',
+    async (filterMode) => {
+      const fixture = createFixture();
+      const edited = `rec${'x'.repeat(16)}`;
+      fixture.cacheGet.mockResolvedValue([edited]);
+      vi.spyOn(fixture.table, 'getOrderedVisibleFieldIds').mockReturnValue(ok([primaryFieldId]));
+      await fixture.service.getSearchMatches(
+        shareInfo,
+        {
+          search: ['Alpha', '', filterMode],
+          take: 1,
+          filter: {
+            conjunction: 'and',
+            filterSet: [{ fieldId, operator: 'contains', value: 'visible' }],
+          },
+          refreshProbe: { changes: ['bd6fa87c-6f83-4970-b85b-79eff4b9f5e2'], previous: [] },
+        },
+        [fieldId]
+      );
+      const list = fixture.queries.find(
+        (q): q is ListTableRecordsQuery => q instanceof ListTableRecordsQuery
+      );
+      expect(list?.viewId).toBe(viewId);
+      expect(list?.ignoreViewQuery).toBeUndefined();
+      expect(list?.search).toEqual(['Alpha', filterMode ? fieldId : '', true]);
+      expect(JSON.stringify(list?.filter)).toContain('visible');
+      const scope = list?.queryScope?.recordSpec;
+      expect(scope).toBeInstanceOf(RecordByIdsSpec);
+      expect((scope as RecordByIdsSpec).recordIds().map((id) => id.toString())).toEqual([edited]);
+    }
+  );
 
   it('rejects shared match scans in hide-not-match mode', async () => {
     const fixture = createFixture();

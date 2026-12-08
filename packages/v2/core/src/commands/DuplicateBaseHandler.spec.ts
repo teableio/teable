@@ -357,9 +357,13 @@ describe('DuplicateBaseHandler', () => {
         callback({ tx: true })
       ),
     };
+    const computedFieldBackfillService = {
+      executeSyncTables: vi.fn(async () => ok(undefined)),
+    };
     const handler = createHandler({
       tableRecordRepository,
       unitOfWork,
+      computedFieldBackfillService,
     });
     const sourceFieldId = 'fldaaaaaaaaaaaaaaaa';
     const targetFieldId = 'fldbbbbbbbbbbbbbbbb';
@@ -408,6 +412,10 @@ describe('DuplicateBaseHandler', () => {
     }
 
     expect(tableRecordRepository.insertManyStream).toHaveBeenCalledTimes(2);
+    expect(computedFieldBackfillService.executeSyncTables).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ serializeWithWriters: true })
+    );
     expect(events).toEqual(
       expect.arrayContaining([
         expect.objectContaining({

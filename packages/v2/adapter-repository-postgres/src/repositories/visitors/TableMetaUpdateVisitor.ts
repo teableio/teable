@@ -225,7 +225,9 @@ export class TableMetaUpdateVisitor
     if (fieldRowResult.isErr()) return err(fieldRowResult.error);
 
     const statements: ReadonlyArray<TableUpdateBuilder> = [
-      this.buildInsertOrReviveFieldStatement(fieldRowResult.value),
+      spec.requiresFreshId()
+        ? this.params.db.insertInto('field').values(fieldRowResult.value)
+        : this.buildInsertOrReviveFieldStatement(fieldRowResult.value),
     ];
 
     return this.addCond(statements).map(() => statements);

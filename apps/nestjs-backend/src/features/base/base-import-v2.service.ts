@@ -448,36 +448,7 @@ export class BaseImportV2Service {
           warnings,
           onProgress
         );
-        const destinationTableIds = Object.values(tableIdMap);
-        try {
-          await this.computed.recomputeForTables(destinationTableIds);
-        } catch (error) {
-          const affectedTables = structure.tables.map((table) => ({
-            sourceTableId: table.id,
-            tableId: tableIdMap[table.id] ?? table.id,
-            name: table.name,
-          }));
-          onProgress?.({
-            phase: 'computed_backfill_failed',
-            detail: JSON.stringify({
-              baseId: base.id,
-              tableIds: destinationTableIds,
-              tables: affectedTables,
-            }),
-          });
-          const reason = error instanceof Error ? error.message : String(error);
-          throw new CustomHttpException(
-            `Base import created base ${base.id}, but computed field backfill failed for tables (${affectedTables
-              .map((table) => `${table.name}:${table.tableId}`)
-              .join(', ')}): ${reason}`,
-            HttpErrorCode.INTERNAL_SERVER_ERROR,
-            {
-              baseId: base.id,
-              affectedTableIds: destinationTableIds,
-              affectedTables,
-            }
-          );
-        }
+        await this.recomputeImportedTablesOrThrow(base.id, structure, tableIdMap, onProgress);
       }
 
       if (rowBudget?.truncatedTables.length) {
@@ -557,6 +528,44 @@ export class BaseImportV2Service {
     };
   }
 
+  private async recomputeImportedTablesOrThrow(
+    baseId: string,
+    structure: IBaseJson,
+    tableIdMap: Record<string, string>,
+    onProgress?: BaseImportProgressCallback
+  ): Promise<void> {
+    const destinationTableIds = Object.values(tableIdMap);
+    try {
+      await this.computed.recomputeForTables(destinationTableIds);
+    } catch (error) {
+      const affectedTables = structure.tables.map((table) => ({
+        sourceTableId: table.id,
+        tableId: tableIdMap[table.id] ?? table.id,
+        name: table.name,
+      }));
+      onProgress?.({
+        phase: 'computed_backfill_failed',
+        detail: JSON.stringify({
+          baseId,
+          tableIds: destinationTableIds,
+          tables: affectedTables,
+        }),
+      });
+      const reason = error instanceof Error ? error.message : String(error);
+      throw new CustomHttpException(
+        `Base import created base ${baseId}, but computed field backfill failed for tables (${affectedTables
+          .map((table) => `${table.name}:${table.tableId}`)
+          .join(', ')}): ${reason}`,
+        HttpErrorCode.INTERNAL_SERVER_ERROR,
+        {
+          baseId,
+          affectedTableIds: destinationTableIds,
+          affectedTables,
+        }
+      );
+    }
+  }
+
   async restoreBaseExtrasV2(
     db: Kysely<unknown>,
     baseId: string,
@@ -579,7 +588,7 @@ export class BaseImportV2Service {
       (duplicateMode === BaseDuplicateMode.ApplyTemplate ||
         duplicateMode === BaseDuplicateMode.InstallTemplate);
     let dashboardIdMap: Record<string, string> = {};
-    const hasPlugins = Object.values(structure.plugins).some(
+    const hasPlugins = Object.values(structure.plugins ?? {}).some(
       (plugins) => Array.isArray(plugins) && plugins.length > 0
     );
     if (hasPlugins) {
@@ -976,19 +985,19 @@ export class BaseImportV2Service {
   ) {
     const { dashboardIdMap } = await this.createDashboard(
       baseId,
-      plugins[PluginPosition.Dashboard],
+      plugins[PluginPosition.Dashboard] ?? [],
       tableIdMap,
       fieldIdMap
     );
     await this.createPanel(
       baseId,
-      plugins[PluginPosition.Panel].filter(({ tableId }) => tableIdMap[tableId]),
+      (plugins[PluginPosition.Panel] ?? []).filter(({ tableId }) => tableIdMap[tableId]),
       tableIdMap,
       fieldIdMap
     );
     const prisma = this.prismaService.txClient();
     const userId = this.cls.get('user.id');
-    for (const pluginView of plugins[PluginPosition.View]) {
+    for (const pluginView of plugins[PluginPosition.View] ?? []) {
       const viewId = viewIdMap[pluginView.id] ?? generateViewId();
       const pluginInstallId = generatePluginInstallId();
       viewIdMap[pluginView.id] = viewId;
@@ -1046,15 +1055,15 @@ export class BaseImportV2Service {
     const { dashboardIdMap } = await this.createDashboardV2(
       db,
       baseId,
-      plugins[PluginPosition.Dashboard],
+      plugins[PluginPosition.Dashboard] ?? [],
       tableIdMap,
       fieldMap
     );
-    await this.createPanelV2(db, baseId, plugins[PluginPosition.Panel], tableIdMap, fieldMap);
+    await this.createPanelV2(db, baseId, plugins[PluginPosition.Panel] ?? [], tableIdMap, fieldMap);
     await this.createPluginViewsV2(
       db,
       baseId,
-      plugins[PluginPosition.View],
+      plugins[PluginPosition.View] ?? [],
       tableIdMap,
       fieldMap,
       viewIdMap
@@ -1387,11 +1396,21 @@ export class BaseImportV2Service {
       parser.on('entry', (entry: unzipper.Entry) => {
         // Synchronous skip: drain (PassThrough, no inflate) entries we don't need.
         if (settled || !match(entry.path, entry)) {
-          entry.autodrain();
+          this.drainDotTeaEntry(entry);
           return;
         }
         // Matched entries are consumed sequentially; the parser back-pressures until done.
-        chain = chain.then(() => consume(entry)).catch(fail);
+        // A consumer may stop before EOF (row-budget truncation), so drain whatever it left
+        // behind: an unread entry back-pressures Parse() and 'close' never fires.
+        chain = chain
+          .then(async () => {
+            try {
+              await consume(entry);
+            } finally {
+              this.drainDotTeaEntry(entry);
+            }
+          })
+          .catch(fail);
       });
       parser.on('error', fail);
       zipStream.on('error', fail);
@@ -1408,6 +1427,18 @@ export class BaseImportV2Service {
 
       zipStream.pipe(parser);
     });
+  }
+
+  /**
+   * Release one archive entry without buffering it. Matched entries that a consumer
+   * abandons early (row-budget truncation) and skipped entries both need this: an
+   * undrained entry back-pressures unzipper.Parse(), so the parser never reaches the
+   * next entry nor emits 'close', and the import request hangs.
+   */
+  private drainDotTeaEntry(entry: unzipper.Entry) {
+    if (!entry.readableEnded && !entry.destroyed) {
+      entry.autodrain();
+    }
   }
 
   private async importAttachmentsV2(db: Kysely<unknown>, path: string) {
@@ -2012,8 +2043,15 @@ export class BaseImportV2Service {
       })
     );
 
-    for await (const row of csvStream as AsyncIterable<Record<string, string>>) {
-      yield this.toRestoreRecordInput(row, config, viewIdMap);
+    try {
+      for await (const row of csvStream as AsyncIterable<Record<string, string>>) {
+        yield this.toRestoreRecordInput(row, config, viewIdMap);
+      }
+    } finally {
+      // applyRowBudget can close this generator before the CSV ends; detach the parser
+      // and release the entry so the containing forEachDotTeaEntry can move on.
+      entry.unpipe(csvStream);
+      this.drainDotTeaEntry(entry);
     }
   }
 

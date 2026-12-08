@@ -42,8 +42,9 @@ export const LanguagePicker: React.FC<{ className?: string }> = ({ className }) 
     mutationFn: (ro: { lang: string }) => updateUserLang(ro),
     onSuccess: (_data, variables) => {
       setCookie(variables.lang);
-      i18n.changeLanguage(variables.lang);
       toast.message(t('actions.updateSucceed'));
+      // The reload brings the new language whole. Switching in place first would leave the page in
+      // raw keys until then: of any language but its own it holds at most a trimmed fallback.
       window.location.reload();
     },
   });

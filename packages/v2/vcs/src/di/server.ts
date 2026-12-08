@@ -1,4 +1,8 @@
 import {
+  err,
+  FieldlessTrashTarget,
+  ok,
+  registerTableOperationPlugin,
   v2CoreTokens,
   type IBaseRepository,
   type ICommandBus,
@@ -10,6 +14,7 @@ import {
   type ITableSchemaCoordination,
   type TableQueryService,
 } from '@teable/v2-core';
+import { fieldlessTableHistoryConflict } from '../domain/fieldlessTableHistoryConflict';
 import type { DependencyContainer } from '@teable/v2-di';
 
 import {
@@ -53,6 +58,28 @@ export function registerV2VcsServerModule(
       (dep) => new AllowAllVcsAccessPolicy(dep.resolve<IQueryBus>(v2CoreTokens.queryBus))
     );
   }
+
+  registerTableOperationPlugin(targetContainer, {
+    name: 'vcsFieldlessTableHistory',
+    enforce: 'post',
+    supports: (kind) => kind === 'delete',
+    async guard(context) {
+      if (
+        context.kind !== 'delete' ||
+        context.payload.mode !== 'soft' ||
+        !(context.payload.table instanceof FieldlessTrashTarget)
+      )
+        return ok(undefined);
+      const history = targetContainer.resolve<IBaseVcsLogRepository>(
+        v2VcsServerTokens.logRepository
+      );
+      const enabled = await history.isEnabled(context.executionContext, context.payload.baseId, {
+        includePendingEnable: true,
+      });
+      if (enabled.isErr()) return err(enabled.error);
+      return enabled.value ? err(fieldlessTableHistoryConflict()) : ok(undefined);
+    },
+  });
 
   registerSingletonFactory(targetContainer, BaseVcsChangeLogProjection, (dep) => {
     const logRepository = dep.resolve<IBaseVcsLogRepository>(v2VcsServerTokens.logRepository);

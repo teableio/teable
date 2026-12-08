@@ -354,4 +354,40 @@ describe('SchemaOperationRunnerService', () => {
     );
     expect(claimRepository.advance).not.toHaveBeenCalled();
   });
+
+  it('normalizes whitespace workerLane and fails closed before running a mismatched-lane operation', async () => {
+    const repository = new FakeSchemaOperationRepository(operation()) as FakeSchemaOperationRepository & {
+      workerLane?: string;
+    };
+    repository.workerLane = 'production';
+    const handler: ISchemaOperationHandler = {
+      type: 'table.create',
+      run: vi.fn(async () => ok({ result: { repaired: true } })),
+    };
+    const runner = new SchemaOperationRunnerService(repository, [handler]);
+    const now = new Date('2026-04-28T01:00:00.000Z');
+
+    await runner.claimNext(context(), { workerId: 'ws-worker', workerLane: '   ', now });
+    expect(repository.claimNextRunnable).toHaveBeenCalledWith(
+      expect.any(Object),
+      expect.objectContaining({ workerLane: 'production' })
+    );
+
+    const claimMismatch = await runner.claimNext(context(), {
+      workerId: 'staging-worker',
+      workerLane: 'staging',
+      now,
+    });
+    expect(claimMismatch.isErr()).toBe(true);
+    expect(claimMismatch._unsafeUnwrapErr().code).toBe('schema_operation.worker_lane_mismatch');
+
+    const runMismatch = await runner.runOperation(
+      context(),
+      { ...operation(), workerLane: 'staging' },
+      { now }
+    );
+    expect(runMismatch.isErr()).toBe(true);
+    expect(runMismatch._unsafeUnwrapErr().code).toBe('schema_operation.worker_lane_mismatch');
+    expect(handler.run).not.toHaveBeenCalled();
+  });
 });

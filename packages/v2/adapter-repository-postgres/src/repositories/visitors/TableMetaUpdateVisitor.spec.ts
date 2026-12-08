@@ -16,6 +16,7 @@ import {
   RollupExpression,
   RollupFieldConfig,
   Table,
+  TableAddFieldSpec,
   TableAddViewSpec,
   TableByNameSpec,
   TableId,
@@ -498,7 +499,7 @@ describe('TableMetaUpdateVisitor', () => {
     const otherField = augmentedTable.getFields()[2]!;
     const removeField = augmentedTable.getFields()[1]!;
 
-    const addResult = visitor.visitTableAddField({ field: () => newField } as never);
+    const addResult = visitor.visitTableAddField(TableAddFieldSpec.create(newField));
     const addManyResult = visitor.visitTableAddFields({
       fields: () => [newField, otherField],
     } as never);
@@ -599,7 +600,7 @@ describe('TableMetaUpdateVisitor', () => {
       where: (eb) => eb.eb('id', '=', table.id().toString()),
     });
 
-    const addResult = visitor.visitTableAddField({ field: () => lookupField } as never);
+    const addResult = visitor.visitTableAddField(TableAddFieldSpec.create(lookupField));
     expect(addResult.isOk()).toBe(true);
 
     const compiled = compileStatements(db, addResult._unsafeUnwrap())[0]!;

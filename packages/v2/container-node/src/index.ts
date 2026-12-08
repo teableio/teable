@@ -58,16 +58,19 @@ import {
   RecordUpdated,
   SameTxProjectionDispatcher,
   TableCreated,
+  TableImportCompleted,
   TargetedLegacyEventDispatcher,
   ViewDeleted,
   compileDurableSubscriptionCatalog,
   getDurableProjectionRegistrations,
+  normalizeSchemaOperationWorkerLane,
   recordProjectionCodecs,
   registerV2CoreServices,
   StaticTableDataSafetyLimitPlugin,
   TableDataSafetyLimitCommandBusMiddleware,
   v2CoreTokens,
   viewDeletedProjectionCodec,
+  tableImportCompletedCodec,
   type IConditionalRecordWriteConfig,
   type ICommandBusMiddleware,
   type IComputedOutboxAdmin,
@@ -355,10 +358,13 @@ export const registerV2NodePgDependencies = async (
     metaDb
   );
 
+  const runtime = options.runtime ?? computedRuntimeConfigFromEnv(process.env);
+
   await registerV2PostgresStateAdapter(c, {
     db: metaDb,
     recordCountDb: dataDb,
     ensureSchema: options.ensureSchema,
+    workerLane: normalizeSchemaOperationWorkerLane(runtime.workerLane),
     seed: options.seed as IV2PostgresStateAdapterConfig['seed'],
     ...rowLimitAdapterOptions,
   });
@@ -379,7 +385,7 @@ export const registerV2NodePgDependencies = async (
         0,
     },
     boundedRecordWrite: resolveBoundedRecordWriteOptions(options),
-    runtime: options.runtime ?? computedRuntimeConfigFromEnv(process.env),
+    runtime,
   });
 
   c.register(v2CoreTokens.unitOfWork, PostgresUnitOfWork, {
@@ -428,6 +434,7 @@ export const registerV2NodePgDependencies = async (
         RecordsDeleted,
         RecordReordered,
         TableCreated,
+        TableImportCompleted,
         FieldCreated,
         FieldUpdated,
         ViewDeleted,
@@ -441,6 +448,7 @@ export const registerV2NodePgDependencies = async (
   const codecResult = ProjectionMessageCodecRegistry.create([
     ...recordProjectionCodecs,
     viewDeletedProjectionCodec,
+    tableImportCompletedCodec,
   ]);
   if (codecResult.isErr()) {
     throw new Error(codecResult.error.message);

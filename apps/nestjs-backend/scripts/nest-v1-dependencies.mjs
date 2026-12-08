@@ -34,6 +34,7 @@ const hostFiles = new Set([
   'features/table/open-api/table-metadata-order.service.ts',
   'features/table/open-api/table-mutation-cache.module.ts',
   'features/table/open-api/table-open-api.controller.ts',
+  'features/field/open-api/field-open-api.controller.ts',
   'features/field/open-api/field-dependency-read.service.ts',
   'features/record/open-api/record-history-read.module.ts',
   'features/record/open-api/record-history-read.service.ts',
@@ -47,7 +48,9 @@ const hostFiles = new Set([
   'features/record/cross-base-link-access.plugin-registrar.ts',
   'features/record/link-title-record-create-permission.plugin.ts',
   'features/record/symmetric-field-permission.field-operation.plugin.ts',
+  'features/selection/selection.controller.ts',
   'features/selection/raw-copy-content.ts',
+  'features/aggregation/open-api/aggregation-open-api.controller.ts',
   'features/aggregation/open-api/provision-ready-cache.ts',
   'features/table/open-api/table-audit.constants.ts',
   'features/table/open-api/table-mutation-cache-invalidator.ts',
@@ -68,7 +71,7 @@ const injectionHelpers = new Set([
   'RECORD_QUERY_DIALECT_SYMBOL',
   'RecordQueryDialectProvider',
 ]);
-const mixedImplementations = new Set(['features/base/base-import.service.ts']);
+const mixedImplementations = new Set();
 const portable = (path) => path.replaceAll('\\', '/');
 
 function backendPath(path) {

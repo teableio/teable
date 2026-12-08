@@ -35,6 +35,7 @@ import { V2DeletePreviewResourceAuthorizationRegistrar } from './v2-delete-previ
 import { V2DeletionReferenceEvidenceNormalizer } from './v2-deletion-reference-evidence-normalizer';
 import { V2ExecutionContextFactory } from './v2-execution-context.factory';
 import { V2FieldDeleteCompatService } from './v2-field-delete-compat.service';
+import { V2ImportReceiptRegistrar } from './v2-import-receipt.service';
 import { V2OpenApiController } from './v2-openapi.controller';
 import { reportV2ServerError } from './v2-orpc-server-error';
 import { V2PublicProcedureService } from './v2-public-procedure.service';
@@ -168,6 +169,7 @@ export const toV2HttpError = (
     V2DeletionReferenceEvidenceNormalizer,
     V2DeletePreviewResourceAuthorizationRegistrar,
     V2FieldDeleteCompatService,
+    V2ImportReceiptRegistrar,
     V2RecordHistoryService,
     V2RecordQueryPlanService,
     V2SchemaOperationRunnerService,

@@ -382,7 +382,11 @@ export class RecordOpenApiV2Service {
   }
 
   @Span()
-  async getRecords(tableId: string, query: IGetRecordsRo): Promise<IRecordsVo> {
+  async getRecords(
+    tableId: string,
+    query: IGetRecordsRo,
+    options?: { filterSource?: 'request' | 'savedView' }
+  ): Promise<IRecordsVo> {
     trace.getActiveSpan()?.setAttribute('teable.table_id', tableId);
     this.assertValidListQuery(query);
 
@@ -405,7 +409,8 @@ export class RecordOpenApiV2Service {
       queryScope,
       container,
       context,
-      table
+      table,
+      options
     );
     return result.result;
   }
@@ -456,6 +461,8 @@ export class RecordOpenApiV2Service {
       searchIndexMode?: 'matched' | 'view';
       /** Preserve v1 doc-id semantics for explicit statically unreadable search fields. */
       requireReadableSearchFields?: boolean;
+      /** Saved-view filters keep view semantics for inverted ranges. */
+      filterSource?: 'request' | 'savedView';
     }
   ): Promise<IRecordsWithVersions> {
     // undefined = unrestricted; empty array = no user fields (deny-all fields).
@@ -492,7 +499,10 @@ export class RecordOpenApiV2Service {
       {
         'record.read.has_filter': Boolean(filterWithCollapsedGroups),
       },
-      () => this.normalizeFilterForV2FromTable(table, filterWithCollapsedGroups)
+      () =>
+        options?.filterSource === 'savedView'
+          ? this.normalizeSavedViewFilterForV2(table, filterWithCollapsedGroups)
+          : this.normalizeFilterForV2FromTable(table, filterWithCollapsedGroups)
     );
     const sortWithGroupFallback = this.mergeGroupByIntoSort(
       effectiveQuery.groupBy,
@@ -1122,7 +1132,8 @@ export class RecordOpenApiV2Service {
 
   async getSocketDocIds(
     tableId: string,
-    query: IGetRecordsRo
+    query: IGetRecordsRo,
+    options?: { filterSource?: 'request' | 'savedView' }
   ): Promise<{ ids: string[]; extra?: IRecordsVo['extra'] }> {
     this.assertValidListQuery(query);
 
@@ -1152,6 +1163,7 @@ export class RecordOpenApiV2Service {
         projectionFieldIds: [],
         searchIndexMode: 'matched',
         requireReadableSearchFields: true,
+        ...options,
       }
     );
     return result.extra
@@ -5236,6 +5248,27 @@ export class RecordOpenApiV2Service {
    * Always rewrites field keys to field **ids** so ListTableRecords (fieldKeyType=id)
    * can apply filters that clients send as names.
    */
+  private normalizeSavedViewFilterForV2(
+    table: Table,
+    filter: unknown
+  ): RecordFilter | undefined | null {
+    if (!filter) return undefined;
+    const fieldMetaMap = this.buildFilterFieldMetaFromTable(table);
+    const normalized = normalizeLegacyRecordFilterForV2(
+      filter,
+      fieldMetaMap,
+      this.cls.get('user.id'),
+      'savedView'
+    );
+    if (normalized.isErr()) {
+      throwV2Error(
+        mapDomainErrorToHttpError(normalized.error),
+        mapDomainErrorToHttpStatus(normalized.error)
+      );
+    }
+    return normalized.value ?? undefined;
+  }
+
   private normalizeFilterForV2FromTable(
     table: Table,
     filter: unknown

@@ -1,4 +1,6 @@
 import type { DeleteTableResult, IDeleteTableCommandInput, DomainError } from '@teable/v2-core';
+import { FieldlessTrashTarget } from '@teable/v2-core';
+import { ok } from 'neverthrow';
 import type { Result } from 'neverthrow';
 import { z } from 'zod';
 
@@ -42,6 +44,28 @@ export { apiErrorResponseDtoSchema as deleteTableErrorResponseSchema } from '../
 export const mapDeleteTableResultToDto = (
   result: DeleteTableResult
 ): Result<IDeleteTableResponseDataDto, DomainError> => {
+  if (result.table instanceof FieldlessTrashTarget) {
+    const target = result.table;
+    return ok({
+      table: {
+        id: target.id().toString(),
+        baseId: target.baseId().toString(),
+        name: target.name().toString(),
+        description: target.description,
+        icon: target.icon,
+        dbTableName: target.dbTableName,
+        actorStorageVersion: target.actorStorageVersion,
+        fields: [],
+        views: target.viewSnapshots.map(({ id, name, type, columnMeta }) => ({
+          id,
+          name,
+          type,
+          columnMeta,
+        })),
+      },
+      events: result.events.map(mapDomainEventToDto),
+    });
+  }
   return mapTableToDto(result.table).map((table) => ({
     table,
     events: result.events.map(mapDomainEventToDto),

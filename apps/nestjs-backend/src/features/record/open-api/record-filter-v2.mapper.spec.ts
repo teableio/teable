@@ -196,6 +196,32 @@ describe('normalizeLegacyRecordFilterForV2', () => {
     });
   });
 
+  it('compiles an inverted saved-view date range to an empty result', () => {
+    const result = normalizeLegacyRecordFilterForV2(
+      {
+        fieldId: dateFieldId,
+        operator: 'is',
+        value: {
+          mode: 'dateRange',
+          exactDate: '2026-07-31T00:00:00.000Z',
+          exactDateEnd: '2026-07-01T00:00:00.000Z',
+          timeZone: 'utc',
+        },
+      },
+      fields,
+      undefined,
+      'savedView'
+    );
+
+    expect(result._unsafeUnwrap()).toEqual({
+      conjunction: 'and',
+      items: [
+        { fieldId: dateFieldId, operator: 'isEmpty', value: null },
+        { fieldId: dateFieldId, operator: 'isNotEmpty', value: null },
+      ],
+    });
+  });
+
   it('maps empty-string date comparisons to empty checks instead of timestamp literals', () => {
     const result = normalizeLegacyRecordFilterForV2(
       {

@@ -1826,7 +1826,6 @@ describe('useInstances hook', () => {
           actionKey: 'setRecord',
           payload: {
             tableId: 'tblSchemaRefresh11',
-            recordIds: ['1', '2'],
             skipRealtime: true,
             totalChunkCount: 2,
             chunkIndex: 0,
@@ -1846,7 +1845,6 @@ describe('useInstances hook', () => {
           actionKey: 'setRecord',
           payload: {
             tableId: 'tblSchemaRefresh11',
-            recordIds: ['1', '2'],
             skipRealtime: true,
             totalChunkCount: 2,
             chunkIndex: 1,

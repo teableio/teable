@@ -714,7 +714,6 @@ describe('V2ActionTriggerService', () => {
         payload: {
           tableId: tableId.toString(),
           fieldIds: [fieldId.toString()],
-          recordIds: event.updates.map((update) => update.recordId),
           skipRealtime: true,
           operationId: 'large-update-operation',
           groupId: 'large-update-group',
@@ -799,7 +798,6 @@ describe('V2ActionTriggerService', () => {
         payload: {
           tableId: tableId.toString(),
           fieldIds: [fieldId.toString()],
-          recordIds: event.updates.map((update) => update.recordId),
           skipRealtime: true,
           operationId: 'streamed-update-operation',
           groupId: 'streamed-update-group',

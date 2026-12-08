@@ -39,7 +39,12 @@ export const GetShareViewSearchMatchesRoute: RouteConfig = registerRoute({
 
 export const getShareViewSearchMatches = async (
   shareId: string,
-  query: IShareViewSearchMatchesRo
+  query: IShareViewSearchMatchesRo,
+  options?: { signal?: AbortSignal }
 ) => {
-  return axios.post<ISearchMatchesVo>(urlBuilder(SHARE_VIEW_SEARCH_MATCHES, { shareId }), query);
+  return axios.post<ISearchMatchesVo>(
+    urlBuilder(SHARE_VIEW_SEARCH_MATCHES, { shareId }),
+    query,
+    options
+  );
 };

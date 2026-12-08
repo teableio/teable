@@ -1632,13 +1632,26 @@
           "title": "Fatura bildirimi",
           "credit": {
             "warning80": {
-              "title": "Alan {{spaceName}} yapay zeka kredileri %80 kullanıldı",
-              "message": "{{spaceName}} alanı yapay zeka kredilerinin %80'ini kullandı. Yükseltmeyi veya daha fazla kredi satın almayı düşünün."
+              "title": "{{spaceName}} alanı bu dönemde kredilerinin %80'ini kullandı",
+              "message": "{{spaceName}} alanı bu fatura döneminde kredilerinin %80'ini kullandı. Krediler bittiğinde kredi kullanan özellikler duraklatılır; devam etmek için planınızı yükseltin."
             },
             "warning90": {
               "title": "Alan {{spaceName}} yapay zeka kredileri %90 kullanıldı",
               "message": "{{spaceName}} alanı yapay zeka kredilerinin %90'ını kullandı. Kesinti yaşamamak için yakında yükseltin."
             },
+            "warning50": {
+              "title": "{{spaceName}} alanı bu dönemde kredilerinin %50'sini kullandı",
+              "message": "{{spaceName}} alanı bu fatura döneminde kredilerinin %50'sini kullandı. Hangi özelliklerin kullandığını faturalandırma sayfasında görebilirsiniz."
+            },
+            "exhausted": {
+              "title": "{{spaceName}} alanı bu dönemin kredilerini bitirdi",
+              "message": "{{spaceName}} alanı bu fatura dönemindeki tüm kredilerini kullandı, bu nedenle kredi kullanan özellikler duraklatıldı. Yeniden başlatmak için planınızı yükseltin."
+            },
+            "freeExhausted": {
+              "title": "{{spaceName}} alanının kredisi bitti",
+              "message": "{{spaceName}} alanı tüm kredilerini kullandı, bu nedenle kredi kullanan özellikler duraklatıldı. Her ay kredi almak için planınızı yükseltin veya daha fazla kazanmak için şablonunuzu paylaşın."
+            },
+            "upgradeButton": "Planı yükselt",
             "anomaly": {
               "dailySpike": {
                 "title": "Alan {{spaceName}}: olağandışı yapay zeka kredisi artışı tespit edildi",

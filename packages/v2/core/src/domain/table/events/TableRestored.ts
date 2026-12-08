@@ -16,7 +16,8 @@ export class TableRestored implements IDomainEvent {
     readonly baseId: BaseId,
     readonly tableName: TableName,
     readonly fieldIds: ReadonlyArray<FieldId>,
-    readonly viewIds: ReadonlyArray<ViewId>
+    readonly viewIds: ReadonlyArray<ViewId>,
+    readonly restoredDeletionTime?: Date
   ) {}
 
   static create(params: {
@@ -25,13 +26,15 @@ export class TableRestored implements IDomainEvent {
     tableName: TableName;
     fieldIds: ReadonlyArray<FieldId>;
     viewIds: ReadonlyArray<ViewId>;
+    restoredDeletionTime?: Date;
   }): TableRestored {
     return new TableRestored(
       params.tableId,
       params.baseId,
       params.tableName,
       [...params.fieldIds],
-      [...params.viewIds]
+      [...params.viewIds],
+      params.restoredDeletionTime
     );
   }
 }

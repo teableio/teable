@@ -4,11 +4,8 @@ import { AttachmentsTableModule } from '../attachments/attachments-table.module'
 import { BaseModule } from '../base/base.module';
 import { CanaryModule } from '../canary/canary.module';
 import { RecordCommentCleanupModule } from '../comment/record-comment-cleanup.module';
-import { FieldOpenApiModule } from '../field/open-api/field-open-api.module';
-import { RecordOpenApiV2Module } from '../record/open-api/record-open-api-v2.module';
 import { RecordRestoreModule } from '../record/open-api/record-restore.module';
 import { RecordRemovalColdCoreModule } from '../record-removal-cold/record-removal-cold.module';
-import { RecordStorageModule } from '../record-storage/record-storage.module';
 import { ShortLinkModule } from '../short-link/short-link.module';
 import { SpaceModule } from '../space/space.module';
 import { TableOpenApiV2Module } from '../table/open-api/table-open-api-v2.module';
@@ -38,12 +35,9 @@ import { V2TableTrashService } from './v2-table-trash.service';
     CanaryModule,
     DistributedLockModule,
     TableOpenApiV2Module,
-    FieldOpenApiModule,
     RecordRemovalColdCoreModule,
     RecordCommentCleanupModule,
-    RecordOpenApiV2Module,
     RecordRestoreModule,
-    RecordStorageModule,
     ShortLinkModule,
     V2Module,
     ViewOpenApiV2Module,

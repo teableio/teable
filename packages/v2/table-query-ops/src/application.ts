@@ -47,6 +47,7 @@ import type {
   TableQueryObservationSink,
   TableQueryOpsClock,
   TableQueryPlanValidator,
+  TableQueryPublishedWorkload,
   TableQueryRecommendationRepository,
   TableQueryRemediationExecutor,
   TableQueryRemediationTaskRepository,
@@ -234,6 +235,11 @@ export class AnalyzeAndRecommendTableQueryHandler implements ICommandHandler<
     context: IExecutionContext,
     command: AnalyzeAndRecommendTableQueryCommand
   ): Promise<Result<AnalyzeAndRecommendTableQueryResult, DomainError>> {
+    if (command.observation.shape().snapshot().publishedQuery) {
+      return err(
+        domainError.validation({ message: 'Published query observations are advisory only' })
+      );
+    }
     return safeTry<AnalyzeAndRecommendTableQueryResult, DomainError>(
       async function* (this: AnalyzeAndRecommendTableQueryHandler) {
         const tableId = yield* parseTableId(command.observation.tableId());
@@ -685,6 +691,12 @@ export class NoopTableQueryObservationSink implements TableQueryObservationSink 
 
 export class NoopTableQueryObservationReader implements TableQueryObservationReader {
   async findRecent(): Promise<Result<ReadonlyArray<TableQueryObservationWindow>, DomainError>> {
+    return ok([]);
+  }
+
+  async findPublishedQueryWorkload(): Promise<
+    Result<ReadonlyArray<TableQueryPublishedWorkload>, DomainError>
+  > {
     return ok([]);
   }
 

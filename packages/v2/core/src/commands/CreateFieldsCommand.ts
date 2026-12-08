@@ -7,6 +7,7 @@ import { domainError, type DomainError } from '../domain/shared/DomainError';
 import { FieldId } from '../domain/table/fields/FieldId';
 import type { LinkForeignTableReference } from '../domain/table/fields/visitors/LinkForeignTableReferenceVisitor';
 import { TableId } from '../domain/table/TableId';
+import type { ViewColumnMetaEntry } from '../domain/table/views/ViewColumnMeta';
 import { ViewId } from '../domain/table/views/ViewId';
 import { tableFieldInputSchema } from '../schemas/field';
 import { parseTableFieldSpec, resolveTableFieldInputName } from './TableFieldSpecs';
@@ -20,12 +21,28 @@ export const createFieldsInputSchema = z.object({
 
 export type ICreateFieldsCommandInput = z.input<typeof createFieldsInputSchema>;
 
+const restoreViewColumnMetaEntrySchema: z.ZodType<ViewColumnMetaEntry> = z.looseObject({
+  order: z.number().finite().nullable().optional(),
+  visible: z.boolean().optional(),
+  hidden: z.boolean().optional(),
+  width: z.number().finite().optional(),
+  required: z.boolean().optional(),
+  statisticFunc: z.string().nullable().optional(),
+});
+
 // Internal aggregate-creation metadata, deliberately separate from transport input.
-// When supplied, cover every batch field and table view with an exact order-only
-// entry. Reciprocal fields likewise append without inheriting view visibility.
+// - `columnMeta` (paste expansion): must cover every batch field and table view with
+//   an exact order-only entry; reciprocal fields append without inheriting visibility.
+// - `restoreColumnMeta` (trash restore): optional per batch field and view; restores
+//   full column metadata (order, hidden, visible, width, required, statisticFunc, ...)
+//   for matching live views while keeping defaults for newly added views and ignoring
+//   deleted views.
 const createFieldsOptionsSchema = z.object({
   columnMeta: z
     .record(z.string(), z.record(z.string(), z.object({ order: z.number().finite() }).strict()))
+    .optional(),
+  restoreColumnMeta: z
+    .record(z.string(), z.record(z.string(), restoreViewColumnMetaEntrySchema))
     .optional(),
 });
 
@@ -75,6 +92,9 @@ export class CreateFieldsCommand extends TableUpdateCommand {
     readonly fields: ReadonlyArray<z.output<typeof tableFieldInputSchema>>,
     readonly columnMeta:
       | Readonly<Record<string, Readonly<Record<string, { order: number }>>>>
+      | undefined,
+    readonly restoreColumnMeta:
+      | Readonly<Record<string, Readonly<Record<string, ViewColumnMetaEntry>>>>
       | undefined
   ) {
     super(baseId, tableId);
@@ -121,18 +141,30 @@ export class CreateFieldsCommand extends TableUpdateCommand {
         })
       );
     }
+    if (parsedOptions.data.columnMeta && parsedOptions.data.restoreColumnMeta) {
+      return err(
+        domainError.validation({
+          message: 'CreateFieldsCommand cannot combine columnMeta and restoreColumnMeta',
+        })
+      );
+    }
     const explicitIds = new Set(parsed.data.fields.map((field) => field.id));
-    for (const [fieldId, views] of Object.entries(parsedOptions.data.columnMeta ?? {})) {
-      const fieldIdResult = FieldId.create(fieldId);
-      if (fieldIdResult.isErr()) return err(fieldIdResult.error);
-      if (!explicitIds.has(fieldId)) {
-        return err(
-          domainError.validation({ message: 'Column metadata field is not in the batch' })
-        );
-      }
-      for (const viewId of Object.keys(views)) {
-        const viewIdResult = ViewId.create(viewId);
-        if (viewIdResult.isErr()) return err(viewIdResult.error);
+    for (const columnMetaMap of [
+      parsedOptions.data.columnMeta,
+      parsedOptions.data.restoreColumnMeta,
+    ]) {
+      for (const [fieldId, views] of Object.entries(columnMetaMap ?? {})) {
+        const fieldIdResult = FieldId.create(fieldId);
+        if (fieldIdResult.isErr()) return err(fieldIdResult.error);
+        if (!explicitIds.has(fieldId)) {
+          return err(
+            domainError.validation({ message: 'Column metadata field is not in the batch' })
+          );
+        }
+        for (const viewId of Object.keys(views)) {
+          const viewIdResult = ViewId.create(viewId);
+          if (viewIdResult.isErr()) return err(viewIdResult.error);
+        }
       }
     }
 
@@ -143,7 +175,8 @@ export class CreateFieldsCommand extends TableUpdateCommand {
             baseId,
             tableId,
             [...parsed.data.fields],
-            parsedOptions.data.columnMeta
+            parsedOptions.data.columnMeta,
+            parsedOptions.data.restoreColumnMeta
           )
       )
     );

@@ -3,6 +3,7 @@ import type { Result } from 'neverthrow';
 import type { BaseId } from '../domain/base/BaseId';
 import type { DomainError } from '../domain/shared/DomainError';
 import type { Table } from '../domain/table/Table';
+import type { FieldlessTrashTarget } from '../domain/table/FieldlessTrashTarget';
 import type { TableName } from '../domain/table/TableName';
 import type { TablePropertiesPatch } from '../domain/table/TableProperties';
 import type { IExecutionContext } from './ExecutionContext';
@@ -128,9 +129,19 @@ export type TableOperationPluginContextMap = {
   duplicate: ITableOperationDuplicateContext;
   importCsv: ITableOperationImportCsvContext;
   rename: ITableOperationRenameContext;
-  delete: ITableOperationPluginContextBase<'delete', TableOperationLifecyclePayload & { readonly mode: 'soft' | 'permanent' }>;
+  delete: ITableOperationPluginContextBase<
+    'delete',
+    {
+      readonly baseId: BaseId;
+      readonly table: Table | FieldlessTrashTarget;
+      readonly mode: 'soft' | 'permanent';
+    }
+  >;
   restore: ITableOperationPluginContextBase<'restore', TableOperationLifecyclePayload>;
-  updateProperties: ITableOperationPluginContextBase<'updateProperties', TableOperationLifecyclePayload & { readonly patch: TablePropertiesPatch }>;
+  updateProperties: ITableOperationPluginContextBase<
+    'updateProperties',
+    TableOperationLifecyclePayload & { readonly patch: TablePropertiesPatch }
+  >;
 };
 
 export type TableOperationPluginContext = TableOperationPluginContextMap[TableOperationKind];

@@ -25,7 +25,9 @@ import type { ISpecification } from '../domain/shared/specification/ISpecificati
 import { DbFieldName } from '../domain/table/fields/DbFieldName';
 import type { Field } from '../domain/table/fields/Field';
 import type { FieldId } from '../domain/table/fields/FieldId';
+import { ConditionalRollupField } from '../domain/table/fields/types/ConditionalRollupField';
 import type { ITableSpecVisitor } from '../domain/table/specs/ITableSpecVisitor';
+import { TableUpdateFieldHasErrorSpec } from '../domain/table/specs/TableUpdateFieldHasErrorSpec';
 import { TableUpdateFieldTypeSpec } from '../domain/table/specs/TableUpdateFieldTypeSpec';
 import type { Table } from '../domain/table/Table';
 import * as ExecutionContextPort from '../ports/ExecutionContext';
@@ -122,6 +124,58 @@ export class UpdateFieldHandler implements ICommandHandler<UpdateFieldCommand, U
     return ok(undefined);
   }
 
+  /**
+   * A conditional rollup whose condition still names a deleted field must stay
+   * errored when an update rebuilds it. Rebuilding from its definition drops
+   * hasError, and the following self-backfill would let the computed SQL drop
+   * the unresolvable predicate and persist unfiltered aggregates (T8898).
+   */
+  private withUnresolvableConditionalRollupErrors(
+    specs: ReadonlyArray<ISpecification<Table, ITableSpecVisitor>>,
+    hostTable: Table,
+    foreignTables: ReadonlyArray<Table>
+  ): ReadonlyArray<ISpecification<Table, ITableSpecVisitor>> {
+    const errorSpecs: ISpecification<Table, ITableSpecVisitor>[] = [];
+    for (const spec of specs) {
+      if (!(spec instanceof TableUpdateFieldTypeSpec)) {
+        continue;
+      }
+
+      const newField = spec.newField();
+      if (!(newField instanceof ConditionalRollupField) || newField.hasError().isError()) {
+        continue;
+      }
+
+      const foreignTable = foreignTables.find((candidate) =>
+        candidate.id().equals(newField.foreignTableId())
+      );
+      // Unverifiable metadata (for example a cross-base foreign table) keeps the
+      // existing behavior instead of blocking a valid recovery.
+      if (!foreignTable) {
+        continue;
+      }
+
+      const referencesResolve = newField.hasResolvableReferences(hostTable, foreignTable);
+      // A source conversion that makes the aggregate impossible is an error the
+      // rebuild must preserve. Only an already errored field can carry it: a
+      // healthy legacy definition keeps computing as before.
+      const preservesSourceError =
+        !newField.hasSupportedSourceType(foreignTable) && spec.oldField().hasError().isError();
+      if (referencesResolve && !preservesSourceError) {
+        continue;
+      }
+
+      // Keep the error through the canonical transition: setting it also drops
+      // the reference rows and any stored value the unfiltered aggregate could
+      // otherwise leave behind. A rebuild that skipped it would re-register the
+      // rollup, so a later source conversion could revive it while the predicate
+      // is still gone.
+      errorSpecs.push(TableUpdateFieldHasErrorSpec.setError(newField.id(), newField.hasError()));
+    }
+
+    return errorSpecs.length === 0 ? specs : [...specs, ...errorSpecs];
+  }
+
   @TraceSpan()
   async handle(
     context: ExecutionContextPort.IExecutionContext,
@@ -158,8 +212,13 @@ export class UpdateFieldHandler implements ICommandHandler<UpdateFieldCommand, U
   ): Promise<Result<UpdateFieldResult, DomainError>> {
     const handler = this; // NOSONAR typescript:S7740 -- generator functions cannot be arrow functions, so `this` must be captured
     return safeTry<UpdateFieldResult, DomainError>(async function* () {
-      const { table, previousField, foreignTables, updateSpecs, plannedSideEffects } = preparation;
-      yield* handler.ensureTypeConversionSpecDbFieldNames(updateSpecs);
+      const { table, previousField, foreignTables, plannedSideEffects } = preparation;
+      yield* handler.ensureTypeConversionSpecDbFieldNames(preparation.updateSpecs);
+      const updateSpecs = handler.withUnresolvableConditionalRollupErrors(
+        preparation.updateSpecs,
+        table,
+        foreignTables
+      );
       const hasTypeConversion = preparation.isTypeConversion;
       // A compound ownership move is recovered as one host operation; its fields
       // must not publish independent undo entries or materialize record snapshots.

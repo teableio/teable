@@ -317,6 +317,7 @@ describe('V2SchemaOperationRunnerService', () => {
           status: 'failed',
           operation: {
             ...operation('sgoTerminal'),
+            workerLane: 'staging',
             status: 'dead',
             phase: 'error',
             attempts: 2,
@@ -344,6 +345,7 @@ describe('V2SchemaOperationRunnerService', () => {
     expect(sentryScope.setTag).toHaveBeenCalledWith('feature', 'v2-schema-operation-runner');
     expect(sentryScope.setTag).toHaveBeenCalledWith('table.id', 'tblSchemaOpRunner');
     expect(sentryScope.setTag).toHaveBeenCalledWith('schema_operation.id', 'sgoTerminal');
+    expect(sentryScope.setTag).toHaveBeenCalledWith('schema_operation.worker_lane', 'staging');
     expect(sentryScope.setTag).toHaveBeenCalledWith('schema_operation.created_by', 'system');
     expect(sentryScope.setFingerprint).toHaveBeenCalledWith([
       'v2-schema-operation-runner',
@@ -354,6 +356,7 @@ describe('V2SchemaOperationRunnerService', () => {
       'schema_operation',
       expect.objectContaining({
         id: 'sgoTerminal',
+        workerLane: 'staging',
         createdBy: 'system',
         originalLastError: 'Unexpected unit of work error: error: too many range table entries',
         runnerError: 'Only missing-column table updates can be repaired automatically',

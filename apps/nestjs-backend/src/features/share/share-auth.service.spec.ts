@@ -1,5 +1,6 @@
-import { CellValueType, DbFieldType, FieldType, HttpErrorCode } from '@teable/core';
+import { HttpErrorCode } from '@teable/core';
 import { describe, expect, it, vi } from 'vitest';
+import { CustomHttpException } from '../../custom.exception';
 import { ShareAuthService } from './share-auth.service';
 
 const createFixture = (shareInfo?: {
@@ -7,9 +8,6 @@ const createFixture = (shareInfo?: {
   tableId: string;
   shareMeta?: { password?: string };
 }) => {
-  const prismaService = {
-    view: { findFirst: vi.fn().mockResolvedValue(undefined) },
-  };
   const sharedViewAccessV2Service = {
     findByShareId: vi.fn().mockResolvedValue(shareInfo),
   };
@@ -17,18 +15,17 @@ const createFixture = (shareInfo?: {
   const audit = { emitAtomic: vi.fn().mockResolvedValue(undefined) };
   const service = new ShareAuthService(
     {} as never,
-    prismaService as never,
     {} as never,
     cls as never,
     sharedViewAccessV2Service as never,
     audit as never,
     { attempt: (_kind: string, _id: string, matches: () => boolean) => matches() } as never
   );
-  return { service, prismaService, sharedViewAccessV2Service, audit };
+  return { service, sharedViewAccessV2Service, audit };
 };
 
 describe('ShareAuthService v2 View access', () => {
-  it('returns aggregate-backed share information without querying Prisma View', async () => {
+  it('returns aggregate-backed share information through v2 access', async () => {
     const shareInfo = {
       shareId: 'shrShared',
       tableId: 'tblShared',
@@ -36,19 +33,17 @@ describe('ShareAuthService v2 View access', () => {
     };
     const fixture = createFixture(shareInfo);
 
-    await expect(fixture.service.getShareViewInfo('shrShared', true)).resolves.toBe(shareInfo);
+    await expect(fixture.service.getShareViewInfo('shrShared')).resolves.toBe(shareInfo);
     expect(fixture.sharedViewAccessV2Service.findByShareId).toHaveBeenCalledWith('shrShared');
-    expect(fixture.prismaService.view.findFirst).not.toHaveBeenCalled();
   });
 
   it('preserves missing-share behavior for metadata and password authentication', async () => {
     const fixture = createFixture();
 
-    await expect(fixture.service.getShareViewInfo('shrMissing', true)).rejects.toMatchObject({
+    await expect(fixture.service.getShareViewInfo('shrMissing')).rejects.toMatchObject({
       code: HttpErrorCode.VALIDATION_ERROR,
     });
-    await expect(fixture.service.authShareView('shrMissing', 'secret', true)).resolves.toBeNull();
-    expect(fixture.prismaService.view.findFirst).not.toHaveBeenCalled();
+    await expect(fixture.service.authShareView('shrMissing', 'secret')).resolves.toBeNull();
     // No live share, nothing to attribute the attempt to.
     expect(fixture.audit.emitAtomic).not.toHaveBeenCalled();
   });
@@ -60,10 +55,8 @@ describe('ShareAuthService v2 View access', () => {
       shareMeta: { password: 'secret' },
     });
 
-    await expect(fixture.service.authShareView('shrShared', 'secret', true)).resolves.toBe(
-      'shrShared'
-    );
-    await expect(fixture.service.authShareView('shrShared', 'wrong', true)).resolves.toBeNull();
+    await expect(fixture.service.authShareView('shrShared', 'secret')).resolves.toBe('shrShared');
+    await expect(fixture.service.authShareView('shrShared', 'wrong')).resolves.toBeNull();
   });
 
   it('audits every password attempt on a live share, never the password', async () => {
@@ -73,8 +66,8 @@ describe('ShareAuthService v2 View access', () => {
       shareMeta: { password: 'secret' },
     });
 
-    await fixture.service.authShareView('shrShared', 'wrong', true);
-    await fixture.service.authShareView('shrShared', 'secret', true, 'usrVisitor');
+    await fixture.service.authShareView('shrShared', 'wrong');
+    await fixture.service.authShareView('shrShared', 'secret', 'usrVisitor');
 
     expect(fixture.audit.emitAtomic.mock.calls.map(([row]) => row)).toEqual([
       {
@@ -100,7 +93,7 @@ describe('ShareAuthService v2 View access', () => {
       shareMeta: { password: 'secret' },
     });
 
-    await fixture.service.authShareViewByHash('shrShared', 'whatever', true);
+    await fixture.service.authShareViewByHash('shrShared', 'whatever');
 
     expect(fixture.audit.emitAtomic).not.toHaveBeenCalled();
   });
@@ -111,101 +104,27 @@ describe('ShareAuthService v2 View access', () => {
       tableId: 'tblShared',
     });
 
-    await expect(fixture.service.authShareView('shrShared', 'secret', true)).rejects.toMatchObject({
+    await expect(fixture.service.authShareView('shrShared', 'secret')).rejects.toMatchObject({
       code: HttpErrorCode.VALIDATION_ERROR,
     });
   });
-
-  it('uses the legacy Prisma lookup when v2 is not selected', async () => {
-    const fixture = createFixture({
-      shareId: 'shrV2MustNotRun',
-      tableId: 'tblV2MustNotRun',
-      shareMeta: { password: 'wrong-source' },
-    });
-    fixture.prismaService.view.findFirst.mockResolvedValue({
-      id: 'viwLegacy',
-      tableId: 'tblLegacy',
-      name: 'Legacy shared View',
-      type: 'grid',
-      description: null,
-      options: 'null',
-      filter: 'null',
-      sort: 'null',
-      group: 'null',
-      shareId: 'shrLegacy',
-      shareMeta: JSON.stringify({ password: 'legacy-secret' }),
-      enableShare: true,
-      createdBy: 'usrLegacy',
-      lastModifiedBy: null,
-      createdTime: new Date('2026-01-01T00:00:00.000Z'),
-      lastModifiedTime: null,
-      columnMeta: '{}',
-      isLocked: null,
-    });
-
-    await expect(fixture.service.getShareViewInfo('shrLegacy')).resolves.toMatchObject({
-      shareId: 'shrLegacy',
-      tableId: 'tblLegacy',
-      shareMeta: { password: 'legacy-secret' },
-    });
-    await expect(fixture.service.authShareView('shrLegacy', 'legacy-secret')).resolves.toBe(
-      'shrLegacy'
-    );
-    await expect(fixture.service.authShareView('shrLegacy', 'wrong')).resolves.toBeNull();
-    expect(fixture.audit.emitAtomic).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        action: 'share.view.auth-failed',
-        params: { shareId: 'shrLegacy', tableId: 'tblLegacy', viewId: 'viwLegacy' },
-      })
-    );
-    expect(fixture.prismaService.view.findFirst).toHaveBeenCalledWith({
-      where: { shareId: 'shrLegacy', enableShare: true, deletedTime: null },
-    });
-    expect(fixture.sharedViewAccessV2Service.findByShareId).not.toHaveBeenCalled();
-  });
-});
-
-const linkFieldRaw = (overrides: Record<string, unknown>) => ({
-  id: 'fldLink',
-  dbFieldName: 'link',
-  name: 'link',
-  type: FieldType.Link,
-  description: null,
-  options: JSON.stringify({ relationship: 'manyOne', foreignTableId: 'tblTarget' }),
-  meta: null,
-  aiConfig: null,
-  notNull: false,
-  unique: false,
-  isComputed: false,
-  isPrimary: false,
-  isPending: false,
-  isLookup: false,
-  isConditionalLookup: false,
-  hasError: false,
-  lookupOptions: null,
-  cellValueType: CellValueType.String,
-  isMultipleCellValue: false,
-  dbFieldType: DbFieldType.Json,
-  tableId: 'tblHost',
-  ...overrides,
 });
 
 describe('ShareAuthService.getLinkViewInfo', () => {
   const createLinkFixture = (
-    fieldRaw: object,
-    innerRaw?: object,
-    v2Target?: { hostTableId: string; tableId: string; linkOptions: unknown }
+    v2Target?: {
+      hostTableId: string;
+      tableId: string;
+      linkFieldId?: string;
+      linkOptions: unknown;
+    },
+    departmentLinkFieldAccess?: object
   ) => {
-    const prismaService = {
-      field: {
-        findFirstOrThrow: vi.fn().mockResolvedValue(fieldRaw),
-        findFirst: vi.fn().mockResolvedValue(innerRaw ?? null),
-      },
-    };
     const permissionService = {
       getTemplateIdByHeader: vi.fn(),
       validTemplatePermissions: vi.fn(),
       validPermissions: vi.fn().mockResolvedValue(undefined),
+      getPermissionsByAccessToken: vi.fn(),
       getShareViewIdByHeader: vi.fn(),
       getBaseShareIdByHeader: vi.fn((header: string) => header),
       baseSharePasswordPresented: vi.fn().mockResolvedValue(true),
@@ -219,105 +138,100 @@ describe('ShareAuthService.getLinkViewInfo', () => {
     };
     const service = new ShareAuthService(
       permissionService as never,
-      prismaService as never,
       {} as never,
       cls as never,
       sharedViewAccessV2Service as never,
       { emitAtomic: vi.fn() } as never,
-      {} as never
+      {} as never,
+      departmentLinkFieldAccess as never
     );
-    return { service, prismaService, permissionService, sharedViewAccessV2Service };
+    return { service, cls, permissionService, sharedViewAccessV2Service };
   };
 
-  it('follows lookup-of-link fields whose options omit foreignTableId', async () => {
-    const innerLink = linkFieldRaw({
-      id: 'fldInnerLink',
-      tableId: 'tblMiddle',
-      options: JSON.stringify({
-        relationship: 'manyOne',
-        foreignTableId: 'tblTarget',
-        filterByViewId: 'viwTarget',
-      }),
-    });
-    const lookupOfLink = linkFieldRaw({
-      id: 'fldLookupOfLink',
-      tableId: 'tblHost',
-      isLookup: true,
-      isComputed: true,
-      options: null,
-      lookupOptions: JSON.stringify({
-        foreignTableId: 'tblMiddle',
-        linkFieldId: 'fldHostLink',
-        lookupFieldId: 'fldInnerLink',
-      }),
-    });
-    const fixture = createLinkFixture(lookupOfLink, innerLink);
-
-    await expect(fixture.service.getLinkViewInfo('fldLookupOfLink')).resolves.toMatchObject({
-      shareId: 'fldLookupOfLink',
+  it('enforces the credential range on the target table', async () => {
+    const fixture = createLinkFixture({
+      hostTableId: 'tblHost',
       tableId: 'tblTarget',
-      linkOptions: { filterByViewId: 'viwTarget' },
+      linkOptions: {},
     });
-    expect(fixture.prismaService.field.findFirst).toHaveBeenCalledWith({
-      where: { id: 'fldInnerLink', deletedTime: null },
+    fixture.cls.get.mockImplementation((key) =>
+      key === 'accessTokenId' ? 'testToken' : undefined
+    );
+    fixture.permissionService.getPermissionsByAccessToken.mockResolvedValue([]);
+    await expect(fixture.service.getLinkViewInfo('fldLink', {})).rejects.toMatchObject({
+      code: HttpErrorCode.RESTRICTED_RESOURCE,
+    });
+    expect(fixture.permissionService.getPermissionsByAccessToken).toHaveBeenCalledWith(
+      'tblTarget',
+      'testToken'
+    );
+  });
+
+  it('attaches the target matrix policy to a collaborator link picker', async () => {
+    const rowFilter = {
+      conjunction: 'and',
+      filterSet: [{ fieldId: 'fldTitle', operator: 'is', value: 'keep' }],
+    };
+    const access = {
+      canRead: vi.fn().mockResolvedValue(true),
+      resolveTargetAccess: vi.fn().mockResolvedValue({
+        allowed: true,
+        rowFilter,
+        hiddenFieldIds: ['fldHidden'],
+      }),
+    };
+    const fixture = createLinkFixture(
+      { hostTableId: 'tblHost', tableId: 'tblTarget', linkOptions: {} },
+      access
+    );
+    fixture.cls.get.mockImplementation((key?: string) =>
+      key === 'user.id' ? 'member' : undefined
+    );
+    fixture.permissionService.validPermissions.mockRejectedValue(
+      new CustomHttpException('denied', HttpErrorCode.RESTRICTED_RESOURCE)
+    );
+    const info = await fixture.service.getLinkViewInfo('fldLink', {});
+    expect(info.targetAccess).toEqual({ rowFilter, hiddenFieldIds: ['fldHidden'] });
+    expect(access.resolveTargetAccess).toHaveBeenCalledWith('tblTarget');
+  });
+
+  it('rejects a collaborator link picker when the target matrix denies the table', async () => {
+    const access = {
+      canRead: vi.fn().mockResolvedValue(true),
+      resolveTargetAccess: vi.fn().mockResolvedValue({ allowed: false }),
+    };
+    const fixture = createLinkFixture(
+      { hostTableId: 'tblHost', tableId: 'tblTarget', linkOptions: {} },
+      access
+    );
+    fixture.cls.get.mockImplementation((key?: string) =>
+      key === 'user.id' ? 'member' : undefined
+    );
+    fixture.permissionService.validPermissions.mockRejectedValue(
+      new CustomHttpException('denied', HttpErrorCode.RESTRICTED_RESOURCE)
+    );
+    await expect(fixture.service.getLinkViewInfo('fldLink', {})).rejects.toMatchObject({
+      code: HttpErrorCode.RESTRICTED_RESOURCE,
     });
   });
 
-  it.each([
-    ['a lookup', { isLookup: true }],
-    ['a conditional lookup', { isLookup: true, isConditionalLookup: true }],
-  ])("follows the link %s looks up even when its options copy the link's", async (_kind, flags) => {
-    const innerLink = linkFieldRaw({
-      id: 'fldInnerLink',
-      tableId: 'tblMiddle',
-      options: JSON.stringify({
-        relationship: 'manyOne',
-        foreignTableId: 'tblTarget',
-        filterByViewId: 'viwTarget',
-      }),
+  it('resolves v2 link shares through SharedViewAccessV2Service', async () => {
+    const fixture = createLinkFixture({
+      hostTableId: 'tblHost',
+      tableId: 'tblTarget',
+      linkFieldId: 'fldInnerLink',
+      linkOptions: { filterByViewId: 'viwTarget' },
     });
-    // Persisted lookups of a link carry a copy of the link's options, foreignTableId too.
-    const lookupOfLink = linkFieldRaw({
-      id: 'fldLookupOfLink',
-      tableId: 'tblHost',
-      isComputed: true,
-      ...flags,
-      options: JSON.stringify({ relationship: 'manyOne', foreignTableId: 'tblTarget' }),
-      lookupOptions: JSON.stringify({
-        foreignTableId: 'tblMiddle',
-        linkFieldId: 'fldHostLink',
-        lookupFieldId: 'fldInnerLink',
-      }),
-    });
-    const fixture = createLinkFixture(lookupOfLink, innerLink);
 
-    await expect(fixture.service.getLinkViewInfo('fldLookupOfLink')).resolves.toMatchObject({
+    await expect(fixture.service.getLinkViewInfo('fldLookupOfLink', {})).resolves.toMatchObject({
       shareId: 'fldLookupOfLink',
       tableId: 'tblTarget',
       linkFieldId: 'fldInnerLink',
       linkOptions: { filterByViewId: 'viwTarget' },
     });
-  });
-
-  it('resolves v2 link shares through Kysely without Prisma Field', async () => {
-    const fixture = createLinkFixture({}, undefined, {
-      hostTableId: 'tblHost',
-      tableId: 'tblTarget',
-      linkOptions: { filterByViewId: 'viwTarget' },
-    });
-
-    await expect(
-      fixture.service.getLinkViewInfo('fldLookupOfLink', {}, true)
-    ).resolves.toMatchObject({
-      shareId: 'fldLookupOfLink',
-      tableId: 'tblTarget',
-      linkOptions: { filterByViewId: 'viwTarget' },
-    });
     expect(fixture.sharedViewAccessV2Service.findLinkShareTarget).toHaveBeenCalledWith(
       'fldLookupOfLink'
     );
-    expect(fixture.prismaService.field.findFirstOrThrow).not.toHaveBeenCalled();
-    expect(fixture.prismaService.field.findFirst).not.toHaveBeenCalled();
   });
 
   describe('through a project share', () => {
@@ -325,11 +239,11 @@ describe('ShareAuthService.getLinkViewInfo', () => {
     const caller = { baseShareHeader: 'shrBase' };
 
     it("answers a visitor whose share covers both the field's table and the one it links to", async () => {
-      const fixture = createLinkFixture({}, undefined, v2Target);
+      const fixture = createLinkFixture(v2Target);
 
-      await expect(fixture.service.getLinkViewInfo('fldLink', caller, true)).resolves.toMatchObject(
-        { tableId: 'tblTarget' }
-      );
+      await expect(fixture.service.getLinkViewInfo('fldLink', caller)).resolves.toMatchObject({
+        tableId: 'tblTarget',
+      });
 
       const { permissionService } = fixture;
       expect(permissionService.isTableSharedByBaseShare).toHaveBeenCalledWith('shrBase', 'tblHost');
@@ -343,32 +257,32 @@ describe('ShareAuthService.getLinkViewInfo', () => {
     });
 
     it('refuses a field of a table the share does not cover', async () => {
-      const fixture = createLinkFixture({}, undefined, v2Target);
+      const fixture = createLinkFixture(v2Target);
       fixture.permissionService.isTableSharedByBaseShare.mockResolvedValue(false);
 
-      await expect(fixture.service.getLinkViewInfo('fldLink', caller, true)).rejects.toThrow(
+      await expect(fixture.service.getLinkViewInfo('fldLink', caller)).rejects.toThrow(
         'Table tblHost is not accessible via share shrBase'
       );
     });
 
     it('refuses a link into a table beyond the share, such as one of another base', async () => {
-      const fixture = createLinkFixture({}, undefined, v2Target);
+      const fixture = createLinkFixture(v2Target);
       fixture.permissionService.validBaseSharePermissions.mockRejectedValue(
         new Error('Resource tblTarget is not accessible via share shrBase')
       );
 
-      await expect(fixture.service.getLinkViewInfo('fldLink', caller, true)).rejects.toThrow(
+      await expect(fixture.service.getLinkViewInfo('fldLink', caller)).rejects.toThrow(
         'Resource tblTarget is not accessible via share shrBase'
       );
     });
 
     it('asks for the password of a protected share', async () => {
-      const fixture = createLinkFixture({}, undefined, v2Target);
+      const fixture = createLinkFixture(v2Target);
       fixture.permissionService.baseSharePasswordPresented.mockResolvedValue(false);
       const cookieHeader = 'theme=dark';
 
       await expect(
-        fixture.service.getLinkViewInfo('fldLink', { ...caller, cookieHeader }, true)
+        fixture.service.getLinkViewInfo('fldLink', { ...caller, cookieHeader })
       ).rejects.toMatchObject({ code: HttpErrorCode.UNAUTHORIZED_SHARE });
       // judged on the cookies the visitor sent, before anything is said about the table
       expect(fixture.permissionService.baseSharePasswordPresented).toHaveBeenCalledWith(
@@ -392,13 +306,13 @@ describe('ShareAuthService.getLinkViewInfo', () => {
     });
 
     const resolveThroughShare = (view: Parameters<typeof parentShare>[0]) => {
-      const fixture = createLinkFixture({}, undefined, v2Target);
+      const fixture = createLinkFixture(v2Target);
       fixture.permissionService.getShareViewIdByHeader.mockReturnValue('shrParent');
       fixture.permissionService.validPermissions.mockRejectedValue(refusal);
       fixture.sharedViewAccessV2Service.findByShareId.mockResolvedValue(parentShare(view));
       return {
         fixture,
-        result: fixture.service.getLinkViewInfo('fldLink', { shareViewHeader: 'header' }, true),
+        result: fixture.service.getLinkViewInfo('fldLink', { shareViewHeader: 'header' }),
       };
     };
 
@@ -424,44 +338,12 @@ describe('ShareAuthService.getLinkViewInfo', () => {
         const { fixture, result } = resolveThroughShare({ type, shareMeta });
 
         await expect(result).rejects.toBe(refusal);
-        expect(fixture.permissionService.validPermissions).toHaveBeenCalledWith('tblHost', [
-          'table|read',
-          'record|read',
-          'field|read',
-        ]);
+        expect(fixture.permissionService.validPermissions).toHaveBeenCalledWith(
+          'tblHost',
+          ['table|read', 'record|read', 'field|read'],
+          undefined
+        );
       }
     );
-
-    it('applies the same rule on the legacy path', async () => {
-      const fixture = createLinkFixture(linkFieldRaw({}));
-      fixture.permissionService.getShareViewIdByHeader.mockReturnValue('shrParent');
-      fixture.permissionService.validPermissions.mockRejectedValue(refusal);
-      (fixture.prismaService as unknown as { view: object }).view = {
-        findFirst: vi.fn().mockResolvedValue({
-          id: 'viwParent',
-          tableId: 'tblHost',
-          name: 'Shared grid',
-          type: 'grid',
-          description: null,
-          options: 'null',
-          filter: 'null',
-          sort: 'null',
-          group: 'null',
-          shareId: 'shrParent',
-          shareMeta: JSON.stringify({ includeRecords: false }),
-          enableShare: true,
-          createdBy: 'usrOwner',
-          lastModifiedBy: null,
-          createdTime: new Date('2026-01-01T00:00:00.000Z'),
-          lastModifiedTime: null,
-          columnMeta: '{}',
-          isLocked: null,
-        }),
-      };
-
-      await expect(
-        fixture.service.getLinkViewInfo('fldLink', { shareViewHeader: 'header' })
-      ).rejects.toBe(refusal);
-    });
   });
 });

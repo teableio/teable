@@ -9,7 +9,6 @@ import { RecordCreateService } from '../record/record-modify/record-create.servi
 import { RecordDeleteService } from '../record/record-modify/record-delete.service';
 import { RecordUpdateService } from '../record/record-modify/record-update.service';
 import { RecordService } from '../record/record.service';
-import { TableDuplicateService } from '../table/table-duplicate.service';
 import { RecordMutationPolicyService } from './record-mutation-policy.service';
 
 const denied = new Error('Table rows are managed by a host policy');
@@ -193,20 +192,6 @@ describe('Record mutation policies through legacy consumers', () => {
     Object.assign(worker, { recordMutationPolicy: protectedPolicy(), createImportPresence });
     await expect(worker.process({ data: { table, ro } } as never)).rejects.toBe(denied);
     expect(createImportPresence).not.toHaveBeenCalled();
-  });
-
-  it('denies raw duplicate-table inserts before acquiring a writer or expanding SQL columns', async () => {
-    const withTableWrite = vi.fn();
-    const service = Object.create(TableDuplicateService.prototype) as TableDuplicateService;
-    Object.assign(service, {
-      recordMutationPolicy: protectedPolicy(),
-      prismaService: { txClient: () => ({ tableMeta: { findFirstOrThrow: async () => table } }) },
-      recordActorStorageService: { withTableWrite },
-    });
-    await expect(
-      service.duplicateTableData('base.source', table.dbTableName, {}, {}, [], {} as never)
-    ).rejects.toBe(denied);
-    expect(withTableWrite).not.toHaveBeenCalled();
   });
 
   it('denies raw base-import chunks before FK/schema alterations or inserts', async () => {

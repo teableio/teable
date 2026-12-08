@@ -490,7 +490,11 @@ export class V2PublicProcedureService {
       resourceId,
       spaceId,
       container,
-      context: await this.contexts.createContext(container),
+      context: await this.contexts.createContext(container, {
+        // The receipt consumer writes the import's table.create audit after this
+        // request is gone, so the procedure context must carry its origin.
+        captureAuditOrigin: this.policyRootAction(policy, input) === 'table.import',
+      }),
       cls: this.cls.get(),
     };
   }
@@ -530,6 +534,15 @@ export class V2PublicProcedureService {
     return this.containers.getContainer();
   }
 
+  private policyRootAction(
+    policy: ProcedurePolicy,
+    input: Record<string, unknown>
+  ): string | undefined {
+    const audit = policy.audit;
+    if (!audit || !('rootAction' in audit)) return undefined;
+    return typeof audit.rootAction === 'function' ? audit.rootAction(input) : audit.rootAction;
+  }
+
   private async runAudited<T>(
     invocation: IV2PublicProcedureInvocation,
     run: () => Promise<T>
@@ -540,9 +553,8 @@ export class V2PublicProcedureService {
       throw new ORPCError('INTERNAL_SERVER_ERROR', {
         message: 'Write procedure has no audit decision',
       });
-    if (!audit || !('rootAction' in audit)) return await run();
-    const rootAction =
-      typeof audit.rootAction === 'function' ? audit.rootAction(input) : audit.rootAction;
+    const rootAction = this.policyRootAction(policy, input);
+    if (!rootAction) return await run();
     return await this.audit.withOperation(
       { rootAction, resourceId, params: { procedure: path } },
       run

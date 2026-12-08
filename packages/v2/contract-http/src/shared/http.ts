@@ -120,6 +120,8 @@ const VCS_CONFLICT_CODES = new Set([
   'vcs.enable_quiesce_timeout',
   'vcs.stale_rollback_preview',
   'vcs.origin_push_id_used',
+  'vcs.fieldless_table_trash_blocked',
+  'vcs.fieldless_table_history_busy',
 ]);
 
 export const mapDomainErrorToHttpStatus = (error: DomainError): HttpErrorStatus => {
@@ -132,6 +134,7 @@ export const mapDomainErrorToHttpStatus = (error: DomainError): HttpErrorStatus 
   if (isNotImplementedError(error)) return 501;
   if (error.code === COMPUTE_PAUSED_WRITE_BLOCKED_CODE) return 409;
   if (error.code === 'schema_coordination.busy') return 409;
+  if (error.code === 'table.fieldless_active_references') return 409;
   // A conditional write waited past its lock budget behind another write: retryable.
   if (error.code === 'db.lock_timeout') return 409;
   if (VCS_CONFLICT_CODES.has(error.code)) return 409;

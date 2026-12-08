@@ -15,7 +15,7 @@ import { ExportOpenApiService } from './export-open-api.service';
 export class ExportOpenApiController {
   constructor(private readonly exportOpenService: ExportOpenApiService) {}
   @Get(':tableId')
-  @UseV2Feature('exportCsv')
+  @UseV2Feature('exportCsv', { always: true })
   @Permissions('table|export', 'view|read')
   async exportCsvFromTable(
     @Param('tableId') tableId: string,

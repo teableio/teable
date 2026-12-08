@@ -4,18 +4,16 @@ import { AttachmentsStorageModule } from '../attachments/attachments-storage.mod
 import { StorageModule } from '../attachments/plugins/storage.module';
 import { CanaryModule } from '../canary';
 import { CollaboratorModule } from '../collaborator/collaborator.module';
-import { FieldDuplicateModule } from '../field/field-duplicate/field-duplicate.module';
 import { FieldOpenApiV2Module } from '../field/open-api/field-open-api-v2.module';
+import { FieldReferenceAdmissionModule } from '../field-reference-admission/field-reference-admission.module';
 import { InvitationModule } from '../invitation/invitation.module';
 import { NotificationModule } from '../notification/notification.module';
 import { RecordMutationPolicyModule } from '../record-mutation-policy/record-mutation-policy.module';
 import { ActorStorageRoutingService } from '../space/actor-storage-routing.service';
 import { SpaceDataDbCopyModule } from '../space/space-data-db-copy.module';
 import { SpaceDataDbMigrationGuardModule } from '../space/space-data-db-migration-guard.module';
-import { TableModule } from '../table/table.module';
 import { TableLifecycleModule } from '../table-lifecycle/table-lifecycle.module';
 import { V2Module } from '../v2/v2.module';
-import { ViewOpenApiModule } from '../view/open-api/view-open-api.module';
 import { BaseDataDbMoveService } from './base-data-db-move.service';
 import { BaseDuplicatePreviewRegistrar } from './base-duplicate-preview.service';
 import { BaseDuplicateV2Service } from './base-duplicate-v2.service';
@@ -28,7 +26,6 @@ import { BaseImportAttachmentsCsvModule } from './base-import-processor/base-imp
 import { BaseImportAttachmentsModule } from './base-import-processor/base-import-attachments.module';
 import { BaseImportCsvModule } from './base-import-processor/base-import-csv.module';
 import { BaseImportV2Service } from './base-import-v2.service';
-import { BaseImportService } from './base-import.service';
 import { BASE_META_MOVE_SERVICE } from './base-meta-move.service';
 import { BasePersonalOrderService } from './base-personal-order.service';
 import { BaseQueryModule } from './base-query/base-query.module';
@@ -41,9 +38,7 @@ import { BaseService } from './base.service';
     CanaryModule,
     CollaboratorModule,
     FieldOpenApiV2Module,
-    FieldDuplicateModule,
-    TableModule,
-    ViewOpenApiModule,
+    FieldReferenceAdmissionModule,
     InvitationModule,
     StorageModule,
     AttachmentsStorageModule,
@@ -71,7 +66,6 @@ import { BaseService } from './base.service';
     BaseExportV2Service,
     BaseExportStructureService,
     BaseImportV2Service,
-    BaseImportService,
     BaseDuplicatePreviewRegistrar,
     BaseDuplicateV2Service,
   ],
@@ -86,7 +80,6 @@ import { BaseService } from './base.service';
     BaseExportStructureService,
     BaseImportComputedModule,
     BaseImportV2Service,
-    BaseImportService,
     BaseQueryModule,
   ],
 })

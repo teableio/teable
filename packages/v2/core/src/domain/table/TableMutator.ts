@@ -670,6 +670,10 @@ class TableMutateSpecBuilder extends SpecBuilder<Table, ITableSpecVisitor, Table
     return this.buildFrom(this.specs);
   }
 
+  current(): Table {
+    return this.currentTable;
+  }
+
   protected createChild(_mode: SpecBuilderMode): TableMutateSpecBuilder {
     return new TableMutateSpecBuilder(this.currentTable);
   }
@@ -699,6 +703,10 @@ export class TableMutator {
 
   static create(table: Table): TableMutator {
     return new TableMutator(table);
+  }
+
+  currentTable(): Table {
+    return this.builder.current();
   }
 
   rename(tableName: TableName): this {

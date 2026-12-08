@@ -43,6 +43,20 @@ describe('ShareService.getShareView', () => {
       records: [{ id: 'recOne', fields: { fldPrimary: 'One', fldVisible: 'Visible' } }],
       extra: { groupPoints: [] },
     });
+    const viewRead = vi.fn().mockResolvedValue({
+      filter: {
+        fieldId: 'fldDate',
+        operator: 'is',
+        value: {
+          mode: 'dateRange',
+          exactDate: '2026-07-31T00:00:00.000Z',
+          exactDateEnd: '2026-07-01T00:00:00.000Z',
+          timeZone: 'utc',
+        },
+      },
+      sort: { sortObjs: [] },
+      group: [],
+    });
     const scopeLinkShareSelection = vi.fn(async (_shareInfo: unknown, query: unknown) => query);
     const pluginRead = vi.fn().mockResolvedValue({
       pluginId: 'plgOne',
@@ -58,7 +72,7 @@ describe('ShareService.getShareView', () => {
         assertQueryFieldsVisible: vi.fn().mockResolvedValue(undefined),
         scopeLinkShareSelection,
       } as never,
-      { getPluginInstall: pluginRead } as never,
+      { getPluginInstall: pluginRead, getView: viewRead } as never,
       { getRowCount: vi.fn() } as never,
       { get: vi.fn() } as never
     );
@@ -68,6 +82,7 @@ describe('ShareService.getShareView', () => {
       recordRead,
       scopeLinkShareSelection,
       pluginRead,
+      viewRead,
       legacyFieldRead,
       legacyRecordRead,
       legacyPluginRead,
@@ -142,6 +157,26 @@ describe('ShareService.getShareView', () => {
         viewId: 'viwForeign',
         projection: ['fldPrimary', 'fldVisible'],
       })
+    );
+  });
+
+  it('replays a saved view filter with saved-view semantics when target fields are hidden', async () => {
+    const fixture = createFixture();
+
+    await fixture.service.getShareView({
+      ...gridShareInfo,
+      targetAccess: { hiddenFieldIds: ['fldHidden'] },
+    } as IShareViewInfo);
+
+    expect(fixture.viewRead).toHaveBeenCalledWith('tblOne', 'viwOne');
+    expect(fixture.recordRead).toHaveBeenCalledWith(
+      'tblOne',
+      expect.objectContaining({
+        viewId: undefined,
+        ignoreViewQuery: true,
+        filter: expect.objectContaining({ fieldId: 'fldDate', operator: 'is' }),
+      }),
+      { filterSource: 'savedView' }
     );
   });
 
@@ -521,6 +556,64 @@ describe('ShareService visible-field search scoping', () => {
       linkShareInfo,
       expect.objectContaining({ search: ['secret', 'fldPrimary,fldVisible', true] }),
       false
+    );
+  });
+
+  it('preserves explicit visible column search on replayed target views (ignoreViewQuery)', async () => {
+    const fieldRead = vi.fn().mockResolvedValue([
+      { id: 'fldTitle', name: 'Title', isPrimary: true },
+      { id: 'fldNotes', name: 'Notes', isPrimary: false },
+      { id: 'fldHidden', name: 'Hidden', isPrimary: false },
+    ]);
+    const recordRead = vi.fn().mockResolvedValue({ records: [] });
+    const viewRead = vi.fn().mockResolvedValue({ filter: null, sort: { sortObjs: [] }, group: [] });
+    const shareSocketService = new ShareSocketService(
+      { getView: viewRead } as never,
+      { getSocketDocIds: vi.fn() } as never,
+      { getFields: fieldRead } as never,
+      new SearchAdmissionService()
+    );
+    const service = new ShareService(
+      { getFields: fieldRead } as never,
+      { getRecords: recordRead } as never,
+      shareSocketService,
+      { getView: viewRead } as never,
+      {} as never,
+      { get: vi.fn() } as never
+    );
+    const replayedShareInfo = {
+      shareId: 'fldLink',
+      tableId: 'tblForeign',
+      linkFieldId: 'fldLink',
+      shareMeta: { includeRecords: true },
+      linkOptions: { filterByViewId: 'viwCandidates' },
+      targetAccess: { hiddenFieldIds: ['fldHidden'] },
+    } as unknown as IShareViewInfo;
+
+    await service.getViewRecords(replayedShareInfo, {
+      search: ['needle', 'fldTitle', true],
+    });
+    await service.getViewRecords(replayedShareInfo, {
+      search: ['needle', 'Notes', true],
+    });
+
+    expect(recordRead).toHaveBeenNthCalledWith(
+      1,
+      'tblForeign',
+      expect.objectContaining({
+        ignoreViewQuery: true,
+        search: ['needle', 'fldTitle', true],
+      }),
+      { filterSource: 'savedView' }
+    );
+    expect(recordRead).toHaveBeenNthCalledWith(
+      2,
+      'tblForeign',
+      expect.objectContaining({
+        ignoreViewQuery: true,
+        search: ['needle', 'fldNotes', true],
+      }),
+      { filterSource: 'savedView' }
     );
   });
 });

@@ -96,6 +96,7 @@ export const ensureV1MetaSchema = async (db: Kysely<V1TeableDatabase>): Promise<
     .ifNotExists()
     .addColumn('id', 'text', (col) => col.primaryKey())
     .addColumn('type', 'text', (col) => col.notNull())
+    .addColumn('worker_lane', 'text', (col) => col.notNull().defaultTo('production'))
     .addColumn('status', 'text', (col) => col.notNull())
     .addColumn('phase', 'text', (col) => col.notNull())
     .addColumn('resource_type', 'text', (col) => col.notNull())
@@ -117,11 +118,34 @@ export const ensureV1MetaSchema = async (db: Kysely<V1TeableDatabase>): Promise<
     .addColumn('last_modified_by', 'text')
     .execute();
 
+  const schemaOpWorkerLane = await sql<{ exists: boolean }>`
+    SELECT EXISTS (
+      SELECT 1
+      FROM information_schema.columns
+      WHERE table_schema = current_schema()
+        AND table_name = 'schema_operation'
+        AND column_name = 'worker_lane'
+    ) AS exists
+  `.execute(db);
+  if (!schemaOpWorkerLane.rows[0]?.exists) {
+    await sql`
+      ALTER TABLE schema_operation
+      ADD COLUMN IF NOT EXISTS worker_lane text NOT NULL DEFAULT 'production'
+    `.execute(db);
+  }
+
   await db.schema
     .createIndex('schema_operation_status_next_run_at_idx')
     .ifNotExists()
     .on('schema_operation')
     .columns(['status', 'next_run_at'])
+    .execute();
+
+  await db.schema
+    .createIndex('schema_operation_worker_lane_status_next_run_at_idx')
+    .ifNotExists()
+    .on('schema_operation')
+    .columns(['worker_lane', 'status', 'next_run_at'])
     .execute();
 
   await db.schema

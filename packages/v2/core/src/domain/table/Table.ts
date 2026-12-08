@@ -1081,7 +1081,7 @@ export class Table extends AggregateRoot<TableId> implements ITableReadModel {
     return ok(undefined);
   }
 
-  markRestored(): Result<void, DomainError> {
+  markRestored(restoredDeletionTime?: Date): Result<void, DomainError> {
     this.addDomainEvent(
       TableRestored.create({
         tableId: this.id(),
@@ -1089,6 +1089,7 @@ export class Table extends AggregateRoot<TableId> implements ITableReadModel {
         tableName: this.nameValue,
         fieldIds: this.fieldIds(),
         viewIds: this.viewIds(),
+        restoredDeletionTime,
       })
     );
     return ok(undefined);

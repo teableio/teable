@@ -37,7 +37,10 @@ class BoundaryModule {
 const communityBoundaries = [
   ['./configs/config.module', 'ConfigModule'],
   ['./features/access-token/access-token.module', 'AccessTokenModule'],
-  ['./features/aggregation/open-api/aggregation-open-api.module', 'AggregationOpenApiModule'],
+  [
+    './features/aggregation/open-api/aggregation-open-api-controller-v2.module',
+    'AggregationOpenApiControllerV2Module',
+  ],
   ['./features/ai/ai.module', 'AiModule'],
   ['./features/airtable-import/airtable-import.module', 'AirtableImportModule'],
   ['./features/attachments/attachments.module', 'AttachmentsModule'],
@@ -53,7 +56,10 @@ const communityBoundaries = [
   ['./features/comment/comment-open-api.module', 'CommentOpenApiModule'],
   ['./features/dashboard/dashboard.module', 'DashboardModule'],
   ['./features/export/open-api/export-open-api.module', 'ExportOpenApiModule'],
-  ['./features/field/open-api/field-open-api.module', 'FieldOpenApiModule'],
+  [
+    './features/field/open-api/field-open-api-controller-v2.module',
+    'FieldOpenApiControllerV2Module',
+  ],
   ['./features/google-sheet-import/google-sheet-import.module', 'GoogleSheetImportModule'],
   ['./features/health/health.module', 'HealthModule'],
   ['./features/import/open-api/import-open-api.module', 'ImportOpenApiModule'],
@@ -73,7 +79,7 @@ const communityBoundaries = [
   ['./features/plugin-panel/plugin-panel.module', 'PluginPanelModule'],
   ['./features/record-history-cold/record-history-cold.module', 'RecordHistoryColdModule'],
   ['./features/record-removal-cold/record-removal-cold.module', 'RecordRemovalColdModule'],
-  ['./features/selection/selection.module', 'SelectionModule'],
+  ['./features/selection/selection-controller-v2.module', 'SelectionControllerV2Module'],
   ['./features/setting/open-api/admin-open-api.module', 'AdminOpenApiModule'],
   ['./features/setting/open-api/setting-open-api.module', 'SettingOpenApiModule'],
   ['./features/share/share.module', 'ShareModule'],

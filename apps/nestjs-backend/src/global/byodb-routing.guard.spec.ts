@@ -41,7 +41,6 @@ const tableScopedDataPlaneFiles = [
   'src/features/table-lifecycle/cross-space-link-conversion-recovery.service.ts',
   'src/features/table-lifecycle/table-lifecycle-cleanup.service.ts',
   'src/features/table-lifecycle/trusted-retention-context.service.ts',
-  'src/features/table/open-api/table-open-api.service.ts',
   'src/features/table/table-move.service.ts',
   'src/features/table/table-snapshot-read.service.ts',
   'src/features/v2/v2-table-delete-side-effect.service.ts',

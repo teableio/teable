@@ -3,10 +3,15 @@ import type { INestApplication } from '@nestjs/common';
 import type { ILinkFieldOptions } from '@teable/core';
 import { FieldKeyType, FieldType, Relationship, ViewType } from '@teable/core';
 import { PrismaService } from '@teable/db-main-prisma';
-import type { IBaseNodeVo } from '@teable/openapi';
+import type { IBaseNodeVo, ICreateBaseVo, ICreateSpaceVo } from '@teable/openapi';
 import {
   BaseNodeResourceType,
+  CREATE_BASE,
+  CREATE_BASE_NODE,
+  CREATE_SPACE,
   MoveBaseNodeBlockerCode,
+  PERMANENT_DELETE_BASE,
+  PERMANENT_DELETE_SPACE,
   TrashType,
   createBase,
   createBaseNode,
@@ -19,7 +24,10 @@ import {
   moveBaseNodeCheck,
   permanentDeleteSpace as apiPermanentDeleteSpace,
   restoreTrash,
+  urlBuilder,
 } from '@teable/openapi';
+import type { AxiosInstance } from 'axios';
+import { createNewUserAxios } from './utils/axios-instance/new-user';
 import { getError } from './utils/get-error';
 import {
   createField,
@@ -866,6 +874,65 @@ describe('BaseNode cross-project move (e2e)', () => {
       );
       expect(error?.status).toBe(400);
       expect(nodeOf((await getBaseNodeList(sourceBaseId)).data, node.resourceId)).toBeDefined();
+    });
+  });
+
+  describe('a project the caller cannot read', () => {
+    const folderName = 'Outsider plans';
+    let outsider: AxiosInstance;
+    let outsiderSpaceId: string;
+    let outsiderBaseId: string;
+
+    beforeAll(async () => {
+      outsider = await createNewUserAxios({
+        email: 'move-node-outsider@example.com',
+        password: '12345678',
+      });
+      outsiderSpaceId = (
+        await outsider.post<ICreateSpaceVo>(CREATE_SPACE, { name: 'move-node outsider space' })
+      ).data.id;
+      outsiderBaseId = (
+        await outsider.post<ICreateBaseVo>(CREATE_BASE, {
+          spaceId: outsiderSpaceId,
+          name: 'outsider base',
+        })
+      ).data.id;
+      await outsider.post(urlBuilder(CREATE_BASE_NODE, { baseId: outsiderBaseId }), {
+        resourceType: BaseNodeResourceType.Folder,
+        name: folderName,
+      });
+    });
+
+    afterAll(async () => {
+      await outsider.delete(urlBuilder(PERMANENT_DELETE_BASE, { baseId: outsiderBaseId }));
+      await outsider.delete(urlBuilder(PERMANENT_DELETE_SPACE, { spaceId: outsiderSpaceId }));
+    });
+
+    it('answers it the same as a project that does not exist', async () => {
+      // Named like the outsider's folder: a name conflict would tell the folder is there.
+      const folder = (
+        await createBaseNode(sourceBaseId, {
+          resourceType: BaseNodeResourceType.Folder,
+          name: folderName,
+        })
+      ).data;
+      const blockerCodes = async (targetBaseId: string) => {
+        const { data } = await moveBaseNodeCheck(sourceBaseId, folder.id, { targetBaseId });
+        expect(data.allowed).toBe(false);
+        return data.blockers.map((b) => b.code);
+      };
+
+      expect(await blockerCodes(outsiderBaseId)).toEqual([MoveBaseNodeBlockerCode.TargetNotFound]);
+      expect(await blockerCodes('bseMissingProject0')).toEqual([
+        MoveBaseNodeBlockerCode.TargetNotFound,
+      ]);
+
+      const error = await getError(() =>
+        moveBaseNode(sourceBaseId, folder.id, { targetBaseId: outsiderBaseId })
+      );
+      expect(error?.status).toBe(400);
+      expect(error?.message).toContain(MoveBaseNodeBlockerCode.TargetNotFound);
+      expect(nodeOf((await getBaseNodeList(sourceBaseId)).data, folder.resourceId)).toBeDefined();
     });
   });
 });

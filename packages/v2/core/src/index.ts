@@ -137,6 +137,7 @@ export * from './application/projections/SameTxProjection';
 export * from './application/projections/DurableProjection';
 export * from './application/projections/recordProjectionCodecs';
 export * from './application/projections/viewDeletedProjectionCodec';
+export * from './application/projections/tableImportCompletedCodec';
 export * from './application/projections/RealtimeProjection';
 export * from './application/projections/BatchRecordRefreshPolicy';
 export * from './application/projections/TableCreatedRealtimeProjection';
@@ -426,6 +427,7 @@ export * from './commands/computed-outbox/UpdateComputedOutboxClaimConcurrencyHa
 export * from './application/projections/ComputedActivityRealtimeProjection';
 
 export * from './domain/table/Table';
+export * from './domain/table/FieldlessTrashTarget';
 export * from './domain/table/ITableReadModel';
 export * from './domain/table/ITableSearchIndex';
 export * from './domain/table/methods/createViewCollaboratorsQueryPlan';
@@ -499,6 +501,7 @@ export * from './domain/table/fields/visitors/FieldDefaultValueVisitor';
 export * from './domain/table/fields/visitors/FieldOptionsDtoVisitor';
 export * from './domain/table/fields/visitors/SetFieldValueSpecFactoryVisitor';
 export * from './domain/table/events/TableCreated';
+export * from './domain/table/events/TableImportCompleted';
 export * from './domain/table/events/TableDeleted';
 export * from './domain/table/events/TableProvisionReady';
 export * from './domain/table/events/TableRestored';

@@ -35,7 +35,7 @@ import { TrashService } from '../src/features/trash/trash.service';
 import type { IClsStore } from '../src/types/cls';
 import { createNewUserAxios } from './utils/axios-instance/new-user';
 import { getError } from './utils/get-error';
-import { createField, initApp, permanentDeleteBase } from './utils/init-app';
+import { createField, deleteTable, initApp, permanentDeleteBase } from './utils/init-app';
 
 describe('Folder delete to trash (e2e)', () => {
   let app: INestApplication;
@@ -445,6 +445,125 @@ describe('Folder delete to trash (e2e)', () => {
     } finally {
       await permanentDeleteBase(target);
     }
+  });
+
+  describe('a move meeting what was deleted on its own', () => {
+    let target: string;
+
+    beforeAll(async () => {
+      target = (
+        await createBase({ name: 'folder trash move', spaceId: globalThis.testConfig.spaceId })
+      ).data.id;
+    });
+
+    afterAll(async () => {
+      await permanentDeleteBase(target);
+    });
+
+    it('leaves a table deleted on its own behind, its node out of the folder', async () => {
+      const folder = await createFolder('Moves past a deleted table');
+      const table = await createTable('Deleted on its own', folder.id);
+      await deleteTable(baseId, table.resourceId);
+      expect(await prisma.baseNode.findUnique({ where: { id: table.id } })).toMatchObject({
+        parentId: folder.id,
+      });
+
+      await moveBaseNode(baseId, folder.id, { targetBaseId: target });
+
+      expect(
+        await prisma.tableMeta.findUniqueOrThrow({
+          where: { id: table.resourceId },
+          select: { baseId: true },
+        })
+      ).toEqual({ baseId });
+      expect(
+        await prisma.baseNode.findUniqueOrThrow({
+          where: { id: table.id },
+          select: { baseId: true, parentId: true },
+        })
+      ).toEqual({ baseId, parentId: null });
+    });
+
+    it('moves a resource in use whose trash entry a stopped folder delete left', async () => {
+      const folder = await createFolder('Holds a dashboard with a stale entry');
+      const dashboard = await createDashboard('In use', folder.id);
+      const loose = await createDashboard('In use at the root');
+      const stale = await Promise.all(
+        [dashboard, loose].map((node) =>
+          prisma.trash.create({
+            data: {
+              resourceType: TrashType.Dashboard,
+              resourceId: node.resourceId,
+              parentId: baseId,
+              deletedBy: globalThis.testConfig.userId,
+            },
+          })
+        )
+      );
+      try {
+        await moveBaseNode(baseId, folder.id, { targetBaseId: target });
+        await moveBaseNode(baseId, loose.id, { targetBaseId: target });
+
+        const moved = await prisma.baseNode.findMany({
+          where: { id: { in: [dashboard.id, loose.id] } },
+          select: { id: true, baseId: true, parentId: true },
+        });
+        expect(moved).toEqual(
+          expect.arrayContaining([
+            { id: dashboard.id, baseId: target, parentId: folder.id },
+            { id: loose.id, baseId: target, parentId: null },
+          ])
+        );
+      } finally {
+        await prisma.trash.deleteMany({ where: { id: { in: stale.map(({ id }) => id) } } });
+      }
+    });
+
+    it('does not take a table being provisioned for a deleted one', async () => {
+      const folder = await createFolder('Holds a table being provisioned');
+      const table = await createTable('Being provisioned', folder.id);
+      await prisma.tableMeta.update({
+        where: { id: table.resourceId },
+        data: { provisionState: 'pending' },
+      });
+      try {
+        const error = await getError(() =>
+          moveBaseNode(baseId, folder.id, { targetBaseId: target })
+        );
+        expect(error?.status).toBe(404);
+
+        const rows = await prisma.baseNode.findMany({
+          where: { id: { in: [folder.id, table.id] } },
+          select: { id: true, baseId: true, parentId: true },
+        });
+        expect(rows).toEqual(
+          expect.arrayContaining([
+            { id: folder.id, baseId, parentId: null },
+            { id: table.id, baseId, parentId: folder.id },
+          ])
+        );
+      } finally {
+        await prisma.tableMeta.update({
+          where: { id: table.resourceId },
+          data: { provisionState: 'ready' },
+        });
+      }
+    });
+
+    it('leaves the share of a node it leaves behind for the restore to take', async () => {
+      const folder = await createFolder('Moves past a shared board');
+      const board = await createDashboard('Shared, deleted, left behind', folder.id);
+      await createBaseShare(baseId, { nodeId: board.id });
+      await deleteDashboard(baseId, board.resourceId);
+
+      await moveBaseNode(baseId, folder.id, { targetBaseId: target });
+      await restoreTrash((await trashEntry(await baseTrash(), board.resourceId)).id);
+
+      expect(await prisma.baseShare.findMany({ where: { nodeId: board.id } })).toEqual([]);
+      const restored = nodeOf(await nodes(), board.resourceId)!;
+      await deleteBaseNode(baseId, restored.id);
+      await deleteTrash((await trashEntry(await baseTrash(), board.resourceId)).id);
+    });
   });
 
   it('drops the trash entries of a trashed folder and its items when the project is purged', async () => {

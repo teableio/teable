@@ -26,6 +26,7 @@ import { mapTableRecordToDto } from '@teable/v2-contract-http';
 import { executeListTableRecordsEndpoint } from '@teable/v2-contract-http-implementation/handlers';
 import {
   AggregateTableRecordsQuery,
+  AndSpec,
   CountTableRecordsQuery,
   type AggregateTableRecordsResult,
   type AttachmentValueDecoratorService,
@@ -38,6 +39,8 @@ import {
   ListTableRecordsQuery,
   type ListTableRecordsResult,
   MAX_RECORDS_LIMIT,
+  RecordByIdsSpec,
+  RecordId,
   RecordQueryOperationKind,
   type RecordFilter,
   type RecordQueryPluginRunner,
@@ -49,8 +52,10 @@ import {
   v2CoreTokens,
 } from '@teable/v2-core';
 import type { DependencyContainer } from '@teable/v2-di';
+import { CacheService } from '../../../cache/cache.service';
 import { type IThresholdConfig, ThresholdConfig } from '../../../configs/threshold.config';
 import { CustomHttpException } from '../../../custom.exception';
+import { checkSearchRefresh } from '../../v2/search-refresh';
 import { TableQuerySearchVectorRuntimeService } from '../../v2/table-query-search-vector-runtime.service';
 import { V2ContainerService } from '../../v2/v2-container.service';
 import { V2ExecutionContextFactory } from '../../v2/v2-execution-context.factory';
@@ -127,7 +132,8 @@ export class AggregationOpenApiV2Service {
     private readonly v2ContextFactory: V2ExecutionContextFactory,
     @ThresholdConfig() private readonly thresholdConfig: IThresholdConfig,
     @Optional()
-    private readonly tableQuerySearchVectorRuntimeService?: TableQuerySearchVectorRuntimeService
+    private readonly tableQuerySearchVectorRuntimeService?: TableQuerySearchVectorRuntimeService,
+    @Optional() private readonly searchChangeCache?: CacheService
   ) {}
 
   async getRowCount(tableId: string, query: V2FilterQuery<IRowCountRo> = {}): Promise<IRowCountVo> {
@@ -390,6 +396,15 @@ export class AggregationOpenApiV2Service {
     query: ISearchIndexByQueryRo,
     projection?: string[]
   ): Promise<ISearchIndexVo> {
+    return this.readSearchIndex(tableId, query, projection);
+  }
+
+  private async readSearchIndex(
+    tableId: string,
+    query: ISearchIndexByQueryRo,
+    projection?: string[],
+    probeScope?: RecordByIdsSpec
+  ): Promise<ISearchIndexVo> {
     if (query.take > 1000) {
       throw new CustomHttpException(
         'The maximum search index result is 1000',
@@ -402,7 +417,12 @@ export class AggregationOpenApiV2Service {
       );
     }
     this.assertSearchQuery(query.search);
-    const prepared = await this.prepareV2TableRead(tableId, query.viewId, query.ignoreViewQuery);
+    const prepared = await this.prepareV2TableRead(
+      tableId,
+      query.viewId,
+      query.ignoreViewQuery,
+      probeScope
+    );
     const { context, queryBus, queryScope } = prepared;
     const [searchValue, searchFieldKeys, hideNotMatchRow] = query.search;
     const filter = await normalizeLegacyFilterViaQueryBus(
@@ -418,6 +438,7 @@ export class AggregationOpenApiV2Service {
     if (requestedProjection && projection) {
       finalProjection = projection.filter((fieldId) => requestedProjection.includes(fieldId));
     }
+    if (finalProjection?.length === 0) return null;
     const sort = [
       ...(query.groupBy ?? []).map((item) => ({
         fieldId: item.fieldId,
@@ -446,7 +467,7 @@ export class AggregationOpenApiV2Service {
         filter: filter ?? undefined,
         sort,
         groupBy: query.groupBy?.map((item) => item.fieldId),
-        projection: finalProjection?.length ? finalProjection : undefined,
+        projection: finalProjection,
         filterLinkCellSelected: query.filterLinkCellSelected,
         filterLinkCellCandidate: query.filterLinkCellCandidate,
         selectedRecordIds: query.selectedRecordIds,
@@ -507,9 +528,38 @@ export class AggregationOpenApiV2Service {
     query: ISearchMatchesRo,
     projection?: string[]
   ): Promise<ISearchMatchesVo> {
+    if (query.refreshProbe) {
+      const { refreshProbe, ...search } = query;
+      return checkSearchRefresh(this.searchChangeCache, tableId, refreshProbe, async (ids) => {
+        const recordIds = ids.map((id) => {
+          const parsed = RecordId.forLookup(id);
+          if (parsed.isErr()) throwV2QueryDomainError(parsed.error);
+          return parsed.value;
+        });
+        const probeScope = RecordByIdsSpec.create(recordIds);
+        const bounded = { ...search, skip: 0, take: recordIds.length };
+        if (search.search?.[2])
+          return this.readSearchIndex(tableId, bounded, projection, probeScope);
+        return (await this.readSearchMatches(tableId, bounded, projection, probeScope)).matches;
+      });
+    }
+    return this.readSearchMatches(tableId, query, projection);
+  }
+
+  private async readSearchMatches(
+    tableId: string,
+    query: ISearchMatchesRo,
+    projection?: string[],
+    probeScope?: RecordByIdsSpec
+  ): Promise<ISearchMatchesVo> {
     this.assertSearchMatchesMode(query);
     this.assertSearchQuery(query.search);
-    const prepared = await this.prepareV2TableRead(tableId, query.viewId, query.ignoreViewQuery);
+    const prepared = await this.prepareV2TableRead(
+      tableId,
+      query.viewId,
+      query.ignoreViewQuery,
+      probeScope
+    );
     const [searchValue, searchFieldKeys] = query.search;
     const filter = await normalizeLegacyFilterViaQueryBus(
       tableId,
@@ -772,7 +822,8 @@ export class AggregationOpenApiV2Service {
   private async prepareV2TableRead(
     tableId: string,
     viewId: string | undefined,
-    ignoreViewQuery: boolean | undefined
+    ignoreViewQuery: boolean | undefined,
+    probeScope?: RecordByIdsSpec
   ): Promise<IPreparedV2TableRead> {
     const container = await this.v2ContainerService.getContainerForTable(tableId);
     const baseContext = await this.v2ContextFactory.createContext(container);
@@ -800,6 +851,15 @@ export class AggregationOpenApiV2Service {
       const scopeResult = execution.getScope();
       if (scopeResult.isErr()) throwV2QueryDomainError(scopeResult.error);
       queryScope = scopeResult.value;
+    }
+
+    if (probeScope) {
+      const rowScope = queryScope?.skipRecordSpec ? undefined : queryScope?.recordSpec;
+      queryScope = {
+        ...queryScope,
+        skipRecordSpec: false,
+        recordSpec: rowScope ? new AndSpec(rowScope, probeScope) : probeScope,
+      };
     }
 
     return { container, context, queryBus, table, viewId, queryScope };

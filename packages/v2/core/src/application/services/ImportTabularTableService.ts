@@ -6,9 +6,11 @@ import { toAsyncIterable } from '../../commands/shared/toAsyncIterable';
 import type { BaseId } from '../../domain/base/BaseId';
 import type { DomainError } from '../../domain/shared/DomainError';
 import { domainError } from '../../domain/shared/DomainError';
+import { generateUuid } from '../../domain/shared/IdGenerator';
 import { tableDataSafetyLimitErrors } from '../../domain/shared/TableDataSafetyLimits';
 import type { RecordValuesDTO } from '../../domain/table/events/RecordFieldValuesDTO';
 import { RecordsBatchCreated } from '../../domain/table/events/RecordsBatchCreated';
+import { TableImportCompleted } from '../../domain/table/events/TableImportCompleted';
 import { FieldName } from '../../domain/table/fields/FieldName';
 import type { TableRecord } from '../../domain/table/records/TableRecord';
 import { Table } from '../../domain/table/Table';
@@ -20,6 +22,7 @@ import type {
   IDomainWriteEventWriter,
   IDomainWriteTransaction,
 } from '../../ports/DomainWriteTransaction';
+import { getUnitOfWorkTransaction } from '../../ports/ExecutionContext';
 import type * as ExecutionContextPort from '../../ports/ExecutionContext';
 import type { IImportDiagnostics, IImportProgress } from '../../ports/import/IImportSource';
 import { DefaultTableMapper } from '../../ports/mappers/defaults/DefaultTableMapper';
@@ -240,6 +243,14 @@ export class ImportTabularTableService {
         });
         yield* await tablePluginExecution.guard();
 
+        const receiptId = generateUuid();
+        const idempotencyKey = `table.import:${receiptId}`;
+        const receiptPayload = {
+          source,
+          durableSource: false,
+          receiptId,
+          tableName: table.name().toString(),
+        };
         const persistedTable = yield* await handler.unitOfWork.withTransaction(
           context,
           async (metaTransactionContext) =>
@@ -255,10 +266,8 @@ export class ImportTabularTableService {
                 persistedTable,
                 {
                   type: 'table.import',
-                  payload: {
-                    source,
-                    durableSource: false,
-                  },
+                  idempotencyKey,
+                  payload: receiptPayload,
                 }
               );
               return ok(persistedTable);
@@ -266,10 +275,33 @@ export class ImportTabularTableService {
           { scope: 'meta' }
         );
 
+        const publishReady = (publicationContext: ExecutionContextPort.IExecutionContext) =>
+          completeTableSchemaOperation(
+            handler.unitOfWork,
+            handler.tableRepository,
+            publicationContext,
+            persistedTable,
+            {
+              type: 'table.import',
+              idempotencyKey,
+              publishActorStorageVersion: 1,
+              payload: receiptPayload,
+            }
+          );
+        let readyStagedWithData = false;
         const importResult = await handler.domainWriteTransaction.executeStream(
-          context,
+          {
+            ...context,
+            operationAttribution: {
+              ...(context.operationAttribution ?? {
+                operationId: receiptId,
+                occurredAt: new Date().toISOString(),
+              }),
+              attributes: { ...context.operationAttribution?.attributes, 'import.receiptId': receiptId },
+            },
+          },
           async (dataTransactionContext, events) => {
-            return safeTry(async function* () {
+            const result = await safeTry(async function* () {
               yield* await handler.tableSchemaRepository.insert(
                 dataTransactionContext,
                 persistedTable
@@ -399,20 +431,31 @@ export class ImportTabularTableService {
 
               return ok({ table: createdTable, totalImported: insertResult.totalInserted });
             });
+            if (result.isErr()) return result;
+            const dataTx = getUnitOfWorkTransaction(dataTransactionContext, 'data');
+            if (dataTx && dataTx === getUnitOfWorkTransaction(dataTransactionContext, 'meta')) {
+              // The same commit now publishes the exact table whose complete import,
+              // projections and journal are written by this transaction.
+              const publication = await publishReady(dataTransactionContext);
+              if (publication.isErr()) return err(publication.error);
+              readyStagedWithData = true;
+            }
+            const receipt = await events.append([
+              new TableImportCompleted(persistedTable.baseId(), persistedTable.id(), receiptId),
+            ]);
+            if (receipt.isErr()) return err(receipt.error);
+            return result;
           },
           {
             scope: 'data',
             finalizeAfterCommit: (committedContext) =>
-              completeTableSchemaOperation(
-                handler.unitOfWork,
-                handler.tableRepository,
-                committedContext,
-                persistedTable,
-                { type: 'table.import', publishActorStorageVersion: 1 }
-              ),
+              readyStagedWithData ? Promise.resolve(ok(undefined)) : publishReady(committedContext),
           }
         );
         if (importResult.isErr()) {
+          if (importResult.error.code === 'import.commit_outcome_unknown') {
+            return err(importResult.error);
+          }
           // The data-phase transaction (physical table + rows) rolled back, so
           // drop the meta rows committed in the meta phase as well — otherwise a
           // ghost table (meta without storage) stays visible in table lists.
@@ -435,6 +478,7 @@ export class ImportTabularTableService {
               {
                 lastError: importResult.error.message,
                 type: 'table.import',
+                idempotencyKey,
                 payload: {
                   source,
                   durableSource: false,
@@ -454,6 +498,7 @@ export class ImportTabularTableService {
               {
                 lastError: importResult.error.message,
                 type: 'table.import',
+                idempotencyKey,
                 payload: {
                   source,
                   durableSource: false,

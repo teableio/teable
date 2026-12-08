@@ -143,7 +143,7 @@ export interface IBaseVcsLogRepository {
   isEnabled(
     ctx: IExecutionContext,
     baseId: BaseId,
-    options?: { readonly includePendingEnable: true }
+    options?: { readonly includePendingEnable: true; readonly lockEnrollment?: true }
   ): Promise<Result<boolean, DomainError>>;
   enable(
     ctx: IExecutionContext,

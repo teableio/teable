@@ -255,7 +255,9 @@ export class ImportOpenApiV2Service {
 
     const container = await this.v2ContainerService.getContainerForBase(baseId);
     const commandBus = container.resolve<ICommandBus>(v2CoreTokens.commandBus);
-    const context = await this.v2ContextFactory.createContext(container);
+    const context = await this.v2ContextFactory.createContext(container, {
+      captureAuditOrigin: true,
+    });
     const resolvedUrl = this.resolveUrl(importOptions.attachmentUrl);
     const normalizedMaxRowCount = normalizeImportRowLimit(maxRowCount);
 
@@ -341,7 +343,9 @@ export class ImportOpenApiV2Service {
 
     const container = await this.v2ContainerService.getContainerForBase(baseId);
     const commandBus = container.resolve<ICommandBus>(v2CoreTokens.commandBus);
-    const context = await this.v2ContextFactory.createContext(container);
+    const context = await this.v2ContextFactory.createContext(container, {
+      captureAuditOrigin: true,
+    });
     const prepared = preparedSource
       ? undefined
       : await this.prepareExcelSource(importOptions.attachmentUrl);

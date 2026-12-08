@@ -10,6 +10,10 @@ import type { LookupField } from '../../fields/types/LookupField';
 import type { TableRecord } from '../TableRecord';
 import { isEmptyCellValue } from '../values/isEmptyCellValue';
 import type { ITableRecordConditionSpecVisitor } from './ITableRecordConditionSpecVisitor';
+import {
+  resolveRecordConditionDateFormatting,
+  resolveRecordConditionDateRange,
+} from './RecordConditionDateRange';
 import type { RecordConditionOperator } from './RecordConditionOperators';
 import {
   isRecordConditionDateValue,
@@ -72,12 +76,34 @@ const toPrimitiveArray = (value: unknown): ReadonlyArray<Primitive> | undefined 
   return undefined;
 };
 
-const parseTimestamp = (value: unknown): number | undefined => {
-  if (value instanceof Date) return value.getTime();
-  if (typeof value === 'number') return Number.isFinite(value) ? value : undefined;
+const MICROSECONDS_PER_MILLISECOND = 1000n;
+
+// PostgreSQL timestamptz keeps microseconds, while Date.parse truncates to
+// milliseconds. Compare at exact microsecond precision (BigInt, so far-future
+// dates do not lose precision) so a stored value such as `...:00.0005Z` is
+// not treated as equal to a `...:00.000Z` boundary.
+const parseTimestamp = (value: unknown): bigint | undefined => {
+  if (value instanceof Date) {
+    const timestamp = value.getTime();
+    return Number.isFinite(timestamp)
+      ? BigInt(timestamp) * MICROSECONDS_PER_MILLISECOND
+      : undefined;
+  }
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) return undefined;
+    const whole = Math.trunc(value);
+    const fraction = Math.round((value - whole) * 1000);
+    return BigInt(whole) * MICROSECONDS_PER_MILLISECOND + BigInt(fraction);
+  }
   if (typeof value === 'string') {
     const parsed = Date.parse(value);
-    return Number.isNaN(parsed) ? undefined : parsed;
+    if (Number.isNaN(parsed)) return undefined;
+    const fraction = /T\d{2}:\d{2}:\d{2}\.(\d+)/.exec(value);
+    const microseconds = fraction ? BigInt(fraction[1].padEnd(6, '0').slice(0, 6)) : 0n;
+    return (
+      BigInt(parsed) * MICROSECONDS_PER_MILLISECOND +
+      (microseconds % MICROSECONDS_PER_MILLISECOND)
+    );
   }
   return undefined;
 };
@@ -280,35 +306,48 @@ const evaluateScalarOperator = (
   return false;
 };
 
+const parseTimestamps = (value: unknown): bigint[] => {
+  const candidates = Array.isArray(value) ? value : [value];
+  const timestamps: bigint[] = [];
+  for (const candidate of candidates) {
+    const timestamp = parseTimestamp(candidate);
+    if (timestamp != null) timestamps.push(timestamp);
+  }
+  return timestamps;
+};
+
 const evaluateDateCondition = (
+  field: Field,
   operator: RecordConditionOperator,
   recordValue: unknown,
   condition: RecordConditionDateValue
 ): boolean => {
-  const recordTimestamp = parseTimestamp(recordValue);
-  if (recordTimestamp == null) return false;
+  const range = resolveRecordConditionDateRange(
+    condition,
+    resolveRecordConditionDateFormatting(field)
+  );
+  if (!range) return false;
 
-  const exactDate = condition.exactDate();
-  const exactTimestamp = exactDate ? parseTimestamp(exactDate) : undefined;
+  const { start, end } = range;
+  const isDateRange = condition.mode() === 'dateRange';
 
-  if (operator === 'is' || operator === 'isNot') {
-    if (exactTimestamp == null) return false;
-    const matches = recordTimestamp === exactTimestamp;
-    return operator === 'is' ? matches : !matches;
-  }
+  // v1 parity: dateRange only supports is/isWithIn; with isNot the condition is skipped.
+  if (operator === 'isNot' && isDateRange) return true;
+  // v1 parity: an inverted dateRange is skipped, not treated as unsatisfied.
+  if ((operator === 'is' || operator === 'isWithIn') && isDateRange && start > end) return true;
 
-  if (
-    operator === 'isBefore' ||
-    operator === 'isAfter' ||
-    operator === 'isOnOrBefore' ||
-    operator === 'isOnOrAfter'
-  ) {
-    if (exactTimestamp == null) return false;
-    if (operator === 'isBefore') return recordTimestamp < exactTimestamp;
-    if (operator === 'isAfter') return recordTimestamp > exactTimestamp;
-    if (operator === 'isOnOrBefore') return recordTimestamp <= exactTimestamp;
-    return recordTimestamp >= exactTimestamp;
-  }
+  // Array-valued dates (lookup/rollup) evaluate per element like the SQL
+  // EXISTS over jsonb_array_elements_text; a missing value yields no timestamps.
+  const timestamps = parseTimestamps(recordValue);
+  const withinRange = (timestamp: bigint) => timestamp >= start && timestamp <= end;
+
+  if (operator === 'is' || operator === 'isWithIn') return timestamps.some(withinRange);
+  // SQL: "not between ... or col is null"; an empty/absent array also satisfies NOT EXISTS.
+  if (operator === 'isNot') return !timestamps.some(withinRange);
+  if (operator === 'isBefore') return timestamps.some((timestamp) => timestamp < start);
+  if (operator === 'isAfter') return timestamps.some((timestamp) => timestamp > end);
+  if (operator === 'isOnOrBefore') return timestamps.some((timestamp) => timestamp <= end);
+  if (operator === 'isOnOrAfter') return timestamps.some((timestamp) => timestamp >= start);
 
   return false;
 };
@@ -328,7 +367,20 @@ const evaluateRecordCondition = (
   if (comparisonValue === undefined) return false;
 
   if (comparisonValue instanceof RecordConditionDateValue) {
-    return evaluateDateCondition(operator, recordValue, comparisonValue);
+    return evaluateDateCondition(field, operator, recordValue, comparisonValue);
+  }
+
+  if (
+    (operator === 'is' || operator === 'isNot') &&
+    resolveRecordConditionDateFormatting(field) != null
+  ) {
+    const recordTimestamp = parseTimestamp(recordValue);
+    const comparisonTimestamp = parseTimestamp(comparisonValue);
+    if (recordTimestamp != null && comparisonTimestamp != null) {
+      return operator === 'is'
+        ? recordTimestamp === comparisonTimestamp
+        : recordTimestamp !== comparisonTimestamp;
+    }
   }
 
   if (isUserLikeField(field)) {

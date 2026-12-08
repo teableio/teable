@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import {
+  getSearchIndex,
+  getSearchMatches,
   getShareViewSearchCellCount,
   getShareViewSearchIndex,
   getShareViewSearchMatches,
@@ -42,6 +44,7 @@ const state = vi.hoisted(() => ({
     columnMeta: {} as Record<string, unknown>,
   },
   fields: [] as Array<{ id: string }>,
+  personalProjection: undefined as string[] | undefined,
   search: {
     value: 'probe',
     searchQuery: ['probe', '', false] as [string, string, boolean],
@@ -51,6 +54,7 @@ const state = vi.hoisted(() => ({
   countRefetch: vi.fn(async () => undefined),
   listenerMatches: [] as string[],
   notifyFieldChange: undefined as (() => void) | undefined,
+  notifyRecordChange: undefined as ((receipt: string) => void) | undefined,
 }));
 
 vi.mock('@tanstack/react-query', () => ({
@@ -65,6 +69,10 @@ vi.mock('@tanstack/react-query', () => ({
 }));
 vi.mock('@teable/openapi', async (importOriginal) => ({
   ...((await importOriginal()) as object),
+  getSearchIndex: vi.fn(async () => ({ data: [] })),
+  getSearchMatches: vi.fn(async () => ({
+    data: { matches: [], nextSkip: null, refreshRequired: false },
+  })),
   getShareViewSearchMatches: vi.fn(async () => ({
     data: { matches: [], nextSkip: null },
   })),
@@ -81,14 +89,22 @@ vi.mock('@teable/sdk/hooks', () => ({
   useView: () => state.view,
   useFields: () => state.fields,
   useSearch: () => state.search,
-  usePersonalView: () => ({ isPersonalView: false, personalViewCommonQuery: undefined }),
+  usePersonalView: () => ({
+    isPersonalView: Boolean(state.personalProjection),
+    personalViewCommonQuery: state.personalProjection && {
+      projection: state.personalProjection,
+      ignoreViewQuery: true,
+    },
+  }),
   useTableListener: (
     _tableId: string | undefined,
     matches: string[],
-    callback: (actionKey: string) => void
+    callback: (actionKey: string, payload?: Record<string, unknown>) => void
   ) => {
     state.listenerMatches = matches;
     state.notifyFieldChange = () => callback('setField');
+    state.notifyRecordChange = (searchChange) =>
+      callback('setRecord', { fieldIds: ['fldNote'], searchChange });
   },
 }));
 vi.mock('@teable/ui-lib/base', () => ({ Spin: () => <span>loading</span> }));
@@ -118,6 +134,7 @@ beforeEach(() => {
   state.view.sort = null;
   state.view.columnMeta = {};
   state.fields = [];
+  state.personalProjection = undefined;
   state.search.searchQuery = ['probe', '', false];
   state.search.hideNotMatchRow = false;
   state.countRefetch.mockClear();
@@ -147,6 +164,102 @@ describe('SearchCountPagination recovery', () => {
     expect(state.infiniteOptions?.refetchOnReconnect).toBe('always');
   });
 
+  it('falls back to a full refresh when the probe reaches its deadline', async () => {
+    vi.useFakeTimers();
+    state.infinite.data = { pages: [{ data: [], nextCursor: null }] };
+    state.infinite.isError = false;
+    let signal: AbortSignal | undefined;
+    vi.mocked(getShareViewSearchMatches).mockImplementationOnce((_shareId, _query, options) => {
+      signal = options?.signal;
+      const { promise, reject } = Promise.withResolvers<never>();
+      signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+      return promise;
+    });
+    const component = render(<SearchCountPagination shareView />);
+    try {
+      act(() => state.notifyRecordChange?.('first'));
+      await act(() => vi.advanceTimersByTimeAsync(250));
+      expect(signal?.aborted).toBe(false);
+      act(() => state.notifyRecordChange?.('second'));
+      await act(() => vi.advanceTimersByTimeAsync(1_999));
+      expect(signal?.aborted).toBe(false);
+      expect(state.infinite.refetch).not.toHaveBeenCalled();
+      await act(() => vi.advanceTimersByTimeAsync(1));
+      expect(signal?.aborted).toBe(true);
+      expect(state.infinite.refetch).toHaveBeenCalledTimes(1);
+      expect(state.countRefetch).toHaveBeenCalledTimes(1);
+    } finally {
+      component.unmount();
+      vi.useRealTimers();
+    }
+  });
+
+  it('refreshes immediately when an active probe fails', async () => {
+    vi.useFakeTimers();
+    state.infinite.data = { pages: [{ data: [], nextCursor: null }] };
+    state.infinite.isError = false;
+    vi.mocked(getShareViewSearchMatches).mockRejectedValueOnce(new Error('network error'));
+    const component = render(<SearchCountPagination shareView />);
+    try {
+      act(() => state.notifyRecordChange?.('first'));
+      await act(() => vi.advanceTimersByTimeAsync(250));
+      expect(state.infinite.refetch).toHaveBeenCalledTimes(1);
+      expect(state.countRefetch).toHaveBeenCalledTimes(1);
+    } finally {
+      component.unmount();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([false, true])(
+    'queues edits across probe windows and refreshes only for a changed batch (later match: %s)',
+    async (laterMatch) => {
+      vi.useFakeTimers();
+      state.infinite.data = { pages: [{ data: [], nextCursor: null }] };
+      state.infinite.isError = false;
+      const first = Promise.withResolvers<void>();
+      const request = vi.mocked(getShareViewSearchMatches, { partial: true });
+      const response = (refreshRequired: boolean) => ({
+        data: {
+          refreshRequired,
+          matches: [],
+          hasMore: false,
+          nextSkip: null,
+          scannedRecordCount: 0,
+        },
+      });
+      request
+        .mockImplementationOnce(async () => {
+          await first.promise;
+          return response(false);
+        })
+        .mockResolvedValueOnce(response(laterMatch));
+      const component = render(<SearchCountPagination shareView />);
+      try {
+        act(() => state.notifyRecordChange?.('first'));
+        await act(() => vi.advanceTimersByTimeAsync(250));
+        act(() => state.notifyRecordChange?.('second'));
+        await act(() => vi.advanceTimersByTimeAsync(200));
+        act(() => state.notifyRecordChange?.('third'));
+        await act(() => vi.advanceTimersByTimeAsync(750));
+        expect(request).toHaveBeenCalledTimes(1);
+        expect(request.mock.calls[0][2]?.signal?.aborted).toBe(false);
+        expect(state.infinite.refetch).not.toHaveBeenCalled();
+        await act(async () => first.resolve());
+        await act(() => vi.advanceTimersByTimeAsync(250));
+        expect(request.mock.calls.map(([, query]) => query.refreshProbe?.changes)).toEqual([
+          ['first'],
+          ['second', 'third'],
+        ]);
+        expect(state.infinite.refetch).toHaveBeenCalledTimes(laterMatch ? 1 : 0);
+        expect(state.countRefetch).toHaveBeenCalledTimes(laterMatch ? 1 : 0);
+      } finally {
+        component.unmount();
+        vi.useRealTimers();
+      }
+    }
+  );
+
   it('refreshes navigation and exact count after field formatting changes', () => {
     render(<SearchCountPagination />);
     expect(state.listenerMatches).toEqual(
@@ -156,6 +269,40 @@ describe('SearchCountPagination recovery', () => {
     expect(state.infinite.refetch).toHaveBeenCalledTimes(1);
     expect(state.countRefetch).toHaveBeenCalledTimes(1);
   });
+
+  it.each([true, false])(
+    'keeps the personal field scope in the refresh probe (filter mode: %s)',
+    async (filterMode) => {
+      state.personalProjection = ['fldVisible'];
+      state.search.hideNotMatchRow = filterMode;
+      state.search.searchQuery = ['probe', '', filterMode];
+      state.infinite.isError = false;
+      state.infinite.data = { pages: [{ data: [], nextCursor: null }] };
+      vi.useFakeTimers();
+      const component = render(<SearchCountPagination />);
+      try {
+        await state.infiniteOptions?.queryFn?.({ pageParam: 0 });
+        expect(filterMode ? getSearchIndex : getSearchMatches).toHaveBeenLastCalledWith(
+          'tblTest',
+          expect.objectContaining({ projection: ['fldVisible'] })
+        );
+        act(() => state.notifyRecordChange?.('receipt'));
+        await act(() => vi.advanceTimersByTimeAsync(250));
+        expect(getSearchMatches).toHaveBeenLastCalledWith(
+          'tblTest',
+          expect.objectContaining({
+            projection: ['fldVisible'],
+            refreshProbe: expect.objectContaining({ changes: ['receipt'] }),
+          }),
+          expect.anything()
+        );
+        expect(state.infinite.refetch).not.toHaveBeenCalled();
+      } finally {
+        component.unmount();
+        vi.useRealTimers();
+      }
+    }
+  );
 
   it('uses the same visible-field projection for shared navigation and count requests', async () => {
     const filter = { conjunction: 'and', filterSet: [{ fieldId: 'fldVisible' }] };

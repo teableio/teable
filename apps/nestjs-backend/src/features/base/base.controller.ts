@@ -98,7 +98,6 @@ import { observeBaseExportDisconnect } from './base-export-stream';
 import { BaseExportV2Service } from './base-export-v2.service';
 import { formatBaseImportError } from './base-import-contract';
 import { BaseImportV2Service } from './base-import-v2.service';
-import { BaseImportService } from './base-import.service';
 import { BasePersonalOrderService } from './base-personal-order.service';
 import { BaseService } from './base.service';
 
@@ -110,7 +109,6 @@ export class BaseController {
   constructor(
     private readonly baseService: BaseService,
     private readonly baseExportV2Service: BaseExportV2Service,
-    private readonly baseImportService: BaseImportService,
     private readonly baseImportV2Service: BaseImportV2Service,
     private readonly collaboratorService: CollaboratorService,
     private readonly invitationService: InvitationService,
@@ -131,7 +129,7 @@ export class BaseController {
   }
 
   @Post('import')
-  @UseV2Feature('importBase')
+  @UseV2Feature('importBase', { always: true })
   @UseGuards(V2FeatureGuard)
   @UseInterceptors(V2IndicatorInterceptor)
   @Permissions('base|create')
@@ -141,10 +139,7 @@ export class BaseController {
     @Body(new ZodValidationPipe(importBaseRoSchema))
     importBaseRo: ImportBaseRo
   ): Promise<IImportBaseVo> {
-    if (this.cls.get('useV2')) {
-      return await this.baseImportV2Service.importBaseV2(importBaseRo);
-    }
-    return await this.baseImportService.importBase(importBaseRo);
+    return await this.baseImportV2Service.importBaseV2(importBaseRo);
   }
 
   @Post('import-preview')
@@ -158,7 +153,7 @@ export class BaseController {
   }
 
   @Post('import-stream')
-  @UseV2Feature('importBase')
+  @UseV2Feature('importBase', { always: true })
   @UseGuards(V2FeatureGuard)
   @UseInterceptors(V2IndicatorInterceptor)
   @Permissions('base|create')
@@ -189,10 +184,7 @@ export class BaseController {
     res.on('close', () => clearInterval(heartbeat));
 
     try {
-      const importer = this.cls.get('useV2')
-        ? this.baseImportV2Service.importBaseV2.bind(this.baseImportV2Service)
-        : this.baseImportService.importBase.bind(this.baseImportService);
-      const result = await importer(
+      const result = await this.baseImportV2Service.importBaseV2(
         importBaseRo,
         (phase: string | { phase: string }, detail?: string) => {
           sendEvent(

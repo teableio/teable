@@ -808,6 +808,41 @@ describe('Trash (e2e)', () => {
       expect(restored.data).toEqual({ restored: [] });
     });
 
+    it('restores the 500th field through the direct and streaming endpoints', async () => {
+      const wide = await createTable(baseId, {
+        name: 'Field limit restore',
+        fields: Array.from({ length: 500 }, (_, i) => ({
+          type: FieldType.SingleLineText,
+          name: `Column ${i + 1}`,
+        })),
+        records: [],
+      });
+      try {
+        const fieldId = wide.fields[499]!.id;
+        const deleteLastField = async () => {
+          await deleteFields(wide.id, [fieldId]);
+          const trash = await waitForTableTrashItems(wide.id);
+          return trash.data.trashItems[0]!.id;
+        };
+        const restored = await restoreTrash(await deleteLastField(), wide.id);
+        expect(restored.status).toBe(201);
+        const trashId = await deleteLastField();
+        const response = await fetch(
+          axios.getUri({
+            url: urlBuilder('/trash/restore-field/{trashId}/stream', { trashId }),
+            params: { tableId: wide.id },
+          }),
+          { method: 'POST', headers: { Accept: 'text/event-stream', Cookie: cookie } }
+        );
+        expect((await readRestoreTrashStream(response)).at(-1)).toMatchObject({ id: 'done' });
+        const live = await getFields(wide.id);
+        expect(live).toHaveLength(500);
+        expect(live.map((field) => field.id)).toContain(fieldId);
+      } finally {
+        await permanentDeleteTable(baseId, wide.id);
+      }
+    }, 90_000);
+
     it('should restore formula fields successfully', async () => {
       const formulaField = await createField(tableId, {
         name: 'Formula',

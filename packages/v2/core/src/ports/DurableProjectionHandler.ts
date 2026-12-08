@@ -17,7 +17,8 @@ export type ProjectionDeliveryOutcome =
 
 export type ProjectionDeliveryError = Readonly<{
   code: string;
-  retryability: 'retryable' | 'terminal';
+  /** A temporarily unavailable prerequisite defers delivery without consuming an attempt. */
+  retryability: 'retryable' | 'terminal' | 'deferred';
   message: string;
 }>;
 

@@ -8,9 +8,10 @@ import {
   TableQueryRecommendation,
   TableQueryRiskPolicy,
   TableQueryShape,
+  type TableQueryPublishedPlan,
 } from '@teable/v2-table-query-ops';
 import type { Kysely } from 'kysely';
-import { sql } from 'kysely';
+import { PostgresQueryCompiler, sql } from 'kysely';
 import type { Result } from 'neverthrow';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
@@ -272,6 +273,30 @@ describeWithPostgres('PostgresTableQueryObservationRepository', () => {
     await db?.destroy();
   });
 
+  it('identifies a missing published shard before the first observation initializes it', async () => {
+    const legacy = await createV2PostgresDb<TableQueryObservationDatabase>({
+      pg: {
+        connectionString: testDatabaseUrl!,
+        pool: { max: 1 },
+      },
+    });
+    try {
+      await sql`set search_path to pg_catalog`.execute(legacy);
+      const result = await new PostgresTableQueryObservationRepository(
+        legacy
+      ).findPublishedQueryWorkload({} as never, {
+        baseId: 'legacy',
+        since: new Date(0),
+        until: new Date(),
+        sortBy: 'requestCount',
+        limit: 1,
+      });
+      expect(result.isErr() && result.error.code).toBe('published_query.observation_table_missing');
+    } finally {
+      await legacy.destroy();
+    }
+  });
+
   it('retains diagnostic fingerprints without persisting unsampled SQL text', async () => {
     const tableId = `tblTqOpsDiagnostics${process.pid}`;
     const metadata = {
@@ -347,6 +372,257 @@ describeWithPostgres('PostgresTableQueryObservationRepository', () => {
       expect(retained.sql_diagnostics).toEqual([metadata, sampled]);
     } finally {
       await sql`DELETE FROM table_query_observation_shard WHERE table_id = ${tableId}`.execute(db);
+    }
+  });
+
+  it('ranks published workload across shards and windows without storing execution inputs', async () => {
+    const tableId = `tblTqOpsPublished${process.pid}`;
+    const otherTableId = `${tableId}Other`;
+    const baseId = `bseTqOpsPublished${process.pid}`;
+    const spaceId = `spcTqOpsPublished${process.pid}`;
+    const since = new Date('2026-06-01T00:00:00Z');
+    const later = new Date('2026-06-01T00:05:00Z');
+    const until = new Date('2026-06-01T00:10:00Z');
+    const queryId = 'qlb0123456789abcdef';
+    const secret = 'private-published-execution-sentinel';
+    const makeWindow = (input: {
+      tableId?: string;
+      baseId?: string;
+      spaceId?: string;
+      start?: Date;
+      queryId?: string;
+      revision?: number;
+      structureHash?: string;
+      executionScope?: 'restricted' | 'unrestricted';
+      duration: number;
+      legacy?: boolean;
+      evidence?: TableQueryPublishedPlan;
+      observedAtMs?: number;
+    }) =>
+      unwrap(
+        TableQueryObservationWindow.create({
+          tableId: input.tableId ?? tableId,
+          baseId: input.baseId ?? baseId,
+          spaceId: input.spaceId ?? spaceId,
+          windowStart: input.start ?? since,
+          windowSizeSeconds: 300,
+          shapeHash: 'caller-override',
+          shape: unwrap(
+            TableQueryShape.create({
+              queryKind: 'search',
+              searchShape: { fieldCount: 40, allFields: true, valueLengthBucket: 'medium' },
+              publishedQuery: input.legacy
+                ? undefined
+                : {
+                    queryId: input.queryId ?? queryId,
+                    revision: input.revision ?? 1,
+                    executionScope: input.executionScope ?? 'unrestricted',
+                    structureHash: input.structureHash ?? 'a'.repeat(64),
+                    label: secret,
+                  },
+              recordId: secret,
+              executionShape: {
+                durationMs: input.duration,
+                timedOut: false,
+                resultCountBucket: 'small',
+              },
+            }),
+            'shape'
+          ),
+          requestCount: 1,
+          slowCount: input.legacy ? 1 : 0,
+          timeoutCount: 0,
+          dbErrorCount: 0,
+          totalDurationMs: input.duration,
+          maxDurationMs: input.duration,
+          sqlDiagnostics: input.legacy
+            ? undefined
+            : [
+                {
+                  source: 'sql_sampler',
+                  statementKind: 'select',
+                  fingerprint: secret,
+                  parameterCount: 1,
+                  sampled: true,
+                  normalizedSql: secret,
+                },
+              ],
+          publishedQueryPlan: input.evidence,
+          publishedQueryPlanObservedAtMs: input.observedAtMs,
+        }),
+        'published observation'
+      );
+    const candidateSignature = 'c'.repeat(64);
+    const firstPlan = {
+      scan: 'sequential',
+      scope: 'unrestricted',
+      indexCoverage: 'uncovered',
+      candidateSignature,
+      totalCost: 100,
+    } as const;
+    const lastPlan = {
+      scan: 'index',
+      scope: 'unrestricted',
+      indexCoverage: 'covered',
+      matchingIndexUsed: true,
+      candidateSignature,
+      totalCost: 10,
+    } as const;
+    const lastPlanWithPrivateData = { ...lastPlan, actorId: secret };
+    const publishedInsertTables: string[][] = [];
+    const repository = new PostgresTableQueryObservationRepository(
+      db.withPlugin({
+        transformQuery({ node, queryId }) {
+          if (node.kind === 'InsertQueryNode') {
+            const query = new PostgresQueryCompiler().compileQuery(node, queryId);
+            if (query.sql.startsWith('insert into "table_query_published_observation_shard"')) {
+              publishedInsertTables.push(
+                query.parameters.filter(
+                  (value): value is string => value === tableId || value === otherTableId
+                )
+              );
+            }
+          }
+          return node;
+        },
+        async transformResult({ result }) {
+          return result;
+        },
+      })
+    );
+    const context = {} as never;
+    try {
+      const first = makeWindow({ duration: 2, evidence: firstPlan, observedAtMs: 100 });
+      const sameShape = makeWindow({
+        duration: 3,
+        evidence: lastPlanWithPrivateData,
+        observedAtMs: 200,
+      });
+      const nextWindow = makeWindow({ duration: 6, start: later });
+      expect(first.shapeHash()).toBe(sameShape.shapeHash());
+      expect(first.shapeHash()).toBe(nextWindow.shapeHash());
+      expect(first.shapeHash()).not.toBe('caller-override');
+
+      unwrap(await repository.record(context, sameShape), 'record same shape');
+      unwrap(await repository.record(context, first), 'record earlier evidence out of order');
+      unwrap(
+        await repository.record(
+          context,
+          makeWindow({ duration: 4, evidence: { ...lastPlan, totalCost: Number.NaN } })
+        ),
+        'record despite invalid optional evidence'
+      );
+      unwrap(
+        await repository.recordBatch(context, {
+          writerId: 'another-writer',
+          observations: [
+            makeWindow({ duration: 5 }),
+            nextWindow,
+            makeWindow({ duration: 30, revision: 2 }),
+            makeWindow({ duration: 8, structureHash: 'b'.repeat(64) }),
+            makeWindow({ duration: 9, executionScope: 'restricted' }),
+            makeWindow({ duration: 10, tableId: otherTableId }),
+            makeWindow({ duration: 11, spaceId: `${spaceId}Other` }),
+            makeWindow({ duration: 90, baseId: `${baseId}Other` }),
+            makeWindow({ duration: 80, start: until }),
+            makeWindow({ duration: 7, queryId: 'qlbfedcba9876543210' }),
+            makeWindow({ duration: 50, legacy: true }),
+          ],
+        }),
+        'record other shards and scopes'
+      );
+      const batchTables = publishedInsertTables.find((tables) => tables.includes(otherTableId));
+      expect(batchTables).toHaveLength(10);
+      expect(batchTables?.slice(0, -2)).toEqual(Array(8).fill(tableId));
+      expect(batchTables?.slice(-2)).toEqual([otherTableId, tableId]);
+      const input = { baseId, since, until, limit: 10 };
+      const byCount = unwrap(
+        await repository.findPublishedQueryWorkload(context, { ...input, sortBy: 'requestCount' }),
+        'rank by count'
+      );
+      expect(byCount).toHaveLength(7);
+      expect(byCount[0]).toMatchObject({
+        spaceId,
+        baseId,
+        tableId,
+        queryId,
+        revision: 1,
+        shapeHash: first.shapeHash(),
+        requestCount: 5,
+        totalDurationMs: 20,
+        maxDurationMs: 6,
+        windowStart: later,
+        publishedQueryPlan: lastPlan,
+        publishedQueryPlans: { covered: lastPlan, uncovered: firstPlan },
+      });
+      expect(byCount.slice(1).map(({ requestCount }) => requestCount)).toEqual([1, 1, 1, 1, 1, 1]);
+      const byDuration = unwrap(
+        await repository.findPublishedQueryWorkload(context, {
+          ...input,
+          tableId,
+          limit: 1,
+          sortBy: 'totalDurationMs',
+        }),
+        'rank by elapsed time'
+      );
+      expect(byDuration).toMatchObject([{ revision: 2, requestCount: 1, totalDurationMs: 30 }]);
+      const onlyOtherTable = unwrap(
+        await repository.findPublishedQueryWorkload(context, {
+          ...input,
+          tableId: otherTableId,
+          sortBy: 'requestCount',
+        }),
+        'scope by table'
+      );
+      expect(onlyOtherTable).toMatchObject([{ tableId: otherTableId, requestCount: 1 }]);
+
+      const stored = await db
+        .selectFrom('table_query_published_observation_shard')
+        .select(['shape', 'plan', 'covered_plan', 'uncovered_plan'])
+        .where('table_id', '=', tableId)
+        .execute();
+      expect(stored.length).toBeGreaterThan(1);
+      expect(JSON.stringify(stored)).not.toContain(secret);
+      expect(JSON.stringify(byCount)).not.toContain('resultCountBucket');
+      const legacyStored = await db
+        .selectFrom('table_query_observation_shard')
+        .select('shape_hash')
+        .where('table_id', 'in', [tableId, otherTableId])
+        .execute();
+      expect(legacyStored).toEqual([{ shape_hash: 'caller-override' }]);
+      const recent = unwrap(
+        await repository.findRecent(context, { since, tableId, limit: 10 }),
+        'managed observation reader'
+      );
+      expect(recent.map((window) => window.shapeHash())).toEqual(['caller-override']);
+      const heat = unwrap(
+        await repository.findSearchHeatByTable(context, {
+          since,
+          minSlowCount: 1,
+          limit: 100,
+          wideSearchFields: 30,
+        }),
+        'managed search heat'
+      );
+      expect(heat.find((row) => row.tableId === tableId)?.requestCount).toBe(1);
+
+      unwrap(await repository.pruneBefore(later), 'prune published shards');
+      const retained = unwrap(
+        await repository.findPublishedQueryWorkload(context, { ...input, sortBy: 'requestCount' }),
+        'read after prune'
+      );
+      expect(retained).toMatchObject([
+        { tableId, requestCount: 1, totalDurationMs: 6, windowStart: later },
+      ]);
+      expect(retained[0]?.publishedQueryPlan).toBeUndefined();
+      expect(retained[0]?.publishedQueryPlans).toBeUndefined();
+    } finally {
+      await sql`DELETE FROM table_query_observation_shard WHERE table_id IN (${tableId}, ${otherTableId})`.execute(
+        db
+      );
+      await sql`DELETE FROM table_query_published_observation_shard WHERE table_id IN (${tableId}, ${otherTableId})`.execute(
+        db
+      );
     }
   });
 
@@ -564,7 +840,7 @@ describeWithPostgres('PostgresTableQueryObservationRepository', () => {
     );
   });
 
-  it('keeps completed prune batches when a later batch fails', async () => {
+  it('drains published rows across separate bounded passes after managed pruning times out', async () => {
     const tableId = `tblTqOpsObservationPruneFailure${process.pid}`;
     await sql`
       INSERT INTO table_query_observation_shard (
@@ -583,6 +859,17 @@ describeWithPostgres('PostgresTableQueryObservationRepository', () => {
       FROM generate_series(1, 1001) AS value
     `.execute(db);
     await sql`
+      INSERT INTO table_query_published_observation_shard (
+        base_id, table_id, query_id, revision, shape_hash, window_start, writer_id,
+        request_count, total_duration_ms, max_duration_ms, shape
+      )
+      SELECT
+        'bse-prune-failure', ${tableId}, 'qlb0123456789abcdef', 1, 'shape-' || value,
+        '1899-01-01T00:00:00.000Z'::timestamptz + value * interval '1 second',
+        'writer-prune-failure', 1, 10, 10, '{}'::jsonb
+      FROM generate_series(1, 10001) AS value
+    `.execute(db);
+    await sql`
       CREATE OR REPLACE FUNCTION table_query_observation_prune_failure_test()
       RETURNS trigger
       LANGUAGE plpgsql
@@ -590,7 +877,7 @@ describeWithPostgres('PostgresTableQueryObservationRepository', () => {
       BEGIN
         IF OLD.table_id LIKE 'tblTqOpsObservationPruneFailure%'
           AND OLD.shape_hash = 'shape-1001' THEN
-          RAISE EXCEPTION 'forced second prune batch failure';
+          RAISE EXCEPTION 'forced second prune batch timeout' USING ERRCODE = '57014';
         END IF;
         RETURN OLD;
       END
@@ -607,7 +894,22 @@ describeWithPostgres('PostgresTableQueryObservationRepository', () => {
     `.execute(db);
 
     try {
-      const repository = new PostgresTableQueryObservationRepository(db);
+      const locks: Array<{ operation: string; key: unknown }> = [];
+      const repository = new PostgresTableQueryObservationRepository(
+        db.withPlugin({
+          transformQuery({ node, queryId }) {
+            if (node.kind === 'RawNode') {
+              const query = new PostgresQueryCompiler().compileQuery(node, queryId);
+              const operation = query.sql.match(/pg_(try_advisory_lock|advisory_unlock)\(/)?.[1];
+              if (operation) locks.push({ operation, key: query.parameters[0] });
+            }
+            return node;
+          },
+          async transformResult({ result }) {
+            return result;
+          },
+        })
+      );
       const result = await repository.pruneBefore(new Date('1900-01-01T00:00:00.000Z'));
       expect(result.isErr()).toBe(true);
       const remaining = await db
@@ -616,6 +918,22 @@ describeWithPostgres('PostgresTableQueryObservationRepository', () => {
         .where('table_id', '=', tableId)
         .executeTakeFirstOrThrow();
       expect(Number(remaining.count)).toBe(1);
+      const publishedRemaining = await db
+        .selectFrom('table_query_published_observation_shard')
+        .select('shape_hash')
+        .where('table_id', '=', tableId)
+        .execute();
+      expect(publishedRemaining).toEqual([]);
+      const managed = 'teable:table_query_observation:prune';
+      const published = 'teable:table_query_published_observation:prune';
+      expect(locks).toEqual([
+        { operation: 'try_advisory_lock', key: managed },
+        { operation: 'advisory_unlock', key: managed },
+        { operation: 'try_advisory_lock', key: published },
+        { operation: 'advisory_unlock', key: published },
+        { operation: 'try_advisory_lock', key: published },
+        { operation: 'advisory_unlock', key: published },
+      ]);
     } finally {
       await sql`
         DROP TRIGGER IF EXISTS table_query_observation_prune_failure_test
@@ -623,6 +941,9 @@ describeWithPostgres('PostgresTableQueryObservationRepository', () => {
       `.execute(db);
       await sql`DROP FUNCTION IF EXISTS table_query_observation_prune_failure_test()`.execute(db);
       await sql`DELETE FROM table_query_observation_shard WHERE table_id = ${tableId}`.execute(db);
+      await sql`DELETE FROM table_query_published_observation_shard WHERE table_id = ${tableId}`.execute(
+        db
+      );
     }
   });
 });

@@ -43,6 +43,7 @@ import type {
 import {
   ActorId,
   BackgroundTaskTracker,
+  normalizeSchemaOperationWorkerLane,
   BaseId,
   compileDurableSubscriptionCatalog,
   DefaultTableMapper,
@@ -398,11 +399,14 @@ export const createV2NodeTestContainer = async (
       options.tableDataSafetyLimits?.tableSchema?.maxRowsPerTable
   );
 
+  const runtime = computedRuntimeConfigFromEnv(process.env);
+
   await time('register-state-adapter', async () =>
     registerV2PostgresStateAdapter(c, {
       db: metaDb,
       recordCountDb: dataDb,
       ensureSchema,
+      workerLane: normalizeSchemaOperationWorkerLane(runtime.workerLane),
       ...(tableMaxRowLimit ? { tableMaxRowLimit } : {}),
     })
   );
@@ -427,7 +431,7 @@ export const createV2NodeTestContainer = async (
     registerV2TableRepositoryPostgresAdapter(c, {
       db: dataDb,
       metaDb,
-      runtime: computedRuntimeConfigFromEnv(process.env),
+      runtime,
       computedUpdate: {
         hybridConfig: { dispatchMode: 'external' },
         ...options.computedUpdate,

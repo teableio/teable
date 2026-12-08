@@ -3,7 +3,10 @@ import { err, ok, safeTry } from 'neverthrow';
 import type { Result } from 'neverthrow';
 
 import { FieldCreationSideEffectService } from '../application/services/FieldCreationSideEffectService';
-import { FieldOperationPluginRunner } from '../application/services/FieldOperationPluginRunner';
+import {
+  FieldOperationPluginRunner,
+  type FieldOperationPluginExecution,
+} from '../application/services/FieldOperationPluginRunner';
 import {
   collectFieldCreationSideEffects,
   type FieldOperationSideEffectPluginExecutionSet,
@@ -21,6 +24,7 @@ import { domainError, type DomainError } from '../domain/shared/DomainError';
 import type { IDomainEvent } from '../domain/shared/DomainEvent';
 import { DbFieldName } from '../domain/table/fields/DbFieldName';
 import type { Field } from '../domain/table/fields/Field';
+import { FieldId } from '../domain/table/fields/FieldId';
 import {
   TableUpdateViewColumnMetaSpec,
   type TableViewColumnMetaUpdate,
@@ -30,7 +34,11 @@ import type { TableFieldAppender } from '../domain/table/TableFieldAppender';
 import type { TableUpdateResult } from '../domain/table/TableMutator';
 import { ViewColumnMeta } from '../domain/table/views/ViewColumnMeta';
 import * as ExecutionContextPort from '../ports/ExecutionContext';
-import { FieldOperationKind } from '../ports/FieldOperationPlugin';
+import {
+  FieldOperationKind,
+  FieldOperationTargetKind,
+  type IFieldOperationCreateContext,
+} from '../ports/FieldOperationPlugin';
 import {
   NoopTableSchemaCoordination,
   type ITableSchemaCoordination,
@@ -47,12 +55,24 @@ import { withFieldCreationCoordination } from './withFieldCreationCoordination';
 type PlannedField = {
   inputIndex: number;
   field: Field;
+  resolvedInput: ResolvedTableFieldInput;
+};
+
+type CreatedPlannedField = {
+  field: Field;
+  resolvedInput: ResolvedTableFieldInput;
 };
 
 type BuildBatchUpdateResult = {
   updateResult: TableUpdateResult;
   createdFieldsInCreationOrder: ReadonlyArray<Field>;
   createdFieldsInInputOrder: ReadonlyArray<Field>;
+  createdPlannedFieldsInInputOrder: ReadonlyArray<CreatedPlannedField>;
+};
+
+type PreparedDirectPluginExecution = {
+  readonly execution: FieldOperationPluginExecution;
+  readonly afterCommitContext: IFieldOperationCreateContext;
 };
 
 export class CreateFieldsResult {
@@ -121,7 +141,9 @@ export class CreateFieldsHandler implements ICommandHandler<
 
       let createdFieldsInCreationOrder: ReadonlyArray<Field> = [];
       let createdFieldsInInputOrder: ReadonlyArray<Field> = [];
+      let createdPlannedFieldsInInputOrder: ReadonlyArray<CreatedPlannedField> = [];
       let sourceTable: Table | undefined;
+      let directPluginExecutions: PreparedDirectPluginExecution[] = [];
       let sideEffectPluginExecution: FieldOperationSideEffectPluginExecutionSet | undefined;
 
       const updateResult = yield* await handler.tableUpdateFlow.execute(
@@ -141,13 +163,66 @@ export class CreateFieldsHandler implements ICommandHandler<
           }
           createdFieldsInCreationOrder = batchUpdateResult.value.createdFieldsInCreationOrder;
           createdFieldsInInputOrder = batchUpdateResult.value.createdFieldsInInputOrder;
+          createdPlannedFieldsInInputOrder =
+            batchUpdateResult.value.createdPlannedFieldsInInputOrder;
           return ok(batchUpdateResult.value.updateResult);
         },
         {
           hooks: {
             prepare: async (transactionContext, updatedTable) => {
+              directPluginExecutions = [];
+              sideEffectPluginExecution = undefined;
               if (!createdFieldsInCreationOrder.length || !sourceTable) {
                 return ok([]);
+              }
+
+              for (const created of createdPlannedFieldsInInputOrder) {
+                const basePluginContext: IFieldOperationCreateContext = {
+                  kind: FieldOperationKind.create,
+                  executionContext: context,
+                  table: updatedTable,
+                  target: {
+                    kind: FieldOperationTargetKind.direct,
+                    sourceOperation: FieldOperationKind.create,
+                    sourceTable,
+                  },
+                  payload: {
+                    field: created.resolvedInput,
+                    candidateField: created.field,
+                    foreignTables,
+                    domainContext,
+                  },
+                  isTransactionBound: false,
+                };
+                const directExecutionResult =
+                  await handler.fieldOperationPluginRunner.prepare(basePluginContext);
+                if (directExecutionResult.isErr()) return err(directExecutionResult.error);
+                const directGuardResult = await directExecutionResult.value.guard();
+                if (directGuardResult.isErr()) return err(directGuardResult.error);
+                const directBeforePersistResult = await directExecutionResult.value.beforePersist(
+                  transactionContext,
+                  {
+                    ...basePluginContext,
+                    executionContext: transactionContext,
+                    table: updatedTable,
+                    result: {
+                      createdField: created.field,
+                    },
+                    isTransactionBound: true,
+                  }
+                );
+                if (directBeforePersistResult.isErr()) return err(directBeforePersistResult.error);
+                directPluginExecutions.push({
+                  execution: directExecutionResult.value,
+                  afterCommitContext: {
+                    ...basePluginContext,
+                    table: updatedTable,
+                    result: {
+                      createdField: created.field,
+                    },
+                    isTransactionBound: false,
+                  },
+                });
               }
 
               const plannedSideEffects = collectFieldCreationSideEffects(
@@ -209,6 +284,9 @@ export class CreateFieldsHandler implements ICommandHandler<
           },
         }
       );
+      for (const directExecution of directPluginExecutions) {
+        await directExecution.execution.afterCommit(directExecution.afterCommitContext);
+      }
       await sideEffectPluginExecution?.afterCommit();
 
       if (!createdFieldsInCreationOrder.length) {
@@ -276,25 +354,85 @@ export class CreateFieldsHandler implements ICommandHandler<
     const columnMetaSpecResult = this.buildColumnMetaSpec(table, command);
     if (columnMetaSpecResult.isErr()) return err(columnMetaSpecResult.error);
 
-    const updateResult = table.update((mutator) =>
-      mutator
-        .addFields(
-          plannedFieldsResult.value.map((plannedField) => plannedField.field),
-          { foreignTables, domainContext }
-        )
-        .applySpecs(columnMetaSpecResult.value ? [columnMetaSpecResult.value] : [])
-    );
+    let restoreColumnMetaError: DomainError | undefined;
+    const updateResult = table.update((mutator) => {
+      mutator.addFields(
+        plannedFieldsResult.value.map((plannedField) => plannedField.field),
+        { foreignTables, domainContext }
+      );
+      if (columnMetaSpecResult.value) {
+        mutator.applySpecs([columnMetaSpecResult.value]);
+      } else if (command.restoreColumnMeta) {
+        const restoreSpecResult = this.buildRestoreColumnMetaSpec(mutator.currentTable(), command);
+        if (restoreSpecResult.isErr()) {
+          restoreColumnMetaError = restoreSpecResult.error;
+        } else if (restoreSpecResult.value) {
+          mutator.applySpecs([restoreSpecResult.value]);
+        }
+      }
+      return mutator;
+    });
     if (updateResult.isErr()) {
       return err(updateResult.error);
     }
+    if (restoreColumnMetaError) {
+      return err(restoreColumnMetaError);
+    }
 
     return this.resolveCreatedFields(updateResult.value.table, plannedFieldsResult.value).map(
-      ({ creationOrder, inputOrder }) => ({
+      ({ creationOrder, inputOrder, plannedInputOrder }) => ({
         updateResult: updateResult.value,
         createdFieldsInCreationOrder: creationOrder,
         createdFieldsInInputOrder: inputOrder,
+        createdPlannedFieldsInInputOrder: plannedInputOrder,
       })
     );
+  }
+
+  private buildRestoreColumnMetaSpec(
+    table: Table,
+    command: CreateFieldsCommand
+  ): Result<TableUpdateViewColumnMetaSpec | undefined, DomainError> {
+    const restoreColumnMeta = command.restoreColumnMeta;
+    if (!restoreColumnMeta) return ok(undefined);
+
+    return safeTry(function* () {
+      const updates: TableViewColumnMetaUpdate[] = [];
+      for (const view of table.views()) {
+        const viewIdKey = view.id().toString();
+        const raw = (yield* view.columnMeta()).toDto();
+        const updatedFieldIds: FieldId[] = [];
+
+        for (const [fieldIdKey, views] of Object.entries(restoreColumnMeta)) {
+          const savedEntry = views[viewIdKey];
+          if (!savedEntry) {
+            continue;
+          }
+          const fieldId = yield* FieldId.create(fieldIdKey);
+          const defaultOrder = raw[fieldIdKey]?.order;
+          raw[fieldIdKey] =
+            savedEntry.order === undefined && typeof defaultOrder === 'number'
+              ? { ...savedEntry, order: defaultOrder }
+              : { ...savedEntry };
+          updatedFieldIds.push(fieldId);
+        }
+
+        if (updatedFieldIds.length === 0) {
+          continue;
+        }
+
+        const columnMeta = yield* ViewColumnMeta.create(raw);
+        for (const fieldId of updatedFieldIds) {
+          updates.push({ viewId: view.id(), fieldId, columnMeta });
+        }
+      }
+
+      if (updates.length === 0) {
+        return ok(undefined);
+      }
+
+      return ok(TableUpdateViewColumnMetaSpec.create(table, updates));
+    });
   }
 
   private buildColumnMetaSpec(
@@ -382,6 +520,7 @@ export class CreateFieldsHandler implements ICommandHandler<
         planned.push({
           inputIndex: current.inputIndex,
           field: attemptResult.value.field,
+          resolvedInput: attemptResult.value.resolvedInput,
         });
         remaining.splice(index, 1);
         progressed = true;
@@ -407,7 +546,7 @@ export class CreateFieldsHandler implements ICommandHandler<
     command: CreateFieldsCommand,
     foreignTables: ReadonlyArray<Table>,
     context: ExecutionContextPort.IExecutionContext
-  ): Result<{ table: Table; field: Field }, DomainError> {
+  ): Result<{ table: Table; field: Field; resolvedInput: ResolvedTableFieldInput }, DomainError> {
     const existingNames = table.getFields().map((field) => field.name().toString());
     return resolveTableFieldInputName(fieldInput, existingNames, {
       t: context.$t,
@@ -428,6 +567,7 @@ export class CreateFieldsHandler implements ICommandHandler<
               .map((createdField) => ({
                 table: nextTable,
                 field: createdField,
+                resolvedInput: normalized,
               }))
           )
         );
@@ -438,7 +578,11 @@ export class CreateFieldsHandler implements ICommandHandler<
     table: Table,
     plannedFields: ReadonlyArray<PlannedField>
   ): Result<
-    { creationOrder: ReadonlyArray<Field>; inputOrder: ReadonlyArray<Field> },
+    {
+      creationOrder: ReadonlyArray<Field>;
+      inputOrder: ReadonlyArray<Field>;
+      plannedInputOrder: ReadonlyArray<CreatedPlannedField>;
+    },
     DomainError
   > {
     const creationOrder: Field[] = [];
@@ -450,28 +594,27 @@ export class CreateFieldsHandler implements ICommandHandler<
       creationOrder.push(fieldResult.value);
     }
 
-    const inputOrder = [...plannedFields]
-      .sort((left, right) => left.inputIndex - right.inputIndex)
-      .map((plannedField) => plannedField.field.id())
-      .map((fieldId) => {
-        const fieldResult = table.getField((field) => field.id().equals(fieldId));
-        if (fieldResult.isErr()) {
-          return err(fieldResult.error);
-        }
-        return ok(fieldResult.value);
-      });
-
+    const sortedByInput = [...plannedFields].sort(
+      (left, right) => left.inputIndex - right.inputIndex
+    );
     const inputOrderFields: Field[] = [];
-    for (const fieldResult of inputOrder) {
+    const plannedInputOrder: CreatedPlannedField[] = [];
+    for (const plannedField of sortedByInput) {
+      const fieldResult = table.getField((field) => field.id().equals(plannedField.field.id()));
       if (fieldResult.isErr()) {
         return err(fieldResult.error);
       }
       inputOrderFields.push(fieldResult.value);
+      plannedInputOrder.push({
+        field: fieldResult.value,
+        resolvedInput: plannedField.resolvedInput,
+      });
     }
 
     return ok({
       creationOrder,
       inputOrder: inputOrderFields,
+      plannedInputOrder,
     });
   }
 

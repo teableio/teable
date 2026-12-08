@@ -454,6 +454,39 @@ describe('TableQueryRiskPolicy', () => {
     });
   });
 
+  it('keeps a slow published search advisory even when the equivalent search recommends action', () => {
+    const ordinary = createObservation();
+    const observation = TableQueryObservationWindow.create({
+      ...ordinary.snapshot(),
+      shape: TableQueryShape.create({
+        ...ordinary.shape().snapshot(),
+        publishedQuery: { queryId: 'qlb0123456789abcdef', revision: 2 },
+      })._unsafeUnwrap(),
+    })._unsafeUnwrap();
+    const physicalStats = TablePhysicalStats.create({
+      estimatedRows: 100_000,
+      totalBytes: 1024,
+    })._unsafeUnwrap();
+    const indexInspection = TableQueryIndexInspection.create({
+      state: 'missing',
+      usefulIndexes: [],
+      missingIndexCandidates: [],
+      abnormalIndexes: [],
+    })._unsafeUnwrap();
+    const policy = new TableQueryRiskPolicy();
+    const regularReport = policy
+      .evaluate({ observation: ordinary, physicalStats, indexInspection })
+      ._unsafeUnwrap();
+    const publishedReport = policy
+      .evaluate({ observation, physicalStats, indexInspection })
+      ._unsafeUnwrap();
+
+    expect(regularReport.shouldRecommend()).toBe(true);
+    expect(publishedReport.level()).toBe(regularReport.level());
+    expect(publishedReport.shouldRecommend()).toBe(false);
+    expect(publishedReport.snapshot().remediationCandidates).toEqual([]);
+  });
+
   it('keeps per-field search indexes for narrow selected-field search', () => {
     const shape = TableQueryShape.create({
       queryKind: 'search',

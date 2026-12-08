@@ -79,6 +79,128 @@ describe('V2ExecutionContextFactory trusted initiator propagation', () => {
     expect(Object.isFrozen(context.operationAttribution?.attributes)).toBe(true);
   });
 
+  it('freezes only the bounded request origin for an import operation', async () => {
+    const origin = {
+      ip: '198.51.100.7',
+      byApi: true,
+      userAgent: 'origin-probe',
+      referer: 'https://user:pass@example.test/base?token=secret#fragment',
+      method: 'POST',
+      path: '/api/import/bseProbe',
+      via: 'app' as const,
+      client: 'mobile/1.2.3',
+      outOfContract: 'drop-me',
+    };
+    const values: Record<string, unknown> = {
+      ['user.id']: 'usrActual',
+      origin,
+    };
+    const factory = new V2ExecutionContextFactory(
+      {} as never,
+      { get: (key: string) => values[key], getId: () => 'requestId' } as never,
+      { t: () => '' } as never
+    );
+    const context = await factory.createContext(
+      {
+        isRegistered: () => false,
+        resolve: () => ({}),
+      } as never,
+      { captureAuditOrigin: true }
+    );
+    const attributes = context.operationAttribution?.attributes;
+    expect(attributes).toMatchObject({
+      ['origin.via']: 'app',
+      ['origin.byApi']: true,
+      ['origin.client']: 'mobile/1.2.3',
+    });
+    expect(JSON.parse(attributes?.['audit.origin'] as string)).toEqual({
+      ip: '198.51.100.7',
+      byApi: true,
+      userAgent: 'origin-probe',
+      referer: 'https://example.test/base',
+      method: 'POST',
+      path: '/api/import/bseProbe',
+      via: 'app',
+      client: 'mobile/1.2.3',
+    });
+  });
+
+  it('caps the cleaned audit origin at complete UTF-16 characters and drops unparseable referrers', async () => {
+    const pair = '\u{1F680}';
+    const agentPrefix = 'u'.repeat(1023);
+    const pathPrefix = `/api/${'p'.repeat(2041)}`;
+    const values: Record<string, unknown> = {
+      ['user.id']: 'usrActual',
+      origin: {
+        ip: '203.0.113.9',
+        byApi: false,
+        userAgent: `${agentPrefix}\u0001${pair}x`,
+        referer: '/auth/reset-password?code=example',
+        method: 'POST',
+        path: `${pathPrefix}\u007F${pair}x`,
+        via: 'app' as const,
+        client: 'c'.repeat(200),
+      },
+    };
+    const factory = new V2ExecutionContextFactory(
+      {} as never,
+      { get: (key: string) => values[key], getId: () => 'requestId' } as never,
+      { t: () => '' } as never
+    );
+    const context = await factory.createContext(
+      {
+        isRegistered: () => false,
+        resolve: () => ({}),
+      } as never,
+      { captureAuditOrigin: true }
+    );
+    expect(
+      JSON.parse(context.operationAttribution?.attributes?.['audit.origin'] as string)
+    ).toEqual({
+      ip: '203.0.113.9',
+      byApi: false,
+      userAgent: agentPrefix,
+      method: 'POST',
+      path: `${pathPrefix}${pair}`,
+      via: 'app',
+      client: 'c'.repeat(128),
+    });
+  });
+
+  it('redacts share links and replaces lone surrogates in the frozen origin', async () => {
+    const values: Record<string, unknown> = {
+      ['user.id']: 'usrActual',
+      origin: {
+        ip: '198.51.100.8',
+        byApi: true,
+        userAgent: 'ok\uD800bad',
+        referer: 'https://example.test/share/shrSecret123/view?x=1',
+        method: 'GET',
+      },
+    };
+    const factory = new V2ExecutionContextFactory(
+      {} as never,
+      { get: (key: string) => values[key], getId: () => 'requestId' } as never,
+      { t: () => '' } as never
+    );
+    const context = await factory.createContext(
+      {
+        isRegistered: () => false,
+        resolve: () => ({}),
+      } as never,
+      { captureAuditOrigin: true }
+    );
+    expect(
+      JSON.parse(context.operationAttribution?.attributes?.['audit.origin'] as string)
+    ).toEqual({
+      ip: '198.51.100.8',
+      byApi: true,
+      userAgent: 'ok\uFFFDbad',
+      referer: 'https://example.test/share/[redacted]',
+      method: 'GET',
+    });
+  });
+
   it.each([true, false, undefined])(
     'propagates only the trusted storage policy: %s',
     async (requireActorStorage) => {

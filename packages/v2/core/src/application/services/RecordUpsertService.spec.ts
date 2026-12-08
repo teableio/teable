@@ -12,8 +12,11 @@ import type { ISpecification } from '../../domain/shared/specification/ISpecific
 import { FieldId } from '../../domain/table/fields/FieldId';
 import { FieldKeyType } from '../../domain/table/fields/FieldKeyType';
 import { FieldName } from '../../domain/table/fields/FieldName';
+import { DateField } from '../../domain/table/fields/types/DateField';
 import { FieldUnique } from '../../domain/table/fields/types/FieldUnique';
+import { DateConditionSpec } from '../../domain/table/records/specs/DateConditionSpec';
 import type { ITableRecordConditionSpecVisitor } from '../../domain/table/records/specs/ITableRecordConditionSpecVisitor';
+import { RecordConditionDateValue } from '../../domain/table/records/specs/RecordConditionValues';
 import { TableRecord } from '../../domain/table/records/TableRecord';
 import { Table as V2Table } from '../../domain/table/Table';
 import type { Table } from '../../domain/table/Table';
@@ -112,6 +115,41 @@ describe('applyUpsertReadScope', () => {
     expect(results[0]?.recordId).toBe(recordA);
     expect(fieldKeys(results[0]!)).toEqual([fieldA]);
     expect(results[1]?.recordId).toBe(recordB);
+  });
+
+  it('evaluates a mask on an explicit null date with SQL null semantics', () => {
+    const dateField = DateField.create({
+      id: FieldId.create(`fld${'c'.repeat(16)}`)._unsafeUnwrap(),
+      name: FieldName.create('Deadline')._unsafeUnwrap(),
+    })._unsafeUnwrap();
+    const dateId = dateField.id().toString();
+    const rows = buildResults().map((row) => ({
+      ...row,
+      record: TableRecord.fromRawFieldValues({
+        id: row.recordId!,
+        tableId,
+        fields: { [fieldA]: 'visible', [fieldB]: 'secret', [dateId]: null },
+      })._unsafeUnwrap(),
+    }));
+    const isNotToday = DateConditionSpec.create(
+      dateField,
+      'isNot',
+      RecordConditionDateValue.create({ mode: 'today', timeZone: 'utc' })._unsafeUnwrap()
+    );
+    const retained = applyUpsertReadScope(table, rows, {
+      fieldMasks: [{ fieldId: fieldB, visibleWhen: isNotToday }],
+    });
+    expect(fieldKeys(retained[0]!)).toEqual([fieldA, fieldB, dateId].sort());
+
+    const isAfterToday = DateConditionSpec.create(
+      dateField,
+      'isAfter',
+      RecordConditionDateValue.create({ mode: 'today', timeZone: 'utc' })._unsafeUnwrap()
+    );
+    const stripped = applyUpsertReadScope(table, rows, {
+      fieldMasks: [{ fieldId: fieldB, visibleWhen: isAfterToday }],
+    });
+    expect(fieldKeys(stripped[0]!)).toEqual([fieldA, dateId].sort());
   });
 
   it('drops a bare record id when no record entity is available to authorize', () => {

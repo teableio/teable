@@ -10,6 +10,7 @@ import {
   OccurredAt,
   RecordsBatchCreated,
   TableCreated,
+  TableImportCompleted,
   TableId,
   TableName,
   ViewId,
@@ -56,6 +57,7 @@ type EventBody =
       value: Omit<Parameters<typeof RecordsBatchCreated.create>[0], 'tableId' | 'baseId'>;
     }
   | { kind: 'table'; value: { tableName: string; fieldIds: string[]; viewIds: string[] } }
+  | { kind: 'importCompleted'; receiptId: string }
   | {
       kind: 'field';
       value: Omit<Parameters<typeof FieldUpdated.create>[0], 'tableId' | 'baseId' | 'fieldId'> & {
@@ -93,6 +95,8 @@ const snapshot = (event: IDomainEvent): Result<StoredEvent, DomainError> => {
         auditSource: event.auditSource,
       },
     };
+  } else if (event instanceof TableImportCompleted) {
+    body = { kind: 'importCompleted', receiptId: event.receiptId };
   } else if (event instanceof TableCreated) {
     body = {
       kind: 'table',
@@ -151,6 +155,9 @@ const restore = (stored: StoredEvent): Result<IDomainEvent, DomainError> =>
     switch (body.kind) {
       case 'records':
         event = RecordsBatchCreated.create({ ...body.value, baseId, tableId });
+        break;
+      case 'importCompleted':
+        event = new TableImportCompleted(baseId, tableId, body.receiptId);
         break;
       case 'table': {
         const fieldIds: FieldId[] = [];

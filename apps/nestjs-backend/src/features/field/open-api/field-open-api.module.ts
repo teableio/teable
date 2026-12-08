@@ -16,7 +16,6 @@ import { ViewModule } from '../../view/view.module';
 import { FieldCalculateModule } from '../field-calculate/field-calculate.module';
 import { FieldModule } from '../field.module';
 import { FieldOpenApiV2Module } from './field-open-api-v2.module';
-import { FieldOpenApiController } from './field-open-api.controller';
 import { FieldOpenApiService } from './field-open-api.service';
 
 @Module({
@@ -38,7 +37,6 @@ import { FieldOpenApiService } from './field-open-api.service';
     FieldOpenApiV2Module,
     TableIndexModule,
   ],
-  controllers: [FieldOpenApiController],
   providers: [DbProvider, FieldOpenApiService],
   exports: [
     FieldOpenApiService,

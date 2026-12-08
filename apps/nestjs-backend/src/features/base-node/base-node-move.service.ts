@@ -74,6 +74,11 @@ export type IMoveNodeContext = {
   root: IMoveNodeEntry;
   /** root first, then its folder subtree, then any extra node brought along */
   nodes: IMoveNodeEntry[];
+  /**
+   * nodes in the subtree whose resource was deleted on its own: they stay in this project, taken
+   * out of the folder that moves
+   */
+  trashedNodeIds: string[];
   items: IMoveBaseNodeItem[];
   /** resource ids grouped by type across the whole subtree */
   resourceIds: Map<BaseNodeResourceType, string[]>;
@@ -186,23 +191,19 @@ export class BaseNodeMoveService {
   }
 
   /**
-   * What deleting a node's subtree breaks outside it: resources staying behind that reference
-   * one of its tables. The same checks a move runs, read from the side that is deleted.
+   * What deleting these nodes breaks outside them: resources staying behind that reference one
+   * of their tables. The same checks a move runs, read from the side that is deleted. The nodes
+   * are the ones the delete takes, its root first.
    */
   async collectDeleteDependents(
     baseId: string,
-    nodeId: string
+    nodes: IMoveNodeEntry[]
   ): Promise<{
     dependents: IMoveBaseNodeDependent[];
     uninspectableApps: IMoveBaseNodeEmbeddedIdApp[];
   }> {
-    const rootRow = await this.prismaService.txClient().baseNode.findFirst({
-      where: { baseId, id: nodeId },
-      select: { id: true, parentId: true, resourceType: true, resourceId: true },
-    });
-    if (!rootRow) return { dependents: [], uninspectableApps: [] };
-    const root = this.toEntry(rootRow);
-    const nodes = await this.collectSubtree(baseId, root);
+    const [root] = nodes;
+    if (!root) return { dependents: [], uninspectableApps: [] };
     const resourceIds = new Map<BaseNodeResourceType, string[]>();
     for (const node of nodes) {
       resourceIds.set(node.resourceType, [
@@ -216,6 +217,7 @@ export class BaseNodeMoveService {
       spaceId: '',
       root,
       nodes,
+      trashedNodeIds: [],
       items: [],
       resourceIds,
       tableIds: resourceIds.get(BaseNodeResourceType.Table) ?? [],
@@ -381,7 +383,7 @@ export class BaseNodeMoveService {
       });
     }
     const root = this.toEntry(rootRow);
-    const nodes = await this.collectNodes(baseId, root, additionalNodeIds);
+    const { nodes, trashedNodeIds } = await this.collectNodes(baseId, root, additionalNodeIds);
 
     const resourceIds = new Map<BaseNodeResourceType, string[]>();
     for (const node of nodes) {
@@ -404,6 +406,7 @@ export class BaseNodeMoveService {
       spaceId: source?.spaceId ?? '',
       root,
       nodes,
+      trashedNodeIds,
       items: await this.buildItems(baseId, nodes),
       resourceIds,
       tableIds,
@@ -424,7 +427,10 @@ export class BaseNodeMoveService {
       ctx.blockers.push({ code: MoveBaseNodeBlockerCode.SameBase });
       return ctx;
     }
-    if (!target || !source) {
+    // A project the caller cannot read is answered the same as one that does not exist, before
+    // anything is read from it: its space, its flags and its folder names are not theirs to learn.
+    const targetContext = target ? await this.getTargetPermissionContext(targetBaseId) : undefined;
+    if (!target || !source || !targetContext?.permissionSet.has('base|read')) {
       ctx.blockers.push({ code: MoveBaseNodeBlockerCode.TargetNotFound });
       return ctx;
     }
@@ -460,7 +466,8 @@ export class BaseNodeMoveService {
     await this.checkPermissions(
       ctx,
       itemMap,
-      ctx.nodes.filter((node) => supported.has(node.resourceType))
+      ctx.nodes.filter((node) => supported.has(node.resourceType)),
+      targetContext
     );
     await this.checkFolders(ctx, itemMap);
 
@@ -512,21 +519,28 @@ export class BaseNodeMoveService {
     return { ...row, resourceType: row.resourceType as BaseNodeResourceType };
   }
 
-  /** The root's subtree plus the subtree of every node brought along, each node once. */
+  /**
+   * The root's subtree plus the subtree of every node brought along, each node once.
+   *
+   * A resource deleted on its own keeps its node until the tree drops it, and stays in the trash
+   * of the project it was deleted from. Its node is left out when met in a subtree, and not found
+   * when asked for.
+   */
   private async collectNodes(
     baseId: string,
     root: IMoveNodeEntry,
     additionalNodeIds: string[] = []
-  ): Promise<IMoveNodeEntry[]> {
+  ): Promise<{ nodes: IMoveNodeEntry[]; trashedNodeIds: string[] }> {
     const nodes = await this.collectSubtree(baseId, root);
     const seen = new Set(nodes.map((n) => n.id));
     const extraIds = [...new Set(additionalNodeIds)].filter((id) => !seen.has(id));
-    if (extraIds.length === 0) return nodes;
 
-    const rows = await this.prismaService.txClient().baseNode.findMany({
-      where: { baseId, id: { in: extraIds } },
-      select: { id: true, parentId: true, resourceType: true, resourceId: true },
-    });
+    const rows = extraIds.length
+      ? await this.prismaService.txClient().baseNode.findMany({
+          where: { baseId, id: { in: extraIds } },
+          select: { id: true, parentId: true, resourceType: true, resourceId: true },
+        })
+      : [];
     const found = new Set(rows.map((row) => row.id));
     const missing = extraIds.find((id) => !found.has(id));
     if (missing) {
@@ -542,7 +556,40 @@ export class BaseNodeMoveService {
         nodes.push(node);
       }
     }
-    return nodes;
+
+    const trashed = await this.trashedNodeIdsOf(baseId, nodes);
+    const asked = [root.id, ...additionalNodeIds].find((id) => trashed.has(id));
+    if (asked) {
+      throw new CustomHttpException(`Node ${asked} not found`, HttpErrorCode.NOT_FOUND, {
+        localization: { i18nKey: 'httpErrors.baseNode.notFound' },
+      });
+    }
+    return { nodes: nodes.filter((n) => !trashed.has(n.id)), trashedNodeIds: [...trashed] };
+  }
+
+  /**
+   * The nodes whose resource is in this project's trash on its own: they stay with their entry. A
+   * folder delete writes its entries before it deletes, so one that stopped part way leaves entries
+   * of resources still in use; as it does when it settles them, what its kind still lists is live.
+   */
+  private async trashedNodeIdsOf(baseId: string, nodes: IMoveNodeEntry[]): Promise<Set<string>> {
+    const rows = await this.prismaService.txClient().trash.findMany({
+      where: {
+        parentId: baseId,
+        OR: nodes.map(({ resourceType, resourceId }) => ({ resourceType, resourceId })),
+      },
+      select: { resourceId: true },
+    });
+    const inTrash = new Set(rows.map((row) => row.resourceId));
+    const trashed = new Set<string>();
+    for (const handler of this.nodeHandlers.all()) {
+      const own = nodes.filter((n) => n.resourceType === handler.type && inTrash.has(n.resourceId));
+      if (!own.length) continue;
+      const ids = own.map((n) => n.resourceId);
+      const live = new Set((await handler.list(baseId, ids)).map(({ id }) => id));
+      for (const node of own) if (!live.has(node.resourceId)) trashed.add(node.id);
+    }
+    return trashed;
   }
 
   /**
@@ -698,10 +745,10 @@ export class BaseNodeMoveService {
   private async checkPermissions(
     ctx: IMoveNodeContext,
     itemMap: Record<string, IMoveBaseNodeItem>,
-    nodes: IMoveNodeEntry[]
+    nodes: IMoveNodeEntry[],
+    targetContext: IBaseNodePermissionContext
   ) {
     const sourceContext = await this.getSourcePermissionContext(ctx.sourceBaseId);
-    const targetContext = await this.getTargetPermissionContext(ctx.targetBaseId);
     for (const node of nodes) {
       if (!checkBaseNodePermission(node, BaseNodeAction.Delete, sourceContext)) {
         ctx.blockers.push({
@@ -709,7 +756,7 @@ export class BaseNodeMoveService {
           node: itemMap[node.id],
         });
       }
-      if (!targetContext || !checkBaseNodePermission(node, BaseNodeAction.Create, targetContext)) {
+      if (!checkBaseNodePermission(node, BaseNodeAction.Create, targetContext)) {
         ctx.blockers.push({
           code: MoveBaseNodeBlockerCode.NoTargetPermission,
           node: itemMap[node.id],
@@ -949,6 +996,13 @@ export class BaseNodeMoveService {
       where: { baseId: ctx.targetBaseId, parentId: placement.parentId },
       _max: { order: true },
     });
+    // out of the folder that moves; the tree drops them later, a restore with their shares
+    if (ctx.trashedNodeIds.length) {
+      await prisma.baseNode.updateMany({
+        where: { id: { in: ctx.trashedNodeIds }, baseId: ctx.sourceBaseId },
+        data: { parentId: null },
+      });
+    }
     await prisma.baseNode.updateMany({
       where: { id: { in: ctx.nodes.map((n) => n.id) }, baseId: ctx.sourceBaseId },
       data: { baseId: ctx.targetBaseId, lastModifiedBy: userId },

@@ -66,9 +66,6 @@ describe('TrashService audit rows', () => {
       {} as never,
       {} as never,
       {} as never,
-      {} as never,
-      {} as never,
-      {} as never,
       {} as never
     );
     (service as any).audit = audit;

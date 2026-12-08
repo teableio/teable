@@ -8,4 +8,4 @@ import { SelectionController } from './selection.controller';
   imports: [RecordOpenApiV2Module, FieldOpenApiV2Module, CanaryModule],
   controllers: [SelectionController],
 })
-export class SelectionModule {}
+export class SelectionControllerV2Module {}

@@ -46,7 +46,7 @@ export type FailTableSchemaOperationOptions = Omit<TableSchemaOperationOptions, 
 };
 
 const tablePayload = (
-  table: Table,
+  table: Pick<Table, 'id' | 'baseId'>,
   payload?: TableSchemaOperationPayload
 ): TableSchemaOperationPayload => ({
   ...payload,
@@ -83,7 +83,7 @@ export const beginTableSchemaOperation = async (
   unitOfWork: IUnitOfWork,
   tableRepository: ITableRepository,
   context: IExecutionContext,
-  table: Table,
+  table: Pick<Table, 'id' | 'baseId'>,
   options: BeginTableSchemaOperationOptions
 ): Promise<Result<void, DomainError>> =>
   setTableProvisionState(
@@ -161,7 +161,7 @@ export const completeTableSchemaOperation = async (
   unitOfWork: IUnitOfWork,
   tableRepository: ITableRepository,
   context: IExecutionContext,
-  table: Table,
+  table: Pick<Table, 'id' | 'baseId'>,
   options: TableSchemaOperationOptions
 ): Promise<Result<void, DomainError>> =>
   completeAfterActorStorageCommit(context, options, (publicationContext) =>
@@ -205,7 +205,7 @@ export const failTableSchemaOperation = async (
   unitOfWork: IUnitOfWork,
   tableRepository: ITableRepository,
   context: IExecutionContext,
-  table: Table,
+  table: Pick<Table, 'id' | 'baseId'>,
   options: FailTableSchemaOperationOptions
 ): Promise<Result<void, DomainError>> =>
   setTableProvisionState(
@@ -256,7 +256,7 @@ export const failRecoverableTableSchemaOperation = async (
   unitOfWork: IUnitOfWork,
   tableRepository: ITableRepository,
   context: IExecutionContext,
-  table: Table,
+  table: Pick<Table, 'id' | 'baseId'>,
   options: FailTableSchemaOperationOptions
 ): Promise<Result<void, DomainError>> =>
   setTableProvisionState(
