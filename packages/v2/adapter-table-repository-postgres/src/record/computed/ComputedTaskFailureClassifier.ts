@@ -114,13 +114,16 @@ const hasProgramLimitSqlState = (error: DomainError): boolean => {
   return false;
 };
 
+// Bounded gaps (`.{1,N}?`), not `.+`: a message that repeats a prefix such as
+// "cannot cast type " makes `.+` backtrack quadratically, and error text can echo
+// user data. The bounds are far above Postgres type, signature and column names.
 const SQL_GENERATION_BUG_PATTERNS: ReadonlyArray<RegExp> = [
-  /cannot cast type .+ to .+/,
+  /cannot cast type .{1,256}? to ./,
   /operator does not exist:/,
-  /function .+ does not exist/,
+  /function .{1,512}? does not exist/,
   /syntax error at or near/,
-  /case types .+ cannot be matched/,
-  /column .+ does not exist/,
+  /case types .{1,256}? cannot be matched/,
+  /column .{1,256}? does not exist/,
   /missing from-clause entry for table/,
   /invalid input syntax for type/,
 ];
@@ -169,7 +172,9 @@ const isStaleFieldReferenceMessage = (message: string): boolean =>
  * retry loop only burns pool time before dead-lettering anyway.
  */
 const isMissingRelationMessage = (message: string): boolean =>
-  /relation .+ does not exist/i.test(message);
+  // `"[^"]+"`, not `.+`: Postgres quotes the name, and `.+` is quadratic on a
+  // message that repeats "relation " (error text can echo user data)
+  /relation "[^"]+" does not exist/i.test(message);
 
 /**
  * A read-only storage database (SQLSTATE 25006 — e.g. a BYODB Supabase project

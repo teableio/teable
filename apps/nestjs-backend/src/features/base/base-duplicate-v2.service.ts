@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import type { IDateFieldOptions, ILinkFieldOptions } from '@teable/core';
 import { FieldType } from '@teable/core';
 import { PrismaService, ProvisionState } from '@teable/db-main-prisma';
@@ -55,12 +55,14 @@ import { DATA_KNEX } from '../../global/knex/knex.module';
 import type { IClsStore } from '../../types/cls';
 import { baseDisplayName } from '../../utils/base-name';
 import { AuditScope } from '../audit/audit-scope';
+import { ProvisionAttemptService } from '../table-provision/provision-attempt.service';
 import { withStagedTemplateSnapshot } from '../template/template-snapshot.helper';
 import { V2ContainerService } from '../v2/v2-container.service';
 import { V2ExecutionContextFactory } from '../v2/v2-execution-context.factory';
 import { throwV2Error } from '../v2/v2-http-error';
 import { BaseExportStructureService } from './base-export-structure.service';
 import type { BaseImportProgressCallback, IBaseHostIdMaps } from './base-import-contract';
+import { BaseImportV2Service } from './base-import-v2.service';
 import {
   collectCrossSpaceAffectedFieldIds,
   extractForeignTableId,
@@ -68,7 +70,6 @@ import {
 } from './cross-space-detection.util';
 import { adaptStructureTimeZone, mergeLinkFieldTableMaps, replaceTimeZoneDeep } from './utils';
 import type { ILinkFieldTableInfo, ILinkFieldTableMap } from './utils';
-import { BaseImportV2Service } from './base-import-v2.service';
 
 const v2DuplicateReadBatchSize = 1000;
 
@@ -444,6 +445,13 @@ const buildDuplicateLinkEvidence = (
 
 @Injectable()
 export class BaseDuplicateV2Service {
+  // Property injection, not a constructor slot: EE subclasses inherit the
+  // parent's positional inject tokens by index, so a new constructor param
+  // would overwrite one of their own dependencies.
+  @Optional()
+  @Inject(ProvisionAttemptService)
+  private provisionAttemptService?: ProvisionAttemptService;
+
   private readonly logger = new Logger(BaseDuplicateV2Service.name);
 
   @ThresholdConfig()
@@ -710,6 +718,7 @@ export class BaseDuplicateV2Service {
     let tableIdMap: Record<string, string> = {};
     let failedTableIds: string[] | undefined;
     let base: ICreateBaseVo | undefined;
+    let provisionAttemptStartedTime: string | undefined;
 
     try {
       onProgress?.({ phase: 'structure_creating' });
@@ -749,6 +758,12 @@ export class BaseDuplicateV2Service {
       this.audit.setResourceId(base.id);
       this.cls.get('onBaseCopyCreated')?.(base.id);
       if (withRecords && !applyToExistingBase) {
+        provisionAttemptStartedTime = await this.provisionAttemptService?.begin(
+          'base',
+          base.id,
+          null,
+          prisma
+        );
         await prisma.base.update({
           where: { id: base.id },
           data: {
@@ -773,6 +788,19 @@ export class BaseDuplicateV2Service {
       let fieldIdMap: Record<string, string> = {};
       let viewIdMap: Record<string, string> = {};
       let recordsLength = 0;
+      // Same point-in-time guard as direct base creation: a duplicate whose
+      // writer already lost its lease must not start physical provisioning.
+      if (provisionAttemptStartedTime) {
+        const owned = await this.provisionAttemptService?.assertLease(
+          'base',
+          base.id,
+          provisionAttemptStartedTime
+        );
+        if (owned === false) {
+          throw new Error(`Provisioning lease was lost before duplicating base ${base.id}`);
+        }
+      }
+
       const executeCopy = async () => {
         const result = await commandBus.execute<DuplicateBaseCommand, DuplicateBaseResult>(
           context,
@@ -852,6 +880,14 @@ export class BaseDuplicateV2Service {
               lastModifiedBy: userId,
             },
           });
+          if (provisionAttemptStartedTime) {
+            await this.provisionAttemptService?.clear(
+              'base',
+              targetBase.id,
+              provisionAttemptStartedTime,
+              this.prismaService.txClient()
+            );
+          }
         }
         return duplicate;
       };
@@ -908,7 +944,7 @@ export class BaseDuplicateV2Service {
             this.logger.error(`Failed to retire staged snapshot ${base!.id}`, cleanupError)
         );
       } else if (base?.id) {
-        await prisma.base
+        const markedFailed = await prisma.base
           .update({
             where: { id: base.id },
             data: {
@@ -916,7 +952,19 @@ export class BaseDuplicateV2Service {
               lastModifiedBy: userId,
             },
           })
-          .catch(() => undefined);
+          .then(() => true)
+          .catch(() => false);
+        if (markedFailed && provisionAttemptStartedTime) {
+          await this.provisionAttemptService?.clear(
+            'base',
+            base.id,
+            provisionAttemptStartedTime,
+            prisma
+          );
+        } else if (provisionAttemptStartedTime) {
+          // Keep the attempt as evidence, but this request is over.
+          this.provisionAttemptService?.abandon('base', base.id, provisionAttemptStartedTime);
+        }
       }
       throw error;
     }

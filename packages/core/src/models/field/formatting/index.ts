@@ -3,6 +3,7 @@ import { CellValueType } from '../constant';
 import {
   datetimeFormattingSchema,
   defaultDatetimeFormatting,
+  MAX_DATE_FORMATTING_LENGTH,
   type IDatetimeFormatting,
 } from './datetime';
 import { defaultNumberFormatting, numberFormattingSchema, type INumberFormatting } from './number';
@@ -44,6 +45,9 @@ const translateDatetimeFormattingError = (issue: z.ZodIssue): string => {
   }
   if (issue.code === 'invalid_value' && issue.path[0] === 'time') {
     return 'Invalid "time" value. Must be one of: HH:mm, hh:mm A, None';
+  }
+  if (issue.code === 'too_big' && issue.path[0] === 'date') {
+    return `"date" must be at most ${MAX_DATE_FORMATTING_LENGTH} characters`;
   }
   return `Invalid datetime formatting: ${issue.message}`;
 };

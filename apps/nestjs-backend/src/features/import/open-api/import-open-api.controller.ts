@@ -121,7 +121,11 @@ export class ImportController {
     inplaceImportRo: IInplaceImportOptionRo,
     @Res() response: Response
   ): Promise<void> {
-    const stream = this.importOpenApiV2Service.importRecordsStream(baseId, tableId, inplaceImportRo);
+    const stream = this.importOpenApiV2Service.importRecordsStream(
+      baseId,
+      tableId,
+      inplaceImportRo
+    );
 
     await this.streamImportResponse(response, stream, (message) =>
       this.createImportStreamErrorEvent(message)

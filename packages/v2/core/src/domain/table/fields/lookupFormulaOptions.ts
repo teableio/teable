@@ -7,6 +7,11 @@
  * use the placeholder helpers.
  */
 
+import type { Result } from 'neverthrow';
+
+import type { DomainError } from '../../shared/DomainError';
+import { DateTimeFormatting } from './types/DateTimeFormatting';
+
 /** Parseable placeholder expression — never empty, never foreign field refs. */
 export const LOOKUP_FORMULA_PLACEHOLDER_EXPRESSION = '""';
 
@@ -73,8 +78,26 @@ export const extractLookupDisplayOptionsPatch = (
       patch[key] = source[key];
     }
   }
-  return Object.keys(patch).length > 0 ? patch : undefined;
+  return Object.keys(patch).length > 0 ? capStoredLookupDisplayOptionsPatch(patch) : undefined;
 };
+
+/**
+ * Display overrides bypass the inner field's value objects, so the date pattern
+ * limit is applied here: stored over-long patterns read as ISO, like
+ * DateTimeFormatting.rehydrate.
+ */
+export const capStoredLookupDisplayOptionsPatch = (
+  patch: Readonly<Record<string, unknown>> | undefined
+): Readonly<Record<string, unknown>> | undefined => {
+  if (!patch || !Object.hasOwn(patch, 'formatting')) return patch;
+  const formatting = DateTimeFormatting.capStoredDate(patch.formatting);
+  return formatting === patch.formatting ? patch : { ...patch, formatting };
+};
+
+/** New display overrides are held to the date pattern limit, like DateTimeFormatting.create. */
+export const checkLookupDisplayOptionsPatch = (
+  patch: Readonly<Record<string, unknown>> | undefined
+): Result<void, DomainError> => DateTimeFormatting.checkDateLength(patch?.formatting);
 
 const displayOptionEquals = (left: unknown, right: unknown): boolean => {
   if (Object.is(left, right)) return true;

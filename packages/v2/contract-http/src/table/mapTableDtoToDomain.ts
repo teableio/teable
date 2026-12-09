@@ -109,7 +109,7 @@ const parseFormulaFormatting = (
   if (raw == null) return ok(undefined);
   const numberResult = NumberFormatting.create(raw);
   if (numberResult.isOk()) return ok(numberResult.value);
-  const dateResult = DateTimeFormatting.create(raw);
+  const dateResult = DateTimeFormatting.rehydrate(raw);
   if (dateResult.isOk()) return ok(dateResult.value);
   // Provide detailed error message including raw value and individual parse errors
   const rawStr = JSON.stringify(raw);
@@ -199,7 +199,9 @@ const mapFieldDtoToDomain = (dto: IFieldDto): Result<Field, DomainError> => {
         );
       }
       if (dto.isLookup) {
-        return err(domainError.validation({ message: 'Lookup field DTO is missing dependency options' }));
+        return err(
+          domainError.validation({ message: 'Lookup field DTO is missing dependency options' })
+        );
       }
 
       return mapBaseFieldDtoToDomain(dto, id, name);
@@ -276,7 +278,9 @@ const mapBaseFieldDtoToDomain = (
       }
       case 'rollup': {
         if (!dto.options || !dto.config) {
-          return err(domainError.validation({ message: 'Rollup field DTO is missing options or config' }));
+          return err(
+            domainError.validation({ message: 'Rollup field DTO is missing options or config' })
+          );
         }
         const options = dto.options;
         const configDto = dto.config;
@@ -302,7 +306,11 @@ const mapBaseFieldDtoToDomain = (
       }
       case 'conditionalRollup': {
         if (!dto.options || !dto.config) {
-          return err(domainError.validation({ message: 'Conditional rollup field DTO is missing options or config' }));
+          return err(
+            domainError.validation({
+              message: 'Conditional rollup field DTO is missing options or config',
+            })
+          );
         }
         const options = dto.options;
         const configDto = dto.config;
@@ -328,7 +336,9 @@ const mapBaseFieldDtoToDomain = (
       }
       case 'singleSelect': {
         if (!dto.options) {
-          return err(domainError.validation({ message: 'Single select field DTO is missing options' }));
+          return err(
+            domainError.validation({ message: 'Single select field DTO is missing options' })
+          );
         }
         const options = dto.options;
         const choices = options.choices;
@@ -350,7 +360,9 @@ const mapBaseFieldDtoToDomain = (
       }
       case 'multipleSelect': {
         if (!dto.options) {
-          return err(domainError.validation({ message: 'Multiple select field DTO is missing options' }));
+          return err(
+            domainError.validation({ message: 'Multiple select field DTO is missing options' })
+          );
         }
         const options = dto.options;
         const choices = options.choices;
@@ -381,22 +393,24 @@ const mapBaseFieldDtoToDomain = (
         );
       }
       case 'date': {
-        return optional(dto.options?.formatting, DateTimeFormatting.create).andThen((formatting) =>
-          optional(dto.options?.defaultValue, DateDefaultValue.create).andThen((defaultValue) =>
-            createDateField({ id, name, formatting, defaultValue })
-          )
+        return optional(dto.options?.formatting, DateTimeFormatting.rehydrate).andThen(
+          (formatting) =>
+            optional(dto.options?.defaultValue, DateDefaultValue.create).andThen((defaultValue) =>
+              createDateField({ id, name, formatting, defaultValue })
+            )
         );
       }
       case 'createdTime': {
-        return optional(dto.options?.formatting, DateTimeFormatting.create).andThen((formatting) =>
-          createCreatedTimeField({ id, name, formatting })
+        return optional(dto.options?.formatting, DateTimeFormatting.rehydrate).andThen(
+          (formatting) => createCreatedTimeField({ id, name, formatting })
         );
       }
       case 'lastModifiedTime': {
-        return optional(dto.options?.formatting, DateTimeFormatting.create).andThen((formatting) =>
-          parseTrackedFieldIds(dto.options?.trackedFieldIds).andThen((trackedFieldIds) =>
-            createLastModifiedTimeField({ id, name, formatting, trackedFieldIds })
-          )
+        return optional(dto.options?.formatting, DateTimeFormatting.rehydrate).andThen(
+          (formatting) =>
+            parseTrackedFieldIds(dto.options?.trackedFieldIds).andThen((trackedFieldIds) =>
+              createLastModifiedTimeField({ id, name, formatting, trackedFieldIds })
+            )
         );
       }
       case 'user': {

@@ -20,6 +20,21 @@ describe('classifyDataDbRuntimeError', () => {
     });
   });
 
+  it('classifies a missing relation from the message alone', () => {
+    expect(
+      classifyDataDbRuntimeError(new Error('relation "bse1.tbl1" does not exist'))
+    ).toMatchObject({ code: 'data_db.relation_missing' });
+  });
+
+  // Each took over 5 s with `.+` in the patterns
+  it('classifies crafted messages in linear time', () => {
+    const start = performance.now();
+    for (const prefix of ['tenant/user ', 'database "', 'relation "']) {
+      expect(classifyDataDbRuntimeError(new Error(prefix.repeat(20_000)))).toBeNull();
+    }
+    expect(performance.now() - start).toBeLessThan(1000);
+  });
+
   it('classifies common auth, missing relation, timeout, and pool errors', () => {
     expect(classifyDataDbRuntimeError({ code: '28P01', message: 'password failed' })).toMatchObject(
       {

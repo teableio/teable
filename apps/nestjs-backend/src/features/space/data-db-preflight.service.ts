@@ -15,6 +15,7 @@ import { isBlockedAddress } from '@teable/v2-utils';
 import type { Knex } from 'knex';
 import createKnex from 'knex';
 import type { Client } from 'pg';
+import { PG_MISSING_DATABASE_PATTERN } from '../../utils/postgres-missing-object-patterns';
 import { resolveDataDbInternalSchema } from './data-db-internal-schema';
 import { activeSpaceDataDbMigrationStates } from './space-data-db-migration.constants';
 import { resolveSpaceDataDbRelatedSpaces } from './space-data-db-related-spaces';
@@ -820,7 +821,7 @@ export class DataDbPreflightService {
     }
 
     const message = error instanceof Error ? error.message : String(error);
-    return /database ".+" does not exist/i.test(message);
+    return PG_MISSING_DATABASE_PATTERN.test(message);
   }
 
   private getMaintenanceDatabaseUrls(url: string) {

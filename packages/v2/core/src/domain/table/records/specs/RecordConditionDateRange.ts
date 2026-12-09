@@ -191,10 +191,7 @@ export const resolveRecordConditionDateRange = (
             : 'day';
     // Reapply the IANA zone at each boundary so a DST change cannot extend the bucket.
     const timeZone = value.timeZone().toString();
-    return toRange(
-      parsed.startOf(unit).tz(timeZone, true),
-      parsed.endOf(unit).tz(timeZone, true)
-    );
+    return toRange(parsed.startOf(unit).tz(timeZone, true), parsed.endOf(unit).tz(timeZone, true));
   };
 
   const offsetUnitRange = (

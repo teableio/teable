@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { stripMarkdown } from './utils';
+import { MAX_MARKDOWN_PREVIEW_SOURCE_LENGTH, sanitizeMarkdownBreaks, stripMarkdown } from './utils';
 
 const url = 'http://example.com/base/table/view';
 
@@ -51,5 +51,36 @@ describe('long text markdown utils', () => {
 
   it('still flattens to one line without keepLines', () => {
     expect(stripMarkdown('1. a\n2. b')).toBe('a b');
+  });
+
+  it('strips only the start of a long value and marks the cut', () => {
+    const value = 'a'.repeat(MAX_MARKDOWN_PREVIEW_SOURCE_LENGTH + 10);
+    const preview = `${'a'.repeat(MAX_MARKDOWN_PREVIEW_SOURCE_LENGTH)}…`;
+    expect(stripMarkdown(value)).toBe(preview);
+    expect(stripMarkdown(value, { keepLines: true })).toBe(preview);
+  });
+
+  it('does not cut an emoji in half', () => {
+    const value = `${'a'.repeat(MAX_MARKDOWN_PREVIEW_SOURCE_LENGTH - 1)}😀b`;
+    expect(stripMarkdown(value)).toBe(`${'a'.repeat(MAX_MARKDOWN_PREVIEW_SOURCE_LENGTH - 1)}…`);
+  });
+
+  // Each of these took seconds to tens of seconds before previews were capped
+  it.each([
+    ['blank lines', '\n'.repeat(40_000)],
+    ['link openers', '<[]('.repeat(10_000)],
+    ['autolink openers', '<http://'.repeat(5_000)],
+    ['escaped autolink openers', '\\<http://'.repeat(5_000)],
+  ])('previews crafted %s quickly', (_, value) => {
+    const start = performance.now();
+    stripMarkdown(value);
+    stripMarkdown(value, { keepLines: true });
+    expect(performance.now() - start).toBeLessThan(1000);
+  });
+
+  it('rewrites autolinks in linear time', () => {
+    const start = performance.now();
+    expect(sanitizeMarkdownBreaks('<http://'.repeat(40_000))).toBe('<http://'.repeat(40_000));
+    expect(performance.now() - start).toBeLessThan(1000);
   });
 });

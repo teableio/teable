@@ -376,7 +376,9 @@ describe.each([true, false])('Base export failures, v2_enabled=%s (e2e)', (v2Ena
         expect(exported?.fields.map(({ id }) => id).sort()).toEqual(
           fields.map(({ id }) => id).sort()
         );
-        expect(exported?.views.map(({ id }) => id).sort()).toEqual(views.map(({ id }) => id).sort());
+        expect(exported?.views.map(({ id }) => id).sort()).toEqual(
+          views.map(({ id }) => id).sort()
+        );
 
         const tableCsv = zip.files.find(({ path }) => path === `tables/${table.id}.csv`);
         expect(tableCsv).toBeDefined();
@@ -449,7 +451,10 @@ describe.each([true, false])('Base export failures, v2_enabled=%s (e2e)', (v2Ena
         route === 'export-stream' ? readSseResponse(response) : response.text()
       );
       // Observe rejection before causing the disconnect, including failures before headers.
-      const disconnected = request.then(() => false, () => true);
+      const disconnected = request.then(
+        () => false,
+        () => true
+      );
       try {
         await vi.waitFor(() => expect(acquireEntered).toBe(true), { timeout: 5_000 });
         abort.abort();
@@ -465,18 +470,19 @@ describe.each([true, false])('Base export failures, v2_enabled=%s (e2e)', (v2Ena
             }),
             expect.any(Function),
           ]);
-          const httpCall = exportRun.mock.calls.find(([options]) =>
-            options.baseId === attachmentBaseId && options.includeData === true &&
-            options.signal instanceof AbortSignal &&
-            (route === 'export'
-              ? options.onProgress === undefined
-              : typeof options.onProgress === 'function')
+          const httpCall = exportRun.mock.calls.find(
+            ([options]) =>
+              options.baseId === attachmentBaseId &&
+              options.includeData === true &&
+              options.signal instanceof AbortSignal &&
+              (route === 'export'
+                ? options.onProgress === undefined
+                : typeof options.onProgress === 'function')
           );
           expect(httpCall?.[0].signal?.aborted).toBe(true);
         });
         expect(
-          emitted.mock.calls
-            .filter(([event]) => event === Events.BASE_EXPORT_COMPLETE)
+          emitted.mock.calls.filter(([event]) => event === Events.BASE_EXPORT_COMPLETE)
         ).toHaveLength(0);
         expect(tableRows).not.toHaveBeenCalled();
         expect(upload).not.toHaveBeenCalled();
@@ -499,24 +505,30 @@ describe.each([true, false])('Base export failures, v2_enabled=%s (e2e)', (v2Ena
         expect(download).not.toHaveBeenCalled();
 
         releaseCleanup.resolve();
-        await vi.waitFor(() => {
-          expect(
-            emitted.mock.calls
-              .filter(([event]) => event === Events.BASE_EXPORT_COMPLETE)
-              .map(([, result]) => result)
-          ).toEqual([expect.objectContaining({ status: 'cancelled' })]);
-        }, { timeout: 5_000 });
+        await vi.waitFor(
+          () => {
+            expect(
+              emitted.mock.calls
+                .filter(([event]) => event === Events.BASE_EXPORT_COMPLETE)
+                .map(([, result]) => result)
+            ).toEqual([expect.objectContaining({ status: 'cancelled' })]);
+          },
+          { timeout: 5_000 }
+        );
         expect(releaseResult).toBe(true);
         expect(await cache.get(leaseKey)).toBeUndefined();
         expect(tableRows).not.toHaveBeenCalled();
         expect(upload).not.toHaveBeenCalled();
         expect(download).not.toHaveBeenCalled();
-        await vi.waitFor(async () => {
-          const events = await readSse(
-            `${appUrl}/api/base/${otherBaseId}/export-stream?includeData=false`
-          );
-          expect(events.some((event) => event.type === 'done')).toBe(true);
-        }, { timeout: 5_000 });
+        await vi.waitFor(
+          async () => {
+            const events = await readSse(
+              `${appUrl}/api/base/${otherBaseId}/export-stream?includeData=false`
+            );
+            expect(events.some((event) => event.type === 'done')).toBe(true);
+          },
+          { timeout: 5_000 }
+        );
         expect(
           emitted.mock.calls
             .filter(([event]) => event === Events.BASE_EXPORT_COMPLETE)
@@ -531,14 +543,10 @@ describe.each([true, false])('Base export failures, v2_enabled=%s (e2e)', (v2Ena
         releaseCleanup.resolve();
         await disconnected;
         await Promise.allSettled(
-          acquire.mock.results.flatMap((result) =>
-            result.type === 'return' ? [result.value] : []
-          )
+          acquire.mock.results.flatMap((result) => (result.type === 'return' ? [result.value] : []))
         );
         await Promise.allSettled(
-          cleanup.mock.results.flatMap((result) =>
-            result.type === 'return' ? [result.value] : []
-          )
+          cleanup.mock.results.flatMap((result) => (result.type === 'return' ? [result.value] : []))
         );
       }
     }
@@ -596,9 +604,10 @@ describe.each([true, false])('Base export failures, v2_enabled=%s (e2e)', (v2Ena
       const upload = vi.spyOn(storage, 'uploadFileStream');
       const exportError = new Error('Synthetic upload failure before owner release');
       if (outcome === 'failed') upload.mockRejectedValueOnce(exportError);
-      const terminalResult = outcome === 'success'
-        ? { status: 'success' }
-        : { status: 'failed', errorMessage: exportError.message };
+      const terminalResult =
+        outcome === 'success'
+          ? { status: 'success' }
+          : { status: 'failed', errorMessage: exportError.message };
       const terminalMessageKey = `common.email.templates.notify.exportBase.${outcome}.message`;
       const abort = new AbortController();
       const request = fetch(`${appUrl}/api/base/${attachmentBaseId}/${route}?includeData=true`, {
@@ -607,13 +616,16 @@ describe.each([true, false])('Base export failures, v2_enabled=%s (e2e)', (v2Ena
       }).then((response) =>
         route === 'export-stream' ? readSseResponse(response) : response.text()
       );
-      const disconnected = request.then(() => false, () => true);
+      const disconnected = request.then(
+        () => false,
+        () => true
+      );
       try {
         await vi.waitFor(
           () =>
-            expect(
-              phase === 'notification delivery' ? notificationEntered : cleanupEntered
-            ).toBe(true),
+            expect(phase === 'notification delivery' ? notificationEntered : cleanupEntered).toBe(
+              true
+            ),
           { timeout: 10_000 }
         );
         if (phase === 'notification delivery') expect(cleanupEntered).toBe(false);
@@ -630,21 +642,24 @@ describe.each([true, false])('Base export failures, v2_enabled=%s (e2e)', (v2Ena
           baseId: attachmentBaseId,
           message: {
             i18nKey: terminalMessageKey,
-            context: outcome === 'success'
-              ? { previewUrl: expect.any(String) }
-              : { errorMessage: exportError.message },
+            context:
+              outcome === 'success'
+                ? { previewUrl: expect.any(String) }
+                : { errorMessage: exportError.message },
           },
         });
 
         abort.abort();
         expect(await disconnected).toBe(true);
         await vi.waitFor(() => {
-          const httpCall = exportRun.mock.calls.find(([options]) =>
-            options.baseId === attachmentBaseId && options.includeData === true &&
-            options.signal instanceof AbortSignal &&
-            (route === 'export'
-              ? options.onProgress === undefined
-              : typeof options.onProgress === 'function')
+          const httpCall = exportRun.mock.calls.find(
+            ([options]) =>
+              options.baseId === attachmentBaseId &&
+              options.includeData === true &&
+              options.signal instanceof AbortSignal &&
+              (route === 'export'
+                ? options.onProgress === undefined
+                : typeof options.onProgress === 'function')
           );
           expect(httpCall?.[0].signal?.aborted).toBe(true);
         });
@@ -684,12 +699,15 @@ describe.each([true, false])('Base export failures, v2_enabled=%s (e2e)', (v2Ena
         } else {
           await expect(uploaded.value).rejects.toBe(exportError);
         }
-        await vi.waitFor(async () => {
-          const events = await readSse(
-            `${appUrl}/api/base/${otherBaseId}/export-stream?includeData=false`
-          );
-          expect(events.some((event) => event.type === 'done')).toBe(true);
-        }, { timeout: 5_000 });
+        await vi.waitFor(
+          async () => {
+            const events = await readSse(
+              `${appUrl}/api/base/${otherBaseId}/export-stream?includeData=false`
+            );
+            expect(events.some((event) => event.type === 'done')).toBe(true);
+          },
+          { timeout: 5_000 }
+        );
         expect(
           emitted.mock.calls
             .filter(([event]) => event === Events.BASE_EXPORT_COMPLETE)
@@ -712,9 +730,7 @@ describe.each([true, false])('Base export failures, v2_enabled=%s (e2e)', (v2Ena
         releaseCleanup.resolve();
         await disconnected;
         await Promise.allSettled(
-          acquire.mock.results.flatMap((result) =>
-            result.type === 'return' ? [result.value] : []
-          )
+          acquire.mock.results.flatMap((result) => (result.type === 'return' ? [result.value] : []))
         );
         await Promise.allSettled(
           notified.mock.results.flatMap((result) =>
@@ -722,9 +738,7 @@ describe.each([true, false])('Base export failures, v2_enabled=%s (e2e)', (v2Ena
           )
         );
         await Promise.allSettled(
-          cleanup.mock.results.flatMap((result) =>
-            result.type === 'return' ? [result.value] : []
-          )
+          cleanup.mock.results.flatMap((result) => (result.type === 'return' ? [result.value] : []))
         );
       }
     }

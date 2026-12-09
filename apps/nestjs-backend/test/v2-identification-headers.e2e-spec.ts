@@ -231,7 +231,9 @@ describe('V2 identification headers for task-status-collection and undo/redo (T7
           record: { fields: { [link.id]: `${targetId}, ` } },
         });
         expect(response.headers[X_TEABLE_V2_HEADER]).toBe('false');
-        const { data: saved } = await getRecord(table.id, hostId, { fieldKeyType: FieldKeyType.Id });
+        const { data: saved } = await getRecord(table.id, hostId, {
+          fieldKeyType: FieldKeyType.Id,
+        });
         expect(saved.fields[link.id]).toEqual([{ id: targetId, title: 'Target' }]);
       } finally {
         vi.unstubAllEnvs();

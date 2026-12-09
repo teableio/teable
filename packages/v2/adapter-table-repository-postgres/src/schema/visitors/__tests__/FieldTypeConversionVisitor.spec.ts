@@ -1321,6 +1321,14 @@ describe('FieldTypeConversionVisitor', () => {
       expect(migrateSql).not.toContain('HH');
     });
 
+    it('quotes bracketed literals and leaves an unclosed bracket as text', () => {
+      const formulaField = mkFormulaDateTimeField('[Year] YYYY [', TimeFormatting.None, 'UTC');
+      const sqls = getConversionSqls(formulaField, mkTextField());
+
+      const migrateSql = sqls.find((s) => s.includes('to_char'))!;
+      expect(migrateSql).toContain('"Year" YYYY [');
+    });
+
     it('should use text cast for string formula → text', () => {
       const formulaField = mkFormulaStringField();
       const textField = mkTextField();
@@ -1445,9 +1453,7 @@ describe('FieldTypeConversionVisitor', () => {
         expression: RollupExpression.create('sum({values})')._unsafeUnwrap(),
         valuesField,
       })._unsafeUnwrap();
-      field
-        .setDbFieldName(DbFieldName.rehydrate(DB_FIELD_NAME)._unsafeUnwrap())
-        ._unsafeUnwrap();
+      field.setDbFieldName(DbFieldName.rehydrate(DB_FIELD_NAME)._unsafeUnwrap())._unsafeUnwrap();
       return field;
     };
 
@@ -1468,9 +1474,7 @@ describe('FieldTypeConversionVisitor', () => {
         expression: RollupExpression.create('concatenate({values})')._unsafeUnwrap(),
         valuesField,
       })._unsafeUnwrap();
-      field
-        .setDbFieldName(DbFieldName.rehydrate(DB_FIELD_NAME)._unsafeUnwrap())
-        ._unsafeUnwrap();
+      field.setDbFieldName(DbFieldName.rehydrate(DB_FIELD_NAME)._unsafeUnwrap())._unsafeUnwrap();
       return field;
     };
 
@@ -1489,9 +1493,7 @@ describe('FieldTypeConversionVisitor', () => {
           isMultipleCellValue: CellValueMultiplicity.multiple(),
         },
       })._unsafeUnwrap();
-      field
-        .setDbFieldName(DbFieldName.rehydrate(DB_FIELD_NAME)._unsafeUnwrap())
-        ._unsafeUnwrap();
+      field.setDbFieldName(DbFieldName.rehydrate(DB_FIELD_NAME)._unsafeUnwrap())._unsafeUnwrap();
       return field;
     };
 
@@ -1519,9 +1521,7 @@ describe('FieldTypeConversionVisitor', () => {
         expression: RollupExpression.create('sum({values})')._unsafeUnwrap(),
         valuesField,
       })._unsafeUnwrap();
-      field
-        .setDbFieldName(DbFieldName.rehydrate(DB_FIELD_NAME)._unsafeUnwrap())
-        ._unsafeUnwrap();
+      field.setDbFieldName(DbFieldName.rehydrate(DB_FIELD_NAME)._unsafeUnwrap())._unsafeUnwrap();
       return field;
     };
 
@@ -1599,10 +1599,7 @@ describe('FieldTypeConversionVisitor', () => {
     });
 
     it('should join a multi-value rollup into text instead of assigning jsonb to a scalar column', () => {
-      const sqls = getConversionSqls(
-        mkMultiValueRollupField(),
-        mkTextTarget('tgtMultiRollupText')
-      );
+      const sqls = getConversionSqls(mkMultiValueRollupField(), mkTextTarget('tgtMultiRollupText'));
 
       expect(sqls[0]).toContain('RENAME COLUMN');
       const migrateSql = sqls.find((s) => s.includes('UPDATE') && s.includes('__tmp_rollup_src_'));
@@ -1641,9 +1638,7 @@ describe('FieldTypeConversionVisitor', () => {
           hostTableId: TableId.create(`tbl${'a'.repeat(16)}`)._unsafeUnwrap(),
         })
         ._unsafeUnwrap();
-      target
-        .setDbFieldName(DbFieldName.rehydrate(DB_FIELD_NAME)._unsafeUnwrap())
-        ._unsafeUnwrap();
+      target.setDbFieldName(DbFieldName.rehydrate(DB_FIELD_NAME)._unsafeUnwrap())._unsafeUnwrap();
 
       const sqls = getConversionSqls(mkRollupNumberField(), target);
       expect(sqls.join('\n')).not.toContain('__tmp_rollup_src_');

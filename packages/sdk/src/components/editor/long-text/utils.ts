@@ -1,9 +1,24 @@
 import type { Editor } from '@milkdown/core';
 import { editorViewCtx, parserCtx, serializerCtx } from '@milkdown/core';
 import type { Node as ProseNode } from '@milkdown/prose/model';
+import { LRUCache } from 'lru-cache';
 import removeMd from 'remove-markdown';
 
-const escapedAutolinkRegExp = /\\<(https?\\?:\/\/[^>]+)>/g;
+// URL bodies stop at `<` as well as `>` (CommonMark autolinks cannot contain
+// either). With only `>` excluded, every `<http://` in a long run of them
+// scans to the end of the text, which is quadratic.
+const escapedAutolinkRegExp = /\\<(https?\\?:\/\/[^<>]+)>/g;
+const autolinkRegExp = /<(https?:\/\/[^<>]+)>/g;
+
+/**
+ * Longest prefix of a value that `stripMarkdown` reads. remove-markdown runs
+ * regexes that are quadratic on crafted input (40k newlines take about 25 s),
+ * and collaborators write the values, so a preview strips only the start of a
+ * value, which keeps the worst case to tens of milliseconds. The grid strips
+ * every visible cell on each redraw, so results are also cached.
+ */
+export const MAX_MARKDOWN_PREVIEW_SOURCE_LENGTH = 2000;
+const strippedMarkdownCache = new LRUCache<string, string>({ max: 500 });
 
 const normalizeEscapedAutolinkUrl = (url: string) => url.replaceAll('\\:', ':');
 
@@ -22,22 +37,19 @@ export const normalizeMarkdownValue = (value: unknown): string => {
   return String(value);
 };
 
-/**
- * `keepLines` keeps one item per line (grid cells wrap): list numbers stay,
- * bullets become `•`, and per-line indentation is dropped. Without it the
- * result is a single line for one-line previews.
- */
-export const stripMarkdown = (text: string, options?: { keepLines?: boolean }): string => {
-  // Preserve URLs from empty-label links [](url) and autolinks <url> before stripping
+const stripMarkdownSource = (text: string, keepLines: boolean): string => {
+  // Preserve URLs from empty-label links [](url) and autolinks <url> before stripping.
+  // Labels stop at `[` and URLs at `<` so that a run of `<[` or `<[](` is linear.
   const normalized = text
-    .replace(/\\?<(\[[^\]]*\]\([^)]+\))>/g, '$1')
+    .replace(/\\?<(\[[^[\]]*\]\([^)<]+\))>/g, '$1')
     .replace(escapedAutolinkRegExp, (_, url) => normalizeEscapedAutolinkUrl(url))
     .replace(/\[([^[\]]*)\]\(([^()]+)\)/g, (_, label, url) =>
       label.trim() ? `[${label}](${url})` : url
     )
-    .replace(/<(https?:\/\/[^>]+)>/g, '$1');
-  if (options?.keepLines) {
-    return removeMd(normalized.replace(/^(\s*)[*+-]\s+/gm, '$1• '), {
+    .replace(autolinkRegExp, '$1');
+  if (keepLines) {
+    // `[ \t]*`, not `\s*`: with `\s*` every line start rescans the newlines after it
+    return removeMd(normalized.replace(/^([ \t]*)[*+-]\s+/gm, '$1• '), {
       stripListLeaders: false,
       useImgAltText: true,
     })
@@ -47,6 +59,31 @@ export const stripMarkdown = (text: string, options?: { keepLines?: boolean }): 
       .join('\n');
   }
   return removeMd(normalized).replace(/\n+/g, ' ').trim();
+};
+
+/**
+ * Plain-text preview of a markdown value. Only the first
+ * `MAX_MARKDOWN_PREVIEW_SOURCE_LENGTH` characters are stripped; a longer value
+ * ends with `…`.
+ *
+ * `keepLines` keeps one item per line (grid cells wrap): list numbers stay,
+ * bullets become `•`, and per-line indentation is dropped. Without it the
+ * result is a single line for one-line previews.
+ */
+export const stripMarkdown = (text: string, options?: { keepLines?: boolean }): string => {
+  const keepLines = Boolean(options?.keepLines);
+  const truncated = text.length > MAX_MARKDOWN_PREVIEW_SOURCE_LENGTH;
+  let source = truncated ? text.slice(0, MAX_MARKDOWN_PREVIEW_SOURCE_LENGTH) : text;
+  // Do not end on the first half of a surrogate pair (emoji and the like)
+  const lastCode = source.charCodeAt(source.length - 1);
+  if (truncated && lastCode >= 0xd800 && lastCode <= 0xdbff) source = source.slice(0, -1);
+  const cacheKey = `${keepLines ? 'lines' : 'flat'}:${source}`;
+  let stripped = strippedMarkdownCache.get(cacheKey);
+  if (stripped === undefined) {
+    stripped = stripMarkdownSource(source, keepLines);
+    strippedMarkdownCache.set(cacheKey, stripped);
+  }
+  return truncated ? `${stripped}…` : stripped;
 };
 
 const parsesTo = (doc: ProseNode, parse: () => ProseNode): boolean => {
@@ -91,4 +128,4 @@ export const sanitizeMarkdownBreaks = (markdown: string): string =>
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/\n{3,}/g, '\n\n')
     // Convert autolinks <url> to explicit [url](url) syntax
-    .replace(/<(https?:\/\/[^>]+)>/g, '[$1]($1)');
+    .replace(autolinkRegExp, '[$1]($1)');

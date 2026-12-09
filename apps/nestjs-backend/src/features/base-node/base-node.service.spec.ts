@@ -321,11 +321,12 @@ describe('BaseNodeService', () => {
       id: string,
       resourceId: string,
       order: number,
-      resourceType = BaseNodeResourceType.Table
+      resourceType = BaseNodeResourceType.Table,
+      parentId: string | null = null
     ) => ({
       id,
       baseId,
-      parentId: null,
+      parentId,
       resourceType,
       resourceId,
       order,
@@ -350,7 +351,8 @@ describe('BaseNodeService', () => {
 
     const createReconcileService = (
       nodes: ReturnType<typeof makeNode>[],
-      extraTables: Array<ReturnType<typeof tableRow>> = []
+      extraTables: Array<ReturnType<typeof tableRow>> = [],
+      folders: Array<{ id: string; name: string }> = []
     ) => {
       // Simulates the real DB: only honors the provisionState filter if the
       // query actually passes it, so a missing filter surfaces the error table.
@@ -386,7 +388,7 @@ describe('BaseNodeService', () => {
       };
       const prismaService = {
         tableMeta: { findMany: tableMetaFindMany },
-        baseNodeFolder: { findMany: vi.fn().mockResolvedValue([]) },
+        baseNodeFolder: { findMany: vi.fn().mockResolvedValue(folders) },
         dashboard: { findMany: vi.fn().mockResolvedValue([]) },
         user: { findMany: vi.fn().mockResolvedValue([]) },
         baseNode: { findMany: vi.fn(() => Promise.resolve(currentNodes)) },
@@ -420,7 +422,7 @@ describe('BaseNodeService', () => {
       expect(tableMetaFindMany).toHaveBeenCalledWith(
         expect.objectContaining({
           where: expect.objectContaining({
-            provisionState: { in: ['ready', 'deleting'] },
+            provisionState: { in: ['ready', 'deleting', 'pending'] },
           }),
         })
       );
@@ -448,6 +450,38 @@ describe('BaseNodeService', () => {
 
       expect(baseNodeDeleteMany).not.toHaveBeenCalled();
       expect(result.map((n) => n.resourceId)).toEqual(['tblReady', 'tblDeleting']);
+    });
+
+    it('keeps the node of a table whose schema change is pending where it was', async () => {
+      const { reconcileService, baseNodeDeleteMany, baseNodeCreateMany } = createReconcileService(
+        [
+          makeNode('node1', 'tblReady', 1),
+          makeNode('nodeFolder', 'fldA', 2, BaseNodeResourceType.Folder),
+          makeNode('node3', 'tblPending', 3, BaseNodeResourceType.Table, 'nodeFolder'),
+        ],
+        [tableRow('tblPending', 'pending')],
+        [{ id: 'fldA', name: 'Folder A' }]
+      );
+
+      const result = await reconcileService.prepareNodeList(baseId);
+
+      expect(baseNodeDeleteMany).not.toHaveBeenCalled();
+      expect(baseNodeCreateMany).not.toHaveBeenCalled();
+      const pending = result.find((n) => n.resourceId === 'tblPending');
+      expect(pending).toMatchObject({ id: 'node3', parentId: 'nodeFolder' });
+      expect(pending?.resourceMeta).not.toHaveProperty('provisioning');
+    });
+
+    it('does not add a node for a table that is still being created', async () => {
+      const { reconcileService, baseNodeCreateMany } = createReconcileService(
+        [makeNode('node1', 'tblReady', 1)],
+        [tableRow('tblCreating', 'pending')]
+      );
+
+      const result = await reconcileService.prepareNodeList(baseId);
+
+      expect(baseNodeCreateMany).not.toHaveBeenCalled();
+      expect(result.map((n) => n.resourceId)).toEqual(['tblReady']);
     });
 
     it('does not backfill sidebar nodes for half-provisioned tables', async () => {

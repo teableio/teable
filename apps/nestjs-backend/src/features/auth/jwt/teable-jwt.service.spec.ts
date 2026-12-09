@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import { JwtService, TokenExpiredError } from '@nestjs/jwt';
 import { describe, expect, it } from 'vitest';
 import type { IAuthConfig } from '../../../configs/auth.config';
@@ -144,5 +145,30 @@ describe('TeableJwtService', () => {
       provider(null, foreign, (err, s) => (err ? reject(err) : resolve(s)))
     );
     expect(secret).toBe('primary');
+  });
+
+  it('derives a separate HMAC key per purpose from the signing secret', () => {
+    const service = makeService('primary', 'old');
+    const digest = service.hmac('purpose-a', 'input');
+
+    expect(digest).toMatch(/^[0-9a-f]{64}$/);
+    expect(digest).toBe(makeService('primary').hmac('purpose-a', 'input'));
+    expect(service.hmac('purpose-b', 'input')).not.toBe(digest);
+    expect(makeService('old').hmac('purpose-a', 'input')).not.toBe(digest);
+    expect(digest).not.toBe(createHmac('sha256', 'primary').update('input').digest('hex'));
+  });
+
+  it('matches a digest made under any listed secret, for the same purpose and input only', () => {
+    const service = makeService('primary', 'old');
+    const beforeRotation = makeService('old').hmac('purpose-a', 'input');
+
+    expect(service.matchesHmac('purpose-a', 'input', service.hmac('purpose-a', 'input'))).toBe(
+      true
+    );
+    expect(service.matchesHmac('purpose-a', 'input', beforeRotation)).toBe(true);
+    expect(makeService('primary').matchesHmac('purpose-a', 'input', beforeRotation)).toBe(false);
+    expect(service.matchesHmac('purpose-b', 'input', beforeRotation)).toBe(false);
+    expect(service.matchesHmac('purpose-a', 'other', beforeRotation)).toBe(false);
+    expect(service.matchesHmac('purpose-a', 'input', '')).toBe(false);
   });
 });

@@ -1204,7 +1204,9 @@ const splitQualifiedTableName = (
 const dayjsFormatToPostgres = (dayjsFmt: string): string => {
   // Replace tokens from longest to shortest to avoid partial matches.
   // We use a single-pass replacement via alternation to prevent interference.
-  return dayjsFmt.replace(/\[[^\]]*\]|YYYY|MMMM|MMM|MM|DD|HH|hh|mm|[MDA]/g, (match) =>
+  // A literal stops at `[` too: with only `]` excluded, each `[` of an unclosed
+  // run scans to the end of the pattern, which is quadratic.
+  return dayjsFmt.replace(/\[[^[\]]*\]|YYYY|MMMM|MMM|MM|DD|HH|hh|mm|[MDA]/g, (match) =>
     match.startsWith('[')
       ? `"${match.slice(1, -1).replaceAll('"', '\\"')}"`
       : ({

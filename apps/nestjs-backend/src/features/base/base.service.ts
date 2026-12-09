@@ -73,6 +73,7 @@ import { invalidateSearchIndexesForDataDbRouting } from '../space/search-index-r
 import { SpaceDataDbMigrationGuardService } from '../space/space-data-db-migration-guard.service';
 import { CrossSpaceLinkCleanupService } from '../table-lifecycle/cross-space-link-cleanup.service';
 import { TableLifecycleCleanupService } from '../table-lifecycle/table-lifecycle-cleanup.service';
+import { ProvisionAttemptService } from '../table-provision/provision-attempt.service';
 import { ensureTemplateSlug } from '../template/template-slug';
 import {
   lockTemplateSnapshotSwap,
@@ -120,6 +121,13 @@ type IDataPrismaScopedClient = IDataPrismaExecutor & {
 
 @Injectable()
 export class BaseService {
+  // Property injection, not a constructor slot: EE subclasses inherit the
+  // parent's positional inject tokens by index, so a new constructor param
+  // would overwrite one of their own dependencies.
+  @Optional()
+  @Inject(ProvisionAttemptService)
+  protected provisionAttemptService?: ProvisionAttemptService;
+
   private readonly logger = new Logger(BaseService.name);
 
   @Inject(PerformanceCacheService)
@@ -456,9 +464,14 @@ export class BaseService {
     await this.assertSpaceWritable(spaceId);
     const order = (await this.getMaxOrder(spaceId)) + 1;
 
+    const allocatedBaseId = generateBaseId();
+    const provisionAttemptStartedTime = await this.provisionAttemptService?.begin(
+      'base',
+      allocatedBaseId
+    );
     const base = await this.prismaService.base.create({
       data: {
-        id: generateBaseId(),
+        id: allocatedBaseId,
         // NULL = nobody has named this base yet; clients render a localized placeholder
         name: name?.trim() || null,
         spaceId,
@@ -480,6 +493,19 @@ export class BaseService {
     execution?.onAllocated?.(base.id);
 
     try {
+      // A writer that missed its lease (paused past the confirmation window) no
+      // longer owns the attempt and must not create the schema: the row may
+      // already have been converged to `error`.
+      if (provisionAttemptStartedTime) {
+        const owned = await this.provisionAttemptService?.assertLease(
+          'base',
+          base.id,
+          provisionAttemptStartedTime
+        );
+        if (owned === false) {
+          throw new Error(`Provisioning lease was lost before creating base ${base.id}`);
+        }
+      }
       const sqlList = this.dbProvider.createSchema(base.id);
       if (sqlList) {
         const dataPrisma = await this.dataDbClientManager.dataPrismaForSpace(spaceId, {
@@ -497,14 +523,32 @@ export class BaseService {
           lastModifiedBy: userId,
         },
       });
+      if (provisionAttemptStartedTime) {
+        await this.provisionAttemptService?.clear('base', base.id, provisionAttemptStartedTime);
+      }
     } catch (error) {
-      await this.prismaService.base.update({
-        where: { id: base.id },
-        data: {
-          provisionState: ProvisionState.error,
-          lastModifiedBy: userId,
-        },
-      });
+      let recorded = false;
+      try {
+        await this.prismaService.base.update({
+          where: { id: base.id },
+          data: {
+            provisionState: ProvisionState.error,
+            lastModifiedBy: userId,
+          },
+        });
+        recorded = true;
+      } finally {
+        // The request is over either way, so it must stop renewing. The
+        // attempt is only released when the failure was recorded: otherwise it
+        // is the evidence a later sweep needs to converge the pending row.
+        if (provisionAttemptStartedTime) {
+          if (recorded) {
+            await this.provisionAttemptService?.clear('base', base.id, provisionAttemptStartedTime);
+          } else {
+            this.provisionAttemptService?.abandon('base', base.id, provisionAttemptStartedTime);
+          }
+        }
+      }
       throw error;
     }
 

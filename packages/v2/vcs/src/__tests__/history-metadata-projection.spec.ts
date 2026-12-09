@@ -86,6 +86,30 @@ describe('historical metadata projection', () => {
     expect(JSON.stringify(result)).not.toContain('withheld');
   });
 
+  it('gives a field type named like an Object.prototype member no scalar options', () => {
+    const odd = { ...snapshot.tables[0].fields[1], id: 'odd', type: 'constructor' };
+    const withOdd = {
+      ...snapshot,
+      tables: [{ ...snapshot.tables[0], fields: [...snapshot.tables[0].fields, odd] }],
+    } as IBaseVcsSnapshot;
+    const result = projectHistoricalSnapshot(
+      withOdd,
+      new Map([
+        [
+          'tasks',
+          {
+            fields: new Set(['title', 'odd']),
+            views: new Set(['grid']),
+            records: new Map([['row', new Set(['title'])]]),
+          },
+        ],
+      ])
+    );
+    const field = result.tables[0].fields.find((f) => f.id === 'odd');
+    expect(field?.type).toBe('constructor');
+    expect(field?.options).toBeUndefined();
+  });
+
   it('retains the rating range but omits masked cells and view predicates', () => {
     const result = projectHistoricalSnapshot(
       snapshot,

@@ -101,8 +101,7 @@ const parseTimestamp = (value: unknown): bigint | undefined => {
     const fraction = /T\d{2}:\d{2}:\d{2}\.(\d+)/.exec(value);
     const microseconds = fraction ? BigInt(fraction[1].padEnd(6, '0').slice(0, 6)) : 0n;
     return (
-      BigInt(parsed) * MICROSECONDS_PER_MILLISECOND +
-      (microseconds % MICROSECONDS_PER_MILLISECOND)
+      BigInt(parsed) * MICROSECONDS_PER_MILLISECOND + (microseconds % MICROSECONDS_PER_MILLISECOND)
     );
   }
   return undefined;

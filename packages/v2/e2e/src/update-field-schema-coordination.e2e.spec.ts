@@ -78,11 +78,7 @@ const createTableWithFormula = async (baseUrl: string, baseId: string) => {
   return { tableId: body.data.table.id, nameFieldId, formulaFieldId };
 };
 
-const createRecord = async (
-  baseUrl: string,
-  tableId: string,
-  fields: Record<string, unknown>
-) => {
+const createRecord = async (baseUrl: string, tableId: string, fields: Record<string, unknown>) => {
   const response = await fetch(`${baseUrl}/tables/createRecord`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -196,8 +192,7 @@ describe('T8882 field update schema coordination', () => {
   }, 120_000);
 
   it('coordinates a field update when metadata and data live in separate databases', async () => {
-    const dataDatabaseName =
-      `byodb_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    const dataDatabaseName = `byodb_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
     let metaUrl: string | undefined;
     let runtime: IV2NodeTestContainer | undefined;
     let httpServer: Server | undefined;

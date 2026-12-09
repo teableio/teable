@@ -4092,33 +4092,21 @@ const parseTypeConversion = (
       return ok(undefined);
     }
 
-    const rawOptions = createFieldInput.options;
-    if (!rawOptions || typeof rawOptions !== 'object' || Array.isArray(rawOptions)) {
-      return ok(undefined);
-    }
+    const lookup = LookupOptions.create(createFieldInput.options);
+    if (lookup.isErr()) return err(lookup.error);
+    const link = hostTable.getField((field) => field.id().equals(lookup.value.linkFieldId()));
+    if (link.isErr() || !(link.value instanceof LinkField)) return ok(undefined);
 
-    const linkFieldIdRaw = (rawOptions as Record<string, unknown>).linkFieldId;
-    if (typeof linkFieldIdRaw !== 'string') {
-      return ok(undefined);
-    }
-
-    const linkFieldIdResult = FieldId.create(linkFieldIdRaw);
-    if (linkFieldIdResult.isErr()) {
-      return ok(undefined);
-    }
-
-    const linkFieldResult = hostTable.getField((field) =>
-      field.id().equals(linkFieldIdResult.value)
+    const foreignId = lookup.value.foreignTableId();
+    const foreignTable = hostTable.id().equals(foreignId)
+      ? hostTable
+      : options?.foreignTables?.find((table) => table.id().equals(foreignId));
+    const target = foreignTable?.getField((field) =>
+      field.id().equals(lookup.value.lookupFieldId())
     );
-    if (linkFieldResult.isErr()) {
-      return ok(undefined);
-    }
-
-    if (!(linkFieldResult.value instanceof LinkField)) {
-      return ok(undefined);
-    }
-
-    return ok(linkFieldResult.value.isMultipleValue());
+    return ok(
+      LookupField.deriveMultiplicity(link.value, target?.isOk() ? target.value : undefined)
+    );
   };
 
   const derivedLookupMultiplicityResult = deriveLookupMultiplicityForTypeConversion();

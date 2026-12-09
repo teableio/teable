@@ -8,9 +8,7 @@ export const DEFAULT_SCHEMA_OPERATION_WORKER_LANE = 'production';
 
 export const normalizeSchemaOperationWorkerLane = (value?: string): string => {
   const normalized = value?.trim();
-  return normalized && normalized.length > 0
-    ? normalized
-    : DEFAULT_SCHEMA_OPERATION_WORKER_LANE;
+  return normalized && normalized.length > 0 ? normalized : DEFAULT_SCHEMA_OPERATION_WORKER_LANE;
 };
 
 export type SchemaOperationStatus = 'pending' | 'running' | 'ready' | 'error' | 'dead';

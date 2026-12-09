@@ -297,7 +297,10 @@ export class ImportTabularTableService {
                 operationId: receiptId,
                 occurredAt: new Date().toISOString(),
               }),
-              attributes: { ...context.operationAttribution?.attributes, 'import.receiptId': receiptId },
+              attributes: {
+                ...context.operationAttribution?.attributes,
+                'import.receiptId': receiptId,
+              },
             },
           },
           async (dataTransactionContext, events) => {

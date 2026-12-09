@@ -93,9 +93,7 @@ describe('Base export sentry reporting (e2e)', () => {
     expect(sentryEvents).toEqual([
       expect.objectContaining({
         exception: expect.objectContaining({
-          values: [
-            expect.objectContaining({ type: exportError.name, value: exportError.message }),
-          ],
+          values: [expect.objectContaining({ type: exportError.name, value: exportError.message })],
         }),
         tags: expect.objectContaining({
           feature: 'base-export-v2',

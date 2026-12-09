@@ -1,6 +1,9 @@
 import { z } from 'zod';
 
-import { TimeFormatting } from '../../domain/table/fields/types/DateTimeFormatting';
+import {
+  MAX_DATE_FORMATTING_LENGTH,
+  TimeFormatting,
+} from '../../domain/table/fields/types/DateTimeFormatting';
 import { fieldColorSchema } from '../../domain/table/fields/types/FieldColor';
 import { longTextShowAsValues } from '../../domain/table/fields/types/LongTextShowAs';
 import { NumberFormattingType } from '../../domain/table/fields/types/NumberFormatting';
@@ -59,7 +62,7 @@ export const numberShowAsSchema = z.union([singleNumberShowAsSchema, multiNumber
 
 // Date formatting
 export const dateFormattingSchema = z.object({
-  date: z.string(),
+  date: z.string().max(MAX_DATE_FORMATTING_LENGTH),
   time: z.enum([TimeFormatting.Hour24, TimeFormatting.Hour12, TimeFormatting.None]),
   timeZone: timeZoneValueSchema,
 });

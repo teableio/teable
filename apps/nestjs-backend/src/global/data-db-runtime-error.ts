@@ -1,3 +1,8 @@
+import {
+  PG_MISSING_DATABASE_PATTERN,
+  PG_MISSING_RELATION_PATTERN,
+} from '../utils/postgres-missing-object-patterns';
+
 export type IDataDbRuntimeErrorCode =
   | 'data_db.tenant_missing'
   | 'data_db.database_missing'
@@ -22,8 +27,9 @@ export type IDataDbRuntimeErrorClassification = {
 
 // Supavisor (Supabase pooler) login failure when the project itself has been
 // deleted, e.g. "(ENOTFOUND) tenant/user postgres.abc not found" or
-// "Tenant or user not found"
-const tenantMissingMessagePattern = /tenant\/user .+ not found|tenant or user not found/i;
+// "Tenant or user not found". `\S+`, not `.+`: a BYODB server controls the
+// message, and `.+` rescans the rest of it from every repeated "tenant/user ".
+const tenantMissingMessagePattern = /tenant\/user \S+ not found|tenant or user not found/i;
 
 const getErrorCode = (error: unknown): string | undefined => {
   if (!error || typeof error !== 'object') {
@@ -173,7 +179,7 @@ export const classifyDataDbRuntimeError = (
       break;
   }
 
-  if (/database ".+" does not exist/i.test(message)) {
+  if (PG_MISSING_DATABASE_PATTERN.test(message)) {
     return buildClassification(
       error,
       'data_db.database_missing',
@@ -189,7 +195,7 @@ export const classifyDataDbRuntimeError = (
       { retryable: false, userActionable: true }
     );
   }
-  if (/relation ".+" does not exist/i.test(message)) {
+  if (PG_MISSING_RELATION_PATTERN.test(message)) {
     return buildClassification(
       error,
       'data_db.relation_missing',

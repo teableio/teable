@@ -6,7 +6,7 @@ import { ClsService } from 'nestjs-cls';
 import { CustomHttpException } from '../../custom.exception';
 import type { IClsStore } from '../../types/cls';
 import { isNotHiddenField } from '../../utils/is-not-hidden-field';
-import { hashSharePassword } from '../../utils/share-password-hash';
+import { hashSharePassword, sharePasswordHashMatches } from '../../utils/share-password-hash';
 import { AuditScope } from '../audit/audit-scope';
 import { TeableJwtService } from '../auth/jwt/teable-jwt.service';
 import { PermissionService } from '../auth/permission.service';
@@ -46,7 +46,7 @@ export interface ILinkViewCaller {
 
 export interface IJwtShareInfo {
   shareId: string;
-  // sha256 over shareId + password (see hashSharePassword); never the password.
+  // Keyed hash of shareId + password (utils/share-password-hash.ts), never the password.
   pwHash: string;
 }
 
@@ -132,11 +132,17 @@ export class ShareAuthService {
   /** Cookie counterpart of authShareView: compares the hash the cookie carries. */
   async authShareViewByHash(shareId: string, pwHash: string) {
     const share = await this.getSharePassword(shareId);
-    return share !== null && hashSharePassword(shareId, share.password) === pwHash ? shareId : null;
+    return share !== null &&
+      sharePasswordHashMatches(this.jwtService, shareId, share.password, pwHash)
+      ? shareId
+      : null;
   }
 
   async authToken(shareId: string, password: string) {
-    const payload: IJwtShareInfo = { shareId, pwHash: hashSharePassword(shareId, password) };
+    const payload: IJwtShareInfo = {
+      shareId,
+      pwHash: hashSharePassword(this.jwtService, shareId, password),
+    };
     return await this.jwtService.signAsync(payload);
   }
 

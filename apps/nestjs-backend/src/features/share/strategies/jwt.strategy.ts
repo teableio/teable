@@ -6,7 +6,7 @@ import { ExtractJwt, Strategy } from 'passport-jwt';
 import { TeableJwtService } from '../../auth/jwt/teable-jwt.service';
 import { SHARE_JWT_STRATEGY } from '../guard/constant';
 import { ShareAuthService } from '../share-auth.service';
-import type { IJwtShareInfo } from '../share.service';
+import type { IJwtShareInfo } from '../share-auth.service';
 
 @Injectable()
 export class JwtStrategy extends PassportStrategy(Strategy, SHARE_JWT_STRATEGY) {

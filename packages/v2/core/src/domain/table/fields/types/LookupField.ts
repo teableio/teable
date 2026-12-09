@@ -41,7 +41,11 @@ import type {
   ForeignTableRelatedField,
   ForeignTableValidationContext,
 } from '../ForeignTableRelatedField';
-import { inferLookupDisplayOptionsPatch } from '../lookupFormulaOptions';
+import {
+  capStoredLookupDisplayOptionsPatch,
+  checkLookupDisplayOptionsPatch,
+  inferLookupDisplayOptionsPatch,
+} from '../lookupFormulaOptions';
 import type { FieldUpdateContext, OnTeableFieldUpdated } from '../OnTeableFieldUpdated';
 import { FieldOptionsDtoVisitor } from '../visitors/FieldOptionsDtoVisitor';
 import { FieldValueTypeVisitor, type FieldValueType } from '../visitors/FieldValueTypeVisitor';
@@ -117,18 +121,19 @@ export class LookupField
   }): Result<LookupField, DomainError> {
     // Nested lookups are supported - inner field can be another LookupField
     // This enables lookups across 3+ tables (e.g., Table A -> Table B -> Table C)
-    return ok(
-      new LookupField(
-        params.id,
-        params.name,
-        params.innerField,
-        params.lookupOptions,
-        params.dbFieldName,
-        params.dependencies ?? [params.lookupOptions.linkFieldId()],
-        params.isMultipleCellValue,
-        params.innerOptionsPatch,
-        params.legacyMultiplicityDerivation
-      )
+    return checkLookupDisplayOptionsPatch(params.innerOptionsPatch).map(
+      () =>
+        new LookupField(
+          params.id,
+          params.name,
+          params.innerField,
+          params.lookupOptions,
+          params.dbFieldName,
+          params.dependencies ?? [params.lookupOptions.linkFieldId()],
+          params.isMultipleCellValue,
+          params.innerOptionsPatch,
+          params.legacyMultiplicityDerivation
+        )
     );
   }
 
@@ -146,18 +151,19 @@ export class LookupField
     innerOptionsPatch?: Readonly<Record<string, unknown>>;
     legacyMultiplicityDerivation?: boolean;
   }): Result<LookupField, DomainError> {
-    return ok(
-      new LookupField(
-        params.id,
-        params.name,
-        undefined, // Inner field will be resolved during validation
-        params.lookupOptions,
-        params.dbFieldName,
-        params.dependencies,
-        params.isMultipleCellValue,
-        params.innerOptionsPatch,
-        params.legacyMultiplicityDerivation
-      )
+    return checkLookupDisplayOptionsPatch(params.innerOptionsPatch).map(
+      () =>
+        new LookupField(
+          params.id,
+          params.name,
+          undefined, // Inner field will be resolved during validation
+          params.lookupOptions,
+          params.dbFieldName,
+          params.dependencies,
+          params.isMultipleCellValue,
+          params.innerOptionsPatch,
+          params.legacyMultiplicityDerivation
+        )
     );
   }
 
@@ -175,7 +181,10 @@ export class LookupField
     innerOptionsPatch?: Readonly<Record<string, unknown>>;
     legacyMultiplicityDerivation?: boolean;
   }): Result<LookupField, DomainError> {
-    return LookupField.create(params);
+    return LookupField.create({
+      ...params,
+      innerOptionsPatch: capStoredLookupDisplayOptionsPatch(params.innerOptionsPatch),
+    });
   }
 
   /**
@@ -434,14 +443,13 @@ export class LookupField
       return;
     }
 
-    const relationship = linkField.relationship().toString();
-    const linkIsMultiple = relationship === 'manyMany' || relationship === 'oneMany';
-    const lookupFieldValueType = lookupField.accept(new FieldValueTypeVisitor());
-    const lookupTargetIsMultiple = lookupFieldValueType.isOk()
-      ? lookupFieldValueType.value.isMultipleCellValue.toBoolean()
-      : false;
+    this.isMultipleCellValueOverride = LookupField.deriveMultiplicity(linkField, lookupField);
+  }
 
-    this.isMultipleCellValueOverride = linkIsMultiple || lookupTargetIsMultiple;
+  static deriveMultiplicity(linkField: LinkField, target: Field | undefined): boolean {
+    if (linkField.isMultipleValue()) return true;
+    const valueType = target?.accept(new FieldValueTypeVisitor());
+    return valueType?.isOk() === true && valueType.value.isMultipleCellValue.isMultiple();
   }
 
   private resolveDuplicateInnerField(foreignTables?: ReadonlyArray<Table>): Field | undefined {
@@ -533,8 +541,12 @@ export class LookupField
   ): Result<ISpecification<Table, ITableSpecVisitor> | undefined, DomainError> {
     const specs: ISpecification<Table, ITableSpecVisitor>[] = [];
     const plan = buildFieldFilterSyncPlan(updatedField, updateSpecs);
-    const hasTypeConversion = updateSpecs.some(
-      (spec) => spec instanceof TableUpdateFieldTypeSpec && spec.isTypeConversion()
+    const dependencyConversion = updateSpecs.find(
+      (spec): spec is TableUpdateFieldTypeSpec =>
+        spec instanceof TableUpdateFieldTypeSpec &&
+        (spec.oldField().id().equals(updatedField.id()) ||
+          spec.newField().id().equals(updatedField.id())) &&
+        spec.isTypeConversion()
     );
     const isLookupTargetUpdated = updatedField.id().equals(this.lookupFieldId());
     const hasLookupTargetSelectOptionChanges = hasFieldSelectOptionChanges(
@@ -542,7 +554,7 @@ export class LookupField
       updateSpecs
     );
 
-    if (isLookupTargetUpdated && (hasTypeConversion || hasLookupTargetSelectOptionChanges)) {
+    if (isLookupTargetUpdated && (dependencyConversion || hasLookupTargetSelectOptionChanges)) {
       let nextInnerField: Field = updatedField;
       const foreignTable = context.foreignTables.find((candidate) =>
         candidate.id().equals(this.foreignTableId())
@@ -567,14 +579,14 @@ export class LookupField
         dbFieldName: dbFieldNameResult.isOk() ? dbFieldNameResult.value : undefined,
         isMultipleCellValue: isMultipleResult.value.isMultiple(),
         dependencies: this.dependencies(),
-        innerOptionsPatch: hasTypeConversion ? undefined : this.innerOptionsPatchValue,
+        innerOptionsPatch: dependencyConversion ? undefined : this.innerOptionsPatchValue,
         legacyMultiplicityDerivation: this.legacyMultiplicityDerivationEnabled,
       });
       if (nextLookupFieldResult.isErr()) {
         return err(nextLookupFieldResult.error);
       }
       specs.push(TableUpdateFieldTypeSpec.create(this, nextLookupFieldResult.value));
-      if (hasTypeConversion) {
+      if (dependencyConversion) {
         return ok(composeAndSpecsOrUndefined(specs));
       }
     }
@@ -593,7 +605,17 @@ export class LookupField
         const currentMultipleResult = this.isMultipleCellValue();
         if (currentMultipleResult.isErr()) return err(currentMultipleResult.error);
 
-        const newIsMultiple = updatedField.isMultipleValue();
+        // A persisted lookup's inner field describes its presentation. A computed target can
+        // have different multiplicity, especially when the target is itself a lookup.
+        const targetTable = context.table.id().equals(this.foreignTableId())
+          ? context.table
+          : context.foreignTables.find((table) => table.id().equals(this.foreignTableId()));
+        const target =
+          targetTable && ForeignTable.from(targetTable).fieldById(this.lookupFieldId());
+        const newIsMultiple = LookupField.deriveMultiplicity(
+          updatedField,
+          target?.isOk() ? target.value : this.innerFieldValue
+        );
         const currentIsMultiple = currentMultipleResult.value.isMultiple();
 
         if (newIsMultiple !== currentIsMultiple) {
@@ -633,28 +655,20 @@ export class LookupField
       updatedField.id().equals(this.linkFieldId()) ||
       Boolean(condition?.referencesField(updatedField.id()));
 
-    if (referencesUpdatedField) {
-      if (hasTypeConversion) {
-        if (updatedField.id().equals(this.linkFieldId())) {
-          const convertedLinkField = updateSpecs.find(
-            (spec): spec is TableUpdateFieldTypeSpec =>
-              spec instanceof TableUpdateFieldTypeSpec &&
-              (spec.oldField().id().equals(this.linkFieldId()) ||
-                spec.newField().id().equals(this.linkFieldId()))
-          );
-          const convertedNextField = convertedLinkField?.newField();
-          const shouldSetError =
-            !(convertedNextField instanceof LinkField) ||
-            !convertedNextField.foreignTableId().equals(this.foreignTableId());
-          if (shouldSetError && !this.hasError().isError()) {
-            specs.push(TableUpdateFieldHasErrorSpec.setError(this.id(), this.hasError()));
-          }
-          if (!shouldSetError && this.hasError().isError()) {
-            specs.push(TableUpdateFieldHasErrorSpec.clearError(this.id(), this.hasError()));
-          }
-        } else if (!this.hasError().isError()) {
+    if (referencesUpdatedField && dependencyConversion) {
+      if (updatedField.id().equals(this.linkFieldId())) {
+        const convertedNextField = dependencyConversion.newField();
+        const shouldSetError =
+          !(convertedNextField instanceof LinkField) ||
+          !convertedNextField.foreignTableId().equals(this.foreignTableId());
+        if (shouldSetError && !this.hasError().isError()) {
           specs.push(TableUpdateFieldHasErrorSpec.setError(this.id(), this.hasError()));
         }
+        if (!shouldSetError && this.hasError().isError()) {
+          specs.push(TableUpdateFieldHasErrorSpec.clearError(this.id(), this.hasError()));
+        }
+      } else if (!this.hasError().isError()) {
+        specs.push(TableUpdateFieldHasErrorSpec.setError(this.id(), this.hasError()));
       }
     }
 

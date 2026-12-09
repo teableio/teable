@@ -4,6 +4,12 @@ import type {
   IDataDbRuntimeErrorClassification,
   IDataDbRuntimeErrorCode,
 } from '../../global/data-db-runtime-error';
+import {
+  PG_MISSING_COLUMN_PATTERN,
+  PG_MISSING_DATABASE_PATTERN,
+  PG_MISSING_RELATION_PATTERN,
+  PG_MISSING_SCHEMA_PATTERN,
+} from '../../utils/postgres-missing-object-patterns';
 
 /**
  * Bounded database error taxonomy. This list is a contract with the external collector:
@@ -132,9 +138,10 @@ const CLASS_BY_MESSAGE: ReadonlyArray<readonly [RegExp, DatabaseErrorClass]> = [
   [/deadlock detected/i, 'deadlock'],
   [/current transaction is aborted/i, 'transaction_aborted'],
   [/too many clients|sorry, too many clients already/i, 'pool_exhausted'],
-  [/database ".+" does not exist/i, 'database_missing'],
-  [/relation ".+" does not exist|column ".+" does not exist/i, 'object_missing'],
-  [/schema ".+" does not exist/i, 'schema_missing'],
+  [PG_MISSING_DATABASE_PATTERN, 'database_missing'],
+  [PG_MISSING_RELATION_PATTERN, 'object_missing'],
+  [PG_MISSING_COLUMN_PATTERN, 'object_missing'],
+  [PG_MISSING_SCHEMA_PATTERN, 'schema_missing'],
   [/permission denied/i, 'permission_denied'],
   [/duplicate key value violates unique constraint/i, 'unique_violation'],
   [/violates foreign key constraint/i, 'foreign_key_violation'],
