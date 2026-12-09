@@ -20,6 +20,10 @@ export * from './record/query-builder';
 export * from './record/visitors';
 export { PostgresDataQueryExecutor } from './record/data-query/PostgresDataQueryExecutor';
 export { PostgresDataQueryExplainer } from './record/data-query/PostgresDataQueryExplainer';
+export type {
+  PublishedDataQueryCatalogRead,
+  PublishedDataQueryPlan,
+} from './record/data-query/publishedDataQueryPlan';
 
 // DI exports (main API)
 export * from './config/runtimeConfig';

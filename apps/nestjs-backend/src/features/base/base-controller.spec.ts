@@ -26,7 +26,6 @@ describe('BaseController', () => {
       {} as never,
       {} as never,
       {} as never,
-      {} as never,
       cls as never,
       {} as never
     );
@@ -61,7 +60,6 @@ describe('BaseController', () => {
       {} as never,
       {} as never,
       {} as never,
-      {} as never,
       cls as never,
       {} as never
     );
@@ -88,7 +86,6 @@ describe('BaseController', () => {
       };
       const controller = new BaseController(
         baseService as never,
-        {} as never,
         {} as never,
         {} as never,
         {} as never,
@@ -130,6 +127,86 @@ describe('BaseController', () => {
         search: undefined,
       });
       expect(ids(page)).toEqual(['bse5', 'bse4']);
+    });
+  });
+
+  describe('importBase and importBaseStream', () => {
+    it('marks importBase and importBaseStream as always-v2 features', () => {
+      for (const method of ['importBase', 'importBaseStream'] as const) {
+        const descriptor = Object.getOwnPropertyDescriptor(BaseController.prototype, method);
+        expect(Reflect.getMetadata(USE_V2_FEATURE_KEY, descriptor?.value)).toBe('importBase');
+        expect(Reflect.getMetadata(ALWAYS_USE_V2_KEY, descriptor?.value)).toBe(true);
+      }
+    });
+
+    it('routes importBase unconditionally to BaseImportV2Service even when useV2 is false', async () => {
+      const importResult = { base: { id: 'bseImported' } };
+      const baseImportV2Service = { importBaseV2: vi.fn().mockResolvedValue(importResult) };
+      const cls = { get: vi.fn().mockReturnValue(false) };
+      const controller = new BaseController(
+        {} as never,
+        {} as never,
+        baseImportV2Service as never,
+        {} as never,
+        {} as never,
+        {} as never,
+        cls as never,
+        {} as never
+      );
+      const importBaseRo = { spaceId: 'spc1', notify: { path: 'import.tea' } } as never;
+
+      await expect(controller.importBase(importBaseRo)).resolves.toEqual(importResult);
+      expect(baseImportV2Service.importBaseV2).toHaveBeenCalledWith(importBaseRo);
+    });
+
+    it('routes importBaseStream unconditionally to BaseImportV2Service even when useV2 is false', async () => {
+      const importResult = { base: { id: 'bseStreamImported' } };
+      const baseImportV2Service = {
+        importBaseV2: vi.fn().mockImplementation(async (_ro, onProgress) => {
+          onProgress?.('importing_v2');
+          return importResult;
+        }),
+      };
+      const cls = { get: vi.fn().mockReturnValue(false) };
+      const controller = new BaseController(
+        {} as never,
+        {} as never,
+        baseImportV2Service as never,
+        {} as never,
+        {} as never,
+        {} as never,
+        cls as never,
+        {} as never
+      );
+      const res = {
+        setHeader: vi.fn(),
+        flushHeaders: vi.fn(),
+        write: vi.fn(),
+        end: vi.fn(),
+        on: vi.fn(),
+        writableEnded: false,
+        destroyed: false,
+      };
+      const importBaseRo = { spaceId: 'spc1', notify: { path: 'import.tea' } } as never;
+
+      await controller.importBaseStream(importBaseRo, res as never);
+
+      expect(baseImportV2Service.importBaseV2).toHaveBeenCalledWith(
+        importBaseRo,
+        expect.any(Function)
+      );
+      const payloads = res.write.mock.calls.map(([chunk]) =>
+        JSON.parse(
+          String(chunk)
+            .replace(/^data:\s*/, '')
+            .trim()
+        )
+      );
+      expect(payloads).toEqual([
+        { type: 'progress', phase: 'importing_v2' },
+        { type: 'done', data: importResult },
+      ]);
+      expect(res.end).toHaveBeenCalledTimes(1);
     });
   });
 });

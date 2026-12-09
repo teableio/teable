@@ -340,18 +340,29 @@ export class SpaceDataDbMigrationGuardService {
     if (!query?.search) {
       return;
     }
+    // Most searches run with no migrations active. One fresh job snapshot covers
+    // both direct and inventory-linked spaces without resolving each table first.
+    const jobs = await this.migrationJobClient.spaceDataDbMigrationJob
+      .findMany({
+        where: { state: { in: [...activeSpaceDataDbMigrationStates] } },
+        select: { id: true, state: true, spaceId: true, inventory: true },
+      })
+      .catch((error: unknown) => {
+        if (this.isMissingMigrationJobTableError(error)) return [];
+        throw error;
+      });
+    if (!jobs.length) return;
     const table = await this.prismaClient.tableMeta.findUnique({
       where: { id: tableId },
-      select: { baseId: true, base: { select: { spaceId: true } } },
+      select: { base: { select: { spaceId: true } } },
     });
     if (!table) {
       return;
     }
-    const activeJob = await this.findActiveMigrationForSpace(
-      table.base.spaceId,
-      [...activeSpaceDataDbMigrationStates],
-      { switchOnCompletionOnly: false }
-    );
+    const spaceId = table.base.spaceId;
+    const activeJob =
+      jobs.find((job) => job.spaceId === spaceId) ??
+      jobs.find((job) => this.inventoryContainsSpace(job.inventory, spaceId));
     if (!activeJob) {
       return;
     }

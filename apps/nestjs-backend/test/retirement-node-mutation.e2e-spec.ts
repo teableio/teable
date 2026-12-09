@@ -3,10 +3,8 @@ import { FieldType, IdPrefix } from '@teable/core';
 import { PrismaService } from '@teable/db-main-prisma';
 import { getBaseNodeTree, updateBaseNode, UPDATE_BASE_NODE, urlBuilder } from '@teable/openapi';
 import type { Connection, Doc } from 'sharedb/lib/client';
-import { TableOpenApiService } from '../src/features/table/open-api/table-open-api.service';
 import { ShareDbService } from '../src/share-db/share-db.service';
 import { createNewUserAxios } from './utils/axios-instance/new-user';
-import { failOnRetiredEntry } from './utils/fail-on-retired-entry';
 import { createTable, getTable, initApp, permanentDeleteTable } from './utils/init-app';
 import { subscribeDocs, waitFor } from './utils/wait';
 
@@ -34,7 +32,6 @@ describe.runIf(process.env.FORCE_V2_ALL === 'true')(
         records: [],
       });
       let connection: Connection | undefined;
-      const restores: Array<() => void> = [];
       try {
         const node = (await getBaseNodeTree(baseId)).data.nodes.find(
           ({ resourceId }) => resourceId === table.id
@@ -61,8 +58,6 @@ describe.runIf(process.env.FORCE_V2_ALL === 'true')(
         const initialVersion = doc.version!;
         const pushedOps: unknown[] = [];
         doc.on('op', (op: unknown) => pushedOps.push(op));
-        restores.push(failOnRetiredEntry(TableOpenApiService.prototype, 'updateName'));
-        restores.push(failOnRetiredEntry(TableOpenApiService.prototype, 'updateIcon'));
 
         const renamed = await updateBaseNode(baseId, node.id, {
           name: 'retirement node after',
@@ -107,7 +102,6 @@ describe.runIf(process.env.FORCE_V2_ALL === 'true')(
         expect(pushedOps).toHaveLength(committedPushCount);
         expect(errors).toEqual([]);
       } finally {
-        restores.reverse().forEach((restore) => restore());
         connection?.close();
         await permanentDeleteTable(baseId, table.id);
       }

@@ -259,7 +259,7 @@ export class PerformanceCacheService<T extends IPerformanceCacheStore = IPerform
   /**
    * Delete cache value
    */
-  async del<TKey extends keyof T>(key: TKey): Promise<void> {
+  async del<TKey extends keyof T>(key: TKey, options?: { throwOnError: boolean }): Promise<void> {
     if (!this.isAvailable()) {
       return;
     }
@@ -270,6 +270,7 @@ export class PerformanceCacheService<T extends IPerformanceCacheStore = IPerform
     } catch (error) {
       this.logger.error('Error deleting cache value:', error);
       this.stats.errors++;
+      if (options?.throwOnError) throw error;
     }
   }
 

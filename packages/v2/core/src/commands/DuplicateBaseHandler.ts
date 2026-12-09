@@ -282,10 +282,14 @@ export class DuplicateBaseHandler implements ICommandHandler<
           }
         }
 
+        // The copied rows are writable before this completion runs. Lock the new
+        // tables first so a writer cannot commit between the backfill's read and
+        // its write and leave a value computed from the pre-commit row (T8883).
         const backfillResult = await this.computedFieldBackfillService.executeSyncTables(context, {
           tables: Array.from(tablesBySourceId.values()),
           skipDistinctFilter: true,
           includeOneManyTwoWay: true,
+          serializeWithWriters: true,
         });
         if (backfillResult.isErr()) {
           yield this.errorEvent(backfillResult.error, commitState.tableIdMap);

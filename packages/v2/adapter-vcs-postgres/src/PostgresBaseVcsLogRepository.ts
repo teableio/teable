@@ -497,7 +497,7 @@ export class PostgresBaseVcsLogRepository implements IBaseVcsLogRepository {
   async isEnabled(
     ctx: IExecutionContext,
     baseId: BaseId,
-    options?: { readonly includePendingEnable: true }
+    options?: { readonly includePendingEnable: true; readonly lockEnrollment?: true }
   ): Promise<Result<boolean, DomainError>> {
     const baseKey = baseId.toString();
     const cachedExpiresAt = this.enabledTrueCache.get(baseKey);
@@ -516,16 +516,48 @@ export class PostgresBaseVcsLogRepository implements IBaseVcsLogRepository {
       if (!(await this.hasHeadTable(db, Boolean(activeTrx)))) {
         return ok(false);
       }
+      let previousLockTimeout: string | undefined;
+      if (options?.lockEnrollment) {
+        if (!activeTrx) {
+          return err(
+            vcsDomainError.invariant({
+              code: 'vcs.transaction_required',
+              message: 'Fieldless trash admission requires a data transaction.',
+            })
+          );
+        }
+        // enable() starts by upserting this same row. Establish it if absent so a
+        // concurrent first enrollment also serializes with the deletion until commit.
+        const setting = await sql<{
+          timeout: string;
+        }>`SELECT current_setting('lock_timeout') AS timeout`.execute(activeTrx);
+        previousLockTimeout = setting.rows[0].timeout;
+        await sql`SET LOCAL lock_timeout = '250ms'`.execute(activeTrx);
+        await sql`INSERT INTO ${this.headTable} (base_id) VALUES (${baseKey})
+          ON CONFLICT (base_id) DO NOTHING`.execute(activeTrx);
+      }
       const rowRes = await sql<{ enabled: boolean; enrolling: boolean }>`
         SELECT enabled, enabled_barrier_xid > '0'::xid8 AS enrolling
         FROM ${this.headTable} WHERE base_id = ${baseKey} LIMIT 1
+        ${options?.lockEnrollment ? sql`FOR UPDATE NOWAIT` : sql``}
       `.execute(db);
+      if (previousLockTimeout !== undefined) {
+        await sql`SELECT set_config('lock_timeout', ${previousLockTimeout}, true)`.execute(db);
+      }
       const enabled = Boolean(rowRes.rows[0]?.enabled);
       if (enabled) {
         this.markEnabledAfterCommit(ctx, baseKey);
       }
       return ok(enabled || Boolean(options?.includePendingEnable && rowRes.rows[0]?.enrolling));
     } catch (error) {
+      if (options?.lockEnrollment && pgErrorCode(error) === '55P03') {
+        return err(
+          vcsDomainError.conflict({
+            code: 'vcs.fieldless_table_history_busy',
+            message: 'Version history is changing. Retry moving this table to trash.',
+          })
+        );
+      }
       return err(
         vcsDomainError.infrastructure({
           code: 'vcs.enabled_check_failed',

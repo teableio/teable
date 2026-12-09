@@ -1640,13 +1640,26 @@
           "title": "Billing notification",
           "credit": {
             "warning80": {
-              "title": "Space {{spaceName}} AI credits 80% used",
-              "message": "Space {{spaceName}} has used 80% of AI credits. Consider upgrading or purchasing more credits."
+              "title": "Space {{spaceName}} has used 80% of its credits this cycle",
+              "message": "Space {{spaceName}} has used 80% of its credits for this billing cycle. Features that use credits pause when they run out; upgrade your plan to keep going."
             },
             "warning90": {
               "title": "Space {{spaceName}} AI credits 90% used",
               "message": "Space {{spaceName}} has used 90% of AI credits. Upgrade soon to avoid interruption."
             },
+            "warning50": {
+              "title": "Space {{spaceName}} has used 50% of its credits this cycle",
+              "message": "Space {{spaceName}} has used 50% of its credits for this billing cycle. See which features use them on the billing page."
+            },
+            "exhausted": {
+              "title": "Space {{spaceName}} has used all of its credits this cycle",
+              "message": "Space {{spaceName}} has used all of its credits for this billing cycle, so features that use credits are paused. Upgrade your plan to resume them."
+            },
+            "freeExhausted": {
+              "title": "Space {{spaceName}} is out of credits",
+              "message": "Space {{spaceName}} has used all of its credits, so features that use credits are paused. Upgrade your plan to get credits every month, or share your template to earn more."
+            },
+            "upgradeButton": "Upgrade plan",
             "anomaly": {
               "dailySpike": {
                 "title": "Space {{spaceName}} unusual AI credit spike detected",

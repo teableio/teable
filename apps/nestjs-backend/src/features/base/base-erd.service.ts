@@ -4,6 +4,8 @@ import { PrismaService, type Field, type TableMeta } from '@teable/db-main-prism
 import type { IBaseErdTableNode, IBaseErdEdge } from '@teable/openapi';
 import { groupBy, keyBy } from 'lodash';
 import { baseDisplayName } from '../../utils/base-name';
+import { CrossBaseLinkAccessService } from '../record/cross-base-link-access.service';
+import { limitUnreadableTables } from './base-erd-visibility';
 
 const parseJson = (raw: string | null) =>
   raw ? (JSON.parse(raw) as { lookupFieldId?: string }) : null;
@@ -17,7 +19,10 @@ const lookupFieldIdOf = (field: Pick<Field, 'type' | 'options' | 'lookupOptions'
 
 @Injectable()
 export class BaseErdService {
-  constructor(private readonly prismaService: PrismaService) {}
+  constructor(
+    private readonly prismaService: PrismaService,
+    private readonly crossBaseLinkAccess: CrossBaseLinkAccessService
+  ) {}
 
   async generateBaseErd(baseId: string) {
     const tableRaws = await this.prismaService.tableMeta.findMany({
@@ -56,10 +61,14 @@ export class BaseErdService {
       references,
     });
 
+    // A table of another base lists all its fields only to a caller who may read it.
+    const crossTableIds = crossTableNodes.map((node) => node.id);
+    const readable = await this.crossBaseLinkAccess.readableTableIdsFromBase(baseId, crossTableIds);
+    const unreadable = new Set(crossTableIds.filter((id) => !readable.has(id)));
+
     return {
       baseId,
-      nodes: [...tableNodes, ...crossTableNodes],
-      edges,
+      ...limitUnreadableTables(tableNodes, crossTableNodes, edges, unreadable),
     };
   }
 

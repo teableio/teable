@@ -27,6 +27,10 @@ export type TableDeletePreviewResource = {
 };
 
 export interface ITableDeletePreviewAuthorization {
+  readableDeletionFieldIds?(
+    context: IExecutionContext,
+    ownerId: string
+  ): Promise<ReadonlySet<string>>;
   canReadResource(
     context: IExecutionContext,
     resource: TableDeletePreviewResource
@@ -157,7 +161,11 @@ export class TableDeletePreviewPlanner implements IPreviewPlanner<DeleteTableCom
 
   constructor(
     private readonly preparationService: ITableDeletionPreparationService,
-    private readonly authorization?: ITableDeletePreviewAuthorization
+    private readonly authorization?: ITableDeletePreviewAuthorization,
+    private readonly fieldlessHistoryBlocker?: (
+      context: IExecutionContext,
+      command: DeleteTableCommand
+    ) => Promise<Result<DomainError | undefined, DomainError>>
   ) {}
 
   async preview(
@@ -172,6 +180,12 @@ export class TableDeletePreviewPlanner implements IPreviewPlanner<DeleteTableCom
     }
 
     const value = preparation.value;
+    if (value.fieldless && command.mode === 'soft' && this.fieldlessHistoryBlocker) {
+      const history = await this.fieldlessHistoryBlocker(context, command);
+      if (history.isErr()) return err(history.error);
+      if (history.value)
+        return ok(blockerPlan(history.value, this.authorization ? 'checked' : 'not-applicable'));
+    }
     const limit = options.detail === 'full' ? options.maxItems : Math.min(10, options.maxItems);
 
     const targetEffect = await this.describeTargetEffect(context, value);
@@ -180,12 +194,15 @@ export class TableDeletePreviewPlanner implements IPreviewPlanner<DeleteTableCom
     const reactionEffects = await this.describeReactionEffects(context, value, limit);
     if (reactionEffects.isErr()) return err(reactionEffects.error);
 
+    const blockers = value.blockers.map(({ code, message }) => ({ code, message }));
+    if (value.fieldless && blockers.length && context.visibleDeletionReferenceNames) {
+      const names = await context.visibleDeletionReferenceNames(value.references);
+      if (names.length) blockers[0].message += ` (${names.slice(0, limit).join(', ')})`;
+    }
+
     return ok({
       effects: [targetEffect.value, ...reactionEffects.value.effects],
-      blockers: value.blockers.map((blocker) => ({
-        code: blocker.code,
-        message: blocker.message,
-      })),
+      blockers,
       warnings: [
         ...collectWarnings(value, reactionEffects.value.authorizedReactionsTruncated),
         ...this.scopeWarnings(),

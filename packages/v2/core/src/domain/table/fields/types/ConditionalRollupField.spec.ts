@@ -674,3 +674,182 @@ describe('ConditionalRollupField filter validation', () => {
     );
   });
 });
+
+describe('ConditionalRollupField.hasResolvableReferences', () => {
+  const buildTable = (seed: string, fields: ReadonlyArray<{ id: FieldId; name: string }>) => {
+    const builder = Table.builder()
+      .withId(createTableId(seed))
+      .withBaseId(createBaseId(seed))
+      .withName(TableName.create(`Table ${seed}`)._unsafeUnwrap());
+    fields.forEach((field, index) => {
+      const fieldBuilder = builder
+        .field()
+        .singleLineText()
+        .withId(field.id)
+        .withName(FieldName.create(field.name)._unsafeUnwrap());
+      if (index === 0) {
+        fieldBuilder.primary().done();
+      } else {
+        fieldBuilder.done();
+      }
+    });
+    builder.view().defaultGrid().done();
+    return builder.build()._unsafeUnwrap();
+  };
+
+  const buildRollup = (params: {
+    foreignTableId: TableId;
+    lookupFieldId: FieldId;
+    filterFieldId: FieldId;
+    filterValue?: unknown;
+    isSymbol?: boolean;
+    sortFieldId?: FieldId;
+    orderSensitive?: boolean;
+  }) =>
+    ConditionalRollupField.createPending({
+      id: createFieldId('q'),
+      name: FieldName.create('Conditional Rollup')._unsafeUnwrap(),
+      config: ConditionalRollupConfig.create({
+        foreignTableId: params.foreignTableId.toString(),
+        lookupFieldId: params.lookupFieldId.toString(),
+        condition: {
+          filter: {
+            conjunction: 'and',
+            filterSet: [
+              {
+                fieldId: params.filterFieldId.toString(),
+                operator: 'is',
+                value: params.filterValue ?? 'included',
+                ...(params.isSymbol ? { isSymbol: true } : {}),
+              },
+            ],
+          },
+          ...(params.sortFieldId
+            ? { sort: { fieldId: params.sortFieldId.toString(), order: 'asc' as const } }
+            : {}),
+        },
+      })._unsafeUnwrap(),
+      // A non-order-sensitive function drops the configured sort in
+      // normalizeConfig, which would make the sort-resolution cases vacuous.
+      expression: params.orderSensitive
+        ? RollupExpression.create('array_join({values})')._unsafeUnwrap()
+        : RollupExpression.default(),
+      resultType: params.orderSensitive
+        ? {
+            cellValueType: CellValueType.string(),
+            isMultipleCellValue: CellValueMultiplicity.single(),
+          }
+        : {
+            cellValueType: CellValueType.number(),
+            isMultipleCellValue: CellValueMultiplicity.single(),
+          },
+    })._unsafeUnwrap();
+
+  const hostLabelFieldId = createFieldId('a');
+  const hostExtraFieldId = createFieldId('f');
+  const host = buildTable('r', [
+    { id: hostLabelFieldId, name: 'Host Label' },
+    { id: hostExtraFieldId, name: 'Host Extra' },
+  ]);
+  const tagFieldId = createFieldId('b');
+  const amountFieldId = createFieldId('c');
+  const rankFieldId = createFieldId('g');
+  const foreign = buildTable('s', [
+    { id: tagFieldId, name: 'Tag' },
+    { id: amountFieldId, name: 'Amount' },
+    { id: rankFieldId, name: 'Rank' },
+  ]);
+
+  it('accepts a rollup whose target, predicate and sort references all exist', () => {
+    const rollup = buildRollup({
+      foreignTableId: foreign.id(),
+      lookupFieldId: amountFieldId,
+      filterFieldId: tagFieldId,
+      sortFieldId: rankFieldId,
+      orderSensitive: true,
+    });
+
+    expect(rollup.hasResolvableReferences(host, foreign)).toBe(true);
+  });
+
+  it('accepts a host field used as a predicate value', () => {
+    const rollup = buildRollup({
+      foreignTableId: foreign.id(),
+      lookupFieldId: amountFieldId,
+      filterFieldId: tagFieldId,
+      filterValue: hostLabelFieldId.toString(),
+      isSymbol: true,
+    });
+
+    expect(rollup.hasResolvableReferences(host, foreign)).toBe(true);
+  });
+
+  it('rejects a predicate whose left-hand field only exists on the host table', () => {
+    const rollup = buildRollup({
+      foreignTableId: foreign.id(),
+      lookupFieldId: amountFieldId,
+      filterFieldId: hostExtraFieldId,
+      filterValue: 'x',
+    });
+
+    expect(rollup.hasResolvableReferences(host, foreign)).toBe(false);
+  });
+
+  it('rejects a rollup whose predicate field is gone', () => {
+    const rollup = buildRollup({
+      foreignTableId: foreign.id(),
+      lookupFieldId: amountFieldId,
+      filterFieldId: createFieldId('d'),
+    });
+
+    expect(rollup.hasResolvableReferences(host, foreign)).toBe(false);
+  });
+
+  it('rejects a rollup whose target field is gone', () => {
+    const rollup = buildRollup({
+      foreignTableId: foreign.id(),
+      lookupFieldId: createFieldId('e'),
+      filterFieldId: tagFieldId,
+    });
+
+    expect(rollup.hasResolvableReferences(host, foreign)).toBe(false);
+  });
+
+  it('rejects a rollup whose sort field is gone', () => {
+    const rollup = buildRollup({
+      foreignTableId: foreign.id(),
+      lookupFieldId: amountFieldId,
+      filterFieldId: tagFieldId,
+      sortFieldId: createFieldId('h'),
+      orderSensitive: true,
+    });
+
+    expect(rollup.hasResolvableReferences(host, foreign)).toBe(false);
+  });
+
+  it('reports an unsupported expression for the current source type', () => {
+    const rollup = ConditionalRollupField.createPending({
+      id: createFieldId('i'),
+      name: FieldName.create('Conditional Rollup')._unsafeUnwrap(),
+      config: ConditionalRollupConfig.create({
+        foreignTableId: foreign.id().toString(),
+        lookupFieldId: tagFieldId.toString(),
+        condition: {
+          filter: {
+            conjunction: 'and',
+            filterSet: [{ fieldId: tagFieldId.toString(), operator: 'is', value: 'included' }],
+          },
+        },
+      })._unsafeUnwrap(),
+      expression: RollupExpression.create('sum({values})')._unsafeUnwrap(),
+      resultType: {
+        cellValueType: CellValueType.number(),
+        isMultipleCellValue: CellValueMultiplicity.single(),
+      },
+    })._unsafeUnwrap();
+
+    // The references resolve; only the expression/source-type pair is invalid.
+    expect(rollup.hasResolvableReferences(host, foreign)).toBe(true);
+    expect(rollup.hasSupportedSourceType(foreign)).toBe(false);
+  });
+});

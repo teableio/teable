@@ -1,6 +1,6 @@
 import type { IExecutionContext } from '@teable/v2-core';
 
-import { TableQueryObservationWindow } from './domain';
+import { TableQueryObservationWindow, type TableQueryObservationWindowSnapshot } from './domain';
 import {
   CLUSTER_OBSERVATION_WRITER_ID,
   DEFAULT_OBSERVATION_MIN_REQUEST_COUNT,
@@ -11,6 +11,7 @@ import type { TableQueryObservationBatchSink, TableQueryObservationPublisher } f
 export type BufferedTableQueryObservationPublisherOptions = {
   readonly writerId?: string;
   readonly flushIntervalMs?: number;
+  /** Each observation stream has this independent pending-key limit. */
   readonly maxPendingKeys?: number;
   readonly batchSize?: number;
   readonly minRequestCount?: number;
@@ -20,6 +21,11 @@ export type BufferedTableQueryObservationPublisherOptions = {
 type PendingObservation = {
   readonly context: IExecutionContext;
   readonly observation: TableQueryObservationWindow;
+};
+
+type PendingObservationBatch = {
+  readonly context: IExecutionContext;
+  readonly observations: ReadonlyArray<TableQueryObservationWindow>;
 };
 
 const defaultFlushIntervalMs = 10_000;
@@ -33,7 +39,9 @@ export class BufferedTableQueryObservationPublisher implements TableQueryObserva
   private readonly batchSize: number;
   private readonly minRequestCount: number;
   private readonly now: () => Date;
-  private readonly pending = new Map<string, PendingObservation>();
+  private readonly managedPending = new Map<string, PendingObservation>();
+  private readonly publishedPending = new Map<string, PendingObservation>();
+  private nextPending = this.managedPending;
 
   private flushTimer: NodeJS.Timeout | undefined;
   private inFlight: Promise<void> | undefined;
@@ -64,15 +72,18 @@ export class BufferedTableQueryObservationPublisher implements TableQueryObserva
     if (this.stopped) return;
 
     const key = observationKey(observation);
-    const current = this.pending.get(key);
+    const pending = observation.shape().snapshot().publishedQuery
+      ? this.publishedPending
+      : this.managedPending;
+    const current = pending.get(key);
     if (current) {
-      this.pending.set(key, {
+      pending.set(key, {
         context,
         observation: mergeObservations(current.observation, observation),
       });
     } else {
-      if (this.pending.size >= this.maxPendingKeys) this.evictColdestPending();
-      this.pending.set(key, { context, observation });
+      if (pending.size >= this.maxPendingKeys) evictColdestPending(pending);
+      pending.set(key, { context, observation });
     }
 
     if (!this.inFlight) this.scheduleFlush();
@@ -83,7 +94,7 @@ export class BufferedTableQueryObservationPublisher implements TableQueryObserva
     this.clearTimer();
     if (this.inFlight) {
       return this.inFlight.then(() => {
-        if (this.stopped || this.pending.size === 0) return;
+        if (this.stopped || !this.hasPending()) return;
         return this.flush();
       });
     }
@@ -91,7 +102,7 @@ export class BufferedTableQueryObservationPublisher implements TableQueryObserva
     const drain = Promise.resolve().then(() => this.drainPending());
     const settled = drain.finally(() => {
       if (this.inFlight === settled) this.inFlight = undefined;
-      if (!this.stopped && this.pending.size > 0) this.scheduleFlush();
+      if (!this.stopped && this.hasPending()) this.scheduleFlush();
     });
     this.inFlight = settled;
     return settled;
@@ -101,24 +112,16 @@ export class BufferedTableQueryObservationPublisher implements TableQueryObserva
     if (this.stopped) return;
     this.stopped = true;
     this.clearTimer();
-    this.pending.clear();
+    this.managedPending.clear();
+    this.publishedPending.clear();
   }
 
-  private evictColdestPending(): void {
-    let coldestKey: string | undefined;
-    let coldestRequestCount = Number.POSITIVE_INFINITY;
-    for (const [key, pending] of this.pending) {
-      const requestCount = pending.observation.snapshot().requestCount;
-      if (requestCount < coldestRequestCount) {
-        coldestKey = key;
-        coldestRequestCount = requestCount;
-      }
-    }
-    if (coldestKey) this.pending.delete(coldestKey);
+  private hasPending(): boolean {
+    return this.managedPending.size > 0 || this.publishedPending.size > 0;
   }
 
   private scheduleFlush(): void {
-    if (this.stopped || this.flushTimer || this.pending.size === 0) return;
+    if (this.stopped || this.flushTimer || !this.hasPending()) return;
     this.flushTimer = setTimeout(() => {
       this.flushTimer = undefined;
       void this.flush();
@@ -133,8 +136,8 @@ export class BufferedTableQueryObservationPublisher implements TableQueryObserva
   }
 
   private async drainPending(): Promise<void> {
-    while (!this.stopped && this.pending.size > 0) {
-      const batch = this.takeBatch();
+    while (!this.stopped && this.hasPending()) {
+      const batch = this.takeNextBatch();
       if (!batch) return;
 
       try {
@@ -149,29 +152,47 @@ export class BufferedTableQueryObservationPublisher implements TableQueryObserva
     }
   }
 
-  private takeBatch():
-    | {
-        readonly context: IExecutionContext;
-        readonly observations: ReadonlyArray<TableQueryObservationWindow>;
-      }
-    | undefined {
+  private takeNextBatch(): PendingObservationBatch | undefined {
+    const preferred = this.nextPending;
+    const alternate =
+      preferred === this.managedPending ? this.publishedPending : this.managedPending;
+    const batch = this.takeBatch(preferred);
+    if (!batch) return this.takeBatch(alternate);
+    this.nextPending = alternate;
+    return batch;
+  }
+
+  private takeBatch(pending: Map<string, PendingObservation>): PendingObservationBatch | undefined {
     const observations: TableQueryObservationWindow[] = [];
     let context: IExecutionContext | undefined;
     const now = this.now();
 
-    for (const [key, pending] of this.pending) {
-      const decision = decideObservationPersist(pending.observation, now, this.minRequestCount);
+    for (const [key, entry] of pending) {
+      const decision = decideObservationPersist(entry.observation, now, this.minRequestCount);
       if (decision === 'keep') continue;
-      this.pending.delete(key);
+      pending.delete(key);
       if (decision === 'drop') continue;
-      context ??= pending.context;
-      observations.push(pending.observation);
+      context ??= entry.context;
+      observations.push(entry.observation);
       if (observations.length >= this.batchSize) break;
     }
 
     return context && observations.length > 0 ? { context, observations } : undefined;
   }
 }
+
+const evictColdestPending = (pending: Map<string, PendingObservation>): void => {
+  let coldestKey: string | undefined;
+  let coldestRequestCount = Number.POSITIVE_INFINITY;
+  for (const [key, entry] of pending) {
+    const requestCount = entry.observation.requestCount();
+    if (requestCount < coldestRequestCount) {
+      coldestKey = key;
+      coldestRequestCount = requestCount;
+    }
+  }
+  if (coldestKey) pending.delete(coldestKey);
+};
 
 const observationKey = (observation: TableQueryObservationWindow): string => {
   const snapshot = observation.snapshot();
@@ -181,6 +202,33 @@ const observationKey = (observation: TableQueryObservationWindow): string => {
     snapshot.shapeHash,
     snapshot.windowStart.toISOString(),
   ].join(':');
+};
+
+const mergePublishedEvidence = (
+  currentSnapshot: TableQueryObservationWindowSnapshot,
+  nextSnapshot: TableQueryObservationWindowSnapshot
+) => {
+  if (!currentSnapshot.shape.publishedQuery) return undefined;
+
+  const latestPlan =
+    (nextSnapshot.publishedQueryPlanObservedAtMs ?? -1) >=
+    (currentSnapshot.publishedQueryPlanObservedAtMs ?? -1)
+      ? nextSnapshot
+      : currentSnapshot;
+  let coverageSamples = currentSnapshot.publishedQueryCoverageSamples;
+  if (nextSnapshot.publishedQueryCoverageSamples) {
+    for (const coverage of ['covered', 'uncovered'] as const) {
+      const sample = nextSnapshot.publishedQueryCoverageSamples[coverage];
+      if (sample && sample.observedAtMs >= (coverageSamples?.[coverage]?.observedAtMs ?? -1)) {
+        coverageSamples = { ...coverageSamples, [coverage]: sample };
+      }
+    }
+  }
+  return {
+    publishedQueryPlan: latestPlan.publishedQueryPlan,
+    publishedQueryPlanObservedAtMs: latestPlan.publishedQueryPlanObservedAtMs,
+    publishedQueryCoverageSamples: coverageSamples,
+  };
 };
 
 const mergeObservations = (
@@ -217,6 +265,7 @@ const mergeObservations = (
     sqlDiagnostics: nextSnapshot.sqlDiagnostics?.length
       ? nextSnapshot.sqlDiagnostics
       : currentSnapshot.sqlDiagnostics,
+    ...mergePublishedEvidence(currentSnapshot, nextSnapshot),
   })._unsafeUnwrap();
 };
 

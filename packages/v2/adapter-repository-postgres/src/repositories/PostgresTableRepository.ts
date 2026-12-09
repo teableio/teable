@@ -188,8 +188,14 @@ export class PostgresTableRepository implements core.ITableRepository {
     @inject(v2PostgresStateTokens.tableMapper)
     private readonly tableMapper: core.ITableMapper,
     @inject(core.v2CoreTokens.formulaAdmissionService, { isOptional: true })
-    private readonly formulaAdmission?: core.IFormulaAdmissionService
-  ) {}
+    private readonly formulaAdmission?: core.IFormulaAdmissionService,
+    @inject(v2PostgresStateTokens.workerLane, { isOptional: true })
+    workerLane: string = core.DEFAULT_SCHEMA_OPERATION_WORKER_LANE
+  ) {
+    this.workerLane = core.normalizeSchemaOperationWorkerLane(workerLane);
+  }
+
+  private readonly workerLane: string;
 
   @core.TraceSpan()
   async insert(
@@ -920,6 +926,14 @@ export class PostgresTableRepository implements core.ITableRepository {
           'views.views',
           outboundReferenceExistsExpr.as('has_outbound_reference'),
         ])
+        .$if(effectiveState === 'deleted' && !!options?.fieldlessRestoreOnly, (query) =>
+          query.select(
+            sql<string>`'__restore_' || md5(table_meta.id || ':' || extract(epoch from table_meta.deleted_time)::text || ':' ||
+            coalesce((select id from trash where resource_type = 'table' and resource_id = table_meta.id), ''))`.as(
+              'restore_column'
+            )
+          )
+        )
         .where((eb) => whereFactory(eb));
 
       const {
@@ -1244,6 +1258,11 @@ export class PostgresTableRepository implements core.ITableRepository {
           outboundReferenceExistsExpr.as('has_outbound_reference'),
         ])
         .where((eb) => whereFactory(eb));
+      if (options?.omitFieldless) {
+        baseQuery = baseQuery.where(sql<boolean>`exists (
+          select 1 from field f where f.table_id = table_meta.id and f.deleted_time is null
+        )`);
+      }
 
       const sort = options?.sort;
       if (sort && !sort.isEmpty()) {
@@ -1662,9 +1681,113 @@ export class PostgresTableRepository implements core.ITableRepository {
   }
 
   @core.TraceSpan()
+  async findFieldlessTrashTarget(
+    context: core.IExecutionContext,
+    baseId: core.BaseId,
+    tableId: core.TableId,
+    options?: { state: 'trashed'; lock?: 'forUpdate' }
+  ) {
+    // Only reached after a failed normal hydration. Healthy tables do not pay for these reads.
+    try {
+      const db = resolvePostgresDbOrTx(this.db, context, 'meta');
+      const id = tableId.toString();
+      const trashed = options?.state === 'trashed';
+      const row = await db
+        .selectFrom('table_meta')
+        .select([
+          'name',
+          'description',
+          'icon',
+          'db_table_name',
+          'actor_storage_version',
+          'deleted_time',
+        ])
+        .where('base_id', '=', baseId.toString())
+        .where('id', '=', id)
+        .where('deleted_time', trashed ? 'is not' : 'is', null)
+        .where('provision_state', '=', 'ready')
+        .where((eb) =>
+          eb.not(
+            eb.exists(
+              eb
+                .selectFrom('field')
+                .select('id')
+                .where('table_id', '=', id)
+                .$if(!trashed, (q) => q.where('deleted_time', 'is', null))
+            )
+          )
+        )
+        .$if(options?.lock === 'forUpdate', (q) => q.forUpdate())
+        .executeTakeFirst();
+      if (!row) return ok(undefined);
+      const name = core.TableName.create(row.name);
+      if (name.isErr()) return err(name.error);
+      const views = await db
+        .selectFrom('view')
+        .selectAll()
+        .where('table_id', '=', id)
+        .where('deleted_time', row.deleted_time ? '=' : 'is', row.deleted_time)
+        .orderBy('order')
+        .execute();
+      const snapshots = this.sequenceResults(views.map((view) => this.deserializeViewDto(view)));
+      if (snapshots.isErr()) return err(snapshots.error);
+      const viewIds = this.sequenceResults(views.map((view) => core.ViewId.create(view.id)));
+      if (viewIds.isErr()) return err(viewIds.error);
+      const references = await sql<{ id: string; tableId: string; name: string }>`
+        with referenced_fields as (
+          select r.to_field_id as id from field src join reference r on r.from_field_id = src.id
+            where src.table_id = ${id}
+          union
+          select f.id from field src join field f on f.lookup_linked_field_id = src.id
+            where src.table_id = ${id}
+          union
+          select f.id from field f
+            where f.type = 'link' and (f.is_lookup is null or f.is_lookup = false)
+              and f.options::json ->> 'foreignTableId' = ${id}
+          union
+          select f.id from field f where f.deleted_time is null and (
+            (f.lookup_options is not null and f.lookup_options like ${'%' + id + '%'}
+             and f.lookup_options::json ->> 'foreignTableId' = ${id})
+            or ((f.is_lookup or f.is_conditional_lookup or f.type in ('rollup', 'conditionalRollup', 'conditionalLookup'))
+             and f.options like ${'%' + id + '%'}
+             and f.options::json ->> 'foreignTableId' = ${id})
+          )
+        )
+        select f.id, f.table_id as "tableId", f.name from referenced_fields r
+        join field f on f.id = r.id join table_meta tm on tm.id = f.table_id
+        join base b on b.id = tm.base_id and b.deleted_time is null
+        join space s on s.id = b.space_id and s.deleted_time is null
+        where f.table_id <> ${id} and f.deleted_time is null and tm.deleted_time is null
+        order by f.table_id, f.id
+      `.execute(db);
+      return ok({
+        table: new core.FieldlessTrashTarget(
+          baseId,
+          tableId,
+          name.value,
+          viewIds.value,
+          snapshots.value,
+          row.description ?? undefined,
+          row.icon ?? undefined,
+          row.db_table_name ?? undefined,
+          row.actor_storage_version === 1 ? 1 : 0,
+          row.deleted_time ?? undefined
+        ),
+        references: references.rows,
+      });
+    } catch (error) {
+      return err(
+        domainError.infrastructure({
+          message: `Failed to inspect fieldless table: ${describeError(error)}`,
+        })
+      );
+    }
+  }
+
+  @core.TraceSpan()
   async delete(
     context: core.IExecutionContext,
-    table: core.Table,
+    table: Pick<core.Table, 'id' | 'baseId'>,
     options?: core.TableDeleteOptions
   ): Promise<Result<void, DomainError>> {
     const now = new Date();
@@ -1788,7 +1911,7 @@ export class PostgresTableRepository implements core.ITableRepository {
   async restore(
     context: core.IExecutionContext,
     table: core.Table
-  ): Promise<Result<void, DomainError>> {
+  ): Promise<Result<{ deletedTime: Date }, DomainError>> {
     const now = new Date();
     const actorId = context.actorId.toString();
     const tableId = table.id().toString();
@@ -1797,7 +1920,7 @@ export class PostgresTableRepository implements core.ITableRepository {
       const db = resolvePostgresDbOrTx(this.db, context, 'meta');
       // Match the V1 trash contract: a table and the children deleted with it share one timestamp,
       // which acts as the restore batch marker.
-      const restoreResult = await sql<{ updatedRows: number }>`
+      const restoreResult = await sql<{ updatedRows: number; deletedTime: Date }>`
         WITH deleted_table AS MATERIALIZED (
           SELECT "deleted_time"
           FROM "table_meta"
@@ -1832,13 +1955,13 @@ export class PostgresTableRepository implements core.ITableRepository {
             AND "deleted_time" = (SELECT "deleted_time" FROM deleted_table)
           RETURNING "id"
         )
-        SELECT count(*)::integer AS "updatedRows" FROM restored_table
+        SELECT count(*)::integer AS "updatedRows", (SELECT deleted_time FROM deleted_table) AS "deletedTime" FROM restored_table
       `.execute(db);
 
       const updatedRows = Number(restoreResult.rows[0]?.updatedRows ?? 0);
       if (updatedRows === 0) return err(domainError.notFound({ message: 'Not found' }));
 
-      return ok(undefined);
+      return ok({ deletedTime: restoreResult.rows[0].deletedTime });
     } catch (error) {
       return err(
         domainError.infrastructure({ message: `Failed to restore table: ${describeError(error)}` })
@@ -1849,7 +1972,7 @@ export class PostgresTableRepository implements core.ITableRepository {
   @core.TraceSpan()
   async setProvisionState(
     context: core.IExecutionContext,
-    table: core.Table,
+    table: Pick<core.Table, 'id' | 'baseId'>,
     state: core.TableProvisionState,
     operation?: core.TableProvisionOperationOptions
   ): Promise<Result<void, DomainError>> {
@@ -1859,7 +1982,7 @@ export class PostgresTableRepository implements core.ITableRepository {
   @core.TraceSpan()
   async setProvisionStateMany(
     context: core.IExecutionContext,
-    tables: ReadonlyArray<core.Table>,
+    tables: ReadonlyArray<Pick<core.Table, 'id' | 'baseId'>>,
     state: core.TableProvisionState,
     operation?: core.TableProvisionOperationOptions
   ): Promise<Result<void, DomainError>> {
@@ -1878,6 +2001,21 @@ export class PostgresTableRepository implements core.ITableRepository {
           ? sql`, "actor_storage_version" = CASE
               WHEN "actor_storage_version" = 0 THEN 1 ELSE "actor_storage_version" END`
           : sql``;
+      const receiptId = (operation?.payload as { receiptId?: string } | undefined)?.receiptId;
+      if (operation?.operationType === 'table.import' && state === 'ready' && receiptId) {
+        const { rows } = await sql<{ provision_state: string; status: string }>`
+          SELECT t.provision_state, o.status FROM table_meta t
+          JOIN schema_operation o ON o.table_id = t.id AND o.base_id = t.base_id
+          WHERE t.id = ${tableIds[0]} AND t.deleted_time IS NULL AND o.type = 'table.import'
+            AND o.idempotency_key = ${operation.idempotencyKey ?? null}
+            AND o.payload->>'receiptId' = ${receiptId} FOR UPDATE OF t, o
+        `.execute(db);
+        if (rows[0]?.provision_state === 'ready' && rows[0].status === 'ready')
+          return ok(undefined);
+        if (rows[0]?.provision_state !== 'pending' || rows[0].status !== 'pending') {
+          return err(domainError.conflict({ message: 'Import no longer owns the pending table' }));
+        }
+      }
       await sql`
         UPDATE "table_meta"
         SET
@@ -1903,7 +2041,7 @@ export class PostgresTableRepository implements core.ITableRepository {
   private async recordSchemaOperations(
     db: Kysely<V1TeableDatabase> | Transaction<V1TeableDatabase>,
     context: core.IExecutionContext,
-    tables: ReadonlyArray<core.Table>,
+    tables: ReadonlyArray<Pick<core.Table, 'id' | 'baseId'>>,
     state: core.TableProvisionState,
     operation?: core.TableProvisionOperationOptions
   ): Promise<void> {
@@ -1932,6 +2070,7 @@ export class PostgresTableRepository implements core.ITableRepository {
         INSERT INTO "schema_operation" (
           "id",
           "type",
+          "worker_lane",
           "status",
           "phase",
           "resource_type",
@@ -1953,6 +2092,7 @@ export class PostgresTableRepository implements core.ITableRepository {
         VALUES (
           ${core.generatePrefixedId('sgo', 16)},
           ${operationType},
+          ${this.workerLane},
           ${status},
           ${phase},
           ${'table'},
@@ -1974,6 +2114,7 @@ export class PostgresTableRepository implements core.ITableRepository {
         ON CONFLICT ("idempotency_key")
         DO UPDATE SET
           "type" = EXCLUDED."type",
+          "worker_lane" = EXCLUDED."worker_lane",
           "status" = EXCLUDED."status",
           "phase" = EXCLUDED."phase",
           "resource_type" = EXCLUDED."resource_type",
@@ -1991,6 +2132,8 @@ export class PostgresTableRepository implements core.ITableRepository {
           "last_error" = EXCLUDED."last_error",
           "last_modified_time" = EXCLUDED."last_modified_time",
           "last_modified_by" = EXCLUDED."last_modified_by"
+        WHERE "schema_operation"."worker_lane" = EXCLUDED."worker_lane"
+          OR "schema_operation"."status" IN ('error', 'dead', 'ready')
       `.execute(db);
     }
   }
@@ -2022,6 +2165,7 @@ export class PostgresTableRepository implements core.ITableRepository {
     db_table_name: string | null;
     search_index?: unknown;
     actor_storage_version?: number | null;
+    restore_column?: string;
     fields: unknown;
     views: unknown;
     has_outbound_reference?: boolean | null;
@@ -2083,6 +2227,21 @@ export class PostgresTableRepository implements core.ITableRepository {
     const viewsResult = this.sequenceResults(viewRows.map((v) => this.deserializeViewDto(v)));
     if (viewsResult.isErr()) return err(viewsResult.error);
 
+    if (row.restore_column && fieldRows.length) {
+      return err(
+        domainError.conflict({
+          message: 'The trash entry changed. Refresh the recycle bin and retry.',
+        })
+      );
+    }
+    // The field, physical column and search index retain the same identity on a retry after a split commit.
+    const repairId = row.restore_column
+      ? 'fld' +
+        BigInt('0x' + row.restore_column.slice('__restore_'.length))
+          .toString(36)
+          .padStart(16, '0')
+          .slice(-16)
+      : undefined;
     const dto: core.ITablePersistenceDTO = {
       id: row.id,
       baseId: row.base_id,
@@ -2092,8 +2251,10 @@ export class PostgresTableRepository implements core.ITableRepository {
       dbTableName: row.db_table_name ?? undefined,
       searchIndex: decodeTableSearchIndex(row.search_index),
       actorStorageVersion: row.actor_storage_version ?? 0,
-      primaryFieldId,
-      fields: fieldRows.map((f) => PostgresTableRepository.deserializeFieldDto(f)),
+      primaryFieldId: repairId ?? primaryFieldId,
+      fields: repairId
+        ? [{ id: repairId, name: 'Name', type: 'singleLineText', dbFieldName: row.restore_column }]
+        : fieldRows.map((f) => PostgresTableRepository.deserializeFieldDto(f)),
       views: [...viewsResult.value],
     };
 

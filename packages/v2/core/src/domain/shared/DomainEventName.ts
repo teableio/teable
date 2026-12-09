@@ -22,6 +22,10 @@ export class DomainEventName extends ValueObject {
     return new DomainEventName('TableCreated');
   }
 
+  static tableImportCompleted(): DomainEventName {
+    return new DomainEventName('TableImportCompleted');
+  }
+
   static tableDeleted(): DomainEventName {
     return new DomainEventName('TableDeleted');
   }

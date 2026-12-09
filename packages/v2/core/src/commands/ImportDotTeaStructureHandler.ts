@@ -289,13 +289,18 @@ export class ImportDotTeaStructureHandler implements ICommandHandler<
       };
 
       // Both ends are built separately during import. Give each reciprocal pair one
-      // destination junction before the field builders infer per-field storage.
+      // destination junction (manyMany) or one hosting FK column (oneOne) before the
+      // field builders infer per-field storage.
       const manyMany = new Map<string, { tableId: string; options: Record<string, unknown> }>();
+      const oneOne = new Map<string, { tableId: string; options: Record<string, unknown> }>();
       for (const table of remapped.tables) {
         for (const field of table.fields) {
           const options = field.options;
-          if (table.id && field.id && field.type === 'link' && options?.relationship === 'manyMany' && !options.isOneWay) {
+          if (!table.id || !field.id || field.type !== 'link' || options?.isOneWay) continue;
+          if (options?.relationship === 'manyMany') {
             manyMany.set(field.id, { tableId: table.id, options });
+          } else if (options?.relationship === 'oneOne') {
+            oneOne.set(field.id, { tableId: table.id, options });
           }
         }
       }
@@ -303,10 +308,55 @@ export class ImportDotTeaStructureHandler implements ICommandHandler<
         const otherId = options.symmetricFieldId;
         if (typeof otherId !== 'string' || id >= otherId) continue;
         const other = manyMany.get(otherId);
-        if (other?.options.symmetricFieldId !== id || other.tableId !== options.foreignTableId || other.options.foreignTableId !== tableId) continue;
+        if (
+          other?.options.symmetricFieldId !== id ||
+          other.tableId !== options.foreignTableId ||
+          other.options.foreignTableId !== tableId
+        )
+          continue;
         const junction = `${command.baseId.toString()}.junction_${id}_${otherId}`;
-        Object.assign(options, { fkHostTableName: junction, selfKeyName: `__fk_${otherId}`, foreignKeyName: `__fk_${id}` });
-        Object.assign(other.options, { fkHostTableName: junction, selfKeyName: `__fk_${id}`, foreignKeyName: `__fk_${otherId}` });
+        Object.assign(options, {
+          fkHostTableName: junction,
+          selfKeyName: `__fk_${otherId}`,
+          foreignKeyName: `__fk_${id}`,
+        });
+        Object.assign(other.options, {
+          fkHostTableName: junction,
+          selfKeyName: `__fk_${id}`,
+          foreignKeyName: `__fk_${otherId}`,
+        });
+      }
+      for (const [id, entry] of oneOne) {
+        const otherId = entry.options.symmetricFieldId;
+        if (typeof otherId !== 'string' || id >= otherId) continue;
+        const other = oneOne.get(otherId);
+        if (
+          !other ||
+          other.options.symmetricFieldId !== id ||
+          other.tableId !== entry.options.foreignTableId ||
+          other.options.foreignTableId !== entry.tableId
+        ) {
+          continue;
+        }
+        const entryIsHost =
+          (entry.options.selfKeyName === '__id' && entry.options.foreignKeyName !== '__id') ||
+          (other.options.foreignKeyName === '__id' && other.options.selfKeyName !== '__id');
+        const otherIsHost =
+          (other.options.selfKeyName === '__id' && other.options.foreignKeyName !== '__id') ||
+          (entry.options.foreignKeyName === '__id' && entry.options.selfKeyName !== '__id');
+        const [hostId, host, inverse] =
+          otherIsHost && !entryIsHost ? [otherId, other, entry] : [id, entry, other];
+        const fkHostTableName = `${command.baseId.toString()}.${host.tableId}`;
+        Object.assign(host.options, {
+          fkHostTableName,
+          selfKeyName: '__id',
+          foreignKeyName: `__fk_${hostId}`,
+        });
+        Object.assign(inverse.options, {
+          fkHostTableName,
+          selfKeyName: `__fk_${hostId}`,
+          foreignKeyName: '__id',
+        });
       }
 
       // Build tables directly using TableInputParser (no CreateTableCommand dependency)

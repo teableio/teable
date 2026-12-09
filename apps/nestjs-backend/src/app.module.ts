@@ -9,7 +9,7 @@ import Redis from 'ioredis';
 import type { ICacheConfig } from './configs/cache.config';
 import { ConfigModule } from './configs/config.module';
 import { AccessTokenModule } from './features/access-token/access-token.module';
-import { AggregationOpenApiModule } from './features/aggregation/open-api/aggregation-open-api.module';
+import { AggregationOpenApiControllerV2Module } from './features/aggregation/open-api/aggregation-open-api-controller-v2.module';
 import { AiModule } from './features/ai/ai.module';
 import { AirtableImportModule } from './features/airtable-import/airtable-import.module';
 import { AttachmentsModule } from './features/attachments/attachments.module';
@@ -25,7 +25,7 @@ import { CollaboratorModule } from './features/collaborator/collaborator.module'
 import { CommentOpenApiModule } from './features/comment/comment-open-api.module';
 import { DashboardModule } from './features/dashboard/dashboard.module';
 import { ExportOpenApiModule } from './features/export/open-api/export-open-api.module';
-import { FieldOpenApiModule } from './features/field/open-api/field-open-api.module';
+import { FieldOpenApiControllerV2Module } from './features/field/open-api/field-open-api-controller-v2.module';
 import { GoogleSheetImportModule } from './features/google-sheet-import/google-sheet-import.module';
 import { HealthModule } from './features/health/health.module';
 import { ImportOpenApiModule } from './features/import/open-api/import-open-api.module';
@@ -45,7 +45,7 @@ import { PluginContextMenuModule } from './features/plugin-context-menu/plugin-c
 import { PluginPanelModule } from './features/plugin-panel/plugin-panel.module';
 import { RecordHistoryColdModule } from './features/record-history-cold/record-history-cold.module';
 import { RecordRemovalColdModule } from './features/record-removal-cold/record-removal-cold.module';
-import { SelectionModule } from './features/selection/selection.module';
+import { SelectionControllerV2Module } from './features/selection/selection-controller-v2.module';
 import { AdminOpenApiModule } from './features/setting/open-api/admin-open-api.module';
 import { SettingOpenApiModule } from './features/setting/open-api/setting-open-api.module';
 import { ShareModule } from './features/share/share.module';
@@ -80,7 +80,7 @@ export const appModules = {
     CoalesceConsumerModule,
     HealthModule,
     NextModule,
-    FieldOpenApiModule,
+    FieldOpenApiControllerV2Module,
     TableOpenApiControllerV2Module,
     TemplateOpenApiModule,
     BaseModule,
@@ -88,9 +88,9 @@ export const appModules = {
     IntegrityModule,
     AttachmentsModule,
     WsModule,
-    SelectionModule,
+    SelectionControllerV2Module,
     UndoRedoModule,
-    AggregationOpenApiModule,
+    AggregationOpenApiControllerV2Module,
     UserModule,
     AuthModule,
     SpaceModule,

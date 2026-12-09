@@ -25,6 +25,11 @@ const typesOption = Options.text('types').pipe(
   Options.optional
 );
 
+const workerLanesOption = Options.text('worker-lanes').pipe(
+  Options.withDescription('Comma-separated worker lanes, e.g. production,staging'),
+  Options.optional
+);
+
 const resourceIdsOption = Options.text('resource-ids').pipe(
   Options.withDescription('Comma-separated resource IDs'),
   Options.optional
@@ -50,6 +55,7 @@ const handler = (args: {
   readonly connection: Option.Option<string>;
   readonly statuses: Option.Option<string>;
   readonly types: Option.Option<string>;
+  readonly workerLanes: Option.Option<string>;
   readonly baseIds: Option.Option<string>;
   readonly tableIds: Option.Option<string>;
   readonly resourceIds: Option.Option<string>;
@@ -61,6 +67,7 @@ const handler = (args: {
     const output = yield* Output;
     const statuses = parseStatuses(optionToUndefined(args.statuses));
     const types = parseCsv(optionToUndefined(args.types));
+    const workerLanes = parseCsv(optionToUndefined(args.workerLanes));
     const baseIds = parseCsv(optionToUndefined(args.baseIds));
     const tableIds = parseCsv(optionToUndefined(args.tableIds));
     const resourceIds = parseCsv(optionToUndefined(args.resourceIds));
@@ -69,6 +76,7 @@ const handler = (args: {
       connection: optionToUndefined(args.connection),
       ...(statuses?.length ? { statuses } : {}),
       ...(types.length ? { types } : {}),
+      ...(workerLanes.length ? { workerLanes } : {}),
       ...(baseIds.length ? { baseIds } : {}),
       ...(tableIds.length ? { tableIds } : {}),
       ...(resourceIds.length ? { resourceIds } : {}),
@@ -80,6 +88,7 @@ const handler = (args: {
       .listOperations({
         statuses,
         types,
+        workerLanes,
         baseIds,
         tableIds,
         resourceIds,
@@ -104,6 +113,7 @@ export const schemaOperationList = Command.make(
     connection: connectionOption,
     statuses: statusesOption,
     types: typesOption,
+    workerLanes: workerLanesOption,
     baseIds: baseIdsOption,
     tableIds: tableIdsOption,
     resourceIds: resourceIdsOption,

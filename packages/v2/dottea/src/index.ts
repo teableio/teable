@@ -15,8 +15,8 @@ import { err, ok } from 'neverthrow';
 import type { Result } from 'neverthrow';
 import unzipper from 'unzipper';
 import { z } from 'zod';
-import { normalizeImportedConditions } from './normalizer/normalizeImportedConditions';
 import { normalizeFields } from './normalizer';
+import { normalizeImportedConditions } from './normalizer/normalizeImportedConditions';
 
 const dotTeaFieldSchema = z
   .object({
@@ -81,6 +81,197 @@ const readStructureJson = async (zip: unzipper.CentralDirectory): Promise<string
 
 const allowedViewTypes = new Set(['grid', 'calendar', 'kanban', 'form', 'gallery', 'plugin']);
 
+const relationshipReverse: Record<string, string> = {
+  oneOne: 'oneOne',
+  manyMany: 'manyMany',
+  oneMany: 'manyOne',
+  manyOne: 'oneMany',
+};
+
+const readOptionString = (
+  options: Record<string, unknown> | undefined,
+  key: string
+): string | undefined =>
+  typeof options?.[key] === 'string' ? (options[key] as string) : undefined;
+
+const readTwoWayLinkMeta = (field: DotTeaStructure['tables'][number]['fields'][number]) => {
+  if (!field.id || field.type !== 'link' || field.isLookup) return undefined;
+  const options = field.options;
+  if (options?.isOneWay) return undefined;
+  const symmetricFieldId = readOptionString(options, 'symmetricFieldId');
+  const foreignTableId = readOptionString(options, 'foreignTableId');
+  const relationship = readOptionString(options, 'relationship');
+  const fkHostTableName = readOptionString(options, 'fkHostTableName');
+  const selfKeyName = readOptionString(options, 'selfKeyName');
+  const foreignKeyName = readOptionString(options, 'foreignKeyName');
+  if (
+    !symmetricFieldId ||
+    !foreignTableId ||
+    !relationship ||
+    !fkHostTableName ||
+    !selfKeyName ||
+    !foreignKeyName
+  ) {
+    return undefined;
+  }
+  return {
+    id: field.id,
+    symmetricFieldId,
+    foreignTableId,
+    relationship,
+    fkHostTableName,
+    selfKeyName,
+    foreignKeyName,
+  };
+};
+
+const matchesMissingInversePointer = (
+  sourceTableId: string,
+  source: NonNullable<ReturnType<typeof readTwoWayLinkMeta>>,
+  other: DotTeaStructure['tables'][number]['fields'][number] | undefined
+): other is DotTeaStructure['tables'][number]['fields'][number] & { id: string } => {
+  if (!other?.id || other.id === source.id || other.type !== 'link' || other.isLookup) {
+    return false;
+  }
+  const inverse = other.options;
+  return Boolean(
+    inverse &&
+    !inverse.isOneWay &&
+    !readOptionString(inverse, 'symmetricFieldId') &&
+    readOptionString(inverse, 'foreignTableId') === sourceTableId &&
+    readOptionString(inverse, 'relationship') === relationshipReverse[source.relationship] &&
+    readOptionString(inverse, 'fkHostTableName') === source.fkHostTableName &&
+    readOptionString(inverse, 'foreignKeyName') === source.selfKeyName &&
+    readOptionString(inverse, 'selfKeyName') === source.foreignKeyName
+  );
+};
+
+/**
+ * A legacy archive may omit `symmetricFieldId` on one side of a two-way link.
+ * Repair it only when the reciprocal field unambiguously points back with
+ * matching storage keys; skip competing pairs.
+ */
+const repairMissingSymmetricPointers = (tables: DotTeaStructure['tables']) => {
+  const fieldsByTable = new Map(
+    tables
+      .filter((table) => table.id)
+      .map((table) => [
+        table.id!,
+        new Map(table.fields.filter((field) => field.id).map((field) => [field.id!, field])),
+      ])
+  );
+  const pointers = new Map<string, string | null>();
+  for (const table of tables) {
+    if (!table.id) continue;
+    for (const field of table.fields) {
+      const meta = readTwoWayLinkMeta(field);
+      if (!meta) continue;
+      const other = fieldsByTable.get(meta.foreignTableId)?.get(meta.symmetricFieldId);
+      if (!matchesMissingInversePointer(table.id, meta, other)) continue;
+      pointers.set(other.id, pointers.has(other.id) ? null : meta.id);
+    }
+  }
+  if (!pointers.size) return tables;
+  return tables.map((table) => ({
+    ...table,
+    fields: table.fields.map((field) => {
+      const symmetricFieldId = field.id ? pointers.get(field.id) : undefined;
+      return symmetricFieldId
+        ? { ...field, options: { ...field.options, symmetricFieldId } }
+        : field;
+    }),
+  }));
+};
+
+const indicatesOneOneHost = (
+  selfRaw: Record<string, unknown> | undefined,
+  otherRaw: Record<string, unknown> | undefined
+): boolean =>
+  (readOptionString(selfRaw, 'selfKeyName') === '__id' &&
+    readOptionString(selfRaw, 'foreignKeyName') !== '__id') ||
+  (readOptionString(otherRaw, 'foreignKeyName') === '__id' &&
+    readOptionString(otherRaw, 'selfKeyName') !== '__id');
+
+const collectRawOptionsByFieldId = (rawTables: DotTeaStructure['tables']) => {
+  const rawOptionsByFieldId = new Map<string, Record<string, unknown> | undefined>();
+  for (const rawTable of rawTables) {
+    for (const field of rawTable.fields) {
+      if (field.id) rawOptionsByFieldId.set(field.id, field.options);
+    }
+  }
+  return rawOptionsByFieldId;
+};
+
+const isTwoWayOneOneLink = (field: NormalizedDotTeaField): boolean =>
+  Boolean(
+    field.id &&
+    field.type === 'link' &&
+    field.options?.relationship === 'oneOne' &&
+    !field.options.isOneWay
+  );
+
+const collectTwoWayOneOneFields = (
+  rawTables: DotTeaStructure['tables'],
+  normalizedFieldsByTable: NormalizedDotTeaField[][]
+) => {
+  const oneOneById = new Map<string, { tableId: string; options: Record<string, unknown> }>();
+  for (let tableIndex = 0; tableIndex < rawTables.length; tableIndex++) {
+    const tableId = rawTables[tableIndex]?.id;
+    if (!tableId) continue;
+    for (const field of normalizedFieldsByTable[tableIndex] ?? []) {
+      if (isTwoWayOneOneLink(field)) {
+        oneOneById.set(field.id!, { tableId, options: field.options! });
+      }
+    }
+  }
+  return { rawOptionsByFieldId: collectRawOptionsByFieldId(rawTables), oneOneById };
+};
+
+/**
+ * Preserve which side of a reciprocal two-way `oneOne` link hosts the physical
+ * FK column so ImportDotTeaStructureHandler does not allocate two independent
+ * FK columns (one per side).
+ */
+const preserveReciprocalOneOneHosting = (
+  rawTables: DotTeaStructure['tables'],
+  normalizedFieldsByTable: NormalizedDotTeaField[][],
+  sourceBaseId?: string
+) => {
+  const { rawOptionsByFieldId, oneOneById } = collectTwoWayOneOneFields(
+    rawTables,
+    normalizedFieldsByTable
+  );
+  for (const [id, entry] of oneOneById) {
+    const otherId = readOptionString(entry.options, 'symmetricFieldId');
+    if (!otherId || id >= otherId) continue;
+    const other = oneOneById.get(otherId);
+    if (
+      !other ||
+      readOptionString(other.options, 'symmetricFieldId') !== id ||
+      other.tableId !== readOptionString(entry.options, 'foreignTableId') ||
+      readOptionString(other.options, 'foreignTableId') !== entry.tableId
+    ) {
+      continue;
+    }
+    const selfRaw = rawOptionsByFieldId.get(id);
+    const otherRaw = rawOptionsByFieldId.get(otherId);
+    const otherIsHost =
+      indicatesOneOneHost(otherRaw, selfRaw) && !indicatesOneOneHost(selfRaw, otherRaw);
+    const [hostId, host, inverse] = otherIsHost ? [otherId, other, entry] : [id, entry, other];
+    const fkHostTableName = `${sourceBaseId ?? 'bse_dottea'}.${host.tableId}`;
+    Object.assign(host.options, {
+      fkHostTableName,
+      selfKeyName: '__id',
+      foreignKeyName: `__fk_${hostId}`,
+    });
+    Object.assign(inverse.options, {
+      fkHostTableName,
+      selfKeyName: `__fk_${hostId}`,
+      foreignKeyName: '__id',
+    });
+  }
+};
+
 @injectable()
 export class DotTeaParser implements IDotTeaParser {
   async parseStructure(source: DotTeaSource): Promise<Result<DotTeaStructure, DomainError>> {
@@ -118,11 +309,12 @@ export class DotTeaParser implements IDotTeaParser {
     }
 
     const structure = structureResult.value;
+    const repairedTables = repairMissingSymmetricPointers(structure.tables);
     const availableTableIds = new Set(
-      structure.tables.flatMap((table) => (table.id ? [table.id] : []))
+      repairedTables.flatMap((table) => (table.id ? [table.id] : []))
     );
     const fieldIdsByTableId = new Map(
-      structure.tables.flatMap((table) =>
+      repairedTables.flatMap((table) =>
         table.id
           ? [
               [
@@ -134,11 +326,12 @@ export class DotTeaParser implements IDotTeaParser {
       )
     );
 
-    const normalizedFields: NormalizedDotTeaField[][] = structure.tables.map((table) => [
+    const normalizedFields: NormalizedDotTeaField[][] = repairedTables.map((table) => [
       ...normalizeFields(table.fields, { availableTableIds, fieldIdsByTableId }),
     ]);
-    normalizeImportedConditions(structure.tables, normalizedFields);
-    const normalizedTables = structure.tables.map((table, index) => {
+    normalizeImportedConditions(repairedTables, normalizedFields);
+    preserveReciprocalOneOneHosting(repairedTables, normalizedFields, structure.id);
+    const normalizedTables = repairedTables.map((table, index) => {
       return {
         ...(table.id ? { id: table.id } : {}),
         name: table.name,

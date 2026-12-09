@@ -377,21 +377,25 @@ export class V2TableRestoredProjection implements IEventHandler<TableRestored> {
   ): Promise<Result<void, DomainError>> {
     const container = await this.v2ContainerService.getContainer();
     const db = container.resolve<Kysely<IAttachmentsTableDb>>(v2MetaDbTokens.db);
-    await db
+    let trash = db
       .deleteFrom('trash')
       .where('resource_id', '=', event.tableId.toString())
-      .where('resource_type', '=', ResourceType.Table)
-      .execute();
+      .where('resource_type', '=', ResourceType.Table);
+    if (event.restoredDeletionTime)
+      trash = trash.where('deleted_time', '=', event.restoredDeletionTime);
+    await trash.execute();
 
     const dataContainer = await this.v2ContainerService.getContainerForTable(
       event.tableId.toString()
     );
     const dataDb = dataContainer.resolve<Kysely<ITableTrashDataDb>>(v2DataDbTokens.db);
-    await dataDb
+    let snapshots = dataDb
       .deleteFrom('table_trash')
       .where('table_id', '=', event.tableId.toString())
-      .where('resource_type', '=', ResourceType.Table)
-      .execute();
+      .where('resource_type', '=', ResourceType.Table);
+    if (event.restoredDeletionTime)
+      snapshots = snapshots.where('created_time', '=', event.restoredDeletionTime);
+    await snapshots.execute();
 
     return ok(undefined);
   }

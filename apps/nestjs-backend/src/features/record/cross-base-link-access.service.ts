@@ -157,10 +157,40 @@ export class CrossBaseLinkAccessService {
     });
     const baseIdByTable = new Map(tables.map(({ id, baseId }) => [id, baseId]));
     const hostBaseId = baseIdByTable.get(tableId);
-    const readable = new Set<string>();
     if (!hostBaseId) {
-      return readable;
+      return new Set();
     }
+    return this.readableFromBase(hostBaseId, candidates, baseIdByTable);
+  }
+
+  /**
+   * The same for a read made from a whole base rather than one of its tables (the base's
+   * diagram): the tables of `baseId` itself, and those of another base the caller may read.
+   * Exempt only as admission is: a robot or a base-scoped internal token holds owner on
+   * `baseId` alone, so another base's schema is still its own access to decide.
+   */
+  async readableTableIdsFromBase(baseId: string, tableIds: Iterable<string>): Promise<Set<string>> {
+    const candidates = new Set(tableIds);
+    if (this.isAdmissionExempt() || !candidates.size) {
+      return candidates;
+    }
+    const tables = await this.prismaService.txClient().tableMeta.findMany({
+      where: { id: { in: [...candidates] } },
+      select: { id: true, baseId: true },
+    });
+    return this.readableFromBase(
+      baseId,
+      candidates,
+      new Map(tables.map(({ id, baseId: tableBaseId }) => [id, tableBaseId]))
+    );
+  }
+
+  private async readableFromBase(
+    hostBaseId: string,
+    candidates: Set<string>,
+    baseIdByTable: ReadonlyMap<string, string>
+  ): Promise<Set<string>> {
+    const readable = new Set<string>();
     for (const foreignTableId of candidates) {
       const foreignBaseId = baseIdByTable.get(foreignTableId);
       if (!foreignBaseId) {

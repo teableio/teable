@@ -11,6 +11,7 @@ import {
   labelPrevious,
   useDayPicker,
   type DayPickerProps,
+  type DateRange,
   type DayButton,
 } from 'react-day-picker';
 import { cn } from '../utils';
@@ -603,6 +604,14 @@ function MonthGrid({
   );
 }
 
+// `selected` is a Date, a Date[] or a { from, to } range depending on the picker's mode.
+function getSelectionAnchor(selected: unknown): Date | undefined {
+  if (selected instanceof Date) return selected;
+  if (Array.isArray(selected)) return selected.find((date) => date instanceof Date);
+  const range = selected as DateRange | undefined;
+  return range?.from ?? range?.to;
+}
+
 function YearGrid({
   className,
   displayYears,
@@ -643,7 +652,7 @@ function YearGrid({
             onClick={() => {
               setNavView(NavView.Day);
               goToMonth(
-                new Date(displayYears.from + i, (selected as Date | undefined)?.getMonth() ?? 0)
+                new Date(displayYears.from + i, getSelectionAnchor(selected)?.getMonth() ?? 0)
               );
             }}
             disabled={navView === NavView.Year ? isDisabled : undefined}

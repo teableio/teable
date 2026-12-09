@@ -15,6 +15,8 @@ import {
   type TableQueryObservationReader,
   type TableQueryObservationSink,
   type TableQueryObservationWindow,
+  type TableQueryPublishedWorkload,
+  type TableQueryPublishedWorkloadInput,
   type TableQuerySearchHeatByTable,
 } from '@teable/v2-table-query-ops';
 import type { Kysely } from 'kysely';
@@ -45,6 +47,8 @@ export class TableQueryObservationRuntimeService
   private readonly logger = new Logger(TableQueryObservationRuntimeService.name);
   private retryAfter = 0;
   private disposed = false;
+  private readonly pruningAbort = new AbortController();
+  private pruning: Promise<void> | undefined;
   private schemaEnsureTimer: NodeJS.Timeout | undefined;
   private runtime: OwnedTableQueryObservationRuntime | undefined;
   private runtimePromise: Promise<OwnedTableQueryObservationRuntime | undefined> | undefined;
@@ -100,6 +104,21 @@ export class TableQueryObservationRuntimeService
     return runtime ? runtime.repository.findRecent(context, input) : ok([]);
   }
 
+  async findPublishedQueryWorkload(
+    context: IExecutionContext,
+    input: TableQueryPublishedWorkloadInput
+  ): Promise<Result<ReadonlyArray<TableQueryPublishedWorkload>, DomainError>> {
+    const runtime = await this.get();
+    return runtime ? runtime.repository.findPublishedQueryWorkload(context, input) : ok([]);
+  }
+
+  getObservationRetentionMs(): number {
+    const retentionDays =
+      resolvePositiveInteger(this.configService.get('V2_TABLE_QUERY_OPS_RETENTION_DAYS')) ??
+      DEFAULT_OBSERVATION_RETENTION_DAYS;
+    return retentionDays * 24 * 60 * 60 * 1_000;
+  }
+
   async findSearchHeatByTable(
     context: IExecutionContext,
     input: {
@@ -116,6 +135,7 @@ export class TableQueryObservationRuntimeService
   async dispose(): Promise<void> {
     if (this.disposed) return;
     this.disposed = true;
+    this.pruningAbort.abort();
     clearTimeout(this.schemaEnsureTimer);
     this.schemaEnsureTimer = undefined;
     const runtime = await this.runtimePromise;
@@ -124,6 +144,7 @@ export class TableQueryObservationRuntimeService
     clearTimeout(runtime.pruneStartupTimer);
     clearInterval(runtime.pruneTimer);
     runtime.buffer.stop();
+    await this.pruning;
     await Promise.allSettled([runtime.db.destroy(), runtime.lease.release()]);
   }
 
@@ -181,16 +202,11 @@ export class TableQueryObservationRuntimeService
             this.configService.get('V2_TABLE_QUERY_OPS_MIN_WINDOW_REQUESTS')
           ) ?? 10,
       });
-      const retentionMs =
-        (resolvePositiveInteger(this.configService.get('V2_TABLE_QUERY_OPS_RETENTION_DAYS')) ??
-          DEFAULT_OBSERVATION_RETENTION_DAYS) *
-        24 *
-        60 *
-        60 *
-        1_000;
+      const retentionMs = this.getObservationRetentionMs();
       const pruneExpired = () => {
-        void repository
-          .pruneBefore(new Date(Date.now() - retentionMs))
+        if (this.disposed || this.pruning) return;
+        this.pruning = repository
+          .pruneBefore(new Date(Date.now() - retentionMs), this.pruningAbort.signal)
           .then((result) => {
             if (result.isErr()) {
               this.logger.warn(`Table query observation pruning failed: ${result.error.message}`);
@@ -202,6 +218,9 @@ export class TableQueryObservationRuntimeService
                 error instanceof Error ? error.message : String(error)
               }`
             );
+          })
+          .finally(() => {
+            this.pruning = undefined;
           });
       };
       const pruneStartupTimer = setTimeout(pruneExpired, OBSERVATION_PRUNE_START_DELAY_MS);

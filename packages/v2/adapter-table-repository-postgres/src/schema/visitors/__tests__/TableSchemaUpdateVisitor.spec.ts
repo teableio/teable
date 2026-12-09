@@ -11,6 +11,7 @@ import {
   FieldHasError,
   FieldName,
   FormulaExpression,
+  FormulaField,
   LinkFieldConfig,
   NumberField,
   Table,
@@ -30,6 +31,7 @@ import {
   ViewQueryDefaults,
   createGridView,
   createLongTextField,
+  createSingleLineTextField,
 } from '@teable/v2-core';
 import { describe, expect, it } from 'vitest';
 
@@ -1157,6 +1159,56 @@ describe('TableSchemaUpdateVisitor', () => {
       expect(sqls.some((sql) => sql.includes('update "') && sql.includes('"formula" = NULL'))).toBe(
         false
       );
+    });
+
+    it('rebuilds formula references from expression when rehydrated formula has empty dependencies', () => {
+      const baseId = BaseId.create(schema)._unsafeUnwrap();
+      const aggregateTableId = TableId.create(tableId)._unsafeUnwrap();
+      const sourceFieldId = FieldId.create(`fld${'1'.repeat(16)}`)._unsafeUnwrap();
+      const formulaFieldId = FieldId.create(`fld${'2'.repeat(16)}`)._unsafeUnwrap();
+
+      const sourceField = createSingleLineTextField({
+        id: sourceFieldId,
+        name: FieldName.create('Source')._unsafeUnwrap(),
+      })._unsafeUnwrap();
+      sourceField.setDbFieldName(DbFieldName.rehydrate('source')._unsafeUnwrap())._unsafeUnwrap();
+
+      const formulaField = FormulaField.create({
+        id: formulaFieldId,
+        name: FieldName.create('Rehydrated Formula')._unsafeUnwrap(),
+        expression: FormulaExpression.create(`{${sourceFieldId.toString()}}`)._unsafeUnwrap(),
+        dependencies: [],
+      })._unsafeUnwrap();
+      formulaField.setHasError(FieldHasError.error());
+      formulaField.setDbFieldName(DbFieldName.rehydrate('formula')._unsafeUnwrap())._unsafeUnwrap();
+
+      const table = Table.rehydrate({
+        id: aggregateTableId,
+        baseId,
+        name: TableName.create('Rehydrated Table')._unsafeUnwrap(),
+        fields: [sourceField, formulaField],
+        views: [],
+        primaryFieldId: sourceFieldId,
+      })._unsafeUnwrap();
+
+      const spec = TableUpdateFieldHasErrorSpec.clearError(formulaFieldId, FieldHasError.error());
+      const visitor = new TableSchemaUpdateVisitor({
+        db,
+        schema,
+        tableName,
+        tableId,
+        table,
+      });
+
+      const result = visitor.visitTableUpdateFieldHasError(spec);
+      expect(result.isOk()).toBe(true);
+
+      const compiled = result._unsafeUnwrap().map((statement) => statement.compile(db));
+      expect(compiled.some((entry) => entry.sql.includes('delete from "reference"'))).toBe(true);
+      const insertRef = compiled.find((entry) => entry.sql.includes('insert into "reference"'));
+      expect(insertRef).toBeDefined();
+      expect(insertRef?.parameters).toContain(sourceFieldId.toString());
+      expect(insertRef?.parameters).toContain(formulaFieldId.toString());
     });
   });
 

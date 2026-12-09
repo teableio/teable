@@ -9,4 +9,4 @@ import { AggregationOpenApiController } from './aggregation-open-api.controller'
   imports: [CanaryModule, SpaceDataDbMigrationGuardModule, AggregationOpenApiV2Module],
   exports: [AggregationOpenApiV2Module],
 })
-export class AggregationOpenApiModule {}
+export class AggregationOpenApiControllerV2Module {}

@@ -1,6 +1,9 @@
 import type { IQueryBaseRo } from '@teable/openapi';
 import React from 'react';
 export interface ISearchContext {
+  refreshOwner?: React.RefObject<string | undefined>;
+  highlightRevision?: number;
+  refreshHighlights?: () => void;
   fieldId?: string;
   value?: string;
   searchQuery?: IQueryBaseRo['search'];

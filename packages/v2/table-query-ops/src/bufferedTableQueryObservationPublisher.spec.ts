@@ -3,43 +3,55 @@ import { err, ok, type Result } from 'neverthrow';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { BufferedTableQueryObservationPublisher } from './bufferedTableQueryObservationPublisher';
-import { TableQueryObservationWindow, TableQueryShape } from './domain';
+import {
+  TableQueryObservationWindow,
+  TableQueryShape,
+  type TableQueryPublishedIdentity,
+  type TableQueryPublishedPlan,
+} from './domain';
 
 const context = {} as IExecutionContext;
 const windowStart = new Date('2026-08-27T12:00:00.000Z');
 
 const observation = (input: {
+  readonly baseId?: string;
   readonly tableId: string;
   readonly requestCount?: number;
   readonly slowCount?: number;
+  readonly timeoutCount?: number;
   readonly durationMs?: number;
   readonly dbDurationMs?: number;
+  readonly publishedQuery?: TableQueryPublishedIdentity;
+  readonly publishedQueryPlan?: TableQueryPublishedPlan;
 }): TableQueryObservationWindow => {
   const requestCount = input.requestCount ?? 1;
   const durationMs = input.durationMs ?? 10;
   const shape = TableQueryShape.create({
     queryKind: 'recordList',
+    publishedQuery: input.publishedQuery,
     executionShape: {
       durationMs,
       dbDurationMs: input.dbDurationMs,
-      timedOut: false,
+      timedOut: (input.timeoutCount ?? 0) > 0,
       resultCountBucket: 'small',
     },
   })._unsafeUnwrap();
   return TableQueryObservationWindow.create({
-    baseId: 'bse-buffer',
+    baseId: input.baseId ?? 'bse-buffer',
     tableId: input.tableId,
     windowStart,
     windowSizeSeconds: 300,
     shape,
     requestCount,
     slowCount: input.slowCount ?? 0,
-    timeoutCount: 0,
+    timeoutCount: input.timeoutCount ?? 0,
     dbErrorCount: 0,
     totalDurationMs: durationMs,
     maxDurationMs: durationMs,
     totalDbDurationMs: input.dbDurationMs,
     maxDbDurationMs: input.dbDurationMs,
+    publishedQueryPlan: input.publishedQueryPlan,
+    publishedQueryPlanObservedAtMs: input.publishedQueryPlan ? durationMs : undefined,
   })._unsafeUnwrap();
 };
 
@@ -155,6 +167,33 @@ describe('BufferedTableQueryObservationPublisher', () => {
     ]);
   });
 
+  it('keeps managed timeouts under published pressure and alternates batches', async () => {
+    const recordBatch = vi.fn().mockResolvedValue(ok(undefined));
+    publisher = new BufferedTableQueryObservationPublisher(
+      { recordBatch },
+      { writerId: 'writer-a', maxPendingKeys: 2, batchSize: 1 }
+    );
+    const publishedQuery = { queryId: 'qlb0123456789abcdef', revision: 1 };
+
+    publisher.publish(context, observation({ tableId: 'tbl-timeout', timeoutCount: 1 }));
+    publisher.publish(context, observation({ tableId: 'tbl-published-first', publishedQuery }));
+    publisher.publish(context, observation({ tableId: 'tbl-slow', slowCount: 1 }));
+    publisher.publish(context, observation({ tableId: 'tbl-published-second', publishedQuery }));
+    publisher.publish(context, observation({ tableId: 'tbl-published-third', publishedQuery }));
+    await publisher.flush();
+
+    const observations = recordBatch.mock.calls.flatMap(
+      ([, batch]) => batch.observations as TableQueryObservationWindow[]
+    );
+    expect(observations.map((item) => item.tableId())).toEqual([
+      'tbl-timeout',
+      'tbl-published-second',
+      'tbl-slow',
+      'tbl-published-third',
+    ]);
+    expect(observations[0]?.snapshot().timeoutCount).toBe(1);
+  });
+
   it('extends an in-flight flush to observations published before it settles', async () => {
     let releaseFirst!: (result: Result<void, DomainError>) => void;
     const recordBatch = vi
@@ -264,6 +303,57 @@ describe('BufferedTableQueryObservationPublisher', () => {
     publisher.publish(context, observation({ tableId: 'tbl-quiet', requestCount: 8 }));
     await publisher.flush();
     expect(recordBatch).not.toHaveBeenCalled();
+  });
+
+  it('persists fast published query calls and preserves versions, scopes, and newest plan evidence', async () => {
+    const recordBatch = vi.fn().mockResolvedValue(ok(undefined));
+    const now = () => new Date('2026-08-27T12:05:00.000Z');
+    publisher = new BufferedTableQueryObservationPublisher({ recordBatch }, { now });
+    const tableId = 'tbl-published';
+    const publishedQuery = { queryId: 'qlb0123456789abcdef', revision: 1 };
+    const indexPlan = { scan: 'index', scope: 'unrestricted', indexCoverage: 'covered' } as const;
+    const sequentialPlan = {
+      scan: 'sequential',
+      scope: 'unrestricted',
+      indexCoverage: 'uncovered',
+    } as const;
+
+    publisher.publish(context, observation({ tableId }));
+    publisher.publish(context, observation({ tableId, publishedQuery, durationMs: 1 }));
+    publisher.publish(
+      context,
+      observation({ tableId, publishedQuery, durationMs: 5, publishedQueryPlan: indexPlan })
+    );
+    publisher.publish(
+      context,
+      observation({ tableId, publishedQuery, durationMs: 3, publishedQueryPlan: sequentialPlan })
+    );
+    publisher.publish(
+      context,
+      observation({ tableId, publishedQuery: { ...publishedQuery, revision: 2 }, durationMs: 2 })
+    );
+    publisher.publish(context, observation({ tableId, publishedQuery, baseId: 'bse-other' }));
+    await publisher.flush();
+
+    expect(recordBatch).toHaveBeenCalledOnce();
+    const windows = recordBatch.mock.calls[0]?.[1].observations as TableQueryObservationWindow[];
+    expect(windows.map((window) => window.snapshot())).toMatchObject([
+      {
+        baseId: 'bse-buffer',
+        shape: { publishedQuery },
+        requestCount: 3,
+        totalDurationMs: 9,
+        maxDurationMs: 5,
+        publishedQueryPlan: indexPlan,
+        publishedQueryCoverageSamples: {
+          covered: { plan: indexPlan, observedAtMs: 5 },
+          uncovered: { plan: sequentialPlan, observedAtMs: 3 },
+        },
+      },
+      { baseId: 'bse-buffer', shape: { publishedQuery: { revision: 2 } }, requestCount: 1 },
+      { baseId: 'bse-other', shape: { publishedQuery }, requestCount: 1 },
+    ]);
+    expect(new Set(windows.map((window) => window.shapeHash())).size).toBe(3);
   });
 
   it('writes under the shared cluster writer id by default', async () => {

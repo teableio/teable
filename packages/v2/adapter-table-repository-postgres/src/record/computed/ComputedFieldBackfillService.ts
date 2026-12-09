@@ -2,10 +2,12 @@ import { pgErrorCode, resolvePostgresDbOrTx } from '@teable/v2-adapter-db-postgr
 import {
   Field,
   FieldType,
+  type FieldCondition,
   FormulaField,
   RecordByIdsSpec,
   RecordId,
   TableByIdSpec,
+  TableId,
   domainError,
   generatePrefixedId,
   hasCode,
@@ -19,6 +21,8 @@ import {
   type ComputedFieldBackfillManyResult,
   type LinkField,
   type Table,
+  NoopUnitOfWork,
+  type IUnitOfWork,
   v2CoreTokens,
 } from '@teable/v2-core';
 import { inject, injectable } from '@teable/v2-di';
@@ -69,6 +73,65 @@ const SYSTEM_USER_BACKFILL_BATCH_SIZE = 500;
 
 const isSystemUserField = (field: Field): boolean =>
   field.type().equals(FieldType.createdBy()) || field.type().equals(FieldType.lastModifiedBy());
+
+/**
+ * Physical tables a computed completion must lock before it reads: the completed
+ * tables plus link storage that belongs to their base. Sorted so multi-table
+ * lockers agree on one order.
+ *
+ * A retained cross-base link stores its FK in the foreign base (for a two-way
+ * OneMany, the foreign table). That schema is not part of this base's data plane:
+ * locking it would block an unrelated base, and on a split database it may not
+ * even exist on this connection. Only link storage in the completed base's
+ * schema is added; the completed tables themselves are always included.
+ */
+export const collectBackfillLockTableNames = (
+  tables: ReadonlyArray<Table>
+): ReadonlyArray<string> => {
+  const names = new Set<string>();
+  const schemas = new Set<string>();
+
+  for (const table of tables) {
+    const tableName = table.dbTableName().andThen((name) => name.value());
+    if (tableName.isErr()) throw new Error(tableName.error.message);
+    names.add(tableName.value);
+    const dot = tableName.value.indexOf('.');
+    if (dot !== -1) schemas.add(tableName.value.slice(0, dot));
+  }
+
+  for (const table of tables) {
+    for (const field of table.getFields()) {
+      if (!field.type().equals(FieldType.link())) continue;
+      const fkHost = (field as LinkField).fkHostTableName().value();
+      if (fkHost.isErr()) throw new Error(fkHost.error.message);
+      const dot = fkHost.value.indexOf('.');
+      if (dot !== -1 && !schemas.has(fkHost.value.slice(0, dot))) continue;
+      names.add(fkHost.value);
+    }
+  }
+
+  return [...names].sort();
+};
+
+/**
+ * Block record writers on every table a computed completion will read and write.
+ * EXCLUSIVE still admits readers; it conflicts with the ROW EXCLUSIVE lock an
+ * in-flight writer holds, so the completion waits before it takes its snapshot
+ * instead of applying stale values after the writer commits.
+ */
+const lockTablesForWriters = async (db: Kysely<DynamicDB>, tables: ReadonlyArray<Table>) => {
+  const targets = collectBackfillLockTableNames(tables).map((name) => sql.table(name));
+  await sql`LOCK TABLE ${sql.join(targets)} IN EXCLUSIVE MODE`.execute(db);
+};
+
+const backfillCancelledError = () =>
+  domainError.conflict({
+    code: 'computed.backfill_cancelled',
+    message: 'Computed backfill cancelled before it committed',
+  });
+
+const isBackfillCancelled = (context: IExecutionContext): boolean =>
+  context.abortSignal?.aborted === true;
 
 type FieldChunkStatement = { fields: ReadonlyArray<Field>; query: CompiledQuery };
 
@@ -208,6 +271,93 @@ export const defaultFieldBackfillConfig: FieldBackfillConfig = {
   hybridThreshold: 10000,
 };
 
+type ForeignComputedField = Field & {
+  foreignTableId(): { toString(): string };
+  lookupFieldId(): { toString(): string };
+};
+
+/** Lookup/rollup shapes read one field of another table through this reference. */
+const isForeignComputedField = (field: Field): field is ForeignComputedField => {
+  const type = field.type();
+  const readsForeignField =
+    type.equals(FieldType.lookup()) ||
+    type.equals(FieldType.rollup()) ||
+    type.equals(FieldType.conditionalLookup()) ||
+    type.equals(FieldType.conditionalRollup());
+  if (!readsForeignField) return false;
+  return (
+    'foreignTableId' in field &&
+    typeof field.foreignTableId === 'function' &&
+    'lookupFieldId' in field &&
+    typeof field.lookupFieldId === 'function'
+  );
+};
+
+type ConditionalForeignField = Field & {
+  conditionalLookupOptions?: () => { condition(): FieldCondition };
+  config?: () => { condition(): FieldCondition };
+};
+
+const getForeignCondition = (field: Field): FieldCondition | undefined => {
+  const type = field.type();
+  if (type.equals(FieldType.conditionalLookup())) {
+    const conditional = field as unknown as ConditionalForeignField;
+    return typeof conditional.conditionalLookupOptions === 'function'
+      ? conditional.conditionalLookupOptions().condition()
+      : undefined;
+  }
+  if (type.equals(FieldType.conditionalRollup())) {
+    const conditional = field as unknown as ConditionalForeignField;
+    return typeof conditional.config === 'function' ? conditional.config().condition() : undefined;
+  }
+  return undefined;
+};
+
+/**
+ * (table, field) pairs whose values feed a computed field: the foreign lookup
+ * target, every foreign field referenced by a conditional filter/sort, and the
+ * field's same-table dependencies. A restored dependent must wait for any of
+ * those columns that still has queued backfill work (T8884).
+ */
+const resolveSourceRefs = (
+  field: Field,
+  hostTableId: string
+): ReadonlyArray<{ tableId: string; fieldId: string }> => {
+  const refs: Array<{ tableId: string; fieldId: string }> = [];
+  if (isForeignComputedField(field)) {
+    const foreignTableId = field.foreignTableId().toString();
+    refs.push({ tableId: foreignTableId, fieldId: field.lookupFieldId().toString() });
+    const condition = getForeignCondition(field);
+    if (condition) {
+      for (const fieldId of condition.referencedFieldIds()) {
+        refs.push({ tableId: foreignTableId, fieldId: fieldId.toString() });
+      }
+      const sort = condition.sort();
+      if (sort) refs.push({ tableId: foreignTableId, fieldId: sort.fieldId().toString() });
+    }
+  }
+  // Same-table computed dependencies (e.g. a formula reading the restored
+  // lookup) need the same ordering, or the cascade backfills them from a still
+  // empty upstream column. Snapshots restored during undo can carry an empty
+  // dependency list, so fall back to the expression's referenced fields.
+  const dependencyIds = [...field.dependencies()];
+  if (dependencyIds.length === 0 && field.type().equals(FieldType.formula())) {
+    dependencyIds.push(
+      ...(field as FormulaField).expression().getReferencedFieldIds().unwrapOr([])
+    );
+  }
+  for (const dependencyId of dependencyIds) {
+    refs.push({ tableId: hostTableId, fieldId: dependencyId.toString() });
+  }
+  const seen = new Set<string>();
+  return refs.filter((ref) => {
+    const key = `${ref.tableId}\u0000${ref.fieldId}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+};
+
 /**
  * Service to backfill computed field values when a new computed field is created.
  *
@@ -260,7 +410,9 @@ export class ComputedFieldBackfillService implements IComputedFieldBackfillServi
     @inject(v2RecordRepositoryPostgresTokens.metaDb)
     private readonly metaDb: Kysely<V1TeableDatabase> = db,
     @inject(v2RecordRepositoryPostgresTokens.computedRuntimeConfig)
-    private readonly runtimeConfig: ComputedRuntimeConfig = defaultComputedRuntimeConfig
+    private readonly runtimeConfig: ComputedRuntimeConfig = defaultComputedRuntimeConfig,
+    @inject(v2CoreTokens.unitOfWork)
+    private readonly unitOfWork: IUnitOfWork = new NoopUnitOfWork()
   ) {}
 
   /**
@@ -279,6 +431,9 @@ export class ComputedFieldBackfillService implements IComputedFieldBackfillServi
     if (!this.needsBackfill(input.field)) {
       return ok(undefined);
     }
+
+    const repairs = await this.enqueueDependentRepairs(context, input.table, [input.field]);
+    if (repairs.isErr()) return err(repairs.error);
 
     // Determine execution mode
     const shouldAsync = await this.shouldUseAsyncMode(context, input.table);
@@ -329,6 +484,11 @@ export class ComputedFieldBackfillService implements IComputedFieldBackfillServi
     if (computedFields.length === 0) {
       return ok({ fields: [] });
     }
+
+    // Undo restores queue their gated repairs before the stage queue decides
+    // whether this backfill runs now or is deferred to a later stage.
+    const repairs = await this.enqueueDependentRepairs(context, input.table, computedFields);
+    if (repairs.isErr()) return err(repairs.error);
 
     const stage: BackfillStage = { table: input.table, fields: computedFields };
     if (input.queue?.blocks(stage)) {
@@ -690,8 +850,49 @@ export class ComputedFieldBackfillService implements IComputedFieldBackfillServi
 
   /**
    * Complete copied tables synchronously in native field dependency order.
+   *
+   * With `serializeWithWriters` the completion owns a data transaction, locks all
+   * copied tables exclusive before reading, and only then computes. A writer that
+   * starts meanwhile waits for the completion rather than committing a row version
+   * this completion already read (T8883 base duplicate finalization).
    */
   async executeSyncTables(
+    context: IExecutionContext,
+    input: {
+      tables: ReadonlyArray<Table>;
+      skipDistinctFilter?: boolean;
+      includeOneManyTwoWay?: boolean;
+      serializeWithWriters?: boolean;
+    }
+  ): Promise<Result<void, DomainError>> {
+    if (input.tables.length === 0) return ok(undefined);
+    if (isBackfillCancelled(context)) return err(backfillCancelledError());
+    if (!input.serializeWithWriters) {
+      return this.executeSyncTablesInCallerTransaction(context, input);
+    }
+    return this.unitOfWork.withTransaction(
+      context,
+      async (transactionContext) => {
+        try {
+          await lockTablesForWriters(this.resolveDb(transactionContext), input.tables);
+        } catch (error) {
+          return err(
+            domainError.infrastructure({
+              code: 'computed.backfill_table_lock_failed',
+              message: `Failed to lock copied tables for computed backfill: ${
+                error instanceof Error ? error.message : String(error)
+              }`,
+              cause: error instanceof Error ? error : undefined,
+            })
+          );
+        }
+        return this.executeSyncTablesInCallerTransaction(transactionContext, input);
+      },
+      { scope: 'data' }
+    );
+  }
+
+  private async executeSyncTablesInCallerTransaction(
     context: IExecutionContext,
     input: {
       tables: ReadonlyArray<Table>;
@@ -704,6 +905,7 @@ export class ComputedFieldBackfillService implements IComputedFieldBackfillServi
 
     return safeTry<void, DomainError>(
       async function* (this: ComputedFieldBackfillService) {
+        if (isBackfillCancelled(context)) return err(backfillCancelledError());
         const tablesById = new Map(input.tables.map((table) => [table.id().toString(), table]));
         const changedFieldIds: FieldId[] = [];
         for (const table of input.tables) {
@@ -714,12 +916,14 @@ export class ComputedFieldBackfillService implements IComputedFieldBackfillServi
           }
           // System snapshots can be inputs to formulas. Preserve the existing
           // eligibility/generated-column rules before evaluating their dependents.
+          if (isBackfillCancelled(context)) return err(backfillCancelledError());
           yield* await this.executeSyncMany(context, {
             table,
             fields: systemFields,
             skipDistinctFilter: input.skipDistinctFilter,
             includeOneManyTwoWay: input.includeOneManyTwoWay,
           });
+          if (isBackfillCancelled(context)) return err(backfillCancelledError());
         }
 
         // Reuse the native field planner: a valid field DAG can revisit a table
@@ -741,6 +945,7 @@ export class ComputedFieldBackfillService implements IComputedFieldBackfillServi
             scopedPendingTableIds: input.tables.map((table) => table.id()),
           }
         );
+        if (isBackfillCancelled(context)) return err(backfillCancelledError());
         for (const step of plan.steps) {
           const table = tablesById.get(step.tableId.toString());
           // Retained cross-base references are read dependencies, never copy targets.
@@ -749,12 +954,14 @@ export class ComputedFieldBackfillService implements IComputedFieldBackfillServi
           for (const fieldId of step.fieldIds) {
             fields.push(yield* table.getField((field) => field.id().equals(fieldId)));
           }
+          if (isBackfillCancelled(context)) return err(backfillCancelledError());
           yield* await this.executeSyncMany(context, {
             table,
             fields,
             skipDistinctFilter: input.skipDistinctFilter,
             includeOneManyTwoWay: input.includeOneManyTwoWay,
           });
+          if (isBackfillCancelled(context)) return err(backfillCancelledError());
         }
         return ok(undefined);
       }.bind(this)
@@ -1441,6 +1648,128 @@ export class ComputedFieldBackfillService implements IComputedFieldBackfillServi
         })
       );
     }
+  }
+
+  /**
+   * Undo restores the source field first and its dependent fields afterwards.
+   * When the source backfill is deferred to the outbox (table over the hybrid
+   * threshold), the dependent's inline backfill reads the still-empty column
+   * and nothing recomputes it once the source is written (T8884).
+   *
+   * Queue a repair of the dependent behind the outstanding source backfill.
+   * This runs inside the dependent's restore transaction, so the gated task is
+   * invisible until the restore (and its cleared field error) commits, and its
+   * claim is held until the source task is gone. Inline work still runs: the
+   * repair is what converges the value after the source finishes. A source
+   * whose backfill is not deferred schedules nothing, so small tables keep
+   * their existing inline behavior.
+   */
+  private async enqueueDependentRepairs(
+    context: IExecutionContext,
+    table: Table,
+    fields: ReadonlyArray<Field>
+  ): Promise<Result<void, DomainError>> {
+    // Only the restore side needs this ordering; redo deletes again and can
+    // legitimately run while a table is still provisioning.
+    if (context.undoRedo?.mode !== 'undo' || fields.length === 0) return ok(undefined);
+
+    const baseId = table.baseId().toString();
+    const tableId = table.id().toString();
+    for (const field of fields) {
+      const gates: Array<{
+        runId: string;
+        taskId: string;
+        sourceTableId: string;
+        sourceFieldId: string;
+      }> = [];
+      let qualifyingSources = 0;
+      for (const source of resolveSourceRefs(field, tableId)) {
+        const sourceTableIdResult = TableId.create(source.tableId);
+        if (sourceTableIdResult.isErr()) continue;
+        let sourceTable: Table;
+        if (source.tableId === tableId) {
+          sourceTable = table;
+        } else {
+          const sourceTableResult = await this.tableRepository.findOne(
+            context,
+            TableByIdSpec.create(sourceTableIdResult.value)
+          );
+          // A table mid-restore or already gone has no deferred backfill to wait for.
+          if (sourceTableResult.isErr()) continue;
+          sourceTable = sourceTableResult.value;
+        }
+        const sourceFieldResult = sourceTable.getField(
+          (candidate) => candidate.id().toString() === source.fieldId
+        );
+        // Only a computed source column can be left empty by deferred work.
+        if (sourceFieldResult.isErr() || !sourceFieldResult.value.computed().toBoolean()) continue;
+
+        const outstanding = await this.outbox.findOutstandingFieldBackfillTask(
+          { baseId, tableId: source.tableId, fieldIds: [source.fieldId] },
+          context
+        );
+        if (outstanding.isErr()) return err(outstanding.error);
+        // A queued source row is authoritative even when its table is small: a
+        // gated repair of the upstream field is still work that can leave this
+        // column empty. The async check only decides whether a source without
+        // queued work still needs a fresh repair.
+        if (!outstanding.value && !(await this.shouldUseAsyncMode(context, sourceTable))) {
+          continue;
+        }
+        qualifyingSources += 1;
+        if (outstanding.value) {
+          const taskId = outstanding.value.taskIds[0]!;
+          for (const runId of outstanding.value.runIds) {
+            gates.push({
+              runId,
+              taskId,
+              sourceTableId: source.tableId,
+              sourceFieldId: source.fieldId,
+            });
+          }
+        }
+      }
+
+      // A field with no deferred source has nothing to repair; inline restores
+      // and redo keep their existing behavior.
+      if (qualifyingSources === 0) continue;
+
+      // One repair per restored field: it waits for every source chain it
+      // reads, so a multi-source lookup cannot be recomputed while any of its
+      // sources is still being rewritten.
+      const gateRunIds = [...new Set(gates.map((gate) => gate.runId))];
+      const taskInput = buildFieldBackfillTaskInput({
+        baseId: table.baseId(),
+        tableId: table.id(),
+        fieldIds: [field.id()],
+        hasher: this.hasher,
+        runId: generatePrefixedId('bfr', 16),
+        dependentRepair: true,
+        ...(gates.length > 0
+          ? {
+              predecessorTaskId: gates[0]!.taskId,
+              dependentGateRunIds: gateRunIds,
+            }
+          : {}),
+      });
+      const enqueued = await this.outbox.enqueueFieldBackfill(taskInput, context);
+      if (enqueued.isErr()) return err(enqueued.error);
+      this.logger.info('computed:backfill:queued_dependent_after_deferred_backfill', {
+        taskId: enqueued.value.taskId,
+        tableId,
+        fieldId: field.id().toString(),
+        ...(gates.length > 0
+          ? {
+              dependentGateRunIds: gateRunIds,
+              sources: gates.map(({ sourceTableId, sourceFieldId }) => ({
+                sourceTableId,
+                sourceFieldId,
+              })),
+            }
+          : {}),
+      });
+    }
+    return ok(undefined);
   }
 
   /**

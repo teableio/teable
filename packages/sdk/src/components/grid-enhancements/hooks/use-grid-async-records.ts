@@ -79,7 +79,14 @@ export const useGridAsyncRecords = (
   const view = useView();
   const tableId = useTableId();
   const { isPersonalView } = usePersonalView();
-  const { searchQuery, filteringSearchQuery, hideNotMatchRow, admission } = useSearch();
+  const {
+    searchQuery,
+    filteringSearchQuery,
+    hideNotMatchRow,
+    admission,
+    refreshOwner,
+    highlightRevision,
+  } = useSearch();
   const fields = useFields();
   const { records, extra, fillProjectedRecordFields, subscribeProjection, queryScopeKey } =
     useRecords(recordsQuery, initRecords, { sparseColumnFill: true });
@@ -114,7 +121,9 @@ export const useGridAsyncRecords = (
   useTableListener(
     tableId,
     ['setRecord', 'addRecord', 'deleteRecord', 'addField', 'setField', 'deleteField'],
-    scheduleSearchRefresh
+    () => {
+      if (!view || refreshOwner?.current !== view.id || initQuery) scheduleSearchRefresh();
+    }
   );
   useEffect(() => {
     window.addEventListener('online', scheduleSearchRefresh);
@@ -148,7 +157,7 @@ export const useGridAsyncRecords = (
   const searchRequestKey = JSON.stringify([admissionScope, loadedRecordIdsKey]);
   const denied = admission?.required;
   const registerDenial = admission?.registerDenial;
-  const searchKey = JSON.stringify([searchRequestKey, searchRevision]);
+  const searchKey = JSON.stringify([searchRequestKey, searchRevision, highlightRevision]);
   const searchRetryRef = useRef({ key: searchRequestKey, attempt: 0 });
   const [serverSearchHits, setServerSearchHits] = useState<{
     key: string;

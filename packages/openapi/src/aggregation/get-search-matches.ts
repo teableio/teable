@@ -9,6 +9,12 @@ export const searchMatchesRoSchema = searchIndexByQueryRoSchema.extend({
   filter: filterSchema.optional(),
   orderBy: sortItemSchema.array().optional(),
   groupBy: groupSchema.optional(),
+  refreshProbe: z
+    .object({
+      changes: z.array(z.string().uuid()).min(1).max(32),
+      previous: z.array(searchMatchSchema.pick({ recordId: true, fieldId: true })).max(100),
+    })
+    .optional(),
 });
 export type ISearchMatchesRo = z.infer<typeof searchMatchesRoSchema>;
 
@@ -17,6 +23,7 @@ export const searchMatchesVoSchema = z.object({
   scannedRecordCount: z.number(),
   nextSkip: z.number().nullable(),
   hasMore: z.boolean(),
+  refreshRequired: z.boolean().optional(),
 });
 
 export type ISearchMatchesVo = z.infer<typeof searchMatchesVoSchema>;
@@ -45,6 +52,10 @@ export const GetSearchMatchesRoute: RouteConfig = registerRoute({
   tags: ['aggregation'],
 });
 
-export const getSearchMatches = async (tableId: string, query: ISearchMatchesRo) => {
-  return axios.post<ISearchMatchesVo>(urlBuilder(SEARCH_MATCHES, { tableId }), query);
+export const getSearchMatches = async (
+  tableId: string,
+  query: ISearchMatchesRo,
+  options?: { signal?: AbortSignal }
+) => {
+  return axios.post<ISearchMatchesVo>(urlBuilder(SEARCH_MATCHES, { tableId }), query, options);
 };

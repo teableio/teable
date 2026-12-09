@@ -13,6 +13,7 @@ export class NoopComputedFieldBackfillService implements IComputedFieldBackfillS
       tables: ReadonlyArray<Table>;
       skipDistinctFilter?: boolean;
       includeOneManyTwoWay?: boolean;
+      serializeWithWriters?: boolean;
     }
   ): Promise<Result<void, DomainError>> {
     return ok(undefined);

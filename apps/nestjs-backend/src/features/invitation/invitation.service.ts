@@ -25,6 +25,7 @@ import {
   Events,
 } from '../../event-emitter/events';
 import type { IClsStore } from '../../types/cls';
+import { canGrantRole } from '../../utils/can-grant-role';
 import { generateInvitationCode, isValidInvitationCode } from '../../utils/code-generate';
 import { AuditScope } from '../audit/audit-scope';
 import { Audit } from '../audit/audit.decorator';
@@ -370,11 +371,19 @@ export class InvitationService {
     resourceId: string;
     resourceType: CollaboratorType;
   }) {
+    const resourceKey = resourceType === CollaboratorType.Space ? 'spaceId' : 'baseId';
+    const link = await this.prismaService.invitation.findFirst({
+      where: { id: invitationId, type: 'link', [resourceKey]: resourceId, deletedTime: null },
+      select: { role: true },
+    });
+    if (link) {
+      await this.assertLinkRoleGrantable(link.role, resourceId, resourceType);
+    }
     const { role } = await this.prismaService.invitation.update({
       where: {
         id: invitationId,
         type: 'link',
-        [resourceType === CollaboratorType.Space ? 'spaceId' : 'baseId']: resourceId,
+        [resourceKey]: resourceId,
       },
       data: { deletedTime: new Date().toISOString() },
     });
@@ -403,6 +412,14 @@ export class InvitationService {
     resourceId: string;
     resourceType: CollaboratorType;
   }) {
+    const resourceKey = resourceType === CollaboratorType.Space ? 'spaceId' : 'baseId';
+    const previous = await this.prismaService.invitation.findFirst({
+      where: { id: invitationId, type: 'link', [resourceKey]: resourceId },
+      select: { role: true },
+    });
+    if (previous) {
+      await this.assertLinkRoleGrantable(previous.role, resourceId, resourceType);
+    }
     const departmentIds = this.cls.get('organization.departments')?.map((d) => d.id);
     await this.collaboratorService.validateUserAddRole({
       departmentIds,
@@ -410,11 +427,6 @@ export class InvitationService {
       addRole: role,
       resourceId,
       resourceType,
-    });
-    const resourceKey = resourceType === CollaboratorType.Space ? 'spaceId' : 'baseId';
-    const previous = await this.prismaService.invitation.findFirst({
-      where: { id: invitationId, type: 'link', [resourceKey]: resourceId },
-      select: { role: true },
     });
     const { id } = await this.prismaService.invitation.update({
       where: {
@@ -448,7 +460,42 @@ export class InvitationService {
     };
   }
 
+  /**
+   * Invitation links of a role the caller could not grant stay out of their reach:
+   * anyone holding a link's code joins with its role, so listing an Owner link to a
+   * Creator, or letting them delete or re-role it, would hand them a role above
+   * their own. Creating a link applies the same rule through validateUserAddRole.
+   */
+  private async getLinkRoleFilter(
+    resourceId: string,
+    resourceType: CollaboratorType
+  ): Promise<(role: string) => boolean> {
+    const userRole = await this.collaboratorService.getUserMaxRole({
+      departmentIds: this.cls.get('organization.departments')?.map((d) => d.id),
+      userId: this.cls.get('user.id'),
+      resourceId,
+      resourceType,
+    });
+    return (role) => Boolean(userRole && canGrantRole(userRole, role));
+  }
+
+  /** A link the caller may not list is answered as not found, the same as one that is gone. */
+  private async assertLinkRoleGrantable(
+    role: string,
+    resourceId: string,
+    resourceType: CollaboratorType
+  ) {
+    const isGrantable = await this.getLinkRoleFilter(resourceId, resourceType);
+    if (isGrantable(role)) return;
+    throw new CustomHttpException('Invitation link not found', HttpErrorCode.NOT_FOUND, {
+      localization: {
+        i18nKey: 'httpErrors.invitation.linkNotFound',
+      },
+    });
+  }
+
   async getInvitationLink(resourceId: string, resourceType: CollaboratorType) {
+    const isGrantable = await this.getLinkRoleFilter(resourceId, resourceType);
     const data = await this.prismaService.invitation.findMany({
       select: { id: true, role: true, createdBy: true, createdTime: true, invitationCode: true },
       where: {
@@ -457,7 +504,8 @@ export class InvitationService {
         deletedTime: null,
       },
     });
-    return data.map(({ id, role, createdBy, createdTime, invitationCode }) => ({
+    const links = data.filter(({ role }) => isGrantable(role));
+    return links.map(({ id, role, createdBy, createdTime, invitationCode }) => ({
       invitationId: id,
       role: role as IRole,
       createdBy,

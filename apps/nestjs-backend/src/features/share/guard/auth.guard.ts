@@ -42,16 +42,12 @@ export class ShareAuthGuard extends PassportAuthGuard([SHARE_JWT_STRATEGY]) {
 
     if (isShareLinkView && shareId.startsWith(IdPrefix.Field)) {
       const activate = (await this.authGuard.validate(context)) as boolean;
-      const shareInfo = await this.shareAuthService.getLinkViewInfo(
-        shareId,
-        {
-          templateHeader: getTemplateHeader(req),
-          shareViewHeader: getShareViewHeader(req),
-          baseShareHeader: getBaseShareHeader(req),
-          cookieHeader: req.headers.cookie,
-        },
-        req.useV2 === true
-      );
+      const shareInfo = await this.shareAuthService.getLinkViewInfo(shareId, {
+        templateHeader: getTemplateHeader(req),
+        shareViewHeader: getShareViewHeader(req),
+        baseShareHeader: getBaseShareHeader(req),
+        cookieHeader: req.headers.cookie,
+      });
       req.shareInfo = shareInfo;
       // Mark link-field share reads as share-view context so downstream gates
       // (EE authority matrix, table-permission projection) do not re-apply the
@@ -61,7 +57,7 @@ export class ShareAuthGuard extends PassportAuthGuard([SHARE_JWT_STRATEGY]) {
       return activate;
     }
 
-    const shareInfo = await this.shareAuthService.getShareViewInfo(shareId, req.useV2 === true);
+    const shareInfo = await this.shareAuthService.getShareViewInfo(shareId);
 
     try {
       req.shareInfo = shareInfo;

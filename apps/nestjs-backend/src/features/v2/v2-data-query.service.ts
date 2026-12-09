@@ -7,7 +7,12 @@ import {
 } from '@nestjs/common';
 import { APP_ROBOT_ID, isAnonymous, isRobot } from '@teable/core';
 import { v2DataDbTokens, v2MetaDbTokens } from '@teable/v2-adapter-db-postgres-pg';
-import { PostgresDataQueryExecutor } from '@teable/v2-adapter-table-repository-postgres';
+import { inspectMatchingPublishedQueryIndexes } from '@teable/v2-adapter-table-query-ops-postgres';
+import {
+  PostgresDataQueryExecutor,
+  type PublishedDataQueryCatalogRead,
+  type PublishedDataQueryPlan,
+} from '@teable/v2-adapter-table-repository-postgres';
 import type {
   ExecuteDataQueryResponseDto,
   ValidateDataQueryResponseDto,
@@ -21,18 +26,28 @@ import {
   TableQueryTraceAttributes,
   TableByIdSpec,
   v2CoreTokens,
+  type IExecutionContext,
   type ITableRepository,
   type Table,
   type DomainError,
   type RecordQueryPluginRunner,
+  type RecordQueryPluginScope,
 } from '@teable/v2-core';
 import {
   DataQueryService,
   QueryExecutionService,
   traceDataQueryStage,
+  type BoundDataQuery,
   type BoundDataQueryComposition,
+  type BoundDataQueryPlan,
   type IDataQueryExecutor,
 } from '@teable/v2-data-query';
+import type { DependencyContainer } from '@teable/v2-di';
+import {
+  NoopTableQueryObservationPublisher,
+  v2TableOpsTokens,
+  type TableQueryObservationPublisher,
+} from '@teable/v2-table-query-ops';
 import type { Kysely } from 'kysely';
 import { ClsService } from 'nestjs-cls';
 import type { Result } from 'neverthrow';
@@ -47,6 +62,12 @@ import { V2DataQueryCandidateService } from './v2-data-query-candidate.service';
 import { resolveDataQueryFormulaSqlOptions } from './v2-data-query-formula-sql';
 import { dataQueryErrorResponse, dataQueryHostError } from './v2-data-query-http';
 import { V2ExecutionContextFactory } from './v2-execution-context.factory';
+import {
+  buildPublishedQueryShape,
+  publishPublishedQueryObservation,
+  type PublishedQueryRevision,
+  type PublishedQueryShape,
+} from './v2-published-query-observation';
 
 function mapLibraryAdmissionError(error: unknown): unknown {
   if (
@@ -152,11 +173,16 @@ export class V2DataQueryService {
     );
   }
 
-  async executeLibrary(baseId: string, raw: unknown, composition?: BoundDataQueryComposition) {
+  async executeLibrary(
+    baseId: string,
+    raw: unknown,
+    composition?: BoundDataQueryComposition,
+    publishedQuery?: PublishedQueryRevision
+  ) {
     const principal = await this.admitLibrary(baseId);
     return this.cls.runWith(
       { ...this.cls.get(), tempAuthBaseId: principal.kind === 'app' ? baseId : undefined },
-      () => this.run(raw, 'execute', undefined, baseId, composition)
+      () => this.run(raw, 'execute', undefined, baseId, composition, publishedQuery)
     );
   }
 
@@ -165,7 +191,8 @@ export class V2DataQueryService {
     operation: 'execute',
     authorization?: string,
     expectedBaseId?: string,
-    composition?: BoundDataQueryComposition
+    composition?: BoundDataQueryComposition,
+    publishedQuery?: PublishedQueryRevision
   ): Promise<IEndpointResult<ExecuteDataQueryResponseDto>>;
   private run(
     raw: unknown,
@@ -178,7 +205,8 @@ export class V2DataQueryService {
     operation: 'execute' | 'validate',
     authorization?: string,
     expectedBaseId?: string,
-    composition?: BoundDataQueryComposition
+    composition?: BoundDataQueryComposition,
+    publishedQuery?: PublishedQueryRevision
   ): Promise<IEndpointResult<ExecuteDataQueryResponseDto | ValidateDataQueryResponseDto>> {
     try {
       const actorId = this.cls.get('user.id');
@@ -190,6 +218,71 @@ export class V2DataQueryService {
       const tables = metadataContainer.resolve<ITableRepository>(v2CoreTokens.tableRepository);
       const metaDb = metadataContainer.resolve<Kysely<IDataQueryAdmissionDb>>(v2MetaDbTokens.db);
       let routingSnapshot: IDataDbRoutingSnapshot | undefined;
+      let publishObservation: (() => void) | undefined;
+      const prepareObservation = (
+        dataContainer: DependencyContainer,
+        plan: BoundDataQueryPlan,
+        query: BoundDataQuery,
+        scope: RecordQueryPluginScope,
+        relationExecutor = false
+      ) => {
+        if (!publishedQuery || composition) return undefined;
+        try {
+          if (!dataContainer.isRegistered(v2TableOpsTokens.observationPublisher)) return undefined;
+          const publisher = dataContainer.resolve<TableQueryObservationPublisher>(
+            v2TableOpsTokens.observationPublisher
+          );
+          if (publisher instanceof NoopTableQueryObservationPublisher) return undefined;
+          const shape = buildPublishedQueryShape(
+            publishedQuery,
+            plan,
+            query,
+            scope,
+            relationExecutor
+          );
+          if (!shape) return undefined;
+          const { fields } = plan.root;
+          const inspectCatalog: PublishedDataQueryCatalogRead | undefined =
+            shape.publishedQuery.indexable && shape.publishedQuery.executionScope === 'unrestricted'
+              ? (connection, { schema, tableName }) =>
+                  inspectMatchingPublishedQueryIndexes(
+                    connection,
+                    schema,
+                    tableName,
+                    new Map(fields.map(({ fieldId, column }) => [fieldId, column])),
+                    shape
+                  )
+              : undefined;
+          return { publisher, shape, inspectCatalog };
+        } catch {
+          return undefined;
+        }
+      };
+      const onSuccessfulRead = (
+        observation: { publisher: TableQueryObservationPublisher; shape: PublishedQueryShape },
+        executionContext: IExecutionContext,
+        spaceId: string,
+        table: Table,
+        startedAt: number,
+        sampledPlan?: Promise<PublishedDataQueryPlan | undefined>
+      ) => {
+        const durationMs = performance.now() - startedAt;
+        const completedAt = Date.now();
+        publishObservation = () =>
+          publishPublishedQueryObservation(
+            observation.publisher,
+            executionContext,
+            {
+              spaceId,
+              baseId: table.baseId().toString(),
+              tableId: table.id().toString(),
+              shape: observation.shape,
+            },
+            durationMs,
+            completedAt,
+            sampledPlan
+          );
+      };
       const executor: IDataQueryExecutor = {
         execute: async (executionContext, table, query, scope, binding, derived) => {
           try {
@@ -210,7 +303,45 @@ export class V2DataQueryService {
                 cursorSigningKey: this.baseConfig.dataQueryCursorSigningKey,
               }
             );
-            return await postgres.execute(executionContext, table, query, scope, binding, derived);
+            const observation =
+              !derived && binding && prepareObservation(dataContainer, binding.plan, query, scope);
+            if (!binding || !observation) {
+              return await postgres.execute(
+                executionContext,
+                table,
+                query,
+                scope,
+                binding,
+                derived
+              );
+            }
+            let sampledPlan: Promise<PublishedDataQueryPlan | undefined> | undefined;
+            const startedAt = performance.now();
+            const result = await postgres.execute(
+              executionContext,
+              table,
+              query,
+              scope,
+              binding,
+              derived,
+              (sample) => {
+                // An unsuccessful response may never publish, so handle rejections here too.
+                sampledPlan = sample.catch(() => undefined);
+              },
+              observation.inspectCatalog,
+              observation.shape.publishedQuery
+            );
+            if (result.isOk()) {
+              onSuccessfulRead(
+                observation,
+                executionContext,
+                snapshot.spaceId,
+                table,
+                startedAt,
+                sampledPlan
+              );
+            }
+            return result;
           } catch (error) {
             return err(dataQueryHostError(error));
           }
@@ -234,7 +365,34 @@ export class V2DataQueryService {
                 cursorSigningKey: this.baseConfig.dataQueryCursorSigningKey,
               }
             );
-            return await postgres.executeRelation(executionContext, plan, derived);
+            const observation =
+              !derived &&
+              prepareObservation(dataContainer, plan.plan, plan.query, plan.rootScope, true);
+            if (!observation)
+              return await postgres.executeRelation(executionContext, plan, derived);
+            let sampledPlan: Promise<PublishedDataQueryPlan | undefined> | undefined;
+            const startedAt = performance.now();
+            const result = await postgres.executeRelation(
+              executionContext,
+              plan,
+              derived,
+              (sample) => {
+                sampledPlan = sample.catch(() => undefined);
+              },
+              observation.inspectCatalog,
+              observation.shape.publishedQuery
+            );
+            if (result.isOk()) {
+              onSuccessfulRead(
+                observation,
+                executionContext,
+                snapshot.spaceId,
+                plan.rootTable,
+                startedAt,
+                sampledPlan
+              );
+            }
+            return result;
           } catch (error) {
             return err(dataQueryHostError(error));
           }
@@ -294,7 +452,7 @@ export class V2DataQueryService {
           )
       );
       const service = new QueryExecutionService(dataQueries);
-      return await withPgParameterRedaction(() =>
+      const response = await withPgParameterRedaction(() =>
         operation === 'validate'
           ? validateDataQueryEndpoint(context, raw, service)
           : executeDataQueryEndpoint(
@@ -305,6 +463,8 @@ export class V2DataQueryService {
                 : service
             )
       );
+      if (response.body.ok) publishObservation?.();
+      return response;
     } catch (error) {
       return dataQueryErrorResponse(dataQueryHostError(error));
     }

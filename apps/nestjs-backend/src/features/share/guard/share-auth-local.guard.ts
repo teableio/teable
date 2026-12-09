@@ -15,7 +15,6 @@ export class ShareAuthLocalGuard implements CanActivate {
     const authShareId = await this.shareAuthService.authShareView(
       shareId,
       password,
-      req.useV2 === true,
       // A public route: the session user, when there is one, is only on the raw session.
       req.session?.passport?.user?.id
     );

@@ -13,6 +13,7 @@ import { v2PostgresStateTokens } from '../di/tokens';
 type SchemaOperationRow = {
   id: string;
   type: string;
+  worker_lane: string;
   status: string;
   phase: string;
   resource_type: string;
@@ -47,6 +48,7 @@ const jsonbValue = (value: unknown): ReturnType<typeof sql> => {
 const mapRow = (row: SchemaOperationRow): core.SchemaOperationRecord => ({
   id: row.id,
   type: row.type,
+  workerLane: row.worker_lane,
   status: row.status as core.SchemaOperationStatus,
   phase: row.phase,
   target: {
@@ -107,6 +109,7 @@ const listWhere = (input: core.SchemaOperationListInput = {}) => {
     sql`TRUE`,
     inFilter('status', input.statuses),
     inFilter('type', input.types),
+    inFilter('worker_lane', input.workerLanes),
     inFilter('base_id', input.baseIds),
     inFilter('table_id', input.tableIds),
     inFilter('resource_id', input.resourceIds),
@@ -145,9 +148,9 @@ const actorTargetQuery = (baseId: string, tableId: string) => sql<{
     AND (s.mode IS DISTINCT FROM 'byodb' OR c.status = 'ready')
 `;
 
-const actorClaimWhere = (operation: core.SchemaOperationRecord) => sql`
+const actorClaimWhere = (operation: core.SchemaOperationRecord, workerLane: string) => sql`
   "id" = ${operation.id} AND "idempotency_key" = ${operation.idempotencyKey}
-  AND "type" = 'table.actor_columns.enable' AND "status" = 'running'
+  AND "type" = 'table.actor_columns.enable' AND "worker_lane" = ${workerLane} AND "status" = 'running'
   AND "locked_by" = ${operation.lockedBy ?? null}
   AND "locked_at" = ${operation.lockedAt ?? null}
 `;
@@ -160,10 +163,16 @@ const actorFenceLost = () =>
 
 @injectable()
 export class PostgresSchemaOperationRepository implements core.ISchemaOperationRepository {
+  readonly workerLane: string;
+
   constructor(
     @inject(v2PostgresStateTokens.db)
-    private readonly db: Kysely<V1TeableDatabase>
-  ) {}
+    private readonly db: Kysely<V1TeableDatabase>,
+    @inject(v2PostgresStateTokens.workerLane, { isOptional: true })
+    workerLane: string = core.DEFAULT_SCHEMA_OPERATION_WORKER_LANE
+  ) {
+    this.workerLane = core.normalizeSchemaOperationWorkerLane(workerLane);
+  }
 
   async getActorColumnsTarget(
     context: core.IExecutionContext,
@@ -223,15 +232,16 @@ export class PostgresSchemaOperationRepository implements core.ISchemaOperationR
             AND r.internal_schema IS NOT DISTINCT FROM ${target.internalSchema}
           FOR UPDATE OF t
         )
-        INSERT INTO schema_operation (id, type, status, phase, resource_type, resource_id,
+        INSERT INTO schema_operation (id, type, worker_lane, status, phase, resource_type, resource_id,
           base_id, table_id, idempotency_key, payload, attempts, max_attempts, next_run_at,
           created_time, created_by, last_modified_time, last_modified_by)
-        SELECT ${core.generatePrefixedId('sgo', 16)}, 'table.actor_columns.enable', 'pending',
+        SELECT ${core.generatePrefixedId('sgo', 16)}, 'table.actor_columns.enable', ${this.workerLane}, 'pending',
           'pending', 'table', ${target.tableId}, ${target.baseId}, ${target.tableId},
           ${`table:${target.tableId}:actor_columns:v1`}, ${jsonbValue(target)}, 0, 8, ${now},
           ${now}, ${context.actorId.toString()}, ${now}, ${context.actorId.toString()}
         FROM eligible WHERE TRUE
         ON CONFLICT (idempotency_key) DO UPDATE SET
+          worker_lane = CASE WHEN schema_operation.status IN ('error', 'dead', 'ready') THEN EXCLUDED.worker_lane ELSE schema_operation.worker_lane END,
           status = CASE WHEN schema_operation.status IN ('error', 'dead', 'ready') THEN 'pending' ELSE schema_operation.status END,
           phase = CASE WHEN schema_operation.status IN ('error', 'dead', 'ready') THEN 'pending' ELSE schema_operation.phase END,
           payload = CASE WHEN schema_operation.status IN ('error', 'dead', 'ready') THEN EXCLUDED.payload ELSE schema_operation.payload END,
@@ -274,7 +284,7 @@ export class PostgresSchemaOperationRepository implements core.ISchemaOperationR
       // that a backend with the same PID still exists after connection recycling.
       const result = await sql<SchemaOperationRow>`
         WITH owned AS MATERIALIZED (
-          SELECT * FROM schema_operation WHERE ${actorClaimWhere(operation)}
+          SELECT * FROM schema_operation WHERE ${actorClaimWhere(operation, this.workerLane)}
             AND payload = ${jsonbValue(target)} FOR UPDATE
         ), current_target AS MATERIALIZED (${actorTargetQuery(target.baseId, target.tableId)}),
         published AS (
@@ -312,7 +322,7 @@ export class PostgresSchemaOperationRepository implements core.ISchemaOperationR
             newVersion: target.tableVersion + 1,
             notificationDelivered: false,
           })}
-        WHERE ${actorClaimWhere(operation)} AND EXISTS (SELECT 1 FROM published)
+        WHERE ${actorClaimWhere(operation, this.workerLane)} AND EXISTS (SELECT 1 FROM published)
         RETURNING *
       `.execute(db);
       return result.rows[0] ? ok(mapRow(result.rows[0])) : err(actorFenceLost());
@@ -366,7 +376,7 @@ export class PostgresSchemaOperationRepository implements core.ISchemaOperationR
           result = ${jsonbValue(input.result)},
           locked_at = NULL, locked_by = NULL, last_modified_time = now(),
           last_modified_by = ${context.actorId.toString()}
-        WHERE ${actorClaimWhere(operation)} RETURNING *
+        WHERE ${actorClaimWhere(operation, this.workerLane)} RETURNING *
       `.execute(resolvePostgresDbOrTx(this.db, context, 'meta'));
       return result.rows[0] ? ok(mapRow(result.rows[0])) : err(actorFenceLost());
     } catch {
@@ -383,6 +393,7 @@ export class PostgresSchemaOperationRepository implements core.ISchemaOperationR
   ): Promise<Result<core.SchemaOperationRecord, DomainError>> {
     const now = new Date();
     const actorId = context.actorId.toString();
+    const workerLane = core.normalizeSchemaOperationWorkerLane(input.workerLane ?? this.workerLane);
     const db = resolvePostgresDbOrTx(this.db, context, 'meta');
 
     try {
@@ -390,6 +401,7 @@ export class PostgresSchemaOperationRepository implements core.ISchemaOperationR
         INSERT INTO "schema_operation" (
           "id",
           "type",
+          "worker_lane",
           "status",
           "phase",
           "resource_type",
@@ -411,6 +423,7 @@ export class PostgresSchemaOperationRepository implements core.ISchemaOperationR
         VALUES (
           ${input.id ?? core.generatePrefixedId('sgo', 16)},
           ${input.type},
+          ${workerLane},
           ${input.status},
           ${input.phase},
           ${input.target.resourceType},
@@ -432,6 +445,7 @@ export class PostgresSchemaOperationRepository implements core.ISchemaOperationR
         ON CONFLICT ("idempotency_key")
         DO UPDATE SET
           "type" = EXCLUDED."type",
+          "worker_lane" = EXCLUDED."worker_lane",
           "status" = EXCLUDED."status",
           "phase" = EXCLUDED."phase",
           "resource_type" = EXCLUDED."resource_type",
@@ -449,11 +463,18 @@ export class PostgresSchemaOperationRepository implements core.ISchemaOperationR
           "last_error" = EXCLUDED."last_error",
           "last_modified_time" = EXCLUDED."last_modified_time",
           "last_modified_by" = EXCLUDED."last_modified_by"
+        WHERE "schema_operation"."worker_lane" = EXCLUDED."worker_lane"
+          OR "schema_operation"."status" IN ('error', 'dead', 'ready')
         RETURNING *
       `.execute(db);
       const row = result.rows[0];
       if (!row) {
-        return err(domainError.unexpected({ message: 'Schema operation upsert returned no row' }));
+        return err(
+          domainError.conflict({
+            code: 'schema_operation.worker_lane_conflict',
+            message: 'Schema operation is currently active on another worker lane',
+          })
+        );
       }
       return ok(mapRow(row));
     } catch (error) {
@@ -533,6 +554,7 @@ export class PostgresSchemaOperationRepository implements core.ISchemaOperationR
     const now = input.now ?? new Date();
     const staleRunningBefore = input.staleRunningBefore ?? new Date(now.getTime() - 5 * 60 * 1000);
     const actorId = context.actorId.toString();
+    const workerLane = core.normalizeSchemaOperationWorkerLane(input.workerLane ?? this.workerLane);
     const db = resolvePostgresDbOrTx(this.db, context, 'meta');
     const typeFilter = input.types?.length
       ? sql`AND "type" IN (${sql.join(input.types.map((type) => sql`${type}`))})`
@@ -547,7 +569,8 @@ export class PostgresSchemaOperationRepository implements core.ISchemaOperationR
         WITH candidate AS (
           SELECT "id"
           FROM "schema_operation"
-          WHERE (
+          WHERE "worker_lane" = ${workerLane}
+          AND (
             ("status" = 'error' AND "next_run_at" <= ${now})
             OR (
               "status" = 'pending'

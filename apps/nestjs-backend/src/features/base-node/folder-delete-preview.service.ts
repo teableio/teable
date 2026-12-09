@@ -229,7 +229,7 @@ export class FolderDeletePreviewPlanner implements IHostPreviewAdapter<FolderDel
 
     const { dependents, uninspectableApps } = await this.moveService.collectDeleteDependents(
       baseId,
-      nodeId
+      items
     );
     const tableNames = new Map(items.map((item) => [item.resourceId, reference(item)]));
     for (const dependent of dependents) {

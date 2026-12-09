@@ -3777,6 +3777,119 @@ describe('OpenAPI ShareController (e2e)', () => {
       }
     });
 
+    it('resolves conditionalLookup-of-link share view and records to the inner link foreign table', async () => {
+      const table3 = await createTable(baseId, {
+        name: 'table3-cond',
+        fields: [{ name: 'TargetName', type: FieldType.SingleLineText }],
+        records: [{ fields: { TargetName: 'Conditional Inner Target' } }],
+      });
+      try {
+        const middleLink = await createField(table2.id, {
+          name: 'middle to target cond',
+          type: FieldType.Link,
+          options: {
+            relationship: Relationship.ManyOne,
+            foreignTableId: table3.id,
+          },
+        });
+        const condLookupOfLink = await createField(table1.id, {
+          name: 'conditional lookup of link',
+          type: FieldType.Link,
+          isLookup: true,
+          isConditionalLookup: true,
+          lookupOptions: {
+            foreignTableId: table2.id,
+            lookupFieldId: middleLink.data.id,
+            filter: {
+              conjunction: 'and',
+              filterSet: [
+                {
+                  fieldId: table2.fields[0].id,
+                  operator: 'isNotEmpty',
+                  value: null,
+                },
+              ],
+            },
+          },
+        });
+
+        const shareResult = await getShareView(condLookupOfLink.data.id);
+        expect(shareResult.data.tableId).toBe(table3.id);
+        expect(shareResult.data.shareId).toBe(condLookupOfLink.data.id);
+        expect(shareResult.data.fields.some((field) => field.isPrimary)).toBe(true);
+
+        const recordsResult = await apiGetShareViewRecords(condLookupOfLink.data.id, {});
+        expect(recordsResult.data.records.map((record) => record.id)).toEqual([
+          table3.records[0].id,
+        ]);
+
+        // Legacy conditionalLookup-of-link rows can have NULL options while
+        // keeping lookupOptions intact.
+        await prismaService.field.update({
+          where: { id: condLookupOfLink.data.id },
+          data: { options: null },
+        });
+
+        const legacyShareResult = await getShareView(condLookupOfLink.data.id);
+        expect(legacyShareResult.data.tableId).toBe(table3.id);
+        const legacyRecordsResult = await apiGetShareViewRecords(condLookupOfLink.data.id, {});
+        expect(legacyRecordsResult.data.records.map((record) => record.id)).toEqual([
+          table3.records[0].id,
+        ]);
+      } finally {
+        await permanentDeleteTable(baseId, table3.id);
+      }
+    });
+
+    it('treats a shared view on a soft-deleted table as non-existent without leaking viewId', async () => {
+      const deletedTable = await createTable(baseId, { name: 'soft-deleted-share-table' });
+      try {
+        const viewId = deletedTable.defaultViewId!;
+        const staleShareId = (
+          await apiEnableShareView({
+            tableId: deletedTable.id,
+            viewId,
+          })
+        ).data.shareId;
+
+        await prismaService.tableMeta.update({
+          where: { id: deletedTable.id },
+          data: { deletedTime: new Date() },
+        });
+
+        const viewError = await getError(() =>
+          anonymousUser.get(urlBuilder(SHARE_VIEW_GET, { shareId: staleShareId }))
+        );
+        expect(viewError?.status).toBe(400);
+        expect(viewError?.message).not.toContain(viewId);
+
+        const authError = await getError(() =>
+          anonymousUser.post(urlBuilder(SHARE_VIEW_AUTH, { shareId: staleShareId }), {
+            password: 'any',
+          })
+        );
+        expect(authError?.status).toBe(400);
+        expect(authError?.message).not.toContain(viewId);
+
+        const linkField = await createField(table1.id, {
+          name: 'link with stale share header',
+          type: FieldType.Link,
+          options: {
+            relationship: Relationship.ManyOne,
+            foreignTableId: table2.id,
+          },
+        });
+        const fallbackShare = await axios.get<ShareViewGetVo>(
+          urlBuilder(SHARE_VIEW_GET, { shareId: linkField.data.id }),
+          { headers: { [SHARE_VIEW_ID_HEADER]: staleShareId } }
+        );
+        expect(fallbackShare.status).toBe(200);
+        expect(fallbackShare.data.tableId).toBe(table2.id);
+      } finally {
+        await permanentDeleteTable(baseId, deletedTable.id);
+      }
+    });
+
     it('returns cross-base link picker fields and records through the v2 share path', async () => {
       const foreignBase = (await createBase({ spaceId, name: 'cross-base-link-picker-target' }))
         .data;
@@ -3979,6 +4092,53 @@ describe('OpenAPI ShareController (e2e)', () => {
         filterLinkCellCandidate: linkField.data.id,
       });
       expect(unmatched.data.records).toHaveLength(0);
+    });
+
+    it('returns the same linked candidate IDs from records and socket queries and counts their intersection', async () => {
+      const primary = table2.fields[0].id;
+      const values = [
+        'probe allowed north A',
+        'probe allowed north B',
+        'probe allowed south',
+        'probe other north',
+      ];
+      const {
+        data: { records },
+      } = await apiCreateRecords(table2.id, {
+        fieldKeyType: FieldKeyType.Id,
+        records: values.map((value) => ({ fields: { [primary]: value } })),
+      });
+      const link = await createField(table1.id, {
+        name: 'Scoped candidates',
+        type: FieldType.Link,
+        options: {
+          relationship: Relationship.ManyOne,
+          foreignTableId: table2.id,
+          filterByViewId: table2.defaultViewId,
+          filter: {
+            conjunction: 'and',
+            filterSet: [{ fieldId: primary, operator: 'contains', value: 'allowed' }],
+          },
+        },
+      });
+      const shareId = link.data.id;
+      const filter = {
+        conjunction: 'and',
+        filterSet: [{ fieldId: primary, operator: 'contains', value: 'north' }],
+      } as const;
+      const scope = {
+        filter: { ...filter, filterSet: [...filter.filterSet] },
+        search: ['probe', primary, true] as [string, string, boolean],
+      };
+      const wanted = records.slice(0, 2).map((record) => record.id);
+      const [list, rows, socket] = await Promise.all([
+        apiGetShareViewRecords(shareId, scope),
+        getShareViewRowCount(shareId, scope),
+        axios.post<{ ids: string[] }>(`/share/${shareId}/socket/record/doc-ids`, scope),
+      ]);
+      expect(list.data.records.map((record) => record.id)).toEqual(wanted);
+      expect(rows.data.rowCount).toBe(wanted.length);
+      expect(socket.data.ids).toEqual(wanted);
     });
 
     // T4864: a record linked before (or outside of) the link field's filterByViewId

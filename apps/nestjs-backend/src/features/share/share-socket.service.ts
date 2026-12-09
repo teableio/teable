@@ -1,5 +1,5 @@
 import { Injectable, ServiceUnavailableException } from '@nestjs/common';
-import { HttpErrorCode, isFieldReferenceValue } from '@teable/core';
+import { HttpErrorCode, isFieldReferenceValue, mergeFilter } from '@teable/core';
 import type {
   IFieldVo,
   IFilter,
@@ -45,6 +45,43 @@ export const scopeSearchToVisibleFields = (
   if (!visibleFieldIds.length) return undefined;
   const fieldKeys = visibleFieldIds.join(',');
   return search[2] === undefined ? [search[0], fieldKeys] : [search[0], fieldKeys, search[2]];
+};
+
+const resolveExplicitSearchFieldIds = (
+  fieldKey: string,
+  visibleFields: ReadonlyArray<Pick<IFieldVo, 'id' | 'name'>>
+): string => {
+  const idSet = new Set(visibleFields.map((field) => field.id));
+  const idByName = new Map(visibleFields.map((field) => [field.name, field.id]));
+  const seen = new Set<string>();
+  const mapped: string[] = [];
+
+  for (const rawKey of fieldKey.split(',')) {
+    const key = rawKey.trim();
+    if (!key) continue;
+    const canonicalId = idSet.has(key) ? key : (idByName.get(key) ?? key);
+    if (seen.has(canonicalId)) continue;
+    seen.add(canonicalId);
+    mapped.push(canonicalId);
+  }
+
+  return (mapped.length ? mapped : visibleFields.map((field) => field.id)).join(',');
+};
+
+// Preserve explicit visible column IDs/names (canonicalized to field IDs) while
+// expanding field-less searches across all share-visible columns.
+export const resolveScopedShareSearch = (
+  search: IShareSearch | undefined,
+  visibleFields: ReadonlyArray<Pick<IFieldVo, 'id' | 'name'>> | undefined
+): IShareSearch | undefined => {
+  if (!search) return undefined;
+  if (!visibleFields) return search;
+  if (!visibleFields.length) return undefined;
+
+  const resolvedKeys = search[1]
+    ? resolveExplicitSearchFieldIds(search[1], visibleFields)
+    : visibleFields.map((field) => field.id).join(',');
+  return search[2] === undefined ? [search[0], resolvedKeys] : [search[0], resolvedKeys, search[2]];
 };
 
 const collectFilterItems = (filter: IFilter | null | undefined): IFilterItem[] => {
@@ -136,9 +173,13 @@ export class ShareSocketService {
       filterHidden,
     });
 
-    return visibleFieldIds?.length
+    const visible = visibleFieldIds?.length
       ? fields.filter((field) => visibleFieldIds.includes(field.id) || field.isPrimary)
       : fields;
+    const hiddenFieldIds = shareInfo.targetAccess?.hiddenFieldIds;
+    if (!hiddenFieldIds?.length) return visible;
+    const hidden = new Set(hiddenFieldIds);
+    return visible.filter((field) => !hidden.has(field.id));
   }
 
   async getFieldDocIdsByQuery(shareInfo: IShareViewInfo, query: IGetFieldsQuery = {}) {
@@ -160,6 +201,14 @@ export class ShareSocketService {
     shareInfo: IShareViewInfo,
     query: IShareQueryFieldRefs | undefined
   ): Promise<string[] | undefined> {
+    const visibleFields = await this.validateAndResolveVisibleFields(shareInfo, query);
+    return visibleFields?.map((field) => field.id);
+  }
+
+  private async validateAndResolveVisibleFields(
+    shareInfo: IShareViewInfo,
+    query: IShareQueryFieldRefs | undefined
+  ): Promise<IFieldVo[] | undefined> {
     const { view, linkOptions, shareMeta } = shareInfo;
     if (shareMeta?.includeHiddenField && !linkOptions) {
       if (shareMeta.includeRecords && query?.search?.[0]) {
@@ -170,7 +219,7 @@ export class ShareSocketService {
     const visibleFields = await this.getShareVisibleFields(shareInfo);
     const visibleFieldIds = visibleFields.map((field) => field.id);
     if (!query) {
-      return visibleFieldIds;
+      return visibleFields;
     }
 
     const visible = new Set(visibleFieldIds);
@@ -205,7 +254,7 @@ export class ShareSocketService {
       await this.assertSharedSearchAllowed(shareInfo.tableId);
     }
 
-    return visibleFieldIds;
+    return visibleFields;
   }
 
   private async assertSharedSearchAllowed(tableId: string): Promise<void> {
@@ -264,6 +313,65 @@ export class ShareSocketService {
     }
   }
 
+  private async resolveTargetViewQuery(
+    shareInfo: IShareViewInfo,
+    viewId: string | undefined,
+    baseFilter: IFilter | undefined,
+    visibleFieldIds?: string[]
+  ): Promise<{
+    filter: IFilter | undefined;
+    orderBy?: ISortItem[];
+    groupBy?: IGroup;
+    ignoreViewQuery?: true;
+  }> {
+    const hiddenFieldIds = shareInfo.targetAccess?.hiddenFieldIds;
+    if (!viewId || !hiddenFieldIds?.length) return { filter: baseFilter };
+    const targetView = await this.viewOpenApiV2Service.getView(shareInfo.tableId, viewId);
+    const hidden = new Set(hiddenFieldIds);
+    const visible = visibleFieldIds ? new Set(visibleFieldIds) : undefined;
+    const isAllowed = (fieldId: string) => !visible || visible.has(fieldId);
+    const manualSort = Boolean(targetView.sort?.manualSort);
+    const viewSort = manualSort ? [] : (targetView.sort?.sortObjs ?? []);
+    const viewGroup = targetView.group ?? [];
+    // Replaying always drops the view id: a cleared manual sort can still leave
+    // its row-order ranking as a tie-breaker, which must not leak hidden fields.
+    return {
+      filter: mergeFilter(baseFilter, targetView.filter),
+      orderBy: viewSort.length
+        ? viewSort.filter((item) => !hidden.has(item.fieldId) && isAllowed(item.fieldId))
+        : undefined,
+      groupBy: viewGroup.filter((item) => !hidden.has(item.fieldId) && isAllowed(item.fieldId)),
+      ignoreViewQuery: true,
+    };
+  }
+
+  private executeSocketDocIdsQuery(
+    tableId: string,
+    viewId: string | undefined,
+    scopedQuery: IShareViewRecordsRo,
+    viewQuery: Awaited<ReturnType<ShareSocketService['resolveTargetViewQuery']>>,
+    visibleFields: ReadonlyArray<Pick<IFieldVo, 'id' | 'name'>> | undefined,
+    projection: string[] | undefined
+  ) {
+    const search = resolveScopedShareSearch(scopedQuery.search, visibleFields);
+    const recordQuery = {
+      ...scopedQuery,
+      ...(scopedQuery.search !== undefined ? { search } : {}),
+      viewId: viewQuery.ignoreViewQuery ? undefined : viewId,
+      ...(viewQuery.ignoreViewQuery ? { ignoreViewQuery: true } : {}),
+      ...(viewQuery.orderBy && !scopedQuery.orderBy?.length ? { orderBy: viewQuery.orderBy } : {}),
+      ...(viewQuery.groupBy && !scopedQuery.groupBy?.length ? { groupBy: viewQuery.groupBy } : {}),
+      filter: viewQuery.filter,
+      projection,
+    };
+
+    return viewQuery.ignoreViewQuery
+      ? this.recordOpenApiV2Service.getSocketDocIds(tableId, recordQuery, {
+          filterSource: 'savedView',
+        })
+      : this.recordOpenApiV2Service.getSocketDocIds(tableId, recordQuery);
+  }
+
   async getRecordDocIdsByQuery(
     shareInfo: IShareViewInfo,
     query: IShareViewRecordsRo,
@@ -277,15 +385,11 @@ export class ShareSocketService {
 
     // viewId/ignoreViewQuery are not part of IShareViewRecordsRo, so the view
     // scope set below cannot be dropped by the caller.
-    const visibleFieldIds = await this.assertQueryFieldsVisible(shareInfo, query);
+    const visibleFields = await this.validateAndResolveVisibleFields(shareInfo, query);
     const scopedQuery = await this.scopeLinkShareSelection(shareInfo, query);
-    if (!scopedQuery) {
+    if (!scopedQuery || (scopedQuery.search && visibleFields && !visibleFields.length)) {
       return { ids: [] };
     }
-    if (scopedQuery.search && visibleFieldIds && !visibleFieldIds.length) {
-      return { ids: [] };
-    }
-    const scopedSearch = scopeSearchToVisibleFields(scopedQuery.search, visibleFieldIds);
 
     const { id } = view ?? {};
     const { filterByViewId } = linkOptions ?? {};
@@ -295,22 +399,29 @@ export class ShareSocketService {
     // scopeLinkShareSelection has already kept them to the records the share exposes.
     const isLinkSelectionQuery = Boolean(linkOptions) && isLinkRecordSelectionQuery(scopedQuery);
     const viewId = isLinkSelectionQuery ? id : (filterByViewId ?? id);
-    const filter = isLinkSelectionQuery
-      ? undefined
-      : mergeLinkShareFilter(linkOptions?.filter, scopedQuery.filter);
-    let projection = scopedQuery.projection;
-
-    if (linkOptions) {
-      projection = (await this.getFieldDocIdsByQuery(shareInfo, scopedQuery)).ids;
-    }
-
-    return this.recordOpenApiV2Service.getSocketDocIds(tableId, {
-      ...scopedQuery,
-      ...(scopedQuery.search !== undefined ? { search: scopedSearch } : {}),
+    const viewQuery = await this.resolveTargetViewQuery(
+      shareInfo,
       viewId,
-      filter,
-      projection,
-    });
+      mergeFilter(
+        isLinkSelectionQuery
+          ? undefined
+          : mergeLinkShareFilter(linkOptions?.filter, scopedQuery.filter),
+        shareInfo.targetAccess?.rowFilter
+      ),
+      visibleFields?.map((field) => field.id)
+    );
+    const projection = linkOptions
+      ? (await this.getFieldDocIdsByQuery(shareInfo, scopedQuery)).ids
+      : scopedQuery.projection;
+
+    return this.executeSocketDocIdsQuery(
+      tableId,
+      viewId,
+      scopedQuery,
+      viewQuery,
+      visibleFields,
+      projection
+    );
   }
 
   async getRecordSnapshotBulk(
@@ -319,7 +430,7 @@ export class ShareSocketService {
     _useQueryModel: boolean,
     projection?: { [fieldNameOrId: string]: boolean }
   ) {
-    const { tableId } = shareInfo;
+    const { tableId, view } = shareInfo;
     await this.validRecordSnapshotPermission(shareInfo, ids);
     const { ids: allowedFieldIds } = await this.getFieldDocIdsByQuery(shareInfo);
     // An empty projection means "every field" downstream; a share that exposes no
@@ -342,7 +453,24 @@ export class ShareSocketService {
       ? requestedVisibleFieldIds
       : allowedFieldIds;
     const safeProjection = Object.fromEntries(projectedFieldIds.map((fieldId) => [fieldId, true]));
-    return this.recordOpenApiV2Service.getSocketSnapshotBulk(tableId, ids, safeProjection);
+    const result = await this.recordOpenApiV2Service.getSocketSnapshotBulk(
+      tableId,
+      ids,
+      safeProjection
+    );
+    if (shareInfo.targetAccess?.rowFilter) {
+      // Re-check admission on the fetched id set: the pre-check and the snapshot
+      // read are separate queries, and the target row filter must still hold.
+      const diff = await this.recordOpenApiV2Service.getDiffIdsByIdAndFilter(
+        tableId,
+        ids,
+        mergeFilter(view?.filter, shareInfo.targetAccess.rowFilter)
+      );
+      if (diff.length) {
+        throw this.recordNotAllowed(`Record(${diff.join(',')}) permission not allowed: read`);
+      }
+    }
+    return result;
   }
 
   async validRecordSnapshotPermission(shareInfo: IShareViewInfo, ids: string[]) {
@@ -350,10 +478,14 @@ export class ShareSocketService {
     if (!shareMeta?.includeRecords) {
       throw this.recordNotAllowed(`Record(${ids.join(',')}) permission not allowed: read`);
     }
-    // A link-field share has no view; its rows are bounded by the link scope instead.
+    // A link-field share has no view; its rows are bounded by the link scope and target row filter.
     const diff = linkOptions
       ? await this.getLinkShareHiddenRecordIds(shareInfo, ids)
-      : await this.recordOpenApiV2Service.getDiffIdsByIdAndFilter(tableId, ids, view?.filter);
+      : await this.recordOpenApiV2Service.getDiffIdsByIdAndFilter(
+          tableId,
+          ids,
+          mergeFilter(view?.filter, shareInfo.targetAccess?.rowFilter)
+        );
     if (diff.length) {
       throw this.recordNotAllowed(`Record(${diff.join(',')}) permission not allowed: read`);
     }
@@ -362,22 +494,34 @@ export class ShareSocketService {
   /**
    * A link-field share exposes the records in the link field's scope (the view it
    * filters by and its own filter), and the records the field already links to, which
-   * keep showing after they leave that scope (T4864). Returns the given ids that are
-   * neither.
+   * keep showing after they leave that scope (T4864). Target authority matrix row filters
+   * remain authoritative even for already-linked rows.
    */
   async getLinkShareHiddenRecordIds(shareInfo: IShareViewInfo, ids: string[]): Promise<string[]> {
     const { tableId, linkOptions } = shareInfo;
     if (!linkOptions || !ids.length) return [];
+    const targetFilter = shareInfo.targetAccess?.rowFilter;
+    const targetHidden = targetFilter
+      ? await this.recordOpenApiV2Service.getDiffIdsByIdAndFilter(tableId, ids, targetFilter)
+      : [];
+    const candidateIds = targetHidden.length ? difference(ids, targetHidden) : ids;
+    if (!candidateIds.length) return targetHidden;
     const outOfScope = await this.recordOpenApiV2Service.getDiffIdsByIdAndFilter(
       tableId,
-      ids,
+      candidateIds,
       linkOptions.filter,
       { viewId: linkOptions.filterByViewId ?? undefined }
     );
-    if (!outOfScope.length) return [];
-    return this.recordOpenApiV2Service.getDiffIdsByIdAndFilter(tableId, outOfScope, undefined, {
-      filterLinkCellSelected: this.getLinkShareFieldId(shareInfo),
-    });
+    if (!outOfScope.length) return targetHidden;
+    const linkHidden = await this.recordOpenApiV2Service.getDiffIdsByIdAndFilter(
+      tableId,
+      outOfScope,
+      undefined,
+      {
+        filterLinkCellSelected: this.getLinkShareFieldId(shareInfo),
+      }
+    );
+    return targetHidden.length ? [...targetHidden, ...linkHidden] : linkHidden;
   }
 
   /**
@@ -392,6 +536,12 @@ export class ShareSocketService {
     shareInfo: IShareViewInfo,
     query: T
   ): Promise<T | undefined> {
+    if (query.filterLinkCellCandidate && query.filterLinkCellSelected) {
+      throw new CustomHttpException(
+        'filterLinkCellSelected and filterLinkCellCandidate can not be set at the same time',
+        HttpErrorCode.VALIDATION_ERROR
+      );
+    }
     if (!shareInfo.linkOptions) return query;
     this.assertOwnLinkField(shareInfo, query.filterLinkCellCandidate);
     this.assertOwnLinkField(shareInfo, query.filterLinkCellSelected);

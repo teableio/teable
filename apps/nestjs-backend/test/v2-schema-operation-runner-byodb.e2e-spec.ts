@@ -1,21 +1,52 @@
 /* eslint-disable sonarjs/no-duplicate-string */
 import { setTimeout as delay } from 'node:timers/promises';
+import { getQueueToken } from '@nestjs/bullmq';
 import type { INestApplication } from '@nestjs/common';
-import { FieldType } from '@teable/core';
+import { FieldKeyType, FieldType } from '@teable/core';
 import { PrismaService, ProvisionState } from '@teable/db-main-prisma';
-import { createTable as apiCreateTable } from '@teable/openapi';
+import {
+  createTable as apiCreateTable,
+  getBaseNodeList,
+  getRowCount,
+  getTableList,
+} from '@teable/openapi';
+import {
+  ActorId,
+  ImportCsvCommand,
+  domainError,
+  err,
+  createEventDispatchScope,
+  v2CoreTokens,
+  type ICommandBus,
+  type ITableRepository,
+} from '@teable/v2-core';
+import {
+  v2RecordRepositoryPostgresTokens,
+  type DomainEventOutboxWorker,
+} from '@teable/v2-adapter-table-repository-postgres';
+import type { Queue } from 'bullmq';
 import Knex from 'knex';
 import type { Knex as KnexType } from 'knex';
 import { DB_PROVIDER_SYMBOL } from '../src/db-provider/db.provider';
 import type { IDbProvider } from '../src/db-provider/db.provider.interface';
+import { DOMAIN_EVENT_OUTBOX_WAKEUP_QUEUE } from '../src/features/v2/domain-event-outbox-trigger/constants';
+import { DomainEventOutboxRelayService } from '../src/features/v2/domain-event-outbox-trigger/domain-event-outbox-relay.service';
+import { DataDbClientManager } from '../src/global/data-db-client-manager.service';
+import {
+  importPublicationAudit,
+  V2ImportReceiptProjection,
+} from '../src/features/v2/v2-import-receipt.service';
+import { V2ContainerService } from '../src/features/v2/v2-container.service';
 import {
   createBase,
   createSpace,
+  getRecords,
   initApp,
   permanentDeleteBase,
   permanentDeleteSpace,
 } from './utils/init-app';
 
+process.env.V2_TABLE_PROVISION_READY_WAIT_MS = '50';
 process.env.V2_SCHEMA_OPERATION_RUNNER_POLL_INTERVAL_MS = '50';
 process.env.V2_SCHEMA_OPERATION_RUNNER_MAX_BATCH = '5';
 
@@ -85,6 +116,19 @@ describeByodbRunner('V2 schema operation runner BYODB routing (e2e)', () => {
     app = appCtx.app;
     metaPrisma = app.get(PrismaService);
     dbProvider = app.get<IDbProvider>(DB_PROVIDER_SYMBOL);
+    const space = await createSpace({
+      name: 'BYODB runner e2e',
+      dataDb: {
+        mode: 'byodb',
+        url: byodbDataDatabaseUrl!,
+        targetMode: 'initialize-empty',
+        internalSchema,
+      },
+    });
+    spaceId = space.id;
+
+    const base = await createBase({ spaceId: space.id, name: 'BYODB runner base' });
+    baseId = base.id;
   }, 60_000);
 
   afterAll(async () => {
@@ -149,21 +193,7 @@ describeByodbRunner('V2 schema operation runner BYODB routing (e2e)', () => {
   };
 
   it('repairs a failed table create on the bound BYODB data DB, not the meta DB', async () => {
-    const space = await createSpace({
-      name: 'BYODB runner e2e',
-      dataDb: {
-        mode: 'byodb',
-        url: byodbDataDatabaseUrl!,
-        targetMode: 'initialize-empty',
-        internalSchema,
-      },
-    });
-    spaceId = space.id;
-
-    const base = await createBase({ spaceId: space.id, name: 'BYODB runner base' });
-    baseId = base.id;
-
-    const createRes = await apiCreateTable(base.id, {
+    const createRes = await apiCreateTable(baseId!, {
       name: 'BYODB runner recovery',
       fields: [{ name: 'Name', type: FieldType.SingleLineText, isPrimary: true }],
       records: [],
@@ -224,4 +254,220 @@ describeByodbRunner('V2 schema operation runner BYODB routing (e2e)', () => {
     // The repair must not leak the physical table into the meta DB.
     await expect(tableExists(metaDb, table.dbTableName)).resolves.toBe(false);
   });
+
+  it('recovers a committed 20,000-key import from its durable receipt after the writer is interrupted and consumers restart (T8768/Y5443)', async () => {
+    const container = await app.get(V2ContainerService).getContainerForBase(baseId!);
+    const repository = container.resolve<ITableRepository>(v2CoreTokens.tableRepository);
+    const bus = container.resolve<ICommandBus>(v2CoreTokens.commandBus);
+    const normal = repository.setProvisionState!.bind(repository);
+    const name = 'Recover completed 20k CSV';
+    const keys = Array.from(
+      { length: 20_000 },
+      (_, index) => `key-${index.toString().padStart(5, '0')}`
+    );
+    const injected = vi
+      .spyOn(repository, 'setProvisionState')
+      .mockImplementation((ctx, table, state, op) =>
+        table.name().toString() === name && state === 'ready'
+          ? Promise.resolve(err(domainError.infrastructure({ message: 'publication interrupted' })))
+          : normal(ctx, table, state, op)
+      );
+    const routes = app.get(DataDbClientManager);
+    const route = vi.spyOn(routes, 'dataPrismaForBasePreviewReadOnly').mockResolvedValue(null);
+    // Pause every automatic consumer so only the restart scan below can settle
+    // the receipt the interrupted writer left behind.
+    const relay = app.get(DomainEventOutboxRelayService);
+    const wakeupQueue = app.get<Queue>(getQueueToken(DOMAIN_EVENT_OUTBOX_WAKEUP_QUEUE));
+    relay.onModuleDestroy();
+    try {
+      await wakeupQueue.pause();
+      // The writer commits all 20,000 rows and the completion receipt, then dies
+      // before it can publish. The original Case observed the pending table here.
+      const command = ImportCsvCommand.createFromString({
+        baseId: baseId!,
+        tableName: name,
+        csvData: `Key\n${keys.join('\n')}`,
+      })._unsafeUnwrap();
+      const result = await bus.execute(
+        { actorId: ActorId.create(globalThis.testConfig.userId)._unsafeUnwrap() },
+        command
+      );
+      expect(result._unsafeUnwrapErr().details).toMatchObject({ committed: true });
+      const pending = await metaPrisma.tableMeta.findFirstOrThrow({ where: { baseId, name } });
+      expect(pending.provisionState).toBe(ProvisionState.pending);
+      expect(await metaPrisma.tableMeta.count({ where: { baseId, name } })).toBe(1);
+      expect((await getTableList(baseId!)).data.map(({ id }) => id)).not.toContain(pending.id);
+      expect(
+        (await getBaseNodeList(baseId!)).data.filter((node) => node.resourceId === pending.id)
+      ).toHaveLength(0);
+      // The original Case read records from the pending table and received 503.
+      await expect(
+        getRecords(pending.id, { fieldKeyType: FieldKeyType.Id, take: 1 })
+      ).rejects.toMatchObject({
+        status: 503,
+        data: { domainCode: 'table.provision_pending' },
+      });
+      const receipt = await byodbDb
+        .withSchema(internalSchema)
+        .table('domain_event_outbox')
+        .where({ table_id: pending.id, message_name: 'table.import.completed.v1' })
+        .first('id', 'payload');
+      const projection = container.resolve(V2ImportReceiptProjection);
+      const delivery = {
+        eventId: receipt.id as string,
+        actorId: globalThis.testConfig.userId,
+        occurredAt: new Date(),
+        deliveryId: 'probe',
+        consumerId: 'table.import.publish.v1',
+        consumerGeneration: 1,
+        catalogGeneration: 1,
+        replayGeneration: 0,
+        invocationAttempt: 1,
+        leaseSignal: new AbortController().signal,
+        dispatchScope: createEventDispatchScope(),
+      };
+      // While the interrupted writer's route is unavailable nothing publishes.
+      expect((await projection.handle(delivery, receipt.payload))._unsafeUnwrapErr()).toMatchObject(
+        {
+          code: 'import.route_unavailable',
+          retryability: 'deferred',
+        }
+      );
+      route.mockRejectedValueOnce(new Error('Data connection temporarily unavailable'));
+      expect(
+        (await projection.handle(delivery, receipt.payload))._unsafeUnwrapErr().retryability
+      ).toBe('deferred');
+      // A missing receipt can only be established on a readable route. The
+      // positive fixture still publishes only through the durable consumer.
+      route.mockRestore();
+      // This second table has no data-side completion event and must stay hidden.
+      const unconfirmed = (await apiCreateTable(baseId!, { name: 'Unconfirmed CSV', records: [] }))
+        .data;
+      const otherReceipt = crypto.randomUUID();
+      await metaPrisma.$tx(async (tx) => {
+        await tx.tableMeta.update({
+          where: { id: unconfirmed.id },
+          data: { provisionState: 'pending', actorStorageVersion: 0 },
+        });
+        await tx.schemaOperation.create({
+          data: {
+            id: crypto.randomUUID(),
+            type: 'table.import',
+            status: 'pending',
+            phase: 'pending',
+            resourceType: 'table',
+            resourceId: unconfirmed.id,
+            tableId: unconfirmed.id,
+            baseId,
+            createdBy: delivery.actorId,
+            idempotencyKey: `table.import:${otherReceipt}`,
+            payload: { receiptId: otherReceipt, durableSource: false, source: 'csv' },
+          },
+        });
+      });
+      const other = { baseId: baseId!, tableId: unconfirmed.id, receiptId: otherReceipt };
+      for (const [ctx, payload] of [
+        [{ ...delivery, eventId: 'absent' }, other],
+        [delivery, other],
+        [delivery, { ...other, receiptId: receipt.payload.receiptId }],
+      ] as const) {
+        expect((await projection.handle(ctx, payload))._unsafeUnwrap().kind).toBe('noop');
+      }
+      expect((await getTableList(baseId!)).data.map(({ id }) => id)).not.toContain(unconfirmed.id);
+      await getBaseNodeList(baseId!); // Populate the directory cache before publishing.
+      // The writer is gone. A restarted process has no writer state: it can only
+      // read the durable receipt. No automatic consumer is left to claim it.
+      const worker = container.resolve<DomainEventOutboxWorker>(
+        v2RecordRepositoryPostgresTokens.domainEventOutboxWorker
+      );
+      await vi.waitFor(
+        async () => {
+          (await worker.pollOnce())._unsafeUnwrap();
+          const state = await metaPrisma.tableMeta.findUniqueOrThrow({ where: { id: pending.id } });
+          expect(state).toMatchObject({ provisionState: 'ready', actorStorageVersion: 1 });
+          const deliveries = await byodbDb
+            .withSchema(internalSchema)
+            .table('domain_event_delivery')
+            .where({ event_id: receipt.id })
+            .select('status');
+          expect(deliveries.length).toBeGreaterThan(0);
+          for (const entry of deliveries) {
+            expect(entry.status).toBe('succeeded');
+          }
+        },
+        { timeout: 30_000 }
+      );
+      // A second restart scan and an explicit redelivery stay convergent.
+      (await worker.pollOnce())._unsafeUnwrap();
+      expect((await projection.handle(delivery, receipt.payload))._unsafeUnwrap().kind).toBe(
+        'applied'
+      );
+      const table = await metaPrisma.tableMeta.findUniqueOrThrow({ where: { id: pending.id } });
+      expect(table.provisionState).toBe(ProvisionState.ready);
+      expect(await metaPrisma.tableMeta.count({ where: { baseId, name } })).toBe(1);
+      const [schemaName, physicalTable] = table.dbTableName.split('.');
+      const primary = await metaPrisma.field.findFirstOrThrow({
+        where: { tableId: table.id, isPrimary: true },
+      });
+      const counted = await byodbDb.raw(
+        `SELECT COUNT(*)::int AS total, COUNT(DISTINCT "${primary.dbFieldName}"::text)::int AS distinct FROM "${schemaName}"."${physicalTable}"`
+      );
+      expect(counted.rows[0]).toEqual({ total: 20_000, distinct: 20_000 });
+      const storedKeys = (await byodbDb.raw(
+        `SELECT "${primary.dbFieldName}"::text AS value FROM "${schemaName}"."${physicalTable}"`
+      )) as { rows: Array<{ value: string }> };
+      expect(storedKeys.rows.map((row) => row.value).sort()).toEqual([...keys].sort());
+      const listed = (await getTableList(baseId!)).data.filter((entry) => entry.id === table.id);
+      expect(listed).toHaveLength(1);
+      const nodes = (await getBaseNodeList(baseId!)).data.filter(
+        (node) => node.resourceId === table.id
+      );
+      expect(nodes).toHaveLength(1);
+      const { records } = await getRecords(table.id, {
+        fieldKeyType: FieldKeyType.Id,
+        take: 100,
+      });
+      expect(records).toHaveLength(100);
+      expect(new Set(records.map((row) => row.fields[primary.id])).size).toBe(100);
+      expect((await getRowCount(table.id)).data.rowCount).toBe(20_000);
+      if (container.isRegistered(importPublicationAudit, true)) {
+        const audit = await metaDb('audit_log')
+          .select('user_id', 'event_id')
+          .where({ action: 'table.create', resource_id: table.id });
+        expect(audit).toEqual([{ user_id: globalThis.testConfig.userId, event_id: receipt.id }]);
+      }
+      expect(
+        await metaPrisma.schemaOperation.findMany({
+          where: { tableId: table.id, type: 'table.import' },
+          select: { status: true },
+        })
+      ).toEqual([{ status: 'ready' }]);
+      const deliveries = await byodbDb
+        .withSchema(internalSchema)
+        .table('domain_event_delivery')
+        .where({ event_id: receipt.id })
+        .select('consumer_id', 'status');
+      expect(deliveries.length).toBeGreaterThanOrEqual(1);
+      for (const entry of deliveries) {
+        expect(entry.status).toBe('succeeded');
+      }
+      expect(deliveries.filter((entry) => entry.consumer_id === 'table.import.publish.v1')).toEqual(
+        [{ consumer_id: 'table.import.publish.v1', status: 'succeeded' }]
+      );
+      const completion = await byodbDb
+        .withSchema(internalSchema)
+        .table('domain_event_outbox')
+        .where({ table_id: table.id, message_name: 'table.import.completed.v1' })
+        .select('id', 'settled');
+      expect(completion).toEqual([{ id: receipt.id, settled: 'succeeded' }]);
+    } finally {
+      route.mockRestore();
+      injected.mockRestore();
+      try {
+        await wakeupQueue.resume();
+      } finally {
+        relay.onModuleInit();
+      }
+    }
+  }, 180_000);
 });

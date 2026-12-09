@@ -82,10 +82,38 @@ import {
 import { compileDistinctRecords, type ProjectionStorageType } from './compileDistinctRecords';
 import { dataQueryExecutionError } from './dataQueryExecutionError';
 import { normalizeDataQueryValue } from './normalizeDataQueryValue';
+import {
+  publishReadPlan,
+  readWithPublishedDataQueryPlan,
+  type CapturePublishedQueryStatement,
+  type PublishedDataQueryCatalogRead,
+  type PublishedDataQueryPlanSubscriber,
+  type PublishedDataQuerySampleIdentity,
+} from './publishedDataQueryPlan';
 
 type Row = Record<string, unknown>;
 
-function readSettings(timeoutMs: number, cursor: boolean, composition?: BoundDataQueryComposition) {
+function canSamplePublishedQuery(
+  plan: BoundDataQueryPlan,
+  query: BoundDataQuery,
+  composition?: BoundDataQueryComposition
+): boolean {
+  return (
+    !composition &&
+    !query.cursor?.after &&
+    plan.kind === 'records' &&
+    plan.resultGrain === 'record' &&
+    plan.sources.length === 0 &&
+    !plan.topN
+  );
+}
+
+function readSettings(
+  timeoutMs: number,
+  cursor: boolean,
+  composition?: BoundDataQueryComposition,
+  includeBackend = false
+) {
   const settings = [sql`set_config('statement_timeout', ${String(timeoutMs)}, true)`];
   // Float group keys and decimal accumulation both need the shortest round-trip representation.
   if (composition?.definition.metricDimensions) {
@@ -93,7 +121,8 @@ function readSettings(timeoutMs: number, cursor: boolean, composition?: BoundDat
   }
   if (cursor)
     settings.push(sql`current_setting('extra_float_digits')::integer as extra_float_digits`);
-  return sql<{ extra_float_digits?: unknown }>`select ${sql.join(settings)}`;
+  if (includeBackend) settings.push(sql`pg_backend_pid() as backend_pid`);
+  return sql<{ extra_float_digits?: unknown; backend_pid?: number }>`select ${sql.join(settings)}`;
 }
 
 function normalizeQueryRows(
@@ -2564,7 +2593,10 @@ export class PostgresDataQueryExecutor implements IDataQueryExecutor {
   async executeRelation(
     context: IExecutionContext,
     plan: DataQueryRelationPlan,
-    composition?: BoundDataQueryComposition
+    composition?: BoundDataQueryComposition,
+    onPlanSample?: PublishedDataQueryPlanSubscriber,
+    readCatalog?: PublishedDataQueryCatalogRead,
+    sampleIdentity?: PublishedDataQuerySampleIdentity
   ): Promise<Result<DataQueryResult, DomainError>> {
     if (plan.query.cursor && !this.cursorSigningKey)
       return err(
@@ -2582,8 +2614,8 @@ export class PostgresDataQueryExecutor implements IDataQueryExecutor {
         ? this.buildRelationQueries(context, plan, undefined, 'sql', false, composition)
         : await this.compileRelation(context, plan);
     if (compiled?.isErr()) return err(compiled.error);
-    try {
-      const read = await traceDataQueryStage(
+    const readOn = (db: Kysely<V1TeableDatabase>, capture?: CapturePublishedQueryStatement) =>
+      traceDataQueryStage(
         context,
         'database.readOnly.relation',
         {
@@ -2597,7 +2629,7 @@ export class PostgresDataQueryExecutor implements IDataQueryExecutor {
         },
         async () => {
           try {
-            const builder = this.db.transaction();
+            const builder = db.transaction();
             const readOnly = plan.query.cursor
               ? builder.setIsolationLevel('repeatable read').setAccessMode('read only')
               : builder;
@@ -2612,7 +2644,8 @@ export class PostgresDataQueryExecutor implements IDataQueryExecutor {
                 readSettings(
                   this.statementTimeoutMs,
                   Boolean(plan.query.cursor),
-                  composition
+                  composition,
+                  Boolean(capture)
                 ).compile(this.db)
               );
               const precision = settings.rows[0]?.extra_float_digits;
@@ -2639,6 +2672,10 @@ export class PostgresDataQueryExecutor implements IDataQueryExecutor {
               if (overflow) return err(overflow);
               const remaining = plan.query.limit + 1 - pages.rows.length;
               const compileRemainingRows = queries.compileRemainingRows;
+              capture?.(
+                settings.rows[0]?.backend_pid,
+                compileRemainingRows ? undefined : queries.rows
+              );
               if (compileRemainingRows && remaining > 0) {
                 const remainingRows = await traceDataQueryStage(
                   context,
@@ -2663,6 +2700,22 @@ export class PostgresDataQueryExecutor implements IDataQueryExecutor {
           }
         }
       );
+    try {
+      const sample =
+        onPlanSample &&
+        plan.sources.length === 0 &&
+        canSamplePublishedQuery(plan.plan, plan.query, composition)
+          ? readWithPublishedDataQueryPlan(
+              this.db,
+              plan.plan.root.physical,
+              plan.rootScope,
+              readOn,
+              (read) => read.isOk() && (!includeTotal || read.value.total !== undefined),
+              readCatalog,
+              sampleIdentity
+            )
+          : undefined;
+      const read = await (sample ? sample.read : readOn(this.db));
       if (read.isErr()) return err(read.error);
       const { pages, total, cursor } = read.value;
       if (includeTotal && total === undefined) {
@@ -2673,8 +2726,13 @@ export class PostgresDataQueryExecutor implements IDataQueryExecutor {
           })
         );
       }
-      if (cursor)
-        return finishCursorRecords(pages.rows, plan.query, cursor, total, this.cursorSigningKey);
+      if (cursor) {
+        return publishReadPlan(
+          finishCursorRecords(pages.rows, plan.query, cursor, total, this.cursorSigningKey),
+          sample?.plan,
+          onPlanSample
+        );
+      }
       if (composition?.monthComparison) return ok({ rows: pages.rows });
       const statistics = new Map(
         plan.plan.kind === 'records'
@@ -2689,7 +2747,7 @@ export class PostgresDataQueryExecutor implements IDataQueryExecutor {
       );
       for (const metric of composition?.definition.metrics ?? [])
         statistics.set(metric.alias, metric.statistic);
-      return ok({
+      const result = ok({
         rows: normalizeQueryRows(pages.rows, plan.plan.resultGrain, statistics, composition),
         ...(total === undefined
           ? {}
@@ -2703,6 +2761,7 @@ export class PostgresDataQueryExecutor implements IDataQueryExecutor {
               },
             }),
       });
+      return publishReadPlan(result, sample?.plan, onPlanSample);
     } catch {
       return err(
         domainError.infrastructure({
@@ -2719,7 +2778,10 @@ export class PostgresDataQueryExecutor implements IDataQueryExecutor {
     query: BoundDataQuery,
     scope: RecordQueryPluginScope,
     binding?: DataQueryBinding,
-    composition?: BoundDataQueryComposition
+    composition?: BoundDataQueryComposition,
+    onPlanSample?: PublishedDataQueryPlanSubscriber,
+    readCatalog?: PublishedDataQueryCatalogRead,
+    sampleIdentity?: PublishedDataQuerySampleIdentity
   ): Promise<Result<DataQueryResult, DomainError>> {
     const prepared = this.prepareBinding(context, table, query, binding);
     if (prepared.isErr()) return err(prepared.error);
@@ -2744,8 +2806,8 @@ export class PostgresDataQueryExecutor implements IDataQueryExecutor {
             this.buildQueries(context, table, query, scope, bound, scope, 'sql', false, composition)
         );
     if (compiled?.isErr()) return err(compiled.error);
-    try {
-      const read = await traceDataQueryStage(
+    const readOn = (db: Kysely<V1TeableDatabase>, capture?: CapturePublishedQueryStatement) =>
+      traceDataQueryStage(
         context,
         'database.readOnly',
         {
@@ -2760,7 +2822,7 @@ export class PostgresDataQueryExecutor implements IDataQueryExecutor {
           try {
             // Rows and the total must share one snapshot: READ COMMITTED would give each
             // statement its own, letting a concurrent commit change the count mid-page.
-            const builder = this.db.transaction();
+            const builder = db.transaction();
             const readOnly = query.cursor
               ? builder.setIsolationLevel('repeatable read').setAccessMode('read only')
               : builder;
@@ -2774,9 +2836,12 @@ export class PostgresDataQueryExecutor implements IDataQueryExecutor {
                 await transaction.executeQuery(sql`set transaction read only`.compile(this.db));
               }
               const settings = await transaction.executeQuery(
-                readSettings(this.statementTimeoutMs, Boolean(query.cursor), composition).compile(
-                  this.db
-                )
+                readSettings(
+                  this.statementTimeoutMs,
+                  Boolean(query.cursor),
+                  composition,
+                  Boolean(capture)
+                ).compile(this.db)
               );
               const precision = settings.rows[0]?.extra_float_digits;
               const normalization =
@@ -2811,6 +2876,10 @@ export class PostgresDataQueryExecutor implements IDataQueryExecutor {
               if (overflow) return err(overflow);
               const remaining = query.limit + 1 - pages.rows.length;
               const compileRemainingRows = queries.compileRemainingRows;
+              capture?.(
+                settings.rows[0]?.backend_pid,
+                compileRemainingRows ? undefined : queries.rows
+              );
               if (compileRemainingRows && remaining > 0) {
                 const remainingRows = await traceDataQueryStage(
                   context,
@@ -2835,6 +2904,20 @@ export class PostgresDataQueryExecutor implements IDataQueryExecutor {
           }
         }
       );
+    try {
+      const sample =
+        onPlanSample && canSamplePublishedQuery(bound.plan, query, composition)
+          ? readWithPublishedDataQueryPlan(
+              this.db,
+              bound.plan.root.physical,
+              scope,
+              readOn,
+              (read) => read.isOk() && (!includeTotal || read.value.total !== undefined),
+              readCatalog,
+              sampleIdentity
+            )
+          : undefined;
+      const read = await (sample ? sample.read : readOn(this.db));
       if (read.isErr()) return err(read.error);
       const { pages, total, cursor } = read.value;
       if (includeTotal && total === undefined) {
@@ -2845,8 +2928,13 @@ export class PostgresDataQueryExecutor implements IDataQueryExecutor {
           })
         );
       }
-      if (cursor)
-        return finishCursorRecords(pages.rows, query, cursor, total, this.cursorSigningKey);
+      if (cursor) {
+        return publishReadPlan(
+          finishCursorRecords(pages.rows, query, cursor, total, this.cursorSigningKey),
+          sample?.plan,
+          onPlanSample
+        );
+      }
       if (composition?.monthComparison) return ok({ rows: pages.rows });
       const aggregates = new Map(
         bound.plan.kind === 'aggregate'
@@ -2857,7 +2945,7 @@ export class PostgresDataQueryExecutor implements IDataQueryExecutor {
       );
       for (const metric of composition?.definition.metrics ?? [])
         aggregates.set(metric.alias, metric.statistic);
-      return ok({
+      const result = ok({
         rows: normalizeQueryRows(pages.rows, bound.plan.resultGrain, aggregates, composition),
         ...(total === undefined
           ? {}
@@ -2869,6 +2957,7 @@ export class PostgresDataQueryExecutor implements IDataQueryExecutor {
               },
             }),
       });
+      return publishReadPlan(result, sample?.plan, onPlanSample);
     } catch {
       return err(
         domainError.infrastructure({

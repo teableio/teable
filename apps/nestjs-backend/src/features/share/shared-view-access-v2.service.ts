@@ -50,16 +50,26 @@ export class SharedViewAccessV2Service {
     const db = container.resolve<Kysely<V1TeableDatabase>>(v2MetaDbTokens.db);
     const identity = await db
       .selectFrom('view')
-      .select(['id', 'table_id'])
-      .where('share_id', '=', shareId)
-      .where('enable_share', '=', true)
-      .where('deleted_time', 'is', null)
+      .innerJoin('table_meta', 'table_meta.id', 'view.table_id')
+      .select(['view.id as id', 'view.table_id as table_id'])
+      .where('view.share_id', '=', shareId)
+      .where('view.enable_share', '=', true)
+      .where('view.deleted_time', 'is', null)
+      .where('table_meta.deleted_time', 'is', null)
       .executeTakeFirst();
     if (!identity) return undefined;
 
-    const view = await this.viewOpenApiV2Service.getView(identity.table_id, identity.id, {
-      actorId: publicShareActorId,
-    });
+    let view: IShareViewInfo['view'];
+    try {
+      view = await this.viewOpenApiV2Service.getView(identity.table_id, identity.id, {
+        actorId: publicShareActorId,
+      });
+    } catch (error) {
+      if (error instanceof CustomHttpException && error.code === HttpErrorCode.NOT_FOUND) {
+        return undefined;
+      }
+      throw error;
+    }
     if (view.enableShare !== true || view.shareId !== shareId) return undefined;
 
     return {

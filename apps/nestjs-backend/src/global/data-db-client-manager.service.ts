@@ -445,21 +445,37 @@ const prepareSeedRerun = (
   };
 };
 
+const readRecoveryGateRunIds = (archived: Record<string, unknown>): string[] =>
+  Array.isArray(archived.dependentGateRunIds)
+    ? archived.dependentGateRunIds.filter(
+        (id): id is string => typeof id === 'string' && id.length > 0
+      )
+    : [];
+
 const prepareBackfillRerun = (
   dead: IComputedOutboxDeadLetterRow,
-  traceCarrier: TracePropagationCarrier | undefined
-): PreparedRerunPlan => ({
-  steps: JSON.stringify([]),
-  edges: JSON.stringify([]),
-  // A backfill rerun starts the archived field scope from the beginning; never
-  // restore its failed cursor as though prior batches were a resumable checkpoint.
-  dirty_stats: JSON.stringify({ ...(traceCarrier ?? {}) }),
-  estimated_complexity: dead.estimatedComplexity,
-  run_total_steps: 1,
-  affected_table_ids: [dead.seedTableId],
-  affected_field_ids: dead.affectedFieldIds ?? [],
-  sync_max_level: 0,
-});
+  traceCarrier: TracePropagationCarrier | undefined,
+  archived: Record<string, unknown>
+): PreparedRerunPlan => {
+  const gateRunIds = readRecoveryGateRunIds(archived);
+  return {
+    steps: JSON.stringify([]),
+    edges: JSON.stringify([]),
+    // A backfill rerun starts the archived field scope from the beginning; never
+    // restore its failed cursor as though prior batches were a resumable checkpoint.
+    // A dependent repair keeps waiting for the same source chain after recovery, so
+    // the gate runs travel with the replayed row.
+    dirty_stats: JSON.stringify({
+      ...(traceCarrier ?? {}),
+      ...(gateRunIds.length ? { dependentGateRunIds: gateRunIds } : {}),
+    }),
+    estimated_complexity: dead.estimatedComplexity,
+    run_total_steps: 1,
+    affected_table_ids: [dead.seedTableId],
+    affected_field_ids: dead.affectedFieldIds ?? [],
+    sync_max_level: 0,
+  };
+};
 
 const validatePlannedRerunInputs = (
   dead: IComputedOutboxDeadLetterRow,
@@ -570,12 +586,19 @@ const prepareComputedTaskRerun = (
     dead.changeType === 'seed'
       ? prepareSeedRerun(dead, archived, traceCarrier, seedCount)
       : dead.changeType === 'field-backfill'
-        ? prepareBackfillRerun(dead, traceCarrier)
+        ? prepareBackfillRerun(dead, traceCarrier, archived)
         : ['insert', 'update', 'delete'].includes(dead.changeType)
           ? preparePlannedRerun(dead, archived, traceCarrier)
           : rejectMalformedComputedRerun(dead);
 
   const runId = generatePrefixedId('cur', 16);
+  // A field-backfill replay is a new execution of the same logical chain. Keep the
+  // archived chain ids in origin_run_ids so dependents gated on them still wait
+  // for the replay to finish instead of running on partially rebuilt data.
+  const originRunIds =
+    dead.changeType === 'field-backfill'
+      ? [...new Set([runId, ...(dead.runId ? [dead.runId] : []), ...(dead.originRunIds ?? [])])]
+      : [runId];
   const manifest = archived.rerunInputs;
   let archivedSeedCount: string | undefined;
   if (
@@ -617,7 +640,7 @@ const prepareComputedTaskRerun = (
       plan_hash: planHash,
       run_id: runId,
       dead_letter_restore_version: 1,
-      origin_run_ids: [runId],
+      origin_run_ids: originRunIds,
       run_completed_steps_before: 0,
       source_changed_at: dead.sourceChangedAt,
       stage_depth: 0,

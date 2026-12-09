@@ -8,7 +8,7 @@ import type { TableRecordReadModel } from '../ports/TableRecordReadModel';
  * (left/right field of conditions + field-reference values).
  * Used so mask evaluation can load dependency columns that are not returned.
  */
-const collectFieldIdsFromSpec = (spec: unknown): ReadonlySet<string> => {
+export const collectConditionSpecFieldIds = (spec: unknown): ReadonlySet<string> => {
   const ids = new Set<string>();
   const walk = (node: unknown): void => {
     if (!node || typeof node !== 'object') {
@@ -66,7 +66,7 @@ export const collectMaskDependencyFieldIds = (
 ): ReadonlySet<string> => {
   const ids = new Set<string>();
   for (const mask of fieldMasks ?? []) {
-    for (const fieldId of collectFieldIdsFromSpec(mask.visibleWhen)) {
+    for (const fieldId of collectConditionSpecFieldIds(mask.visibleWhen)) {
       ids.add(fieldId);
     }
   }
@@ -91,7 +91,7 @@ export const applyFieldMasksToRecords = (
   }
 
   const maskDepsByFieldId = new Map(
-    fieldMasks.map((mask) => [mask.fieldId, collectFieldIdsFromSpec(mask.visibleWhen)] as const)
+    fieldMasks.map((mask) => [mask.fieldId, collectConditionSpecFieldIds(mask.visibleWhen)] as const)
   );
 
   return records.map((record) => {

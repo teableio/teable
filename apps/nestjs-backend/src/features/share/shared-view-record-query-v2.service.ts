@@ -1,5 +1,5 @@
 import { Injectable, Optional } from '@nestjs/common';
-import { FieldKeyType, HttpErrorCode } from '@teable/core';
+import { FieldKeyType, HttpErrorCode, mergeFilter } from '@teable/core';
 import type { IFieldVo } from '@teable/core';
 import type {
   IAggregationVo,
@@ -47,6 +47,8 @@ import {
   type GetViewSelectionCopyResult,
   type AttachmentValueDecoratorService,
   type CountTableRecordsResult,
+  RecordByIdsSpec,
+  RecordId,
   ListTableRecordsQuery,
   type ListTableRecordsResult,
   MAX_RECORDS_LIMIT,
@@ -69,6 +71,7 @@ import {
 } from '../aggregation/open-api/aggregation-v2-result.mapper';
 import { RecordOpenApiV2Service } from '../record/open-api/record-open-api-v2.service';
 import { buildRawCopyContent } from '../selection/raw-copy-content';
+import { checkSearchRefresh } from '../v2/search-refresh';
 import { TableQuerySearchVectorRuntimeService } from '../v2/table-query-search-vector-runtime.service';
 import { V2ContainerService } from '../v2/v2-container.service';
 import { V2ExecutionContextFactory } from '../v2/v2-execution-context.factory';
@@ -431,16 +434,15 @@ export class SharedViewRecordQueryV2Service {
     }
     if (!shareInfo.shareMeta?.includeRecords) return { matchedCellCount: 0 };
 
-    const { tableId, view, linkOptions } = shareInfo;
+    const { tableId, view } = shareInfo;
     const container = await this.v2ContainerService.getContainerForTable(tableId);
     const context = await this.v2ContextFactory.createContext(container);
     const queryBus = container.resolve<IQueryBus>(v2CoreTokens.queryBus);
     const table = await this.loadTable(tableId, container, context);
-    const viewId = linkOptions?.filterByViewId ?? view?.id;
-    const rawFilter = mergeLinkShareFilter(linkOptions?.filter, query.filter);
+    const viewId = view?.id;
     const filter = await this.normalizeFilter(
       tableId,
-      rawFilter,
+      query.filter,
       context.actorId.toString(),
       queryBus,
       context,
@@ -486,22 +488,25 @@ export class SharedViewRecordQueryV2Service {
     shareInfo: IShareViewInfo,
     query: ISearchIndexByQueryRo
   ): Promise<ISearchIndexVo> {
+    return this.readSearchIndex(shareInfo, query);
+  }
+
+  private async readSearchIndex(
+    shareInfo: IShareViewInfo,
+    query: ISearchIndexByQueryRo,
+    recordScope?: RecordByIdsSpec
+  ): Promise<ISearchIndexVo> {
     const [searchValue, searchFieldKeys, hideNotMatchRow] = this.validateSearchIndexQuery(query);
     if (!shareInfo.shareMeta?.includeRecords) return null;
 
-    const { tableId, view, linkOptions } = shareInfo;
+    const { tableId, view } = shareInfo;
     const container = await this.v2ContainerService.getContainerForTable(tableId);
     const context = await this.v2ContextFactory.createContext(container);
     const queryBus = container.resolve<IQueryBus>(v2CoreTokens.queryBus);
     const table = await this.loadTable(tableId, container, context);
-    const isLinkSelectionQuery = Boolean(linkOptions) && isLinkRecordSelectionQuery(query);
-    const viewId = isLinkSelectionQuery ? view?.id : (linkOptions?.filterByViewId ?? view?.id);
-    const rawFilter = isLinkSelectionQuery
-      ? undefined
-      : mergeLinkShareFilter(linkOptions?.filter, query.filter);
     const filter = await this.normalizeFilter(
       tableId,
-      rawFilter,
+      query.filter,
       context.actorId.toString(),
       queryBus,
       context,
@@ -516,8 +521,7 @@ export class SharedViewRecordQueryV2Service {
         offset: query.skip ?? 0,
         includeTotal: false,
         search: [searchValue, searchFieldKeys ?? '', true],
-        viewId,
-        ignoreViewQuery: isLinkSelectionQuery || undefined,
+        viewId: view?.id,
         filter,
         sort,
         groupBy: query.groupBy?.map((item) => item.fieldId),
@@ -527,6 +531,7 @@ export class SharedViewRecordQueryV2Service {
         selectedRecordIds: query.selectedRecordIds,
       },
       {
+        queryScope: recordScope ? { recordSpec: recordScope } : undefined,
         includeSearchFieldMatches: true,
         searchIndexMode: hideNotMatchRow ? 'matched' : 'view',
         table,
@@ -550,6 +555,45 @@ export class SharedViewRecordQueryV2Service {
     query: ISearchMatchesRo,
     projection: string[] | undefined
   ): Promise<ISearchMatchesVo> {
+    if (query.refreshProbe) {
+      const { refreshProbe, ...search } = query;
+      return checkSearchRefresh(this.cacheService, shareInfo.tableId, refreshProbe, async (ids) => {
+        const scopedIds = ids.map((id) => {
+          const parsed = RecordId.forLookup(id);
+          if (parsed.isErr()) this.throwDomainError(parsed.error);
+          return parsed.value;
+        });
+        const recordScope = RecordByIdsSpec.create(scopedIds);
+        const bounded = { ...search, skip: 0, take: ids.length };
+        if (search.search?.[2]) {
+          if (projection && !projection.length) return [];
+          const [term, selected] = search.search;
+          const allowed = projection && new Set(projection);
+          const fields = selected
+            ? selected.split(',').filter((id) => !allowed || allowed.has(id))
+            : projection;
+          if (fields && !fields.length) return [];
+          return this.readSearchIndex(
+            shareInfo,
+            {
+              ...bounded,
+              search: [term, fields?.join(',') ?? '', true],
+            },
+            recordScope
+          );
+        }
+        return (await this.readSearchMatches(shareInfo, bounded, projection, recordScope)).matches;
+      });
+    }
+    return this.readSearchMatches(shareInfo, query, projection);
+  }
+
+  private async readSearchMatches(
+    shareInfo: IShareViewInfo,
+    query: ISearchMatchesRo,
+    projection: string[] | undefined,
+    recordScope?: RecordByIdsSpec
+  ): Promise<ISearchMatchesVo> {
     if (query.search?.[2] === true) {
       throw new CustomHttpException(
         'Search matches scan only supports show-all search mode',
@@ -561,19 +605,15 @@ export class SharedViewRecordQueryV2Service {
       return { matches: [], scannedRecordCount: 0, nextSkip: null, hasMore: false };
     }
 
-    const { tableId, view, linkOptions } = shareInfo;
+    const { tableId, view } = shareInfo;
     const container = await this.v2ContainerService.getContainerForTable(tableId);
     const context = await this.v2ContextFactory.createContext(container);
     const queryBus = container.resolve<IQueryBus>(v2CoreTokens.queryBus);
     const table = await this.loadTable(tableId, container, context);
-    const isLinkSelection = Boolean(linkOptions) && isLinkRecordSelectionQuery(query);
-    const viewId = isLinkSelection ? view?.id : (linkOptions?.filterByViewId ?? view?.id);
-    const rawFilter = isLinkSelection
-      ? undefined
-      : mergeLinkShareFilter(linkOptions?.filter, query.filter);
+    const viewId = view?.id;
     const filter = await this.normalizeFilter(
       tableId,
-      rawFilter,
+      query.filter,
       context.actorId.toString(),
       queryBus,
       context,
@@ -598,7 +638,6 @@ export class SharedViewRecordQueryV2Service {
         includeTotal: false,
         search: [searchValue, searchFieldKeys ?? '', true],
         viewId,
-        ignoreViewQuery: isLinkSelection || undefined,
         filter,
         sort: sort.length ? sort : undefined,
         groupBy: query.groupBy?.map((item) => item.fieldId),
@@ -608,6 +647,7 @@ export class SharedViewRecordQueryV2Service {
         selectedRecordIds: query.selectedRecordIds,
       },
       {
+        queryScope: recordScope ? { recordSpec: recordScope } : undefined,
         includeSearchFieldMatches: true,
         searchIndexMode: 'view',
         searchFieldScope: 'projection',
@@ -750,9 +790,10 @@ export class SharedViewRecordQueryV2Service {
 
     const isLinkSelectionQuery = Boolean(linkOptions) && isLinkRecordSelectionQuery(query);
     const viewId = isLinkSelectionQuery ? view?.id : (linkOptions?.filterByViewId ?? view?.id);
+    const targetFilter = shareInfo.targetAccess?.rowFilter;
     const rawFilter = isLinkSelectionQuery
-      ? undefined
-      : mergeLinkShareFilter(linkOptions?.filter, query.filter);
+      ? targetFilter
+      : mergeFilter(mergeLinkShareFilter(linkOptions?.filter, query.filter), targetFilter);
     const filter = await this.normalizeFilter(
       tableId,
       rawFilter,

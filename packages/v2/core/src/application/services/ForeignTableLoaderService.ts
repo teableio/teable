@@ -197,7 +197,11 @@ export class ForeignTableLoaderService implements IForeignTableLoaderService {
           .byIds(references.map((reference) => reference.foreignTableId))
           .build();
 
-        const foreignTables = yield* await tableRepository.find(context, spec);
+        const foreignTables = yield* await tableRepository.find(
+          context,
+          spec,
+          input.allowMissing ? { omitFieldless: true } : undefined
+        );
         const foreignTableIds = new Set(foreignTables.map((table) => table.id().toString()));
         for (const table of foreignTables) {
           foreignTablesById.set(table.id().toString(), table);

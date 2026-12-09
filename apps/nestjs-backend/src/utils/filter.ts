@@ -64,6 +64,8 @@ export const generateFilterItem = (field: GroupFilterField, value: unknown) => {
     value = buttonFieldCelValueSchema.parse(value).count;
   } else if (
     type === FieldType.Date ||
+    type === FieldType.CreatedTime ||
+    type === FieldType.LastModifiedTime ||
     (type === FieldType.Formula && cellValueType === CellValueType.DateTime)
   ) {
     const formatting = options && 'formatting' in options ? options.formatting : undefined;

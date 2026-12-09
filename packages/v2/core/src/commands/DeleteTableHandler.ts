@@ -27,6 +27,9 @@ import type { IDomainEvent } from '../domain/shared/DomainEvent';
 import { composeAndSpecs } from '../domain/shared/specification/composeAndSpecs';
 import { AttachmentPublicAccess } from '../domain/table/fields/types/AttachmentPublicAccess';
 import { UpdateAttachmentPublicAccessSpec } from '../domain/table/specs/field-updates/UpdateAttachmentPublicAccessSpec';
+import type { FieldlessTrashTarget } from '../domain/table/FieldlessTrashTarget';
+import { TableDeleted } from '../domain/table/events/TableDeleted';
+import { TableTrashed } from '../domain/table/events/TableTrashed';
 import type { Table } from '../domain/table/Table';
 import * as EventBusPort from '../ports/EventBus';
 import * as ExecutionContextPort from '../ports/ExecutionContext';
@@ -79,11 +82,14 @@ const turnOffPublicAccess = async (
 
 export class DeleteTableResult {
   private constructor(
-    readonly table: Table,
+    readonly table: Table | FieldlessTrashTarget,
     readonly events: ReadonlyArray<IDomainEvent>
   ) {}
 
-  static create(table: Table, events: ReadonlyArray<IDomainEvent>): DeleteTableResult {
+  static create(
+    table: Table | FieldlessTrashTarget,
+    events: ReadonlyArray<IDomainEvent>
+  ): DeleteTableResult {
     return new DeleteTableResult(table, [...events]);
   }
 }
@@ -217,11 +223,7 @@ export class DeleteTableHandler implements ICommandHandler<DeleteTableCommand, D
     const tableOperationPluginRunner = this.tableOperationPluginRunner;
     const sameTxProjectionDispatcher = this.sameTxProjectionDispatcher;
     const result = await safeTry<DeleteTableResult, DomainError>(async function* () {
-      // Blockers still precede lifecycle writes, using fresh preparation under the retained lease.
-      const blocker = preparation.blockers[0];
-      if (blocker) {
-        return err(domainError.conflict({ code: blocker.code, message: blocker.message }));
-      }
+      // Authorize the target before exposing any information about blockers.
       const table = preparation.table;
       const admission = yield* await tableOperationPluginRunner.prepare({
         kind: TableOperationKind.delete,
@@ -230,54 +232,119 @@ export class DeleteTableHandler implements ICommandHandler<DeleteTableCommand, D
         isTransactionBound: false,
       });
       yield* await admission.guard();
+      const blocker = preparation.blockers[0];
+      if (blocker) {
+        const names =
+          preparation.fieldless && context.visibleDeletionReferenceNames
+            ? await context.visibleDeletionReferenceNames(preparation.references)
+            : [];
+        return err(
+          domainError.conflict({
+            code: blocker.code,
+            message: names.length ? `${blocker.message} (${names.join(', ')})` : blocker.message,
+          })
+        );
+      }
       const sideEffectEvents: IDomainEvent[] = [];
       const sideEffectPostPersistEvents: IDomainEvent[] = [];
       const ownEvents: IDomainEvent[] = [];
-      yield* await beginTableSchemaOperation(unitOfWork, tableRepository, context, table, {
-        type: 'table.delete',
-        phase: 'deleting',
-        state: 'deleting',
-        payload: { mode: preparation.mode },
-      });
+      // A fieldless table has no physical schema changes. Its trash row, metadata and
+      // history admission belong to one transaction, including a concurrent enrollment.
+      if (!preparation.fieldless) {
+        yield* await beginTableSchemaOperation(unitOfWork, tableRepository, context, table, {
+          type: 'table.delete',
+          phase: 'deleting',
+          state: 'deleting',
+          payload: { mode: preparation.mode },
+        });
+      }
 
       let dataPhaseCompleted = false;
       const deleteResult = await unitOfWork.withTransaction(
         context,
         async (metaTransactionContext) =>
           safeTry<void, DomainError>(async function* () {
+            if (preparation.fieldless && preparation.mode === 'permanent') {
+              const lookup = tableRepository.findFieldlessTrashTarget;
+              if (!lookup)
+                return err(
+                  domainError.infrastructure({ message: 'Fieldless table lookup unavailable' })
+                );
+              const current = yield* await lookup.call(
+                tableRepository,
+                metaTransactionContext,
+                table.baseId(),
+                table.id(),
+                { state: 'trashed', lock: 'forUpdate' }
+              );
+              if (
+                !current?.table.deletedTime ||
+                current.references.length ||
+                current.table.deletedTime.getTime() !== preparation.table.deletedTime?.getTime() ||
+                current.table.dbTableName !== preparation.table.dbTableName
+              ) {
+                return err(
+                  domainError.conflict({
+                    message: 'Trash item changed. Refresh the recycle bin and retry.',
+                  })
+                );
+              }
+            }
             yield* await unitOfWork.withTransaction(
               metaTransactionContext,
               async (dataTransactionContext) =>
                 safeTry<void, DomainError>(async function* () {
-                  const sideEffectResult =
-                    yield* await tableDeletionSideEffectService.executePrepared(
-                      dataTransactionContext,
-                      preparation.sideEffects
-                    );
-                  sideEffectEvents.push(...sideEffectResult.events);
-                  sideEffectPostPersistEvents.push(...sideEffectResult.postPersistEvents);
-                  if (preparation.mode === 'soft') {
-                    yield* await turnOffPublicAccess(
-                      metaTransactionContext,
-                      tableRepository,
-                      table
-                    );
-                  }
-                  yield* await tableSchemaRepository.delete(dataTransactionContext, table, {
-                    mode: preparation.mode,
-                  });
-                  if (preparation.mode === 'permanent') {
-                    yield* table.markDeleted({ sourceState: preparation.sourceState });
+                  let tableEvents: ReadonlyArray<IDomainEvent>;
+                  if (preparation.fieldless) {
+                    const target = {
+                      tableId: table.id(),
+                      baseId: table.baseId(),
+                      tableName: table.name(),
+                      fieldIds: [],
+                      viewIds: preparation.table.viewIds,
+                    };
+                    if (preparation.mode === 'permanent') {
+                      yield* await tableSchemaRepository.delete(
+                        dataTransactionContext,
+                        preparation.table,
+                        { mode: 'permanent' }
+                      );
+                      tableEvents = [TableDeleted.create({ ...target, sourceState: 'trashed' })];
+                    } else {
+                      tableEvents = [TableTrashed.create(target)];
+                    }
                   } else {
-                    yield* table.markTrashed();
+                    const aggregate = preparation.table;
+                    const sideEffectResult =
+                      yield* await tableDeletionSideEffectService.executePrepared(
+                        dataTransactionContext,
+                        preparation.sideEffects
+                      );
+                    sideEffectEvents.push(...sideEffectResult.events);
+                    sideEffectPostPersistEvents.push(...sideEffectResult.postPersistEvents);
+                    if (preparation.mode === 'soft') {
+                      yield* await turnOffPublicAccess(
+                        metaTransactionContext,
+                        tableRepository,
+                        aggregate
+                      );
+                    }
+                    yield* await tableSchemaRepository.delete(dataTransactionContext, aggregate, {
+                      mode: preparation.mode,
+                    });
+                    if (preparation.mode === 'permanent') {
+                      yield* aggregate.markDeleted({ sourceState: preparation.sourceState });
+                    } else {
+                      yield* aggregate.markTrashed();
+                    }
+                    tableEvents = aggregate.pullDomainEvents();
                   }
-                  const tableEvents = table.pullDomainEvents();
                   ownEvents.push(...tableEvents);
                   yield* await dispatchSameTxEvents(
                     dataTransactionContext,
                     sameTxProjectionDispatcher,
                     tableEvents,
-                    { previousTables: [table] }
+                    preparation.fieldless ? undefined : { previousTables: [preparation.table] }
                   );
                   // Stage the target metadata delete before an independent data transaction may
                   // commit. Same-database adapters share one transaction; split adapters return a
@@ -295,7 +362,7 @@ export class DeleteTableHandler implements ICommandHandler<DeleteTableCommand, D
         { scope: 'meta', retry: false }
       );
       if (deleteResult.isErr()) {
-        if (context.batchTransaction) {
+        if (context.batchTransaction || preparation.fieldless) {
           return err(deleteResult.error);
         }
         // A failure before the data transaction commits rolls both scopes back. Once a split data
@@ -332,9 +399,11 @@ export class DeleteTableHandler implements ICommandHandler<DeleteTableCommand, D
         }
         return err(deleteResult.error);
       }
-      yield* await completeTableSchemaOperation(unitOfWork, tableRepository, context, table, {
-        type: 'table.delete',
-      });
+      if (!preparation.fieldless) {
+        yield* await completeTableSchemaOperation(unitOfWork, tableRepository, context, table, {
+          type: 'table.delete',
+        });
+      }
       const responseEvents = [...sideEffectEvents, ...ownEvents];
       yield* await publishEventsWithBatchDeferral(context, eventBus, [
         ...responseEvents,

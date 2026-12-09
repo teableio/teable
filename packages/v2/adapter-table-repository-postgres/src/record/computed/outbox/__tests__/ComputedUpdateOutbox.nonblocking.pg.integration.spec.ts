@@ -214,6 +214,19 @@ describeNonBlocking('ComputedUpdateOutbox non-blocking locks (pg integration)', 
       .addColumn('updated_at', 'timestamptz', (col) => col.notNull().defaultTo(sql`now()`))
       .execute();
     await db.schema
+      .createTable('computed_update_dead_letter')
+      .addColumn('id', 'text', (col) => col.primaryKey())
+      .addColumn('worker_lane', 'text', (col) => col.notNull().defaultTo('production'))
+      .addColumn('base_id', 'text', (col) => col.notNull())
+      .addColumn('seed_table_id', 'text', (col) => col.notNull())
+      .addColumn('change_type', 'text', (col) => col.notNull())
+      .addColumn('run_id', 'text', (col) => col.notNull())
+      .addColumn('origin_run_ids', sql`text[]`, (col) =>
+        col.notNull().defaultTo(sql`ARRAY[]::text[]`)
+      )
+      .addColumn('predecessor_task_id', 'text')
+      .execute();
+    await db.schema
       .createTable('computed_update_outbox_seed')
       .addColumn('id', 'text', (col) => col.primaryKey())
       .addColumn('task_id', 'text', (col) => col.notNull())

@@ -11,6 +11,7 @@ export interface SchemaOperationTable<Row> {
 export interface SchemaOperationRow {
   readonly id: string;
   readonly type: string;
+  readonly workerLane: string | null;
   readonly status: string;
   readonly phase: string;
   readonly resourceType: string;
@@ -31,6 +32,7 @@ export interface SchemaOperationRow {
 export interface ListSchemaOperationsInput {
   readonly statuses?: ReadonlyArray<SchemaOperationStatus>;
   readonly types?: ReadonlyArray<SchemaOperationType>;
+  readonly workerLanes?: ReadonlyArray<string>;
   readonly baseIds?: ReadonlyArray<string>;
   readonly tableIds?: ReadonlyArray<string>;
   readonly resourceIds?: ReadonlyArray<string>;
@@ -43,6 +45,7 @@ export interface ListSchemaOperationsOutput {
   readonly scope: {
     readonly statuses: ReadonlyArray<SchemaOperationStatus>;
     readonly types?: ReadonlyArray<SchemaOperationType>;
+    readonly workerLanes?: ReadonlyArray<string>;
     readonly baseIds?: ReadonlyArray<string>;
     readonly tableIds?: ReadonlyArray<string>;
     readonly resourceIds?: ReadonlyArray<string>;

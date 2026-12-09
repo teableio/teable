@@ -2,14 +2,35 @@ import { inject, injectable } from '@teable/v2-di';
 import { err, ok, safeTry } from 'neverthrow';
 import type { Result } from 'neverthrow';
 
+import { ForeignTableLoaderService } from '../application/services/ForeignTableLoaderService';
 import { TableQueryService } from '../application/services/TableQueryService';
+import { TableUpdateFlow } from '../application/services/TableUpdateFlow';
 import { domainError, isDomainError, type DomainError } from '../domain/shared/DomainError';
+import { OffsetPagination } from '../domain/shared/pagination/OffsetPagination';
+import { PageLimit } from '../domain/shared/pagination/PageLimit';
+import { PageOffset } from '../domain/shared/pagination/PageOffset';
+import { FieldCreated } from '../domain/table/events/FieldCreated';
+import type { Field } from '../domain/table/fields/Field';
 import { FieldId } from '../domain/table/fields/FieldId';
+import { isForeignTableRelatedField } from '../domain/table/fields/ForeignTableRelatedField';
+import { ConditionalLookupField } from '../domain/table/fields/types/ConditionalLookupField';
+import { ConditionalRollupField } from '../domain/table/fields/types/ConditionalRollupField';
+import { FieldCondition } from '../domain/table/fields/types/FieldCondition';
+import { FieldNotNull } from '../domain/table/fields/types/FieldNotNull';
+import { FieldUnique } from '../domain/table/fields/types/FieldUnique';
+import { FormulaField } from '../domain/table/fields/types/FormulaField';
+import { LinkField } from '../domain/table/fields/types/LinkField';
+import { LookupField } from '../domain/table/fields/types/LookupField';
+import { RollupField } from '../domain/table/fields/types/RollupField';
+import { LinkForeignTableReferenceVisitor } from '../domain/table/fields/visitors/LinkForeignTableReferenceVisitor';
 import type { UpdateRecordItem } from '../domain/table/methods/records';
 import { RecordId } from '../domain/table/records/RecordId';
 import type { RecordUpdateResult } from '../domain/table/records/RecordUpdateResult';
-import { TableRecordCellValue } from '../domain/table/records/TableRecordFields';
 import { RecordByIdsSpec } from '../domain/table/records/specs/RecordByIdsSpec';
+import { TableRecordCellValue } from '../domain/table/records/TableRecordFields';
+import { TableUpdateFieldConstraintsSpec } from '../domain/table/specs/TableUpdateFieldConstraintsSpec';
+import { TableUpdateFieldHasErrorSpec } from '../domain/table/specs/TableUpdateFieldHasErrorSpec';
+import { Table as TableAggregate } from '../domain/table/Table';
 import type { Table } from '../domain/table/Table';
 import type { ICommandBus } from '../ports/CommandBus';
 import * as ExecutionContextPort from '../ports/ExecutionContext';
@@ -17,6 +38,7 @@ import * as FieldTrashRepositoryPort from '../ports/FieldTrashRepository';
 import { AsyncIterableQueue } from '../ports/memory/AsyncIterableQueue';
 import * as TableRecordQueryRepositoryPort from '../ports/TableRecordQueryRepository';
 import * as TableRecordRepositoryPort from '../ports/TableRecordRepository';
+import * as TableRepositoryPort from '../ports/TableRepository';
 import { v2CoreTokens } from '../ports/tokens';
 import { TraceSpan } from '../ports/TraceSpan';
 import * as UnitOfWorkPort from '../ports/UnitOfWork';
@@ -24,7 +46,13 @@ import type { ITableFieldInput } from '../schemas/field';
 import { CommandHandler, type ICommandHandler } from './CommandHandler';
 import { CreateFieldsCommand } from './CreateFieldsCommand';
 import type { CreateFieldsResult } from './CreateFieldsHandler';
-import { toRestoreFieldCreateInput } from './RestoreFieldSnapshotInput';
+import {
+  extractDeferredFieldConstraints,
+  extractRestoreFieldColumnMeta,
+  extractRestoreFieldReferences,
+  toRestoreFieldCreateInput,
+  type DeferredFieldConstraint,
+} from './RestoreFieldSnapshotInput';
 import { RestoreFieldStreamCommand } from './RestoreFieldStreamCommand';
 
 export interface RestoreFieldStreamProgressEvent {
@@ -61,12 +89,21 @@ export type RestoreFieldStreamEvent =
 export type RestoreFieldStreamResult = AsyncIterable<RestoreFieldStreamEvent>;
 
 const MAX_RESTORE_FIELD_STREAM_BUFFERED_EVENTS = 64;
+const EXISTING_RECORD_QUERY_CHUNK_SIZE = 5000;
 
 type RestoreRecordValuesFailure = {
   readonly error: DomainError;
   readonly batchIndex: number;
   readonly processedCount: number;
   readonly updatedCount: number;
+};
+
+type RestoredFieldsOutcome = {
+  readonly table: Table;
+  readonly createdFields: ReadonlyArray<FieldCreated>;
+  readonly restoredFieldIds: ReadonlyArray<string>;
+  readonly deferredConstraints: ReadonlyArray<DeferredFieldConstraint>;
+  readonly snapshotReferenceFieldIds: ReadonlyArray<string>;
 };
 
 @injectable()
@@ -83,7 +120,13 @@ export class RestoreFieldStreamApplicationService {
     @inject(v2CoreTokens.tableRecordRepository)
     private readonly tableRecordRepository: TableRecordRepositoryPort.ITableRecordRepository,
     @inject(v2CoreTokens.unitOfWork)
-    private readonly unitOfWork: UnitOfWorkPort.IUnitOfWork
+    private readonly unitOfWork: UnitOfWorkPort.IUnitOfWork,
+    @inject(v2CoreTokens.tableRepository)
+    private readonly tableRepository: TableRepositoryPort.ITableRepository,
+    @inject(v2CoreTokens.tableUpdateFlow)
+    private readonly tableUpdateFlow: TableUpdateFlow,
+    @inject(v2CoreTokens.foreignTableLoaderService)
+    private readonly foreignTableLoaderService: ForeignTableLoaderService
   ) {}
 
   createStream(
@@ -144,30 +187,104 @@ export class RestoreFieldStreamApplicationService {
         return;
       }
 
-      const restoredTableResult = await this.restoreFields(context, command, plan.trash);
-      if (restoredTableResult.isErr()) {
+      const constraintPrecheckResult = await this.preValidateFieldConstraints(
+        context,
+        plan.table,
+        plan.trash.fields,
+        plan.records
+      );
+      if (constraintPrecheckResult.isErr()) {
         queue.push(
-          this.createErrorEvent(restoredTableResult.error, 'preparing', -1, plan.totalCount, 0, 0)
+          this.createErrorEvent(
+            constraintPrecheckResult.error,
+            'preparing',
+            -1,
+            plan.totalCount,
+            0,
+            0
+          )
         );
         return;
       }
 
+      const restoredOutcomeResult = await this.restoreFields(
+        context,
+        command,
+        plan.trash,
+        plan.records.length > 0
+      );
+      if (restoredOutcomeResult.isErr()) {
+        queue.push(
+          this.createErrorEvent(restoredOutcomeResult.error, 'preparing', -1, plan.totalCount, 0, 0)
+        );
+        return;
+      }
+
+      const restoredOutcome = restoredOutcomeResult.value;
       const restoreResult = await this.restoreRecordValues(
         context,
         command,
-        restoredTableResult.value,
+        restoredOutcome.table,
         plan.records,
         queue
       );
       if (restoreResult.isErr()) {
+        const rollback = await this.rollbackRestoredFields(context, restoredOutcome.createdFields);
         queue.push(
           this.createErrorEvent(
-            restoreResult.error.error,
+            rollback.isErr() ? rollback.error : restoreResult.error.error,
             'restoring',
             restoreResult.error.batchIndex,
             plan.totalCount,
             restoreResult.error.processedCount,
             restoreResult.error.updatedCount
+          )
+        );
+        return;
+      }
+
+      let latestTable = restoredOutcome.table;
+      if (restoredOutcome.deferredConstraints.length > 0) {
+        const constraintsResult = await this.applyDeferredConstraints(
+          context,
+          command,
+          restoredOutcome.deferredConstraints
+        );
+        if (constraintsResult.isErr()) {
+          const rollback = await this.rollbackRestoredFields(
+            context,
+            restoredOutcome.createdFields
+          );
+          queue.push(
+            this.createErrorEvent(
+              rollback.isErr() ? rollback.error : constraintsResult.error,
+              'finalizing',
+              -1,
+              plan.totalCount,
+              restoreResult.value.updatedCount,
+              restoreResult.value.updatedCount
+            )
+          );
+          return;
+        }
+        latestTable = constraintsResult.value;
+      }
+
+      const referenceRestoreResult = await this.restoreDependentReferences(
+        context,
+        latestTable,
+        restoredOutcome.restoredFieldIds,
+        restoredOutcome.snapshotReferenceFieldIds
+      );
+      if (referenceRestoreResult.isErr()) {
+        queue.push(
+          this.createErrorEvent(
+            referenceRestoreResult.error,
+            'finalizing',
+            -1,
+            plan.totalCount,
+            restoreResult.value.updatedCount,
+            restoreResult.value.updatedCount
           )
         );
         return;
@@ -235,23 +352,33 @@ export class RestoreFieldStreamApplicationService {
   private async restoreFields(
     context: ExecutionContextPort.IExecutionContext,
     command: RestoreFieldStreamCommand,
-    trash: FieldTrashRepositoryPort.FieldTrashSnapshot
-  ): Promise<Result<Table, DomainError>> {
+    trash: FieldTrashRepositoryPort.FieldTrashSnapshot,
+    deferConstraints: boolean
+  ): Promise<Result<RestoredFieldsOutcome, DomainError>> {
     const table = await this.tableQueryService.getById(context, command.tableId);
     if (table.isErr()) {
       return err(table.error);
     }
 
-    const fieldsResult = this.normalizeRestoreFields(trash.fields);
+    const fieldsResult = this.normalizeRestoreFields(trash.fields, deferConstraints);
     if (fieldsResult.isErr()) {
       return err(fieldsResult.error);
     }
 
-    const createCommandResult = CreateFieldsCommand.create({
-      baseId: table.value.baseId().toString(),
-      tableId: command.tableId.toString(),
-      fields: fieldsResult.value,
-    });
+    const restoreColumnMeta = extractRestoreFieldColumnMeta(trash.fields);
+    const deferredConstraints = deferConstraints
+      ? extractDeferredFieldConstraints(trash.fields)
+      : [];
+    const snapshotReferenceFieldIds = extractRestoreFieldReferences(trash.fields);
+
+    const createCommandResult = CreateFieldsCommand.create(
+      {
+        baseId: table.value.baseId().toString(),
+        tableId: command.tableId.toString(),
+        fields: fieldsResult.value,
+      },
+      restoreColumnMeta ? { restoreColumnMeta } : undefined
+    );
     if (createCommandResult.isErr()) {
       return err(createCommandResult.error);
     }
@@ -264,21 +391,489 @@ export class RestoreFieldStreamApplicationService {
       return err(createResult.error);
     }
 
-    return ok(createResult.value.table);
+    const restoredFieldIds: string[] = [];
+    for (const field of createResult.value.fields) {
+      restoredFieldIds.push(field.id().toString());
+      if (field instanceof LinkField && !field.isOneWay()) {
+        const symmetricFieldId = field.symmetricFieldId();
+        if (symmetricFieldId) {
+          restoredFieldIds.push(symmetricFieldId.toString());
+        }
+      }
+    }
+
+    return ok({
+      table: createResult.value.table,
+      createdFields: createResult.value.events.filter((event) => event instanceof FieldCreated),
+      restoredFieldIds,
+      deferredConstraints,
+      snapshotReferenceFieldIds,
+    });
+  }
+
+  private async preValidateFieldConstraints(
+    context: ExecutionContextPort.IExecutionContext,
+    table: Table,
+    rawFields: ReadonlyArray<unknown>,
+    survivingRecords: ReadonlyArray<FieldTrashRepositoryPort.FieldTrashRecordSnapshot>
+  ): Promise<Result<void, DomainError>> {
+    const constraints = extractDeferredFieldConstraints(rawFields);
+    if (constraints.length === 0) {
+      return ok(undefined);
+    }
+
+    const fieldNamesById = new Map<string, string>();
+    for (const rawField of rawFields) {
+      if (
+        rawField &&
+        typeof rawField === 'object' &&
+        !Array.isArray(rawField) &&
+        typeof (rawField as Record<string, unknown>).id === 'string' &&
+        typeof (rawField as Record<string, unknown>).name === 'string'
+      ) {
+        fieldNamesById.set(
+          (rawField as Record<string, unknown>).id as string,
+          (rawField as Record<string, unknown>).name as string
+        );
+      }
+    }
+
+    const needsNotNullCheck = constraints.some((constraint) => constraint.notNull === true);
+    let totalTableRecords = 0;
+    if (needsNotNullCheck) {
+      const limitResult = PageLimit.create(1);
+      if (limitResult.isErr()) {
+        return err(limitResult.error);
+      }
+      const totalResult = await this.tableRecordQueryRepository.find(context, table, undefined, {
+        mode: 'stored',
+        includeTotal: true,
+        idsOnly: true,
+        pagination: OffsetPagination.create(limitResult.value, PageOffset.zero()),
+      });
+      if (totalResult.isErr()) {
+        return err(totalResult.error);
+      }
+      totalTableRecords = totalResult.value.total;
+    }
+
+    for (const constraint of constraints) {
+      const fieldId = constraint.fieldId;
+      const fieldName = fieldNamesById.get(fieldId);
+      const valuesByRecordId = new Map<string, unknown>();
+      for (const record of survivingRecords) {
+        const value = record.fields?.[fieldId];
+        if (!this.isEmptyRestoreValue(value)) {
+          valuesByRecordId.set(record.id, value);
+        }
+      }
+
+      if (constraint.notNull === true && valuesByRecordId.size < totalTableRecords) {
+        return err(
+          domainError.validation({
+            message: fieldName
+              ? `Cannot mark field "${fieldName}" as required because existing records contain empty values.`
+              : 'Cannot mark this field as required because existing records contain empty values.',
+            code: 'validation.field.required_existing_values',
+            details: fieldName ? { fieldId, fieldName } : { fieldId },
+          })
+        );
+      }
+
+      if (constraint.unique === true) {
+        const seenValues = new Set<string>();
+        for (const value of valuesByRecordId.values()) {
+          const normalizedKey = this.normalizeUniqueConstraintValueKey(value);
+          if (seenValues.has(normalizedKey)) {
+            return err(
+              domainError.validation({
+                message: fieldName
+                  ? `Cannot mark field "${fieldName}" as unique because existing records contain duplicate values.`
+                  : 'Cannot mark this field as unique because existing records contain duplicate values.',
+                code: 'validation.field.unique_existing_values',
+                details: fieldName ? { fieldId, fieldName } : { fieldId },
+              })
+            );
+          }
+          seenValues.add(normalizedKey);
+        }
+      }
+    }
+
+    return ok(undefined);
+  }
+
+  private normalizeUniqueConstraintValueKey(value: unknown): string {
+    if (typeof value === 'string') {
+      return `s:${value}`;
+    }
+    if (typeof value === 'number') {
+      return `n:${value}`;
+    }
+    if (typeof value === 'boolean') {
+      return `b:${value}`;
+    }
+    return `j:${JSON.stringify(value)}`;
+  }
+
+  private async rollbackRestoredFields(
+    context: ExecutionContextPort.IExecutionContext,
+    createdFields: ReadonlyArray<FieldCreated>
+  ): Promise<Result<void, DomainError>> {
+    // A reused symmetric field has no creation event and must survive compensation.
+    const byTable = new Map<string, FieldCreated[]>();
+    for (const event of createdFields) {
+      const key = event.tableId.toString();
+      const group = byTable.get(key);
+      if (group) group.push(event);
+      else byTable.set(key, [event]);
+    }
+
+    return this.unitOfWork.withTransaction(
+      context,
+      (metaContext) =>
+        this.unitOfWork.withTransaction(
+          metaContext,
+          async (tx) => {
+            for (const group of byTable.values()) {
+              const table = await this.tableQueryService.getById(tx, group[0]!.tableId);
+              if (table.isErr()) return err(table.error);
+              const liveIds = new Set(
+                table.value.getFields().map((field) => field.id().toString())
+              );
+              const remaining = group
+                .filter((event) => liveIds.has(event.fieldId.toString()))
+                .reverse();
+              if (!remaining.length) continue;
+              const removed = await this.tableUpdateFlow.execute(
+                tx,
+                { table: table.value },
+                (live) =>
+                  live.update((mutator) => {
+                    for (const event of remaining) mutator.removeField(event.fieldId);
+                    return mutator;
+                  })
+              );
+              if (removed.isErr()) return err(removed.error);
+            }
+            return ok(undefined);
+          },
+          { scope: 'data' }
+        ),
+      { scope: 'meta' }
+    );
   }
 
   private normalizeRestoreFields(
-    fields: ReadonlyArray<unknown>
+    fields: ReadonlyArray<unknown>,
+    deferConstraints: boolean
   ): Result<ReadonlyArray<ITableFieldInput>, DomainError> {
     const normalized: ITableFieldInput[] = [];
     for (const field of fields) {
-      const result = toRestoreFieldCreateInput(field);
+      const result = toRestoreFieldCreateInput(field, { deferConstraints });
       if (result.isErr()) {
         return err(result.error);
       }
       normalized.push(result.value);
     }
     return ok(normalized);
+  }
+
+  private async applyDeferredConstraints(
+    context: ExecutionContextPort.IExecutionContext,
+    command: RestoreFieldStreamCommand,
+    deferredConstraints: ReadonlyArray<DeferredFieldConstraint>
+  ): Promise<Result<Table, DomainError>> {
+    const service = this; // NOSONAR typescript:S7740 -- generator functions cannot be arrow functions, so `this` must be captured
+    return safeTry<Table, DomainError>(async function* () {
+      const latestTable = yield* await service.tableQueryService.getById(context, command.tableId);
+      const specs: TableUpdateFieldConstraintsSpec[] = [];
+
+      for (const constraint of deferredConstraints) {
+        const fieldId = yield* FieldId.create(constraint.fieldId);
+        const currentField = yield* latestTable.getField((field) => field.id().equals(fieldId));
+        const dbFieldName = yield* currentField.dbFieldName();
+        const targetNotNull =
+          constraint.notNull === undefined
+            ? currentField.notNull()
+            : yield* FieldNotNull.create(constraint.notNull);
+        const targetUnique =
+          constraint.unique === undefined
+            ? currentField.unique()
+            : yield* FieldUnique.create(constraint.unique);
+
+        if (
+          currentField.notNull().equals(targetNotNull) &&
+          currentField.unique().equals(targetUnique)
+        ) {
+          continue;
+        }
+
+        specs.push(
+          TableUpdateFieldConstraintsSpec.create({
+            fieldId,
+            dbFieldName,
+            previousNotNull: currentField.notNull(),
+            nextNotNull: targetNotNull,
+            previousUnique: currentField.unique(),
+            nextUnique: targetUnique,
+          })
+        );
+      }
+
+      if (specs.length === 0) {
+        return ok(latestTable);
+      }
+
+      const updateResult = yield* await service.tableUpdateFlow.execute(
+        context,
+        { table: latestTable },
+        (candidate) => candidate.update((mutator) => mutator.applySpecs(specs)),
+        { publishEvents: true }
+      );
+      return ok(updateResult.table);
+    });
+  }
+
+  private async restoreDependentReferences(
+    context: ExecutionContextPort.IExecutionContext,
+    restoredTable: Table,
+    restoredFieldIds: ReadonlyArray<string>,
+    snapshotReferenceFieldIds: ReadonlyArray<string>
+  ): Promise<Result<void, DomainError>> {
+    if (restoredFieldIds.length === 0) {
+      return ok(undefined);
+    }
+
+    const service = this; // NOSONAR typescript:S7740 -- generator functions cannot be arrow functions, so `this` must be captured
+    return safeTry<void, DomainError>(async function* () {
+      const allTablesSpec = yield* TableAggregate.specs(restoredTable.baseId()).build();
+      const baseTables = yield* await service.tableRepository.find(context, allTablesSpec);
+      const tablesById = new Map<string, Table>(
+        baseTables.map((candidate) => [candidate.id().toString(), candidate] as const)
+      );
+      tablesById.set(restoredTable.id().toString(), restoredTable);
+
+      const candidateTables = [
+        restoredTable,
+        ...baseTables.filter((candidate) => !candidate.id().equals(restoredTable.id())),
+      ];
+
+      const restoredFieldIdSet = new Set(restoredFieldIds);
+      const snapshotReferenceFieldIdSet = new Set(snapshotReferenceFieldIds);
+      const externalReferences = new LinkForeignTableReferenceVisitor();
+      const crossBaseRefs = [];
+      for (const candidateTable of candidateTables) {
+        for (const field of candidateTable.getFields()) {
+          const fieldId = field.id().toString();
+          if (restoredFieldIdSet.has(fieldId)) continue;
+          if (!field.hasError().isError() && !snapshotReferenceFieldIdSet.has(fieldId)) continue;
+          const refsResult = externalReferences.collect([field]);
+          if (refsResult.isErr()) continue;
+          for (const ref of refsResult.value) {
+            if (!tablesById.has(ref.foreignTableId.toString())) {
+              crossBaseRefs.push(ref);
+            }
+          }
+        }
+      }
+
+      if (crossBaseRefs.length > 0) {
+        const externalTablesResult = await service.foreignTableLoaderService.load(context, {
+          references: crossBaseRefs,
+          allowMissing: true,
+        });
+        if (externalTablesResult.isOk()) {
+          for (const foreignTable of externalTablesResult.value) {
+            if (!tablesById.has(foreignTable.id().toString())) {
+              tablesById.set(foreignTable.id().toString(), foreignTable);
+            }
+          }
+        }
+      }
+
+      const recoveredFieldIds = new Set<string>(restoredFieldIds);
+      const clearedFieldIds = new Set<string>();
+      const recoverableByTable = new Map<string, Field[]>();
+
+      let progressed = true;
+      while (progressed) {
+        progressed = false;
+        for (const candidateTable of candidateTables) {
+          const candidateTableId = candidateTable.id().toString();
+          for (const field of candidateTable.getFields()) {
+            const fieldId = field.id().toString();
+            if (restoredFieldIdSet.has(fieldId) || clearedFieldIds.has(fieldId)) {
+              continue;
+            }
+            if (!field.hasError().isError() && !snapshotReferenceFieldIdSet.has(fieldId)) {
+              continue;
+            }
+
+            if (
+              !service.canRecoverDependentField(
+                candidateTable,
+                field,
+                tablesById,
+                recoveredFieldIds,
+                clearedFieldIds
+              )
+            ) {
+              continue;
+            }
+
+            clearedFieldIds.add(fieldId);
+            recoveredFieldIds.add(fieldId);
+            const list = recoverableByTable.get(candidateTableId) ?? [];
+            list.push(field);
+            recoverableByTable.set(candidateTableId, list);
+            progressed = true;
+          }
+        }
+      }
+
+      for (const [targetTableId, fieldsToRecover] of recoverableByTable) {
+        const targetTable = tablesById.get(targetTableId);
+        if (!targetTable || fieldsToRecover.length === 0) continue;
+
+        const specs = fieldsToRecover.map((field) =>
+          TableUpdateFieldHasErrorSpec.clearError(field.id(), field.hasError())
+        );
+        yield* await service.tableUpdateFlow.execute(
+          context,
+          { table: targetTable },
+          (candidate) => candidate.update((mutator) => mutator.applySpecs(specs)),
+          { publishEvents: true }
+        );
+      }
+
+      return ok(undefined);
+    });
+  }
+
+  private canRecoverDependentField(
+    hostTable: Table,
+    field: Field,
+    tablesById: ReadonlyMap<string, Table>,
+    recoveredFieldIds: ReadonlySet<string>,
+    clearedFieldIds: ReadonlySet<string>
+  ): boolean {
+    const isFieldHealthy = (table: Table, targetFieldId: FieldId): boolean => {
+      const target = table.getField((candidate) => candidate.id().equals(targetFieldId));
+      if (target.isErr()) return false;
+      const targetId = target.value.id().toString();
+      return !target.value.hasError().isError() || clearedFieldIds.has(targetId);
+    };
+
+    if (field instanceof FormulaField) {
+      const refsResult = field.expression().getReferencedFieldIds();
+      if (refsResult.isErr() || refsResult.value.length === 0) {
+        return false;
+      }
+      const touchesRecovered = refsResult.value.some((refId) =>
+        recoveredFieldIds.has(refId.toString())
+      );
+      if (!touchesRecovered) {
+        return false;
+      }
+      return refsResult.value.every((refId) => isFieldHealthy(hostTable, refId));
+    }
+
+    if (!isForeignTableRelatedField(field)) {
+      return false;
+    }
+
+    const referencedIds = this.collectForeignRelatedFieldIds(field);
+    if (!referencedIds.some((refId) => recoveredFieldIds.has(refId))) {
+      return false;
+    }
+
+    const foreignTable = tablesById.get(field.foreignTableId().toString());
+    if (!foreignTable) {
+      return false;
+    }
+
+    if (field instanceof LookupField || field instanceof RollupField) {
+      if (!isFieldHealthy(hostTable, field.linkFieldId())) {
+        return false;
+      }
+    }
+
+    if (!isFieldHealthy(foreignTable, field.lookupFieldId())) {
+      return false;
+    }
+
+    const condition = this.getForeignFieldCondition(field);
+    if (condition) {
+      for (const refId of condition.referencedFieldIds()) {
+        const existsOnHost = hostTable.getField((candidate) => candidate.id().equals(refId)).isOk();
+        const existsOnForeign = foreignTable
+          .getField((candidate) => candidate.id().equals(refId))
+          .isOk();
+        if (!existsOnHost && !existsOnForeign) {
+          return false;
+        }
+        if (existsOnHost && !isFieldHealthy(hostTable, refId)) {
+          return false;
+        }
+        if (existsOnForeign && !isFieldHealthy(foreignTable, refId)) {
+          return false;
+        }
+      }
+      const sortFieldId = condition.sort()?.fieldId();
+      if (sortFieldId && !isFieldHealthy(foreignTable, sortFieldId)) {
+        return false;
+      }
+    }
+
+    const validationResult = field.validateForeignTables({
+      hostTable,
+      foreignTables: [...tablesById.values()],
+    });
+    return validationResult.isOk();
+  }
+
+  private getForeignFieldCondition(
+    field: LinkField | LookupField | RollupField | ConditionalLookupField | ConditionalRollupField
+  ): FieldCondition | undefined {
+    if (field instanceof LookupField) {
+      return field.lookupOptions().condition();
+    }
+    if (field instanceof RollupField) {
+      return field.config().condition();
+    }
+    if (field instanceof ConditionalLookupField) {
+      return field.conditionalLookupOptions().condition();
+    }
+    if (field instanceof ConditionalRollupField) {
+      return field.config().condition();
+    }
+    const filter = field.config().filter();
+    if (!filter) {
+      return undefined;
+    }
+    return FieldCondition.create({ filter }).unwrapOr(undefined);
+  }
+
+  private collectForeignRelatedFieldIds(
+    field: LinkField | LookupField | RollupField | ConditionalLookupField | ConditionalRollupField
+  ): ReadonlyArray<string> {
+    const ids = new Set<string>();
+    ids.add(field.lookupFieldId().toString());
+    if (field instanceof LookupField || field instanceof RollupField) {
+      ids.add(field.linkFieldId().toString());
+    }
+    const condition = this.getForeignFieldCondition(field);
+    if (condition) {
+      for (const refId of condition.referencedFieldIds()) {
+        ids.add(refId.toString());
+      }
+      const sortFieldId = condition.sort()?.fieldId();
+      if (sortFieldId) {
+        ids.add(sortFieldId.toString());
+      }
+    }
+    return [...ids];
   }
 
   private async restoreRecordValues(
@@ -348,17 +943,28 @@ export class RestoreFieldStreamApplicationService {
       return ok([]);
     }
 
-    const queryResult = await this.tableRecordQueryRepository.find(
-      context,
-      table,
-      RecordByIdsSpec.create(recordIds.map((result) => result._unsafeUnwrap())),
-      { includeTotal: false, mode: 'stored' }
-    );
-    if (queryResult.isErr()) {
-      return err(queryResult.error);
+    const existingIdSet = new Set<string>();
+    const parsedRecordIds = recordIds.map((result) => result._unsafeUnwrap());
+    for (
+      let offset = 0;
+      offset < parsedRecordIds.length;
+      offset += EXISTING_RECORD_QUERY_CHUNK_SIZE
+    ) {
+      const chunk = parsedRecordIds.slice(offset, offset + EXISTING_RECORD_QUERY_CHUNK_SIZE);
+      const queryResult = await this.tableRecordQueryRepository.find(
+        context,
+        table,
+        RecordByIdsSpec.create(chunk),
+        { includeTotal: false, mode: 'stored', idsOnly: true }
+      );
+      if (queryResult.isErr()) {
+        return err(queryResult.error);
+      }
+      for (const record of queryResult.value.records) {
+        existingIdSet.add(record.id);
+      }
     }
 
-    const existingIdSet = new Set(queryResult.value.records.map((record) => record.id));
     return ok(records.filter((record) => existingIdSet.has(record.id)));
   }
 

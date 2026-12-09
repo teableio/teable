@@ -90,6 +90,57 @@ describe('PostgresBaseVcsLogRepository (real PostgreSQL)', () => {
     await testContainer?.dispose();
   }, 30_000);
 
+  it('T8767 serializes the first enrollment marker with a fieldless trash transaction', async () => {
+    const baseId = BaseId.generate()._unsafeUnwrap();
+    const ctx = createContext();
+    const repo = new PostgresBaseVcsLogRepository(dataDb, unitOfWork);
+    const admission = await unitOfWork.withTransaction(
+      ctx,
+      async (tx) => {
+        const state = await repo.isEnabled(tx, baseId, {
+          includePendingEnable: true,
+          lockEnrollment: true,
+        });
+        expect(state._unsafeUnwrap()).toBe(false);
+        await expect(
+          dataDb.transaction().execute(async (other) => {
+            await sql`SET LOCAL lock_timeout = '250ms'`.execute(other);
+            await sql`INSERT INTO base_vcs_head AS h (base_id, enabled, enabled_barrier_xid)
+          VALUES (${baseId.toString()}, false, pg_current_xact_id())
+          ON CONFLICT (base_id) DO UPDATE SET enabled_barrier_xid = EXCLUDED.enabled_barrier_xid`.execute(
+              other
+            );
+          })
+        ).rejects.toMatchObject({ code: '55P03' });
+        return ok(undefined);
+      },
+      { scope: 'data' }
+    );
+    expect(admission.isOk()).toBe(true);
+    expect((await repo.enable(ctx, baseId, captureEmpty)).isOk()).toBe(true);
+    expect((await repo.isEnabled(ctx, baseId))._unsafeUnwrap()).toBe(true);
+  });
+
+  it('T8767 returns a retryable conflict when enrollment holds the first uncommitted marker', async () => {
+    const base = BaseId.generate()._unsafeUnwrap();
+    const ctx = createContext();
+    const repo = new PostgresBaseVcsLogRepository(dataDb, unitOfWork);
+    await dataDb.transaction().execute(async (enrollment) => {
+      await sql`INSERT INTO base_vcs_head (base_id, enabled, enabled_barrier_xid)
+        VALUES (${base.toString()}, false, pg_current_xact_id())`.execute(enrollment);
+      const deletion = await unitOfWork.withTransaction(
+        ctx,
+        async (tx) =>
+          repo.isEnabled(tx, base, { includePendingEnable: true, lockEnrollment: true }),
+        { scope: 'data', retry: false }
+      );
+      expect(deletion._unsafeUnwrapErr().code).toBe('vcs.fieldless_table_history_busy');
+    });
+    expect((await repo.isEnabled(ctx, base, { includePendingEnable: true }))._unsafeUnwrap()).toBe(
+      true
+    );
+  });
+
   it.each([
     { sqlState: '40001', persistent: false, expectedAttempts: 2 },
     { sqlState: '40P01', persistent: false, expectedAttempts: 2 },

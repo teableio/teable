@@ -317,6 +317,9 @@ export class V2SchemaOperationRunnerService implements OnApplicationBootstrap, O
       scope.setTag('teable.version', 'v2');
       scope.setTag('schema_operation.id', operation.id);
       scope.setTag('schema_operation.type', operation.type);
+      if (operation.workerLane) {
+        scope.setTag('schema_operation.worker_lane', operation.workerLane);
+      }
       scope.setTag('schema_operation.status', operation.status);
       scope.setTag('schema_operation.phase', operation.phase);
       scope.setTag('schema_operation.terminal', String(result.terminal));
@@ -336,6 +339,7 @@ export class V2SchemaOperationRunnerService implements OnApplicationBootstrap, O
       scope.setContext('schema_operation', {
         id: operation.id,
         type: operation.type,
+        workerLane: operation.workerLane ?? null,
         status: operation.status,
         phase: operation.phase,
         attempts: operation.attempts,

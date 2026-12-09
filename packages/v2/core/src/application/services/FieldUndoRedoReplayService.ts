@@ -13,6 +13,7 @@ import { RecordsBatchUpdated } from '../../domain/table/events/RecordsBatchUpdat
 import type { Field } from '../../domain/table/fields/Field';
 import { FieldId } from '../../domain/table/fields/FieldId';
 import { withoutAttachmentPublicAccess } from '../../domain/table/fields/types/AttachmentPublicAccess';
+import { ConditionalRollupField } from '../../domain/table/fields/types/ConditionalRollupField';
 import { FieldHasError } from '../../domain/table/fields/types/FieldHasError';
 import { FieldNotNull } from '../../domain/table/fields/types/FieldNotNull';
 import { FieldUnique } from '../../domain/table/fields/types/FieldUnique';
@@ -20,6 +21,7 @@ import type { UpdateRecordItem } from '../../domain/table/methods/records';
 import { RecordId } from '../../domain/table/records/RecordId';
 import type { RecordUpdateResult } from '../../domain/table/records/RecordUpdateResult';
 import { RecordByIdsSpec } from '../../domain/table/records/specs/RecordByIdsSpec';
+import { TableByIdSpec } from '../../domain/table/specs/TableByIdSpec';
 import { TableUpdateFieldConstraintsSpec } from '../../domain/table/specs/TableUpdateFieldConstraintsSpec';
 import { TableUpdateFieldHasErrorSpec } from '../../domain/table/specs/TableUpdateFieldHasErrorSpec';
 import {
@@ -55,6 +57,7 @@ import type {
 import type { IUnitOfWork } from '../../ports/UnitOfWork';
 import { areRecordFieldValuesEqual } from './RecordFieldValueEquality';
 import { FieldUndoRedoSnapshotService } from './FieldUndoRedoSnapshotService';
+import { listTablesInTransactionScope } from './TableUpdateTransactionScope';
 import { TableUpdateFlow } from './TableUpdateFlow';
 
 const stripUndefinedDeep = (value: unknown): unknown => {
@@ -946,6 +949,31 @@ export class FieldUndoRedoReplayService {
       return ok(table);
     }
 
+    if (currentField instanceof ConditionalRollupField) {
+      const referenceState = await this.conditionalRollupReferenceState(
+        context,
+        table,
+        currentField
+      );
+      if (referenceState !== undefined) {
+        // A snapshot error belongs to the dependency state it was taken in.
+        // Clearing an error while a referenced field is gone would queue a
+        // self-backfill whose computed SQL drops the predicate; clearing one
+        // whose source type no longer supports the expression would persist a
+        // fallback aggregate. Keeping a stale reference error after both checks
+        // pass would clear the restored value instead.
+        if (
+          (!referenceState.resolvable || !referenceState.sourceSupported) &&
+          !nextHasError.isError()
+        ) {
+          return ok(table);
+        }
+        if (referenceState.resolvable && referenceState.sourceSupported && nextHasError.isError()) {
+          return ok(table);
+        }
+      }
+    }
+
     const spec = TableUpdateFieldHasErrorSpec.create(fieldId, currentHasError, nextHasError);
     const updateResult = await this.tableUpdateFlow.execute(
       context,
@@ -958,6 +986,36 @@ export class FieldUndoRedoReplayService {
     }
 
     return ok(updateResult.value.table);
+  }
+
+  /**
+   * The current reference state of a conditional rollup. Returns undefined when
+   * the foreign table cannot be read, so callers keep their previous behavior
+   * instead of guessing.
+   */
+  private async conditionalRollupReferenceState(
+    context: ExecutionContextPort.IExecutionContext,
+    table: Table,
+    field: ConditionalRollupField
+  ): Promise<{ resolvable: boolean; sourceSupported: boolean } | undefined> {
+    let foreignTable = listTablesInTransactionScope(context).find((candidate) =>
+      candidate.id().equals(field.foreignTableId())
+    );
+    if (!foreignTable) {
+      const result = await this.tableRepository.findOne(
+        context,
+        TableByIdSpec.create(field.foreignTableId()),
+        { state: 'activeWithPending' }
+      );
+      foreignTable = result.isOk() ? result.value : undefined;
+    }
+    if (!foreignTable) {
+      return undefined;
+    }
+    return {
+      resolvable: field.hasResolvableReferences(table, foreignTable),
+      sourceSupported: field.hasSupportedSourceType(foreignTable),
+    };
   }
 
   private async applyDeferredConstraints(

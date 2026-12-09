@@ -6,4 +6,5 @@ export * from '../projections/BaseVcsChangeLogProjection';
 export * from '../projections/extractDirtyKeys';
 export * from '../snapshot/tableToVcsSnapshot';
 export * from '../domain/checkpointMerkle';
+export { fieldlessTableHistoryConflict } from '../domain/fieldlessTableHistoryConflict';
 export { containsForeignReferences } from '../application/server/historyProjection';

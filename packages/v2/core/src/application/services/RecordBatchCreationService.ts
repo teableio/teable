@@ -8,7 +8,7 @@ import type { IDomainEvent } from '../../domain/shared/DomainEvent';
 import { FieldKeyType } from '../../domain/table/fields/FieldKeyType';
 import type { FieldKeyMapping } from '../../domain/table/records/RecordCreateResult';
 import type { RecordInsertOrder } from '../../domain/table/records/RecordInsertOrder';
-import type { TableRecord } from '../../domain/table/records/TableRecord';
+import { TableRecord } from '../../domain/table/records/TableRecord';
 import type { Table } from '../../domain/table/Table';
 import type { IExecutionContext } from '../../ports/ExecutionContext';
 import {
@@ -53,6 +53,8 @@ export interface IRecordBatchCreationInput {
 
 export interface IRecordBatchCreationResult {
   readonly records: ReadonlyArray<TableRecord>;
+  /** Records built from the inserted stored snapshots, including system and computed values. */
+  readonly storedRecords?: ReadonlyArray<TableRecord>;
   readonly events: ReadonlyArray<IDomainEvent>;
   readonly fieldKeyMapping: FieldKeyMapping;
   readonly computedChangesByRecord?: ReadonlyMap<string, ReadonlyMap<string, unknown>>;
@@ -192,9 +194,20 @@ export class RecordBatchCreationService {
       }
       const storedSnapshots = recordSnapshotsResult.value;
       const recordSnapshots = toUndoRedoRestoreRecords(storedSnapshots);
+      const storedRecords: TableRecord[] = [];
+      for (const snapshot of storedSnapshots) {
+        storedRecords.push(
+          yield* TableRecord.fromRawFieldValues({
+            id: snapshot.recordId,
+            tableId: tableForCreate.id(),
+            fields: snapshot.fields,
+          })
+        );
+      }
 
       return ok({
         records,
+        storedRecords,
         events: [...tableEvents, ...aggregateEvents],
         fieldKeyMapping: service.buildExtendedFieldKeyMapping(
           tableForCreate,

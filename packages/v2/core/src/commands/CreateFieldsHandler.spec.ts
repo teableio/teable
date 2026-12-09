@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { FieldCreationSideEffectService } from '../application/services/FieldCreationSideEffectService';
 import { FieldUndoRedoSnapshotService } from '../application/services/FieldUndoRedoSnapshotService';
 import { ForeignTableLoaderService } from '../application/services/ForeignTableLoaderService';
+import { TableFieldLimitFieldOperationPlugin } from '../application/services/TableFieldLimitFieldOperationPlugin';
 import { TableUpdateFlow } from '../application/services/TableUpdateFlow';
 import type {
   UndoRedoStackEntryInput,
@@ -25,9 +26,14 @@ import { Table } from '../domain/table/Table';
 import { TableId } from '../domain/table/TableId';
 import { TableName } from '../domain/table/TableName';
 import type { TableSortKey } from '../domain/table/TableSortKey';
+import { ViewName } from '../domain/table/views/ViewName';
 import type { IEventBus } from '../ports/EventBus';
 import type { IExecutionContext, IUnitOfWorkTransaction } from '../ports/ExecutionContext';
-import { FieldOperationKind } from '../ports/FieldOperationPlugin';
+import {
+  FieldOperationKind,
+  FieldOperationTargetKind,
+  type IFieldOperationPlugin,
+} from '../ports/FieldOperationPlugin';
 import { DefaultTableMapper } from '../ports/mappers/defaults/DefaultTableMapper';
 import type { IFindOptions } from '../ports/RepositoryQuery';
 import type { TableRecordReadModel } from '../ports/TableRecordReadModel';
@@ -518,13 +524,18 @@ describe('CreateFieldsHandler', () => {
     expect(
       foreignTable.getFields().filter((field) => field.type().toString() === 'link')
     ).toHaveLength(1);
-    expect(calls.prepare).toHaveLength(1);
-    expect(calls.guard).toHaveLength(1);
-    expect(calls.beforePersist).toHaveLength(1);
-    expect(calls.afterCommit).toHaveLength(1);
-    expect(calls.prepare[0]?.target.kind).toBe('sideEffect');
-    expect(calls.prepare[0]?.table.id().toString()).toBe(foreignTableId);
-    expect(calls.beforePersist[0]?.result).toBeDefined();
+    expect(calls.prepare).toHaveLength(3);
+    expect(calls.guard).toHaveLength(3);
+    expect(calls.beforePersist).toHaveLength(3);
+    expect(calls.afterCommit).toHaveLength(3);
+    const sideEffectPrepare = calls.prepare.filter((call) => call.target.kind === 'sideEffect');
+    const directPrepare = calls.prepare.filter((call) => call.target.kind === 'direct');
+    expect(directPrepare).toHaveLength(2);
+    expect(sideEffectPrepare).toHaveLength(1);
+    expect(sideEffectPrepare[0]?.table.id().toString()).toBe(foreignTableId);
+    expect(
+      calls.beforePersist.filter((call) => call.target.kind === 'sideEffect')[0]?.result
+    ).toBeDefined();
   });
 
   it('records one batch undo/redo entry and resolves same-batch dependencies before creation', async () => {
@@ -670,5 +681,341 @@ describe('CreateFieldsHandler', () => {
         }),
       ]);
     }
+  });
+
+  it('restores full view column metadata while ignoring deleted views and keeping defaults for new views', async () => {
+    const baseId = `bse${'a'.repeat(16)}`;
+    const tableId = `tbl${'b'.repeat(16)}`;
+    const primaryFieldId = `fld${'c'.repeat(16)}`;
+    const restoredFieldId = `fld${'d'.repeat(16)}`;
+    const deletedViewId = `viw${'z'.repeat(16)}`;
+
+    const tableRepository = new InMemoryTableRepository();
+    const tableUpdateFlow = new TableUpdateFlow(
+      tableRepository,
+      new FakeTableSchemaRepository(),
+      new FakeEventBus(),
+      new FakeUnitOfWork()
+    );
+    const handler = new CreateFieldsHandler(
+      tableUpdateFlow,
+      new FieldCreationSideEffectService(tableUpdateFlow),
+      new ForeignTableLoaderService(tableRepository),
+      new TrackingUndoRedoService() as unknown as UndoRedoStackService,
+      createSnapshotService([]),
+      createFieldOperationPluginRunner()
+    );
+
+    const builder = Table.builder()
+      .withId(TableId.create(tableId)._unsafeUnwrap())
+      .withBaseId(BaseId.create(baseId)._unsafeUnwrap())
+      .withName(TableName.create('Restore Meta Table')._unsafeUnwrap());
+    builder
+      .field()
+      .singleLineText()
+      .withId(FieldId.create(primaryFieldId)._unsafeUnwrap())
+      .withName(FieldName.create('Name')._unsafeUnwrap())
+      .primary()
+      .done();
+    builder.view().defaultGrid().done();
+    builder.view().grid().withName(ViewName.create('Grid 2')._unsafeUnwrap()).done();
+    const hostTable = builder.build()._unsafeUnwrap();
+    const [gridView1] = hostTable.views();
+    await tableRepository.insert(createContext(), hostTable);
+
+    const command = CreateFieldsCommand.create(
+      {
+        baseId,
+        tableId,
+        fields: [
+          {
+            id: restoredFieldId,
+            type: 'number',
+            name: 'Amount',
+            dbFieldName: 'amount_restored',
+          },
+        ],
+      },
+      {
+        restoreColumnMeta: {
+          [restoredFieldId]: {
+            [gridView1!.id().toString()]: {
+              order: 0.5,
+              hidden: true,
+              width: 240,
+              statisticFunc: 'sum',
+            },
+            [deletedViewId]: {
+              order: 9,
+              hidden: true,
+            },
+          },
+        },
+      }
+    )._unsafeUnwrap();
+
+    const result = await handler.handle(createContext(), command);
+    expect(result.isOk()).toBe(true);
+    if (result.isErr()) return;
+
+    const updatedViews = result.value.table.views();
+    const view1Meta = updatedViews[0]!.columnMeta()._unsafeUnwrap().toDto();
+    const view2Meta = updatedViews[1]!.columnMeta()._unsafeUnwrap().toDto();
+
+    expect(view1Meta[restoredFieldId]).toEqual({
+      order: 0.5,
+      hidden: true,
+      width: 240,
+      statisticFunc: 'sum',
+    });
+    expect(view2Meta[restoredFieldId]).toEqual(
+      expect.objectContaining({
+        order: expect.any(Number),
+      })
+    );
+    expect(view2Meta[restoredFieldId]?.hidden).toBeUndefined();
+  });
+
+  it('rejects combining columnMeta and restoreColumnMeta options', () => {
+    const baseId = `bse${'a'.repeat(16)}`;
+    const tableId = `tbl${'b'.repeat(16)}`;
+    const fieldId = `fld${'c'.repeat(16)}`;
+    const viewId = `viw${'d'.repeat(16)}`;
+
+    const result = CreateFieldsCommand.create(
+      {
+        baseId,
+        tableId,
+        fields: [{ id: fieldId, type: 'singleLineText', name: 'Notes' }],
+      },
+      {
+        columnMeta: { [fieldId]: { [viewId]: { order: 1 } } },
+        restoreColumnMeta: { [fieldId]: { [viewId]: { order: 1, hidden: true } } },
+      }
+    );
+
+    expect(result.isErr()).toBe(true);
+    expect(result._unsafeUnwrapErr().message).toContain('cannot combine');
+  });
+
+  it('executes direct FieldOperationPlugin hooks and blocks creation when a direct plugin rejects', async () => {
+    const baseId = `bse${'e'.repeat(16)}`;
+    const foreignBaseId = `bse${'f'.repeat(16)}`;
+    const hostTableId = `tbl${'1'.repeat(16)}`;
+    const foreignTableId = `tbl${'2'.repeat(16)}`;
+    const hostPrimaryId = `fld${'1'.repeat(16)}`;
+    const foreignPrimaryId = `fld${'2'.repeat(16)}`;
+    const linkFieldId = `fld${'3'.repeat(16)}`;
+
+    const hostTable = buildTable({
+      baseId,
+      tableId: hostTableId,
+      tableName: 'Host',
+      primaryFieldId: hostPrimaryId,
+    });
+    const foreignTable = buildTable({
+      baseId: foreignBaseId,
+      tableId: foreignTableId,
+      tableName: 'Foreign',
+      primaryFieldId: foreignPrimaryId,
+    });
+
+    // 1. Direct plugin runs prepare -> guard -> beforePersist -> afterCommit on success
+    const tableRepositoryOk = new InMemoryTableRepository();
+    await tableRepositoryOk.insert(createContext(), hostTable);
+    await tableRepositoryOk.insert(createContext(), foreignTable);
+    const tableUpdateFlowOk = new TableUpdateFlow(
+      tableRepositoryOk,
+      new FakeTableSchemaRepository(),
+      new FakeEventBus(),
+      new FakeUnitOfWork()
+    );
+    const { plugin: trackedPlugin, calls } = createTrackedFieldOperationPlugin(
+      [FieldOperationKind.create],
+      { name: 'direct-tracker' }
+    );
+    const handlerOk = new CreateFieldsHandler(
+      tableUpdateFlowOk,
+      new FieldCreationSideEffectService(tableUpdateFlowOk),
+      new ForeignTableLoaderService(tableRepositoryOk),
+      { appendEntry: async () => ok(undefined) } as unknown as UndoRedoStackService,
+      new FieldUndoRedoSnapshotService(new DefaultTableMapper(), {} as never),
+      createFieldOperationPluginRunner([trackedPlugin])
+    );
+
+    const command = CreateFieldsCommand.create({
+      baseId,
+      tableId: hostTableId,
+      fields: [
+        {
+          id: linkFieldId,
+          type: 'link',
+          name: 'Cross Base Link',
+          options: {
+            baseId: foreignBaseId,
+            relationship: 'manyOne',
+            foreignTableId,
+            lookupFieldId: foreignPrimaryId,
+            isOneWay: true,
+          },
+        },
+      ],
+    })._unsafeUnwrap();
+
+    const okResult = await handlerOk.handle(createContext(), command);
+    expect(okResult.isOk()).toBe(true);
+    expect(
+      calls.prepare.filter((call) => call.target.kind === FieldOperationTargetKind.direct)
+    ).toHaveLength(1);
+    expect(
+      calls.guard.filter((call) => call.target.kind === FieldOperationTargetKind.direct)
+    ).toHaveLength(1);
+    expect(
+      calls.beforePersist.filter((call) => call.target.kind === FieldOperationTargetKind.direct)
+    ).toEqual([
+      expect.objectContaining({
+        isTransactionBound: true,
+        result: expect.objectContaining({ createdField: expect.anything() }),
+      }),
+    ]);
+    expect(
+      calls.afterCommit.filter((call) => call.target.kind === FieldOperationTargetKind.direct)
+    ).toEqual([
+      expect.objectContaining({
+        isTransactionBound: false,
+        result: expect.objectContaining({ createdField: expect.anything() }),
+      }),
+    ]);
+
+    // 2. Direct plugin rejecting in prepare (like CrossBaseLinkAccessFieldOperationPlugin) aborts persist
+    const tableRepositoryDenied = new InMemoryTableRepository();
+    await tableRepositoryDenied.insert(createContext(), hostTable);
+    await tableRepositoryDenied.insert(createContext(), foreignTable);
+    const tableUpdateFlowDenied = new TableUpdateFlow(
+      tableRepositoryDenied,
+      new FakeTableSchemaRepository(),
+      new FakeEventBus(),
+      new FakeUnitOfWork()
+    );
+    const denyForeignReadPlugin: IFieldOperationPlugin<undefined> = {
+      name: 'deny-cross-base-read',
+      supports: (op) => op === FieldOperationKind.create,
+      prepare: (ctx) => {
+        if (ctx.target.kind !== FieldOperationTargetKind.direct) return ok(undefined);
+        return err(
+          domainError.forbidden({
+            code: 'cross_base_link.foreign_table_read_forbidden',
+            message: 'Foreign base read denied',
+          })
+        );
+      },
+    };
+    const handlerDenied = new CreateFieldsHandler(
+      tableUpdateFlowDenied,
+      new FieldCreationSideEffectService(tableUpdateFlowDenied),
+      new ForeignTableLoaderService(tableRepositoryDenied),
+      { appendEntry: async () => ok(undefined) } as unknown as UndoRedoStackService,
+      new FieldUndoRedoSnapshotService(new DefaultTableMapper(), {} as never),
+      createFieldOperationPluginRunner([denyForeignReadPlugin])
+    );
+
+    const deniedResult = await handlerDenied.handle(createContext(), command);
+    expect(deniedResult.isErr()).toBe(true);
+    expect(deniedResult._unsafeUnwrapErr().code).toBe(
+      'cross_base_link.foreign_table_read_forbidden'
+    );
+    expect(
+      tableRepositoryDenied.tables
+        .find((t) => t.id().toString() === hostTableId)!
+        .getField((f) => f.id().toString() === linkFieldId)
+        .isErr()
+    ).toBe(true);
+  });
+
+  it('passes the full same-batch candidate table to direct plugins when a batch formula references another batch field', async () => {
+    const baseId = `bse${'9'.repeat(16)}`;
+    const tableId = `tbl${'9'.repeat(16)}`;
+    const primaryId = `fld${'1'.repeat(16)}`;
+    const numberFieldId = `fld${'2'.repeat(16)}`;
+    const formulaFieldId = `fld${'3'.repeat(16)}`;
+
+    const tableRepository = new InMemoryTableRepository();
+    await tableRepository.insert(
+      createContext(),
+      buildTable({ baseId, tableId, tableName: 'Batch Formula', primaryFieldId: primaryId })
+    );
+    const tableUpdateFlow = new TableUpdateFlow(
+      tableRepository,
+      new FakeTableSchemaRepository(),
+      new FakeEventBus(),
+      new FakeUnitOfWork()
+    );
+
+    const seenFormulaCandidateHasRef: boolean[] = [];
+    const formulaCandidateCheckPlugin: IFieldOperationPlugin<undefined> = {
+      name: 'batch-formula-candidate-check',
+      supports: (op) => op === FieldOperationKind.create,
+      guard: (ctx) => {
+        if (
+          ctx.target.kind === FieldOperationTargetKind.direct &&
+          ctx.payload.candidateField?.id().toString() === formulaFieldId
+        ) {
+          const hasBatchNumber = ctx.table
+            .getFields()
+            .some((field) => field.id().toString() === numberFieldId);
+          const hasBatchFormula = ctx.table
+            .getFields()
+            .some((field) => field.id().toString() === formulaFieldId);
+          seenFormulaCandidateHasRef.push(hasBatchNumber && hasBatchFormula);
+        }
+        return ok(undefined);
+      },
+    };
+
+    const handler = new CreateFieldsHandler(
+      tableUpdateFlow,
+      new FieldCreationSideEffectService(tableUpdateFlow),
+      new ForeignTableLoaderService(tableRepository),
+      { appendEntry: async () => ok(undefined) } as unknown as UndoRedoStackService,
+      new FieldUndoRedoSnapshotService(new DefaultTableMapper(), {} as never),
+      createFieldOperationPluginRunner([
+        formulaCandidateCheckPlugin,
+        new TableFieldLimitFieldOperationPlugin(),
+      ])
+    );
+
+    const context = {
+      ...createContext(),
+      config: { tableLimits: { tableSchema: { maxFieldsPerTable: 3 } } },
+    };
+    const result = await handler.handle(
+      context,
+      CreateFieldsCommand.create({
+        baseId,
+        tableId,
+        fields: [
+          { id: numberFieldId, type: 'number', name: 'Value' },
+          {
+            id: formulaFieldId,
+            type: 'formula',
+            name: 'Doubled',
+            options: { expression: `{${numberFieldId}} * 2` },
+          },
+        ],
+      })._unsafeUnwrap()
+    );
+
+    expect(result.isOk()).toBe(true);
+    expect(seenFormulaCandidateHasRef).toEqual([true]);
+
+    const overflow = await handler.handle(
+      context,
+      CreateFieldsCommand.create({
+        baseId,
+        tableId,
+        fields: [{ type: 'singleLineText', name: 'Fourth column' }],
+      })._unsafeUnwrap()
+    );
+    expect(overflow._unsafeUnwrapErr().code).toBe('validation.field.max_column_limit');
   });
 });

@@ -1629,13 +1629,26 @@
           "title": "账单通知",
           "credit": {
             "warning80": {
-              "title": "空间 {{spaceName}} AI 算力已使用 80%",
-              "message": "空间 {{spaceName}} 已使用 80% 的 AI 算力。请考虑升级或购买更多算力。"
+              "title": "空间 {{spaceName}} 本周期算力已用 80%",
+              "message": "空间 {{spaceName}} 本计费周期的算力已使用 80%，用完后使用算力的功能会暂停。如需继续使用，可以升级套餐。"
             },
             "warning90": {
               "title": "空间 {{spaceName}} AI 算力已使用 90%",
               "message": "空间 {{spaceName}} 已使用 90% 的 AI 算力。请尽快升级以避免中断。"
             },
+            "warning50": {
+              "title": "空间 {{spaceName}} 本周期算力已用 50%",
+              "message": "空间 {{spaceName}} 本计费周期的算力已使用 50%。可以在账单页查看各项功能的用量。"
+            },
+            "exhausted": {
+              "title": "空间 {{spaceName}} 本周期算力已用完",
+              "message": "空间 {{spaceName}} 本计费周期的算力已用完，使用算力的功能已暂停。升级套餐后即可恢复。"
+            },
+            "freeExhausted": {
+              "title": "空间 {{spaceName}} 算力已用完",
+              "message": "空间 {{spaceName}} 的算力已用完，使用算力的功能已暂停。升级套餐每月可获得算力，也可以分享你的模板领取奖励算力。"
+            },
+            "upgradeButton": "升级套餐",
             "anomaly": {
               "dailySpike": {
                 "title": "空间 {{spaceName}} 检测到 AI 算力异常飙升",

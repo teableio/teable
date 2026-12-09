@@ -16,6 +16,7 @@ import { domainError } from '../domain/shared/DomainError';
 import type { DomainError } from '../domain/shared/DomainError';
 import type { IDomainEvent } from '../domain/shared/DomainEvent';
 import type { ISpecification } from '../domain/shared/specification/ISpecification';
+import { LinkField } from '../domain/table/fields/types/LinkField';
 import { LookupField } from '../domain/table/fields/types/LookupField';
 import type { ITableSpecVisitor } from '../domain/table/specs/ITableSpecVisitor';
 import type { Table } from '../domain/table/Table';
@@ -874,5 +875,104 @@ describe('ImportDotTeaStructureHandler', () => {
     expect((outerLookup as LookupField).isMultipleCellValue()._unsafeUnwrap().isMultiple()).toBe(
       false
     );
+  });
+
+  it('pairs reciprocal two-way oneOne links onto one hosting FK column while preserving host direction', async () => {
+    const baseId = `bse${'a'.repeat(16)}`;
+    const tableId = `tbl${'s'.repeat(16)}`;
+    const titleId = `fld${'0'.repeat(16)}`;
+    const forwardId = `fld${'z'.repeat(16)}`;
+    const reverseId = `fld${'a'.repeat(16)}`;
+
+    const parser = new FakeDotTeaParser(
+      ok({
+        id: `bse${'o'.repeat(16)}`,
+        tables: [
+          {
+            id: tableId,
+            name: 'Self OneOne',
+            fields: [
+              { id: titleId, name: 'Name', type: 'singleLineText', isPrimary: true },
+              {
+                id: reverseId,
+                name: 'Reverse',
+                type: 'link',
+                options: {
+                  relationship: 'oneOne',
+                  foreignTableId: tableId,
+                  lookupFieldId: titleId,
+                  isOneWay: false,
+                  symmetricFieldId: forwardId,
+                  fkHostTableName: `bse${'o'.repeat(16)}.${tableId}`,
+                  selfKeyName: `__fk_${forwardId}`,
+                  foreignKeyName: '__id',
+                },
+              },
+              {
+                id: forwardId,
+                name: 'Forward',
+                type: 'link',
+                options: {
+                  relationship: 'oneOne',
+                  foreignTableId: tableId,
+                  lookupFieldId: titleId,
+                  isOneWay: false,
+                  symmetricFieldId: reverseId,
+                  fkHostTableName: `bse${'o'.repeat(16)}.${tableId}`,
+                  selfKeyName: '__id',
+                  foreignKeyName: `__fk_${forwardId}`,
+                },
+              },
+            ],
+          },
+        ],
+      })
+    );
+    const tableCreationService = new FakeTableCreationService();
+    const handler = new ImportDotTeaStructureHandler(
+      parser,
+      new FakeForeignTableLoaderService() as never,
+      new FakeTableRepository(),
+      tableCreationService as never,
+      new FakeEventBus(),
+      new FakeUnitOfWork()
+    );
+
+    const command = ImportDotTeaStructureCommand.createFromBuffer({
+      baseId,
+      dotTeaData: new Uint8Array([1]),
+    })._unsafeUnwrap();
+
+    const result = await handler.handle(createContext(), command);
+    expect(result.isOk()).toBe(true);
+    if (result.isErr()) throw new Error(result.error.message);
+
+    const createdTable = tableCreationService.lastInput?.tables[0];
+    const mappedTableId = result.value.tableIdMap[tableId];
+    const mappedForwardId = result.value.fieldIdMap[forwardId];
+    const mappedReverseId = result.value.fieldIdMap[reverseId];
+    const forwardField = createdTable
+      ?.getFields()
+      .find((field) => field.id().toString() === mappedForwardId);
+    const reverseField = createdTable
+      ?.getFields()
+      .find((field) => field.id().toString() === mappedReverseId);
+
+    expect(forwardField).toBeInstanceOf(LinkField);
+    expect(reverseField).toBeInstanceOf(LinkField);
+    expect((forwardField as LinkField).fkHostTableNameString()._unsafeUnwrap()).toBe(
+      `${baseId}.${mappedTableId}`
+    );
+    expect((forwardField as LinkField).selfKeyNameString()._unsafeUnwrap()).toBe('__id');
+    expect((forwardField as LinkField).foreignKeyNameString()._unsafeUnwrap()).toBe(
+      `__fk_${mappedForwardId}`
+    );
+    expect((reverseField as LinkField).fkHostTableNameString()._unsafeUnwrap()).toBe(
+      `${baseId}.${mappedTableId}`
+    );
+    expect((reverseField as LinkField).selfKeyNameString()._unsafeUnwrap()).toBe(
+      `__fk_${mappedForwardId}`
+    );
+    expect((reverseField as LinkField).foreignKeyNameString()._unsafeUnwrap()).toBe('__id');
   });
 });

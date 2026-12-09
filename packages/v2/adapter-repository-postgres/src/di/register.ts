@@ -1,4 +1,9 @@
-import { DefaultTableMapper, registerRecordWritePlugin, v2CoreTokens } from '@teable/v2-core';
+import {
+  DefaultTableMapper,
+  normalizeSchemaOperationWorkerLane,
+  registerRecordWritePlugin,
+  v2CoreTokens,
+} from '@teable/v2-core';
 import type { DependencyContainer } from '@teable/v2-di';
 import { Lifecycle, container } from '@teable/v2-di';
 import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
@@ -37,6 +42,10 @@ export const registerV2PostgresStateAdapter = async (
 
   c.registerInstance(v2PostgresStateTokens.config, config);
   c.registerInstance(v2PostgresStateTokens.db, db);
+  c.registerInstance(
+    v2PostgresStateTokens.workerLane,
+    normalizeSchemaOperationWorkerLane(config.workerLane)
+  );
 
   c.register(v2PostgresStateTokens.tableMapper, DefaultTableMapper, {
     lifecycle: Lifecycle.Singleton,

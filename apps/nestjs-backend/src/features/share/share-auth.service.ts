@@ -1,7 +1,6 @@
-import { Injectable, UnauthorizedException } from '@nestjs/common';
-import { FieldType, HttpErrorCode } from '@teable/core';
+import { Inject, Injectable, Optional, UnauthorizedException } from '@nestjs/common';
+import { HttpErrorCode, isAnonymous } from '@teable/core';
 import type { IViewVo, IShareViewMeta, ILinkFieldOptions } from '@teable/core';
-import { PrismaService } from '@teable/db-main-prisma';
 import cookie from 'cookie';
 import { ClsService } from 'nestjs-cls';
 import { CustomHttpException } from '../../custom.exception';
@@ -11,11 +10,16 @@ import { hashSharePassword } from '../../utils/share-password-hash';
 import { AuditScope } from '../audit/audit-scope';
 import { TeableJwtService } from '../auth/jwt/teable-jwt.service';
 import { PermissionService } from '../auth/permission.service';
-import { createFieldInstanceByRaw, type IFieldInstance } from '../field/model/factory';
 import { defaultShareMetaMap } from '../view/constant';
-import { createViewVoByRaw } from '../view/model/factory';
+import { DepartmentLinkFieldAccess, linkFieldReadActions } from './department-link-field-access';
+import type { LinkPickerTargetAccess } from './department-link-field-access';
 import { SharePasswordAttemptsService } from './share-password-attempts.service';
 import { SharedViewAccessV2Service } from './shared-view-access-v2.service';
+
+type LinkTargetGrant = { baseShareId: string } | { accessTokenId: string } | undefined;
+type LinkFieldAuthorization = { grant: LinkTargetGrant; departmentAccess: boolean };
+type AllowedTargetAccess = Extract<LinkPickerTargetAccess, { allowed: true }>;
+type AttachedTargetAccess = Omit<AllowedTargetAccess, 'allowed'>;
 
 export interface IShareViewInfo {
   shareId: string;
@@ -28,6 +32,8 @@ export interface IShareViewInfo {
    */
   linkFieldId?: string;
   shareMeta?: IShareViewMeta;
+  /** Target matrix policy for a department-only collaborator's link picker. */
+  targetAccess?: AttachedTargetAccess;
 }
 
 /** What the caller of a link view presents: the page it reads from, and its cookies. */
@@ -48,12 +54,14 @@ export interface IJwtShareInfo {
 export class ShareAuthService {
   constructor(
     private readonly permissionService: PermissionService,
-    private readonly prismaService: PrismaService,
     private readonly jwtService: TeableJwtService,
     private readonly cls: ClsService<IClsStore>,
     private readonly sharedViewAccessV2Service: SharedViewAccessV2Service,
     private readonly audit: AuditScope,
-    private readonly passwordAttempts: SharePasswordAttemptsService
+    private readonly passwordAttempts: SharePasswordAttemptsService,
+    @Optional()
+    @Inject(DepartmentLinkFieldAccess)
+    private readonly departmentLinkFieldAccess?: DepartmentLinkFieldAccess
   ) {}
 
   async validateJwtToken(token: string) {
@@ -65,10 +73,9 @@ export class ShareAuthService {
   }
 
   private async getSharePassword(
-    shareId: string,
-    useV2: boolean
+    shareId: string
   ): Promise<{ password: string; shareInfo: IShareViewInfo } | null> {
-    const shareInfo = await this.findShareViewInfo(shareId, useV2);
+    const shareInfo = await this.findShareViewInfo(shareId);
     if (!shareInfo) {
       return null;
     }
@@ -93,13 +100,8 @@ export class ShareAuthService {
    * session user when they are signed in, else the row goes to 'anonymous'. Past the limit on
    * guesses it throws without comparing, and without a row.
    */
-  async authShareView(
-    shareId: string,
-    pass: string,
-    useV2 = false,
-    actorId?: string
-  ): Promise<string | null> {
-    const share = await this.getSharePassword(shareId, useV2);
+  async authShareView(shareId: string, pass: string, actorId?: string): Promise<string | null> {
+    const share = await this.getSharePassword(shareId);
     if (!share) {
       return null;
     }
@@ -128,8 +130,8 @@ export class ShareAuthService {
   }
 
   /** Cookie counterpart of authShareView: compares the hash the cookie carries. */
-  async authShareViewByHash(shareId: string, pwHash: string, useV2 = false) {
-    const share = await this.getSharePassword(shareId, useV2);
+  async authShareViewByHash(shareId: string, pwHash: string) {
+    const share = await this.getSharePassword(shareId);
     return share !== null && hashSharePassword(shareId, share.password) === pwHash ? shareId : null;
   }
 
@@ -138,8 +140,8 @@ export class ShareAuthService {
     return await this.jwtService.signAsync(payload);
   }
 
-  async getShareViewInfo(shareId: string, useV2 = false): Promise<IShareViewInfo> {
-    const shareInfo = await this.findShareViewInfo(shareId, useV2);
+  async getShareViewInfo(shareId: string): Promise<IShareViewInfo> {
+    const shareInfo = await this.findShareViewInfo(shareId);
     if (!shareInfo) {
       throw new CustomHttpException('Share view not found', HttpErrorCode.VALIDATION_ERROR, {
         localization: {
@@ -152,72 +154,18 @@ export class ShareAuthService {
 
   async getLinkViewInfo(
     linkFieldId: string,
-    caller: ILinkViewCaller = {},
-    useV2 = false
+    caller: ILinkViewCaller = {}
   ): Promise<IShareViewInfo> {
-    if (useV2) {
-      const target = await this.sharedViewAccessV2Service.findLinkShareTarget(linkFieldId);
-      const baseShareId = await this.authorizeLinkFieldAccess(
-        target.hostTableId,
-        linkFieldId,
-        caller,
-        true
-      );
-      await this.assertBaseShareReaches(baseShareId, target.tableId);
-      return {
-        shareId: linkFieldId,
-        tableId: target.tableId,
-        linkOptions: target.linkOptions,
-        linkFieldId: target.linkFieldId,
-        shareMeta: {
-          allowCopy: true,
-          includeRecords: true,
-        },
-      };
-    }
-
-    const fieldRaw = await this.prismaService.field
-      .findFirstOrThrow({
-        where: {
-          id: linkFieldId,
-          deletedTime: null,
-        },
-      })
-      .catch((_err) => {
-        throw new CustomHttpException(
-          `Link field ${linkFieldId} not exist`,
-          HttpErrorCode.NOT_FOUND,
-          {
-            localization: {
-              i18nKey: 'httpErrors.shareAuth.linkFieldNotFound',
-            },
-          }
-        );
-      });
-
-    const field = createFieldInstanceByRaw(fieldRaw);
-    if (field.type !== FieldType.Link) {
-      throw new CustomHttpException(
-        'Field is not a link field',
-        HttpErrorCode.RESTRICTED_RESOURCE,
-        {
-          localization: {
-            i18nKey: 'httpErrors.share.fieldTypeNotLinkField',
-          },
-        }
-      );
-    }
-
-    const baseShareId = await this.authorizeLinkFieldAccess(
-      fieldRaw.tableId,
-      fieldRaw.id,
-      caller,
-      false
+    const target = await this.sharedViewAccessV2Service.findLinkShareTarget(linkFieldId);
+    const { grant, departmentAccess } = await this.authorizeLinkFieldAccess(
+      target.hostTableId,
+      linkFieldId,
+      caller
     );
-
-    const target = await this.resolveLinkShareTarget(field);
-    await this.assertBaseShareReaches(baseShareId, target.tableId);
-
+    await this.assertTargetWithinGrant(grant, target.tableId);
+    const targetAccess = departmentAccess
+      ? await this.resolveTargetAccess(target.tableId)
+      : undefined;
     return {
       shareId: linkFieldId,
       tableId: target.tableId,
@@ -227,16 +175,15 @@ export class ShareAuthService {
         allowCopy: true,
         includeRecords: true,
       },
+      ...(targetAccess ? { targetAccess } : {}),
     };
   }
 
-  /** Resolves to the project share that vouched for the caller, when one did. */
   private async authorizeLinkFieldAccess(
     tableId: string,
     fieldId: string,
-    { templateHeader, shareViewHeader, baseShareHeader, cookieHeader }: ILinkViewCaller,
-    useV2: boolean
-  ): Promise<string | undefined> {
+    { templateHeader, shareViewHeader, baseShareHeader, cookieHeader }: ILinkViewCaller
+  ): Promise<LinkFieldAuthorization> {
     if (templateHeader) {
       const templateId = this.permissionService.getTemplateIdByHeader(templateHeader);
       if (!templateId) {
@@ -265,7 +212,7 @@ export class ShareAuthService {
         'record|read',
         'field|read',
       ]);
-      return undefined;
+      return { grant: undefined, departmentAccess: false };
     }
     const baseShareId = await this.validLinkFieldBaseShareContext(
       tableId,
@@ -273,98 +220,71 @@ export class ShareAuthService {
       cookieHeader
     );
     if (baseShareId) {
-      return baseShareId;
+      return { grant: { baseShareId }, departmentAccess: false };
     }
     const hasShareViewContext = await this.validLinkFieldShareViewContext(
       tableId,
       fieldId,
       shareViewHeader,
-      cookieHeader,
-      useV2
+      cookieHeader
     );
     if (!hasShareViewContext) {
-      await this.permissionService.validPermissions(tableId, [
-        'table|read',
-        'record|read',
-        'field|read',
-      ]);
-    }
-    return undefined;
-  }
-
-  private async resolveLinkShareTarget(
-    field: IFieldInstance,
-    visited = new Set<string>()
-  ): Promise<{
-    tableId: string;
-    linkFieldId: string;
-    linkOptions: Pick<ILinkFieldOptions, 'filterByViewId' | 'visibleFieldIds' | 'filter'>;
-  }> {
-    if (visited.has(field.id)) {
-      throw new CustomHttpException(
-        `Link field ${field.id} is missing foreignTableId`,
-        HttpErrorCode.VALIDATION_ERROR,
-        {
-          localization: {
-            i18nKey: 'httpErrors.shareAuth.linkFieldNotFound',
-          },
-        }
-      );
-    }
-    visited.add(field.id);
-
-    // A lookup (or conditional lookup) of a link copies the link's options, foreignTableId
-    // included; unwrap it first so the share follows the link it looks up.
-    const lookupFieldId = field.lookupOptions?.lookupFieldId;
-    if (field.isLookup && lookupFieldId) {
-      const innerRaw = await this.prismaService.field.findFirst({
-        where: { id: lookupFieldId, deletedTime: null },
-      });
-      if (!innerRaw) {
-        throw new CustomHttpException(
-          `Link field ${lookupFieldId} not exist`,
-          HttpErrorCode.NOT_FOUND,
-          {
-            localization: {
-              i18nKey: 'httpErrors.shareAuth.linkFieldNotFound',
-            },
-          }
-        );
-      }
-      const inner = createFieldInstanceByRaw(innerRaw);
-      if (inner.type !== FieldType.Link) {
-        throw new CustomHttpException(
-          'Field is not a link field',
-          HttpErrorCode.RESTRICTED_RESOURCE,
-          {
-            localization: {
-              i18nKey: 'httpErrors.share.fieldTypeNotLinkField',
-            },
-          }
-        );
-      }
-      return this.resolveLinkShareTarget(inner, visited);
-    }
-
-    const options = field.options as ILinkFieldOptions | undefined;
-    if (options?.foreignTableId) {
-      const { filterByViewId, visibleFieldIds, filter } = options;
+      const departmentAccess = await this.authorizeCollaborator(tableId, fieldId);
+      const accessTokenId = this.cls.get('accessTokenId');
       return {
-        tableId: options.foreignTableId,
-        linkFieldId: field.id,
-        linkOptions: { filterByViewId, visibleFieldIds, filter },
+        grant: accessTokenId ? { accessTokenId } : undefined,
+        departmentAccess,
       };
     }
+    return { grant: undefined, departmentAccess: false };
+  }
 
-    throw new CustomHttpException(
-      `Link field ${field.id} is missing foreignTableId`,
-      HttpErrorCode.VALIDATION_ERROR,
-      {
-        localization: {
-          i18nKey: 'httpErrors.shareAuth.linkFieldNotFound',
-        },
+  /**
+   * A link picker opened through a department grant must not turn the
+   * target table into an unrestricted share. The guard deliberately marks these
+   * reads as share-view context, so the EE matrix is applied here, from the
+   * caller's own roles, and the resulting policy travels with the share info.
+   */
+  private async resolveTargetAccess(tableId: string): Promise<AttachedTargetAccess | undefined> {
+    const access = await this.departmentLinkFieldAccess?.resolveTargetAccess(tableId);
+    if (!access) return undefined;
+    if (!access.allowed) {
+      throw new CustomHttpException(
+        'No permission to read linked records',
+        HttpErrorCode.RESTRICTED_RESOURCE,
+        { localization: { i18nKey: 'httpErrors.permission.deniedByEnabledAuthorityMatrix' } }
+      );
+    }
+    return { rowFilter: access.rowFilter, hiddenFieldIds: access.hiddenFieldIds };
+  }
+
+  /**
+   * Returns true when the caller was admitted through a department grant, which
+   * is the path that applies the target table's matrix in this PR. Direct and
+   * space collaborators keep the T6548 picker contract.
+   */
+  private async authorizeCollaborator(tableId: string, fieldId: string): Promise<boolean> {
+    try {
+      await this.permissionService.validPermissions(
+        tableId,
+        linkFieldReadActions,
+        this.cls.get('accessTokenId')
+      );
+      return false;
+    } catch (error) {
+      const userId = this.cls.get('user.id');
+      if (
+        error instanceof CustomHttpException &&
+        error.code === HttpErrorCode.RESTRICTED_RESOURCE &&
+        this.departmentLinkFieldAccess &&
+        userId &&
+        !isAnonymous(userId) &&
+        (await this.departmentLinkFieldAccess.canRead(tableId, fieldId, userId))
+      ) {
+        return true;
       }
-    );
+      throw error;
+    }
   }
 
   /**
@@ -395,18 +315,25 @@ export class ShareAuthService {
     return shareId;
   }
 
-  /**
-   * Through a project share a link view reads no further than the share does: the share has to
-   * cover the table the field links to as well, as a share of the whole base or of a folder
-   * holding both tables does.
-   */
-  private async assertBaseShareReaches(baseShareId: string | undefined, tableId: string) {
-    if (baseShareId) {
-      await this.permissionService.validBaseSharePermissions(baseShareId, tableId, [
-        'table|read',
-        'record|read',
-        'field|read',
-      ]);
+  private async assertTargetWithinGrant(grant: LinkTargetGrant, tableId: string) {
+    if (!grant) return;
+    if ('baseShareId' in grant) {
+      await this.permissionService.validBaseSharePermissions(
+        grant.baseShareId,
+        tableId,
+        linkFieldReadActions
+      );
+      return;
+    }
+    const actions = await this.permissionService.getPermissionsByAccessToken(
+      tableId,
+      grant.accessTokenId
+    );
+    if (!linkFieldReadActions.every((action) => actions.includes(action))) {
+      throw new CustomHttpException(
+        'No permission to read linked records',
+        HttpErrorCode.RESTRICTED_RESOURCE
+      );
     }
   }
 
@@ -414,8 +341,7 @@ export class ShareAuthService {
     tableId: string,
     fieldId: string,
     shareViewHeader?: string,
-    cookieHeader?: string,
-    useV2 = false
+    cookieHeader?: string
   ) {
     if (!shareViewHeader) {
       return false;
@@ -426,7 +352,7 @@ export class ShareAuthService {
       return false;
     }
 
-    const shareInfo = await this.findShareViewInfo(shareId, useV2);
+    const shareInfo = await this.findShareViewInfo(shareId);
     if (!shareInfo || shareInfo.tableId !== tableId || !shareInfo.view) {
       return false;
     }
@@ -463,24 +389,7 @@ export class ShareAuthService {
     return true;
   }
 
-  async findShareViewInfo(shareId: string, useV2: boolean): Promise<IShareViewInfo | undefined> {
-    if (useV2) {
-      return (await this.sharedViewAccessV2Service.findByShareId(shareId)) ?? undefined;
-    }
-
-    const view = await this.prismaService.view.findFirst({
-      where: { shareId, enableShare: true, deletedTime: null },
-    });
-    if (!view) {
-      return undefined;
-    }
-
-    const viewVo = createViewVoByRaw(view);
-    return {
-      shareId,
-      tableId: view.tableId,
-      view: viewVo,
-      shareMeta: viewVo.shareMeta,
-    };
+  async findShareViewInfo(shareId: string): Promise<IShareViewInfo | undefined> {
+    return (await this.sharedViewAccessV2Service.findByShareId(shareId)) ?? undefined;
   }
 }

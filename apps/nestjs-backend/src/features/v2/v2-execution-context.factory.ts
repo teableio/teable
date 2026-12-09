@@ -15,6 +15,7 @@ import { I18nContext, I18nService } from 'nestjs-i18n';
 import type { IClsStore } from '../../types/cls';
 import type { I18nTranslations } from '../../types/i18n.generated';
 import { V2ContainerService } from './v2-container.service';
+import { getTableDeletePreviewAuthorization } from './v2-delete-preview-resource-authorization';
 
 const appendWorkflowAttributes = (
   attributes: Record<string, string | boolean>,
@@ -25,6 +26,77 @@ const appendWorkflowAttributes = (
     const value = workflow[key];
     if (typeof value === 'string') attributes[`automation.${key}`] = value;
   }
+};
+
+const AUDIT_ORIGIN_MAX_SHORT = 128;
+const AUDIT_ORIGIN_MAX_USER_AGENT = 1024;
+const AUDIT_ORIGIN_MAX_REFERER = 2048;
+
+// JSONB rejects NUL and lone UTF-16 surrogates; drop C0 controls and DEL from
+// header-derived values too.
+const toWellFormedOriginString = (value: string): string => {
+  const candidate = value as string & { toWellFormed?: () => string };
+  return typeof candidate.toWellFormed === 'function' ? candidate.toWellFormed() : value;
+};
+
+const capOriginString = (value: string, max: number): string => {
+  let result = '';
+  for (const character of toWellFormedOriginString(value)) {
+    const code = character.charCodeAt(0);
+    if (code < 0x20 || code === 0x7f) continue;
+    if (result.length + character.length > max) break;
+    result += character;
+  }
+  return result;
+};
+
+const sanitizeOriginReferer = (value: string): string | undefined => {
+  const capped = capOriginString(value, AUDIT_ORIGIN_MAX_REFERER);
+  let url: URL;
+  try {
+    url = new URL(capped);
+  } catch {
+    return undefined;
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return undefined;
+  // Drop credentials, query and fragment; a share id in the path is the access
+  // token for the share, so it is redacted rather than journaled.
+  if (url.pathname.startsWith('/share/')) return `${url.origin}/share/[redacted]`;
+  return `${url.origin}${url.pathname}`.slice(0, AUDIT_ORIGIN_MAX_REFERER);
+};
+
+/**
+ * Bounded origin snapshot for the receipt-driven `table.create` audit. An import
+ * publishes its table from a durable receipt after the request context is gone,
+ * so the same audit origin the request would have stored is frozen into the
+ * attribution. Keep this allowlist in sync with the `audit_log.origin` contract.
+ */
+const auditOriginSnapshot = (
+  origin: IClsStore['origin'] | undefined
+): Record<string, unknown> | undefined => {
+  if (!origin) return undefined;
+  const snapshot: Record<string, unknown> = {
+    ip: capOriginString(origin.ip, AUDIT_ORIGIN_MAX_SHORT),
+    byApi: origin.byApi,
+  };
+  if (origin.userAgent !== undefined) {
+    snapshot.userAgent = capOriginString(origin.userAgent, AUDIT_ORIGIN_MAX_USER_AGENT);
+  }
+  if (origin.referer !== undefined) {
+    const referer = sanitizeOriginReferer(origin.referer);
+    if (referer !== undefined) snapshot.referer = referer;
+  }
+  if (origin.method !== undefined) {
+    snapshot.method = capOriginString(origin.method, 16);
+  }
+  if (origin.path !== undefined) {
+    snapshot.path = capOriginString(origin.path, AUDIT_ORIGIN_MAX_REFERER);
+  }
+  if (origin.via !== undefined) snapshot.via = origin.via;
+  if (origin.client !== undefined) {
+    snapshot.client = capOriginString(origin.client, AUDIT_ORIGIN_MAX_SHORT);
+  }
+  return snapshot;
 };
 
 /**
@@ -60,7 +132,7 @@ export class V2ExecutionContextFactory {
    */
   async createContext(
     container?: DependencyContainer,
-    options?: { useRequestAbortSignal?: boolean }
+    options?: { useRequestAbortSignal?: boolean; captureAuditOrigin?: boolean }
   ): Promise<IExecutionContext> {
     container ??= await this.v2ContainerService.getContainer();
     const tracer = container.resolve<ITracer>(v2CoreTokens.tracer);
@@ -97,6 +169,13 @@ export class V2ExecutionContextFactory {
     if (origin?.via) attributes['origin.via'] = origin.via;
     if (typeof origin?.byApi === 'boolean') attributes['origin.byApi'] = origin.byApi;
     if (origin?.client) attributes['origin.client'] = origin.client;
+    // The import's creation audit is written by the durable receipt consumer,
+    // outside this request; freeze the bounded origin it must store. Callers
+    // that can create a table from an import opt in explicitly.
+    if (options?.captureAuditOrigin) {
+      const snapshot = auditOriginSnapshot(origin);
+      if (snapshot) attributes['audit.origin'] = JSON.stringify(snapshot);
+    }
     const appId = this.cls.get('appId');
     if (appId) attributes.appId = appId;
     appendWorkflowAttributes(attributes, this.cls.get('workflowContext'));
@@ -129,6 +208,24 @@ export class V2ExecutionContextFactory {
       $t: t,
     };
 
+    const deletionAuthorization = getTableDeletePreviewAuthorization(container);
+    const readableIds =
+      deletionAuthorization?.readableDeletionFieldIds?.bind(deletionAuthorization);
+    if (readableIds) {
+      context.visibleDeletionReferenceNames = async (fields) => {
+        const owners = new Map<string, ReadonlySet<string>>();
+        const names: string[] = [];
+        for (const field of fields) {
+          let visible = owners.get(field.tableId);
+          if (!visible) {
+            visible = await readableIds(context, field.tableId);
+            owners.set(field.tableId, visible);
+          }
+          if (visible.has(field.id)) names.push(field.name);
+        }
+        return names;
+      };
+    }
     return {
       ...context,
       actorName: userName,

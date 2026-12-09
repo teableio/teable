@@ -105,5 +105,54 @@ describe('generateFilterItem', () => {
         timeZone: 'America/New_York',
       });
     });
+
+    it('uses exactFormatDate for YYYY-MM createdTime and HH:mm lastModifiedTime group values', () => {
+      const createdMonth = createField({
+        type: FieldType.CreatedTime,
+        cellValueType: CellValueType.DateTime,
+        options: {
+          expression: 'CREATED_TIME()',
+          formatting: {
+            date: 'YYYY-MM',
+            time: TimeFormatting.None,
+            timeZone: 'Asia/Shanghai',
+          },
+        },
+      });
+      const modifiedMinute = createField({
+        type: FieldType.LastModifiedTime,
+        cellValueType: CellValueType.DateTime,
+        options: {
+          expression: 'LAST_MODIFIED_TIME()',
+          formatting: {
+            date: 'YYYY-MM-DD',
+            time: TimeFormatting.Hour24,
+            timeZone: 'Asia/Shanghai',
+          },
+        },
+      });
+
+      const monthInstant = '2026-04-30T16:00:00.000Z';
+      const minuteInstant = '2026-11-12T16:30:00.000Z';
+
+      expect(generateFilterItem(createdMonth, monthInstant)).toEqual({
+        fieldId: 'fld_test',
+        operator: isNot.value,
+        value: {
+          exactDate: monthInstant,
+          mode: exactFormatDate.value,
+          timeZone: 'Asia/Shanghai',
+        },
+      });
+      expect(generateFilterItem(modifiedMinute, minuteInstant)).toEqual({
+        fieldId: 'fld_test',
+        operator: isNot.value,
+        value: {
+          exactDate: minuteInstant,
+          mode: exactFormatDate.value,
+          timeZone: 'Asia/Shanghai',
+        },
+      });
+    });
   });
 });

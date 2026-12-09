@@ -1550,7 +1550,7 @@ export class ComputedUpdateWorker {
     const processUnderOrigin = async (): Promise<Result<boolean, DomainError>> => {
       const startedAt = performance.now();
       const sourceToSettlementElapsedMs = Math.max(0, Date.now() - sourceChangedAt.getTime());
-      const originRunIds = 'originRunIds' in task ? task.originRunIds : [];
+      const originRunIds = ('originRunIds' in task ? task.originRunIds : undefined) ?? [];
       const originRunIdsSample =
         originRunIds.length > 0
           ? originRunIds.slice(0, TRACE_ORIGIN_RUN_IDS_MAX).join(',')
@@ -2587,6 +2587,7 @@ export class ComputedUpdateWorker {
       sourceChangedAt: task.sourceChangedAt,
       stageDepth: (task.stageDepth ?? 0) + 1,
       predecessorTaskId: task.id,
+      ...(task.originRunIds?.length ? { originRunIds: task.originRunIds } : {}),
       traceparent: task.traceparent,
       tracestate: task.tracestate,
     });
@@ -2826,6 +2827,7 @@ export class ComputedUpdateWorker {
               sourceChangedAt: task.sourceChangedAt,
               stageDepth: (task.stageDepth ?? 0) + 1,
               predecessorTaskId: task.id,
+              ...(task.originRunIds?.length ? { originRunIds: task.originRunIds } : {}),
               traceparent: task.traceparent,
               tracestate: task.tracestate,
             });

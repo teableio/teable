@@ -39,6 +39,7 @@ import {
 } from '../../event-emitter/events';
 import type { IClsStore } from '../../types/cls';
 import { baseDisplayName } from '../../utils/base-name';
+import { canGrantRole } from '../../utils/can-grant-role';
 import { getMaxLevelRole } from '../../utils/get-max-level-role';
 import { getBaseCached } from '../../utils/meta-ancestry-cache';
 import { getPublicFullStorageUrl } from '../attachments/plugins/utils';
@@ -1333,19 +1334,22 @@ export class CollaboratorService {
     return res;
   }
 
-  async validateUserAddRole({
+  /**
+   * The highest role a user holds on a space or a base: their own rows and their
+   * departments' rows, on the resource and, for a base, on its space. Undefined
+   * when they hold none.
+   */
+  async getUserMaxRole({
     departmentIds,
     userId,
-    addRole,
     resourceId,
     resourceType,
   }: {
     departmentIds?: string[];
     userId: string;
-    addRole: IRole;
     resourceId: string;
     resourceType: CollaboratorType;
-  }) {
+  }): Promise<IRole | undefined> {
     let spaceId = resourceType === CollaboratorType.Space ? resourceId : '';
     if (resourceType === CollaboratorType.Base) {
       const base = await this.prismaService
@@ -1373,7 +1377,24 @@ export class CollaboratorService {
         },
       },
     });
-    if (collaborators.length === 0) {
+    return collaborators.length ? getMaxLevelRole(collaborators) : undefined;
+  }
+
+  async validateUserAddRole({
+    departmentIds,
+    userId,
+    addRole,
+    resourceId,
+    resourceType,
+  }: {
+    departmentIds?: string[];
+    userId: string;
+    addRole: IRole;
+    resourceId: string;
+    resourceType: CollaboratorType;
+  }) {
+    const userRole = await this.getUserMaxRole({ departmentIds, userId, resourceId, resourceType });
+    if (!userRole) {
       throw new CustomHttpException(
         'User not found in collaborator',
         HttpErrorCode.VALIDATION_ERROR,
@@ -1384,12 +1405,8 @@ export class CollaboratorService {
         }
       );
     }
-    const userRole = getMaxLevelRole(collaborators);
 
-    if (userRole === addRole) {
-      return;
-    }
-    if (!canManageRole(userRole, addRole)) {
+    if (!canGrantRole(userRole, addRole)) {
       throw new CustomHttpException(
         `You do not have permission to add this role collaborator: ${addRole}`,
         HttpErrorCode.RESTRICTED_RESOURCE,

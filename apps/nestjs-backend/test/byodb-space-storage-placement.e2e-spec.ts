@@ -75,6 +75,8 @@ import { DataDbClientManager } from '../src/global/data-db-client-manager.servic
 import { DatabaseRouter } from '../src/global/database-router.service';
 import type { IClsStore } from '../src/types/cls';
 import { createAwaitWithEventWithResult } from './utils/event-promise';
+import { verifyFieldlessRestore } from './utils/fieldless-restore';
+import { verifyFieldlessPurge, verifyTrashedBaseReference } from './utils/fieldless-table-trash';
 import {
   createBase,
   createField,
@@ -934,6 +936,110 @@ describeByodbStorage('BYODB space storage placement (e2e)', () => {
     await assertComputedSideEffectsStayOutOfMetaDb(base.id, mainTable.id, recordId);
   }, 240_000);
 
+  it.each(['absent', 'archived'] as const)(
+    'Y6529 BYODB Creator restores a legacy table with %s fields',
+    async (state) => {
+      const schema = `byodb_restore_${state}_${Date.now().toString(36)}`;
+      const space = await createSpace({
+        name: 'Creator restore',
+        dataDb: {
+          mode: 'byodb',
+          url: byodbDataDatabaseUrl!,
+          targetMode: 'initialize-empty',
+          internalSchema: schema,
+        },
+      });
+      let base: { id: string } | undefined;
+      try {
+        base = await createBase({ spaceId: space.id });
+        let orphan: string | undefined;
+        const repairColumns = async (physical: string) => {
+          const { schemaName, tableName } = parseDbTableName(physical);
+          const rows = await dataDb('information_schema.columns')
+            .select('column_name')
+            .where({ table_schema: schemaName, table_name: tableName });
+          return rows
+            .map((row) => String(row.column_name))
+            .filter((name) => name.startsWith('__restore_'));
+        };
+        await verifyFieldlessRestore(app.get(PrismaService), space.id, base.id, state, {
+          interrupt:
+            state === 'archived'
+              ? async (id, physical, restore) => {
+                  const trigger = quoteIdent('retry_' + id);
+                  await metaDb.raw(
+                    `CREATE FUNCTION public.${trigger}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected restore commit failure'; END $$`
+                  );
+                  try {
+                    await metaDb.raw(
+                      `CREATE CONSTRAINT TRIGGER ${trigger} AFTER UPDATE ON table_meta DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.id = '${id.replaceAll("'", "''")}' AND NEW.deleted_time IS NULL) EXECUTE FUNCTION public.${trigger}()`
+                    );
+                    expect(await restore()).toBeGreaterThanOrEqual(400);
+                    const cols = await repairColumns(physical);
+                    expect(cols).toHaveLength(1);
+                    [orphan] = cols;
+                  } finally {
+                    await metaDb.raw(`DROP TRIGGER IF EXISTS ${trigger} ON table_meta`);
+                    await metaDb.raw(`DROP FUNCTION IF EXISTS public.${trigger}()`);
+                  }
+                }
+              : undefined,
+          verify: async (physical, original, primary, names) => {
+            expect(await repairColumns(physical)).toEqual([primary]);
+            if (orphan) expect(primary).toBe(orphan);
+            const { schemaName, tableName } = parseDbTableName(physical);
+            const values = await dataDb
+              .withSchema(schemaName)
+              .from(tableName)
+              .select('__id', original);
+            expect(Object.fromEntries(values.map((row) => [row.__id, row[original]]))).toEqual(
+              names
+            );
+            if (orphan) {
+              const indexes = await dataDb('pg_indexes')
+                .where({ schemaname: schemaName, tablename: tableName })
+                .select('indexdef');
+              expect(indexes.filter((row) => String(row.indexdef).includes(primary))).toHaveLength(
+                1
+              );
+            }
+          },
+        });
+      } finally {
+        if (base) await permanentDeleteBase(base.id);
+        await permanentDeleteSpace(space.id);
+        await safeDropSchema(dataDb, base?.id);
+        await safeDropSchema(dataDb, schema);
+      }
+    },
+    120_000
+  );
+
+  it.each(['Y7246', 'Y7247'] as const)(
+    '%s BYODB fieldless table cleanup',
+    async (caseId) => {
+      const schema = 'byodb_trash_' + Date.now().toString(36);
+      const space = await createSpace({
+        name: 'Independent trash test',
+        dataDb: {
+          mode: 'byodb',
+          url: byodbDataDatabaseUrl!,
+          targetMode: 'initialize-empty',
+          internalSchema: schema,
+        },
+      });
+      try {
+        const base = await createBase({ spaceId: space.id });
+        if (caseId === 'Y7246') await verifyFieldlessPurge(app, base.id);
+        else await verifyTrashedBaseReference(app, space.id, base.id);
+      } finally {
+        await permanentDeleteSpace(space.id);
+        await safeDropSchema(dataDb, schema);
+      }
+    },
+    120_000
+  );
+
   it('exports cell attachments written to the bound data db after BYODB bind', async () => {
     const attachmentInternalSchema = `byodb_att_${Date.now().toString(36)}`;
     let attachmentSpaceId: string | undefined;
@@ -1617,7 +1723,9 @@ describeByodbStorage('BYODB space storage placement (e2e)', () => {
               throw failure;
             });
           try {
-            await expect(migrationService.runMigrationJob(jobId, { workDir })).rejects.toBe(failure);
+            await expect(migrationService.runMigrationJob(jobId, { workDir })).rejects.toBe(
+              failure
+            );
             expect(validation).toHaveBeenCalledTimes(1);
             expect(validation).toHaveBeenCalledWith(jobId, { keepWriteGate: true });
             const status = await migrationService.getMigrationJobStatus(spaceId, jobId);

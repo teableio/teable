@@ -1,3 +1,4 @@
+import { v2CoreTokens } from '@teable/v2-core';
 import { ok } from 'neverthrow';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -19,7 +20,6 @@ vi.mock('./v2-container.service', () => ({
   V2ContainerService: class V2ContainerService {},
 }));
 
-import { v2CoreTokens } from '@teable/v2-core';
 import {
   V2FieldDeleteCompatCompletion,
   V2FieldDeleteSnapshotSink,
@@ -38,9 +38,11 @@ const createInsertDb = () => {
   return { db, query };
 };
 
-const createReferenceDb = (
-  references: ReadonlyArray<{ from_field_id: string; to_field_id: string }> = []
-) => {
+/* eslint-disable @typescript-eslint/naming-convention */
+type ReferenceRowInput = { from_field_id: string; to_field_id: string };
+/* eslint-enable @typescript-eslint/naming-convention */
+
+const createReferenceDb = (references: ReadonlyArray<ReferenceRowInput> = []) => {
   const query = {
     select: vi.fn().mockReturnThis(),
     where: vi.fn().mockReturnThis(),
@@ -419,6 +421,184 @@ describe('V2FieldDeleteCompatCompletion', () => {
         limit: 5,
       },
       options: { formatting: { type: 'decimal', precision: 2 } },
+    });
+  });
+
+  it('preserves isLookup on lookup snapshots and config on rollup and conditionalRollup snapshots', async () => {
+    const { db, query } = createInsertDb();
+    const tableMapper = {
+      toDTO: vi.fn().mockReturnValue(
+        ok({
+          id: 'tblCompatTable0001',
+          baseId: 'bseCompatBase00001',
+          name: 'Compat Table',
+          primaryFieldId: 'fldPrimary000000001',
+          fields: [
+            {
+              id: 'fldLookup0000000001',
+              name: 'Foreign Title',
+              type: 'singleLineText',
+              dbFieldName: 'foreign_title',
+              dbFieldType: 'json',
+              isComputed: true,
+              isLookup: true,
+              isMultipleCellValue: true,
+              lookupOptions: {
+                linkFieldId: 'fldLink000000000001',
+                foreignTableId: 'tblForeign00000001',
+                lookupFieldId: 'fldForeignTitle0001',
+              },
+              options: {},
+            },
+            {
+              id: 'fldRollup0000000001',
+              name: 'Amount Sum',
+              type: 'rollup',
+              dbFieldName: 'amount_sum',
+              dbFieldType: 'real',
+              isComputed: true,
+              cellValueType: 'number',
+              isMultipleCellValue: false,
+              options: {
+                expression: 'sum({values})',
+                formatting: { type: 'decimal', precision: 2 },
+              },
+              config: {
+                linkFieldId: 'fldLink000000000001',
+                foreignTableId: 'tblForeign00000001',
+                lookupFieldId: 'fldForeignAmt000001',
+              },
+            },
+            {
+              id: 'fldCondRollup000001',
+              name: 'Active Sum',
+              type: 'conditionalRollup',
+              dbFieldName: 'active_sum',
+              dbFieldType: 'real',
+              isComputed: true,
+              cellValueType: 'number',
+              isMultipleCellValue: false,
+              options: {
+                expression: 'sum({values})',
+              },
+              config: {
+                baseId: 'bseForeign00000001',
+                foreignTableId: 'tblForeign00000001',
+                lookupFieldId: 'fldForeignAmt000001',
+                condition: {
+                  filter: {
+                    conjunction: 'and',
+                    filterSet: [{ fieldId: 'fldStatus000000001', operator: 'is', value: 'Active' }],
+                  },
+                  sort: { fieldId: 'fldForeignAmt000001', order: 'desc' },
+                  limit: 10,
+                },
+              },
+            },
+          ],
+          views: [
+            {
+              id: 'viwCompat000000001',
+              name: 'Grid',
+              type: 'grid',
+              options: {},
+              columnMeta: {
+                fldLookup0000000001: { order: 1, hidden: false },
+                fldRollup0000000001: { order: 2, hidden: false },
+                fldCondRollup000001: { order: 3, hidden: false },
+              },
+            },
+          ],
+        })
+      ),
+    };
+
+    const completion = new V2FieldDeleteCompatCompletion(
+      createV2ContainerService(db, tableMapper) as never,
+      {
+        tableId: 'tblCompatTable0001',
+        userId: 'usrCompatWriter00001',
+        operationId: 'opCompatDelete000003',
+        snapshots: [
+          {
+            table: { kind: 'domainTable' },
+            snapshot: {
+              field: { id: 'fldLookup0000000001', name: 'Foreign Title', type: 'singleLineText' },
+              views: [{ viewId: 'viwCompat000000001', columnMeta: { order: 1, hidden: false } }],
+            },
+          },
+          {
+            table: { kind: 'domainTable' },
+            snapshot: {
+              field: { id: 'fldRollup0000000001', name: 'Amount Sum', type: 'rollup' },
+              views: [{ viewId: 'viwCompat000000001', columnMeta: { order: 2, hidden: false } }],
+            },
+          },
+          {
+            table: { kind: 'domainTable' },
+            snapshot: {
+              field: { id: 'fldCondRollup000001', name: 'Active Sum', type: 'conditionalRollup' },
+              views: [{ viewId: 'viwCompat000000001', columnMeta: { order: 3, hidden: false } }],
+            },
+          },
+        ] as never,
+        referencesByFieldId: new Map<string, ReadonlyArray<string>>(),
+      }
+    );
+
+    const result = await completion.complete({} as never);
+    expect(result._unsafeUnwrap()).toBeUndefined();
+
+    const insertPayload = query.values.mock.calls[0]?.[0] as { snapshot: string };
+    const snapshot = JSON.parse(insertPayload.snapshot) as { fields: Record<string, unknown>[] };
+    expect(snapshot.fields).toHaveLength(3);
+
+    expect(snapshot.fields[0]).toMatchObject({
+      id: 'fldLookup0000000001',
+      type: 'singleLineText',
+      isLookup: true,
+      lookupOptions: {
+        linkFieldId: 'fldLink000000000001',
+        foreignTableId: 'tblForeign00000001',
+        lookupFieldId: 'fldForeignTitle0001',
+      },
+    });
+
+    expect(snapshot.fields[1]).toMatchObject({
+      id: 'fldRollup0000000001',
+      type: 'rollup',
+      config: {
+        linkFieldId: 'fldLink000000000001',
+        foreignTableId: 'tblForeign00000001',
+        lookupFieldId: 'fldForeignAmt000001',
+      },
+      lookupOptions: {
+        linkFieldId: 'fldLink000000000001',
+        foreignTableId: 'tblForeign00000001',
+        lookupFieldId: 'fldForeignAmt000001',
+      },
+    });
+
+    expect(snapshot.fields[2]).toMatchObject({
+      id: 'fldCondRollup000001',
+      type: 'conditionalRollup',
+      config: {
+        baseId: 'bseForeign00000001',
+        foreignTableId: 'tblForeign00000001',
+        lookupFieldId: 'fldForeignAmt000001',
+      },
+      options: {
+        expression: 'sum({values})',
+        baseId: 'bseForeign00000001',
+        foreignTableId: 'tblForeign00000001',
+        lookupFieldId: 'fldForeignAmt000001',
+        filter: {
+          conjunction: 'and',
+          filterSet: [{ fieldId: 'fldStatus000000001', operator: 'is', value: 'Active' }],
+        },
+        sort: { fieldId: 'fldForeignAmt000001', order: 'desc' },
+        limit: 10,
+      },
     });
   });
 });

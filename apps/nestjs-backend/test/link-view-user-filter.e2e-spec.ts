@@ -462,45 +462,41 @@ describe('Link field filtered by view with Me (e2e)', () => {
         const originalGet = performanceCacheService.get.bind(performanceCacheService);
         const originalWrap = performanceCacheService.wrap.bind(performanceCacheService);
 
-        getSpy = vi
-          .spyOn(performanceCacheService, 'get')
-          .mockImplementation((async (
-            key: keyof IPerformanceCacheStore,
-            options?: ICacheOptions
-          ) => {
-            const keyStr = String(key);
-            const bucket = resolveTrackedBucket(keyStr);
-            if (bucket) {
-              if (cacheStore.has(keyStr)) {
-                bucket.hits.push(keyStr);
-                return { data: cacheStore.get(keyStr) };
-              }
-              return null;
+        getSpy = vi.spyOn(performanceCacheService, 'get').mockImplementation((async (
+          key: keyof IPerformanceCacheStore,
+          options?: ICacheOptions
+        ) => {
+          const keyStr = String(key);
+          const bucket = resolveTrackedBucket(keyStr);
+          if (bucket) {
+            if (cacheStore.has(keyStr)) {
+              bucket.hits.push(keyStr);
+              return { data: cacheStore.get(keyStr) };
             }
-            return originalGet(key, options);
-          }) as unknown as PerformanceCacheService['get']);
+            return null;
+          }
+          return originalGet(key, options);
+        }) as unknown as PerformanceCacheService['get']);
 
-        wrapSpy = vi
-          .spyOn(performanceCacheService, 'wrap')
-          .mockImplementation((async <TResult>(
-            key: keyof IPerformanceCacheStore,
-            fn: () => Promise<TResult>,
-            options?: ICacheOptions
-          ) => {
-            const keyStr = String(key);
-            const bucket = resolveTrackedBucket(keyStr);
-            if (bucket) {
-              if (cacheStore.has(keyStr)) {
-                bucket.hits.push(keyStr);
-                return cacheStore.get(keyStr) as TResult;
-              }
-              bucket.misses.push(keyStr);
-              const value = await fn();
-              cacheStore.set(keyStr, value);
-              return value;
+        wrapSpy = vi.spyOn(performanceCacheService, 'wrap').mockImplementation((async <TResult>(
+          key: keyof IPerformanceCacheStore,
+          fn: () => Promise<TResult>,
+          options?: ICacheOptions
+        ) => {
+          const keyStr = String(key);
+          const bucket = resolveTrackedBucket(keyStr);
+          if (bucket) {
+            if (cacheStore.has(keyStr)) {
+              bucket.hits.push(keyStr);
+              return cacheStore.get(keyStr) as TResult;
             }
-            return originalWrap(key, fn, options);
-          }) as unknown as PerformanceCacheService['wrap']);
+            bucket.misses.push(keyStr);
+            const value = await fn();
+            cacheStore.set(keyStr, value);
+            return value;
+          }
+          return originalWrap(key, fn, options);
+        }) as unknown as PerformanceCacheService['wrap']);
 
         const [r1, r2, r3] = foreignTable.records;
 

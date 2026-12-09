@@ -19,6 +19,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { BackfillStageQueue } from './BackfillStageQueue';
 import {
+  collectBackfillLockTableNames,
   ComputedFieldBackfillService,
   defaultFieldBackfillConfig,
   type FieldBackfillConfig,
@@ -732,5 +733,34 @@ describe('ComputedFieldBackfillService with a stage queue', () => {
       expect.objectContaining({ tableId: `tbl${'e'.repeat(16)}`, fieldIds: [fieldIds[3]] }),
     ]);
     expect(tasks[1]).not.toHaveProperty('stageChain');
+  });
+});
+
+describe('collectBackfillLockTableNames', () => {
+  const lockTable = (dbTableName: string, fkHosts: ReadonlyArray<string>) =>
+    ({
+      dbTableName: () => ok({ value: () => ok(dbTableName) }),
+      getFields: () =>
+        fkHosts.map((fkHostTableName) => ({
+          type: () => ({ equals: () => true }),
+          fkHostTableName: () => ({ value: () => ok(fkHostTableName) }),
+        })),
+    }) as unknown as Table;
+
+  it('locks completed-base link storage and skips a retained foreign-base host', () => {
+    const foreignBase = `bse${'z'.repeat(16)}`;
+    const table = lockTable(`${BASE_ID}.${HOST_TABLE_ID}`, [
+      `${BASE_ID}.${FOREIGN_TABLE_ID}`,
+      `${BASE_ID}.junction_${FIELD_ID}_${SYMMETRIC_FIELD_ID}`,
+      `${foreignBase}.${FOREIGN_TABLE_ID}`,
+    ]);
+
+    expect(collectBackfillLockTableNames([table])).toEqual(
+      [
+        `${BASE_ID}.${HOST_TABLE_ID}`,
+        `${BASE_ID}.${FOREIGN_TABLE_ID}`,
+        `${BASE_ID}.junction_${FIELD_ID}_${SYMMETRIC_FIELD_ID}`,
+      ].sort()
+    );
   });
 });

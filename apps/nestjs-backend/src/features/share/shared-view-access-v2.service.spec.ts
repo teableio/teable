@@ -1,16 +1,20 @@
-import { err, ok } from 'neverthrow';
-import { FieldId, FieldType, TableByIdSpec, TableId, ViewId, v2CoreTokens } from '@teable/v2-core';
+import { HttpErrorCode } from '@teable/core';
 import { v2MetaDbTokens } from '@teable/v2-adapter-db-postgres-pg';
+import { FieldId, FieldType, TableByIdSpec, TableId, ViewId, v2CoreTokens } from '@teable/v2-core';
+import { err, ok } from 'neverthrow';
 import { describe, expect, it, vi } from 'vitest';
+import { CustomHttpException } from '../../custom.exception';
 import { SharedViewAccessV2Service } from './shared-view-access-v2.service';
 
 /* eslint-disable @typescript-eslint/naming-convention */
 const createFixture = (identity?: { id: string; table_id: string }) => {
   const query = {
+    innerJoin: vi.fn(),
     select: vi.fn(),
     where: vi.fn(),
     executeTakeFirst: vi.fn().mockResolvedValue(identity),
   };
+  query.innerJoin.mockReturnValue(query);
   query.select.mockReturnValue(query);
   query.where.mockReturnValue(query);
   const db = {
@@ -49,9 +53,19 @@ describe('SharedViewAccessV2Service', () => {
 
     expect(fixture.resolve).toHaveBeenCalledWith(v2MetaDbTokens.db);
     expect(fixture.db.selectFrom).toHaveBeenCalledWith('view');
-    expect(fixture.query.where).toHaveBeenNthCalledWith(1, 'share_id', '=', 'shrShared');
-    expect(fixture.query.where).toHaveBeenNthCalledWith(2, 'enable_share', '=', true);
-    expect(fixture.query.where).toHaveBeenNthCalledWith(3, 'deleted_time', 'is', null);
+    expect(fixture.query.innerJoin).toHaveBeenCalledWith(
+      'table_meta',
+      'table_meta.id',
+      'view.table_id'
+    );
+    expect(fixture.query.select).toHaveBeenCalledWith([
+      'view.id as id',
+      'view.table_id as table_id',
+    ]);
+    expect(fixture.query.where).toHaveBeenNthCalledWith(1, 'view.share_id', '=', 'shrShared');
+    expect(fixture.query.where).toHaveBeenNthCalledWith(2, 'view.enable_share', '=', true);
+    expect(fixture.query.where).toHaveBeenNthCalledWith(3, 'view.deleted_time', 'is', null);
+    expect(fixture.query.where).toHaveBeenNthCalledWith(4, 'table_meta.deleted_time', 'is', null);
     expect(fixture.viewOpenApiV2Service.getView).toHaveBeenCalledWith(
       'tblShared',
       'viwShared',
@@ -77,6 +91,24 @@ describe('SharedViewAccessV2Service', () => {
     });
 
     await expect(fixture.service.findByShareId('shrShared')).resolves.toBeUndefined();
+  });
+
+  it('returns undefined without leaking viewId when getView throws NOT_FOUND', async () => {
+    const fixture = createFixture({ id: 'viwShared', table_id: 'tblShared' });
+    fixture.viewOpenApiV2Service.getView.mockRejectedValue(
+      new CustomHttpException('View not found: viwShared', HttpErrorCode.NOT_FOUND)
+    );
+
+    await expect(fixture.service.findByShareId('shrShared')).resolves.toBeUndefined();
+  });
+
+  it('rethrows non-NOT_FOUND errors from getView', async () => {
+    const fixture = createFixture({ id: 'viwShared', table_id: 'tblShared' });
+    fixture.viewOpenApiV2Service.getView.mockRejectedValue(
+      new CustomHttpException('DB unavailable', HttpErrorCode.DATABASE_CONNECTION_UNAVAILABLE)
+    );
+
+    await expect(fixture.service.findByShareId('shrShared')).rejects.toThrow('DB unavailable');
   });
 });
 

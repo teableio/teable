@@ -596,7 +596,12 @@ describe('InvitationService', () => {
     const runAsOwner = <T>(fn: () => Promise<T>) =>
       clsService.runWith({ ...defaultCls, permissions: getPermissions(Role.Owner) }, fn);
 
+    beforeEach(() => {
+      collaboratorService.getUserMaxRole.mockResolvedValue(Role.Owner);
+    });
+
     it('writes invitation.link.delete with the removed link role', async () => {
+      prismaService.invitation.findFirst.mockResolvedValue({ role: Role.Editor } as any);
       prismaService.invitation.update.mockResolvedValue({
         id: mockInvitationId,
         role: Role.Editor,
@@ -687,6 +692,113 @@ describe('InvitationService', () => {
 
       expect(prismaService.invitation.update).toHaveBeenCalled();
       expect(auditRows()).toEqual([]);
+    });
+  });
+
+  describe('invitation link role scope', () => {
+    const links = [Role.Owner, Role.Creator, Role.Editor].map((role, index) => ({
+      id: `inv${index}xxxxxxxx`,
+      role,
+      createdBy: 'usr0',
+      createdTime: new Date('2026-12-01T00:00:00.000Z'),
+      invitationCode: `code${index}`,
+    }));
+    const run = <T>(fn: () => Promise<T>) => clsService.runWith(defaultCls as any, fn);
+    const listRoles = async () =>
+      (
+        await run(() => invitationService.getInvitationLink(mockSpace.id, CollaboratorType.Space))
+      ).map((link) => link.role);
+
+    beforeEach(() => {
+      collaboratorService.getUserMaxRole.mockReset();
+      collaboratorService.validateUserAddRole.mockReset();
+      prismaService.invitation.findMany.mockResolvedValue(links as any);
+    });
+
+    it('lists only the links of a role the caller could grant', async () => {
+      collaboratorService.getUserMaxRole.mockResolvedValue(Role.Creator);
+      expect(await listRoles()).toEqual([Role.Creator, Role.Editor]);
+      expect(collaboratorService.getUserMaxRole).toHaveBeenCalledWith({
+        departmentIds: undefined,
+        userId: mockUser.id,
+        resourceId: mockSpace.id,
+        resourceType: CollaboratorType.Space,
+      });
+    });
+
+    it('lists every link to an owner', async () => {
+      collaboratorService.getUserMaxRole.mockResolvedValue(Role.Owner);
+      expect(await listRoles()).toEqual([Role.Owner, Role.Creator, Role.Editor]);
+    });
+
+    it('lists nothing to a caller who holds no role there', async () => {
+      collaboratorService.getUserMaxRole.mockResolvedValue(undefined);
+      expect(await listRoles()).toEqual([]);
+    });
+
+    it('answers a delete of a link above the caller as not found', async () => {
+      collaboratorService.getUserMaxRole.mockResolvedValue(Role.Creator);
+      prismaService.invitation.findFirst.mockResolvedValue({ role: Role.Owner } as any);
+
+      const error = await getError(() =>
+        run(() =>
+          invitationService.deleteInvitationLink({
+            invitationId: links[0].id,
+            resourceId: mockSpace.id,
+            resourceType: CollaboratorType.Space,
+          })
+        )
+      );
+
+      expect(error?.status).toBe(404);
+      expect(prismaService.invitation.update).not.toHaveBeenCalled();
+    });
+
+    it('answers a role change of a link above the caller as not found, even to a lower role', async () => {
+      collaboratorService.getUserMaxRole.mockResolvedValue(Role.Creator);
+      prismaService.invitation.findFirst.mockResolvedValue({ role: Role.Owner } as any);
+
+      const error = await getError(() =>
+        run(() =>
+          invitationService.updateInvitationLink({
+            invitationId: links[0].id,
+            role: Role.Editor,
+            resourceId: mockSpace.id,
+            resourceType: CollaboratorType.Space,
+          })
+        )
+      );
+
+      expect(error?.status).toBe(404);
+      expect(collaboratorService.validateUserAddRole).not.toHaveBeenCalled();
+      expect(prismaService.invitation.update).not.toHaveBeenCalled();
+    });
+
+    it('lets a caller delete and change a link of their own role', async () => {
+      collaboratorService.getUserMaxRole.mockResolvedValue(Role.Creator);
+      prismaService.invitation.findFirst.mockResolvedValue({ role: Role.Creator } as any);
+      prismaService.invitation.update.mockResolvedValue({
+        id: links[1].id,
+        role: Role.Creator,
+      } as any);
+
+      await run(() =>
+        invitationService.updateInvitationLink({
+          invitationId: links[1].id,
+          role: Role.Editor,
+          resourceId: mockSpace.id,
+          resourceType: CollaboratorType.Space,
+        })
+      );
+      await run(() =>
+        invitationService.deleteInvitationLink({
+          invitationId: links[1].id,
+          resourceId: mockSpace.id,
+          resourceType: CollaboratorType.Space,
+        })
+      );
+
+      expect(prismaService.invitation.update).toHaveBeenCalledTimes(2);
     });
   });
 });

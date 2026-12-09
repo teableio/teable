@@ -188,6 +188,7 @@ export interface V1ReferenceTable {
 export interface V1SchemaOperationTable {
   id: string;
   type: string;
+  worker_lane: ColumnType<string, string | undefined, string | undefined>;
   status: string;
   phase: string;
   resource_type: string;

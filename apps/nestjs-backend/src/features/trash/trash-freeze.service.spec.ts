@@ -25,6 +25,10 @@ describe('TrashService write freeze', () => {
       findUniqueOrThrow: vi.fn(),
       deleteMany: vi.fn(),
     },
+    dashboard: {
+      findUnique: vi.fn(),
+      deleteMany: vi.fn(),
+    },
   };
   const prismaService = {
     $tx: vi.fn(async (fn: (client: typeof txClient) => Promise<unknown>) => fn(txClient)),
@@ -60,9 +64,6 @@ describe('TrashService write freeze', () => {
       {} as never,
       { validPermissions: vi.fn() } as never,
       spaceService as never,
-      {} as never,
-      {} as never,
-      {} as never,
       {} as never,
       {} as never,
       {} as never,
@@ -166,5 +167,43 @@ describe('TrashService write freeze', () => {
 
     expect(migrationGuard.assertTableWritable).toHaveBeenCalledWith('tblxxx');
     expect(dataDbClientManager.dataPrismaForTable).not.toHaveBeenCalled();
+  });
+
+  describe('purging an entry whose project is gone', () => {
+    const trash = { resourceType: TrashType.Dashboard, resourceId: 'dshxxx', parentId: 'bsegone' };
+
+    beforeEach(() => {
+      migrationGuard.assertBaseWritable.mockImplementation(async (baseId: string) => {
+        if (baseId !== 'bsegone') throw freezeError;
+        throw new CustomHttpException(`Project ${baseId} not found`, HttpErrorCode.NOT_FOUND);
+      });
+    });
+
+    it('purges a resource left behind by its own project', async () => {
+      txClient.dashboard.findUnique.mockResolvedValue({ baseId: 'bsegone' });
+
+      await service().deleteResource(trash);
+
+      expect(txClient.dashboard.deleteMany).toHaveBeenCalledWith({
+        where: { id: { in: ['dshxxx'] } },
+      });
+    });
+
+    it('refuses one whose resource is gone as well', async () => {
+      txClient.dashboard.findUnique.mockResolvedValue(null);
+
+      await expect(service().deleteResource(trash)).rejects.toMatchObject({
+        code: HttpErrorCode.NOT_FOUND,
+      });
+      expect(txClient.dashboard.deleteMany).not.toHaveBeenCalled();
+    });
+
+    it('holds one whose resource lives in another project to that project', async () => {
+      txClient.dashboard.findUnique.mockResolvedValue({ baseId: 'bselive' });
+
+      await expect(service().deleteResource(trash)).rejects.toBe(freezeError);
+      expect(migrationGuard.assertBaseWritable).toHaveBeenCalledWith('bselive');
+      expect(txClient.dashboard.deleteMany).not.toHaveBeenCalled();
+    });
   });
 });

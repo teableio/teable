@@ -203,8 +203,8 @@ const referencesMissingConditionField = (
     const item = asRecord(pending.pop());
     if (Array.isArray(item?.filterSet)) {
       for (const child of item.filterSet) pending.push(child);
-    } else if (typeof item?.fieldId === 'string') {
-      if (!foreignFieldIds.has(item.fieldId)) return true;
+    } else if (typeof item?.fieldId === 'string' && !foreignFieldIds.has(item.fieldId)) {
+      return true;
     }
   }
   return false;
@@ -338,7 +338,9 @@ const normalizeFormulaField = (
   const hasBrokenComputedDependency = refs.some((ref) => {
     const originalType = fieldTypesById.get(ref);
     return (
-      (originalType === 'rollup' || originalType === 'conditionalRollup') &&
+      (originalType === 'rollup' ||
+        originalType === 'conditionalRollup' ||
+        originalType === 'formula') &&
       hostFieldTypesById.get(ref) !== originalType
     );
   });
@@ -445,31 +447,11 @@ export const normalizeFieldOptions = (
   }
   return { options: normalizedOptions };
 };
-/**
- * Build a NormalizedDotTeaField from raw DotTeaFieldInput.
- */
-export const normalizeField = (
+const withExportedComputedResultType = (
+  baseField: NormalizedDotTeaField,
   field: DotTeaFieldInput,
-  fieldTypesById: ReadonlyMap<string, string>,
-  options?: NormalizeFieldOptions
+  resolvedType: string
 ): NormalizedDotTeaField => {
-  const normalized = normalizeFieldOptions(field, fieldTypesById, options);
-  const resolvedType = normalized.type ?? field.type;
-
-  const baseField: NormalizedDotTeaField = {
-    ...(field.id ? { id: field.id } : {}),
-    ...(field.dbFieldName ? { dbFieldName: field.dbFieldName } : {}),
-    ...(field.description !== undefined ? { description: field.description } : {}),
-    ...(field.aiConfig !== undefined ? { aiConfig: field.aiConfig } : {}),
-    type: resolvedType,
-    name: field.name ?? resolvedType,
-    isPrimary: field.isPrimary,
-    notNull: field.notNull,
-    unique: field.unique,
-    ...(normalized.options ? { options: normalized.options } : {}),
-    ...(normalized.config ? { config: normalized.config } : {}),
-  };
-
   // v1 dottea exports the computed result type. Preserve it so formula imports do not
   // depend on v2 re-inference matching legacy formatting exactly.
   if (
@@ -497,6 +479,34 @@ export const normalizeField = (
   }
 
   return baseField;
+};
+
+/**
+ * Build a NormalizedDotTeaField from raw DotTeaFieldInput.
+ */
+export const normalizeField = (
+  field: DotTeaFieldInput,
+  fieldTypesById: ReadonlyMap<string, string>,
+  options?: NormalizeFieldOptions
+): NormalizedDotTeaField => {
+  const normalized = normalizeFieldOptions(field, fieldTypesById, options);
+  const resolvedType = normalized.type ?? field.type;
+
+  const baseField: NormalizedDotTeaField = {
+    ...(field.id ? { id: field.id } : {}),
+    ...(field.dbFieldName ? { dbFieldName: field.dbFieldName } : {}),
+    ...(field.description !== undefined ? { description: field.description } : {}),
+    ...(field.aiConfig !== undefined ? { aiConfig: field.aiConfig } : {}),
+    type: resolvedType,
+    name: field.name ?? resolvedType,
+    isPrimary: field.isPrimary,
+    notNull: field.notNull,
+    unique: field.unique,
+    ...(normalized.options ? { options: normalized.options } : {}),
+    ...(normalized.config ? { config: normalized.config } : {}),
+  };
+
+  return withExportedComputedResultType(baseField, field, resolvedType);
 };
 
 export const normalizeFields = (

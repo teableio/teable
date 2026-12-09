@@ -137,6 +137,52 @@ describe('DotTeaFieldNormalizer', () => {
     expect(normalized.map(({ type }) => type)).toEqual(['singleLineText', 'singleLineText']);
   });
 
+  it('downgrades chained formulas downstream of a broken rollup while keeping independent formulas', () => {
+    const rollupId = `fld${'r'.repeat(16)}`;
+    const nextFormulaId = `fld${'n'.repeat(16)}`;
+    const chainedFormulaId = `fld${'c'.repeat(16)}`;
+    const independentFormulaId = `fld${'i'.repeat(16)}`;
+    const normalized = normalizeFields([
+      {
+        id: rollupId,
+        type: 'rollup',
+        name: 'Total',
+        cellValueType: 'number',
+        lookupOptions: {
+          foreignTableId: `tbl${'x'.repeat(16)}`,
+          linkFieldId: `fld${'l'.repeat(16)}`,
+          lookupFieldId: `fld${'v'.repeat(16)}`,
+        },
+        options: { expression: 'sum({values})' },
+      },
+      {
+        id: nextFormulaId,
+        type: 'formula',
+        name: 'Next',
+        options: { expression: `{${rollupId}} + 1` },
+      },
+      {
+        id: chainedFormulaId,
+        type: 'formula',
+        name: 'Chained',
+        options: { expression: `{${nextFormulaId}} + 8` },
+      },
+      {
+        id: independentFormulaId,
+        type: 'formula',
+        name: 'Independent',
+        options: { expression: '2 + 3' },
+      },
+    ]);
+
+    expect(normalized.map(({ type }) => type)).toEqual([
+      'singleLineText',
+      'singleLineText',
+      'singleLineText',
+      'formula',
+    ]);
+  });
+
   it('preserves formula result type exported by dottea', () => {
     const normalized = normalizeField(
       {

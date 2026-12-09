@@ -72,6 +72,18 @@ export type FieldBackfillOutboxTaskInput = FieldBackfillOutboxPayload &
     sourceChangedAt?: Date;
     stageDepth?: number;
     predecessorTaskId?: string;
+    /**
+     * Runs whose work this task carries after a dedupe merge. A cursor or stage
+     * continuation copies them, so a run absorbed by an earlier merge stays
+     * matchable for the whole chain instead of only until the survivor's first
+     * continuation is written.
+     */
+    originRunIds?: string[];
+    /**
+     * Source backfill runs a dependent repair must wait for: every cursor batch
+     * of each run inherits its `run_id`, so the hold spans the whole chain.
+     */
+    dependentGateRunIds?: string[];
   };
 
 /**
@@ -157,6 +169,15 @@ export const computeFieldBackfillHash = (
 /**
  * Build outbox task input for field backfill.
  */
+/**
+ * Plan-hash namespace of a repair queued by an undo restore for a field whose
+ * source backfill is deferred. Claim rounds hold these tasks until no
+ * pending/processing field-backfill row still carries one of their gate runs
+ * (as `run_id` or `origin_run_ids`), which covers every cursor batch of the
+ * source chain, including runs absorbed by a dedupe merge.
+ */
+export const DEPENDENT_REPAIR_PLAN_HASH_PREFIX = 'dependent-repair:';
+
 export const buildFieldBackfillTaskInput = (params: {
   baseId: BaseId;
   tableId: TableId;
@@ -169,6 +190,9 @@ export const buildFieldBackfillTaskInput = (params: {
   sourceChangedAt?: Date;
   stageDepth?: number;
   predecessorTaskId?: string;
+  originRunIds?: string[];
+  dependentRepair?: boolean;
+  dependentGateRunIds?: string[];
   traceparent?: string;
   tracestate?: string;
 }): FieldBackfillOutboxTaskInput => {
@@ -187,9 +211,13 @@ export const buildFieldBackfillTaskInput = (params: {
     sourceChangedAt: params.sourceChangedAt,
     stageDepth: params.stageDepth,
     predecessorTaskId: params.predecessorTaskId,
+    originRunIds: params.originRunIds,
+    dependentGateRunIds: params.dependentGateRunIds,
     traceparent: params.traceparent,
     tracestate: params.tracestate,
-    planHash: computeFieldBackfillHash(payload, params.hasher),
+    planHash: `${
+      params.dependentRepair ? DEPENDENT_REPAIR_PLAN_HASH_PREFIX : ''
+    }${computeFieldBackfillHash(payload, params.hasher)}`,
   };
 };
 

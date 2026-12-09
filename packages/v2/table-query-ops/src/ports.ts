@@ -7,10 +7,13 @@ import type {
   TablePhysicalStats,
   TableQueryIndexInspection,
   TableQueryObservationWindow,
+  TableQueryPublishedIdentity,
+  TableQueryPublishedPlan,
   TableQueryPlanValidation,
   TableQueryRecommendation,
   TableQueryRemediationTask,
   TableQueryShape,
+  TableQueryShapeInput,
 } from './domain';
 
 export interface TableQueryObservationPublisher {
@@ -56,6 +59,34 @@ export type TableQuerySearchHeatByTable = {
   readonly allFields: boolean;
 };
 
+export type TableQueryPublishedWorkloadInput = {
+  readonly baseId: string;
+  readonly tableId?: string;
+  readonly since: Date;
+  readonly until: Date;
+  readonly sortBy: 'requestCount' | 'totalDurationMs';
+  readonly limit: number;
+};
+
+export type TableQueryPublishedWorkload = {
+  readonly spaceId?: string;
+  readonly baseId: string;
+  readonly tableId: string;
+  readonly queryId: string;
+  readonly revision: number;
+  readonly shapeHash: string;
+  readonly shape: TableQueryShapeInput & { readonly publishedQuery: TableQueryPublishedIdentity };
+  readonly requestCount: number;
+  readonly totalDurationMs: number;
+  readonly maxDurationMs: number;
+  readonly windowStart: Date;
+  readonly publishedQueryPlan?: TableQueryPublishedPlan;
+  readonly publishedQueryPlans?: {
+    readonly covered?: TableQueryPublishedPlan;
+    readonly uncovered?: TableQueryPublishedPlan;
+  };
+};
+
 export interface TableQueryObservationReader {
   findRecent(
     context: IExecutionContext,
@@ -65,6 +96,10 @@ export interface TableQueryObservationReader {
       readonly tableId?: string;
     }
   ): Promise<Result<ReadonlyArray<TableQueryObservationWindow>, DomainError>>;
+  findPublishedQueryWorkload(
+    context: IExecutionContext,
+    input: TableQueryPublishedWorkloadInput
+  ): Promise<Result<ReadonlyArray<TableQueryPublishedWorkload>, DomainError>>;
   findSearchHeatByTable(
     context: IExecutionContext,
     input: {

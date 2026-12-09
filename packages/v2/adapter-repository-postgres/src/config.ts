@@ -28,6 +28,7 @@ export const v2PostgresStateAdapterConfigSchema = z.object({
   db: dbSchema,
   recordCountDb: dbSchema.optional(),
   ensureSchema: z.boolean().optional(),
+  workerLane: z.string().optional(),
   tableMaxRowLimit: z.coerce.number().int().nonnegative().optional(),
   tableRowLimitPolicy: z.custom<ITableRowLimitPolicy>().optional(),
   /**

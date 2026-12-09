@@ -2,8 +2,10 @@
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { createV2HttpClient } from '@teable/v2-contract-http-client';
+import { domainError, v2CoreTokens, type ITableRepository } from '@teable/v2-core';
 import { sql } from 'kysely';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { err } from 'neverthrow';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { getSharedTestContext, type SharedTestContext } from './shared/globalTestContext';
 
 const startChunkedCsvServer = async (
@@ -80,6 +82,36 @@ Jane,,555-1234
 
     // 验证事件
     expect(result.events.some((e) => e.name === 'TableCreated')).toBe(true);
+  });
+
+  it('rolls back the CSV rows when publication fails inside the shared transaction', async () => {
+    const repository = ctx.testContainer.container.resolve<ITableRepository>(
+      v2CoreTokens.tableRepository
+    );
+    const setState = repository.setProvisionState!.bind(repository);
+    const fault = vi.spyOn(repository, 'setProvisionState');
+    const tableName = 'T8768 publication rollback';
+    let tableId: string | undefined;
+    fault.mockImplementation((context, table, state, operation) => {
+      if (table.name().toString() === tableName && state === 'ready') {
+        tableId = table.id().toString();
+        return Promise.resolve(err(domainError.infrastructure({ message: 'publication failed' })));
+      }
+      return setState(context, table, state, operation);
+    });
+    try {
+      await expect(
+        ctx.importCsv({ baseId: ctx.baseId, csvData: simpleCsv, tableName })
+      ).rejects.toThrow('publication failed');
+    } finally {
+      fault.mockRestore();
+    }
+    expect(tableId).toBeDefined();
+    const { rows } = await sql<{ relation: string | null }>`
+      SELECT to_regclass(format('%I.%I', ${ctx.baseId}::text, ${tableId}::text))::text AS relation
+    `.execute(ctx.testContainer.db);
+    expect(rows[0]?.relation).toBeNull();
+    expect((await ctx.listTables({ q: tableName })).map((table) => table.id)).not.toContain(tableId);
   });
 
   it('imports CSV via orpc client', async () => {

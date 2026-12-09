@@ -45,6 +45,7 @@ const makeTable = <Row>(
 const toRow = (operation: SchemaOperationRecord): SchemaOperationRow => ({
   id: operation.id,
   type: operation.type,
+  workerLane: operation.workerLane ?? null,
   status: operation.status,
   phase: operation.phase,
   resourceType: operation.target.resourceType,
@@ -102,6 +103,7 @@ export const SchemaOperationControlLive = Layer.effect(
             const result = await repository.list(createContext(), {
               statuses,
               types: input.types,
+              workerLanes: input.workerLanes,
               baseIds: input.baseIds,
               tableIds: input.tableIds,
               resourceIds: input.resourceIds,
@@ -116,6 +118,7 @@ export const SchemaOperationControlLive = Layer.effect(
               scope: {
                 statuses,
                 ...(input.types?.length ? { types: input.types } : {}),
+                ...(input.workerLanes?.length ? { workerLanes: input.workerLanes } : {}),
                 ...(input.baseIds?.length ? { baseIds: input.baseIds } : {}),
                 ...(input.tableIds?.length ? { tableIds: input.tableIds } : {}),
                 ...(input.resourceIds?.length ? { resourceIds: input.resourceIds } : {}),
@@ -127,6 +130,7 @@ export const SchemaOperationControlLive = Layer.effect(
                 [
                   'id',
                   'type',
+                  'workerLane',
                   'status',
                   'phase',
                   'resourceType',

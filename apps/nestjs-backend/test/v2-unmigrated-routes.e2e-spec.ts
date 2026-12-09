@@ -1,5 +1,12 @@
 import type { INestApplication } from '@nestjs/common';
-import { Colors, FieldType, NumberFormattingType, Relationship, type IFieldVo } from '@teable/core';
+import {
+  Colors,
+  FieldKeyType,
+  FieldType,
+  NumberFormattingType,
+  Relationship,
+  type IFieldVo,
+} from '@teable/core';
 import { PrismaService } from '@teable/db-main-prisma';
 import {
   IdReturnType,
@@ -36,16 +43,18 @@ import {
 } from '../src/features/canary/interceptors/v2-indicator.interceptor';
 import { FieldService } from '../src/features/field/field.service';
 import { FieldOpenApiService } from '../src/features/field/open-api/field-open-api.service';
-import { TableOpenApiService } from '../src/features/table/open-api/table-open-api.service';
 import {
   convertField,
   createBase,
   createField,
   createFields,
   createTable,
+  deleteField,
+  getRecord,
   initApp,
   permanentDeleteBase,
   permanentDeleteTable,
+  updateRecord,
 } from './utils/init-app';
 
 describe('T6893 remaining table APIs v2 dual-path (e2e)', () => {
@@ -270,16 +279,11 @@ describe('T6893 remaining table APIs v2 dual-path (e2e)', () => {
   });
 
   it('reads a table through v2 without the legacy table open-api service', async () => {
-    const legacyGet = vi
-      .spyOn(TableOpenApiService.prototype, 'getTable')
-      .mockRejectedValue(new Error('legacy TableOpenApiService.getTable must not be used'));
-
     const response = await getTableById(baseId, tableId);
     expect(response.data.id).toBe(tableId);
     expect(response.data.name).toBe('t6893_v2_routes');
     expect(response.headers[X_TEABLE_V2_HEADER]).toBe('true');
     expect(response.headers[X_TEABLE_V2_FEATURE_HEADER]).toBe('getTable');
-    expect(legacyGet).not.toHaveBeenCalled();
   });
 
   it('lists and updates table metadata through v2', async () => {
@@ -354,6 +358,131 @@ describe('T6893 remaining table APIs v2 dual-path (e2e)', () => {
       await permanentDeleteTable(baseId, legacy.id);
     }
   });
+
+  it.each([false, true])(
+    'T8767 trashes a fieldless table only after its live references are removed (linked=%s)',
+    async (linked) => {
+      const prisma = app.get(PrismaService);
+      const legacy = await createTable(baseId, {
+        name: 'Legacy target',
+        fields: [{ name: 'Title', type: FieldType.SingleLineText }],
+        records: [{ fields: { Title: 'Retain this title' } }],
+      });
+      const archivedAt = new Date('2020-01-01T00:00:00Z');
+      try {
+        const link = linked
+          ? await createField(tableId, {
+              name: 'Live reference',
+              type: FieldType.Link,
+              options: {
+                relationship: Relationship.ManyOne,
+                foreignTableId: legacy.id,
+                isOneWay: true,
+              },
+            })
+          : undefined;
+        if (link) {
+          await updateRecord(tableId, recordId, {
+            fieldKeyType: FieldKeyType.Id,
+            record: { fields: { [link.id]: { id: legacy.records[0].id } } },
+          });
+        }
+        await prisma.field.updateMany({
+          where: { tableId: legacy.id },
+          data: { deletedTime: archivedAt },
+        });
+        const archive = () =>
+          axios.delete(`/base/${baseId}/table/${legacy.id}`, { validateStatus: () => true });
+        if (link) {
+          const blocked = await archive();
+          expect(blocked.status).toBe(409);
+          expect(JSON.stringify(blocked.data)).toContain(link.name);
+          expect(await prisma.trash.count({ where: { resourceId: legacy.id } })).toBe(0);
+          expect((await getTableList(baseId)).data.map(({ id }) => id)).toContain(legacy.id);
+          expect((await getRecord(tableId, recordId)).fields[link.id]).toMatchObject({
+            id: legacy.records[0].id,
+          });
+          await deleteField(tableId, link.id);
+        }
+        expect((await archive()).status).toBe(200);
+        const ids = (await getTableList(baseId)).data.map(({ id }) => id);
+        expect(ids).not.toContain(legacy.id);
+        expect(ids).toContain(tableId);
+        expect((await getRecord(tableId, recordId)).fields[fieldId]).toBe('Alpha');
+        const trashed = await prisma.trash.findFirstOrThrow({ where: { resourceId: legacy.id } });
+        expect(trashed.parentId).toBe(baseId);
+        expect(
+          (await prisma.field.findUniqueOrThrow({ where: { id: legacy.fields[0].id } })).deletedTime
+        ).toEqual(archivedAt);
+        await expect
+          .poll(async () => {
+            const snapshot = await prisma.tableTrash.findFirst({
+              where: { tableId: legacy.id, resourceType: 'table' },
+            });
+            return snapshot?.snapshot && JSON.parse(snapshot.snapshot);
+          })
+          .toMatchObject({ fieldIds: [], viewIds: [legacy.defaultViewId] });
+      } finally {
+        await prisma.field.updateMany({
+          where: { tableId: legacy.id },
+          data: { deletedTime: null },
+        });
+        await permanentDeleteTable(baseId, legacy.id);
+      }
+    }
+  );
+
+  it.each([true, false])(
+    'T8767 preserves a fieldless table and its version history (enabled=%s)',
+    async (enabled) => {
+      const prisma = app.get(PrismaService);
+      const base = await createBase({
+        spaceId: globalThis.testConfig.spaceId,
+        name: 'Fieldless history',
+      });
+      try {
+        const table = await createTable(base.id, { name: 'Retained table', records: [] });
+        await prisma.$executeRaw`INSERT INTO base_vcs_head (base_id, enabled, enabled_barrier_xid)
+        VALUES (${base.id}, ${enabled}, pg_current_xact_id())
+        ON CONFLICT (base_id) DO UPDATE SET enabled = EXCLUDED.enabled,
+          enabled_barrier_xid = EXCLUDED.enabled_barrier_xid`;
+        await updateTableName(base.id, table.id, { name: 'Retained by history' });
+        await prisma.field.updateMany({
+          where: { tableId: table.id },
+          data: { deletedTime: new Date() },
+        });
+        const history = () => prisma.$queryRaw`SELECT seq::text, op_kind FROM base_vcs_change
+        WHERE base_id = ${base.id} ORDER BY seq`;
+        const before = await history();
+        expect(before).toEqual(
+          expect.arrayContaining([expect.objectContaining({ op_kind: 'update' })])
+        );
+        const result = await axios.delete(`/base/${base.id}/table/${table.id}`, {
+          validateStatus: () => true,
+        });
+        expect(result.status, JSON.stringify(result.data)).toBe(409);
+        expect(result.data.message).toMatch(/version history/i);
+        expect(await prisma.tableMeta.findUniqueOrThrow({ where: { id: table.id } })).toMatchObject(
+          {
+            deletedTime: null,
+            provisionState: 'ready',
+          }
+        );
+        expect(
+          await prisma.schemaOperation.count({ where: { tableId: table.id, type: 'table.delete' } })
+        ).toBe(0);
+        expect(await prisma.trash.count({ where: { resourceId: table.id } })).toBe(0);
+        expect(await history()).toEqual(before);
+      } finally {
+        await prisma.$executeRaw`DELETE FROM base_vcs_head WHERE base_id = ${base.id}`;
+        await prisma.field.updateMany({
+          where: { table: { baseId: base.id } },
+          data: { deletedTime: null },
+        });
+        await permanentDeleteBase(base.id);
+      }
+    }
+  );
 
   it('reads table socket snapshots and doc ids through v2', async () => {
     const snapshots = await axios.get<Array<{ id: string; data: { id: string } }>>(

@@ -149,8 +149,8 @@ describe('Computed user field rename propagation (e2e)', () => {
       const field = await user2Request
         .post<IFieldVo>(urlBuilder(CREATE_FIELD, { tableId: table1.id }), fieldRo)
         .then((res) => res.data);
-await awaitWithEvent(() => user2Request.patch<void>(UPDATE_USER_NAME, { name: 'new name' }));
-const getRecordsResponse = await getRecords(table1.id, { fieldKeyType: FieldKeyType.Id });
+      await awaitWithEvent(() => user2Request.patch<void>(UPDATE_USER_NAME, { name: 'new name' }));
+      const getRecordsResponse = await getRecords(table1.id, { fieldKeyType: FieldKeyType.Id });
 
       getRecordsResponse.data.records.forEach((record) => {
         expect(record.fields[field.id]).toMatchObject({

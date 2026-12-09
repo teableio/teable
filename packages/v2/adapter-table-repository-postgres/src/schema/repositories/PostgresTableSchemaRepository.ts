@@ -21,6 +21,8 @@ import {
   TraceSpan,
   TeableSpanAttributes,
   DbFieldName,
+  DbTableName,
+  FieldlessTrashTarget,
   TableByIdSpec,
   domainError,
   isDomainError,
@@ -1047,10 +1049,7 @@ export class PostgresTableSchemaRepository implements ITableSchemaRepository {
       // Re-ensure dbFieldNames after mutation: specs like TableUpdateFieldNameSpec
       // replace fields via duplicate() which drops the dbFieldName.
       yield* ensureDbFieldNames(table.getFields());
-      if (
-        selfBackfillFieldIds.length > 0 ||
-        valueChanges.valueChangedFieldIds.length > 0
-      ) {
+      if (selfBackfillFieldIds.length > 0 || valueChanges.valueChangedFieldIds.length > 0) {
         yield* await repository.cascadeService.cascade(context, {
           table,
           selfBackfillFieldIds,
@@ -1439,7 +1438,7 @@ export class PostgresTableSchemaRepository implements ITableSchemaRepository {
   @TraceSpan()
   async delete(
     context: IExecutionContext,
-    table: Table,
+    table: Table | FieldlessTrashTarget,
     options?: { mode?: 'soft' | 'permanent' }
   ): Promise<Result<void, DomainError>> {
     if ((options?.mode ?? 'soft') !== 'permanent') {
@@ -1448,20 +1447,23 @@ export class PostgresTableSchemaRepository implements ITableSchemaRepository {
 
     const repository = this; // NOSONAR typescript:S7740 -- generator functions cannot be arrow functions, so `this` must be captured
     return await safeTry<void, DomainError>(async function* () {
-      const { schema, tableName } = yield* table
-        .dbTableName()
-        .andThen((name) => name.split({ defaultSchema: null }));
+      const physical = yield* table instanceof FieldlessTrashTarget
+        ? DbTableName.rehydrate(table.dbTableName)
+        : table.dbTableName();
+      const { schema, tableName } = yield* physical.split({ defaultSchema: null });
       const db = resolvePostgresDbOrTx(repository.db, context);
 
       try {
-        const ownedLinkRelationDrops = yield* repository.buildOwnedLinkRelationDropStatements(
-          context,
-          db,
-          table,
-          schema,
-          tableName
-        );
-        await repository.executeScopedTableSchemaStatements(context, db, ownedLinkRelationDrops);
+        if (!(table instanceof FieldlessTrashTarget)) {
+          const drops = yield* repository.buildOwnedLinkRelationDropStatements(
+            context,
+            db,
+            table,
+            schema,
+            tableName
+          );
+          await repository.executeScopedTableSchemaStatements(context, db, drops);
+        }
         const schemaBuilder = schema ? db.schema.withSchema(schema) : db.schema;
         await schemaBuilder.dropTable(tableName).ifExists().execute();
         invalidateUndoCaptureTableCache(`${schema ?? 'public'}.${tableName}`, repository.db);

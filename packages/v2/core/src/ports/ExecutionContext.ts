@@ -114,6 +114,10 @@ export interface IExecutionContext {
   initiator?: RecordInitiator;
   /** Trusted write admission policy supplied by the host, never by record input. */
   requireActorStorage?: boolean;
+  /** Only host-authorized field names may appear in a delete conflict. */
+  visibleDeletionReferenceNames?: (
+    fields: ReadonlyArray<{ id: string; tableId: string; name: string }>
+  ) => Promise<string[]>;
   operationAttribution?: Readonly<{
     operationId: string;
     occurredAt: string;

@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   createDb: vi.fn(),
   ensureSchema: vi.fn(),
   pruneBefore: vi.fn().mockResolvedValue({ isErr: () => false }),
+  findPublishedQueryWorkload: vi.fn().mockResolvedValue({ isErr: () => false, value: [] }),
   findSearchHeatByTable: vi.fn().mockResolvedValue({ isErr: () => false, value: [] }),
   repositoryConstructor: vi.fn(),
 }));
@@ -26,6 +27,7 @@ vi.mock('@teable/v2-adapter-table-query-ops-postgres', () => ({
     }
 
     pruneBefore = mocks.pruneBefore;
+    findPublishedQueryWorkload = mocks.findPublishedQueryWorkload;
     findSearchHeatByTable = mocks.findSearchHeatByTable;
   },
 }));
@@ -170,11 +172,17 @@ describe('TableQueryObservationRuntimeService', () => {
 
     await vi.advanceTimersByTimeAsync(60 * 1_000);
     expect(mocks.pruneBefore).toHaveBeenCalledTimes(1);
-    expect(mocks.pruneBefore).toHaveBeenCalledWith(new Date('2026-08-26T00:01:00.000Z'));
+    expect(mocks.pruneBefore).toHaveBeenCalledWith(
+      new Date('2026-08-26T00:01:00.000Z'),
+      expect.any(AbortSignal)
+    );
 
     await vi.advanceTimersByTimeAsync(60 * 60 * 1_000);
     expect(mocks.pruneBefore).toHaveBeenCalledTimes(2);
-    expect(mocks.pruneBefore).toHaveBeenLastCalledWith(new Date('2026-08-26T01:00:00.000Z'));
+    expect(mocks.pruneBefore).toHaveBeenLastCalledWith(
+      new Date('2026-08-26T01:00:00.000Z'),
+      expect.any(AbortSignal)
+    );
 
     await service.dispose();
     vi.useRealTimers();
@@ -183,18 +191,24 @@ describe('TableQueryObservationRuntimeService', () => {
   it('uses V2_TABLE_QUERY_OPS_RETENTION_DAYS when set', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-08-28T00:00:00.000Z'));
-    const { service, configService } = createService();
+    const { service, configService, pgPoolRegistry } = createService();
     configService.get.mockImplementation((key: string) => {
       if (key === 'PRISMA_DATABASE_URL') return databaseUrl;
       if (key === 'V2_TABLE_QUERY_OPS_RETENTION_DAYS') return '3';
       return undefined;
     });
 
+    expect(service.getObservationRetentionMs()).toBe(3 * 24 * 60 * 60 * 1_000);
+    expect(pgPoolRegistry.acquire).not.toHaveBeenCalled();
+
     await service.get();
     expect(mocks.pruneBefore).not.toHaveBeenCalled();
 
     await vi.advanceTimersByTimeAsync(60 * 1_000);
-    expect(mocks.pruneBefore).toHaveBeenCalledWith(new Date('2026-08-25T00:01:00.000Z'));
+    expect(mocks.pruneBefore).toHaveBeenCalledWith(
+      new Date('2026-08-25T00:01:00.000Z'),
+      expect.any(AbortSignal)
+    );
     await service.dispose();
     vi.useRealTimers();
   });
@@ -212,6 +226,37 @@ describe('TableQueryObservationRuntimeService', () => {
     vi.useRealTimers();
   });
 
+  it('skips overlapping sweeps and aborts pruning before releasing the pool', async () => {
+    vi.useFakeTimers();
+    const { service, destroy, release } = createService();
+    const prune = Promise.withResolvers<{ isErr: () => boolean }>();
+    mocks.pruneBefore.mockReturnValueOnce(prune.promise);
+    let disposal: Promise<void> | undefined;
+    try {
+      await service.get();
+      await vi.advanceTimersByTimeAsync(2 * 60 * 60 * 1_000);
+      expect(mocks.pruneBefore).toHaveBeenCalledOnce();
+      const signal = mocks.pruneBefore.mock.calls[0]?.[1] as AbortSignal;
+      expect(signal.aborted).toBe(false);
+
+      disposal = service.dispose();
+      await vi.advanceTimersByTimeAsync(60 * 60 * 1_000);
+      expect(signal.aborted).toBe(true);
+      expect(mocks.pruneBefore).toHaveBeenCalledOnce();
+      expect(destroy).not.toHaveBeenCalled();
+      expect(release).not.toHaveBeenCalled();
+
+      prune.resolve({ isErr: () => false });
+      await disposal;
+      expect(destroy).toHaveBeenCalledOnce();
+      expect(release).toHaveBeenCalledOnce();
+    } finally {
+      prune.resolve({ isErr: () => false });
+      await (disposal ?? service.dispose());
+      vi.useRealTimers();
+    }
+  });
+
   it('drops pending observations before releasing its isolated pool on shutdown', async () => {
     const { service, destroy, release } = createService();
     await service.get();
@@ -220,6 +265,26 @@ describe('TableQueryObservationRuntimeService', () => {
     expect(mocks.bufferStop).toHaveBeenCalledOnce();
     expect(destroy).toHaveBeenCalledOnce();
     expect(release).toHaveBeenCalledOnce();
+  });
+
+  it('delegates published workload ranking to the observation repository', async () => {
+    const { service } = createService();
+    const input = {
+      baseId: 'bsePublished',
+      tableId: 'tblPublished',
+      since: new Date('2026-08-27T00:00:00.000Z'),
+      until: new Date('2026-08-28T00:00:00.000Z'),
+      sortBy: 'totalDurationMs' as const,
+      limit: 10,
+    };
+    try {
+      const result = await service.findPublishedQueryWorkload({} as never, input);
+
+      expect(mocks.findPublishedQueryWorkload).toHaveBeenCalledWith(expect.anything(), input);
+      expect(result.isErr()).toBe(false);
+    } finally {
+      await service.dispose();
+    }
   });
 
   it('delegates table-level search heat reads to the observation repository', async () => {

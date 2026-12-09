@@ -28,6 +28,11 @@ import {
   type Table,
 } from '@teable/v2-core';
 import type { DependencyContainer } from '@teable/v2-di';
+import {
+  fieldlessTableHistoryConflict,
+  v2VcsServerTokens,
+  type IBaseVcsLogRepository,
+} from '@teable/v2-vcs/server';
 import { ClsService } from 'nestjs-cls';
 import { ok } from 'neverthrow';
 
@@ -141,7 +146,13 @@ export const registerDeletePreviewResourceAuthorization = (
 
   const tableResult = registry.registerHost(
     hostTableDeleteRegistration(
-      new TableDeletePreviewPlanner(tablePreparation, authorization),
+      new TableDeletePreviewPlanner(tablePreparation, authorization, async (context, command) => {
+        const repo = container.resolve<IBaseVcsLogRepository>(v2VcsServerTokens.logRepository);
+        const enabled = await repo.isEnabled(context, command.baseId, {
+          includePendingEnable: true,
+        });
+        return enabled.map((tracking) => (tracking ? fieldlessTableHistoryConflict() : undefined));
+      }),
       options.priority,
       options.edition
     )
@@ -161,6 +172,27 @@ class CommunityDeletePreviewResourceAuthorization
     private readonly cls: ClsService<IClsStore>,
     private readonly tableQueryService: TableQueryService
   ) {}
+
+  async readableDeletionFieldIds(
+    context: IExecutionContext,
+    ownerId: string
+  ): Promise<ReadonlySet<string>> {
+    const id = TableId.create(ownerId);
+    if (id.isErr()) return new Set();
+    try {
+      await this.permissionService.validPermissions(
+        ownerId,
+        ['table|read', 'field|read'],
+        this.cls.get('accessTokenId')
+      );
+    } catch {
+      return new Set();
+    }
+    const table = await this.tableQueryService.getById(context, id.value);
+    return new Set(
+      table.isOk() ? table.value.getFields().map((field) => field.id().toString()) : []
+    );
+  }
 
   async canReadResource(
     context: IExecutionContext,
@@ -182,7 +214,8 @@ class CommunityDeletePreviewResourceAuthorization
     const tableId = TableId.create(tableIdText);
     if (tableId.isErr()) return ok(false);
     const table = await this.tableQueryService.getById(context, tableId.value);
-    if (table.isErr()) return ok(false);
+    if (table.isErr())
+      return ok(resource.kind === 'table' && table.error.tags.includes('validation'));
     return ok(resourceBelongsToTable(table.value, resource));
   }
 }

@@ -5,6 +5,7 @@ import { PrismaService } from '@teable/db-main-prisma';
 import { CustomHttpException } from '../../custom.exception';
 import { isCrossSpaceReferenceAllowed, parseFieldJson } from '../base/cross-space-detection.util';
 import { CrossBaseLinkAccessService } from '../record/cross-base-link-access.service';
+import { isSameReferenceReadSurface } from './reference-read-surface';
 
 /** Host reference admission shared by legacy execution and native v2 consumers. */
 @Injectable()
@@ -91,7 +92,11 @@ export class FieldReferenceAdmissionService {
     return this.isCrossSpaceTarget(tableId, foreignTableId);
   }
 
-  /** Only newly introduced references need admission; unchanged legacy refs remain valid. */
+  /**
+   * Only what a field newly reads needs admission: a foreign table it did not reference, or one
+   * it did, read differently (another column, filter, sort, limit or aggregation). A rename,
+   * formatting or any change that leaves what it reads alone keeps a legacy reference valid.
+   */
   async assertNewFieldReferencesAllowed(
     tableId: string,
     newField: IFieldVo,
@@ -99,13 +104,25 @@ export class FieldReferenceAdmissionService {
   ): Promise<void> {
     const newForeignTableId = this.getForeignTableId(newField);
     if (!newForeignTableId) return;
-    if (oldField && this.getForeignTableId(oldField) === newForeignTableId) return;
+    if (oldField && this.getForeignTableId(oldField) === newForeignTableId) {
+      if (isSameReferenceReadSurface(oldField, newField)) return;
+      await this.assertForeignTableReadAllowed(tableId, newForeignTableId);
+      return;
+    }
     await this.assertNewForeignTableAllowed(tableId, newForeignTableId);
   }
 
   /** Same-space first, then caller read access in the foreign table's actual base. */
   async assertNewForeignTableAllowed(tableId: string, foreignTableId: string): Promise<void> {
     await this.assertSameSpaceLinkTarget(tableId, foreignTableId);
+    await this.assertForeignTableReadAllowed(tableId, foreignTableId);
+  }
+
+  /**
+   * Caller read access alone, for a table a field already references but will read differently.
+   * The space rule is not repeated: the reference passed it when it was made, or predates it.
+   */
+  async assertForeignTableReadAllowed(tableId: string, foreignTableId: string): Promise<void> {
     await this.crossBaseLinkAccess.assertNewForeignTableReference(tableId, foreignTableId);
   }
 

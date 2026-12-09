@@ -4,6 +4,15 @@ import type { DomainError } from '../domain/shared/DomainError';
 import type { IExecutionContext } from './ExecutionContext';
 import type { TableSchemaLeaseFence } from './TableSchemaCoordination';
 
+export const DEFAULT_SCHEMA_OPERATION_WORKER_LANE = 'production';
+
+export const normalizeSchemaOperationWorkerLane = (value?: string): string => {
+  const normalized = value?.trim();
+  return normalized && normalized.length > 0
+    ? normalized
+    : DEFAULT_SCHEMA_OPERATION_WORKER_LANE;
+};
+
 export type SchemaOperationStatus = 'pending' | 'running' | 'ready' | 'error' | 'dead';
 
 export type SchemaOperationType =
@@ -44,6 +53,7 @@ export type SchemaOperationTarget = {
 export type SchemaOperationRecord = {
   id: string;
   type: SchemaOperationType;
+  workerLane?: string;
   status: SchemaOperationStatus;
   phase: SchemaOperationPhase;
   target: SchemaOperationTarget;
@@ -65,6 +75,7 @@ export type SchemaOperationRecord = {
 export type SchemaOperationUpsertInput = {
   id?: string;
   type: SchemaOperationType;
+  workerLane?: string;
   status: SchemaOperationStatus;
   phase: SchemaOperationPhase;
   target: SchemaOperationTarget;
@@ -87,6 +98,7 @@ export type SchemaOperationAdvanceInput = {
 
 export type SchemaOperationClaimInput = {
   lockedBy: string;
+  workerLane?: string;
   now?: Date;
   staleRunningBefore?: Date;
   types?: ReadonlyArray<SchemaOperationType>;
@@ -96,6 +108,7 @@ export type SchemaOperationClaimInput = {
 export type SchemaOperationListInput = {
   statuses?: ReadonlyArray<SchemaOperationStatus>;
   types?: ReadonlyArray<SchemaOperationType>;
+  workerLanes?: ReadonlyArray<string>;
   baseIds?: ReadonlyArray<string>;
   tableIds?: ReadonlyArray<string>;
   resourceIds?: ReadonlyArray<string>;
@@ -150,6 +163,7 @@ export type ActorColumnsCompletionInput = {
 };
 
 export interface ISchemaOperationRepository {
+  readonly workerLane?: string;
   /** Unsupported adapters must fail closed, not publish an unfenced capability. */
   getActorColumnsTarget?(
     context: IExecutionContext,

@@ -3,7 +3,11 @@ import { SEARCH_REQUIRES_ACCELERATION } from '@teable/openapi';
 import { describe, expect, it, vi } from 'vitest';
 import { CustomHttpException } from '../../custom.exception';
 import { SearchAdmissionService } from '../search-admission/search-admission.service';
-import { ShareSocketService, scopeSearchToVisibleFields } from './share-socket.service';
+import {
+  ShareSocketService,
+  resolveScopedShareSearch,
+  scopeSearchToVisibleFields,
+} from './share-socket.service';
 
 const createService = (_useV2 = false) => {
   const viewService = {
@@ -195,6 +199,67 @@ describe('ShareSocketService visible-field search scoping', () => {
     ).toEqual(['secret', 'fldVisible']);
     expect(scopeSearchToVisibleFields(['secret'], undefined)).toEqual(['secret']);
     expect(scopeSearchToVisibleFields(['secret'], [])).toBeUndefined();
+
+    const visibleFields = [
+      { id: 'fldTitle', name: 'Title' },
+      { id: 'fldNotes', name: 'Notes' },
+    ];
+    expect(resolveScopedShareSearch(['needle', 'fldTitle', true], visibleFields)).toEqual([
+      'needle',
+      'fldTitle',
+      true,
+    ]);
+    expect(resolveScopedShareSearch(['needle', 'Title', true], visibleFields)).toEqual([
+      'needle',
+      'fldTitle',
+      true,
+    ]);
+    expect(resolveScopedShareSearch(['needle', '', true], visibleFields)).toEqual([
+      'needle',
+      'fldTitle,fldNotes',
+      true,
+    ]);
+    expect(resolveScopedShareSearch(['needle'], visibleFields)).toEqual([
+      'needle',
+      'fldTitle,fldNotes',
+    ]);
+  });
+
+  it('preserves explicit visible column search on replayed target views (ignoreViewQuery)', async () => {
+    const getFields = vi.fn().mockResolvedValue([
+      { id: 'fldTitle', name: 'Title', isPrimary: true },
+      { id: 'fldNotes', name: 'Notes', isPrimary: false },
+      { id: 'fldHidden', name: 'Hidden', isPrimary: false },
+    ]);
+    const getView = vi.fn().mockResolvedValue({ filter: null, sort: { sortObjs: [] }, group: [] });
+    const getSocketDocIds = vi.fn().mockResolvedValue({ ids: [] });
+    const service = new ShareSocketService(
+      { getView } as never,
+      { getSocketDocIds } as never,
+      { getFields } as never,
+      new SearchAdmissionService()
+    );
+    const replayedShareInfo = {
+      shareId: 'fldLink',
+      tableId: 'tblForeign',
+      linkFieldId: 'fldLink',
+      shareMeta: { includeRecords: true },
+      linkOptions: { filterByViewId: 'viwCandidates' },
+      targetAccess: { hiddenFieldIds: ['fldHidden'] },
+    } as never;
+
+    await service.getRecordDocIdsByQuery(replayedShareInfo, {
+      search: ['needle', 'Title', true],
+    });
+
+    expect(getSocketDocIds).toHaveBeenCalledWith(
+      'tblForeign',
+      expect.objectContaining({
+        ignoreViewQuery: true,
+        search: ['needle', 'fldTitle', true],
+      }),
+      { filterSource: 'savedView' }
+    );
   });
 
   it('pins field-less socket doc-id searches on link shares to exposed fields', async () => {
@@ -456,5 +521,34 @@ describe('ShareSocketService link-share record scope', () => {
       viewShareQuery
     );
     expect(fixture.getDiffIdsByIdAndFilter).not.toHaveBeenCalled();
+  });
+
+  it('still rejects records excluded by targetAccess.rowFilter even if linked', async () => {
+    const getDiffIdsByIdAndFilter = vi.fn().mockResolvedValueOnce(['recMatrixHidden']);
+    const getSocketSnapshotBulk = vi.fn().mockResolvedValue([]);
+    const service = new ShareSocketService(
+      {} as never,
+      { getDiffIdsByIdAndFilter, getSocketSnapshotBulk } as never,
+      { getFields: vi.fn().mockResolvedValue([{ id: 'fldPrimary', isPrimary: true }]) } as never,
+      new SearchAdmissionService()
+    );
+    const rowFilter = {
+      conjunction: 'and' as const,
+      filterSet: [{ fieldId: 'fldPrimary', operator: 'is', value: 'allowed' }],
+    };
+
+    await expect(
+      service.getRecordSnapshotBulk(
+        { ...linkShareInfo, targetAccess: { rowFilter } } as never,
+        ['recMatrixHidden'],
+        true
+      )
+    ).rejects.toMatchObject({ status: 403 });
+    expect(getDiffIdsByIdAndFilter).toHaveBeenCalledExactlyOnceWith(
+      'tblForeign',
+      ['recMatrixHidden'],
+      rowFilter
+    );
+    expect(getSocketSnapshotBulk).not.toHaveBeenCalled();
   });
 });

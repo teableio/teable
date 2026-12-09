@@ -48,7 +48,6 @@ import { Knex } from 'knex';
 import { chunk, keyBy } from 'lodash';
 import { InjectModel } from 'nest-knexjs';
 import { ClsService } from 'nestjs-cls';
-import type { ICreateFieldsOperation } from '../../cache/types';
 import { IThresholdConfig, ThresholdConfig } from '../../configs/threshold.config';
 import { CustomHttpException } from '../../custom.exception';
 import { DistributedLockService } from '../../distributed-lock/distributed-lock.service';
@@ -70,15 +69,13 @@ import { CanaryService, type IV2Decision } from '../canary/canary.service';
 import { RecordCommentCleanupService } from '../comment/record-comment-cleanup.service';
 import type { IFieldInstance } from '../field/model/factory';
 import { createFieldInstanceByRaw } from '../field/model/factory';
-import { FieldOpenApiService } from '../field/open-api/field-open-api.service';
-import { restoreFieldRecordValues } from '../field/restore-field-record-values';
 import { CROSS_BASE_LINK_FOREIGN_TABLE_READ_FORBIDDEN } from '../record/cross-base-link-access.service';
-import { RecordOpenApiV2Service } from '../record/open-api/record-open-api-v2.service';
 import {
   RecordRestoreNativeService,
   toV2RestoreRecord,
   type IRestorableRecordSnapshot,
 } from '../record/open-api/record-restore-native.service';
+import { SYMMETRIC_FIELD_PERMISSION_FORBIDDEN } from '../record/symmetric-field-permission.field-operation.plugin';
 import type { IColdRemovalRow } from '../record-removal-cold/part-codec';
 import type { IRemovalColdBoundary } from '../record-removal-cold/record-removal-cold-read.service';
 import {
@@ -91,7 +88,6 @@ import {
   isTombstonedAt,
   RecordRemovalTombstoneService,
 } from '../record-removal-cold/record-removal-tombstone.service';
-import { RecordStoragePresenceService } from '../record-storage/record-storage-presence.service';
 import {
   RESOURCE_DESCRIPTORS,
   ResourceLevel,
@@ -335,10 +331,7 @@ export class TrashService {
     protected readonly userService: UserService,
     protected readonly permissionService: PermissionService,
     protected readonly spaceService: SpaceService,
-    protected readonly fieldOpenApiService: FieldOpenApiService,
-    protected readonly recordOpenApiV2Service: RecordOpenApiV2Service,
     protected readonly recordRestoreService: RecordRestoreNativeService,
-    protected readonly recordStoragePresenceService: RecordStoragePresenceService,
     protected readonly v2ContainerService: V2ContainerService,
     protected readonly v2ExecutionContextFactory: V2ExecutionContextFactory,
     protected readonly canaryService: CanaryService,
@@ -450,6 +443,31 @@ export class TrashService {
         return;
       }
     }
+  }
+
+  /**
+   * A purge is held by the project its resource lives in. Project purges used to leave the
+   * resources already in their trash behind: when the project a trash row names is gone, the
+   * resource's own project is checked instead, and the purge goes on if that is the one gone.
+   */
+  private async assertTrashResourcePurgeable(
+    resourceType: TrashType,
+    resourceId: string,
+    parentId?: string | null
+  ) {
+    await this.assertTrashResourceWritable(resourceType, resourceId, parentId).catch(
+      async (error) => {
+        const notFound =
+          error instanceof CustomHttpException && error.code === HttpErrorCode.NOT_FOUND;
+        const ownBaseId = notFound
+          ? await this.trashHandlerOf(resourceType)?.findBaseId(resourceId)
+          : null;
+        if (!ownBaseId) throw error;
+        if (ownBaseId !== (await this.resolveTrashBaseId(parentId))) {
+          await this.assertBaseWritable(ownBaseId);
+        }
+      }
+    );
   }
 
   /** The handler of a kind; undefined for a type the edition does not know. */
@@ -1847,46 +1865,85 @@ export class TrashService {
     return new CustomHttpException(event.message, HttpErrorCode.INTERNAL_SERVER_ERROR);
   }
 
-  private async restoreFieldTableResourceV2(trashId: string, routedTableId?: string) {
-    for await (const event of this.restoreFieldTableResourceV2Stream(trashId, routedTableId)) {
+  private restoreFieldStreamException(event: { message: string; code?: string }) {
+    if (
+      event.code === CROSS_BASE_LINK_FOREIGN_TABLE_READ_FORBIDDEN ||
+      event.code === SYMMETRIC_FIELD_PERMISSION_FORBIDDEN ||
+      event.code === 'authority_matrix.field_operation_forbidden' ||
+      event.code === 'forbidden' ||
+      event.code?.startsWith('forbidden.')
+    ) {
+      return new CustomHttpException(event.message, HttpErrorCode.RESTRICTED_RESOURCE, {
+        localization: {
+          i18nKey: 'httpErrors.permission.notAllowedOperation',
+        },
+      });
+    }
+    if (event.code === 'restore_field_stream.trash_not_found') {
+      return new CustomHttpException(event.message, HttpErrorCode.NOT_FOUND, {
+        localization: {
+          i18nKey: 'httpErrors.trash.tableNotFound',
+        },
+      });
+    }
+    if (event.code === 'conflict' || event.code?.startsWith('conflict.')) {
+      return new CustomHttpException(event.message, HttpErrorCode.CONFLICT, {
+        localization: {
+          i18nKey: 'httpErrors.baseNode.projectBusy',
+        },
+      });
+    }
+    if (
+      event.code === 'restore_field_stream.invalid_resource_type' ||
+      event.code === 'restore_field_stream.invalid_trash_id' ||
+      event.code === 'restore_field_stream.invalid_snapshot' ||
+      event.code === 'restore_field_stream.invalid_snapshot_json' ||
+      event.code === 'restore_field_stream.invalid_field_snapshot' ||
+      event.code === 'restore_field_stream.invalid_field_create_input'
+    ) {
+      return new CustomHttpException(event.message, HttpErrorCode.VALIDATION_ERROR, {
+        localization: {
+          i18nKey:
+            event.code === 'restore_field_stream.invalid_resource_type'
+              ? 'httpErrors.trash.invalidResourceType'
+              : 'httpErrors.trash.restoreFieldInvalidSnapshot',
+        },
+      });
+    }
+    if (
+      event.code === 'cross_base_link.cross_space_target_forbidden' ||
+      event.code?.startsWith('validation.')
+    ) {
+      return new CustomHttpException(event.message, HttpErrorCode.VALIDATION_ERROR);
+    }
+    return new CustomHttpException(event.message, HttpErrorCode.INTERNAL_SERVER_ERROR);
+  }
+
+  private async consumeRestoreFieldStream(
+    stream: AsyncIterable<IRestoreFieldTrashStreamEvent>
+  ): Promise<void> {
+    for await (const event of stream) {
       if (event.id === 'error') {
-        throw new CustomHttpException(event.message, HttpErrorCode.INTERNAL_SERVER_ERROR);
+        throw this.restoreFieldStreamException(event);
       }
     }
   }
 
-  async *restoreFieldTableResourceV2Stream(
-    trashId: string,
-    routedTableId?: string
-  ): AsyncGenerator<IRestoreFieldTrashStreamEvent> {
-    if (!routedTableId) {
-      yield {
-        id: 'error',
-        phase: 'preparing',
-        batchIndex: -1,
-        totalCount: 0,
-        processedCount: 0,
-        updatedCount: 0,
-        message: `Table id is required to restore table trash ${trashId}`,
-      };
-      return;
-    }
-
-    // Same gate as the record restore sibling: the non-stream `restore/:trashId`
-    // route reaches this generator without a route-level permission check.
-    await this.assertTableWritable(routedTableId);
-    await this.permissionService.validPermissions(
-      routedTableId,
-      ['table|trash_update'],
-      this.cls.get('accessTokenId'),
-      true
+  private async restoreFieldTableResourceV2(trashId: string, routedTableId?: string) {
+    await this.consumeRestoreFieldStream(
+      this.restoreFieldTableResourceV2Stream(trashId, routedTableId)
     );
+  }
 
-    const container = await this.v2ContainerService.getContainerForTable(routedTableId);
+  private async *executeRestoreFieldTableResourceV2Stream(
+    trashId: string,
+    tableId: string
+  ): AsyncGenerator<IRestoreFieldTrashStreamEvent> {
+    const container = await this.v2ContainerService.getContainerForTable(tableId);
     const commandBus = container.resolve<ICommandBus>(v2CoreTokens.commandBus);
     const context = await this.v2ExecutionContextFactory.createContext(container);
     const commandResult = RestoreFieldStreamCommand.create({
-      tableId: routedTableId,
+      tableId,
       trashId,
     });
     if (commandResult.isErr()) {
@@ -1926,15 +1983,52 @@ export class TrashService {
       return;
     }
 
+    let hasError = false;
     for await (const event of result.value) {
+      if (event.id === 'error') {
+        hasError = true;
+      }
       yield event;
+    }
+    if (hasError) {
+      return;
     }
     // The v2 restore command has no audit projection: a field coming back is a schema change.
     await this.audit.emitAtomic({
       action: 'table.field.restore',
-      resourceId: trashed?.resourceId ?? routedTableId,
-      params: { tableId: routedTableId, trashId },
+      resourceId: trashed?.resourceId ?? tableId,
+      params: { tableId, trashId },
     });
+  }
+
+  async *restoreFieldTableResourceV2Stream(
+    trashId: string,
+    routedTableId?: string
+  ): AsyncGenerator<IRestoreFieldTrashStreamEvent> {
+    if (!routedTableId) {
+      yield {
+        id: 'error',
+        phase: 'preparing',
+        batchIndex: -1,
+        totalCount: 0,
+        processedCount: 0,
+        updatedCount: 0,
+        message: `Table id is required to restore table trash ${trashId}`,
+      };
+      return;
+    }
+
+    // Same gate as the record restore sibling: the non-stream `restore/:trashId`
+    // route reaches this generator without a route-level permission check.
+    await this.assertTableWritable(routedTableId);
+    await this.permissionService.validPermissions(
+      routedTableId,
+      ['table|trash_update'],
+      this.cls.get('accessTokenId'),
+      true
+    );
+
+    yield* this.executeRestoreFieldTableResourceV2Stream(trashId, routedTableId);
   }
 
   private async *restoreRecordTableResourceV2Stream(
@@ -2425,19 +2519,10 @@ export class TrashService {
         break;
       }
       case TableTrashType.Field: {
-        const { fields, records } = snapshot as ICreateFieldsOperation['result'];
-        // Legacy snapshots can restore full view column metadata and dependent references.
-        // The v2 create contract cannot replay those together with field creation.
-        await this.fieldOpenApiService.createFields(tableId, fields);
-        if (records) {
-          const existingIdSet = await this.recordStoragePresenceService.getExistingRecordIds(
-            tableId,
-            records.map((record) => record.id)
-          );
-          const filteredRecords = records.filter((record) => existingIdSet.has(record.id));
-          await restoreFieldRecordValues(tableId, filteredRecords, this.recordOpenApiV2Service);
-        }
-        break;
+        await this.consumeRestoreFieldStream(
+          this.executeRestoreFieldTableResourceV2Stream(trashId, tableId)
+        );
+        return;
       }
       case TableTrashType.Record: {
         const recordIds = snapshot as string[];
@@ -2561,6 +2646,7 @@ export class TrashService {
           resourceId: true,
           resourceType: true,
           parentId: true,
+          deletedTime: true,
         },
       })
       .catch(() => {
@@ -2573,7 +2659,7 @@ export class TrashService {
 
     // A stale row restores nothing: its resource is already in use.
     if (await this.isTrashResourceLive(trash)) {
-      await prisma.trash.deleteMany({ where: { id: trashId } });
+      await prisma.trash.deleteMany({ where: { id: trashId, deletedTime: trash.deletedTime } });
       return undefined;
     }
     await this.assertRestorableParent(trash.parentId);
@@ -2590,7 +2676,7 @@ export class TrashService {
     };
     // What a folder brings back, each written as its own restore would be.
     const contents = await this.restoreResource(item);
-    await prisma.trash.deleteMany({ where: { id: trashId } });
+    await prisma.trash.deleteMany({ where: { id: trashId, deletedTime: trash.deletedTime } });
     return { trash: item, contents };
   }
 
@@ -2998,7 +3084,7 @@ export class TrashService {
   ): Promise<void> {
     if (ignorePermissionCheck) this.assertRetentionCapability(retentionCapability);
     const { resourceType, resourceId, parentId } = trash;
-    await this.assertTrashResourceWritable(resourceType, resourceId, parentId);
+    await this.assertTrashResourcePurgeable(resourceType, resourceId, parentId);
     const handler = this.trashHandlerOrThrow(resourceType);
     await this.purgeWithHandler(
       handler,

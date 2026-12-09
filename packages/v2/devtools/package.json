@@ -61,7 +61,7 @@
     "effect": "3.22.3",
     "kysely": "0.28.17",
     "neverthrow": "8.2.0",
-    "unzipper": "0.12.3"
+    "unzipper": "0.12.5"
   },
   "devDependencies": {
     "@teable/eslint-config-bases": "workspace:^",

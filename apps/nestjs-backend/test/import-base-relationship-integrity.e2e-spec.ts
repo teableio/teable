@@ -29,7 +29,6 @@ import { Events } from '../src/event-emitter/events';
 import { AttachmentsService } from '../src/features/attachments/attachments.service';
 import { BaseImportComputedService } from '../src/features/base/base-import-computed.service';
 import { BaseImportCsvQueueProcessor } from '../src/features/base/base-import-processor/base-import-csv.processor';
-import { BaseImportJunctionCsvQueueProcessor } from '../src/features/base/base-import-processor/base-import-junction.processor';
 import { V2ContainerService } from '../src/features/v2/v2-container.service';
 import { DataDbClientManager } from '../src/global/data-db-client-manager.service';
 import { createAwaitWithEventWithResult } from './utils/event-promise';
@@ -163,32 +162,7 @@ describe('public .tea relationship integrity (e2e)', () => {
     return Buffer.concat(chunks);
   };
 
-  const waitForQueue = async (
-    queue: BaseImportCsvQueueProcessor['queue'] | BaseImportJunctionCsvQueueProcessor['queue'],
-    jobId: string
-  ) => {
-    const deadline = Date.now() + 20_000;
-    while (Date.now() < deadline) {
-      const job = await queue.getJob(jobId);
-      if (job) {
-        const state = await job.getState();
-        if (state === 'failed') {
-          // The worker can fail after getJob reads its earlier metadata snapshot.
-          const failedJob = await queue.getJob(jobId);
-          throw new Error(`Import job failed: ${failedJob?.failedReason}`);
-        }
-        if (state === 'completed') return;
-      }
-      await delay(25);
-    }
-    throw new Error('Import job did not complete');
-  };
-
-  const importFixture = async (
-    fixture: ArchiveFixture,
-    engine: 'v1' | 'v2' = 'v1',
-    onCreated?: (result: IImportBaseVo) => Promise<void>
-  ) => {
+  const importFixture = async (fixture: ArchiveFixture) => {
     const bytes = await packFixture(fixture);
     const notify = await app.get(ClsService).runWith<Promise<IAttachmentItem>>(
       {
@@ -206,47 +180,19 @@ describe('public .tea relationship integrity (e2e)', () => {
           contentLength: bytes.length,
         })
     );
-    process.env.FORCE_V2_ALL = String(engine === 'v2');
-    let response: Response;
-    try {
-      response = await fetch(`${appUrl}/api/base/import`, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          cookie,
-          'x-canary': String(engine === 'v2'),
-        },
-        body: JSON.stringify({ notify: notify as unknown as INotifyVo, spaceId }),
-      });
-    } finally {
-      process.env.FORCE_V2_ALL = 'false';
-    }
+    const response = await fetch(`${appUrl}/api/base/import`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        cookie,
+        'x-canary': 'false',
+      },
+      body: JSON.stringify({ notify: notify as unknown as INotifyVo, spaceId }),
+    });
     const result = (await response.json()) as IImportBaseVo;
     if (result.base?.id) baseIds.add(result.base.id);
     expect(response.status, JSON.stringify(result)).toBe(201);
-    expect(response.headers.get('x-teable-v2')).toBe(String(engine === 'v2'));
-    await onCreated?.(result);
-    if (engine === 'v1') {
-      await waitForQueue(
-        app.get(BaseImportCsvQueueProcessor).queue,
-        `import_csv_${notify.path}_${actorId}`
-      );
-      // Only surviving links schedule a junction job in the legacy importer.
-      const hasLinks = await app.get(PrismaService).field.findFirst({
-        where: {
-          tableId: { in: Object.values(result.tableIdMap) },
-          type: FieldType.Link,
-          OR: [{ isLookup: null }, { isLookup: false }],
-        },
-        select: { id: true },
-      });
-      if (hasLinks) {
-        await waitForQueue(
-          app.get(BaseImportJunctionCsvQueueProcessor).queue,
-          `import_base_junction_csv_${notify.path}_${actorId}`
-        );
-      }
-    }
+    expect(response.headers.get('x-teable-v2')).toBe('true');
     return result;
   };
 
@@ -497,29 +443,25 @@ describe('public .tea relationship integrity (e2e)', () => {
         (node) => node.resourceId !== ref.id
       );
       fixture.entries.delete(`tables/${ref.id}.csv`);
-      for (const engine of ['v1', 'v2'] as const) {
-        const restored = await importFixture(fixture, engine);
-        const id = restored.tableIdMap[summary.id];
-        const fields = (await getFields(id)).data;
-        expect(named(fields, 'Matching').type).toBe(FieldType.SingleLineText);
-        expect(named(fields, 'Matching').isLookup).toBeFalsy();
-        expect(named(fields, 'Matching').isConditionalLookup).toBeFalsy();
-        expect(named(fields, 'Present score').type).toBe(FieldType.ConditionalRollup);
-        expect(named(fields, 'Matches by tag').type).toBe(FieldType.SingleLineText);
-        expect(named(fields, 'Independent').type).toBe(FieldType.ConditionalRollup);
-        const { records } = await getRecords(id, { fieldKeyType: FieldKeyType.Name });
-        expect(records[0].fields.Matching).toBe(
-          csvRow[named(sourceFields, 'Matching').dbFieldName]
-        );
-        expect(records[0].fields['Present score']).toBe(1);
-        expect(records[0].fields['Matches by tag']).toBe('1');
-        expect(records[0].fields.Independent).toBe(1);
-      }
+      const restored = await importFixture(fixture);
+      const id = restored.tableIdMap[summary.id];
+      const fields = (await getFields(id)).data;
+      expect(named(fields, 'Matching').type).toBe(FieldType.SingleLineText);
+      expect(named(fields, 'Matching').isLookup).toBeFalsy();
+      expect(named(fields, 'Matching').isConditionalLookup).toBeFalsy();
+      expect(named(fields, 'Present score').type).toBe(FieldType.ConditionalRollup);
+      expect(named(fields, 'Matches by tag').type).toBe(FieldType.SingleLineText);
+      expect(named(fields, 'Independent').type).toBe(FieldType.ConditionalRollup);
+      const { records } = await getRecords(id, { fieldKeyType: FieldKeyType.Name });
+      expect(records[0].fields.Matching).toBe(csvRow[named(sourceFields, 'Matching').dbFieldName]);
+      expect(records[0].fields['Present score']).toBe(1);
+      expect(records[0].fields['Matches by tag']).toBe('1');
+      expect(records[0].fields.Independent).toBe(1);
     },
     120_000
   );
 
-  it('preserves cached formulas downstream of a disconnected rollup on V1 import', async () => {
+  it('preserves cached formulas downstream of a disconnected rollup on v2 import', async () => {
     const source = await newBase('Disconnected formula source');
     const targets = await createTable(source.id, {
       name: 'Scores',
@@ -580,7 +522,7 @@ describe('public .tea relationship integrity (e2e)', () => {
     );
     fixture.entries.delete(`tables/${targets.id}.csv`);
 
-    const imported = await importFixture(fixture, 'v1');
+    const imported = await importFixture(fixture);
     const tableId = imported.tableIdMap[hosts.id];
     const fields = (await getFields(tableId)).data;
     for (const name of ['Total', 'Next', 'Chained']) {
@@ -718,10 +660,7 @@ describe('public .tea relationship integrity (e2e)', () => {
     );
     writeCsv(fixture, archivedTargets, targetCsv);
 
-    for (const tableOrder of [
-      [archivedTargets, archivedHosts],
-      [archivedHosts, archivedTargets],
-    ]) {
+    const assertImportedManyMany = async (tableOrder: ArchiveTable[]) => {
       fixture.structure.tables = tableOrder;
       const result = await importFixture(fixture);
       const tables = (await getTableList(result.base.id)).data;
@@ -755,8 +694,8 @@ describe('public .tea relationship integrity (e2e)', () => {
       expect(importedEmpty.fields.Parent ?? null).toBeNull();
       for (const link of [twoWay, parent]) {
         const importedLink = named(hostFields, link.name);
-        const inverseId = (importedLink.options as ILinkFieldOptions).symmetricFieldId!;
-        const inverse = targetFields.find(({ id }) => id === inverseId)!;
+        const linkInverseId = (importedLink.options as ILinkFieldOptions).symmetricFieldId!;
+        const inverse = targetFields.find(({ id }) => id === linkInverseId)!;
         expect(inverse.options).toMatchObject({
           relationship: link.id === parent.id ? Relationship.OneMany : Relationship.ManyMany,
           symmetricFieldId: importedLink.id,
@@ -774,15 +713,21 @@ describe('public .tea relationship integrity (e2e)', () => {
         linkIds(targetRecords.records.find(({ id }) => id === second.id)!.fields[twoWayInverseId])
       ).toEqual([both.id]);
       const selfInverse = hostFields.find(({ id }) => id === result.fieldIdMap[selfInverseId])!;
-      const selfInverseName = selfInverse.name;
       expect(linkIds(importedBoth.fields['Self Related'])).toEqual([single.id]);
-      expect(linkIds(importedSingle.fields[selfInverseName])).toEqual([both.id]);
+      expect(linkIds(importedSingle.fields[selfInverse.name])).toEqual([both.id]);
       const oneWayOptions = named(hostFields, 'One Way').options as ILinkFieldOptions;
       expect(oneWayOptions.isOneWay).toBe(true);
       expect(oneWayOptions.symmetricFieldId).toBeUndefined();
       // Six host cells (including all-invalid cells), two opposite-side cells,
       // and two self-relation fields. IDs and inverse effects add no extra cells.
       await expectSkippedLinkCells(result.base.id, 10);
+    };
+
+    for (const tableOrder of [
+      [archivedTargets, archivedHosts],
+      [archivedHosts, archivedTargets],
+    ]) {
+      await assertImportedManyMany(tableOrder);
     }
   }, 120_000);
 
@@ -849,7 +794,7 @@ describe('public .tea relationship integrity (e2e)', () => {
     ]) {
       fixture.structure.tables = tableOrder;
       fixture.entries = entriesInOrder(tableOrder);
-      const result = await importFixture(fixture, 'v2');
+      const result = await importFixture(fixture);
       const tables = (await getTableList(result.base.id)).data;
       const importedHosts = named(tables, hosts.name);
       const importedTargets = named(tables, targets.name);
@@ -899,21 +844,21 @@ describe('public .tea relationship integrity (e2e)', () => {
     ]);
     writeCsv(fixture, archived, csv);
 
-    const result = await importFixture(fixture, 'v2');
+    const result = await importFixture(fixture);
     const tables = (await getTableList(result.base.id)).data;
     const imported = named(tables, nodes.name);
     const fields = (await getFields(imported.id)).data;
     const importedLink = fields.find(({ id }) => id === result.fieldIdMap[link.id])!;
     const inverseId = (importedLink.options as ILinkFieldOptions).symmetricFieldId!;
     const records = await getRecords(imported.id, { fieldKeyType: FieldKeyType.Id });
-    const forward = records.records.find(({ id }) => id === s.id)!.fields[
-      importedLink.id
-    ] as { id: string }[];
+    const forward = records.records.find(({ id }) => id === s.id)!.fields[importedLink.id] as {
+      id: string;
+    }[];
     expect(forward.map(({ id }) => id)).toEqual([b2.id, b1.id]);
     for (const target of [b1, b2]) {
-      const inverse = records.records.find(({ id }) => id === target.id)!.fields[
-        inverseId
-      ] as { id: string }[];
+      const inverse = records.records.find(({ id }) => id === target.id)!.fields[inverseId] as {
+        id: string;
+      }[];
       expect(inverse.map(({ id }) => id)).toEqual([s.id]);
     }
   }, 120_000);
@@ -921,28 +866,39 @@ describe('public .tea relationship integrity (e2e)', () => {
   it('bounds V2 import transaction locks for high-fanout two-way links', async () => {
     const source = await newBase('Wide reciprocal export', 'v2');
     const ref = await createTable(source.id, {
-      name: 'Ref', fields: [{ name: 'Name', type: FieldType.SingleLineText }],
+      name: 'Ref',
+      fields: [{ name: 'Name', type: FieldType.SingleLineText }],
       records: [{ fields: { Name: 'Hub' } }],
     });
     const main = await createTable(source.id, {
-      name: 'Main', fields: [{ name: 'Name', type: FieldType.SingleLineText }],
+      name: 'Main',
+      fields: [{ name: 'Name', type: FieldType.SingleLineText }],
       records: [{ fields: { Name: 'Leaf' } }],
     });
     const unused = await createTable(source.id, {
-      name: 'Other', fields: [{ name: 'Name', type: FieldType.SingleLineText }],
+      name: 'Other',
+      fields: [{ name: 'Name', type: FieldType.SingleLineText }],
       records: [{ fields: { Name: 'Independent' } }],
     });
     await createField(main.id, {
-      name: 'Unused reference', type: FieldType.Link,
+      name: 'Unused reference',
+      type: FieldType.Link,
       options: { foreignTableId: unused.id, relationship: Relationship.ManyOne, isOneWay: true },
     });
     const links: IFieldVo[] = [];
     for (const relationship of [Relationship.ManyOne, Relationship.ManyMany]) {
       const link = await createField(main.id, {
-        name: relationship, type: FieldType.Link, options: { foreignTableId: ref.id, relationship },
+        name: relationship,
+        type: FieldType.Link,
+        options: { foreignTableId: ref.id, relationship },
       });
       const target = { id: ref.records[0].id };
-      await updateRecordByApi(main.id, main.records[0].id, link.id, relationship === Relationship.ManyOne ? target : [target]);
+      await updateRecordByApi(
+        main.id,
+        main.records[0].id,
+        link.id,
+        relationship === Relationship.ManyOne ? target : [target]
+      );
       links.push(link);
     }
     const fixture = await exportFixture(source.id);
@@ -951,13 +907,19 @@ describe('public .tea relationship integrity (e2e)', () => {
     const leafCsv = readCsv(fixture, leaves);
     const prototype = leafCsv.rows[0];
     const leafIds = Array.from({ length: 128 }, (_, i) => `rec${String(i).padStart(16, '0')}`);
-    leafCsv.rows = leafIds.map((id, i) => ({ ...prototype, __id: id, __auto_number: String(i + 1) }));
+    leafCsv.rows = leafIds.map((id, i) => ({
+      ...prototype,
+      __id: id,
+      __auto_number: String(i + 1),
+    }));
     writeCsv(fixture, leaves, leafCsv);
     const hubCsv = readCsv(fixture, hub);
     const inverseIds = links.map((link) => (link.options as ILinkFieldOptions).symmetricFieldId!);
     for (const inverseId of inverseIds) {
       const inverse = hub.fields.find(({ id }) => id === inverseId)!;
-      hubCsv.rows[0][inverse.dbFieldName] = JSON.stringify(leafIds.map((id) => ({ id, title: 'Leaf' })));
+      hubCsv.rows[0][inverse.dbFieldName] = JSON.stringify(
+        leafIds.map((id) => ({ id, title: 'Leaf' }))
+      );
     }
     writeCsv(fixture, hub, hubCsv);
 
@@ -983,9 +945,11 @@ describe('public .tea relationship integrity (e2e)', () => {
         const target = named(tables, ref.name).dbTableName;
         const other = named(tables, unused.name).dbTableName;
         // A second connection asks for the same table lock a normal UPDATE requires.
-        await expect(data.transaction().execute(async (trx) => {
-          await sql`LOCK TABLE ${sql.table(target)} IN ROW EXCLUSIVE MODE NOWAIT`.execute(trx);
-        })).rejects.toMatchObject({ code: '55P03' });
+        await expect(
+          data.transaction().execute(async (trx) => {
+            await sql`LOCK TABLE ${sql.table(target)} IN ROW EXCLUSIVE MODE NOWAIT`.execute(trx);
+          })
+        ).rejects.toMatchObject({ code: '55P03' });
         await data.transaction().execute(async (trx) => {
           await sql`LOCK TABLE ${sql.table(other)} IN ROW EXCLUSIVE MODE NOWAIT`.execute(trx);
         });
@@ -995,7 +959,7 @@ describe('public .tea relationship integrity (e2e)', () => {
     });
     let imported: IImportBaseVo;
     try {
-      imported = await importFixture(fixture, 'v2');
+      imported = await importFixture(fixture);
     } finally {
       observe.mockRestore();
     }
@@ -1006,12 +970,17 @@ describe('public .tea relationship integrity (e2e)', () => {
       expect(sample.relations).toBeGreaterThanOrEqual(2);
       expect(sample.relations).toBeLessThanOrEqual(4);
     }
-    const hubRows = await getRecords(imported.tableIdMap[ref.id], { fieldKeyType: FieldKeyType.Id });
+    const hubRows = await getRecords(imported.tableIdMap[ref.id], {
+      fieldKeyType: FieldKeyType.Id,
+    });
     for (const inverseId of inverseIds) {
       const cell = hubRows.records[0].fields[imported.fieldIdMap[inverseId]] as { id: string }[];
       expect(cell.map(({ id }) => id).sort()).toEqual(leafIds);
     }
-    const leafRows = await getRecords(imported.tableIdMap[main.id], { fieldKeyType: FieldKeyType.Name, take: 128 });
+    const leafRows = await getRecords(imported.tableIdMap[main.id], {
+      fieldKeyType: FieldKeyType.Name,
+      take: 128,
+    });
     expect(leafRows.records).toHaveLength(leafIds.length);
     for (const row of leafRows.records) {
       expect(row.fields.manyOne).toMatchObject({ id: ref.records[0].id });
@@ -1037,9 +1006,17 @@ describe('public .tea relationship integrity (e2e)', () => {
       const prisma = app.get(PrismaService);
       const tables = await prisma.tableMeta.findMany({ where: { baseId, deletedTime: null } });
       const many = await prisma.field.findFirstOrThrow({
-        where: { tableId: named(tables, main.name).id, name: Relationship.ManyMany, deletedTime: null },
+        where: {
+          tableId: named(tables, main.name).id,
+          name: Relationship.ManyMany,
+          deletedTime: null,
+        },
       });
-      physicalTables = [named(tables, main.name).dbTableName, named(tables, ref.name).dbTableName, (JSON.parse(many.options!) as ILinkFieldOptions).fkHostTableName];
+      physicalTables = [
+        named(tables, main.name).dbTableName,
+        named(tables, ref.name).dbTableName,
+        (JSON.parse(many.options!) as ILinkFieldOptions).fkHostTableName,
+      ];
       before = await snapshot(tx);
       const result = await write(...args);
       if (result.isOk() && result.value.totalUpdated > 0) {
@@ -1052,7 +1029,7 @@ describe('public .tea relationship integrity (e2e)', () => {
       return result;
     });
     try {
-      await expect(importFixture(fixture, 'v2')).rejects.toThrow();
+      await expect(importFixture(fixture)).rejects.toThrow();
     } finally {
       abort.mockRestore();
     }
@@ -1061,119 +1038,167 @@ describe('public .tea relationship integrity (e2e)', () => {
     expect(await snapshot(data)).toEqual(before);
   }, 120_000);
 
-  it.each(['after ordinary commit', 'unrestricted'] as const)('commits a waiting ordinary link update after a V2 import batch (backfill: %s)', async (backfillOrder) => {
-    const source = await newBase('Concurrent reciprocal writes', 'v2');
-    const targets = await createTable(source.id, {
-      name: 'Targets', fields: [{ name: 'Name', type: FieldType.SingleLineText }],
-      records: ['A', 'B'].map((Name) => ({ fields: { Name } })),
-    });
-    const hosts = await createTable(source.id, {
-      name: 'Hosts', fields: [{ name: 'Name', type: FieldType.SingleLineText }],
-      records: [{ fields: { Name: 'S' } }],
-    });
-    const [a, b] = targets.records;
-    const [s] = hosts.records;
-    for (const relationship of [Relationship.ManyOne, Relationship.ManyMany]) {
-      const field = await createField(hosts.id, {
-        name: relationship, type: FieldType.Link,
-        options: { foreignTableId: targets.id, relationship },
+  it.each(['after ordinary commit', 'unrestricted'] as const)(
+    'commits a waiting ordinary link update after a V2 import batch (backfill: %s)',
+    async (backfillOrder) => {
+      const source = await newBase('Concurrent reciprocal writes', 'v2');
+      const targets = await createTable(source.id, {
+        name: 'Targets',
+        fields: [{ name: 'Name', type: FieldType.SingleLineText }],
+        records: ['A', 'B'].map((Name) => ({ fields: { Name } })),
       });
-      const value = { id: a.id };
-      await updateRecordByApi(hosts.id, s.id, field.id, relationship === Relationship.ManyOne ? value : [value]);
-    }
-    const fixture = await exportFixture(source.id);
-    // Apply the host CSV last so no subsequent inverse restore can overwrite the ordinary write.
-    const path = `tables/${hosts.id}.csv`;
-    const hostCsv = fixture.entries.get(path)!;
-    fixture.entries.delete(path);
-    fixture.entries.set(path, hostCsv);
-    // The host batch is the only source of the archived edges.
-    const archivedTargets = named(fixture.structure.tables, targets.name);
-    const targetCsv = readCsv(fixture, archivedTargets);
-    for (const inverse of archivedTargets.fields.filter((field) => field.type === FieldType.Link)) {
-      for (const row of targetCsv.rows) row[inverse.dbFieldName] = '';
-    }
-    writeCsv(fixture, archivedTargets, targetCsv);
+      const hosts = await createTable(source.id, {
+        name: 'Hosts',
+        fields: [{ name: 'Name', type: FieldType.SingleLineText }],
+        records: [{ fields: { Name: 'S' } }],
+      });
+      const [a, b] = targets.records;
+      const [s] = hosts.records;
+      for (const relationship of [Relationship.ManyOne, Relationship.ManyMany]) {
+        const field = await createField(hosts.id, {
+          name: relationship,
+          type: FieldType.Link,
+          options: { foreignTableId: targets.id, relationship },
+        });
+        const value = { id: a.id };
+        await updateRecordByApi(
+          hosts.id,
+          s.id,
+          field.id,
+          relationship === Relationship.ManyOne ? value : [value]
+        );
+      }
+      const fixture = await exportFixture(source.id);
+      // Apply the host CSV last so no subsequent inverse restore can overwrite the ordinary write.
+      const path = `tables/${hosts.id}.csv`;
+      const hostCsv = fixture.entries.get(path)!;
+      fixture.entries.delete(path);
+      fixture.entries.set(path, hostCsv);
+      // The host batch is the only source of the archived edges.
+      const archivedTargets = named(fixture.structure.tables, targets.name);
+      const targetCsv = readCsv(fixture, archivedTargets);
+      for (const inverse of archivedTargets.fields.filter(
+        (field) => field.type === FieldType.Link
+      )) {
+        for (const row of targetCsv.rows) row[inverse.dbFieldName] = '';
+      }
+      writeCsv(fixture, archivedTargets, targetCsv);
 
-    const container = await app.get(V2ContainerService).getContainerForSpace(spaceId);
-    const repo = container.resolve<ITableRecordRepository>(v2CoreTokens.tableRecordRepository);
-    const data = container.resolve<Kysely<unknown>>(v2DataDbTokens.db);
-    const write = repo.updateManyStream.bind(repo);
-    let ordinary: Promise<number> | undefined;
-    const computed = app.get(BaseImportComputedService);
-    const recompute = computed.recomputeForTables.bind(computed);
-    const physical = async (db: Kysely<unknown>, parent: ILinkFieldOptions, edges: ILinkFieldOptions) => {
-      const fk = await sql<{ id: string }>`SELECT ${sql.id(parent.foreignKeyName)} AS id
+      const container = await app.get(V2ContainerService).getContainerForSpace(spaceId);
+      const repo = container.resolve<ITableRecordRepository>(v2CoreTokens.tableRecordRepository);
+      const data = container.resolve<Kysely<unknown>>(v2DataDbTokens.db);
+      const write = repo.updateManyStream.bind(repo);
+      let ordinary: Promise<number> | undefined;
+      const computed = app.get(BaseImportComputedService);
+      const recompute = computed.recomputeForTables.bind(computed);
+      const physical = async (
+        db: Kysely<unknown>,
+        parent: ILinkFieldOptions,
+        edges: ILinkFieldOptions
+      ) => {
+        const fk = await sql<{ id: string }>`SELECT ${sql.id(parent.foreignKeyName)} AS id
         FROM ${sql.table(parent.fkHostTableName)} WHERE __id = ${s.id}`.execute(db);
-      const junction = await sql<{ id: string }>`SELECT ${sql.id(edges.foreignKeyName)} AS id
-        FROM ${sql.table(edges.fkHostTableName)} WHERE ${sql.id(edges.selfKeyName)} = ${s.id}`.execute(db);
-      return [fk.rows.map((row) => row.id), junction.rows.map((row) => row.id)];
-    };
-    const gate = vi.spyOn(repo, 'updateManyStream').mockImplementation(async (...args) => {
-      const result = await write(...args);
-      if (args[1].name().toString() !== hosts.name || ordinary) return result;
-      const tx = resolvePostgresDbOrTx(data, args[0]);
-      const id = args[1].id().toString();
-      const fields = (await getFields(id)).data;
-      const parent = named(fields, Relationship.ManyOne);
-      const edges = named(fields, Relationship.ManyMany);
-      expect(await physical(tx, parent.options as ILinkFieldOptions, edges.options as ILinkFieldOptions)).toEqual([[a.id], [a.id]]);
-      const { rows: [blocker] } = await sql<{ pid: number }>`SELECT pg_backend_pid() AS pid`.execute(tx);
-      ordinary = fetch(`${appUrl}/api/table/${id}/record/${s.id}`, {
-        method: 'PATCH', headers: { cookie, 'content-type': 'application/json', 'x-canary': 'true' },
-        body: JSON.stringify({ fieldKeyType: 'id', record: { fields: {
-          [parent.id]: { id: b.id }, [edges.id]: [{ id: b.id }],
-        } } }),
-      }).then((response) => response.status);
-      // Release the batch only after PostgreSQL observes a separate connection waiting on it.
-      await expect.poll(async () => (await sql<{ waiting: boolean }>`SELECT EXISTS (
+        const junction = await sql<{ id: string }>`SELECT ${sql.id(edges.foreignKeyName)} AS id
+        FROM ${sql.table(edges.fkHostTableName)} WHERE ${sql.id(edges.selfKeyName)} = ${s.id}`.execute(
+          db
+        );
+        return [fk.rows.map((row) => row.id), junction.rows.map((row) => row.id)];
+      };
+      const gate = vi.spyOn(repo, 'updateManyStream').mockImplementation(async (...args) => {
+        const result = await write(...args);
+        if (args[1].name().toString() !== hosts.name || ordinary) return result;
+        const tx = resolvePostgresDbOrTx(data, args[0]);
+        const id = args[1].id().toString();
+        const fields = (await getFields(id)).data;
+        const parent = named(fields, Relationship.ManyOne);
+        const edges = named(fields, Relationship.ManyMany);
+        expect(
+          await physical(
+            tx,
+            parent.options as ILinkFieldOptions,
+            edges.options as ILinkFieldOptions
+          )
+        ).toEqual([[a.id], [a.id]]);
+        const {
+          rows: [blocker],
+        } = await sql<{ pid: number }>`SELECT pg_backend_pid() AS pid`.execute(tx);
+        ordinary = fetch(`${appUrl}/api/table/${id}/record/${s.id}`, {
+          method: 'PATCH',
+          headers: { cookie, 'content-type': 'application/json', 'x-canary': 'true' },
+          body: JSON.stringify({
+            fieldKeyType: 'id',
+            record: {
+              fields: {
+                [parent.id]: { id: b.id },
+                [edges.id]: [{ id: b.id }],
+              },
+            },
+          }),
+        }).then((response) => response.status);
+        // Release the batch only after PostgreSQL observes a separate connection waiting on it.
+        await expect
+          .poll(
+            async () =>
+              (
+                await sql<{ waiting: boolean }>`SELECT EXISTS (
         SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'
         AND ${blocker.pid}::int = ANY(pg_blocking_pids(pid))
-      ) AS waiting`.execute(data)).rows[0].waiting, { timeout: 10_000 }).toBe(true);
-      return result;
-    });
-    const backfillGate = backfillOrder === 'after ordinary commit'
-      ? vi.spyOn(computed, 'recomputeForTables').mockImplementation(async (ids) => {
-          expect(await ordinary).toBe(200);
-          return recompute(ids);
-        })
-      : undefined;
-    let imported: IImportBaseVo;
-    try {
-      imported = await importFixture(fixture, 'v2');
-    } finally {
-      gate.mockRestore();
-      backfillGate?.mockRestore();
-      if (ordinary) expect(await ordinary).toBe(200);
-    }
-    expect(ordinary).toBeDefined();
-    const hostId = imported.tableIdMap[hosts.id];
-    const fields = (await getFields(hostId)).data;
-    const parent = named(fields, Relationship.ManyOne).options as ILinkFieldOptions;
-    const edges = named(fields, Relationship.ManyMany).options as ILinkFieldOptions;
-    expect(await physical(data, parent, edges)).toEqual([[b.id], [b.id]]);
-    const forward = await getRecords(hostId, { fieldKeyType: FieldKeyType.Name });
-    expect(forward.records).toMatchObject([{ id: s.id, fields: { manyOne: { id: b.id }, manyMany: [{ id: b.id }] } }]);
-    const targetId = imported.tableIdMap[targets.id];
-    const inverseFields = (await getFields(targetId)).data;
-    const reverse = await getRecords(targetId, { fieldKeyType: FieldKeyType.Id });
-    for (const options of [parent, edges]) {
-      const inverse = inverseFields.find((field) => field.id === options.symmetricFieldId);
-      expect(inverse, JSON.stringify({ options, inverseFields })).toBeDefined();
-      const reverseEdges = Object.fromEntries(reverse.records.map((row) => [row.id, row.fields[inverse!.id] ?? []]));
-      expect(reverseEdges, `${inverse!.name} (${inverse!.id}): ${JSON.stringify(reverse.records)}`).toEqual({
-        [a.id]: [], [b.id]: [{ id: s.id, title: 'S' }],
+      ) AS waiting`.execute(data)
+              ).rows[0].waiting,
+            { timeout: 10_000 }
+          )
+          .toBe(true);
+        return result;
       });
-    }
-  }, 120_000);
+      const backfillGate =
+        backfillOrder === 'after ordinary commit'
+          ? vi.spyOn(computed, 'recomputeForTables').mockImplementation(async (ids) => {
+              expect(await ordinary).toBe(200);
+              return recompute(ids);
+            })
+          : undefined;
+      let imported: IImportBaseVo;
+      try {
+        imported = await importFixture(fixture);
+      } finally {
+        gate.mockRestore();
+        backfillGate?.mockRestore();
+        if (ordinary) expect(await ordinary).toBe(200);
+      }
+      expect(ordinary).toBeDefined();
+      const hostId = imported.tableIdMap[hosts.id];
+      const fields = (await getFields(hostId)).data;
+      const parent = named(fields, Relationship.ManyOne).options as ILinkFieldOptions;
+      const edges = named(fields, Relationship.ManyMany).options as ILinkFieldOptions;
+      expect(await physical(data, parent, edges)).toEqual([[b.id], [b.id]]);
+      const forward = await getRecords(hostId, { fieldKeyType: FieldKeyType.Name });
+      expect(forward.records).toMatchObject([
+        { id: s.id, fields: { manyOne: { id: b.id }, manyMany: [{ id: b.id }] } },
+      ]);
+      const targetId = imported.tableIdMap[targets.id];
+      const inverseFields = (await getFields(targetId)).data;
+      const reverse = await getRecords(targetId, { fieldKeyType: FieldKeyType.Id });
+      for (const options of [parent, edges]) {
+        const inverse = inverseFields.find((field) => field.id === options.symmetricFieldId);
+        expect(inverse, JSON.stringify({ options, inverseFields })).toBeDefined();
+        const reverseEdges = Object.fromEntries(
+          reverse.records.map((row) => [row.id, row.fields[inverse!.id] ?? []])
+        );
+        expect(
+          reverseEdges,
+          `${inverse!.name} (${inverse!.id}): ${JSON.stringify(reverse.records)}`
+        ).toEqual({
+          [a.id]: [],
+          [b.id]: [{ id: s.id, title: 'S' }],
+        });
+      }
+    },
+    120_000
+  );
 
-  it.each([
-    { engine: 'v1', missingPointer: false },
-    { engine: 'v1', missingPointer: true },
-    { engine: 'v2', missingPointer: false },
-  ] as const)(
-    'keeps rows and legal edges while clearing dangling targets during $engine import (missing symmetric pointer: $missingPointer)',
-    async ({ engine, missingPointer }) => {
+  it.each([{ missingPointer: false }, { missingPointer: true }] as const)(
+    'keeps rows and legal edges while clearing dangling targets during v2 import (missing symmetric pointer: $missingPointer)',
+    async ({ missingPointer }) => {
       const source = await newBase('Dangling relation source');
       const targets = await createTable(source.id, {
         name: 'Dangling targets',
@@ -1235,7 +1260,7 @@ describe('public .tea relationship integrity (e2e)', () => {
         const related = named(archivedHosts.fields, many.name);
         delete (related.options as ILinkFieldOptions).symmetricFieldId;
       }
-      const result = await importFixture(fixture, engine);
+      const result = await importFixture(fixture);
       const tables = (await getTableList(result.base.id)).data;
       const importedHosts = named(tables, hosts.name);
       const importedTargets = named(tables, targets.name);
@@ -1317,13 +1342,9 @@ describe('public .tea relationship integrity (e2e)', () => {
     60_000
   );
 
-  it.each([
-    { engine: 'v1', isOneWay: false },
-    { engine: 'v2', isOneWay: false },
-    { engine: 'v2', isOneWay: true },
-  ] as const)(
-    'counts one V2 cell with 70001 missing targets once in $engine (one-way: $isOneWay)',
-    async ({ engine, isOneWay }) => {
+  it.each([{ isOneWay: false }, { isOneWay: true }] as const)(
+    'counts one V2 cell with 70001 missing targets once in v2 (one-way: $isOneWay)',
+    async ({ isOneWay }) => {
       const source = await newBase('Large synthetic reference source', 'v2');
       const targets = await createTable(source.id, {
         name: 'Large reference targets',
@@ -1375,7 +1396,7 @@ describe('public .tea relationship integrity (e2e)', () => {
       ]);
       writeCsv(fixture, archivedHosts, csv);
 
-      const result = await importFixture(fixture, engine);
+      const result = await importFixture(fixture);
       const importedHosts = await getRecords(result.tableIdMap[hosts.id], {
         fieldKeyType: FieldKeyType.Name,
       });
@@ -1405,145 +1426,6 @@ describe('public .tea relationship integrity (e2e)', () => {
     },
     60_000
   );
-
-  const assertSafeImportFailureNotification = async (
-    baseId: string,
-    failedReason: string | undefined,
-    privateValues: readonly string[]
-  ) => {
-    const prisma = app.get(PrismaService);
-    const deadline = Date.now() + 5000;
-    let failureNotificationFound = false;
-    while (Date.now() < deadline) {
-      const notifications = await prisma.notification.findMany({
-        where: {
-          toUserId: actorId,
-          type: NotificationTypeEnum.System,
-          severity: NotificationSeverityEnum.Warning,
-          urlPath: `/base/${baseId}`,
-        },
-      });
-      for (const notification of notifications) {
-        if (!notification.messageI18n) continue;
-        const message = JSON.parse(notification.messageI18n) as { i18nKey?: string };
-        if (message.i18nKey !== 'notification.baseImport.failed') continue;
-        expect(message).toEqual({ i18nKey: 'notification.baseImport.failed' });
-        const visibleFailure = JSON.stringify({
-          message: notification.message,
-          messageI18n: notification.messageI18n,
-          failedReason,
-        });
-        for (const privateValue of privateValues) {
-          expect(visibleFailure).not.toContain(privateValue);
-        }
-        expect(visibleFailure).not.toMatch(/ALTER TABLE|INSERT INTO|Prisma|23514|CHECK\s*\(/i);
-        failureNotificationFound = true;
-      }
-      if (failureNotificationFound) break;
-      await delay(25);
-    }
-    expect(failureNotificationFound).toBe(true);
-  };
-
-  it('fails a late V1 junction INSERT safely without partial edges or unhandled errors', async () => {
-    const source = await newBase('Late relationship failure source');
-    const targets = await createTable(source.id, {
-      name: 'Late failure targets',
-      fields: [{ name: 'Name', type: FieldType.SingleLineText }],
-      records: [{ fields: { Name: 'Synthetic target' } }],
-    });
-    const hosts = await createTable(source.id, {
-      name: 'Late failure hosts',
-      fields: [{ name: 'Name', type: FieldType.SingleLineText }],
-      records: [{ fields: { Name: 'Synthetic host' } }],
-    });
-    const link = await createField(hosts.id, {
-      name: 'Related',
-      type: FieldType.Link,
-      options: {
-        foreignTableId: targets.id,
-        relationship: Relationship.ManyMany,
-        isOneWay: false,
-      },
-    });
-    const host = hosts.records[0];
-    const target = targets.records[0];
-    await updateRecordByApi(hosts.id, host.id, link.id, [{ id: target.id }]);
-    const fixture = await exportFixture(source.id);
-    expect([...fixture.entries.keys()].some((path) => path.includes('junction_'))).toBe(false);
-
-    const queue = app.get(BaseImportJunctionCsvQueueProcessor).queue;
-    const manager = app.get(DataDbClientManager);
-    const constraintName = 't8537_synthetic_storage_denied';
-    let imported: IImportBaseVo | undefined;
-    let junctionTableName: string | undefined;
-    await queue.pause();
-    try {
-      await expect(
-        importFixture(fixture, 'v1', async (result) => {
-          imported = result;
-          const fields = (await getFields(result.tableIdMap[hosts.id])).data;
-          const importedLink = fields.find(({ id }) => id === result.fieldIdMap[link.id]);
-          if (!importedLink) throw new Error('Import omitted the fixture link field');
-          junctionTableName = (importedLink.options as ILinkFieldOptions).fkHostTableName;
-          expect(junctionTableName).toContain('junction_');
-          const compiler = await manager.dataKnexForBase(result.base.id);
-          const dataPrisma = await manager.dataPrismaForBase(result.base.id);
-          const sql = compiler
-            .raw('ALTER TABLE ?? ADD CONSTRAINT ?? CHECK (false) NOT VALID', [
-              junctionTableName,
-              constraintName,
-            ])
-            .toQuery();
-          // Compile identifiers only; execute on this base's actual PostgreSQL client.
-          await dataPrisma.$executeRawUnsafe(sql);
-          await queue.resume();
-        })
-      ).rejects.toThrow(/^Import job failed: Base import relationship restoration failed$/);
-      if (!imported || !junctionTableName)
-        throw new Error('Import did not reach the SQL failure hook');
-      const importedBaseId = imported.base.id;
-      const failedJobs = (await queue.getJobs(['failed'])).filter(
-        (job) => job.data.baseId === importedBaseId
-      );
-      expect(failedJobs).toHaveLength(1);
-      expect(await failedJobs[0].getState()).toBe('failed');
-      expect(failedJobs[0].failedReason).toBe('Base import relationship restoration failed');
-
-      const importedHosts = await getRecords(imported.tableIdMap[hosts.id], {
-        fieldKeyType: FieldKeyType.Name,
-      });
-      const importedTargets = await getRecords(imported.tableIdMap[targets.id], {
-        fieldKeyType: FieldKeyType.Name,
-      });
-      expect(importedHosts.records.map(({ id, fields }) => ({ id, name: fields.Name }))).toEqual([
-        { id: host.id, name: 'Synthetic host' },
-      ]);
-      expect(importedTargets.records.map(({ id, fields }) => ({ id, name: fields.Name }))).toEqual([
-        { id: target.id, name: 'Synthetic target' },
-      ]);
-      const compiler = await manager.dataKnexForBase(importedBaseId);
-      const dataPrisma = await manager.dataPrismaForBase(importedBaseId);
-      const countSql = compiler
-        .raw('SELECT count(*)::int AS count FROM ??', [junctionTableName])
-        .toQuery();
-      expect(await dataPrisma.$queryRawUnsafe<{ count: number }[]>(countSql)).toEqual([
-        { count: 0 },
-      ]);
-
-      await assertSafeImportFailureNotification(importedBaseId, failedJobs[0].failedReason, [
-        constraintName,
-        junctionTableName,
-        actorId,
-        host.id,
-        target.id,
-        'Synthetic host',
-        'Synthetic target',
-      ]);
-    } finally {
-      await queue.resume();
-    }
-  }, 60_000);
 
   const postgresSqlState = (error: unknown): string | undefined => {
     if (error === null || typeof error !== 'object' || !('code' in error)) return undefined;
@@ -1749,7 +1631,7 @@ describe('public .tea relationship integrity (e2e)', () => {
     }
   }, 60_000);
 
-  it('restores all three V1 CSV tables and cyclic FK caches through HTTP import', async () => {
+  it('restores all three CSV tables and cyclic FK caches through HTTP import', async () => {
     const { source, tables, links } = await createCsvRingFixture();
     for (const [index, table] of tables.entries()) {
       await updateRecordByApi(table.id, table.records[0].id, links[index].id, {
@@ -1817,81 +1699,5 @@ describe('public .tea relationship integrity (e2e)', () => {
     expect(
       notifications.map(({ messageI18n }) => JSON.parse(messageI18n ?? '{}').i18nKey)
     ).not.toContain('notification.baseImport.failed');
-  }, 60_000);
-
-  it('rolls back a real CSV INSERT failure and does not start later table chunks', async () => {
-    const source = await newBase('CSV transaction failure source');
-    const first = await createTable(source.id, {
-      name: 'First CSV transaction',
-      fields: [{ name: 'Name', type: FieldType.SingleLineText }],
-      records: [{ fields: { Name: 'Synthetic failing row' } }],
-    });
-    const later = await createTable(source.id, {
-      name: 'Later CSV transaction',
-      fields: [{ name: 'Name', type: FieldType.SingleLineText }],
-      records: [{ fields: { Name: 'Synthetic queued row' } }],
-    });
-    const fixture = await exportFixture(source.id);
-    const paths = [first, later].map(({ id }) => `tables/${id}.csv`);
-    const orderedEntries = new Map([...fixture.entries].filter(([path]) => !paths.includes(path)));
-    for (const path of paths) {
-      const content = fixture.entries.get(path);
-      if (!content) throw new Error('Export omitted a CSV failure fixture table');
-      orderedEntries.set(path, content);
-    }
-    fixture.entries = orderedEntries;
-    const queue = app.get(BaseImportCsvQueueProcessor).queue;
-    const manager = app.get(DataDbClientManager);
-    const constraintName = 't8537_csv_storage_denied';
-    let imported: IImportBaseVo | undefined;
-    await queue.pause();
-    try {
-      await expect(
-        importFixture(fixture, 'v1', async (result) => {
-          imported = result;
-          const tables = (await getTableList(result.base.id)).data;
-          const firstTable = tables.find(({ id }) => id === result.tableIdMap[first.id])!;
-          const compiler = await manager.dataKnexForBase(result.base.id);
-          const dataPrisma = await manager.dataPrismaForBase(result.base.id);
-          await dataPrisma.$executeRawUnsafe(
-            compiler
-              .raw('ALTER TABLE ?? ADD CONSTRAINT ?? CHECK (false) NOT VALID', [
-                firstTable.dbTableName,
-                constraintName,
-              ])
-              .toQuery()
-          );
-          await queue.resume();
-        })
-      ).rejects.toThrow(/^Import job failed: Base import CSV processing failed$/);
-      if (!imported) throw new Error('Import did not create the CSV failure base');
-      const baseId = imported.base.id;
-      const failed = (await queue.getJobs(['failed'])).filter((job) => job.data.baseId === baseId);
-      expect(failed).toHaveLength(1);
-      expect(await failed[0].getState()).toBe('failed');
-      expect(failed[0].failedReason).toBe('Base import CSV processing failed');
-      const tables = (await getTableList(baseId)).data;
-      const compiler = await manager.dataKnexForBase(baseId);
-      const dataPrisma = await manager.dataPrismaForBase(baseId);
-      for (const sourceTable of [first, later]) {
-        const target = tables.find(({ id }) => id === imported!.tableIdMap[sourceTable.id])!;
-        expect((await getRecords(target.id)).records).toHaveLength(0);
-        expect(
-          await dataPrisma.$queryRawUnsafe<{ count: number }[]>(
-            compiler.raw('SELECT count(*)::int AS count FROM ??', [target.dbTableName]).toQuery()
-          )
-        ).toEqual([{ count: 0 }]);
-      }
-      await assertSafeImportFailureNotification(baseId, failed[0].failedReason, [
-        constraintName,
-        actorId,
-        first.records[0].id,
-        later.records[0].id,
-        'Synthetic failing row',
-        'Synthetic queued row',
-      ]);
-    } finally {
-      await queue.resume();
-    }
   }, 60_000);
 });

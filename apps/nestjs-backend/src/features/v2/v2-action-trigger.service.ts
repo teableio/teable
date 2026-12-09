@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { getActionTriggerChannel } from '@teable/core';
 import type { ITableActionKey, IViewActionKey } from '@teable/core';
 import {
@@ -22,7 +22,9 @@ import {
 } from '@teable/v2-core';
 import type { IExecutionContext, IEventHandler, DomainError, Result } from '@teable/v2-core';
 import type { DependencyContainer } from '@teable/v2-di';
+import { CacheService } from '../../cache/cache.service';
 import { ShareDbService } from '../../share-db/share-db.service';
+import { recordSearchChange } from './search-refresh';
 import { V2ProjectionRegistrar, type IV2ProjectionRegistrar } from './v2-projection-registrar';
 
 export interface IActionTriggerData {
@@ -217,15 +219,21 @@ class V2RecordsBatchCreatedActionTriggerProjection implements IEventHandler<Reco
  */
 @ProjectionHandler(RecordUpdated)
 class V2RecordUpdatedActionTriggerProjection implements IEventHandler<RecordUpdated> {
-  constructor(private readonly actionTriggerSink: IActionTriggerSink) {}
+  constructor(
+    private readonly actionTriggerSink: IActionTriggerSink,
+    private readonly cache?: CacheService
+  ) {}
 
   async handle(
     _context: IExecutionContext,
     event: RecordUpdated
   ): Promise<Result<void, DomainError>> {
     const fieldIds = event.changes.map((c) => c.fieldId);
+    const change = await recordSearchChange(this.cache, event.tableId.toString(), [
+      event.recordId.toString(),
+    ]);
     emitActionTrigger(this.actionTriggerSink, event.tableId.toString(), [
-      { actionKey: 'setRecord', payload: { fieldIds } },
+      { actionKey: 'setRecord', payload: { fieldIds, ...change } },
     ]);
     return ok(undefined);
   }
@@ -236,7 +244,10 @@ class V2RecordUpdatedActionTriggerProjection implements IEventHandler<RecordUpda
  */
 @ProjectionHandler(RecordsBatchUpdated)
 class V2RecordsBatchUpdatedActionTriggerProjection implements IEventHandler<RecordsBatchUpdated> {
-  constructor(private readonly actionTriggerSink: IActionTriggerSink) {}
+  constructor(
+    private readonly actionTriggerSink: IActionTriggerSink,
+    private readonly cache?: CacheService
+  ) {}
 
   async handle(
     _context: IExecutionContext,
@@ -253,7 +264,6 @@ class V2RecordsBatchUpdatedActionTriggerProjection implements IEventHandler<Reco
           payload: {
             tableId: event.tableId.toString(),
             fieldIds,
-            recordIds: event.updates.map((update) => update.recordId),
             skipRealtime: true,
             operationId: orchestration?.operationId,
             groupId: orchestration?.groupId,
@@ -267,8 +277,16 @@ class V2RecordsBatchUpdatedActionTriggerProjection implements IEventHandler<Reco
       return ok(undefined);
     }
 
+    const change = await recordSearchChange(
+      this.cache,
+      event.tableId.toString(),
+      event.updates.map((u) => u.recordId)
+    );
     emitActionTrigger(this.actionTriggerSink, event.tableId.toString(), [
-      { actionKey: 'setRecord', payload: { fieldIds: collectChangedFieldIds(event.updates) } },
+      {
+        actionKey: 'setRecord',
+        payload: { fieldIds: collectChangedFieldIds(event.updates), ...change },
+      },
     ]);
     return ok(undefined);
   }
@@ -500,7 +518,10 @@ class V2TableActionTriggerRequestedProjection implements IEventHandler<TableActi
 export class V2ActionTriggerService implements IV2ProjectionRegistrar {
   private readonly logger = new Logger(V2ActionTriggerService.name);
 
-  constructor(private readonly shareDbService: ShareDbService) {}
+  constructor(
+    private readonly shareDbService: ShareDbService,
+    @Optional() private readonly cache?: CacheService
+  ) {}
 
   /**
    * Register action trigger projections with the V2 container.
@@ -524,12 +545,12 @@ export class V2ActionTriggerService implements IV2ProjectionRegistrar {
 
     container.registerInstance(
       V2RecordUpdatedActionTriggerProjection,
-      new V2RecordUpdatedActionTriggerProjection(actionTriggerSink)
+      new V2RecordUpdatedActionTriggerProjection(actionTriggerSink, this.cache)
     );
 
     container.registerInstance(
       V2RecordsBatchUpdatedActionTriggerProjection,
-      new V2RecordsBatchUpdatedActionTriggerProjection(actionTriggerSink)
+      new V2RecordsBatchUpdatedActionTriggerProjection(actionTriggerSink, this.cache)
     );
 
     container.registerInstance(

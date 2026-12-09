@@ -365,6 +365,54 @@ export class ConditionalRollupField
     );
   }
 
+  /**
+   * Whether every field this rollup reads still exists on the host and foreign
+   * tables. An update that rebuilds the field must not clear hasError while a
+   * referenced field is gone: the computed SQL drops the unresolved predicate
+   * and would persist values the filter excluded (T8898).
+   */
+  hasResolvableReferences(hostTable: Table, foreignTable: Table): boolean {
+    const foreignFieldIds = new Set(foreignTable.getFields().map((field) => field.id().toString()));
+    if (!foreignFieldIds.has(this.lookupFieldId().toString())) {
+      return false;
+    }
+
+    const condition = this.configValue.condition();
+    const sortFieldId = condition.sort()?.fieldId();
+    if (sortFieldId && !foreignFieldIds.has(sortFieldId.toString())) {
+      return false;
+    }
+
+    // Resolve the predicate exactly as the computed SQL does: left-hand fields
+    // come from the foreign table, value references from the host table. A
+    // host-only left-hand field or a missing reference fails here instead of
+    // letting the builder drop the predicate later.
+    return condition.toRecordConditionSpec(foreignTable, hostTable).isOk();
+  }
+
+  /**
+   * Whether the configured expression is supported for the current source field
+   * type. This is the same gate create/config updates use; it lets a replay tell
+   * a reference-resolution error (safe to drop once the field returns) from an
+   * error caused by an incompatible source type (must be preserved).
+   */
+  hasSupportedSourceType(foreignTable: Table): boolean {
+    const valuesField = foreignTable
+      .getFields()
+      .find((field) => field.id().equals(this.lookupFieldId()));
+    if (!valuesField) {
+      return false;
+    }
+    const valuesType = valuesField.accept(new FieldValueTypeVisitor());
+    if (valuesType.isErr()) {
+      return false;
+    }
+    return isRollupFunctionSupportedForCellValueType(
+      this.expressionValue.toString(),
+      valuesType.value.cellValueType
+    );
+  }
+
   cellValueType(): Result<CellValueType, DomainError> {
     if (!this.cellValueTypeValue) {
       if (this.hasError().isError()) {

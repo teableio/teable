@@ -71,6 +71,10 @@ const TRANSIENT_DEFER_DELAY_MS = 100;
 const MAX_ELIGIBLE_CLAIM_MISSES = 5;
 /** Conservative retry for blockers without a deterministic release time. */
 const BLOCKED_DEFER_DELAY_MS = 30_000;
+// Gated dependent repairs are rejected by the precheck before a writer permit,
+// so a short poll is cheaper than the 30s blocked delay while their source
+// chain drains; the wakeup itself consumes no writer capacity.
+const DEPENDENT_GATE_DEFER_DELAY_MS = 5_000;
 /** Bounded stable spread keeps a hot base from retrying every rejected wake-up in lockstep. */
 const ADMISSION_DEFER_MIN_MS = 500;
 const ADMISSION_DEFER_SPREAD_MS = 1001;
@@ -151,6 +155,9 @@ const resolveDeferredWakeup = (
         break;
       case 'paused':
         availableAt = retryAt ?? new Date(nowMs + BLOCKED_DEFER_DELAY_MS);
+        break;
+      case 'dependent_gate':
+        availableAt = new Date(nowMs + DEPENDENT_GATE_DEFER_DELAY_MS);
         break;
     }
   }

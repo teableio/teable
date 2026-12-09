@@ -378,7 +378,7 @@ export type OutboxTaskClaimEligibility =
   | { status: 'eligible' }
   | {
       status: 'deferred';
-      reason: 'not_due' | 'active_lease' | 'paused' | 'concurrency';
+      reason: 'not_due' | 'active_lease' | 'paused' | 'concurrency' | 'dependent_gate';
       /** Null when eligibility depends on an explicit resume or another worker completing. */
       retryAt: Date | null;
     };
@@ -651,4 +651,14 @@ export interface IComputedUpdateOutbox {
       DomainError
     >
   >;
+
+  /**
+   * The outstanding (pending or processing) field-backfill task that already
+   * recomputes one of the given fields. Undo orders a restored dependent field
+   * behind the deferred backfill of the column it reads (T8884).
+   */
+  findOutstandingFieldBackfillTask(
+    params: { baseId: string; tableId: string; fieldIds: ReadonlyArray<string> },
+    context?: IExecutionContext
+  ): Promise<Result<{ taskIds: string[]; runIds: string[] } | null, DomainError>>;
 }

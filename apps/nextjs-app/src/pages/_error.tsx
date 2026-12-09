@@ -7,6 +7,7 @@ import { captureException as sentryCaptureException, flush as sentryFlush } from
 import type { NextPage, NextPageContext } from 'next';
 import NextErrorComponent from 'next/error';
 import type { ErrorProps } from 'next/error';
+import { i18n } from 'next-i18next';
 import { ErrorPage } from '@/features/system/pages';
 import {
   commonLocaleLoaders,
@@ -94,7 +95,10 @@ CustomError.getInitialProps = async (context: AugmentedNextPageContext) => {
     req?.headers?.['accept-language'],
     supportedLocales
   );
-  const detectedLocale = context.locale || cookieLocale || acceptLangLocale || 'en';
+  // Drawn in the browser (an exception while the page is up) there is no request to read: the
+  // error keeps the language the page is in.
+  const pageLocale = typeof window === 'undefined' ? undefined : i18n?.language;
+  const detectedLocale = context.locale || cookieLocale || acceptLangLocale || pageLocale || 'en';
   const locale = commonLocaleLoaders[detectedLocale] ? detectedLocale : 'en';
 
   const errorInitialProps = (await NextErrorComponent.getInitialProps({

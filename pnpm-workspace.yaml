@@ -77,4 +77,4 @@ overrides:
   '@nestjs/platform-express>multer': 2.5.0
 
 patchedDependencies:
-  unzipper@0.12.3: patches/unzipper@0.12.3.patch
+  unzipper@0.12.5: patches/unzipper@0.12.5.patch

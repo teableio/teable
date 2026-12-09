@@ -7,6 +7,7 @@ import type { ISessionData } from '../types/session';
 
 /* eslint-disable @typescript-eslint/naming-convention */
 export interface ICacheStore {
+  [key: `search-change:${string}:${string}`]: string[];
   [key: `attachment:signature:${string}`]: IAttachmentSignatureCache;
   [key: `attachment:upload:${string}`]: IAttachmentUploadCache;
   [key: `attachment:local-signature:${string}`]: IAttachmentLocalTokenCache;

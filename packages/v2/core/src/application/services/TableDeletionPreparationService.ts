@@ -6,6 +6,7 @@ import type { DeleteTableCommand, DeleteTableMode } from '../../commands/DeleteT
 import type { BaseId } from '../../domain/base/BaseId';
 import { domainError, isNotFoundError, type DomainError } from '../../domain/shared/DomainError';
 import type { Table } from '../../domain/table/Table';
+import type { FieldlessTrashTarget } from '../../domain/table/FieldlessTrashTarget';
 import { Table as TableAggregate } from '../../domain/table/Table';
 import type { TableId } from '../../domain/table/TableId';
 import type { IExecutionContext } from '../../ports/ExecutionContext';
@@ -17,11 +18,25 @@ import type {
 } from './TableDeletionSideEffectService';
 
 export type TableDeletionSourceState = 'active' | 'trashed';
-export type TableDeletionPreparation = {
-  readonly table: Table;
+type DeletionTarget =
+  | {
+      readonly table: Table;
+      readonly sideEffects: TableDeletionSideEffectPreparation;
+      readonly fieldless?: false;
+    }
+  | {
+      readonly table: FieldlessTrashTarget;
+      readonly fieldless: true;
+      readonly references: ReadonlyArray<{ id: string; tableId: string; name: string }>;
+      readonly sideEffects: Pick<
+        TableDeletionSideEffectPreparation,
+        'candidatePlans' | 'candidateEvidence' | 'downstreamCascadeEvidence' | 'reactionEffects'
+      >;
+    };
+export type TableDeletionPreparation = DeletionTarget & {
   readonly mode: DeleteTableMode;
   readonly sourceState: TableDeletionSourceState;
-  readonly sideEffects: TableDeletionSideEffectPreparation;
+  // Blocker descriptions are safe to expose to preview callers.
   readonly blockers: ReadonlyArray<{
     readonly code: string;
     readonly message: string;
@@ -70,6 +85,39 @@ export class TableDeletionPreparationService implements ITableDeletionPreparatio
       if (tableResult.isErr()) {
         if (isNotFoundError(tableResult.error)) {
           return err(domainError.notFound({ code: 'table.not_found', message: 'Table not found' }));
+        }
+        if (
+          (command.mode === 'soft' || sourceState === 'trashed') &&
+          service.tableRepository.findFieldlessTrashTarget &&
+          tableResult.error.tags.includes('validation')
+        ) {
+          const target = yield* await service.tableRepository.findFieldlessTrashTarget(
+            context,
+            command.baseId,
+            command.tableId,
+            sourceState === 'trashed' ? { state: 'trashed' } : undefined
+          );
+          if (target)
+            return ok<TableDeletionPreparation, DomainError>({
+              ...target,
+              fieldless: true,
+              mode: command.mode,
+              sourceState,
+              sideEffects: {
+                candidatePlans: [],
+                reactionEffects: [],
+                candidateEvidence: 'known',
+                downstreamCascadeEvidence: 'not-applicable',
+              },
+              blockers: target.references.length
+                ? [
+                    {
+                      code: 'table.fieldless_active_references',
+                      message: 'Remove the active references to this table before deleting it.',
+                    },
+                  ]
+                : [],
+            });
         }
         return err(tableResult.error);
       }

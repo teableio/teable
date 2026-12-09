@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   domainError,
   type DomainError,
@@ -251,6 +252,7 @@ export type TableQueryOrderFieldShape = {
   readonly fieldId?: string;
   readonly systemColumn?: string;
   readonly direction: 'asc' | 'desc';
+  readonly nulls?: 'first' | 'last';
   readonly source: 'sort' | 'group' | 'tieBreaker';
 };
 
@@ -306,8 +308,45 @@ export type TableQuerySqlDiagnostic = {
   readonly normalizedSql?: string;
 };
 
+export type TableQueryPublishedIdentity = {
+  readonly queryId: string;
+  readonly revision: number;
+  readonly structureHash?: string;
+  readonly executionScope?: 'restricted' | 'unrestricted';
+  readonly indexable?: boolean;
+};
+
+export const tableQueryPublishedPlanSchema = z.object({
+  scan: z.enum(['index', 'sequential', 'other']),
+  estimatedRows: z.number().finite().nonnegative().optional(),
+  estimatedRelationRows: z.number().finite().nonnegative().optional(),
+  totalCost: z.number().finite().nonnegative().optional(),
+  scope: z.enum(['restricted', 'unrestricted']),
+  indexCoverage: z.enum(['covered', 'uncovered']).optional(),
+  matchingIndexUsed: z.boolean().optional(),
+  candidateSignature: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .optional(),
+  sampledAt: z.string().datetime().optional(),
+});
+export type TableQueryPublishedPlan = Readonly<z.infer<typeof tableQueryPublishedPlanSchema>>;
+
+const publishedQueryPlanSampleSchema = z.object({
+  plan: tableQueryPublishedPlanSchema,
+  observedAtMs: z.number().int().nonnegative(),
+});
+const publishedQueryCoverageSamplesSchema = z.object({
+  covered: publishedQueryPlanSampleSchema.optional(),
+  uncovered: publishedQueryPlanSampleSchema.optional(),
+});
+type TableQueryPublishedCoverageSamples = Readonly<
+  z.infer<typeof publishedQueryCoverageSamplesSchema>
+>;
+
 export type TableQueryShapeInput = {
   readonly queryKind: TableQueryKind;
+  readonly publishedQuery?: TableQueryPublishedIdentity;
   readonly whereShape?: TableQueryWhereShape;
   readonly searchShape?: TableQuerySearchShape;
   readonly orderShape?: TableQueryOrderShape;
@@ -342,6 +381,18 @@ const containsForbiddenLiteralKey = (input: unknown): boolean => {
 
 const tableQueryShapeSchema: z.ZodType<TableQueryShapeInput> = z.object({
   queryKind: z.enum(tableQueryKindValues),
+  publishedQuery: z
+    .object({
+      queryId: z.string().regex(/^qlb[0-9a-f]{16}$/),
+      revision: z.number().int().positive(),
+      structureHash: z
+        .string()
+        .regex(/^[0-9a-f]{64}$/)
+        .optional(),
+      executionScope: z.enum(['restricted', 'unrestricted']).optional(),
+      indexable: z.boolean().optional(),
+    })
+    .optional(),
   whereShape: z
     .object({
       conditionCount: z.number().int().nonnegative(),
@@ -418,6 +469,7 @@ const tableQueryShapeSchema: z.ZodType<TableQueryShapeInput> = z.object({
           fieldId: z.string().min(1).optional(),
           systemColumn: z.string().min(1).optional(),
           direction: z.enum(['asc', 'desc']),
+          nulls: z.enum(['first', 'last']).optional(),
           source: z.enum(['sort', 'group', 'tieBreaker']),
         })
       ),
@@ -482,16 +534,22 @@ export class TableQueryShape {
         })
       );
     }
-    const searchShape = parsed.data.searchShape;
+    let shape = parsed.data;
+    if (shape.publishedQuery && shape.executionShape.resultCountBucket !== undefined) {
+      // The aggregate carries the timing. Result-size buckets are unnecessary for query advice.
+      const { resultCountBucket: _resultCountBucket, ...executionShape } = shape.executionShape;
+      shape = { ...shape, executionShape };
+    }
+    const searchShape = shape.searchShape;
     if (!searchShape?.searchedFieldIds) {
-      return ok(new TableQueryShape(parsed.data));
+      return ok(new TableQueryShape(shape));
     }
     const searchedFieldIds = Array.from(new Set(searchShape.searchedFieldIds)).sort(
       (a, b) => Number(a > b) - Number(a < b)
     );
     return ok(
       new TableQueryShape({
-        ...parsed.data,
+        ...shape,
         searchShape: {
           ...searchShape,
           fieldCount: searchedFieldIds.length,
@@ -511,6 +569,12 @@ export class TableQueryShape {
 
   shapeHash(): string {
     const { executionShape: _executionShape, ...structure } = this.value;
+    if (structure.publishedQuery) {
+      // Unlike the legacy 32-bit fingerprint, this hash is a durable counter key.
+      return createHash('sha256')
+        .update(JSON.stringify(sortDeep(structure)))
+        .digest('hex');
+    }
     return stableHash(structure);
   }
 }
@@ -532,6 +596,9 @@ export type TableQueryObservationWindowInput = {
   readonly totalDbDurationMs?: number;
   readonly maxDbDurationMs?: number;
   readonly sqlDiagnostics?: ReadonlyArray<TableQuerySqlDiagnostic>;
+  readonly publishedQueryPlan?: TableQueryPublishedPlan;
+  readonly publishedQueryPlanObservedAtMs?: number;
+  readonly publishedQueryCoverageSamples?: TableQueryPublishedCoverageSamples;
 };
 
 export type TableQueryObservationWindowSnapshot = Omit<
@@ -557,6 +624,9 @@ const observationWindowSchema = z.object({
   maxDurationMs: z.number().nonnegative(),
   totalDbDurationMs: z.number().nonnegative().optional(),
   maxDbDurationMs: z.number().nonnegative().optional(),
+  publishedQueryPlan: tableQueryPublishedPlanSchema.optional().catch(undefined),
+  publishedQueryCoverageSamples: publishedQueryCoverageSamplesSchema.optional().catch(undefined),
+  publishedQueryPlanObservedAtMs: z.number().int().nonnegative().optional().catch(undefined),
   sqlDiagnostics: z
     .array(
       z.object({
@@ -578,10 +648,20 @@ export class TableQueryObservationWindow {
   static create(
     raw: TableQueryObservationWindowInput
   ): Result<TableQueryObservationWindow, DomainError> {
+    const isPublished = Boolean(raw.shape.snapshot().publishedQuery);
+    const shapeHash = isPublished
+      ? createHash('sha256')
+          .update(JSON.stringify([raw.spaceId ?? null, raw.baseId, raw.shape.shapeHash()]))
+          .digest('hex')
+      : (raw.shapeHash ?? raw.shape.shapeHash());
     const parsed = observationWindowSchema.safeParse({
       ...raw,
       shape: undefined,
-      shapeHash: raw.shapeHash ?? raw.shape.shapeHash(),
+      shapeHash,
+      sqlDiagnostics: isPublished ? undefined : raw.sqlDiagnostics,
+      publishedQueryPlan: isPublished ? raw.publishedQueryPlan : undefined,
+      publishedQueryPlanObservedAtMs: isPublished ? raw.publishedQueryPlanObservedAtMs : undefined,
+      publishedQueryCoverageSamples: isPublished ? raw.publishedQueryCoverageSamples : undefined,
     });
     if (!parsed.success) {
       return err(
@@ -600,8 +680,27 @@ export class TableQueryObservationWindow {
         })
       );
     }
+    const plan = parsed.data.publishedQueryPlan;
+    const observedAtMs = plan
+      ? (parsed.data.publishedQueryPlanObservedAtMs ?? Date.now())
+      : undefined;
+    let coverageSamples = parsed.data.publishedQueryCoverageSamples;
+    const coverage = plan?.indexCoverage;
+    if (
+      plan &&
+      coverage &&
+      observedAtMs !== undefined &&
+      observedAtMs >= (coverageSamples?.[coverage]?.observedAtMs ?? -1)
+    ) {
+      coverageSamples = { ...coverageSamples, [coverage]: { plan, observedAtMs } };
+    }
     return ok(
-      new TableQueryObservationWindow({ ...raw, shapeHash: raw.shapeHash ?? raw.shape.shapeHash() })
+      new TableQueryObservationWindow({
+        ...parsed.data,
+        shape: raw.shape,
+        publishedQueryPlanObservedAtMs: observedAtMs,
+        publishedQueryCoverageSamples: coverageSamples,
+      })
     );
   }
 
@@ -969,7 +1068,11 @@ export class TableQueryRiskReport {
   }
 
   shouldRecommend(): boolean {
-    return this.props.level !== 'none' && this.props.level !== 'low';
+    return (
+      !this.props.observation.shape().snapshot().publishedQuery &&
+      this.props.level !== 'none' &&
+      this.props.level !== 'low'
+    );
   }
 
   snapshot() {
@@ -1065,7 +1168,9 @@ export class TableQueryRiskPolicy {
       level,
       score: cappedScore,
       reasonCodes: Array.from(new Set(reasons)),
-      remediationCandidates: buildRemediationCandidates(shape, input.indexInspection, this.config),
+      remediationCandidates: shape.publishedQuery
+        ? []
+        : buildRemediationCandidates(shape, input.indexInspection, this.config),
       ...input,
     });
   }
@@ -1347,6 +1452,7 @@ export class TableQueryRemediationTask {
 
 export type QueryShapeBuildInput = {
   readonly table: Table;
+  readonly publishedQuery?: TableQueryPublishedIdentity;
   readonly queryKind: TableQueryKind;
   readonly fieldIds?: ReadonlyArray<FieldId>;
   readonly search?: { readonly fieldIds?: ReadonlyArray<FieldId>; readonly valueLength?: number };
@@ -1392,6 +1498,7 @@ export class TableQueryShapeFactory {
       : undefined;
     return TableQueryShape.create({
       queryKind: input.queryKind,
+      publishedQuery: input.publishedQuery,
       whereShape,
       searchShape: input.search
         ? {

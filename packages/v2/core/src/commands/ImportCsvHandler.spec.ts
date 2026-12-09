@@ -621,6 +621,7 @@ describe('ImportCsvHandler', () => {
     expect(eventBus.published.map((event) => event.name.toString())).toEqual([
       'TableCreated',
       'RecordsBatchCreated',
+      'TableImportCompleted',
     ]);
     expect(batchCreatedEvents.map((event) => event.records.length)).toEqual([2]);
     expect(batchCreatedEvents.map((event) => event.source)).toEqual([{ type: 'import' }]);
@@ -1043,6 +1044,7 @@ describe('ImportCsvHandler', () => {
       'TableCreated',
       'RecordsBatchCreated',
       'RecordsBatchCreated',
+      'TableImportCompleted',
     ]);
     expect(batchEvents.map((event) => event.records.length)).toEqual([500, 2]);
     const publishedRecords = batchEvents.flatMap((event) => event.records);

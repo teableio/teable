@@ -1,5 +1,8 @@
 import type { Result } from 'neverthrow';
 
+import type { BaseId } from '../domain/base/BaseId';
+import type { FieldlessTrashTarget } from '../domain/table/FieldlessTrashTarget';
+import type { TableId } from '../domain/table/TableId';
 import type { DomainError } from '../domain/shared/DomainError';
 import type { ISpecification } from '../domain/shared/specification/ISpecification';
 import type { ITableSpecVisitor } from '../domain/table/specs/ITableSpecVisitor';
@@ -22,6 +25,8 @@ export type TableQueryState =
 
 export type TableFindOptions = IFindOptions<TableSortKey> & {
   state?: TableQueryState;
+  /** Field-deletion reactions operate on active fields. A ready legacy table with none cannot react. */
+  omitFieldless?: boolean;
 };
 
 export type TableLockMode = 'forUpdate';
@@ -36,6 +41,8 @@ export type TableFindOneOptions = Pick<TableFindOptions, 'state'> & {
   provisionWaitMs?: number;
   /** Omit legacy fields awaiting physical storage when reading a pending table for record I/O. */
   excludePendingFields?: boolean;
+  /** Read-only recovery candidate used only for a deleted table with no fields in its trash batch. */
+  fieldlessRestoreOnly?: true;
 };
 
 export type FieldVersionChange = {
@@ -78,6 +85,21 @@ export type TableDeleteOptions = {
 };
 
 export interface ITableRepository {
+  findFieldlessTrashTarget?(
+    context: IExecutionContext,
+    baseId: BaseId,
+    tableId: TableId,
+    options?: { state: 'trashed'; lock?: 'forUpdate' }
+  ): Promise<
+    Result<
+      | {
+          table: FieldlessTrashTarget;
+          references: ReadonlyArray<{ tableId: string; id: string; name: string }>;
+        }
+      | undefined,
+      DomainError
+    >
+  >;
   /** Readiness only: never hydrate fields/views. Optional for non-persistent adapters. */
   waitForReady?(
     context: IExecutionContext,
@@ -120,15 +142,18 @@ export interface ITableRepository {
     table: Table,
     viewIds: ReadonlyArray<string>
   ): Promise<Result<void, DomainError>>;
-  restore(context: IExecutionContext, table: Table): Promise<Result<void, DomainError>>;
+  restore(
+    context: IExecutionContext,
+    table: Table
+  ): Promise<Result<{ deletedTime: Date } | void, DomainError>>;
   delete(
     context: IExecutionContext,
-    table: Table,
+    table: Pick<Table, 'id' | 'baseId'>,
     options?: TableDeleteOptions
   ): Promise<Result<void, DomainError>>;
   setProvisionState?(
     context: IExecutionContext,
-    table: Table,
+    table: Pick<Table, 'id' | 'baseId'>,
     state: TableProvisionState,
     operation?: TableProvisionOperationOptions
   ): Promise<Result<void, DomainError>>;

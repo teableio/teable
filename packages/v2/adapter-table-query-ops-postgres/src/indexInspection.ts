@@ -15,10 +15,21 @@ import { sql } from 'kysely';
 import { err, type Result } from 'neverthrow';
 
 import { getTablePhysicalName, toInfrastructureError } from './helpers';
+import {
+  readPublishedQueryRelationIndexes,
+  type PublishedQueryRelationIndexes,
+} from './publishedQueryEvidence';
 import type { UnknownPostgresDatabase } from './types';
 
 export class PostgresTableQueryIndexInspector {
   constructor(private readonly dataDb: Kysely<UnknownPostgresDatabase>) {}
+
+  inspectPublishedQueryRelation(
+    schema: string,
+    tableName: string
+  ): Promise<PublishedQueryRelationIndexes | undefined> {
+    return readPublishedQueryRelationIndexes(this.dataDb, schema, tableName);
+  }
 
   async inspect(
     _context: IExecutionContext,

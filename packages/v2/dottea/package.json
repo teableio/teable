@@ -32,7 +32,7 @@
     "@teable/v2-core": "workspace:*",
     "@teable/v2-di": "workspace:*",
     "neverthrow": "8.2.0",
-    "unzipper": "0.12.3",
+    "unzipper": "0.12.5",
     "zod": "4.6.7"
   },
   "devDependencies": {

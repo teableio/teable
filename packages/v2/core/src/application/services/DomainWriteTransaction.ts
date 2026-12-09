@@ -384,6 +384,7 @@ export class DomainWriteTransaction implements IDomainWriteTransaction {
       const summaries: DomainEventSummary[] = [];
       let awaitTargetCount = 0;
       let backgroundTargetCount = 0;
+      let commitRequested = false;
       const transactionResult = await this.unitOfWork.withTransaction<T>(
         context,
         async (transactionContext) => {
@@ -447,11 +448,25 @@ export class DomainWriteTransaction implements IDomainWriteTransaction {
               });
             }
           }
+          commitRequested = true;
           return result;
         },
         { scope, retry: false }
       );
-      if (transactionResult.isErr()) return err(transactionResult.error);
+      if (transactionResult.isErr()) {
+        if (!commitRequested) return err(transactionResult.error);
+        // The callback succeeded, but the driver did not acknowledge its commit.
+        // The caller must preserve the table until it can establish the outcome.
+        const cause = transactionResult.error;
+        return err(
+          domainError.infrastructure({
+            code: 'import.commit_outcome_unknown',
+            message: cause.message,
+            details: { ...cause.details, commitOutcome: 'unknown' },
+            cause,
+          })
+        );
+      }
 
       let finalizationError: DomainError | undefined;
       if (options.finalizeAfterCommit) {
