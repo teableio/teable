@@ -52,6 +52,7 @@ import { ShareModule } from './features/share/share.module';
 import { ShortLinkModule } from './features/short-link/short-link.module';
 import { SpaceModule } from './features/space/space.module';
 import { TableOpenApiControllerV2Module } from './features/table/open-api/table-open-api-controller-v2.module';
+import { TableProvisionModule } from './features/table-provision/table-provision.module';
 import { TemplateOpenApiModule } from './features/template/template-open-api.module';
 import { TrashModule } from './features/trash/trash.module';
 import { UndoRedoModule } from './features/undo-redo/open-api/undo-redo.module';
@@ -89,6 +90,7 @@ export const appModules = {
     AttachmentsModule,
     WsModule,
     SelectionControllerV2Module,
+    TableProvisionModule,
     UndoRedoModule,
     AggregationOpenApiControllerV2Module,
     UserModule,

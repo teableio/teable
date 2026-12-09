@@ -1,7 +1,15 @@
+import { createHash } from 'node:crypto';
 import { HttpErrorCode } from '@teable/core';
 import { describe, expect, it, vi } from 'vitest';
+import type { IAuthConfig } from '../../configs/auth.config';
 import { CustomHttpException } from '../../custom.exception';
+import { hashSharePassword } from '../../utils/share-password-hash';
+import { TeableJwtService } from '../auth/jwt/teable-jwt.service';
 import { ShareAuthService } from './share-auth.service';
+
+// The unkeyed hash that cookies issued before the HMAC carry
+const legacyHash = (shareId: string, password: string) =>
+  createHash('sha256').update(`${shareId}:${password}`).digest('hex');
 
 const createFixture = (shareInfo?: {
   shareId: string;
@@ -13,15 +21,18 @@ const createFixture = (shareInfo?: {
   };
   const cls = { get: vi.fn().mockReturnValue(undefined) };
   const audit = { emitAtomic: vi.fn().mockResolvedValue(undefined) };
+  const jwtService = new TeableJwtService({
+    jwt: { secret: 'test-secret', expiresIn: '1h' },
+  } as IAuthConfig);
   const service = new ShareAuthService(
     {} as never,
-    {} as never,
+    jwtService,
     cls as never,
     sharedViewAccessV2Service as never,
     audit as never,
     { attempt: (_kind: string, _id: string, matches: () => boolean) => matches() } as never
   );
-  return { service, sharedViewAccessV2Service, audit };
+  return { service, sharedViewAccessV2Service, audit, jwtService };
 };
 
 describe('ShareAuthService v2 View access', () => {
@@ -96,6 +107,24 @@ describe('ShareAuthService v2 View access', () => {
     await fixture.service.authShareViewByHash('shrShared', 'whatever');
 
     expect(fixture.audit.emitAtomic).not.toHaveBeenCalled();
+  });
+
+  it('accepts the keyed cookie hash and the one issued before it, nothing else', async () => {
+    const fixture = createFixture({
+      shareId: 'shrShared',
+      tableId: 'tblShared',
+      shareMeta: { password: 'secret' },
+    });
+    const byHash = (pwHash: string) => fixture.service.authShareViewByHash('shrShared', pwHash);
+
+    await expect(
+      byHash(hashSharePassword(fixture.jwtService, 'shrShared', 'secret'))
+    ).resolves.toBe('shrShared');
+    await expect(byHash(legacyHash('shrShared', 'secret'))).resolves.toBe('shrShared');
+    await expect(byHash(hashSharePassword(fixture.jwtService, 'shrShared', 'old'))).resolves.toBe(
+      null
+    );
+    await expect(byHash('whatever')).resolves.toBe(null);
   });
 
   it('preserves the password-not-enabled validation branch', async () => {

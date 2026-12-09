@@ -815,9 +815,7 @@ export class BaseExportV2Service {
       .filter((name) => !buttonDbFieldNames.has(name));
     const degradedFields = fields.filter((field) => degradedFieldIds.has(field.id));
     const degradedLinkFkNames = new Set(
-      degradedFields
-        .filter((field) => field.type === 'link')
-        .map((field) => `__fk_${field.id}`)
+      degradedFields.filter((field) => field.type === 'link').map((field) => `__fk_${field.id}`)
     );
     const degradedCellSerializers = new Map(
       degradedFields.map((field) => [

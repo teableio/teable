@@ -80,6 +80,8 @@ export const publicSettingVoSchema = settingVoSchema
     // EE: whether the deployment publishes attachment files (PUBLIC_FILES_PROVIDER set and fully
     // configured), gating the attachment field's public links switch.
     publicFileEnabled: z.boolean().optional(),
+    // EE: whether App Builder Data changes / Data PR UI and endpoints are enabled.
+    appDataPrEnabled: z.boolean().optional(),
     // EE: credits charged per GB of public file traffic, quoted when links are turned on.
     publicFileCreditPerGb: z.number().optional(),
     // What this server was built from, the way the Web's own settings page states it. A

@@ -1,5 +1,6 @@
 /* eslint-disable sonarjs/no-duplicate-string */
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { createHash } from 'node:crypto';
 import { ForbiddenException } from '@nestjs/common';
 import type { TestingModule } from '@nestjs/testing';
 import { Test } from '@nestjs/testing';
@@ -721,7 +722,10 @@ describe('PermissionService', () => {
     const password = 'stored password';
     // what the share's password page hands out, as the cookie named after the share
     const tokenOf = (id: string) =>
-      service['jwtService'].signAsync({ shareId: id, pwHash: hashSharePassword(id, password) });
+      service['jwtService'].signAsync({
+        shareId: id,
+        pwHash: hashSharePassword(service['jwtService'], id, password),
+      });
 
     it('is presented by the cookie its password page set, and by nothing else', async () => {
       prismaServiceMock.baseShare.findFirst.mockResolvedValue({ password } as any);
@@ -736,6 +740,18 @@ describe('PermissionService', () => {
       await expect(presented(`${shareId}=not-a-token`)).resolves.toBe(false);
       // a token another share handed out, sent under this share's name
       await expect(presented(`${shareId}=${await tokenOf('shrOther')}`)).resolves.toBe(false);
+    });
+
+    it('still takes a cookie issued before the hash was keyed', async () => {
+      prismaServiceMock.baseShare.findFirst.mockResolvedValue({ password } as any);
+      const legacyToken = await service['jwtService'].signAsync({
+        shareId,
+        pwHash: createHash('sha256').update(`${shareId}:${password}`).digest('hex'),
+      });
+
+      await expect(
+        service.baseSharePasswordPresented(shareId, `${shareId}=${legacyToken}`)
+      ).resolves.toBe(true);
     });
 
     it('asks nothing of a share without one', async () => {

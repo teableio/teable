@@ -1324,6 +1324,32 @@ describe('LookupField', () => {
       expect(nextInner.selectOptions()[1]?.name().toString()).toBe('y');
     });
 
+    it('rejects a new over-long date pattern in the display patch and caps a stored one', () => {
+      const lookupTargetId = createFieldId('n')._unsafeUnwrap();
+      const params = {
+        id: createFieldId('o')._unsafeUnwrap(),
+        name: FieldName.create('Lookup Date')._unsafeUnwrap(),
+        innerField: DateField.create({
+          id: lookupTargetId,
+          name: FieldName.create('Date')._unsafeUnwrap(),
+        })._unsafeUnwrap(),
+        lookupOptions: LookupOptions.create({
+          linkFieldId: createFieldId('l')._unsafeUnwrap().toString(),
+          foreignTableId: createTableId('m')._unsafeUnwrap().toString(),
+          lookupFieldId: lookupTargetId.toString(),
+        })._unsafeUnwrap(),
+        innerOptionsPatch: {
+          formatting: { date: 'Y'.repeat(101), time: 'None', timeZone: 'UTC' },
+        },
+      };
+
+      expect(LookupField.create(params).isErr()).toBe(true);
+      expect(LookupField.createPending(params).isErr()).toBe(true);
+      expect(LookupField.rehydrate(params)._unsafeUnwrap().innerOptionsPatch()).toEqual({
+        formatting: { date: 'YYYY-MM-DD', time: 'None', timeZone: 'UTC' },
+      });
+    });
+
     it('drops an incompatible display patch when the lookup target type changes', () => {
       const linkFieldId = createFieldId('l')._unsafeUnwrap();
       const foreignTableId = createTableId('m')._unsafeUnwrap();
@@ -1415,6 +1441,25 @@ describe('LookupField', () => {
       expect(result._unsafeUnwrap()).toBeInstanceOf(TableUpdateFieldHasErrorSpec);
     });
 
+    const relationshipContext = () => ({
+      table: Table.builder()
+        .withId(createTableId('g')._unsafeUnwrap())
+        .withBaseId(createBaseId('a')._unsafeUnwrap())
+        .withName(TableName.create('Self-linked table')._unsafeUnwrap())
+        .field()
+        .singleLineText()
+        .withId(createFieldId('h')._unsafeUnwrap())
+        .withName(FieldName.create('Title')._unsafeUnwrap())
+        .primary()
+        .done()
+        .view()
+        .defaultGrid()
+        .done()
+        .build()
+        ._unsafeUnwrap(),
+      foreignTables: [],
+    });
+
     it('emits TableUpdateFieldTypeSpec when link relationship changes multiplicity', () => {
       const linkFieldId = createFieldId('f')._unsafeUnwrap();
       const foreignTableId = createTableId('g')._unsafeUnwrap();
@@ -1467,7 +1512,7 @@ describe('LookupField', () => {
       const result = lookupField.onDependencyUpdated(
         updatedLinkField,
         [relationshipSpec],
-        {} as never
+        relationshipContext()
       );
       expect(result.isOk()).toBe(true);
       const spec = result._unsafeUnwrap();
@@ -1530,7 +1575,7 @@ describe('LookupField', () => {
       const result = lookupField.onDependencyUpdated(
         updatedLinkField,
         [relationshipSpec],
-        {} as never
+        relationshipContext()
       );
       expect(result.isOk()).toBe(true);
       // Both ManyOne and OneOne are single-value, no multiplicity change

@@ -82,7 +82,7 @@ export const SignForm: FC<ISignForm> = (props) => {
   const joinWaitlist = useCallback(() => {
     if (enableWaitlist) {
       const email = emailRef.current?.value;
-      const url = email ? `/waitlist?email=${email}` : '/waitlist';
+      const url = email ? `/waitlist?email=${encodeURIComponent(email)}` : '/waitlist';
       router.push(url);
     }
   }, [enableWaitlist, router]);

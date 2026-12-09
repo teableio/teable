@@ -1,6 +1,14 @@
+import { createHash } from 'node:crypto';
 import { HttpErrorCode } from '@teable/core';
 import { describe, expect, it, vi } from 'vitest';
+import type { IAuthConfig } from '../../configs/auth.config';
+import { hashSharePassword } from '../../utils/share-password-hash';
+import { TeableJwtService } from '../auth/jwt/teable-jwt.service';
 import { BaseShareAuthService } from './base-share-auth.service';
+
+// The unkeyed hash that cookies issued before the HMAC carry
+const legacyHash = (shareId: string, password: string) =>
+  createHash('sha256').update(`${shareId}:${password}`).digest('hex');
 
 const createFixture = (
   share: { password: string | null; enabled: boolean; baseId: string } | null,
@@ -13,15 +21,18 @@ const createFixture = (
   };
   const cls = { get: vi.fn((key: string) => (key === 'user.id' ? signedInUserId : undefined)) };
   const audit = { emitAtomic: vi.fn().mockResolvedValue(undefined) };
+  const jwtService = new TeableJwtService({
+    jwt: { secret: 'test-secret', expiresIn: '1h' },
+  } as IAuthConfig);
   const service = new BaseShareAuthService(
     prismaService as never,
-    {} as never,
+    jwtService,
     cls as never,
     audit as never,
     { attempt: (_kind: string, _id: string, matches: () => boolean) => matches() } as never
   );
   const rows = () => audit.emitAtomic.mock.calls.map(([row]) => row);
-  return { service, audit, rows };
+  return { service, audit, rows, jwtService };
 };
 
 describe('BaseShareAuthService password audit', () => {
@@ -96,5 +107,19 @@ describe('BaseShareAuthService password audit', () => {
     await fixture.service.authBaseShareByHash('shrBase', 'whatever');
 
     expect(fixture.audit.emitAtomic).not.toHaveBeenCalled();
+  });
+
+  it('accepts the keyed cookie hash and the one issued before it, nothing else', async () => {
+    const fixture = createFixture({ password: 'secret', enabled: true, baseId: 'bseShared' });
+    const byHash = (pwHash: string) => fixture.service.authBaseShareByHash('shrBase', pwHash);
+
+    await expect(byHash(hashSharePassword(fixture.jwtService, 'shrBase', 'secret'))).resolves.toBe(
+      'shrBase'
+    );
+    await expect(byHash(legacyHash('shrBase', 'secret'))).resolves.toBe('shrBase');
+    await expect(byHash(hashSharePassword(fixture.jwtService, 'shrBase', 'old'))).resolves.toBe(
+      null
+    );
+    await expect(byHash('whatever')).resolves.toBe(null);
   });
 });

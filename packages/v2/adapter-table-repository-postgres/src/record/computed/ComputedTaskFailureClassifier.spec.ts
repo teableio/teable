@@ -231,6 +231,37 @@ describe('classifyComputedTaskFailure', () => {
     });
   });
 
+  it('classifies a crafted relation message in linear time', () => {
+    const start = performance.now();
+    const failure = classifyComputedTaskFailure(
+      domainError.infrastructure({ message: 'relation '.repeat(20_000) })
+    );
+    expect(failure.failureReason).not.toBe('missing_relation');
+    expect(performance.now() - start).toBeLessThan(1000);
+  });
+
+  it.each([
+    'error: function concat_ws(integer, unknown, text[]) does not exist',
+    'error: CASE types integer and text cannot be matched',
+    'error: column "Status" does not exist',
+  ])('classifies %s as a sql generation bug', (message) => {
+    expect(classifyComputedTaskFailure(domainError.infrastructure({ message })).failureReason).toBe(
+      'postgres_sql_generation_error'
+    );
+  });
+
+  it.each(['cannot cast type ', 'function ', 'case types ', 'column '])(
+    'classifies a message repeating %j in linear time',
+    (prefix) => {
+      const start = performance.now();
+      const failure = classifyComputedTaskFailure(
+        domainError.infrastructure({ message: prefix.repeat(20_000) })
+      );
+      expect(failure.failureReason).not.toBe('postgres_sql_generation_error');
+      expect(performance.now() - start).toBeLessThan(1000);
+    }
+  );
+
   it('classifies read-only database rejections as non-retryable storage errors', () => {
     const failure = classifyComputedTaskFailure(
       domainError.infrastructure({

@@ -4,7 +4,7 @@ import { PrismaService } from '@teable/db-main-prisma';
 import { ClsService } from 'nestjs-cls';
 import { CustomHttpException } from '../../custom.exception';
 import type { IClsStore } from '../../types/cls';
-import { hashSharePassword } from '../../utils/share-password-hash';
+import { hashSharePassword, sharePasswordHashMatches } from '../../utils/share-password-hash';
 import { AuditScope } from '../audit/audit-scope';
 import { TeableJwtService } from '../auth/jwt/teable-jwt.service';
 import { SharePasswordAttemptsService } from '../share/share-password-attempts.service';
@@ -20,7 +20,7 @@ export interface IBaseShareInfo {
 
 export interface IJwtBaseShareInfo {
   shareId: string;
-  // sha256 over shareId + password (see hashSharePassword); never the password.
+  // Keyed hash of shareId + password (utils/share-password-hash.ts), never the password.
   pwHash: string;
 }
 
@@ -103,11 +103,17 @@ export class BaseShareAuthService {
   /** Cookie counterpart of authBaseShare: compares the hash the cookie carries. */
   async authBaseShareByHash(shareId: string, pwHash: string): Promise<string | null> {
     const share = await this.getSharePassword(shareId);
-    return share !== null && hashSharePassword(shareId, share.password) === pwHash ? shareId : null;
+    return share !== null &&
+      sharePasswordHashMatches(this.jwtService, shareId, share.password, pwHash)
+      ? shareId
+      : null;
   }
 
   async authToken(shareId: string, password: string) {
-    const payload: IJwtBaseShareInfo = { shareId, pwHash: hashSharePassword(shareId, password) };
+    const payload: IJwtBaseShareInfo = {
+      shareId,
+      pwHash: hashSharePassword(this.jwtService, shareId, password),
+    };
     // Same lifetime the BaseShareModule JwtModule registration used to apply.
     return await this.jwtService.signAsync(payload, { expiresIn: '7d' });
   }

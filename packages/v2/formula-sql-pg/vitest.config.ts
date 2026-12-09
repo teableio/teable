@@ -2,9 +2,15 @@ import { defineConfig, configDefaults } from 'vitest/config';
 
 const testFiles = ['./src/**/*.{test,spec}.{js,ts}'];
 const isCI = Boolean(process.env.CI);
-// The formula matrix builds tables with hundreds of formula fields in beforeAll (~60 s uninstrumented);
-// under the Sonar coverage runner (SONAR_COVERAGE_RUN) V8 instrumentation pushes that past two minutes.
+// The formula matrix builds tables with hundreds of formula fields in beforeAll. On GitHub-hosted
+// runners that took 36–147 s in December 2026, depending on the runner's speed, so CI allows 300 s.
+// Under the Sonar coverage runner (SONAR_COVERAGE_RUN), V8 instrumentation makes it slower still.
 const coverageRun = process.env.SONAR_COVERAGE_RUN === '1';
+const resolveHookTimeout = (): number => {
+  if (coverageRun) return 600_000;
+  if (isCI) return 300_000;
+  return 120_000;
+};
 
 export default defineConfig({
   resolve: {
@@ -22,7 +28,7 @@ export default defineConfig({
     environment: 'node',
     setupFiles: ['./src/testkit/vitest.setup.ts'],
     testTimeout: coverageRun ? 600_000 : 120000,
-    hookTimeout: coverageRun ? 600_000 : 120000,
+    hookTimeout: resolveHookTimeout(),
     passWithNoTests: true,
     typecheck: {
       enabled: false,

@@ -21,13 +21,36 @@ export enum TimeFormatting {
   None = 'None',
 }
 
+/**
+ * Longest date pattern a field accepts. dayjs reads a pattern with a regex
+ * that is quadratic in its length, once for every value it formats.
+ * Keep in sync with MAX_DATE_FORMATTING_LENGTH in @teable/v2-core (DateTimeFormatting.ts).
+ */
+export const MAX_DATE_FORMATTING_LENGTH = 100;
+
+/**
+ * Stored formatting whose date pattern is over the limit (saved before the
+ * limit existed) with ISO in its place, so the field still reads, edits and
+ * saves. Anything else is returned unchanged.
+ */
+export const capStoredDateFormatting = (formatting: unknown): unknown => {
+  if (formatting === null || typeof formatting !== 'object') return formatting;
+  const { date } = formatting as { date?: unknown };
+  return typeof date === 'string' && date.length > MAX_DATE_FORMATTING_LENGTH
+    ? { ...formatting, date: DateFormattingPreset.ISO }
+    : formatting;
+};
+
 export const datetimeFormattingSchema = z
   .object({
-    date: z.string().meta({
-      description:
-        'the display formatting of the date. you can use the following presets: ' +
-        Object.values(DateFormattingPreset).join(', '),
-    }),
+    date: z
+      .string()
+      .max(MAX_DATE_FORMATTING_LENGTH)
+      .meta({
+        description:
+          'the display formatting of the date. you can use the following presets: ' +
+          Object.values(DateFormattingPreset).join(', '),
+      }),
     time: z.enum(TimeFormatting).meta({
       description:
         'the display formatting of the time. you can use the following presets: ' +
@@ -62,7 +85,10 @@ export const formatDateToString = (
   }
 
   const { date, time, timeZone } = formatting ?? defaultDatetimeFormatting;
-  const format = time === TimeFormatting.None ? date : `${date} ${time}`;
+  // A longer pattern was saved before the limit existed; format it as ISO
+  const datePattern =
+    (date?.length ?? 0) > MAX_DATE_FORMATTING_LENGTH ? DateFormattingPreset.ISO : date;
+  const format = time === TimeFormatting.None ? datePattern : `${datePattern} ${time}`;
 
   try {
     return dayjs(cellValue).tz(timeZone).format(format);

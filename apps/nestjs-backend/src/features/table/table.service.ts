@@ -1,5 +1,5 @@
 /* eslint-disable sonarjs/no-duplicate-string */
-import { Injectable, Logger, Optional } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import type { IOtOperation, ISnapshotBase } from '@teable/core';
 import {
   DriverClient,
@@ -29,6 +29,7 @@ import { V1EngineService } from '../../tracing/decorators/v1-engine';
 import type { IClsStore } from '../../types/cls';
 import { convertNameToValidCharacter } from '../../utils/name-conversion';
 import { SpaceDataDbMigrationGuardService } from '../space/space-data-db-migration-guard.service';
+import { ProvisionAttemptService } from '../table-provision/provision-attempt.service';
 import { TableSnapshotReadService } from './table-snapshot-read.service';
 
 type ITransactionLifecycleHost = {
@@ -55,6 +56,13 @@ const supportsTransactionLifecycle = (client: object): client is ITransactionLif
   'getDocIdsByQuery',
 ])
 export class TableService implements IReadonlyAdapterService {
+  // Property injection, not a constructor slot: EE subclasses inherit the
+  // parent's positional inject tokens by index, so a new constructor param
+  // would overwrite one of their own dependencies.
+  @Optional()
+  @Inject(ProvisionAttemptService)
+  private provisionAttemptService?: ProvisionAttemptService;
+
   private readonly logger = new Logger(TableService.name);
 
   constructor(
@@ -167,6 +175,17 @@ export class TableService implements IReadonlyAdapterService {
       provisionState: createTable ? ProvisionState.pending : ProvisionState.ready,
     };
 
+    // Ownership evidence for the reconciler: a pending row without one is never
+    // converged, so it is written in the same transaction as the pending state.
+    const provisionAttemptStartedTime = createTable
+      ? await this.provisionAttemptService?.begin(
+          'table',
+          tableId,
+          baseId,
+          this.prismaService.txClient()
+        )
+      : undefined;
+
     const tableMeta = await this.prismaService.txClient().tableMeta.create({
       data,
     });
@@ -208,6 +227,14 @@ export class TableService implements IReadonlyAdapterService {
         where: { id: tableMeta.id, actorStorageVersion: 0 },
         data: { provisionState: ProvisionState.error, lastModifiedBy: userId },
       });
+      if (provisionAttemptStartedTime) {
+        await this.provisionAttemptService?.clear(
+          'table',
+          tableMeta.id,
+          provisionAttemptStartedTime,
+          this.prismaService.txClient()
+        );
+      }
     };
     const publishActorStorage = async () => {
       physicalCommitted = true;
@@ -229,6 +256,14 @@ export class TableService implements IReadonlyAdapterService {
       tableMeta.actorStorageVersion = 1;
       tableMeta.version = committedTable.version;
       tableMeta.provisionState = ProvisionState.ready;
+      if (provisionAttemptStartedTime) {
+        await this.provisionAttemptService?.clear(
+          'table',
+          tableMeta.id,
+          provisionAttemptStartedTime,
+          this.prismaService.txClient()
+        );
+      }
       if (creationReturned) {
         try {
           this.publishActorStorageVersion(baseId, tableMeta.id, committedTable.version - 1);

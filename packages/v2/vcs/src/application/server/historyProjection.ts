@@ -153,18 +153,20 @@ export function containsForeignReferences(snapshot: IBaseVcsSnapshot): boolean {
 
 // Defaults, prompts, expressions and predicates can contain literal values. Scoped
 // checkouts only carry scalar options that describe how an authorized field is read.
-const scalarOptionKeys: Readonly<Record<string, readonly string[]>> = {
-  number: ['formatting'],
-  date: ['formatting'],
-  rating: ['icon', 'color', 'max'],
-  user: ['isMultiple'],
-};
+// A Map, not an object literal: `type` comes from a snapshot, and "constructor"
+// or "toString" would otherwise resolve to an Object.prototype function.
+const scalarOptionKeys: ReadonlyMap<string, readonly string[]> = new Map([
+  ['number', ['formatting']],
+  ['date', ['formatting']],
+  ['rating', ['icon', 'color', 'max']],
+  ['user', ['isMultiple']],
+]);
 
 function fieldMetadata(field: IFieldVcsSnapshot): IFieldVcsSnapshot {
   const { id, name, type, isPrimary, isComputed, isLookup, isConditionalLookup, notNull, unique } =
     field;
   const options = Object.fromEntries(
-    (isStoredVcsField(field) ? (scalarOptionKeys[type] ?? []) : []).flatMap((key) =>
+    (isStoredVcsField(field) ? (scalarOptionKeys.get(type) ?? []) : []).flatMap((key) =>
       field.options?.[key] === undefined ? [] : [[key, field.options[key]]]
     )
   );

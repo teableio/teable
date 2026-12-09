@@ -40,7 +40,11 @@ import type {
   ForeignTableRelatedField,
   ForeignTableValidationContext,
 } from '../ForeignTableRelatedField';
-import { inferLookupDisplayOptionsPatch } from '../lookupFormulaOptions';
+import {
+  capStoredLookupDisplayOptionsPatch,
+  checkLookupDisplayOptionsPatch,
+  inferLookupDisplayOptionsPatch,
+} from '../lookupFormulaOptions';
 import type { FieldUpdateContext, OnTeableFieldUpdated } from '../OnTeableFieldUpdated';
 import { FieldOptionsDtoVisitor } from '../visitors/FieldOptionsDtoVisitor';
 import { FieldValueTypeVisitor, type FieldValueType } from '../visitors/FieldValueTypeVisitor';
@@ -127,17 +131,18 @@ export class ConditionalLookupField
     isMultipleCellValue?: boolean;
     innerOptionsPatch?: Readonly<Record<string, unknown>>;
   }): Result<ConditionalLookupField, DomainError> {
-    return ok(
-      new ConditionalLookupField(
-        params.id,
-        params.name,
-        params.innerField,
-        params.conditionalLookupOptions,
-        params.dbFieldName,
-        params.dependencies,
-        params.isMultipleCellValue,
-        params.innerOptionsPatch
-      )
+    return checkLookupDisplayOptionsPatch(params.innerOptionsPatch).map(
+      () =>
+        new ConditionalLookupField(
+          params.id,
+          params.name,
+          params.innerField,
+          params.conditionalLookupOptions,
+          params.dbFieldName,
+          params.dependencies,
+          params.isMultipleCellValue,
+          params.innerOptionsPatch
+        )
     );
   }
 
@@ -154,17 +159,18 @@ export class ConditionalLookupField
     isMultipleCellValue?: boolean;
     innerOptionsPatch?: Readonly<Record<string, unknown>>;
   }): Result<ConditionalLookupField, DomainError> {
-    return ok(
-      new ConditionalLookupField(
-        params.id,
-        params.name,
-        undefined, // Inner field will be resolved during validation
-        params.conditionalLookupOptions,
-        params.dbFieldName,
-        params.dependencies,
-        params.isMultipleCellValue,
-        params.innerOptionsPatch
-      )
+    return checkLookupDisplayOptionsPatch(params.innerOptionsPatch).map(
+      () =>
+        new ConditionalLookupField(
+          params.id,
+          params.name,
+          undefined, // Inner field will be resolved during validation
+          params.conditionalLookupOptions,
+          params.dbFieldName,
+          params.dependencies,
+          params.isMultipleCellValue,
+          params.innerOptionsPatch
+        )
     );
   }
 
@@ -181,7 +187,10 @@ export class ConditionalLookupField
     isMultipleCellValue?: boolean;
     innerOptionsPatch?: Readonly<Record<string, unknown>>;
   }): Result<ConditionalLookupField, DomainError> {
-    return ConditionalLookupField.create(params);
+    return ConditionalLookupField.create({
+      ...params,
+      innerOptionsPatch: capStoredLookupDisplayOptionsPatch(params.innerOptionsPatch),
+    });
   }
 
   /**

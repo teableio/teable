@@ -242,7 +242,9 @@ describe('Table actor enable API (real PostgreSQL)', () => {
 
   const claimAcceptedOperation = async (operationId: string, workerId: string) => {
     const prisma = app.get(PrismaService);
-    const operation = await prisma.schemaOperation.findUniqueOrThrow({ where: { id: operationId } });
+    const operation = await prisma.schemaOperation.findUniqueOrThrow({
+      where: { id: operationId },
+    });
     expect(operation.status).toBe('pending');
     expect(operation.nextRunAt.getTime()).toBeLessThanOrEqual(Date.now());
 
@@ -388,7 +390,9 @@ describe('Table actor enable API (real PostgreSQL)', () => {
 
     const previousWorkerLane = process.env.TEABLE_WORKER_LANE;
     process.env.TEABLE_WORKER_LANE = 'staging';
-    let stagingContainer: Awaited<ReturnType<typeof createStagingLaneContainer>>['stagingContainer'] | undefined;
+    let stagingContainer:
+      | Awaited<ReturnType<typeof createStagingLaneContainer>>['stagingContainer']
+      | undefined;
     try {
       ({ stagingContainer } = await createStagingLaneContainer({ useEnvLane: true }));
       const stagingRunner = stagingContainer.resolve<SchemaOperationRunnerService>(
@@ -415,8 +419,9 @@ describe('Table actor enable API (real PostgreSQL)', () => {
 
       const prodClaim = await claimAcceptedOperation(operationId, 'production-lane-worker');
       expect(
-        (await prodClaim.runner.runOperation(prodClaim.context, prodClaim.operation))._unsafeUnwrap()
-          .status
+        (
+          await prodClaim.runner.runOperation(prodClaim.context, prodClaim.operation)
+        )._unsafeUnwrap().status
       ).toBe('completed');
       expect((await axios.get(statusPath())).data).toMatchObject({
         actorStorageVersion: 1,
@@ -549,8 +554,9 @@ describe('Table actor enable API (real PostgreSQL)', () => {
 
       const prodClaim = await claimAcceptedOperation(enqueued.id, 'production-lane-worker');
       expect(
-        (await prodClaim.runner.runOperation(prodClaim.context, prodClaim.operation))._unsafeUnwrap()
-          .status
+        (
+          await prodClaim.runner.runOperation(prodClaim.context, prodClaim.operation)
+        )._unsafeUnwrap().status
       ).toBe('completed');
       expect((await axios.get(statusPath())).data).toMatchObject({
         actorStorageVersion: 1,

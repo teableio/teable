@@ -335,6 +335,24 @@ model SchemaOperation {
   @@map("schema_operation")
 }
 
+/// Durable ownership evidence for one in-flight v1 provisioning attempt.
+/// A stale row is the only proof the reconciler accepts that the writer which
+/// left a resource `pending` is gone; a `pending` resource without one has an
+/// unknown owner and is never converged automatically.
+model ProvisionAttempt {
+  resourceType String   @map("resource_type")
+  resourceId   String   @map("resource_id")
+  baseId       String?  @map("base_id")
+  attemptId    String   @map("attempt_id")
+  owner        String
+  startedTime  DateTime @default(now()) @map("started_time") @db.Timestamptz(6)
+  heartbeatTime DateTime @default(now()) @map("heartbeat_time") @db.Timestamptz(6)
+
+  @@id([resourceType, resourceId])
+  @@index([startedTime])
+  @@map("provision_attempt")
+}
+
 model Field {
   id                  String    @id
   name                String

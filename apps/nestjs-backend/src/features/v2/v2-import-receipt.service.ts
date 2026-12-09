@@ -66,7 +66,10 @@ export class V2ImportReceiptProjection implements IDurableProjectionHandler<Proj
         FOR SHARE OF b FOR UPDATE OF t, o`;
       // A completed operation remains proof of publication after rename, trash or purge.
       // Older receipts lack a name snapshot and can still use surviving metadata.
-      const table = pending ?? (await tx.$queryRaw<PublicationTable[]>`
+      const table =
+        pending ??
+        (
+          await tx.$queryRaw<PublicationTable[]>`
         SELECT b.space_id, COALESCE(o.payload->>'tableName', t.name) AS name
         FROM schema_operation o JOIN base b ON b.id = o.base_id
         LEFT JOIN table_meta t ON t.id = o.table_id AND t.base_id = b.id
@@ -74,11 +77,16 @@ export class V2ImportReceiptProjection implements IDurableProjectionHandler<Proj
           AND o.type = 'table.import' AND o.status = 'ready'
           AND o.idempotency_key = ${`table.import:${receiptId}`} AND o.payload->>'receiptId' = ${receiptId}
           AND COALESCE(o.payload->>'tableName', t.name) IS NOT NULL
-        FOR SHARE OF b`)[0];
+        FOR SHARE OF b`
+        )[0];
       if (!table) return 'unrelated';
-      const [binding] = await tx.$queryRaw<{
-        data_db_connection_id: string | null; mode: string; state: string;
-      }[]>`
+      const [binding] = await tx.$queryRaw<
+        {
+          data_db_connection_id: string | null;
+          mode: string;
+          state: string;
+        }[]
+      >`
         SELECT data_db_connection_id, mode, state FROM space_data_db_binding
         WHERE space_id = ${table.space_id} FOR SHARE`;
       if (binding?.mode === 'byodb') {
@@ -110,10 +118,14 @@ export class V2ImportReceiptProjection implements IDurableProjectionHandler<Proj
         verified.data.receiptId !== receiptId ||
         verified.data.baseId !== baseId ||
         verified.data.tableId !== tableId
-      ) return 'unrelated';
+      )
+        return 'unrelated';
       if (this.container.isRegistered(importPublicationAudit, true)) {
         await this.container.resolve<ImportPublicationAudit>(importPublicationAudit)(tx, context, {
-          baseId, tableId, name: table.name, spaceId: table.space_id,
+          baseId,
+          tableId,
+          name: table.name,
+          spaceId: table.space_id,
         });
       }
       if (!pending) return 'published';
@@ -143,7 +155,8 @@ export class V2ImportReceiptProjection implements IDurableProjectionHandler<Proj
         retryability: 'deferred',
       });
     }
-    if (publication === 'unrelated') return ok({ kind: 'noop', reasonCode: 'import-receipt-unmatched' });
+    if (publication === 'unrelated')
+      return ok({ kind: 'noop', reasonCode: 'import-receipt-unmatched' });
     // Redelivery after a committed publication must finish invalidating the directory.
     await this.cache.del(generateBaseNodeListCacheKey(baseId), { throwOnError: true });
     return ok({ kind: 'applied', effectReceipt: { kind: 'convergent', identity: receiptId } });

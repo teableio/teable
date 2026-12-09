@@ -236,5 +236,4 @@ describe('v1 link typecast over record HTTP', () => {
       [multipleLink.id]: [{ id: recipe.id }],
     });
   });
-
 });

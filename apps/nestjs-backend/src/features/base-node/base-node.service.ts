@@ -332,8 +332,16 @@ export class BaseNodeService {
       (
         await this.getNodeResource(baseNodeEntry.baseId, resourceType, [baseNodeEntry.resourceId])
       )[0];
-    const { id, type, createdBy, createdTime, lastModifiedBy, lastModifiedTime, ...resourceMeta } =
-      rawResource;
+    const {
+      id,
+      type,
+      provisioning: _provisioning,
+      createdBy,
+      createdTime,
+      lastModifiedBy,
+      lastModifiedTime,
+      ...resourceMeta
+    } = rawResource;
     const map = userMap ?? (await this.getUserMap([createdBy, lastModifiedBy]));
     const resolveUser = (userId?: string | null) => (userId ? (map.get(userId) ?? null) : null);
     const formatDate = (value: unknown) =>
@@ -450,7 +458,7 @@ export class BaseNodeService {
 
     const nodeKeys = new Set(nodes.map((n) => `${n.resourceType}_${n.resourceId}`));
 
-    const toCreate = resources.filter((r) => !nodeKeys.has(`${r.type}_${r.id}`));
+    const toCreate = resources.filter((r) => !r.provisioning && !nodeKeys.has(`${r.type}_${r.id}`));
     const toDelete = nodes.filter((n) => !resourceKeys.has(`${n.resourceType}_${n.resourceId}`));
     const validParentIds = new Set(nodes.filter((n) => !toDelete.includes(n)).map((n) => n.id));
     const orphans = nodes.filter(

@@ -1,9 +1,11 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import type { IDatetimeFormatting } from './datetime';
 import {
+  capStoredDateFormatting,
   datetimeFormattingSchema,
   DateFormattingPreset,
   formatDateToString,
+  MAX_DATE_FORMATTING_LENGTH,
   TimeFormatting,
 } from './datetime';
 
@@ -61,5 +63,36 @@ describe('formatDateToString', () => {
         timeZone: 'xxx/xxx',
       }).success
     ).toBeFalsy();
+  });
+
+  it('limits the date pattern length', () => {
+    const isValid = (date: string) =>
+      datetimeFormattingSchema.safeParse({ date, time: TimeFormatting.None, timeZone }).success;
+    expect(isValid('Y'.repeat(MAX_DATE_FORMATTING_LENGTH))).toBe(true);
+    expect(isValid('Y'.repeat(MAX_DATE_FORMATTING_LENGTH + 1))).toBe(false);
+  });
+
+  it('reads a stored pattern over the length limit as ISO', () => {
+    const long = { date: 'Y'.repeat(MAX_DATE_FORMATTING_LENGTH + 1), time: TimeFormatting.None };
+    expect(capStoredDateFormatting(long)).toEqual({
+      date: DateFormattingPreset.ISO,
+      time: TimeFormatting.None,
+    });
+    const short = { date: 'YYYY', time: TimeFormatting.None };
+    expect(capStoredDateFormatting(short)).toBe(short);
+    expect(capStoredDateFormatting({ type: 'decimal', precision: 2 })).toEqual({
+      type: 'decimal',
+      precision: 2,
+    });
+    expect(capStoredDateFormatting(undefined)).toBeUndefined();
+  });
+
+  it('formats a stored pattern over the length limit as ISO', () => {
+    const formatting: IDatetimeFormatting = {
+      date: '['.repeat(MAX_DATE_FORMATTING_LENGTH + 1),
+      time: TimeFormatting.Hour24,
+      timeZone,
+    };
+    expect(formatDateToString(sampleDateStr, formatting)).toBe('2023-07-12 14:30');
   });
 });

@@ -376,11 +376,13 @@ describe('RecordConditionSpec evaluation', () => {
       });
       expect(invertedRange.isSatisfiedBy(recordWithoutDate)).toBe(true);
       expect(invertedRange.isSatisfiedBy(recordAt('2027-06-01T00:00:00.000Z'))).toBe(true);
-      expect(spec('isNot', {
-        mode: 'dateRange',
-        exactDate: '2026-12-01T00:00:00.000Z',
-        exactDateEnd: '2026-12-31T00:00:00.000Z',
-      }).isSatisfiedBy(recordWithoutDate)).toBe(true);
+      expect(
+        spec('isNot', {
+          mode: 'dateRange',
+          exactDate: '2026-12-01T00:00:00.000Z',
+          exactDateEnd: '2026-12-31T00:00:00.000Z',
+        }).isSatisfiedBy(recordWithoutDate)
+      ).toBe(true);
 
       const arrayRecord = (values: unknown[]) =>
         TableRecord.create({
@@ -398,14 +400,10 @@ describe('RecordConditionSpec evaluation', () => {
         )
       ).toBe(true);
       expect(
-        spec('isNot', { mode: 'today' }).isSatisfiedBy(
-          arrayRecord(['2026-12-09T00:00:00.000Z'])
-        )
+        spec('isNot', { mode: 'today' }).isSatisfiedBy(arrayRecord(['2026-12-09T00:00:00.000Z']))
       ).toBe(true);
       expect(
-        spec('isNot', { mode: 'today' }).isSatisfiedBy(
-          arrayRecord(['2026-12-07T00:00:00.000Z'])
-        )
+        spec('isNot', { mode: 'today' }).isSatisfiedBy(arrayRecord(['2026-12-07T00:00:00.000Z']))
       ).toBe(false);
       expect(spec('isNot', { mode: 'today' }).isSatisfiedBy(arrayRecord([]))).toBe(true);
       expect(spec('isNot', { mode: 'today' }).isSatisfiedBy(arrayRecord([null]))).toBe(true);
@@ -478,9 +476,9 @@ describe('RecordConditionSpec evaluation', () => {
           fieldValues: [{ fieldId: conditionalDateField.id(), value: cell(values) }],
         })._unsafeUnwrap();
       // SQL routes this operator to IS EMPTY for conditional lookups.
-      expect(
-        conditionalSpec.isSatisfiedBy(conditionalRecord(['2026-12-09T00:00:00.000Z']))
-      ).toBe(false);
+      expect(conditionalSpec.isSatisfiedBy(conditionalRecord(['2026-12-09T00:00:00.000Z']))).toBe(
+        false
+      );
       expect(conditionalSpec.isSatisfiedBy(conditionalRecord([]))).toBe(true);
 
       const monthField = DateField.create({

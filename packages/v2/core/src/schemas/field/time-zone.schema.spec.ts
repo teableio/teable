@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
-import { TimeFormatting } from '../../domain/table/fields/types/DateTimeFormatting';
+import {
+  MAX_DATE_FORMATTING_LENGTH,
+  TimeFormatting,
+} from '../../domain/table/fields/types/DateTimeFormatting';
 import { dateFormattingSchema } from './common.schema';
 import {
   conditionalRollupOptionsSchema,
@@ -48,5 +51,14 @@ describe('field timezone schemas', () => {
         timeZone: 'Invalid/Zone',
       })
     ).toThrow();
+  });
+});
+
+describe('dateFormattingSchema', () => {
+  it('holds input to the date pattern limit, so paste falls back to the default', () => {
+    const parse = (date: string) =>
+      dateFormattingSchema.safeParse({ date, time: TimeFormatting.None, timeZone: 'UTC' }).success;
+    expect(parse('Y'.repeat(MAX_DATE_FORMATTING_LENGTH))).toBe(true);
+    expect(parse('Y'.repeat(MAX_DATE_FORMATTING_LENGTH + 1))).toBe(false);
   });
 });

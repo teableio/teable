@@ -6,11 +6,13 @@ import { TableImportCompleted } from '../../domain/table/events/TableImportCompl
 import type { EventType } from '../../ports/EventHandler';
 import type { IProjectionMessageCodec } from '../../ports/ProjectionMessage';
 
-export const importReceiptSchema = z.object({
-  baseId: z.string(),
-  tableId: z.string(),
-  receiptId: z.string().uuid(),
-}).strict();
+export const importReceiptSchema = z
+  .object({
+    baseId: z.string(),
+    tableId: z.string(),
+    receiptId: z.string().uuid(),
+  })
+  .strict();
 
 export const tableImportCompletedCodec: IProjectionMessageCodec<
   TableImportCompleted,
@@ -19,14 +21,17 @@ export const tableImportCompletedCodec: IProjectionMessageCodec<
   eventType: TableImportCompleted as EventType<TableImportCompleted>,
   messageName: 'table.import.completed.v1',
   schemaVersion: 1,
-  encode: (event) => ok({
-    baseId: event.baseId.toString(),
-    tableId: event.tableId.toString(),
-    receiptId: event.receiptId,
-  }),
+  encode: (event) =>
+    ok({
+      baseId: event.baseId.toString(),
+      tableId: event.tableId.toString(),
+      receiptId: event.receiptId,
+    }),
   decode: (payload) => {
     const result = importReceiptSchema.safeParse(payload);
-    return result.success ? ok(result.data) : err(domainError.validation({ message: 'Invalid import receipt' }));
+    return result.success
+      ? ok(result.data)
+      : err(domainError.validation({ message: 'Invalid import receipt' }));
   },
   route: (event) => ({
     transactionScope: 'data',

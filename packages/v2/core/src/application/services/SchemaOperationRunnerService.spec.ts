@@ -356,7 +356,9 @@ describe('SchemaOperationRunnerService', () => {
   });
 
   it('normalizes whitespace workerLane and fails closed before running a mismatched-lane operation', async () => {
-    const repository = new FakeSchemaOperationRepository(operation()) as FakeSchemaOperationRepository & {
+    const repository = new FakeSchemaOperationRepository(
+      operation()
+    ) as FakeSchemaOperationRepository & {
       workerLane?: string;
     };
     repository.workerLane = 'production';

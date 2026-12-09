@@ -837,6 +837,51 @@ describe('DefaultTableMapper', () => {
     });
   });
 
+  it('reads a stored over-long lookup date pattern as ISO, also in the display patch', () => {
+    const table = buildTable();
+    const mapper = new DefaultTableMapper();
+    const dto = mapper.toDTO(table)._unsafeUnwrap();
+    const longDate = 'Y'.repeat(101);
+    const conditionalLookupId = `fld${'z'.repeat(16)}`;
+    const withConditionalLookup = {
+      ...dto,
+      fields: [
+        ...dto.fields,
+        {
+          id: conditionalLookupId,
+          name: 'Conditional Date Lookup',
+          type: 'conditionalLookup' as const,
+          options: {
+            foreignTableId: `tbl${'b'.repeat(16)}`,
+            lookupFieldId: `fld${'c'.repeat(16)}`,
+            condition: {
+              filter: {
+                conjunction: 'and' as const,
+                filterSet: [{ fieldId: `fld${'d'.repeat(16)}`, operator: 'is', value: 'open' }],
+              },
+            },
+          },
+          innerType: 'date',
+          innerOptions: { formatting: { date: longDate, time: 'None', timeZone: 'UTC' } },
+          isLookup: true,
+          isConditionalLookup: true,
+          isComputed: true,
+          isMultipleCellValue: true,
+        },
+      ],
+    };
+
+    const mapped = mapper.toDomain(withConditionalLookup)._unsafeUnwrap();
+    const roundTripped = mapper
+      .toDTO(mapped)
+      ._unsafeUnwrap()
+      .fields.find((field) => field.id === conditionalLookupId);
+
+    expect(roundTripped).toBeDefined();
+    expect(JSON.stringify(roundTripped)).not.toContain(longDate);
+    expect(JSON.stringify(roundTripped)).toContain('"date":"YYYY-MM-DD"');
+  });
+
   it('falls back to pending conditional lookup when inner field value type cannot be resolved', () => {
     const table = buildTable();
     const mapper = new DefaultTableMapper();

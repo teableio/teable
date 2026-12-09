@@ -1,8 +1,10 @@
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import { createHmac, hkdfSync, timingSafeEqual } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import type { JwtSignOptions, JwtVerifyOptions } from '@nestjs/jwt';
 import { JwtService, NotBeforeError, TokenExpiredError } from '@nestjs/jwt';
 import { AuthConfig, IAuthConfig } from '../../../configs/auth.config';
+
+const HMAC_KEY_BYTES = 32;
 
 /**
  * The single JWT facade for everything signed with the instance JWT secret,
@@ -19,6 +21,10 @@ import { AuthConfig, IAuthConfig } from '../../../configs/auth.config';
  * Tokens expire after BACKEND_JWT_EXPIRES_IN by default; sign sites either
  * pass their own expiresIn or put an absolute `exp` claim in the payload
  * (jsonwebtoken rejects expiresIn when the payload already carries exp).
+ *
+ * The same secrets also key hmac()/matchesHmac(), for values that must be
+ * bound to the instance without being reversible (e.g. the share-password
+ * hash in share cookies).
  */
 @Injectable()
 export class TeableJwtService {
@@ -26,6 +32,8 @@ export class TeableJwtService {
   /** index 0 signs; every entry verifies */
   private readonly secrets: readonly string[];
   private readonly defaultExpiresIn: string;
+  /** HMAC keys per purpose, one per listed secret, in the same order */
+  private readonly hmacKeys = new Map<string, readonly Buffer[]>();
 
   constructor(@AuthConfig() authConfig: IAuthConfig) {
     const { secret, oldSecret, expiresIn } = authConfig.jwt;
@@ -80,6 +88,38 @@ export class TeableJwtService {
       }
     }
     throw lastError;
+  }
+
+  /**
+   * Keys derived per purpose, so an hmac() digest never equals a JWT signature
+   * or a digest made for another purpose with the same secret.
+   */
+  private hmacKeysFor(purpose: string): readonly Buffer[] {
+    let keys = this.hmacKeys.get(purpose);
+    if (!keys) {
+      keys = this.secrets.map((secret) =>
+        Buffer.from(hkdfSync('sha256', secret, '', `teable:hmac:${purpose}`, HMAC_KEY_BYTES))
+      );
+      this.hmacKeys.set(purpose, keys);
+    }
+    return keys;
+  }
+
+  /** Hex HMAC-SHA256 of input under the signing secret's key for `purpose`. */
+  hmac(purpose: string, input: string): string {
+    return createHmac('sha256', this.hmacKeysFor(purpose)[0]).update(input).digest('hex');
+  }
+
+  /**
+   * Whether digest is hmac(purpose, input) under ANY listed secret, so a
+   * planned rotation keeps stored digests valid. Compared in constant time.
+   */
+  matchesHmac(purpose: string, input: string, digest: string): boolean {
+    const given = Buffer.from(digest);
+    return this.hmacKeysFor(purpose).some((key) => {
+      const expected = Buffer.from(createHmac('sha256', key).update(input).digest('hex'));
+      return expected.length === given.length && timingSafeEqual(expected, given);
+    });
   }
 
   /**

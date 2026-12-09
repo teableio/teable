@@ -5,7 +5,12 @@ import type {
   ISetFieldPropertyOpContext,
   FieldCore,
 } from '@teable/core';
-import { assertNever, FieldType, applyFieldPropertyOps } from '@teable/core';
+import {
+  assertNever,
+  capStoredDateFormatting,
+  FieldType,
+  applyFieldPropertyOps,
+} from '@teable/core';
 import type { Field } from '@teable/db-main-prisma';
 import { instanceToPlain, plainToInstance } from 'class-transformer';
 import { AttachmentFieldDto } from './field-dto/attachment-field.dto';
@@ -43,6 +48,12 @@ export function rawField2FieldObj(fieldRaw: Field): IFieldVo {
 
   if (fieldRaw.isLookup && options == null) {
     options = {};
+  }
+
+  // Date patterns over the length limit predate it: read them as ISO, as v2 does,
+  // so the field can still be converted and saved.
+  if (options && typeof options === 'object' && 'formatting' in options) {
+    options.formatting = capStoredDateFormatting(options.formatting);
   }
 
   return {

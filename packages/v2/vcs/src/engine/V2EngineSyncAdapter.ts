@@ -388,14 +388,16 @@ function buildConditionalLookupCoreInput(
   } as ITableFieldInput;
 }
 
-const CORE_FIELD_INPUT_BUILDERS: Record<string, CoreFieldInputBuilder> = {
-  formula: buildFormulaCoreInput,
-  link: buildLinkCoreInput,
-  rollup: buildRollupCoreInput,
-  conditionalRollup: buildRollupCoreInput,
-  lookup: buildLookupCoreInput,
-  conditionalLookup: buildConditionalLookupCoreInput,
-};
+// A Map, so a snapshot field type such as `constructor` or `__proto__` finds no
+// builder instead of a method inherited from Object.prototype
+const CORE_FIELD_INPUT_BUILDERS = new Map<string, CoreFieldInputBuilder>([
+  ['formula', buildFormulaCoreInput],
+  ['link', buildLinkCoreInput],
+  ['rollup', buildRollupCoreInput],
+  ['conditionalRollup', buildRollupCoreInput],
+  ['lookup', buildLookupCoreInput],
+  ['conditionalLookup', buildConditionalLookupCoreInput],
+]);
 
 function toCoreFieldInput(
   field: IFieldVcsSnapshot,
@@ -413,7 +415,7 @@ function toCoreFieldInput(
     ...(field.aiConfig !== undefined ? { aiConfig: field.aiConfig } : {}),
   };
 
-  const builder = CORE_FIELD_INPUT_BUILDERS[field.type];
+  const builder = CORE_FIELD_INPUT_BUILDERS.get(field.type);
   if (builder) {
     const rawOpts = isPlainObject(field.options) ? field.options : {};
     return builder(common, rawOpts, hostBaseId);

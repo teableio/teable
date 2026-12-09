@@ -24,7 +24,7 @@ import {
   getSpaceCached,
   getTableMetaWithBaseCached,
 } from '../../utils/meta-ancestry-cache';
-import { hashSharePassword } from '../../utils/share-password-hash';
+import { sharePasswordHashMatches } from '../../utils/share-password-hash';
 import { CollaboratorModel } from '../model/collaborator';
 import { TemplateModel } from '../model/template';
 import { TeableJwtService } from './jwt/teable-jwt.service';
@@ -771,7 +771,7 @@ export class PermissionService {
       if (!baseShare?.password) {
         return false;
       }
-      return payload.pwHash === hashSharePassword(shareId, baseShare.password);
+      return sharePasswordHashMatches(this.jwtService, shareId, baseShare.password, payload.pwHash);
     } catch {
       return false;
     }
@@ -1139,7 +1139,8 @@ export class PermissionService {
    * Note: Password authentication is handled separately via JWT cookie:
    * - When a share has a password, the user authenticates via POST /share/:shareId/base/auth
    * - A JWT cookie containing { shareId, pwHash } is set for 7 days (a hash bound to the
-   *   share, never the password itself — a JWT payload is readable by the browser)
+   *   share and keyed by the JWT secret, never the password itself — a JWT payload is
+   *   readable by the browser)
    * - On subsequent requests, ensureBaseShareAuth validates the cookie by comparing the
    *   hash in the JWT with the current DB password (see validateBaseSharePasswordToken).
    * - If the admin changes the password, the old JWT cookie's hash won't match,
@@ -1190,7 +1191,12 @@ export class PermissionService {
       if (!info?.shareMeta?.password) {
         return false;
       }
-      return payload.pwHash === hashSharePassword(shareId, info.shareMeta.password);
+      return sharePasswordHashMatches(
+        this.jwtService,
+        shareId,
+        info.shareMeta.password,
+        payload.pwHash
+      );
     } catch {
       return false;
     }

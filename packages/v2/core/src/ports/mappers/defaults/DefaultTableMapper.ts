@@ -202,7 +202,7 @@ const parseFormulaFormatting = (
   if (raw == null) return ok(undefined);
   const numberResult = NumberFormatting.create(raw);
   if (numberResult.isOk()) return ok(numberResult.value);
-  const dateResult = DateTimeFormatting.create(raw);
+  const dateResult = DateTimeFormatting.rehydrate(raw);
   if (dateResult.isOk()) return ok(dateResult.value);
   // Provide detailed error message including raw value and individual parse errors
   const rawStr = JSON.stringify(raw);
@@ -1216,9 +1216,7 @@ export class DefaultTableMapper implements ITableMapper {
           name: dto.name,
           type: unwrapped.innerType as ITableFieldPersistenceDTO['type'],
           options: unwrapped.innerOptions as never,
-          ...(typeof dto.cellValueType === 'string'
-            ? { cellValueType: dto.cellValueType }
-            : {}),
+          ...(typeof dto.cellValueType === 'string' ? { cellValueType: dto.cellValueType } : {}),
           ...(typeof dto.isMultipleCellValue === 'boolean'
             ? { isMultipleCellValue: dto.isMultipleCellValue }
             : {}),
@@ -1419,34 +1417,37 @@ export class DefaultTableMapper implements ITableMapper {
             )
             .with({ type: 'date' }, (dto) => {
               const options = dto.options ?? {};
-              return optional(options.formatting, DateTimeFormatting.create).andThen((formatting) =>
-                optional(options.defaultValue, DateDefaultValue.create).andThen((defaultValue) =>
-                  DateField.create({ id, name, formatting, defaultValue })
-                )
+              return optional(options.formatting, DateTimeFormatting.rehydrate).andThen(
+                (formatting) =>
+                  optional(options.defaultValue, DateDefaultValue.create).andThen((defaultValue) =>
+                    DateField.create({ id, name, formatting, defaultValue })
+                  )
               );
             })
             .with({ type: 'createdTime' }, (dto) => {
               const options = dto.options ?? {};
-              return optional(options.formatting, DateTimeFormatting.create).andThen((formatting) =>
-                GeneratedColumnMeta.rehydrate(dto.meta ?? {}).andThen((meta) =>
-                  CreatedTimeField.create({ id, name, formatting, meta })
-                )
+              return optional(options.formatting, DateTimeFormatting.rehydrate).andThen(
+                (formatting) =>
+                  GeneratedColumnMeta.rehydrate(dto.meta ?? {}).andThen((meta) =>
+                    CreatedTimeField.create({ id, name, formatting, meta })
+                  )
               );
             })
             .with({ type: 'lastModifiedTime' }, (dto) => {
               const options = dto.options ?? {};
-              return optional(options.formatting, DateTimeFormatting.create).andThen((formatting) =>
-                parseTrackedFieldIds(options.trackedFieldIds).andThen((trackedFieldIds) =>
-                  GeneratedColumnMeta.rehydrate(dto.meta ?? {}).andThen((meta) =>
-                    LastModifiedTimeField.create({
-                      id,
-                      name,
-                      formatting,
-                      trackedFieldIds,
-                      meta,
-                    })
+              return optional(options.formatting, DateTimeFormatting.rehydrate).andThen(
+                (formatting) =>
+                  parseTrackedFieldIds(options.trackedFieldIds).andThen((trackedFieldIds) =>
+                    GeneratedColumnMeta.rehydrate(dto.meta ?? {}).andThen((meta) =>
+                      LastModifiedTimeField.create({
+                        id,
+                        name,
+                        formatting,
+                        trackedFieldIds,
+                        meta,
+                      })
+                    )
                   )
-                )
               );
             })
             .with({ type: 'user' }, (dto) => {

@@ -91,7 +91,9 @@ export const applyFieldMasksToRecords = (
   }
 
   const maskDepsByFieldId = new Map(
-    fieldMasks.map((mask) => [mask.fieldId, collectConditionSpecFieldIds(mask.visibleWhen)] as const)
+    fieldMasks.map(
+      (mask) => [mask.fieldId, collectConditionSpecFieldIds(mask.visibleWhen)] as const
+    )
   );
 
   return records.map((record) => {

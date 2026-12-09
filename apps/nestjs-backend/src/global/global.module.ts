@@ -31,6 +31,7 @@ import { SearchAdmissionService } from '../features/search-admission/search-admi
 import { DataDbHealthService } from '../features/space/data-db-health.service';
 import { DataDbMigrationService } from '../features/space/data-db-migration.service';
 import { SpaceDataDbMigrationGuardService } from '../features/space/space-data-db-migration-guard.service';
+import { ProvisionAttemptService } from '../features/table-provision/provision-attempt.service';
 import { InteractiveQueryCancellationInterceptor } from '../features/v2/interactive-query-cancellation.interceptor';
 import { RequestInfoMiddleware } from '../middleware/request-info.middleware';
 import { SessionCsrfMiddleware } from '../middleware/session-csrf.middleware';
@@ -119,6 +120,7 @@ const globalModules = {
     DataDbMigrationService,
     DataDbHealthService,
     SpaceDataDbMigrationGuardService,
+    ProvisionAttemptService,
     SearchAdmissionService,
     DatabaseRouter,
     RequestInfoMiddleware,
@@ -145,6 +147,7 @@ const globalModules = {
     DataDbMigrationService,
     DataDbHealthService,
     SpaceDataDbMigrationGuardService,
+    ProvisionAttemptService,
     SearchAdmissionService,
     DatabaseRouter,
     InteractiveQueryCancellationInterceptor,

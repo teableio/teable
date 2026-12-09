@@ -584,8 +584,9 @@ describe('PostgresSchemaOperationRepository (pg)', () => {
       })
     )._unsafeUnwrap();
 
-    const initial = (await opsRepo.list(context(), { tableIds: [tableId], limit: 1 }))._unsafeUnwrap()
-      .items[0];
+    const initial = (
+      await opsRepo.list(context(), { tableIds: [tableId], limit: 1 })
+    )._unsafeUnwrap().items[0];
     expect(initial).toMatchObject({
       target: {
         baseId,
@@ -617,7 +618,9 @@ describe('PostgresSchemaOperationRepository (pg)', () => {
     });
 
     // Terminal operation adopts the re-enqueuing lane.
-    (await opsRepo.markDead(context(), { selector: { idempotencyKey }, reason: 'done' }))._unsafeUnwrap();
+    (
+      await opsRepo.markDead(context(), { selector: { idempotencyKey }, reason: 'done' })
+    )._unsafeUnwrap();
     (
       await prodTableRepo.setProvisionState(context(), table, 'pending', {
         operationType: 'table.update',

@@ -423,9 +423,7 @@ describe('V2 formula and computed regressions (e2e)', () => {
             },
           } as IFieldRo,
         ],
-        records: [
-          { fields: { Title: 'Milestone', 'Approval Date': '2023-02-25T16:00:00.000Z' } },
-        ],
+        records: [{ fields: { Title: 'Milestone', 'Approval Date': '2023-02-25T16:00:00.000Z' } }],
       });
       let host: ITableFullVo | undefined;
 
@@ -789,8 +787,7 @@ describe('V2 formula and computed regressions (e2e)', () => {
         } as IFieldRo);
 
         const diffExpr =
-          `DATETIME_DIFF({${endDatetimeText.id}}, ` +
-          `{${startDatetimeText.id}}, "minute")`;
+          `DATETIME_DIFF({${endDatetimeText.id}}, ` + `{${startDatetimeText.id}}, "minute")`;
         const durationMinutes = await createField(table.id, {
           name: 'shift-duration-minutes-from-text',
           type: FieldType.Formula,
@@ -1058,9 +1055,7 @@ describe('V2 formula and computed regressions (e2e)', () => {
         expect(updatedValue).toContain('2024');
 
         const recordAfterUpdate = await getRecord(table.id, createdRecord.id);
-        const persistedValue = recordAfterUpdate.fields?.[datetimeFormulaField.id] as
-          | string
-          | null;
+        const persistedValue = recordAfterUpdate.fields?.[datetimeFormulaField.id] as string | null;
         expect(persistedValue).not.toBeNull();
         expect(typeof persistedValue).toBe('string');
         expect(persistedValue).toContain('2024');

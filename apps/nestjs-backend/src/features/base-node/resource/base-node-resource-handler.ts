@@ -24,6 +24,8 @@ export type IBaseNodeResourceInput = Omit<
 > & {
   id: string;
   type?: BaseNodeResourceType;
+  /** Not ready yet: it keeps a node it has, and the tree adds none for it. */
+  provisioning?: boolean;
   createdBy?: string | null;
   createdTime?: Date | string | null;
   lastModifiedBy?: string | null;

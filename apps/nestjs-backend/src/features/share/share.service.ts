@@ -42,12 +42,6 @@ import {
 } from './share-socket.service';
 import { SharedViewRecordQueryV2Service } from './shared-view-record-query-v2.service';
 
-export interface IJwtShareInfo {
-  shareId: string;
-  // sha256 over shareId + password (see hashSharePassword); never the password.
-  pwHash: string;
-}
-
 // The share GET is the only share endpoint that echoes shareMeta to the visitor.
 // The password must never be part of it (GHSA-w677-p6hx-85vw): the guard already
 // answers 401 while it is missing, so the client has no use for the value.

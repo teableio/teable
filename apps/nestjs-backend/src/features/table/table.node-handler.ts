@@ -23,15 +23,18 @@ export class TableNodeHandler implements IBaseNodeResourceHandler {
   ) {}
 
   async list(baseId: string, ids?: string[]) {
-    return await this.prismaService.tableMeta.findMany({
+    const tables = await this.prismaService.tableMeta.findMany({
       where: {
         baseId,
         id: { in: ids || undefined },
         deletedTime: null,
         // `deleting` is in-flight (or about to roll back to ready). Dropping
         // the sidebar node here is permanent: base_node has no soft delete,
-        // so a failed delete cannot restore the folder or order.
-        provisionState: { in: [ProvisionState.ready, ProvisionState.deleting] },
+        // so a failed delete cannot restore the folder or order. The same
+        // holds for `pending`, which an existing table is in mid schema change.
+        provisionState: {
+          in: [ProvisionState.ready, ProvisionState.deleting, ProvisionState.pending],
+        },
       },
       select: {
         id: true,
@@ -41,8 +44,14 @@ export class TableNodeHandler implements IBaseNodeResourceHandler {
         createdTime: true,
         lastModifiedBy: true,
         lastModifiedTime: true,
+        provisionState: true,
       },
     });
+
+    return tables.map(({ provisionState, ...table }) => ({
+      ...table,
+      ...(provisionState === ProvisionState.pending && { provisioning: true }),
+    }));
   }
 
   async create(baseId: string, ro: IBaseNodeResourceCreateRo) {

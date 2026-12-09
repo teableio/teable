@@ -1125,3 +1125,37 @@ describe('ConditionalLookupField.hasResolvableReferences', () => {
     expect(lookup.hasResolvableReferences(host, foreign)).toBe(false);
   });
 });
+
+describe('ConditionalLookupField display patch date pattern', () => {
+  it('rejects a new over-long date pattern and caps a stored one', () => {
+    const params = {
+      id: createFieldId('x'),
+      name: FieldName.create('Conditional Lookup')._unsafeUnwrap(),
+      innerField: SingleLineTextField.create({
+        id: createFieldId('w'),
+        name: FieldName.create('Title')._unsafeUnwrap(),
+      })._unsafeUnwrap(),
+      conditionalLookupOptions: ConditionalLookupOptions.create({
+        foreignTableId: createTableId('z').toString(),
+        lookupFieldId: createFieldId('y').toString(),
+        condition: {
+          filter: {
+            conjunction: 'and',
+            filterSet: [{ fieldId: createFieldId('s').toString(), operator: 'is', value: 'A' }],
+          },
+        },
+      })._unsafeUnwrap(),
+      innerOptionsPatch: {
+        formatting: { date: 'Y'.repeat(101), time: 'None', timeZone: 'UTC' },
+        showAs: null,
+      },
+    };
+
+    expect(ConditionalLookupField.create(params).isErr()).toBe(true);
+    expect(ConditionalLookupField.createPending(params).isErr()).toBe(true);
+    expect(ConditionalLookupField.rehydrate(params)._unsafeUnwrap().innerOptionsPatch()).toEqual({
+      formatting: { date: 'YYYY-MM-DD', time: 'None', timeZone: 'UTC' },
+      showAs: null,
+    });
+  });
+});
