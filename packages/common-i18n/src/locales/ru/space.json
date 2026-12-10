@@ -422,6 +422,7 @@
       "fieldDegraded": "{{tableName}} / {{fieldName}}: {{fromType}} → {{toType}}",
       "fieldSkipped": "{{tableName}} / {{fieldName}} ({{fromType}}) пропущено: {{reason}}",
       "viewSkipped": "{{tableName}} / представление «{{viewName}}» ({{fromType}}) пропущено",
+      "viewSkippedWithReason": "{{tableName}} / представление «{{viewName}}» ({{fromType}}) пропущено: {{reason}}",
       "valuesDropped_one": "{{tableName}} / {{fieldName}}: отброшено значений: {{count}} ({{reason}})",
       "valuesDropped_few": "{{tableName}} / {{fieldName}}: отброшено значений: {{count}} ({{reason}})",
       "valuesDropped_many": "{{tableName}} / {{fieldName}}: отброшено значений: {{count}} ({{reason}})",

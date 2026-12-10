@@ -159,6 +159,13 @@ const ISSUE_I18N_MAP: Record<IImportAirtableIssue['code'], string> = {
   viewConfigDegraded: 'space:airtableImport.issue.viewConfigDegraded',
 };
 
+// A view skipped for a reason (table view limit, creation error) says why;
+// one skipped for an unsupported Airtable view type has no reason to show.
+const issueI18nKey = (issue: IImportAirtableIssue) =>
+  issue.code === 'viewSkipped' && issue.reason
+    ? 'space:airtableImport.issue.viewSkippedWithReason'
+    : ISSUE_I18N_MAP[issue.code];
+
 // Airtable's canonical share URL embeds the base (app) id, letting us flag a
 // mismatched link before the import runs; the server validates authoritatively.
 const parseShareLinkBaseId = (shareLink: string) => /app[A-Za-z0-9]+/.exec(shareLink)?.[0];
@@ -372,7 +379,7 @@ export const AirtableImportDialog = (props: IAirtableImportDialogProps) => {
       if (issues.length === 0) return;
       addLog(t('space:airtableImport.issuesSummary', { count: issues.length }), 'warning');
       for (const issue of issues.slice(0, MAX_ISSUE_LOGS)) {
-        addLog(tAny(ISSUE_I18N_MAP[issue.code], { ...issue }), 'warning');
+        addLog(tAny(issueI18nKey(issue), { ...issue }), 'warning');
       }
       if (issues.length > MAX_ISSUE_LOGS) {
         addLog(

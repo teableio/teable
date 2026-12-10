@@ -161,6 +161,7 @@ import {
   type TableRecordReadModel,
 } from '@teable/v2-core';
 import type { DependencyContainer } from '@teable/v2-di';
+import { isEmpty, pickBy } from 'lodash';
 import { ClsService } from 'nestjs-cls';
 import { CacheService } from '../../../cache/cache.service';
 import type { ICacheStore } from '../../../cache/types';
@@ -3514,7 +3515,15 @@ export class RecordOpenApiV2Service {
           projection: existingFieldIds,
           fieldKeyType: FieldKeyType.Id,
         });
-    const createRecords = clipboardRecords.slice(existingRecords.length);
+    // Caller-given values (a grouped view's group) go under the pasted cells; like the pasted
+    // columns, only fields a created record can take.
+    const newRecordFields = pickBy(pasteRo.newRecordFields, (_, fieldId) => {
+      const field = available.get(fieldId);
+      return field && !field.computed().toBoolean() && !field.isProvisionPending();
+    });
+    const createRecords = clipboardRecords
+      .slice(existingRecords.length)
+      .map(({ fields }) => ({ fields: { ...newRecordFields, ...fields } }));
     const columnMeta: Record<string, Record<string, { order: number }>> = {};
     if (plannedFields.length) {
       for (const view of table.views()) {
@@ -3678,6 +3687,15 @@ export class RecordOpenApiV2Service {
     }
   ): Promise<AsyncIterable<IPasteSelectionStreamEvent>> {
     await this.assertTableRecordWritable(tableId);
+    // newRecordFields only applies when the paste may create records
+    const newRecordFields =
+      options?.allowRecordExpansion !== false && !isEmpty(pasteRo.newRecordFields)
+        ? pasteRo.newRecordFields
+        : undefined;
+    // The stream checks link targets of pasted columns only; newRecordFields gets the same check
+    if (newRecordFields) {
+      await this.validatePasteLinkTargets(tableId, [{ fields: newRecordFields }]);
+    }
     const fieldIds = this.resolveSelectedFieldIds(pasteRo.selection);
     const recordIds = this.resolveSelectedRecordIds(pasteRo.selection);
     const syntheticPasteRo: IPasteRo = {
@@ -3699,6 +3717,7 @@ export class RecordOpenApiV2Service {
         targetRecordIds: recordIds,
         excludedTargetRecordIds: this.resolveExcludedRecordIds(pasteRo.selection),
         targetFieldIds: fieldIds,
+        newRecordFields,
       },
       this.maxPasteCells
     );

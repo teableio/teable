@@ -413,6 +413,7 @@
       "fieldDegraded": "{{tableName}} / {{fieldName}}: {{fromType}} → {{toType}}",
       "fieldSkipped": "{{tableName}} / {{fieldName}} ({{fromType}}) skipped: {{reason}}",
       "viewSkipped": "{{tableName}} / view \"{{viewName}}\" ({{fromType}}) skipped",
+      "viewSkippedWithReason": "{{tableName}} / view \"{{viewName}}\" ({{fromType}}) skipped: {{reason}}",
       "valuesDropped_one": "{{tableName}} / {{fieldName}}: {{count}} value dropped ({{reason}})",
       "valuesDropped_other": "{{tableName}} / {{fieldName}}: {{count}} values dropped ({{reason}})",
       "viewConfigDegraded": "{{tableName}} / view \"{{viewName}}\": {{reason}}"

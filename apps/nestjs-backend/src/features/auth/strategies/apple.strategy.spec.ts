@@ -4,12 +4,14 @@ import { UnauthorizedException } from '@nestjs/common';
 import type { TestingModule } from '@nestjs/testing';
 import { Test } from '@nestjs/testing';
 import type { Request } from 'express';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mockDeep, mockReset } from 'vitest-mock-extended';
+import type { CacheService } from '../../../cache/cache.service';
 import { authConfig } from '../../../configs/auth.config';
 import { baseConfig } from '../../../configs/base.config';
+import type { IBaseConfig } from '../../../configs/base.config';
 import { UserService } from '../../user/user.service';
-import { OauthStoreService } from '../oauth/oauth.store';
+import { OAUTH_STATE_COOKIE_NAME, OauthStoreService } from '../oauth/oauth.store';
 import {
   AppleStrategy,
   appleCallbackUrl,
@@ -257,7 +259,7 @@ describe('AppleStrategy', () => {
       ) => done(null, state === 'state-from-store', { redirectUri: '/space' }),
     };
 
-    const drive = (req: Record<string, unknown>) =>
+    const drive = (req: Record<string, unknown>, stateStore: unknown = oauthStore) =>
       new Promise<{ kind: string; args: unknown[] }>((resolve, reject) => {
         const actions: IPassportActions = {
           redirect: (url) => resolve({ kind: 'redirect', args: [url] }),
@@ -265,7 +267,7 @@ describe('AppleStrategy', () => {
           fail: (info, status) => resolve({ kind: 'fail', args: [info, status] }),
           error: (err) => reject(err),
         };
-        const live = Object.assign(Object.create(strategy), actions, { _stateStore: oauthStore });
+        const live = Object.assign(Object.create(strategy), actions, { _stateStore: stateStore });
         live.authenticate(req, {});
       });
 
@@ -321,6 +323,79 @@ describe('AppleStrategy', () => {
       expect(kind).toBe('fail');
       expect(args[1]).toBe(403);
       expect(userService.findOrCreateUser).not.toHaveBeenCalled();
+    });
+
+    // Apple's form POST is cross-site, so the state cookie has to be SameSite=None to
+    // come back with it; a browser that did not start the flow has no cookie to send.
+    describe('with the OAuth state store', () => {
+      const states = new Map<string, unknown>();
+      const cache = {
+        set: async (key: string, value: unknown) => void states.set(key, value),
+        get: async (key: string) => states.get(key),
+        del: async (key: string) => void states.delete(key),
+      } as unknown as CacheService;
+      const realStore = new OauthStoreService(
+        cache,
+        { set: vi.fn() } as never,
+        {
+          publicOrigin: 'https://app.teable.test',
+        } as IBaseConfig
+      );
+      const browser = (cookie?: string) => ({
+        headers: cookie ? { cookie } : {},
+        res: { cookie: vi.fn(), clearCookie: vi.fn() },
+      });
+
+      const startFlow = async () => {
+        const starter = browser();
+        const { args } = await drive({ query: {}, body: {}, ...starter }, realStore);
+        const state = new URL(args[0] as string).searchParams.get('state')!;
+        expect(starter.res.cookie).toHaveBeenCalledWith(
+          OAUTH_STATE_COOKIE_NAME,
+          state,
+          expect.objectContaining({ sameSite: 'none', secure: true })
+        );
+        return state;
+      };
+      const callback = (state: string, cookie?: string) =>
+        drive(
+          {
+            method: 'POST',
+            query: {},
+            body: { code: 'code-from-apple', state },
+            ...browser(cookie),
+          },
+          realStore
+        );
+
+      beforeEach(() => {
+        states.clear();
+        const oauth2 = (strategy as unknown as { _oauth2: Record<string, unknown> })._oauth2;
+        oauth2.getOAuthAccessToken = (
+          _code: string,
+          _params: unknown,
+          done: (err: unknown, at?: string, rt?: string, idToken?: string) => void
+        ) => done(null, 'at', 'rt', idTokenWith());
+      });
+
+      it('does not sign in another browser that posts the captured callback', async () => {
+        const state = await startFlow();
+
+        const { kind, args } = await callback(state, 'auth_session=s%3Avictim');
+
+        expect(kind).toBe('fail');
+        expect(args[1]).toBe(403);
+        expect(userService.findOrCreateUser).not.toHaveBeenCalled();
+      });
+
+      it('signs in the browser that started the flow', async () => {
+        const state = await startFlow();
+
+        const { kind, args } = await callback(state, `${OAUTH_STATE_COOKIE_NAME}=${state}`);
+
+        expect(kind).toBe('success');
+        expect(args[0]).toMatchObject({ id: 'usrApple' });
+      });
     });
   });
 });

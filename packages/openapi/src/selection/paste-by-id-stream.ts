@@ -3,6 +3,7 @@ import { registerRoute, urlBuilder } from '../utils';
 import { streamSSE } from '../utils/sse';
 import { z } from '../zod';
 import { selectionIdsRoSchema } from './id';
+import { pasteByIdRoSchema } from './id-mutation';
 import type { IPasteVo } from './paste';
 import { pasteRoSchema } from './paste';
 import type {
@@ -18,6 +19,7 @@ export const PASTE_BY_ID_STREAM_URL = '/table/{tableId}/selection/paste-by-id-st
 export const pasteByIdStreamRoSchema = selectionIdsRoSchema.extend({
   content: pasteRoSchema.shape.content,
   header: pasteRoSchema.shape.header,
+  newRecordFields: pasteByIdRoSchema.shape.newRecordFields,
 });
 
 export type IPasteByIdStreamRo = z.infer<typeof pasteByIdStreamRoSchema>;

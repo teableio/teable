@@ -417,6 +417,7 @@
       "fieldDegraded": "{{tableName}} / {{fieldName}} : {{fromType}} → {{toType}}",
       "fieldSkipped": "{{tableName}} / {{fieldName}} ({{fromType}}) ignoré : {{reason}}",
       "viewSkipped": "{{tableName}} / vue « {{viewName}} » ({{fromType}}) ignorée",
+      "viewSkippedWithReason": "{{tableName}} / vue « {{viewName}} » ({{fromType}}) ignorée : {{reason}}",
       "valuesDropped_one": "{{tableName}} / {{fieldName}} : {{count}} valeurs ignorées ({{reason}})",
       "valuesDropped_many": "{{tableName}} / {{fieldName}} : {{count}} valeurs ignorées ({{reason}})",
       "valuesDropped_other": "{{tableName}} / {{fieldName}} : {{count}} valeurs ignorées ({{reason}})",

@@ -1,11 +1,17 @@
 /* eslint-disable @typescript-eslint/naming-convention */
+import { createServer as createHttpServer } from 'node:http';
+import { createServer, type AddressInfo, type Socket } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Readable } from 'node:stream';
+import { gzipSync } from 'node:zlib';
 import type { TestingModule } from '@nestjs/testing';
 import { Test } from '@nestjs/testing';
 import { ANONYMOUS_USER_ID, FieldType, ViewType } from '@teable/core';
 import { PrismaService } from '@teable/db-main-prisma';
-import { axios, UploadType } from '@teable/openapi';
+import { axios, UploadType, type INotifyVo, type SignatureVo } from '@teable/openapi';
 import { AxiosHeaders, type AxiosResponse } from 'axios';
+import fse from 'fs-extra';
 import { ClsService } from 'nestjs-cls';
 import { vi } from 'vitest';
 import { getError } from '../../../test/utils/get-error';
@@ -64,6 +70,265 @@ describe('AttachmentsService', () => {
       contentLength: 42,
       contentType: 'image/png',
       tempFilePath: null,
+    });
+  });
+
+  describe('upload to storage', () => {
+    // Frames requests by Content-Length alone, as a storage does, and keeps every byte it is sent.
+    const startStorage = async () => {
+      const requests: { requestLine: string; body: string }[] = [];
+      const sockets = new Set<Socket>();
+      let received = '';
+      const server = createServer((socket) => {
+        let buffer = Buffer.alloc(0);
+        sockets.add(socket);
+        socket.on('error', () => undefined);
+        socket.on('data', (chunk) => {
+          received += chunk.toString('latin1');
+          buffer = Buffer.concat([buffer, chunk]);
+          for (;;) {
+            const headEnd = buffer.indexOf('\r\n\r\n');
+            if (headEnd < 0) return;
+            const [requestLine, ...headerLines] = buffer
+              .subarray(0, headEnd)
+              .toString('latin1')
+              .split('\r\n');
+            const lengthLine = headerLines.find((line) => /^content-length:/i.test(line));
+            const bodyEnd = headEnd + 4 + Number(lengthLine?.split(':')[1] ?? 0);
+            if (buffer.length < bodyEnd) return;
+            requests.push({
+              requestLine,
+              body: buffer.subarray(headEnd + 4, bodyEnd).toString('latin1'),
+            });
+            buffer = buffer.subarray(bodyEnd);
+            socket.write('HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n');
+          }
+        });
+      });
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const { port } = server.address() as AddressInfo;
+      return {
+        requests,
+        received: () => received,
+        url: (name: string) => `http://127.0.0.1:${port}/private/table/${name}`,
+        close: () => {
+          sockets.forEach((socket) => socket.destroy());
+          server.close();
+        },
+      };
+    };
+
+    // The source of a url import. What it declares in a HEAD is not always what it sends.
+    const startOrigin = async () => {
+      const gzipped = gzipSync('a'.repeat(4000));
+      // Small on the wire, it decodes into many chunks: 2 MB of file.
+      const bigGzipped = gzipSync('a'.repeat(2 * 1024 * 1024));
+      const server = createHttpServer((req, res) => {
+        const isHead = req.method === 'HEAD';
+        if (req.url === '/big-gzip.txt') {
+          res.writeHead(200, {
+            'Content-Type': 'text/plain',
+            'Content-Encoding': 'gzip',
+            'Content-Length': bigGzipped.length,
+          });
+          res.end(isHead ? undefined : bigGzipped);
+        } else if (req.url === '/head-small.txt') {
+          res.writeHead(200, { 'Content-Type': 'text/plain', 'Content-Length': isHead ? 10 : 20 });
+          res.end(isHead ? undefined : '0123456789abcdefghij');
+        } else if (req.url === '/gzip.txt') {
+          res.writeHead(200, {
+            'Content-Type': 'text/plain',
+            'Content-Encoding': 'gzip',
+            'Content-Length': gzipped.length,
+          });
+          res.end(isHead ? undefined : gzipped);
+        } else {
+          res.writeHead(200, { 'Content-Type': 'text/plain' });
+          res.end(isHead ? undefined : 'a'.repeat(4000));
+        }
+      });
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const { port } = server.address() as AddressInfo;
+      return {
+        url: (path: string) => `http://127.0.0.1:${port}${path}`,
+        close: () => {
+          server.closeAllConnections();
+          server.close();
+        },
+      };
+    };
+
+    let storage: Awaited<ReturnType<typeof startStorage>>;
+    let origin: Awaited<ReturnType<typeof startOrigin>>;
+
+    const upload = (name: string, chunks: string[], contentLength: number) => {
+      vi.spyOn(service, 'signature').mockResolvedValueOnce({
+        token: name,
+        url: storage.url(name),
+      } as SignatureVo);
+      return service.uploadFromStream(Readable.from(chunks.map((chunk) => Buffer.from(chunk))), {
+        filename: `${name}.txt`,
+        contentType: 'text/plain',
+        contentLength,
+      });
+    };
+
+    beforeEach(async () => {
+      // The origin of these tests is on the loopback address.
+      vi.stubEnv('TEABLE_SSRF_PROTECTION_DISABLED', 'true');
+      storage = await startStorage();
+      origin = await startOrigin();
+      vi.spyOn(service, 'notify').mockImplementation(
+        async (token) => ({ token, size: 0, mimetype: 'text/plain' }) as INotifyVo
+      );
+    });
+
+    afterEach(() => {
+      storage.close();
+      origin.close();
+      vi.unstubAllEnvs();
+    });
+
+    it('uploads a body of the declared length', async () => {
+      const item = await upload('exact', ['0123', '456789'], 10);
+
+      expect(item).toMatchObject({ token: 'exact', name: 'exact.txt' });
+      expect(storage.requests).toEqual([
+        { requestLine: expect.stringMatching(/^PUT \/private\/table\/exact /), body: '0123456789' },
+      ]);
+    });
+
+    it('keeps a body that runs over off the connection the next upload is sent on', async () => {
+      const error = await getError(() => upload('over', ['0123456789', 'abcdefghij'], 10));
+      const next = await upload('next', ['a normal file'], 13);
+
+      expect(error).toBeInstanceOf(UploadSizeMismatchException);
+      expect(next).toMatchObject({ token: 'next' });
+      // Neither a shorter object nor the bytes past it reached the storage.
+      expect(storage.requests).toEqual([
+        {
+          requestLine: expect.stringMatching(/^PUT \/private\/table\/next /),
+          body: 'a normal file',
+        },
+      ]);
+      expect(storage.received()).not.toContain('abcdefghij');
+    });
+
+    it('fails a body that stops short instead of leaving the request open', async () => {
+      const error = await getError(() => upload('short', ['01234'], 10));
+
+      expect(error).toBeInstanceOf(UploadSizeMismatchException);
+      expect(storage.requests).toEqual([]);
+    });
+
+    it('fails with the error of a source that broke before the upload began', async () => {
+      const source = new Readable({ read: () => undefined });
+      source.on('error', () => undefined);
+      source.destroy(new Error('source down'));
+      vi.spyOn(service, 'signature').mockResolvedValueOnce({
+        token: 'broken',
+        url: storage.url('broken'),
+      } as SignatureVo);
+
+      await expect(
+        service.uploadFromStream(source, {
+          filename: 'broken.txt',
+          contentType: 'text/plain',
+          contentLength: 10,
+        })
+      ).rejects.toThrow('source down');
+      expect(storage.requests).toEqual([]);
+    });
+
+    it('rejects a url whose body is longer than its HEAD declared', async () => {
+      vi.spyOn(service, 'signature').mockResolvedValueOnce({
+        token: 'url',
+        url: storage.url('url'),
+      } as SignatureVo);
+
+      const error = await getError(() => service.uploadFromUrl(origin.url('/head-small.txt')));
+      const next = await upload('next', ['a normal file'], 13);
+
+      expect(error).toMatchObject({ message: 'Url reject' });
+      expect(next).toMatchObject({ token: 'next' });
+      expect(storage.requests).toEqual([
+        {
+          requestLine: expect.stringMatching(/^PUT \/private\/table\/next /),
+          body: 'a normal file',
+        },
+      ]);
+      expect(storage.received()).not.toContain('abcdefghij');
+    });
+
+    it('stores the whole decoded file of a url served with a Content-Encoding', async () => {
+      vi.spyOn(service, 'signature').mockResolvedValueOnce({
+        token: 'gzip',
+        url: storage.url('gzip'),
+      } as SignatureVo);
+
+      const item = await service.uploadFromUrl(origin.url('/gzip.txt'));
+
+      expect(item).toMatchObject({ token: 'gzip', name: 'gzip.txt' });
+      // Its HEAD declares the 40 or so bytes of the encoded body.
+      expect(storage.requests).toEqual([
+        {
+          requestLine: expect.stringMatching(/^PUT \/private\/table\/gzip /),
+          body: 'a'.repeat(4000),
+        },
+      ]);
+    });
+
+    it('removes the downloaded file when signing its upload fails', async () => {
+      const internals = service as unknown as {
+        getFileInfo: (
+          fileUrl: string,
+          maxFileSize: number
+        ) => Promise<{ tempFilePath: string | null }>;
+      };
+      const getFileInfo = vi.spyOn(internals, 'getFileInfo');
+      vi.spyOn(service, 'signature').mockRejectedValueOnce(new Error('cache down'));
+
+      await expect(service.uploadFromUrl(origin.url('/gzip.txt'))).rejects.toThrow('cache down');
+
+      // An encoded url is downloaded to a temp file before it is signed.
+      const { tempFilePath } = await getFileInfo.mock.results[0].value;
+      expect(tempFilePath).toEqual(expect.any(String));
+      expect(await fse.pathExists(tempFilePath as string)).toBe(false);
+    });
+
+    describe('download past the size limit', () => {
+      const download = (path: string, filePath: string, maxSize: number) =>
+        (
+          service as unknown as {
+            downloadFile: (url: string, filePath: string, maxSize: number) => Promise<unknown>;
+          }
+        ).downloadFile(origin.url(path), filePath, maxSize);
+      const tempPath = (index: number) =>
+        join(tmpdir(), `attachments-service-spec-${process.pid}-${Date.now()}-${index}`);
+
+      it('leaves no file behind, even when it fails before the file is open', async () => {
+        // The first chunk is over the limit, often before the file has been opened.
+        const filePaths = Array.from({ length: 20 }, (_, index) => tempPath(index));
+
+        const errors = await Promise.all(
+          filePaths.map((filePath) => getError(() => download('/unsized.txt', filePath, 100)))
+        );
+
+        for (const error of errors) {
+          expect(error).toMatchObject({ message: expect.stringContaining('File size exceeds') });
+        }
+        const left = await Promise.all(filePaths.map((filePath) => fse.pathExists(filePath)));
+        expect(left).not.toContain(true);
+      });
+
+      it('fails a decoded body that runs past the limit while its writes are in flight', async () => {
+        const filePath = tempPath(0);
+
+        const error = await getError(() => download('/big-gzip.txt', filePath, 100 * 1024));
+
+        expect(error).toMatchObject({ message: expect.stringContaining('File size exceeds') });
+        expect(await fse.pathExists(filePath)).toBe(false);
+      });
     });
   });
 

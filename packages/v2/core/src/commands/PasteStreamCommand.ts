@@ -29,6 +29,7 @@ export const pasteStreamCommandInputSchema = pasteCommandInputSchema.extend({
   targetRecordIds: z.array(z.string()).optional(),
   excludedTargetRecordIds: z.array(z.string()).optional(),
   targetFieldIds: z.array(z.string()).optional(),
+  newRecordFields: z.record(z.string(), z.unknown()).optional(),
 });
 
 export type IPasteStreamCommandInput = z.input<typeof pasteStreamCommandInputSchema>;
@@ -53,7 +54,8 @@ export class PasteStreamCommand {
     readonly targetRecordIds?: ReadonlyArray<string>,
     readonly excludedTargetRecordIds?: ReadonlyArray<string>,
     readonly targetFieldIds?: ReadonlyArray<string>,
-    readonly batchSize?: number
+    readonly batchSize?: number,
+    readonly newRecordFields?: Readonly<Record<string, unknown>>
   ) {}
 
   static create(
@@ -113,7 +115,8 @@ export class PasteStreamCommand {
             parsed.data.targetRecordIds,
             parsed.data.excludedTargetRecordIds,
             parsed.data.targetFieldIds,
-            parsed.data.batchSize
+            parsed.data.batchSize,
+            parsed.data.newRecordFields
           )
       )
     );

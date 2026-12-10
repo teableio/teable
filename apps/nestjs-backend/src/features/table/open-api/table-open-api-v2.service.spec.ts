@@ -1,4 +1,6 @@
 import { FieldType } from '@teable/core';
+import { domainError, v2CoreTokens } from '@teable/v2-core';
+import { err, ok } from 'neverthrow';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const {
@@ -515,5 +517,60 @@ describe('TableOpenApiV2Service.deleteTable permanent', () => {
       expect.anything()
     );
     expect(cleanupAfterNativePurge).not.toHaveBeenCalled();
+  });
+});
+
+describe('TableOpenApiV2Service.getTableSchemaLimits', () => {
+  const createService = (composed: unknown) => {
+    const compose = vi.fn().mockResolvedValue(composed);
+    const resolve = vi.fn((token: unknown) =>
+      token === v2CoreTokens.tableDataSafetyLimitComposer ? { compose } : undefined
+    );
+    const getContainerForBase = vi.fn().mockResolvedValue({ resolve });
+    const context = { actorId: 'usrTest' };
+    const service = new TableOpenApiV2Service(
+      { getContainerForBase } as never,
+      { createContext: vi.fn().mockResolvedValue(context) } as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never
+    );
+    return { service, compose, getContainerForBase, context };
+  };
+
+  it('resolves defaults when nothing overrides the limits', async () => {
+    const { service, compose, getContainerForBase, context } = createService(ok(undefined));
+
+    const limits = await service.getTableSchemaLimits('bseTest');
+
+    expect(getContainerForBase).toHaveBeenCalledWith('bseTest');
+    expect(compose).toHaveBeenCalledWith(context);
+    expect(limits).toMatchObject({ maxCreateTableViews: 20, maxViewsPerTable: 100 });
+  });
+
+  it('applies composed overrides on top of the defaults', async () => {
+    const { service } = createService(
+      ok({ tableSchema: { maxCreateTableViews: 5, maxViewsPerTable: 30 } })
+    );
+
+    await expect(service.getTableSchemaLimits('bseTest')).resolves.toMatchObject({
+      maxCreateTableViews: 5,
+      maxViewsPerTable: 30,
+      maxFieldsPerTable: 500,
+    });
+  });
+
+  it('throws when the limits cannot be composed', async () => {
+    const { service } = createService(
+      err(domainError.infrastructure({ code: 'limits.unavailable', message: 'unavailable' }))
+    );
+
+    await expect(service.getTableSchemaLimits('bseTest')).rejects.toThrow();
   });
 });

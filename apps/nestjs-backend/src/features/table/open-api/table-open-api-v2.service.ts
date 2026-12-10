@@ -29,11 +29,14 @@ import {
   BaseId,
   GetDefaultViewIdQuery,
   RenameTableStorageCommand,
+  resolveTableDataSafetyLimits,
   v2CoreTokens,
   type GetDefaultViewIdResult,
   type ICommandBus,
   type IExecutionContext,
   type IQueryBus,
+  type ResolvedTableDataSafetyLimitConfig,
+  type TableDataSafetyLimitComposer,
   type TableStorageRenameResult,
 } from '@teable/v2-core';
 import { ClsService } from 'nestjs-cls';
@@ -441,6 +444,31 @@ export class TableOpenApiV2Service {
     await this.assertTableWritable(tableId);
     const affected = await this.collectCrossSpaceAffectedFields(tableId);
     return { affectedFieldCount: affected.length };
+  }
+
+  /**
+   * The table-schema limits createTable enforces for this base (views per
+   * create request, views per table, fields per table, ...). They come from
+   * the same container composer the create-table limit plugin reads in its
+   * prepare step, so a caller can shape a payload that the command accepts,
+   * e.g. an import creating a table with more views than one request allows.
+   */
+  async getTableSchemaLimits(
+    baseId: string
+  ): Promise<ResolvedTableDataSafetyLimitConfig['tableSchema']> {
+    const container = await this.v2ContainerService.getContainerForBase(baseId);
+    const context = await this.v2ContextFactory.createContext(container);
+    const composer = container.resolve<TableDataSafetyLimitComposer>(
+      v2CoreTokens.tableDataSafetyLimitComposer
+    );
+    const composed = await composer.compose(context);
+    if (composed.isErr()) {
+      throwV2Error(
+        mapDomainErrorToHttpError(composed.error),
+        mapDomainErrorToHttpStatus(composed.error)
+      );
+    }
+    return resolveTableDataSafetyLimits(composed.value).tableSchema;
   }
 
   @Audit({

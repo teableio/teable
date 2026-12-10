@@ -412,6 +412,7 @@
       "fieldDegraded": "{{tableName}} / {{fieldName}}: {{fromType}} → {{toType}}",
       "fieldSkipped": "{{tableName}} / {{fieldName}} ({{fromType}}) atlandı: {{reason}}",
       "viewSkipped": "{{tableName}} / \"{{viewName}}\" görünümü ({{fromType}}) atlandı",
+      "viewSkippedWithReason": "{{tableName}} / \"{{viewName}}\" görünümü ({{fromType}}) atlandı: {{reason}}",
       "valuesDropped_one": "{{tableName}} / {{fieldName}}: {{count}} değer atıldı ({{reason}})",
       "valuesDropped_other": "{{tableName}} / {{fieldName}}: {{count}} değer atıldı ({{reason}})",
       "viewConfigDegraded": "{{tableName}} / görünüm \"{{viewName}}\": {{reason}}"

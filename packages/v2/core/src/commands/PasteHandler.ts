@@ -224,6 +224,8 @@ type PasteOperationStreamState = {
   linkTitleTableState?: ReadonlyMap<string, Table>;
   accumulatedSideEffects: RecordWriteSideEffect[];
   resolvedLinkValues: ResolvedLinkValueLookupMap;
+  // Caller-given values for every created record (a grouped view's group); pasted cells win.
+  newRecordFieldValues?: ReadonlyMap<string, unknown>;
 };
 
 type PasteStreamCommandLike = {
@@ -246,6 +248,7 @@ type PasteStreamCommandLike = {
   readonly excludedTargetRecordIds?: ReadonlyArray<string>;
   readonly targetFieldIds?: ReadonlyArray<string>;
   readonly batchSize?: number;
+  readonly newRecordFields?: Readonly<Record<string, unknown>>;
   normalizeRanges(totalRows: number, totalCols: number): NormalizedRanges;
 };
 
@@ -261,6 +264,8 @@ type PreparedPasteStreamPlan = {
   readonly createRecordCount: number;
   readonly totalChunkCount: number;
   readonly batchSize: number;
+  readonly newRecordFieldIds: ReadonlyArray<FieldId>;
+  readonly newRecordFieldValues?: ReadonlyMap<string, unknown>;
 };
 
 type PasteChunkPersistResult = {
@@ -844,7 +849,8 @@ export class PasteHandler implements ICommandHandler<PasteCommand, PasteResult> 
     // Columns that remain createable after plugin scoping and field expansion allowances.
     createColumns: ReadonlyArray<EditableColumn>,
     updateOperations: ReadonlyArray<UpdateOperation>,
-    createOperations: ReadonlyArray<CreateOperation>
+    createOperations: ReadonlyArray<CreateOperation>,
+    newRecordFieldValues?: ReadonlyMap<string, unknown>
   ): Result<
     {
       readonly editableFieldIds: ReadonlyArray<FieldId>;
@@ -888,7 +894,10 @@ export class PasteHandler implements ICommandHandler<PasteCommand, PasteResult> 
       updateRecordIds,
       updateRecordsFieldValues,
       createRecordsFieldValues: createOperations.map((operation) =>
-        this.rowDataToFieldValues(operation.rowData, createColumns)
+        this.withNewRecordFields(
+          newRecordFieldValues,
+          this.rowDataToFieldValues(operation.rowData, createColumns)
+        )
       ),
       typecast,
       updateRecordCount: updateOperations.length,
@@ -906,6 +915,14 @@ export class PasteHandler implements ICommandHandler<PasteCommand, PasteResult> 
       fieldValues.set(column.fieldId.toString(), rowData[column.columnIndex] ?? null);
     }
     return fieldValues;
+  }
+
+  protected withNewRecordFields(
+    newRecordFieldValues: ReadonlyMap<string, unknown> | undefined,
+    pastedFieldValues: ReadonlyMap<string, unknown>
+  ): ReadonlyMap<string, unknown> {
+    if (!newRecordFieldValues) return pastedFieldValues;
+    return new Map([...newRecordFieldValues, ...pastedFieldValues]);
   }
 
   protected reconcilePersistedUpdateEvents(
@@ -1409,15 +1426,18 @@ export class PasteHandler implements ICommandHandler<PasteCommand, PasteResult> 
       const linkTitleMap = linkTitleMapResult.value;
       const resolvedLinkValueMap = streamState.resolvedLinkValues;
       const createFieldValues = createOperations.map((op) =>
-        this.buildEditableFieldValues(op.rowData, resolvedColumns, (field, rawValue) => {
-          if (!field.type().equals(FieldType.link())) return rawValue;
-          const fieldId = field.id().toString();
-          return this.hydrateLinkValue(
-            rawValue,
-            linkTitleMap.get(fieldId),
-            resolvedLinkValueMap.get(fieldId)
-          );
-        })
+        this.withNewRecordFields(
+          streamState.newRecordFieldValues,
+          this.buildEditableFieldValues(op.rowData, resolvedColumns, (field, rawValue) => {
+            if (!field.type().equals(FieldType.link())) return rawValue;
+            const fieldId = field.id().toString();
+            return this.hydrateLinkValue(
+              rawValue,
+              linkTitleMap.get(fieldId),
+              resolvedLinkValueMap.get(fieldId)
+            );
+          })
+        )
       );
 
       const createResult = batchTable.createRecords(createFieldValues, {
@@ -1607,9 +1627,12 @@ export class PasteHandler implements ICommandHandler<PasteCommand, PasteResult> 
     }
 
     const currentTable = streamState.tableForMutations;
-    const selectOptionFieldValues = operations.map((operation) =>
-      this.rowDataToFieldValues(operation.rowData, editableColumns)
-    );
+    const selectOptionFieldValues = operations.map((operation) => {
+      const fieldValues = this.rowDataToFieldValues(operation.rowData, editableColumns);
+      return operation.type === 'create'
+        ? this.withNewRecordFields(streamState.newRecordFieldValues, fieldValues)
+        : fieldValues;
+    });
 
     const sideEffectResult = this.recordWriteSideEffectService.execute(
       context,
@@ -2069,7 +2092,7 @@ export class PasteStreamApplicationService extends PasteHandler {
         table: plan.persistedTable,
         payload: this.buildOperationPastePluginPayload(
           plan.typecast,
-          plan.editableColumns,
+          this.getOperationEditableFieldIds(plan),
           plan.updateRecordCount,
           plan.createRecordCount
         ),
@@ -2155,7 +2178,8 @@ export class PasteStreamApplicationService extends PasteHandler {
           ),
           operations.filter(
             (operation): operation is CreateOperation => operation.type === 'create'
-          )
+          ),
+          plan.newRecordFieldValues
         );
         if (chunkPluginPayloadResult.isErr()) {
           queue.push(
@@ -2246,6 +2270,7 @@ export class PasteStreamApplicationService extends PasteHandler {
           },
           plannedColumnExpansion: pendingColumnExpansion,
           linkTitleTableState: pendingColumnExpansion?.linkTitleTableState,
+          newRecordFieldValues: plan.newRecordFieldValues,
         });
         if (chunkPersistResult.isErr()) {
           queue.push(
@@ -2467,6 +2492,7 @@ export class PasteStreamApplicationService extends PasteHandler {
         createRecordCount: 0,
         totalChunkCount: 0,
         batchSize: command.batchSize ?? 1,
+        newRecordFieldIds: [],
       });
     }
 
@@ -2577,6 +2603,13 @@ export class PasteStreamApplicationService extends PasteHandler {
     }
 
     const batchSize = resolveSelectionStreamBatchSize(expandedContent.length, command.batchSize);
+    const newRecordFieldsResult = this.resolveNewRecordFields(
+      persistedTable,
+      command.newRecordFields
+    );
+    if (newRecordFieldsResult.isErr()) {
+      return err(newRecordFieldsResult.error);
+    }
 
     return ok({
       persistedTable,
@@ -2593,6 +2626,43 @@ export class PasteStreamApplicationService extends PasteHandler {
       createRecordCount: collectedOperations.value.createOperations.length,
       totalChunkCount: Math.max(1, Math.ceil(expandedContent.length / batchSize)),
       batchSize,
+      ...newRecordFieldsResult.value,
+    });
+  }
+
+  // Keeps the caller values a created record can take: fields of this table that are not computed.
+  private resolveNewRecordFields(
+    table: Table,
+    newRecordFields: Readonly<Record<string, unknown>> | undefined
+  ): Result<
+    {
+      newRecordFieldIds: ReadonlyArray<FieldId>;
+      newRecordFieldValues?: ReadonlyMap<string, unknown>;
+    },
+    DomainError
+  > {
+    const newRecordFieldIds: FieldId[] = [];
+    const newRecordFieldValues = new Map<string, unknown>();
+    for (const [rawId, value] of Object.entries(newRecordFields ?? {})) {
+      const fieldIdResult = FieldId.create(rawId);
+      if (fieldIdResult.isErr()) {
+        return err(fieldIdResult.error);
+      }
+      const fieldId = fieldIdResult.value;
+      const fieldResult = table.getField((field) => field.id().equals(fieldId));
+      if (
+        fieldResult.isErr() ||
+        fieldResult.value.computed().toBoolean() ||
+        fieldResult.value.isProvisionPending()
+      ) {
+        continue;
+      }
+      newRecordFieldIds.push(fieldId);
+      newRecordFieldValues.set(fieldId.toString(), value);
+    }
+    return ok({
+      newRecordFieldIds,
+      newRecordFieldValues: newRecordFieldValues.size ? newRecordFieldValues : undefined,
     });
   }
 
@@ -2688,14 +2758,25 @@ export class PasteStreamApplicationService extends PasteHandler {
     }
   }
 
+  // Created rows also write the caller's newRecordFields, so plugins see them before any chunk.
+  private getOperationEditableFieldIds(plan: PreparedPasteStreamPlan): ReadonlyArray<FieldId> {
+    const fieldIds = new Map(
+      plan.editableColumns.map((column) => [column.fieldId.toString(), column.fieldId])
+    );
+    if (plan.createRecordCount) {
+      for (const fieldId of plan.newRecordFieldIds) fieldIds.set(fieldId.toString(), fieldId);
+    }
+    return [...fieldIds.values()];
+  }
+
   private buildOperationPastePluginPayload(
     typecast: boolean,
-    editableColumns: ReadonlyArray<EditableColumn>,
+    editableFieldIds: ReadonlyArray<FieldId>,
     updateRecordCount: number,
     createRecordCount: number
   ) {
     return {
-      editableFieldIds: editableColumns.map((column) => column.fieldId),
+      editableFieldIds,
       updateRecordIds: [] as RecordId[],
       updateRecordsFieldValues: [] as ReadonlyMap<string, unknown>[],
       createRecordsFieldValues: [] as ReadonlyMap<string, unknown>[],
@@ -2740,6 +2821,7 @@ export class PasteStreamApplicationService extends PasteHandler {
       batchMutation: IBatchMutationOrchestration;
       plannedColumnExpansion?: PlannedColumnExpansion;
       linkTitleTableState?: ReadonlyMap<string, Table>;
+      newRecordFieldValues?: ReadonlyMap<string, unknown>;
     }
   ): Promise<Result<PasteChunkPersistResult, DomainError>> {
     const chunkEventData: CollectedEventData = {
@@ -2798,6 +2880,7 @@ export class PasteStreamApplicationService extends PasteHandler {
         linkTitleTableState: params.linkTitleTableState,
         accumulatedSideEffects: [],
         resolvedLinkValues: new Map(),
+        newRecordFieldValues: params.newRecordFieldValues,
       };
 
       const hasUpdates = params.operations.some((operation) => operation.type === 'update');

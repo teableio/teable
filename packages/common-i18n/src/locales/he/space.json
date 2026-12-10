@@ -417,6 +417,7 @@
       "fieldDegraded": "{{tableName}} / {{fieldName}}: {{fromType}} → {{toType}}",
       "fieldSkipped": "{{tableName}} / {{fieldName}} ({{fromType}}) דולג: {{reason}}",
       "viewSkipped": "{{tableName}} / התצוגה \"{{viewName}}\" ({{fromType}}) דולגה",
+      "viewSkippedWithReason": "{{tableName}} / התצוגה \"{{viewName}}\" ({{fromType}}) דולגה: {{reason}}",
       "valuesDropped_one": "{{tableName}} / {{fieldName}}: {{count}} ערכים הושמטו ({{reason}})",
       "valuesDropped_two": "{{tableName}} / {{fieldName}}: {{count}} ערכים הושמטו ({{reason}})",
       "valuesDropped_other": "{{tableName}} / {{fieldName}}: {{count}} ערכים הושמטו ({{reason}})",

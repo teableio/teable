@@ -23,6 +23,7 @@ import type {
   IPasteByIdRo,
   IDeleteByIdRo,
   ICopyByIdRo,
+  IGroupPointsVo,
   IPasteByIdStreamRo,
   IPasteSelectionStreamDoneEvent,
   IPasteSelectionStreamErrorEvent,
@@ -88,6 +89,7 @@ import { tableConfig } from '@/features/i18n/table.config';
 import {
   getEffectCellCount,
   getEffectRows,
+  getGroupLastRowIndex,
   selectionIncludesEditableField,
   selectionCoverAttachments,
   shouldUseClearSelectionStream,
@@ -184,19 +186,26 @@ const toSelectionIdsRo = (selectionRo: IClearByIdRo | IDeleteByIdRo): ISelection
 };
 
 const toPasteByIdStreamRo = (pasteRo: IPasteByIdRo): IPasteByIdStreamRo => {
-  const { content, header, ...selectionRo } = pasteRo;
+  const { content, header, newRecordFields, ...selectionRo } = pasteRo;
   return {
     ...toSelectionIdsRo(selectionRo),
     content,
     header,
+    newRecordFields,
   };
 };
 
 export const useSelectionOperation = (props?: {
   collapsedGroupIds?: string[];
+  groupPoints?: IGroupPointsVo | null;
+  // Field values for the records a paste creates past the row at rowIndex
+  getNewRecordFields?: (rowIndex: number) => Record<string, unknown>;
   copyReq?: UseMutateAsyncFunction<AxiosResponse<ICopyVo>, unknown, IRangesRo, unknown>;
 }) => {
-  const { collapsedGroupIds, copyReq } = props || {};
+  const { collapsedGroupIds, groupPoints, getNewRecordFields, copyReq } = props || {};
+  // Read at paste time: the grid rebuilds this callback on every render.
+  const getNewRecordFieldsRef = useRef(getNewRecordFields);
+  getNewRecordFieldsRef.current = getNewRecordFields;
   const baseId = useBaseId();
   const tableId = useTableId();
   const viewId = useViewId();
@@ -686,10 +695,14 @@ export const useSelectionOperation = (props?: {
 
       const ranges = selection.serialize();
       const startRow = ranges[0][1];
+      const endRow = startRow + Math.max(targetRowCount, 1) - 1;
+      // Rows pasted past the selection stay in the group it ends in: the backend
+      // creates the rest instead of overwriting the next groups
+      const groupLastRow = getGroupLastRowIndex(groupPoints, ranges[1][1]);
 
-      return [[startRow, startRow + Math.max(targetRowCount, 1) - 1]] as [number, number][];
+      return [[startRow, Math.min(endRow, groupLastRow ?? endRow)]] as [number, number][];
     },
-    []
+    [groupPoints]
   );
 
   const buildSelectionRecordIds = useCallback(
@@ -853,12 +866,23 @@ export const useSelectionOperation = (props?: {
       affectedRows: number
     ) => {
       const rowRanges = getPasteSelectionRowRanges(selection, affectedRows);
-
-      return buildSelectionIdRequest(selection, recordMap, {
+      const request = await buildSelectionIdRequest(selection, recordMap, {
         fieldIds,
         rowRanges,
         allowQueryScope: !rowRanges,
       });
+      const targetRanges =
+        rowRanges ?? (selection.type === SelectionRegionType.Rows ? selection.ranges : undefined);
+      if (!targetRanges) return request;
+
+      // The rows past the target are created, taking the values of the last target row.
+      const targetRowCount = targetRanges.reduce((acc, [start, end]) => acc + end - start + 1, 0);
+      const lastTargetRow = Math.max(...targetRanges.map(([, end]) => end));
+      const newRecordFields =
+        affectedRows > targetRowCount ? getNewRecordFieldsRef.current?.(lastTargetRow) : undefined;
+      return newRecordFields && Object.keys(newRecordFields).length
+        ? { ...request, newRecordFields }
+        : request;
     },
     [buildSelectionIdRequest, getPasteSelectionRowRanges]
   );

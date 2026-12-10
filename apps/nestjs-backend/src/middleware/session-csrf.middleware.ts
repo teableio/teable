@@ -10,9 +10,9 @@ import { AUTH_SESSION_COOKIE_NAME } from '../const';
 const UNSAFE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
 // Identity providers that answer with a cross-site form POST instead of a redirect
-// (Sign in with Apple's `response_mode=form_post`). The OAuth `state` round-trip
-// through OauthStoreService is what binds those callbacks to the request that
-// started them, so the origin check must not turn them away.
+// (Sign in with Apple's `response_mode=form_post`). OauthStoreService binds those
+// callbacks to the browser that started them (the `state` must match that browser's
+// state cookie), so the origin check must not turn them away.
 // eslint-disable-next-line @typescript-eslint/naming-convention
 const CROSS_SITE_FORM_POST_CALLBACKS = new Set(['/api/auth/apple/callback']);
 

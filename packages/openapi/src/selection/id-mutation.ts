@@ -86,6 +86,10 @@ export const pasteByIdRoSchema = selectionIdMutationBaseRoSchema.extend({
     description: 'Table header for paste operation',
     example: [],
   }),
+  newRecordFields: z.record(z.string().startsWith(IdPrefix.Field), z.unknown()).optional().meta({
+    description:
+      'Field values keyed by field id for the records the paste creates when the content has more rows than the selected records, such as the group values of a grouped view. Pasted cells take precedence.',
+  }),
 });
 
 export type IPasteByIdRo = z.infer<typeof pasteByIdRoSchema>;

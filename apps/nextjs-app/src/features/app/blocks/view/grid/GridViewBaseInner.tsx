@@ -94,7 +94,7 @@ import {
 import { useCellAttachmentUploadStore } from '@teable/sdk/store/use-attachment-upload-store';
 import { useConfirm } from '@teable/ui-lib';
 import { toast, toast as sonnerToast } from '@teable/ui-lib/shadcn/ui/sonner';
-import { isEqual, keyBy, uniqueId, groupBy } from 'lodash';
+import { isEqual, keyBy, pickBy, uniqueId, groupBy } from 'lodash';
 import { useRouter } from 'next/router';
 import { useTranslation } from 'next-i18next';
 import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
@@ -398,6 +398,16 @@ export const GridViewBaseInner: React.FC<IGridViewBaseInnerProps> = (
     collapsedGroupIds: viewQuery?.collapsedGroupIds
       ? Array.from(viewQuery?.collapsedGroupIds)
       : undefined,
+    groupPoints,
+    // Rows a paste creates past a group join it, prefilled the way the group's add button does;
+    // a computed group field cannot be written.
+    getNewRecordFields: (rowIndex) => {
+      const fieldMap = keyBy(allFields, 'id');
+      return pickBy(
+        filterCreateFieldValues(fieldMap, getGroupFieldValueMap(rowIndex)),
+        (_, fieldId) => !fieldMap[fieldId]?.isComputed
+      );
+    },
   });
 
   // Context menus can stay open across grid updates; resolve against action-time data.
@@ -1132,7 +1142,10 @@ export const GridViewBaseInner: React.FC<IGridViewBaseInnerProps> = (
     paste(e, selection, { 0: localRecord }, (records) => {
       if (records.length > 1) {
         confirmNewRecordsRef.current?.setOpen(true, records.length);
-        setNewRecords(records);
+        // Every pasted row keeps the new row's prefill (its group and filter values)
+        setNewRecords(
+          records.map(({ fields }) => ({ fields: { ...prefillingFieldValueMap, ...fields } }))
+        );
         return;
       }
       Object.entries(records[0].fields).forEach(([fieldId, value]) =>

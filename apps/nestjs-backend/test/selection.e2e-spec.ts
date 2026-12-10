@@ -4536,6 +4536,63 @@ describe('OpenAPI SelectionController (e2e)', () => {
       }
     });
 
+    it.each([false, true])(
+      'T137 T313: gives rows a by-id paste creates the newRecordFields values (stream=%s)',
+      async (stream) => {
+        const groupTable = await createTable(baseId, {
+          name: 'paste-by-id-new-record-fields',
+          fields: [
+            { name: 'name', type: FieldType.SingleLineText },
+            {
+              name: 'type',
+              type: FieldType.SingleSelect,
+              options: { choices: [{ name: 'A' }, { name: 'B' }] },
+            },
+          ],
+          records: [{ fields: { name: 'a1', type: 'A' } }, { fields: { name: 'b1', type: 'B' } }],
+        });
+
+        try {
+          const nameFieldId = groupTable.fields.find((field) => field.name === 'name')!.id;
+          const typeFieldId = groupTable.fields.find((field) => field.name === 'type')!.id;
+          const [a1, b1] = groupTable.records;
+          const body = {
+            viewId: groupTable.views[0].id,
+            selection: { recordIds: [a1.id], fieldIds: [nameFieldId] },
+            content: 'x1\nx2\nx3',
+            newRecordFields: { [typeFieldId]: 'A', [nameFieldId]: 'ignored' },
+          };
+          if (stream) {
+            const { doneEvent, errorEvents } = await patchSelectionByIdStreamWithCanary(
+              PASTE_BY_ID_STREAM_URL,
+              groupTable.id,
+              body,
+              true
+            );
+            expect(errorEvents).toHaveLength(0);
+            expect(doneEvent).toMatchObject({ updatedCount: 1, createdCount: 2 });
+          } else {
+            const result = await axios.patch(
+              urlBuilder(PASTE_BY_ID_URL, { tableId: groupTable.id }),
+              body
+            );
+            expect(result.data.createdRecordIds).toHaveLength(2);
+          }
+
+          const { records } = (await getRecords(groupTable.id, { fieldKeyType: FieldKeyType.Id }))
+            .data;
+          const byName = Object.fromEntries(
+            records.map((record) => [record.fields[nameFieldId], record.fields[typeFieldId]])
+          );
+          // Pasted cells win over newRecordFields, and records past the target are left alone.
+          expect(byName).toEqual({ x1: 'A', b1: 'B', x2: 'A', x3: 'A' });
+          expect(records.find((record) => record.id === b1.id)?.fields[nameFieldId]).toBe('b1');
+        } finally {
+          await permanentDeleteTable(baseId, groupTable.id);
+        }
+      }
+    );
+
     it('T5265: should clear large by-id stream selections without falling back to clear-by-id', async () => {
       const streamTable = await createTable(baseId, {
         name: 'clear-by-id-stream-large',

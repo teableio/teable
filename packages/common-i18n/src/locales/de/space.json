@@ -412,6 +412,7 @@
       "fieldDegraded": "{{tableName}} / {{fieldName}}: {{fromType}} → {{toType}}",
       "fieldSkipped": "{{tableName}} / {{fieldName}} ({{fromType}}) übersprungen: {{reason}}",
       "viewSkipped": "{{tableName}} / Ansicht \"{{viewName}}\" ({{fromType}}) übersprungen",
+      "viewSkippedWithReason": "{{tableName}} / Ansicht \"{{viewName}}\" ({{fromType}}) übersprungen: {{reason}}",
       "valuesDropped_one": "{{tableName}} / {{fieldName}}: {{count}} Werte verworfen ({{reason}})",
       "valuesDropped_other": "{{tableName}} / {{fieldName}}: {{count}} Werte verworfen ({{reason}})",
       "viewConfigDegraded": "{{tableName}} / Ansicht \"{{viewName}}\": {{reason}}"

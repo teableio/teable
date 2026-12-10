@@ -42,7 +42,7 @@ overrides:
   fast-xml-parser: ^5.12.0
   handlebars: ^4.7.10
   websocket-driver: ^0.8.3
-  protobufjs: ^7.5.5
+  protobufjs: ^7.6.6
   shell-quote: ^1.11.0
   katex: ^0.18.2
   '@storybook/builder-webpack5>webpack-dev-middleware': ^7.4.6
@@ -55,6 +55,10 @@ overrides:
   '@smithy/middleware-retry>uuid': ^11.1.1
   tailwindcss>postcss-selector-parser: ^7.1.6
   postcss-nested>postcss-selector-parser: ^7.1.6
+  # Only 8.1.0 fixes GHSA-2xp8-p559-r942, GHSA-9j36-46c5-8qff and GHSA-4x64-245j-54h4. 8.x is
+  # ESM-only, which the CJS consumers (css-select 4-6 under svgo and renderkid) load through
+  # require(esm). Drop this once svgo depends on css-what >= 8.1.
+  css-what: ^8.1.0
   figma-js>axios: ^1.20.0
   follow-redirects: ^1.16.2
   dompurify: ^3.5.1

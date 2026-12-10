@@ -38,3 +38,21 @@ export const getGroupValuesByRowIndex = (
   }
   return undefined;
 };
+
+// Record row index of the last row in the innermost group containing rowIndex.
+// Each row point holds the rows of one innermost group, so a paste running past
+// this row would land in the next group
+export const getGroupLastRowIndex = (
+  groupPoints: IGroupPointsVo | null | undefined,
+  rowIndex: number
+): number | undefined => {
+  if (!groupPoints?.length || rowIndex < 0) return undefined;
+
+  let count = 0;
+  for (const point of groupPoints) {
+    if (point.type !== GroupPointType.Row) continue;
+    count += point.count;
+    if (rowIndex < count) return count - 1;
+  }
+  return undefined;
+};
