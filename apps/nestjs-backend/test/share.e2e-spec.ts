@@ -2473,6 +2473,28 @@ describe('OpenAPI ShareController (e2e)', () => {
         expect(error?.status).toEqual(403);
       });
 
+      it.each([PASTE_BY_ID_URL, PASTE_BY_ID_STREAM_URL])(
+        'should deny %s creating rows with a hidden field value',
+        async (url) => {
+          const inViewRecordId = await createInViewRecord();
+          const pasteWith = (newRecordFields: Record<string, unknown>) =>
+            axios.patch(
+              urlBuilder(url, { tableId: editTable.id }),
+              {
+                viewId: editViewId,
+                selection: { recordIds: [inViewRecordId], fieldIds: [nameFieldId] },
+                content: 'Visible\nVisible',
+                newRecordFields,
+              },
+              shareHeaders()
+            );
+
+          const error = await getError(() => pasteWith({ [secretFieldId]: 'LEAKED' }));
+          expect(error?.status).toEqual(403);
+          expect((await pasteWith({ [nameFieldId]: 'Visible' })).status).toEqual(200);
+        }
+      );
+
       it('should deny paste-by-id-stream escaping the view query', async () => {
         const error = await getError(() =>
           axios.patch(

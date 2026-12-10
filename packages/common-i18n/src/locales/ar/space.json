@@ -432,6 +432,7 @@
       "fieldDegraded": "{{tableName}} / {{fieldName}}: {{fromType}} → {{toType}}",
       "fieldSkipped": "تم تخطي {{tableName}} / {{fieldName}} ({{fromType}}): {{reason}}",
       "viewSkipped": "تم تخطي {{tableName}} / طريقة العرض \"{{viewName}}\" ({{fromType}})",
+      "viewSkippedWithReason": "تم تخطي {{tableName}} / طريقة العرض \"{{viewName}}\" ({{fromType}}): {{reason}}",
       "valuesDropped_zero": "{{tableName}} / {{fieldName}}: تم إسقاط {{count}} قيمة ({{reason}})",
       "valuesDropped_one": "{{tableName}} / {{fieldName}}: تم إسقاط {{count}} قيمة ({{reason}})",
       "valuesDropped_two": "{{tableName}} / {{fieldName}}: تم إسقاط {{count}} قيمة ({{reason}})",

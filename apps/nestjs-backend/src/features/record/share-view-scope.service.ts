@@ -379,12 +379,17 @@ export class ShareViewScopeService {
    * which a share view never grants. Validating it as a writable field set only
    * broke pasting content copied from another table.
    */
-  async assertPasteById(tableId: string, pasteRo: ISelectionIdScopeRo) {
+  async assertPasteById(
+    tableId: string,
+    pasteRo: ISelectionIdScopeRo & { newRecordFields?: Record<string, unknown> }
+  ) {
     const scope = await this.getScope(tableId);
     if (!scope) {
       return;
     }
 
     await this.assertIdScope(scope, pasteRo);
+    // newRecordFields writes cells of its own, outside selection.fieldIds
+    await this.assertFieldIdsWritable(scope, Object.keys(pasteRo.newRecordFields ?? {}));
   }
 }

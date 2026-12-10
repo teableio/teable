@@ -407,6 +407,7 @@
       "fieldDegraded": "{{tableName}} / {{fieldName}}：{{fromType}} → {{toType}}",
       "fieldSkipped": "{{tableName}} / {{fieldName}}（{{fromType}}）已跳过：{{reason}}",
       "viewSkipped": "{{tableName}} / 视图「{{viewName}}」（{{fromType}}）已跳过",
+      "viewSkippedWithReason": "{{tableName}} / 视图「{{viewName}}」（{{fromType}}）已跳过：{{reason}}",
       "valuesDropped": "{{tableName}} / {{fieldName}}：丢弃了 {{count}} 个值（{{reason}}）",
       "viewConfigDegraded": "{{tableName}} / 视图「{{viewName}}」：{{reason}}"
     },

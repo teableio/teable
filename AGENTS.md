@@ -1,6 +1,6 @@
 # Teable v2 agent guide
 
-DDD/domain-model skill: `teable-ddd-domain-model` in `.claude/skills`, `.codex/skills`, and `.opencode/skills`. Use it for any v2/core domain, command, port, import/host integration, or field that core "does not interpret".
+DDD/domain-model skill: `teable-ddd-domain-model` (where installed). Use it for any v2/core domain, command, port, import/host integration, or field that core "does not interpret".
 
 v2-core is the Table bounded context (table, field, view, record, formula). Do not leak host folder / base-node / billing into `@teable/v2-core` as command fields or Noop ports, even as opaque ids. Nest attaches after `commandBus.execute` (the table is already ready). See `packages/v2/core/src/ARCHITECTURE.md`.
 
@@ -39,7 +39,7 @@ For HTTP-ish integrations, keep framework-independent contracts/mappers in `pack
 
 - v2 packages build with `tsdown` (not `tsc` emit). `tsc` is used only for `typecheck` (`--noEmit`).
 - Each v2 package has a local `tsdown.config.ts` that extends the shared base config from `@teable/v2-tsdown-config`.
-- Outputs are written to `dist/` (ESM `.js` + `.d.ts`), and workspace deps (`@teable/v2-*`) are kept external (no bundling across packages).
+- Outputs are written to `dist/` (ESM `.js`, CommonJS `.cjs` and `.d.ts`), and workspace deps (`@teable/v2-*`) are kept external (no bundling across packages).
 
 ## Source visibility (v2 packages)
 
@@ -50,26 +50,27 @@ For HTTP-ish integrations, keep framework-independent contracts/mappers in `pack
 - In `package.json`:
   - Set `types` field to `"src/index.ts"` (not `"dist/index.d.ts"`)
   - Set `exports["."].types` to `"./src/index.ts"` (not `"./dist/index.d.ts"`)
-  - Set `exports["."].import` to `"./src/index.ts"` (not `"./dist/index.js"`) to allow Vite/Vitest to use source files directly
-  - Keep `exports["."].require` pointing to `"./dist/index.cjs"` for CommonJS compatibility
+  - Set `exports["."]["@teable/source"]` to `"./src/index.ts"`; Vitest configs and the backend rspack build resolve source through this condition
+  - Point `exports["."].import` / `module` to `"./dist/index.js"` and `require` to `"./dist/index.cjs"`
   - Include `"src"` in the `files` array (in addition to `"dist"`)
 - In `tsconfig.json`:
   - Map workspace dependencies to their `src` paths in `compilerOptions.paths` (e.g. `"@teable/v2-core": ["../core/src"]`)
   - Include those source paths in the `include` array
 
 **Example `package.json` configuration:**
+
 ```json
 {
   "types": "src/index.ts",
   "exports": {
     ".": {
+      "@teable/source": "./src/index.ts",
       "types": "./src/index.ts",
-      "import": "./src/index.ts",
+      "import": "./dist/index.js",
+      "module": "./dist/index.js",
       "require": "./dist/index.cjs"
     }
   },
   "files": ["dist", "src"]
 }
 ```
-
-**Note:** Since v2 packages are workspace-only (`"private": true`) and not published to npm, pointing `import` to source files is safe. Vite/Vitest can process TypeScript files directly, enabling faster development cycles without requiring `dist/` to be built first.

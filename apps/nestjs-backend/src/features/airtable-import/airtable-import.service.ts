@@ -7,6 +7,8 @@ import type {
   ILinkFieldOptions,
   IUserFieldOptions,
   IViewOptions,
+  IViewRo,
+  IViewVo,
   ViewType,
   CellValueType,
 } from '@teable/core';
@@ -19,11 +21,13 @@ import {
 } from '@teable/core';
 import { PrismaService } from '@teable/db-main-prisma';
 import type {
+  ICreateTableWithDefault,
   IImportAirtableAnalyzeRo,
   IImportAirtableAnalyzeVo,
   IImportAirtableIssue,
   IImportAirtableRo,
   IImportAirtableVo,
+  ITableFullVo,
 } from '@teable/openapi';
 import {
   BaseNodeResourceType,
@@ -32,6 +36,7 @@ import {
   PrincipalType,
   UploadType,
 } from '@teable/openapi';
+import type { ResolvedTableDataSafetyLimitConfig } from '@teable/v2-core';
 import { CustomHttpException } from '../../custom.exception';
 import { baseDisplayName } from '../../utils/base-name';
 import { mapWithConcurrency } from '../../utils/map-with-concurrency';
@@ -314,6 +319,7 @@ export class AirtableImportService {
     // "limit record selection to a view", regardless of importViewConfig.
     const viewIdMap: Record<string, string> = {};
     const viewTargets: IViewConfigTarget[] = [];
+    const viewLimits = await this.tableOpenApiV2Service.getTableSchemaLimits(base.id);
     for (const [index, tablePlan] of plan.tables.entries()) {
       progress({
         phase: 'creating_table',
@@ -321,15 +327,20 @@ export class AirtableImportService {
         tableIndex: index + 1,
         totalTables,
       });
-      const table = await this.tableOpenApiV2Service.createTable(base.id, {
-        name: tablePlan.name,
-        description: tablePlan.description,
-        fieldKeyType: FieldKeyType.Id,
-        fields: tablePlan.fields.map((field) =>
-          this.applyAiConfig(field, aiModelKey, plan.fieldIdMap, tablePlan.name, issues)
-        ),
-        views: tablePlan.views,
-        records: [],
+      const { table, views: createdViews } = await this.createTableWithViews({
+        baseId: base.id,
+        tablePlan,
+        createRo: {
+          name: tablePlan.name,
+          description: tablePlan.description,
+          fieldKeyType: FieldKeyType.Id,
+          fields: tablePlan.fields.map((field) =>
+            this.applyAiConfig(field, aiModelKey, plan.fieldIdMap, tablePlan.name, issues)
+          ),
+          records: [],
+        },
+        viewLimits,
+        issues,
       });
       tableIdMap[tablePlan.airtableTableId] = table.id;
       if (ro.folderId && ro.baseId) {
@@ -348,15 +359,15 @@ export class AirtableImportService {
             );
           });
       }
-      tableViewIds[table.id] = (table.views ?? []).map((view) => view.id);
+      tableViewIds[table.id] = createdViews.flatMap((view) => (view ? [view.id] : []));
       tablePlan.viewSources.forEach((source, viewIndex) => {
-        const createdView = (table.views ?? [])[viewIndex];
+        const createdView = createdViews[viewIndex];
         if (createdView?.type === source.teableViewType) {
           viewIdMap[source.airtableViewId] = createdView.id;
         }
       });
       if (importViewConfig) {
-        this.collectViewTargets(tablePlan, table.id, table.views ?? [], viewTargets);
+        this.collectViewTargets(tablePlan, table.id, createdViews, viewTargets);
       }
     }
 
@@ -639,7 +650,7 @@ export class AirtableImportService {
   private collectViewTargets(
     tablePlan: IAirtableTablePlan,
     tableId: string,
-    createdViews: Array<{ id: string; type: ViewType; name: string }>,
+    createdViews: Array<{ id: string; type: ViewType; name: string } | undefined>,
     targets: IViewConfigTarget[]
   ) {
     tablePlan.viewSources.forEach((source, index) => {
@@ -654,6 +665,68 @@ export class AirtableImportService {
         viewName: (tablePlan.views[index]?.name as string) ?? created.name,
       });
     });
+  }
+
+  /**
+   * Creates a table with its planned views. One create request may carry only
+   * `maxCreateTableViews` views, so the rest are added one by one once the
+   * table exists, up to `maxViewsPerTable` in total. A view past that total, or
+   * one whose creation fails, is reported as skipped instead of aborting the
+   * whole import. The returned views stay index-aligned with `tablePlan.views`,
+   * holding `undefined` for each view that was not created.
+   */
+  private async createTableWithViews(params: {
+    baseId: string;
+    tablePlan: IAirtableTablePlan;
+    createRo: Omit<ICreateTableWithDefault, 'views'>;
+    viewLimits: Pick<
+      ResolvedTableDataSafetyLimitConfig['tableSchema'],
+      'maxCreateTableViews' | 'maxViewsPerTable'
+    >;
+    issues: IImportAirtableIssue[];
+  }): Promise<{ table: ITableFullVo; views: Array<IViewVo | undefined> }> {
+    const { baseId, tablePlan, createRo, viewLimits, issues } = params;
+    const plannedViews = tablePlan.views;
+    const initialCount = Math.max(
+      1,
+      Math.min(plannedViews.length, viewLimits.maxViewsPerTable, viewLimits.maxCreateTableViews)
+    );
+
+    const table = await this.tableOpenApiV2Service.createTable(baseId, {
+      ...createRo,
+      views: plannedViews.slice(0, initialCount),
+    });
+    const views: Array<IViewVo | undefined> = Array.from(
+      { length: initialCount },
+      (_, index) => table.views?.[index]
+    );
+
+    const skipView = (view: IViewRo, reason: string) => {
+      issues.push({
+        code: 'viewSkipped',
+        tableName: tablePlan.name,
+        viewName: view.name ?? '',
+        fromType: view.type,
+        reason,
+      });
+      views.push(undefined);
+    };
+    // Count only views that exist: the `undefined` placeholders of failed views
+    // keep the alignment but must not use up the per-table total.
+    let createdCount = views.filter(Boolean).length;
+    for (const view of plannedViews.slice(initialCount)) {
+      if (createdCount >= viewLimits.maxViewsPerTable) {
+        skipView(view, `the table already has the maximum of ${viewLimits.maxViewsPerTable} views`);
+        continue;
+      }
+      try {
+        views.push(await this.viewOpenApiV2Service.createView(table.id, view));
+        createdCount += 1;
+      } catch (error) {
+        skipView(view, error instanceof Error ? error.message : String(error));
+      }
+    }
+    return { table, views };
   }
 
   /**

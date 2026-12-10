@@ -3129,6 +3129,105 @@ describe('PasteHandler', () => {
       expect(recordRepository.insertCalls).toBe(0);
     });
 
+    it('gives rows created past the targets the caller values under the pasted cells', async () => {
+      const { table, tableId, textFieldId, numberFieldId } = buildTable();
+      const tableRepository = new FakeTableRepository();
+      tableRepository.tables.push(table);
+      const tableQueryService = new TableQueryService(tableRepository);
+      const recordQueryRepository = new FakeTableRecordQueryRepository();
+      const targetRecordId = `rec${'a'.repeat(16)}`;
+      recordQueryRepository.records = [
+        {
+          id: targetRecordId,
+          fields: { [textFieldId.toString()]: 'Old value', [numberFieldId.toString()]: 7 },
+          version: 1,
+          createdByActorType: null,
+          createdByActorId: null,
+          lastModifiedByActorType: null,
+          lastModifiedByActorId: null,
+        },
+      ];
+      const recordRepository = new FakeTableRecordRepository();
+      const eventBus = new FakeEventBus();
+      const unitOfWork = new FakeUnitOfWork();
+      const createPayloads: Array<ReadonlyArray<ReadonlyMap<string, unknown>>> = [];
+      const editableFieldIdPayloads: string[][] = [];
+      const handler = new PasteStreamApplicationService(
+        tableQueryService,
+        createTableUpdateFlow(tableRepository, eventBus, unitOfWork),
+        new FakeFieldCreationSideEffectService() as never,
+        new PastePreparationService(
+          tableQueryService,
+          recordQueryRepository,
+          new FakeForeignTableLoaderService() as never
+        ),
+        recordRepository,
+        recordQueryRepository,
+        new FakeRecordMutationSpecResolverService() as unknown as RecordMutationSpecResolverService,
+        noopPasteLinkAutoResolveService,
+        new RecordWriteSideEffectService(),
+        noopRecordWriteUndoRedoPlanService,
+        createRecordWritePluginRunner([
+          {
+            name: 'capture-paste-creates',
+            supports: (operation) => operation === RecordWriteOperationKind.paste,
+            prepare: async (context) => {
+              if (context.kind === RecordWriteOperationKind.paste) {
+                createPayloads.push(context.payload.createRecordsFieldValues);
+                editableFieldIdPayloads.push(
+                  context.payload.editableFieldIds.map((fieldId) => fieldId.toString())
+                );
+              }
+              return ok(undefined);
+            },
+          },
+        ]),
+        noopUndoRedoService,
+        new EventBusDomainWriteTransaction(unitOfWork, eventBus)
+      );
+      const command = PasteStreamCommand.create({
+        tableId: tableId.toString(),
+        viewId: table.views()[0]!.id().toString(),
+        ranges: [
+          [0, 0],
+          [0, 0],
+        ],
+        content: [['first'], ['second'], ['third']],
+        targetRecordIds: [targetRecordId],
+        targetFieldIds: [textFieldId.toString()],
+        // A field the table does not have is dropped, like a computed one.
+        newRecordFields: {
+          [textFieldId.toString()]: 'ignored',
+          [numberFieldId.toString()]: 7,
+          [`fld${'z'.repeat(16)}`]: 'dropped',
+        },
+      })._unsafeUnwrap();
+
+      const events = [];
+      for await (const event of handler.createStream(createContext(), command)) events.push(event);
+
+      expect(events.at(-1)).toMatchObject({ id: 'done', updatedCount: 1, createdCount: 2 });
+      expect(
+        recordRepository.inserted.map((record) => [
+          record.fields().get(textFieldId)?.toValue(),
+          record.fields().get(numberFieldId)?.toValue(),
+        ])
+      ).toEqual([
+        ['second', 7],
+        ['third', 7],
+      ]);
+      // The write plugins vet the caller values like any other created cell.
+      expect(createPayloads.at(-1)?.map((fieldValues) => Object.fromEntries(fieldValues))).toEqual([
+        { [textFieldId.toString()]: 'second', [numberFieldId.toString()]: 7 },
+        { [textFieldId.toString()]: 'third', [numberFieldId.toString()]: 7 },
+      ]);
+      // The operation-scope check, before any chunk is written, already lists the caller fields.
+      expect(editableFieldIdPayloads[0]).toEqual([
+        textFieldId.toString(),
+        numberFieldId.toString(),
+      ]);
+    });
+
     it.each(['success', 'invalid id', 'query error'])(
       'reads ordered explicit target IDs in bounded batches (%s)',
       async (scenario) => {
@@ -3141,8 +3240,9 @@ describe('PasteHandler', () => {
         const eventBus = new FakeEventBus();
         const unitOfWork = new FakeUnitOfWork();
         const batchSize = DEFAULT_SELECTION_STREAM_BATCH_SIZE;
-        const ids = Array.from({ length: batchSize + 1 }, (_, index) =>
-          `rec${index.toString(36).padStart(16, '0')}`
+        const ids = Array.from(
+          { length: batchSize + 1 },
+          (_, index) => `rec${index.toString(36).padStart(16, '0')}`
         );
         const existingIds = [ids[0]!, ids[1]!, ids[batchSize]!];
         recordQueryRepository.records = [...existingIds].reverse().map((id) => ({

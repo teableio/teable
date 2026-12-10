@@ -407,6 +407,7 @@
       "fieldDegraded": "{{tableName}} / {{fieldName}}：{{fromType}} → {{toType}}",
       "fieldSkipped": "{{tableName}} / {{fieldName}}（{{fromType}}）はスキップされました：{{reason}}",
       "viewSkipped": "{{tableName}} / ビュー「{{viewName}}」（{{fromType}}）はスキップされました",
+      "viewSkippedWithReason": "{{tableName}} / ビュー「{{viewName}}」（{{fromType}}）はスキップされました：{{reason}}",
       "valuesDropped": "{{tableName}} / {{fieldName}}：{{count}} 件の値が破棄されました（{{reason}}）",
       "viewConfigDegraded": "{{tableName}} / ビュー「{{viewName}}」：{{reason}}"
     },

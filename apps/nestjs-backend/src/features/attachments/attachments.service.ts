@@ -3,7 +3,7 @@
 import type { IncomingHttpHeaders } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { Readable } from 'node:stream';
+import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { Injectable, Logger } from '@nestjs/common';
 import {
@@ -41,6 +41,7 @@ import type { IShareViewInfo } from '../share/share-auth.service';
 import { AttachmentsCropQueueProcessor } from './attachments-crop.processor';
 import { AttachmentsStorageService } from './attachments-storage.service';
 import { BACKEND_ONLY_DIRS, BACKEND_ONLY_UPLOAD_TYPES } from './backend-only';
+import { createDeclaredLengthStream } from './declared-length-stream';
 import StorageAdapter, { UploadSizeMismatchException } from './plugins/adapter';
 import type { LocalStorage } from './plugins/local';
 import {
@@ -472,28 +473,51 @@ export class AttachmentsService {
       MAX_FILE_SIZE
     );
 
-    if (contentLength > MAX_FILE_SIZE) {
-      this.throwFileSizeExceeded(MAX_FILE_SIZE);
-    }
-
-    const filename = this.getFilenameFromUrl(fileUrl);
-    const { token, url } = await this.signature({
-      type: uploadType,
-      contentLength,
-      contentType,
-      internal: true,
-    });
-
+    // The downloaded file goes whatever fails from here, the size check and signing included.
     try {
-      await this.uploadFileContent(url, tempFilePath, contentType, contentLength, fileUrl);
-      return await this.notifyToAttachmentItem(token, filename);
-    } catch (error) {
-      console.error('uploadFromUrl:upload', error);
-      throw this.createUrlRejectException();
+      if (contentLength > MAX_FILE_SIZE) {
+        this.throwFileSizeExceeded(MAX_FILE_SIZE);
+      }
+
+      const filename = this.getFilenameFromUrl(fileUrl);
+      const { token, url } = await this.signature({
+        type: uploadType,
+        contentLength,
+        contentType,
+        internal: true,
+      });
+      return await this.uploadUrlContent(
+        { url, token, filename },
+        { tempFilePath, contentType, contentLength, fileUrl }
+      );
     } finally {
       if (tempFilePath) {
         await fse.remove(tempFilePath);
       }
+    }
+  }
+
+  private async uploadUrlContent(
+    signed: { url: string; token: string; filename: string },
+    source: {
+      tempFilePath: string | null;
+      contentType: string;
+      contentLength: number;
+      fileUrl: string;
+    }
+  ): Promise<IAttachmentItem> {
+    try {
+      await this.uploadFileContent(
+        signed.url,
+        source.tempFilePath,
+        source.contentType,
+        source.contentLength,
+        source.fileUrl
+      );
+      return await this.notifyToAttachmentItem(signed.token, signed.filename);
+    } catch (error) {
+      console.error('uploadFromUrl:upload', error);
+      throw this.createUrlRejectException();
     }
   }
 
@@ -564,9 +588,17 @@ export class AttachmentsService {
     let tempFilePath: string | null = null;
 
     try {
-      const headResponse = await axios.head(fileUrl, getSafeAxiosAgents());
+      // decompress: false keeps Content-Encoding on the response, which axios drops from a HEAD.
+      const headResponse = await axios.head(fileUrl, {
+        ...getSafeAxiosAgents(),
+        decompress: false,
+      });
       const headers = AxiosHeaders.from(headResponse.headers as RawAxiosHeaders);
-      contentLength = Number(headers.getContentLength()) || undefined;
+      // An encoded response declares the length of its encoded body, while the body is decoded
+      // as it is read. The size of the file itself is only known once it has been downloaded.
+      const encoding = headers.get('content-encoding')?.toString().trim().toLowerCase();
+      const isEncoded = Boolean(encoding) && encoding !== 'identity';
+      contentLength = isEncoded ? undefined : Number(headers.getContentLength()) || undefined;
       contentType =
         mimeTypes.lookup(fileUrl) ||
         headers.getContentType()?.toString() ||
@@ -640,17 +672,26 @@ export class AttachmentsService {
     contentLength: number,
     signal?: AbortSignal
   ): Promise<void> {
+    // The header below does not bound what gets written: the body is held to it here.
+    const body = createDeclaredLengthStream(contentLength);
+    const bodyFailed = new AbortController();
+    // Also ends the request when the source fails before the request starts to read the body.
+    pipeline(stream, body).catch((error) => bodyFailed.abort(error));
     try {
-      await axios.put(url, stream, {
+      await axios.put(url, body, {
         headers: {
           'Content-Type': getSafeUploadContentType(contentType),
           'Content-Length': contentLength,
         },
-        signal,
+        signal: signal ? AbortSignal.any([signal, bodyFailed.signal]) : bodyFailed.signal,
       });
     } catch (error) {
+      // What stopped the body (a source error, a length other than the declared one) is the
+      // cause, rather than the request it took down with it.
+      const cause = body.errored ?? error;
       stream.destroy();
-      throw error;
+      body.destroy();
+      throw cause;
     }
   }
 
@@ -672,8 +713,6 @@ export class AttachmentsService {
   ): Promise<{
     contentType: string | undefined;
   }> {
-    let downloadedBytes = 0;
-
     let response: AxiosResponse;
     try {
       response = await axios({
@@ -694,42 +733,25 @@ export class AttachmentsService {
       .getContentType()
       ?.toString();
 
-    return new Promise((resolve, reject) => {
-      const writer = fse.createWriteStream(filePath);
-      const cleanup = () => {
-        writer.removeAllListeners();
-        writer.destroy();
-        response.data?.removeAllListeners();
-        response.data?.destroy?.();
-        fse.removeSync(filePath);
-      };
-      try {
-        response.data.on('data', (chunk: Buffer) => {
-          downloadedBytes += chunk.length;
-          if (downloadedBytes > maxSize) {
-            cleanup();
-            this.throwFileSizeExceeded(maxSize);
-          }
-        });
-
-        response.data.on('error', (error: unknown) => {
-          cleanup();
-          reject(error);
-        });
-
-        response.data.pipe(writer);
-
-        writer.on('finish', () => {
-          resolve({ contentType });
-        });
-        writer.on('error', (error: unknown) => {
-          cleanup();
-          reject(error);
-        });
-      } catch (error) {
-        cleanup();
-        reject(error);
-      }
+    let downloadedBytes = 0;
+    const sizeLimit = new Transform({
+      transform(chunk: Buffer, _encoding, callback) {
+        downloadedBytes += chunk.length;
+        if (downloadedBytes > maxSize) {
+          callback(fileSizeExceeded(maxSize));
+          return;
+        }
+        callback(null, chunk);
+      },
     });
+    try {
+      await pipeline(response.data, sizeLimit, fse.createWriteStream(filePath));
+    } catch (error) {
+      // pipeline settles once the file stream has closed, after an open it started has created
+      // the file, so the file can be removed for good here.
+      await fse.remove(filePath);
+      throw error;
+    }
+    return { contentType };
   }
 }
