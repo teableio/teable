@@ -1,4 +1,4 @@
-import { IMAGE_RESOLUTIONS, ImageQuality } from '@teable/core';
+import { IMAGE_RESOLUTIONS, ImageBackground, ImageQuality } from '@teable/core';
 import type { IImageResolution } from '@teable/core';
 import { z } from 'zod';
 import type { IImageModelAbility } from '../admin';
@@ -252,6 +252,18 @@ export function getSupportedImageResolution(
   return resolution && getImageResolutionCandidates(config).includes(resolution)
     ? resolution
     : undefined;
+}
+
+export function supportsImageBackgroundSelection(config: IImageModelConfig): boolean {
+  return Boolean(config.supportsBackground);
+}
+
+export function getSupportedImageBackground(
+  config: IImageModelConfig | undefined,
+  background?: ImageBackground
+): ImageBackground | undefined {
+  if (!background || background === ImageBackground.Auto) return undefined;
+  return config?.supportsBackground ? background : undefined;
 }
 
 export function getImageQualityCandidates(config: IImageModelConfig): ImageQuality[] {

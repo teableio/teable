@@ -13,7 +13,12 @@ import {
   type IDuplicateBaseRo,
   type IGetBaseVo,
 } from '@teable/openapi';
-import { UsageLimitModalType, useUsageLimitModalStore } from '@teable/sdk/components/billing/store';
+import {
+  getUsageLimitTriggerFromError,
+  UsageLimitModalType,
+  UsageLimitTrigger,
+  useUsageLimitModalStore,
+} from '@teable/sdk/components/billing/store';
 import { ReactQueryKeys } from '@teable/sdk/config';
 import { Spin } from '@teable/ui-lib/base';
 import {
@@ -133,6 +138,7 @@ const DuplicateBase = ({ base }: { base: IGetBaseVo }) => {
         useUsageLimitModalStore.setState({
           modalType: UsageLimitModalType.Upgrade,
           modalOpen: true,
+          trigger: getUsageLimitTriggerFromError(UsageLimitTrigger.Server402, error),
         });
         return;
       }

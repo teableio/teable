@@ -53,6 +53,7 @@ export class V2AttachmentUrlSignerService implements IAttachmentUrlSignerService
 
     const tokens = items.map((i) => i.token);
     const thumbnailPathMap = new Map<string, { sm?: string; lg?: string }>();
+    const mimetypes = new Map<string, string>();
     // the live rows, for the public links of the same items; unset when the lookup failed
     let files: Map<string, AttachmentStoredFile> | undefined;
     const lookupResult = await this.attachmentLookupService.listAttachmentsByTokens(tokens);
@@ -62,6 +63,7 @@ export class V2AttachmentUrlSignerService implements IAttachmentUrlSignerService
         if (record.thumbnailPath) {
           thumbnailPathMap.set(record.token, record.thumbnailPath);
         }
+        if (record.mimetype) mimetypes.set(record.token, record.mimetype);
         if (!record.deleted) {
           const { size, mimetype, thumbnailPath } = record;
           files.set(record.token, { size, mimetype, ...(thumbnailPath && { thumbnailPath }) });
@@ -73,7 +75,10 @@ export class V2AttachmentUrlSignerService implements IAttachmentUrlSignerService
     const entries = await Promise.all(
       items.map((item) =>
         limit(async () => {
-          const urls = await this.signOne(item, thumbnailPathMap);
+          // a cell without a mimetype is signed as the file's own: the preview url is cached by
+          // token, and an image needs its type for the thumbnail fallback
+          const mimetype = item.mimetype || mimetypes.get(item.token) || '';
+          const urls = await this.signOne({ ...item, mimetype }, thumbnailPathMap);
           return [
             item.token,
             files ? { ...urls, file: files.get(item.token) ?? null } : urls,

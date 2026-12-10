@@ -1,5 +1,5 @@
 import type { StatisticsFunc } from '@teable/core';
-import type { IAggregationVo, IGroupPoint, IGroupPointsVo } from '@teable/openapi';
+import type { IAggregationVo, IGroupPoint } from '@teable/openapi';
 import { GroupPointType } from '@teable/openapi';
 import {
   mapDomainErrorToHttpError,
@@ -9,7 +9,6 @@ import {
 import { ListFieldsQuery } from '@teable/v2-core';
 import type {
   AggregateTableRecordsResult,
-  AttachmentValueDecoratorService,
   Field,
   FieldId,
   IQueryBus,
@@ -129,11 +128,10 @@ export function mapAggregationResult(result: AggregateTableRecordsResult): IAggr
 }
 
 /** Map a grouped count AggregateTableRecordsResult to the legacy group points shape. */
-export async function mapGroupPointsResult(
+export function mapGroupPointsResult(
   result: AggregateTableRecordsResult,
-  collapsedGroupIds: ReadonlySet<string>,
-  attachmentDecorator: AttachmentValueDecoratorService
-): Promise<IGroupPointsVo> {
+  collapsedGroupIds: ReadonlySet<string>
+): IGroupPoint[] {
   const depth = result.groupBy.length;
   if (!depth) return [];
   const total =
@@ -153,14 +151,7 @@ export async function mapGroupPointsResult(
   let groupedRowCount = 0;
 
   for (const row of rows) {
-    await appendGroupHeaders(
-      result,
-      row.groupValues!,
-      collapsedGroupIds,
-      attachmentDecorator,
-      state,
-      groupPoints
-    );
+    appendGroupHeaders(result, row.groupValues!, collapsedGroupIds, state, groupPoints);
 
     const count = Number(row.value) || 0;
     groupedRowCount += count;
@@ -184,14 +175,13 @@ export async function mapGroupPointsResult(
   return groupPoints;
 }
 
-async function appendGroupHeaders(
+function appendGroupHeaders(
   result: AggregateTableRecordsResult,
   rawGroupValues: ReadonlyArray<unknown>,
   collapsedGroupIds: ReadonlySet<string>,
-  attachmentDecorator: AttachmentValueDecoratorService,
   state: GroupPointMappingState,
   groupPoints: IGroupPoint[]
-): Promise<void> {
+): void {
   for (let index = 0; index < rawGroupValues.length; index++) {
     const rawValue = rawGroupValues[index];
     const stringifiedValue = convertValueToStringify(rawValue);
@@ -214,26 +204,13 @@ async function appendGroupHeaders(
       valueIndex > index ? Symbol() : value
     );
     const isCollapsed = collapsedGroupIds.has(groupId);
-    const value =
-      group.fieldType === 'attachment'
-        ? await decorateAttachmentGroupValue(rawValue, attachmentDecorator)
-        : rawValue;
     groupPoints.push({
       id: groupId,
       type: GroupPointType.Header,
       depth: index,
-      value,
+      value: rawValue,
       isCollapsed,
     });
     if (isCollapsed) state.collapsedDepth = index;
   }
-}
-
-async function decorateAttachmentGroupValue(
-  value: unknown,
-  attachmentDecorator: AttachmentValueDecoratorService
-): Promise<unknown> {
-  const result = await attachmentDecorator.decorateAttachmentValue(value);
-  if (result.isErr()) throwV2QueryDomainError(result.error);
-  return result.value;
 }

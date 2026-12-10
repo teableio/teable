@@ -9,6 +9,7 @@ import {
 } from '@teable/v2-core';
 import {
   isLogicalFieldValueRef,
+  type AiImageBackground,
   type AiImageQuality,
   type AiImageResolution,
   type ButtonConfirmSpec,
@@ -137,6 +138,7 @@ export type PhysicalFieldAiConfig =
       readonly quality?: AiImageQuality;
       readonly aspectRatio?: string;
       readonly resolution?: AiImageResolution;
+      readonly background?: AiImageBackground;
     })
   | (PhysicalAiCommonConfig & {
       readonly type: 'imageCustomization';
@@ -146,6 +148,7 @@ export type PhysicalFieldAiConfig =
       readonly quality?: AiImageQuality;
       readonly aspectRatio?: string;
       readonly resolution?: AiImageResolution;
+      readonly background?: AiImageBackground;
     });
 
 export type PhysicalViewSortItem = {
@@ -760,6 +763,7 @@ function pickPhysicalImageAiFields(config: {
   readonly quality?: AiImageQuality;
   readonly aspectRatio?: string;
   readonly resolution?: AiImageResolution;
+  readonly background?: AiImageBackground;
 }) {
   return {
     ...(config.n !== undefined ? { n: config.n } : {}),
@@ -767,6 +771,7 @@ function pickPhysicalImageAiFields(config: {
     ...(config.quality !== undefined ? { quality: config.quality } : {}),
     ...(config.aspectRatio !== undefined ? { aspectRatio: config.aspectRatio } : {}),
     ...(config.resolution !== undefined ? { resolution: config.resolution } : {}),
+    ...(config.background !== undefined ? { background: config.background } : {}),
   };
 }
 

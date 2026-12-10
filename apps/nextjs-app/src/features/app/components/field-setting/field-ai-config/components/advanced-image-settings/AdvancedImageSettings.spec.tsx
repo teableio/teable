@@ -1,4 +1,4 @@
-import { ImageQuality } from '@teable/core';
+import { ImageBackground, ImageQuality } from '@teable/core';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { AdvancedImageSettings } from './AdvancedImageSettings';
@@ -425,5 +425,48 @@ describe('AdvancedImageSettings', () => {
     await user.click(comboboxes[1]);
     await user.click(screen.getAllByText('Auto')[0]);
     expect(onChange).toHaveBeenCalledWith({ resolution: undefined });
+  });
+
+  it('renders background selector when supported and maps Auto back to undefined', async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+
+    render(
+      <AdvancedImageSettings
+        open={true}
+        onOpenChange={() => undefined}
+        imageModelId="gemini-nano-banana-3"
+        supportsSize={false}
+        supportsAutoSize={false}
+        supportsQuality={false}
+        supportsAspectRatio={false}
+        supportsResolution={true}
+        supportsBackground={true}
+        supportsCount={false}
+        imageSizeValues={[]}
+        aspectRatioValues={[]}
+        resolutionValues={['1K', '2K', '4K']}
+        currentSize=""
+        currentQuality={ImageQuality.Medium}
+        currentResolution="4K"
+        currentBackground={ImageBackground.Transparent}
+        currentCount={1}
+        maxCount={1}
+        onChange={onChange}
+      />
+    );
+
+    const comboboxes = screen.getAllByRole('combobox');
+    expect(comboboxes).toHaveLength(2);
+    expect(comboboxes[0]).toHaveTextContent('4K (Ultra HD)');
+    expect(comboboxes[1]).toHaveTextContent('table:field.aiConfig.imageBackground.transparent');
+
+    await user.click(comboboxes[1]);
+    await user.click(screen.getByText('table:field.aiConfig.imageBackground.opaque'));
+    expect(onChange).toHaveBeenCalledWith({ background: 'opaque' });
+
+    await user.click(comboboxes[1]);
+    await user.click(screen.getAllByText('Auto')[0]);
+    expect(onChange).toHaveBeenCalledWith({ background: undefined });
   });
 });

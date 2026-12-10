@@ -5,6 +5,7 @@ import {
   ActorId,
   DefaultTableMapper,
   domainError,
+  NoopAttachmentUrlSignerService,
   NoopLogger,
   RecordQueryPluginRunner,
   v2CoreTokens,
@@ -103,6 +104,8 @@ const setup = (validation: boolean, observe = false) => {
     ),
     resolve: vi.fn((token: symbol) => {
       if (token === v2TableOpsTokens.observationPublisher) return { publish };
+      if (token === v2CoreTokens.attachmentUrlSignerService)
+        return new NoopAttachmentUrlSignerService();
       if (token !== v2DataDbTokens.db) throw new Error('Expected data database');
       return {};
     }),

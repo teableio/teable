@@ -71,7 +71,9 @@ import {
 } from '@teable/sdk';
 import {
   extractUsageLimitReason,
+  getUsageLimitTriggerFromError,
   UsageLimitModalType,
+  UsageLimitTrigger,
   useUsageLimitModalStore,
 } from '@teable/sdk/components/billing/store';
 import { ShareViewContext } from '@teable/sdk/context';
@@ -125,6 +127,7 @@ const handleUsageLimitError = (error: unknown): boolean => {
         : UsageLimitModalType.Upgrade,
     modalOpen: true,
     reason: extractUsageLimitReason(error),
+    trigger: getUsageLimitTriggerFromError(UsageLimitTrigger.Server402, error),
   });
   return true;
 };

@@ -753,6 +753,9 @@ describe('PostgresBaseDataBulkCopier (db)', () => {
           "__fk_fldcross00000001" text,
           "__fk_fldcross00000001_order" double precision,
           "__fk_fldlocal00000001" text,
+          "__fk_fld_custom_order" text DEFAULT 'Pending',
+          "__fk_fldhistoric00001_order" text DEFAULT '12.75',
+          "__fk_fldlegacyv1_order" varchar(255) DEFAULT '-1.5',
           "__fk_fldlocal00000001_order" double precision
         )`
       )
@@ -767,6 +770,7 @@ describe('PostgresBaseDataBulkCopier (db)', () => {
           "title" text,
           "vendor" text,
           "orders" text,
+          "__fk_fld_custom_order" text,
           "__fk_fldlocalnew00001" text
         )`
       )
@@ -837,12 +841,18 @@ describe('PostgresBaseDataBulkCopier (db)', () => {
       orders: string | null;
       localFk: string | null;
       localFkOrder: number | null;
+      historicalOrder: number;
+      legacyV1Order: number;
+      customText: string;
     }>`
       SELECT "__id" AS id,
              "__row_viwtgt0000000001" AS "rowOrder",
              "vendor",
              "orders",
              "__fk_fldlocalnew00001" AS "localFk",
+             "__fk_fld_custom_order" AS "customText",
+             "__fk_fldhistoric00001_order" AS "historicalOrder",
+             "__fk_fldlegacyv1_order" AS "legacyV1Order",
              "__fk_fldlocalnew00001_order" AS "localFkOrder"
       FROM ${sql.raw(qualified(tgt))}
     `.execute(db);
@@ -853,6 +863,9 @@ describe('PostgresBaseDataBulkCopier (db)', () => {
         vendor: '供应商甲',
         orders: '订单1, 订单2',
         localFk: 'recLocal1',
+        historicalOrder: 12.75,
+        legacyV1Order: -1.5,
+        customText: 'Pending',
         localFkOrder: 7.5,
       },
     ]);

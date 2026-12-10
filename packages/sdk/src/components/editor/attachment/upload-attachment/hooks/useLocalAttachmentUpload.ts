@@ -5,7 +5,7 @@ import { sonner } from '@teable/ui-lib';
 import { omit } from 'lodash';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from '../../../../../context/app/i18n';
-import { UsageLimitModalType, useUsageLimitModalStore } from '../../../../billing/store';
+import { openUpgradeModalForStatus402 } from '../../../../billing/store';
 import type { IUploadingFile } from '../types';
 import type { IFile, AttachmentManager } from '../uploadManage';
 
@@ -95,10 +95,7 @@ export const useLocalAttachmentUpload = (
       const handleError = (file: IFile, error?: string, code?: number) => {
         batchResult.pending--;
         if (code === 402) {
-          useUsageLimitModalStore.setState({
-            modalType: UsageLimitModalType.Upgrade,
-            modalOpen: true,
-          });
+          openUpgradeModalForStatus402();
         } else {
           toast.error(error ?? t('common.uploadFailed'));
         }

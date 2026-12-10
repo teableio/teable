@@ -78,6 +78,7 @@ const omitComputedRelationConfig = (field: DotTeaExportField): DotTeaExportField
 const asTextField = (field: DotTeaExportField, options?: { forceTextStorage?: boolean }) => ({
   ...omitComputedRelationConfig(field),
   type: textFieldType,
+  exportedAsText: true,
   ...(options?.forceTextStorage
     ? {
         dbFieldType: textDbFieldType,

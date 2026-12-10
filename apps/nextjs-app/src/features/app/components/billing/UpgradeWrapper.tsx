@@ -1,7 +1,11 @@
 import { useQuery } from '@tanstack/react-query';
 import { Role } from '@teable/core';
 import { BillingProductLevel, getSpaceById, getSubscriptionSummary } from '@teable/openapi';
-import { UsageLimitModalType, useUsageLimitModalStore } from '@teable/sdk/components/billing/store';
+import {
+  UsageLimitModalType,
+  UsageLimitTrigger,
+  useUsageLimitModalStore,
+} from '@teable/sdk/components/billing/store';
 import { ReactQueryKeys } from '@teable/sdk/config';
 import { useBase, useIsReadOnlyPreview } from '@teable/sdk/hooks';
 import type { Base } from '@teable/sdk/model';
@@ -34,6 +38,12 @@ interface IUpgradeWrapperProps {
   spaceId?: string;
   baseId?: string;
   targetBillingLevel?: BillingProductLevel;
+  /**
+   * The gated feature, reported as `limit_feature` on the paywall-view event when
+   * the badge opens the upgrade modal. Use the UsageFeatureLimit value the server
+   * checks for the same feature, so badge clicks and 402s count as one limit.
+   */
+  feature?: string;
   onUpgradeClick?: () => void;
 }
 
@@ -61,9 +71,11 @@ const isLevelSufficient = (
 export const useUpgradeAction = (props: {
   spaceId?: string;
   targetBillingLevel?: BillingProductLevel;
+  /** See IUpgradeWrapperProps.feature. */
+  feature?: string;
   onUpgradeClick?: () => void;
 }) => {
-  const { onUpgradeClick } = props;
+  const { feature, onUpgradeClick } = props;
   let { spaceId, targetBillingLevel } = props;
   const isCloud = useIsCloud();
   const isCommunity = useIsCommunity();
@@ -165,11 +177,24 @@ export const useUpgradeAction = (props: {
         return;
       }
 
-      openModal(UsageLimitModalType.Upgrade);
+      openModal(UsageLimitModalType.Upgrade, null, {
+        trigger: UsageLimitTrigger.UpgradeBadge,
+        feature,
+      });
     } else {
       window.open(PRICING_URL, '_blank');
     }
-  }, [upgradeCtaEnabled, isCloud, isAppSumo, spaceId, isSpaceOwner, t, openModal, onUpgradeClick]);
+  }, [
+    upgradeCtaEnabled,
+    isCloud,
+    isAppSumo,
+    spaceId,
+    isSpaceOwner,
+    t,
+    openModal,
+    onUpgradeClick,
+    feature,
+  ]);
 
   const billingConfig = useBillingLevelConfig(targetBillingLevel);
 
@@ -228,6 +253,7 @@ export const UpgradeWrapper: React.FC<IUpgradeWrapperProps> = ({
   children,
   spaceId,
   targetBillingLevel,
+  feature,
   onUpgradeClick,
 }) => {
   const {
@@ -238,7 +264,7 @@ export const UpgradeWrapper: React.FC<IUpgradeWrapperProps> = ({
     currentLevel,
     isLevelSufficient: isLevelSufficientMemo,
     handleUpgradeClick,
-  } = useUpgradeAction({ spaceId, targetBillingLevel, onUpgradeClick });
+  } = useUpgradeAction({ spaceId, targetBillingLevel, feature, onUpgradeClick });
 
   if (typeof children === 'function') {
     const element = children({

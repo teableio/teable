@@ -76,10 +76,7 @@ describe('v2 import boundary', () => {
     const fixtureDir = mkdtempSync(join(tmpdir(), 'v2-boundary-'));
     try {
       const legacyCore = join(packagesRoot, 'core/src/index.ts');
-      const backend = resolve(
-        packagesRoot,
-        '../apps/nestjs-backend/src/features/table/table.service.ts'
-      );
+      const backend = resolve(packagesRoot, '../apps/nestjs-backend/src/app.module.ts');
       const enterprise = resolve(packagesRoot, '../../enterprise/backend-ee/src/app.module.ts');
       const relativeBackend = relative(fixtureDir, backend).split('\\').join('/');
       const blocked = [

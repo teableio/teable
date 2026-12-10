@@ -34,6 +34,7 @@ export { collectDataQuerySourceFieldUsages, sortDataQueryFieldUsages } from './D
 export * from './assertDataQueryAccess';
 export * from './ports';
 export * from './QueryExecutionService';
+export * from './presentDataQueryAttachments';
 export * from './queryExecutionProtocol';
 export * from './DataQueryArtifactProvenance';
 export * from './DataQueryManifest';

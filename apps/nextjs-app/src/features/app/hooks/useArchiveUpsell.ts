@@ -1,4 +1,4 @@
-import { BillingProductLevel } from '@teable/openapi';
+import { BillingProductLevel, UsageFeatureLimit } from '@teable/openapi';
 import { useUpgradeAction } from '@/features/app/components/billing/UpgradeWrapper';
 import type { useBaseUsage } from './useBaseUsage';
 
@@ -10,6 +10,7 @@ import type { useBaseUsage } from './useBaseUsage';
 export const useArchiveUpsell = (usage: ReturnType<typeof useBaseUsage>) => {
   const { badge, needsUpgrade, handleUpgradeClick, upgradeCtaEnabled } = useUpgradeAction({
     targetBillingLevel: BillingProductLevel.Business,
+    feature: UsageFeatureLimit.ArchiveEnable,
   });
   return {
     archiveUnlocked: Boolean(usage?.limit?.archiveEnable || (needsUpgrade && upgradeCtaEnabled)),

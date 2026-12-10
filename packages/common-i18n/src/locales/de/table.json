@@ -518,6 +518,7 @@
         "imageCount": "Bildanzahl",
         "aspectRatio": "Seitenverhältnis",
         "resolution": "Auflösung",
+        "imageBackground": "Hintergrund",
         "advancedSettings": "Erweiterte Einstellungen"
       },
       "placeholder": {
@@ -535,6 +536,7 @@
         "imageQuality": "Bitte geben Sie die Bildqualität ein",
         "aspectRatio": "Seitenverhältnis wählen",
         "resolution": "Auflösung wählen",
+        "imageBackground": "Hintergrund auswählen",
         "attachPromptForImageGeneration": "Das Bild sollte lebendig und natürlich sein",
         "attachPromptForRating": "Bewerte die Bildqualität"
       },
@@ -542,6 +544,10 @@
         "low": "Niedrig",
         "medium": "Mittel",
         "high": "Hoch"
+      },
+      "imageBackground": {
+        "transparent": "Transparent",
+        "opaque": "Deckend"
       },
       "hint": {
         "imageInputSupported": "💡 Dieses Modell unterstützt Bildeingaben. Sie können ein Anhangsfeld auswählen, um Bilder als Referenz für die Generierung zu verwenden.",

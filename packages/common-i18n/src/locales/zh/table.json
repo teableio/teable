@@ -512,6 +512,7 @@
         "imageCount": "图片数量",
         "aspectRatio": "宽高比",
         "resolution": "分辨率",
+        "imageBackground": "背景",
         "advancedSettings": "高级设置"
       },
       "placeholder": {
@@ -529,6 +530,7 @@
         "imageQuality": "请输入图片质量",
         "aspectRatio": "选择宽高比",
         "resolution": "选择分辨率",
+        "imageBackground": "选择背景",
         "attachPromptForImageGeneration": "画风生动自然",
         "attachPromptForRating": "对图像质量进行评分"
       },
@@ -536,6 +538,10 @@
         "low": "低",
         "medium": "中",
         "high": "高"
+      },
+      "imageBackground": {
+        "transparent": "透明",
+        "opaque": "不透明"
       },
       "hint": {
         "imageInputSupported": "💡 该模型支持图片输入，可以选择附件字段作为参考图片进行生成",

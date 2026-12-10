@@ -567,6 +567,7 @@ export class TrashService {
     });
     const bases = await this.prismaService.base.findMany({
       where: {
+        NOT: { provisionState: 'pending', deletedTime: { not: null } },
         OR: [{ spaceId: { in: Array.from(spaceIds) } }, { id: { in: Array.from(baseIds) } }],
       },
       select: {

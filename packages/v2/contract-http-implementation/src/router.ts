@@ -19,6 +19,7 @@ import {
   ActorId,
   isTableProvisionPendingError,
   v2CoreTokens,
+  type IAttachmentUrlSignerService,
   type ICommandBus,
   type IComputedActivityReader,
   type IDomainErrorLocalization,
@@ -804,6 +805,9 @@ export const createV2OrpcRouter = (options: IV2OrpcRouterOptions = {}): V2OrpcRo
     const queryBus = container.resolve<IQueryBus>(v2CoreTokens.queryBus);
     const result = await executeGetRecordByIdEndpoint(executionContext, input, queryBus, {
       container,
+      signer: container.resolve<IAttachmentUrlSignerService>(
+        v2CoreTokens.attachmentUrlSignerService
+      ),
     });
 
     if (result.status === 200) return result.body;
@@ -925,7 +929,12 @@ export const createV2OrpcRouter = (options: IV2OrpcRouterOptions = {}): V2OrpcRo
       executionContext,
       preparedInput,
       queryBus,
-      { container }
+      {
+        container,
+        signer: container.resolve<IAttachmentUrlSignerService>(
+          v2CoreTokens.attachmentUrlSignerService
+        ),
+      }
     );
 
     if (result.status === 200) return result.body;

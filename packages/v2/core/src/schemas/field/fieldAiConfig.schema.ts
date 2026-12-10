@@ -77,6 +77,7 @@ const attachmentAiConfigBaseSchema = commonAiConfigSchema.extend({
     })
     .optional(),
   resolution: z.enum(['1K', '2K', '4K']).optional(),
+  background: z.enum(['auto', 'transparent', 'opaque']).optional(),
 });
 
 export const attachmentFieldAiConfigSchema = z.discriminatedUnion('type', [

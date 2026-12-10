@@ -518,6 +518,7 @@
         "imageCount": "Image count",
         "aspectRatio": "Aspect ratio",
         "resolution": "Resolution",
+        "imageBackground": "Background",
         "advancedSettings": "Advanced settings"
       },
       "placeholder": {
@@ -535,6 +536,7 @@
         "imageQuality": "Please enter the image quality",
         "aspectRatio": "Select aspect ratio",
         "resolution": "Select resolution",
+        "imageBackground": "Select background",
         "attachPromptForImageGeneration": "The image should be vivid and natural",
         "attachPromptForRating": "Rate the image quality"
       },
@@ -542,6 +544,10 @@
         "low": "Low",
         "medium": "Medium",
         "high": "High"
+      },
+      "imageBackground": {
+        "transparent": "Transparent",
+        "opaque": "Opaque"
       },
       "hint": {
         "imageInputSupported": "💡 This model supports image input. You can select an attachment field to use images as reference for generation.",

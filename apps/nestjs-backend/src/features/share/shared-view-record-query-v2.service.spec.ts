@@ -4,11 +4,13 @@ import { ShareViewLinkRecordsType } from '@teable/openapi';
 import {
   AggregateTableRecordsQuery,
   AggregateTableRecordsResult,
+  BaseId,
   CountTableRecordsQuery,
   CountTableRecordsResult,
   domainError,
   type DomainError,
   FieldId,
+  FieldName,
   GetCalendarDailyCollectionQuery,
   GetCalendarDailyCollectionResult,
   GetViewLinkRecordsQuery,
@@ -23,6 +25,10 @@ import {
   ListTableRecordsResult,
   RecordByIdsSpec,
   RecordId,
+  Table,
+  TableId,
+  TableName,
+  ViewId,
   v2CoreTokens,
 } from '@teable/v2-core';
 import { err, ok } from 'neverthrow';
@@ -30,7 +36,10 @@ import { vi } from 'vitest';
 import { CustomHttpException } from '../../custom.exception';
 import { string2Hash } from '../../utils';
 import { TableQuerySearchVectorRuntimeService } from '../v2/table-query-search-vector-runtime.service';
-import { createSearchIndexTable } from '../v2/table-query-search-vector-runtime.test-fixture';
+import {
+  createSearchIndexTable,
+  withSearchIndex,
+} from '../v2/table-query-search-vector-runtime.test-fixture';
 import type { IShareViewInfo } from './share-auth.service';
 import { SharedViewRecordQueryV2Service } from './shared-view-record-query-v2.service';
 
@@ -103,15 +112,19 @@ describe('SharedViewRecordQueryV2Service', () => {
         throw new Error('Unexpected query');
       }),
     };
-    const attachmentDecorator = {
-      decorateAttachmentValue: vi.fn(async (value: unknown) => ok(value)),
+    const signer = {
+      signItems: vi.fn(async (items: ReadonlyArray<{ token: string }>) =>
+        ok(new Map(items.map(({ token }) => [token, { presignedUrl: `https://cdn/${token}` }])))
+      ),
+      invalidatePreview: vi.fn(async () => ok(undefined)),
+      publicLinks: vi.fn(async (cells: ReadonlyArray<unknown>) => ok(cells.map(() => undefined))),
     };
     const table = createSearchIndexTable(tableId, fieldId, viewId);
     const tableRepository = { findOne: vi.fn(async () => ok(table)) };
     const getContainerForTable = vi.fn().mockResolvedValue({
       resolve: vi.fn((token) => {
         if (token === v2CoreTokens.tableRepository) return tableRepository;
-        if (token === v2CoreTokens.attachmentValueDecoratorService) return attachmentDecorator;
+        if (token === v2CoreTokens.attachmentUrlSignerService) return signer;
         return queryBus;
       }),
     });
@@ -137,7 +150,7 @@ describe('SharedViewRecordQueryV2Service', () => {
       service,
       queries,
       queryBus,
-      attachmentDecorator,
+      signer,
       getContainerForTable,
       createContext,
       cacheGet,
@@ -147,6 +160,30 @@ describe('SharedViewRecordQueryV2Service', () => {
       },
       table,
     };
+  };
+
+  const filesFieldId = `fld${'a'.repeat(16)}`;
+  /** The shared table with an attachment field beside its primary field. */
+  const attachmentTable = () => {
+    const builder = Table.builder()
+      .withId(TableId.create(tableId)._unsafeUnwrap())
+      .withBaseId(BaseId.create(`bse${'a'.repeat(16)}`)._unsafeUnwrap())
+      .withName(TableName.create('Orders')._unsafeUnwrap());
+    builder
+      .field()
+      .singleLineText()
+      .withId(primaryFieldId)
+      .withName(FieldName.create('Name')._unsafeUnwrap())
+      .primary()
+      .done();
+    builder
+      .field()
+      .attachment()
+      .withId(FieldId.create(filesFieldId)._unsafeUnwrap())
+      .withName(FieldName.create('Files')._unsafeUnwrap())
+      .done();
+    builder.view().grid().withId(ViewId.create(viewId)._unsafeUnwrap()).defaultName().done();
+    return withSearchIndex(builder.build()._unsafeUnwrap(), [fieldId]);
   };
 
   const shareInfo = {
@@ -274,7 +311,8 @@ describe('SharedViewRecordQueryV2Service', () => {
         query instanceof GetCalendarDailyCollectionQuery
     );
 
-    expect(fixture.queries[0]).toBeInstanceOf(ListFieldsQuery);
+    // the filter is read against the table the service loaded, not a second fields query
+    expect(fixture.queries.some((query) => query instanceof ListFieldsQuery)).toBe(false);
     expect(calendarQuery?.viewId?.toString()).toBe(viewId);
     expect(calendarQuery?.filter).toEqual({
       conjunction: 'and',
@@ -296,6 +334,59 @@ describe('SharedViewRecordQueryV2Service', () => {
         },
       ],
     });
+  });
+
+  it('signs the attachments of calendar records as the record reads do', async () => {
+    const recordId = RecordId.create(`rec${'r'.repeat(16)}`)._unsafeUnwrap();
+    const stored = {
+      token: 'tok-1',
+      path: 'table/file.png',
+      name: 'file.png',
+      mimetype: 'image/png',
+    };
+    const fixture = createFixture(
+      0,
+      undefined,
+      [],
+      [],
+      GetCalendarDailyCollectionResult.create(
+        [{ date: '2025-01-02', count: 1, recordIds: [recordId] }],
+        [
+          {
+            id: recordId.toString(),
+            fields: { [filesFieldId]: [{ ...stored, presignedUrl: 'https://cdn/expired' }] },
+            version: 1,
+            createdByActorType: null,
+            createdByActorId: null,
+            lastModifiedByActorType: null,
+            lastModifiedByActorId: null,
+          },
+        ]
+      )
+    );
+    const table = attachmentTable();
+    fixture.tableRepository.findOne.mockResolvedValue(ok(table));
+
+    const result = await fixture.service.getCalendarDailyCollection(
+      { ...shareInfo, shareMeta: { includeRecords: true } },
+      {
+        startDate: '2025-01-01',
+        endDate: '2025-01-03',
+        startDateFieldId: startFieldId,
+        endDateFieldId: endFieldId,
+      }
+    );
+
+    expect(result?.records[0]?.fields[filesFieldId]).toEqual([
+      { ...stored, presignedUrl: 'https://cdn/tok-1' },
+    ]);
+    // the query reads the table the service loaded, so the read loads it once
+    const calendarQuery = fixture.queries.find(
+      (query): query is GetCalendarDailyCollectionQuery =>
+        query instanceof GetCalendarDailyCollectionQuery
+    );
+    expect(calendarQuery?.table).toBe(table);
+    expect(fixture.tableRepository.findOne).toHaveBeenCalledTimes(1);
   });
 
   it('rejects a missing authorized View before opening a v2 container', async () => {
@@ -786,36 +877,32 @@ describe('SharedViewRecordQueryV2Service', () => {
     expect(result?.at(-1)).toEqual({ type: 1, count: 2 });
   });
 
-  it('decorates attachment group headers without changing their stable group identity', async () => {
+  it('signs attachment group headers without changing their stable group identity', async () => {
+    const table = attachmentTable();
     const rawAttachment = [
       { token: 'tok-1', path: 'table/file.png', name: 'file.png', mimetype: 'image/png' },
     ];
-    const signedAttachment = [{ ...rawAttachment[0], presignedUrl: 'https://cdn/file.png' }];
+    const filesField = FieldId.create(filesFieldId)._unsafeUnwrap();
     const fixture = createFixture(
       0,
       undefined,
       [
-        { fieldId: primaryFieldId, statisticFunc: 'count', value: 1 },
-        {
-          fieldId: primaryFieldId,
-          statisticFunc: 'count',
-          value: 1,
-          groupValues: [rawAttachment],
-        },
+        { fieldId: filesField, statisticFunc: 'count', value: 1 },
+        { fieldId: filesField, statisticFunc: 'count', value: 1, groupValues: [rawAttachment] },
       ],
-      [{ fieldId: primaryFieldId, fieldType: 'attachment', order: 'asc' }]
+      [{ fieldId: filesField, fieldType: 'attachment', order: 'asc' }]
     );
-    fixture.attachmentDecorator.decorateAttachmentValue.mockResolvedValue(ok(signedAttachment));
+    fixture.tableRepository.findOne.mockResolvedValue(ok(table));
 
     const result = await fixture.service.getGroupPoints(shareInfo, {
-      groupBy: [{ fieldId, order: SortFunc.Asc }],
+      groupBy: [{ fieldId: filesFieldId, order: SortFunc.Asc }],
     });
 
-    expect(fixture.attachmentDecorator.decorateAttachmentValue).toHaveBeenCalledWith(rawAttachment);
+    expect(fixture.signer.publicLinks).not.toHaveBeenCalled();
     expect(result?.[0]).toMatchObject({
       type: 0,
-      value: signedAttachment,
-      id: String(string2Hash(`${fieldId}_${JSON.stringify(rawAttachment)}`)),
+      value: [{ ...rawAttachment[0], presignedUrl: 'https://cdn/tok-1' }],
+      id: String(string2Hash(`${filesFieldId}_${JSON.stringify(rawAttachment)}`)),
     });
   });
 

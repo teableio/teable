@@ -518,6 +518,7 @@
         "imageCount": "Görüntü sayısı",
         "aspectRatio": "En boy oranı",
         "resolution": "Çözünürlük",
+        "imageBackground": "Arka plan",
         "advancedSettings": "Gelişmiş ayarlar"
       },
       "placeholder": {
@@ -535,6 +536,7 @@
         "imageQuality": "Lütfen görüntü kalitesini girin",
         "aspectRatio": "En boy oranını seçin",
         "resolution": "Çözünürlüğü seçin",
+        "imageBackground": "Arka plan seçin",
         "attachPromptForImageGeneration": "Görüntünün canlı ve doğal olması gerekiyor",
         "attachPromptForRating": "Görüntü kalitesini değerlendirin"
       },
@@ -542,6 +544,10 @@
         "low": "Düşük",
         "medium": "Orta",
         "high": "Yüksek"
+      },
+      "imageBackground": {
+        "transparent": "Şeffaf",
+        "opaque": "Opak"
       },
       "hint": {
         "imageInputSupported": "💡 Bu model görsel girdiyi destekler. Görselleri üretimde referans olarak kullanmak için bir ek alanı seçebilirsiniz.",

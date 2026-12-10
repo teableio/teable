@@ -34,6 +34,7 @@ import type {
   Table,
   TableQueryService,
 } from '@teable/v2-core';
+import type { DependencyContainer } from '@teable/v2-di';
 import cookie from 'cookie';
 import type { Request, Response } from 'express';
 import { ClsService } from 'nestjs-cls';
@@ -44,6 +45,7 @@ import { PermissionService } from '../../auth/permission.service';
 import { RecordOpenApiV2Service } from '../../record/open-api/record-open-api-v2.service';
 import { SearchAdmissionService } from '../../search-admission/search-admission.service';
 import { ShareAuthService, type IShareViewInfo } from '../../share/share-auth.service';
+import { presentRecordReadAttachments } from '../present-read-attachments';
 import { V2ContainerService } from '../v2-container.service';
 import { V2ExecutionContextFactory } from '../v2-execution-context.factory';
 import { throwV2Error } from '../v2-http-error';
@@ -56,6 +58,7 @@ type Scope = {
   table: Table;
   context: IExecutionContext;
   bus: IQueryBus;
+  container: DependencyContainer;
   visible: string[];
   queryScope: RecordQueryPluginScope;
   info: IShareViewInfo;
@@ -164,6 +167,7 @@ export class V2ShareService {
       table,
       context,
       bus: container.resolve<IQueryBus>(v2CoreTokens.queryBus),
+      container,
       visible,
       queryScope: { readableFieldIds: new Set(visible), recordSpec },
     };
@@ -219,6 +223,20 @@ export class V2ShareService {
     return this.unwrap(
       await scope.bus.execute<ListTableRecordsQuery, ListTableRecordsResult>(scope.context, query)
     );
+  }
+
+  /** The records as a share viewer reads them: visible fields only, attachments presented. */
+  private readable(
+    scope: Scope,
+    records: ReadonlyArray<{ id: string; fields: Record<string, unknown> }>
+  ) {
+    const visible = records.map(({ id, fields }) => ({
+      id,
+      fields: Object.fromEntries(
+        Object.entries(fields).filter(([id]) => scope.visible.includes(id))
+      ),
+    }));
+    return presentRecordReadAttachments(scope.table, visible, FieldKeyType.Id, scope.container);
   }
 
   private async visibleIds(scope: Scope, shareId: string, recordIds: string[]) {
@@ -288,26 +306,15 @@ export class V2ShareService {
       listRecords: async (input) => {
         const scope = await this.scope(input.shareId, req, 'record|read');
         const result = await this.list(scope, input);
-        return {
-          records: result.records.map(({ id, fields }) => ({
-            id,
-            fields: Object.fromEntries(
-              Object.entries(fields).filter(([id]) => scope.visible.includes(id))
-            ),
-          })),
-        };
+        return { records: await this.readable(scope, result.records) };
       },
       getRecord: async ({ shareId, recordId }) => {
         const scope = await this.scope(shareId, req, 'record|read');
         const result = await this.list(scope, { shareId, limit: 1, offset: 0 }, [recordId]);
         const record = result.records.find(({ id }) => id === recordId);
         if (!record) throw new NotFoundException();
-        return {
-          id: record.id,
-          fields: Object.fromEntries(
-            Object.entries(record.fields).filter(([id]) => scope.visible.includes(id))
-          ),
-        };
+        const [readable] = await this.readable(scope, [record]);
+        return readable!;
       },
       countRecords: async (input) => {
         const scope = await this.scope(input.shareId, req, 'record|read');

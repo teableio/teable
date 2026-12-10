@@ -1,4 +1,4 @@
-import { ImageQuality } from '@teable/core';
+import { ImageBackground, ImageQuality } from '@teable/core';
 import { describe, expect, it } from 'vitest';
 import {
   IMAGE_MODEL_CONFIGS,
@@ -9,10 +9,12 @@ import {
   getImageSizeCandidates,
   getImageQualityCandidates,
   getImageResolutionCandidates,
+  getSupportedImageBackground,
   getSupportedImageResolution,
   getKnownImageModelAbility,
   isPromptControlledImageGenerationModel,
   supportsImageAspectRatioSelection,
+  supportsImageBackgroundSelection,
   supportsImageInputForImageModel,
   supportsKnownImageInputForImageModel,
   supportsImageSizeSelection,
@@ -175,6 +177,7 @@ describe('getImageModelConfigByGatewayId', () => {
       'google/gemini-3.1-flash-image',
       'google/gemini-3.1-flash-lite-image',
       'google/gemini-nano-banana-2.1',
+      'google/gemini-nano-banana-3',
       'bytedance/seedream-5.0-pro',
       'recraft/recraft-v4.1',
       'recraft/recraft-v4.1-pro',
@@ -258,7 +261,34 @@ describe('image model parameter contracts', () => {
     for (const model of ['gemini-3.1-flash-image', 'gemini-nano-banana-2.1']) {
       const config = getImageModelConfigByGatewayId(`google/${model}`)!;
       expect(getImageResolutionCandidates(config)).toEqual(['1K', '2K', '4K']);
+      expect(supportsImageBackgroundSelection(config)).toBe(false);
+      expect(getSupportedImageBackground(config, ImageBackground.Transparent)).toBeUndefined();
     }
+
+    const nanoBanana3 = getImageModelConfigByGatewayId('google/gemini-nano-banana-3')!;
+    expect(getImageResolutionCandidates(nanoBanana3)).toEqual(['1K', '2K', '4K']);
+    expect(getSupportedImageResolution(nanoBanana3, '4K')).toBe('4K');
+    expect(supportsImageBackgroundSelection(nanoBanana3)).toBe(true);
+    expect(getSupportedImageBackground(nanoBanana3, ImageBackground.Transparent)).toBe(
+      ImageBackground.Transparent
+    );
+    expect(getSupportedImageBackground(nanoBanana3, ImageBackground.Auto)).toBeUndefined();
+
+    const gptImage26 = getImageModelConfigByGatewayId('openai/gpt-image-2.6-flare')!;
+    expect(supportsImageBackgroundSelection(gptImage26)).toBe(true);
+    expect(getSupportedImageBackground(gptImage26, ImageBackground.Opaque)).toBe(
+      ImageBackground.Opaque
+    );
+
+    const dallE3 = getImageModelConfigByGatewayId('openai/dall-e-3')!;
+    expect(supportsImageBackgroundSelection(dallE3)).toBe(false);
+    expect(getSupportedImageBackground(dallE3, ImageBackground.Transparent)).toBeUndefined();
+    expect(getSupportedImageBackground(undefined, ImageBackground.Transparent)).toBeUndefined();
+
+    const unknownPromptModel = getImageModelConfigByModelKey('aiGateway@custom/new-image@teable', [
+      { id: 'custom/new-image', type: 'language', tags: ['image-generation'] },
+    ])!;
+    expect(getImageResolutionCandidates(unknownPromptModel.config)).toEqual(['1K', '2K', '4K']);
   });
 
   it('resolves SpaceXAI IDs using the direct xAI parameter contract', () => {

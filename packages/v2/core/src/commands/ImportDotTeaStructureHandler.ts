@@ -1,3 +1,4 @@
+import { remapFormulaSourceReferences } from '@teable/formula';
 import { inject, injectable } from '@teable/v2-di';
 import { err, ok, safeTry } from 'neverthrow';
 import type { Result } from 'neverthrow';
@@ -171,6 +172,14 @@ const replaceMappedIds = <T>(value: T, replacements: ReadonlyMap<string, string>
   return JSON.parse(serialized) as T;
 };
 
+const remapFieldOptions = (field: DotTeaParserPort.NormalizedDotTeaField, ids: ReadonlyMap<string, string>) => {
+  if (field.type !== 'formula' || typeof field.options?.expression !== 'string') {
+    return replaceMappedIds(field.options, ids);
+  }
+  const { expression, ...options } = field.options;
+  return { ...replaceMappedIds(options, ids), expression: remapFormulaSourceReferences(expression, ids) };
+};
+
 @CommandHandler(ImportDotTeaStructureCommand)
 @injectable()
 export class ImportDotTeaStructureHandler implements ICommandHandler<
@@ -276,7 +285,7 @@ export class ImportDotTeaStructureHandler implements ICommandHandler<
             fields: table.fields.map((field, fieldIndex) => ({
               ...field,
               id: tablePlan.fieldIds[fieldIndex]!,
-              options: replaceMappedIds(field.options, replacements),
+              options: remapFieldOptions(field, replacements),
               config: replaceMappedIds(field.config, replacements),
               aiConfig: replaceMappedIds(field.aiConfig, replacements),
             })),

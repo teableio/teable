@@ -35,11 +35,13 @@ import {
 } from '@teable/v2-core';
 import {
   DataQueryService,
+  presentDataQueryAttachments,
   QueryExecutionService,
   traceDataQueryStage,
   type BoundDataQuery,
   type BoundDataQueryComposition,
   type BoundDataQueryPlan,
+  type DataQueryResult,
   type IDataQueryExecutor,
 } from '@teable/v2-data-query';
 import type { DependencyContainer } from '@teable/v2-di';
@@ -56,6 +58,7 @@ import { BaseConfig, type IBaseConfig } from '../../configs/base.config';
 import type { IDataDbRoutingSnapshot } from '../../global/data-db-client-manager.service';
 import { withPgParameterRedaction } from '../../tracing-db-context';
 import type { IClsStore } from '../../types/cls';
+import { signerOf } from './present-read-attachments';
 import { V2ContainerService } from './v2-container.service';
 import { admitDataQueryResource, type IDataQueryAdmissionDb } from './v2-data-query-admission';
 import { V2DataQueryCandidateService } from './v2-data-query-candidate.service';
@@ -68,6 +71,17 @@ import {
   type PublishedQueryRevision,
   type PublishedQueryShape,
 } from './v2-published-query-observation';
+
+const presentAttachments = async (
+  executed: Result<DataQueryResult, DomainError>,
+  plan: BoundDataQueryPlan | undefined,
+  tables: ReadonlyMap<string, Table>,
+  container: DependencyContainer
+): Promise<Result<DataQueryResult, DomainError>> => {
+  // a call without a binding has no outputs to map back to fields
+  if (executed.isErr() || !plan) return executed;
+  return presentDataQueryAttachments(executed.value, plan, tables, signerOf(container));
+};
 
 function mapLibraryAdmissionError(error: unknown): unknown {
   if (
@@ -305,8 +319,9 @@ export class V2DataQueryService {
             );
             const observation =
               !derived && binding && prepareObservation(dataContainer, binding.plan, query, scope);
+            let result: Result<DataQueryResult, DomainError>;
             if (!binding || !observation) {
-              return await postgres.execute(
+              result = await postgres.execute(
                 executionContext,
                 table,
                 query,
@@ -314,34 +329,36 @@ export class V2DataQueryService {
                 binding,
                 derived
               );
-            }
-            let sampledPlan: Promise<PublishedDataQueryPlan | undefined> | undefined;
-            const startedAt = performance.now();
-            const result = await postgres.execute(
-              executionContext,
-              table,
-              query,
-              scope,
-              binding,
-              derived,
-              (sample) => {
-                // An unsuccessful response may never publish, so handle rejections here too.
-                sampledPlan = sample.catch(() => undefined);
-              },
-              observation.inspectCatalog,
-              observation.shape.publishedQuery
-            );
-            if (result.isOk()) {
-              onSuccessfulRead(
-                observation,
+            } else {
+              let sampledPlan: Promise<PublishedDataQueryPlan | undefined> | undefined;
+              const startedAt = performance.now();
+              result = await postgres.execute(
                 executionContext,
-                snapshot.spaceId,
                 table,
-                startedAt,
-                sampledPlan
+                query,
+                scope,
+                binding,
+                derived,
+                (sample) => {
+                  // An unsuccessful response may never publish, so handle rejections here too.
+                  sampledPlan = sample.catch(() => undefined);
+                },
+                observation.inspectCatalog,
+                observation.shape.publishedQuery
               );
+              if (result.isOk()) {
+                onSuccessfulRead(
+                  observation,
+                  executionContext,
+                  snapshot.spaceId,
+                  table,
+                  startedAt,
+                  sampledPlan
+                );
+              }
             }
-            return result;
+            const tables = new Map([['root', table]]);
+            return await presentAttachments(result, binding?.plan, tables, dataContainer);
           } catch (error) {
             return err(dataQueryHostError(error));
           }
@@ -368,31 +385,38 @@ export class V2DataQueryService {
             const observation =
               !derived &&
               prepareObservation(dataContainer, plan.plan, plan.query, plan.rootScope, true);
-            if (!observation)
-              return await postgres.executeRelation(executionContext, plan, derived);
-            let sampledPlan: Promise<PublishedDataQueryPlan | undefined> | undefined;
-            const startedAt = performance.now();
-            const result = await postgres.executeRelation(
-              executionContext,
-              plan,
-              derived,
-              (sample) => {
-                sampledPlan = sample.catch(() => undefined);
-              },
-              observation.inspectCatalog,
-              observation.shape.publishedQuery
-            );
-            if (result.isOk()) {
-              onSuccessfulRead(
-                observation,
+            let result: Result<DataQueryResult, DomainError>;
+            if (!observation) {
+              result = await postgres.executeRelation(executionContext, plan, derived);
+            } else {
+              let sampledPlan: Promise<PublishedDataQueryPlan | undefined> | undefined;
+              const startedAt = performance.now();
+              result = await postgres.executeRelation(
                 executionContext,
-                snapshot.spaceId,
-                plan.rootTable,
-                startedAt,
-                sampledPlan
+                plan,
+                derived,
+                (sample) => {
+                  sampledPlan = sample.catch(() => undefined);
+                },
+                observation.inspectCatalog,
+                observation.shape.publishedQuery
               );
+              if (result.isOk()) {
+                onSuccessfulRead(
+                  observation,
+                  executionContext,
+                  snapshot.spaceId,
+                  plan.rootTable,
+                  startedAt,
+                  sampledPlan
+                );
+              }
             }
-            return result;
+            const tables = new Map<string, Table>([
+              ['root', plan.rootTable],
+              ...plan.sources.map(({ alias, table }) => [alias, table] as const),
+            ]);
+            return await presentAttachments(result, plan.plan, tables, dataContainer);
           } catch (error) {
             return err(dataQueryHostError(error));
           }

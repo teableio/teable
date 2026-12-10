@@ -102,9 +102,7 @@ export class GlobalExceptionFilter implements ExceptionFilter {
     this.recordDataDbMetric(dataDbError);
     this.captureException(exception, dataDbError);
 
-    if (enableGlobalErrorLogging || !this.isClientRejection(exception)) {
-      this.logError(exception, request);
-    }
+    this.logCaughtException(exception, request, enableGlobalErrorLogging);
     if (!responseWritable) {
       return;
     }
@@ -170,6 +168,7 @@ export class GlobalExceptionFilter implements ExceptionFilter {
     exception: Error | HttpException,
     dataDbError?: IDataDbRuntimeErrorClassification | null
   ) {
+    if (this.isExpectedDataPrWorkingCopyUnavailable(exception)) return;
     if (this.isExpectedError(exception)) return;
 
     Sentry.withScope((scope) => {
@@ -282,6 +281,32 @@ export class GlobalExceptionFilter implements ExceptionFilter {
     } catch {
       return undefined;
     }
+  }
+
+  private logCaughtException(
+    exception: Error | HttpException,
+    request: Request,
+    enableGlobalErrorLogging: boolean
+  ) {
+    if (this.isExpectedDataPrWorkingCopyUnavailable(exception) && !enableGlobalErrorLogging) {
+      this.logger.warn({
+        url: request?.url,
+        message: exception.message,
+        code: 'data_pr_working_copy_unavailable',
+      });
+      return;
+    }
+    if (enableGlobalErrorLogging || !this.isClientRejection(exception)) {
+      this.logError(exception, request);
+    }
+  }
+
+  private isExpectedDataPrWorkingCopyUnavailable(exception: unknown): boolean {
+    return (
+      exception instanceof HttpException &&
+      exception.getStatus() === HttpStatus.CONFLICT &&
+      (exception as { code?: unknown }).code === 'data_pr_working_copy_unavailable'
+    );
   }
 
   private isExpectedError(exception: unknown) {

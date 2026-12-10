@@ -1,7 +1,7 @@
-import { BillingProductLevel } from '@teable/openapi';
-import { act, renderHook } from '@testing-library/react';
+import { BillingProductLevel, UsageFeatureLimit } from '@teable/openapi';
+import { act, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { useUpgradeCtaEnabled } from '../../hooks/useUpgradeCtaEnabled';
-import { useUpgradeAction } from './UpgradeWrapper';
+import { UpgradeWrapper, useUpgradeAction } from './UpgradeWrapper';
 
 const { openModal, toastWarning } = vi.hoisted(() => ({
   openModal: vi.fn(),
@@ -48,7 +48,12 @@ vi.mock('../../hooks/useIsEE', () => ({ useIsEE: () => false }));
 vi.mock('../../hooks/useUpgradeCtaEnabled', () => ({ useUpgradeCtaEnabled: vi.fn() }));
 
 const renderAction = () =>
-  renderHook(() => useUpgradeAction({ targetBillingLevel: BillingProductLevel.Pro }));
+  renderHook(() =>
+    useUpgradeAction({
+      targetBillingLevel: BillingProductLevel.Pro,
+      feature: UsageFeatureLimit.FieldAIEnable,
+    })
+  );
 
 describe('useUpgradeAction', () => {
   beforeEach(() => {
@@ -63,6 +68,11 @@ describe('useUpgradeAction', () => {
     expect(result.current.badge).not.toBeNull();
     act(() => result.current.handleUpgradeClick());
     expect(openModal).toHaveBeenCalledTimes(1);
+    // The badge's feature reaches the paywall-view event, never the reason banner.
+    expect(openModal).toHaveBeenCalledWith('upgrade', null, {
+      trigger: 'upgrade_badge',
+      feature: UsageFeatureLimit.FieldAIEnable,
+    });
     expect(toastWarning).not.toHaveBeenCalled();
   });
 
@@ -75,5 +85,28 @@ describe('useUpgradeAction', () => {
     act(() => result.current.handleUpgradeClick());
     expect(openModal).not.toHaveBeenCalled();
     expect(toastWarning).toHaveBeenCalledWith('billing.unavailableInPlanTips');
+  });
+
+  it('passes the feature of a wrapped control on to the paywall when the control is clicked', () => {
+    vi.mocked(useUpgradeCtaEnabled).mockReturnValue(true);
+    render(
+      <UpgradeWrapper
+        targetBillingLevel={BillingProductLevel.Pro}
+        feature={UsageFeatureLimit.ArchiveEnable}
+      >
+        {({ badge }) => (
+          <button type="button">
+            Archive
+            {badge}
+          </button>
+        )}
+      </UpgradeWrapper>
+    );
+    fireEvent.click(screen.getByText('Archive'));
+    expect(openModal).toHaveBeenCalledTimes(1);
+    expect(openModal).toHaveBeenCalledWith('upgrade', null, {
+      trigger: 'upgrade_badge',
+      feature: UsageFeatureLimit.ArchiveEnable,
+    });
   });
 });

@@ -37,6 +37,7 @@ export interface AttachmentSignRequest {
   token: string;
   path: string;
   name?: string;
+  /** `''` when the cell records none: the host signs the item as the stored file's type. */
   mimetype: string;
 }
 

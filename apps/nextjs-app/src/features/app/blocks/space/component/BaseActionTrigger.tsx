@@ -27,6 +27,7 @@ import {
   moveBase,
   moveBaseCheck,
   retryBaseDataDbMoveJob,
+  UsageFeatureLimit,
 } from '@teable/openapi';
 import type {
   IBaseDataDbMoveJobStatusVo,
@@ -139,6 +140,7 @@ const AuthorityMatrixItem = ({ base }: { base: IGetBaseVo }) => {
   const { badge, needsUpgrade, handleUpgradeClick } = useUpgradeAction({
     spaceId: base.spaceId,
     targetBillingLevel: BillingProductLevel.Business,
+    feature: UsageFeatureLimit.AdvancedPermissionsEnable,
   });
   const icon = <Lock className="me-2" />;
   const label = t('noun.authorityMatrix');

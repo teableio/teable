@@ -12,7 +12,12 @@ import type {
   IDuplicateTableCheckVo,
 } from '@teable/openapi';
 import { BaseNodeResourceType, SUPPORTEDTYPE, getTableSearchAdmission } from '@teable/openapi';
-import { UsageLimitModalType, useUsageLimitModalStore } from '@teable/sdk/components/billing/store';
+import {
+  getUsageLimitTriggerFromError,
+  UsageLimitModalType,
+  UsageLimitTrigger,
+  useUsageLimitModalStore,
+} from '@teable/sdk/components/billing/store';
 import { raiseRecordPanel } from '@teable/sdk/components/expand-record/raiseRecordPanel';
 import { RecordHistory } from '@teable/sdk/components/expand-record/RecordHistory';
 import { ReactQueryKeys } from '@teable/sdk/config';
@@ -1037,6 +1042,7 @@ export const TableOperation = (props: ITableOperationProps) => {
         useUsageLimitModalStore.setState({
           modalType: UsageLimitModalType.Upgrade,
           modalOpen: true,
+          trigger: getUsageLimitTriggerFromError(UsageLimitTrigger.Server402, error),
         });
         return;
       }

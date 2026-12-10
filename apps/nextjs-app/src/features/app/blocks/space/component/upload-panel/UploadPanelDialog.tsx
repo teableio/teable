@@ -9,7 +9,9 @@ import {
 import { getHttpErrorMessage } from '@teable/sdk';
 import {
   extractUsageLimitReason,
+  getUsageLimitTriggerFromError,
   UsageLimitModalType,
+  UsageLimitTrigger,
   useUsageLimitModalStore,
 } from '@teable/sdk/components/billing/store';
 import { ReactQueryKeys } from '@teable/sdk/config';
@@ -145,6 +147,7 @@ export const UploadPanelDialog = (props: IUploadPanelDialogProps) => {
           : UsageLimitModalType.Upgrade,
       modalOpen: true,
       reason: extractUsageLimitReason(error),
+      trigger: getUsageLimitTriggerFromError(UsageLimitTrigger.Server402, error),
     });
   }, []);
 

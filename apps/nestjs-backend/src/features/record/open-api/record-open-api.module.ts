@@ -9,7 +9,6 @@ import { FieldModule } from '../../field/field.module';
 import { FieldReferenceAdmissionModule } from '../../field-reference-admission/field-reference-admission.module';
 import { RecordHistoryColdCoreModule } from '../../record-history-cold/record-history-cold.module';
 import { SpaceDataDbMigrationGuardModule } from '../../space/space-data-db-migration-guard.module';
-import { TableModule } from '../../table/table.module';
 import { TableDomainQueryModule } from '../../table-domain';
 import { V2Module } from '../../v2/v2.module';
 import { ViewOpenApiModule } from '../../view/open-api/view-open-api.module';
@@ -39,7 +38,6 @@ import { RecordRestoreModule } from './record-restore.module';
     CollaboratorModule,
     ViewModule,
     ViewOpenApiModule,
-    TableModule,
     TableDomainQueryModule,
     RecordHistoryColdCoreModule,
     V2Module,

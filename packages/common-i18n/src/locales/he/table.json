@@ -524,6 +524,7 @@
         "imageCount": "מספר התמונות",
         "aspectRatio": "יחס גובה-רוחב",
         "resolution": "רזולוציה",
+        "imageBackground": "רקע",
         "advancedSettings": "הגדרות מתקדמות"
       },
       "placeholder": {
@@ -541,6 +542,7 @@
         "imageQuality": "יש להזין את איכות התמונה",
         "aspectRatio": "בחירת יחס גובה-רוחב",
         "resolution": "בחירת רזולוציה",
+        "imageBackground": "בחר רקע",
         "attachPromptForImageGeneration": "התמונה צריכה להיות חיה וטבעית",
         "attachPromptForRating": "דירוג איכות התמונה"
       },
@@ -548,6 +550,10 @@
         "low": "נמוכה",
         "medium": "בינונית",
         "high": "גבוהה"
+      },
+      "imageBackground": {
+        "transparent": "שקוף",
+        "opaque": "אטום"
       },
       "hint": {
         "imageInputSupported": "💡 המודל תומך בקלט תמונה. אפשר לבחור שדה קובץ מצורף כדי להשתמש בתמונות כהפניה להפקה.",

@@ -2,8 +2,12 @@ import { createRouterClient } from '@orpc/server';
 import type { IHandlerResolver } from '@teable/v2-contract-http';
 import {
   ActorId,
+  AttachmentPublicAccess,
   BaseId,
+  FieldId,
   FieldName,
+  ListTableRecordsResult,
+  NoopAttachmentUrlSignerService,
   NoopLogger,
   RecordQueryPluginRunner,
   Table,
@@ -13,11 +17,16 @@ import {
   err,
   ok,
   v2CoreTokens,
+  type AttachmentPublicLinkRequest,
+  type AttachmentSignRequest,
+  type AttachmentSignedUrls,
   type DomainError,
   type IQueryBus,
 } from '@teable/v2-core';
+import type { Result } from 'neverthrow';
 import { describe, expect, it, vi } from 'vitest';
 
+import { executeListTableRecordsEndpoint } from './handlers/tables/listTableRecords';
 import { createV2OrpcRouter } from './router';
 
 const TABLE_ID = `tbl${'a'.repeat(16)}`;
@@ -38,6 +47,8 @@ const createClientWithQueryError = (error: DomainError) => {
       if (token === v2CoreTokens.queryBus) return queryBus;
       if (token === v2CoreTokens.tableQueryService) return tableQueryService;
       if (token === v2CoreTokens.recordQueryPluginRunner) return recordQueryPluginRunner;
+      if (token === v2CoreTokens.attachmentUrlSignerService)
+        return new NoopAttachmentUrlSignerService();
       throw new Error(`unexpected token: ${String(token)}`);
     },
   } as unknown as IHandlerResolver;
@@ -169,5 +180,154 @@ describe('v2 orpc domain error dispatch', () => {
     await expect(client.tables.listRecords({ tableId: TABLE_ID })).rejects.toMatchObject({
       code: 'BAD_REQUEST',
     });
+  });
+});
+
+describe('v2 orpc record reads', () => {
+  const FILES_FIELD_ID = `fld${'f'.repeat(16)}`;
+  const RECORD_ID = `rec${'r'.repeat(16)}`;
+  // as the cell stores it: the URL it carries expired long ago
+  const storedItem = {
+    id: 'act1',
+    name: 'photo.png',
+    path: 'table/tok1',
+    token: 'tok1',
+    size: 10,
+    mimetype: 'image/png',
+    presignedUrl: 'https://storage/expired/tok1',
+  };
+
+  const setup = () => {
+    const builder = Table.builder()
+      .withBaseId(BaseId.create(`bse${'a'.repeat(16)}`)._unsafeUnwrap())
+      .withId(TableId.create(TABLE_ID)._unsafeUnwrap())
+      .withName(TableName.create('Records')._unsafeUnwrap());
+    builder.field().singleLineText().withName(FieldName.create('Name')._unsafeUnwrap()).done();
+    builder
+      .field()
+      .attachment()
+      .withId(FieldId.create(FILES_FIELD_ID)._unsafeUnwrap())
+      .withName(FieldName.create('Files')._unsafeUnwrap())
+      .withPublicAccess(AttachmentPublicAccess.enabled())
+      .done();
+    builder.view().defaultGrid().done();
+    const table = builder.build()._unsafeUnwrap();
+    const record = {
+      id: RECORD_ID,
+      fields: { [FILES_FIELD_ID]: [storedItem] },
+      version: 1,
+      createdByActorType: null,
+      createdByActorId: null,
+      lastModifiedByActorType: null,
+      lastModifiedByActorId: null,
+    };
+    // a group header holds the value its records share
+    const groups = [{ fields: { [FILES_FIELD_ID]: [storedItem] }, count: 1 }];
+    const queryBus = {
+      execute: vi.fn(async () => ok(ListTableRecordsResult.create([record], 1, 0, 100, groups))),
+    } as unknown as IQueryBus;
+    const signer = {
+      signItems: vi.fn(
+        async (
+          items: ReadonlyArray<AttachmentSignRequest>
+        ): Promise<Result<ReadonlyMap<string, AttachmentSignedUrls>, DomainError>> =>
+          ok(
+            new Map(
+              items.map(({ token }) => [token, { presignedUrl: `https://storage/fresh/${token}` }])
+            )
+          )
+      ),
+      invalidatePreview: vi.fn(async () => ok(undefined)),
+      publicLinks: vi.fn(async (cells: ReadonlyArray<AttachmentPublicLinkRequest>) =>
+        ok(cells.map(({ attachmentId }) => ({ publicUrl: `https://files/${attachmentId}` })))
+      ),
+    };
+    const container = {
+      resolve: (token: unknown) => {
+        if (token === v2CoreTokens.queryBus) return queryBus;
+        if (token === v2CoreTokens.tableQueryService)
+          return { getById: vi.fn(async () => ok(table)) };
+        if (token === v2CoreTokens.recordQueryPluginRunner)
+          return new RecordQueryPluginRunner([], new NoopLogger());
+        if (token === v2CoreTokens.attachmentUrlSignerService) return signer;
+        throw new Error(`unexpected token: ${String(token)}`);
+      },
+    } as unknown as IHandlerResolver;
+    const client = createRouterClient(
+      createV2OrpcRouter({
+        createContainer: () => container,
+        createExecutionContext: () => ({ actorId: ActorId.create('system')._unsafeUnwrap() }),
+      }),
+      { context: {} }
+    );
+    return { client, container, queryBus, signer };
+  };
+
+  const presented = {
+    ...storedItem,
+    presignedUrl: 'https://storage/fresh/tok1',
+    publicUrl: 'https://files/act1',
+  };
+
+  it('lists records with fresh signed URLs and public links', async () => {
+    const { client } = setup();
+
+    const response = await client.tables.listRecords({ tableId: TABLE_ID });
+
+    expect(response.data.records[0]!.fields[FILES_FIELD_ID]).toEqual([presented]);
+  });
+
+  it('signs group headers without public links, since a header names no record', async () => {
+    for (const cellFormat of ['json', 'text'] as const) {
+      const { client, signer } = setup();
+
+      const response = await client.tables.listRecords({ tableId: TABLE_ID, cellFormat });
+
+      expect(response.data.groups![0]!.fields[FILES_FIELD_ID]).toEqual([
+        { ...storedItem, presignedUrl: 'https://storage/fresh/tok1' },
+      ]);
+      // the records and the header share a token: one signer call signs both
+      expect(signer.signItems).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('fails the read when the signer fails', async () => {
+    const { container, queryBus, signer } = setup();
+    signer.signItems.mockResolvedValueOnce(
+      err(domainError.infrastructure({ code: 'storage.down', message: 'Storage down' }))
+    );
+
+    const result = await executeListTableRecordsEndpoint(
+      { actorId: ActorId.create('system')._unsafeUnwrap() },
+      { tableId: TABLE_ID },
+      queryBus,
+      { container, signer }
+    );
+
+    expect(result.status).toBe(500);
+  });
+
+  it('gets a record with fresh signed URLs and public links', async () => {
+    const { client } = setup();
+
+    const response = await client.tables.getRecord({ tableId: TABLE_ID, recordId: RECORD_ID });
+
+    expect(response.data.record.fields[FILES_FIELD_ID]).toEqual([presented]);
+  });
+
+  it('leaves the cells as stored for a read that passes no signer', async () => {
+    const { container, queryBus } = setup();
+
+    const result = await executeListTableRecordsEndpoint(
+      { actorId: ActorId.create('system')._unsafeUnwrap() },
+      { tableId: TABLE_ID },
+      queryBus,
+      { container }
+    );
+
+    expect(result.status).toBe(200);
+    expect(result.body.ok && result.body.data.records[0]!.fields[FILES_FIELD_ID]).toEqual([
+      storedItem,
+    ]);
   });
 });

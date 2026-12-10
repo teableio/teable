@@ -542,6 +542,7 @@
         "imageCount": "عدد الصور",
         "aspectRatio": "نسبة العرض إلى الارتفاع",
         "resolution": "الدقة",
+        "imageBackground": "الخلفية",
         "advancedSettings": "إعدادات متقدمة"
       },
       "placeholder": {
@@ -559,6 +560,7 @@
         "imageQuality": "يرجى إدخال جودة الصورة",
         "aspectRatio": "اختر نسبة العرض إلى الارتفاع",
         "resolution": "اختر الدقة",
+        "imageBackground": "اختر الخلفية",
         "attachPromptForImageGeneration": "ينبغي أن تكون الصورة حيّة وطبيعية",
         "attachPromptForRating": "قيّم جودة الصورة"
       },
@@ -566,6 +568,10 @@
         "low": "منخفضة",
         "medium": "متوسطة",
         "high": "عالية"
+      },
+      "imageBackground": {
+        "transparent": "شفافة",
+        "opaque": "معتمة"
       },
       "hint": {
         "imageInputSupported": "💡 يدعم هذا النموذج إدخال الصور. يمكنك اختيار حقل مرفقات لاستخدام الصور كمرجع للتوليد.",

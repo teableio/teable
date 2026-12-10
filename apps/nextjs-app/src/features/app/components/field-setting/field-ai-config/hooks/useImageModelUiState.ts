@@ -6,9 +6,11 @@ import {
   getImageQualityCandidates,
   getImageResolutionCandidates,
   getImageSizeCandidates,
+  getSupportedImageBackground,
   getSupportedImageResolution,
   isPromptControlledImageGenerationModel,
   supportsImageAspectRatioSelection,
+  supportsImageBackgroundSelection,
   supportsImageCountSelection,
   supportsImageInputForImageModel,
   supportsImageSizeSelection,
@@ -29,6 +31,7 @@ const getModelDefaults = (
   return {
     size: supportsImageSizeSelection(config) ? config.defaultSize : undefined,
     resolution: undefined,
+    background: undefined,
     quality: config.supportsQuality ? ImageQuality.Medium : undefined,
     n: supportsImageCountSelection(config) ? 1 : undefined,
     aspectRatio:
@@ -38,21 +41,18 @@ const getModelDefaults = (
   };
 };
 
-const getInitialLoadUpdates = (
-  resolvedModel?: IResolvedImageModelConfig,
+const getUnsupportedSettingUpdates = (
+  config: IResolvedImageModelConfig['config'],
   currentConfig?: IAttachmentFieldGenerateImageAIConfig
 ): Partial<IAttachmentFieldGenerateImageAIConfig> => {
-  const config = resolvedModel?.config;
-  if (!config) return {};
-
   const updates: Partial<IAttachmentFieldGenerateImageAIConfig> = {};
-  const isPromptControlledModel = isPromptControlledImageGenerationModel(config);
-  const defaultSize = config.defaultSize;
-
   if (
     currentConfig?.resolution !== getSupportedImageResolution(config, currentConfig?.resolution)
   ) {
     updates.resolution = undefined;
+  }
+  if (currentConfig?.background && !supportsImageBackgroundSelection(config)) {
+    updates.background = undefined;
   }
   if (
     currentConfig?.quality &&
@@ -60,6 +60,19 @@ const getInitialLoadUpdates = (
   ) {
     updates.quality = config.supportsQuality ? ImageQuality.Medium : undefined;
   }
+  return updates;
+};
+
+const getInitialLoadUpdates = (
+  resolvedModel?: IResolvedImageModelConfig,
+  currentConfig?: IAttachmentFieldGenerateImageAIConfig
+): Partial<IAttachmentFieldGenerateImageAIConfig> => {
+  const config = resolvedModel?.config;
+  if (!config) return {};
+
+  const updates = getUnsupportedSettingUpdates(config, currentConfig);
+  const isPromptControlledModel = isPromptControlledImageGenerationModel(config);
+  const defaultSize = config.defaultSize;
 
   if (supportsImageSizeSelection(config) && !currentConfig?.size && defaultSize) {
     updates.size = defaultSize;
@@ -101,6 +114,9 @@ export const useImageModelUiState = (
   const resolutionValues = imageModelConfig ? getImageResolutionCandidates(imageModelConfig) : [];
   const qualityValues = imageModelConfig ? getImageQualityCandidates(imageModelConfig) : [];
   const supportsResolution = resolutionValues.length > 0;
+  const supportsBackground = imageModelConfig
+    ? supportsImageBackgroundSelection(imageModelConfig)
+    : false;
   const supportsImageInput = resolvedImageModel
     ? supportsImageInputForImageModel(
         resolvedImageModel.config,
@@ -109,7 +125,12 @@ export const useImageModelUiState = (
       )
     : false;
   const hasAdvancedOptions =
-    supportsSize || supportsQuality || supportsCount || supportsAspectRatio || supportsResolution;
+    supportsSize ||
+    supportsQuality ||
+    supportsCount ||
+    supportsAspectRatio ||
+    supportsResolution ||
+    supportsBackground;
 
   const imageSizeValues = useMemo(
     () => (imageModelConfig ? getImageSizeCandidates(imageModelConfig) : []),
@@ -136,6 +157,7 @@ export const useImageModelUiState = (
     supportsCount,
     supportsAspectRatio,
     supportsResolution,
+    supportsBackground,
     supportsImageInput,
     hasAdvancedOptions,
     imageSizeValues,
@@ -150,6 +172,7 @@ export const useImageModelUiState = (
     currentCount: aiConfig?.n || 1,
     currentAspectRatio: aiConfig?.aspectRatio || imageModelConfig?.defaultAspectRatio,
     currentResolution: getSupportedImageResolution(imageModelConfig, aiConfig?.resolution),
+    currentBackground: getSupportedImageBackground(imageModelConfig, aiConfig?.background),
     maxCount: imageModelConfig?.maxImagesPerCall || 10,
     maxImagesPerCall: imageModelConfig?.maxImagesPerCall,
     imageModelId: imageModelConfig?.model,

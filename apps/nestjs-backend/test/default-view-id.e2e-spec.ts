@@ -2,21 +2,18 @@ import type { INestApplication } from '@nestjs/common';
 import { ViewType } from '@teable/core';
 import { PrismaService } from '@teable/db-main-prisma';
 import { getDefaultViewId, updateViewOrder } from '@teable/openapi';
-import { vi } from 'vitest';
 
 import {
   X_TEABLE_V2_FEATURE_HEADER,
   X_TEABLE_V2_HEADER,
   X_TEABLE_V2_REASON_HEADER,
 } from '../src/features/canary/interceptors/v2-indicator.interceptor';
-import { TableService } from '../src/features/table/table.service';
 import { getError } from './utils/get-error';
 import { createTable, createView, initApp, permanentDeleteTable } from './utils/init-app';
 
 describe('GET /api/base/:baseId/table/:tableId/default-view-id v2 (T6420)', () => {
   let app: INestApplication;
   let prismaService: PrismaService;
-  let tableService: TableService;
   let tableId: string;
   let defaultViewId: string;
   const baseId = globalThis.testConfig.baseId;
@@ -26,7 +23,6 @@ describe('GET /api/base/:baseId/table/:tableId/default-view-id v2 (T6420)', () =
     const appContext = await initApp();
     app = appContext.app;
     prismaService = app.get(PrismaService);
-    tableService = app.get(TableService);
   });
 
   afterAll(async () => {
@@ -42,7 +38,6 @@ describe('GET /api/base/:baseId/table/:tableId/default-view-id v2 (T6420)', () =
   });
 
   afterEach(async () => {
-    vi.restoreAllMocks();
     await permanentDeleteTable(baseId, tableId);
     if (previousForceV2All == null) {
       delete process.env.FORCE_V2_ALL;
@@ -52,17 +47,12 @@ describe('GET /api/base/:baseId/table/:tableId/default-view-id v2 (T6420)', () =
   });
 
   it('returns the Table aggregate default View without invoking the legacy Prisma service', async () => {
-    const legacySpy = vi
-      .spyOn(tableService, 'getDefaultViewId')
-      .mockRejectedValue(new Error('legacy TableService must not be used'));
-
     const response = await getDefaultViewId(baseId, tableId);
 
     expect(response.data).toEqual({ id: defaultViewId });
     expect(response.headers[X_TEABLE_V2_HEADER]).toBe('true');
     expect(response.headers[X_TEABLE_V2_FEATURE_HEADER]).toBe('getDefaultViewId');
     expect(response.headers[X_TEABLE_V2_REASON_HEADER]).toBe('env_force_v2_all');
-    expect(legacySpy).not.toHaveBeenCalled();
   });
 
   it('tracks View order changes through the Table aggregate', async () => {

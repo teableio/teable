@@ -14,6 +14,8 @@ export interface DotTeaFieldInput {
   readonly description?: string | null;
   readonly aiConfig?: unknown;
   readonly type: string;
+  /** The exporter replaced a disconnected field with its cached text. */
+  readonly exportedAsText?: boolean;
   readonly isPrimary?: boolean;
   readonly isLookup?: boolean;
   readonly isConditionalLookup?: boolean;

@@ -1,5 +1,5 @@
 import type { IAttachmentFieldGenerateImageAIConfig, IImageResolution } from '@teable/core';
-import { IMAGE_RESOLUTIONS, ImageQuality } from '@teable/core';
+import { IMAGE_RESOLUTIONS, ImageBackground, ImageQuality } from '@teable/core';
 import { ChevronDown, ChevronRight, HelpCircle, Settings } from '@teable/icons';
 import { DEFAULT_ASPECT_RATIO_CANDIDATES, getOpenAIGptImage2SizeMeta } from '@teable/openapi';
 import type { IAspectRatio, IImageSize, IOpenAIGptImage2SizeTier } from '@teable/openapi';
@@ -55,6 +55,7 @@ interface IAdvancedImageSettingsProps {
   supportsQuality: boolean;
   supportsAspectRatio: boolean;
   supportsResolution: boolean;
+  supportsBackground?: boolean;
   supportsCount: boolean;
   imageSizeValues: IImageSize[];
   aspectRatioValues: IAspectRatio[];
@@ -64,11 +65,51 @@ interface IAdvancedImageSettingsProps {
   currentQuality: ImageQuality;
   currentAspectRatio?: string;
   currentResolution?: IAttachmentFieldGenerateImageAIConfig['resolution'];
+  currentBackground?: IAttachmentFieldGenerateImageAIConfig['background'];
   currentCount: number;
   maxCount: number;
   maxImagesPerCall?: number;
   onChange: (patch: IGenerateImageConfigPatch) => void;
 }
+
+interface IImageBackgroundFieldProps {
+  currentBackground?: IAttachmentFieldGenerateImageAIConfig['background'];
+  candidates: { id: string; name: string }[];
+  onChange: (background: IAttachmentFieldGenerateImageAIConfig['background']) => void;
+}
+
+const ImageBackgroundField = ({
+  currentBackground,
+  candidates,
+  onChange,
+}: IImageBackgroundFieldProps) => {
+  const { t } = useTranslation(tableConfig.i18nNamespaces);
+  const selectedId =
+    currentBackground && currentBackground !== ImageBackground.Auto
+      ? currentBackground
+      : AUTO_SELECTOR_ID;
+
+  return (
+    <div className="flex flex-col gap-y-2">
+      <span className="text-sm">{t('table:field.aiConfig.label.imageBackground')}</span>
+      <Selector
+        className="w-full"
+        placeholder={t('table:field.aiConfig.placeholder.imageBackground')}
+        selectedId={selectedId}
+        onChange={(id) =>
+          onChange(
+            (id === AUTO_SELECTOR_ID
+              ? undefined
+              : id) as IAttachmentFieldGenerateImageAIConfig['background']
+          )
+        }
+        candidates={candidates}
+        searchTip={t('sdk:common.search.placeholder')}
+        emptyTip={t('sdk:common.search.empty')}
+      />
+    </div>
+  );
+};
 
 export const AdvancedImageSettings = (props: IAdvancedImageSettingsProps) => {
   const {
@@ -80,6 +121,7 @@ export const AdvancedImageSettings = (props: IAdvancedImageSettingsProps) => {
     supportsQuality,
     supportsAspectRatio,
     supportsResolution,
+    supportsBackground = false,
     supportsCount,
     imageSizeValues,
     aspectRatioValues,
@@ -89,6 +131,7 @@ export const AdvancedImageSettings = (props: IAdvancedImageSettingsProps) => {
     currentQuality,
     currentAspectRatio,
     currentResolution,
+    currentBackground,
     currentCount,
     maxCount,
     maxImagesPerCall,
@@ -192,6 +235,21 @@ export const AdvancedImageSettings = (props: IAdvancedImageSettingsProps) => {
       })),
     ],
     [autoCandidate, resolutionValues, t]
+  );
+
+  const backgroundCandidates = useMemo(
+    () => [
+      autoCandidate,
+      {
+        id: ImageBackground.Transparent,
+        name: t('table:field.aiConfig.imageBackground.transparent'),
+      },
+      {
+        id: ImageBackground.Opaque,
+        name: t('table:field.aiConfig.imageBackground.opaque'),
+      },
+    ],
+    [autoCandidate, t]
   );
 
   return (
@@ -362,6 +420,14 @@ export const AdvancedImageSettings = (props: IAdvancedImageSettingsProps) => {
               emptyTip={t('sdk:common.search.empty')}
             />
           </div>
+        )}
+
+        {supportsBackground && (
+          <ImageBackgroundField
+            currentBackground={currentBackground}
+            candidates={backgroundCandidates}
+            onChange={(background) => onChange({ background })}
+          />
         )}
 
         {supportsCount && (

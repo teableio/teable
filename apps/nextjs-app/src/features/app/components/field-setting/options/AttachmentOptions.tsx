@@ -113,7 +113,10 @@ export const AttachmentOptions = (props: {
     clearTimeout(hoverTimer.current);
     hoverTimer.current = setTimeout(() => setDetailsOpen(open), open ? 150 : 100);
   };
-  const upgrade = useUpgradeAction({ targetBillingLevel: BillingProductLevel.Pro });
+  const upgrade = useUpgradeAction({
+    targetBillingLevel: BillingProductLevel.Pro,
+    feature: UsageFeatureLimit.PublicFileEnable,
+  });
   // Hidden unless the deployment publishes files, and without usage info (community edition,
   // read-only previews).
   const { data: publicSetting } = usePublicSettingQuery();

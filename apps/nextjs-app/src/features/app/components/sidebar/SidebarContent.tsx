@@ -18,6 +18,8 @@ export interface ISidebarContentRoute {
   route: string;
   pathTo: string;
   billingLevel?: BillingProductLevel;
+  /** Gated feature reported when the upgrade badge is clicked; see UpgradeWrapper `feature`. */
+  billingFeature?: string;
   disabledTip?: string;
 }
 
@@ -35,7 +37,7 @@ export const SidebarContent = (props: ISidebarContentProps) => {
     <div className={cn('flex flex-col gap-2 border-t px-4 py-2', className)}>
       {title && <span className="text-sm text-muted-foreground">{title}</span>}
       <ul>
-        {routes.map(({ Icon, label, route, pathTo, billingLevel, disabledTip }) => {
+        {routes.map(({ Icon, label, route, pathTo, billingLevel, billingFeature, disabledTip }) => {
           const itemContent = (badge: React.ReactNode) => (
             <>
               <Icon className="size-4 shrink-0" />
@@ -50,6 +52,7 @@ export const SidebarContent = (props: ISidebarContentProps) => {
               key={route}
               spaceId={router.query.spaceId as string}
               targetBillingLevel={billingLevel}
+              feature={billingFeature}
             >
               {({ badge }) => (
                 <li>

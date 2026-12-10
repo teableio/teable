@@ -13,6 +13,7 @@ import {
   getSupportedImageResolution,
   isPromptControlledImageGenerationModel,
   supportsImageAspectRatioSelection,
+  supportsImageBackgroundSelection,
   supportsImageSizeSelection,
 } from '@teable/openapi';
 import type { IImageModelConfig } from '@teable/openapi';
@@ -84,6 +85,10 @@ export const sanitizeAttachmentAiConfigForModel = (
     delete nextAiConfig.resolution;
   }
 
+  if (!supportsImageBackgroundSelection(nextModelConfig)) {
+    delete nextAiConfig.background;
+  }
+
   if (
     !getImageQualityCandidates(nextModelConfig).includes(
       nextAiConfig.quality as NonNullable<IAttachmentFieldGenerateImageAIConfig['quality']>
@@ -133,6 +138,7 @@ export const AttachmentFieldAiConfig = (props: IAttachmentFieldAiConfigProps) =>
     supportsCount,
     supportsAspectRatio,
     supportsResolution,
+    supportsBackground,
     supportsImageInput,
     hasAdvancedOptions,
     imageSizeValues,
@@ -144,6 +150,7 @@ export const AttachmentFieldAiConfig = (props: IAttachmentFieldAiConfigProps) =>
     currentCount,
     currentAspectRatio,
     currentResolution,
+    currentBackground,
     maxCount,
     maxImagesPerCall,
     imageModelId,
@@ -333,6 +340,7 @@ export const AttachmentFieldAiConfig = (props: IAttachmentFieldAiConfigProps) =>
               supportsQuality={supportsQuality}
               supportsAspectRatio={supportsAspectRatio}
               supportsResolution={supportsResolution}
+              supportsBackground={supportsBackground}
               supportsCount={supportsCount}
               imageSizeValues={imageSizeValues}
               aspectRatioValues={aspectRatioValues}
@@ -342,6 +350,7 @@ export const AttachmentFieldAiConfig = (props: IAttachmentFieldAiConfigProps) =>
               currentQuality={currentQuality}
               currentAspectRatio={currentAspectRatio}
               currentResolution={currentResolution}
+              currentBackground={currentBackground}
               currentCount={currentCount}
               maxCount={maxCount}
               maxImagesPerCall={maxImagesPerCall}

@@ -8,7 +8,13 @@ export enum ImageQuality {
   High = 'high',
 }
 
-// Resolution presets for multimodal LLMs (controls image quality via prompt)
+export enum ImageBackground {
+  Auto = 'auto',
+  Transparent = 'transparent',
+  Opaque = 'opaque',
+}
+
+// Resolution presets for multimodal LLMs (controls image quality via prompt / provider imageConfig)
 // eslint-disable-next-line @typescript-eslint/naming-convention
 export const IMAGE_RESOLUTIONS = ['1K', '2K', '4K'] as const;
 
@@ -52,8 +58,10 @@ export const attachmentFieldAIConfigBaseSchema = commonFieldAIConfig.extend({
       message: 'Aspect ratio must be in "width:height" format, e.g., "16:9"',
     })
     .optional(),
-  // Resolution for multimodal LLMs (1K, 2K, 4K) - injected into prompt
+  // Resolution for multimodal LLMs (1K, 2K, 4K)
   resolution: z.enum(IMAGE_RESOLUTIONS).optional(),
+  // Background alpha handling for models that support transparent/opaque outputs
+  background: z.enum(ImageBackground).optional(),
 });
 
 export const attachmentFieldGenerateImageAIConfigSchema = attachmentFieldAIConfigBaseSchema.extend({

@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/naming-convention */
 import type { Readable } from 'node:stream';
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
+import { ModuleRef } from '@nestjs/core';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import {
   type ILinkFieldOptions,
@@ -93,6 +94,7 @@ import {
   type IImportPreviewResources,
 } from './base-import-preview';
 import { notifyBaseImportWarnings, type IBaseImportWarnings } from './base-import-warnings';
+import { getLegacyFormulaTables, checkLegacyFormulaCsv } from './legacy-formula-cache';
 import { DotTeaStructureError, readDotTeaStructureJson } from './dottea-structure-reader';
 import {
   parseImportAttachmentEntryName,
@@ -166,6 +168,8 @@ const remapPluginViewOptions = (
 export class BaseImportV2Service {
   private readonly logger = new Logger(BaseImportV2Service.name);
 
+  @Inject(ModuleRef) private readonly moduleRef!: ModuleRef;
+
   constructor(
     private readonly prismaService: PrismaService,
     private readonly cls: ClsService<IClsStore>,
@@ -196,7 +200,8 @@ export class BaseImportV2Service {
     name: string,
     icon?: string,
     baseId?: string,
-    updateExistingBase: boolean = true
+    updateExistingBase: boolean = true,
+    unpublished = false
   ): Promise<ICreateBaseVo> {
     const userId = this.cls.get('user.id');
     await this.assertSpaceWritable(spaceId);
@@ -266,7 +271,7 @@ export class BaseImportV2Service {
           "order",
           "icon",
           "v2_enabled",
-          "created_by"
+          "created_by", "deleted_time", "provision_state"
         )
         values (
           ${base.id},
@@ -275,7 +280,7 @@ export class BaseImportV2Service {
           ${order},
           ${base.icon},
           ${true},
-          ${userId}
+          ${userId}, ${unpublished ? new Date() : null}, ${unpublished ? 'pending' : 'ready'}::"ProvisionState"
         )
       `.execute(trx);
     });
@@ -370,9 +375,12 @@ export class BaseImportV2Service {
     const userLookupService = container.resolve<IUserLookupService>(v2CoreTokens.userLookupService);
     const db = container.resolve<Kysely<unknown>>(v2PostgresDbTokens.db);
     const context = await this.v2ContextFactory.createContext(container);
-    const base = await this.createBaseV2(db, spaceId, structure.name, structure.icon || undefined);
-    // Recorded as soon as it exists: a later failure (or the row-limit truncation below) keeps it.
-    await auditBaseCreated(this.audit, { ...base, icon: structure.icon });
+    const legacyTables = getLegacyFormulaTables(structure);
+    const staged = legacyTables.size > 0;
+    const base = await this.createBaseV2(db, spaceId, structure.name, structure.icon || undefined, undefined, true, staged);
+    let unpublished = staged;
+    try {
+    if (!staged) await auditBaseCreated(this.audit, { ...base, icon: structure.icon });
 
     const dotTeaStream = await this.storageAdapter.downloadFile(
       StorageAdapter.getBucket(UploadType.Import),
@@ -400,9 +408,8 @@ export class BaseImportV2Service {
 
     const { tableIdMap, fieldIdMap, viewIdMap } = result.value;
 
-    onProgress?.('structure_created', base.id);
-    const { appIdMap, workflowIdMap, routineIdMap, dashboardIdMap, folderIdMap, nodeIdMap } =
-      await this.restoreBaseExtrasV2(
+    if (!staged) onProgress?.('structure_created', base.id);
+    const restoreExtras = () => this.restoreBaseExtrasV2(
         db,
         base.id,
         structure,
@@ -412,8 +419,15 @@ export class BaseImportV2Service {
         false,
         true
       );
-    onProgress?.('queuing_attachments');
-    await this.importAttachmentsV2(db, path);
+    let extras = staged ? undefined : await restoreExtras();
+    const finalizeData = (maps: IBaseHostIdMaps) => this.eventEmitter.emitAsync(BASE_IMPORT_DATA_COMPLETE, {
+      baseId: base.id, operationId: this.audit.current()!.operationId, userId, structure,
+      tableIdMap, fieldIdMap, viewIdMap, hostResourceIdMaps: maps,
+    });
+    if (!staged) {
+      onProgress?.('queuing_attachments');
+      await this.importAttachmentsV2(db, path);
+    }
     onProgress?.('importing_table_data');
     const warnings: IBaseImportWarnings = {
       skippedUserCells: 0,
@@ -450,6 +464,37 @@ export class BaseImportV2Service {
         );
         await this.recomputeImportedTablesOrThrow(base.id, structure, tableIdMap, onProgress);
       }
+      if (staged) {
+        const conflicts = new Set<string>();
+        await this.forEachDotTeaEntry(path,
+          (entryPath, entry) => entry.type === 'File' && legacyTables.has(entryPath),
+          async (entry) => {
+            const table = legacyTables.get(entry.path)!;
+            const config = await this.buildTableDataImportConfig(base.id, tableIdMap[table.id], queryBus, context);
+            const byId = new Map([...config.fieldsByDbFieldName.values()].map((field) => [field.id, field]));
+            const columns = new Map(table.fields.flatMap((field) => {
+              const column = byId.get(fieldIdMap[field.id]);
+              return column ? [[field.id, column] as const] : [];
+            }));
+            const rows = entry.pipe(csvParser.default({ mapHeaders: ({ header }) => header.replace(/^\uFEFF/, '') }));
+            await checkLegacyFormulaCsv(table, rows, container.resolve<Kysely<unknown>>(v2DataDbTokens.db), config.dbTableName, columns, conflicts);
+          });
+        if (conflicts.size) throw new CustomHttpException(
+          `Import stopped. Archived formula results differ from recalculated values: ${[...conflicts].join(', ')}`,
+          HttpErrorCode.VALIDATION_ERROR
+        );
+        extras = await restoreExtras();
+        onProgress?.('queuing_attachments');
+        await this.importAttachmentsV2(db, path);
+        await finalizeData(extras);
+        await this.prismaService.base.update({
+          where: { id: base.id, provisionState: 'pending', deletedTime: { not: null } },
+          data: { deletedTime: null, provisionState: 'ready' },
+        });
+        unpublished = false;
+        await auditBaseCreated(this.audit, { ...base, icon: structure.icon });
+        onProgress?.('structure_created', base.id);
+      }
 
       if (rowBudget?.truncatedTables.length) {
         // Keep the imported base and rows (truncate-and-keep), but surface the
@@ -473,6 +518,7 @@ export class BaseImportV2Service {
         );
       }
     } catch (error) {
+      if (unpublished) throw error;
       try {
         await notifyBaseImportWarnings(this.notificationService, base.id, userId, {
           skippedUserCells: 0,
@@ -484,24 +530,9 @@ export class BaseImportV2Service {
       }
       throw error;
     }
+    const { appIdMap, workflowIdMap, routineIdMap, dashboardIdMap, folderIdMap, nodeIdMap } = extras!;
     await notifyBaseImportWarnings(this.notificationService, base.id, userId, warnings);
-    await this.eventEmitter.emitAsync(BASE_IMPORT_DATA_COMPLETE, {
-      baseId: base.id,
-      operationId: this.audit.current()!.operationId,
-      userId,
-      structure,
-      tableIdMap,
-      fieldIdMap,
-      viewIdMap,
-      hostResourceIdMaps: {
-        appIdMap,
-        workflowIdMap,
-        routineIdMap,
-        dashboardIdMap,
-        folderIdMap,
-        nodeIdMap,
-      },
-    });
+    if (!staged) await finalizeData(extras!);
 
     return {
       base,
@@ -526,6 +557,20 @@ export class BaseImportV2Service {
       nodeIdMap: Record<string, string>;
       baseIdMap: Record<string, string>;
     };
+    } catch (error) {
+      if (unpublished) {
+        // A static import would form the constructor-metadata cycle
+        // BaseTrashHandler → BaseService → BaseDuplicateV2Service → BaseImportV2Service.
+        // The trash module binds this handler to the active edition's purge service.
+        const { BaseTrashHandler } = await import('./base.trash-handler');
+        try {
+          await this.moduleRef.get(BaseTrashHandler, { strict: false }).purgeUnpublishedImport(base.id);
+        } catch (cleanupError) {
+          this.logger.error(`Pending import ${base.id} requires cleanup`, cleanupError);
+        }
+      }
+      throw error;
+    }
   }
 
   private async recomputeImportedTablesOrThrow(

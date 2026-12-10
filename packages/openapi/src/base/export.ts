@@ -56,6 +56,7 @@ export const fieldJsonSchema = fieldVoSchema
     isMultipleCellValue: true,
   })
   .extend({
+    exportedAsText: z.boolean().optional(),
     createdTime: z.string().datetime().meta({
       description: 'The create time of the field.',
     }),
@@ -177,6 +178,8 @@ export const BaseJsonSchema = z.object({
   nodes: nodeJsonSchema.array(),
   plugins: pluginJsonSchema,
   version: z.string(),
+  /** This writer marks every field degraded to text, so an unmarked text field is native. */
+  hasFieldProvenance: z.literal(true).optional(),
 });
 
 export type IBaseJson = z.infer<typeof BaseJsonSchema>;
