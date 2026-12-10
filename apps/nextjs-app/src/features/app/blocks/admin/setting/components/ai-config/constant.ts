@@ -35,7 +35,7 @@ import {
   Prodia,
   Recraft,
 } from '@teable/icons';
-import type { GatewayModelProvider } from '@teable/openapi';
+import type { KnownGatewayModelProvider } from '@teable/openapi';
 import { LLMProviderType } from '@teable/openapi';
 
 export const LLM_PROVIDER_ICONS = {
@@ -199,7 +199,7 @@ export const LLM_PROVIDERS: readonly LLMProviderOption[] = [
 
 // Gateway provider icons (owned_by field from AI Gateway API)
 export const GATEWAY_PROVIDER_ICONS: Record<
-  GatewayModelProvider,
+  KnownGatewayModelProvider,
   React.ComponentType<{ className?: string }>
 > = {
   alibaba: Qwen,

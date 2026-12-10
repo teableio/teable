@@ -69,8 +69,10 @@ export const GatewayModelProviderValues = [
   'xiaomi',
   'zai',
 ] as const;
-export type GatewayModelProvider = (typeof GatewayModelProviderValues)[number];
-export const gatewayModelProviderSchema = z.enum(GatewayModelProviderValues);
+export type KnownGatewayModelProvider = (typeof GatewayModelProviderValues)[number];
+// Provider ownership is external API metadata, so preserve catalog values that this version does not know yet.
+export type GatewayModelProvider = string;
+export const gatewayModelProviderSchema = z.string().min(1);
 
 // Gateway model default assignment targets
 export enum GatewayModelDefaultFor {
