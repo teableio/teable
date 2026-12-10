@@ -159,4 +159,27 @@ describe('CoalesceService', () => {
 
     expect(flushed).toEqual([['b']]);
   });
+
+  it('re-runs a flush that stopped part way under the same id, apart from later items', async () => {
+    const { service, backend } = harness();
+    const otherPod = backend.createService();
+    const send = vi.fn((_key: string, _items: string[], _flushId: string) => Promise.resolve());
+    service.onFlush(SCOPE, send);
+    otherPod.onFlush(SCOPE, send);
+    // the pod running the flush dies once it has sent the batch
+    send.mockImplementationOnce(() => new Promise<void>(() => {}));
+
+    await service.add(SCOPE, 'k', 'a', quiet);
+    await service.add(SCOPE, 'k', 'b', quiet);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(await otherPod.add(SCOPE, 'k', 'c', quiet)).toBe(false);
+    // the stalled job runs again on the other pod
+    await otherPod.flush({ scope: SCOPE, key: 'k' }, false);
+    await vi.advanceTimersByTimeAsync(1000);
+
+    const [first, rerun, later] = send.mock.calls;
+    expect(rerun).toEqual(['k', ['b'], first[2]]);
+    expect(later[1]).toEqual(['c']);
+    expect(later[2]).not.toBe(first[2]);
+  });
 });

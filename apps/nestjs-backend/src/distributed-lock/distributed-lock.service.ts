@@ -7,7 +7,7 @@ import { CacheService } from '../cache/cache.service';
  *
  * Lets a caller run a critical section on exactly one instance across a
  * multi-pod deployment. When Redis errors the lock is skipped and the caller
- * proceeds, so callers must keep the guarded work idempotent.
+ * proceeds, so callers must keep the guarded work idempotent or use `strict`.
  */
 @Injectable()
 export class DistributedLockService {
@@ -24,16 +24,20 @@ export class DistributedLockService {
    * lock is renewed while `task` runs and released afterwards; an instance
    * that dies holding it loses it within `ttlSeconds`.
    *
+   * With `strict`, an error while acquiring the lock is thrown instead of
+   * running `task` without it, for work that is not idempotent.
+   *
    * @returns `true` if `task` ran, `false` if it was skipped.
    */
   async runExclusive(
     name: string,
     ttlSeconds: number,
-    task: () => Promise<void>
+    task: () => Promise<void>,
+    options?: { strict?: boolean }
   ): Promise<boolean> {
     const key = `lock:${name}` as const;
 
-    if (!(await this.acquire(key, ttlSeconds))) {
+    if (!(await this.acquire(key, ttlSeconds, options?.strict))) {
       this.logger.debug(`Lock "${name}" held by another instance, skipping`);
       return false;
     }
@@ -54,10 +58,17 @@ export class DistributedLockService {
     return owners.map((owner) => owner != null);
   }
 
-  private async acquire(key: `lock:${string}`, ttlSeconds: number): Promise<boolean> {
+  private async acquire(
+    key: `lock:${string}`,
+    ttlSeconds: number,
+    strict?: boolean
+  ): Promise<boolean> {
     try {
       return await this.cacheService.setnx(key, this.owner, ttlSeconds);
     } catch (error) {
+      if (strict) {
+        throw error;
+      }
       this.logger.warn(`Failed to acquire lock "${key}", proceeding anyway`, error);
       return true;
     }

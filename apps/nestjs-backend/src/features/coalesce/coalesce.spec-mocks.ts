@@ -19,6 +19,13 @@ export const createCoalesceBackend = () => {
     setDetail: async (key: string, value: unknown, ttlSeconds: number) => {
       store.set(key, { value: structuredClone(value), expiresAt: Date.now() + ttlSeconds * 1000 });
     },
+    setnx: async (key: string, value: unknown, ttlSeconds: number) => {
+      if (read(key) !== undefined) {
+        return false;
+      }
+      await cacheService.setDetail(key, value, ttlSeconds);
+      return true;
+    },
     del: async (key: string) => store.delete(key),
   };
   const distributedLockService = {

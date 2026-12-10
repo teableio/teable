@@ -105,4 +105,14 @@ describe('DistributedLockService', () => {
     expect(ran).toBe(true);
     expect(task).toHaveBeenCalledOnce();
   });
+
+  it('throws without running the task when acquiring a strict lock errors', async () => {
+    cache.setnx.mockRejectedValue(new Error('redis down'));
+    const task = vi.fn().mockResolvedValue(undefined);
+
+    await expect(newService().runExclusive('seed', 60, task, { strict: true })).rejects.toThrow(
+      'redis down'
+    );
+    expect(task).not.toHaveBeenCalled();
+  });
 });

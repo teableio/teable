@@ -24,6 +24,24 @@ const MERGE_GROUP_WINDOW_MS: Record<MailMergeGroup, number> = {
 
 const mergeScope = (group: MailMergeGroup) => `mail-merge:${group}`;
 
+// The connection broke or timed out once connected, with no reply refusing the mail: the server
+// may have taken it. A reply code, a failure to connect, auth, DNS or TLS means it did not.
+const UNCONFIRMED_SEND_CODES = new Set(['ECONNECTION', 'ESOCKET', 'ETIMEDOUT', 'EPROTOCOL']);
+
+const mayHaveBeenSent = (error: unknown) => {
+  const { code, responseCode, command } = (error ?? {}) as {
+    code?: unknown;
+    responseCode?: unknown;
+    command?: unknown;
+  };
+  return (
+    responseCode === undefined &&
+    command !== 'CONN' &&
+    typeof code === 'string' &&
+    UNCONFIRMED_SEND_CODES.has(code)
+  );
+};
+
 /**
  * Merges notify mails per recipient and group, on a fixed window: the first mail goes out at
  * once, the rest arrive as one mail once the window closes.
@@ -38,8 +56,9 @@ export class MailSenderMergeService {
     private readonly coalesceService: CoalesceService
   ) {
     for (const group of Object.values(MailMergeGroup)) {
-      this.coalesceService.onFlush<IMailSenderMergePayload>(mergeScope(group), (to, list) =>
-        this.deliver(to, list)
+      this.coalesceService.onFlush<IMailSenderMergePayload>(
+        mergeScope(group),
+        (to, list, flushId) => this.deliver(to, list, flushId)
       );
     }
   }
@@ -62,15 +81,32 @@ export class MailSenderMergeService {
     }
   }
 
-  private async deliver(to: string, list: IMailSenderMergePayload[]) {
-    if (list.length === 1) {
-      await this.send(list[0]);
+  private async deliver(to: string, list: IMailSenderMergePayload[], flushId: string) {
+    let mail: ISendMailOptions = list[0];
+    if (list.length > 1) {
+      const { brandName, brandLogo } = await this.settingOpenApiService.getServerBrand();
+      const mailOptions = await this.mailSenderService.notifyMergeOptions(
+        list,
+        brandName,
+        brandLogo
+      );
+      mail = { ...mailOptions, to };
+    }
+    // Claimed before the send, so a re-run of a flush that stopped after it does not send again
+    if (!(await this.coalesceService.claimFlush(flushId))) {
       return;
     }
-
-    const { brandName, brandLogo } = await this.settingOpenApiService.getServerBrand();
-    const mailOptions = await this.mailSenderService.notifyMergeOptions(list, brandName, brandLogo);
-    await this.send({ ...mailOptions, to });
+    try {
+      await this.send(mail);
+    } catch (error) {
+      if (mayHaveBeenSent(error)) {
+        // Not thrown: a retry could send it a second time
+        this.logger.error(`merged notify mail not confirmed: ${String(error)}`);
+        return;
+      }
+      await this.coalesceService.releaseFlush(flushId);
+      throw error;
+    }
   }
 
   /** Straight to the transport: without its merge group the mail is not merged again. */

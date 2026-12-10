@@ -182,8 +182,8 @@ export class NotificationService {
   ) {
     this.coalesceService.onFlush<ICollaboratorNotifyParams>(
       COLLABORATOR_NOTIFY_SCOPE,
-      async (_key, notifies) => {
-        await this.createCollaboratorNotify(mergeCollaboratorNotifies(notifies));
+      async (_key, notifies, flushId) => {
+        await this.createCollaboratorNotify(mergeCollaboratorNotifies(notifies), flushId);
       },
       // Buffered as the one notify the batch becomes, however long writes keep coming
       (notifies) => [mergeCollaboratorNotifies(notifies)]
@@ -256,7 +256,10 @@ export class NotificationService {
     }
   }
 
-  private async createCollaboratorNotify(params: ICollaboratorNotifyParams): Promise<boolean> {
+  private async createCollaboratorNotify(
+    params: ICollaboratorNotifyParams,
+    flushId?: string
+  ): Promise<boolean> {
     const { fromUserId, toUserId, refRecord } = params;
     const [fromUser, toUser] = await Promise.all([
       this.userService.getUserById(fromUserId),
@@ -267,7 +270,10 @@ export class NotificationService {
       return false;
     }
 
-    const notifyId = generateNotificationId();
+    // A flushed batch gets the same id on every attempt, so a retried flush hits the primary key
+    const notifyId = flushId
+      ? appNotificationId(COLLABORATOR_NOTIFY_SCOPE, toUserId, flushId)
+      : generateNotificationId();
 
     const userIcon = userIconSchema.parse({
       userId: fromUser.id,
@@ -307,7 +313,7 @@ export class NotificationService {
         },
       };
     }
-    await this.deliverNotifies(
+    const count = await this.deliverNotifies(
       [
         {
           id: notifyId,
@@ -322,8 +328,12 @@ export class NotificationService {
           createdTime: new Date(),
         },
       ],
-      userIcon
+      userIcon,
+      { skipDuplicates: true }
     );
+    if (!count) {
+      return false;
+    }
 
     if (toUser.notifyMeta?.email) {
       // The notification is written: a mail that fails to build must not fail a flush into a
