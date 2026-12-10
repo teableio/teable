@@ -3,6 +3,7 @@ import { generateAttachmentId, HttpError } from '@teable/core';
 import { insertAttachment, UploadType } from '@teable/openapi';
 import { isEqual, omit } from 'lodash';
 import { create } from 'zustand';
+import { openUsageLimitModalFromError } from '../components/billing/store/usage-limit-modal';
 import {
   AttachmentManager,
   type IFile,
@@ -248,6 +249,9 @@ const flushInsertBuffer = async (cellKey: string) => {
       updateTask(cellKey, item.taskId, { status: 'completed', progress: 100 });
     });
   } catch (error) {
+    // insertAttachment bypasses react-query's global onError; open the usage-limit
+    // modal here from the full error, as the signature request in uploadManage does.
+    openUsageLimitModalFromError(error);
     const code = error instanceof HttpError ? error.status : undefined;
     const errorMessage = error instanceof Error ? error.message : 'Failed to save';
     pending.forEach((item) => {

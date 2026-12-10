@@ -512,6 +512,7 @@
         "imageCount": "画像数",
         "aspectRatio": "アスペクト比",
         "resolution": "解像度",
+        "imageBackground": "背景",
         "advancedSettings": "詳細設定"
       },
       "placeholder": {
@@ -529,6 +530,7 @@
         "imageQuality": "画像品質を入力してください",
         "aspectRatio": "アスペクト比を選択",
         "resolution": "解像度を選択",
+        "imageBackground": "背景を選択",
         "attachPromptForImageGeneration": "画像は鮮明で自然なものにしてください",
         "attachPromptForRating": "画像の品質を評価してください"
       },
@@ -536,6 +538,10 @@
         "low": "低",
         "medium": "中",
         "high": "高"
+      },
+      "imageBackground": {
+        "transparent": "透過",
+        "opaque": "不透明"
       },
       "hint": {
         "imageInputSupported": "💡 このモデルは画像入力に対応しています。添付ファイルのフィールドを選択すると、画像を生成の参照として使用できます。",

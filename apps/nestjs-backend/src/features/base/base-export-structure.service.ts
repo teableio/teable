@@ -83,7 +83,7 @@ export class BaseExportStructureService {
     excludedTableIds?: string[];
     rootNodeIds?: string[];
     destSpaceId?: string;
-  }) {
+  }): Promise<IBaseJson> {
     const { name: baseName, icon: baseIcon, id: baseId } = baseRaw;
     const crossSpaceForeignBaseIds = await this.computeCrossSpaceForeignBaseIds(
       fieldRaws,
@@ -129,6 +129,7 @@ export class BaseExportStructureService {
       name: baseDisplayName(baseName),
       icon: baseIcon,
       version: resolveBuildVersion(),
+      hasFieldProvenance: true as const,
       tables,
       plugins,
       folders,
@@ -314,6 +315,7 @@ export class BaseExportStructureService {
         const res = {
           ...pick(field, BaseExportStructureService.EXPORT_FIELD_COLUMNS),
           type: FieldType.SingleLineText,
+          exportedAsText: true,
           createdTime: createdTimeMap[field.id],
           order: field.order,
         };
@@ -343,6 +345,7 @@ export class BaseExportStructureService {
         const res = {
           ...pick(field, BaseExportStructureService.EXPORT_FIELD_COLUMNS),
           type: FieldType.SingleLineText,
+          exportedAsText: true,
           createdTime: createdTimeMap[field.id],
           order: field.order,
           dbFieldType: 'TEXT',
@@ -396,6 +399,7 @@ export class BaseExportStructureService {
         const res = {
           ...pick(field, BaseExportStructureService.EXPORT_FIELD_COLUMNS),
           type: FieldType.SingleLineText,
+          exportedAsText: true,
           createdTime: createdTimeMap[field.id],
           order: field.order,
           dbFieldType: 'TEXT',
@@ -507,7 +511,7 @@ export class BaseExportStructureService {
           order: field.order,
         };
 
-        return degrade ? omit(res, omitDegradedKeys) : res;
+        return degrade ? { ...omit(res, omitDegradedKeys), exportedAsText: true } : res;
       });
 
     // fields which rely on the cross base link fields (link-based lookup/rollup)
@@ -550,7 +554,7 @@ export class BaseExportStructureService {
           cellValueType: degrade ? 'string' : field.cellValueType,
         };
 
-        return degrade ? omit(res, omitDegradedKeys) : res;
+        return degrade ? { ...omit(res, omitDegradedKeys), exportedAsText: true } : res;
       });
 
     const alreadyHandledIds = new Set([
@@ -597,7 +601,7 @@ export class BaseExportStructureService {
           cellValueType: degrade ? 'string' : field.cellValueType,
         };
 
-        return degrade ? omit(res, omitDegradedKeys) : res;
+        return degrade ? { ...omit(res, omitDegradedKeys), exportedAsText: true } : res;
       });
 
     return [

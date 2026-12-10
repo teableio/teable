@@ -46,6 +46,46 @@ export const extractUsageLimitReason = (error: unknown): IUsageLimitReason | nul
   return Object.keys(reason).length ? reason : null;
 };
 
+/** What opened the usage-limit modal. */
+export enum UsageLimitTrigger {
+  /**
+   * The server refused an action for a plan limit, feature gate or credits (HTTP 402, or
+   * the same error inside a stream), whether the modal opened on the error itself or from
+   * the upgrade button shown with it.
+   */
+  Server402 = 'server_402',
+  /** A request was rejected with HTTP 460 (seats / instance user cap). */
+  Server460 = 'server_460',
+  /**
+   * The user clicked a feature gated by the plan, or its upgrade badge; nothing was sent
+   * to the server.
+   */
+  UpgradeBadge = 'upgrade_badge',
+  /** A credit-exhaustion notification arrived over realtime. */
+  CreditNotification = 'credit_notification',
+}
+
+/**
+ * Where the modal came from, for the paywall-view analytics event only. Kept
+ * apart from `reason` on purpose: a reason carrying a message renders the
+ * explanation banner, so analytics context must never be written there.
+ */
+export interface IUsageLimitTriggerInfo {
+  trigger: UsageLimitTrigger;
+  /** Limit that stopped the user: the server's `data.feature`, or the clicked badge's feature. */
+  feature?: string;
+  limit?: number;
+  current?: number;
+}
+
+export const getUsageLimitTriggerFromError = (
+  trigger: UsageLimitTrigger,
+  error: unknown
+): IUsageLimitTriggerInfo => {
+  const { feature, limit, current } = extractUsageLimitReason(error) ?? {};
+  return { trigger, feature, limit, current };
+};
+
 /**
  * Open the usage-limit modal when the error is a billing 402 or user-limit 460.
  * Returns true when the error was handled. Shared by the react-query global
@@ -66,6 +106,7 @@ export const openUsageLimitModalFromError = (error: unknown): boolean => {
       modalType,
       modalOpen: true,
       reason: extractUsageLimitReason(error),
+      trigger: getUsageLimitTriggerFromError(UsageLimitTrigger.Server402, error),
     });
     return true;
   }
@@ -74,18 +115,37 @@ export const openUsageLimitModalFromError = (error: unknown): boolean => {
       modalType: UsageLimitModalType.User,
       modalOpen: true,
       reason: extractUsageLimitReason(error),
+      trigger: getUsageLimitTriggerFromError(UsageLimitTrigger.Server460, error),
     });
     return true;
   }
   return false;
 };
 
+/**
+ * Open the upgrade modal for a 402 known only by its status code (attachment
+ * upload callbacks). When the signature request already opened the modal from
+ * the full error, keep that trigger: it carries the server's limit feature.
+ */
+export const openUpgradeModalForStatus402 = () => {
+  useUsageLimitModalStore.setState((state) => ({
+    modalType: UsageLimitModalType.Upgrade,
+    modalOpen: true,
+    trigger: state.trigger ?? { trigger: UsageLimitTrigger.Server402 },
+  }));
+};
+
 interface IUsageLimitModalState {
   modalType: UsageLimitModalType;
   modalOpen: boolean;
   reason: IUsageLimitReason | null;
+  trigger: IUsageLimitTriggerInfo | null;
 
-  openModal: (modalType: UsageLimitModalType, reason?: IUsageLimitReason | null) => void;
+  openModal: (
+    modalType: UsageLimitModalType,
+    reason?: IUsageLimitReason | null,
+    trigger?: IUsageLimitTriggerInfo | null
+  ) => void;
   closeModal: () => void;
   toggleModal: (open: boolean) => void;
 }
@@ -94,13 +154,19 @@ export const useUsageLimitModalStore = create<IUsageLimitModalState>((set) => ({
   modalType: UsageLimitModalType.Upgrade,
   modalOpen: false,
   reason: null,
-  openModal: (modalType: UsageLimitModalType, reason: IUsageLimitReason | null = null) => {
+  trigger: null,
+  openModal: (
+    modalType: UsageLimitModalType,
+    reason: IUsageLimitReason | null = null,
+    trigger: IUsageLimitTriggerInfo | null = null
+  ) => {
     set((state) => {
       return {
         ...state,
         modalType,
         modalOpen: true,
         reason,
+        trigger,
       };
     });
   },
@@ -110,6 +176,7 @@ export const useUsageLimitModalStore = create<IUsageLimitModalState>((set) => ({
         ...state,
         modalOpen: false,
         reason: null,
+        trigger: null,
       };
     });
   },
@@ -118,9 +185,9 @@ export const useUsageLimitModalStore = create<IUsageLimitModalState>((set) => ({
       return {
         ...state,
         modalOpen: open,
-        // Drop the stale reason on close so the next open (e.g. from a
-        // feature-gate badge) doesn't show an unrelated explanation.
-        ...(open ? {} : { reason: null }),
+        // Drop the stale reason and trigger on close so the next open (e.g.
+        // from a feature-gate badge) doesn't carry an unrelated explanation.
+        ...(open ? {} : { reason: null, trigger: null }),
       };
     });
   },

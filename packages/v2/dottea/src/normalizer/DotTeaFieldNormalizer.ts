@@ -1,4 +1,5 @@
 import type { DotTeaFieldInput, NormalizedDotTeaField } from '@teable/v2-core';
+import { FormulaExpression } from '@teable/v2-core';
 
 const asRecord = (value: unknown): Record<string, unknown> | undefined =>
   value && typeof value === 'object' ? (value as Record<string, unknown>) : undefined;
@@ -57,8 +58,9 @@ const normalizeSelectChoices = (
  * Extract field IDs from a formula expression.
  */
 export const extractFieldReferences = (expression: string): ReadonlyArray<string> => {
-  const matches = expression.match(/fld[0-9a-zA-Z]{16}/g);
-  return matches ? Array.from(new Set(matches)) : [];
+  return FormulaExpression.create(expression)
+    .andThen((parsed) => parsed.getReferencedIdentifiers())
+    .unwrapOr([]);
 };
 
 /**
@@ -153,6 +155,7 @@ export type NormalizeFieldOptions = {
   readonly availableTableIds?: ReadonlySet<string>;
   readonly fieldIdsByTableId?: ReadonlyMap<string, ReadonlySet<string>>;
   readonly hostFieldTypesById?: ReadonlyMap<string, string>;
+  readonly formulaReferences?: ReadonlyMap<string, ReadonlyArray<string>>;
 };
 
 const referencesMissingForeignTable = (
@@ -218,18 +221,6 @@ const referencesMissingHostLinkField = (
 const exportedFieldType = (field: DotTeaFieldInput): string =>
   field.isConditionalLookup ? 'conditionalLookup' : field.isLookup ? 'lookup' : field.type;
 
-const normalizedFieldType = (field: NormalizedDotTeaField): string => field.type;
-
-const areFieldTypeMapsEqual = (
-  left: ReadonlyMap<string, string>,
-  right: ReadonlyMap<string, string>
-): boolean => {
-  if (left.size !== right.size) return false;
-  for (const [key, value] of left) {
-    if (right.get(key) !== value) return false;
-  }
-  return true;
-};
 
 const lookupUniqueness = (primary: unknown, fallback?: unknown): { isUnique?: boolean } => {
   const isUnique = primary ?? fallback;
@@ -329,22 +320,15 @@ const normalizeLinkField = (
 const normalizeFormulaField = (
   normalizedOptions: Record<string, unknown> | undefined,
   fieldTypesById: ReadonlyMap<string, string>,
-  hostFieldTypesById: ReadonlyMap<string, string>
+  hostFieldTypesById: ReadonlyMap<string, string>,
+  references?: ReadonlyMap<string, ReadonlyArray<string>>
 ): NormalizedFieldOptions => {
   const expression =
     typeof normalizedOptions?.expression === 'string' ? normalizedOptions.expression : '';
-  const refs = expression ? extractFieldReferences(expression) : [];
-  const hasMissingDependency = refs.some((ref) => !fieldTypesById.has(ref));
-  const hasBrokenComputedDependency = refs.some((ref) => {
-    const originalType = fieldTypesById.get(ref);
-    return (
-      (originalType === 'rollup' ||
-        originalType === 'conditionalRollup' ||
-        originalType === 'formula') &&
-      hostFieldTypesById.get(ref) !== originalType
-    );
-  });
-  if (hasMissingDependency || hasBrokenComputedDependency) {
+  const refs = expression ? (references?.get(expression) ?? extractFieldReferences(expression)) : [];
+  // Restore the cached value if any dependency disappeared or changed type,
+  // including a formula downstream of a broken rollup or another formula.
+  if (refs.some((ref) => !fieldTypesById.has(ref) || fieldTypesById.get(ref) !== hostFieldTypesById.get(ref))) {
     return { type: 'singleLineText', options: normalizedOptions };
   }
   const formulaOptions = normalizeFormulaOptions(normalizedOptions, '0');
@@ -443,7 +427,7 @@ export const normalizeFieldOptions = (
     );
   }
   if (field.type === 'formula') {
-    return normalizeFormulaField(normalizedOptions, fieldTypesById, hostFieldTypesById);
+    return normalizeFormulaField(normalizedOptions, fieldTypesById, hostFieldTypesById, options?.formulaReferences);
   }
   return { options: normalizedOptions };
 };
@@ -516,22 +500,41 @@ export const normalizeFields = (
   const rawFieldTypesById = new Map(
     fields.filter((field) => field.id).map((field) => [field.id!, exportedFieldType(field)])
   );
-  let hostFieldTypesById: ReadonlyMap<string, string> = rawFieldTypesById;
-
-  for (let i = 0; i <= fields.length; i++) {
-    const normalized = fields.map((field) =>
-      normalizeField(field, rawFieldTypesById, { ...options, hostFieldTypesById })
-    );
-    const nextHostFieldTypesById = new Map(
-      normalized.filter((field) => field.id).map((field) => [field.id!, normalizedFieldType(field)])
-    );
-    if (areFieldTypeMapsEqual(hostFieldTypesById, nextHostFieldTypesById)) {
-      return normalized;
+  const hostFieldTypesById = new Map(rawFieldTypesById);
+  const dependencies = new Map<string, number[]>();
+  const changed: string[] = [];
+  const formulaReferences = new Map<string, ReadonlyArray<string>>();
+  const settings = { ...options, hostFieldTypesById, formulaReferences };
+  const normalized = fields.map((field, index) => {
+    let refs: ReadonlyArray<string> = [];
+    if (field.type === 'formula' && !field.isLookup && typeof field.options?.expression === 'string') {
+      const expression = field.options.expression;
+      const existing = formulaReferences.get(expression);
+      refs = existing ?? extractFieldReferences(expression);
+      if (!existing) formulaReferences.set(expression, refs);
     }
-    hostFieldTypesById = nextHostFieldTypesById;
+    const linkId = field.lookupOptions?.linkFieldId;
+    for (const id of typeof linkId === 'string' ? [...refs, linkId] : refs) {
+      const consumers = dependencies.get(id);
+      if (consumers) consumers.push(index);
+      else dependencies.set(id, [index]);
+    }
+    return normalizeField(field, rawFieldTypesById, settings);
+  });
+  const register = (index: number) => {
+    const { id, type } = normalized[index];
+    if (id && hostFieldTypesById.get(id) !== type) {
+      hostFieldTypesById.set(id, type);
+      changed.push(id);
+    }
+  };
+  for (let i = 0; i < normalized.length; i++) register(i);
+  for (let cursor = 0; cursor < changed.length; cursor++) {
+    for (const index of dependencies.get(changed[cursor]) ?? []) {
+      if (normalized[index].type === 'singleLineText') continue;
+      normalized[index] = normalizeField(fields[index], rawFieldTypesById, settings);
+      register(index);
+    }
   }
-
-  return fields.map((field) =>
-    normalizeField(field, rawFieldTypesById, { ...options, hostFieldTypesById })
-  );
+  return normalized;
 };

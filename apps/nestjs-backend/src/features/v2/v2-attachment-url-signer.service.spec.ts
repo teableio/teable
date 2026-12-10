@@ -48,6 +48,32 @@ describe('V2AttachmentUrlSignerService', () => {
     expect(storage.getPreviewUrlByPath.mock.calls[0][1]).toBe(image.path);
   });
 
+  it("signs a cell that records no mimetype as the file's own type", async () => {
+    const storage = {
+      getPreviewUrlByPath: vi.fn().mockResolvedValue(original),
+      getTableThumbnailUrl: vi.fn(),
+    };
+    const lookup = {
+      listAttachmentsByTokens: vi
+        .fn()
+        .mockResolvedValue(ok([{ token: image.token, size: 10, mimetype: image.mimetype }])),
+    };
+    const signer = new V2AttachmentUrlSignerService(
+      storage as never,
+      lookup as never,
+      { del: vi.fn() } as never
+    );
+
+    const urls = (await signer.signItems([{ ...image, mimetype: '' }]))._unsafeUnwrap();
+
+    expect(storage.getPreviewUrlByPath.mock.calls[0][4]['Content-Type']).toBe(image.mimetype);
+    expect(urls.get(image.token)).toMatchObject({
+      presignedUrl: original,
+      smThumbnailUrl: original,
+      lgThumbnailUrl: original,
+    });
+  });
+
   it('does not sign a thumbnail path that points into a backend-only dir', async () => {
     const { signer, storage } = createSigner({
       sm: 'audit-log/2026/part.ndjson.zst',

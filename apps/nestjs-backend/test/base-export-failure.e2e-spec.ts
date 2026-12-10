@@ -351,6 +351,7 @@ describe.each([true, false])('Base export failures, v2_enabled=%s (e2e)', (v2Ena
         name: baseRaw.name,
         icon: baseRaw.icon,
         version: expect.any(String),
+        hasFieldProvenance: true,
       });
       if (globalThis.initApp) {
         expect(structure).toMatchObject({

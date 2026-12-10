@@ -16,7 +16,7 @@ import type { Result } from 'neverthrow';
 import unzipper from 'unzipper';
 import { z } from 'zod';
 import { normalizeFields } from './normalizer';
-import { normalizeImportedConditions } from './normalizer/normalizeImportedConditions';
+import { normalizeImportedFieldDependencies } from './normalizer/normalizeImportedConditions';
 
 const dotTeaFieldSchema = z
   .object({
@@ -25,6 +25,7 @@ const dotTeaFieldSchema = z
     // structure.json is user-supplied; the name becomes a SQL identifier.
     dbFieldName: dbFieldNameInputSchema.optional(),
     type: z.string(),
+    exportedAsText: z.boolean().optional(),
     isPrimary: z.boolean().optional(),
     isLookup: z.boolean().optional(),
     isConditionalLookup: z.boolean().optional(),
@@ -308,7 +309,10 @@ export class DotTeaParser implements IDotTeaParser {
       return err(structureResult.error);
     }
 
-    const structure = structureResult.value;
+    return ok(DotTeaParser.normalizeStructure(structureResult.value));
+  }
+
+  static normalizeStructure(structure: DotTeaStructure): NormalizedDotTeaStructure {
     const repairedTables = repairMissingSymmetricPointers(structure.tables);
     const availableTableIds = new Set(
       repairedTables.flatMap((table) => (table.id ? [table.id] : []))
@@ -329,7 +333,7 @@ export class DotTeaParser implements IDotTeaParser {
     const normalizedFields: NormalizedDotTeaField[][] = repairedTables.map((table) => [
       ...normalizeFields(table.fields, { availableTableIds, fieldIdsByTableId }),
     ]);
-    normalizeImportedConditions(repairedTables, normalizedFields);
+    normalizeImportedFieldDependencies(repairedTables, normalizedFields);
     preserveReciprocalOneOneHosting(repairedTables, normalizedFields, structure.id);
     const normalizedTables = repairedTables.map((table, index) => {
       return {
@@ -346,10 +350,10 @@ export class DotTeaParser implements IDotTeaParser {
       };
     });
 
-    return ok({
+    return {
       ...(structure.id ? { id: structure.id } : {}),
       tables: normalizedTables,
-    });
+    };
   }
 
   private async openZip(source: DotTeaSource): Promise<unzipper.CentralDirectory> {

@@ -70,4 +70,46 @@ describe('sanitizeAttachmentAiConfigForModel', () => {
       resolution: '2K',
     });
   });
+
+  it('preserves 4K and background for Nano Banana 3 and strips unsupported values on model switch', () => {
+    const nanoBanana3 = sanitizeAttachmentAiConfigForModel(
+      {
+        type: 'imageCustomization',
+        prompt: 'Generate icon',
+        resolution: '4K',
+        background: 'transparent',
+      },
+      { modelKey: 'aiGateway@google/gemini-nano-banana-3@teable' },
+      getImageModelConfigByGatewayId('google/gemini-nano-banana-3')
+    );
+    expect(nanoBanana3.resolution).toBe('4K');
+    expect(nanoBanana3.background).toBe('transparent');
+
+    const switchedToGpt = sanitizeAttachmentAiConfigForModel(
+      nanoBanana3 as unknown as Record<string, unknown>,
+      { modelKey: 'aiGateway@openai/gpt-image-2.6-flare@teable' },
+      getImageModelConfigByGatewayId('openai/gpt-image-2.6-flare')
+    );
+    expect(switchedToGpt).not.toHaveProperty('resolution');
+    expect(switchedToGpt.background).toBe('transparent');
+
+    const switchedToNanoBanana21 = sanitizeAttachmentAiConfigForModel(
+      nanoBanana3 as unknown as Record<string, unknown>,
+      { modelKey: 'aiGateway@google/gemini-nano-banana-2.1@teable' },
+      getImageModelConfigByGatewayId('google/gemini-nano-banana-2.1')
+    );
+    expect(switchedToNanoBanana21.resolution).toBe('4K');
+    expect(switchedToNanoBanana21).not.toHaveProperty('background');
+
+    const preservedAutoBackground = sanitizeAttachmentAiConfigForModel(
+      {
+        type: 'imageCustomization',
+        prompt: 'Generate icon',
+        background: 'auto',
+      },
+      { prompt: 'Updated prompt' },
+      getImageModelConfigByGatewayId('google/gemini-nano-banana-3')
+    );
+    expect(preservedAutoBackground.background).toBe('auto');
+  });
 });

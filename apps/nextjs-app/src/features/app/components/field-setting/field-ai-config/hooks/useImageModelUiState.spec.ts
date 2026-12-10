@@ -1,4 +1,4 @@
-import { ImageQuality } from '@teable/core';
+import { ImageBackground, ImageQuality } from '@teable/core';
 import type { IAttachmentFieldGenerateImageAIConfig } from '@teable/core';
 import { renderHook } from '@testing-library/react';
 import { useImageModelUiState } from './useImageModelUiState';
@@ -54,5 +54,41 @@ describe('useImageModelUiState', () => {
 
     expect(result.current.currentSize).toBe('1536x1024');
     expect(result.current.imageSizeValues).toContain('2048x1536');
+    expect(result.current.supportsBackground).toBe(true);
+  });
+
+  it('exposes 1K-4K resolutions and background options for Nano Banana 3 and clears unsupported values elsewhere', () => {
+    const aiConfig = {
+      resolution: '4K',
+      background: ImageBackground.Transparent,
+    } as IAttachmentFieldGenerateImageAIConfig;
+
+    const { result: nanoBanana3 } = renderHook(() =>
+      useImageModelUiState('aiGateway@google/gemini-nano-banana-3@teable', [], aiConfig)
+    );
+    expect(nanoBanana3.current.resolutionValues).toEqual(['1K', '2K', '4K']);
+    expect(nanoBanana3.current.currentResolution).toBe('4K');
+    expect(nanoBanana3.current.supportsBackground).toBe(true);
+    expect(nanoBanana3.current.currentBackground).toBe(ImageBackground.Transparent);
+
+    const { result: grok2 } = renderHook(() =>
+      useImageModelUiState('aiGateway@spacexai/grok-imagine-image-2.0@teable', [], aiConfig)
+    );
+    expect(grok2.current.supportsBackground).toBe(false);
+    expect(grok2.current.currentBackground).toBeUndefined();
+    expect(grok2.current.getSettingsUpdates(false, aiConfig)).toMatchObject({
+      resolution: undefined,
+      background: undefined,
+    });
+
+    const autoBackgroundConfig = {
+      background: ImageBackground.Auto,
+    } as IAttachmentFieldGenerateImageAIConfig;
+    expect(nanoBanana3.current.getSettingsUpdates(false, autoBackgroundConfig)).not.toHaveProperty(
+      'background'
+    );
+    expect(grok2.current.getSettingsUpdates(false, autoBackgroundConfig)).toMatchObject({
+      background: undefined,
+    });
   });
 });

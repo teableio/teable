@@ -20,7 +20,7 @@ import type {
   ListSpaceUniqueCollaboratorVo,
   UniqueCollaboratorItem,
 } from '@teable/openapi';
-import { CollaboratorType, PrincipalType } from '@teable/openapi';
+import { CollaboratorType, PrincipalType, SettingKey } from '@teable/openapi';
 import { Knex } from 'knex';
 import { difference, keyBy, map } from 'lodash';
 import { InjectModel } from 'nest-knexjs';
@@ -45,6 +45,7 @@ import { getBaseCached } from '../../utils/meta-ancestry-cache';
 import { getPublicFullStorageUrl } from '../attachments/plugins/utils';
 import { AuditScope } from '../audit/audit-scope';
 import { Audit, type IAuditCtx } from '../audit/audit.decorator';
+import { SettingService } from '../setting/setting.service';
 
 export type IUniqueCollaboratorRow = {
   principal_type: PrincipalType;
@@ -69,8 +70,40 @@ export class CollaboratorService {
     private readonly audit: AuditScope,
     @InjectModel('CUSTOM_KNEX') private readonly knex: Knex,
     @InjectDbProvider() private readonly dbProvider: IDbProvider,
-    @ThresholdConfig() private readonly thresholdConfig: IThresholdConfig
+    @ThresholdConfig() private readonly thresholdConfig: IThresholdConfig,
+    private readonly settingService: SettingService
   ) {}
+
+  async isSpaceInvitationDisallowed(): Promise<boolean> {
+    const setting = await this.settingService.getSetting([SettingKey.DISALLOW_SPACE_INVITATION]);
+    return Boolean(setting?.disallowSpaceInvitation);
+  }
+
+  spaceInvitationDisallowedError() {
+    return new CustomHttpException(
+      'The current instance disallow space invitation by the administrator',
+      HttpErrorCode.RESTRICTED_RESOURCE,
+      {
+        localization: {
+          i18nKey: 'httpErrors.invitation.disallowSpaceInvitation',
+        },
+      }
+    );
+  }
+
+  /**
+   * With the admin setting `disallowSpaceInvitation` on, only an instance admin brings people
+   * into a space or base, by any path: an email invitation, an invitation link, or adding a
+   * collaborator directly (which is also how an authority-matrix role reaches a non-member).
+   */
+  async checkSpaceInvitation() {
+    if (this.cls.get('user')?.isAdmin) {
+      return;
+    }
+    if (await this.isSpaceInvitationDisallowed()) {
+      throw this.spaceInvitationDisallowedError();
+    }
+  }
 
   // Robot identities never hold collaborator rows (see PermissionService.getSpaceCollaborators).
   private assertNoRobotPrincipal(collaborators: { principalId: string }[]) {
@@ -1271,6 +1304,7 @@ export class CollaboratorService {
   }
 
   async addSpaceCollaborators(spaceId: string, collaborator: AddSpaceCollaboratorRo) {
+    await this.checkSpaceInvitation();
     const departmentIds = this.cls.get('organization.departments')?.map((d) => d.id);
     await this.validateUserAddRole({
       departmentIds,
@@ -1303,6 +1337,7 @@ export class CollaboratorService {
   }
 
   async addBaseCollaborators(baseId: string, collaborator: AddBaseCollaboratorRo) {
+    await this.checkSpaceInvitation();
     const departmentIds = this.cls.get('organization.departments')?.map((d) => d.id);
     await this.validateUserAddRole({
       departmentIds,

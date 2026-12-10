@@ -1,4 +1,3 @@
-import { UsageLimitModalType, useUsageLimitModalStore } from '@teable/sdk/components/billing/store';
 import { EllipsisFileName } from '@teable/sdk/components/upload/EllipsisFileName';
 import { FileCover } from '@teable/sdk/components/upload/FileCover';
 import type { IGlobalUploadTask } from '@teable/sdk/store/use-attachment-upload-store';
@@ -78,15 +77,6 @@ export const TaskItem = ({ task, onCancel, onRemove, onRetry }: ITaskItemProps) 
       URL.revokeObjectURL(url);
     };
   }, [mimetype, task.file]);
-
-  useEffect(() => {
-    if (task.code === 402) {
-      useUsageLimitModalStore.setState({
-        modalType: UsageLimitModalType.Upgrade,
-        modalOpen: true,
-      });
-    }
-  }, [task.code, task.error, t]);
 
   const completedPreviewUrl =
     task.attachmentItem?.lgThumbnailUrl ??

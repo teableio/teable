@@ -1,5 +1,5 @@
 import { Lock, MoreHorizontal, Settings } from '@teable/icons';
-import { BillingProductLevel } from '@teable/openapi';
+import { BillingProductLevel, UsageFeatureLimit } from '@teable/openapi';
 import { useBasePermission, useIsReadOnlyPreview } from '@teable/sdk/hooks';
 import {
   DropdownMenu,
@@ -93,6 +93,7 @@ export const BasePageRouter = ({ moreItems }: { moreItems?: React.ReactNode }) =
     label: string;
     Icon: React.FC<{ className?: string }>;
     billingLevel?: BillingProductLevel;
+    billingFeature?: string;
   }[] = useMemo(
     () =>
       [
@@ -102,6 +103,7 @@ export const BasePageRouter = ({ moreItems }: { moreItems?: React.ReactNode }) =
           Icon: Lock,
           hidden: !basePermission?.['base|authority_matrix_config'],
           billingLevel: BillingProductLevel.Business,
+          billingFeature: UsageFeatureLimit.AdvancedPermissionsEnable,
         },
       ].filter((item) => !item.hidden),
     [baseId, basePermission, t]
@@ -114,9 +116,14 @@ export const BasePageRouter = ({ moreItems }: { moreItems?: React.ReactNode }) =
   return (
     <div className="flex flex-col gap-2 px-3">
       <ul>
-        {pageRoutes.map(({ href, label, Icon, billingLevel }) => {
+        {pageRoutes.map(({ href, label, Icon, billingLevel, billingFeature }) => {
           return (
-            <UpgradeWrapper key={href} baseId={baseId as string} targetBillingLevel={billingLevel}>
+            <UpgradeWrapper
+              key={href}
+              baseId={baseId as string}
+              targetBillingLevel={billingLevel}
+              feature={billingFeature}
+            >
               {({ badge }) => (
                 <li key={href}>
                   <Button

@@ -19,7 +19,6 @@ const tableScopedDataPlaneFiles = [
   'src/features/field/field-calculate/field-converting.service.ts',
   'src/features/field/field-calculate/field-converting-link.service.ts',
   'src/features/field/field-calculate/field-supplement.service.ts',
-  'src/features/field/field-duplicate/field-duplicate.service.ts',
   'src/features/field/field.service.ts',
   'src/features/field/open-api/field-open-api.service.ts',
   'src/features/integrity/foreign-key.service.ts',

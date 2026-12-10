@@ -4,7 +4,7 @@ import { PrismaService } from '@teable/db-main-prisma';
 import { BaseQueryColumnType, BaseQueryJoinType } from '@teable/openapi';
 import type { IBaseQueryJoin, IBaseQuery, IBaseQueryVo, IBaseQueryColumn } from '@teable/openapi';
 import {
-  presignAttachmentCellValue,
+  presentAttachmentCells,
   v2CoreTokens,
   type IAttachmentUrlSignerService,
 } from '@teable/v2-core';
@@ -134,9 +134,10 @@ export class BaseQueryService {
               v2CoreTokens.attachmentUrlSignerService
             );
           }
-          const signed = await presignAttachmentCellValue(cellValue, signer);
+          // a query row names no record, so it gets no public links
+          const signed = await presentAttachmentCells([{ value: cellValue }], signer);
           if (signed.isErr()) throwV2QueryDomainError(signed.error);
-          resRow[field.column] = signed.value;
+          resRow[field.column] = signed.value[0];
         }
       }
       resRows.push(resRow);

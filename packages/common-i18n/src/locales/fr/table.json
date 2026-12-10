@@ -524,6 +524,7 @@
         "imageCount": "Nombre d'images",
         "aspectRatio": "Format d’image",
         "resolution": "Résolution",
+        "imageBackground": "Arrière-plan",
         "advancedSettings": "Paramètres avancés"
       },
       "placeholder": {
@@ -541,6 +542,7 @@
         "imageQuality": "Veuillez entrer la qualité de l'image",
         "aspectRatio": "Sélectionner le format d’image",
         "resolution": "Sélectionner la résolution",
+        "imageBackground": "Sélectionner un arrière-plan",
         "attachPromptForImageGeneration": "L'image doit être vivante et naturelle",
         "attachPromptForRating": "Évaluez la qualité de l'image"
       },
@@ -548,6 +550,10 @@
         "low": "Faible",
         "medium": "Moyenne",
         "high": "Élevée"
+      },
+      "imageBackground": {
+        "transparent": "Transparent",
+        "opaque": "Opaque"
       },
       "hint": {
         "imageInputSupported": "💡 Ce modèle prend en charge les images en entrée. Vous pouvez sélectionner un champ de pièces jointes pour utiliser des images comme référence.",

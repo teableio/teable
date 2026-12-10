@@ -3,13 +3,14 @@ import { createHmac } from 'node:crypto';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import type { TestingModule } from '@nestjs/testing';
 import { Test } from '@nestjs/testing';
-import { getPermissions, Role } from '@teable/core';
+import { getPermissions, HttpErrorCode, Role } from '@teable/core';
 import { PrismaService } from '@teable/db-main-prisma';
 import { CollaboratorType, PrincipalType } from '@teable/openapi';
 import { ClsService } from 'nestjs-cls';
 import { vi } from 'vitest';
 import { mockDeep, mockReset } from 'vitest-mock-extended';
 import { getError } from '../../../test/utils/get-error';
+import { CustomHttpException } from '../../custom.exception';
 import { Events } from '../../event-emitter/events';
 import { GlobalModule } from '../../global/global.module';
 import type { IClsStore } from '../../types/cls';
@@ -799,6 +800,127 @@ describe('InvitationService', () => {
       );
 
       expect(prismaService.invitation.update).toHaveBeenCalledTimes(2);
+    });
+  });
+  describe('with space invitations turned off', () => {
+    const run = <T>(fn: () => Promise<T>, isAdmin = false) =>
+      clsService.runWith(
+        { ...defaultCls, user: { ...mockUser, isAdmin }, permissions: getPermissions(Role.Owner) },
+        fn
+      );
+    const disallowed = () =>
+      new CustomHttpException('disallowed', HttpErrorCode.RESTRICTED_RESOURCE);
+    const linkMadeBy = (createdBy: string) => ({
+      id: mockInvitationId,
+      invitationCode: mockInvitationCode,
+      type: 'link',
+      expiredTime: null,
+      spaceId: mockSpace.id,
+      baseId: null,
+      deletedTime: null,
+      createdTime: new Date(),
+      role: Role.Editor,
+      createdBy,
+      lastModifiedBy: null,
+      lastModifiedTime: null,
+    });
+    const accept = () =>
+      invitationService.acceptInvitationLink({
+        invitationCode: mockInvitationCode,
+        invitationId: mockInvitationId,
+      });
+
+    beforeEach(() => {
+      collaboratorService.checkSpaceInvitation.mockRejectedValue(disallowed());
+      collaboratorService.isSpaceInvitationDisallowed.mockResolvedValue(true);
+      collaboratorService.spaceInvitationDisallowedError.mockImplementation(disallowed);
+      collaboratorService.validateUserAddRole.mockResolvedValue();
+      collaboratorService.createSpaceCollaborator.mockClear();
+    });
+
+    afterEach(() => {
+      collaboratorService.checkSpaceInvitation.mockReset();
+      collaboratorService.isSpaceInvitationDisallowed.mockReset();
+      collaboratorService.spaceInvitationDisallowedError.mockReset();
+    });
+
+    it('refuses to create an invitation link when the setting refuses the caller', async () => {
+      const error = await run(() =>
+        getError(() =>
+          invitationService.generateInvitationLink({
+            role: Role.Editor,
+            resourceId: mockSpace.id,
+            resourceType: CollaboratorType.Space,
+          })
+        )
+      );
+
+      expect(error?.status).toBe(403);
+      expect(prismaService.invitation.create).not.toHaveBeenCalled();
+    });
+
+    it('refuses to change the role of a link when the setting refuses the caller', async () => {
+      const error = await run(() =>
+        getError(() =>
+          invitationService.updateInvitationLink({
+            invitationId: mockInvitationId,
+            role: Role.Owner,
+            resourceId: mockSpace.id,
+            resourceType: CollaboratorType.Space,
+          })
+        )
+      );
+
+      expect(error?.status).toBe(403);
+      expect(prismaService.invitation.update).not.toHaveBeenCalled();
+    });
+
+    it('turns away a link no active instance admin created', async () => {
+      prismaService.invitation.findFirst.mockResolvedValue(linkMadeBy('usrMember'));
+      prismaService.collaborator.count.mockResolvedValue(0);
+      // A non-admin creator, or an admin whose account was since deactivated or deleted.
+      prismaService.user.findFirst.mockResolvedValue(null);
+
+      const error = await run(() => getError(accept));
+
+      expect(error?.status).toBe(403);
+      expect(prismaService.user.findFirst).toHaveBeenCalledWith({
+        where: { id: 'usrMember', deletedTime: null, deactivatedTime: null },
+        select: { isAdmin: true },
+      });
+      expect(collaboratorService.createSpaceCollaborator).not.toHaveBeenCalled();
+    });
+
+    it('still accepts a link an active instance admin created', async () => {
+      prismaService.invitation.findFirst.mockResolvedValue(linkMadeBy('usrAdmin'));
+      prismaService.collaborator.count.mockResolvedValue(0);
+      prismaService.user.findFirst.mockResolvedValue({ isAdmin: true } as any);
+
+      const result = await run(accept);
+
+      expect(result.spaceId).toBe(mockSpace.id);
+      expect(collaboratorService.createSpaceCollaborator).toHaveBeenCalled();
+    });
+
+    it('lets an instance admin accept any link', async () => {
+      prismaService.invitation.findFirst.mockResolvedValue(linkMadeBy('usrMember'));
+      prismaService.collaborator.count.mockResolvedValue(0);
+
+      const result = await run(accept, true);
+
+      expect(result.spaceId).toBe(mockSpace.id);
+      expect(prismaService.user.findFirst).not.toHaveBeenCalled();
+      expect(collaboratorService.createSpaceCollaborator).toHaveBeenCalled();
+    });
+
+    it('lets someone who is already a member open a link', async () => {
+      prismaService.invitation.findFirst.mockResolvedValue(linkMadeBy('usrMember'));
+      prismaService.collaborator.count.mockResolvedValue(1);
+
+      const result = await run(accept);
+
+      expect(result.spaceId).toBe(mockSpace.id);
+      expect(prismaService.user.findFirst).not.toHaveBeenCalled();
     });
   });
 });

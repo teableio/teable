@@ -524,6 +524,7 @@
         "imageCount": "Número de imágenes",
         "aspectRatio": "Relación de aspecto",
         "resolution": "Resolución",
+        "imageBackground": "Fondo",
         "advancedSettings": "Configuración avanzada"
       },
       "placeholder": {
@@ -541,6 +542,7 @@
         "imageQuality": "Por favor, ingrese la calidad de la imagen",
         "aspectRatio": "Selecciona la relación de aspecto",
         "resolution": "Selecciona la resolución",
+        "imageBackground": "Seleccionar fondo",
         "attachPromptForImageGeneration": "La imagen debe ser viva y natural",
         "attachPromptForRating": "Clasifique la calidad de la imagen"
       },
@@ -548,6 +550,10 @@
         "low": "Bajo",
         "medium": "Medio",
         "high": "Alto"
+      },
+      "imageBackground": {
+        "transparent": "Transparente",
+        "opaque": "Opaco"
       },
       "hint": {
         "imageInputSupported": "💡 Este modelo admite entrada de imágenes. Puedes seleccionar un campo de adjuntos para usar imágenes como referencia en la generación.",

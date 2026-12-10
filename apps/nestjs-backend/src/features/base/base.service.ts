@@ -558,7 +558,7 @@ export class BaseService {
   /** Bring a base back from the trash; the trash checks first that it may come back. */
   async restoreBase(baseId: string) {
     await this.prismaService.txClient().base.update({
-      where: { id: baseId },
+      where: { id: baseId, provisionState: { not: 'pending' } },
       data: { deletedTime: null },
     });
   }

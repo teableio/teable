@@ -45,7 +45,6 @@ import {
   FieldClipboardValueVisitor,
   stringifyClipboardRows,
   type GetViewSelectionCopyResult,
-  type AttachmentValueDecoratorService,
   type CountTableRecordsResult,
   RecordByIdsSpec,
   RecordId,
@@ -71,6 +70,10 @@ import {
 } from '../aggregation/open-api/aggregation-v2-result.mapper';
 import { RecordOpenApiV2Service } from '../record/open-api/record-open-api-v2.service';
 import { buildRawCopyContent } from '../selection/raw-copy-content';
+import {
+  presentGroupPointAttachments,
+  presentRecordReadAttachments,
+} from '../v2/present-read-attachments';
 import { checkSearchRefresh } from '../v2/search-refresh';
 import { TableQuerySearchVectorRuntimeService } from '../v2/table-query-search-vector-runtime.service';
 import { V2ContainerService } from '../v2/v2-container.service';
@@ -191,13 +194,11 @@ export class SharedViewRecordQueryV2Service {
       aggregationQuery.value
     );
     if (result.isErr()) this.throwDomainError(result.error);
-    const attachmentDecorator = container.resolve<AttachmentValueDecoratorService>(
-      v2CoreTokens.attachmentValueDecoratorService
-    );
-    return mapGroupPointsResult(
-      result.value,
-      new Set(query.collapsedGroupIds),
-      attachmentDecorator
+    return presentGroupPointAttachments(
+      table,
+      mapGroupPointsResult(result.value, new Set(query.collapsedGroupIds)),
+      result.value.groupBy.map((group) => group.fieldId.toString()),
+      container
     );
   }
 
@@ -215,24 +216,29 @@ export class SharedViewRecordQueryV2Service {
     const container = await this.v2ContainerService.getContainerForTable(tableId);
     const context = await this.v2ContextFactory.createContext(container);
     const queryBus = container.resolve<IQueryBus>(v2CoreTokens.queryBus);
+    const table = await this.loadTable(tableId, container, context);
     const filter = await this.normalizeFilter(
       tableId,
       query.filter,
       context.actorId.toString(),
       queryBus,
-      context
+      context,
+      table
     );
-    const calendarQuery = GetCalendarDailyCollectionQuery.create({
-      tableId,
-      viewId,
-      startDate: query.startDate,
-      endDate: query.endDate,
-      startDateFieldId: query.startDateFieldId,
-      endDateFieldId: query.endDateFieldId,
-      filter,
-      search: query.search,
-      includeHiddenFields: Boolean(shareInfo.shareMeta.includeHiddenField),
-    });
+    const calendarQuery = GetCalendarDailyCollectionQuery.create(
+      {
+        tableId,
+        viewId,
+        startDate: query.startDate,
+        endDate: query.endDate,
+        startDateFieldId: query.startDateFieldId,
+        endDateFieldId: query.endDateFieldId,
+        filter,
+        search: query.search,
+        includeHiddenFields: Boolean(shareInfo.shareMeta.includeHiddenField),
+      },
+      { table }
+    );
     if (calendarQuery.isErr()) this.throwDomainError(calendarQuery.error);
     const result = await queryBus.execute<
       GetCalendarDailyCollectionQuery,
@@ -245,7 +251,10 @@ export class SharedViewRecordQueryV2Service {
       if (dto.isErr()) this.throwDomainError(dto.error);
       return dto.value;
     });
-    return { countMap: { ...result.value.countMap }, records };
+    return {
+      countMap: { ...result.value.countMap },
+      records: await presentRecordReadAttachments(table, records, FieldKeyType.Id, container),
+    };
   }
 
   async getLinkRecords(

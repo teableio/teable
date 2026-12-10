@@ -44,6 +44,8 @@ export interface IImageModelConfig {
   supportedQualities?: ImageQuality[];
   /** Whether the model supports style parameter */
   supportsStyle?: boolean;
+  /** Whether the model supports background parameter (transparent / opaque) */
+  supportsBackground?: boolean;
   /** Whether the model supports seed parameter */
   supportsSeed?: boolean;
   /** Model type: 'image' for pure image models, 'language' for multimodal LLMs */

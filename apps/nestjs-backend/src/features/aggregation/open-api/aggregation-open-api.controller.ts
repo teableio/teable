@@ -278,12 +278,14 @@ export class AggregationOpenApiController {
     @Query(new ZodValidationPipe(calendarDailyCollectionRoSchema), TqlPipe)
     query: ICalendarDailyCollectionRo
   ): Promise<ICalendarDailyCollectionVo> {
-    return await this.getAggregationWithCache(
+    const read = this.aggregationOpenApiV2Service.calendarDailyCollectionRead(tableId, query);
+    const collection = await this.getAggregationWithCache(
       'calendar_daily_collection',
       tableId,
       query,
-      async () => this.aggregationOpenApiV2Service.getCalendarDailyCollection(tableId, query)
+      read.load
     );
+    return read.present(collection);
   }
 
   @InteractiveQueryCancellation()

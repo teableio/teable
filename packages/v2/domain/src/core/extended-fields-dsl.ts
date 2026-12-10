@@ -181,6 +181,7 @@ export type FieldAiActionType =
 
 export type AiImageQuality = 'low' | 'medium' | 'high';
 export type AiImageResolution = '1K' | '2K' | '4K';
+export type AiImageBackground = 'auto' | 'transparent' | 'opaque';
 
 export type AiPromptFieldToken = {
   readonly __logicalField: string;
@@ -212,6 +213,7 @@ export type AiImageBaseOptions = AiCommonOptions & {
   readonly quality?: AiImageQuality;
   readonly aspectRatio?: string;
   readonly resolution?: AiImageResolution;
+  readonly background?: AiImageBackground;
 };
 
 export type AiImageGenOptions =
@@ -254,6 +256,7 @@ export type LogicalFieldAiConfig =
       readonly quality?: AiImageQuality;
       readonly aspectRatio?: string;
       readonly resolution?: AiImageResolution;
+      readonly background?: AiImageBackground;
     })
   | (LogicalAiCommonConfig & {
       readonly type: 'imageCustomization';
@@ -264,6 +267,7 @@ export type LogicalFieldAiConfig =
       readonly quality?: AiImageQuality;
       readonly aspectRatio?: string;
       readonly resolution?: AiImageResolution;
+      readonly background?: AiImageBackground;
     });
 
 export type LogicalFieldValueRef = {
@@ -1377,6 +1381,7 @@ function extractValidatedImageOptions(opts: AiImageBaseOptions): {
   readonly quality?: AiImageQuality;
   readonly aspectRatio?: string;
   readonly resolution?: AiImageResolution;
+  readonly background?: AiImageBackground;
 } {
   if (opts.n !== undefined && (!Number.isInteger(opts.n) || opts.n < 1 || opts.n > 10)) {
     throw new DomainCompileError([
@@ -1411,6 +1416,7 @@ function extractValidatedImageOptions(opts: AiImageBaseOptions): {
     ...(opts.quality !== undefined ? { quality: opts.quality } : {}),
     ...(opts.aspectRatio !== undefined ? { aspectRatio: opts.aspectRatio } : {}),
     ...(opts.resolution !== undefined ? { resolution: opts.resolution } : {}),
+    ...(opts.background !== undefined ? { background: opts.background } : {}),
   };
 }
 
@@ -1486,7 +1492,8 @@ function customAi(opts: AiCustomOptions): <T extends Schema.Top>(schema: T) => T
     opts.size !== undefined ||
     opts.quality !== undefined ||
     opts.aspectRatio !== undefined ||
-    opts.resolution !== undefined;
+    opts.resolution !== undefined ||
+    opts.background !== undefined;
   if (isImageCustom) {
     return attachAiConfig({
       type: 'imageCustomization',

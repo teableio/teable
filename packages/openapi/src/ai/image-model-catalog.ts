@@ -73,6 +73,7 @@ const createOpenAIGptImageModel = (
   supportsAutoSize: true,
   supportsQuality: true,
   supportsStyle: true,
+  supportsBackground: true,
   modelType: 'image',
   tags: ['image-generation'],
 });
@@ -80,7 +81,8 @@ const createOpenAIGptImageModel = (
 const createGeminiImageLanguageModel = (
   model: string,
   displayName: string,
-  supportedResolutions: IImageResolution[] = ['1K', '2K', '4K']
+  supportedResolutions: IImageResolution[] = ['1K', '2K', '4K'],
+  options?: { supportsBackground?: boolean }
 ): IImageModelConfig => ({
   provider: 'google',
   model,
@@ -88,6 +90,7 @@ const createGeminiImageLanguageModel = (
   sizeType: 'flexible',
   supportedAspectRatios: GEMINI_IMAGE_ASPECT_RATIOS,
   supportedResolutions,
+  ...(options?.supportsBackground ? { supportsBackground: true } : {}),
   modelType: 'language',
   tags: ['image-generation'],
   notes: 'Multimodal LLM with image generation via generateText',
@@ -302,6 +305,12 @@ export const IMAGE_MODEL_CONFIGS: IImageModelConfig[] = [
     '1K',
   ]),
   createGeminiImageLanguageModel('gemini-nano-banana-2.1', 'Gemini Nano Banana 2.1'),
+  createGeminiImageLanguageModel(
+    'gemini-nano-banana-3',
+    'Gemini Nano Banana 3',
+    ['1K', '2K', '4K'],
+    { supportsBackground: true }
+  ),
 
   // Google Imagen
   createAspectRatioImageModel(

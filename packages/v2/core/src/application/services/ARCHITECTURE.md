@@ -209,7 +209,20 @@ preparation and policy checks against current state.
   definitions and prepare/install Plugin View integrations around aggregate creation.
 - `ViewManualSortService.ts` - Role: application service; Purpose: execute aggregate-declared
   row-order schema preparation and stream stable row-order updates through record repositories.
-- `applyAttachmentPublicLinks.ts` - Role: read-path presentation helper; Purpose: put the public links
-  of a field with public links on beside the signed URLs, by cell (record, field, item id), through
-  the optional `IAttachmentUrlSignerService.publicLinks`. Links are never stored: each pass replaces
-  what the items carried.
+- `applyAttachmentPublicLinks.ts` - Role: public-link helper; Purpose: put the public links of a
+  field with public links on beside the signed URLs, by cell (record, field, item id), through
+  `IAttachmentUrlSignerService.publicLinks`. Links are never stored: each pass replaces what the
+  items carried. Used by the read entry below and by `AttachmentValueDecoratorService`.
+- `presentAttachmentCells.ts` - Role: read-path presentation entry; Purpose: present attachment
+  cells as a read hands them out. One signer call signs every item, and one more gives the public
+  links of cells that carry `publicAt`. URLs never come from the stored value; a cell without
+  `publicAt` is signed without links. A signer error fails the result; a public-link error keeps
+  the signed URLs.
+- `presentRecordAttachments.ts` - Role: record-read presentation; Purpose: present the attachment
+  cells of records read from a table (lookups of attachments included) through
+  `presentAttachmentCells`, keyed by the read's field key type. A row without an id names no
+  record, so it gets no public links. `presentRecordListAttachments` presents a list read's records
+  and group headers in one signer call.
+- The presentation entries are called where a read hands data out (oRPC executors, host read
+  services, after the calendar cache), never inside the record query handlers: internal readers
+  and caches need the stored cells.

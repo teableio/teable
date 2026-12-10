@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import type { IFieldAIConfig } from '@teable/core';
 import { FieldType } from '@teable/core';
 import { ChevronDown, ChevronRight, HelpCircle, MagicAi } from '@teable/icons';
-import { BillingProductLevel, getAIConfig } from '@teable/openapi';
+import { BillingProductLevel, getAIConfig, UsageFeatureLimit } from '@teable/openapi';
 import { useBaseId } from '@teable/sdk/hooks';
 import {
   cn,
@@ -193,7 +193,10 @@ export const FieldAiConfig: React.FC<FieldAiConfigProps> = ({ field, onChange })
       </div>
     </div>
   ) : (
-    <UpgradeWrapper targetBillingLevel={BillingProductLevel.Pro}>
+    <UpgradeWrapper
+      targetBillingLevel={BillingProductLevel.Pro}
+      feature={UsageFeatureLimit.FieldAIEnable}
+    >
       {({ badge }) => (
         <div className="group flex cursor-pointer select-none items-center justify-between rounded-sm px-3 py-2">
           <div className="flex items-center gap-x-1">

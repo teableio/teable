@@ -20,7 +20,7 @@ import {
 import { Check, Settings2, Users } from 'lucide-react';
 import { useParams } from 'next/navigation';
 import { useTranslation } from 'next-i18next';
-import type { ElementType, ReactElement, ReactNode } from 'react';
+import type { ElementType, KeyboardEvent, ReactElement, ReactNode, SyntheticEvent } from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CollaboratorPage } from '@/features/app/blocks/space-setting/collaborator';
 import { GeneralPage } from '@/features/app/blocks/space-setting/general';
@@ -67,7 +67,36 @@ export interface IUnifiedSettingRenderContext {
 export interface IUnifiedSettingTriggerOverrides {
   badge?: ReactNode;
   disabled?: boolean;
+  /**
+   * The entry cannot open its page (e.g. it needs a plan upgrade): it never selects its
+   * tab, and clicking it is left to the caller's click handler.
+   */
+  locked?: boolean;
 }
+
+const preventDefault = (event: SyntheticEvent) => event.preventDefault();
+
+// A locked entry stays a tab in the list (keyboard and screen readers treat it like the
+// others) but never selects itself. Radix selects a tab on mousedown, on focus and on
+// Enter/Space, and skips that once our handler has called preventDefault; the key then
+// becomes one click instead, so keyboard users reach the caller's handler too: Enter on
+// keydown and Space on keyup, as a native button does. Keys pressed on a focusable child
+// (the upgrade badge handles its own) are left alone.
+const LOCKED_TAB_TRIGGER_PROPS = {
+  onMouseDown: preventDefault,
+  onFocus: preventDefault,
+  onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => {
+    if (event.target !== event.currentTarget) return;
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    event.preventDefault();
+    if (event.key === 'Enter') event.currentTarget.click();
+  },
+  onKeyUp: (event: KeyboardEvent<HTMLButtonElement>) => {
+    if (event.target !== event.currentTarget || event.key !== ' ') return;
+    event.preventDefault();
+    event.currentTarget.click();
+  },
+};
 
 interface IUnifiedSettingGroup {
   key: 'personal' | 'space';
@@ -364,6 +393,7 @@ export const UnifiedSettingDialogContent = ({
                         value={item.key}
                         className="h-8 w-full cursor-pointer justify-start gap-2 rounded-md px-2 font-normal data-[state=active]:bg-surface data-[state=active]:font-medium data-[state=active]:shadow-none hover:bg-primary/5"
                         disabled={overrides?.disabled ?? item.disabled}
+                        {...(overrides?.locked ? LOCKED_TAB_TRIGGER_PROPS : {})}
                       >
                         <div className="flex w-full items-center justify-between gap-2">
                           <div className="flex min-w-0 items-center justify-start gap-2">
@@ -422,7 +452,14 @@ export const UnifiedSettingDialogContent = ({
                       <p className="text-xs text-muted-foreground">{group.title}</p>
                       {group.entity}
                     </div>
-                    <div role="group" aria-label={group.title} className="flex flex-col">
+                    {/* Any entry closes the drawer first, including a locked one whose
+                        click the caller takes over (e.g. to open the paywall). */}
+                    <div
+                      role="group"
+                      aria-label={group.title}
+                      className="flex flex-col"
+                      onClickCapture={() => setMobileNavigationOpen(false)}
+                    >
                       {group.tabs.map((item) => {
                         const renderDefaultTrigger = (
                           overrides?: IUnifiedSettingTriggerOverrides
@@ -434,13 +471,15 @@ export const UnifiedSettingDialogContent = ({
                               key={item.key}
                               ref={isActive ? activeMobileItemRef : undefined}
                               type="button"
-                              aria-pressed={isActive}
+                              aria-pressed={overrides?.locked ? undefined : isActive}
                               disabled={overrides?.disabled ?? item.disabled}
                               className={cn(
                                 'flex h-9 w-full items-center gap-2 rounded-md px-3 text-sm outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50',
                                 isActive && 'bg-accent text-accent-foreground'
                               )}
-                              onClick={() => handleTabChange(item.key)}
+                              onClick={
+                                overrides?.locked ? undefined : () => handleTabChange(item.key)
+                              }
                             >
                               <item.Icon className="size-4 shrink-0" />
                               <span className="min-w-0 flex-1 truncate text-start">

@@ -84,6 +84,26 @@ export class BaseTrashHandler implements ITrashResourceHandler {
     await this.baseService.restoreBase(resourceId);
   }
 
+  async purgeUnpublishedImport(baseId: string) {
+    const base = await this.prismaService.base.findFirstOrThrow({
+      where: { id: baseId, provisionState: 'pending', deletedTime: { not: null } },
+      select: { spaceId: true, createdBy: true, deletedTime: true },
+    });
+    try {
+      await this.baseService.permanentDeleteBase(baseId, true);
+    } catch (error) {
+      // The retention sweep retries a failed physical purge. The pending project
+      // remains excluded from the space and trash listings and cannot be restored.
+      await this.prismaService.trash.upsert({
+        where: { resourceType_resourceId: { resourceType: TrashType.Base, resourceId: baseId } },
+        create: { resourceType: TrashType.Base, resourceId: baseId, parentId: base.spaceId,
+          deletedBy: base.createdBy, deletedTime: base.deletedTime! },
+        update: {},
+      });
+      throw error;
+    }
+  }
+
   /** The base service checks the caller's scope itself, unless the sweep purges. */
   async purge(_baseId: string | null, resourceIds: string[], flow: ITrashFlow) {
     for (const resourceId of resourceIds) {

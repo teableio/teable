@@ -107,11 +107,6 @@ import {
   PasteStreamCommand,
   type PastePreparationService,
   ResetButtonCommand,
-  presignAttachmentFieldMaps,
-  presignAttachmentFieldMapsWithSigned,
-  isPublicAttachment,
-  applyAttachmentPublicLinks,
-  normalizeAttachmentCellValue,
   RecordQueryOperationKind,
   RecordId,
   resolveTableDataSafetyLimits,
@@ -130,8 +125,6 @@ import {
   type DeleteByRangeStreamResult,
   type DuplicateRecordsStreamResult,
   type IArchiveRecordsCommandOptions,
-  type AttachmentSignedUrls,
-  type IAttachmentUrlSignerService,
   type ICommandBus,
   type IExecutionContext,
   type IListTableRecordsQueryInput,
@@ -193,6 +186,10 @@ import {
   buildLegacyRedoKey,
   buildUndoRedoEnginePreferenceKey,
 } from '../../undo-redo/open-api/undo-redo-engine-preference';
+import {
+  presentGroupPointAttachments,
+  presentRecordReadAttachments,
+} from '../../v2/present-read-attachments';
 import { TableQuerySearchVectorRuntimeService } from '../../v2/table-query-search-vector-runtime.service';
 import { V2ContainerService } from '../../v2/v2-container.service';
 import { V2ExecutionContextFactory } from '../../v2/v2-execution-context.factory';
@@ -659,12 +656,7 @@ export class RecordOpenApiV2Service {
     if (listResult.nextCursor) {
       queryExtra = { ...queryExtra, nextCursor: listResult.nextCursor };
     }
-    queryExtra = await this.presignAttachmentGroupExtra(
-      container,
-      table,
-      appliedGroupBy,
-      queryExtra
-    );
+    queryExtra = await this.presentGroupAttachments(container, table, appliedGroupBy, queryExtra);
     const collapsedFilter = this.buildCollapsedGroupFilter(
       table,
       appliedGroupBy,
@@ -771,8 +763,7 @@ export class RecordOpenApiV2Service {
         )
     );
 
-    // Pure-V2 presentation: no FieldService / RecordService. Attachment URLs
-    // via IAttachmentUrlSignerService + free-function presign helpers.
+    // Pure-V2 presentation: no FieldService / RecordService.
     if (query.cellFormat === CellFormat.Text) {
       normalizedRecords = this.withRecordReadSyncSpan(
         context,
@@ -786,11 +777,11 @@ export class RecordOpenApiV2Service {
         () => this.formatRecordFieldsAsDisplayText(normalizedRecords, displayFormatters, primaryKey)
       );
     } else {
-      normalizedRecords = await this.presignAttachmentFieldsFromTable(
-        container,
+      normalizedRecords = await presentRecordReadAttachments(
         table,
         normalizedRecords,
-        requestedFieldKeyType
+        requestedFieldKeyType,
+        container
       );
     }
 
@@ -1004,59 +995,20 @@ export class RecordOpenApiV2Service {
     };
   }
 
-  private async presignAttachmentGroupExtra(
+  private async presentGroupAttachments(
     container: DependencyContainer,
     table: Table,
     groupBy: IGetRecordsRo['groupBy'],
     extra: IRecordsVo['extra'] | undefined
   ): Promise<IRecordsVo['extra'] | undefined> {
-    if (
-      !extra?.groupPoints?.length ||
-      !groupBy?.length ||
-      !container.isRegistered(v2CoreTokens.attachmentUrlSignerService)
-    ) {
-      return extra;
-    }
-
-    const attachmentFieldIds = new Set(
-      table
-        .getFields()
-        .filter((field) => this.isAttachmentValueField(field))
-        .map((field) => field.id().toString())
+    if (!extra?.groupPoints?.length || !groupBy?.length) return extra;
+    const groupPoints = await presentGroupPointAttachments(
+      table,
+      extra.groupPoints,
+      groupBy.map(({ fieldId }) => fieldId),
+      container
     );
-    const headerInputs = extra.groupPoints.flatMap((point, pointIndex) => {
-      if (point.type !== GroupPointType.Header || point.id === 'unknown') return [];
-      const fieldId = groupBy[point.depth]?.fieldId;
-      return fieldId && attachmentFieldIds.has(fieldId)
-        ? [{ pointIndex, fieldId, fields: { [fieldId]: point.value } }]
-        : [];
-    });
-    if (!headerInputs.length) return extra;
-
-    const signer = container.resolve<IAttachmentUrlSignerService>(
-      v2CoreTokens.attachmentUrlSignerService
-    );
-    const signedResult = await presignAttachmentFieldMaps(
-      headerInputs.map((input) => input.fields),
-      attachmentFieldIds,
-      signer
-    );
-    if (signedResult.isErr()) return extra;
-
-    const signedValueByPointIndex = new Map(
-      headerInputs.map((input, index) => [
-        input.pointIndex,
-        signedResult.value[index]?.[input.fieldId],
-      ])
-    );
-    return {
-      ...extra,
-      groupPoints: extra.groupPoints.map((point, pointIndex) =>
-        signedValueByPointIndex.has(pointIndex) && point.type === GroupPointType.Header
-          ? { ...point, value: signedValueByPointIndex.get(pointIndex) }
-          : point
-      ),
-    };
+    return { ...extra, groupPoints };
   }
 
   private buildCollapsedGroupFilter(
@@ -1675,103 +1627,6 @@ export class RecordOpenApiV2Service {
         cls.set(dataTxClientKey, previousClient);
       }
     });
-  }
-
-  /**
-   * Sign attachment download/preview URLs for pure-V2 JSON responses.
-   *
-   * Field discovery: V2 table aggregate. Signing: v2-core free function
-   * {@link presignAttachmentFieldMaps} + container {@link IAttachmentUrlSignerService}
-   * (Nest adapter looks up thumbnails and storage URLs). No RecordService.
-   */
-  private async presignAttachmentFieldsFromTable(
-    container: DependencyContainer,
-    table: Table,
-    records: IRecord[],
-    fieldKeyType: FieldKeyType
-  ): Promise<IRecord[]> {
-    if (!records.length) {
-      return records;
-    }
-    if (!container.isRegistered(v2CoreTokens.attachmentUrlSignerService)) {
-      return records;
-    }
-
-    const attachmentFieldKeys = new Set(
-      table
-        .getFields()
-        .filter((field) => this.isAttachmentValueField(field))
-        .map((field) => this.resolveFieldResponseKey(field, fieldKeyType))
-    );
-    if (!attachmentFieldKeys.size) {
-      return records;
-    }
-
-    const signer = container.resolve<IAttachmentUrlSignerService>(
-      v2CoreTokens.attachmentUrlSignerService
-    );
-    const signedFieldsResult = await presignAttachmentFieldMapsWithSigned(
-      records.map((record) => record.fields),
-      attachmentFieldKeys,
-      signer
-    );
-    if (signedFieldsResult.isErr()) {
-      // Fail closed on presentation: return unsigned cells rather than 500 the list.
-      return records;
-    }
-
-    const signedFieldMaps = await this.applyPublicLinks(
-      table,
-      records,
-      signedFieldsResult.value.fieldMaps,
-      fieldKeyType,
-      signer,
-      signedFieldsResult.value.signed
-    );
-    return records.map((record, index) => ({
-      ...record,
-      fields: signedFieldMaps[index] ?? record.fields,
-    }));
-  }
-
-  /** The public links of attachments in fields with public links on, beside their signed URLs. */
-  private async applyPublicLinks(
-    table: Table,
-    records: IRecord[],
-    fieldMaps: ReadonlyArray<Record<string, unknown>>,
-    fieldKeyType: FieldKeyType,
-    signer: IAttachmentUrlSignerService,
-    signed: ReadonlyMap<string, AttachmentSignedUrls>
-  ): Promise<ReadonlyArray<Record<string, unknown>>> {
-    const tableId = table.id().toString();
-    const publicFields = table.getFields().flatMap((field) => {
-      const fieldId = field.id().toString();
-      return isPublicAttachment(field)
-        ? [{ fieldId, key: this.resolveFieldResponseKey(field, fieldKeyType) }]
-        : [];
-    });
-    if (!publicFields.length) return fieldMaps;
-
-    const cells = fieldMaps.flatMap((fields, index) =>
-      publicFields.flatMap(({ fieldId, key }) => {
-        const items = normalizeAttachmentCellValue(fields[key]);
-        const recordId = records[index]?.id;
-        if (!items?.length || !recordId) return [];
-        return [{ index, key, location: { tableId, recordId, fieldId }, items }];
-      })
-    );
-    const linked = await applyAttachmentPublicLinks(cells, signer, signed);
-    // Fail closed on presentation, as signing does: the cells keep their signed URLs.
-    if (linked.isErr()) return fieldMaps;
-    const linkedMaps = fieldMaps.map((fields) => ({ ...fields }));
-    cells.forEach(({ index, key }, i) => {
-      linkedMaps[index]![key] = linked.value[i];
-    });
-    return linkedMaps;
-  }
-
-  private isAttachmentValueField(field: V2Field): boolean {
-    return this.presentationFieldType(field) === 'attachment';
   }
 
   private presentationField(field: V2Field): V2Field {
@@ -4013,7 +3868,7 @@ export class RecordOpenApiV2Service {
         mapDomainErrorToHttpStatus(result.error)
       );
     }
-    let prepared = await this.hydrateSelectedUserCells(
+    const prepared = await this.hydrateSelectedUserCells(
       tableId,
       container,
       result.value.records.map((record) => ({ fields: { ...record.fields } })),
@@ -4021,25 +3876,7 @@ export class RecordOpenApiV2Service {
         .filter((field) => this.isPublicUserValueField(field))
         .map((field) => field.id().toString())
     );
-    if (container.isRegistered(v2CoreTokens.attachmentUrlSignerService)) {
-      const signed = await presignAttachmentFieldMaps(
-        prepared.map((record) => record.fields),
-        new Set(
-          targetFields
-            .filter((field) => this.isAttachmentValueField(field))
-            .map((field) => field.id().toString())
-        ),
-        container.resolve<IAttachmentUrlSignerService>(v2CoreTokens.attachmentUrlSignerService)
-      );
-      if (signed.isErr()) {
-        throwV2Error(
-          mapDomainErrorToHttpError(signed.error),
-          mapDomainErrorToHttpStatus(signed.error)
-        );
-      }
-      prepared = signed.value.map((fields) => ({ fields }));
-    }
-    return prepared;
+    return presentRecordReadAttachments(table, prepared, FieldKeyType.Id, container);
   }
 
   /**

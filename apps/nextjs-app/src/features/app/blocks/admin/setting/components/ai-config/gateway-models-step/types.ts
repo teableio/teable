@@ -8,7 +8,7 @@ export const RECOMMENDED_MODEL_IDS = [
   'google/gemini-4-carbon', // Google flagship
   // Image generation
   'openai/gpt-image-2.6-flare', // OpenAI image generation
-  'google/gemini-nano-banana-2.1', // Multimodal image generation
+  'google/gemini-nano-banana-3', // Multimodal image generation
 ];
 
 // API response model structure from backend (camelCase, converted from Vercel AI Gateway snake_case)

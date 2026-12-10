@@ -60,23 +60,29 @@ export class InvitationService {
     return users;
   }
 
+  /** The admin setting `disallowSpaceInvitation`; the rule lives in CollaboratorService. */
   private async checkSpaceInvitation() {
-    const user = this.cls.get('user');
+    await this.collaboratorService.checkSpaceInvitation();
+  }
 
-    if (!user?.isAdmin) {
-      const setting = await this.settingOpenApiService.getSetting();
-
-      if (setting?.disallowSpaceInvitation) {
-        throw new CustomHttpException(
-          'The current instance disallow space invitation by the administrator',
-          HttpErrorCode.RESTRICTED_RESOURCE,
-          {
-            localization: {
-              i18nKey: 'httpErrors.invitation.disallowSpaceInvitation',
-            },
-          }
-        );
-      }
+  /**
+   * While invitations are off, a link brings someone in only if an instance admin created it
+   * and still holds an active account: a link made by anyone else, before the setting was
+   * turned off, is an invitation the setting forbids.
+   */
+  private async checkInvitationLinkAccept(inviterId: string) {
+    if (
+      this.cls.get('user')?.isAdmin ||
+      !(await this.collaboratorService.isSpaceInvitationDisallowed())
+    ) {
+      return;
+    }
+    const inviter = await this.prismaService.user.findFirst({
+      where: { id: inviterId, deletedTime: null, deactivatedTime: null },
+      select: { isAdmin: true },
+    });
+    if (!inviter?.isAdmin) {
+      throw this.collaboratorService.spaceInvitationDisallowedError();
     }
   }
 
@@ -309,6 +315,7 @@ export class InvitationService {
     resourceId: string;
     resourceType: CollaboratorType;
   }): Promise<ItemSpaceInvitationLinkVo> {
+    await this.checkSpaceInvitation();
     const departmentIds = this.cls.get('organization.departments')?.map((d) => d.id);
     await this.collaboratorService.validateUserAddRole({
       departmentIds,
@@ -412,6 +419,9 @@ export class InvitationService {
     resourceId: string;
     resourceType: CollaboratorType;
   }) {
+    // A link keeps its creator when its role changes, so raising the role of an admin's link
+    // would let it bring people in at a role no admin chose.
+    await this.checkSpaceInvitation();
     const resourceKey = resourceType === CollaboratorType.Space ? 'spaceId' : 'baseId';
     const previous = await this.prismaService.invitation.findFirst({
       where: { id: invitationId, type: 'link', [resourceKey]: resourceId },
@@ -591,6 +601,7 @@ export class InvitationService {
       },
     });
     if (!exist) {
+      await this.checkInvitationLinkAccept(createdBy);
       await this.prismaService.$tx(async () => {
         if (resourceType === CollaboratorType.Space) {
           await this.collaboratorService.createSpaceCollaborator({

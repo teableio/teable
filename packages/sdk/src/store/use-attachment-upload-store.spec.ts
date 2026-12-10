@@ -1,6 +1,11 @@
 /* eslint-disable sonarjs/no-duplicate-string */
+import { HttpError, HttpErrorCode } from '@teable/core';
 import type { INotifyVo, UploadType } from '@teable/openapi';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  UsageLimitTrigger,
+  useUsageLimitModalStore,
+} from '../components/billing/store/usage-limit-modal';
 import { buildCellKey, useCellAttachmentUploadStore } from './use-attachment-upload-store';
 
 interface IFileLike {
@@ -310,6 +315,46 @@ describe('useCellAttachmentUploadStore promoted key cleanup', () => {
       );
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it('opens the usage-limit modal with the server limit when saving an upload hits 402', async () => {
+    vi.useFakeTimers();
+    try {
+      const recordId = 'rec_limit';
+      const cellKey = buildCellKey(tableId, recordId, fieldId);
+      const store = useCellAttachmentUploadStore.getState();
+      mockInsertAttachment.mockRejectedValueOnce(
+        new HttpError(
+          {
+            message: 'Exceed the maximum attachment size',
+            code: HttpErrorCode.PAYMENT_REQUIRED,
+            data: { feature: 'maxSizeAttachments', limit: 10, current: 10 },
+          },
+          402
+        )
+      );
+
+      store.startUpload(tableId, recordId, fieldId, [createFile('big.txt')], 'base');
+      const { tasks, manager } = useCellAttachmentUploadStore.getState().cellUploads[cellKey];
+      (manager as unknown as HoistedMockAttachmentManager).triggerSuccess(
+        tasks[0].id,
+        createNotifyVo('token_big')
+      );
+      await vi.runAllTimersAsync();
+
+      expect(useUsageLimitModalStore.getState()).toMatchObject({
+        modalOpen: true,
+        trigger: {
+          trigger: UsageLimitTrigger.Server402,
+          feature: 'maxSizeAttachments',
+          limit: 10,
+          current: 10,
+        },
+      });
+    } finally {
+      vi.useRealTimers();
+      useUsageLimitModalStore.getState().toggleModal(false);
     }
   });
 

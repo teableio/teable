@@ -80,9 +80,6 @@ describe('AggregationOpenApiV2Service', () => {
         throw new Error('Unexpected query');
       }),
     };
-    const attachmentDecorator = {
-      decorateAttachmentValue: vi.fn(async (value: unknown) => ok(value)),
-    };
     const pluginRunner = {
       prepare: vi.fn(async () =>
         ok({
@@ -104,7 +101,6 @@ describe('AggregationOpenApiV2Service', () => {
       resolve: vi.fn((token: unknown) => {
         if (token === v2CoreTokens.recordQueryPluginRunner) return pluginRunner;
         if (token === v2CoreTokens.tableRepository) return tableRepository;
-        if (token === v2CoreTokens.attachmentValueDecoratorService) return attachmentDecorator;
         return queryBus;
       }),
     };
@@ -700,6 +696,13 @@ describe('AggregationOpenApiV2Service', () => {
     expect(fixture.getContainerForTable).not.toHaveBeenCalled();
   });
 
+  const calendarRange = {
+    startDate: '2025-01-01',
+    endDate: '2025-01-03',
+    startDateFieldId: fieldId,
+    endDateFieldId: fieldId,
+  };
+
   it.each([
     ['without a viewId', { viewId: undefined, ignoreViewQuery: false }],
     ['with ignoreViewQuery', { viewId, ignoreViewQuery: true }],
@@ -708,13 +711,9 @@ describe('AggregationOpenApiV2Service', () => {
     const fixture = createFixture({ pluginScope });
 
     await expect(
-      fixture.service.getCalendarDailyCollection(tableId, {
-        ...viewQuery,
-        startDate: '2025-01-01',
-        endDate: '2025-01-03',
-        startDateFieldId: fieldId,
-        endDateFieldId: fieldId,
-      })
+      fixture.service
+        .calendarDailyCollectionRead(tableId, { ...viewQuery, ...calendarRange })
+        .load()
     ).resolves.toEqual({ countMap: {}, records: [] });
     const calendarQuery = fixture.queries.find(
       (query): query is GetCalendarDailyCollectionQuery =>
@@ -723,6 +722,21 @@ describe('AggregationOpenApiV2Service', () => {
     expect(calendarQuery?.viewId?.toString()).toBe(viewQuery.viewId);
     expect(calendarQuery?.ignoreViewQuery).toBe(viewQuery.ignoreViewQuery);
     expect(calendarQuery?.queryScope).toBe(pluginScope);
+  });
+
+  it('reads the schema of a cached calendar collection without waiting on a pending table', async () => {
+    const fixture = createFixture();
+    const cached = { countMap: {}, records: [{ id: `rec${'r'.repeat(16)}`, fields: {} }] };
+
+    await expect(
+      fixture.service.calendarDailyCollectionRead(tableId, calendarRange).present(cached)
+    ).resolves.toEqual(cached);
+    expect(fixture.tableRepository.findOne).toHaveBeenCalledTimes(1);
+    expect(fixture.tableRepository.findOne).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({ state: 'activeWithPending' })
+    );
   });
 
   it('maps calendar daily collection countMap and records through the v2 query', async () => {
@@ -743,15 +757,8 @@ describe('AggregationOpenApiV2Service', () => {
       ],
     });
 
-    await expect(
-      fixture.service.getCalendarDailyCollection(tableId, {
-        viewId,
-        startDate: '2025-01-01',
-        endDate: '2025-01-03',
-        startDateFieldId: fieldId,
-        endDateFieldId: fieldId,
-      })
-    ).resolves.toEqual({
+    const read = fixture.service.calendarDailyCollectionRead(tableId, { viewId, ...calendarRange });
+    await expect(read.load().then(read.present)).resolves.toEqual({
       countMap: { [date]: 2 },
       records: [
         {
@@ -766,6 +773,8 @@ describe('AggregationOpenApiV2Service', () => {
       ],
     });
 
+    // present uses the table load read
+    expect(fixture.tableRepository.findOne).toHaveBeenCalledTimes(1);
     const calendarQuery = fixture.queries.find(
       (query): query is GetCalendarDailyCollectionQuery =>
         query instanceof GetCalendarDailyCollectionQuery

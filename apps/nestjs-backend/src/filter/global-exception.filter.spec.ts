@@ -1,5 +1,10 @@
 /* eslint-disable @typescript-eslint/naming-convention */
-import { BadRequestException, Logger, RequestTimeoutException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Logger,
+  RequestTimeoutException,
+} from '@nestjs/common';
 import { HttpErrorCode } from '@teable/core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { CustomHttpException } from '../custom.exception';
@@ -477,5 +482,36 @@ describe('GlobalExceptionFilter', () => {
 
     expect(activeSpan.recordException).toHaveBeenCalledWith(exception);
     expect(activeSpan.setStatus).toHaveBeenCalledWith({ code: 2, message: 'boom' });
+  });
+
+  it('logs data_pr_working_copy_unavailable 409 as a warning without error log or Sentry capture', () => {
+    const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const errorSpy = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    const filter = new GlobalExceptionFilter(configService as never);
+    const exception = Object.assign(new ConflictException('Data PR working copy unavailable'), {
+      code: 'data_pr_working_copy_unavailable',
+    });
+
+    filter.catch(exception, host as never);
+
+    expect(response.status).toHaveBeenCalledWith(409);
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        code: 'data_pr_working_copy_unavailable',
+      })
+    );
+    expect(errorSpy).not.toHaveBeenCalled();
+    expect(captureException).not.toHaveBeenCalled();
+  });
+
+  it('still logs ordinary 409 ConflictException as an error', () => {
+    const errorSpy = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    const filter = new GlobalExceptionFilter(configService as never);
+    const exception = new ConflictException('Unexpected conflict');
+
+    filter.catch(exception, host as never);
+
+    expect(response.status).toHaveBeenCalledWith(409);
+    expect(errorSpy).toHaveBeenCalled();
   });
 });

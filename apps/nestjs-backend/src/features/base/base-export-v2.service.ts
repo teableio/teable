@@ -479,6 +479,7 @@ export class BaseExportV2Service {
       name: baseDisplayName(base.name),
       icon: base.icon,
       version: resolveBuildVersion(),
+      hasFieldProvenance: true as const,
       tables: tables.map((table) => ({
         id: table.id,
         name: table.name,

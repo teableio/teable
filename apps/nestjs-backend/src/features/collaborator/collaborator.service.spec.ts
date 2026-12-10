@@ -4,14 +4,16 @@ import { Test } from '@nestjs/testing';
 import { APP_ROBOT_ID, Role, getPermissions } from '@teable/core';
 import type { IRole } from '@teable/core';
 import { PrismaService } from '@teable/db-main-prisma';
-import { CollaboratorType, PrincipalType } from '@teable/openapi';
+import { CollaboratorType, PrincipalType, SettingKey } from '@teable/openapi';
 import { ClsService } from 'nestjs-cls';
 import type { MockInstance } from 'vitest';
 import { vi } from 'vitest';
 import { mockDeep } from 'vitest-mock-extended';
+import { getError } from '../../../test/utils/get-error';
 import { Events } from '../../event-emitter/events';
 import { GlobalModule } from '../../global/global.module';
 import type { IClsStore } from '../../types/cls';
+import { SettingService } from '../setting/setting.service';
 import { CollaboratorModule } from './collaborator.module';
 import { CollaboratorService } from './collaborator.service';
 
@@ -475,6 +477,59 @@ describe('CollaboratorService', () => {
       );
 
       expect(committedAtEmit).toEqual([true]);
+    });
+  });
+  describe('with space invitations turned off', () => {
+    let getSetting: MockInstance;
+    const run = <T>(fn: () => Promise<T>, isAdmin = false) =>
+      clsService.runWith(
+        {
+          user: { ...mockUser, isAdmin },
+          permissions: getPermissions(Role.Owner),
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        } as any,
+        fn
+      );
+    const invitee = {
+      collaborators: [{ principalId: 'usr2', principalType: PrincipalType.User }],
+      role: Role.Viewer,
+    };
+
+    beforeEach(() => {
+      getSetting = vi
+        .spyOn(module.get(SettingService), 'getSetting')
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        .mockResolvedValue({ disallowSpaceInvitation: true } as any);
+      prismaService.collaborator.create.mockClear();
+      prismaService.collaborator.createMany.mockClear();
+    });
+
+    it('refuses a non-admin adding a collaborator to a space or a base', async () => {
+      const toSpace = await run(() =>
+        getError(() => collaboratorService.addSpaceCollaborators(mockSpace.id, invitee))
+      );
+      const toBase = await run(() =>
+        getError(() => collaboratorService.addBaseCollaborators('bseInviteOff', invitee))
+      );
+
+      expect(toSpace?.status).toBe(403);
+      expect(toBase?.status).toBe(403);
+      expect(getSetting).toHaveBeenCalledWith([SettingKey.DISALLOW_SPACE_INVITATION]);
+      expect(prismaService.collaborator.create).not.toHaveBeenCalled();
+      expect(prismaService.collaborator.createMany).not.toHaveBeenCalled();
+    });
+
+    it('lets an instance admin through', async () => {
+      await expect(run(() => collaboratorService.checkSpaceInvitation(), true)).resolves.toBe(
+        undefined
+      );
+      expect(getSetting).not.toHaveBeenCalled();
+    });
+
+    it('lets everyone through while the setting allows invitations', async () => {
+      getSetting.mockResolvedValue({});
+
+      await expect(run(() => collaboratorService.checkSpaceInvitation())).resolves.toBe(undefined);
     });
   });
 });

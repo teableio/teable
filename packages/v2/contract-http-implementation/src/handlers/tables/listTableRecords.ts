@@ -6,8 +6,13 @@ import {
   mapDomainErrorToHttpStatus,
   mapListTableRecordsResultToDto,
 } from '@teable/v2-contract-http';
-import { ListTableRecordsQuery, RecordQueryOperationKind } from '@teable/v2-core';
+import {
+  ListTableRecordsQuery,
+  presentRecordListAttachments,
+  RecordQueryOperationKind,
+} from '@teable/v2-core';
 import type {
+  IAttachmentUrlSignerService,
   IExecutionContext,
   IQueryBus,
   IRecordReadQuerySource,
@@ -17,12 +22,16 @@ import type {
   Table,
 } from '@teable/v2-core';
 
+import { ok, safeTry } from 'neverthrow';
+
 export interface IListTableRecordsEndpointOptions {
   readonly container?: IHandlerResolver;
   readonly queryScope?: RecordQueryPluginScope;
   /** @deprecated Prefer queryScope */
   readonly recordReadQuerySource?: IRecordReadQuerySource;
   readonly recordSearchAccessPath?: IRecordSearchAccessPath;
+  /** Signs the attachments the read returns and adds their public links; needs `table`. */
+  readonly signer?: IAttachmentUrlSignerService;
   readonly table?: Table;
 }
 
@@ -34,17 +43,30 @@ export const executeListTableRecordsEndpoint = async (
 ): Promise<IListTableRecordsEndpointResult> => {
   const parsedQuery = ListTableRecordsQuery.create(rawInput, options);
   if (parsedQuery.isErr()) {
-    return { status: mapDomainErrorToHttpStatus(parsedQuery.error), body: { ok: false, error: mapDomainErrorToHttpError(parsedQuery.error) } };
+    return {
+      status: mapDomainErrorToHttpStatus(parsedQuery.error),
+      body: { ok: false, error: mapDomainErrorToHttpError(parsedQuery.error) },
+    };
   }
   let effectiveOptions = options;
   if (options?.container) {
     const query = parsedQuery.value;
     const prepared = await prepareRecordRead(context, query.tableId.toString(), options.container, {
       kind: RecordQueryOperationKind.list,
-      payload: { viewId: query.viewId, ignoreViewQuery: query.ignoreViewQuery, projectionFieldIds: query.projection, limit: query.pagination.limit().toNumber(), offset: query.pagination.offset().toNumber(), keepPrimaryKey: Boolean(query.filterLinkCellSelected) },
+      payload: {
+        viewId: query.viewId,
+        ignoreViewQuery: query.ignoreViewQuery,
+        projectionFieldIds: query.projection,
+        limit: query.pagination.limit().toNumber(),
+        offset: query.pagination.offset().toNumber(),
+        keepPrimaryKey: Boolean(query.filterLinkCellSelected),
+      },
     });
     if (prepared.isErr()) {
-      return { status: mapDomainErrorToHttpStatus(prepared.error), body: { ok: false, error: mapDomainErrorToHttpError(prepared.error) } };
+      return {
+        status: mapDomainErrorToHttpStatus(prepared.error),
+        body: { ok: false, error: mapDomainErrorToHttpError(prepared.error) },
+      };
     }
     effectiveOptions = { ...options, ...prepared.value };
   }
@@ -69,9 +91,21 @@ export const executeListTableRecordsEndpoint = async (
     };
   }
 
-  const mapped = mapListTableRecordsResultToDto(result.value);
-  if (mapped.isErr()) {
-    const error = mapped.error;
+  const { table, signer } = effectiveOptions ?? {};
+  const presented = await safeTry(async function* () {
+    const data = yield* mapListTableRecordsResultToDto(result.value);
+    if (!table || !signer) return ok(data);
+    const { fieldKeyType } = queryResult.value;
+    const { records, groups } = yield* await presentRecordListAttachments(
+      table,
+      data,
+      fieldKeyType,
+      signer
+    );
+    return ok({ ...data, records, groups });
+  });
+  if (presented.isErr()) {
+    const error = presented.error;
     return {
       status: mapDomainErrorToHttpStatus(error),
       body: { ok: false, error: mapDomainErrorToHttpError(error) },
@@ -82,7 +116,7 @@ export const executeListTableRecordsEndpoint = async (
     status: 200,
     body: {
       ok: true,
-      data: mapped.value,
+      data: presented.value,
     },
   };
 };

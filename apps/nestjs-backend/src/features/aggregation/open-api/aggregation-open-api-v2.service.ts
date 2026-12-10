@@ -29,7 +29,6 @@ import {
   AndSpec,
   CountTableRecordsQuery,
   type AggregateTableRecordsResult,
-  type AttachmentValueDecoratorService,
   type CountTableRecordsResult,
   GetCalendarDailyCollectionQuery,
   type GetCalendarDailyCollectionResult,
@@ -47,6 +46,7 @@ import {
   type RecordQueryPluginScope,
   type Table,
   TableByIdSpec,
+  type TableQueryState,
   isTableProvisionPendingError,
   TableId,
   v2CoreTokens,
@@ -55,6 +55,10 @@ import type { DependencyContainer } from '@teable/v2-di';
 import { CacheService } from '../../../cache/cache.service';
 import { type IThresholdConfig, ThresholdConfig } from '../../../configs/threshold.config';
 import { CustomHttpException } from '../../../custom.exception';
+import {
+  presentGroupPointAttachments,
+  presentRecordReadAttachments,
+} from '../../v2/present-read-attachments';
 import { checkSearchRefresh } from '../../v2/search-refresh';
 import { TableQuerySearchVectorRuntimeService } from '../../v2/table-query-search-vector-runtime.service';
 import { V2ContainerService } from '../../v2/v2-container.service';
@@ -264,17 +268,54 @@ export class AggregationOpenApiV2Service {
       fields: [{ fieldId: groupBy[0].fieldId, statisticFunc: 'count' }],
       groupBy,
     });
-    const attachmentDecorator = container.resolve<AttachmentValueDecoratorService>(
-      v2CoreTokens.attachmentValueDecoratorService
+    return presentGroupPointAttachments(
+      prepared.table,
+      mapGroupPointsResult(result, new Set(query.collapsedGroupIds)),
+      result.groupBy.map((group) => group.fieldId.toString()),
+      container
     );
-    return mapGroupPointsResult(result, new Set(query.collapsedGroupIds), attachmentDecorator);
   }
 
-  async getCalendarDailyCollection(
+  /**
+   * The calendar read, split around the route's collection cache: `load` reads the stored cells and
+   * `present` signs them after the cache, so a cached collection never keeps a signed URL or a
+   * public link. `present` uses the table `load` read; after a cache hit it reads the schema
+   * without waiting on a pending table.
+   */
+  calendarDailyCollectionRead(tableId: string, query: ICalendarDailyCollectionRo) {
+    let loaded: IPreparedV2TableRead | undefined;
+    return {
+      load: async (): Promise<ICalendarDailyCollectionVo> => {
+        const prepared = await this.prepareV2TableRead(
+          tableId,
+          query.viewId,
+          query.ignoreViewQuery
+        );
+        const collection = await this.queryCalendarDailyCollection(tableId, query, prepared);
+        loaded = prepared;
+        return collection;
+      },
+      present: async (
+        collection: ICalendarDailyCollectionVo
+      ): Promise<ICalendarDailyCollectionVo> => {
+        if (!collection.records.length) return collection;
+        const { table, container } = loaded ?? (await this.loadCachedReadSchema(tableId));
+        const records = await presentRecordReadAttachments(
+          table,
+          collection.records,
+          FieldKeyType.Id,
+          container
+        );
+        return { ...collection, records };
+      },
+    };
+  }
+
+  private async queryCalendarDailyCollection(
     tableId: string,
-    query: ICalendarDailyCollectionRo
+    query: ICalendarDailyCollectionRo,
+    prepared: IPreparedV2TableRead
   ): Promise<ICalendarDailyCollectionVo> {
-    const prepared = await this.prepareV2TableRead(tableId, query.viewId, query.ignoreViewQuery);
     const { context, queryBus } = prepared;
     const filter = await normalizeLegacyFilterViaQueryBus(
       tableId,
@@ -865,10 +906,20 @@ export class AggregationOpenApiV2Service {
     return { container, context, queryBus, table, viewId, queryScope };
   }
 
+  private async loadCachedReadSchema(
+    tableId: string
+  ): Promise<{ table: Table; container: DependencyContainer }> {
+    const container = await this.v2ContainerService.getContainerForTable(tableId);
+    const context = await this.v2ContextFactory.createContext(container);
+    const table = await this.loadTable(context, container, tableId, 'activeWithPending');
+    return { table, container };
+  }
+
   private async loadTable(
     context: IExecutionContext,
     container: DependencyContainer,
-    tableId: string
+    tableId: string,
+    state?: TableQueryState
   ): Promise<Table> {
     const tableIdResult = TableId.create(tableId);
     if (tableIdResult.isErr()) {
@@ -878,7 +929,7 @@ export class AggregationOpenApiV2Service {
     const tableResult = await tableRepository.findOne(
       context,
       TableByIdSpec.create(tableIdResult.value),
-      { provisionWaitMs: context.config?.tableProvisionWaitMs }
+      { provisionWaitMs: context.config?.tableProvisionWaitMs, state }
     );
     if (tableResult.isErr()) {
       throwV2QueryDomainError(tableResult.error);

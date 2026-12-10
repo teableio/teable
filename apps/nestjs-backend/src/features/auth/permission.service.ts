@@ -305,7 +305,8 @@ export class PermissionService {
   ): Promise<{ spaceId: string }> {
     const cachedBase = await getBaseCached(this.cls, this.prismaService, baseId);
     const base =
-      cachedBase && (includeInactiveResource || !cachedBase.deletedTime) ? cachedBase : null;
+      cachedBase && (!cachedBase.deletedTime || (includeInactiveResource && cachedBase.provisionState !== 'pending'))
+        ? cachedBase : null;
     const spaceId = base?.spaceId;
     if (!spaceId) {
       throw new CustomHttpException('Project not found', HttpErrorCode.NOT_FOUND, {

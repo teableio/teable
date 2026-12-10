@@ -530,6 +530,7 @@
         "imageCount": "Количество изображений",
         "aspectRatio": "Соотношение сторон",
         "resolution": "Разрешение",
+        "imageBackground": "Фон",
         "advancedSettings": "Расширенные настройки"
       },
       "placeholder": {
@@ -547,6 +548,7 @@
         "imageQuality": "Пожалуйста, введите качество изображения",
         "aspectRatio": "Выберите соотношение сторон",
         "resolution": "Выберите разрешение",
+        "imageBackground": "Выберите фон",
         "attachPromptForImageGeneration": "Изображение должно быть ярким и естественным",
         "attachPromptForRating": "Оцените качество изображения"
       },
@@ -554,6 +556,10 @@
         "low": "Низкое",
         "medium": "Среднее",
         "high": "Высокое"
+      },
+      "imageBackground": {
+        "transparent": "Прозрачный",
+        "opaque": "Непрозрачный"
       },
       "hint": {
         "imageInputSupported": "💡 Эта модель поддерживает ввод изображений. Выберите поле вложений, чтобы использовать изображения как образец для генерации.",

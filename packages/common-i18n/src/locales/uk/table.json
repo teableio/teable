@@ -530,6 +530,7 @@
         "imageCount": "Кількість зображень",
         "aspectRatio": "Співвідношення сторін",
         "resolution": "Роздільна здатність",
+        "imageBackground": "Фон",
         "advancedSettings": "Розширені налаштування"
       },
       "placeholder": {
@@ -547,6 +548,7 @@
         "imageQuality": "Будь ласка, введіть якість зображення",
         "aspectRatio": "Виберіть співвідношення сторін",
         "resolution": "Виберіть роздільну здатність",
+        "imageBackground": "Оберіть фон",
         "attachPromptForImageGeneration": "Зображення повинно бути живим та природним",
         "attachPromptForRating": "Оцінити якість зображення"
       },
@@ -554,6 +556,10 @@
         "low": "Низька",
         "medium": "Середня",
         "high": "Висока"
+      },
+      "imageBackground": {
+        "transparent": "Прозорий",
+        "opaque": "Непрозорий"
       },
       "hint": {
         "imageInputSupported": "💡 Ця модель підтримує введення зображень. Виберіть поле вкладень, щоб використовувати зображення як зразок для генерації.",

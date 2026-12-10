@@ -335,17 +335,17 @@ export class PostgresBaseDataBulkCopier implements IBaseDataBulkCopier {
     return result.rows;
   }
 
-  private async listColumns(
+  private async listColumnTypes(
     trx: Transaction<V1TeableDatabase>,
     dbTableName: string
-  ): Promise<ReadonlyArray<string>> {
+  ): Promise<ReadonlyMap<string, string>> {
     const { schema, tableName } = splitDbTableName(dbTableName);
-    const result = await sql<{ name: string }>`
-      SELECT column_name AS name
+    const result = await sql<{ name: string; type: string }>`
+      SELECT column_name AS name, data_type AS type
       FROM information_schema.columns
       WHERE table_schema = ${schema ?? 'public'} AND table_name = ${tableName}
     `.execute(trx);
-    return result.rows.map((row) => row.name);
+    return new Map(result.rows.map(({ name, type }) => [name, type]));
   }
 
   private async columnExists(
@@ -383,11 +383,11 @@ export class PostgresBaseDataBulkCopier implements IBaseDataBulkCopier {
     progressState: { processedRows: number; currentBatch: number },
     onProgress?: (progress: BaseDataBulkCopyProgress) => void
   ): Promise<CopySummary> {
-    const sourceColumns = await this.listColumns(trx, table.sourceDbTableName);
-    const targetColumns = await this.listColumns(trx, table.targetDbTableName);
+    const sourceTypes = await this.listColumnTypes(trx, table.sourceDbTableName);
+    const targetTypes = await this.listColumnTypes(trx, table.targetDbTableName);
+    const sourceColumns = [...sourceTypes.keys()];
     const sourceHasCreatedActor =
-      sourceColumns.includes('__created_by_actor_type') &&
-      sourceColumns.includes('__created_by_actor_id');
+      sourceTypes.has('__created_by_actor_type') && sourceTypes.has('__created_by_actor_id');
 
     // Exclude only the physical __fk_ (and companion __fk_*_order) columns
     // belonging to degraded cross-base / disconnected links; keep all other
@@ -408,12 +408,12 @@ export class PostgresBaseDataBulkCopier implements IBaseDataBulkCopier {
     );
 
     const excludedTargetColumns = new Set(table.excludedTargetColumns);
-    const copyableFieldColumns = targetColumns.filter(
+    const copyableFieldColumns = [...targetTypes.keys()].filter(
       (name) =>
         !name.startsWith(ROW_ORDER_COLUMN_PREFIX) &&
         !name.startsWith(FK_COLUMN_PREFIX) &&
         !excludedTargetColumns.has(name) &&
-        sourceColumns.includes(name)
+        sourceTypes.has(name)
     );
 
     const oldRowColumns = sourceColumns.filter((name) => name.startsWith(ROW_ORDER_COLUMN_PREFIX));
@@ -426,17 +426,26 @@ export class PostgresBaseDataBulkCopier implements IBaseDataBulkCopier {
     const oldFkColumns = sourceColumns.filter(
       (name) => name.startsWith(FK_COLUMN_PREFIX) && !degradedFkColumns.has(name)
     );
+    const textOrderSources = new Set<string>();
     const newFkColumns = oldFkColumns.map((name) => {
       const isOrderColumn = name.endsWith(FK_ORDER_COLUMN_SUFFIX);
       const baseName = isOrderColumn ? name.slice(0, -FK_ORDER_COLUMN_SUFFIX.length) : name;
       const sourceFieldId = baseName.slice(LINK_COLUMN_PREFIX.length);
       const targetFieldId = plan.fieldIdMap[sourceFieldId];
-      if (!targetFieldId) {
-        return name;
+      const target = targetFieldId
+        ? `${LINK_COLUMN_PREFIX}${targetFieldId}${isOrderColumn ? FK_ORDER_COLUMN_SUFFIX : ''}`
+        : name;
+      const sourceType = sourceTypes.get(name);
+      // ensureFkColumn creates missing order columns as double precision. A pre-existing
+      // text column with the same naming pattern can be an ordinary user field.
+      if (
+        isOrderColumn &&
+        (sourceType === 'text' || sourceType === 'character varying') &&
+        (!targetTypes.has(target) || targetTypes.get(target) === 'double precision')
+      ) {
+        textOrderSources.add(name);
       }
-      return isOrderColumn
-        ? `${LINK_COLUMN_PREFIX}${targetFieldId}${FK_ORDER_COLUMN_SUFFIX}`
-        : `${LINK_COLUMN_PREFIX}${targetFieldId}`;
+      return target;
     });
 
     for (const name of newRowColumns) {
@@ -470,6 +479,7 @@ export class PostgresBaseDataBulkCopier implements IBaseDataBulkCopier {
               newColumns,
               oldColumns,
               titleDowngradeByColumn,
+              textOrderSources,
               sourceHasCreatedActor
             )
           : { recordCount: 0, recordIds: [] };
@@ -497,6 +507,7 @@ export class PostgresBaseDataBulkCopier implements IBaseDataBulkCopier {
         newColumns,
         oldColumns,
         titleDowngradeByColumn,
+        textOrderSources,
         sourceHasCreatedActor,
         {
           minAutoNumberExclusive: lastAutoNumber,
@@ -563,6 +574,7 @@ export class PostgresBaseDataBulkCopier implements IBaseDataBulkCopier {
     newColumns: ReadonlyArray<string>,
     oldColumns: ReadonlyArray<string>,
     titleDowngradeByColumn: ReadonlyMap<string, boolean>,
+    textOrderSources: ReadonlySet<string>,
     sourceHasCreatedActor: boolean,
     range?: { minAutoNumberExclusive?: number; maxAutoNumberInclusive?: number }
   ): Promise<CopySummary> {
@@ -574,6 +586,10 @@ export class PostgresBaseDataBulkCopier implements IBaseDataBulkCopier {
     const oldColumnList = oldColumns.map((column) => {
       if (column === '__version') {
         return sql.raw('1 AS "__version"');
+      }
+      // Older snapshots stored link order as text, including entirely NULL columns.
+      if (textOrderSources.has(column)) {
+        return sql`${sql.ref(column)}::double precision`;
       }
       const dateConversion = dateConversions.get(column);
       if (dateConversion) {
