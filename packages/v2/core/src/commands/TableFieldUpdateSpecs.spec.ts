@@ -39,12 +39,14 @@ import { Table } from '../domain/table/Table';
 import { TableId } from '../domain/table/TableId';
 import { TableName } from '../domain/table/TableName';
 import type { IExecutionContext } from '../ports/ExecutionContext';
+import { startOperationAttribution } from '../ports/ExecutionContext';
 import { buildUpdateFieldSpecs, parseUpdateFieldSpec } from './TableFieldUpdateSpecs';
 
 const createBaseId = (seed: string) => BaseId.create(`bse${seed.repeat(16)}`)._unsafeUnwrap();
 const createTableId = (seed: string) => TableId.create(`tbl${seed.repeat(16)}`)._unsafeUnwrap();
 const createFieldId = (seed: string) => FieldId.create(`fld${seed.repeat(16)}`)._unsafeUnwrap();
 const createContextWithSelectOptionLimit = (maxChoicesPerField: number): IExecutionContext => ({
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('system')._unsafeUnwrap(),
   config: {
     selectFieldOptions: {
@@ -1404,6 +1406,7 @@ describe('TableFieldUpdateSpecs', () => {
         hostTable,
         foreignTables: [foreignTable],
         executionContext: {
+          operationAttribution: startOperationAttribution(),
           actorId: ActorId.create('system')._unsafeUnwrap(),
           config: {
             formulaSourceBudget: {

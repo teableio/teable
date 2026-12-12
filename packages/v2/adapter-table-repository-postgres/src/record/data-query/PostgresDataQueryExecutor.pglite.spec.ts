@@ -10,6 +10,7 @@ import {
   type ITablePersistenceDTO,
   type RecordQueryPluginScope,
   type Table,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import {
   DataQueryBinding,
@@ -34,7 +35,10 @@ const titleId = 'fldaaaaaaaaaaaaaaaa';
 const amountId = 'fldbbbbbbbbbbbbbbbb';
 const categoryId = 'fldcccccccccccccccc';
 const checkedId = 'flddddddddddddddddd';
-const context = { actorId: ActorId.create('system')._unsafeUnwrap() };
+const context = {
+  operationAttribution: startOperationAttribution(),
+  actorId: ActorId.create('system')._unsafeUnwrap(),
+};
 const physicalTable = 'Mixed "表';
 const physicalTitle = 'Title.with.dot "值';
 const mapper = new DefaultTableMapper();
@@ -725,7 +729,10 @@ describe('PostgresDataQueryExecutor real SQL', () => {
       ['bob', 'recB'],
     ]) {
       const result = await executor.execute(
-        { actorId: ActorId.create(actor)._unsafeUnwrap() },
+        {
+          operationAttribution: startOperationAttribution(),
+          actorId: ActorId.create(actor)._unsafeUnwrap(),
+        },
         table,
         bound,
         {}
@@ -736,7 +743,10 @@ describe('PostgresDataQueryExecutor real SQL', () => {
       .bind({})
       ._unsafeUnwrap();
     const result = await executor.execute(
-      { actorId: ActorId.create('alice')._unsafeUnwrap() },
+      {
+        operationAttribution: startOperationAttribution(),
+        actorId: ActorId.create('alice')._unsafeUnwrap(),
+      },
       table,
       excluded,
       {}

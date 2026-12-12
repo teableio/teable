@@ -22,6 +22,7 @@ import {
   CreateTableCommand,
   type Field,
   type DomainError,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { sql } from 'kysely';
 import type { Kysely } from 'kysely';
@@ -315,7 +316,10 @@ const executeCommand = async <TResult>(
   command: unknown
 ): Promise<TResult> => {
   const commandBus = container.container.resolve<ICommandBus>(v2CoreTokens.commandBus);
-  const context = { actorId: unwrapOrThrow(ActorId.create('system'), 'ActorId.create(system)') };
+  const context = {
+    operationAttribution: startOperationAttribution(),
+    actorId: unwrapOrThrow(ActorId.create('system'), 'ActorId.create(system)'),
+  };
   const result = await commandBus.execute(context, command);
   return unwrapOrThrow(result as Result<TResult, DomainError>, 'CommandBus.execute');
 };

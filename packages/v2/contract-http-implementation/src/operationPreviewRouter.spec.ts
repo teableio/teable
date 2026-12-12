@@ -7,13 +7,19 @@ import {
   type OperationPreview,
 } from '@teable/v2-command-explain';
 import type { IHandlerResolver } from '@teable/v2-contract-http';
-import { ActorId, domainError, type IExecutionContext } from '@teable/v2-core';
+import {
+  ActorId,
+  domainError,
+  type IExecutionContext,
+  startOperationAttribution,
+} from '@teable/v2-core';
 import { err, ok } from 'neverthrow';
 import { describe, expect, it, vi } from 'vitest';
 
 import { createV2OrpcRouter } from './router';
 
 const context: IExecutionContext = {
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('usrPreview')._unsafeUnwrap(),
 };
 

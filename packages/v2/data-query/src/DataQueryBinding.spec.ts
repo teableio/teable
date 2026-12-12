@@ -8,6 +8,7 @@ import {
   type ILinkFieldOptionsDTO,
   type IRecordQueryPlugin,
   type ITablePersistenceDTO,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { err, ok } from 'neverthrow';
 import { describe, expect, it, vi } from 'vitest';
@@ -90,7 +91,10 @@ describe('DataQueryBinding', () => {
       new RecordQueryPluginRunner([], new NoopLogger()),
       { execute }
     );
-    const context = { actorId: ActorId.create('reader')._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: ActorId.create('reader')._unsafeUnwrap(),
+    };
     const definition = DataQueryDefinition.create(records)._unsafeUnwrap();
 
     expect((await service.execute(context, definition)).isOk()).toBe(true);
@@ -173,7 +177,10 @@ describe('DataQueryBinding', () => {
         execute,
       })
     );
-    const context = { actorId: ActorId.create('reader')._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: ActorId.create('reader')._unsafeUnwrap(),
+    };
     const definition = {
       ...records,
       parameters: { id: { type: 'string' } },
@@ -442,7 +449,10 @@ describe('DataQueryBinding', () => {
       new RecordQueryPluginRunner([plugin], new NoopLogger()),
       { execute }
     );
-    const context = { actorId: ActorId.create('reader')._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: ActorId.create('reader')._unsafeUnwrap(),
+    };
     const definition = DataQueryDefinition.create({
       ...records,
       filter: { fieldId: selectId, operator: 'isGreaterEqual', value: 'P2' },
@@ -1008,7 +1018,10 @@ describe('DataQueryRelationBinding', () => {
       new RecordQueryPluginRunner([plugin], new NoopLogger()),
       { execute, executeRelation }
     );
-    const context = { actorId: ActorId.create('reader')._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: ActorId.create('reader')._unsafeUnwrap(),
+    };
     const definition = DataQueryDefinition.create({
       version: 2,
       kind: 'records',

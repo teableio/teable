@@ -19,6 +19,7 @@ import {
   type ITransactionalProjectionMessageJournal,
   type IUnitOfWork,
   type SameTxProjectionTarget,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
 import type { Kysely } from 'kysely';
@@ -30,6 +31,7 @@ import { getV2NodeTestContainer, setV2NodeTestContainer } from '../testkit/v2Nod
 const markerConsumer = 'tx.atomicity.marker';
 
 const createContext = (): IExecutionContext => ({
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('system')._unsafeUnwrap(),
 });
 

@@ -17,6 +17,7 @@ import {
   type IDomainWriteTransaction,
   type IExecutionContext,
   type IQueryBus,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { err, ok } from 'neverthrow';
 import { describe, expect, it, vi } from 'vitest';
@@ -44,7 +45,10 @@ const rowA = id('rec', 'a');
 const rowB = id('rec', 'b');
 const invisibleRow = id('rec', 'x');
 const viewId = id('viw', 'a');
-const ctx = { actorId: ActorId.create('usr_history_owner')._unsafeUnwrap() };
+const ctx = {
+  operationAttribution: startOperationAttribution(),
+  actorId: ActorId.create('usr_history_owner')._unsafeUnwrap(),
+};
 
 function field(fieldId: string, type = 'singleLineText'): IFieldVcsSnapshot {
   return {
@@ -407,7 +411,13 @@ it('replays the exact rollback receipt after the head advances and rejects calle
   for (const [actor, request] of [
     [ctx, { ...input, revision: 0 }],
     [ctx, { ...input, confirmation: 'another-token' }],
-    [{ actorId: ActorId.create('usr_other_owner')._unsafeUnwrap() }, input],
+    [
+      {
+        actorId: ActorId.create('usr_other_owner')._unsafeUnwrap(),
+        operationAttribution: startOperationAttribution(),
+      },
+      input,
+    ],
   ] as const) {
     expect((await service.rollback(actor, request))._unsafeUnwrapErr().code).toBe(
       'vcs.origin_push_id_used'

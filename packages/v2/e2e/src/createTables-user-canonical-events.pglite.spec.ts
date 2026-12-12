@@ -8,7 +8,12 @@ import {
 import type { IV2NodeTestContainer } from '@teable/v2-container-node-test';
 import { createTablesOkResponseSchema } from '@teable/v2-contract-http';
 import { createV2ExpressRouter } from '@teable/v2-contract-http-express';
-import { ActorId, RecordCreated, RecordsBatchCreated } from '@teable/v2-core';
+import {
+  ActorId,
+  RecordCreated,
+  RecordsBatchCreated,
+  startOperationAttribution,
+} from '@teable/v2-core';
 import express from 'express';
 import { sql } from 'kysely';
 import ShareDb from 'sharedb';
@@ -61,7 +66,10 @@ describe('v2 HTTP createTables canonical initial user events (PGlite)', () => {
     app.use(
       createV2ExpressRouter({
         createContainer: () => testContainer.container,
-        createExecutionContext: () => ({ actorId }),
+        createExecutionContext: () => ({
+          operationAttribution: startOperationAttribution(),
+          actorId,
+        }),
       })
     );
     const listening = Promise.withResolvers<void>();

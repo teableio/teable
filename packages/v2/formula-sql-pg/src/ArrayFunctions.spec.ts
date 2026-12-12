@@ -59,6 +59,10 @@ describe('array functions', () => {
       ),
       // Optional parameter tests
       { name: 'ArrayJoinNoSeparator', expression: 'ARRAYJOIN({MultipleSelect})' },
+      // Formula help parity tests
+      { name: 'CountMixedArgs', expression: 'COUNT(100, 200, 300, "", "Teable", TRUE)' },
+      { name: 'CountAMixedArgs', expression: 'COUNTA(100, 200, 300, "", "Teable", TRUE)' },
+      { name: 'CountAllMultiArgs', expression: 'COUNTALL(100, 200, "", "Teable", TRUE)' },
     ];
     testTable = await createFormulaTestTable(container, formulaFields);
   });
@@ -67,8 +71,66 @@ describe('array functions', () => {
     await container.dispose();
   });
 
+  const countResults: Record<string, string | null> = {
+    attachment: '0',
+    autoNumber: '1',
+    button: '0',
+    checkbox: '0',
+    conditionalLookup: '0',
+    conditionalRollup: '0',
+    createdBy: '0',
+    createdTime: '0',
+    date: '0',
+    formula: '1',
+    lastModifiedBy: '0',
+    lastModifiedTime: '0',
+    link: '0',
+    longText: '0',
+    lookup: '0',
+    multipleSelect: '0',
+    number: '1',
+    rating: '1',
+    rollup: '0',
+    singleLineText: '0',
+    singleSelect: '0',
+    user: '0',
+  };
+
+  const countAResults: Record<string, string | null> = {
+    attachment: '2',
+    autoNumber: '1',
+    button: '0',
+    checkbox: '0',
+    conditionalLookup: '0',
+    conditionalRollup: '0',
+    createdBy: '1',
+    createdTime: '0',
+    date: '1',
+    formula: '1',
+    lastModifiedBy: '1',
+    lastModifiedTime: '0',
+    link: '1',
+    longText: '1',
+    lookup: '0',
+    multipleSelect: '2',
+    number: '1',
+    rating: '1',
+    rollup: '0',
+    singleLineText: '1',
+    singleSelect: '1',
+    user: '0',
+  };
+
   it.each(matrix)('$funcId with $fieldCase.type', async ({ funcId, fieldCase, formulaName }) => {
     const context = await buildFormulaSnapshotContext(testTable, formulaName);
+    if (funcId === 'Count') {
+      expect(context.result).toBe(countResults[fieldCase.type]);
+      return;
+    }
+    if (funcId === 'CountA') {
+      expect(context.result).toBe(countAResults[fieldCase.type]);
+      return;
+    }
     const snapshot = {
       funcId,
       fieldType: fieldCase.type,
@@ -101,5 +163,14 @@ describe('array functions', () => {
       inputs: context.inputs,
       result: context.result,
     }).toMatchSnapshot();
+  });
+
+  it.each([
+    { id: 'CountMixedArgs', expected: '3' },
+    { id: 'CountAMixedArgs', expected: '4' },
+    { id: 'CountAllMultiArgs', expected: '5' },
+  ])('$id aligns count semantics across mixed args', async ({ id, expected }) => {
+    const context = await buildFormulaSnapshotContext(testTable, id);
+    expect(context.result).toBe(expected);
   });
 });

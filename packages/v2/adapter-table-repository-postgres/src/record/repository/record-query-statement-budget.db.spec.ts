@@ -14,6 +14,7 @@ import {
   type ICommandBus,
   type ILogger,
   type Table,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
 import { CompiledQuery, sql, type Kysely } from 'kysely';
@@ -69,7 +70,10 @@ describe('record query statement budget (db)', () => {
     const { container, baseId } = getV2NodeTestContainer();
     const commandBus = container.resolve<ICommandBus>(v2CoreTokens.commandBus);
     const db = container.resolve<Kysely<V1TeableDatabase>>(v2PostgresDbTokens.db);
-    const context = { actorId: ActorId.create('system')._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: ActorId.create('system')._unsafeUnwrap(),
+    };
 
     const createdTable = (
       await commandBus.execute<CreateTableCommand, CreateTableResult>(

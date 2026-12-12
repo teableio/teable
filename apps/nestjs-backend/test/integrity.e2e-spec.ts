@@ -23,7 +23,6 @@ import {
 import type { Knex } from 'knex';
 import { DB_PROVIDER_SYMBOL } from '../src/db-provider/db.provider';
 import type { IDbProvider } from '../src/db-provider/db.provider.interface';
-import { FieldService } from '../src/features/field/field.service';
 import {
   createField,
   createTable,
@@ -39,7 +38,6 @@ describe('OpenAPI integrity (e2e)', () => {
 
   let prisma: PrismaService;
   let dbProvider: IDbProvider;
-  let fieldService: FieldService;
   let knex: Knex;
 
   async function executeKnex(builder: Knex.SchemaBuilder | Knex.QueryBuilder) {
@@ -77,12 +75,26 @@ describe('OpenAPI integrity (e2e)', () => {
     return rows.map((row) => row[foreignKeyName]).filter(Boolean) as string[];
   }
 
+  async function findUniqueIndexesForField(dbTableName: string, dbFieldName: string) {
+    const indexesQuery = dbProvider.getTableIndexes(dbTableName);
+    const indexes =
+      await prisma.$queryRawUnsafe<{ name: string; columns: string; isUnique: boolean }[]>(
+        indexesQuery
+      );
+
+    return indexes
+      .filter((index) => {
+        const columnsArray = JSON.parse(index.columns) as string[];
+        return index.isUnique && columnsArray.includes(dbFieldName);
+      })
+      .map((index) => index.name);
+  }
+
   beforeAll(async () => {
     const appCtx = await initApp();
     app = appCtx.app;
     dbProvider = appCtx.app.get<IDbProvider>(DB_PROVIDER_SYMBOL);
     prisma = appCtx.app.get<PrismaService>(PrismaService);
-    fieldService = appCtx.app.get<FieldService>(FieldService);
     knex = appCtx.app.get('CUSTOM_KNEX');
   });
 
@@ -974,10 +986,7 @@ describe('OpenAPI integrity (e2e)', () => {
 
     it('should check integrity when __id unique index is not found', async () => {
       const colId = '__id';
-      const matchedIndexes1 = await fieldService.findUniqueIndexesForField(
-        base1table.dbTableName,
-        colId
-      );
+      const matchedIndexes1 = await findUniqueIndexesForField(base1table.dbTableName, colId);
 
       expect(matchedIndexes1.length).toEqual(1);
 
@@ -993,10 +1002,7 @@ describe('OpenAPI integrity (e2e)', () => {
       for (const sql of executeSqls) {
         await prisma.txClient().$executeRawUnsafe(sql);
       }
-      const matchedIndexes2 = await fieldService.findUniqueIndexesForField(
-        base1table.dbTableName,
-        colId
-      );
+      const matchedIndexes2 = await findUniqueIndexesForField(base1table.dbTableName, colId);
       expect(matchedIndexes2.length).toEqual(0);
 
       const integrity1 = await checkBaseIntegrity(baseId1, base1table.id);
@@ -1016,7 +1022,7 @@ describe('OpenAPI integrity (e2e)', () => {
         unique: true,
       });
 
-      const matchedIndexes1 = await fieldService.findUniqueIndexesForField(
+      const matchedIndexes1 = await findUniqueIndexesForField(
         base1table.dbTableName,
         field.dbFieldName
       );
@@ -1035,7 +1041,7 @@ describe('OpenAPI integrity (e2e)', () => {
       for (const sql of executeSqls) {
         await prisma.txClient().$executeRawUnsafe(sql);
       }
-      const matchedIndexes2 = await fieldService.findUniqueIndexesForField(
+      const matchedIndexes2 = await findUniqueIndexesForField(
         base1table.dbTableName,
         field.dbFieldName
       );

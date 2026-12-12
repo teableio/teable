@@ -58,6 +58,8 @@ export interface ICollectArchivedRowsInput {
   // failing it do not count toward the page, so cold pages stay full while
   // matches remain
   rowPredicate?: (row: IColdRemovalRow) => boolean;
+  // Return active members among bounded candidates, before the page's top-k cutoff.
+  filterCandidateIds?: (ids: string[]) => Promise<ReadonlySet<string>>;
   // tombstone filter: rows restored/purged AFTER sinking must vanish from
   // cold reads. Receives (recordId, removedTime) so the caller can apply the
   // time-qualified rule (see isTombstonedAt in the tombstone service — a
@@ -562,6 +564,27 @@ class ArchiveColdScan {
   // and a download that outlived the budget is a timeout, not a failure.
   // Stopping (return/break by the consumer) closes the underlying stream.
   private async *iteratePart(candidate: IPartCandidate): AsyncGenerator<IColdRemovalRow> {
+    const filter = this.input.filterCandidateIds;
+    if (!filter) {
+      for await (const row of this.readPart(candidate)) {
+        if (this.matchesRow(row)) yield row;
+      }
+      return;
+    }
+    const batch: IColdRemovalRow[] = [];
+    const flush = async () => {
+      const members = await filter(batch.map((row) => row.recordId));
+      return batch.splice(0).filter((row) => members.has(row.recordId));
+    };
+    for await (const row of this.readPart(candidate)) {
+      if (!this.matchesRow(row)) continue;
+      batch.push(row);
+      if (batch.length >= 128) yield* await flush();
+    }
+    if (batch.length) yield* await flush();
+  }
+
+  private async *readPart(candidate: IPartCandidate): AsyncGenerator<IColdRemovalRow> {
     let scanned = 0;
     try {
       for await (const item of this.coldStorage.iterateRowsCached(
@@ -573,7 +596,13 @@ class ArchiveColdScan {
           this.timedOut = true;
           return;
         }
-        if (item.row) yield item.row;
+        if (!item.row) continue;
+        // Every part is physically ordered by (removedTime DESC, id DESC).
+        // Preserve rows at the inclusive bound and let the caller flush any pending batch.
+        if (this.filters.removedTimeStart && item.row.removedTime < this.filters.removedTimeStart) {
+          return;
+        }
+        yield item.row;
       }
     } catch (error) {
       if (!isColdReadInterrupted(error)) throw error;
@@ -590,11 +619,6 @@ class ArchiveColdScan {
   ): Promise<IColdRemovalRow[]> {
     const collected: IColdRemovalRow[] = [];
     for await (const row of this.iteratePart(candidate)) {
-      // physical desc order: below the oldest bound nothing later matches
-      if (this.filters.removedTimeStart && row.removedTime < this.filters.removedTimeStart) {
-        break;
-      }
-      if (!this.matchesRow(row)) continue;
       collected.push(row);
       // page-fill early stop: later rows are strictly worse
       if (collected.length >= k) break;
@@ -608,7 +632,6 @@ class ArchiveColdScan {
   private async scanPartKeepK(candidate: IPartCandidate, k: number): Promise<IColdRemovalRow[]> {
     const collected: IColdRemovalRow[] = [];
     for await (const row of this.iteratePart(candidate)) {
-      if (!this.matchesRow(row)) continue;
       collected.push(row);
       if (collected.length > k * 8) this.trimTopK(collected, k);
     }

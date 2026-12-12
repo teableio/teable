@@ -5,6 +5,7 @@ import {
   PostgresUnitOfWorkTransaction,
 } from '@teable/v2-adapter-db-postgres-shared';
 import {
+  startOperationAttribution,
   ActorId,
   BaseId,
   bindUnitOfWorkTransaction,
@@ -384,6 +385,7 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
     const actorId = ActorId.create('system');
     return {
       actorId: actorId.isOk() ? actorId.value : (undefined as never),
+      operationAttribution: startOperationAttribution(),
     };
   }
 

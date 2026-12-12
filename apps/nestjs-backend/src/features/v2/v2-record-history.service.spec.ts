@@ -9,6 +9,7 @@ import {
   ok,
   err,
   domainError,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import type {
   IExecutionContext,
@@ -457,7 +458,10 @@ describe('V2RecordUpdatedHistoryProjection', () => {
       })),
     };
     const result = await transaction.execute(
-      { actorId: ActorId.create('usr-executor')._unsafeUnwrap() },
+      {
+        operationAttribution: startOperationAttribution(),
+        actorId: ActorId.create('usr-executor')._unsafeUnwrap(),
+      },
       async () => {
         mutationVisible = true;
         return ok(domainWrite.changed(undefined, [event as never]));

@@ -1080,7 +1080,8 @@ class CreateLinkFieldSpec implements ICreateTableFieldSpec {
     private readonly config: LinkFieldConfig,
     private readonly notNull: FieldNotNull,
     private readonly unique: FieldUnique,
-    private readonly hostTable?: Table
+    private readonly hostTable?: Table,
+    private readonly foreignTables?: ReadonlyArray<Table>
   ) {}
 
   static create(
@@ -1092,6 +1093,7 @@ class CreateLinkFieldSpec implements ICreateTableFieldSpec {
       notNull: FieldNotNull;
       unique: FieldUnique;
       hostTable?: Table;
+      foreignTables?: ReadonlyArray<Table>;
     }
   ): CreateLinkFieldSpec {
     return new CreateLinkFieldSpec(
@@ -1100,7 +1102,8 @@ class CreateLinkFieldSpec implements ICreateTableFieldSpec {
       options.config,
       options.notNull,
       options.unique,
-      options.hostTable
+      options.hostTable,
+      options.foreignTables
     ).withPrimary(options.isPrimary);
   }
 
@@ -1124,18 +1127,29 @@ class CreateLinkFieldSpec implements ICreateTableFieldSpec {
     const tableId = params?.tableId;
     if (!baseId || !tableId)
       return err(domainError.unexpected({ message: 'CreateLinkFieldSpec requires table context' }));
+    const hostTableDbTableNameResult = this.hostTable?.dbTableName();
+    const hostTableDbTableName = hostTableDbTableNameResult?.isOk()
+      ? hostTableDbTableNameResult.value
+      : undefined;
+    const foreignTable = this.foreignTables?.find((table) =>
+      table.id().equals(this.config.foreignTableId())
+    );
+    const foreignTableDbTableNameResult = foreignTable?.dbTableName();
+    const foreignTableDbTableName = foreignTableDbTableNameResult?.isOk()
+      ? foreignTableDbTableNameResult.value
+      : undefined;
     return resolveFieldId(this.id).andThen((id) =>
-      this.resolveCreateConfig(id, baseId).andThen((config) =>
-        createNewLinkField({
-          id,
-          name: this.name,
-          config,
-          baseId,
-          hostTableId: tableId,
-          notNull: this.notNull,
-          unique: this.unique,
-        })
-      )
+      createNewLinkField({
+        id,
+        name: this.name,
+        config: this.config,
+        baseId,
+        hostTableId: tableId,
+        hostTableDbTableName,
+        foreignTableDbTableName,
+        notNull: this.notNull,
+        unique: this.unique,
+      })
     );
   }
 
@@ -1149,61 +1163,6 @@ class CreateLinkFieldSpec implements ICreateTableFieldSpec {
   }
 
   private isPrimary = false;
-
-  private resolveCreateConfig(
-    fieldId: FieldId,
-    baseId: BaseId
-  ): Result<LinkFieldConfig, DomainError> {
-    if (this.config.hasDbConfig()) {
-      return ok(this.config);
-    }
-
-    const relationship = this.config.relationship().toString();
-    if (relationship !== 'manyOne' && relationship !== 'oneOne') {
-      return ok(this.config);
-    }
-
-    const hostTableDbNameResult = this.hostTable?.dbTableName();
-    if (!hostTableDbNameResult || hostTableDbNameResult.isErr()) {
-      return ok(this.config);
-    }
-
-    return LinkFieldConfig.buildDbConfig({
-      fkHostTableName: hostTableDbNameResult.value,
-      relationship: this.config.relationship(),
-      fieldId,
-      symmetricFieldId: this.config.symmetricFieldId(),
-      isOneWay: this.config.isOneWay(),
-    }).andThen((dbConfig) =>
-      dbConfig.fkHostTableName.value().andThen((fkHostTableName) =>
-        dbConfig.selfKeyName.value().andThen((selfKeyName) =>
-          dbConfig.foreignKeyName.value().andThen((foreignKeyName) =>
-            LinkFieldConfig.create({
-              baseId: this.config.baseId()?.toString(),
-              relationship: this.config.relationship().toString(),
-              foreignTableId: this.config.foreignTableId().toString(),
-              lookupFieldId: this.config.lookupFieldId().toString(),
-              isOneWay: this.config.isOneWay(),
-              fkHostTableName,
-              selfKeyName,
-              foreignKeyName,
-              symmetricFieldId: this.config.symmetricFieldId()?.toString(),
-              filterByViewId:
-                this.config.filterByViewId() === null
-                  ? null
-                  : this.config.filterByViewId()?.toString(),
-              visibleFieldIds:
-                this.config.visibleFieldIds() === null
-                  ? null
-                  : this.config.visibleFieldIds()?.map((id) => id.toString()),
-              filter: this.config.filter(),
-            })
-          )
-        )
-      )
-    );
-  }
-
   private withPrimary(isPrimary: boolean): this {
     this.isPrimary = isPrimary;
     return this;
@@ -2628,6 +2587,7 @@ export const parseTableFieldSpec = (
                 notNull: validation.notNull,
                 unique: validation.unique,
                 hostTable: options.hostTable,
+                foreignTables: options.foreignTables,
               })
             )
           )

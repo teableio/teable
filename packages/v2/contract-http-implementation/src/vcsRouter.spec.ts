@@ -14,6 +14,7 @@ import {
   type CreateTableResult,
   type ICommandBus,
   type IExecutionContext,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import {
   registerV2VcsServerModule,
@@ -26,6 +27,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createV2VcsOrpcRouter } from './vcsRouter';
 
 const createContext = (actor = 'usr_vcs_router'): IExecutionContext => ({
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create(actor)._unsafeUnwrap(),
 });
 

@@ -398,7 +398,7 @@ describe('ComputedTableRecordQueryBuilder', () => {
           ) as "col_last_modified_by", "t"."__auto_number" as "col_auto_number", "t"."col_button" as "col_button" from "bseaaaaaaaaaaaaaaaa"."tblmmmmmmmmmmmmmmmm" as "t""
       `
       );
-      expect(sql).not.toContain('public.users');
+      expect(sql).not.toContain('FROM users u');
       expect(parameters).toEqual([]);
     });
 

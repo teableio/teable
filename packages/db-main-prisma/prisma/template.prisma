@@ -1069,6 +1069,7 @@ model Trash {
 }
 
 model TableTrash {
+  members      RecordTrashMember[]
   id           String   @id @default(cuid())
   tableId      String   @map("table_id")
   resourceType String   @map("resource_type")
@@ -1078,6 +1079,18 @@ model TableTrash {
 
   @@index([tableId])
   @@map("table_trash")
+}
+
+model RecordTrashMember {
+  operationId String     @map("operation_id")
+  recordId    String     @map("record_id")
+  tableId     String     @map("table_id")
+  createdTime DateTime   @default(now()) @map("created_time")
+  operation   TableTrash @relation(fields: [operationId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+  @@id([operationId, recordId])
+  @@index([tableId, recordId])
+  @@map("record_trash_member")
 }
 
 model RecordTrash {

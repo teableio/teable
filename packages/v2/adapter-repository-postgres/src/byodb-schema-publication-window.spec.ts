@@ -1,5 +1,5 @@
 import { PostgresUnitOfWork, resolvePostgresDbOrTx } from '@teable/v2-adapter-db-postgres-shared';
-import { ActorId } from '@teable/v2-core';
+import { ActorId, startOperationAttribution } from '@teable/v2-core';
 import { PostgreSqlContainer } from '@testcontainers/postgresql';
 import { Kysely, PostgresDialect, sql } from 'kysely';
 import { ok } from 'neverthrow';
@@ -64,7 +64,10 @@ describe('BYODB data-commit / meta-commit publication window', () => {
         column_name: string;
       }>`select * from schema_metadata`.execute(meta);
       const result = await unit.withTransaction(
-        { actorId: ActorId.create('system')._unsafeUnwrap() },
+        {
+          operationAttribution: startOperationAttribution(),
+          actorId: ActorId.create('system')._unsafeUnwrap(),
+        },
         async (metaContext) => {
           await sql`update schema_metadata set state = 'pending', column_name = 'new_schema'`.execute(
             resolvePostgresDbOrTx(meta, metaContext, 'meta')

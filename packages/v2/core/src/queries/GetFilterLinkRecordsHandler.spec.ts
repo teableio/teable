@@ -15,12 +15,16 @@ import { TableName } from '../domain/table/TableName';
 import { NoopLogger } from '../ports/defaults/NoopLogger';
 import { NoopTableRecordQueryRepository } from '../ports/defaults/NoopTableRecordQueryRepository';
 import type { IExecutionContext } from '../ports/ExecutionContext';
+import { startOperationAttribution } from '../ports/ExecutionContext';
 import { MemoryTableRepository } from '../ports/memory/MemoryTableRepository';
 import { RecordQueryOperationKind, type IRecordQueryPlugin } from '../ports/RecordQueryPlugin';
 import { GetFilterLinkRecordsHandler } from './GetFilterLinkRecordsHandler';
 import { GetFilterLinkRecordsQuery } from './GetFilterLinkRecordsQuery';
 
-const context: IExecutionContext = { actorId: ActorId.create('system')._unsafeUnwrap() };
+const context: IExecutionContext = {
+  operationAttribution: startOperationAttribution(),
+  actorId: ActorId.create('system')._unsafeUnwrap(),
+};
 const readableRecordId = `rec${'a'.repeat(16)}`;
 const deniedRecordId = `rec${'b'.repeat(16)}`;
 const deniedLinkFieldId = `fld${'d'.repeat(16)}`;
@@ -144,7 +148,11 @@ describe('GetFilterLinkRecordsHandler', () => {
         {
           conjunction: 'and',
           filterSet: [
-            { fieldId: readableLinkFieldId, operator: 'isAnyOf', value: [variable, readableRecordId] },
+            {
+              fieldId: readableLinkFieldId,
+              operator: 'isAnyOf',
+              value: [variable, readableRecordId],
+            },
           ],
         },
       ],

@@ -11,6 +11,7 @@ import { Table } from '../domain/table/Table';
 import { TableId } from '../domain/table/TableId';
 import { TableName } from '../domain/table/TableName';
 import type { IExecutionContext } from '../ports/ExecutionContext';
+import { startOperationAttribution } from '../ports/ExecutionContext';
 import {
   collectForeignTableReferences,
   parseTableFieldSpec,
@@ -21,6 +22,7 @@ import {
 type FieldInput = Parameters<typeof resolveTableFieldInputs>[0][number];
 
 const createContextWithSelectOptionLimit = (maxChoicesPerField: number): IExecutionContext => ({
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('system')._unsafeUnwrap(),
   config: {
     tableLimits: {

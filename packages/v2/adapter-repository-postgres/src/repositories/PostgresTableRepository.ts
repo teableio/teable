@@ -1806,15 +1806,15 @@ export class PostgresTableRepository implements core.ITableRepository {
           `.compile(db),
         ];
 
-        if (await relationExists(db, 'public.record_trash')) {
+        if (await relationExists(db, 'record_trash')) {
           statements.push(
             sql`DELETE FROM "record_trash" WHERE "table_id" = ${tableId}`.compile(db)
           );
         }
-        if (await relationExists(db, 'public.table_trash')) {
+        if (await relationExists(db, 'table_trash')) {
           statements.push(sql`DELETE FROM "table_trash" WHERE "table_id" = ${tableId}`.compile(db));
         }
-        if (await relationExists(db, 'public.trash')) {
+        if (await relationExists(db, 'trash')) {
           statements.push(
             sql`
               DELETE FROM "trash"
@@ -1874,7 +1874,7 @@ export class PostgresTableRepository implements core.ITableRepository {
       // 200 (e2e-lab T4324) otherwise race the projection. A row already
       // there keeps its parent: a folder delete writes its tables' rows under
       // the folder before deleting them.
-      if (await relationExists(db, 'public.trash')) {
+      if (await relationExists(db, 'trash')) {
         const trashId = crypto.randomUUID();
         const baseId = table.baseId().toString();
         await sql`
@@ -2016,7 +2016,12 @@ export class PostgresTableRepository implements core.ITableRepository {
           return err(domainError.conflict({ message: 'Import no longer owns the pending table' }));
         }
       }
-      await sql`
+      // A second soft delete cannot establish the outcome of an interrupted one.
+      const startSoftDelete =
+        state === 'deleting' &&
+        operation?.operationType === 'table.delete' &&
+        (operation.payload as { mode?: unknown } | undefined)?.mode === 'soft';
+      const update = await sql`
         UPDATE "table_meta"
         SET
           "provision_state" = ${state},
@@ -2024,7 +2029,16 @@ export class PostgresTableRepository implements core.ITableRepository {
           "last_modified_by" = ${actorId}
           ${actorStoragePublication}
         WHERE "id" IN (${sql.join(tableIds.map((tableId) => sql`${tableId}`))})
+          ${startSoftDelete ? sql`AND "provision_state" <> 'deleting'` : sql``}
       `.execute(db);
+      if (startSoftDelete && update.numAffectedRows !== BigInt(tableIds.length)) {
+        return err(
+          domainError.conflict({
+            code: 'table.delete_outcome_unknown',
+            message: 'An earlier table deletion requires reconciliation',
+          })
+        );
+      }
 
       await this.recordSchemaOperations(db, context, tables, state, operation);
 
@@ -2033,6 +2047,53 @@ export class PostgresTableRepository implements core.ITableRepository {
       return err(
         domainError.infrastructure({
           message: `Failed to set table provision state: ${describeError(error)}`,
+        })
+      );
+    }
+  }
+
+  @core.TraceSpan()
+  async getInterruptedTableDeletion(
+    context: core.IExecutionContext,
+    table: core.Table
+  ): Promise<Result<core.InterruptedTableDeletion | null, DomainError>> {
+    const tableId = table.id().toString();
+    try {
+      const db = resolvePostgresDbOrTx(this.db, context, 'meta');
+      const result = await sql<{
+        provision_state: string;
+        operation_id: string | null;
+        idempotency_key: string | null;
+        payload: unknown;
+      }>`
+        WITH intent AS (
+          SELECT "id", "idempotency_key", "payload"
+          FROM "schema_operation"
+          WHERE "table_id" = ${tableId} AND "type" = 'table.delete'
+          ORDER BY "created_time" DESC, "id" DESC
+          LIMIT 1
+        )
+        SELECT tm."provision_state", intent."id" AS "operation_id",
+          intent."idempotency_key", intent."payload"
+        FROM "table_meta" tm
+        LEFT JOIN intent ON TRUE
+        WHERE tm."id" = ${tableId}
+      `.execute(db);
+      const found = result.rows[0];
+      if (!found || found.provision_state !== 'deleting') return ok(null);
+      const payload =
+        found.payload && typeof found.payload === 'object'
+          ? (found.payload as Record<string, unknown>)
+          : undefined;
+      return ok({
+        operationId: found.operation_id,
+        idempotencyKey: found.idempotency_key,
+        deletionId: typeof payload?.deletionId === 'string' ? payload.deletionId : null,
+      });
+    } catch (error) {
+      return err(
+        domainError.infrastructure({
+          message: `Failed to read interrupted table deletion: ${describeError(error)}`,
         })
       );
     }

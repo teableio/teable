@@ -6,6 +6,7 @@ import {
   type PasteStreamApplicationService,
   type PasteStreamEvent,
   type RecordFilter,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { sql } from 'kysely';
 import { beforeAll, describe, expect, it } from 'vitest';
@@ -6280,7 +6281,10 @@ describe('[B10] v2 http paste (e2e)', () => {
         );
         const events: PasteStreamEvent[] = [];
         for await (const event of service.createStream(
-          { actorId: ActorId.create(ctx.testUser.id)._unsafeUnwrap() },
+          {
+            operationAttribution: startOperationAttribution(),
+            actorId: ActorId.create(ctx.testUser.id)._unsafeUnwrap(),
+          },
           command
         )) {
           events.push(event);

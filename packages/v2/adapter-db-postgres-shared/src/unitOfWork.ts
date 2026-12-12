@@ -256,7 +256,7 @@ export class PostgresUnitOfWork<DB = unknown> implements IUnitOfWork {
 
   private savepointSequence = 0;
 
-  private usesSinglePhysicalDatabase(): boolean {
+  usesSinglePhysicalDatabase(): boolean {
     return (
       this.metaDb === this.dataDb ||
       (this.metaConfig.pg.connectionString === this.dataConfig.pg.connectionString &&

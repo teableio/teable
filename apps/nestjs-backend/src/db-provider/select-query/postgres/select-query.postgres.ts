@@ -6,8 +6,7 @@ import type { ISelectFormulaConversionContext } from '../../../features/record/q
 import {
   buildDatetimeFormatSql,
   buildDatetimeParseGuardRegex,
-  hasDatetimeTimezoneToken,
-  normalizeDatetimeFormatExpression,
+  buildDatetimeParseSql,
 } from '../../utils/datetime-format.util';
 import { getDefaultDatetimeParsePattern } from '../../utils/default-datetime-parse-pattern';
 import {
@@ -18,6 +17,15 @@ import {
   isTrustedNumeric,
   resolveFormulaParamInfo,
 } from '../../utils/formula-param-metadata.util';
+import {
+  buildDynamicTruncateUnitSql,
+  buildEvenSql,
+  buildFindSql,
+  buildScaledDecimalRoundSql,
+  buildSearchSql,
+  buildSundayWeekTruncateSql,
+  normalizeTruncateUnitLiteral,
+} from '../../utils/formula-sql-helpers.util';
 import { SelectQueryAbstract } from '../select-query.abstract';
 
 /**
@@ -514,6 +522,34 @@ export class SelectQueryPostgres extends SelectQueryAbstract {
   }
 
   private countANonNullExpression(value: string, metadataIndex?: number): string {
+    const paramInfo = this.getParamInfo(metadataIndex);
+    const stripped = this.stripOuterParentheses(value);
+    if (
+      this.isEmptyStringLiteral(stripped) ||
+      isBooleanLikeParam(paramInfo) ||
+      paramInfo.fieldCellValueType === 'boolean' ||
+      /^(TRUE|FALSE)$/i.test(stripped) ||
+      stripped.toUpperCase() === 'NULL'
+    ) {
+      return '0';
+    }
+
+    if (paramInfo.isJsonField || paramInfo.isMultiValueField) {
+      const baseExpr =
+        paramInfo.isFieldReference && paramInfo.fieldDbName
+          ? this.tableAlias
+            ? `"${this.tableAlias}"."${paramInfo.fieldDbName}"`
+            : `"${paramInfo.fieldDbName}"`
+          : value;
+      const normalized = `COALESCE(NULLIF((${baseExpr})::jsonb, 'null'::jsonb), '[]'::jsonb)`;
+      return `(CASE
+        WHEN ${baseExpr} IS NULL THEN 0
+        WHEN jsonb_typeof(${normalized}) = 'array' THEN (SELECT COUNT(*)::int FROM jsonb_array_elements(${normalized}) AS elem WHERE elem IS NOT NULL AND jsonb_typeof(elem) NOT IN ('null', 'boolean') AND (elem #>> '{}') <> '')
+        WHEN jsonb_typeof((${baseExpr})::jsonb) IN ('null', 'boolean') OR ((${baseExpr})::jsonb #>> '{}') = '' THEN 0
+        ELSE 1
+      END)`;
+    }
+
     if (this.isTextLikeExpression(value, metadataIndex)) {
       const normalizedComparable = this.normalizeBlankComparable(value, metadataIndex);
       return `CASE WHEN ${value} IS NULL OR ${normalizedComparable} = '' THEN 0 ELSE 1 END`;
@@ -629,46 +665,7 @@ export class SelectQueryPostgres extends SelectQueryAbstract {
   private normalizeTruncateUnit(
     unitLiteral: string
   ): 'millisecond' | 'second' | 'minute' | 'hour' | 'day' | 'week' | 'month' | 'quarter' | 'year' {
-    const normalized = unitLiteral.trim().toLowerCase();
-    switch (normalized) {
-      case 'millisecond':
-      case 'milliseconds':
-      case 'ms':
-        return 'millisecond';
-      case 'second':
-      case 'seconds':
-      case 's':
-      case 'sec':
-      case 'secs':
-        return 'second';
-      case 'minute':
-      case 'minutes':
-      case 'min':
-      case 'mins':
-        return 'minute';
-      case 'hour':
-      case 'hours':
-      case 'h':
-      case 'hr':
-      case 'hrs':
-        return 'hour';
-      case 'week':
-      case 'weeks':
-        return 'week';
-      case 'month':
-      case 'months':
-        return 'month';
-      case 'quarter':
-      case 'quarters':
-        return 'quarter';
-      case 'year':
-      case 'years':
-        return 'year';
-      case 'day':
-      case 'days':
-      default:
-        return 'day';
-    }
+    return normalizeTruncateUnitLiteral(unitLiteral);
   }
 
   private buildBlankAwareComparison(
@@ -1036,43 +1033,37 @@ export class SelectQueryPostgres extends SelectQueryAbstract {
 
   round(value: string, precision?: string): string {
     if (precision) {
-      return `ROUND(${value}::numeric, ${precision}::integer)`;
+      return `ROUND(${value}::numeric, COALESCE((${precision})::integer, 0))`;
     }
     return `ROUND(${value}::numeric)`;
   }
 
   roundUp(value: string, precision?: string): string {
     const numericValue = this.toNumericSafe(value, 0);
-    if (precision !== undefined) {
-      const numericPrecision = this.toNumericSafe(precision, 1);
-      const factor = `POWER(10, ${numericPrecision}::integer)`;
-      return `CEIL(${numericValue} * ${factor}) / ${factor}`;
-    }
-    return `CEIL(${numericValue})`;
+    const numericPrecision = precision !== undefined ? this.toNumericSafe(precision, 1) : undefined;
+    return buildScaledDecimalRoundSql(numericValue, numericPrecision, 'awayFromZero');
   }
 
   roundDown(value: string, precision?: string): string {
     const numericValue = this.toNumericSafe(value, 0);
-    if (precision !== undefined) {
-      const numericPrecision = this.toNumericSafe(precision, 1);
-      const factor = `POWER(10, ${numericPrecision}::integer)`;
-      return `FLOOR(${numericValue} * ${factor}) / ${factor}`;
-    }
-    return `FLOOR(${numericValue})`;
+    const numericPrecision = precision !== undefined ? this.toNumericSafe(precision, 1) : undefined;
+    return buildScaledDecimalRoundSql(numericValue, numericPrecision, 'towardZero');
   }
 
-  ceiling(value: string): string {
-    return `CEIL(${this.toNumericSafe(value, 0)})`;
+  ceiling(value: string, places?: string): string {
+    const numericValue = this.toNumericSafe(value, 0);
+    const numericPlaces = places !== undefined ? this.toNumericSafe(places, 1) : undefined;
+    return buildScaledDecimalRoundSql(numericValue, numericPlaces, 'ceil');
   }
 
-  floor(value: string): string {
-    return `FLOOR(${this.toNumericSafe(value, 0)})`;
+  floor(value: string, places?: string): string {
+    const numericValue = this.toNumericSafe(value, 0);
+    const numericPlaces = places !== undefined ? this.toNumericSafe(places, 1) : undefined;
+    return buildScaledDecimalRoundSql(numericValue, numericPlaces, 'floor');
   }
 
   even(value: string): string {
-    const numericValue = this.toNumericSafe(value, 0);
-    const intValue = `FLOOR(${numericValue})::integer`;
-    return `CASE WHEN ${numericValue} IS NULL THEN NULL WHEN ${intValue} % 2 = 0 THEN ${intValue} ELSE ${intValue} + 1 END`;
+    return buildEvenSql(this.toNumericSafe(value, 0));
   }
 
   odd(value: string): string {
@@ -1110,7 +1101,7 @@ export class SelectQueryPostgres extends SelectQueryAbstract {
       const baseLog = `LN(${numericBase})`;
       return `(LN(${numericValue}) / NULLIF(${baseLog}, 0))`;
     }
-    return `LN(${numericValue})`;
+    return `(CASE WHEN (${numericValue}) IS NULL OR (${numericValue}) <= 0 THEN NULL ELSE LOG(10::numeric, (${numericValue})::numeric)::double precision END)`;
   }
 
   mod(dividend: string, divisor: string): string {
@@ -1136,24 +1127,25 @@ export class SelectQueryPostgres extends SelectQueryAbstract {
   }
 
   find(searchText: string, withinText: string, startNum?: string): string {
-    const normalizedSearch = this.ensureTextCollation(searchText);
-    const normalizedWithin = this.ensureTextCollation(withinText);
+    const normalizedSearch = this.coerceArrayLikeToText(searchText, 0);
+    const normalizedWithin = this.coerceArrayLikeToText(withinText, 1);
 
-    if (startNum) {
-      return `POSITION(${normalizedSearch} IN SUBSTRING(${normalizedWithin} FROM ${startNum}::integer)) + ${startNum}::integer - 1`;
+    if (startNum !== undefined) {
+      const clampedStart = `GREATEST((${this.toNumericSafe(startNum, 2)})::integer, 1)`;
+      return buildFindSql(normalizedSearch, normalizedWithin, clampedStart);
     }
-    return `POSITION(${normalizedSearch} IN ${normalizedWithin})`;
+    return buildFindSql(normalizedSearch, normalizedWithin);
   }
 
   search(searchText: string, withinText: string, startNum?: string): string {
-    const normalizedSearch = this.ensureTextCollation(searchText);
-    const normalizedWithin = this.ensureTextCollation(withinText);
+    const normalizedSearch = this.coerceArrayLikeToText(searchText, 0);
+    const normalizedWithin = this.coerceArrayLikeToText(withinText, 1);
 
-    // Similar to find but case-insensitive
-    if (startNum) {
-      return `POSITION(UPPER(${normalizedSearch}) IN UPPER(SUBSTRING(${normalizedWithin} FROM ${startNum}::integer))) + ${startNum}::integer - 1`;
+    if (startNum !== undefined) {
+      const clampedStart = `GREATEST((${this.toNumericSafe(startNum, 2)})::integer, 1)`;
+      return buildSearchSql(normalizedSearch, normalizedWithin, clampedStart);
     }
-    return `POSITION(UPPER(${normalizedSearch}) IN UPPER(${normalizedWithin}))`;
+    return buildSearchSql(normalizedSearch, normalizedWithin);
   }
 
   mid(text: string, startNum: string, numChars: string): string {
@@ -1244,7 +1236,31 @@ export class SelectQueryPostgres extends SelectQueryAbstract {
   }
 
   t(value: string): string {
-    return `CASE WHEN ${value} IS NULL THEN '' ELSE ${value}::text END`;
+    const paramInfo = this.getParamInfo(0);
+    const exprFieldType = this.getExpressionFieldType(value);
+    const stripped = this.stripOuterParentheses(value);
+
+    if (
+      stripped.toUpperCase() === 'NULL' ||
+      (paramInfo.fieldCellValueType && paramInfo.fieldCellValueType !== 'string') ||
+      isTrustedNumeric(paramInfo) ||
+      isBooleanLikeParam(paramInfo) ||
+      isDatetimeLikeParam(paramInfo) ||
+      this.isNumericLiteral(value) ||
+      /^(TRUE|FALSE)$/i.test(stripped) ||
+      (!paramInfo.hasMetadata &&
+        exprFieldType !== undefined &&
+        exprFieldType !== DbFieldType.Text &&
+        exprFieldType !== DbFieldType.Json)
+    ) {
+      return 'NULL::text';
+    }
+
+    const operand =
+      paramInfo.isJsonField || paramInfo.isMultiValueField
+        ? this.coerceArrayLikeToText(value, 0)
+        : `(${value})::text`;
+    return `CASE WHEN ${value} IS NULL THEN NULL::text ELSE ${operand} END`;
   }
 
   encodeUrlComponent(text: string): string {
@@ -1421,29 +1437,41 @@ export class SelectQueryPostgres extends SelectQueryAbstract {
     return `EXTRACT(HOUR FROM ${this.tzWrap(date, 0)})::int`;
   }
 
-  isAfter(date1: string, date2: string): string {
-    return `${this.tzWrap(date1, 0)} > ${this.tzWrap(date2, 1)}`;
-  }
-
-  isBefore(date1: string, date2: string): string {
-    return `${this.tzWrap(date1, 0)} < ${this.tzWrap(date2, 1)}`;
-  }
-
-  isSame(date1: string, date2: string, unit?: string): string {
+  private buildDatetimeComparison(
+    operator: '>' | '<' | '=',
+    date1: string,
+    date2: string,
+    unit?: string
+  ): string {
     if (unit) {
       const trimmed = unit.trim();
       if (trimmed.startsWith("'") && trimmed.endsWith("'")) {
         const literal = trimmed.slice(1, -1);
         const normalizedUnit = this.normalizeTruncateUnit(literal);
         const safeUnit = normalizedUnit.replaceAll("'", "''");
-        return `DATE_TRUNC('${safeUnit}', ${this.tzWrap(date1, 0)}) = DATE_TRUNC('${safeUnit}', ${this.tzWrap(date2, 1)})`;
+        if (normalizedUnit === 'week') {
+          return `${buildSundayWeekTruncateSql(this.tzWrap(date1, 0))} ${operator} ${buildSundayWeekTruncateSql(this.tzWrap(date2, 1))}`;
+        }
+        return `DATE_TRUNC('${safeUnit}', ${this.tzWrap(date1, 0)}) ${operator} DATE_TRUNC('${safeUnit}', ${this.tzWrap(date2, 1)})`;
       }
-      return `DATE_TRUNC(${unit}, ${this.tzWrap(date1, 0)}) = DATE_TRUNC(${unit}, ${this.tzWrap(
-        date2,
-        1
-      )})`;
+      const normalizedUnitSql = buildDynamicTruncateUnitSql(unit);
+      const left = this.tzWrap(date1, 0);
+      const right = this.tzWrap(date2, 1);
+      return `(CASE WHEN ${normalizedUnitSql} = 'week' THEN ${buildSundayWeekTruncateSql(left)} ${operator} ${buildSundayWeekTruncateSql(right)} ELSE DATE_TRUNC(${normalizedUnitSql}, ${left}) ${operator} DATE_TRUNC(${normalizedUnitSql}, ${right}) END)`;
     }
-    return `${this.tzWrap(date1, 0)} = ${this.tzWrap(date2, 1)}`;
+    return `${this.tzWrap(date1, 0)} ${operator} ${this.tzWrap(date2, 1)}`;
+  }
+
+  isAfter(date1: string, date2: string, unit?: string): string {
+    return this.buildDatetimeComparison('>', date1, date2, unit);
+  }
+
+  isBefore(date1: string, date2: string, unit?: string): string {
+    return this.buildDatetimeComparison('<', date1, date2, unit);
+  }
+
+  isSame(date1: string, date2: string, unit?: string): string {
+    return this.buildDatetimeComparison('=', date1, date2, unit);
   }
 
   lastModifiedTime(): string {
@@ -1734,17 +1762,71 @@ export class SelectQueryPostgres extends SelectQueryAbstract {
 
   // Array Functions - More flexible in SELECT context
   count(params: string[]): string {
-    const countChecks = params.map((p) => `CASE WHEN ${p} IS NOT NULL THEN 1 ELSE 0 END`);
+    if (params.length === 0) {
+      return '0';
+    }
+    const countChecks = params.map((p, index) => {
+      const paramInfo = this.getParamInfo(index);
+      const exprFieldType = this.getExpressionFieldType(p);
+      const stripped = this.stripOuterParentheses(p);
+
+      if (
+        isBooleanLikeParam(paramInfo) ||
+        isDatetimeLikeParam(paramInfo) ||
+        /^(TRUE|FALSE)$/i.test(stripped) ||
+        stripped.toUpperCase() === 'NULL'
+      ) {
+        return '0';
+      }
+
+      if (
+        paramInfo.isJsonField ||
+        paramInfo.isMultiValueField ||
+        exprFieldType === DbFieldType.Json
+      ) {
+        if (paramInfo.fieldCellValueType === 'number') {
+          const baseExpr =
+            paramInfo.isFieldReference && paramInfo.fieldDbName
+              ? this.tableAlias
+                ? `"${this.tableAlias}"."${paramInfo.fieldDbName}"`
+                : `"${paramInfo.fieldDbName}"`
+              : p;
+          const normalized = `COALESCE(NULLIF((${baseExpr})::jsonb, 'null'::jsonb), '[]'::jsonb)`;
+          return `(CASE
+            WHEN ${baseExpr} IS NULL THEN 0
+            WHEN jsonb_typeof(${normalized}) = 'array' THEN (SELECT COUNT(*)::int FROM jsonb_array_elements(${normalized}) AS elem WHERE jsonb_typeof(elem) = 'number')
+            WHEN jsonb_typeof(${normalized}) = 'number' THEN 1
+            ELSE 0
+          END)`;
+        }
+        return '0';
+      }
+
+      if (
+        this.isNumericLiteral(p) ||
+        isTrustedNumeric(paramInfo) ||
+        paramInfo.fieldCellValueType === 'number' ||
+        (!paramInfo.hasMetadata &&
+          (exprFieldType === DbFieldType.Real || exprFieldType === DbFieldType.Integer))
+      ) {
+        return `CASE WHEN ${p} IS NOT NULL THEN 1 ELSE 0 END`;
+      }
+
+      return '0';
+    });
     return `(${countChecks.join(' + ')})`;
   }
 
   countA(params: string[]): string {
+    if (params.length === 0) {
+      return '0';
+    }
     const blankAwareChecks = params.map((p, index) => this.countANonNullExpression(p, index));
     return `(${blankAwareChecks.join(' + ')})`;
   }
 
-  countAll(value: string): string {
-    const paramInfo = this.getParamInfo(0);
+  private countAllSingle(value: string, metadataIndex: number): string {
+    const paramInfo = this.getParamInfo(metadataIndex);
     if (paramInfo.isJsonField || paramInfo.isMultiValueField) {
       const baseExpr =
         paramInfo.isFieldReference && paramInfo.fieldDbName
@@ -1762,12 +1844,25 @@ export class SelectQueryPostgres extends SelectQueryAbstract {
     return `CASE WHEN ${value} IS NULL THEN 0 ELSE 1 END`;
   }
 
+  countAll(value: string, ...rest: string[]): string {
+    if (rest.length === 0) {
+      return this.countAllSingle(value, 0);
+    }
+    const allArgs = [value, ...rest];
+    return `(${allArgs.map((arg, index) => `(${this.countAllSingle(arg, index)})`).join(' + ')})`;
+  }
+
   private normalizeJsonbArray(array: string): string {
+    const trimmed = this.stripOuterParentheses(array);
+    if (trimmed.toUpperCase() === 'NULL') {
+      return `'[]'::jsonb`;
+    }
+    const typedArray = /^'.*'$/.test(trimmed) ? `(${array})::text` : array;
     return `(
       CASE
-        WHEN ${array} IS NULL THEN '[]'::jsonb
-        WHEN jsonb_typeof(to_jsonb(${array})) = 'array' THEN to_jsonb(${array})
-        ELSE jsonb_build_array(to_jsonb(${array}))
+        WHEN ${typedArray} IS NULL THEN '[]'::jsonb
+        WHEN jsonb_typeof(to_jsonb(${typedArray})) = 'array' THEN to_jsonb(${typedArray})
+        ELSE jsonb_build_array(to_jsonb(${typedArray}))
       END
     )`;
   }
@@ -2060,14 +2155,8 @@ export class SelectQueryPostgres extends SelectQueryAbstract {
     formatExpr: string,
     nullGuardExpr: string = textExpr
   ): string {
-    const normalizedFormat = normalizeDatetimeFormatExpression(formatExpr);
-    const toTimestampExpr = `TO_TIMESTAMP(${textExpr}::text, ${normalizedFormat})`;
     const safeTz = (this.context?.timeZone ?? 'UTC').replaceAll("'", "''");
-    const hasTimezoneToken = hasDatetimeTimezoneToken(formatExpr);
-    const parsedExpr =
-      hasTimezoneToken === false
-        ? `(${toTimestampExpr})::timestamp AT TIME ZONE '${safeTz}'`
-        : toTimestampExpr;
+    const parsedExpr = buildDatetimeParseSql(textExpr, formatExpr, `'${safeTz}'`);
     const guardPattern = buildDatetimeParseGuardRegex(formatExpr);
     if (!guardPattern) {
       return parsedExpr;

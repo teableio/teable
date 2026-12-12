@@ -5,6 +5,7 @@ import { DuplicateTableCommand } from '../../commands/DuplicateTableCommand';
 import { ActorId } from '../../domain/shared/ActorId';
 import type { Table } from '../../domain/table/Table';
 import type { IExecutionContext } from '../../ports/ExecutionContext';
+import { startOperationAttribution } from '../../ports/ExecutionContext';
 import { DefaultTableMapper } from '../../ports/mappers/defaults/DefaultTableMapper';
 import type { ITablePersistenceDTO } from '../../ports/mappers/TableMapper';
 import { DuplicateTablePreparationService } from './DuplicateTablePreparationService';
@@ -22,6 +23,7 @@ const viewId = `viw${'i'.repeat(16)}`;
 
 const mapper = new DefaultTableMapper();
 const context: IExecutionContext = {
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('system')._unsafeUnwrap(),
 };
 

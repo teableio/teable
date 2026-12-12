@@ -3,6 +3,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import type { OnApplicationBootstrap } from '@nestjs/common';
+import { getMetaDatabaseUrl } from '@teable/db-data-prisma';
 import { PrismaService, type DataDbConnection } from '@teable/db-main-prisma';
 import { DataDbHealthService } from './data-db-health.service';
 import { quoteDataDbIdentifier, resolveDataDbInternalSchema } from './data-db-internal-schema';
@@ -96,6 +97,49 @@ export class DataDbMigrationService implements OnApplicationBootstrap {
     });
   }
 
+  withTargetLock<T>(
+    url: string,
+    internalSchema: string,
+    work: () => Promise<T>,
+    spaceIds?: readonly string[]
+  ) {
+    const targetKey = `teable:byodb-target:${internalSchema}`;
+    if (!spaceIds?.length) return this.withAdvisoryLocks(url, [targetKey], work);
+    const spaceKeys = [...new Set(spaceIds)].sort().map((id) => `teable:byodb-space:${id}`);
+    return this.withAdvisoryLocks(getMetaDatabaseUrl(), spaceKeys, () =>
+      this.withAdvisoryLocks(url, [targetKey], work)
+    );
+  }
+
+  private async withAdvisoryLocks<T>(url: string, keys: string[], work: () => Promise<T>) {
+    const client = this.clientFactory(url);
+    try {
+      if (!client.beginTransaction) {
+        throw new Error('BYODB target coordination requires a pinned transaction');
+      }
+      const guard = await client.beginTransaction({
+        isolationLevel: 'repeatable read',
+        readOnly: true,
+      });
+      try {
+        const timeout = readPositiveIntEnv(
+          'BYODB_DATA_DB_MIGRATION_LOCK_TIMEOUT_MS',
+          defaultMigrationLockTimeoutMs
+        );
+        await guard.raw('SET LOCAL idle_in_transaction_session_timeout = 0');
+        await guard.raw(`SET LOCAL lock_timeout TO ${timeout}`);
+        for (const key of keys) {
+          await guard.raw('SELECT pg_advisory_xact_lock(hashtextextended(?, 0))', [key]);
+        }
+        return await work();
+      } finally {
+        await guard.rollback().catch(() => undefined);
+      }
+    } finally {
+      await client.destroy().catch(() => undefined);
+    }
+  }
+
   async migrate(url: string, internalSchema?: string) {
     const { migrations } = this.resolveManifest();
     if (migrations.length === 0) {
@@ -120,11 +164,11 @@ export class DataDbMigrationService implements OnApplicationBootstrap {
           defaultMigrationLockTimeoutMs
         )}`
       );
-      await client.raw(`CREATE SCHEMA IF NOT EXISTS ${quotedInternalSchema}`);
-      await client.raw(`SET search_path TO ${quotedInternalSchema}`);
       await client.raw('SELECT pg_advisory_lock(hashtext(?))', [lockKey]);
 
       try {
+        await client.raw(`CREATE SCHEMA IF NOT EXISTS ${quotedInternalSchema}`);
+        await client.raw(`SET search_path TO ${quotedInternalSchema}`);
         await this.ensureMigrationTable(client);
         const applied = await this.getAppliedMigrations(client);
         const appliedNow: string[] = [];
@@ -164,9 +208,9 @@ export class DataDbMigrationService implements OnApplicationBootstrap {
       return await existing;
     }
 
-    const promise = this.migrateConnection(input).finally(() => {
-      this.runningConnections.delete(input.connectionId);
-    });
+    const promise = this.withTargetLock(input.url, input.internalSchema, () =>
+      this.migrateConnection(input)
+    ).finally(() => this.runningConnections.delete(input.connectionId));
     this.runningConnections.set(input.connectionId, promise);
     return await promise;
   }
@@ -227,6 +271,9 @@ export class DataDbMigrationService implements OnApplicationBootstrap {
       select: { status: true, schemaVersion: true },
     });
 
+    if (this.prismaService && (!current || current.status === 'disabled')) {
+      return [];
+    }
     if (current?.status === 'ready' && current.schemaVersion === latestSchemaVersion) {
       return [];
     }

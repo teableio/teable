@@ -23,6 +23,7 @@ import { QueryHandler, type IQueryHandler } from '../../queries/QueryHandler';
 import type { ICommandBusMiddleware } from '../CommandBus';
 import { EventHandler, type IEventHandler } from '../EventHandler';
 import type { IExecutionContext } from '../ExecutionContext';
+import { startOperationAttribution } from '../ExecutionContext';
 import type { IHandlerResolver, IClassToken } from '../HandlerResolver';
 import type { IQueryBusMiddleware } from '../QueryBus';
 import type { ISpan, ITracer, SpanAttributes } from '../Tracer';
@@ -120,7 +121,7 @@ class MapResolver implements IHandlerResolver {
 
 const createContext = (tracer?: ITracer): IExecutionContext => {
   const actorId = ActorId.create('system')._unsafeUnwrap();
-  return { actorId, tracer };
+  return { operationAttribution: startOperationAttribution(), actorId, tracer };
 };
 
 describe('MemoryCommandBus', () => {

@@ -20,6 +20,7 @@ import {
   ok,
   type ILogger,
   type ITableRepository,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { Pg16TypeValidationStrategy } from '@teable/v2-formula-sql-pg';
 import { sql } from 'kysely';
@@ -692,7 +693,10 @@ describe.each(['public', 'frontier_internal'])('durable actual-value frontier in
       );
       const preparedResult = await updater.prepareDirtyState(
         plan,
-        { actorId: ActorId.create('usr_ff_test')._unsafeUnwrap() },
+        {
+          operationAttribution: startOperationAttribution(),
+          actorId: ActorId.create('usr_ff_test')._unsafeUnwrap(),
+        },
         {
           maxDirtyRecords: 2,
           dirtyBudgetMode: 'partial',

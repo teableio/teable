@@ -12,6 +12,7 @@ import {
   v2CoreTokens,
   type IRecordWritePlugin,
   type RecordWritePluginContextMap,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import type { DependencyContainer } from '@teable/v2-di';
 import { describe, expect, it, vi } from 'vitest';
@@ -22,7 +23,10 @@ const TARGET_ID = `tbl${'t'.repeat(16)}`;
 const BASE_ID = `bse${'b'.repeat(16)}`;
 const createContext = (): RecordWritePluginContextMap['createMany'] => ({
   kind: RecordWriteOperationKind.createMany,
-  executionContext: { actorId: ActorId.create(USER_ID)._unsafeUnwrap() },
+  executionContext: {
+    operationAttribution: startOperationAttribution(),
+    actorId: ActorId.create(USER_ID)._unsafeUnwrap(),
+  },
   table: {
     id: () => TableId.create(TARGET_ID)._unsafeUnwrap(),
     baseId: () => BaseId.create(BASE_ID)._unsafeUnwrap(),

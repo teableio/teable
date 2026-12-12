@@ -1,5 +1,12 @@
 /* eslint-disable @typescript-eslint/naming-convention */
-import { ActorId, type ICommandBus, RedoCommand, UndoCommand, v2CoreTokens } from '@teable/v2-core';
+import {
+  ActorId,
+  type ICommandBus,
+  RedoCommand,
+  UndoCommand,
+  startOperationAttribution,
+  v2CoreTokens,
+} from '@teable/v2-core';
 import { beforeAll, describe, expect, it } from 'vitest';
 
 import {
@@ -55,7 +62,11 @@ describe('v2 updateRecord undo/redo (e2e)', () => {
 
     const commandBus = ctx.testContainer.container.resolve<ICommandBus>(v2CoreTokens.commandBus);
     const actorId = ActorId.create(TEST_USER.id)._unsafeUnwrap();
-    const context = { actorId, windowId: WINDOW_ID };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId,
+      windowId: WINDOW_ID,
+    };
 
     const undoCommand = UndoCommand.create({ tableId, windowId: WINDOW_ID })._unsafeUnwrap();
     const undoResult = await commandBus.execute(context, undoCommand);

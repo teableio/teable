@@ -263,21 +263,18 @@ export class SpaceService {
         HttpErrorCode.RESTRICTED_RESOURCE
       );
     }
-    const preparedDataDbBinding = await this.dataDbBindingService.prepareBindingForNewSpace(
-      createSpaceRo.dataDb
+    return this.dataDbBindingService.withPreparedBindingForNewSpace(
+      createSpaceRo.dataDb,
+      async (prepared) => {
+        const space = await this.createSpaceByParams({
+          id: spaceId,
+          name: uniqName,
+          createdBy: userId,
+        });
+        await this.dataDbBindingService.createPreparedBindingForNewSpace(spaceId, userId, prepared);
+        return space;
+      }
     );
-
-    const space = await this.createSpaceByParams({
-      id: spaceId,
-      name: uniqName,
-      createdBy: userId,
-    });
-    await this.dataDbBindingService.createPreparedBindingForNewSpace(
-      spaceId,
-      userId,
-      preparedDataDbBinding
-    );
-    return space;
   }
 
   async updateSpace(spaceId: string, updateSpaceRo: IUpdateSpaceRo) {

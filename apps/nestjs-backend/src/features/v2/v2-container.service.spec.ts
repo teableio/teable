@@ -30,6 +30,7 @@ import {
   type IEventHandler,
   type ISchemaOperationHandler,
   type ISchemaOperationRepository,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import type { DependencyContainer } from '@teable/v2-di';
 import type * as TableQueryOpsModule from '@teable/v2-table-query-ops';
@@ -1526,7 +1527,10 @@ describe('V2ContainerService', () => {
         delivered.push(delivered.length + 1);
         if (delivered.length === 1) {
           await eventBus.publish(
-            { actorId: ActorId.create('usrTestShutdown')._unsafeUnwrap() },
+            {
+              operationAttribution: startOperationAttribution(),
+              actorId: ActorId.create('usrTestShutdown')._unsafeUnwrap(),
+            },
             new ShutdownEvent()
           );
         }
@@ -1543,10 +1547,13 @@ describe('V2ContainerService', () => {
     mocks.createV2NodePgContainer.mockResolvedValue(container);
     const { service } = createService();
     await service.getContainer();
-    await eventBus.publishMany({ actorId: ActorId.create('usrTestShutdown')._unsafeUnwrap() }, [
-      new ShutdownEvent(),
-      new ShutdownEvent(),
-    ]);
+    await eventBus.publishMany(
+      {
+        operationAttribution: startOperationAttribution(),
+        actorId: ActorId.create('usrTestShutdown')._unsafeUnwrap(),
+      },
+      [new ShutdownEvent(), new ShutdownEvent()]
+    );
     const dispatch = scheduled.shift()!();
     await entered.promise;
     const settling = createGate();
@@ -1600,7 +1607,10 @@ describe('V2ContainerService', () => {
     await service.getContainerForSpace('spc1');
     for (const events of eventBuses) {
       await events.publish(
-        { actorId: ActorId.create('usrTestShutdown')._unsafeUnwrap() },
+        {
+          operationAttribution: startOperationAttribution(),
+          actorId: ActorId.create('usrTestShutdown')._unsafeUnwrap(),
+        },
         RecordCreated.create({
           baseId: BaseId.generate()._unsafeUnwrap(),
           tableId: TableId.generate()._unsafeUnwrap(),
@@ -1643,7 +1653,10 @@ describe('V2ContainerService', () => {
     const [options] = mocks.createV2NodePgContainer.mock.calls[0];
     const commands = options.commandBusMiddlewares[0];
     const release = createGate();
-    const context = { actorId: ActorId.create('usrTestShutdown')._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: ActorId.create('usrTestShutdown')._unsafeUnwrap(),
+    };
     const settled = vi.spyOn(eventBus, 'settled');
     const command = commands.handle(context, {}, async () => {
       await release.promise;
@@ -1701,7 +1714,10 @@ describe('V2ContainerService', () => {
       );
       await service.getContainer();
       await eventBus.publish(
-        { actorId: ActorId.create('usrTestShutdown')._unsafeUnwrap() },
+        {
+          operationAttribution: startOperationAttribution(),
+          actorId: ActorId.create('usrTestShutdown')._unsafeUnwrap(),
+        },
         RecordCreated.create({
           baseId: BaseId.generate()._unsafeUnwrap(),
           tableId: TableId.generate()._unsafeUnwrap(),
@@ -1766,6 +1782,7 @@ describe('V2ContainerService', () => {
     const releaseNested = createGate();
     const nestedStarted = createGate();
     const context = backgroundTasks.context({
+      operationAttribution: startOperationAttribution(),
       actorId: ActorId.create('usrTestShutdown')._unsafeUnwrap(),
     });
     const command = commands.handle(context, {}, async () => {

@@ -13,7 +13,7 @@ import {
   runWithPostgresQueryCancellation,
 } from '@teable/v2-adapter-db-postgres-pg';
 import { PostgresUnitOfWorkTransaction } from '@teable/v2-adapter-db-postgres-shared';
-import { ActorId } from '@teable/v2-core';
+import { ActorId, startOperationAttribution } from '@teable/v2-core';
 import axios from 'axios';
 import { sql, type Kysely } from 'kysely';
 import { ClsService } from 'nestjs-cls';
@@ -561,7 +561,10 @@ describe('interactive record query cancellation (real PostgreSQL / HTTP / ShareD
       cls.set('useV2', v2);
       cls.set('interactiveQueryAbort', controller.signal);
       return middleware.handle(
-        { actorId: ActorId.create('system')._unsafeUnwrap() },
+        {
+          operationAttribution: startOperationAttribution(),
+          actorId: ActorId.create('system')._unsafeUnwrap(),
+        },
         {},
         async () => {
           await db.transaction().execute(async (tx) => {
@@ -902,7 +905,10 @@ describe('interactive record query cancellation (real PostgreSQL / HTTP / ShareD
           cls.get('scheduleV2BackgroundTask')!(async () => {
             try {
               const result = await middleware.handle(
-                { actorId: ActorId.create('system')._unsafeUnwrap() },
+                {
+                  operationAttribution: startOperationAttribution(),
+                  actorId: ActorId.create('system')._unsafeUnwrap(),
+                },
                 {},
                 async () =>
                   ok(
@@ -959,6 +965,7 @@ describe('interactive record query cancellation (real PostgreSQL / HTTP / ShareD
           cls.set('useV2', true);
           cls.set('interactiveQueryAbort', controller.signal);
           const context = {
+            operationAttribution: startOperationAttribution(),
             actorId: ActorId.create('system')._unsafeUnwrap(),
             transaction: new PostgresUnitOfWorkTransaction(tx, 'data'),
           };

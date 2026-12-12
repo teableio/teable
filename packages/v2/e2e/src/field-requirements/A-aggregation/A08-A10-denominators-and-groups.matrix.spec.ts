@@ -15,6 +15,7 @@ import {
   type AggregateTableRecordsResult,
   type IQueryBus,
   type IAggregateTableRecordsQueryInput,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -49,7 +50,10 @@ describe('A08/A10: statistic denominators and group arithmetic', () => {
   ): Promise<AggregateTableRecordsResult> => {
     const query = AggregateTableRecordsQuery.create(input);
     if (query.isErr()) throw new Error(`Invalid aggregate input: ${query.error.message}`);
-    const result = await queryBus.execute({ actorId, windowId: 'e2e-window' }, query.value);
+    const result = await queryBus.execute(
+      { operationAttribution: startOperationAttribution(), actorId, windowId: 'e2e-window' },
+      query.value
+    );
     if (result.isErr()) throw new Error(`Aggregate failed: ${result.error.message}`);
     return result.value as AggregateTableRecordsResult;
   };

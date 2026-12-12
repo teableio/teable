@@ -11,6 +11,7 @@ import {
 } from '@teable/v2-core';
 import { describe, expect, it } from 'vitest';
 
+import { startOperationAttribution } from '../ports/ExecutionContext';
 import { useV2NodeUnitTestContainer } from '../testkit/useV2NodeUnitTestContainer';
 import { getV2NodeUnitTestContainer } from '../testkit/v2NodeUnitTestContainer';
 
@@ -31,7 +32,10 @@ describe('RenameTableHandler', () => {
     const actorIdResult = ActorId.create('system');
     actorIdResult._unsafeUnwrap();
 
-    const context = { actorId: actorIdResult._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: actorIdResult._unsafeUnwrap(),
+    };
 
     const createResult = await commandBus.execute<CreateTableCommand, CreateTableResult>(
       context,
@@ -80,6 +84,7 @@ describe('RenameTableHandler', () => {
     const actorIdResult = ActorId.create('system');
     actorIdResult._unsafeUnwrap();
     const context = {
+      operationAttribution: startOperationAttribution(),
       actorId: actorIdResult._unsafeUnwrap(),
       config: {
         tableLimits: {

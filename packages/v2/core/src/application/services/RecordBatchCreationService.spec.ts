@@ -18,6 +18,7 @@ import type { TableRecord } from '../../domain/table/records/TableRecord';
 import { Table } from '../../domain/table/Table';
 import { TableName } from '../../domain/table/TableName';
 import type { IExecutionContext } from '../../ports/ExecutionContext';
+import { startOperationAttribution } from '../../ports/ExecutionContext';
 import { RecordWriteOperationKind } from '../../ports/RecordWritePlugin';
 import type {
   BatchRecordMutationResult,
@@ -33,6 +34,7 @@ import type { RecordWriteUndoRedoPlanService } from './RecordWriteUndoRedoPlanSe
 import type { TableUpdateFlow } from './TableUpdateFlow';
 
 const createContext = (): IExecutionContext => ({
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('system')._unsafeUnwrap(),
 });
 

@@ -3,6 +3,7 @@ import {
   resolvePostgresDbOrTx,
 } from '@teable/v2-adapter-db-postgres-shared';
 import {
+  startOperationAttribution,
   ActorId,
   BaseId,
   ComputedActivity,
@@ -1928,6 +1929,7 @@ export class ComputedActivityProjector implements IComputedActivityProjector {
     const actorId = ActorId.create('system');
     return {
       actorId: actorId.isOk() ? actorId.value : (undefined as never),
+      operationAttribution: startOperationAttribution(),
     };
   }
 

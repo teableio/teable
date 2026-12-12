@@ -1,4 +1,4 @@
-import { v2CoreTokens } from '@teable/v2-core';
+import { uuidV7Time, v2CoreTokens } from '@teable/v2-core';
 import type { RecordInitiator } from '@teable/v2-core';
 import { describe, expect, it, vi } from 'vitest';
 import { V2ExecutionContextFactory } from './v2-execution-context.factory';
@@ -44,6 +44,21 @@ describe('V2ExecutionContextFactory trusted initiator propagation', () => {
     });
     expect(context).not.toHaveProperty('appId');
     expect(context.operationAttribution?.attributes).toEqual({});
+  });
+
+  it('starts a UUIDv7 operation for a command outside any audit operation', async () => {
+    const values: Record<string, unknown> = { ['user.id']: 'usrActual' };
+    const cls = { get: vi.fn((key: string) => values[key]), getId: () => 'requestId' };
+    const container = { isRegistered: () => false, resolve: () => ({}) };
+    const factory = new V2ExecutionContextFactory(
+      {} as never,
+      cls as never,
+      { t: () => '' } as never
+    );
+    const context = await factory.createContext(container as never);
+    const { operationId, occurredAt } = context.operationAttribution;
+    expect(uuidV7Time(operationId)?.toISOString()).toBe(occurredAt);
+    expect(context.operationAttribution).not.toHaveProperty('action');
   });
 
   it('freezes workflow provenance as scalar attributes before the request ends', async () => {
@@ -200,25 +215,4 @@ describe('V2ExecutionContextFactory trusted initiator propagation', () => {
       method: 'GET',
     });
   });
-
-  it.each([true, false, undefined])(
-    'propagates only the trusted storage policy: %s',
-    async (requireActorStorage) => {
-      const values: Record<string, unknown> = {
-        ['user.id']: 'automationRobot',
-        recordInitiator: { type: 'automation', id: 'wflStableWorkflow' },
-        requireActorStorage,
-      };
-      const factory = new V2ExecutionContextFactory(
-        {} as never,
-        { get: (key: string) => values[key], getId: () => 'requestId' } as never,
-        { t: () => '' } as never
-      );
-      const context = await factory.createContext({
-        isRegistered: () => false,
-        resolve: () => ({}),
-      } as never);
-      expect(context.requireActorStorage).toBe(requireActorStorage);
-    }
-  );
 });

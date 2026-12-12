@@ -104,7 +104,7 @@ describe('C05/C12: text indexing and array semantics', () => {
     // C11 — the three counting functions disagree on their inputs.
     { label: 'COUNTA ignores an empty string argument', expression: 'COUNTA("")', expected: 0 },
     { label: 'COUNTALL counts an empty string argument', expression: 'COUNTALL("")', expected: 1 },
-    { label: 'COUNT skips blank arguments', expression: 'COUNT(1, "x", BLANK())', expected: 2 },
+    { label: 'COUNT skips blank arguments', expression: 'COUNT(1, "x", BLANK())', expected: 1 },
   ];
 
   const referenceCases: ReadonlyArray<FormulaCase> = [
@@ -159,9 +159,9 @@ describe('C05/C12: text indexing and array semantics', () => {
       expected: 2,
     },
     {
-      label: 'COUNT over a multi-select counts the elements',
+      label: 'COUNT returns 0 for non-numeric multi-select elements',
       expression: 'COUNT({Msel})',
-      expected: 2,
+      expected: 0,
     },
   ];
 

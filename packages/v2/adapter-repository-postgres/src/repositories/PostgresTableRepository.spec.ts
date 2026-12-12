@@ -68,6 +68,7 @@ import {
   createSingleSelectField,
   v2CoreTokens,
   domainError,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { container } from '@teable/v2-di';
 import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
@@ -311,7 +312,10 @@ describe('PostgresTableRepository (pg)', () => {
     try {
       const baseId = BaseId.create(`bse${getRandomString(16)}`)._unsafeUnwrap();
       const spaceId = `spc${getRandomString(16)}`;
-      const context = { actorId: ActorId.create('system')._unsafeUnwrap() };
+      const context = {
+        operationAttribution: startOperationAttribution(),
+        actorId: ActorId.create('system')._unsafeUnwrap(),
+      };
       await db
         .insertInto('space')
         .values({ id: spaceId, name: 'Actor capability', created_by: 'system' })
@@ -445,7 +449,10 @@ describe('PostgresTableRepository (pg)', () => {
     try {
       const baseId = BaseId.create(`bse${getRandomString(16)}`)._unsafeUnwrap();
       const spaceId = `spc${getRandomString(16)}`;
-      const context = { actorId: ActorId.create('system')._unsafeUnwrap() };
+      const context = {
+        operationAttribution: startOperationAttribution(),
+        actorId: ActorId.create('system')._unsafeUnwrap(),
+      };
       await db
         .insertInto('space')
         .values({ id: spaceId, name: 'Search metadata', created_by: 'system' })
@@ -571,7 +578,7 @@ describe('PostgresTableRepository (pg)', () => {
       actorIdResult._unsafeUnwrap();
 
       const actorId = actorIdResult._unsafeUnwrap();
-      const context = { actorId };
+      const context = { operationAttribution: startOperationAttribution(), actorId };
 
       await db
         .insertInto('space')
@@ -818,7 +825,11 @@ describe('PostgresTableRepository (pg)', () => {
       const baseId = BaseId.create(`bse${getRandomString(16)}`)._unsafeUnwrap();
       const spaceId = `spc${getRandomString(16)}`;
       const actorId = ActorId.create('system')._unsafeUnwrap();
-      const context = { actorId, requestId: 'req-schema-operation-test' };
+      const context = {
+        operationAttribution: startOperationAttribution(),
+        actorId,
+        requestId: 'req-schema-operation-test',
+      };
 
       await db
         .insertInto('space')
@@ -910,7 +921,7 @@ describe('PostgresTableRepository (pg)', () => {
       const baseId = BaseId.create(`bse${getRandomString(16)}`)._unsafeUnwrap();
       const spaceId = `spc${getRandomString(16)}`;
       const actorId = ActorId.create('system')._unsafeUnwrap();
-      const context = { actorId };
+      const context = { operationAttribution: startOperationAttribution(), actorId };
 
       await db
         .insertInto('space')
@@ -965,6 +976,83 @@ describe('PostgresTableRepository (pg)', () => {
     }
   });
 
+  it('writes the trash row of a soft delete when the metadata tables are not in public', async () => {
+    // Its own database, so that `public` holds none of the metadata tables. The connection
+    // reaches them through search_path, as in a deployment whose metadata schema is not public.
+    const database = `meta_${getRandomString(12).toLowerCase()}`;
+    const metaSchema = 'teable_meta';
+    const admin = await createPgDb(pgContainer.getConnectionUri());
+    await sql`CREATE DATABASE ${sql.id(database)}`.execute(admin);
+    await admin.destroy();
+
+    const uri = new URL(pgContainer.getConnectionUri());
+    uri.pathname = `/${database}`;
+    const setup = await createPgDb(uri.toString());
+    await sql`CREATE SCHEMA ${sql.id(metaSchema)}`.execute(setup);
+    await setup.destroy();
+    uri.searchParams.set('options', `-c search_path=${metaSchema}`);
+
+    const c = createRepositoryContainer();
+    const db = await createPgDb(uri.toString());
+    await registerV2PostgresStateAdapter(c, {
+      db,
+      ensureSchema: true,
+    });
+    const repo = c.resolve<ITableRepository>(v2CoreTokens.tableRepository);
+
+    try {
+      const baseId = BaseId.create(`bse${getRandomString(16)}`)._unsafeUnwrap();
+      const spaceId = `spc${getRandomString(16)}`;
+      const actorId = ActorId.create('system')._unsafeUnwrap();
+      const context = { actorId };
+
+      await db
+        .insertInto('space')
+        .values({ id: spaceId, name: 'Trash Space', created_by: actorId.toString() })
+        .execute();
+      await db
+        .insertInto('base')
+        .values({
+          id: baseId.toString(),
+          space_id: spaceId,
+          name: 'Trash Base',
+          order: 1,
+          created_by: actorId.toString(),
+        })
+        .execute();
+
+      const builder = Table.builder()
+        .withBaseId(baseId)
+        .withName(TableName.create('Trash Table')._unsafeUnwrap());
+      builder
+        .field()
+        .singleLineText()
+        .withName(FieldName.create('Name')._unsafeUnwrap())
+        .primary()
+        .done();
+      builder.view().defaultGrid().done();
+      const table = (await repo.insert(context, builder.build()._unsafeUnwrap()))._unsafeUnwrap();
+
+      (await repo.delete(context, table))._unsafeUnwrap();
+
+      const publicTrash = await sql<{ relation: string | null }>`
+        SELECT to_regclass('public.trash')::text AS relation
+      `.execute(db);
+      expect(publicTrash.rows[0].relation).toBeNull();
+
+      const trashRows = await sql<{ resource_id: string; resource_type: string }>`
+        SELECT resource_id, resource_type
+        FROM trash
+        WHERE resource_id = ${table.id().toString()}
+      `.execute(db);
+      expect(trashRows.rows).toEqual([
+        { resource_id: table.id().toString(), resource_type: 'table' },
+      ]);
+    } finally {
+      await db.destroy();
+    }
+  });
+
   it('keeps the parent of a trash row written before the soft delete', async () => {
     const c = createRepositoryContainer();
     const db = await createPgDb(pgContainer.getConnectionUri());
@@ -979,7 +1067,7 @@ describe('PostgresTableRepository (pg)', () => {
       const spaceId = `spc${getRandomString(16)}`;
       const folderId = `bnf${getRandomString(16)}`;
       const actorId = ActorId.create('system')._unsafeUnwrap();
-      const context = { actorId };
+      const context = { operationAttribution: startOperationAttribution(), actorId };
 
       await db
         .insertInto('space')
@@ -1043,7 +1131,11 @@ describe('PostgresTableRepository (pg)', () => {
       const baseId = BaseId.create(`bse${getRandomString(16)}`)._unsafeUnwrap();
       const spaceId = `spc${getRandomString(16)}`;
       const actorId = ActorId.create('system')._unsafeUnwrap();
-      const context = { actorId, requestId: 'req-provision-wait-test' };
+      const context = {
+        operationAttribution: startOperationAttribution(),
+        actorId,
+        requestId: 'req-provision-wait-test',
+      };
 
       await db
         .insertInto('space')
@@ -1127,7 +1219,11 @@ describe('PostgresTableRepository (pg)', () => {
       const baseId = BaseId.create(`bse${getRandomString(16)}`)._unsafeUnwrap();
       const spaceId = `spc${getRandomString(16)}`;
       const actorId = ActorId.create('system')._unsafeUnwrap();
-      const context = { actorId, requestId: 'req-provision-tx-test' };
+      const context = {
+        operationAttribution: startOperationAttribution(),
+        actorId,
+        requestId: 'req-provision-tx-test',
+      };
 
       await db
         .insertInto('space')
@@ -1169,7 +1265,12 @@ describe('PostgresTableRepository (pg)', () => {
           pending: true,
           db: trx,
         } as IUnitOfWorkTransaction;
-        const txContext = { actorId, requestId: 'req-provision-tx-test', transaction };
+        const txContext = {
+          operationAttribution: startOperationAttribution(),
+          actorId,
+          requestId: 'req-provision-tx-test',
+          transaction,
+        };
         await trx
           .updateTable('table_meta')
           .set({ provision_state: 'pending' })
@@ -1224,7 +1325,11 @@ describe('PostgresTableRepository (pg)', () => {
       const baseId = BaseId.create(`bse${getRandomString(16)}`)._unsafeUnwrap();
       const spaceId = `spc${getRandomString(16)}`;
       const actorId = ActorId.create('system')._unsafeUnwrap();
-      const context = { actorId, requestId: 'req-provision-ready-race-test' };
+      const context = {
+        operationAttribution: startOperationAttribution(),
+        actorId,
+        requestId: 'req-provision-ready-race-test',
+      };
 
       await db
         .insertInto('space')
@@ -1319,7 +1424,7 @@ describe('PostgresTableRepository (pg)', () => {
     try {
       const baseId = BaseId.create(`bse${'b'.repeat(16)}`)._unsafeUnwrap();
       const actorId = ActorId.create('system')._unsafeUnwrap();
-      const context = { actorId };
+      const context = { operationAttribution: startOperationAttribution(), actorId };
       const spaceId = `spc${getRandomString(16)}`;
 
       await db
@@ -1424,7 +1529,7 @@ describe('PostgresTableRepository (pg)', () => {
     try {
       const baseId = BaseId.create(`bse${'z'.repeat(16)}`)._unsafeUnwrap();
       const actorId = ActorId.create('system')._unsafeUnwrap();
-      const context = { actorId };
+      const context = { operationAttribution: startOperationAttribution(), actorId };
       const spaceId = `spc${getRandomString(16)}`;
 
       await db
@@ -1510,7 +1615,7 @@ describe('PostgresTableRepository (pg)', () => {
     try {
       const baseId = BaseId.create(`bse${'v'.repeat(16)}`)._unsafeUnwrap();
       const actorId = ActorId.create('system')._unsafeUnwrap();
-      const context = { actorId };
+      const context = { operationAttribution: startOperationAttribution(), actorId };
       const spaceId = `spc${getRandomString(16)}`;
 
       await db
@@ -1589,7 +1694,7 @@ describe('PostgresTableRepository (pg)', () => {
       const foreignBaseId = BaseId.generate()._unsafeUnwrap();
       const hostBaseId = BaseId.generate()._unsafeUnwrap();
       const actorId = ActorId.create('system')._unsafeUnwrap();
-      const context = { actorId };
+      const context = { operationAttribution: startOperationAttribution(), actorId };
       const spaceId = `spc${getRandomString(16)}`;
 
       await db
@@ -1706,7 +1811,7 @@ describe('PostgresTableRepository (pg)', () => {
     try {
       const baseId = BaseId.create(`bse${'w'.repeat(16)}`)._unsafeUnwrap();
       const actorId = ActorId.create('system')._unsafeUnwrap();
-      const context = { actorId };
+      const context = { operationAttribution: startOperationAttribution(), actorId };
       const spaceId = `spc${getRandomString(16)}`;
 
       await db
@@ -1805,7 +1910,7 @@ describe('PostgresTableRepository (pg)', () => {
     try {
       const baseId = BaseId.create(`bse${'x'.repeat(16)}`)._unsafeUnwrap();
       const actorId = ActorId.create('system')._unsafeUnwrap();
-      const context = { actorId };
+      const context = { operationAttribution: startOperationAttribution(), actorId };
       const spaceId = `spc${getRandomString(16)}`;
 
       await db
@@ -1887,7 +1992,7 @@ describe('PostgresTableRepository (pg)', () => {
       const actorIdResult = ActorId.create('system');
       const baseId = baseIdResult._unsafeUnwrap();
       const actorId = actorIdResult._unsafeUnwrap();
-      const context = { actorId };
+      const context = { operationAttribution: startOperationAttribution(), actorId };
       const spaceId = `spc${getRandomString(16)}`;
 
       await db
@@ -1963,7 +2068,7 @@ describe('PostgresTableRepository (pg)', () => {
     try {
       const baseId = BaseId.create(`bse${'g'.repeat(16)}`)._unsafeUnwrap();
       const actorId = ActorId.create('system')._unsafeUnwrap();
-      const context = { actorId };
+      const context = { operationAttribution: startOperationAttribution(), actorId };
       const spaceId = `spc${getRandomString(16)}`;
 
       await db
@@ -2034,7 +2139,7 @@ describe('PostgresTableRepository (pg)', () => {
     try {
       const baseId = BaseId.create(`bse${'p'.repeat(16)}`)._unsafeUnwrap();
       const actorId = ActorId.create('system')._unsafeUnwrap();
-      const context = { actorId };
+      const context = { operationAttribution: startOperationAttribution(), actorId };
       const spaceId = `spc${getRandomString(16)}`;
 
       await db
@@ -2098,7 +2203,7 @@ describe('PostgresTableRepository (pg)', () => {
       const actorIdResult = ActorId.create('system');
       const baseId = baseIdResult._unsafeUnwrap();
       const actorId = actorIdResult._unsafeUnwrap();
-      const context = { actorId };
+      const context = { operationAttribution: startOperationAttribution(), actorId };
       const spaceId = `spc${getRandomString(16)}`;
 
       await db
@@ -2173,7 +2278,7 @@ describe('PostgresTableRepository (pg)', () => {
       const baseId = baseIdResult._unsafeUnwrap();
       const otherBaseId = otherBaseIdResult._unsafeUnwrap();
       const actorId = actorIdResult._unsafeUnwrap();
-      const context = { actorId };
+      const context = { operationAttribution: startOperationAttribution(), actorId };
 
       const spaceId = `spc${getRandomString(16)}`;
 
@@ -2272,7 +2377,7 @@ describe('PostgresTableRepository (pg)', () => {
 
       const baseId = baseIdResult._unsafeUnwrap();
       const actorId = actorIdResult._unsafeUnwrap();
-      const context = { actorId };
+      const context = { operationAttribution: startOperationAttribution(), actorId };
       const spaceId = `spc${getRandomString(16)}`;
 
       await db
@@ -2484,7 +2589,7 @@ describe('PostgresTableRepository (pg)', () => {
 
       const baseId = baseIdResult._unsafeUnwrap();
       const actorId = actorIdResult._unsafeUnwrap();
-      const context = { actorId };
+      const context = { operationAttribution: startOperationAttribution(), actorId };
       const spaceId = `spc${getRandomString(16)}`;
 
       await db
@@ -2558,7 +2663,7 @@ describe('PostgresTableRepository (pg)', () => {
       [baseIdResult, actorIdResult].forEach((r) => r._unsafeUnwrap());
       const baseId = baseIdResult._unsafeUnwrap();
       const actorId = actorIdResult._unsafeUnwrap();
-      const context = { actorId };
+      const context = { operationAttribution: startOperationAttribution(), actorId };
       const spaceId = `spc${getRandomString(16)}`;
 
       await db
@@ -2725,7 +2830,7 @@ describe('PostgresTableRepository (pg)', () => {
       [baseIdResult, actorIdResult].forEach((r) => r._unsafeUnwrap());
       const baseId = baseIdResult._unsafeUnwrap();
       const actorId = actorIdResult._unsafeUnwrap();
-      const context = { actorId };
+      const context = { operationAttribution: startOperationAttribution(), actorId };
       const spaceId = `spc${getRandomString(16)}`;
 
       await db
@@ -2885,7 +2990,7 @@ describe('PostgresTableRepository (pg)', () => {
 
       const baseId = baseIdResult._unsafeUnwrap();
       const actorId = actorIdResult._unsafeUnwrap();
-      const context = { actorId };
+      const context = { operationAttribution: startOperationAttribution(), actorId };
       const spaceId = `spc${getRandomString(16)}`;
 
       await db
@@ -2952,7 +3057,7 @@ describe('PostgresTableRepository (pg)', () => {
     try {
       const baseId = BaseId.generate()._unsafeUnwrap();
       const actorId = ActorId.create('system')._unsafeUnwrap();
-      const context = { actorId };
+      const context = { operationAttribution: startOperationAttribution(), actorId };
       const spaceId = `spc${getRandomString(16)}`;
 
       await db
@@ -3046,7 +3151,7 @@ describe('PostgresTableRepository (pg)', () => {
     try {
       const baseId = BaseId.generate()._unsafeUnwrap();
       const actorId = ActorId.create('system')._unsafeUnwrap();
-      const context = { actorId };
+      const context = { operationAttribution: startOperationAttribution(), actorId };
       const spaceId = `spc${getRandomString(16)}`;
 
       await db
@@ -3142,7 +3247,7 @@ describe('PostgresTableRepository (pg)', () => {
     try {
       const baseId = BaseId.generate()._unsafeUnwrap();
       const actorId = ActorId.create('system')._unsafeUnwrap();
-      const context = { actorId };
+      const context = { operationAttribution: startOperationAttribution(), actorId };
       const spaceId = `spc${getRandomString(16)}`;
 
       await db
@@ -3239,7 +3344,7 @@ describe('PostgresTableRepository (pg)', () => {
 
     try {
       const actorId = ActorId.create('system')._unsafeUnwrap();
-      const context = { actorId };
+      const context = { operationAttribution: startOperationAttribution(), actorId };
       const spaceId = `spc${getRandomString(16)}`;
       const baseA = BaseId.create(`bse${getRandomString(16)}`)._unsafeUnwrap();
       const baseB = BaseId.create(`bse${getRandomString(16)}`)._unsafeUnwrap();

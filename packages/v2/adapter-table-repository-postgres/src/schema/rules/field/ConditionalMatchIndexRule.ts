@@ -12,6 +12,7 @@ import type {
 } from '../core/ISchemaRule';
 import {
   compressSql,
+  isRelationVisible,
   quoteIdentifier,
   quoteLiteral,
   quoteTableIdentifier,
@@ -89,7 +90,7 @@ export class ConditionalMatchIndexRule implements ISchemaRule {
     ctx: SchemaRuleContext
   ): Promise<Result<MatchFieldMetaRow | undefined, DomainError>> {
     const metaIntrospector = new PostgresSchemaIntrospector(ctx.metaDb);
-    const fieldTableExists = await metaIntrospector.tableExists('public', 'field');
+    const fieldTableExists = await metaIntrospector.relationVisible('field');
     if (fieldTableExists.isErr()) return ok(undefined);
     if (!fieldTableExists.value) return ok(undefined);
 
@@ -115,7 +116,7 @@ export class ConditionalMatchIndexRule implements ISchemaRule {
     }
 
     const metaIntrospector = new PostgresSchemaIntrospector(ctx.metaDb);
-    const tableMetaExists = await metaIntrospector.tableExists('public', 'table_meta');
+    const tableMetaExists = await metaIntrospector.relationVisible('table_meta');
     if (tableMetaExists.isErr()) return ok(undefined);
     if (!tableMetaExists.value) return ok(undefined);
 
@@ -203,15 +204,7 @@ export class ConditionalMatchIndexRule implements ISchemaRule {
         scope: 'data',
         compile: (executorProvider) => sql.raw(previewSql).compile(executorProvider),
         execute: async ({ dataDb, metaDb }) => {
-          const fieldTableExists = await sql<{ exists: boolean }>`
-            SELECT EXISTS (
-              SELECT 1
-              FROM information_schema.tables
-              WHERE table_schema = 'public'
-                AND table_name = 'field'
-            ) AS exists
-          `.execute(metaDb);
-          if (!fieldTableExists.rows[0]?.exists) {
+          if (!(await isRelationVisible(metaDb, 'field'))) {
             return;
           }
 

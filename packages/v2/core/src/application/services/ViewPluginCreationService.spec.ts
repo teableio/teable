@@ -8,10 +8,12 @@ import { FieldName } from '../../domain/table/fields/FieldName';
 import { Table } from '../../domain/table/Table';
 import { TableName } from '../../domain/table/TableName';
 import type { IExecutionContext } from '../../ports/ExecutionContext';
+import { startOperationAttribution } from '../../ports/ExecutionContext';
 import type { IViewPluginRepository } from '../../ports/ViewPluginRepository';
 import { ViewPluginCreationService } from './ViewPluginCreationService';
 
 const context: IExecutionContext = {
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('actor')._unsafeUnwrap(),
 };
 

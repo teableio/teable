@@ -30,6 +30,7 @@ import {
   type ITableRepository,
   type Table,
   type UpdateFieldResult,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
 import {
@@ -66,7 +67,10 @@ type ObservedSearch = {
 const enabled =
   /^postgres(?:ql)?:/.test(process.env.TEABLE_V2_TEST_DATABASE_URL ?? '') ||
   process.env.TEABLE_V2_RUN_SEARCH_VECTOR_PG_INTEGRATION === '1';
-const context = { actorId: ActorId.create('system')._unsafeUnwrap() };
+const context = {
+  operationAttribution: startOperationAttribution(),
+  actorId: ActorId.create('system')._unsafeUnwrap(),
+};
 
 const expectOk = <T>(result: Result<T, DomainError>): T => {
   expect(result.isErr() ? result.error : undefined).toBeUndefined();

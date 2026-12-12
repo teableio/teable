@@ -6,6 +6,7 @@ import type { FormulaSqlPgBindings } from './FormulaSqlPgBindings';
 import {
   DATE_ADD_UNIT_ALIASES,
   DATE_ADD_UNIT_SQL,
+  DATE_COMPARE_UNIT_SQL,
   DATETIME_DIFF_UNIT_ALIASES,
   DATETIME_DIFF_UNIT_SQL,
   FormulaSqlPgExpressionBuilder,
@@ -30,8 +31,7 @@ import {
 import {
   buildDatetimeFormatSql,
   buildDatetimeParseGuardRegex,
-  hasDatetimeTimezoneToken,
-  normalizeDatetimeFormatExpression,
+  buildDatetimeParseSql,
 } from './utils/datetime-format.util';
 
 const NULL_DOUBLE_PRECISION = 'NULL::double precision';
@@ -445,7 +445,8 @@ export class FormulaSqlPgFunctions extends FormulaSqlPgExpressionBuilder {
         return this.vectorizeArrayScalar(
           value,
           precision,
-          (leftSql, rightSql) => this.budget.sql`ROUND(${leftSql}::numeric, ${rightSql}::integer)`,
+          (leftSql, rightSql) =>
+            this.budget.sql`ROUND(${leftSql}::numeric, COALESCE((${rightSql})::integer, 0))`,
           'round'
         );
       }
@@ -468,7 +469,7 @@ export class FormulaSqlPgFunctions extends FormulaSqlPgExpressionBuilder {
     );
     const valueSql = precision
       ? this.budget
-          .sql`ROUND(${numericValue.valueSql}::numeric, ${numericPrecision?.valueSql}::integer)`
+          .sql`ROUND(${numericValue.valueSql}::numeric, COALESCE((${numericPrecision?.valueSql})::integer, 0))`
       : this.budget.sql`ROUND(${numericValue.valueSql}::numeric)`;
     return makeExpr(
       guardValueSql(valueSql, errorCondition, this.budget),
@@ -477,6 +478,44 @@ export class FormulaSqlPgFunctions extends FormulaSqlPgExpressionBuilder {
       errorCondition,
       errorMessage
     );
+  }
+
+  private buildScaledDecimalRoundExprSql(
+    valSql: string,
+    placesSql: string | undefined,
+    mode: 'ceil' | 'floor' | 'awayFromZero' | 'towardZero'
+  ): string {
+    const valNum = this.budget.sql`(${valSql})::numeric`;
+    if (placesSql === undefined) {
+      if (mode === 'ceil') return this.budget.sql`CEIL(${valSql})`;
+      if (mode === 'floor') return this.budget.sql`FLOOR(${valSql})`;
+      if (mode === 'towardZero') return this.budget.sql`TRUNC(${valNum}, 0)::double precision`;
+      return this.budget
+        .sql`(CASE WHEN ${valNum} IS NULL THEN NULL WHEN ${valNum} >= 0 THEN CEIL(${valNum})::double precision ELSE FLOOR(${valNum})::double precision END)`;
+    }
+
+    const rawPlaces = this.budget.sql`FLOOR(COALESCE((${placesSql})::numeric, 0))`;
+    const pInt = this.budget
+      .sql`GREATEST(-100::numeric, LEAST(100::numeric, ${rawPlaces}))::integer`;
+    if (mode === 'towardZero') {
+      return this.budget
+        .sql`(CASE WHEN ${valNum} IS NULL THEN NULL ELSE TRUNC(${valNum}, ${pInt})::double precision END)`;
+    }
+
+    const absFactor = this.budget.sql`POWER(10::numeric, LEAST(ABS(${pInt}), 100))`;
+    const scaled = this.budget
+      .sql`(CASE WHEN ${pInt} >= 0 THEN ${valNum} * ${absFactor} ELSE ${valNum} / ${absFactor} END)`;
+    const roundedScaled =
+      mode === 'ceil'
+        ? this.budget.sql`CEIL(${scaled})`
+        : mode === 'floor'
+          ? this.budget.sql`FLOOR(${scaled})`
+          : this.budget
+              .sql`(CASE WHEN ${valNum} >= 0 THEN CEIL(${scaled}) ELSE FLOOR(${scaled}) END)`;
+    const unscaled = this.budget
+      .sql`(CASE WHEN ${pInt} >= 0 THEN ${roundedScaled} / ${absFactor} ELSE ${roundedScaled} * ${absFactor} END)`;
+    return this.budget
+      .sql`(CASE WHEN ${valNum} IS NULL THEN NULL ELSE (${unscaled})::double precision END)`;
   }
 
   private roundUp(params: SqlExpr[]): SqlExpr {
@@ -488,16 +527,15 @@ export class FormulaSqlPgFunctions extends FormulaSqlPgExpressionBuilder {
         return this.vectorizeArrayScalar(
           value,
           precision,
-          (leftSql, rightSql) => {
-            const factor = this.budget.sql`POWER(10, ${rightSql}::integer)`;
-            return this.budget.sql`CEIL(${leftSql} * ${factor}) / ${factor}`;
-          },
+          (leftSql, rightSql) =>
+            this.buildScaledDecimalRoundExprSql(leftSql, rightSql, 'awayFromZero'),
           'roundup'
         );
       }
       return this.vectorizeUnaryNumericArray(
         value,
-        (valueSql: string) => this.budget.sql`CEIL(${valueSql})`,
+        (valueSql: string) =>
+          this.buildScaledDecimalRoundExprSql(valueSql, undefined, 'awayFromZero'),
         'roundup'
       );
     }
@@ -512,17 +550,11 @@ export class FormulaSqlPgFunctions extends FormulaSqlPgExpressionBuilder {
       buildErrorLiteral('TYPE', 'cannot_cast_to_number', this.budget),
       this.budget
     );
-    if (!precision) {
-      return makeExpr(
-        guardValueSql(this.budget.sql`CEIL(${numericValue.valueSql})`, errorCondition, this.budget),
-        'number',
-        false,
-        errorCondition,
-        errorMessage
-      );
-    }
-    const factor = this.budget.sql`POWER(10, ${numericPrecision?.valueSql}::integer)`;
-    const valueSql = this.budget.sql`CEIL(${numericValue.valueSql} * ${factor}) / ${factor}`;
+    const valueSql = this.buildScaledDecimalRoundExprSql(
+      numericValue.valueSql,
+      numericPrecision?.valueSql,
+      'awayFromZero'
+    );
     return makeExpr(
       guardValueSql(valueSql, errorCondition, this.budget),
       'number',
@@ -541,16 +573,15 @@ export class FormulaSqlPgFunctions extends FormulaSqlPgExpressionBuilder {
         return this.vectorizeArrayScalar(
           value,
           precision,
-          (leftSql, rightSql) => {
-            const factor = this.budget.sql`POWER(10, ${rightSql}::integer)`;
-            return this.budget.sql`FLOOR(${leftSql} * ${factor}) / ${factor}`;
-          },
+          (leftSql, rightSql) =>
+            this.buildScaledDecimalRoundExprSql(leftSql, rightSql, 'towardZero'),
           'rounddown'
         );
       }
       return this.vectorizeUnaryNumericArray(
         value,
-        (valueSql: string) => this.budget.sql`FLOOR(${valueSql})`,
+        (valueSql: string) =>
+          this.buildScaledDecimalRoundExprSql(valueSql, undefined, 'towardZero'),
         'rounddown'
       );
     }
@@ -565,21 +596,11 @@ export class FormulaSqlPgFunctions extends FormulaSqlPgExpressionBuilder {
       buildErrorLiteral('TYPE', 'cannot_cast_to_number', this.budget),
       this.budget
     );
-    if (!precision) {
-      return makeExpr(
-        guardValueSql(
-          this.budget.sql`FLOOR(${numericValue.valueSql})`,
-          errorCondition,
-          this.budget
-        ),
-        'number',
-        false,
-        errorCondition,
-        errorMessage
-      );
-    }
-    const factor = this.budget.sql`POWER(10, ${numericPrecision?.valueSql}::integer)`;
-    const valueSql = this.budget.sql`FLOOR(${numericValue.valueSql} * ${factor}) / ${factor}`;
+    const valueSql = this.buildScaledDecimalRoundExprSql(
+      numericValue.valueSql,
+      numericPrecision?.valueSql,
+      'towardZero'
+    );
     return makeExpr(
       guardValueSql(valueSql, errorCondition, this.budget),
       'number',
@@ -591,43 +612,105 @@ export class FormulaSqlPgFunctions extends FormulaSqlPgExpressionBuilder {
 
   private ceiling(params: SqlExpr[]): SqlExpr {
     const value = params[0];
+    const places = params[1];
     if (!value) return makeExpr('NULL', 'number', false);
+    if (!places) {
+      if (value.isArray) {
+        return this.vectorizeUnaryNumericArray(
+          value,
+          (valueSql: string) => this.budget.sql`CEIL(${valueSql})`,
+          'ceiling'
+        );
+      }
+      const numeric = this.coerceToNumber(value, 'ceiling');
+      const errorCondition = numeric.errorConditionSql;
+      return makeExpr(
+        guardValueSql(this.budget.sql`CEIL(${numeric.valueSql})`, errorCondition, this.budget),
+        'number',
+        false,
+        errorCondition,
+        numeric.errorMessageSql
+      );
+    }
     if (value.isArray) {
-      return this.vectorizeUnaryNumericArray(
+      return this.vectorizeArrayScalar(
         value,
-        (valueSql: string) => this.budget.sql`CEIL(${valueSql})`,
+        places,
+        (leftSql, rightSql) => this.buildScaledDecimalRoundExprSql(leftSql, rightSql, 'ceil'),
         'ceiling'
       );
     }
     const numeric = this.coerceToNumber(value, 'ceiling');
-    const errorCondition = numeric.errorConditionSql;
+    const numericPlaces = this.coerceToNumber(places, 'ceiling');
+    const errorCondition = combineErrorConditions([numeric, numericPlaces], this.budget);
+    const errorMessage = buildErrorMessageSql(
+      [numeric, numericPlaces],
+      buildErrorLiteral('TYPE', 'cannot_cast_to_number', this.budget),
+      this.budget
+    );
+    const valueSql = this.buildScaledDecimalRoundExprSql(
+      numeric.valueSql,
+      numericPlaces.valueSql,
+      'ceil'
+    );
     return makeExpr(
-      guardValueSql(this.budget.sql`CEIL(${numeric.valueSql})`, errorCondition, this.budget),
+      guardValueSql(valueSql, errorCondition, this.budget),
       'number',
       false,
       errorCondition,
-      numeric.errorMessageSql
+      errorMessage
     );
   }
 
   private floor(params: SqlExpr[]): SqlExpr {
     const value = params[0];
+    const places = params[1];
     if (!value) return makeExpr('NULL', 'number', false);
+    if (!places) {
+      if (value.isArray) {
+        return this.vectorizeUnaryNumericArray(
+          value,
+          (valueSql: string) => this.budget.sql`FLOOR(${valueSql})`,
+          'floor'
+        );
+      }
+      const numeric = this.coerceToNumber(value, 'floor');
+      const errorCondition = numeric.errorConditionSql;
+      return makeExpr(
+        guardValueSql(this.budget.sql`FLOOR(${numeric.valueSql})`, errorCondition, this.budget),
+        'number',
+        false,
+        errorCondition,
+        numeric.errorMessageSql
+      );
+    }
     if (value.isArray) {
-      return this.vectorizeUnaryNumericArray(
+      return this.vectorizeArrayScalar(
         value,
-        (valueSql: string) => this.budget.sql`FLOOR(${valueSql})`,
+        places,
+        (leftSql, rightSql) => this.buildScaledDecimalRoundExprSql(leftSql, rightSql, 'floor'),
         'floor'
       );
     }
     const numeric = this.coerceToNumber(value, 'floor');
-    const errorCondition = numeric.errorConditionSql;
+    const numericPlaces = this.coerceToNumber(places, 'floor');
+    const errorCondition = combineErrorConditions([numeric, numericPlaces], this.budget);
+    const errorMessage = buildErrorMessageSql(
+      [numeric, numericPlaces],
+      buildErrorLiteral('TYPE', 'cannot_cast_to_number', this.budget),
+      this.budget
+    );
+    const valueSql = this.buildScaledDecimalRoundExprSql(
+      numeric.valueSql,
+      numericPlaces.valueSql,
+      'floor'
+    );
     return makeExpr(
-      guardValueSql(this.budget.sql`FLOOR(${numeric.valueSql})`, errorCondition, this.budget),
+      guardValueSql(valueSql, errorCondition, this.budget),
       'number',
       false,
       errorCondition,
-      numeric.errorMessageSql
+      errorMessage
     );
   }
 
@@ -636,11 +719,11 @@ export class FormulaSqlPgFunctions extends FormulaSqlPgExpressionBuilder {
     if (!value) return makeExpr('NULL', 'number', false);
     const numeric = this.coerceToNumber(value, 'even');
     const valueSql = this.withValueAlias(numeric.valueSql, (ref) => {
-      const rounded = this.budget.sql`FLOOR(${ref})`;
-      const roundedNumeric = this.budget.sql`(${rounded})::numeric`;
+      const valNum = this.budget.sql`(${ref})::numeric`;
       return this.budget.sql`(CASE
-        WHEN MOD(${roundedNumeric}, 2::numeric) = 0 THEN ${rounded}
-        ELSE (${rounded} + 1)
+        WHEN ${valNum} IS NULL THEN NULL
+        WHEN ${valNum} = 0 THEN 0::double precision
+        ELSE (SIGN(${valNum}) * 2 * CEIL(ABS(${valNum}) / 2))::double precision
       END)`;
     });
     return makeExpr(
@@ -774,12 +857,10 @@ export class FormulaSqlPgFunctions extends FormulaSqlPgExpressionBuilder {
     if (!value) return makeExpr('NULL', 'number', false);
     const numericValue = this.coerceToNumber(value, 'log');
     if (!base) {
+      const valueSql = this.budget
+        .sql`(CASE WHEN (${numericValue.valueSql}) IS NULL OR (${numericValue.valueSql}) <= 0 THEN NULL ELSE LOG(10::numeric, (${numericValue.valueSql})::numeric)::double precision END)`;
       return makeExpr(
-        guardValueSql(
-          this.budget.sql`LN(${numericValue.valueSql})`,
-          numericValue.errorConditionSql,
-          this.budget
-        ),
+        guardValueSql(valueSql, numericValue.errorConditionSql, this.budget),
         'number',
         false,
         numericValue.errorConditionSql,
@@ -918,10 +999,16 @@ export class FormulaSqlPgFunctions extends FormulaSqlPgExpressionBuilder {
     );
     const searchSql = this.asTextSql(search.valueSql);
     const withinSql = this.asTextSql(within.valueSql);
-    const valueSql = start
-      ? this.budget
-          .sql`POSITION(${searchSql} IN SUBSTRING(${withinSql} FROM ${start.valueSql}::integer)) + ${start.valueSql}::integer - 1`
-      : this.budget.sql`POSITION(${searchSql} IN ${withinSql})`;
+    let valueSql: string;
+    if (start) {
+      const clampedStart = this.budget.sql`GREATEST(${start.valueSql}::integer, 1)`;
+      const pos = this.budget
+        .sql`POSITION(${searchSql} IN SUBSTRING(${withinSql} FROM ${clampedStart}))`;
+      valueSql = this.budget
+        .sql`(CASE WHEN ${pos} = 0 THEN 0 ELSE ${pos} + ${clampedStart} - 1 END)`;
+    } else {
+      valueSql = this.budget.sql`POSITION(${searchSql} IN ${withinSql})`;
+    }
     return makeExpr(
       guardValueSql(valueSql, errorCondition, this.budget),
       'number',
@@ -950,10 +1037,16 @@ export class FormulaSqlPgFunctions extends FormulaSqlPgExpressionBuilder {
     );
     const searchSql = this.asTextSql(search.valueSql);
     const withinSql = this.asTextSql(within.valueSql);
-    const valueSql = start
-      ? this.budget
-          .sql`POSITION(UPPER(${searchSql}) IN UPPER(SUBSTRING(${withinSql} FROM ${start.valueSql}::integer))) + ${start.valueSql}::integer - 1`
-      : this.budget.sql`POSITION(UPPER(${searchSql}) IN UPPER(${withinSql}))`;
+    let valueSql: string;
+    if (start) {
+      const clampedStart = this.budget.sql`GREATEST(${start.valueSql}::integer, 1)`;
+      const pos = this.budget
+        .sql`POSITION(UPPER(${searchSql}) IN UPPER(SUBSTRING(${withinSql} FROM ${clampedStart})))`;
+      valueSql = this.budget
+        .sql`(CASE WHEN ${pos} > 0 THEN ${pos} + ${clampedStart} - 1 ELSE NULL END)`;
+    } else {
+      valueSql = this.budget.sql`NULLIF(POSITION(UPPER(${searchSql}) IN UPPER(${withinSql})), 0)`;
+    }
     return makeExpr(
       guardValueSql(valueSql, errorCondition, this.budget),
       'number',
@@ -1076,7 +1169,8 @@ export class FormulaSqlPgFunctions extends FormulaSqlPgExpressionBuilder {
     const maxBytes = this.translator.maxIntermediateTextBytes;
     const valueSql =
       maxBytes === undefined
-        ? this.budget.sql`REGEXP_REPLACE(${text.valueSql}, ${regex.valueSql}, ${repl.valueSql}, 'g')`
+        ? this.budget
+            .sql`REGEXP_REPLACE(${text.valueSql}, ${regex.valueSql}, ${repl.valueSql}, 'g')`
         : this.budgetedRegexpReplace(text.valueSql, regex.valueSql, repl.valueSql, maxBytes);
     return makeExpr(
       guardValueSql(valueSql, errorCondition, this.budget),
@@ -1097,9 +1191,12 @@ export class FormulaSqlPgFunctions extends FormulaSqlPgExpressionBuilder {
     // Erasing matches measures unmatched bytes. Replacing with one ASCII byte
     // counts matches, including empty ones. A single backreference reproduces
     // only bytes from its match, so none of these probes builds the final result.
-    const keptBytes = this.budget.sql`OCTET_LENGTH(REGEXP_REPLACE(_rx.value, _rx.pattern, '', 'g'))::bigint`;
-    const matchCount = this.budget.sql`OCTET_LENGTH(REGEXP_REPLACE(_rx.value, _rx.pattern, 'x', 'g'))::bigint - _base.kept`;
-    const exactBytes = this.budget.sql`(SELECT _base.kept + (_rx_size.repl_bytes - _tokens.removed) * (${matchCount})
+    const keptBytes = this.budget
+      .sql`OCTET_LENGTH(REGEXP_REPLACE(_rx.value, _rx.pattern, '', 'g'))::bigint`;
+    const matchCount = this.budget
+      .sql`OCTET_LENGTH(REGEXP_REPLACE(_rx.value, _rx.pattern, 'x', 'g'))::bigint - _base.kept`;
+    const exactBytes = this.budget
+      .sql`(SELECT _base.kept + (_rx_size.repl_bytes - _tokens.removed) * (${matchCount})
       + _tokens.expanded
       FROM (SELECT ${keptBytes} AS kept OFFSET 0) AS _base
       CROSS JOIN LATERAL (
@@ -1335,8 +1432,16 @@ export class FormulaSqlPgFunctions extends FormulaSqlPgExpressionBuilder {
 
   private t(params: SqlExpr[]): SqlExpr {
     const value = params[0];
-    if (!value) return makeExpr('NULL', 'string', false);
-    // Keep legacy runtime behavior: T coerces supported scalar/array values to text.
+    if (!value) return makeExpr('NULL::text', 'string', false);
+    if (value.valueType !== 'string') {
+      return makeExpr(
+        'NULL::text',
+        'string',
+        false,
+        value.errorConditionSql,
+        value.errorMessageSql
+      );
+    }
     const text = this.coerceToString(value, false);
     return makeExpr(
       guardValueSql(text.valueSql, text.errorConditionSql, this.budget),
@@ -1515,7 +1620,8 @@ export class FormulaSqlPgFunctions extends FormulaSqlPgExpressionBuilder {
         if (match.valueType === 'string') {
           selectorNumber ??= this.coerceToNumber(selector, 'switch');
           // Match v1's text key, including its normalization of signed zero.
-          return this.budget.sql`(${selectorNumber.valueSql} + 0::double precision)::text = ${this.coerceToString(match).valueSql}`;
+          return this.budget
+            .sql`(${selectorNumber.valueSql} + 0::double precision)::text = ${this.coerceToString(match).valueSql}`;
         }
       }
       selectorText ??= this.coerceToString(selector);
@@ -2269,10 +2375,117 @@ export class FormulaSqlPgFunctions extends FormulaSqlPgExpressionBuilder {
     );
   }
 
+  private handleDateTruncComparison(operator: '>' | '<', params: SqlExpr[]): SqlExpr {
+    const left = params[0];
+    const right = params[1];
+    const unit = params[2];
+    if (!left || !right || !unit) return makeExpr('FALSE', 'boolean', false);
+    const invalidTypeKey = operator === '>' ? 'invalid_is_after' : 'invalid_is_before';
+    const invalidUnitKey = operator === '>' ? 'invalid_is_after_unit' : 'invalid_is_before_unit';
+    const leftDt = this.coerceToDatetime(left);
+    const rightDt = this.coerceToDatetime(right);
+    const leftError = this.shortCircuitOnError(
+      leftDt,
+      NULL_BOOLEAN,
+      'boolean',
+      buildErrorLiteral('TYPE', invalidTypeKey, this.budget)
+    );
+    if (leftError) return leftError;
+    const rightError = this.shortCircuitOnError(
+      rightDt,
+      NULL_BOOLEAN,
+      'boolean',
+      buildErrorLiteral('TYPE', invalidTypeKey, this.budget)
+    );
+    if (rightError) return rightError;
+
+    const unitLiteral = this.getStringLiteralValue(unit);
+    const normalizedUnit = this.normalizeDateCompareUnitLiteral(unitLiteral);
+    if (unitLiteral !== undefined) {
+      if (!normalizedUnit) {
+        return makeExpr(
+          NULL_BOOLEAN,
+          'boolean',
+          false,
+          'TRUE',
+          buildErrorLiteral('ARG', invalidUnitKey, this.budget)
+        );
+      }
+      const errorCondition = combineErrorConditions([leftDt, rightDt], this.budget);
+      const errorMessage = buildErrorMessageSql(
+        [leftDt, rightDt],
+        buildErrorLiteral('TYPE', invalidTypeKey, this.budget),
+        this.budget
+      );
+      const valueSql = this.buildDateCompareSql(
+        operator,
+        normalizedUnit,
+        leftDt.valueSql,
+        rightDt.valueSql
+      );
+      return makeExpr(
+        guardValueSql(valueSql, errorCondition, this.budget),
+        'boolean',
+        false,
+        errorCondition,
+        errorMessage
+      );
+    }
+
+    if (!this.isUnitStringCompatibleField(unit)) {
+      return makeExpr(
+        NULL_BOOLEAN,
+        'boolean',
+        false,
+        'TRUE',
+        buildErrorLiteral('ARG', invalidUnitKey, this.budget)
+      );
+    }
+
+    const unitText = this.coerceToString(unit);
+    const trimmedUnitSql = this.budget.sql`BTRIM(${unitText.valueSql})`;
+    const lowerUnitSql = this.budget.sql`LOWER(${trimmedUnitSql})`;
+    const invalidUnit = this.budget
+      .sql`(${trimmedUnitSql} IS NULL OR (${trimmedUnitSql} <> 'M' AND ${lowerUnitSql} NOT IN (${DATE_COMPARE_UNIT_SQL})))`;
+    const unitErrorExpr = makeExpr(
+      'NULL',
+      'string',
+      false,
+      invalidUnit,
+      buildErrorLiteral('ARG', invalidUnitKey, this.budget)
+    );
+    const errorCondition = combineErrorConditions(
+      [leftDt, rightDt, unitText, unitErrorExpr],
+      this.budget
+    );
+    const errorMessage = buildErrorMessageSql(
+      [leftDt, rightDt, unitText, unitErrorExpr],
+      buildErrorLiteral('ARG', invalidUnitKey, this.budget),
+      this.budget
+    );
+    const valueSql = this.buildDateCompareCaseSql(
+      operator,
+      trimmedUnitSql,
+      lowerUnitSql,
+      leftDt.valueSql,
+      rightDt.valueSql
+    );
+    return makeExpr(
+      guardValueSql(valueSql, errorCondition, this.budget),
+      'boolean',
+      false,
+      errorCondition,
+      errorMessage
+    );
+  }
+
   private isAfter(params: SqlExpr[]): SqlExpr {
     const left = params[0];
     const right = params[1];
     if (!left || !right) return makeExpr('FALSE', 'boolean', false);
+    if (params[2]) {
+      return this.handleDateTruncComparison('>', params);
+    }
     return this.handleComparison('>', left, right);
   }
 
@@ -2280,6 +2493,9 @@ export class FormulaSqlPgFunctions extends FormulaSqlPgExpressionBuilder {
     const left = params[0];
     const right = params[1];
     if (!left || !right) return makeExpr('FALSE', 'boolean', false);
+    if (params[2]) {
+      return this.handleDateTruncComparison('<', params);
+    }
     return this.handleComparison('<', left, right);
   }
 
@@ -2568,13 +2784,12 @@ export class FormulaSqlPgFunctions extends FormulaSqlPgExpressionBuilder {
     formatExprSql: string,
     nullGuardSql: string = textSql
   ): string {
-    const normalizedFormatSql = normalizeDatetimeFormatExpression(formatExprSql, this.budget);
-    const toTimestampExpr = this.budget.sql`TO_TIMESTAMP(${textSql}::text, ${normalizedFormatSql})`;
-    const hasTimezoneToken = hasDatetimeTimezoneToken(formatExprSql, this.budget);
-    const parsedExpr =
-      hasTimezoneToken === false
-        ? this.budget.sql`(${toTimestampExpr})::timestamp AT TIME ZONE ${this.formulaTimeZoneSql()}`
-        : toTimestampExpr;
+    const parsedExpr = buildDatetimeParseSql(
+      textSql,
+      formatExprSql,
+      this.formulaTimeZoneSql(),
+      this.budget
+    );
     const guardPattern = buildDatetimeParseGuardRegex(formatExprSql, this.budget);
     if (!guardPattern) {
       return this.budget.sql`(CASE
@@ -2692,10 +2907,13 @@ export class FormulaSqlPgFunctions extends FormulaSqlPgExpressionBuilder {
         this.budget.sql`WHEN ${formatText.valueSql} IS NOT NULL THEN ${customFormatValueSql}`
       );
     }
+    const timestamptzInputSql = /^'(?:''|[^'])*'$/.test(textValue.valueSql.trim())
+      ? textSql
+      : textValue.valueSql;
     caseBranches.push(
       this.budget
         .sql`WHEN ${validTimestamp} AND ${shouldInterpretAsLocal} THEN ${this.interpretTimestampInFormulaTimeZone(textSql)}`,
-      this.budget.sql`WHEN ${validTimestamptz} THEN (${textValue.valueSql})::timestamptz`,
+      this.budget.sql`WHEN ${validTimestamptz} THEN (${timestamptzInputSql})::timestamptz`,
       this.budget
         .sql`WHEN ${validTimestamp} THEN ${this.interpretTimestampInFormulaTimeZone(textSql)}`,
       'ELSE NULL'
@@ -2801,14 +3019,20 @@ export class FormulaSqlPgFunctions extends FormulaSqlPgExpressionBuilder {
     );
     const terms = params.map((param) => {
       if (param.isArray) {
-        const normalized = this.normalizeArrayExpr(param);
-        return this.budget.sql`(
-          SELECT COUNT(*)
-          FROM jsonb_array_elements(${normalized}) AS elem
-          WHERE elem IS NOT NULL AND elem <> 'null'::jsonb
-        )`;
+        if (param.valueType === 'number' || param.valueType === 'unknown') {
+          const normalized = this.normalizeArrayExpr(param);
+          return this.budget.sql`(
+            SELECT COUNT(*)
+            FROM jsonb_array_elements(${normalized}) AS elem
+            WHERE elem IS NOT NULL AND jsonb_typeof(elem) = 'number'
+          )`;
+        }
+        return '0';
       }
-      return this.budget.sql`CASE WHEN ${param.valueSql} IS NOT NULL THEN 1 ELSE 0 END`;
+      if (param.valueType === 'number') {
+        return this.budget.sql`CASE WHEN ${param.valueSql} IS NOT NULL THEN 1 ELSE 0 END`;
+      }
+      return '0';
     });
     const valueSql = guardValueSql(
       this.budget.sql`(${this.budget.join(terms, ' + ')})`,
@@ -2827,12 +3051,15 @@ export class FormulaSqlPgFunctions extends FormulaSqlPgExpressionBuilder {
       this.budget
     );
     const terms = params.map((param) => {
+      if (param.valueType === 'boolean') {
+        return '0';
+      }
       if (param.isArray) {
         const normalized = this.normalizeArrayExpr(param);
         return this.budget.sql`(
           SELECT COUNT(*)
           FROM jsonb_array_elements(${normalized}) AS elem
-          WHERE elem IS NOT NULL AND elem <> 'null'::jsonb AND (${extractJsonScalarText('elem', this.budget)}) <> ''
+          WHERE elem IS NOT NULL AND elem <> 'null'::jsonb AND jsonb_typeof(elem) <> 'boolean' AND (${extractJsonScalarText('elem', this.budget)}) <> ''
         )`;
       }
       return this.budget
@@ -2848,26 +3075,48 @@ export class FormulaSqlPgFunctions extends FormulaSqlPgExpressionBuilder {
 
   private countAll(params: SqlExpr[]): SqlExpr {
     if (params.length === 0) return makeExpr('0', 'number', false);
-    const value = params[0];
-    const errorCondition = value ? combineErrorConditions([value], this.budget) : undefined;
-    const errorMessage = value
-      ? buildErrorMessageSql(
-          [value],
-          buildErrorLiteral('TYPE', 'count_invalid', this.budget),
+    if (params.length === 1) {
+      const value = params[0];
+      const errorCondition = value ? combineErrorConditions([value], this.budget) : undefined;
+      const errorMessage = value
+        ? buildErrorMessageSql(
+            [value],
+            buildErrorLiteral('TYPE', 'count_invalid', this.budget),
+            this.budget
+          )
+        : undefined;
+      if (value?.isArray) {
+        const normalized = this.normalizeArrayExpr(value);
+        const valueSql = guardValueSql(
+          this.budget.sql`COALESCE(jsonb_array_length(${normalized}), 0)`,
+          errorCondition,
           this.budget
-        )
-      : undefined;
-    if (value?.isArray) {
-      const normalized = this.normalizeArrayExpr(value);
+        );
+        return makeExpr(valueSql, 'number', false, errorCondition, errorMessage);
+      }
       const valueSql = guardValueSql(
-        this.budget.sql`COALESCE(jsonb_array_length(${normalized}), 0)`,
+        this.budget.sql`CASE WHEN ${value?.valueSql ?? 'NULL'} IS NULL THEN 0 ELSE 1 END`,
         errorCondition,
         this.budget
       );
       return makeExpr(valueSql, 'number', false, errorCondition, errorMessage);
     }
+
+    const errorCondition = combineErrorConditions(params, this.budget);
+    const errorMessage = buildErrorMessageSql(
+      params,
+      buildErrorLiteral('TYPE', 'count_invalid', this.budget),
+      this.budget
+    );
+    const terms = params.map((param) => {
+      if (param.isArray) {
+        const normalized = this.normalizeArrayExpr(param);
+        return this.budget.sql`COALESCE(jsonb_array_length(${normalized}), 0)`;
+      }
+      return this.budget.sql`CASE WHEN ${param.valueSql} IS NULL THEN 0 ELSE 1 END`;
+    });
     const valueSql = guardValueSql(
-      this.budget.sql`CASE WHEN ${value?.valueSql ?? 'NULL'} IS NULL THEN 0 ELSE 1 END`,
+      this.budget.sql`(${this.budget.join(terms, ' + ')})`,
       errorCondition,
       this.budget
     );

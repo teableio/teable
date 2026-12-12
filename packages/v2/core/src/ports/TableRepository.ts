@@ -84,6 +84,17 @@ export type TableDeleteOptions = {
   mode?: TableDeleteMode;
 };
 
+/**
+ * A `table.delete` intent still recorded on a table left in `deleting`, used to decide
+ * whether a retry may safely start a new deletion. Pre-upgrade intents carry no
+ * `deletionId`; newer ones do, and their data-side receipt decides the outcome.
+ */
+export type InterruptedTableDeletion = {
+  operationId: string | null;
+  idempotencyKey: string | null;
+  deletionId: string | null;
+};
+
 export interface ITableRepository {
   findFieldlessTrashTarget?(
     context: IExecutionContext,
@@ -163,4 +174,13 @@ export interface ITableRepository {
     state: TableProvisionState,
     operation?: TableProvisionOperationOptions
   ): Promise<Result<void, DomainError>>;
+  /**
+   * Reads the recorded `table.delete` intent for a table whose provision state is
+   * `deleting`; `null` when the table is not mid-deletion. Optional so non-persistent
+   * adapters keep their current behaviour.
+   */
+  getInterruptedTableDeletion?(
+    context: IExecutionContext,
+    table: Table
+  ): Promise<Result<InterruptedTableDeletion | null, DomainError>>;
 }

@@ -28,6 +28,7 @@ import {
   type IDomainEvent,
   type IExecutionContext,
   type UpdateRecordsResult,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { it } from 'vitest';
 
@@ -185,7 +186,10 @@ async function createFixture(options: ProfileOptions, resources: Resources): Pro
   );
   const bus = test.container.resolve<ICommandBus>(v2CoreTokens.commandBus);
   const actorId = ActorId.create('system')._unsafeUnwrap();
-  const setupContext: IExecutionContext = { actorId };
+  const setupContext: IExecutionContext = {
+    operationAttribution: startOperationAttribution(),
+    actorId,
+  };
   const command = CreateTableCommand.create({
     baseId: test.baseId.toString(),
     name: 'Explicit record update profile',
@@ -406,6 +410,7 @@ async function runRound(
   const round = iteration - options.warmups;
   const recordsUndo = options.undoEnabled && options.stackMode === 'normal';
   const context: IExecutionContext = {
+    operationAttribution: startOperationAttribution(),
     actorId: fixture.actorId,
     tracer,
     requestId: `record-update-profile-${version}`,

@@ -1,4 +1,4 @@
-import { ActorId, UserId } from '@teable/v2-core';
+import { ActorId, UserId, startOperationAttribution } from '@teable/v2-core';
 import { sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
@@ -154,7 +154,8 @@ describe('UserRenamePropagationService BYODB split database behavior', () => {
       })
       .execute();
 
-    const result = await service.propagateUserRename({ actorId }, { userId, name: 'New Name' });
+    const context = { actorId, operationAttribution: startOperationAttribution() };
+    const result = await service.propagateUserRename(context, { userId, name: 'New Name' });
 
     expect(result.isOk()).toBe(true);
     const row = await data.db
@@ -166,20 +167,17 @@ describe('UserRenamePropagationService BYODB split database behavior', () => {
       .executeTakeFirstOrThrow();
     expect(row.userTitle).toBe('New Name');
     expect(row.createdByTitle).toBe('New Name');
-    expect(refreshService.refreshAfterExternalValueChanges).toHaveBeenCalledWith(
-      { actorId },
-      {
-        changes: [
-          {
-            tableId: expect.objectContaining({ toString: expect.any(Function) }),
-            fieldIds: expect.arrayContaining([
-              expect.objectContaining({ toString: expect.any(Function) }),
-              expect.objectContaining({ toString: expect.any(Function) }),
-            ]),
-          },
-        ],
-      }
-    );
+    expect(refreshService.refreshAfterExternalValueChanges).toHaveBeenCalledWith(context, {
+      changes: [
+        {
+          tableId: expect.objectContaining({ toString: expect.any(Function) }),
+          fieldIds: expect.arrayContaining([
+            expect.objectContaining({ toString: expect.any(Function) }),
+            expect.objectContaining({ toString: expect.any(Function) }),
+          ]),
+        },
+      ],
+    });
 
     const [, refreshInput] = refreshService.refreshAfterExternalValueChanges.mock.calls[0];
     expect(refreshInput.changes[0].fieldIds.map((fieldId) => fieldId.toString())).toEqual(
@@ -267,7 +265,7 @@ describe('UserRenamePropagationService BYODB split database behavior', () => {
     );
 
     const sharedPlaneResult = await service.propagateUserRename(
-      { actorId },
+      { operationAttribution: startOperationAttribution(), actorId },
       { userId, name: 'Shared Plane Name', sharedDataPlane: true }
     );
 
@@ -282,7 +280,7 @@ describe('UserRenamePropagationService BYODB split database behavior', () => {
     // Without the scope the caller claims a plane that owns the base, so the same
     // base is patched — the skip is keyed to the shared-plane flag, not to the binding.
     const ownedPlaneResult = await service.propagateUserRename(
-      { actorId },
+      { operationAttribution: startOperationAttribution(), actorId },
       { userId, name: 'Owned Plane Name' }
     );
 

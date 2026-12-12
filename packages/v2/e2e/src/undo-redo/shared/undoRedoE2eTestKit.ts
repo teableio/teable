@@ -7,6 +7,7 @@ import {
   v2CoreTokens,
   type ICommandBus,
   type ITableRepository,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { sql } from 'kysely';
 
@@ -15,6 +16,7 @@ import { TEST_USER, type SharedTestContext } from '../../shared/globalTestContex
 export const E2E_UNDO_WINDOW_ID = 'e2e-window';
 
 export const buildUndoRedoContext = (windowId = E2E_UNDO_WINDOW_ID) => ({
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create(TEST_USER.id)._unsafeUnwrap(),
   windowId,
 });

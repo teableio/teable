@@ -22,6 +22,9 @@ export interface IUnitOfWorkOptions {
 }
 
 export interface IUnitOfWork {
+  /** True only when nesting data and metadata work reuses one physical transaction. */
+  usesSinglePhysicalDatabase?(): boolean;
+
   withTransaction<T>(
     context: IExecutionContext,
     work: UnitOfWorkOperation<T>,

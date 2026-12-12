@@ -4128,6 +4128,113 @@ describe('ComputedUpdateWorker dirty-record budget', () => {
     expect(continuation.ledgerScopeId).toBe(task.id);
   });
 
+  it.each([
+    {
+      label: 'a terminal lookup',
+      terminal: true,
+      changeType: 'update',
+      sources: [FIELD_ID_B],
+      append: false,
+    },
+    {
+      label: 'a legacy lookup',
+      terminal: false,
+      changeType: 'update',
+      sources: [FIELD_ID_B],
+      append: true,
+    },
+    {
+      label: 'a delete',
+      terminal: true,
+      changeType: 'delete',
+      sources: [FIELD_ID_B],
+      append: true,
+    },
+    {
+      label: 'incomplete source metadata',
+      terminal: true,
+      changeType: 'update',
+      sources: undefined,
+      append: true,
+    },
+    {
+      label: 'a recursive input',
+      terminal: true,
+      changeType: 'update',
+      sources: [FIELD_ID_B, FIELD_ID],
+      append: true,
+    },
+  ] as const)(
+    'retains the original frontier for $label while propagation is partial',
+    async ({ terminal, changeType, sources, append }) => {
+      const task = createMockTask({
+        changeType,
+        edges: [
+          {
+            fromFieldId: FIELD_ID_B,
+            toFieldId: FIELD_ID,
+            fromTableId: TABLE_ID,
+            toTableId: TABLE_ID,
+            propagationSourceFieldIds: sources ? [...sources] : undefined,
+            propagationTargetFieldIds: [FIELD_ID],
+            propagationMode: 'allTargetRecords',
+            allTargetRecordsReasons: ['conditional_filter_field_recomputed'],
+            ...(terminal ? { terminalSelfLookup: true as const } : {}),
+            order: 0,
+          },
+        ],
+      });
+      const execute = vi.fn().mockResolvedValue(
+        ok({
+          changesByStep: [],
+          dirtyBudget: {
+            status: 'partial',
+            propagatedDirtyRecords: 10,
+            truncated: 'propagation',
+            frontierConsumed: 1,
+            frontierMaxSeq: '1',
+          },
+        })
+      );
+      const settleStageLedgerPartialBatch = vi.fn().mockResolvedValue(
+        ok({
+          processedByTable: [],
+          newFrontierRows: 0,
+          retiredFrontierRows: 0,
+        })
+      );
+      const enqueueOrMerge = vi.fn().mockResolvedValue(ok({ taskId: 'next', merged: false }));
+      const outbox = createOutboxStub({
+        claimBatch: vi.fn().mockResolvedValue(ok([task])),
+        enqueueOrMerge,
+        markDone: vi.fn().mockResolvedValue(ok(true)),
+      });
+      const updater = createUpdaterStub({ execute, settleStageLedgerPartialBatch });
+      const worker = new ComputedUpdateWorker(
+        outbox,
+        { ...defaultComputedUpdateOutboxConfig, stageMaxDirtyRecords: 10 },
+        updater,
+        {} as ComputedUpdatePlanner,
+        createUnitOfWork(),
+        createLogger(),
+        createHasher(),
+        createTableRepository(),
+        createBackfillService(),
+        createEventBus()
+      );
+      expect((await worker.runOnce({ workerId: 'worker-1', limit: 10 }))._unsafeUnwrap()).toBe(1);
+      expect(updater.pushStageLedgerFrontierSeeds).toHaveBeenCalledOnce();
+      expect(settleStageLedgerPartialBatch.mock.calls[0][1]).toMatchObject({
+        scopeId: task.id,
+        appendFrontier: append,
+        retireFrontierUpToSeq: null,
+      });
+      const next = enqueueOrMerge.mock.calls[0][0];
+      expect(next.ledgerScopeId).toBe(task.id);
+      expect(next.edges[0].terminalSelfLookup).toBe(task.edges[0].terminalSelfLookup);
+    }
+  );
+
   it('appends the self-referential frontier during SQL-side settlement', async () => {
     const task = createMockTask({
       steps: [{ level: 0, tableId: TABLE_ID_B, fieldIds: [FIELD_ID_B] }],

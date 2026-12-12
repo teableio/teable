@@ -26,6 +26,7 @@ import {
   type RecordWritePluginContextMap,
   type TableRecord,
   UserValueResolverService,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { describe, expect, it, vi } from 'vitest';
 import { RecordBatchCreationService } from '../../../../../packages/v2/core/src/application/services/RecordBatchCreationService';
@@ -43,7 +44,10 @@ const TARGET_BASE_ID = `bse${'t'.repeat(16)}`;
 
 const context = (actorId = USER_ID): RecordWritePluginContextMap['createMany'] => ({
   kind: RecordWriteOperationKind.createMany,
-  executionContext: { actorId: ActorId.create(actorId)._unsafeUnwrap() },
+  executionContext: {
+    operationAttribution: startOperationAttribution(),
+    actorId: ActorId.create(actorId)._unsafeUnwrap(),
+  },
   table: {
     id: () => TableId.create(TARGET_ID)._unsafeUnwrap(),
     baseId: () => BaseId.create(TARGET_BASE_ID)._unsafeUnwrap(),

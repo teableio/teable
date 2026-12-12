@@ -598,6 +598,7 @@ const buildMigrationSharedTableDefinitions = (input: {
   /** When false, only base/table pause scopes are copied (base move). Default true. */
   includeSpacePauseScopes?: boolean;
   sourceHasDeadLetterSeed?: boolean;
+  sourceHasRecordTrashMember?: boolean;
 }) => {
   const sharedTableIds = input.sharedTableIds?.length ? input.sharedTableIds : input.tableIds;
   const tablePredicate = textArrayPredicate('table_id', sharedTableIds);
@@ -634,6 +635,11 @@ const buildMigrationSharedTableDefinitions = (input: {
     {
       table: 'table_trash',
       columns: ['id', 'table_id', 'resource_type', 'snapshot', 'created_time', 'created_by'],
+      whereSql: tablePredicate,
+    },
+    {
+      table: 'record_trash_member',
+      columns: ['operation_id', 'record_id', 'table_id', 'created_time'],
       whereSql: tablePredicate,
     },
     {
@@ -841,9 +847,12 @@ const buildMigrationSharedTableDefinitions = (input: {
     }
   );
 
-  return input.sourceHasDeadLetterSeed === false
-    ? definitions.filter((item) => item.table !== 'computed_update_dead_letter_seed')
-    : definitions;
+  return definitions.filter(
+    (item) =>
+      (item.table !== 'computed_update_dead_letter_seed' ||
+        input.sourceHasDeadLetterSeed !== false) &&
+      (item.table !== 'record_trash_member' || input.sourceHasRecordTrashMember !== false)
+  );
 };
 
 export const buildMigrationSharedTableSqlCopyPlans = (input: {
@@ -855,6 +864,7 @@ export const buildMigrationSharedTableSqlCopyPlans = (input: {
   tableIds: string[];
   sharedTableIds?: string[];
   sourceHasDeadLetterSeed?: boolean;
+  sourceHasRecordTrashMember?: boolean;
   includePauseScopes?: boolean;
   includeSpacePauseScopes?: boolean;
 }): Array<{ table: string; resetSql: string; copySql: string }> => {
@@ -884,6 +894,7 @@ export const buildMigrationSharedTablePsqlCopyPlans = (input: {
   sharedTableIds?: string[];
   snapshotId?: string;
   sourceHasDeadLetterSeed?: boolean;
+  sourceHasRecordTrashMember?: boolean;
   includePauseScopes?: boolean;
   includeSpacePauseScopes?: boolean;
 }): ISharedTablePsqlCopyPlan[] => {
@@ -918,6 +929,7 @@ export const buildMigrationSharedTablePostgresFdwCopyPlans = (input: {
   fdwSchemaPrefix: string;
   serverNamePrefix: string;
   sourceHasDeadLetterSeed?: boolean;
+  sourceHasRecordTrashMember?: boolean;
   includePauseScopes?: boolean;
   includeSpacePauseScopes?: boolean;
 }): ISharedTablePostgresFdwCopyPlan[] => {

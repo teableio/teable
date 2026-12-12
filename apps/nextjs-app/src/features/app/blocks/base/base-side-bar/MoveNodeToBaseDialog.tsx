@@ -67,7 +67,7 @@ const useTargetBases = (
   spaceId: string,
   currentBaseId: string,
   enabled: boolean,
-  t: (key: 'common:untitledBase' | 'common:untitledApp') => string
+  t: (key: 'common:untitledBase') => string
 ) => {
   const base = useBase();
   const isSpaceCollaborator = base.collaboratorType !== CollaboratorType.Base;
@@ -88,7 +88,7 @@ const useTargetBases = (
         (b) =>
           b.id !== currentBaseId && b.spaceId === spaceId && hasPermission(b.role, 'table|create')
       )
-      .map((b) => ({ id: b.id, name: getBaseDisplayName(b.name, t, b.runtime) }));
+      .map((b) => ({ id: b.id, name: getBaseDisplayName(b.name, t) }));
   }, [spaceBases, sharedBases, currentBaseId, spaceId, t]);
   return { bases, isLoading: spaceLoading || sharedLoading };
 };

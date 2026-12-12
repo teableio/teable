@@ -5,7 +5,12 @@ import {
   type OperationPreview,
   OperationPreviewService,
 } from '@teable/v2-command-explain';
-import { ActorId, domainError, type IExecutionContext } from '@teable/v2-core';
+import {
+  ActorId,
+  domainError,
+  type IExecutionContext,
+  startOperationAttribution,
+} from '@teable/v2-core';
 import { err, ok } from 'neverthrow';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -15,6 +20,7 @@ import {
 } from './operationPreview';
 
 const context: IExecutionContext = {
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('usrPreview')._unsafeUnwrap(),
 };
 

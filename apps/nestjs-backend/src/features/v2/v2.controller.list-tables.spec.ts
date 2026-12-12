@@ -12,6 +12,7 @@ import {
   type IExecutionContext,
   type ITablePersistenceDTO,
   type Table,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { ok } from 'neverthrow';
 import { describe, expect, it, vi } from 'vitest';
@@ -80,6 +81,7 @@ function buildSampleTables(): readonly [Table, Table] {
 
 function createListFixture(params?: { executeResult?: unknown }) {
   const context: IExecutionContext = {
+    operationAttribution: startOperationAttribution(),
     actorId: ActorId.create('system')._unsafeUnwrap(),
   };
   const execute = vi.fn().mockResolvedValue(params?.executeResult);

@@ -17,11 +17,9 @@ import { Table as TableAggregate } from '../domain/table/Table';
 import { TableId } from '../domain/table/TableId';
 import { TableName } from '../domain/table/TableName';
 import type { IExecutionContext } from '../ports/ExecutionContext';
+import { startOperationAttribution } from '../ports/ExecutionContext';
 import type { IFieldTrashRepository } from '../ports/FieldTrashRepository';
-import {
-  createUndoRedoCommand,
-  isSupportedUndoRedoCommandVersion,
-} from '../ports/UndoRedoStore';
+import { createUndoRedoCommand, isSupportedUndoRedoCommandVersion } from '../ports/UndoRedoStore';
 import { ApplyFieldSnapshotCommand } from './ApplyFieldSnapshotCommand';
 import { ApplyFieldSnapshotHandler } from './ApplyFieldSnapshotHandler';
 import { RedoCommand } from './RedoCommand';
@@ -32,6 +30,7 @@ import { UndoCommand } from './UndoCommand';
 import { UndoHandler } from './UndoHandler';
 
 const buildContext = (): IExecutionContext => ({
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('actor')._unsafeUnwrap(),
   windowId: 'window-1',
   requestId: 'req-1',

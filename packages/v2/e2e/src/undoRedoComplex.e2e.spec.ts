@@ -1,5 +1,12 @@
 /* eslint-disable @typescript-eslint/naming-convention */
-import { ActorId, type ICommandBus, RedoCommand, UndoCommand, v2CoreTokens } from '@teable/v2-core';
+import {
+  ActorId,
+  type ICommandBus,
+  RedoCommand,
+  UndoCommand,
+  startOperationAttribution,
+  v2CoreTokens,
+} from '@teable/v2-core';
 import { beforeAll, describe, expect, it } from 'vitest';
 
 import {
@@ -11,6 +18,7 @@ import {
 const WINDOW_ID = 'e2e-window';
 
 const buildContext = (actorId: string, windowId: string) => ({
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create(actorId)._unsafeUnwrap(),
   windowId,
 });

@@ -5,6 +5,7 @@ import { ActorId } from '../../domain/shared/ActorId';
 import { domainError } from '../../domain/shared/DomainError';
 import type { IComputedOutboxAdmin } from '../../ports/ComputedOutboxAdmin';
 import type { IExecutionContext } from '../../ports/ExecutionContext';
+import { startOperationAttribution } from '../../ports/ExecutionContext';
 import { ExtendComputedOutboxPauseCommand } from './ExtendComputedOutboxPauseCommand';
 import { ExtendComputedOutboxPauseHandler } from './ExtendComputedOutboxPauseHandler';
 import { PauseComputedOutboxCommand } from './PauseComputedOutboxCommand';
@@ -14,6 +15,7 @@ import { RecoverComputedOutboxAnomalyHandler } from './RecoverComputedOutboxAnom
 import { UpdateComputedOutboxWorkerConcurrencyCommand } from './UpdateComputedOutboxWorkerConcurrencyCommand';
 
 const context = (): IExecutionContext => ({
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('usrxxxxxxxxxxxxxxxxx')._unsafeUnwrap(),
 });
 

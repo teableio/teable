@@ -183,7 +183,7 @@ type ConditionalFieldReferenceGroup = {
   /** Field-reference equality item (`foreign.field is {host.field}`). */
   filterItem: IFilterItemDTO;
   /**
-   * Additional field-ref equalities and source-only residual filters AND-ed
+   * Additional field comparisons and source-only residual filters AND-ed
    * with the primary field-ref equality.
    */
   residualFilterItems: IFilterItemDTO[];
@@ -378,17 +378,17 @@ const isResidualConstantFilterItem = (item: IFilterItemDTO): boolean => {
 };
 
 /**
- * Split an AND filter into field-reference equality keys plus residual
- * source-only constant predicates. Nested filter sets are rejected.
+ * Split a flat AND filter into a field-reference equality key and residuals.
  *
  * The first field-ref equality is the grouping/sharing key. Additional
- * field-ref equalities are retained as residual items so the set-based
- * WHERE keeps the full composite key. Callers that DISTINCT/GROUP BY a
+ * field comparisons are retained as residual items so the set-based
+ * join keeps the full predicate. Callers that DISTINCT/GROUP BY a
  * single host-key column must refuse residuals that still reference a
  * host field.
  */
 const splitFieldReferenceAndResiduals = (
-  filter: FieldConditionDTO['filter']
+  filter: FieldConditionDTO['filter'],
+  options?: { allowSelfRange?: boolean }
 ): {
   fieldRefItem: IFilterItemDTO;
   hostFieldId: string;
@@ -426,6 +426,18 @@ const splitFieldReferenceAndResiduals = (
         }
         continue;
       }
+    }
+
+    // A sorted self lookup can match on a key and compare e.g. a date with
+    // the host's own date. Keep the comparison in the join before ranking.
+    // A range on its own never qualifies as the equality key.
+    if (
+      options?.allowSelfRange &&
+      (item.operator === 'isGreater' || item.operator === 'isLess') &&
+      referencedHostFieldId(item) === item.fieldId
+    ) {
+      residualFilterItems.push(item);
+      continue;
     }
 
     if (!isResidualConstantFilterItem(item)) {
@@ -532,7 +544,8 @@ const conditionalRollupSetBasedFieldReferenceGroup = (
 
 /**
  * Field-reference lookup eligible for set-based host join:
- * one or more field-ref equalities, optional residual constants, optional sort, optional limit.
+ * one or more field-ref equalities, optional residual constants, optional sort and limit.
+ * Sorted top-one lookups also support a same-column range comparison.
  */
 const conditionalLookupFieldReferenceGroup = (
   columnType: LateralColumnType
@@ -541,7 +554,9 @@ const conditionalLookupFieldReferenceGroup = (
     return null;
   }
 
-  const split = splitFieldReferenceAndResiduals(columnType.condition.toDto().filter);
+  const split = splitFieldReferenceAndResiduals(columnType.condition.toDto().filter, {
+    allowSelfRange: columnType.condition.hasSort() && columnType.condition.limit() === 1,
+  });
   if (!split) {
     return null;
   }
@@ -1805,7 +1820,8 @@ export class ComputedTableRecordQueryBuilder implements ITableRecordQueryBuilder
    *   constants, optional limit / order-sensitive ranking); uncorrelated join for
    *   simple source-only filters; otherwise LATERAL aggregation
    * - conditionalLookup: set-based host aggregate for field-reference equality
-   *   (+ residual constants, optional sort/limit); otherwise LATERAL jsonb_agg
+   *   (+ residual constants, optional sort/limit, same-column ranges for sorted
+   *   top-one lookups); otherwise LATERAL jsonb_agg
    */
   /**
    * A field-reference group can only drive the set-based fast paths when every
@@ -1853,8 +1869,8 @@ export class ComputedTableRecordQueryBuilder implements ITableRecordQueryBuilder
     }
 
     return safeTry<string | null, DomainError>(function* () {
-      // Composite field-ref keys cannot DISTINCT/GROUP BY a single text column.
-      // Keep the host-id join so extra equalities stay in the WHERE clause.
+      // Hosts sharing one key can have different range bounds or extra keys.
+      // Keep the host-id join whenever another predicate reads a host field.
       if (groupHasCompositeFieldReferenceKey(group)) {
         return ok(null);
       }
@@ -2351,7 +2367,7 @@ export class ComputedTableRecordQueryBuilder implements ITableRecordQueryBuilder
         const hostIdentityAlias = hostKeyColumn ? '__host_key' : '__host_id';
         const rankedColumns = [
           sql`${sql.ref(hostIdentity)}`.as(hostIdentityAlias),
-          sql`row_number() over (partition by ${sql.ref(hostIdentity)} order by ${sql.ref(`${F}.${orderBy.column}`)} ${sql.raw(orderBy.direction)})`.as(
+          sql`row_number() over (partition by ${sql.ref(hostIdentity)} order by ${buildResolvedConditionalOrderByExpr(orderBy)})`.as(
             '__rn'
           ),
           ...foreignProjectionColumns.map((column) => sql.ref(`${F}.${column}`).as(column)),

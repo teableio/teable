@@ -5,6 +5,7 @@ import {
   NoopLogger,
   RecordQueryPluginRunner,
   type ITablePersistenceDTO,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { ok } from 'neverthrow';
 import * as ts from 'typescript';
@@ -36,7 +37,10 @@ const linkId = `fld${'d'.repeat(16)}`;
 const missingId = `fld${'e'.repeat(16)}`;
 const replacementId = `fld${'f'.repeat(16)}`;
 const mapper = new DefaultTableMapper();
-const context = { actorId: ActorId.create('reader')._unsafeUnwrap() };
+const context = {
+  operationAttribution: startOperationAttribution(),
+  actorId: ActorId.create('reader')._unsafeUnwrap(),
+};
 
 const tableDto = (id = tableId): ITablePersistenceDTO => ({
   id,

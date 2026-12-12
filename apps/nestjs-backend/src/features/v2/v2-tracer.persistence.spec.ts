@@ -13,7 +13,12 @@ import {
   type ComputedUpdateOutboxTaskInput,
   type ComputedOutboxWakeup,
 } from '@teable/v2-adapter-table-repository-postgres';
-import { ActorId, type DomainError, type IExecutionContext } from '@teable/v2-core';
+import {
+  ActorId,
+  type DomainError,
+  type IExecutionContext,
+  startOperationAttribution,
+} from '@teable/v2-core';
 import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
 import { sql } from 'kysely';
 import { ok, type Result } from 'neverthrow';
@@ -121,12 +126,24 @@ it('exports naturally persisted split tasks across wakeups without borrowing leg
     const actorId = ActorId.create('system')._unsafeUnwrap();
     const rootA = tracer.startSpan('teable.test.persisted.origin.a');
     await tracer.withSpan(rootA, async () => {
-      (await outbox.enqueueOrMerge(input('run-a'), { actorId, tracer }))._unsafeUnwrap();
+      (
+        await outbox.enqueueOrMerge(input('run-a'), {
+          operationAttribution: startOperationAttribution(),
+          actorId,
+          tracer,
+        })
+      )._unsafeUnwrap();
     });
     rootA.end();
     const rootB = tracer.startSpan('teable.test.persisted.origin.b');
     await tracer.withSpan(rootB, async () => {
-      (await outbox.enqueueOrMerge(input('run-b'), { actorId, tracer }))._unsafeUnwrap();
+      (
+        await outbox.enqueueOrMerge(input('run-b'), {
+          operationAttribution: startOperationAttribution(),
+          actorId,
+          tracer,
+        })
+      )._unsafeUnwrap();
     });
     rootB.end();
     // Simulate pre-upgrade/corrupted durable rows, rather than building claimed tasks in JS.
@@ -137,7 +154,7 @@ it('exports naturally persisted split tasks across wakeups without borrowing leg
           (
             await outbox.enqueueOrMerge(
               { ...input(runId), sourceChangedAt: new Date() },
-              { actorId, tracer }
+              { operationAttribution: startOperationAttribution(), actorId, tracer }
             )
           )._unsafeUnwrap();
         });
@@ -233,7 +250,13 @@ it('exports naturally persisted split tasks across wakeups without borrowing leg
     };
     const request = tracer.startSpan('teable.test.mutation.request');
     await tracer.withSpan(request, async () => {
-      (await strategy.execute({} as never, strategyPlan, { actorId, tracer }))._unsafeUnwrap();
+      (
+        await strategy.execute({} as never, strategyPlan, {
+          operationAttribution: startOperationAttribution(),
+          actorId,
+          tracer,
+        })
+      )._unsafeUnwrap();
     });
     request.end();
     const strategyWakeup = wakeups.at(-1)!;

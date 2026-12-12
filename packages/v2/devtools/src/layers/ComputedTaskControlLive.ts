@@ -7,7 +7,12 @@ import {
   type RunComputedTaskByIdResult,
   v2RecordRepositoryPostgresTokens,
 } from '@teable/v2-adapter-table-repository-postgres';
-import { ActorId, type IInternalCommandBus, v2CoreTokens } from '@teable/v2-core';
+import {
+  ActorId,
+  type IInternalCommandBus,
+  startOperationAttribution,
+  v2CoreTokens,
+} from '@teable/v2-core';
 import { Effect, Layer } from 'effect';
 import { CliError } from '../errors/CliError';
 import {
@@ -29,7 +34,10 @@ const createContext = () => {
   if (actorIdResult.isErr()) {
     return Effect.fail(CliError.fromUnknown(actorIdResult.error));
   }
-  return Effect.succeed({ actorId: actorIdResult.value });
+  return Effect.succeed({
+    actorId: actorIdResult.value,
+    operationAttribution: startOperationAttribution(),
+  });
 };
 
 const validateScopeType = (scopeType: string): scopeType is ComputedUpdatePauseScopeType =>

@@ -45,6 +45,7 @@ import { TableName } from '../domain/table/TableName';
 import type { DomainWriteDecision, IDomainWriteTransaction } from '../ports/DomainWriteTransaction';
 import type { IEventBus } from '../ports/EventBus';
 import type { IExecutionContext, IUnitOfWorkTransaction } from '../ports/ExecutionContext';
+import { startOperationAttribution } from '../ports/ExecutionContext';
 import { EventBusDomainWriteTransaction } from '../ports/memory/EventBusDomainWriteTransaction';
 import { RecordWriteOperationKind } from '../ports/RecordWritePlugin';
 import type { ITableRecordQueryRepository } from '../ports/TableRecordQueryRepository';
@@ -87,7 +88,7 @@ import { createNoopUndoRedoStackService } from './undoRedoStackServiceTestUtils'
 
 const createContext = (): IExecutionContext => {
   const actorId = ActorId.create('system')._unsafeUnwrap();
-  return { actorId };
+  return { operationAttribution: startOperationAttribution(), actorId };
 };
 
 const noopUndoRedoService = createNoopUndoRedoStackService();
@@ -933,7 +934,6 @@ describe('PasteHandler', () => {
       const context: IExecutionContext = {
         ...createContext(),
         ...(app ? { initiator: { type: 'appUser' as const, id: 'apu_verified' } } : {}),
-        requireActorStorage: app,
       };
       const input = {
         tableId: tableId.toString(),
@@ -951,25 +951,15 @@ describe('PasteHandler', () => {
           PasteStreamCommand.create({ ...input, batchSize: 1 })._unsafeUnwrap()
         ))
           output.push(event);
-        if (app && capability === 0)
-          expect(output).toContainEqual(
-            expect.objectContaining({ id: 'error', code: 'actor_storage.not_enabled' })
-          );
-        else
-          expect(output).toContainEqual(expect.objectContaining({ id: 'done', createdCount: 1 }));
+        expect(output).toContainEqual(expect.objectContaining({ id: 'done', createdCount: 1 }));
       } else {
         const result = await service.handle(context, PasteCommand.create(input)._unsafeUnwrap());
-        if (app && capability === 0)
-          expect(result._unsafeUnwrapErr().code).toBe('actor_storage.not_enabled');
-        else expect(result._unsafeUnwrap().createdCount).toBe(1);
+        expect(result._unsafeUnwrap().createdCount).toBe(1);
       }
       expect(activeMode).toBeUndefined();
-      if (app && capability === 0) expect(writtenCapabilities).toEqual([]);
-      else {
-        expect(writtenCapabilities).toEqual([capability]);
-        expect(modes).toEqual(['exclusive']);
-        expect(repository.inserted[0]?.fields().entries()[0]?.value.toValue()).toBe('created');
-      }
+      expect(writtenCapabilities).toEqual([capability]);
+      expect(modes).toEqual(['exclusive']);
+      expect(repository.inserted[0]?.fields().entries()[0]?.value.toValue()).toBe('created');
     }
   );
 

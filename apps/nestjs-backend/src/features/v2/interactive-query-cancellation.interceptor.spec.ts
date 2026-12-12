@@ -15,7 +15,7 @@ import {
 import { ExecutionContextHost } from '@nestjs/core/helpers/execution-context-host';
 import { Test } from '@nestjs/testing';
 import { PostgresQueryCancelledError } from '@teable/v2-adapter-db-postgres-pg';
-import { ActorId, MemoryQueryBus } from '@teable/v2-core';
+import { ActorId, MemoryQueryBus, startOperationAttribution } from '@teable/v2-core';
 import type { Response } from 'express';
 import { ClsModule, ClsService } from 'nestjs-cls';
 import { defer, lastValueFrom, Subject, throwError } from 'rxjs';
@@ -179,7 +179,13 @@ class CancellationTestController {
       },
       [new V2QueryCancellationMiddleware(this.cls)]
     );
-    const result = await bus.execute({ actorId: ActorId.create('system')._unsafeUnwrap() }, {});
+    const result = await bus.execute(
+      {
+        operationAttribution: startOperationAttribution(),
+        actorId: ActorId.create('system')._unsafeUnwrap(),
+      },
+      {}
+    );
     if (result.isErr()) throwV2Error(result.error, 500);
     return result.value;
   }

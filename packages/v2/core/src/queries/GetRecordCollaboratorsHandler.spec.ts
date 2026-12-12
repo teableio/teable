@@ -12,6 +12,7 @@ import { Table } from '../domain/table/Table';
 import { TableId } from '../domain/table/TableId';
 import { TableName } from '../domain/table/TableName';
 import type { IExecutionContext } from '../ports/ExecutionContext';
+import { startOperationAttribution } from '../ports/ExecutionContext';
 import { MemoryTableRepository } from '../ports/memory/MemoryTableRepository';
 import type { ITableRecordCollaboratorQueryRepository } from '../ports/TableRecordQueryRepository';
 import type { IUserLookupService } from '../ports/UserLookupService';
@@ -19,6 +20,7 @@ import { GetRecordCollaboratorsHandler } from './GetRecordCollaboratorsHandler';
 import { GetRecordCollaboratorsQuery } from './GetRecordCollaboratorsQuery';
 
 const context: IExecutionContext = {
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create(`usr${'a'.repeat(16)}`)._unsafeUnwrap(),
 };
 const id = (prefix: 'bse' | 'tbl' | 'fld', seed: string) => `${prefix}${seed.repeat(16)}`;

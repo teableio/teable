@@ -12,12 +12,14 @@ import { TableId } from '../domain/table/TableId';
 import { TableName } from '../domain/table/TableName';
 import { ViewId } from '../domain/table/views/ViewId';
 import type { IExecutionContext } from '../ports/ExecutionContext';
+import { startOperationAttribution } from '../ports/ExecutionContext';
 import { MemoryTableRepository } from '../ports/memory/MemoryTableRepository';
 import type { ITableRecordQueryRepository } from '../ports/TableRecordQueryRepository';
 import { GetViewLinkRecordsHandler } from './GetViewLinkRecordsHandler';
 import { GetViewLinkRecordsQuery } from './GetViewLinkRecordsQuery';
 
 const context: IExecutionContext = {
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('system')._unsafeUnwrap(),
 };
 const id = (prefix: 'bse' | 'tbl' | 'fld' | 'viw', seed: string) => `${prefix}${seed.repeat(16)}`;
@@ -250,7 +252,10 @@ describe('GetViewLinkRecordsHandler', () => {
   ])('resolves a Me condition to %s', async (_name, actorId, expected) => {
     const titles = await listCandidateTitles(
       { conjunction: 'and', filterSet: [{ fieldId: id('fld', 'o'), operator: 'is', value: 'Me' }] },
-      { actorId: ActorId.create(actorId)._unsafeUnwrap() }
+      {
+        operationAttribution: startOperationAttribution(),
+        actorId: ActorId.create(actorId)._unsafeUnwrap(),
+      }
     );
 
     expect(titles._unsafeUnwrap()).toEqual(expected);

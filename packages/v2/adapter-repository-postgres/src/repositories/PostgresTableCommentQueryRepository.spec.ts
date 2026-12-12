@@ -6,6 +6,7 @@ import {
   v2CoreTokens,
   type IExecutionContext,
   type ITableCommentQueryRepository,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { container } from '@teable/v2-di';
 import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
@@ -35,6 +36,7 @@ const secondRecordId = `rec${'b'.repeat(16)}`;
 const deletedRecordId = `rec${'c'.repeat(16)}`;
 const unauthorizedRecordId = `rec${'d'.repeat(16)}`;
 const context: IExecutionContext = {
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create(`usr${'a'.repeat(16)}`)._unsafeUnwrap(),
 };
 

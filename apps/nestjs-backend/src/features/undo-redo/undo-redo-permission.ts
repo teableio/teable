@@ -1,8 +1,6 @@
 import type { Action } from '@teable/core';
 import { flattenUndoRedoCommands } from '@teable/v2-core';
 import type { UndoEntry, UndoRedoCommandLeafData } from '@teable/v2-core';
-import type { IUndoRedoOperation } from '../../cache/types';
-import { OperationName } from '../../cache/types';
 
 export type IUndoRedoReplayMode = 'undo' | 'redo';
 
@@ -24,77 +22,11 @@ export interface IUndoRedoPermissionResolver {
 // caller's own history. What a replay WRITES, however, is whatever the entry
 // carries, so the replay must be gated by the permissions those writes need
 // at replay time — a collaborator downgraded after the original write must
-// not be able to re-apply it through the stack. Both helpers return the
+// not be able to re-apply it through the stack. This helper returns the
 // actions a replay needs, or `null` when the entry contains something this
 // mapping does not know (callers fail closed on `null`).
 
 const unique = (actions: Action[]): Action[] => [...new Set(actions)];
-
-const pasteSelectionActions = (
-  operation: Extract<IUndoRedoOperation, { name: OperationName.PasteSelection }>,
-  mode: IUndoRedoReplayMode
-): Action[] => {
-  const { updateRecords, newRecords, newFields } = operation.result;
-  const actions: Action[] = [];
-  if (updateRecords) {
-    actions.push('record|update');
-  }
-  if (newRecords?.length) {
-    actions.push(mode === 'undo' ? 'record|delete' : 'record|create');
-  }
-  if (newFields?.length) {
-    actions.push(mode === 'undo' ? 'field|delete' : 'field|create');
-  }
-  return actions;
-};
-
-/**
- * Actions a v1 stack entry needs to be replayed in the given direction.
- * Undo of a create is a delete (and vice versa); in-place changes need the
- * matching update action in both directions.
- */
-export const getV1UndoRedoRequiredActions = (
-  operation: IUndoRedoOperation,
-  mode: IUndoRedoReplayMode
-): Action[] | null => {
-  switch (operation.name) {
-    case OperationName.CreateRecords:
-      return [mode === 'undo' ? 'record|delete' : 'record|create'];
-    case OperationName.DeleteRecords:
-      return [mode === 'undo' ? 'record|create' : 'record|delete'];
-    // Restoring one's own archived records through undo is bounded by the
-    // archive capability, not by the archive-management right that governs
-    // the archive screen — an Editor who can archive can also take it back.
-    case OperationName.ArchiveRecords:
-      return ['record|archive'];
-    case OperationName.UpdateRecords:
-      return ['record|update'];
-    // Record order lives on the view (PUT /view/:viewId/record-order).
-    case OperationName.UpdateRecordsOrder:
-      return ['view|update'];
-    case OperationName.CreateFields:
-      return [mode === 'undo' ? 'field|delete' : 'field|create'];
-    case OperationName.DeleteFields:
-      return [mode === 'undo' ? 'field|create' : 'field|delete'];
-    case OperationName.ConvertField:
-    case OperationName.ConvertFieldV2:
-      return ['field|update'];
-    case OperationName.PasteSelection:
-      return unique(pasteSelectionActions(operation, mode));
-    case OperationName.CreateView:
-      return [mode === 'undo' ? 'view|delete' : 'view|create'];
-    case OperationName.DeleteView:
-      return [mode === 'undo' ? 'view|create' : 'view|delete'];
-    case OperationName.UpdateView:
-      return ['view|update'];
-    default: {
-      // Compile-time exhaustiveness; an unknown name at runtime fails closed.
-      const unhandled: never = operation;
-      void unhandled;
-      return null;
-    }
-  }
-};
 
 // `ApplyFieldSnapshot` / `ApplyViewSnapshot` are used both to bring back a
 // deleted field/view and to revert an in-place change. The direction is

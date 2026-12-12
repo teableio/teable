@@ -1209,9 +1209,8 @@ describe('OpenAPI RecordController (e2e)', () => {
         },
       });
 
-      const legacyService = app.get(RecordOpenApiService);
       const legacySpy = vi
-        .spyOn(legacyService, 'buttonClick')
+        .spyOn(RecordOpenApiService.prototype, 'buttonClick')
         .mockRejectedValue(new Error('legacy buttonClick must not be used'));
       try {
         const res = await buttonClick(table.id, table.records[0].id, field.id);
@@ -1314,9 +1313,8 @@ describe('OpenAPI RecordController (e2e)', () => {
       const clickValue = clickRes.data.record.fields[field.id] as IButtonFieldCellValue;
       expect(clickValue.count).toEqual(1);
 
-      const legacyService = app.get(RecordOpenApiService);
       const legacySpy = vi
-        .spyOn(legacyService, 'resetButton')
+        .spyOn(RecordOpenApiService.prototype, 'resetButton')
         .mockRejectedValue(new Error('legacy resetButton must not be used'));
       try {
         const resetRes = await buttonReset(table.id, table.records[0].id, field.id);

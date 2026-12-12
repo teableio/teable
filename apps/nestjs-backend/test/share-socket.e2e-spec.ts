@@ -149,9 +149,8 @@ describe('Share (socket-e2e) (e2e)', () => {
 
   describe('Field queries', () => {
     it('should retrieve fields other than those that are hidden through v2', async () => {
-      const fieldService = app.get(FieldService);
-      const legacyDocIdsSpy = vi.spyOn(fieldService, 'getFieldsByQuery');
-      const legacySnapshotsSpy = vi.spyOn(fieldService, 'getSnapshotBulk');
+      const legacyDocIdsSpy = vi.spyOn(FieldService.prototype, 'getFieldsByQuery');
+      const legacySnapshotsSpy = vi.spyOn(FieldService.prototype, 'getSnapshotBulk');
       const collection = `${IdPrefix.Field}_${tableId}`;
       const fields = await getQuery(collection, shareId);
       expect(fields.length).toEqual(fieldIds.length - 1);
@@ -173,9 +172,8 @@ describe('Share (socket-e2e) (e2e)', () => {
 
   describe('View queries', () => {
     it('should only get the shared view through v2 without using ViewService', async () => {
-      const viewService = app.get(ViewService);
-      const legacyDocIdsSpy = vi.spyOn(viewService, 'getDocIdsByQuery');
-      const legacySnapshotsSpy = vi.spyOn(viewService, 'getSnapshotBulk');
+      const legacyDocIdsSpy = vi.spyOn(ViewService.prototype, 'getDocIdsByQuery');
+      const legacySnapshotsSpy = vi.spyOn(ViewService.prototype, 'getSnapshotBulk');
       const collection = `${IdPrefix.View}_${tableId}`;
       const views = await getQuery(collection, shareId);
 

@@ -1775,8 +1775,10 @@ describe('OpenAPI BaseController for base import (e2e)', () => {
         }
       );
 
-      const backfillService = app.get(PersistedComputedBackfillService);
-      const backfillSpy = vi.spyOn(backfillService, 'recomputeForTables');
+      const backfillSpy = vi.spyOn(
+        PersistedComputedBackfillService.prototype,
+        'recomputeForTables'
+      );
 
       try {
         const { progressEvents, doneEvent, errorEvent } = await importBaseViaSseStream(

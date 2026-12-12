@@ -1,6 +1,6 @@
 import { createV2PostgresDb } from '@teable/v2-adapter-db-postgres-pg';
 import { PostgresUnitOfWorkTransaction } from '@teable/v2-adapter-db-postgres-shared';
-import { ActorId, bindUnitOfWorkTransaction } from '@teable/v2-core';
+import { ActorId, bindUnitOfWorkTransaction, startOperationAttribution } from '@teable/v2-core';
 import type { ILogger } from '@teable/v2-core';
 import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
 import type { Kysely } from 'kysely';
@@ -393,7 +393,10 @@ describeNonBlocking('ComputedUpdateOutbox non-blocking locks (pg integration)', 
     const transaction = db.transaction().execute(async (trx) => {
       try {
         const context = bindUnitOfWorkTransaction(
-          { actorId: unwrap(ActorId.create('test')) },
+          {
+            operationAttribution: startOperationAttribution(),
+            actorId: unwrap(ActorId.create('test')),
+          },
           new PostgresUnitOfWorkTransaction(trx, 'data')
         );
         const result = unwrap(
@@ -857,7 +860,10 @@ describeNonBlocking('ComputedUpdateOutbox non-blocking locks (pg integration)', 
     await expect(
       db.transaction().execute(async (trx) => {
         const context = bindUnitOfWorkTransaction(
-          { actorId: unwrap(ActorId.create('test')) },
+          {
+            operationAttribution: startOperationAttribution(),
+            actorId: unwrap(ActorId.create('test')),
+          },
           new PostgresUnitOfWorkTransaction(trx, 'data')
         );
         const claimed = unwrap(

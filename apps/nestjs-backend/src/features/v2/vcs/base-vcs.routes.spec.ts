@@ -8,6 +8,7 @@ import {
   domainError,
   err,
   ok,
+  startOperationAttribution,
   v2CoreTokens,
   type IQueryBus,
   type RecordQueryPluginRunner,
@@ -32,7 +33,10 @@ const TABLE_ID = `tbl${'b'.repeat(16)}`;
 const FIELD_READABLE = `fld${'r'.repeat(16)}`;
 const FIELD_HIDDEN = `fld${'h'.repeat(16)}`;
 
-const makeExecutionCtx = () => ({ actorId: ActorId.create('usr_test')._unsafeUnwrap() });
+const makeExecutionCtx = () => ({
+  actorId: ActorId.create('usr_test')._unsafeUnwrap(),
+  operationAttribution: startOperationAttribution(),
+});
 
 const makeController = (services: Partial<Record<symbol, unknown>>) => {
   const container = {

@@ -1,5 +1,6 @@
 import { v2DataDbTokens } from '@teable/v2-adapter-db-postgres-shared';
 import {
+  startOperationAttribution,
   ActorId,
   CreateBaseCommand,
   CreateRecordsCommand,
@@ -256,6 +257,7 @@ export const installAppBundle = async (
       'install.command_failed',
       'Invalid actorId'
     ),
+    operationAttribution: startOperationAttribution(),
   };
 
   const db = runtime.container.resolve<Kysely<unknown>>(v2DataDbTokens.db);

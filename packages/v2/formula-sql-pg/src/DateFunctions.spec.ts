@@ -319,3 +319,203 @@ const runDateFunctionSuite = (
 dateFunctionChunks.forEach((cases, index) => {
   runDateFunctionSuite(`date functions batch ${index + 1}`, cases, index);
 });
+
+const weekComparisonCases = [
+  {
+    id: 'SaturdayToSunday',
+    earlier: '2022-12-31T23:30:00Z',
+    later: '2023-01-01T00:30:00Z',
+    expected: 'true',
+  },
+  {
+    id: 'SundayToMonday',
+    earlier: '2023-12-31T23:30:00Z',
+    later: '2024-01-01T00:30:00Z',
+    expected: 'false',
+  },
+].flatMap(({ id, earlier, later, expected }) =>
+  ['IS_AFTER', 'IS_BEFORE'].flatMap((func) =>
+    ['Literal', 'Dynamic'].map((unitKind) => {
+      const left = func === 'IS_AFTER' ? later : earlier;
+      const right = func === 'IS_AFTER' ? earlier : later;
+      const unit = unitKind === 'Literal' ? '"week"' : 'IF({Number}, "weeks", "w")';
+      return {
+        name: `${func}${id}${unitKind}`,
+        expression: `${func}("${left}", "${right}", ${unit})`,
+        expected,
+      };
+    })
+  )
+);
+
+const weekSameCases = [
+  {
+    id: 'SaturdayToSunday',
+    left: '2024-05-04T23:30:00Z',
+    right: '2024-05-05T00:30:00Z',
+    expected: 'false',
+  },
+  {
+    id: 'SundayToMonday',
+    left: '2023-12-31T23:30:00Z',
+    right: '2024-01-01T00:30:00Z',
+    expected: 'true',
+  },
+].flatMap(({ id, left, right, expected }) =>
+  ['Literal', 'Dynamic'].map((unitKind) => {
+    const unit = unitKind === 'Literal' ? '"week"' : 'IF({Number}, "week", "weeks")';
+    return {
+      name: `IsSame${id}${unitKind}`,
+      expression: `IS_SAME("${left}", "${right}", ${unit})`,
+      expected,
+    };
+  })
+);
+
+describe('week comparisons use the formula time zone before Sunday truncation', () => {
+  let container: IV2NodeTestContainer;
+  let testTable: FormulaTestTable;
+  const cases = [
+    {
+      id: 'LocalSaturdayToSunday',
+      earlier: '2023-01-01T07:30:00Z',
+      later: '2023-01-01T08:30:00Z',
+      expected: 'true',
+    },
+    {
+      id: 'LocalSundayToMonday',
+      earlier: '2024-01-01T07:30:00Z',
+      later: '2024-01-01T08:30:00Z',
+      expected: 'false',
+    },
+  ].flatMap(({ id, earlier, later, expected }) =>
+    ['IS_AFTER', 'IS_BEFORE'].flatMap((func) =>
+      ['Literal', 'Dynamic'].map((unitKind) => {
+        const left = func === 'IS_AFTER' ? later : earlier;
+        const right = func === 'IS_AFTER' ? earlier : later;
+        const unit = unitKind === 'Literal' ? '"w"' : 'IF({Number}, "week", "weeks")';
+        return {
+          name: `${func}${id}${unitKind}`,
+          expression: `${func}("${left}", "${right}", ${unit})`,
+          expected,
+        };
+      })
+    )
+  );
+
+  const sameCases = [
+    {
+      id: 'LocalSaturdayToSunday',
+      left: '2023-01-01T07:30:00Z',
+      right: '2023-01-01T08:30:00Z',
+      expected: 'false',
+    },
+    {
+      id: 'LocalSundayToMonday',
+      left: '2024-01-01T07:30:00Z',
+      right: '2024-01-01T08:30:00Z',
+      expected: 'true',
+    },
+  ].flatMap(({ id, left, right, expected }) =>
+    ['Literal', 'Dynamic'].map((unitKind) => {
+      const unit = unitKind === 'Literal' ? '"week"' : 'IF({Number}, "week", "weeks")';
+      return {
+        name: `IS_SAME${id}${unitKind}`,
+        expression: `IS_SAME("${left}", "${right}", ${unit})`,
+        expected,
+      };
+    })
+  );
+  const allCases = [...cases, ...sameCases];
+
+  beforeAll(async () => {
+    container = await createFormulaTestContainer();
+    testTable = await createFormulaTestTable(container, allCases, {
+      formulaTimeZone: 'America/Los_Angeles',
+    });
+  });
+
+  afterAll(async () => {
+    await container.dispose();
+  });
+
+  it.each(allCases)('$name compares local Sunday weeks', async ({ name, expected }) => {
+    const context = await buildFormulaSnapshotContext(testTable, name);
+    expect(context.result).toBe(expected);
+  });
+});
+
+describe('date functions formula help parity', () => {
+  let container: IV2NodeTestContainer;
+  let testTable: FormulaTestTable;
+
+  beforeAll(async () => {
+    container = await createFormulaTestContainer();
+    const formulaFields: FormulaFieldDefinition[] = [
+      ...weekComparisonCases,
+      ...weekSameCases,
+      {
+        name: 'IsAfterMonthTrue',
+        expression: 'IS_AFTER("2024-02-01T00:00:00Z", "2024-01-31T23:59:59Z", "month")',
+      },
+      {
+        name: 'IsAfterMonthFalse',
+        expression: 'IS_AFTER("2024-01-31T23:59:59Z", "2024-01-01T00:00:00Z", "M")',
+      },
+      {
+        name: 'IsBeforeMinuteFalse',
+        expression: 'IS_BEFORE("2024-01-01T00:01:05Z", "2024-01-01T00:01:59Z", "m")',
+      },
+      {
+        name: 'IsBeforeMinuteTrue',
+        expression: 'IS_BEFORE("2024-01-01T00:01:59Z", "2024-01-01T00:02:00Z", "minute")',
+      },
+      {
+        name: 'DatetimeParseSingleDM',
+        expression: 'DATETIME_PARSE("5/3/2024 9:05:07", "D/M/YYYY H:m:s")',
+      },
+      {
+        name: 'DatetimeParseMonthNameEscaped',
+        expression: 'DATETIME_PARSE("Mar 15, 2024 at 02:30 PM", "MMM DD, YYYY [at] hh:mm A")',
+      },
+      {
+        name: 'DatetimeParseZuluOffset',
+        expression: 'DATETIME_PARSE("2024-03-15T14:30:00Z", "YYYY-MM-DD[T]HH:mm:ssZ")',
+      },
+    ];
+    testTable = await createFormulaTestTable(container, formulaFields);
+  });
+
+  afterAll(async () => {
+    await container.dispose();
+  });
+
+  it.each(weekComparisonCases)(
+    '$name uses Sunday weeks across year boundaries',
+    async ({ name, expected }) => {
+      const context = await buildFormulaSnapshotContext(testTable, name);
+      expect(context.result).toBe(expected);
+    }
+  );
+
+  it.each(weekSameCases)(
+    '$name treats Sunday-start weeks as the same week',
+    async ({ name, expected }) => {
+      const context = await buildFormulaSnapshotContext(testTable, name);
+      expect(context.result).toBe(expected);
+    }
+  );
+
+  it.each([
+    { id: 'IsAfterMonthTrue', expected: 'true' },
+    { id: 'IsAfterMonthFalse', expected: 'false' },
+    { id: 'IsBeforeMinuteFalse', expected: 'false' },
+    { id: 'IsBeforeMinuteTrue', expected: 'true' },
+    { id: 'DatetimeParseSingleDM', expected: '2024-03-05 09:05:07+00' },
+    { id: 'DatetimeParseMonthNameEscaped', expected: '2024-03-15 14:30:00+00' },
+    { id: 'DatetimeParseZuluOffset', expected: '2024-03-15 14:30:00+00' },
+  ])('$id matches date/datetime parity semantics', async ({ id, expected }) => {
+    const context = await buildFormulaSnapshotContext(testTable, id);
+    expect(context.result).toBe(expected);
+  });
+});

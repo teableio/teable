@@ -12,6 +12,7 @@ import {
   type IExecutionContext,
   type IReadOnlyBulkRecordPolicy,
   type TableQueryService,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { ok } from 'neverthrow';
 import { describe, expect, it, vi } from 'vitest';
@@ -38,7 +39,10 @@ const buildTable = () => {
   return { table, tableId, fieldId, viewId: table.views()[0].id().toString() };
 };
 
-const context: IExecutionContext = { actorId: ActorId.create('system')._unsafeUnwrap() };
+const context: IExecutionContext = {
+  operationAttribution: startOperationAttribution(),
+  actorId: ActorId.create('system')._unsafeUnwrap(),
+};
 
 const tableQuery = (table: Table) =>
   ({ getById: vi.fn(async () => ok(table)) }) as unknown as TableQueryService;

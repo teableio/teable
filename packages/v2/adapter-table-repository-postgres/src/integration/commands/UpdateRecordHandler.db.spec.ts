@@ -12,6 +12,7 @@ import {
   type UpdateRecordResult,
   FieldKeyType,
   v2CoreTokens,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
 import type { Kysely } from 'kysely';
@@ -28,7 +29,10 @@ describe('UpdateRecordHandler (db)', () => {
 
   const createContext = () => {
     const actorIdResult = ActorId.create('system');
-    return { actorId: actorIdResult._unsafeUnwrap() };
+    return {
+      operationAttribution: startOperationAttribution(),
+      actorId: actorIdResult._unsafeUnwrap(),
+    };
   };
 
   const createTestTable = async (

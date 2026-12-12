@@ -18,6 +18,7 @@ import {
   type IDomainWriteTransaction,
   type IExecutionContext,
   type IUnitOfWork,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import {
   computeVcsTableScopeTag,
@@ -37,6 +38,7 @@ import {
 } from './PostgresBaseVcsLogRepository';
 
 const createContext = (actor = 'usr_test'): IExecutionContext => ({
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create(actor)._unsafeUnwrap(),
 });
 

@@ -675,6 +675,26 @@ describe('Schema Rules Unit Tests with PGlite', () => {
     await sql.raw(query).execute(db);
   };
 
+  /**
+   * Runs with the metadata tables in a schema other than `public`, reached through search_path
+   * as on the metadata connection of a deployment that configures another schema.
+   */
+  const withMetadataOutsidePublic = async (run: () => Promise<void>) => {
+    const metaSchema = sql.id('meta_elsewhere');
+    await sql`CREATE SCHEMA ${metaSchema}`.execute(db);
+    await sql`ALTER TABLE table_meta SET SCHEMA ${metaSchema}`.execute(db);
+    await sql`ALTER TABLE field SET SCHEMA ${metaSchema}`.execute(db);
+    await sql`SET search_path TO ${metaSchema}, public`.execute(db);
+    try {
+      await run();
+    } finally {
+      await sql`SET search_path TO public`.execute(db);
+      await sql`ALTER TABLE ${metaSchema}.table_meta SET SCHEMA public`.execute(db);
+      await sql`ALTER TABLE ${metaSchema}.field SET SCHEMA public`.execute(db);
+      await sql`DROP SCHEMA ${metaSchema}`.execute(db);
+    }
+  };
+
   const createContext = (tableName: string, field: Field): SchemaRuleContext => ({
     db,
     metaDb: db,
@@ -1470,6 +1490,31 @@ describe('Schema Rules Unit Tests with PGlite', () => {
       expect((await rule.isValid(ctx))._unsafeUnwrap().valid).toBe(true);
     });
 
+    it('creates the match column index when the metadata tables are not in public', async () => {
+      await createTestTable(FOREIGN_TABLE, ['wooid DOUBLE PRECISION']);
+      const matchFieldId = createValidFieldId('condmatchnopub');
+      const foreignTableId = createValidTableId('condforeignnopub');
+      await seedMatchFieldMeta({ fieldId: matchFieldId, foreignTableId });
+
+      const field = createConditionalLookupField(
+        'condmnp',
+        'CondLookup',
+        'cond_lookup_col'
+      )._unsafeUnwrap();
+      const rule = ConditionalMatchIndexRule.forMatchColumn(field, matchFieldId, foreignTableId);
+      const ctx = createContext(HOST_TABLE, field);
+
+      await withMetadataOutsidePublic(async () => {
+        await applyStatements(rule.up(ctx)._unsafeUnwrap());
+
+        const index = (
+          await introspector.getIndex(TEST_SCHEMA, `index_cond_${matchFieldId}`)
+        )._unsafeUnwrap();
+        expect(index).toMatchObject({ isUnique: false, columnNames: ['wooid'] });
+        expect((await rule.isValid(ctx))._unsafeUnwrap().valid).toBe(true);
+      });
+    });
+
     it('applies match-index statements without reading table_meta or field on the data plane', async () => {
       await createTestTable(FOREIGN_TABLE, ['wooid DOUBLE PRECISION']);
       const matchFieldId = createValidFieldId('condmatchbyodb');
@@ -1889,6 +1934,38 @@ describe('Schema Rules Unit Tests with PGlite', () => {
       await applyStatements(rule.up(ctx)._unsafeUnwrap());
 
       expect((await rule.isValid(ctx))._unsafeUnwrap().valid).toBe(true);
+    });
+
+    it('resolves the FK target through table_meta when the metadata tables are not in public', async () => {
+      const targetTableMetaId = createValidTableId('logical_nonpublic');
+      const targetPhysicalTableName = 'students_nonpublic';
+
+      await createTestTable(targetPhysicalTableName);
+      await createTestTable(SOURCE_TABLE, ['fk_col TEXT']);
+      await sql`
+        INSERT INTO table_meta (id, db_table_name, deleted_time)
+        VALUES (${targetTableMetaId}, ${`${TEST_SCHEMA}.${targetPhysicalTableName}`}, NULL)
+      `.execute(db);
+
+      const field = createRealField('fkmetanopub', 'Link', 'fk_col')._unsafeUnwrap();
+      const fkColumnRule = FkColumnRule.forField(field, 'fk_col', targetTableMetaId);
+      const rule = ForeignKeyRule.forField(
+        field,
+        'fk_col',
+        { schema: TEST_SCHEMA, tableName: targetTableMetaId },
+        fkColumnRule,
+        'Students',
+        'CASCADE',
+        undefined,
+        targetTableMetaId
+      );
+      const ctx = createContext(SOURCE_TABLE, field);
+
+      await withMetadataOutsidePublic(async () => {
+        await applyStatements(rule.up(ctx)._unsafeUnwrap());
+
+        expect((await rule.isValid(ctx))._unsafeUnwrap().valid).toBe(true);
+      });
     });
 
     it('applies meta-resolved FK statements without reading table_meta on the data plane', async () => {

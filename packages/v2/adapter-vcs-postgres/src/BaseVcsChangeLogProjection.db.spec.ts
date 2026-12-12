@@ -23,6 +23,7 @@ import {
   type ICommandBus,
   type IDomainWriteTransaction,
   type IExecutionContext,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { container as rootContainer } from '@teable/v2-di';
 import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
@@ -46,6 +47,7 @@ const unwrap = <T, E>(res: Result<T, E>, label = 'result'): T => {
 };
 
 const createContext = (actor = 'system'): IExecutionContext => ({
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create(actor)._unsafeUnwrap(),
 });
 

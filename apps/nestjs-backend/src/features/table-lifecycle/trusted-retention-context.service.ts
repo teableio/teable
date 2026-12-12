@@ -3,7 +3,13 @@ import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/commo
 import { IdPrefix, SYSTEM_USER_ID } from '@teable/core';
 import { PrismaService } from '@teable/db-main-prisma';
 import { SettingKey } from '@teable/openapi';
-import { ActorId, v2CoreTokens, type IExecutionContext, type ITracer } from '@teable/v2-core';
+import {
+  startOperationAttribution,
+  ActorId,
+  v2CoreTokens,
+  type IExecutionContext,
+  type ITracer,
+} from '@teable/v2-core';
 import type { DependencyContainer } from '@teable/v2-di';
 import { ITrashConfig, TrashConfig } from '../../configs/trash.config';
 import { SettingService } from '../setting/setting.service';
@@ -178,6 +184,7 @@ export class TrustedRetentionContextService {
     if (actor.isErr()) throw new ForbiddenException(actor.error.message);
     return {
       actorId: actor.value,
+      operationAttribution: startOperationAttribution(),
       requestId: `retention:${root.id}`,
       tracer: container.resolve<ITracer>(v2CoreTokens.tracer),
     };

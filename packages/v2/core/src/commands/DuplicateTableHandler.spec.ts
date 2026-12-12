@@ -27,6 +27,7 @@ import type {
   IUnitOfWorkTransaction,
   UnitOfWorkScope,
 } from '../ports/ExecutionContext';
+import { startOperationAttribution } from '../ports/ExecutionContext';
 import { DefaultTableMapper } from '../ports/mappers/defaults/DefaultTableMapper';
 import type { ITablePersistenceDTO } from '../ports/mappers/TableMapper';
 import { EventBusDomainWriteTransaction } from '../ports/memory/EventBusDomainWriteTransaction';
@@ -60,6 +61,7 @@ import { createTableOperationPluginRunner } from './tableOperationPluginRunnerTe
 const tableMapper = new DefaultTableMapper();
 
 const createContext = (): IExecutionContext => ({
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('system')._unsafeUnwrap(),
 });
 

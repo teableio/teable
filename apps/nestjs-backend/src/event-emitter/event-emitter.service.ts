@@ -15,7 +15,7 @@ import {
   TableOpBuilder,
   ViewOpBuilder,
 } from '@teable/core';
-import type { RecordInitiator } from '@teable/v2-core';
+import { startOperationAttribution, type RecordInitiator } from '@teable/v2-core';
 import { get, isEmpty, omit, set } from 'lodash';
 import { ClsService } from 'nestjs-cls';
 import type { GroupedObservable, Observable } from 'rxjs';
@@ -52,6 +52,7 @@ export interface IRecordOperationAuditDraft {
   readonly executorId: string;
   readonly initiator?: RecordInitiator;
   readonly operationId: string;
+  readonly operationOccurredAt: string;
   readonly occurredAt: string;
   readonly rootAction?: string;
   readonly recordCount: number;
@@ -65,7 +66,7 @@ export interface IRecordOperationAuditPersistRequest {
 
 type FrozenRecordOperationContext = Pick<
   IRecordOperationAuditDraft,
-  'executorId' | 'initiator' | 'operationId' | 'occurredAt' | 'rootAction'
+  'executorId' | 'initiator' | 'operationId' | 'operationOccurredAt' | 'occurredAt' | 'rootAction'
 >;
 
 interface IRecordOperationAuditGroup {
@@ -144,10 +145,13 @@ export class EventEmitterService {
     initiator: RecordInitiator | undefined
   ): FrozenRecordOperationContext {
     const audit = this.cls.get('audit');
+    // A V1 record write outside any audit operation starts its own here.
+    const operation = audit ?? startOperationAttribution();
     return Object.freeze({
       executorId: user?.id ?? 'unknown',
       initiator: initiator ? Object.freeze({ ...initiator }) : undefined,
-      operationId: audit?.operationId ?? randomUUID(),
+      operationId: operation.operationId,
+      operationOccurredAt: operation.occurredAt,
       occurredAt: new Date().toISOString(),
       rootAction: audit?.rootAction,
     });

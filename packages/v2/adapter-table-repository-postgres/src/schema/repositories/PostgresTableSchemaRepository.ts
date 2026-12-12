@@ -15,7 +15,9 @@ import type {
   ITracer,
   SpanAttributes,
   TableSchemaInsertManyOptions,
+  TableSchemaDeleteOptions,
   RecordUpdateDTO,
+  ActorColumnsEnablePhase,
 } from '@teable/v2-core';
 import {
   TraceSpan,
@@ -88,6 +90,8 @@ import {
   ActorColumnsIncompatibleSchemaError,
   addActorColumnsToCreateTable,
   ensureActorColumnsInTransaction,
+  validateActorColumnsInTransaction,
+  verifyActorColumnsReadyInTransaction,
 } from '../helpers/ActorColumns';
 import { detectCircularDependency } from '../helpers/detectCircularDependency';
 import {
@@ -233,7 +237,7 @@ export class PostgresTableSchemaRepository implements ITableSchemaRepository {
         const locations = new Map(yield* buildTableLocationsById([table]));
         const metaDb = repository.resolveMetaDb(context);
         const introspector = new PostgresSchemaIntrospector(metaDb as Kysely<V1TeableDatabase>);
-        const tableMetaExists = yield* await introspector.tableExists('public', 'table_meta');
+        const tableMetaExists = yield* await introspector.relationVisible('table_meta');
 
         if (!tableMetaExists) {
           return ok(locations);
@@ -739,16 +743,7 @@ export class PostgresTableSchemaRepository implements ITableSchemaRepository {
     return this.ensureInsertedWithKnownTables(context, table, [table]);
   }
 
-  /** Explicit enable-job entry point; never invoked by legacy ensure or record CRUD. */
-  @TraceSpan()
-  async ensureActorColumns(
-    context: IExecutionContext,
-    table: Table
-  ): Promise<Result<void, DomainError>> {
-    const tableNameResult = table
-      .dbTableName()
-      .andThen((name) => name.split({ defaultSchema: null }));
-    if (tableNameResult.isErr()) return err(tableNameResult.error);
+  private assertNoReservedActorColumnCollision(table: Table): Result<void, DomainError> {
     for (const field of table.getFields()) {
       const fieldName = field.dbFieldName().andThen((name) => name.value());
       if (fieldName.isOk() && Object.hasOwn(reservedActorColumns, fieldName.value)) {
@@ -761,6 +756,42 @@ export class PostgresTableSchemaRepository implements ITableSchemaRepository {
         );
       }
     }
+    return ok(undefined);
+  }
+
+  private mapActorColumnsError(error: unknown, fallbackMessage: string): DomainError {
+    if (error instanceof ActorColumnsIncompatibleSchemaError || pgErrorCode(error) === '23514') {
+      return domainError.conflict({
+        code: 'actor_columns.incompatible_schema',
+        message:
+          error instanceof ActorColumnsIncompatibleSchemaError
+            ? error.message
+            : 'Existing actor values violate the actor pair check constraint',
+        cause: error,
+      });
+    }
+    return domainError.infrastructure({
+      code: 'actor_columns.storage_failure',
+      message: fallbackMessage,
+      cause: error,
+    });
+  }
+
+  /** Explicit enable-job entry point; never invoked by legacy ensure or record CRUD. */
+  @TraceSpan()
+  async ensureActorColumns(
+    context: IExecutionContext,
+    table: Table,
+    phase?: ActorColumnsEnablePhase
+  ): Promise<Result<void, DomainError>> {
+    const tableNameResult = table
+      .dbTableName()
+      .andThen((name) => name.split({ defaultSchema: null }));
+    if (tableNameResult.isErr()) return err(tableNameResult.error);
+    if (phase !== 'validate') {
+      const collision = this.assertNoReservedActorColumnCollision(table);
+      if (collision.isErr()) return collision;
+    }
     if (!hasOpenDataTransaction(this.db as unknown as Kysely<DynamicDB>, context)) {
       return err(
         domainError.infrastructure({
@@ -771,28 +802,29 @@ export class PostgresTableSchemaRepository implements ITableSchemaRepository {
     const { schema, tableName } = tableNameResult.value;
     const db = resolvePostgresDbOrTx(this.db, context);
     try {
-      await ensureActorColumnsInTransaction(db, schema, tableName);
+      switch (phase) {
+        case 'prepare':
+          await ensureActorColumnsInTransaction(db, schema, tableName, { validate: false });
+          break;
+        case 'validate':
+          await validateActorColumnsInTransaction(db, schema, tableName);
+          break;
+        case 'verify':
+          await verifyActorColumnsReadyInTransaction(db, schema, tableName);
+          break;
+        default:
+          await ensureActorColumnsInTransaction(db, schema, tableName);
+          break;
+      }
       return ok(undefined);
     } catch (error) {
-      if (error instanceof ActorColumnsIncompatibleSchemaError || pgErrorCode(error) === '23514') {
-        return err(
-          domainError.conflict({
-            code: 'actor_columns.incompatible_schema',
-            message:
-              error instanceof ActorColumnsIncompatibleSchemaError
-                ? error.message
-                : 'Existing actor values violate the actor pair check constraint',
-            cause: error,
-          })
-        );
-      }
-      return err(
-        domainError.infrastructure({
-          code: 'actor_columns.storage_failure',
-          message: 'Failed to enable actor columns',
-          cause: error,
-        })
-      );
+      const fallback =
+        phase === 'validate'
+          ? 'Failed to validate actor columns'
+          : phase === 'verify'
+            ? 'Failed to verify actor columns'
+            : 'Failed to enable actor columns';
+      return err(this.mapActorColumnsError(error, fallback));
     }
   }
 
@@ -1439,10 +1471,52 @@ export class PostgresTableSchemaRepository implements ITableSchemaRepository {
   async delete(
     context: IExecutionContext,
     table: Table | FieldlessTrashTarget,
-    options?: { mode?: 'soft' | 'permanent' }
+    options?: TableSchemaDeleteOptions
   ): Promise<Result<void, DomainError>> {
     if ((options?.mode ?? 'soft') !== 'permanent') {
-      return ok(undefined);
+      const recovery = options?.linkRecovery;
+      if (!recovery) return ok(undefined);
+      const db = resolvePostgresDbOrTx(this.db, context, 'data');
+      const targetId = table.id().toString();
+      const actor = context.actorId.toString();
+      try {
+        // One receipt per deletion proves the data transaction committed even when the
+        // table has no inbound links. A retry uses it to tell a rolled-back deletion
+        // from one whose data side survived a failed metadata settlement.
+        await sql`INSERT INTO table_trash (id, table_id, resource_type, snapshot, created_by)
+          VALUES (gen_random_uuid()::text, ${targetId}, 'deleteLinkRecovery',
+            jsonb_build_object('deletionId', ${recovery.operationId}::text)::text, ${actor})`.execute(
+          db
+        );
+        for (const field of recovery.fields) {
+          const host = field.fkHostTableNameString();
+          const source = field.selfKeyNameString();
+          const target = field.foreignKeyNameString();
+          if (host.isErr()) return err(host.error);
+          if (source.isErr()) return err(source.error);
+          if (target.isErr()) return err(target.error);
+          const { schema, tableName } = this.parseTableIdentifier(host.value);
+          const relation = schema ? sql.id(schema, tableName) : sql.id(tableName);
+          const sourceId = sql.id(source.value);
+          const targetRecordId = sql.id(target.value);
+          const order = field.orderColumnName();
+          if (field.hasOrderColumn() && order.isErr()) return err(order.error);
+          const position = field.hasOrderColumn() && order.isOk() ? sql.id(order.value) : sql`NULL`;
+          // Preserve FK/junction identities, including order, before any conversion can drop them.
+          // One row per edge keeps both the SQL and the largest snapshot bounded.
+          await sql`INSERT INTO table_trash (id, table_id, resource_type, snapshot, created_by)
+            SELECT gen_random_uuid()::text, ${targetId}, 'deleteLinkRecovery',
+              jsonb_build_object('deletionId', ${recovery.operationId}::text,
+                'fieldId', ${field.id().toString()}::text, 'sourceId', ${sourceId},
+                'targetId', ${targetRecordId}, 'position', ${position})::text, ${actor}
+            FROM ${relation} WHERE ${sourceId} IS NOT NULL AND ${targetRecordId} IS NOT NULL`.execute(
+            db
+          );
+        }
+        return ok(undefined);
+      } catch (error) {
+        return err(domainError.fromUnknown(error));
+      }
     }
 
     const repository = this; // NOSONAR typescript:S7740 -- generator functions cannot be arrow functions, so `this` must be captured
@@ -1489,6 +1563,31 @@ export class PostgresTableSchemaRepository implements ITableSchemaRepository {
 
       return ok(undefined);
     });
+  }
+
+  @TraceSpan()
+  async hasDeletionCommitEvidence(
+    context: IExecutionContext,
+    table: Table,
+    deletionId: string
+  ): Promise<Result<boolean, DomainError>> {
+    const db = resolvePostgresDbOrTx(this.db, context, 'data');
+    try {
+      const receipt = await db
+        .withTables<{
+          table_trash: { table_id: string; resource_type: string; snapshot: string };
+        }>()
+        .selectFrom('table_trash')
+        .select('table_id')
+        .where('table_id', '=', table.id().toString())
+        .where('resource_type', '=', 'deleteLinkRecovery')
+        .where(sql<string>`snapshot::jsonb ->> 'deletionId'`, '=', deletionId)
+        .limit(1)
+        .executeTakeFirst();
+      return ok(receipt !== undefined);
+    } catch (error) {
+      return err(domainError.fromUnknown(error));
+    }
   }
 
   private collectChangedSelectFieldIds(

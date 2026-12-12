@@ -81,6 +81,12 @@ const createDomainEventTables = async (client: Client, schema: string) => {
     )
   `);
   await client.query(`
+    CREATE TABLE "${schema}"."record_trash_member" (
+      "operation_id" text REFERENCES "${schema}"."table_trash"("id") ON DELETE CASCADE,
+      "record_id" text, "table_id" text, "created_time" timestamp, PRIMARY KEY ("operation_id", "record_id")
+    )
+  `);
+  await client.query(`
     CREATE TABLE "${schema}"."record_trash" (
       "id" text PRIMARY KEY,
       "table_id" text
@@ -743,7 +749,36 @@ describeWithPostgres('domain event BYODB copy and delta (postgres)', () => {
       )
     ).toBe(false);
 
+    const sourceMembers = qualify(sourceSchema, 'record_trash_member');
+    const targetMembers = qualify(targetSchema, 'record_trash_member');
+    await client.query(
+      `INSERT INTO ${qualify(sourceSchema, 'table_trash')}(id,table_id) VALUES ('member-op',$1), ('foreign-op','other-table')`,
+      [tableId]
+    );
+    await client.query(
+      `INSERT INTO ${sourceMembers}(operation_id,record_id,table_id,created_time)
+      SELECT 'member-op', 'r'||g, $1, now() FROM generate_series(1,1200) g`,
+      [tableId]
+    );
+    await client.query(
+      `INSERT INTO ${sourceMembers}(operation_id,record_id,table_id,created_time) VALUES ('foreign-op','other','other-table',now())`
+    );
+    await client.query(
+      `DELETE FROM ${sourceMembers} WHERE operation_id='member-op' AND record_id IN ('r1','r2')`
+    );
+    await client.query(
+      `INSERT INTO ${sourceMembers}(operation_id,record_id,table_id,created_time) VALUES ('member-op','r1',$1,now())`,
+      [tableId]
+    );
     await replay(jobId);
+    const replayedMembers = await client.query<{ record_id: string }>(
+      `SELECT record_id FROM ${targetMembers} ORDER BY record_id`
+    );
+    expect(replayedMembers.rows.map((row) => row.record_id)).toEqual(
+      Array.from({ length: 1200 }, (_, i) => 'r' + (i + 1))
+        .filter((id) => id !== 'r2')
+        .sort()
+    );
 
     await expect(
       queryCount(

@@ -70,6 +70,7 @@ import {
   type IUpdateRecordsCommandInput,
   type RecordFilter,
   type RecordSearchInput,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { registerV2ImportServices } from '@teable/v2-import';
 import express from 'express';
@@ -535,12 +536,16 @@ const initSharedContext = async (
     app.use(
       createV2ExpressRouter({
         createContainer: () => testContainer.container,
-        basesHost: createExpressBasesHost(testContainer, { actorId }),
+        basesHost: createExpressBasesHost(testContainer, {
+          operationAttribution: startOperationAttribution(),
+          actorId,
+        }),
         createExecutionContext: () => {
           const allowSelectOptionAutoCreate = selectOptionAutoCreatePolicy.getStore();
           const requestId = requestIdStore.getStore();
           return {
             actorId,
+            operationAttribution: startOperationAttribution(),
             windowId: 'e2e-window',
             scheduleBackgroundTask,
             ...(requestId === undefined ? {} : { requestId }),

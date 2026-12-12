@@ -9,7 +9,7 @@ import { FieldName } from '../../domain/table/fields/FieldName';
 import { RecordId } from '../../domain/table/records/RecordId';
 import { Table } from '../../domain/table/Table';
 import { TableName } from '../../domain/table/TableName';
-import type { IExecutionContext } from '../../ports/ExecutionContext';
+import { startOperationAttribution, type IExecutionContext } from '../../ports/ExecutionContext';
 import {
   RecordWriteOperationKind,
   type RecordWriteFieldValues,
@@ -52,6 +52,7 @@ const createContext = (
     kind,
     executionContext: {
       actorId,
+      operationAttribution: startOperationAttribution(),
       config: { tableLimits },
     } satisfies IExecutionContext,
     table,

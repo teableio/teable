@@ -17,6 +17,7 @@ import {
   type ITableRecordRepository,
   type IUnitOfWork,
   type RestoreRecordsStreamEvent,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
 import type { Kysely } from 'kysely';
@@ -68,7 +69,7 @@ describe('RestoreRecordsStreamHandler journal (db)', () => {
       const executor = ActorId.create('system')._unsafeUnwrap();
       const created = (
         await commandBus.execute<CreateTableCommand, CreateTableResult>(
-          { actorId: executor },
+          { operationAttribution: startOperationAttribution(), actorId: executor },
           CreateTableCommand.create({
             baseId: baseId.toString(),
             name: 'Restore journal proof',
@@ -146,7 +147,11 @@ describe('RestoreRecordsStreamHandler journal (db)', () => {
           : undefined
       )._unsafeUnwrap();
       const result = await handler.handle(
-        { actorId: executor, initiator: { type: 'appUser', id: 'apuCurrent' } },
+        {
+          operationAttribution: startOperationAttribution(),
+          actorId: executor,
+          initiator: { type: 'appUser', id: 'apuCurrent' },
+        },
         command
       );
       const events: RestoreRecordsStreamEvent[] = [];

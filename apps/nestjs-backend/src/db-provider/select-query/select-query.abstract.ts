@@ -57,8 +57,8 @@ export abstract class SelectQueryAbstract implements ISelectQueryInterface {
   abstract round(value: string, precision?: string): string;
   abstract roundUp(value: string, precision?: string): string;
   abstract roundDown(value: string, precision?: string): string;
-  abstract ceiling(value: string): string;
-  abstract floor(value: string): string;
+  abstract ceiling(value: string, places?: string): string;
+  abstract floor(value: string, places?: string): string;
   abstract even(value: string): string;
   abstract odd(value: string): string;
   abstract int(value: string): string;
@@ -114,8 +114,8 @@ export abstract class SelectQueryAbstract implements ISelectQueryInterface {
   abstract day(date: string): string;
   abstract fromNow(date: string, unit?: string): string;
   abstract hour(date: string): string;
-  abstract isAfter(date1: string, date2: string): string;
-  abstract isBefore(date1: string, date2: string): string;
+  abstract isAfter(date1: string, date2: string, unit?: string): string;
+  abstract isBefore(date1: string, date2: string, unit?: string): string;
   abstract isSame(date1: string, date2: string, unit?: string): string;
   abstract lastModifiedTime(): string;
   abstract minute(date: string): string;
@@ -148,7 +148,7 @@ export abstract class SelectQueryAbstract implements ISelectQueryInterface {
   // Array Functions
   abstract count(params: string[]): string;
   abstract countA(params: string[]): string;
-  abstract countAll(value: string): string;
+  abstract countAll(value: string, ...rest: string[]): string;
   abstract arrayJoin(array: string, separator?: string): string;
   abstract arrayUnique(arrays: string[]): string;
   abstract arrayFlatten(arrays: string[]): string;

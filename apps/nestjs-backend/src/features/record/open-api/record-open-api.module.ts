@@ -19,7 +19,6 @@ import { RecordHistoryReadModule } from './record-history-read.module';
 import { RecordOpenApiV2Module } from './record-open-api-v2.module';
 import { RecordOpenApiController } from './record-open-api.controller';
 import { RecordOpenApiService } from './record-open-api.service';
-import { RecordsPastePreviewRegistrar } from './record-paste-preview-registrar.service';
 import { RecordRestoreModule } from './record-restore.module';
 
 @Module({
@@ -45,7 +44,7 @@ import { RecordRestoreModule } from './record-restore.module';
     SpaceDataDbMigrationGuardModule,
   ],
   controllers: [RecordOpenApiController],
-  providers: [RecordOpenApiService, RecordsPastePreviewRegistrar],
+  providers: [RecordOpenApiService],
   exports: [RecordOpenApiService, RecordOpenApiV2Module],
 })
 export class RecordOpenApiModule {}

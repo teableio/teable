@@ -14,6 +14,7 @@ import { Table } from '../../domain/table/Table';
 import { TableId } from '../../domain/table/TableId';
 import { TableName } from '../../domain/table/TableName';
 import type { IExecutionContext } from '../../ports/ExecutionContext';
+import { startOperationAttribution } from '../../ports/ExecutionContext';
 import {
   preLeasePlan,
   sharedRecordWritePlan,
@@ -74,6 +75,7 @@ const contextWithLimits = (
   maxNameLength?: number,
   maxBytes?: number
 ): IExecutionContext => ({
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('system')._unsafeUnwrap(),
   config: {
     tableLimits: {

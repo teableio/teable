@@ -19,13 +19,10 @@ import type {
   UndoRedoReplayProgress,
   UndoRedoReplayResult,
   UndoRedoStackService as V2UndoRedoStackService,
-  UndoRedoStackTop,
 } from '@teable/v2-core';
 import { ClsService } from 'nestjs-cls';
 import { err, ok } from 'neverthrow';
 import type { Result } from 'neverthrow';
-import { CacheService } from '../../../cache/cache.service';
-import type { ICacheStore, IUndoRedoOperation } from '../../../cache/types';
 import { CustomHttpException } from '../../../custom.exception';
 import { DataDbClientManager } from '../../../global/data-db-client-manager.service';
 import type { IClsStore } from '../../../types/cls';
@@ -35,15 +32,11 @@ import { SpaceDataDbMigrationGuardService } from '../../space/space-data-db-migr
 import { V2ContainerService } from '../../v2/v2-container.service';
 import { V2ExecutionContextFactory } from '../../v2/v2-execution-context.factory';
 import { getErrorLocalization } from '../../v2/v2-http-error';
-import { UndoRedoOperationService } from '../stack/undo-redo-operation.service';
-import { UndoRedoStackService } from '../stack/undo-redo-stack.service';
 import {
-  getV1UndoRedoRequiredActions,
   getV2UndoRedoRequiredActions,
   IUndoRedoPermissionResolver,
   UNDO_REDO_PERMISSION_RESOLVER,
 } from '../undo-redo-permission';
-import { buildUndoRedoEnginePreferenceKey } from './undo-redo-engine-preference';
 
 export const X_TEABLE_UNDO_REDO_ENGINE_HEADER = 'x-teable-undo-redo-engine';
 
@@ -52,7 +45,7 @@ export const X_TEABLE_UNDO_REDO_ENGINE_HEADER = 'x-teable-undo-redo-engine';
 // matching record_trash rows inside the engine, so these are the ids whose cold
 // copies need suppression.
 const collectV2RestoredRecordIds = (command: UndoRedoCommandData): string[] => {
-  const leaves = command.type === 'Batch' ? command.payload : [command];
+  const leaves = flattenUndoRedoCommands(command);
   const recordIds = new Set<string>();
   for (const leaf of leaves) {
     if (leaf.type === 'RestoreRecords' || leaf.type === 'RestoreArchivedRecords') {
@@ -71,10 +64,7 @@ const describeV2Entry = (entry: UndoEntry, mode: UndoRedoReplayMode): string => 
 
 const notAllowedOperationI18nKey = 'httpErrors.permission.notAllowedOperation';
 
-export type IUndoRedoEngine = 'v1' | 'v2';
-// Legacy replay is terminal-only; this admission notification lets SSE open
-// before the operation finishes. V2 selection is reported by progress events.
-export type IUndoRedoReplaySelected = (engine: IUndoRedoEngine) => void;
+export type IUndoRedoEngine = 'v2';
 
 type IUndoRedoResponse<T extends IUndoVo | IRedoVo> = {
   body: T;
@@ -147,9 +137,6 @@ export class UndoRedoService {
     private readonly v2ContainerService: V2ContainerService,
     private readonly v2ContextFactory: V2ExecutionContextFactory,
     private readonly cls: ClsService<IClsStore>,
-    private readonly cacheService: CacheService<ICacheStore>,
-    private readonly undoRedoStackService: UndoRedoStackService,
-    private readonly undoRedoOperationService: UndoRedoOperationService,
     private readonly dataDbClientManager: DataDbClientManager,
     private readonly recordRemovalTombstoneService: RecordRemovalTombstoneService,
     private readonly permissionService: PermissionService,
@@ -161,14 +148,14 @@ export class UndoRedoService {
     private readonly permissionResolver?: IUndoRedoPermissionResolver
   ) {}
 
-  // Cold-copy suppression after a fulfilled v2 undo. The row deletion happens
+  // Cold-copy suppression after a fulfilled v2 undo or redo. The row restoration happens
   // inside the v2 engine (package boundary — the tombstone service is out of
   // reach there), so the marker is written here once the replay committed.
-  // Failure is logged, never rethrown: the undo itself succeeded, and failing
+  // Failure is logged, never rethrown: the replay itself succeeded, and failing
   // the response would invite a retry that pops ANOTHER stack entry.
-  private async markV2RestoredTombstones(tableId: string, undoCommand: UndoRedoCommandData) {
+  private async markV2RestoredTombstones(tableId: string, command: UndoRedoCommandData) {
     try {
-      const recordIds = collectV2RestoredRecordIds(undoCommand);
+      const recordIds = collectV2RestoredRecordIds(command);
       if (recordIds.length === 0) {
         return;
       }
@@ -182,7 +169,7 @@ export class UndoRedoService {
       );
     } catch (error) {
       this.logger.error(
-        `tombstone marking failed after v2 undo on ${tableId}: ${
+        `tombstone marking failed after v2 undo/redo on ${tableId}: ${
           error instanceof Error ? error.message : String(error)
         }`
       );
@@ -191,329 +178,26 @@ export class UndoRedoService {
 
   async undo(tableId: string, windowId: string): Promise<IUndoRedoResponse<IUndoVo>> {
     await this.assertTableWritable(tableId);
-
-    const engine = await this.pickReplayEngine(tableId, windowId, 'undo');
-    if (engine === 'v1') {
-      const v1Result = await this.executeV1Undo(tableId, windowId);
-      if (v1Result.body.status !== 'empty') {
-        return v1Result;
-      }
-
-      const v2Result = await this.executeV2UndoRedo(tableId, windowId, 'undo');
-      if (v2Result) {
-        return v2Result;
-      }
-
-      return v1Result;
-    }
-
-    const v2Result = await this.executeV2UndoRedo(tableId, windowId, 'undo');
-    if (v2Result) {
-      return v2Result;
-    }
-
-    return this.executeV1Undo(tableId, windowId);
+    return this.executeV2UndoRedo(tableId, windowId, 'undo');
   }
 
   async redo(tableId: string, windowId: string): Promise<IUndoRedoResponse<IRedoVo>> {
     await this.assertTableWritable(tableId);
-
-    const engine = await this.pickReplayEngine(tableId, windowId, 'redo');
-    if (engine === 'v1') {
-      const v1Result = await this.executeV1Redo(tableId, windowId);
-      if (v1Result.body.status !== 'empty') {
-        return v1Result;
-      }
-
-      const v2Result = await this.executeV2UndoRedo(tableId, windowId, 'redo');
-      if (v2Result) {
-        return v2Result;
-      }
-
-      return v1Result;
-    }
-
-    const v2Result = await this.executeV2UndoRedo(tableId, windowId, 'redo');
-    if (v2Result) {
-      return v2Result;
-    }
-
-    return this.executeV1Redo(tableId, windowId);
+    return this.executeV2UndoRedo(tableId, windowId, 'redo');
   }
 
-  async *undoStream(
-    tableId: string,
-    windowId: string,
-    onReplaySelected?: IUndoRedoReplaySelected
-  ): AsyncIterable<IUndoRedoStreamEvent> {
+  async *undoStream(tableId: string, windowId: string): AsyncIterable<IUndoRedoStreamEvent> {
     await this.assertTableWritable(tableId);
-
-    yield* this.executeUndoRedoStream(tableId, windowId, 'undo', onReplaySelected);
+    yield* this.executeV2UndoRedoStream(tableId, windowId, 'undo');
   }
 
-  async *redoStream(
-    tableId: string,
-    windowId: string,
-    onReplaySelected?: IUndoRedoReplaySelected
-  ): AsyncIterable<IUndoRedoStreamEvent> {
+  async *redoStream(tableId: string, windowId: string): AsyncIterable<IUndoRedoStreamEvent> {
     await this.assertTableWritable(tableId);
-
-    yield* this.executeUndoRedoStream(tableId, windowId, 'redo', onReplaySelected);
+    yield* this.executeV2UndoRedoStream(tableId, windowId, 'redo');
   }
 
   private async assertTableWritable(tableId: string) {
     await this.spaceDataDbMigrationGuard?.assertTableWritable(tableId);
-  }
-
-  private async *executeUndoRedoStream(
-    tableId: string,
-    windowId: string,
-    mode: IUndoRedoMode,
-    onReplaySelected?: IUndoRedoReplaySelected
-  ): AsyncIterable<IUndoRedoStreamEvent> {
-    const engine = await this.pickReplayEngine(tableId, windowId, mode);
-
-    if (engine === 'v1') {
-      const v1Result =
-        mode === 'undo'
-          ? await this.executeV1Undo(tableId, windowId, onReplaySelected)
-          : await this.executeV1Redo(tableId, windowId, onReplaySelected);
-      if (v1Result.body.status !== 'empty') {
-        yield this.toStreamTerminalEvent(mode, v1Result);
-        return;
-      }
-      yield* this.executeV2UndoRedoStream(tableId, windowId, mode);
-      return;
-    }
-
-    for await (const event of this.executeV2UndoRedoStream(tableId, windowId, mode)) {
-      if (event.id === 'done' && event.status === 'empty') {
-        const v1Result =
-          mode === 'undo'
-            ? await this.executeV1Undo(tableId, windowId, onReplaySelected)
-            : await this.executeV1Redo(tableId, windowId, onReplaySelected);
-        yield this.toStreamTerminalEvent(mode, v1Result);
-        return;
-      }
-      yield event;
-    }
-  }
-
-  private getPreferenceKey(
-    tableId: string,
-    windowId: string
-  ): ReturnType<typeof buildUndoRedoEnginePreferenceKey> | null {
-    const userId = this.cls.get('user.id');
-    if (!userId || !windowId) {
-      return null;
-    }
-    return buildUndoRedoEnginePreferenceKey(userId, tableId, windowId);
-  }
-
-  private async getPreferredEngine(
-    tableId: string,
-    windowId: string
-  ): Promise<IUndoRedoEngine | undefined> {
-    const key = this.getPreferenceKey(tableId, windowId);
-    if (!key) {
-      return undefined;
-    }
-    return this.cacheService.get(key);
-  }
-
-  private async peekV1Entry(
-    tableId: string,
-    windowId: string,
-    mode: IUndoRedoMode
-  ): Promise<IUndoRedoOperation | null> {
-    return mode === 'undo'
-      ? this.undoRedoStackService.peekUndo(tableId, windowId)
-      : this.undoRedoStackService.peekRedo(tableId, windowId);
-  }
-
-  private async peekV2Entry(
-    tableId: string,
-    windowId: string,
-    mode: IUndoRedoMode
-  ): Promise<UndoRedoStackTop | null> {
-    const tableIdResult = TableId.create(tableId);
-    if (tableIdResult.isErr()) {
-      return null;
-    }
-    try {
-      const container = await this.v2ContainerService.getContainerForTable(tableId);
-      const stackService = container.resolve<V2UndoRedoStackService>(
-        v2CoreTokens.undoRedoService
-      );
-      const context = await this.v2ContextFactory.createContext(container);
-      context.windowId = windowId;
-      const peeked = await stackService.peekEntry(
-        toUndoRedoStackReplayContext(context),
-        tableIdResult.value,
-        windowId,
-        mode
-      );
-      return peeked.isOk() ? peeked.value : null;
-    } catch (error) {
-      // An unreadable v2 stack must not turn an otherwise valid legacy replay
-      // into a failure; fall back to the preferred engine for this call.
-      this.logger.warn(
-        `failed to peek the v2 undo stack on ${tableId}: ${
-          error instanceof Error ? error.message : String(error)
-        }`
-      );
-      return null;
-    }
-  }
-
-  // A window can hold both stacks on a base whose record writes stay on v1
-  // while archive, trash and field operations run on v2. Undo replays the
-  // newest entry and redo the oldest one, so both keep write order; the engine
-  // preference only breaks ties when an entry predates the timestamps (or two
-  // share one).
-  private async pickReplayEngine(
-    tableId: string,
-    windowId: string,
-    mode: IUndoRedoMode
-  ): Promise<IUndoRedoEngine> {
-    const [preferredEngine, v1Entry, v2Entry] = await Promise.all([
-      this.getPreferredEngine(tableId, windowId),
-      this.peekV1Entry(tableId, windowId, mode),
-      this.peekV2Entry(tableId, windowId, mode),
-    ]);
-
-    if (v1Entry && v2Entry) {
-      const v1CreatedAt = Date.parse(v1Entry.createdAt ?? '');
-      const v2CreatedAt = Date.parse(v2Entry.createdAt);
-      if (
-        Number.isFinite(v1CreatedAt) &&
-        Number.isFinite(v2CreatedAt) &&
-        v1CreatedAt !== v2CreatedAt
-      ) {
-        const v1IsNext =
-          mode === 'undo' ? v1CreatedAt > v2CreatedAt : v1CreatedAt < v2CreatedAt;
-        return v1IsNext ? 'v1' : 'v2';
-      }
-      return preferredEngine ?? 'v2';
-    }
-    if (v1Entry) {
-      return 'v1';
-    }
-    if (v2Entry) {
-      return 'v2';
-    }
-    return preferredEngine ?? 'v2';
-  }
-
-  private async executeV1Undo(
-    tableId: string,
-    windowId: string,
-    onReplaySelected?: IUndoRedoReplaySelected
-  ): Promise<IUndoRedoResponse<IUndoVo>> {
-    const { operation, push } = await this.undoRedoStackService.popUndo(tableId, windowId);
-
-    if (!operation) {
-      return {
-        body: {
-          status: 'empty',
-        },
-        engine: 'v1',
-      };
-    }
-
-    // popUndo only rewrites the cached stacks inside `push`, so refusing here
-    // leaves the entry in place — the same way a failed replay does below.
-    await this.assertReplayPermitted(
-      tableId,
-      'undo',
-      getV1UndoRedoRequiredActions(operation, 'undo'),
-      operation.name
-    );
-
-    // Only a nonempty, admitted replay may commit streaming attribution/headers.
-    // Notify before awaiting the legacy operation so slow replay keeps SSE alive.
-    onReplaySelected?.('v1');
-
-    try {
-      const newOperation = await this.undoRedoOperationService.undo(operation);
-      await push(newOperation);
-    } catch (error: unknown) {
-      if (error instanceof Error) {
-        this.logger.error(error.message, error.stack);
-        return {
-          body: this.toFailedBody(error),
-          engine: 'v1',
-        };
-      }
-      this.logger.error('An unknown error occurred');
-      return {
-        body: {
-          status: 'failed',
-          errorMessage: 'An unknown error occurred',
-        },
-        engine: 'v1',
-      };
-    }
-
-    return {
-      body: {
-        status: 'fulfilled',
-      },
-      engine: 'v1',
-    };
-  }
-
-  private async executeV1Redo(
-    tableId: string,
-    windowId: string,
-    onReplaySelected?: IUndoRedoReplaySelected
-  ): Promise<IUndoRedoResponse<IRedoVo>> {
-    const { operation, push } = await this.undoRedoStackService.popRedo(tableId, windowId);
-    if (!operation) {
-      return {
-        body: {
-          status: 'empty',
-        },
-        engine: 'v1',
-      };
-    }
-
-    await this.assertReplayPermitted(
-      tableId,
-      'redo',
-      getV1UndoRedoRequiredActions(operation, 'redo'),
-      operation.name
-    );
-
-    onReplaySelected?.('v1');
-
-    try {
-      const newOperation = await this.undoRedoOperationService.redo(operation);
-      await push(newOperation);
-    } catch (error: unknown) {
-      if (error instanceof Error) {
-        this.logger.error(error.message, error.stack);
-        return {
-          body: this.toFailedBody(error),
-          engine: 'v1',
-        };
-      }
-      this.logger.error('An unknown error occurred');
-      return {
-        body: {
-          status: 'failed',
-          errorMessage: 'An unknown error occurred',
-        },
-        engine: 'v1',
-      };
-    }
-
-    return {
-      body: {
-        status: 'fulfilled',
-      },
-      engine: 'v1',
-    };
   }
 
   private toV2FailedBody(error: {
@@ -589,9 +273,10 @@ export class UndoRedoService {
       onProgress,
       beforeReplay,
       onEntryReplayed: async (entry: UndoEntry, replayMode: UndoRedoReplayMode) => {
-        if (replayMode === 'undo') {
-          await this.markV2RestoredTombstones(tableId, entry.undoCommand);
-        }
+        await this.markV2RestoredTombstones(
+          tableId,
+          replayMode === 'undo' ? entry.undoCommand : entry.redoCommand
+        );
       },
     };
     const result =
@@ -605,7 +290,7 @@ export class UndoRedoService {
     tableId: string,
     windowId: string,
     mode: IUndoRedoMode
-  ): Promise<IUndoRedoResponse<IUndoVo | IRedoVo> | undefined> {
+  ): Promise<IUndoRedoResponse<IUndoVo | IRedoVo>> {
     let replay: IV2Replay;
     try {
       replay = await this.replayV2(tableId, windowId, mode);
@@ -641,7 +326,12 @@ export class UndoRedoService {
     }
 
     if (!replay.result.value) {
-      return undefined;
+      return {
+        body: {
+          status: 'empty',
+        },
+        engine: 'v2',
+      };
     }
 
     return {
@@ -777,28 +467,5 @@ export class UndoRedoService {
     return Boolean(
       this.cls.get('shareViewId') || this.cls.get('baseShare') || this.cls.get('template')
     );
-  }
-
-  private toStreamTerminalEvent(
-    mode: IUndoRedoMode,
-    response: IUndoRedoResponse<IUndoVo | IRedoVo>
-  ): IUndoRedoStreamEvent {
-    if (response.body.status === 'failed') {
-      return {
-        id: 'error',
-        mode,
-        engine: response.engine,
-        message: response.body.errorMessage ?? 'Undo/redo failed',
-        ...(response.body.errorLocalization
-          ? { localization: response.body.errorLocalization }
-          : {}),
-      };
-    }
-    return {
-      id: 'done',
-      mode,
-      engine: response.engine,
-      status: response.body.status,
-    };
   }
 }

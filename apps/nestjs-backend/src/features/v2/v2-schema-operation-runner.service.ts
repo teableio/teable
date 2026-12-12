@@ -4,6 +4,7 @@ import { ConfigService } from '@nestjs/config';
 import { metrics } from '@opentelemetry/api';
 import * as Sentry from '@sentry/nestjs';
 import {
+  startOperationAttribution,
   ActorId,
   type DomainError,
   type SchemaOperationClaimNextResult,
@@ -275,6 +276,7 @@ export class V2SchemaOperationRunnerService implements OnApplicationBootstrap, O
   private createContext(): IExecutionContext {
     return {
       actorId: systemActorId,
+      operationAttribution: startOperationAttribution(),
       requestId: `${this.workerId}:${Date.now()}`,
     };
   }

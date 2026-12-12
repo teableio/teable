@@ -18,6 +18,7 @@ import {
   type DomainError,
   v2CoreTokens,
   domainError,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import type { DependencyContainer } from '@teable/v2-di';
 import { err, ok, type Result } from 'neverthrow';
@@ -34,7 +35,10 @@ const tableId = `tbl${'a'.repeat(16)}`;
 const titleId = `fld${'a'.repeat(16)}`;
 const fieldId = `fld${'b'.repeat(16)}`;
 const candidate = { operation: 'delete' as const, tableId, fieldIds: [fieldId] };
-const context = { actorId: ActorId.create('editor')._unsafeUnwrap() };
+const context = {
+  operationAttribution: startOperationAttribution(),
+  actorId: ActorId.create('editor')._unsafeUnwrap(),
+};
 const jwt = () =>
   new TeableJwtService({
     jwt: { secret: 'candidate-preview-test-secret', expiresIn: '1h' },
@@ -829,7 +833,10 @@ describe('candidate editor authorization and read-only routing', () => {
     fixture.repository.findOne.mockResolvedValue(ok(changed));
     fixture.loadForeign.mockClear();
     fixture.validPermissions.mockClear();
-    const appContext = { actorId: ActorId.create('app-actor')._unsafeUnwrap() };
+    const appContext = {
+      operationAttribution: startOperationAttribution(),
+      actorId: ActorId.create('app-actor')._unsafeUnwrap(),
+    };
     const result = await fixture.service.prepareAuthorizedCandidate(
       appContext,
       descriptor,

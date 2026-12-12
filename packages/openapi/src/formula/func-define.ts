@@ -779,8 +779,8 @@ export const funcDefine: [
     {
       name: FunctionName.ArrayUnique,
       func: FUNCTIONS[FunctionName.ArrayUnique],
-      params: ['array'],
-      definition: 'ARRAY_UNIQUE(array)',
+      params: ['array1', '[array2, ...]'],
+      definition: 'ARRAY_UNIQUE(array1, [array2, ...])',
       returnType: 'array',
     },
   ],
@@ -789,8 +789,8 @@ export const funcDefine: [
     {
       name: FunctionName.ArrayFlatten,
       func: FUNCTIONS[FunctionName.ArrayFlatten],
-      params: ['array'],
-      definition: 'ARRAY_FLATTEN(array)',
+      params: ['array1', '[array2, ...]'],
+      definition: 'ARRAY_FLATTEN(array1, [array2, ...])',
       returnType: 'array',
     },
   ],

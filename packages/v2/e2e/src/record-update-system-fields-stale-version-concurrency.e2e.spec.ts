@@ -9,6 +9,7 @@ import {
   v2CoreTokens,
   type ICommandBus,
   type UpdateRecordResult,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { sql } from 'kysely';
 import { beforeAll, describe, expect, it } from 'vitest';
@@ -253,7 +254,10 @@ describe('mixed ordinary/system-field stale-version update (postgres e2e, T8242)
       // so T2 changes LMB as well as the ordinary value, LMT, and __version.
       const commandBus = ctx.testContainer.container.resolve<ICommandBus>(v2CoreTokens.commandBus);
       const t2 = await commandBus.execute<UpdateRecordCommand, UpdateRecordResult>(
-        { actorId: ActorId.create('system')._unsafeUnwrap() },
+        {
+          operationAttribution: startOperationAttribution(),
+          actorId: ActorId.create('system')._unsafeUnwrap(),
+        },
         UpdateRecordCommand.create({
           tableId: fixture.tableId,
           recordId: fixture.recordId,

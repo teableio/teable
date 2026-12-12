@@ -8,7 +8,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '@teable/db-main-prisma';
 import { V2PgTableSchemaCoordination } from '@teable/v2-adapter-db-postgres-pg';
-import { ActorId } from '@teable/v2-core';
+import { startOperationAttribution, ActorId } from '@teable/v2-core';
 import type { RecordInitiator } from '@teable/v2-core';
 import { ClsService } from 'nestjs-cls';
 import type { IClsStore, IRecordActorStorageScope } from '../../types/cls';
@@ -49,14 +49,6 @@ export class RecordActorStorageService implements OnModuleDestroy {
     await this.coordination.destroy();
   }
 
-  async assertEnabled(tableId: string): Promise<void> {
-    await this.withTableWrite(tableId, async (table) => {
-      if (table.actorStorageVersion !== 1) {
-        throw new ConflictException('Record attribution is not enabled for this table');
-      }
-    });
-  }
-
   async withTableWrite<T>(
     tableId: string,
     action: (table: RecordActorTableMeta) => Promise<T>,
@@ -94,7 +86,11 @@ export class RecordActorStorageService implements OnModuleDestroy {
 
     const actor = ActorId.create(this.cls.get('user.id') ?? 'system');
     if (actor.isErr()) throw new ServiceUnavailableException('Unable to coordinate record write');
-    const acquired = await this.coordination.acquire({ actorId: actor.value }, requested, 'shared');
+    const acquired = await this.coordination.acquire(
+      { actorId: actor.value, operationAttribution: startOperationAttribution() },
+      requested,
+      'shared'
+    );
     if (acquired.isErr()) {
       throw new ServiceUnavailableException('Unable to acquire the table schema lease');
     }

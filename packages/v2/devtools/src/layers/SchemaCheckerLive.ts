@@ -10,6 +10,7 @@ import {
   TableId,
   TableByIdSpec,
   type ITableRepository,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
 import { Effect, Layer } from 'effect';
@@ -39,7 +40,10 @@ export const SchemaCheckerLive = Layer.effect(
             const metaDb = container.resolve(v2MetaDbTokens.db) as Kysely<V1TeableDatabase>;
             const actorIdResult = ActorId.create('cli-schema-checker');
             if (actorIdResult.isErr()) throw actorIdResult.error;
-            const context = { actorId: actorIdResult.value };
+            const context = {
+              operationAttribution: startOperationAttribution(),
+              actorId: actorIdResult.value,
+            };
 
             // Load table
             const tableIdResult = TableId.create(tableId);
@@ -109,7 +113,10 @@ export const SchemaCheckerLive = Layer.effect(
             const metaDb = container.resolve(v2MetaDbTokens.db) as Kysely<V1TeableDatabase>;
             const actorIdResult = ActorId.create('cli-schema-checker');
             if (actorIdResult.isErr()) throw actorIdResult.error;
-            const context = { actorId: actorIdResult.value };
+            const context = {
+              operationAttribution: startOperationAttribution(),
+              actorId: actorIdResult.value,
+            };
 
             // Load table
             const tableIdResult = TableId.create(tableId);

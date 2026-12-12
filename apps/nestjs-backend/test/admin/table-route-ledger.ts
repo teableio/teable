@@ -435,11 +435,11 @@ export const TABLE_ROUTE_LEDGER = {
   'POST /api/trash/restore-field/:trashId/stream': 'v2-only',
   'POST /api/trash/restore/:trashId': 'v2',
   // UndoRedoController
-  // Undo/redo canary routes; streams can fall back either way.
-  'POST /api/table/:tableId/undo-redo/redo': 'v2',
-  'POST /api/table/:tableId/undo-redo/redo-stream': 'v2',
-  'POST /api/table/:tableId/undo-redo/undo': 'v2',
-  'POST /api/table/:tableId/undo-redo/undo-stream': 'v2',
+  // Undo/redo routes run on v2 only.
+  'POST /api/table/:tableId/undo-redo/redo': 'v2-only',
+  'POST /api/table/:tableId/undo-redo/redo-stream': 'v2-only',
+  'POST /api/table/:tableId/undo-redo/undo': 'v2-only',
+  'POST /api/table/:tableId/undo-redo/undo-stream': 'v2-only',
   // V2Controller
   // Native v2 endpoints.
   'DELETE /api/v2/tables/deleteRecords': 'v2-only',

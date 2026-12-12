@@ -60,7 +60,7 @@ export class PostgresTableSearchAccessPathMetadataPublisher {
   ): Promise<Result<IRecordSearchAccessPath | undefined, DomainError>> {
     try {
       const relation = await sql<{ relation_name: string | null }>`
-        SELECT to_regclass('public.table_query_search_vector_config')::text AS relation_name
+        SELECT to_regclass('table_query_search_vector_config')::text AS relation_name
       `.execute(this.metaDb);
       const hasConfigRelation = Boolean(relation.rows[0]?.relation_name);
 
@@ -157,7 +157,7 @@ export class PostgresTableSearchAccessPathMetadataPublisher {
           }
         } else {
           const currentRelation = await sql<{ relation_name: string | null }>`
-            SELECT to_regclass('public.table_query_search_vector_config')::text AS relation_name
+            SELECT to_regclass('table_query_search_vector_config')::text AS relation_name
           `.execute(transaction);
           if (currentRelation.rows[0]?.relation_name) {
             return err(

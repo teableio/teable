@@ -29,6 +29,7 @@ import {
   type ITableRepository,
   type ITableSchemaCoordination,
   type ITableSchemaCoordinationLease,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import express from 'express';
 import { sql } from 'kysely';
@@ -82,7 +83,10 @@ describe('computed work racing with link deletion (postgres e2e)', () => {
       );
       lease = (
         await coordination.acquire(
-          { actorId: ActorId.create('system')._unsafeUnwrap() },
+          {
+            operationAttribution: startOperationAttribution(),
+            actorId: ActorId.create('system')._unsafeUnwrap(),
+          },
           [table.id],
           'exclusive'
         )

@@ -5,6 +5,7 @@ import { basename, dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { IV2NodeTestContainer } from '@teable/v2-container-node-test';
 import {
+  startOperationAttribution,
   ActorId,
   TableByIdSpec,
   TableId,
@@ -703,7 +704,10 @@ export async function createDomainRuntime(params: {
     connectionString,
     logLevel: 'silent',
   });
-  const context: IExecutionContext = { actorId: ActorId.create('system')._unsafeUnwrap() };
+  const context: IExecutionContext = {
+    actorId: ActorId.create('system')._unsafeUnwrap(),
+    operationAttribution: startOperationAttribution(),
+  };
   const commandBus = testContainer.container.resolve<ICommandBus>(
     (await import('@teable/v2-core')).v2CoreTokens.commandBus
   );

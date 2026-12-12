@@ -16,6 +16,7 @@ import { TableName } from '../domain/table/TableName';
 import type { ViewId } from '../domain/table/views/ViewId';
 import { captureViewSnapshot } from '../domain/table/views/ViewSnapshot';
 import type { IExecutionContext } from '../ports/ExecutionContext';
+import { startOperationAttribution } from '../ports/ExecutionContext';
 import type { ITableRepository } from '../ports/TableRepository';
 import type {
   IViewOperationPlugin,
@@ -25,7 +26,10 @@ import { ViewOperationKind } from '../ports/ViewOperationPlugin';
 import { UpdateViewColumnMetaCommand } from './UpdateViewColumnMetaCommand';
 import { UpdateViewColumnMetaHandler } from './UpdateViewColumnMetaHandler';
 
-const context: IExecutionContext = { actorId: ActorId.create('actor')._unsafeUnwrap() };
+const context: IExecutionContext = {
+  operationAttribution: startOperationAttribution(),
+  actorId: ActorId.create('actor')._unsafeUnwrap(),
+};
 
 const buildTable = () => {
   const builder = Table.builder()

@@ -39,6 +39,7 @@ import type {
   IUnitOfWorkTransaction,
   UnitOfWorkScope,
 } from '../ports/ExecutionContext';
+import { startOperationAttribution } from '../ports/ExecutionContext';
 import type { IFindOptions } from '../ports/RepositoryQuery';
 import type {
   BatchRecordMutationResult,
@@ -65,7 +66,10 @@ const createContext = (): IExecutionContext => {
   const actorIdResult = ActorId.create('system');
   actorIdResult._unsafeUnwrap();
   actorIdResult._unsafeUnwrap();
-  return { actorId: actorIdResult._unsafeUnwrap() };
+  return {
+    operationAttribution: startOperationAttribution(),
+    actorId: actorIdResult._unsafeUnwrap(),
+  };
 };
 
 const createTableLimitPluginRunner = (tableRepository: ITableRepository) =>

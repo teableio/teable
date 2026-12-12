@@ -9,6 +9,7 @@ import {
   TableName,
   ViewName,
   type DomainError,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import {
   TableQueryRemediationTask,
@@ -30,7 +31,10 @@ if (enabled && !connectionString)
     'Management PG acceptance requires PRISMA_DATABASE_URL pointing to a disposable local PostgreSQL database'
   );
 const schema = `t7188_${randomUUID().replaceAll('-', '')}`;
-const context = { actorId: ActorId.create('system')._unsafeUnwrap() };
+const context = {
+  operationAttribution: startOperationAttribution(),
+  actorId: ActorId.create('system')._unsafeUnwrap(),
+};
 const queued = (
   id: string,
   tableId: string,

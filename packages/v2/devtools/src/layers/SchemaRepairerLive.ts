@@ -10,6 +10,7 @@ import {
   TableId,
   TableByIdSpec,
   type ITableRepository,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
 import { Effect, Layer } from 'effect';
@@ -70,7 +71,10 @@ export const SchemaRepairerLive = Layer.effect(
       const tableRepo = container.resolve(v2CoreTokens.tableRepository) as ITableRepository;
       const actorIdResult = ActorId.create('cli-schema-repairer');
       if (actorIdResult.isErr()) throw actorIdResult.error;
-      const context = { actorId: actorIdResult.value };
+      const context = {
+        operationAttribution: startOperationAttribution(),
+        actorId: actorIdResult.value,
+      };
 
       const tableIdResult = TableId.create(tableId);
       if (tableIdResult.isErr()) throw tableIdResult.error;

@@ -43,6 +43,7 @@ import { PluginChartModule } from './features/plugin/official/chart/plugin-chart
 import { PluginModule } from './features/plugin/plugin.module';
 import { PluginContextMenuModule } from './features/plugin-context-menu/plugin-context-menu.module';
 import { PluginPanelModule } from './features/plugin-panel/plugin-panel.module';
+import { RecordOpenApiControllerV2Module } from './features/record/open-api/record-open-api-controller-v2.module';
 import { RecordHistoryColdModule } from './features/record-history-cold/record-history-cold.module';
 import { RecordRemovalColdModule } from './features/record-removal-cold/record-removal-cold.module';
 import { SelectionControllerV2Module } from './features/selection/selection-controller-v2.module';
@@ -55,7 +56,7 @@ import { TableOpenApiControllerV2Module } from './features/table/open-api/table-
 import { TableProvisionModule } from './features/table-provision/table-provision.module';
 import { TemplateOpenApiModule } from './features/template/template-open-api.module';
 import { TrashModule } from './features/trash/trash.module';
-import { UndoRedoModule } from './features/undo-redo/open-api/undo-redo.module';
+import { UndoRedoV2Module } from './features/undo-redo/open-api/undo-redo-v2.module';
 import { UserModule } from './features/user/user.module';
 import { ComputedOutboxWakeupConsumerModule } from './features/v2/computed-outbox-trigger/computed-outbox-wakeup-consumer.module';
 import { ComputedReliabilityReconciliationService } from './features/v2/computed-outbox-trigger/computed-reliability-reconciliation.service';
@@ -65,6 +66,7 @@ import { V2DataQueryExplainModule } from './features/v2/v2-data-query-explain.mo
 import { V2DataQueryModule } from './features/v2/v2-data-query.module';
 import { V2PublicModule } from './features/v2/v2-public.module';
 import { V2Module } from './features/v2/v2.module';
+import { ViewOpenApiControllerV2Module } from './features/view/open-api/view-open-api-controller-v2.module';
 import { GlobalModule } from './global/global.module';
 import { InitBootstrapProvider } from './global/init-bootstrap.provider';
 import { LoggerModule } from './logger/logger.module';
@@ -83,6 +85,8 @@ export const appModules = {
     NextModule,
     FieldOpenApiControllerV2Module,
     TableOpenApiControllerV2Module,
+    RecordOpenApiControllerV2Module,
+    ViewOpenApiControllerV2Module,
     TemplateOpenApiModule,
     BaseModule,
     BaseNodeModule,
@@ -91,7 +95,7 @@ export const appModules = {
     WsModule,
     SelectionControllerV2Module,
     TableProvisionModule,
-    UndoRedoModule,
+    UndoRedoV2Module,
     AggregationOpenApiControllerV2Module,
     UserModule,
     AuthModule,

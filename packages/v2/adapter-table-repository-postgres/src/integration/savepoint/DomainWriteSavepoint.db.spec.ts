@@ -7,6 +7,7 @@ import {
   v2CoreTokens,
   type IExecutionContext,
   type IUnitOfWork,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
 import { sql, type Kysely } from 'kysely';
@@ -27,6 +28,7 @@ describe('PostgresUnitOfWork.savepoint (db)', () => {
     const unitOfWork = container.resolve<IUnitOfWork>(v2CoreTokens.unitOfWork);
     const db = container.resolve<Kysely<DynamicDb>>(v2PostgresDbTokens.db);
     const context: IExecutionContext = {
+      operationAttribution: startOperationAttribution(),
       actorId: ActorId.create('system')._unsafeUnwrap(),
     };
     const tableName = `sp_probe_${Date.now()}_${Math.floor(Math.random() * 1_000_000)}`;

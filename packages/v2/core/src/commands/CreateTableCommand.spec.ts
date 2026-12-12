@@ -10,6 +10,7 @@ import type { RollupField } from '../domain/table/fields/types/RollupField';
 import type { SingleSelectField } from '../domain/table/fields/types/SingleSelectField';
 import { TableId } from '../domain/table/TableId';
 import type { IExecutionContext } from '../ports/ExecutionContext';
+import { startOperationAttribution } from '../ports/ExecutionContext';
 import {
   buildTable,
   CreateTableCommand,
@@ -22,6 +23,7 @@ const buildFieldSpec = (
   build: (builder: ReturnType<typeof Field.specs>) => ReturnType<typeof Field.specs>
 ) => build(Field.specs()).build()._unsafeUnwrap();
 const createContextWithSelectOptionLimit = (maxChoicesPerField: number): IExecutionContext => ({
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('system')._unsafeUnwrap(),
   config: {
     tableLimits: {

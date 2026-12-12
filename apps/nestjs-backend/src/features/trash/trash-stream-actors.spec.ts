@@ -48,7 +48,7 @@ describe('TrashService trusted stream creator provenance', () => {
           snapshot: JSON.stringify([knownId, unknownId]),
           createdTime: time,
         }),
-        deleteMany: vi.fn(),
+        deleteMany: vi.fn().mockResolvedValue({ count: 1 }),
       },
       recordTrash: { findMany: async () => rows, deleteMany: vi.fn() },
     };

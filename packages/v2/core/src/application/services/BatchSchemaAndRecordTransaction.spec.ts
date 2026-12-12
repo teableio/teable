@@ -45,6 +45,7 @@ import type {
   SameTxProjectionContext,
   UnitOfWorkScope,
 } from '../../ports/ExecutionContext';
+import { startOperationAttribution } from '../../ports/ExecutionContext';
 import { DefaultTableMapper } from '../../ports/mappers/defaults/DefaultTableMapper';
 import { EventBusDomainWriteTransaction } from '../../ports/memory/EventBusDomainWriteTransaction';
 import type {
@@ -83,6 +84,7 @@ const tableId = (seed: string) => TableId.create(`tbl${seed.repeat(16)}`)._unsaf
 const fieldId = (seed: string) => FieldId.create(`fld${seed.repeat(16)}`)._unsafeUnwrap();
 
 const createContext = (): IExecutionContext => ({
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('usr-schema-batch')._unsafeUnwrap(),
 });
 
@@ -669,10 +671,16 @@ describe('BatchSchemaAndRecordTransaction & same-tx schema/view projection dispa
           dispatcher
         );
         const domainTx = new EventBusDomainWriteTransaction(unitOfWork, eventBus, dispatcher);
-        const deleteViewHandler = new DeleteViewHandler(tableRepo, flow, domainTx, {
-          capture: vi.fn(() => ok({ id: 'viw' } as never)),
-          appendDelete: vi.fn(async () => ok(undefined)),
-        } as unknown as ViewUndoRedoService, createFieldOperationPluginRunner());
+        const deleteViewHandler = new DeleteViewHandler(
+          tableRepo,
+          flow,
+          domainTx,
+          {
+            capture: vi.fn(() => ok({ id: 'viw' } as never)),
+            appendDelete: vi.fn(async () => ok(undefined)),
+          } as unknown as ViewUndoRedoService,
+          createFieldOperationPluginRunner()
+        );
 
         return {
           tableRepo,
@@ -863,10 +871,16 @@ describe('BatchSchemaAndRecordTransaction & same-tx schema/view projection dispa
         dispatcher
       );
       const domainTx = new EventBusDomainWriteTransaction(unitOfWork, eventBus, dispatcher);
-      const deleteViewHandler = new DeleteViewHandler(tableRepo, flow, domainTx, {
-        capture: vi.fn(() => ok({ id: 'viw' } as never)),
-        appendDelete: vi.fn(async () => ok(undefined)),
-      } as unknown as ViewUndoRedoService, createFieldOperationPluginRunner());
+      const deleteViewHandler = new DeleteViewHandler(
+        tableRepo,
+        flow,
+        domainTx,
+        {
+          capture: vi.fn(() => ok({ id: 'viw' } as never)),
+          appendDelete: vi.fn(async () => ok(undefined)),
+        } as unknown as ViewUndoRedoService,
+        createFieldOperationPluginRunner()
+      );
 
       const createCmd = CreateTableCommand.create({
         baseId: baseIdStr,

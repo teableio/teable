@@ -25,6 +25,7 @@ import {
   FieldName,
   type ICommandBus,
   recordToFieldValues,
+  startOperationAttribution,
   Table,
   TableName,
   UpsertRecordsCommand,
@@ -57,7 +58,10 @@ if (
   throw new Error('Core workspace dependency resolves outside this checkout');
 }
 const normalizer = RecordBatchCreationService.prototype as unknown as Normalizer;
-const context = { actorId: ActorId.create('t8307-benchmark')._unsafeUnwrap() };
+const context = {
+  operationAttribution: startOperationAttribution(),
+  actorId: ActorId.create('t8307-benchmark')._unsafeUnwrap(),
+};
 const root = realpathSync(fileURLToPath(new URL('../../../../../', import.meta.url)));
 const sourceFiles = [
   'community/packages/v2/core/src/application/services/RecordBatchCreationService.ts',

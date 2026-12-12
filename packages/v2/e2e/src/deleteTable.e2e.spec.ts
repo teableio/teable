@@ -10,6 +10,7 @@ import {
   v2CoreTokens,
   type IExecutionContext,
   type SchemaOperationRunnerService,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { sql } from 'kysely';
 import { beforeAll, describe, expect, it } from 'vitest';
@@ -578,6 +579,7 @@ describe('v2 http deleteTable (e2e)', () => {
         v2CoreTokens.schemaOperationRunnerService
       );
       const runnerContext: IExecutionContext = {
+        operationAttribution: startOperationAttribution(),
         actorId: ActorId.create('system')._unsafeUnwrap(),
         requestId: 'e2e-parent-rollback-repair',
       };

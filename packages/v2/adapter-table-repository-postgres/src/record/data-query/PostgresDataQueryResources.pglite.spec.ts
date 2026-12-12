@@ -4,6 +4,7 @@ import {
   NoopLogger,
   RecordQueryPluginRunner,
   type ITablePersistenceDTO,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { DataQueryDefinition, DataQueryService } from '@teable/v2-data-query';
 import { FormulaSqlPgTranslator, Pg16TypeValidationStrategy } from '@teable/v2-formula-sql-pg';
@@ -21,7 +22,10 @@ import { PostgresDataQueryExecutor } from './PostgresDataQueryExecutor';
 const tableId = `tbl${'r'.repeat(16)}`;
 const titleId = `fld${'t'.repeat(16)}`;
 const countId = `fld${'c'.repeat(16)}`;
-const context = { actorId: ActorId.create('resource-reader')._unsafeUnwrap() };
+const context = {
+  operationAttribution: startOperationAttribution(),
+  actorId: ActorId.create('resource-reader')._unsafeUnwrap(),
+};
 const tableDto: ITablePersistenceDTO = {
   id: tableId,
   baseId: `bse${'r'.repeat(16)}`,

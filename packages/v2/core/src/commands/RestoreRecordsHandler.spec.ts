@@ -23,6 +23,7 @@ import type { TableSortKey } from '../domain/table/TableSortKey';
 import { NoopTableRecordRepository } from '../ports/defaults/NoopTableRecordRepository';
 import type { IEventBus } from '../ports/EventBus';
 import type { IExecutionContext, IUnitOfWorkTransaction } from '../ports/ExecutionContext';
+import { startOperationAttribution } from '../ports/ExecutionContext';
 import { EventBusDomainWriteTransaction } from '../ports/memory/EventBusDomainWriteTransaction';
 import type { IRecordWritePlugin } from '../ports/RecordWritePlugin';
 import { type IFindOptions } from '../ports/RepositoryQuery';
@@ -38,6 +39,7 @@ import { RestoreRecordsCommand } from './RestoreRecordsCommand';
 import { RestoreRecordsHandler } from './RestoreRecordsHandler';
 
 const createContext = (): IExecutionContext => ({
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('system')._unsafeUnwrap(),
 });
 
@@ -208,45 +210,41 @@ class FakeUnitOfWork implements IUnitOfWork {
 
 describe('RestoreRecordsHandler', () => {
   it.each([
-    ['appUser' as const, 0, true],
-    ['appUser' as const, 1, false],
-    ['user' as const, 0, false],
-  ])(
-    'gates trusted %s restores on actor capability %s (conflict %s)',
-    async (type, version, conflicts) => {
-      const { table, tableId, textFieldId } = buildTable();
-      const tableRepository = new FakeTableRepository();
-      tableRepository.tables.push(withActorStorageVersion(table, version));
-      const records = new CapturingTableRecordRepository();
-      const handler = new RestoreRecordsHandler(
-        new TableQueryService(tableRepository),
-        records,
-        new EventBusDomainWriteTransaction(new FakeUnitOfWork(), new FakeEventBus()),
-        createRecordWritePluginRunner()
-      );
-      const command = RestoreRecordsCommand.create({
-        tableId: tableId.toString(),
-        records: [
-          { recordId: `rec${'z'.repeat(16)}`, fields: { [textFieldId.toString()]: 'Value' } },
-        ],
-      })._unsafeUnwrap();
-      const result = await handler.handle(
-        {
-          ...createContext(),
-          initiator: { type, id: 'usrActor' },
-          requireActorStorage: type === 'appUser',
-        },
-        command
-      );
-      expect(result.isErr()).toBe(conflicts);
-      if (conflicts) expect(result._unsafeUnwrapErr().code).toBe('actor_storage.not_enabled');
-      expect(records.restoreMaps.length).toBe(conflicts ? 0 : 1);
-    }
-  );
-
-  it('releases the shared lease after rejecting a disabled App restore', async () => {
+    ['appUser' as const, 0],
+    ['appUser' as const, 1],
+    ['user' as const, 0],
+  ])('allows trusted %s restores at actor capability %s', async (type, version) => {
     const { table, tableId, textFieldId } = buildTable();
     const tableRepository = new FakeTableRepository();
+    tableRepository.tables.push(withActorStorageVersion(table, version));
+    const records = new CapturingTableRecordRepository();
+    const handler = new RestoreRecordsHandler(
+      new TableQueryService(tableRepository),
+      records,
+      new EventBusDomainWriteTransaction(new FakeUnitOfWork(), new FakeEventBus()),
+      createRecordWritePluginRunner()
+    );
+    const command = RestoreRecordsCommand.create({
+      tableId: tableId.toString(),
+      records: [
+        { recordId: `rec${'z'.repeat(16)}`, fields: { [textFieldId.toString()]: 'Value' } },
+      ],
+    })._unsafeUnwrap();
+    const result = await handler.handle(
+      {
+        ...createContext(),
+        initiator: { type, id: 'usrActor' },
+      },
+      command
+    );
+    expect(result.isOk()).toBe(true);
+    expect(records.restoreMaps.length).toBe(1);
+  });
+
+  it('acquires and releases the shared lease for a capability-0 App restore', async () => {
+    const { table, tableId, textFieldId } = buildTable();
+    const tableRepository = new FakeTableRepository();
+    let acquiredMode: string | undefined;
     let released = false;
     tableRepository.tables.push(withActorStorageVersion(table, 0));
     const handler = new RestoreRecordsHandler(
@@ -255,14 +253,16 @@ describe('RestoreRecordsHandler', () => {
       new EventBusDomainWriteTransaction(new FakeUnitOfWork(), new FakeEventBus()),
       createRecordWritePluginRunner(),
       {
-        acquire: async (_context, ids, mode) =>
-          ok({
+        acquire: async (_context, ids, mode) => {
+          acquiredMode = mode;
+          return ok({
             mode,
             tableIds: ids,
             release: async () => {
               released = true;
             },
-          }),
+          });
+        },
       }
     );
     const command = RestoreRecordsCommand.create({
@@ -275,11 +275,11 @@ describe('RestoreRecordsHandler', () => {
       {
         ...createContext(),
         initiator: { type: 'appUser', id: 'apuActor' },
-        requireActorStorage: true,
       },
       command
     );
-    expect(result._unsafeUnwrapErr().code).toBe('actor_storage.not_enabled');
+    expect(result.isOk()).toBe(true);
+    expect(acquiredMode).toBe('shared');
     expect(released).toBe(true);
   });
 

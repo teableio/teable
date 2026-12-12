@@ -110,7 +110,6 @@ type IPreparedMigrationTarget = {
   displayHost: string;
   displayDatabase: string;
   internalSchema: string;
-  schemaVersion: string | null;
   capabilities: IDataDbPreflightVo['capabilities'];
 };
 
@@ -413,10 +412,26 @@ type ITargetArtifactCleanupStats = {
     dropped: boolean;
   };
   truncateSharedTables?: boolean;
+  releasedDryRun?: boolean;
   startedAt: string;
   completedAt?: string;
   failedAt?: string;
   error?: string;
+};
+
+// Successful rehearsals keep their artifacts until a scoped retry has removed them.
+const migrationArtifactUsers: Prisma.SpaceDataDbMigrationJobWhereInput = {
+  OR: [
+    { state: { in: [...activeSpaceDataDbMigrationStates] } },
+    {
+      state: 'succeeded',
+      switchOnCompletion: false,
+      OR: [
+        { copyStats: { path: ['targetCleanup', 'releasedDryRun'], equals: Prisma.AnyNull } },
+        { copyStats: { path: ['targetCleanup', 'releasedDryRun'], equals: false } },
+      ],
+    },
+  ],
 };
 
 type IPostSwitchWriteFinding = {
@@ -701,6 +716,7 @@ const deltaTriggerNamePrefix = '__teable_mig_delta_';
 const sharedTables = {
   recordHistory: 'record_history',
   tableTrash: 'table_trash',
+  recordTrashMember: 'record_trash_member',
   recordTrash: 'record_trash',
   recordRemovalTombstone: 'record_removal_tombstone',
   computedUpdateOutbox: 'computed_update_outbox',
@@ -1085,66 +1101,75 @@ export class SpaceDataDbMigrationService {
     );
     const prepared = await this.prepareMigrationTarget(dataDb.url, internalSchema);
 
-    let connectionId: string | undefined;
-    const runTransaction = this.prismaService.$tx.bind(this.prismaService) as unknown as <T>(
-      fn: (prisma: IPrismaTransactionClient) => Promise<T>
-    ) => Promise<T>;
-    const job = await runTransaction(async (prisma) => {
-      const connection = await prisma.dataDbConnection.upsert({
-        where: { urlFingerprint: prepared.urlFingerprint },
-        create: {
-          provider: 'postgres',
-          encryptedUrl: prepared.encryptedUrl,
-          urlFingerprint: prepared.urlFingerprint,
-          displayHost: prepared.displayHost,
-          displayDatabase: prepared.displayDatabase,
-          internalSchema: prepared.internalSchema,
-          status: 'migrating',
-          schemaVersion: prepared.schemaVersion,
-          capabilities: prepared.capabilities,
-          lastValidatedAt: new Date(),
-          createdBy,
-        },
-        update: {
-          encryptedUrl: prepared.encryptedUrl,
-          displayHost: prepared.displayHost,
-          displayDatabase: prepared.displayDatabase,
-          internalSchema: prepared.internalSchema,
-          status: 'migrating',
-          schemaVersion: prepared.schemaVersion,
-          capabilities: prepared.capabilities,
-          lastValidatedAt: new Date(),
-          lastError: null,
-        },
-        select: { id: true },
-      });
-      connectionId = connection.id;
+    return this.baselineService.withTargetLock(
+      dataDb.url,
+      internalSchema,
+      async () => {
+        await this.assertNoActiveMigrationForSpaces(relatedSpaceIds, spaceId);
+        const schemaVersion = await this.baselineService.initialize(dataDb.url, internalSchema);
+        let connectionId: string | undefined;
+        const runTransaction = this.prismaService.$tx.bind(this.prismaService) as unknown as <T>(
+          fn: (prisma: IPrismaTransactionClient) => Promise<T>
+        ) => Promise<T>;
+        const job = await runTransaction(async (prisma) => {
+          const connection = await prisma.dataDbConnection.upsert({
+            where: { urlFingerprint: prepared.urlFingerprint },
+            create: {
+              provider: 'postgres',
+              encryptedUrl: prepared.encryptedUrl,
+              urlFingerprint: prepared.urlFingerprint,
+              displayHost: prepared.displayHost,
+              displayDatabase: prepared.displayDatabase,
+              internalSchema: prepared.internalSchema,
+              status: 'migrating',
+              schemaVersion,
+              capabilities: prepared.capabilities,
+              lastValidatedAt: new Date(),
+              createdBy,
+            },
+            update: {
+              encryptedUrl: prepared.encryptedUrl,
+              displayHost: prepared.displayHost,
+              displayDatabase: prepared.displayDatabase,
+              internalSchema: prepared.internalSchema,
+              status: 'migrating',
+              schemaVersion,
+              capabilities: prepared.capabilities,
+              lastValidatedAt: new Date(),
+              lastError: null,
+            },
+            select: { id: true },
+          });
+          connectionId = connection.id;
 
-      return await prisma.spaceDataDbMigrationJob.create({
-        data: {
-          spaceId,
-          sourceConnectionId: null,
-          targetConnectionId: connection.id,
-          targetMode: migrateSpaceTargetMode,
-          switchOnCompletion: dataDb.switchOnCompletion === true,
-          state: 'waiting_worker',
-          targetUrlFingerprint: prepared.urlFingerprint,
-          targetInternalSchema: prepared.internalSchema,
-          inventory,
-          createdBy,
-        },
-        select: { id: true },
-      });
-    });
+          return await prisma.spaceDataDbMigrationJob.create({
+            data: {
+              spaceId,
+              sourceConnectionId: null,
+              targetConnectionId: connection.id,
+              targetMode: migrateSpaceTargetMode,
+              switchOnCompletion: dataDb.switchOnCompletion === true,
+              state: 'waiting_worker',
+              targetUrlFingerprint: prepared.urlFingerprint,
+              targetInternalSchema: prepared.internalSchema,
+              inventory,
+              createdBy,
+            },
+            select: { id: true },
+          });
+        });
 
-    if (connectionId) {
-      await this.dataDbClientManager.invalidateConnection(connectionId);
-    }
+        if (connectionId) {
+          await this.dataDbClientManager.invalidateConnection(connectionId);
+        }
 
-    return {
-      jobId: job.id,
-      connectionId,
-    };
+        return {
+          jobId: job.id,
+          connectionId,
+        };
+      },
+      relatedSpaceIds
+    );
   }
 
   async preflightMigrationTargetForSpace(spaceId: string, dataDb: IDataDbPreflightRo) {
@@ -2458,6 +2483,7 @@ export class SpaceDataDbMigrationService {
     return {
       [sharedTables.recordHistory]: scoped('table_id', tableScopeIds),
       [sharedTables.tableTrash]: scoped('table_id', tableScopeIds),
+      [sharedTables.recordTrashMember]: scoped('table_id', tableScopeIds),
       [sharedTables.recordTrash]: scoped('table_id', tableScopeIds),
       [sharedTables.computedUpdateOutbox]: scoped('base_id', inventory.baseIds),
       [sharedTables.computedUpdateDeadLetter]: scoped('base_id', inventory.baseIds),
@@ -2655,16 +2681,15 @@ export class SpaceDataDbMigrationService {
 
       const deleteTriggerName = this.deltaDeleteTriggerName(job.id);
       const captureRelations = this.getDeltaCaptureRelations(inventory, sourceSchema);
-      const sourceHasDeadLetterSeed = await this.relationExists(
-        client,
-        sourceSchema,
-        sharedTables.computedUpdateDeadLetterSeed
+      const [hasSeeds, hasMembers] = await Promise.all([
+        this.relationExists(client, sourceSchema, sharedTables.computedUpdateDeadLetterSeed),
+        this.relationExists(client, sourceSchema, sharedTables.recordTrashMember),
+      ]);
+      const availableCaptureRelations = captureRelations.filter(
+        (relation) =>
+          (relation.tableName !== sharedTables.computedUpdateDeadLetterSeed || hasSeeds) &&
+          (relation.tableName !== sharedTables.recordTrashMember || hasMembers)
       );
-      const availableCaptureRelations = sourceHasDeadLetterSeed
-        ? captureRelations
-        : captureRelations.filter(
-            (relation) => relation.tableName !== sharedTables.computedUpdateDeadLetterSeed
-          );
       for (const relation of availableCaptureRelations) {
         const qualifiedRelation = qualify(relation.schemaName, relation.tableName);
         if (!relation.scope || relation.scope.existsIn) {
@@ -2888,6 +2913,7 @@ export class SpaceDataDbMigrationService {
     if (
       row.tableName === sharedTables.recordHistory ||
       row.tableName === sharedTables.tableTrash ||
+      row.tableName === sharedTables.recordTrashMember ||
       row.tableName === sharedTables.recordTrash ||
       row.tableName === sharedTables.recordRemovalTombstone
     ) {
@@ -2935,6 +2961,11 @@ export class SpaceDataDbMigrationService {
   }
 
   private primaryKeyColumns(tableName: string, payload: Record<string, unknown>): string[] | null {
+    if (tableName === sharedTables.recordTrashMember) {
+      return typeof payload.operation_id === 'string' && typeof payload.record_id === 'string'
+        ? ['operation_id', 'record_id']
+        : null;
+    }
     if (tableName === sharedTables.computedUpdateDeadLetterSeed) {
       return ['task_id', 'table_id', 'record_id'].every(
         (column) => typeof payload[column] === 'string'
@@ -2954,6 +2985,22 @@ export class SpaceDataDbMigrationService {
       return ['id'];
     }
     return null;
+  }
+
+  private async replayTrashMembers(
+    client: IDataDbPreflightClient,
+    schema: string,
+    op: 'INSERT' | 'DELETE',
+    rows: Record<string, unknown>[]
+  ) {
+    const table = qualify(schema, sharedTables.recordTrashMember);
+    const batch =
+      'jsonb_to_recordset(?::jsonb) AS m(operation_id text, record_id text, table_id text, created_time timestamp)';
+    const query =
+      op === 'DELETE'
+        ? `DELETE FROM ${table} t USING ${batch} WHERE (t.operation_id,t.record_id) = (m.operation_id,m.record_id)`
+        : `INSERT INTO ${table} (operation_id,record_id,table_id,created_time) SELECT operation_id,record_id,table_id,created_time FROM ${batch} ON CONFLICT (operation_id,record_id) DO NOTHING`;
+    await client.raw(query, [JSON.stringify(rows)]);
   }
 
   private async applyDeltaRowToTarget(input: {
@@ -3251,9 +3298,42 @@ export class SpaceDataDbMigrationService {
           limit: batchSize,
         });
 
-        for (const row of rows) {
-          const seq = Number(row.seq);
-          if (this.shouldReplayDeltaRow(row, inventory, sourceSchema)) {
+        for (let index = 0; index < rows.length; index++) {
+          const row = rows[index];
+          let last = row;
+          if (
+            row.schemaName === sourceSchema &&
+            row.tableName === sharedTables.recordTrashMember &&
+            (row.op === 'INSERT' || row.op === 'DELETE')
+          ) {
+            // The row-level source trigger captures every member. Replay only adjacent
+            // homogeneous changes together: parent writes and purge boundaries stay ordered.
+            const payloads: Record<string, unknown>[] = [];
+            for (;;) {
+              if (this.shouldReplayDeltaRow(last, inventory, sourceSchema)) {
+                const payload = this.deltaRowPayload(last);
+                if (payload) payloads.push(payload);
+              }
+              const next = rows[index + 1];
+              if (
+                next?.schemaName !== sourceSchema ||
+                next.tableName !== row.tableName ||
+                next.op !== row.op
+              )
+                break;
+              index++;
+              last = next;
+            }
+            if (payloads.length) {
+              await this.replayTrashMembers(
+                targetClient,
+                job.targetInternalSchema,
+                row.op,
+                payloads
+              );
+              rowsApplied += payloads.length;
+            }
+          } else if (this.shouldReplayDeltaRow(row, inventory, sourceSchema)) {
             const applied = await this.applyDeltaRowToTarget({
               targetClient,
               row,
@@ -3261,13 +3341,10 @@ export class SpaceDataDbMigrationService {
               targetSchema: job.targetInternalSchema,
               columnMetadataCache,
             });
-            if (applied) {
-              rowsApplied += 1;
-            }
+            if (applied) rowsApplied++;
           }
-          if (Number.isFinite(seq)) {
-            lastReplayedSeq = Math.max(lastReplayedSeq, seq);
-          }
+          const seq = Number(last.seq);
+          if (Number.isFinite(seq)) lastReplayedSeq = Math.max(lastReplayedSeq, seq);
         }
 
         const lag = Math.max(0, lastCapturedSeq - lastReplayedSeq);
@@ -5236,6 +5313,7 @@ export class SpaceDataDbMigrationService {
 
     pushTableScoped(sharedTables.recordHistory);
     pushTableScoped(sharedTables.tableTrash);
+    pushTableScoped(sharedTables.recordTrashMember);
     pushTableScoped(sharedTables.recordTrash);
     pushTableScoped(sharedTables.recordRemovalTombstone);
     pushBaseScoped(sharedTables.computedUpdateOutbox);
@@ -5369,11 +5447,10 @@ export class SpaceDataDbMigrationService {
     }
     const sourceSchema = sourceDataDb.internalSchema ?? 'public';
     const sourceClient = this.clientFactory(sourceDataDb.url);
-    const sourceHasDeadLetterSeed = await this.relationExists(
-      sourceClient,
-      sourceSchema,
-      sharedTables.computedUpdateDeadLetterSeed
-    ).finally(() => sourceClient.destroy());
+    const [sourceHasDeadLetterSeed, sourceHasRecordTrashMember] = await Promise.all([
+      this.relationExists(sourceClient, sourceSchema, sharedTables.computedUpdateDeadLetterSeed),
+      this.relationExists(sourceClient, sourceSchema, sharedTables.recordTrashMember),
+    ]).finally(() => sourceClient.destroy());
     const sharedPlanInput = {
       sourceUrl: sourceDataDb.url,
       targetUrl,
@@ -5386,6 +5463,7 @@ export class SpaceDataDbMigrationService {
       sharedTableIds: inventory.sharedTableIds,
       snapshotId: options.snapshotId,
       sourceHasDeadLetterSeed,
+      sourceHasRecordTrashMember,
       // Never copy source pause scopes into the target: they would freeze
       // computed updates after switch. Migration inserts its own pause row.
       includePauseScopes: false,
@@ -6220,9 +6298,10 @@ export class SpaceDataDbMigrationService {
         data: {
           state: 'switching',
           completedAt: null,
-          lastError: [error instanceof Error ? error.message : String(error), ...cleanupErrors].join(
-            '; '
-          ),
+          lastError: [
+            error instanceof Error ? error.message : String(error),
+            ...cleanupErrors,
+          ].join('; '),
           copyStats: {
             ...this.asRecord(current.copyStats),
             finalizing: {
@@ -7107,7 +7186,6 @@ export class SpaceDataDbMigrationService {
       });
     }
 
-    const schemaVersion = await this.baselineService.initialize(url, internalSchema);
     const { displayHost, displayDatabase } = getDatabaseUrlDisplayParts(url);
     return {
       encryptedUrl: encryptDataDbUrl(url),
@@ -7115,7 +7193,6 @@ export class SpaceDataDbMigrationService {
       displayHost,
       displayDatabase,
       internalSchema,
-      schemaVersion,
       capabilities: preflight.capabilities,
     };
   }
@@ -7360,6 +7437,14 @@ export class SpaceDataDbMigrationService {
       client,
       conflicts,
       internalSchema,
+      sharedTables.recordTrashMember,
+      inventory.sharedTableIds.length ? `"table_id" = ANY(?::text[])` : '',
+      [inventory.sharedTableIds]
+    );
+    await this.pushConflictCount(
+      client,
+      conflicts,
+      internalSchema,
       sharedTables.recordTrash,
       inventory.sharedTableIds.length ? `"table_id" = ANY(?::text[])` : '',
       [inventory.sharedTableIds]
@@ -7480,12 +7565,24 @@ export class SpaceDataDbMigrationService {
       return;
     }
 
-    const countRows = normalizeRawRows<{ count: string | number | bigint }>(
-      await client.raw(
-        `SELECT COUNT(*) AS "count" FROM ${qualifiedTable} WHERE ${whereSql}`,
-        bindings
-      )
-    );
+    let countRows: { count: string | number | bigint }[];
+    try {
+      countRows = normalizeRawRows<{ count: string | number | bigint }>(
+        await client.raw(
+          `SELECT COUNT(*) AS "count" FROM ${qualifiedTable} WHERE ${whereSql}`,
+          bindings
+        )
+      );
+    } catch (error) {
+      const record = this.asRecord(error);
+      const code =
+        record?.code ?? this.asRecord(record?.cause)?.code ?? this.asRecord(record?.original)?.code;
+      // A concurrent target artifact cleanup may drop the schema/table after to_regclass succeeds.
+      if (code === '42P01' || code === '3F000') {
+        return;
+      }
+      throw error;
+    }
     const count = Number(countRows[0]?.count ?? 0);
     if (count > 0) {
       conflicts.push({ object: `table:${internalSchema}.${table}`, count });
@@ -7507,6 +7604,28 @@ export class SpaceDataDbMigrationService {
     if (!job.targetConnection?.encryptedUrl) {
       throw new Error(`Migration job ${jobId} has no target connection`);
     }
+    const targetUrl = decryptDataDbUrl(job.targetConnection.encryptedUrl);
+    const inventory = this.normalizeInventory(job.inventory, job.spaceId);
+    return this.baselineService.withTargetLock(
+      targetUrl,
+      job.targetInternalSchema,
+      () => this.cleanupLockedTargetArtifacts(jobId, reason, options),
+      this.getInventorySpaceIds(inventory)
+    );
+  }
+
+  private async cleanupLockedTargetArtifacts(
+    jobId: string,
+    reason: string,
+    options: { truncateSharedTables?: boolean }
+  ): Promise<ITargetArtifactCleanupStats> {
+    const job = await this.migrationJobClient.spaceDataDbMigrationJob.findUnique({
+      where: { id: jobId },
+      include: { targetConnection: true },
+    });
+    if (!job?.targetConnection?.encryptedUrl) {
+      throw new Error(`Migration job ${jobId} has no target connection`);
+    }
     if (job.state === 'succeeded' && job.switchOnCompletion === true) {
       throw new CustomHttpException(
         `Migration job ${jobId} has already switched; automatic target cleanup is unsafe`,
@@ -7514,67 +7633,28 @@ export class SpaceDataDbMigrationService {
       );
     }
 
-    const inventory = this.normalizeInventory(job.inventory, job.spaceId);
-    const targetUrl = decryptDataDbUrl(job.targetConnection.encryptedUrl);
-    const client = this.clientFactory(targetUrl);
     const stats: ITargetArtifactCleanupStats = {
       reason,
       baseSchemas: [],
       sharedTables: [],
-      truncateSharedTables: options.truncateSharedTables === true,
+      truncateSharedTables: false,
       startedAt: new Date().toISOString(),
     };
+    const previousCleanup = this.asRecord(this.asRecord(job.copyStats)?.targetCleanup);
+    if (this.isSuccessfulDryRunJob(job) && previousCleanup?.releasedDryRun === true) {
+      return { ...stats, releasedDryRun: true, completedAt: new Date().toISOString() };
+    }
+    const inventory = this.normalizeInventory(job.inventory, job.spaceId);
+    const targetUrl = decryptDataDbUrl(job.targetConnection.encryptedUrl);
+    const client = this.clientFactory(targetUrl);
     try {
-      stats.sharedTables = await this.cleanupTargetSharedRows(
-        client,
-        job.targetInternalSchema,
-        inventory,
-        job.spaceId,
-        { truncate: options.truncateSharedTables === true }
-      );
-      stats.baseSchemas = await this.cleanupTargetBaseSchemas(client, inventory.baseIds);
-
-      const activeBindingsCount = await this.migrationJobClient.spaceDataDbBinding.count({
-        where: {
-          dataDbConnectionId: job.targetConnectionId,
-        },
-      });
-
-      const otherJobsCount = await this.migrationJobClient.spaceDataDbMigrationJob.count({
-        where: {
-          id: { not: jobId },
-          targetConnectionId: job.targetConnectionId,
-          OR: [
-            { state: { in: [...activeSpaceDataDbMigrationStates] } },
-            { state: 'succeeded', switchOnCompletion: false },
-          ],
-        },
-      });
-
-      // The internal schema is connection-wide, not job-owned. Drop it only
-      // when no binding, active migration, or successful dry-run still uses it.
-      if (
-        activeBindingsCount === 0 &&
-        otherJobsCount === 0 &&
-        job.targetInternalSchema &&
-        job.targetInternalSchema !== 'public'
-      ) {
-        await client.raw(`DROP SCHEMA IF EXISTS ${quoteIdent(job.targetInternalSchema)} CASCADE`);
-        stats.internalSchema = {
-          schemaName: job.targetInternalSchema,
-          dropped: true,
-        };
-      } else {
-        stats.internalSchema = {
-          schemaName: job.targetInternalSchema,
-          dropped: false,
-        };
-      }
-
+      const policy = await this.resolveTargetCleanupPolicy(job, jobId, reason, inventory);
+      await this.applyTargetCleanupPolicy(client, job, inventory, options, policy, stats);
       stats.completedAt = new Date().toISOString();
       await this.updateTargetCleanupStats(jobId, job.copyStats, stats);
       return stats;
     } catch (error) {
+      delete stats.releasedDryRun;
       stats.failedAt = new Date().toISOString();
       stats.error = error instanceof Error ? error.message : String(error);
       await this.updateTargetCleanupStats(jobId, job.copyStats, stats).catch(() => undefined);
@@ -7597,6 +7677,146 @@ export class SpaceDataDbMigrationService {
     } finally {
       await client.destroy().catch(() => undefined);
     }
+  }
+
+  private async applyTargetCleanupPolicy(
+    client: IDataDbPreflightClient,
+    job: IMigrationJobRecord,
+    inventory: ISpaceDataDbInventory,
+    options: { truncateSharedTables?: boolean },
+    policy: {
+      exclusiveTarget: boolean;
+      privateSchema: boolean;
+      ownsScope: boolean;
+      releasedDryRun: boolean;
+    },
+    stats: ITargetArtifactCleanupStats
+  ) {
+    if (policy.ownsScope) {
+      stats.truncateSharedTables = policy.exclusiveTarget && options.truncateSharedTables === true;
+      stats.sharedTables = await this.cleanupTargetSharedRows(
+        client,
+        job.targetInternalSchema,
+        inventory,
+        job.spaceId,
+        { truncate: stats.truncateSharedTables }
+      );
+      stats.baseSchemas = await this.cleanupTargetBaseSchemas(client, inventory.baseIds);
+    }
+    const dropInternal = policy.ownsScope && policy.exclusiveTarget && policy.privateSchema;
+    if (dropInternal) {
+      await client.raw(`DROP SCHEMA IF EXISTS ${quoteIdent(job.targetInternalSchema)} CASCADE`);
+    }
+    stats.internalSchema = { schemaName: job.targetInternalSchema, dropped: dropInternal };
+    if (policy.releasedDryRun) stats.releasedDryRun = true;
+  }
+
+  private async resolveTargetCleanupPolicy(
+    job: IMigrationJobRecord,
+    jobId: string,
+    reason: string,
+    inventory: ISpaceDataDbInventory
+  ) {
+    const activeBindingsCount = await this.migrationJobClient.spaceDataDbBinding.count({
+      where: {
+        dataDbConnectionId: job.targetConnectionId,
+      },
+    });
+    const otherTargetUsers = {
+      id: { not: jobId },
+      ...migrationArtifactUsers,
+    };
+    const otherJobsCount = await this.migrationJobClient.spaceDataDbMigrationJob.count({
+      where: { targetConnectionId: job.targetConnectionId, ...otherTargetUsers },
+    });
+
+    // A DSN fingerprint identifies a connection record, not a physical database.
+    // Preserve a same-named schema with a consumer on another record unless isolation is proven.
+    const possibleAlias = job.targetConnectionId
+      ? Boolean(
+          await this.prismaService.dataDbConnection.findFirst({
+            where: {
+              id: { not: job.targetConnectionId },
+              internalSchema: job.targetInternalSchema,
+              OR: [
+                { spaceBindings: { some: {} } },
+                { targetMigrationJobs: { some: otherTargetUsers } },
+              ],
+            },
+            select: { id: true },
+          })
+        )
+      : false;
+
+    const privateSchema =
+      Boolean(job.targetInternalSchema) && job.targetInternalSchema !== 'public';
+    let exclusiveTarget = activeBindingsCount === 0 && otherJobsCount === 0 && !possibleAlias;
+    const failedTarget = reason === 'pre_switch_failure' || reason === 'stale_active_job';
+    if (exclusiveTarget && privateSchema && failedTarget && job.targetConnectionId) {
+      // Retire the failed target before the DDL so a later boot cannot recreate it.
+      const retired = await this.prismaService.dataDbConnection.updateMany({
+        where: {
+          id: job.targetConnectionId,
+          internalSchema: job.targetInternalSchema,
+          spaceBindings: { none: {} },
+          targetMigrationJobs: { none: otherTargetUsers },
+        },
+        data: { status: 'disabled' },
+      });
+      exclusiveTarget = retired.count === 1;
+    }
+
+    const isScopedCleanupReason =
+      reason === 'pre_switch_failure' ||
+      reason === 'stale_active_job' ||
+      reason === 'retry_before_start';
+    const ownsScope =
+      (exclusiveTarget || isScopedCleanupReason) &&
+      (await this.canCleanMigrationScope(job, inventory));
+
+    return {
+      exclusiveTarget,
+      privateSchema,
+      ownsScope,
+      releasedDryRun:
+        ownsScope && reason === 'retry_before_start' && this.isSuccessfulDryRunJob(job),
+    };
+  }
+
+  private async canCleanMigrationScope(job: IMigrationJobRecord, inventory: ISpaceDataDbInventory) {
+    const spaceIds = this.getInventoryCopySpaceIds(inventory);
+    const other = await this.prismaService.spaceDataDbMigrationJob.findFirst({
+      where: {
+        id: { not: job.id },
+        AND: [
+          migrationArtifactUsers,
+          {
+            OR: [
+              { spaceId: { in: spaceIds } },
+              ...spaceIds.map((id) => ({
+                inventory: { path: ['spaceIds'], array_contains: [id] },
+              })),
+            ],
+          },
+        ],
+      },
+      select: { id: true },
+    });
+    if (other) return false;
+    const bound = await this.prismaService.spaceDataDbBinding.count({
+      where: {
+        spaceId: { in: spaceIds },
+        mode: 'byodb',
+        dataDbConnectionId: { not: job.sourceConnectionId ?? null },
+      },
+    });
+    if (bound > 0) return false;
+    if (!inventory.baseIds.length) return true;
+    const owned = await this.prismaService.base.findMany({
+      where: { id: { in: inventory.baseIds }, spaceId: { in: spaceIds } },
+      select: { id: true },
+    });
+    return owned.length === inventory.baseIds.length;
   }
 
   private async cleanupTargetBaseSchemas(
@@ -7717,6 +7937,7 @@ export class SpaceDataDbMigrationService {
       [sharedTables.domainEventInbox, 1],
       [sharedTables.recordHistory, 2],
       [sharedTables.tableTrash, 3],
+      [sharedTables.recordTrashMember, 2],
       [sharedTables.recordTrash, 4],
       [sharedTables.computedUpdateOutbox, 5],
       [sharedTables.computedUpdatePauseScope, 6],
@@ -8106,11 +8327,14 @@ export class SpaceDataDbMigrationService {
     inventory: ISpaceDataDbInventory;
     spaceId: string;
   }): Promise<{ validatedRows: IRowCountValidation[]; mismatches: IValidationMismatch[] }> {
-    const sourceHasDeadLetterSeed = await this.relationExists(
-      input.sourceClient,
-      input.sourceSchema,
-      sharedTables.computedUpdateDeadLetterSeed
-    );
+    const [sourceHasDeadLetterSeed, sourceHasRecordTrashMember] = await Promise.all([
+      this.relationExists(
+        input.sourceClient,
+        input.sourceSchema,
+        sharedTables.computedUpdateDeadLetterSeed
+      ),
+      this.relationExists(input.sourceClient, input.sourceSchema, sharedTables.recordTrashMember),
+    ]);
     const countPlans = this.buildSharedTableCountPlans(input.inventory, input.spaceId);
     const relatedCountPlans = this.buildRelatedSharedTableCountPlans(
       input.inventory,
@@ -8121,7 +8345,8 @@ export class SpaceDataDbMigrationService {
     const results = await mapWithConcurrency(countPlans, 4, async (plan) => {
       const relatedPlan = relatedPlanByTable.get(plan.table) ?? plan;
       const sourceCountPromise =
-        plan.table === sharedTables.computedUpdateDeadLetterSeed && !sourceHasDeadLetterSeed
+        (plan.table === sharedTables.computedUpdateDeadLetterSeed && !sourceHasDeadLetterSeed) ||
+        (plan.table === sharedTables.recordTrashMember && !sourceHasRecordTrashMember)
           ? Promise.resolve(0)
           : this.countRows(
               input.sourceClient,
@@ -8252,6 +8477,7 @@ export class SpaceDataDbMigrationService {
 
     pushTableScoped(sharedTables.recordHistory);
     pushTableScoped(sharedTables.tableTrash);
+    pushTableScoped(sharedTables.recordTrashMember);
     pushTableScoped(sharedTables.recordTrash);
     pushTableScoped(sharedTables.recordRemovalTombstone);
     pushBaseScoped(sharedTables.computedUpdateOutbox);

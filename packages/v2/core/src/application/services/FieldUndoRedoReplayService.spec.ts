@@ -34,6 +34,7 @@ import { ViewQueryDefaults } from '../../domain/table/views/ViewQueryDefaults';
 import type { ICommandBus } from '../../ports/CommandBus';
 import type { IEventBus } from '../../ports/EventBus';
 import type { IExecutionContext, IUnitOfWorkTransaction } from '../../ports/ExecutionContext';
+import { startOperationAttribution } from '../../ports/ExecutionContext';
 import { EventBusDomainWriteTransaction } from '../../ports/memory/EventBusDomainWriteTransaction';
 import type { IFindOptions } from '../../ports/RepositoryQuery';
 import type {
@@ -57,6 +58,7 @@ import { FieldUndoRedoReplayService } from './FieldUndoRedoReplayService';
 import type { TableUpdateFlow } from './TableUpdateFlow';
 
 const buildContext = (): IExecutionContext => ({
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('actor')._unsafeUnwrap(),
   windowId: 'window-1',
   requestId: 'req-1',

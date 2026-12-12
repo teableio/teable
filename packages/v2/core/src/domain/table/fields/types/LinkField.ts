@@ -362,15 +362,46 @@ export class LinkField
     const visibleResult = this.visibleFields(foreignTable);
     if (visibleResult.isErr()) return err(visibleResult.error);
 
-    if (this.relationship().toString() !== 'oneMany' || this.isOneWay()) return ok(undefined);
+    const relationship = this.relationship().toString();
+    if (relationship === 'manyMany' || (relationship === 'oneMany' && this.isOneWay())) {
+      return ok(undefined);
+    }
 
-    return foreignTableResult.value.dbTableName().andThen((foreignTableDbTableName) =>
-      this.ensureDbConfig({
-        baseId: context.hostTable.baseId(),
-        hostTableId: context.hostTable.id(),
-        foreignTableDbTableName,
-      })
-    );
+    const hostTableDbTableNameResult = context.hostTable.dbTableName();
+    const hostTableDbTableName = hostTableDbTableNameResult.isOk()
+      ? hostTableDbTableNameResult.value
+      : undefined;
+    const foreignTableDbTableNameResult = foreignTableResult.value.dbTableName();
+    const foreignTableDbTableName = foreignTableDbTableNameResult.isOk()
+      ? foreignTableDbTableNameResult.value
+      : undefined;
+
+    // A two-way oneMany whose FK host is missing or still a table-id fallback
+    // cannot safely pass validation without the foreign table's physical name
+    // (especially cross-base, where the fallback carries the wrong schema).
+    if (
+      relationship === 'oneMany' &&
+      !this.isOneWay() &&
+      foreignTableDbTableNameResult.isErr() &&
+      (!this.configValue.hasDbConfig() ||
+        this.isStaleTableIdFallback(this.configValue.fkHostTableName(), 'foreign', {
+          baseId: context.hostTable.baseId(),
+          hostTableId: context.hostTable.id(),
+        }))
+    ) {
+      return err(foreignTableDbTableNameResult.error);
+    }
+
+    if (!hostTableDbTableName && !foreignTableDbTableName) {
+      return ok(undefined);
+    }
+
+    return this.ensureDbConfig({
+      baseId: context.hostTable.baseId(),
+      hostTableId: context.hostTable.id(),
+      hostTableDbTableName,
+      foreignTableDbTableName,
+    });
   }
 
   /**
@@ -656,6 +687,7 @@ export class LinkField
     hostTableId: TableId;
     hostTableDbTableName?: DbTableName;
     foreignTableDbTableName?: DbTableName;
+    previousFkHostTableName?: DbTableName;
   }): Result<void, DomainError> {
     const symmetricFieldIdResult = (() => {
       if (this.isOneWay()) return ok(this.symmetricFieldId());
@@ -667,21 +699,22 @@ export class LinkField
 
     if (symmetricFieldIdResult.isErr()) return err(symmetricFieldIdResult.error);
 
+    const owner = this.resolveFkHostOwner();
+
     if (this.configValue.hasDbConfig()) {
-      const foreignHost = params.foreignTableDbTableName;
-      if (
-        this.relationship().toString() === 'oneMany' &&
-        !this.isOneWay() &&
-        foreignHost &&
-        !this.configValue.fkHostTableName().equals(foreignHost)
-      ) {
-        // A two-way oneMany stores its FK on the actual foreign relation, not
-        // on the table-id fallback chosen before foreign metadata was loaded.
-        this.configValue = this.configValue.replaceDbConfig({
-          fkHostTableName: foreignHost,
-          selfKeyName: this.configValue.selfKeyName(),
-          foreignKeyName: this.configValue.foreignKeyName(),
-        });
+      if (owner && this.isStaleTableIdFallback(this.configValue.fkHostTableName(), owner, params)) {
+        const expectedHost =
+          owner === 'host' ? params.hostTableDbTableName : params.foreignTableDbTableName;
+        if (expectedHost && !this.configValue.fkHostTableName().equals(expectedHost)) {
+          // Replace only a table-id fallback chosen before table metadata was
+          // loaded; preserve explicit external hosts and keep exact dbTableName
+          // string parity with downstream computed/duplication consumers.
+          this.configValue = this.configValue.replaceDbConfig({
+            fkHostTableName: expectedHost,
+            selfKeyName: this.configValue.selfKeyName(),
+            foreignKeyName: this.configValue.foreignKeyName(),
+          });
+        }
       }
       return ok(undefined);
     }
@@ -701,7 +734,29 @@ export class LinkField
         fieldId: this.id(),
         symmetricFieldId,
         isOneWay: this.isOneWay(),
-      }).andThen((dbConfig) => this.setDbConfig(dbConfig))
+      }).andThen((dbConfig) => {
+        // Conversion inputs may carry a stale fallback fkHostTableName with one
+        // or both key names omitted. Replace only the stale host and fill
+        // missing keys while preserving any explicitly supplied key column name.
+        if (
+          owner &&
+          this.configValue.fkHostTableName().isRehydrated() &&
+          !this.configValue.fkHostTableName().equals(dbConfig.fkHostTableName) &&
+          this.isStaleTableIdFallback(this.configValue.fkHostTableName(), owner, params)
+        ) {
+          this.configValue = this.configValue.replaceDbConfig({
+            fkHostTableName: dbConfig.fkHostTableName,
+            selfKeyName: this.configValue.selfKeyName().isRehydrated()
+              ? this.configValue.selfKeyName()
+              : dbConfig.selfKeyName,
+            foreignKeyName: this.configValue.foreignKeyName().isRehydrated()
+              ? this.configValue.foreignKeyName()
+              : dbConfig.foreignKeyName,
+          });
+          return ok(undefined);
+        }
+        return this.setDbConfig(dbConfig);
+      })
     );
   }
 
@@ -712,6 +767,59 @@ export class LinkField
       );
     }
     return ok(undefined);
+  }
+
+  private resolveFkHostOwner(): 'host' | 'foreign' | undefined {
+    const relationship = this.relationship().toString();
+    if (relationship === 'oneMany') {
+      return this.isOneWay() ? undefined : 'foreign';
+    }
+    if (relationship === 'manyOne') {
+      return 'host';
+    }
+    if (relationship === 'oneOne') {
+      const selfKeyName = this.configValue.selfKeyName().value();
+      const foreignKeyName = this.configValue.foreignKeyName().value();
+      // Honor stored key orientation regardless of isOneWay: integrity repair
+      // can convert a non-hosting reciprocal oneOne to one-way while its FK
+      // column remains on the foreign table (`foreignKeyName === '__id'`).
+      if (
+        foreignKeyName.isOk() &&
+        foreignKeyName.value === '__id' &&
+        selfKeyName.isOk() &&
+        selfKeyName.value !== '__id'
+      ) {
+        return 'foreign';
+      }
+      return 'host';
+    }
+    return undefined;
+  }
+
+  private isStaleTableIdFallback(
+    currentFkHost: DbTableName,
+    owner: 'host' | 'foreign',
+    params: {
+      baseId: BaseId;
+      hostTableId: TableId;
+      previousFkHostTableName?: DbTableName;
+    }
+  ): boolean {
+    if (params.previousFkHostTableName && currentFkHost.equals(params.previousFkHostTableName)) {
+      return true;
+    }
+    const currentResult = currentFkHost.value();
+    if (currentResult.isErr()) return false;
+    const current = currentResult.value;
+    if (owner === 'host') {
+      return current === `${params.baseId.toString()}.${params.hostTableId.toString()}`;
+    }
+    const foreignTableId = this.foreignTableId().toString();
+    if (current === `${params.baseId.toString()}.${foreignTableId}`) {
+      return true;
+    }
+    const foreignBaseId = this.baseId();
+    return foreignBaseId != null && current === `${foreignBaseId.toString()}.${foreignTableId}`;
   }
 
   private readonly resolveFkHostTableName = (params: {

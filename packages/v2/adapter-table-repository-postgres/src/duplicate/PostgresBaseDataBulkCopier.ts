@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import { PostgresUnitOfWorkTransaction } from '@teable/v2-adapter-db-postgres-shared';
 import type {
   BaseDataBulkCopyPlan,
@@ -157,11 +156,7 @@ export class PostgresBaseDataBulkCopier implements IBaseDataBulkCopier {
     const operationContext: IExecutionContext = {
       ...context,
       initiator: context.initiator ? Object.freeze({ ...context.initiator }) : undefined,
-      operationAttribution: Object.freeze(
-        context.operationAttribution
-          ? { ...context.operationAttribution }
-          : { operationId: randomUUID(), occurredAt: new Date().toISOString() }
-      ),
+      operationAttribution: Object.freeze({ ...context.operationAttribution }),
     };
     const catalog = this.subscriptionCatalog.snapshot(operationContext);
     if (catalog.isErr()) return err(catalog.error);

@@ -11,6 +11,7 @@ import {
   TableName,
   ViewId,
   ViewName,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
 import type { Dialect, QueryResult } from 'kysely';
@@ -200,7 +201,10 @@ describe('PostgresRecordOrderCalculator (pglite)', () => {
     createdSchemas.push(schemaName);
 
     const calculator = new PostgresRecordOrderCalculator(db);
-    const context = { actorId: ActorId.create('tester')._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: ActorId.create('tester')._unsafeUnwrap(),
+    };
     const result = await calculator.calculateOrders(
       context,
       table,
@@ -242,7 +246,10 @@ describe('PostgresRecordOrderCalculator (pglite)', () => {
     createdSchemas.push(schemaName);
 
     const calculator = new PostgresRecordOrderCalculator(db);
-    const context = { actorId: ActorId.create('tester')._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: ActorId.create('tester')._unsafeUnwrap(),
+    };
     const missingAnchor = RecordId.create(createId('rec', 'missing'))._unsafeUnwrap();
     const result = await calculator.calculateOrders(
       context,
@@ -311,7 +318,10 @@ describe('PostgresRecordOrderCalculator (pglite)', () => {
     }
 
     const calculator = new PostgresRecordOrderCalculator(db);
-    const context = { actorId: ActorId.create('tester')._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: ActorId.create('tester')._unsafeUnwrap(),
+    };
 
     const firstResult = await calculator.calculateOrders(
       context,

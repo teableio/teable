@@ -680,7 +680,7 @@ describe('CellValueMutateVisitor', () => {
       lastModifiedByField.id().toString(),
     ]);
     expect(normalizeSql(built.mainUpdate.sql)).toContain('"lmt_col" = $');
-    expect(normalizeSql(built.mainUpdate.sql)).not.toContain('public.users');
+    expect(normalizeSql(built.mainUpdate.sql)).not.toContain('FROM users u');
     expect(JSON.parse(setClauses.lmb_col as string)).toMatchObject({
       id: 'usrActor000000001',
       title: 'usrActor000000001',

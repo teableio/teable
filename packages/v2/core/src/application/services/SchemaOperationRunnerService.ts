@@ -101,6 +101,14 @@ const isRetryableFailure = (error: DomainError): boolean => {
   if (nonRetryableCodes.has(error.code)) return false;
   // Repairs reload metadata, so a stale view version can succeed on a later attempt.
   if (error.code === 'view.version_conflict') return true;
+  // Transient table schema lease contention or lease/fence loss should retry with backoff.
+  if (
+    error.code === 'schema_coordination.busy' ||
+    error.code === 'actor_columns.lease_lost' ||
+    error.code === 'actor_columns.fence_lost'
+  ) {
+    return true;
+  }
   return !error.tags.some((tag) => nonRetryableTags.has(tag));
 };
 

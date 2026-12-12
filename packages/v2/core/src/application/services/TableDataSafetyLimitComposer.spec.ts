@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { ActorId } from '../../domain/shared/ActorId';
 import { domainError } from '../../domain/shared/DomainError';
 import type { IExecutionContext } from '../../ports/ExecutionContext';
+import { startOperationAttribution } from '../../ports/ExecutionContext';
 import type { ITableDataSafetyLimitPlugin } from '../../ports/TableDataSafetyLimitPlugin';
 import {
   ExecutionContextTableDataSafetyLimitPlugin,
@@ -12,6 +13,7 @@ import {
 } from './TableDataSafetyLimitComposer';
 
 const createContext = (): IExecutionContext => ({
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('system')._unsafeUnwrap(),
 });
 

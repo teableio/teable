@@ -48,6 +48,7 @@ import { TableName } from '../domain/table/TableName';
 import type { TableSortKey } from '../domain/table/TableSortKey';
 import type { IEventBus } from '../ports/EventBus';
 import type { IExecutionContext, IUnitOfWorkTransaction } from '../ports/ExecutionContext';
+import { startOperationAttribution } from '../ports/ExecutionContext';
 import { EventBusDomainWriteTransaction } from '../ports/memory/EventBusDomainWriteTransaction';
 import type { IRecordOrderCalculator } from '../ports/RecordOrderCalculator';
 import type { IRecordOrderColumnPreparer } from '../ports/RecordOrderColumnPreparer';
@@ -84,7 +85,7 @@ import { UpdateRecordHandler } from './UpdateRecordHandler';
 
 const createContext = (config?: IExecutionContext['config']): IExecutionContext => {
   const actorId = ActorId.create('system')._unsafeUnwrap();
-  return { actorId, config };
+  return { operationAttribution: startOperationAttribution(), actorId, config };
 };
 
 const createTableUpdateFlow = (

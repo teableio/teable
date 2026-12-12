@@ -15,6 +15,7 @@ import { TableId } from '../domain/table/TableId';
 import { TableName } from '../domain/table/TableName';
 import { NoopLogger } from '../ports/defaults/NoopLogger';
 import type { IExecutionContext } from '../ports/ExecutionContext';
+import { startOperationAttribution } from '../ports/ExecutionContext';
 import { MemoryTableRepository } from '../ports/memory/MemoryTableRepository';
 import type {
   ITableRecordQueryOptions,
@@ -32,6 +33,7 @@ const unknownActorAttribution = {
 } as const;
 
 const context: IExecutionContext = {
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('system')._unsafeUnwrap(),
 };
 const baseId = BaseId.create(`bse${'a'.repeat(16)}`)._unsafeUnwrap();

@@ -15,6 +15,7 @@ import { ViewColumnMeta } from '../domain/table/views/ViewColumnMeta';
 import { ViewQueryDefaults } from '../domain/table/views/ViewQueryDefaults';
 import { NoopLogger } from '../ports/defaults/NoopLogger';
 import type { IExecutionContext } from '../ports/ExecutionContext';
+import { startOperationAttribution } from '../ports/ExecutionContext';
 import { MemoryTableRepository } from '../ports/memory/MemoryTableRepository';
 import type { ITableRecordCountQueryRepository } from '../ports/TableRecordQueryRepository';
 import type { RecordQuerySearch } from './RecordSearch';
@@ -22,6 +23,7 @@ import { CountTableRecordsHandler } from './CountTableRecordsHandler';
 import { CountTableRecordsQuery } from './CountTableRecordsQuery';
 
 const createContext = (): IExecutionContext => ({
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('system')._unsafeUnwrap(),
 });
 

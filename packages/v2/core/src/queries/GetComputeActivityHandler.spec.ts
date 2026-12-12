@@ -17,6 +17,7 @@ import type {
 } from '../ports/ComputedActivityReader';
 import { NoopLogger } from '../ports/defaults/NoopLogger';
 import type { IExecutionContext } from '../ports/ExecutionContext';
+import { startOperationAttribution } from '../ports/ExecutionContext';
 import { MemoryTableRepository } from '../ports/memory/MemoryTableRepository';
 import type { ITableOperationPlugin } from '../ports/TableOperationPlugin';
 import { TableOperationKind } from '../ports/TableOperationPlugin';
@@ -27,6 +28,7 @@ import { GetComputeActivityQuery } from './GetComputeActivityQuery';
 const logger = new NoopLogger();
 
 const createContext = (): IExecutionContext => ({
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('system')._unsafeUnwrap(),
 });
 

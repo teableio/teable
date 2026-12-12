@@ -9,7 +9,7 @@ export const GET_BASE = '/base/{baseId}';
 
 /**
  * Where a project runs when not on this platform: `next` is teable-next, which keeps the project's
- * data and code and serves it at `/apps/:baseId` on this host.
+ * data and its apps and serves it at `/projects/:baseId` on this host.
  */
 export const BASE_RUNTIME_NEXT = 'next' as const;
 
@@ -21,8 +21,8 @@ export const toBaseRuntime = (
 ): typeof BASE_RUNTIME_NEXT | undefined =>
   value === BASE_RUNTIME_NEXT ? BASE_RUNTIME_NEXT : undefined;
 
-/** Where a teable-next project opens: its builder, a page of teable-next on this host. */
-export const teableNextProjectUrl = (baseId: string) => `/apps/${encodeURIComponent(baseId)}`;
+/** Where a teable-next project opens: its page in teable-next's builder, on this host. */
+export const teableNextProjectUrl = (baseId: string) => `/projects/${encodeURIComponent(baseId)}`;
 
 export const v2ReasonSchema = z.enum([
   'env_force_v2_all',

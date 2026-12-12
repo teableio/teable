@@ -2,7 +2,12 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ContractHttpVcsRemoteGateway } from '@teable/v2-contract-http-client';
-import { ActorId, CreateBaseCommand, CreateTableCommand } from '@teable/v2-core';
+import {
+  ActorId,
+  CreateBaseCommand,
+  CreateTableCommand,
+  startOperationAttribution,
+} from '@teable/v2-core';
 import { createHeadlessRuntime } from '@teable/v2-headless-runtime';
 import type { IBaseVcsPatch, IBaseVcsSnapshot, IVcsEngineApplyResult } from '@teable/v2-vcs';
 import {
@@ -305,7 +310,10 @@ describe('headless-http /vcs/* routes', () => {
     const localDir = mkdtempSync(join(tmpdir(), 'headless-vcs-client-'));
 
     try {
-      const ctx = { actorId: ActorId.create('usr_headless_server')._unsafeUnwrap() };
+      const ctx = {
+        operationAttribution: startOperationAttribution(),
+        actorId: ActorId.create('usr_headless_server')._unsafeUnwrap(),
+      };
       const baseRes = (
         await runtime.commandBus.execute(
           ctx,
@@ -451,7 +459,10 @@ describe('headless-http /vcs/* routes', () => {
     const app = createHeadlessHttpApp(runtime);
 
     try {
-      const ctx = { actorId: ActorId.create('usr_headless_ro')._unsafeUnwrap() };
+      const ctx = {
+        operationAttribution: startOperationAttribution(),
+        actorId: ActorId.create('usr_headless_ro')._unsafeUnwrap(),
+      };
       const baseRes = (
         await runtime.commandBus.execute(
           ctx,

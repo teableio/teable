@@ -16,6 +16,7 @@ import {
   type ILogger,
   type RecordId,
   type TableRecord,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { ok } from 'neverthrow';
 import { describe, expect, it } from 'vitest';
@@ -80,6 +81,7 @@ const createRepository = (
 };
 
 const afterCommitContext = (): IExecutionContext => ({
+  operationAttribution: startOperationAttribution(),
   actorId,
   requestId: 'stream-memory-test',
   transaction: {
@@ -269,7 +271,7 @@ describe('PostgresTableRecordRepository streaming retention', () => {
     );
     const transaction = new PostgresUnitOfWorkTransaction({} as never, 'data');
     const result = await repository.insertManyStream(
-      { actorId, transaction },
+      { operationAttribution: startOperationAttribution(), actorId, transaction },
       table,
       records.map((record) => [record]),
       {

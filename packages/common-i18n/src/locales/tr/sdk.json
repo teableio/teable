@@ -599,7 +599,7 @@
     },
     "MID": {
       "summary": "whereToStart'tan başlayarak count karakter uzunluğunda bir alt dize çıkarır.",
-      "example": "MID(\"Merhaba Teable\", 6, 6) => \"Teable\""
+      "example": "MID(\"Merhaba Teable\", 9, 6) => \"Teable\""
     },
     "LEFT": {
       "summary": "Dizenin başından howMany karakter çıkarır.",
@@ -615,7 +615,7 @@
     },
     "REGEXP_REPLACE": {
       "summary": "Düzenli ifadeyle eşleşen tüm alt dizeleri replacement ile değiştirir.",
-      "example": "REGEXP_REPLACE(\"Merhaba Table\", \"M.* \", \"\") => \"Teable\""
+      "example": "REGEXP_REPLACE(\"Merhaba Teable\", \"M.* \", \"\") => \"Teable\""
     },
     "SUBSTITUTE": {
       "summary": "old_text'in oluşumlarını new_text ile değiştirir.\nİsteğe bağlı olarak old_text'in belirli bir oluşumunu (1'den başlayarak) değiştirmek için bir dizin numarası belirtebilirsiniz. Dizin numarası belirtilmezse, old_text'in tüm oluşumları değiştirilir.",
@@ -795,7 +795,7 @@
     },
     "COUNTALL": {
       "summary": "Metin ve boşluklar dahil tüm öğelerin sayısını döndürür.",
-      "example": "COUNTALL(100, 200, \"\", \"Teable\", TRUE()) => 5"
+      "example": "COUNTALL(100, 200, \"\", \"Teable\", TRUE) => 5"
     },
     "COUNTA": {
       "summary": "Boş olmayan değerlerin sayısını döndürür. Bu fonksiyon hem sayısal hem de metin değerlerini sayar.",
@@ -807,19 +807,19 @@
     },
     "ARRAY_JOIN": {
       "summary": "Toplama öğelerinin dizisini bir ayırıcı ile dizeye birleştirir.",
-      "example": "ARRAY_JOIN([\"Tom\", \"Jerry\", \"Mike\"], \"; \") => \"Tom; Jerry; Mike\""
+      "example": "ARRAY_JOIN({Tags}, \"; \") => \"Tom; Jerry; Mike\""
     },
     "ARRAY_UNIQUE": {
       "summary": "Dizideki yalnızca benzersiz öğeleri döndürür.",
-      "example": "ARRAY_UNIQUE([1, 2, 3, 2, 1]) => [1, 2, 3]"
+      "example": "ARRAY_UNIQUE({Tags1}, {Tags2}) => [\"A\", \"B\", \"C\"]"
     },
     "ARRAY_FLATTEN": {
       "summary": "Dizi iç içe geçmesini kaldırarak diziyi düzleştirir. Tüm öğeler tek bir dizinin elemanları haline gelir.",
-      "example": "ARRAY_FLATTEN([1, 2, \" \", 3, true], [\"ABC\"]) => [1, 2, 3, \" \", true, \"ABC\"]"
+      "example": "ARRAY_FLATTEN({Tags1}, {Tags2}) => [\"A\", \"B\", \"B\", \"C\"]"
     },
     "ARRAY_COMPACT": {
       "summary": "Diziden boş dizeleri ve null değerleri kaldırır. \"false\" ve bir veya daha fazla boşluk karakteri içeren dizeleri korur.",
-      "example": "ARRAY_COMPACT([1, 2, 3, \"\", null, \"ABC\"]) => [1, 2, 3, \"ABC\"]"
+      "example": "ARRAY_COMPACT({Items}) => [\"A\", \"B\", \"C\"]"
     },
     "TEXT_ALL": {
       "summary": "Tüm metin değerlerini döndürür",

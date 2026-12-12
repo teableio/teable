@@ -15,6 +15,7 @@ import {
 } from '@teable/v2-core';
 import { describe, expect, it } from 'vitest';
 
+import { startOperationAttribution } from '../ports/ExecutionContext';
 import { useV2NodeUnitTestContainer } from '../testkit/useV2NodeUnitTestContainer';
 import { getV2NodeUnitTestContainer } from '../testkit/v2NodeUnitTestContainer';
 
@@ -34,7 +35,10 @@ describe('DeleteFieldHandler', () => {
 
     const actorIdResult = ActorId.create('system');
     actorIdResult._unsafeUnwrap();
-    const context = { actorId: actorIdResult._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: actorIdResult._unsafeUnwrap(),
+    };
 
     const created = await commandBus.execute<CreateTableCommand, CreateTableResult>(
       context,
@@ -93,7 +97,10 @@ describe('DeleteFieldHandler', () => {
     const commandBus = container.resolve<ICommandBus>(v2CoreTokens.commandBus);
     const actorIdResult = ActorId.create('system');
     actorIdResult._unsafeUnwrap();
-    const context = { actorId: actorIdResult._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: actorIdResult._unsafeUnwrap(),
+    };
 
     const hostResult = CreateTableCommand.create({
       baseId: baseId.toString(),
@@ -194,7 +201,10 @@ describe('DeleteFieldHandler', () => {
     const commandBus = container.resolve<ICommandBus>(v2CoreTokens.commandBus);
     const actorIdResult = ActorId.create('system');
     actorIdResult._unsafeUnwrap();
-    const context = { actorId: actorIdResult._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: actorIdResult._unsafeUnwrap(),
+    };
 
     const hostCreated = await commandBus.execute<CreateTableCommand, CreateTableResult>(
       context,
@@ -303,7 +313,10 @@ describe('DeleteFieldHandler', () => {
     const commandBus = container.resolve<ICommandBus>(v2CoreTokens.commandBus);
     const actorIdResult = ActorId.create('system');
     actorIdResult._unsafeUnwrap();
-    const context = { actorId: actorIdResult._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: actorIdResult._unsafeUnwrap(),
+    };
 
     const hostCreated = await commandBus.execute<CreateTableCommand, CreateTableResult>(
       context,

@@ -16,6 +16,7 @@ import {
   ViewName,
   buildRecordConditionSpec,
   ok,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import type { IHasher, ILogger, IRecordOrderCalculator } from '@teable/v2-core';
 import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
@@ -382,7 +383,12 @@ describe('PostgresTableRecordRepository.updateMany (pglite)', () => {
       ._unsafeUnwrap().mutateSpec;
 
     const repository = createRepository(db as unknown as Kysely<DynamicDB>, table);
-    const result = await repository.updateMany({ actorId }, table, filterSpec, mutateSpec);
+    const result = await repository.updateMany(
+      { operationAttribution: startOperationAttribution(), actorId },
+      table,
+      filterSpec,
+      mutateSpec
+    );
 
     expect(result.isOk()).toBe(true);
     expect(result._unsafeUnwrap().totalUpdated).toBe(1);
@@ -467,7 +473,10 @@ describe('PostgresTableRecordRepository.updateMany (pglite)', () => {
     const scopedDb = db.withSchema(internalSchema) as unknown as Kysely<DynamicDB>;
     const repository = createRepository(scopedDb, table);
     const result = await repository.updateMany(
-      { actorId: ActorId.create('tester')._unsafeUnwrap() },
+      {
+        operationAttribution: startOperationAttribution(),
+        actorId: ActorId.create('tester')._unsafeUnwrap(),
+      },
       table,
       filterSpec,
       mutateSpec
@@ -514,7 +523,10 @@ describe('PostgresTableRecordRepository.updateMany (pglite)', () => {
     const updatePage = async (afterRecordId?: string) =>
       (
         await repository.updateMany(
-          { actorId: ActorId.create('tester')._unsafeUnwrap() },
+          {
+            operationAttribution: startOperationAttribution(),
+            actorId: ActorId.create('tester')._unsafeUnwrap(),
+          },
           table,
           filterSpec,
           mutateSpec,
@@ -596,6 +608,7 @@ describe('PostgresTableRecordRepository.updateMany (pglite)', () => {
       const budgetQueryStart = queries.length;
       const result = await repository.updateMany(
         {
+          operationAttribution: startOperationAttribution(),
           actorId: ActorId.create('tester')._unsafeUnwrap(),
           transaction: new PostgresUnitOfWorkTransaction(trx, 'data'),
         },
@@ -661,7 +674,12 @@ describe('PostgresTableRecordRepository.updateMany (pglite)', () => {
       ._unsafeUnwrap().mutateSpec;
 
     const repository = createRepository(db as unknown as Kysely<DynamicDB>, table);
-    const result = await repository.updateMany({ actorId }, table, targetSpec, mutateSpec);
+    const result = await repository.updateMany(
+      { operationAttribution: startOperationAttribution(), actorId },
+      table,
+      targetSpec,
+      mutateSpec
+    );
 
     expect(result.isOk()).toBe(true);
     expect(result._unsafeUnwrap().totalUpdated).toBe(2);
@@ -731,7 +749,12 @@ describe('PostgresTableRecordRepository.updateMany (pglite)', () => {
       ._unsafeUnwrap().mutateSpec;
 
     const repository = createRepository(db as unknown as Kysely<DynamicDB>, table);
-    const result = await repository.updateMany({ actorId }, table, targetSpec, mutateSpec);
+    const result = await repository.updateMany(
+      { operationAttribution: startOperationAttribution(), actorId },
+      table,
+      targetSpec,
+      mutateSpec
+    );
 
     expect(result.isOk()).toBe(true);
     expect(result._unsafeUnwrap()).toMatchObject({
@@ -793,7 +816,7 @@ describe('PostgresTableRecordRepository.updateMany (pglite)', () => {
       ._unsafeUnwrap();
     const repository = createRepository(db as unknown as Kysely<DynamicDB>, table);
     const result = await repository.updateManyStream(
-      { actorId },
+      { operationAttribution: startOperationAttribution(), actorId },
       table,
       (function* () {
         yield ok([updateResult]);
@@ -956,6 +979,7 @@ describe('PostgresTableRecordRepository.updateMany (pglite)', () => {
     const result = await db.transaction().execute((trx) =>
       repository.updateManyStream(
         {
+          operationAttribution: startOperationAttribution(),
           actorId: ActorId.create('tester')._unsafeUnwrap(),
           transaction: new PostgresUnitOfWorkTransaction(trx, 'data'),
         },

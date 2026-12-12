@@ -8,6 +8,7 @@ import type {
 import { ActorId } from '../../domain/shared/ActorId';
 import type { IComputedOutboxAdmin } from '../../ports/ComputedOutboxAdmin';
 import type { IExecutionContext } from '../../ports/ExecutionContext';
+import { startOperationAttribution } from '../../ports/ExecutionContext';
 import { GetComputedOutboxOverviewQuery } from './GetComputedOutboxOverviewQuery';
 import { GetComputedOutboxTaskLineageHandler } from './GetComputedOutboxTaskLineageHandler';
 import { GetComputedOutboxTaskLineageQuery } from './GetComputedOutboxTaskLineageQuery';
@@ -16,6 +17,7 @@ import { ListComputedOutboxQueueJobsHandler } from './ListComputedOutboxQueueJob
 import { ListComputedOutboxQueueJobsQuery } from './ListComputedOutboxQueueJobsQuery';
 
 const context = (): IExecutionContext => ({
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('usrxxxxxxxxxxxxxxxxx')._unsafeUnwrap(),
 });
 

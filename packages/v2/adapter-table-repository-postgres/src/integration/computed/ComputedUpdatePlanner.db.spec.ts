@@ -26,6 +26,7 @@ import {
   type RecordId as RecordIdType,
   type Table,
   type TableId,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
@@ -42,7 +43,7 @@ import {
 
 const createContext = (): IExecutionContext => {
   const actorId = ActorId.create('system')._unsafeUnwrap();
-  return { actorId };
+  return { operationAttribution: startOperationAttribution(), actorId };
 };
 
 interface ICreateTableInput {

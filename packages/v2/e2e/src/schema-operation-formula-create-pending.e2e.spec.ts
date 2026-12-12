@@ -17,6 +17,7 @@ import {
   v2CoreTokens,
   type IExecutionContext,
   type SchemaOperationRunnerService,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { sql } from 'kysely';
 import { beforeAll, describe, expect, it } from 'vitest';
@@ -173,6 +174,7 @@ describe('v2 formula create leftover pending does not hide table (T7114)', () =>
           v2CoreTokens.schemaOperationRunnerService
         );
         const runnerContext: IExecutionContext = {
+          operationAttribution: startOperationAttribution(),
           actorId: ActorId.create('system')._unsafeUnwrap(),
           requestId: 'e2e-t7114-formula-pending',
         };

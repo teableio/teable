@@ -618,7 +618,7 @@
     },
     "MID": {
       "summary": "تستخرج نصًا فرعيًا بطول count حرفًا بدءًا من الموضع whereToStart.",
-      "example": "MID(\"Hello Teable\", 6, 6) => \"Teable\""
+      "example": "MID(\"Hello Teable\", 7, 6) => \"Teable\""
     },
     "LEFT": {
       "summary": "تستخرج howMany حرفًا من بداية النص.",
@@ -634,7 +634,7 @@
     },
     "REGEXP_REPLACE": {
       "summary": "تستبدل جميع النصوص الفرعية المطابقة للتعبير النمطي بالنص البديل.",
-      "example": "REGEXP_REPLACE(\"Hello Table\", \"H.* \", \"\") => \"Teable\""
+      "example": "REGEXP_REPLACE(\"Hello Teable\", \"H.* \", \"\") => \"Teable\""
     },
     "SUBSTITUTE": {
       "summary": "تستبدل مواضع ظهور old_text بـ new_text.\nويمكنك اختياريًا تحديد رقم فهرس (يبدأ من 1) لاستبدال ظهور محدد فقط لـ old_text. وإذا لم يُحدَّد رقم الفهرس فسيُستبدل كل ظهور لـ old_text.",
@@ -814,7 +814,7 @@
     },
     "COUNTALL": {
       "summary": "تُرجع عدد جميع العناصر بما في ذلك النصوص والقيم الفارغة.",
-      "example": "COUNTALL(100, 200, \"\", \"Teable\", TRUE()) => 5"
+      "example": "COUNTALL(100, 200, \"\", \"Teable\", TRUE) => 5"
     },
     "COUNTA": {
       "summary": "تُرجع عدد القيم غير الفارغة. وتحسب هذه الدالة القيم الرقمية والنصية معًا.",
@@ -826,19 +826,19 @@
     },
     "ARRAY_JOIN": {
       "summary": "تدمج مصفوفة عناصر التجميع في نص واحد مفصول بفاصل.",
-      "example": "ARRAY_JOIN([\"Tom\", \"Jerry\", \"Mike\"], \"; \") => \"Tom; Jerry; Mike\""
+      "example": "ARRAY_JOIN({Tags}, \"; \") => \"Tom; Jerry; Mike\""
     },
     "ARRAY_UNIQUE": {
       "summary": "تُرجع العناصر الفريدة فقط في المصفوفة.",
-      "example": "ARRAY_UNIQUE([1, 2, 3, 2, 1]) => [1, 2, 3]"
+      "example": "ARRAY_UNIQUE({Tags1}, {Tags2}) => [\"A\", \"B\", \"C\"]"
     },
     "ARRAY_FLATTEN": {
       "summary": "تسطّح المصفوفة بإزالة أي تداخل، فتصبح كل العناصر ضمن مصفوفة واحدة.",
-      "example": "ARRAY_FLATTEN([1, 2, \" \", 3, true], [\"ABC\"]) => [1, 2, 3, \" \", true, \"ABC\"]"
+      "example": "ARRAY_FLATTEN({Tags1}, {Tags2}) => [\"A\", \"B\", \"B\", \"C\"]"
     },
     "ARRAY_COMPACT": {
       "summary": "تزيل النصوص الفارغة والقيم الخالية من المصفوفة، مع الإبقاء على \"false\" وعلى النصوص التي تحتوي على مسافة أو أكثر.",
-      "example": "ARRAY_COMPACT([1, 2, 3, \"\", null, \"ABC\"]) => [1, 2, 3, \"ABC\"]"
+      "example": "ARRAY_COMPACT({Items}) => [\"A\", \"B\", \"C\"]"
     },
     "TEXT_ALL": {
       "summary": "تُرجع جميع القيم النصية",

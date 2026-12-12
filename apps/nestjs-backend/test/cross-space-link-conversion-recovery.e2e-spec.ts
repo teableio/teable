@@ -9,6 +9,7 @@ import {
   v2CoreTokens,
   type ISchemaOperationRepository,
   type SchemaOperationRunnerService,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import knex, { type Knex } from 'knex';
 import { ClsService } from 'nestjs-cls';
@@ -123,7 +124,10 @@ describeSplit('Pair conversion split commit compensation (e2e)', () => {
       v2CoreTokens.schemaOperationRunnerService
     );
     runner.registerHandler(recovery);
-    const context = { actorId: ActorId.create(globalThis.testConfig.userId)._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: ActorId.create(globalThis.testConfig.userId)._unsafeUnwrap(),
+    };
     const linkColumn = (await prisma.field.findUniqueOrThrow({ where: { id: link.id } }))
       .dbFieldName;
     const lookupColumn = (await prisma.field.findUniqueOrThrow({ where: { id: lookup.id } }))
