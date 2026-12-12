@@ -30,6 +30,7 @@ import {
   type UndoRedoFieldSnapshot,
   ViewId,
   ViewName,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { beforeAll, bench, describe } from 'vitest';
 
@@ -79,6 +80,7 @@ const collectSourceProvenance = () => {
 
 const benchOptions = { time: 1_000, warmupTime: 250, throws: true };
 const context: IExecutionContext = {
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('field-undo-snapshot-benchmark')._unsafeUnwrap(),
 };
 

@@ -15,6 +15,7 @@ import {
   v2CoreTokens,
   type ISchemaOperationRepository,
   type SchemaOperationRunnerService,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import type { DependencyContainer } from '@teable/v2-di';
 import { knex, type Knex } from 'knex';
@@ -264,7 +265,10 @@ describe.skipIf(!metaUrl || !dataUrl)('Actor lease with independent scoped data 
       expect(afterCommitCalls).toBe(outcome === 'commit' ? 1 : 0);
       const lease = (
         await coordination.acquire(
-          { actorId: ActorId.create('system')._unsafeUnwrap() },
+          {
+            operationAttribution: startOperationAttribution(),
+            actorId: ActorId.create('system')._unsafeUnwrap(),
+          },
           [tableId],
           'exclusive'
         )
@@ -451,7 +455,10 @@ describe.skipIf(!metaUrl || !dataUrl)('Actor lease with independent scoped data 
       expect(await data.domainEventOutbox.count({ where: { id: eventId } })).toBe(0);
       const lease = (
         await coordination.acquire(
-          { actorId: ActorId.create('system')._unsafeUnwrap() },
+          {
+            operationAttribution: startOperationAttribution(),
+            actorId: ActorId.create('system')._unsafeUnwrap(),
+          },
           [tableId],
           'exclusive'
         )
@@ -488,7 +495,10 @@ describe.skipIf(!metaUrl || !dataUrl)('Actor lease with independent scoped data 
         ).toBe(decodeURIComponent(new URL(dataUrl!).pathname.slice(1)));
         const cutoverB = (
           await coordination.acquire(
-            { actorId: ActorId.create('system')._unsafeUnwrap() },
+            {
+              operationAttribution: startOperationAttribution(),
+              actorId: ActorId.create('system')._unsafeUnwrap(),
+            },
             [tableId],
             'exclusive'
           )
@@ -526,7 +536,10 @@ describe.skipIf(!metaUrl || !dataUrl)('Actor lease with independent scoped data 
         expect(routeB).not.toBe(oldA);
         const cutoverA = (
           await coordination.acquire(
-            { actorId: ActorId.create('system')._unsafeUnwrap() },
+            {
+              operationAttribution: startOperationAttribution(),
+              actorId: ActorId.create('system')._unsafeUnwrap(),
+            },
             [tableId],
             'exclusive'
           )
@@ -581,7 +594,10 @@ describe.skipIf(!metaUrl || !dataUrl)('Actor lease with independent scoped data 
     const fieldId = `fld${suffix}`;
     const recordId = `rec${suffix}`;
     const physical = `"${baseId}"."${legacyId}"`;
-    const actor = { actorId: ActorId.create('system')._unsafeUnwrap() };
+    const actor = {
+      operationAttribution: startOperationAttribution(),
+      actorId: ActorId.create('system')._unsafeUnwrap(),
+    };
     const activeContainers = new Set<DependencyContainer>();
     let releaseCutover: (() => Promise<void>) | undefined;
     let retiredWork: Promise<unknown> | undefined;

@@ -1,5 +1,6 @@
 import type { EventEmitter2 } from '@nestjs/event-emitter';
 import { CreateRecordAction } from '@teable/openapi';
+import { generateUuidV7, uuidV7Time } from '@teable/v2-core';
 import { ClsServiceManager } from 'nestjs-cls';
 import { describe, expect, it, vi } from 'vitest';
 import { Events } from '../../event-emitter/events';
@@ -46,9 +47,24 @@ describe('AuditScope', () => {
       );
 
       expect(inside?.rootAction).toBe(CreateRecordAction.Import);
-      expect(inside?.operationId).toEqual(expect.any(String));
+      // minted together with its start time, which the audit reader recovers from the id
+      expect(uuidV7Time(inside!.operationId)?.toISOString()).toBe(inside!.occurredAt);
       expect(inside?.resourceId).toBeUndefined();
       expect(service.current()).toBeUndefined();
+    });
+  });
+
+  it('withOperation keeps the start time of a carried UUIDv7 operation', async () => {
+    const service = makeService();
+    const operationId = generateUuidV7(new Date('2026-06-01T08:00:00.000Z'));
+    await runInCls(async () => {
+      const inside = await service.withOperation(
+        { rootAction: CreateRecordAction.Import, operationId },
+        async () => service.current()
+      );
+
+      expect(inside?.operationId).toBe(operationId);
+      expect(inside?.occurredAt).toBe('2026-06-01T08:00:00.000Z');
     });
   });
 

@@ -10,12 +10,16 @@ import {
   v2CoreTokens,
   type IExecutionContext,
   type ITableDeletionPreparationService,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { describe, expect, it, vi } from 'vitest';
 
 import { createFieldExplainDryRunEnvironment } from './FieldCommandAnalyzeHelpers';
 
-const context: IExecutionContext = { actorId: ActorId.create('system')._unsafeUnwrap() };
+const context: IExecutionContext = {
+  operationAttribution: startOperationAttribution(),
+  actorId: ActorId.create('system')._unsafeUnwrap(),
+};
 
 describe('field explain preparation container', () => {
   it('prepares table deletion from overlay metadata without writing to the delegate', async () => {

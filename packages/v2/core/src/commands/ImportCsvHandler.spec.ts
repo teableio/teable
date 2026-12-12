@@ -26,6 +26,7 @@ import type {
   IUnitOfWorkTransaction,
   UnitOfWorkScope,
 } from '../ports/ExecutionContext';
+import { startOperationAttribution } from '../ports/ExecutionContext';
 import { EventBusDomainWriteTransaction } from '../ports/memory/EventBusDomainWriteTransaction';
 import type { IFindOptions } from '../ports/RepositoryQuery';
 import type {
@@ -52,7 +53,7 @@ const baseId = `bse${'b'.repeat(16)}`;
 
 const createContext = (): IExecutionContext => {
   const actorId = ActorId.create('system')._unsafeUnwrap();
-  return { actorId };
+  return { operationAttribution: startOperationAttribution(), actorId };
 };
 
 const createTableLimitPluginRunner = (tableRepository: ITableRepository) =>

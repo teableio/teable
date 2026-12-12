@@ -19,6 +19,7 @@ import {
   type RecordCreationService,
   type SubmitRecordCommand,
   type TableQueryService,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { describe, expect, it } from 'vitest';
 
@@ -106,7 +107,10 @@ const setup = () => {
   const execute = (context: IExecutionContext, command: SubmitRecordCommand) =>
     handler.handle(context, command);
   return {
-    context: { actorId: ActorId.create('system')._unsafeUnwrap() },
+    context: {
+      operationAttribution: startOperationAttribution(),
+      actorId: ActorId.create('system')._unsafeUnwrap(),
+    },
     shareId,
     visibleFieldId,
     hiddenFieldId,

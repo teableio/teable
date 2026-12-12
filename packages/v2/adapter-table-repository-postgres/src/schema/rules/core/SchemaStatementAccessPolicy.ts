@@ -25,6 +25,7 @@ const dataRelations = [
   'record_history',
   'record_trash',
   'table_trash',
+  'record_trash_member',
   '__undo_log',
   'computed_update_outbox',
   'computed_update_outbox_seed',

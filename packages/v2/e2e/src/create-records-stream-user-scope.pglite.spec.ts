@@ -5,6 +5,7 @@ import {
   type CreateRecordsStreamResult,
   v2CoreTokens,
   type ICommandBus,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 
@@ -78,7 +79,10 @@ describe('CreateRecordsStreamCommand user scope (PGlite)', () => {
     if (!nameField || !ownerField) throw new Error('Missing stream user test fields');
 
     const commandBus = ctx.testContainer.container.resolve<ICommandBus>(v2CoreTokens.commandBus);
-    const context = { actorId: ActorId.create(TEST_USER.id)._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: ActorId.create(TEST_USER.id)._unsafeUnwrap(),
+    };
 
     const incomplete = await commandBus.execute<
       CreateRecordsStreamCommand,

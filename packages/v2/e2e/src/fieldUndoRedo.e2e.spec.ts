@@ -11,6 +11,7 @@ import {
   UndoCommand,
   UpdateFieldCommand,
   v2CoreTokens,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { beforeAll, describe, expect, it } from 'vitest';
 
@@ -21,6 +22,7 @@ import {
 } from './shared/globalTestContext';
 
 const buildContext = (windowId: string) => ({
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create(TEST_USER.id)._unsafeUnwrap(),
   windowId,
 });

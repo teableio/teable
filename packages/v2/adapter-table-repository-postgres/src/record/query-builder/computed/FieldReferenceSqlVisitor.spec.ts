@@ -476,7 +476,7 @@ describe('FieldReferenceSqlVisitor', () => {
       expect(expr.valueSql).toContain('"t"."col_created_by"');
       expect(expr.valueSql).toContain('"t"."__created_by"');
       expect(expr.valueSql).toContain("->>'title'");
-      expect(expr.valueSql).not.toContain('public.users');
+      expect(expr.valueSql).not.toContain('FROM users u');
       expect(expr.valueType).toBe('string');
       expect(expr.isArray).toBe(false);
       expect(expr.storageKind).toBe('scalar');
@@ -493,7 +493,7 @@ describe('FieldReferenceSqlVisitor', () => {
       expect(expr.valueSql).toContain('"t"."col_last_modified_by"');
       expect(expr.valueSql).toContain('"t"."__last_modified_by"');
       expect(expr.valueSql).toContain("->>'title'");
-      expect(expr.valueSql).not.toContain('public.users');
+      expect(expr.valueSql).not.toContain('FROM users u');
       expect(expr.valueType).toBe('string');
       expect(expr.isArray).toBe(false);
       expect(expr.storageKind).toBe('scalar');

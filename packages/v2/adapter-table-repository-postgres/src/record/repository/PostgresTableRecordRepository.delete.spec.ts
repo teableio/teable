@@ -10,6 +10,7 @@ import {
   TableName,
   TableRecord,
   ok,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import type { IHasher, ILogger, IRecordOrderCalculator } from '@teable/v2-core';
 import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
@@ -366,7 +367,11 @@ describe('PostgresTableRecordRepository.deleteMany', () => {
     );
     const repo = createRepository(db, table);
 
-    const result = await repo.deleteMany({ actorId }, table, deleteSpec);
+    const result = await repo.deleteMany(
+      { operationAttribution: startOperationAttribution(), actorId },
+      table,
+      deleteSpec
+    );
     expect(result.isOk()).toBe(true);
     expect(driver.queries.some((q) => q.sql.includes('__undo_log'))).toBe(false);
     expect(driver.queries.some((q) => q.sql.includes("set_config('teable.undo_batch_id'"))).toBe(
@@ -425,7 +430,11 @@ describe('PostgresTableRecordRepository.deleteMany', () => {
 
     await setUndoCaptureBatchId(db, 'outer-batch', { local: false });
     const repo = createRepository(db, table);
-    const result = await repo.deleteMany({ actorId }, table, deleteSpec);
+    const result = await repo.deleteMany(
+      { operationAttribution: startOperationAttribution(), actorId },
+      table,
+      deleteSpec
+    );
 
     expect(result.isOk()).toBe(true);
     expect(batchIdDuringDelete).toEqual([undefined]);
@@ -505,7 +514,11 @@ describe('PostgresTableRecordRepository.deleteMany', () => {
     );
     const repo = createRepository(db, table, computedUpdatePlanner);
 
-    const result = await repo.deleteMany({ actorId }, table, deleteSpec);
+    const result = await repo.deleteMany(
+      { operationAttribution: startOperationAttribution(), actorId },
+      table,
+      deleteSpec
+    );
     expect(result.isOk()).toBe(true);
 
     expect(capturedPlanInputs[0]?.beforeImageRecords).toEqual([
@@ -572,7 +585,11 @@ describe('PostgresTableRecordRepository.deleteMany', () => {
     );
     const repo = createRepository(db, table);
 
-    const result = await repo.deleteMany({ actorId }, table, deleteSpec);
+    const result = await repo.deleteMany(
+      { operationAttribution: startOperationAttribution(), actorId },
+      table,
+      deleteSpec
+    );
     expect(result.isOk()).toBe(true);
     expect(result._unsafeUnwrap()).toEqual({
       deletedCount: 1,
@@ -667,7 +684,11 @@ describe('PostgresTableRecordRepository.deleteMany', () => {
     );
     const repo = createRepository(db, table);
 
-    const result = await repo.deleteMany({ actorId }, table, deleteSpec);
+    const result = await repo.deleteMany(
+      { operationAttribution: startOperationAttribution(), actorId },
+      table,
+      deleteSpec
+    );
     if (expectedError) {
       expect(result.isErr()).toBe(true);
       if (result.isErr()) {
@@ -745,7 +766,11 @@ describe('PostgresTableRecordRepository.deleteMany', () => {
 
     await setUndoCaptureBatchId(db, 'outer-batch', { local: false });
     const repo = createRepository(db, table);
-    const result = await repo.deleteMany({ actorId }, table, deleteSpec);
+    const result = await repo.deleteMany(
+      { operationAttribution: startOperationAttribution(), actorId },
+      table,
+      deleteSpec
+    );
 
     expect(result.isErr()).toBe(true);
     if (result.isErr()) {

@@ -9,6 +9,7 @@ import {
   Table,
   TableId,
   TableName,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { Pg16TypeValidationStrategy } from '@teable/v2-formula-sql-pg';
 import { ok } from 'neverthrow';
@@ -139,7 +140,10 @@ describe('configured conditional query limit', () => {
         undefined,
         runtime
       );
-      const context = { actorId: ActorId.create(`usr${'a'.repeat(16)}`)._unsafeUnwrap() };
+      const context = {
+        operationAttribution: startOperationAttribution(),
+        actorId: ActorId.create(`usr${'a'.repeat(16)}`)._unsafeUnwrap(),
+      };
       const stored = async () =>
         (await pglite.query<{ col_values: unknown[] }>('SELECT col_values FROM host')).rows[0]!
           .col_values;

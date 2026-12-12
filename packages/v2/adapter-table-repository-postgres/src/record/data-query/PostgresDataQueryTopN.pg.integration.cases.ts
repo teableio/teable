@@ -10,6 +10,7 @@ import {
   DefaultTableMapper,
   type ITablePersistenceDTO,
   type RecordQueryPluginScope,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import {
   DataQueryDefinition,
@@ -40,7 +41,10 @@ const cohortId = `fld${'v'.repeat(16)}`;
 const schema = `topn_${process.pid}`;
 const physicalTable = 'ranked_records';
 const relation = `${schema}.${physicalTable}`;
-const context = { actorId: ActorId.create(`usr${'t'.repeat(16)}`)._unsafeUnwrap() };
+const context = {
+  operationAttribution: startOperationAttribution(),
+  actorId: ActorId.create(`usr${'t'.repeat(16)}`)._unsafeUnwrap(),
+};
 const tableDto: ITablePersistenceDTO = {
   id: tableId,
   baseId,

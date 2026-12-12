@@ -13,6 +13,7 @@ import type { ITableSpecVisitor } from '../../domain/table/specs/ITableSpecVisit
 import { Table } from '../../domain/table/Table';
 import { TableId } from '../../domain/table/TableId';
 import { TableName } from '../../domain/table/TableName';
+import { startOperationAttribution } from '../ExecutionContext';
 import { createUndoRedoCommand } from '../UndoRedoStore';
 
 import { RealtimeDocId } from '../RealtimeDocId';
@@ -56,7 +57,10 @@ describe('NoopEventBus', () => {
     const actorIdResult = ActorId.create('system');
     expect(actorIdResult.isOk()).toBe(true);
 
-    const context = { actorId: actorIdResult._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: actorIdResult._unsafeUnwrap(),
+    };
     const event = { name: { toString: () => 'Test' }, occurredAt: { toDate: () => new Date() } };
     expect((await bus.publish(context, event as never)).isOk()).toBe(true);
     expect((await bus.publishMany(context, [event as never])).isOk()).toBe(true);
@@ -70,7 +74,10 @@ describe('NoopTableRepository', () => {
     const actorIdResult = ActorId.create('system');
     expect(actorIdResult.isOk()).toBe(true);
 
-    const context = { actorId: actorIdResult._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: actorIdResult._unsafeUnwrap(),
+    };
     expect((await repo.insert(context, table)).isOk()).toBe(true);
     const queryResult = await repo.findOne(context, { isSatisfiedBy: () => true } as never);
     expect(queryResult.isErr()).toBe(true);
@@ -85,7 +92,10 @@ describe('NoopTableRecordQueryRepository', () => {
     const actorIdResult = ActorId.create('system');
     actorIdResult._unsafeUnwrap();
 
-    const context = { actorId: actorIdResult._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: actorIdResult._unsafeUnwrap(),
+    };
     (await repo.find(context, table))._unsafeUnwrap();
     expect((await repo.count(context, table))._unsafeUnwrap()).toBe(0);
   });
@@ -99,7 +109,10 @@ describe('NoopTableRecordRepository', () => {
     const actorIdResult = ActorId.create('system');
     expect(actorIdResult.isOk()).toBe(true);
 
-    const context = { actorId: actorIdResult._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: actorIdResult._unsafeUnwrap(),
+    };
     const deleteSpec = TableRecord.specs().recordId(record.id()).build()._unsafeUnwrap();
     const mutateSpec: ICellValueSpec = {
       isSatisfiedBy: () => true,
@@ -119,7 +132,10 @@ describe('NoopTableSchemaRepository', () => {
     const actorIdResult = ActorId.create('system');
     expect(actorIdResult.isOk()).toBe(true);
 
-    const context = { actorId: actorIdResult._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: actorIdResult._unsafeUnwrap(),
+    };
     const mutateSpec: ISpecification<Table, ITableSpecVisitor> = {
       isSatisfiedBy: () => true,
       mutate: () => ok(table),
@@ -213,7 +229,10 @@ describe('NoopRealtimeEngine', () => {
     const actorIdResult = ActorId.create('system');
     expect(actorIdResult.isOk()).toBe(true);
 
-    const context = { actorId: actorIdResult._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: actorIdResult._unsafeUnwrap(),
+    };
     const docIdResult = RealtimeDocId.create('doc-1');
     const docId = docIdResult._unsafeUnwrap();
 
@@ -247,7 +266,10 @@ describe('NoopUnitOfWork', () => {
     const actorIdResult = ActorId.create('system');
     expect(actorIdResult.isOk()).toBe(true);
 
-    const context = { actorId: actorIdResult._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: actorIdResult._unsafeUnwrap(),
+    };
     const result = await unit.withTransaction(context, async () => ok('ok'));
     expect(result.isOk()).toBe(true);
   });
@@ -257,7 +279,10 @@ describe('NoopUnitOfWork', () => {
     const actorIdResult = ActorId.create('system');
     actorIdResult._unsafeUnwrap();
 
-    const context = { actorId: actorIdResult._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: actorIdResult._unsafeUnwrap(),
+    };
     const result = await unit.withTransaction(context, async () => {
       throw new Error('boom');
     });
@@ -270,7 +295,10 @@ describe('NoopUnitOfWork', () => {
     const actorIdResult = ActorId.create('system');
     actorIdResult._unsafeUnwrap();
 
-    const context = { actorId: actorIdResult._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: actorIdResult._unsafeUnwrap(),
+    };
     const result = await unit.withTransaction(context, async () => {
       throw 'boom';
     });

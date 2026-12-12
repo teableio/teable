@@ -11,12 +11,14 @@ import {
 import { CellValue } from '../../domain/table/records/values/CellValue';
 import { TableId } from '../../domain/table/TableId';
 import type { IExecutionContext } from '../../ports/ExecutionContext';
+import { startOperationAttribution } from '../../ports/ExecutionContext';
 import type { IUserLookupService, UserLookupRecord } from '../../ports/UserLookupService';
 import { UserValueResolverService } from './UserValueResolverService';
 
 const testTableId = TableId.create(`tbl${'t'.repeat(16)}`)._unsafeUnwrap();
 
 const createContext = (): IExecutionContext => ({
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('system')._unsafeUnwrap(),
 });
 

@@ -14,11 +14,13 @@ import type {
   IAttachmentLookupService,
 } from '../../ports/AttachmentLookupService';
 import type { IExecutionContext } from '../../ports/ExecutionContext';
+import { startOperationAttribution } from '../../ports/ExecutionContext';
 import { AttachmentValueResolverService } from './AttachmentValueResolverService';
 
 const testTableId = TableId.create(`tbl${'t'.repeat(16)}`)._unsafeUnwrap();
 
 const createContext = (): IExecutionContext => ({
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('system')._unsafeUnwrap(),
 });
 

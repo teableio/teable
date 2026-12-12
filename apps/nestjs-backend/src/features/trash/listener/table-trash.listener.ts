@@ -4,9 +4,11 @@ import { ResourceType } from '@teable/openapi';
 import { IThresholdConfig, ThresholdConfig } from '../../../configs/threshold.config';
 import { Events } from '../../../event-emitter/events';
 import type { IDeleteRecordsPayload } from '../../../event-emitter/events/delete-records-payload';
+import type {
+  IDeleteFieldsPayload,
+  IDeleteViewPayload,
+} from '../../../event-emitter/events/delete-table-resource-payload';
 import { DataDbClientManager } from '../../../global/data-db-client-manager.service';
-import { IDeleteFieldsPayload } from '../../undo-redo/operations/delete-fields.operation';
-import { IDeleteViewPayload } from '../../undo-redo/operations/delete-view.operation';
 import { buildRecordTrashRows } from '../record-trash-row';
 import { buildViewTrashRow } from '../view-trash-row';
 

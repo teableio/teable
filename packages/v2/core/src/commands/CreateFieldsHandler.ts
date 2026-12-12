@@ -557,6 +557,8 @@ export class CreateFieldsHandler implements ICommandHandler<
       return parseTableFieldSpec(normalized, {
         isPrimary: false,
         executionContext: context,
+        hostTable: table,
+        foreignTables,
       })
         .andThen((spec) => spec.createField({ baseId: command.baseId, tableId: command.tableId }))
         .andThen((field) => this.applyDbFieldName(field, normalized.dbFieldName))

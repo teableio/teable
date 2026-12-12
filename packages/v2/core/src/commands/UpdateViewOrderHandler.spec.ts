@@ -16,13 +16,17 @@ import { TableName } from '../domain/table/TableName';
 import { ViewOrder } from '../domain/table/views/ViewOrder';
 import { captureViewSnapshot } from '../domain/table/views/ViewSnapshot';
 import type { IExecutionContext } from '../ports/ExecutionContext';
+import { startOperationAttribution } from '../ports/ExecutionContext';
 import type { ITableRepository } from '../ports/TableRepository';
 import type { IViewOperationPlugin } from '../ports/ViewOperationPlugin';
 import { ViewOperationKind } from '../ports/ViewOperationPlugin';
 import { UpdateViewOrderCommand } from './UpdateViewOrderCommand';
 import { UpdateViewOrderHandler } from './UpdateViewOrderHandler';
 
-const context: IExecutionContext = { actorId: ActorId.create('actor')._unsafeUnwrap() };
+const context: IExecutionContext = {
+  operationAttribution: startOperationAttribution(),
+  actorId: ActorId.create('actor')._unsafeUnwrap(),
+};
 
 const buildTable = (): Table => {
   const builder = Table.builder()

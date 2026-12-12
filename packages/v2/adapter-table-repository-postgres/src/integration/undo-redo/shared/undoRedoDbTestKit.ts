@@ -22,6 +22,7 @@ import {
   type DomainError,
   type IPublicCommand,
   type TableDataSafetyLimitConfig,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
 import { sql, type Kysely } from 'kysely';
@@ -98,6 +99,7 @@ export const createUndoRedoDbHarness = async (options?: {
   const actorId = ActorId.create('system')._unsafeUnwrap();
 
   const context: IExecutionContext = {
+    operationAttribution: startOperationAttribution(),
     actorId,
     windowId: 'window-1',
   };

@@ -17,7 +17,6 @@ export type ProjectionMessageRoute = Readonly<{
   baseId?: string;
   tableId?: string;
   streamKey?: string;
-  operationId?: string;
 }>;
 
 export type EncodedProjectionMessage = Readonly<{

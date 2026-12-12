@@ -16,6 +16,7 @@ import {
   type CreateTableResult,
   type ICommandBus,
   v2CoreTokens,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
 import { Effect, Layer } from 'effect';
@@ -77,7 +78,10 @@ describe('ComputedTaskInspectorLive replay', () => {
       const outbox = container.resolve<IComputedUpdateOutbox>(
         v2RecordRepositoryPostgresTokens.computedUpdateOutbox
       );
-      const context = { actorId: ActorId.create('replay-lane-test')._unsafeUnwrap() };
+      const context = {
+        operationAttribution: startOperationAttribution(),
+        actorId: ActorId.create('replay-lane-test')._unsafeUnwrap(),
+      };
       const otherBaseId = BaseId.generate()._unsafeUnwrap().toString();
       const base = await dataDb
         .selectFrom('base')

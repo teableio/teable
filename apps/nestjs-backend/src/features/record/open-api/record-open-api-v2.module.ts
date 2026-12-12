@@ -5,7 +5,9 @@ import { RecordActorStorageModule } from '../../record-attribution/record-actor-
 import { SpaceDataDbMigrationGuardModule } from '../../space/space-data-db-migration-guard.module';
 import { V2Module } from '../../v2/v2.module';
 import { ShareViewScopeService } from '../share-view-scope.service';
+import { UserNameListener } from '../user-name.listener.service';
 import { RecordOpenApiV2Service } from './record-open-api-v2.service';
+import { RecordsPastePreviewRegistrar } from './record-paste-preview-registrar.service';
 
 @Module({
   imports: [
@@ -15,7 +17,12 @@ import { RecordOpenApiV2Service } from './record-open-api-v2.service';
     SpaceDataDbMigrationGuardModule,
     V2Module,
   ],
-  providers: [RecordOpenApiV2Service, ShareViewScopeService],
+  providers: [
+    RecordOpenApiV2Service,
+    ShareViewScopeService,
+    RecordsPastePreviewRegistrar,
+    UserNameListener,
+  ],
   exports: [RecordOpenApiV2Service, ShareViewScopeService],
 })
 export class RecordOpenApiV2Module {}

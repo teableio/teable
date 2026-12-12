@@ -476,6 +476,21 @@ describe('space data DB copy plan', () => {
     expect(history.sourceSql).not.toContain('CURRENT_USER');
   });
 
+  it('copies legacy headers without referencing the missing members relation', () => {
+    const plans = buildMigrationSharedTablePsqlCopyPlans({
+      sourceUrl,
+      targetUrl,
+      sourceSchema: 'public',
+      targetSchema: 'target',
+      spaceId: 'space',
+      baseIds: ['base'],
+      tableIds: ['table'],
+      sourceHasRecordTrashMember: false,
+    });
+    expect(plans.some(({ table }) => table === 'table_trash')).toBe(true);
+    expect(plans.some(({ table }) => table === 'record_trash_member')).toBe(false);
+  });
+
   it('builds scoped psql COPY plans for all migration shared tables', () => {
     const plans = buildMigrationSharedTablePsqlCopyPlans({
       sourceUrl,
@@ -490,6 +505,7 @@ describe('space data DB copy plan', () => {
     expect(plans.map((plan) => plan.table)).toEqual([
       'record_history',
       'table_trash',
+      'record_trash_member',
       'record_trash',
       'attachments_table',
       'computed_update_outbox',
@@ -648,6 +664,7 @@ describe('space data DB copy plan', () => {
     expect(plans.map((plan) => plan.table)).toEqual([
       'record_history',
       'table_trash',
+      'record_trash_member',
       'record_trash',
       'attachments_table',
       'computed_update_outbox',
@@ -666,7 +683,7 @@ describe('space data DB copy plan', () => {
     expect(plans[0].sql).toContain('FROM "sdmjxxx_fdw_0"."record_history"');
     expect(plans[0].sql).toContain('DELETE FROM "teable_meta_target"."record_history"');
     expect(plans.find((plan) => plan.table === 'computed_update_outbox')?.sql).toContain(
-      'FROM "sdmjxxx_fdw_4"."computed_update_outbox"'
+      'FROM "sdmjxxx_fdw_5"."computed_update_outbox"'
     );
     const outboxSeedFdw = plans.find((plan) => plan.table === 'computed_update_outbox_seed');
     expect(outboxSeedFdw?.sql).toContain(

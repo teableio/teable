@@ -40,6 +40,7 @@ import type { TableSortKey } from '../domain/table/TableSortKey';
 import type { IAttachmentLookupService } from '../ports/AttachmentLookupService';
 import type { IEventBus } from '../ports/EventBus';
 import type { IExecutionContext, IUnitOfWorkTransaction } from '../ports/ExecutionContext';
+import { startOperationAttribution } from '../ports/ExecutionContext';
 import { EventBusDomainWriteTransaction } from '../ports/memory/EventBusDomainWriteTransaction';
 import type { IRecordOrderCalculator } from '../ports/RecordOrderCalculator';
 import type { IRecordOrderColumnPreparer } from '../ports/RecordOrderColumnPreparer';
@@ -72,12 +73,16 @@ import { createNoopUndoRedoStackService } from './undoRedoStackServiceTestUtils'
 
 const createContext = (): IExecutionContext => {
   const actorIdResult = ActorId.create('system');
-  return { actorId: actorIdResult._unsafeUnwrap() };
+  return {
+    operationAttribution: startOperationAttribution(),
+    actorId: actorIdResult._unsafeUnwrap(),
+  };
 };
 
 const createContextWithTableLimits = (
   tableLimits: NonNullable<IExecutionContext['config']>['tableLimits']
 ): IExecutionContext => ({
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('system')._unsafeUnwrap(),
   config: { tableLimits },
 });

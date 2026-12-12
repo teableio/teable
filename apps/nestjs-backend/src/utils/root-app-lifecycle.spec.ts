@@ -79,6 +79,10 @@ const communityBoundaries = [
   ['./features/plugin-panel/plugin-panel.module', 'PluginPanelModule'],
   ['./features/record-history-cold/record-history-cold.module', 'RecordHistoryColdModule'],
   ['./features/record-removal-cold/record-removal-cold.module', 'RecordRemovalColdModule'],
+  [
+    './features/record/open-api/record-open-api-controller-v2.module',
+    'RecordOpenApiControllerV2Module',
+  ],
   ['./features/selection/selection-controller-v2.module', 'SelectionControllerV2Module'],
   ['./features/setting/open-api/admin-open-api.module', 'AdminOpenApiModule'],
   ['./features/setting/open-api/setting-open-api.module', 'SettingOpenApiModule'],
@@ -91,7 +95,7 @@ const communityBoundaries = [
   ],
   ['./features/template/template-open-api.module', 'TemplateOpenApiModule'],
   ['./features/trash/trash.module', 'TrashModule'],
-  ['./features/undo-redo/open-api/undo-redo.module', 'UndoRedoModule'],
+  ['./features/undo-redo/open-api/undo-redo-v2.module', 'UndoRedoV2Module'],
   ['./features/user/user.module', 'UserModule'],
   [
     './features/v2/computed-outbox-trigger/computed-outbox-wakeup-consumer.module',
@@ -105,6 +109,7 @@ const communityBoundaries = [
   ['./features/v2/v2-data-query-explain.module', 'V2DataQueryExplainModule'],
   ['./features/v2/v2-public.module', 'V2PublicModule'],
   ['./features/v2/v2.module', 'V2Module'],
+  ['./features/view/open-api/view-open-api-controller-v2.module', 'ViewOpenApiControllerV2Module'],
   ['./global/global.module', 'GlobalModule'],
   ['./global/init-bootstrap.provider', 'InitBootstrapProvider'],
   ['./logger/logger.module', 'LoggerModule'],

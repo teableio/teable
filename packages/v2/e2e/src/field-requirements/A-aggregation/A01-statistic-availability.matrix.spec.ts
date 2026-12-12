@@ -13,7 +13,13 @@
  * string field from silently offering `sum`.
  */
 /* eslint-disable @typescript-eslint/naming-convention */
-import { ActorId, AggregateTableRecordsQuery, v2CoreTokens, type IQueryBus } from '@teable/v2-core';
+import {
+  ActorId,
+  AggregateTableRecordsQuery,
+  v2CoreTokens,
+  type IQueryBus,
+  startOperationAttribution,
+} from '@teable/v2-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   fieldByName,
@@ -226,7 +232,10 @@ describe('A01–A07: statistic availability per field type', () => {
       fields: [{ fieldId, statisticFunc }],
     });
     if (query.isErr()) return { ok: false as const, message: query.error.message };
-    const result = await queryBus.execute({ actorId, windowId: 'e2e-window' }, query.value);
+    const result = await queryBus.execute(
+      { operationAttribution: startOperationAttribution(), actorId, windowId: 'e2e-window' },
+      query.value
+    );
     if (result.isErr()) return { ok: false as const, message: result.error.message };
     return { ok: true as const, message: '' };
   };

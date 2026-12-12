@@ -12,6 +12,7 @@ import { TableId } from '../domain/table/TableId';
 import { TableName } from '../domain/table/TableName';
 import { ViewId } from '../domain/table/views/ViewId';
 import type { IExecutionContext } from '../ports/ExecutionContext';
+import { startOperationAttribution } from '../ports/ExecutionContext';
 import { MemoryTableRepository } from '../ports/memory/MemoryTableRepository';
 import type {
   ITableRecordAggregationQueryRepository,
@@ -22,6 +23,7 @@ import { GetViewSelectionCopyHandler } from './GetViewSelectionCopyHandler';
 import { GetViewSelectionCopyQuery } from './GetViewSelectionCopyQuery';
 
 const context: IExecutionContext = {
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('system')._unsafeUnwrap(),
 };
 const id = (prefix: 'bse' | 'tbl' | 'fld' | 'viw' | 'rec', seed: string) =>

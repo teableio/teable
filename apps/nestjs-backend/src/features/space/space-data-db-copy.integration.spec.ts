@@ -233,6 +233,12 @@ const createSharedTables = async (client: Client, schema: string) => {
     )
   `);
   await client.query(`
+    CREATE TABLE "${schema}"."record_trash_member" (
+      "operation_id" text REFERENCES "${schema}"."table_trash"("id") ON DELETE CASCADE,
+      "record_id" text, "table_id" text, "created_time" timestamp, PRIMARY KEY ("operation_id", "record_id")
+    )
+  `);
+  await client.query(`
     CREATE TABLE "${schema}"."record_trash" (
       "id" text PRIMARY KEY,
       "table_id" text,
@@ -587,6 +593,11 @@ const seedSourceData = async (client: Client) => {
     `INSERT INTO "public"."table_trash" VALUES
       ('tt1', $1, 'table', '{}'::jsonb, now(), 'usr'),
       ('tt2', 'tblother', 'table', '{}'::jsonb, now(), 'usr')`,
+    [tableId]
+  );
+  await client.query(
+    `INSERT INTO "public"."record_trash_member"(operation_id, record_id, table_id, created_time)
+      VALUES ('tt1','rec1',$1,now()), ('tt1','rec2',$1,now()), ('tt2','rec9','tblother',now())`,
     [tableId]
   );
   await client.query(
@@ -1491,6 +1502,16 @@ describeWithPostgres('SpaceDataDbCopyService integration', () => {
             `SELECT COUNT(*) AS count FROM "${targetSchema}"."table_trash" WHERE "table_id" = 'tblother'`
           )
         ).resolves.toBe(0);
+        const members = await target.query(
+          `SELECT operation_id, record_id, table_id FROM "${targetSchema}"."record_trash_member" ORDER BY record_id`
+        );
+        expect(members.rows).toEqual(
+          ['rec1', 'rec2'].map((recordId) => ({
+            operation_id: 'tt1',
+            record_id: recordId,
+            table_id: tableId,
+          }))
+        );
         await expect(
           queryCount(
             target,

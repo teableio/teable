@@ -3,6 +3,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
+  startOperationAttribution,
   ActorId,
   NoopSameTxProjectionDispatcher,
   v2CoreTokens,
@@ -66,7 +67,7 @@ export function applyPgliteVcsPatchAtomically(
     queryBus: runtime.queryBus,
   });
   return transaction.withBatchTransaction(
-    { actorId: actor.value },
+    { actorId: actor.value, operationAttribution: startOperationAttribution() },
     async (context) => {
       const result = await engine.applyPatch(baseId, patch, { context, skipCaptureSnapshot: true });
       return result.map(() => undefined);

@@ -69,6 +69,11 @@ import { v2RecordRepositoryPostgresTokens } from '../di/tokens';
 import { normalizeStoredLinkItems } from '../normalizeLinkItems';
 import type { DynamicDB } from '../query-builder';
 import {
+  appendRecordTrashMembers,
+  RECORD_TRASH_MEMBER_SNAPSHOT,
+  writeRecordTrashMembers,
+} from '../recordTrashMembers';
+import {
   RecordInsertBuilder,
   type CompiledSqlStatement,
   type LinkedRecordLockInfo,
@@ -317,13 +322,28 @@ const cleanupRestoredRecordTrash = async (
     .selectFrom('table_trash')
     .where('table_id', '=', tableId)
     .where('resource_type', '=', RECORD_TRASH_RESOURCE_TYPE);
-  const candidates = (await indexes.select(['id', 'snapshot']).execute()).flatMap((item) => {
+  const removedIds = [...removedIndexIds];
+  // On pre-migration BYODB databases the operation headers contain JSON arrays
+  // and record_trash_member does not exist. A member-backed header is the
+  // capability proof, including after the write flag is disabled again.
+  const heads = await indexes.select(['id', 'snapshot']).execute();
+  const candidates = heads.flatMap((item) => {
     const id = asString(item.id);
     return id &&
       parseTrashedRecordIds(item.snapshot).some((recordId) => removedIndexIds.has(recordId))
       ? [id]
       : [];
   });
+  if (heads.some((item) => item.snapshot === RECORD_TRASH_MEMBER_SNAPSHOT)) {
+    const memberHeads = await db
+      .selectFrom('record_trash_member')
+      .distinct()
+      .select('operation_id')
+      .where('table_id', '=', tableId)
+      .where(sql<boolean>`record_id = ANY(${removedIds}::text[])`)
+      .execute();
+    for (const row of memberHeads) candidates.push(String(row.operation_id));
+  }
 
   // Serialize with projections on the overlapping indexes only. Re-read the
   // snapshots under the lock because another restore may have shrunk them.
@@ -353,6 +373,21 @@ const cleanupRestoredRecordTrash = async (
       continue;
     }
 
+    if (item.snapshot === RECORD_TRASH_MEMBER_SNAPSHOT) {
+      await db
+        .deleteFrom('record_trash_member')
+        .where('operation_id', '=', id)
+        .where(sql<boolean>`record_id = ANY(${removedIds}::text[])`)
+        .execute();
+      const remaining = await db
+        .selectFrom('record_trash_member')
+        .select('record_id')
+        .where('operation_id', '=', id)
+        .limit(1)
+        .executeTakeFirst();
+      if (!remaining) staleTrashIds.push(id);
+      continue;
+    }
     const parsedRecordIds = parseTrashedRecordIds(item.snapshot);
     const unrestoredIds = parsedRecordIds.filter((recordId) => !removedIndexIds.has(recordId));
     if (unrestoredIds.length === parsedRecordIds.length) {
@@ -4576,57 +4611,41 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
         : generatePrefixedId('opr', 16);
       const createdTime = new Date(input.createdTime);
 
-      if (input.operationId) {
-        const existing = (await db
-          .selectFrom('table_trash')
-          .select(['id', 'snapshot'])
-          .where('id', '=', tableTrashId)
-          .where('table_id', '=', tableId)
-          .forUpdate()
-          .executeTakeFirst()) as { id?: string; snapshot?: unknown } | undefined;
-
-        if (existing) {
-          const existingIds = (() => {
-            if (Array.isArray(existing.snapshot)) {
-              return existing.snapshot.filter((id): id is string => typeof id === 'string');
-            }
-            if (typeof existing.snapshot === 'string') {
-              try {
-                const parsed = JSON.parse(existing.snapshot);
-                if (Array.isArray(parsed)) {
-                  return parsed.filter((id): id is string => typeof id === 'string');
-                }
-              } catch {
-                return [];
-              }
-            }
-            return [];
-          })();
-          const mergedIds = Array.from(new Set([...existingIds, ...input.recordIds]));
-          await db
-            .updateTable('table_trash')
-            .set({
-              snapshot: JSON.stringify(mergedIds),
-              created_time: createdTime,
-            })
-            .where('id', '=', tableTrashId)
-            .where('table_id', '=', tableId)
-            .execute();
-          return ok(undefined);
-        }
-      }
-
-      await db
+      const memberHead = input.operationId && writeRecordTrashMembers();
+      const inserted = await db
         .insertInto('table_trash')
         .values({
           id: tableTrashId,
           table_id: tableId,
           resource_type: RECORD_TRASH_RESOURCE_TYPE,
-          snapshot: JSON.stringify(input.recordIds),
+          snapshot: memberHead ? RECORD_TRASH_MEMBER_SNAPSHOT : JSON.stringify(input.recordIds),
           created_by: input.createdBy,
           created_time: createdTime,
         })
-        .execute();
+        .onConflict((conflict) => conflict.column('id').doNothing())
+        .returning('snapshot')
+        .executeTakeFirst();
+      const head =
+        inserted ??
+        (await db
+          .selectFrom('table_trash')
+          .select('snapshot')
+          .where('id', '=', tableTrashId)
+          .where('table_id', '=', tableId)
+          .forUpdate()
+          .executeTakeFirstOrThrow());
+      if (head.snapshot === RECORD_TRASH_MEMBER_SNAPSHOT) {
+        await appendRecordTrashMembers(db, tableId, tableTrashId, input.recordIds);
+      } else if (!inserted) {
+        const mergedIds = [
+          ...new Set([...parseTrashedRecordIds(head.snapshot), ...input.recordIds]),
+        ];
+        await db
+          .updateTable('table_trash')
+          .set({ snapshot: JSON.stringify(mergedIds), created_time: createdTime })
+          .where('id', '=', tableTrashId)
+          .execute();
+      }
       return ok(undefined);
     } catch (error) {
       return err(wrapDatabaseError(error, 'insert', { tableName: 'table_trash' }));
@@ -4650,11 +4669,12 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
     try {
       const db = resolvePostgresDbOrTx(this.db, context) as unknown as Kysely<DynamicDB>;
       const tableId = table.id().toString();
+      const projectedOperations = new Set<string>();
       const CHUNK = 5000;
       for (let index = 0; index < recordIds.length; index += CHUNK) {
         const rows = await db
           .selectFrom('record_trash')
-          .select('record_id')
+          .select(['record_id', 'operation_id'])
           .distinct()
           .where('table_id', '=', tableId)
           .where('reason', '=', reason)
@@ -4663,21 +4683,37 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
         for (const row of rows) {
           if (typeof row.record_id === 'string') {
             existing.add(row.record_id);
+            if (typeof row.operation_id === 'string') {
+              projectedOperations.add(
+                row.operation_id.startsWith('opr') ? row.operation_id : `opr${row.operation_id}`
+              );
+            }
           }
         }
       }
-      if (existing.size > 0 || reason !== RECORD_REMOVAL_REASON.Deleted) {
-        return ok(existing);
-      }
-
-      const requested = new Set(recordIds);
+      if (reason !== RECORD_REMOVAL_REASON.Deleted) return ok(existing);
+      const hasProjectedRows = existing.size > 0;
       const tableTrashItems = await db
         .selectFrom('table_trash')
-        .select('snapshot')
+        .select(['id', 'snapshot'])
         .where('table_id', '=', tableId)
         .where('resource_type', '=', RECORD_TRASH_RESOURCE_TYPE)
         .execute();
+      if (tableTrashItems.some((item) => item.snapshot === RECORD_TRASH_MEMBER_SNAPSHOT)) {
+        const members = await db
+          .selectFrom('record_trash_member')
+          .select('record_id')
+          .where('table_id', '=', tableId)
+          .where(sql<boolean>`record_id = ANY(${recordIds}::text[])`)
+          .execute();
+        for (const row of members) existing.add(String(row.record_id));
+      }
+      const requested = new Set(recordIds);
       for (const item of tableTrashItems) {
+        // An attributed sibling proves this head owns the pending projection.
+        // Historical snapshots without provenance cannot distinguish a missing
+        // pending row from an individually purged row left in a stale JSON head.
+        if (hasProjectedRows && !projectedOperations.has(String(item.id))) continue;
         for (const recordId of parseTrashedRecordIds(item.snapshot)) {
           if (requested.has(recordId)) {
             existing.add(recordId);
@@ -5098,21 +5134,22 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
     tableId: string,
     actorId: string
   ): Promise<void> {
-    const db = this.resolveMetaDb(context);
-    await db
-      .withSchema('public')
-      .updateTable('table_meta')
-      .set({
-        // Ensure monotonic millisecond progression for cache-key invalidation.
-        // If multiple writes happen within the same millisecond, advance by 1ms.
-        last_modified_time: sql<Date>`CASE
-          WHEN "last_modified_time" IS NULL THEN CURRENT_TIMESTAMP
-          ELSE GREATEST(CURRENT_TIMESTAMP, "last_modified_time" + interval '1 millisecond')
-        END`,
-        last_modified_by: actorId,
-      })
-      .where('id', '=', tableId)
-      .execute();
+    // Raw SQL on purpose: a query-builder call takes the schema of the handle, and the handle of
+    // a BYODB data database is scoped to its internal schema. Named bare, `table_meta` resolves
+    // on the connection like the other metadata statements.
+    //
+    // Ensure monotonic millisecond progression for cache-key invalidation.
+    // If multiple writes happen within the same millisecond, advance by 1ms.
+    await sql`
+      UPDATE table_meta
+      SET
+        last_modified_time = CASE
+          WHEN last_modified_time IS NULL THEN CURRENT_TIMESTAMP
+          ELSE GREATEST(CURRENT_TIMESTAMP, last_modified_time + interval '1 millisecond')
+        END,
+        last_modified_by = ${actorId}
+      WHERE id = ${tableId}
+    `.execute(this.resolveMetaDb(context));
   }
 
   private resolveMetaDb(context: core.IExecutionContext): Kysely<DynamicDB> {
@@ -5132,7 +5169,7 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
     try {
       const row = await sql<{ name: string | null; email: string | null }>`
         SELECT u.name, u.email
-        FROM public.users u
+        FROM users u
         WHERE u.id = ${actorId}::text
         LIMIT 1
       `.execute(db);

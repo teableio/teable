@@ -20,6 +20,7 @@ import {
   type ITableSchemaRepository,
   type IUnitOfWork,
   type SchemaOperationRecord,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { sql } from 'kysely';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -30,7 +31,10 @@ const actorColumns = [
   '__last_modified_by_actor_type',
   '__last_modified_by_actor_id',
 ];
-const context: IExecutionContext = { actorId: ActorId.create('system')._unsafeUnwrap() };
+const context: IExecutionContext = {
+  operationAttribution: startOperationAttribution(),
+  actorId: ActorId.create('system')._unsafeUnwrap(),
+};
 
 describe('actor enable real PostgreSQL consumer', () => {
   let test: IV2NodeTestContainer;
@@ -83,7 +87,10 @@ describe('actor enable real PostgreSQL consumer', () => {
     return { tableId, physical, target };
   };
 
-  const runner = (work = unitOfWork, notify?: () => Promise<void>) =>
+  const runner = (
+    work = unitOfWork,
+    notify?: (ctx: IExecutionContext, target: ActorColumnsTarget) => Promise<void>
+  ) =>
     new SchemaOperationRunnerService(operations, [
       new ActorColumnsEnableHandler(
         operations,
@@ -269,8 +276,8 @@ describe('actor enable real PostgreSQL consumer', () => {
       return result;
     });
     const ensure = schema.ensureActorColumns.bind(schema);
-    vi.spyOn(schema, 'ensureActorColumns').mockImplementationOnce(async (ctx, table) => {
-      const result = await ensure(ctx, table);
+    vi.spyOn(schema, 'ensureActorColumns').mockImplementationOnce(async (ctx, table, phase) => {
+      const result = await ensure(ctx, table, phase);
       if (!backendPid) throw new Error('Missing real lease backend proof');
       await sql`SELECT pg_terminate_backend(${backendPid})`.execute(test.metaDb);
       return result;
@@ -352,16 +359,23 @@ describe('actor enable real PostgreSQL consumer', () => {
     );
   });
 
-  it('rejects frozen route/version mismatch before DDL and during publication', async () => {
+  it('rejects frozen storage-route mismatch before DDL and during publication', async () => {
     const { target, tableId } = await createLegacy();
     await operations.enqueueActorColumns!(context, target);
     const owned = await claim('route-worker');
-    await sql`UPDATE table_meta SET version = version + 1 WHERE id = ${tableId}`.execute(
+    const originalDbTableName = target.dbTableName;
+    await sql`UPDATE table_meta SET db_table_name = ${`${originalDbTableName}_moved`} WHERE id = ${tableId}`.execute(
       test.metaDb
     );
-    const result = (await runner().runOperation(context, owned))._unsafeUnwrap();
-    expect(result.status).toBe('failed');
-    expect(await capability(tableId)).toMatchObject({ actor_storage_version: 0 });
+    try {
+      const result = (await runner().runOperation(context, owned))._unsafeUnwrap();
+      expect(result.status).toBe('failed');
+      expect(await capability(tableId)).toMatchObject({ actor_storage_version: 0 });
+    } finally {
+      await sql`UPDATE table_meta SET db_table_name = ${originalDbTableName} WHERE id = ${tableId}`.execute(
+        test.metaDb
+      );
+    }
     const fresh = (
       await operations.getActorColumnsTarget!(context, target.baseId, tableId, routeKey)
     )._unsafeUnwrap();
@@ -428,5 +442,206 @@ describe('actor enable real PostgreSQL consumer', () => {
       .where('id', '=', owned.id)
       .executeTakeFirstOrThrow();
     expect(acknowledged.result).toMatchObject({ notificationDelivered: true });
+  });
+
+  it('runs Phase 2 constraint validation outside the exclusive schema lease so concurrent readers and writers proceed', async () => {
+    const fixture = await createLegacy();
+    const recordId = 'recConcurrentPhase2001';
+    await sql`INSERT INTO ${sql.table(fixture.physical)} (__id, __version, __created_time, __created_by)
+      VALUES (${recordId}, 1, now(), 'system')`.execute(test.dataDb);
+
+    let concurrentLeaseAcquired = false;
+    let concurrentReadSucceeded = false;
+    let concurrentWriteCommitted = false;
+    let heldLockModes: string[] = [];
+    const qualified = fixture.physical
+      .split('.')
+      .map((part) => `"${part.replaceAll('"', '""')}"`)
+      .join('.');
+    const ensure = schema.ensureActorColumns.bind(schema);
+    vi.spyOn(schema, 'ensureActorColumns').mockImplementation(async (ctx, table, phase) => {
+      const result = await ensure(ctx, table, phase);
+      if (phase !== 'validate') return result;
+      // While the Phase 2 VALIDATE CONSTRAINT transaction is still open (uncommitted),
+      // inspect pg_locks and run concurrent read + write + shared schema lease on separate connections.
+      const locks = await sql<{ mode: string }>`
+        SELECT mode FROM pg_locks
+        WHERE relation = ${qualified}::regclass AND granted`.execute(test.dataDb);
+      heldLockModes = locks.rows.map((row) => row.mode);
+
+      const sharedLease = (
+        await coordination.acquire(context, [fixture.tableId], 'shared')
+      )._unsafeUnwrap();
+      try {
+        concurrentLeaseAcquired = true;
+        const readRows = await sql<{ __id: string }>`
+          SELECT __id FROM ${sql.table(fixture.physical)} WHERE __id = ${recordId}`.execute(
+          test.dataDb
+        );
+        concurrentReadSucceeded = readRows.rows.length === 1;
+        await sql`INSERT INTO ${sql.table(fixture.physical)} (__id, __version, __created_time, __created_by)
+          VALUES ('recConcurrentPhase2002', 1, now(), 'system')`.execute(test.dataDb);
+        concurrentWriteCommitted = true;
+      } finally {
+        await sharedLease.release();
+      }
+      return result;
+    });
+
+    const { result } = await enable(fixture.target);
+    expect(result.status).toBe('completed');
+    expect(heldLockModes).toContain('ShareUpdateExclusiveLock');
+    expect(heldLockModes).not.toContain('AccessExclusiveLock');
+    expect(concurrentLeaseAcquired).toBe(true);
+    expect(concurrentReadSucceeded).toBe(true);
+    expect(concurrentWriteCommitted).toBe(true);
+    expect(await capability(fixture.tableId)).toMatchObject({
+      actor_storage_version: 1,
+      provision_state: 'ready',
+      version: fixture.target.tableVersion + 1,
+    });
+  });
+
+  it('tolerates concurrent table_meta.version bumps during Phase 2 and notifies the committed version', async () => {
+    const fixture = await createLegacy();
+    const ensure = schema.ensureActorColumns.bind(schema);
+    vi.spyOn(schema, 'ensureActorColumns').mockImplementation(async (ctx, table, phase) => {
+      const result = await ensure(ctx, table, phase);
+      if (phase === 'validate') {
+        await sql`UPDATE table_meta SET version = version + 3 WHERE id = ${fixture.tableId}`.execute(
+          test.metaDb
+        );
+      }
+      return result;
+    });
+    const notified: ActorColumnsTarget[] = [];
+    const operation = (
+      await operations.enqueueActorColumns!(context, fixture.target)
+    )._unsafeUnwrap();
+    const result = (
+      await runner(unitOfWork, async (_ctx, publishedTarget) => {
+        notified.push(publishedTarget);
+      }).runOperation(context, await claim(`phase2-version-bump:${operation.id}`))
+    )._unsafeUnwrap();
+
+    expect(result.status).toBe('completed');
+    expect(await capability(fixture.tableId)).toMatchObject({
+      actor_storage_version: 1,
+      provision_state: 'ready',
+      version: fixture.target.tableVersion + 4,
+    });
+    expect(notified).toHaveLength(1);
+    expect(notified[0]?.tableVersion).toBe(fixture.target.tableVersion + 3);
+  });
+
+  it('does not publish if the Phase 3 lease backend dies after verify and retries cleanly', async () => {
+    const fixture = await createLegacy();
+    let backendPid: number | undefined;
+    const acquire = coordination.acquire.bind(coordination);
+    vi.spyOn(coordination, 'acquire').mockImplementation(async (...args) => {
+      const result = await acquire(...args);
+      if (result.isOk()) backendPid = result.value.fence?.backendPid;
+      return result;
+    });
+    const ensure = schema.ensureActorColumns.bind(schema);
+    vi.spyOn(schema, 'ensureActorColumns').mockImplementation(async (ctx, table, phase) => {
+      const result = await ensure(ctx, table, phase);
+      if (phase === 'verify' && backendPid) {
+        await sql`SELECT pg_terminate_backend(${backendPid})`.execute(test.metaDb);
+      }
+      return result;
+    });
+
+    const first = await enable(fixture.target);
+    expect(first.result).toMatchObject({
+      status: 'failed',
+      retryable: true,
+      terminal: false,
+    });
+    expect(await capability(fixture.tableId)).toMatchObject({
+      actor_storage_version: 0,
+      provision_state: 'ready',
+    });
+
+    vi.restoreAllMocks();
+    const next = (
+      await runner().runOperation(
+        context,
+        (
+          await operations.claimNextRunnable!(context, {
+            lockedBy: 'phase3-retry-worker',
+            now: new Date(Date.now() + 60_000),
+            types: ['table.actor_columns.enable'],
+          })
+        )._unsafeUnwrap()!
+      )
+    )._unsafeUnwrap();
+    expect(next.status).toBe('completed');
+    expect(await capability(fixture.tableId)).toMatchObject({
+      actor_storage_version: 1,
+      provision_state: 'ready',
+    });
+  });
+
+  it('retries Phase 3 schema_coordination.busy without re-taking ACCESS EXCLUSIVE or re-validating constraints', async () => {
+    const fixture = await createLegacy();
+    const acquire = coordination.acquire.bind(coordination);
+    let acquireCount = 0;
+    vi.spyOn(coordination, 'acquire').mockImplementation(async (...args) => {
+      acquireCount++;
+      if (acquireCount === 2) {
+        return err(
+          domainError.conflict({
+            code: 'schema_coordination.busy',
+            message: 'Simulated busy table during Phase 3',
+          })
+        );
+      }
+      return acquire(...args);
+    });
+
+    const first = await enable(fixture.target);
+    expect(first.result).toMatchObject({
+      status: 'failed',
+      retryable: true,
+      terminal: false,
+    });
+    expect(await capability(fixture.tableId)).toMatchObject({ actor_storage_version: 0 });
+
+    // On retry, both constraints are already validated: Phase 1 prepare must not take ACCESS EXCLUSIVE
+    // and Phase 2 validate must not run VALIDATE CONSTRAINT.
+    vi.restoreAllMocks();
+    const qualified = fixture.physical
+      .split('.')
+      .map((part) => `"${part.replaceAll('"', '""')}"`)
+      .join('.');
+    const lockModesByPhase: Record<string, string[]> = {};
+    const ensure = schema.ensureActorColumns.bind(schema);
+    vi.spyOn(schema, 'ensureActorColumns').mockImplementation(async (ctx, table, phase) => {
+      const result = await ensure(ctx, table, phase);
+      if (phase === 'prepare' || phase === 'validate') {
+        const locks = await sql<{ mode: string }>`
+          SELECT mode FROM pg_locks
+          WHERE relation = ${qualified}::regclass AND granted`.execute(test.dataDb);
+        lockModesByPhase[phase] = locks.rows.map((row) => row.mode);
+      }
+      return result;
+    });
+
+    const claimedRetry = (
+      await operations.claimNextRunnable!(context, {
+        lockedBy: 'phase3-busy-retry',
+        now: new Date(Date.now() + 60_000),
+        types: ['table.actor_columns.enable'],
+      })
+    )._unsafeUnwrap()!;
+    const retryResult = (await runner().runOperation(context, claimedRetry))._unsafeUnwrap();
+    expect(retryResult.status).toBe('completed');
+    expect(lockModesByPhase.prepare ?? []).not.toContain('AccessExclusiveLock');
+    expect(lockModesByPhase.validate ?? []).not.toContain('ShareUpdateExclusiveLock');
+    expect(await capability(fixture.tableId)).toMatchObject({
+      actor_storage_version: 1,
+      provision_state: 'ready',
+    });
   });
 });

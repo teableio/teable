@@ -61,6 +61,7 @@ describe('V2PublicProcedureService pre-allocated table creation admission', () =
   let validPermissions: ReturnType<typeof vi.fn>;
   let getContainerForBase: ReturnType<typeof vi.fn>;
   let getContainerForTable: ReturnType<typeof vi.fn>;
+  let contextOperations: unknown[];
   let service: V2PublicProcedureService;
 
   beforeEach(() => {
@@ -94,12 +95,24 @@ describe('V2PublicProcedureService pre-allocated table creation admission', () =
       getPreviewContainer: vi.fn(),
     };
 
+    let activeOperation: unknown;
+    contextOperations = [];
     const contexts = {
-      createContext: vi.fn().mockResolvedValue({ actorId: { toString: () => 'usrTest' } }),
+      createContext: vi.fn().mockImplementation(async () => {
+        contextOperations.push(activeOperation);
+        return { actorId: { toString: () => 'usrTest' } };
+      }),
     };
 
     const audit = {
-      withOperation: async (_meta: unknown, fn: () => Promise<unknown>) => fn(),
+      withOperation: async (meta: unknown, fn: () => Promise<unknown>) => {
+        activeOperation = meta;
+        try {
+          return await fn();
+        } finally {
+          activeOperation = undefined;
+        }
+      },
     };
 
     const moduleRef = {
@@ -148,6 +161,8 @@ describe('V2PublicProcedureService pre-allocated table creation admission', () =
     expect(tableMetaFindUnique).not.toHaveBeenCalled();
     expect(validPermissions).toHaveBeenCalledWith(baseId, ['table|create'], undefined, undefined);
     expect(validPermissions).not.toHaveBeenCalledWith(newTableA, ['table|read'], undefined);
+    // the command context is created inside the procedure's audit operation, so it carries it
+    expect(contextOperations).toEqual([expect.objectContaining({ rootAction: 'table.create' })]);
   });
 
   it('rejects tables.create when client supplies a pre-existing tableId owned by another base', async () => {

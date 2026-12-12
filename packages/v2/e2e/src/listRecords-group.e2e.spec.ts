@@ -9,6 +9,7 @@ import {
   v2CoreTokens,
   type AggregateTableRecordsResult,
   type IQueryBus,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { sql } from 'kysely';
 import { beforeAll, describe, expect, it } from 'vitest';
@@ -1381,7 +1382,10 @@ describe('v2 listRecords groupBy (e2e)', () => {
         const queryBus = ctx.testContainer.container.resolve<IQueryBus>(v2CoreTokens.queryBus);
         const aggregation = (
           await queryBus.execute<AggregateTableRecordsQuery, AggregateTableRecordsResult>(
-            { actorId: ActorId.create(TEST_USER.id)._unsafeUnwrap() },
+            {
+              operationAttribution: startOperationAttribution(),
+              actorId: ActorId.create(TEST_USER.id)._unsafeUnwrap(),
+            },
             query
           )
         )._unsafeUnwrap();

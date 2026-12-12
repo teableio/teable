@@ -8,16 +8,14 @@ import { Table } from '../../domain/table/Table';
 import { TableId } from '../../domain/table/TableId';
 import { TableName } from '../../domain/table/TableName';
 import type { IExecutionContext } from '../../ports/ExecutionContext';
+import { startOperationAttribution } from '../../ports/ExecutionContext';
 import { createTableSchemaCoordinationLease } from '../../ports/TableSchemaCoordination';
 import {
   exclusiveRecordWritePlan,
   preLeasePlan,
   sharedRecordWritePlan,
 } from './RecordWriteCoordinationPlan';
-import {
-  assertRecordActorStorageEnabled,
-  withRecordWriteCoordination,
-} from './withRecordWriteCoordination';
+import { withRecordWriteCoordination } from './withRecordWriteCoordination';
 
 const buildTable = (actorStorageVersion: number): Table => {
   const builder = Table.builder()
@@ -44,22 +42,20 @@ const buildTable = (actorStorageVersion: number): Table => {
 };
 
 const appContext: IExecutionContext = {
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('robot')._unsafeUnwrap(),
   initiator: { type: 'appUser', id: 'apu_verified' },
-  requireActorStorage: true,
 };
 
-describe('record write actor capability gate', () => {
+describe('record write schema coordination', () => {
   it.each(['shared', 'exclusive', 'ordered'] as const)(
-    'rejects enabled preflight followed by disabled actual %s metadata before mutation',
+    'allows capability zero App writes while preserving %s schema lease coordination',
     async (mode) => {
       const enabled = buildTable(1);
       const disabled = buildTable(0);
-      // The host checked its own earlier metadata. It is not the write lease's snapshot.
-      expect(assertRecordActorStorageEnabled(appContext, enabled).isOk()).toBe(true);
       const events: string[] = [];
       let loads = 0;
-      let persisted = false;
+      const seenVersions: number[] = [];
       const result = await withRecordWriteCoordination({
         context: appContext,
         tableId: disabled.id(),
@@ -81,13 +77,14 @@ describe('record write actor capability gate', () => {
         },
         planForTable: () =>
           mode === 'exclusive' ? exclusiveRecordWritePlan : sharedRecordWritePlan,
-        execute: async () => {
-          persisted = true;
-          return ok(undefined);
+        execute: async (table) => {
+          events.push('execute');
+          seenVersions.push(table.actorStorageVersion());
+          return ok('persisted');
         },
       });
-      expect(result._unsafeUnwrapErr().code).toBe('actor_storage.not_enabled');
-      expect(persisted).toBe(false);
+      expect(result._unsafeUnwrap()).toBe('persisted');
+      expect(seenVersions).toEqual([0]);
       expect(events).toEqual(
         mode === 'exclusive'
           ? [
@@ -96,9 +93,12 @@ describe('record write actor capability gate', () => {
               'release:shared',
               'acquire:exclusive',
               'load',
+              'execute',
               'release:exclusive',
             ]
-          : ['acquire:shared', 'load', 'release:shared']
+          : mode === 'ordered'
+            ? ['load', 'execute']
+            : ['acquire:shared', 'load', 'execute', 'release:shared']
       );
     }
   );
@@ -108,10 +108,14 @@ describe('record write actor capability gate', () => {
     { type: 'user', id: 'usr_native' },
     { type: 'appUser', id: 'apu_verified' },
   ] as const)(
-    'allows capability zero writes when the host does not require actor storage: %j',
+    'allows capability zero writes under a shared lease for initiator: %j',
     async (initiator) => {
       const legacy = buildTable(0);
-      const context: IExecutionContext = { actorId: appContext.actorId, initiator };
+      const context: IExecutionContext = {
+        operationAttribution: startOperationAttribution(),
+        actorId: appContext.actorId,
+        initiator,
+      };
       let leased = false;
       let mutations = 0;
       const result = await withRecordWriteCoordination({
@@ -146,7 +150,7 @@ describe('record write actor capability gate', () => {
     }
   );
 
-  it('allows required actor storage on enabled fresh metadata', async () => {
+  it('allows attributed App writes on enabled fresh metadata', async () => {
     const enabled = buildTable(1);
     const result = await withRecordWriteCoordination({
       context: appContext,
@@ -163,13 +167,21 @@ describe('record write actor capability gate', () => {
     expect(result._unsafeUnwrap()).toBe(1);
   });
 
-  it.each([true, false, undefined])(
-    'applies neutral host policy to the ordered fast path: %s',
-    async (requireActorStorage) => {
+  it.each([
+    { label: 'attributed appUser', initiator: { type: 'appUser', id: 'apu_verified' } as const },
+    { label: 'attributed user', initiator: { type: 'user', id: 'usr_native' } as const },
+    { label: 'unattributed', initiator: undefined },
+  ])(
+    'preserves the ordered mode:none fast path regardless of initiator ($label)',
+    async ({ initiator }) => {
       const table = buildTable(0);
       const events: string[] = [];
       const result = await withRecordWriteCoordination({
-        context: { actorId: appContext.actorId, requireActorStorage },
+        context: {
+          operationAttribution: startOperationAttribution(),
+          actorId: appContext.actorId,
+          initiator,
+        },
         tableId: table.id(),
         initialPlan: preLeasePlan({ hasOrder: true }),
         coordination: {
@@ -192,10 +204,8 @@ describe('record write actor capability gate', () => {
           return ok(undefined);
         },
       });
-      expect(result.isErr()).toBe(requireActorStorage === true);
-      expect(events).toEqual(
-        requireActorStorage ? ['acquire:shared', 'load', 'release:shared'] : ['load', 'execute']
-      );
+      expect(result.isOk()).toBe(true);
+      expect(events).toEqual(['load', 'execute']);
     }
   );
 });

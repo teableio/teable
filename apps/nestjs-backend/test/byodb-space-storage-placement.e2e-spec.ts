@@ -6,8 +6,16 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { INestApplication } from '@nestjs/common';
 import type { ILinkFieldOptions } from '@teable/core';
-import { FieldKeyType, FieldType, Relationship, SortFunc, StatisticsFunc } from '@teable/core';
+import {
+  FieldKeyType,
+  FieldType,
+  Relationship,
+  SortFunc,
+  StatisticsFunc,
+  generateRecordTrashId,
+} from '@teable/core';
 import { PrismaService } from '@teable/db-main-prisma';
+import { RECORD_TRASH_MEMBER_SNAPSHOT } from '@teable/v2-adapter-table-repository-postgres';
 import {
   analyzeFile as apiAnalyzeFile,
   axios,
@@ -20,6 +28,7 @@ import {
   getImportStatus as apiGetImportStatus,
   getRecordHistory,
   getTrashItems,
+  getTrashItemRecords,
   getRowCount,
   getSignature as apiGetSignature,
   getSpaceDataDb,
@@ -32,6 +41,7 @@ import {
   type INotifyVo,
   notify as apiNotify,
   redo,
+  resetTrashItems,
   ResourceType,
   restoreTrash,
   SettingKey,
@@ -49,6 +59,8 @@ import {
   X_CANARY_HEADER,
   type ITableFullVo,
   type IDataDbMigrationJobStatusVo,
+  type ITableTrashItemVo,
+  TrashType,
 } from '@teable/openapi';
 import Knex from 'knex';
 import type { Knex as KnexType } from 'knex';
@@ -66,10 +78,17 @@ import {
   X_TEABLE_V2_REASON_HEADER,
 } from '../src/features/canary/interceptors/v2-indicator.interceptor';
 import { CsvImporter } from '../src/features/import/open-api/import.class';
+import { DataDbBaselineService } from '../src/features/space/data-db-baseline.service';
 import { DataDbBindingService } from '../src/features/space/data-db-binding.service';
 import { DataDbMigrationService } from '../src/features/space/data-db-migration.service';
+import {
+  fingerprintDataDbConnection,
+  type IDataDbPreflightClientFactory,
+} from '../src/features/space/data-db-preflight.service';
+import { encryptDataDbUrl } from '../src/features/space/data-db-url-secret';
 import { SpaceDataDbMigrationWorkerService } from '../src/features/space/space-data-db-migration-worker.service';
 import { SpaceDataDbMigrationService } from '../src/features/space/space-data-db-migration.service';
+import { V2RecordTrashService } from '../src/features/trash/v2-record-trash.service';
 import { RecordTitleReader } from '../src/features/v2/record-title-reader';
 import { DataDbClientManager } from '../src/global/data-db-client-manager.service';
 import { DatabaseRouter } from '../src/global/database-router.service';
@@ -85,6 +104,7 @@ import {
   createTable,
   deleteField,
   deleteRecord,
+  deleteRecords,
   deleteTable,
   getRecord,
   getRecords,
@@ -936,6 +956,68 @@ describeByodbStorage('BYODB space storage placement (e2e)', () => {
     await assertComputedSideEffectsStayOutOfMetaDb(base.id, mainTable.id, recordId);
   }, 240_000);
 
+  it('Y6564 returns the manual reconciliation conflict for a committed BYODB delete', async () => {
+    const schema = `byodb_receipt_${Date.now().toString(36)}`;
+    const space = await createSpace({
+      name: 'Interrupted delete',
+      dataDb: {
+        mode: 'byodb',
+        url: byodbDataDatabaseUrl!,
+        targetMode: 'initialize-empty',
+        internalSchema: schema,
+      },
+    });
+    try {
+      const base = await createBase({ spaceId: space.id });
+      const table = await createTable(base.id, { name: 'Receipt-bearing table', records: [] });
+      const deletionId = crypto.randomUUID();
+      const prisma = app.get(PrismaService);
+      // Persist the two observable facts of the split commit: a pending metadata intent
+      // and a receipt for that exact deletion in the bound data database.
+      await prisma.$transaction([
+        prisma.tableMeta.update({ where: { id: table.id }, data: { provisionState: 'deleting' } }),
+        prisma.schemaOperation.create({
+          data: {
+            id: deletionId,
+            type: 'table.delete',
+            status: 'pending',
+            phase: 'deleting',
+            baseId: base.id,
+            tableId: table.id,
+            resourceId: table.id,
+            resourceType: 'table',
+            idempotencyKey: deletionId,
+            payload: { mode: 'soft', deletionId },
+            createdBy: userId,
+          },
+        }),
+      ]);
+      await dataDb
+        .withSchema(schema)
+        .into('table_trash')
+        .insert({
+          id: deletionId,
+          table_id: table.id,
+          resource_type: 'deleteLinkRecovery',
+          snapshot: JSON.stringify({ deletionId }),
+          created_by: userId,
+        });
+      const retry = await axios.delete('/v2/tables/delete', {
+        data: { baseId: base.id, tableId: table.id, mode: 'soft' },
+        validateStatus: () => true,
+      });
+      expect(retry.status, JSON.stringify(retry.data)).toBe(409);
+      expect(JSON.stringify(retry.data)).toContain('table.delete_outcome_unknown');
+      expect(await prisma.tableMeta.findUniqueOrThrow({ where: { id: table.id } })).toMatchObject({
+        provisionState: 'deleting',
+        deletedTime: null,
+      });
+    } finally {
+      await permanentDeleteSpace(space.id);
+      await safeDropSchema(dataDb, schema);
+    }
+  }, 120_000);
+
   it.each(['absent', 'archived'] as const)(
     'Y6529 BYODB Creator restores a legacy table with %s fields',
     async (state) => {
@@ -1550,6 +1632,34 @@ describeByodbStorage('BYODB space storage placement (e2e)', () => {
       });
     const activePause = '(resume_at IS NULL OR resume_at > now())';
 
+    const countSpaceLockWaiters = async (client: KnexType, spaceId: string) => {
+      const [row] = await rawRows<{ count: number }>(
+        client,
+        `SELECT count(*)::int AS count FROM pg_locks
+         WHERE locktype = 'advisory' AND NOT granted AND objsubid = 1
+           AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+           AND (classid::bigint << 32 | objid::bigint) = hashtextextended(?, 0)`,
+        [`teable:byodb-space:${spaceId}`]
+      );
+      return row.count;
+    };
+
+    // Hold only the fixture's metadata lock. The real requests can finish preflight
+    // independently and must both reach PostgreSQL before either is admitted.
+    const runBehindSpaceLock = async <T>(spaceId: string, requests: (() => Promise<T>)[]) => {
+      const key = `teable:byodb-space:${spaceId}`;
+      const { results, waiters } = await metaDb.transaction(async (guard) => {
+        await guard.raw('SELECT pg_advisory_xact_lock(hashtextextended(?, 0))', [key]);
+        const results = Promise.allSettled(requests.map((start) => start()));
+        const waiters = await waitForAtLeast(
+          () => countSpaceLockWaiters(guard, spaceId),
+          requests.length
+        );
+        return { results, waiters };
+      });
+      return { results: await results, waiters };
+    };
+
     const withMigration = async (
       recover: (fixture: {
         spaceId: string;
@@ -1707,10 +1817,479 @@ describeByodbStorage('BYODB space storage placement (e2e)', () => {
       });
     }, 180_000);
 
+    it.each(['copying', 'validating'] as const)(
+      'keeps the target schema absent after competing workers recover an interrupted %s job and startup scans',
+      async (state) => {
+        await withMigration(async ({ spaceId, jobId, internalSchema }) => {
+          await expect(schemaExists(dataDb, internalSchema)).resolves.toBe(true);
+          // An old cutoff isolates the stale fixture from other suites' live jobs.
+          const heartbeat = new Date('2000-01-01T00:00:00.000Z');
+          const staleAfterMs = 60_000;
+          await metaDb('space_data_db_migration_job')
+            .where({ id: jobId, space_id: spaceId })
+            .update({ state, last_modified_time: heartbeat });
+
+          const live = await migrationService.recoverStaleActiveMigrationJobs('early-worker', {
+            now: heartbeat,
+            staleAfterMs,
+          });
+          expect(live.some((job) => job.jobId === jobId)).toBe(false);
+          await expect(schemaExists(dataDb, internalSchema)).resolves.toBe(true);
+
+          const now = new Date(heartbeat.getTime() + 2 * staleAfterMs);
+          const attempts = await Promise.all(
+            ['worker-a', 'worker-b'].map((workerId) =>
+              migrationService.recoverStaleActiveMigrationJobs(workerId, { now, staleAfterMs })
+            )
+          );
+          expect(attempts.flat().filter((job) => job.jobId === jobId)).toHaveLength(1);
+          await expect(schemaExists(dataDb, internalSchema)).resolves.toBe(false);
+          await app.get(DataDbMigrationService).migrateExistingConnections();
+          await expect(schemaExists(dataDb, internalSchema)).resolves.toBe(false);
+        });
+      },
+      180_000
+    );
+
+    it('skips a startup candidate retired after enumeration', async () => {
+      await withMigration(async ({ spaceId, jobId, internalSchema }) => {
+        await metaDb('space_data_db_migration_job')
+          .where({ id: jobId, space_id: spaceId })
+          .update({ state: 'failed', completed_at: new Date() });
+        const scanner = app.get(DataDbMigrationService);
+        const ensure = scanner.ensureConnectionMigrated.bind(scanner);
+        let retiredConnection: string | undefined;
+        const scanItem = vi
+          .spyOn(scanner, 'ensureConnectionMigrated')
+          .mockImplementation(async (input) => {
+            if (input.internalSchema === internalSchema) {
+              retiredConnection = input.connectionId;
+              await migrationService.cleanupTargetArtifactsForJob(jobId, 'pre_switch_failure');
+              await expect(schemaExists(dataDb, internalSchema)).resolves.toBe(false);
+            }
+            return ensure(input);
+          });
+        try {
+          await scanner.migrateExistingConnections();
+          expect(retiredConnection).toBeDefined();
+          expect(
+            await metaDb('data_db_connection').where('id', retiredConnection!).first('status')
+          ).toMatchObject({ status: 'disabled' });
+          await expect(schemaExists(dataDb, internalSchema)).resolves.toBe(false);
+        } finally {
+          scanItem.mockRestore();
+        }
+      });
+    }, 180_000);
+
+    it('preserves another space’s target when old cleanup waits for job registration', async () => {
+      await withMigration(async ({ spaceId, jobId, internalSchema }) => {
+        const successor = await createSpace({ name: 'BYODB target reuse e2e' });
+        let successorBase: string | undefined;
+        const baseline = app.get(DataDbBaselineService);
+        const initialize = baseline.initialize.bind(baseline);
+        let pendingCleanup: Promise<unknown> | undefined;
+        const hook = vi.spyOn(baseline, 'initialize').mockImplementation(async (url, schema) => {
+          const version = await initialize(url, schema);
+          if (schema === internalSchema) {
+            pendingCleanup = migrationService.cleanupTargetArtifactsForJob(
+              jobId,
+              'pre_switch_failure'
+            );
+            // Observe a waiting backend on this fixture's advisory key before allowing publication.
+            const waiters = () =>
+              rawRows<{ count: number }>(
+                dataDb,
+                `
+              SELECT count(*)::int AS count FROM pg_locks
+              WHERE locktype = 'advisory' AND NOT granted AND objsubid = 1
+                AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+                AND (classid::bigint << 32 | objid::bigint) = hashtextextended(?, 0)
+            `,
+                [`teable:byodb-target:${internalSchema}`]
+              ).then(([row]) => row.count);
+            expect(await waitForAtLeast(waiters, 1)).toBeGreaterThan(0);
+          }
+          return version;
+        });
+        try {
+          await metaDb('space_data_db_migration_job')
+            .where({ id: jobId, space_id: spaceId })
+            .update({ state: 'failed', completed_at: new Date() });
+          const base = await createBase({ spaceId: successor.id, name: 'BYODB successor' });
+          successorBase = base.id;
+          const next = await migrationService.startMigrationForSpace(successor.id, userId, {
+            url: byodbDataDatabaseUrl!,
+            internalSchema,
+            targetMode: 'migrate-space',
+            switchOnCompletion: true,
+            confirmLargeMigration: true,
+          });
+          await expect(pendingCleanup).resolves.toMatchObject({
+            internalSchema: { dropped: false },
+          });
+          await expect(schemaExists(dataDb, internalSchema)).resolves.toBe(true);
+          expect(
+            await migrationService.getMigrationJobStatus(successor.id, next.jobId)
+          ).toMatchObject({ state: 'waiting_worker' });
+          expect(
+            await metaDb('data_db_connection').where('id', next.connectionId!).first('status')
+          ).toMatchObject({ status: 'migrating' });
+        } finally {
+          hook.mockRestore();
+          await pendingCleanup;
+          await metaDb('space_data_db_migration_job')
+            .where({ space_id: successor.id, target_internal_schema: internalSchema })
+            .delete();
+          if (successorBase) await permanentDeleteBase(successorBase);
+          await permanentDeleteSpace(successor.id);
+        }
+        await migrationService.cleanupTargetArtifactsForJob(jobId, 'pre_switch_failure');
+      });
+    }, 180_000);
+
+    it('retains a bound alias and its shared row when physical exclusivity is uncertain', async () => {
+      await withMigration(async ({ spaceId, jobId, internalSchema }) => {
+        const prisma = app.get(PrismaService);
+        const consumer = await createSpace({ name: 'BYODB alias retention fixture' });
+        const url = new URL(byodbDataDatabaseUrl!);
+        url.searchParams.set('application_name', 'alias-retention-fixture');
+        const alias = await prisma.dataDbConnection.create({
+          data: {
+            encryptedUrl: encryptDataDbUrl(url.href),
+            urlFingerprint: fingerprintDataDbConnection(url.href, internalSchema),
+            internalSchema,
+            status: 'ready',
+            createdBy: userId,
+          },
+        });
+        const historyTable = 'record_history';
+        try {
+          await prisma.spaceDataDbBinding.upsert({
+            where: { spaceId: consumer.id },
+            create: {
+              spaceId: consumer.id,
+              dataDbConnectionId: alias.id,
+              mode: 'byodb',
+              createdBy: userId,
+            },
+            update: { dataDbConnectionId: alias.id, mode: 'byodb' },
+          });
+          await dataDb.withSchema(internalSchema).table(historyTable).insert({
+            id: consumer.id,
+            table_id: 'fixture',
+            record_id: 'fixture',
+            field_id: 'fixture',
+            before: '[]',
+            after: '[]',
+            created_by: userId,
+          });
+          await metaDb('space_data_db_migration_job')
+            .where({ id: jobId, space_id: spaceId })
+            .update({ state: 'failed', completed_at: new Date() });
+          for (const reason of ['pre_switch_failure', 'retry_before_start']) {
+            const result = await migrationService.cleanupTargetArtifactsForJob(jobId, reason, {
+              truncateSharedTables: true,
+            });
+            expect(result).toMatchObject({
+              internalSchema: { dropped: false },
+              truncateSharedTables: false,
+            });
+            expect(result.sharedTables).toEqual(
+              expect.arrayContaining([{ table: historyTable, deletedRows: 0 }])
+            );
+          }
+          await expect(schemaExists(dataDb, internalSchema)).resolves.toBe(true);
+          expect(
+            await dataDb
+              .withSchema(internalSchema)
+              .table(historyTable)
+              .where({ id: consumer.id })
+              .first('created_by')
+          ).toMatchObject({ created_by: userId });
+          expect(
+            await prisma.dataDbConnection.findUniqueOrThrow({
+              where: { id: alias.id },
+              select: { status: true },
+            })
+          ).toEqual({ status: 'ready' });
+        } finally {
+          await prisma.spaceDataDbBinding.deleteMany({
+            where: { spaceId: consumer.id, dataDbConnectionId: alias.id },
+          });
+          await prisma.dataDbConnection.delete({ where: { id: alias.id } });
+          await permanentDeleteSpace(consumer.id);
+        }
+        await migrationService.cleanupTargetArtifactsForJob(jobId, 'pre_switch_failure');
+      });
+    }, 180_000);
+
+    it('admits one target for a space and keeps the winning base during a late retry cleanup', async () => {
+      await withMigration(async ({ spaceId, jobId, internalSchema, dbTableName }) => {
+        const targets = [`${internalSchema}_a`, `${internalSchema}_b`];
+        const { schemaName: baseId } = parseDbTableName(dbTableName);
+        await metaDb('space_data_db_migration_job')
+          .where({ id: jobId })
+          .update({ state: 'failed', completed_at: new Date() });
+        try {
+          const { results, waiters } = await runBehindSpaceLock(
+            spaceId,
+            targets.map(
+              (schema) => () =>
+                migrationService.startMigrationForSpace(spaceId, userId, {
+                  url: byodbDataDatabaseUrl!,
+                  internalSchema: schema,
+                  targetMode: 'migrate-space',
+                  switchOnCompletion: true,
+                  confirmLargeMigration: true,
+                })
+            )
+          );
+          const outcomes = results.map((entry, i) => {
+            const target = targets[i];
+            if (entry.status === 'fulfilled') return { target, status: 'registered' };
+            const { data, name, code } = entry.reason;
+            return {
+              target,
+              status: 'rejected',
+              migrationState: data?.migrationState,
+              operation: data?.operation,
+              name,
+              code,
+              errorCode: data?.errorCode,
+              preflight: data?.preflight?.errors?.map((error: { code: string }) => error.code),
+            };
+          });
+          expect(waiters, JSON.stringify(outcomes)).toBe(2);
+          expect(
+            results.filter((entry) => entry.status === 'fulfilled'),
+            JSON.stringify(outcomes)
+          ).toHaveLength(1);
+          expect(results.find((entry) => entry.status === 'rejected')).toMatchObject({
+            reason: { data: expect.objectContaining({ migrationState: 'waiting_worker' }) },
+          });
+          expect(
+            await metaDb('space_data_db_migration_job')
+              .where({ space_id: spaceId, state: 'waiting_worker' })
+              .whereIn('target_internal_schema', targets)
+              .select('id')
+          ).toHaveLength(1);
+          await dataDb.schema.createSchema(baseId);
+          await dataDb.schema
+            .withSchema(baseId)
+            .createTable('winner_marker', (table) => table.text('name'));
+          await dataDb.withSchema(baseId).table('winner_marker').insert({ name: 'winner' });
+          // PostgreSQL must receive no cleanup SQL while the successor owns this space.
+          const blocked = vi
+            .spyOn(
+              migrationService as unknown as { clientFactory: IDataDbPreflightClientFactory },
+              'clientFactory'
+            )
+            .mockReturnValue({
+              raw: async () => {
+                throw new Error('active successor received cleanup SQL');
+              },
+              destroy: async () => undefined,
+            });
+          try {
+            await expect(
+              migrationService.cleanupTargetArtifactsForJob(jobId, 'retry_before_start', {
+                truncateSharedTables: true,
+              })
+            ).resolves.toMatchObject({
+              baseSchemas: [],
+              sharedTables: [],
+              internalSchema: { dropped: false },
+            });
+          } finally {
+            blocked.mockRestore();
+          }
+          expect(await dataDb.withSchema(baseId).table('winner_marker').first('name')).toEqual({
+            name: 'winner',
+          });
+        } finally {
+          await metaDb('space_data_db_migration_job')
+            .where({ space_id: spaceId })
+            .whereIn('target_internal_schema', targets)
+            .delete();
+          await metaDb('data_db_connection').whereIn('internal_schema', targets).delete();
+          for (const schema of targets) await safeDropSchema(dataDb, schema);
+        }
+        await migrationService.cleanupTargetArtifactsForJob(jobId, 'pre_switch_failure');
+      });
+    }, 180_000);
+
+    it('serializes adopt-existing publication with cleanup across internal schemas', async () => {
+      await withMigration(async ({ spaceId, jobId, internalSchema, dbTableName }) => {
+        await metaDb('space_data_db_migration_job')
+          .where({ id: jobId, space_id: spaceId })
+          .update({ state: 'failed', completed_at: new Date() });
+        const schema = `${internalSchema}_adopt`;
+        const { schemaName: baseId } = parseDbTableName(dbTableName);
+        await dataDb.schema.createSchema(baseId);
+        await dataDb.schema.withSchema(baseId).createTable('adopted', (t) => t.text('name'));
+        await dataDb.withSchema(baseId).table('adopted').insert({ name: 'preserved' });
+        try {
+          const { results, waiters } = await runBehindSpaceLock(spaceId, [
+            () =>
+              app.get(DataDbBindingService).updateBindingForSpace(spaceId, userId, {
+                url: byodbDataDatabaseUrl!,
+                internalSchema: schema,
+                targetMode: 'adopt-existing',
+              }),
+          ]);
+          expect(waiters).toBe(1);
+          expect(results[0].status).toBe('fulfilled');
+          await expect(
+            migrationService.cleanupTargetArtifactsForJob(jobId, 'retry_before_start')
+          ).resolves.toMatchObject({ baseSchemas: [], sharedTables: [] });
+          expect(await dataDb.withSchema(baseId).table('adopted').first('name')).toEqual({
+            name: 'preserved',
+          });
+        } finally {
+          await metaDb('space_data_db_binding').where({ space_id: spaceId }).delete();
+          await metaDb('data_db_connection').where({ internal_schema: schema }).delete();
+          await safeDropSchema(dataDb, schema);
+        }
+        await migrationService.cleanupTargetArtifactsForJob(jobId, 'pre_switch_failure');
+      });
+    }, 180_000);
+
+    it('rejects adopt-existing when earlier cleanup removes the base before publication', async () => {
+      await withMigration(async ({ spaceId, jobId, internalSchema, dbTableName }) => {
+        await metaDb('space_data_db_migration_job')
+          .where({ id: jobId, space_id: spaceId })
+          .update({ state: 'failed', completed_at: new Date() });
+        const { schemaName: baseId, tableName } = parseDbTableName(dbTableName);
+        await dataDb.schema.createSchema(baseId);
+        await dataDb.schema
+          .withSchema(baseId)
+          .createTable(tableName, (table) => table.text('name'));
+        await dataDb.withSchema(baseId).table(tableName).insert({ name: 'old copy' });
+        const schema = `${internalSchema}_adopt`;
+        try {
+          const { results, waiters } = await runBehindSpaceLock(spaceId, [
+            async () => {
+              const cleanup = await migrationService.cleanupTargetArtifactsForJob(
+                jobId,
+                'pre_switch_failure'
+              );
+              expect(cleanup.baseSchemas).toContainEqual({ schemaName: baseId, dropped: true });
+            },
+            async () => {
+              expect(await waitForAtLeast(() => countSpaceLockWaiters(metaDb, spaceId), 1)).toBe(1);
+              await app.get(DataDbBindingService).updateBindingForSpace(spaceId, userId, {
+                url: byodbDataDatabaseUrl!,
+                internalSchema: schema,
+                targetMode: 'adopt-existing',
+              });
+            },
+          ]);
+          expect(waiters).toBe(2);
+          expect(results[0].status).toBe('fulfilled');
+          expect(results[1]).toMatchObject({
+            status: 'rejected',
+            reason: { data: { errorCode: 'BYODB_ADOPT_BASE_SCHEMA_MISSING', baseId } },
+          });
+          await expect(schemaExists(dataDb, baseId)).resolves.toBe(false);
+          await expect(schemaExists(dataDb, schema)).resolves.toBe(false);
+          const connection = await metaDb('data_db_connection')
+            .where({ internal_schema: schema })
+            .first('id');
+          expect(connection).toBeUndefined();
+          const binding = await getSpaceDataDb(spaceId, { includeRelatedSpaces: false });
+          expect(binding.data).toMatchObject({ mode: 'default', state: 'ready' });
+        } finally {
+          await metaDb('space_data_db_binding').where({ space_id: spaceId }).delete();
+          await metaDb('data_db_connection').where({ internal_schema: schema }).delete();
+          await safeDropSchema(dataDb, schema);
+        }
+      });
+    }, 180_000);
+
     itWithMigrationTools(
-      'restores source access after the migration pipeline rejects validation',
+      'promotes a repeated dry run while preserving another unbound space rehearsal',
       async () => {
-        await withMigration(async ({ spaceId, jobId, dbTableName }) => {
+        const fixtures: { spaceId: string; baseId?: string; table?: ITableFullVo }[] = [];
+        const workDir = await fs.promises.mkdtemp(path.join(tmpdir(), 'byodb-promote-'));
+        let internalSchema: string | undefined;
+        try {
+          for (const name of ['first', 'second']) {
+            const space = await createSpace({ name: `BYODB rehearsal ${name}` });
+            const fixture: (typeof fixtures)[number] = { spaceId: space.id };
+            fixtures.push(fixture);
+            const base = await createBase({ spaceId: space.id, name });
+            fixture.baseId = base.id;
+            fixture.table = await createTable(base.id, {
+              name,
+              fields: [{ name: 'Name', type: FieldType.SingleLineText }],
+              records: [{ fields: { Name: name } }],
+            });
+          }
+          const [first, second] = fixtures;
+          internalSchema = `rehearsal_${first.spaceId.toLowerCase()}`;
+          for (const [spaceId, switchOnCompletion] of [
+            [first.spaceId, false],
+            [second.spaceId, false],
+            [first.spaceId, false],
+            [first.spaceId, true],
+          ] as const) {
+            const { jobId } = await migrationService.startMigrationForSpace(spaceId, userId, {
+              url: byodbDataDatabaseUrl!,
+              internalSchema,
+              targetMode: 'migrate-space',
+              switchOnCompletion,
+              confirmLargeMigration: true,
+            });
+            await migrationService.runMigrationJob(jobId, { workDir: path.join(workDir, jobId) });
+            expect(await migrationService.getMigrationJobStatus(spaceId, jobId)).toMatchObject({
+              state: 'succeeded',
+            });
+          }
+          expect(
+            (await getSpaceDataDb(first.spaceId, { includeRelatedSpaces: false })).data
+          ).toMatchObject({ mode: 'byodb', state: 'ready' });
+          expect(
+            (await getSpaceDataDb(second.spaceId, { includeRelatedSpaces: false })).data.mode
+          ).toBe('default');
+          for (const { table } of fixtures) {
+            expect(
+              await countDbTableRowsWhere(dataDb, table!.dbTableName, `${quoteIdent('__id')} = ?`, [
+                table!.records[0].id,
+              ])
+            ).toBe(1);
+            expect(await getRecord(table!.id, table!.records[0].id)).toMatchObject({
+              id: table!.records[0].id,
+            });
+          }
+        } finally {
+          for (const { spaceId, baseId } of fixtures) {
+            if (baseId) await permanentDeleteBase(baseId).catch(() => undefined);
+            await permanentDeleteSpace(spaceId).catch(() => undefined);
+            await safeDropSchema(dataDb, baseId);
+            await safeDropSchema(defaultDataDb, baseId);
+          }
+          if (internalSchema) {
+            await metaDb('space_data_db_migration_job')
+              .whereIn(
+                'space_id',
+                fixtures.map((fixture) => fixture.spaceId)
+              )
+              .where('target_internal_schema', internalSchema)
+              .delete();
+            await metaDb('data_db_connection').where('internal_schema', internalSchema).delete();
+            await safeDropSchema(dataDb, internalSchema);
+          }
+          await fs.promises.rm(workDir, { recursive: true, force: true });
+        }
+      },
+      240_000
+    );
+
+    itWithMigrationTools(
+      'keeps the cleaned target absent after startup and restores source access after validation fails',
+      async () => {
+        await withMigration(async ({ spaceId, jobId, dbTableName, internalSchema }) => {
           const workDir = await fs.promises.mkdtemp(path.join(tmpdir(), 'byodb-recovery-'));
           const failure = new Error('Injected pre-switch validation failure');
           const validation = vi
@@ -1730,6 +2309,9 @@ describeByodbStorage('BYODB space storage placement (e2e)', () => {
             expect(validation).toHaveBeenCalledWith(jobId, { keepWriteGate: true });
             const status = await migrationService.getMigrationJobStatus(spaceId, jobId);
             expect(status.lastError).toBe(failure.message);
+            await expect(schemaExists(dataDb, internalSchema)).resolves.toBe(false);
+            await app.get(DataDbMigrationService).migrateExistingConnections();
+            await expect(schemaExists(dataDb, internalSchema)).resolves.toBe(false);
           } finally {
             validation.mockRestore();
             await fs.promises.rm(workDir, { recursive: true, force: true });
@@ -1846,149 +2428,348 @@ describeByodbStorage('BYODB space storage placement (e2e)', () => {
     }
   }, 180_000);
 
-  it('restores canary V2 record trash from a BYODB data DB', async () => {
-    const restoreInternalSchema = `byodb_restore_v2_${Date.now().toString(36)}`;
-    const previousEnableCanaryFeature = process.env.ENABLE_CANARY_FEATURE;
-    process.env.ENABLE_CANARY_FEATURE = 'true';
-    let restoreSpaceId: string | undefined;
-    let restoreBaseId: string | undefined;
-    let restoreTableId: string | undefined;
-
-    try {
-      const restoreSpace = await createSpace({
-        name: 'BYODB V2 record trash restore e2e',
-        dataDb: {
-          mode: 'byodb',
-          url: byodbDataDatabaseUrl!,
-          targetMode: 'initialize-empty',
-          internalSchema: restoreInternalSchema,
-        },
+  it.each([
+    ['default', false],
+    ['default', true],
+    ['byodb', false],
+    ['byodb', true],
+  ] as const)(
+    'public undo-stream on %s with a partially projected JSON head (reset before undo=%s)',
+    async (placement, resetBeforeUndo) => {
+      const schema = placement === 'byodb' ? `byodb_undo_${Date.now().toString(36)}` : 'public';
+      const storage = placement === 'byodb' ? dataDb : defaultDataDb;
+      const space = await createSpace({
+        name: 'Legacy JSON undo',
+        ...(placement === 'byodb'
+          ? {
+              dataDb: {
+                mode: 'byodb',
+                url: byodbDataDatabaseUrl!,
+                targetMode: 'initialize-empty',
+                internalSchema: schema,
+              },
+            }
+          : {}),
       });
-      restoreSpaceId = restoreSpace.id;
-      await updateSetting({
-        [SettingKey.CANARY_CONFIG]: {
-          enabled: true,
-          spaceIds: [restoreSpace.id],
-        },
-      });
-
-      const restoreBase = await createBase({
-        spaceId: restoreSpace.id,
-        name: 'BYODB V2 record trash restore base',
-      });
-      restoreBaseId = restoreBase.id;
-      const restoreTable = await createTable(restoreBase.id, {
-        name: 'BYODB V2 record trash restore table',
-        fields: [{ name: 'Name', type: FieldType.SingleLineText, isPrimary: true }],
-        records: [{ fields: { Name: 'Restore row' } }],
-      });
-      restoreTableId = restoreTable.id;
-      const recordId = restoreTable.records[0]!.id;
-
-      await deleteRecord(restoreTable.id, recordId);
-      await expect(
-        waitForCount(
-          () =>
-            countRows(
-              dataDb,
-              restoreInternalSchema,
-              'table_trash',
-              `${quoteIdent('table_id')} = ? AND ${quoteIdent('resource_type')} = ?`,
-              [restoreTable.id, ResourceType.Record]
-            ),
-          1
-        )
-      ).resolves.toBe(1);
-      await expect(
-        waitForCount(
-          () =>
-            countRows(
-              dataDb,
-              restoreInternalSchema,
-              'record_trash',
-              `${quoteIdent('table_id')} = ? AND ${quoteIdent('record_id')} = ?`,
-              [restoreTable.id, recordId]
-            ),
-          1
-        )
-      ).resolves.toBe(1);
-      await expect(
-        countRows(
-          metaDb,
-          'public',
-          'record_trash',
-          `${quoteIdent('table_id')} = ? AND ${quoteIdent('record_id')} = ?`,
-          [restoreTable.id, recordId]
-        )
-      ).resolves.toBe(0);
-
-      const trash = await getTrashItems({
-        resourceId: restoreTable.id,
-        resourceType: ResourceType.Table,
-      });
-      const recordTrashItem = trash.data.trashItems.find(
-        (item) =>
-          item.resourceType === ResourceType.Record &&
-          'resourceIds' in item &&
-          item.resourceIds.includes(recordId)
-      );
-      expect(recordTrashItem).toBeDefined();
-
-      const restored = await restoreTrash(recordTrashItem!.id, restoreTable.id);
-      expect(restored.status).toBe(201);
-      expect(restored.headers[X_TEABLE_V2_HEADER]).toBe('true');
-
-      await expect(
-        waitForCount(
-          () =>
-            countRows(
-              dataDb,
-              restoreInternalSchema,
-              'record_trash',
-              `${quoteIdent('table_id')} = ? AND ${quoteIdent('record_id')} = ?`,
-              [restoreTable.id, recordId]
-            ),
-          0
-        )
-      ).resolves.toBe(0);
-      await expect(
-        countDbTableRowsWhere(dataDb, restoreTable.dbTableName, `${quoteIdent('__id')} = ?`, [
-          recordId,
-        ])
-      ).resolves.toBe(1);
-      await expect(
-        countDbTableRowsWhere(metaDb, restoreTable.dbTableName, `${quoteIdent('__id')} = ?`, [
-          recordId,
-        ])
-      ).resolves.toBe(0);
-    } finally {
-      if (previousEnableCanaryFeature === undefined) {
-        delete process.env.ENABLE_CANARY_FEATURE;
-      } else {
-        process.env.ENABLE_CANARY_FEATURE = previousEnableCanaryFeature;
+      const savedCanary = process.env.ENABLE_CANARY_FEATURE;
+      const savedMembers = process.env.TEABLE_RECORD_TRASH_MEMBER_WRITES;
+      process.env.ENABLE_CANARY_FEATURE = 'true';
+      process.env.TEABLE_RECORD_TRASH_MEMBER_WRITES = 'false';
+      try {
+        await updateSetting({
+          [SettingKey.CANARY_CONFIG]: { enabled: true, spaceIds: [space.id] },
+        });
+        const base = await createBase({ spaceId: space.id, name: 'Undo inputs' });
+        const table = await createTable(base.id, {
+          name: 'Pair',
+          fields: [{ name: 'Name', type: FieldType.SingleLineText, isPrimary: true }],
+          records: ['A', 'B'].map((Name) => ({ fields: { Name } })),
+        });
+        const ids = table.records.map((row) => row.id);
+        const windowId = `win-${table.id}`;
+        const headers = { 'X-Window-Id': windowId, [X_CANARY_HEADER]: 'true' };
+        const projector = app.get(V2RecordTrashService);
+        const persist = projector.persistDeletedRecords.bind(projector);
+        let deferred: Parameters<typeof persist> | undefined;
+        const projection = vi
+          .spyOn(projector, 'persistDeletedRecords')
+          .mockImplementation(async (...args) => {
+            const [event, context, options] = args;
+            if (event.tableId !== table.id) return persist(...args);
+            deferred = args;
+            await persist(
+              { ...event, records: event.records.filter((row) => row.id === ids[0]) },
+              context,
+              options
+            );
+          });
+        try {
+          const deletion = await axios.patch<string>(
+            `/table/${table.id}/selection/delete-by-id-stream`,
+            { viewId: table.views[0].id, selection: { recordIds: ids } },
+            { headers, responseType: 'text' }
+          );
+          expect(deletion.data).toContain('"deletedCount":2');
+          const projected = () =>
+            storage.withSchema(schema).table('record_trash').where({ table_id: table.id });
+          const heads = () =>
+            storage.withSchema(schema).table('table_trash').where({ table_id: table.id });
+          await expect(
+            waitForCount(async () => Number((await projected().count({ count: '*' }))[0].count), 1)
+          ).resolves.toBe(1);
+          if (!deferred) throw new Error('Expected the original projection');
+          const [head] = await heads().select('id', 'snapshot');
+          expect(JSON.parse(head.snapshot).sort()).toEqual([...ids].sort());
+          expect(await projected().select('record_id', 'operation_id')).toEqual([
+            { record_id: ids[0], operation_id: head.id },
+          ]);
+          if (resetBeforeUndo)
+            await resetTrashItems({ resourceId: table.id, resourceType: ResourceType.Table });
+          const response = await axios.post<string>(
+            `/table/${table.id}/undo-redo/undo-stream`,
+            undefined,
+            { headers, responseType: 'text' }
+          );
+          const done = response.data
+            .split('\n')
+            .filter((line) => line.startsWith('data: {'))
+            .map((line) => JSON.parse(line.slice(6)))
+            .at(-1);
+          expect(done).toMatchObject({ id: 'done', status: 'fulfilled', engine: 'v2' });
+          const readRows = async () =>
+            (await getRecords(table.id, { fieldKeyType: FieldKeyType.Name })).records
+              .map((row) => [row.id, row.fields.Name])
+              .sort();
+          const expected = resetBeforeUndo
+            ? []
+            : [
+                [ids[0], 'A'],
+                [ids[1], 'B'],
+              ].sort();
+          expect(await readRows()).toEqual(expected);
+          await persist(...deferred);
+          const restored = await readRows();
+          const remainingHeads = await heads().pluck('id');
+          const lateSnapshots = await projected().pluck('record_id');
+          expect(restored).toEqual(expected);
+          expect(remainingHeads).toEqual([]);
+          expect(lateSnapshots).toEqual([]);
+          process.stdout.write(
+            `T8771_PUBLIC_UNDO ${JSON.stringify({
+              placement,
+              resetBeforeUndo,
+              endpoint: 'POST /table/:tableId/undo-redo/undo-stream',
+              status: response.status,
+              done,
+              deletedIds: ids,
+              restored,
+              remainingHeads: remainingHeads.length,
+              lateSnapshots: lateSnapshots.length,
+            })}\n`
+          );
+        } finally {
+          projection.mockRestore();
+        }
+      } finally {
+        if (savedCanary === undefined) delete process.env.ENABLE_CANARY_FEATURE;
+        else process.env.ENABLE_CANARY_FEATURE = savedCanary;
+        if (savedMembers === undefined) delete process.env.TEABLE_RECORD_TRASH_MEMBER_WRITES;
+        else process.env.TEABLE_RECORD_TRASH_MEMBER_WRITES = savedMembers;
+        await updateSetting({ [SettingKey.CANARY_CONFIG]: { enabled: false, spaceIds: [] } });
+        await permanentDeleteSpace(space.id);
+        if (placement === 'byodb') await safeDropSchema(storage, schema);
       }
-      await updateSetting({
-        [SettingKey.CANARY_CONFIG]: {
-          enabled: false,
-          spaceIds: [],
-        },
-      }).catch(() => undefined);
-      if (restoreBaseId && restoreTableId) {
-        await permanentDeleteTable(restoreBaseId, restoreTableId).catch(() => undefined);
-      }
-      if (restoreBaseId) {
-        await permanentDeleteBase(restoreBaseId).catch(() => undefined);
-      }
-      if (restoreSpaceId) {
-        await permanentDeleteSpace(restoreSpaceId).catch(() => undefined);
-      }
-      await safeDropSchema(dataDb, restoreBaseId);
-      await safeDropSchema(defaultDataDb, restoreBaseId);
-      await safeDropSchema(metaDb, restoreBaseId);
-      await safeDropSchema(dataDb, restoreInternalSchema);
-      await safeDropSchema(metaDb, restoreInternalSchema);
     }
-  });
+  );
+
+  it.each(['legacy', 'members'] as const)(
+    'restores partly projected %s BYODB trash and accepts late projection on retry',
+    async (format) => {
+      const restoreInternalSchema = `byodb_restore_v2_${Date.now().toString(36)}`;
+      const savedMemberFlag = process.env.TEABLE_RECORD_TRASH_MEMBER_WRITES;
+      process.env.TEABLE_RECORD_TRASH_MEMBER_WRITES = String(format === 'members');
+      const previousEnableCanaryFeature = process.env.ENABLE_CANARY_FEATURE;
+      process.env.ENABLE_CANARY_FEATURE = 'true';
+      let restoreSpaceId: string | undefined;
+      let restoreBaseId: string | undefined;
+      let restoreTableId: string | undefined;
+
+      try {
+        const restoreSpace = await createSpace({
+          name: 'BYODB V2 record trash restore e2e',
+          dataDb: {
+            mode: 'byodb',
+            url: byodbDataDatabaseUrl!,
+            targetMode: 'initialize-empty',
+            internalSchema: restoreInternalSchema,
+          },
+        });
+        restoreSpaceId = restoreSpace.id;
+        await updateSetting({
+          [SettingKey.CANARY_CONFIG]: {
+            enabled: true,
+            spaceIds: [restoreSpace.id],
+          },
+        });
+
+        const restoreBase = await createBase({
+          spaceId: restoreSpace.id,
+          name: 'BYODB V2 record trash restore base',
+        });
+        restoreBaseId = restoreBase.id;
+        const restoreTable = await createTable(restoreBase.id, {
+          name: 'BYODB V2 record trash restore table',
+          fields: [{ name: 'Name', type: FieldType.SingleLineText, isPrimary: true }],
+          records: ['first', 'late', 'also late'].map((Name) => ({ fields: { Name } })),
+        });
+        restoreTableId = restoreTable.id;
+        // This test owns its private internal schema. Exercise a real pre-migration catalog.
+        if (format === 'legacy')
+          await dataDb.raw(`DROP TABLE ${quoteIdent(restoreInternalSchema)}.record_trash_member`);
+        const recordId = restoreTable.records[0]!.id;
+
+        const deletedIds = restoreTable.records.map((row) => row.id);
+        await deleteRecords(restoreTable.id, deletedIds);
+        await expect(
+          waitForCount(
+            () =>
+              countRows(
+                dataDb,
+                restoreInternalSchema,
+                'table_trash',
+                `${quoteIdent('table_id')} = ? AND ${quoteIdent('resource_type')} = ?`,
+                [restoreTable.id, ResourceType.Record]
+              ),
+            1
+          )
+        ).resolves.toBe(1);
+        await expect(
+          waitForCount(
+            () =>
+              countRows(
+                dataDb,
+                restoreInternalSchema,
+                'record_trash',
+                `${quoteIdent('table_id')} = ? AND ${quoteIdent('record_id')} = ?`,
+                [restoreTable.id, recordId]
+              ),
+            1
+          )
+        ).resolves.toBe(1);
+        await expect(
+          countRows(
+            metaDb,
+            'public',
+            'record_trash',
+            `${quoteIdent('table_id')} = ? AND ${quoteIdent('record_id')} = ?`,
+            [restoreTable.id, recordId]
+          )
+        ).resolves.toBe(0);
+
+        const trash = await getTrashItems({
+          resourceId: restoreTable.id,
+          resourceType: ResourceType.Table,
+        });
+        const recordTrashItem = trash.data.trashItems.find(
+          (item) =>
+            item.resourceType === ResourceType.Record &&
+            'resourceIds' in item &&
+            item.resourceIds.includes(recordId)
+        );
+        expect(recordTrashItem).toBeDefined();
+
+        const op = recordTrashItem!.id;
+        const snapshots = () =>
+          dataDb
+            .withSchema(restoreInternalSchema)
+            .table('record_trash')
+            .where('table_id', restoreTable.id);
+        await expect(
+          waitForCount(async () => Number((await snapshots().count({ count: '*' }))[0].count), 3)
+        ).resolves.toBe(3);
+        const page = await getTrashItemRecords(op, { tableId: restoreTable.id, take: 1 });
+        const next = await getTrashItemRecords(op, {
+          tableId: restoreTable.id,
+          take: 1,
+          cursor: page.data.nextCursor!,
+        });
+        expect(next.data.items[0].recordId).not.toBe(page.data.items[0].recordId);
+        const originalSnapshots = (await snapshots().select('snapshot')).map((row) =>
+          JSON.parse(row.snapshot)
+        );
+        const delayed = await snapshots()
+          .whereIn('record_id', deletedIds.slice(1))
+          .delete()
+          .returning('*');
+        expect(delayed).toHaveLength(2);
+        expect((await restoreTrash(op, restoreTable.id)).status).toBe(201);
+        const header = await dataDb
+          .withSchema(restoreInternalSchema)
+          .table('table_trash')
+          .where({ id: op })
+          .first('snapshot');
+        const pending =
+          format === 'members'
+            ? await dataDb
+                .withSchema(restoreInternalSchema)
+                .table('record_trash_member')
+                .where({ operation_id: op })
+                .pluck('record_id')
+            : JSON.parse(header.snapshot);
+        expect([...pending].sort()).toEqual(deletedIds.slice(1).sort());
+        await app.get(V2RecordTrashService).persistDeletedRecords(
+          {
+            tableId: restoreTable.id,
+            operationId: op,
+            userId: globalThis.testConfig.userId,
+            records: originalSnapshots,
+            windowId: 'y5901',
+          },
+          undefined,
+          { fillExistingMarkers: true, matchOperationIdOnly: true }
+        );
+        expect((await snapshots().pluck('record_id')).sort()).toEqual(deletedIds.slice(1).sort());
+        const restored = await restoreTrash(op, restoreTable.id);
+        expect((await getRecords(restoreTable.id)).records.map((row) => row.id).sort()).toEqual(
+          deletedIds.sort()
+        );
+        expect(restored.status).toBe(201);
+        expect(restored.headers[X_TEABLE_V2_HEADER]).toBe('true');
+
+        await expect(
+          waitForCount(
+            () =>
+              countRows(
+                dataDb,
+                restoreInternalSchema,
+                'record_trash',
+                `${quoteIdent('table_id')} = ? AND ${quoteIdent('record_id')} = ?`,
+                [restoreTable.id, recordId]
+              ),
+            0
+          )
+        ).resolves.toBe(0);
+        await expect(
+          countDbTableRowsWhere(dataDb, restoreTable.dbTableName, `${quoteIdent('__id')} = ?`, [
+            recordId,
+          ])
+        ).resolves.toBe(1);
+        await expect(
+          countDbTableRowsWhere(metaDb, restoreTable.dbTableName, `${quoteIdent('__id')} = ?`, [
+            recordId,
+          ])
+        ).resolves.toBe(0);
+      } finally {
+        if (savedMemberFlag === undefined) delete process.env.TEABLE_RECORD_TRASH_MEMBER_WRITES;
+        else process.env.TEABLE_RECORD_TRASH_MEMBER_WRITES = savedMemberFlag;
+        if (previousEnableCanaryFeature === undefined) {
+          delete process.env.ENABLE_CANARY_FEATURE;
+        } else {
+          process.env.ENABLE_CANARY_FEATURE = previousEnableCanaryFeature;
+        }
+        await updateSetting({
+          [SettingKey.CANARY_CONFIG]: {
+            enabled: false,
+            spaceIds: [],
+          },
+        }).catch(() => undefined);
+        if (restoreBaseId && restoreTableId) {
+          await permanentDeleteTable(restoreBaseId, restoreTableId).catch(() => undefined);
+        }
+        if (restoreBaseId) {
+          await permanentDeleteBase(restoreBaseId).catch(() => undefined);
+        }
+        if (restoreSpaceId) {
+          await permanentDeleteSpace(restoreSpaceId).catch(() => undefined);
+        }
+        await safeDropSchema(dataDb, restoreBaseId);
+        await safeDropSchema(defaultDataDb, restoreBaseId);
+        await safeDropSchema(metaDb, restoreBaseId);
+        await safeDropSchema(dataDb, restoreInternalSchema);
+        await safeDropSchema(metaDb, restoreInternalSchema);
+      }
+    }
+  );
 
   const assertMetaPlaneRows = async (
     targetSpaceId: string,
@@ -2943,4 +3724,176 @@ describeByodbStorage('BYODB space storage placement (e2e)', () => {
       ])
     ).resolves.toBe(0);
   };
+
+  it('[Y6583] lists the later projected batch when the early batch has no snapshot (BYODB)', async () => {
+    const previewSchema = `byodb_trash_preview_${Date.now().toString(36)}`;
+    let previewSpaceId: string | undefined;
+    let previewBaseId: string | undefined;
+
+    try {
+      const space = await createSpace({
+        name: 'BYODB trash preview e2e',
+        dataDb: {
+          mode: 'byodb',
+          url: byodbDataDatabaseUrl!,
+          targetMode: 'initialize-empty',
+          internalSchema: previewSchema,
+        },
+      });
+      previewSpaceId = space.id;
+      const base = await createBase({ spaceId: space.id, name: 'BYODB trash preview base' });
+      previewBaseId = base.id;
+      const table = await createTable(base.id, {
+        name: 'BYODB trash preview table',
+        fields: [{ name: 'Name', type: FieldType.SingleLineText }],
+        records: Array.from({ length: 10 }, (_, index) => ({ fields: { Name: `row-${index}` } })),
+      });
+      const recordIds = table.records.map(({ id }) => id).sort();
+      const earlyIds = recordIds.slice(0, 5);
+      const laterIds = recordIds.slice(5);
+      const operationId = `opr${Date.now().toString(36)}`;
+      const createdTime = new Date();
+
+      await dataDb.withSchema(previewSchema).table('table_trash').insert({
+        id: operationId,
+        table_id: table.id,
+        resource_type: 'record',
+        snapshot: RECORD_TRASH_MEMBER_SNAPSHOT,
+        created_by: userId,
+        created_time: createdTime,
+      });
+      await dataDb
+        .withSchema(previewSchema)
+        .table('record_trash_member')
+        .insert([
+          ...earlyIds.map((recordId) => ({
+            operation_id: operationId,
+            table_id: table.id,
+            record_id: recordId,
+            created_time: new Date('2026-01-01T00:00:01Z'),
+          })),
+          ...laterIds.map((recordId) => ({
+            operation_id: operationId,
+            table_id: table.id,
+            record_id: recordId,
+            created_time: new Date('2026-01-01T00:00:02Z'),
+          })),
+        ]);
+      await dataDb
+        .withSchema(previewSchema)
+        .table('record_trash')
+        .insert(
+          laterIds.map((recordId) => ({
+            id: generateRecordTrashId(),
+            table_id: table.id,
+            record_id: recordId,
+            snapshot: JSON.stringify({ id: recordId, name: `projected-${recordId}`, fields: {} }),
+            created_by: userId,
+            created_time: createdTime,
+            operation_id: operationId,
+          }))
+        );
+
+      const listed = await getTrashItems({
+        resourceId: table.id,
+        resourceType: TrashType.Table,
+      });
+      const item = listed.data.trashItems.find(({ id }) => id === operationId) as
+        | ITableTrashItemVo
+        | undefined;
+      expect(item?.resourceIds).toHaveLength(laterIds.length);
+      expect([...(item?.resourceIds ?? [])].sort()).toEqual([...laterIds].sort());
+      expect(item?.resourceIds.some((id) => earlyIds.includes(id))).toBe(false);
+      expect(item?.totalResourceCount).toBe(recordIds.length);
+
+      await dataDb
+        .withSchema(previewSchema)
+        .table('record_trash')
+        .where({ operation_id: operationId })
+        .del();
+      const hidden = await getTrashItems({
+        resourceId: table.id,
+        resourceType: TrashType.Table,
+      });
+      expect(hidden.data.trashItems.some(({ id }) => id === operationId)).toBe(false);
+
+      // A real streamed delete through the repository: the head id and the projection's
+      // operation id must still match after scoping the preview to this deletion. The
+      // member flag only controls storage, so pin the routing to v2 for this assertion.
+      if (process.env.FORCE_V2_ALL === 'true') {
+        vi.stubEnv('TEABLE_RECORD_TRASH_MEMBER_WRITES', 'true');
+        try {
+          const deletedIds = recordIds.slice(0, 3);
+          await deleteRecords(table.id, deletedIds);
+          let realHead: { id: string; snapshot: string } | null = null;
+          let ready = false;
+          for (let attempt = 0; attempt < 100; attempt += 1) {
+            realHead =
+              ((await dataDb
+                .withSchema(previewSchema)
+                .table('table_trash')
+                .where({ table_id: table.id })
+                .whereNot({ id: operationId })
+                .first('id', 'snapshot')) as { id: string; snapshot: string } | undefined) ?? null;
+            if (realHead?.snapshot === RECORD_TRASH_MEMBER_SNAPSHOT) {
+              const operationIds = [realHead.id, realHead.id.replace(/^opr/, '')];
+              const memberCount = Number(
+                (
+                  await dataDb
+                    .withSchema(previewSchema)
+                    .table('record_trash_member')
+                    .where({ operation_id: realHead.id })
+                    .count({ count: '*' })
+                )[0]?.count
+              );
+              const snapshotCount = Number(
+                (
+                  await dataDb
+                    .withSchema(previewSchema)
+                    .table('record_trash')
+                    .whereIn('operation_id', operationIds)
+                    .count({ count: '*' })
+                )[0]?.count
+              );
+              if (memberCount === deletedIds.length && snapshotCount === deletedIds.length) {
+                ready = true;
+                break;
+              }
+            }
+            await sleep(100);
+          }
+          expect(ready).toBe(true);
+          expect(realHead?.snapshot).toBe(RECORD_TRASH_MEMBER_SNAPSHOT);
+
+          let realItemIds: string[] = [];
+          for (let attempt = 0; attempt < 100; attempt += 1) {
+            const listedReal = await getTrashItems({
+              resourceId: table.id,
+              resourceType: TrashType.Table,
+            });
+            const realItem = listedReal.data.trashItems.find(({ id }) => id === realHead?.id) as
+              | ITableTrashItemVo
+              | undefined;
+            realItemIds = realItem?.resourceIds ?? [];
+            if (realItemIds.length === deletedIds.length) {
+              break;
+            }
+            await sleep(100);
+          }
+          expect(realItemIds).toHaveLength(deletedIds.length);
+          expect([...realItemIds].sort()).toEqual([...deletedIds].sort());
+        } finally {
+          vi.unstubAllEnvs();
+        }
+      }
+    } finally {
+      if (previewBaseId) {
+        await permanentDeleteBase(previewBaseId).catch(() => undefined);
+      }
+      if (previewSpaceId) {
+        await permanentDeleteSpace(previewSpaceId).catch(() => undefined);
+      }
+      await safeDropSchema(dataDb, previewSchema);
+    }
+  });
 });

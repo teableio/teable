@@ -1,5 +1,11 @@
 import type { ITableRecordRepository, IUnitOfWork, Table, TableRecord } from '@teable/v2-core';
-import { ActorId, TableByIdSpec, TableId, v2CoreTokens } from '@teable/v2-core';
+import {
+  ActorId,
+  TableByIdSpec,
+  TableId,
+  startOperationAttribution,
+  v2CoreTokens,
+} from '@teable/v2-core';
 import type { DependencyContainer } from '@teable/v2-di';
 import { MockRecordGenerator } from '@teable/v2-mock-records';
 
@@ -42,7 +48,10 @@ export const generateMockRows = async (input: MockRowsInput): Promise<MockRowsRe
   if (actorIdResult.isErr()) {
     throw CliError.fromUnknown(actorIdResult.error);
   }
-  const context = { actorId: actorIdResult.value };
+  const context = {
+    operationAttribution: startOperationAttribution(),
+    actorId: actorIdResult.value,
+  };
 
   const tableRepository = input.container.resolve(v2CoreTokens.tableRepository) as {
     findOne: (

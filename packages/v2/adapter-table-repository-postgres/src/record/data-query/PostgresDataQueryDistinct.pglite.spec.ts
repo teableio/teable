@@ -8,6 +8,7 @@ import {
   type ITablePersistenceDTO,
   type RecordQueryPluginScope,
   type Table,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import {
   DataQueryDefinition,
@@ -37,7 +38,10 @@ const payloadId = `fld${'d'.repeat(16)}`;
 const ownerId = `fld${'e'.repeat(16)}`;
 const itemsId = `fld${'f'.repeat(16)}`;
 const dueId = `fld${'g'.repeat(16)}`;
-const context = { actorId: ActorId.create('system')._unsafeUnwrap() };
+const context = {
+  operationAttribution: startOperationAttribution(),
+  actorId: ActorId.create('system')._unsafeUnwrap(),
+};
 const mapper = new DefaultTableMapper();
 const rootDto = (): ITablePersistenceDTO => ({
   id: rootId,

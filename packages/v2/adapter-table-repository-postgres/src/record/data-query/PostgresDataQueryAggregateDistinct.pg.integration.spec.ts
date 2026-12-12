@@ -6,6 +6,7 @@ import {
   RecordId,
   type ITablePersistenceDTO,
   type Table,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import {
   DataQueryDefinition,
@@ -27,9 +28,21 @@ const childId = `tbl${'e'.repeat(16)}`;
 const fieldIds = ['d', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l'].map(
   (seed) => `fld${seed.repeat(16)}`
 );
-const [groupId, secondGroupId, thirdGroupId, rootAmountId, linkId, firstId, secondId, thirdId, amountId] =
-  fieldIds;
-const context = { actorId: ActorId.create('aggregate-distinct-plan-actor')._unsafeUnwrap() };
+const [
+  groupId,
+  secondGroupId,
+  thirdGroupId,
+  rootAmountId,
+  linkId,
+  firstId,
+  secondId,
+  thirdId,
+  amountId,
+] = fieldIds;
+const context = {
+  operationAttribution: startOperationAttribution(),
+  actorId: ActorId.create('aggregate-distinct-plan-actor')._unsafeUnwrap(),
+};
 const physical = (name: string) => sql.id(baseId, name);
 const parentCount = 20_000;
 const childCount = 2000;
@@ -256,7 +269,10 @@ const oracleFor = (
   const output = [
     sql`r.group_key as ${sql.id('group')}`,
     ...(keys === 3
-      ? [sql`r.group_two as ${sql.id('secondGroup')}`, sql`r.group_three as ${sql.id('thirdGroup')}`]
+      ? [
+          sql`r.group_two as ${sql.id('secondGroup')}`,
+          sql`r.group_three as ${sql.id('thirdGroup')}`,
+        ]
       : []),
   ];
   return sql<OracleRow>`with
@@ -414,7 +430,9 @@ describePg('T8561 grouped relation DISTINCT production plans (Postgres 16)', () 
 
   const explain = async (fixture: Fixture, label: string, compiled: CompiledQuery<unknown>) => {
     const document = await db.transaction().execute(async (transaction) => {
-      await sql`select set_config('statement_timeout', ${statementTimeout}, true)`.execute(transaction);
+      await sql`select set_config('statement_timeout', ${statementTimeout}, true)`.execute(
+        transaction
+      );
       const timeout = await sql<{ statement_timeout: string }>`show statement_timeout`.execute(
         transaction
       );
@@ -493,7 +511,10 @@ describePg('T8561 grouped relation DISTINCT production plans (Postgres 16)', () 
     );
   };
 
-  const assertRows = (actual: readonly Record<string, unknown>[], expected: readonly OracleRow[]) => {
+  const assertRows = (
+    actual: readonly Record<string, unknown>[],
+    expected: readonly OracleRow[]
+  ) => {
     expect(actual).toHaveLength(expected.length);
     for (const [index, row] of actual.entries()) {
       const wanted = normalizeOracle(expected[index]);
@@ -515,7 +536,10 @@ describePg('T8561 grouped relation DISTINCT production plans (Postgres 16)', () 
       );
       if (first.isErr()) {
         const compiled = resultValue(
-          await executor.compileRelation(context, planFor(fixture, definitionFor(keys, 1000, 0, having))),
+          await executor.compileRelation(
+            context,
+            planFor(fixture, definitionFor(keys, 1000, 0, having))
+          ),
           'compile failed aggregate plan'
         );
         const estimate = await db.transaction().execute(async (transaction) => {
@@ -553,7 +577,10 @@ describePg('T8561 grouped relation DISTINCT production plans (Postgres 16)', () 
       assertRows(firstPage.rows, expected.slice(0, 1000));
       const definition = definitionFor(keys, 1000, 0, having);
       const plan = planFor(fixture, definition);
-      const compiled = resultValue(await executor.compileRelation(context, plan), 'compile aggregate');
+      const compiled = resultValue(
+        await executor.compileRelation(context, plan),
+        'compile aggregate'
+      );
       expect(compiled.count).toBeDefined();
       await explain(fixture, `${keys}keys.having=${having}.rows`, compiled.rows);
       await explain(fixture, `${keys}keys.having=${having}.count`, compiled.count!);
@@ -584,7 +611,10 @@ describePg('T8561 grouped relation DISTINCT production plans (Postgres 16)', () 
         page: { limit: 1, offset: lateOffset, total: expected.length },
       });
       const limited = resultValue(
-        await executor.executeRelation(context, planFor(fixture, definitionFor(keys, 1, 0, having))),
+        await executor.executeRelation(
+          context,
+          planFor(fixture, definitionFor(keys, 1, 0, having))
+        ),
         'execute limited page'
       );
       expect(limited.page).toEqual({ limit: 1, offset: 0, total: expected.length });
@@ -729,11 +759,17 @@ describePg('T8561 grouped relation DISTINCT production plans (Postgres 16)', () 
         recordSpec: RecordByIdSpec.create(resultValue(RecordId.create(selectedId), 'selected ID')),
       },
     };
-    const actual = resultValue(await executor.executeRelation(context, plan), 'execute selected root');
+    const actual = resultValue(
+      await executor.executeRelation(context, plan),
+      'execute selected root'
+    );
     const expected = await oracleFor(large, 3, false, selectedId).execute(db);
     expect(actual.page).toEqual({ limit: 1000, offset: 0, total: 1 });
     assertRows(actual.rows, expected.rows);
-    const compiled = resultValue(await executor.compileRelation(context, plan), 'compile selected root');
+    const compiled = resultValue(
+      await executor.compileRelation(context, plan),
+      'compile selected root'
+    );
     // The tables still contain 20k parents and 244006 edges. Budget work against
     // the selected parent and its 13 memberships, allowing the 2000 target rows.
     const selected = { ...large, name: 'distinct_large_record_p1', parents: 1, edges: 13 };
@@ -748,7 +784,9 @@ describePg('T8561 grouped relation DISTINCT production plans (Postgres 16)', () 
       from ${physical(large.roots)} p
       join ${physical(large.junction)} e on e.parent_id = p.__id
       join ${physical(large.children)} c on c.__id = e.child_id group by p.__id
-    ) select sum(total) / sum(n) as weighted, avg(average) as parent_average from per_parent`.execute(db);
+    ) select sum(total) / sum(n) as weighted, avg(average) as parent_average from per_parent`.execute(
+      db
+    );
     expect(
       Math.abs(Number(averages.rows[0].weighted) - Number(averages.rows[0].parent_average))
     ).toBeGreaterThan(0.000001);

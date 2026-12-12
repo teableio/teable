@@ -4,6 +4,7 @@ import {
   RedoCommand,
   ReorderRecordsCommand,
   UndoCommand,
+  startOperationAttribution,
   v2CoreTokens,
 } from '@teable/v2-core';
 import { sql } from 'kysely';
@@ -18,6 +19,7 @@ import {
 const WINDOW_ID = 'e2e-reorder-window';
 
 const buildContext = (actorId: string, windowId: string) => ({
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create(actorId)._unsafeUnwrap(),
   windowId,
 });

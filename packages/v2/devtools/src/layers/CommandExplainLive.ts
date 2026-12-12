@@ -13,6 +13,7 @@ import {
   type ExplainResult,
 } from '@teable/v2-command-explain';
 import {
+  startOperationAttribution,
   CreateRecordCommand,
   CreateFieldCommand,
   UpdateRecordCommand,
@@ -48,7 +49,7 @@ const createContextUnsafe = () => {
   if (actorIdResult.isErr()) {
     throw CliError.fromUnknown(actorIdResult.error);
   }
-  return { actorId: actorIdResult.value };
+  return { actorId: actorIdResult.value, operationAttribution: startOperationAttribution() };
 };
 
 const createContext = () => Effect.sync(createContextUnsafe);

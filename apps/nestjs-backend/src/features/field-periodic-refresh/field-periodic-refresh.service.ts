@@ -16,6 +16,7 @@ import {
   type PeriodicFieldRefreshEngine,
 } from '@teable/v2-adapter-table-repository-postgres';
 import {
+  startOperationAttribution,
   ActorId,
   BaseId,
   FieldId,
@@ -496,6 +497,7 @@ export class FieldPeriodicRefreshService {
 
     return {
       actorId,
+      operationAttribution: startOperationAttribution(),
       tracer,
       requestId: this.cls.getId() || `periodic-refresh:${fieldId}`,
       ...(formulaSourceBudget ? { config: { formulaSourceBudget } } : {}),

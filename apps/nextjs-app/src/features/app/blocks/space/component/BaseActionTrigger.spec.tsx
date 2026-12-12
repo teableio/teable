@@ -393,7 +393,7 @@ describe('BaseActionTrigger for a teable-next project', () => {
     render(
       <QueryClientProvider client={new QueryClient()}>
         <BaseActionTrigger
-          base={{ ...base, id: 'bseNextApp', runtime: 'next' }}
+          base={{ ...base, id: 'bseNextProject', runtime: 'next' }}
           showRename
           showDelete
           showDuplicate
@@ -426,11 +426,11 @@ describe('BaseActionTrigger for a teable-next project', () => {
     expect(screen.queryAllByRole('separator')).toHaveLength(1);
   });
 
-  it('calls an unnamed one an app where its deletion is confirmed', async () => {
+  it('calls an unnamed one a project where its deletion is confirmed', async () => {
     render(
       <QueryClientProvider client={new QueryClient()}>
         <BaseActionTrigger
-          base={{ ...base, id: 'bseNextApp', name: null, runtime: 'next' }}
+          base={{ ...base, id: 'bseNextProject', name: null, runtime: 'next' }}
           showRename={false}
           showDelete
           showDuplicate={false}
@@ -450,7 +450,7 @@ describe('BaseActionTrigger for a teable-next project', () => {
     );
     expect(
       await screen.findByRole('dialog', {
-        name: enCommon.base.deleteTip.replace('{{name}}', enCommon.untitledApp),
+        name: enCommon.base.deleteTip.replace('{{name}}', enCommon.untitledBase),
       })
     ).toBeVisible();
   });

@@ -14,6 +14,7 @@ import {
   TableRecord,
   ViewName,
   ok,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
 import { Kysely, sql } from 'kysely';
@@ -288,7 +289,11 @@ describe('PostgresTableRecordRepository.delete (pglite)', () => {
         const repository = createRepository(trx as unknown as Kysely<DynamicDB>, table, (input) =>
           planInputs.push(input)
         );
-        return repository.deleteMany({ actorId }, table, specBuilder.build()._unsafeUnwrap());
+        return repository.deleteMany(
+          { operationAttribution: startOperationAttribution(), actorId },
+          table,
+          specBuilder.build()._unsafeUnwrap()
+        );
       });
       expect(result.isOk()).toBe(true);
       expect(result._unsafeUnwrap().deletedCount).toBe(deleteCount);
@@ -362,7 +367,11 @@ describe('PostgresTableRecordRepository.delete (pglite)', () => {
         ._unsafeUnwrap();
       const blocked = await db.transaction().execute(async (trx) => {
         const repository = createRepository(trx as unknown as Kysely<DynamicDB>, table);
-        return repository.deleteMany({ actorId }, table, lastChildSpec);
+        return repository.deleteMany(
+          { operationAttribution: startOperationAttribution(), actorId },
+          table,
+          lastChildSpec
+        );
       });
       expect(blocked.isErr()).toBe(true);
       if (blocked.isErr()) expect(blocked.error.code).toBe('validation.field.not_null');
@@ -465,7 +474,11 @@ describe('PostgresTableRecordRepository.delete (pglite)', () => {
       .build()
       ._unsafeUnwrap();
 
-    const result = await repository.deleteMany({ actorId }, table, deleteSpec);
+    const result = await repository.deleteMany(
+      { operationAttribution: startOperationAttribution(), actorId },
+      table,
+      deleteSpec
+    );
     expect(result.isOk()).toBe(true);
 
     const remaining = await sql<{ cnt: string }>`
@@ -587,7 +600,10 @@ describe('PostgresTableRecordRepository.delete (pglite)', () => {
       specBuilder.recordId(RecordId.create(secondRecordId)._unsafeUnwrap());
       const deleteSpec = specBuilder.build()._unsafeUnwrap();
       const result = await repository.deleteMany(
-        { actorId: ActorId.create('tester')._unsafeUnwrap() },
+        {
+          operationAttribution: startOperationAttribution(),
+          actorId: ActorId.create('tester')._unsafeUnwrap(),
+        },
         table,
         deleteSpec
       );

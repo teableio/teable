@@ -60,6 +60,7 @@ import {
   type Table,
   type TableId,
   type UpdateRecordResult,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { sql, type Kysely } from 'kysely';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -74,6 +75,7 @@ import { v2RecordRepositoryPostgresTokens } from '../../di/tokens';
 import type { ComputedUpdateWorker } from '../worker/ComputedUpdateWorker';
 
 const createContext = (): IExecutionContext => ({
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('system')._unsafeUnwrap(),
 });
 

@@ -9,7 +9,12 @@ import {
   runWithPostgresQueryCancellation,
 } from '@teable/v2-adapter-db-postgres-pg';
 import { PostgresUnitOfWorkTransaction } from '@teable/v2-adapter-db-postgres-shared';
-import { ActorId, domainError, type IExecutionContext } from '@teable/v2-core';
+import {
+  ActorId,
+  domainError,
+  type IExecutionContext,
+  startOperationAttribution,
+} from '@teable/v2-core';
 import { sql, type Transaction } from 'kysely';
 import { ClsService } from 'nestjs-cls';
 import { err, ok } from 'neverthrow';
@@ -23,7 +28,10 @@ import { V2FeatureGuard } from '../canary/guards/v2-feature.guard';
 import { ShareController } from '../share/share.controller';
 import { V2QueryCancellationMiddleware } from './v2-query-cancellation.middleware';
 
-const context: IExecutionContext = { actorId: ActorId.create('system')._unsafeUnwrap() };
+const context: IExecutionContext = {
+  operationAttribution: startOperationAttribution(),
+  actorId: ActorId.create('system')._unsafeUnwrap(),
+};
 const deferred = () => {
   let resolve!: () => void;
   const promise = new Promise<void>((done) => {

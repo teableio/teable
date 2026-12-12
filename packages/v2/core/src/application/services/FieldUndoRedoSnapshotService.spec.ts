@@ -25,6 +25,7 @@ import { ViewId } from '../../domain/table/views/ViewId';
 import { ViewName } from '../../domain/table/views/ViewName';
 import { ViewQueryDefaults } from '../../domain/table/views/ViewQueryDefaults';
 import type { IExecutionContext } from '../../ports/ExecutionContext';
+import { startOperationAttribution } from '../../ports/ExecutionContext';
 import { DefaultTableMapper } from '../../ports/mappers/defaults/DefaultTableMapper';
 import type {
   ITableRecordQueryOptions,
@@ -35,6 +36,7 @@ import type { TableRecordReadModel } from '../../ports/TableRecordReadModel';
 import { FieldUndoRedoSnapshotService } from './FieldUndoRedoSnapshotService';
 
 const buildContext = (): IExecutionContext => ({
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('actor')._unsafeUnwrap(),
   windowId: 'window-1',
 });

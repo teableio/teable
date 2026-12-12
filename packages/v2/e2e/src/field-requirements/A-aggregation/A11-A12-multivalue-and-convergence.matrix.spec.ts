@@ -15,6 +15,7 @@ import {
   type AggregateTableRecordsResult,
   type IAggregateTableRecordsQueryInput,
   type IQueryBus,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -44,7 +45,7 @@ describe('A11/A12: multi-value statistics and convergence', () => {
     const query = AggregateTableRecordsQuery.create(input);
     if (query.isErr()) throw new Error(`Invalid aggregate input: ${query.error.message}`);
     const result = await queryBus.execute<AggregateTableRecordsQuery, AggregateTableRecordsResult>(
-      { actorId, windowId: 'e2e-window' },
+      { operationAttribution: startOperationAttribution(), actorId, windowId: 'e2e-window' },
       query.value
     );
     if (result.isErr()) throw new Error(`Aggregate failed: ${result.error.message}`);

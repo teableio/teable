@@ -18,6 +18,7 @@ import {
   v2CoreTokens,
   type ICommandBus,
   type CreateTableResult,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import {
   createFormulaCompileBudgetPolicy,
@@ -129,7 +130,10 @@ for (const backend of ['pglite', 'postgres'] as const) {
               outboxConfig: { stageMaxDirtyRecords: dirtyLimit, stageMaxFields: fieldLimit },
             },
           });
-          const context = { actorId: ActorId.create('system')._unsafeUnwrap() };
+          const context = {
+            operationAttribution: startOperationAttribution(),
+            actorId: ActorId.create('system')._unsafeUnwrap(),
+          };
           const commands = test.container.resolve<ICommandBus>(v2CoreTokens.commandBus);
           const input = FieldId.generate()._unsafeUnwrap().toString();
           const bad = FieldId.generate()._unsafeUnwrap().toString();
@@ -339,7 +343,10 @@ for (const backend of ['pglite', 'postgres'] as const) {
               backend === 'pglite' ? 'memory://' : process.env.FORMULA_PLAN_DATABASE_URL,
             computedUpdate: { mode: 'async', fieldBackfillConfig: { mode: 'async' } },
           });
-          const context = { actorId: ActorId.create('system')._unsafeUnwrap() };
+          const context = {
+            operationAttribution: startOperationAttribution(),
+            actorId: ActorId.create('system')._unsafeUnwrap(),
+          };
           const commands = test.container.resolve<ICommandBus>(v2CoreTokens.commandBus);
           const input = FieldId.generate()._unsafeUnwrap().toString();
           const limited = FieldId.generate()._unsafeUnwrap().toString();
@@ -474,7 +481,10 @@ for (const backend of ['pglite', 'postgres'] as const) {
               backend === 'pglite' ? 'memory://' : process.env.FORMULA_PLAN_DATABASE_URL,
             computedUpdate: { mode: 'async', fieldBackfillConfig: { mode: 'async' } },
           });
-          const context = { actorId: ActorId.create('system')._unsafeUnwrap() };
+          const context = {
+            operationAttribution: startOperationAttribution(),
+            actorId: ActorId.create('system')._unsafeUnwrap(),
+          };
           const commands = test.container.resolve<ICommandBus>(v2CoreTokens.commandBus);
           const input = FieldId.generate()._unsafeUnwrap().toString();
           const first = FieldId.generate()._unsafeUnwrap().toString();
@@ -633,7 +643,10 @@ for (const backend of ['pglite', 'postgres'] as const) {
           connectionString:
             backend === 'pglite' ? 'memory://' : process.env.FORMULA_PLAN_DATABASE_URL,
         });
-        const context = { actorId: ActorId.create('system')._unsafeUnwrap() };
+        const context = {
+          operationAttribution: startOperationAttribution(),
+          actorId: ActorId.create('system')._unsafeUnwrap(),
+        };
         const commands = test.container.resolve<ICommandBus>(v2CoreTokens.commandBus);
         const fieldId = FieldId.generate()._unsafeUnwrap().toString();
         const hiddenId = FieldId.generate()._unsafeUnwrap().toString();

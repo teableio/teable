@@ -5,6 +5,7 @@ import {
   DefaultTableMapper,
   type ITablePersistenceDTO,
   type RecordQueryPluginScope,
+  startOperationAttribution,
   type Table,
 } from '@teable/v2-core';
 import {
@@ -32,7 +33,10 @@ const tableNames = ['existence_roots', 'existence_targets', 'existence_leaves'];
 const junctionNames = ['existence_root_target', 'existence_target_leaf'];
 const rootCount = 4000;
 const linkedRootCount = 2800;
-const context = { actorId: ActorId.create('existence-plan-actor')._unsafeUnwrap() };
+const context = {
+  operationAttribution: startOperationAttribution(),
+  actorId: ActorId.create('existence-plan-actor')._unsafeUnwrap(),
+};
 const physical = (name: string) => sql.id(baseId, name);
 const recordId = (value: number) => `row-${String(value).padStart(5, '0')}`;
 

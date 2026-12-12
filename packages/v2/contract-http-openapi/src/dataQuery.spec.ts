@@ -4,6 +4,7 @@ import {
   NoopLogger,
   RecordQueryPluginRunner,
   type IExecutionContext,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import {
   DataQueryService,
@@ -28,6 +29,7 @@ const input: ExecuteDataQueryRequest = {
   },
 };
 const context: IExecutionContext = {
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('reader')._unsafeUnwrap(),
 };
 

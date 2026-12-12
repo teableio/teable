@@ -5,7 +5,7 @@ import { trace } from '@opentelemetry/api';
 import type { IDsn } from '@teable/core';
 import { DriverClient, HttpErrorCode, parseDsn } from '@teable/core';
 import { PrismaService, getDatabaseUrl } from '@teable/db-main-prisma';
-import { ActorId, type IExecutionContext } from '@teable/v2-core';
+import { ActorId, startOperationAttribution } from '@teable/v2-core';
 import {
   TableQueryObservationWindow,
   type TableQueryExecutionShape,
@@ -48,9 +48,7 @@ const UNDEFINED_COLUMN_SQLSTATE = '42703';
 export class BaseSqlExecutorService {
   private readonly dsn: IDsn;
   readonly driver: DriverClient;
-  private readonly observationContext: IExecutionContext = {
-    actorId: ActorId.create('system')._unsafeUnwrap(),
-  };
+  private readonly observationActorId = ActorId.create('system')._unsafeUnwrap();
   constructor(
     private readonly prismaService: PrismaService,
     private readonly databaseRouter: DatabaseRouter,
@@ -504,7 +502,10 @@ export class BaseSqlExecutorService {
         })
       );
       if (observation.isOk())
-        this.tableQueryObservationRuntime.publish(this.observationContext, observation.value);
+        this.tableQueryObservationRuntime.publish(
+          { actorId: this.observationActorId, operationAttribution: startOperationAttribution() },
+          observation.value
+        );
     } catch {
       // Observation construction and publication must not change the SQL result.
     }

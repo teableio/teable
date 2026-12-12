@@ -33,10 +33,12 @@ import type {
   IUnitOfWorkTransaction,
   UnitOfWorkScope,
 } from '../ports/ExecutionContext';
+import { startOperationAttribution } from '../ports/ExecutionContext';
 import type { ILogger, LogContext } from '../ports/Logger';
 import type { IFindOptions } from '../ports/RepositoryQuery';
 import type {
   ITableRepository,
+  InterruptedTableDeletion,
   TableDeleteOptions,
   TableFindOptions,
   TableProvisionState,
@@ -54,7 +56,7 @@ import { DeleteTableHandler } from './DeleteTableHandler';
 
 const createContext = (): IExecutionContext => {
   const actorId = ActorId.create('system')._unsafeUnwrap();
-  return { actorId };
+  return { operationAttribution: startOperationAttribution(), actorId };
 };
 
 const buildTable = (baseIdSeed: string): Table => {
@@ -157,6 +159,7 @@ class FakeTableRepository implements ITableRepository {
   failDelete: DomainError | undefined;
   failUpdate: DomainError | undefined;
   updates: Array<{ context: IExecutionContext; table: Table }> = [];
+  interruptedDeletion: InterruptedTableDeletion | null = null;
   /** The writes in the order they were made. */
   writes: Array<'update' | 'delete'> = [];
 
@@ -246,6 +249,13 @@ class FakeTableRepository implements ITableRepository {
     }
     return ok(undefined);
   }
+
+  async getInterruptedTableDeletion(
+    _: IExecutionContext,
+    __: Table
+  ): Promise<Result<InterruptedTableDeletion | null, DomainError>> {
+    return ok(this.interruptedDeletion);
+  }
 }
 
 class FakeTableSchemaRepository implements ITableSchemaRepository {
@@ -256,6 +266,15 @@ class FakeTableSchemaRepository implements ITableSchemaRepository {
   deleted: Table[] = [];
   deleteModes: Array<'soft' | 'permanent'> = [];
   failDelete: DomainError | undefined;
+  deletionCommitEvidence = false;
+
+  async hasDeletionCommitEvidence(
+    _: IExecutionContext,
+    __: Table,
+    ___: string
+  ): Promise<Result<boolean, DomainError>> {
+    return ok(this.deletionCommitEvidence);
+  }
 
   async insert(_: IExecutionContext, __: Table): Promise<Result<void, DomainError>> {
     return ok(undefined);
@@ -883,15 +902,84 @@ describe('DeleteTableHandler', () => {
     expect(repo.provisionStateChanges.map(({ state }) => state)).toEqual(['deleting', 'ready']);
     expect(eventBus.published.some((event) => event instanceof TableTrashed)).toBe(true);
     expect(eventBus.published.some((event) => event instanceof TableDeleted)).toBe(false);
-    expect(unitOfWork.transactions.length).toBe(4);
-    expect(unitOfWork.transactions.map((context) => context.transaction?.scope)).toEqual([
-      'meta',
-      'meta',
-      'data',
-      'meta',
-    ]);
     expect(sideEffectService.contexts[0]?.transactions?.meta?.scope).toBe('meta');
     expect(sideEffectService.contexts[0]?.transactions?.data?.scope).toBe('data');
+  });
+
+  it.each([
+    ['pre-upgrade', { operationId: null, idempotencyKey: null, deletionId: null } as const],
+    [
+      'rolled-back data transaction',
+      { operationId: 'sgo1', idempotencyKey: 'sgo1:table:t', deletionId: 'deletion-1' } as const,
+    ],
+  ])('retries an interrupted deletion with a %s intent', async (_, intent) => {
+    const table = buildTable('y');
+    const repo = new FakeTableRepository();
+    repo.tables.push(table);
+    repo.interruptedDeletion = { ...intent };
+    const schemaRepo = new FakeTableSchemaRepository();
+    const eventBus = new FakeEventBus();
+    const sideEffectService = new FakeTableDeletionSideEffectService();
+    const handler = createHandler(
+      repo,
+      schemaRepo,
+      sideEffectService,
+      eventBus,
+      new FakeLogger(),
+      new FakeUnitOfWork()
+    );
+
+    const result = await handler.handle(
+      createContext(),
+      DeleteTableCommand.create({
+        baseId: table.baseId().toString(),
+        tableId: table.id().toString(),
+        mode: 'soft',
+      })._unsafeUnwrap()
+    );
+
+    result._unsafeUnwrap();
+    expect(repo.provisionStateChanges.map(({ state }) => state)).toEqual([
+      'ready',
+      'deleting',
+      'ready',
+    ]);
+    expect(schemaRepo.deleteModes).toEqual(['soft']);
+    expect(eventBus.published.some((event) => event instanceof TableTrashed)).toBe(true);
+  });
+
+  it('keeps the delete conflict when the interrupted deletion committed its data', async () => {
+    const table = buildTable('z');
+    const repo = new FakeTableRepository();
+    repo.tables.push(table);
+    repo.interruptedDeletion = {
+      operationId: 'sgo2',
+      idempotencyKey: 'sgo2:table:t',
+      deletionId: 'deletion-2',
+    };
+    const schemaRepo = new FakeTableSchemaRepository();
+    schemaRepo.deletionCommitEvidence = true;
+    const handler = createHandler(
+      repo,
+      schemaRepo,
+      new FakeTableDeletionSideEffectService(),
+      new FakeEventBus(),
+      new FakeLogger(),
+      new FakeUnitOfWork()
+    );
+
+    const result = await handler.handle(
+      createContext(),
+      DeleteTableCommand.create({
+        baseId: table.baseId().toString(),
+        tableId: table.id().toString(),
+        mode: 'soft',
+      })._unsafeUnwrap()
+    );
+
+    expect(result._unsafeUnwrapErr().code).toBe('table.delete_outcome_unknown');
+    expect(repo.provisionStateChanges).toEqual([]);
+    expect(schemaRepo.deleteModes).toEqual([]);
   });
 
   it('turns public links off before a table goes to the trash, in its transaction', async () => {

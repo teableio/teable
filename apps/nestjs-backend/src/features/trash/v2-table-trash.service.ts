@@ -2,10 +2,11 @@ import { Injectable, Logger } from '@nestjs/common';
 import type { IRecord } from '@teable/core';
 import { generateOperationId } from '@teable/core';
 import { ResourceType } from '@teable/openapi';
-import { v2DataDbTokens, v2MetaDbTokens } from '@teable/v2-adapter-db-postgres-pg';
+import { resolvePostgresDbOrTx, v2DataDbTokens, v2MetaDbTokens } from '@teable/v2-adapter-db-postgres-pg';
 import { deleteAttachmentTableRefsByRecordIds } from '@teable/v2-adapter-table-repository-postgres';
 import {
   ProjectionHandler,
+  SameTxProjectionHandler,
   RecordsDeleted,
   TableRestored,
   TableTrashed,
@@ -294,7 +295,7 @@ export class V2RecordsDeletedAttachmentProjection implements IEventHandler<Recor
   }
 }
 
-@ProjectionHandler(TableTrashed)
+@SameTxProjectionHandler(TableTrashed, { id: 'table.trash.snapshot' })
 export class V2TableTrashedProjection implements IEventHandler<TableTrashed> {
   constructor(private readonly v2ContainerService: V2ContainerService) {}
 
@@ -303,7 +304,7 @@ export class V2TableTrashedProjection implements IEventHandler<TableTrashed> {
     event: TableTrashed
   ): Promise<Result<void, DomainError>> {
     const container = await this.v2ContainerService.getContainer();
-    const db = container.resolve<Kysely<IAttachmentsTableDb>>(v2MetaDbTokens.db);
+    const db = resolvePostgresDbOrTx(container.resolve<Kysely<IAttachmentsTableDb>>(v2MetaDbTokens.db), context, 'meta');
     const table = await db
       .selectFrom('table_meta')
       .where('id', '=', event.tableId.toString())
@@ -338,7 +339,7 @@ export class V2TableTrashedProjection implements IEventHandler<TableTrashed> {
     const dataContainer = await this.v2ContainerService.getContainerForTable(
       event.tableId.toString()
     );
-    const dataDb = dataContainer.resolve<Kysely<ITableTrashDataDb>>(v2DataDbTokens.db);
+    const dataDb = resolvePostgresDbOrTx(dataContainer.resolve<Kysely<ITableTrashDataDb>>(v2DataDbTokens.db), context, 'data');
     await dataDb
       .deleteFrom('table_trash')
       .where('table_id', '=', event.tableId.toString())

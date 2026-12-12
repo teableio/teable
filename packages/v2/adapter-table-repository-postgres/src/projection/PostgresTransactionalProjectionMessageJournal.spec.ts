@@ -1,6 +1,8 @@
+import { ActorId } from '@teable/v2-core';
 import { describe, expect, it } from 'vitest';
 
 import {
+  PostgresTransactionalProjectionMessageJournal,
   MAX_PROJECTION_PAYLOAD_BYTES,
   projectionPayloadTooLargeError,
   serializeProjectionPayload,
@@ -27,5 +29,34 @@ describe('serializeProjectionPayload', () => {
   it('keeps well-formed strings unchanged', () => {
     const payload = { value: 'Parmigiano ✨🧀', id: 'rec123' };
     expect(serializeProjectionPayload(payload)).toBe(JSON.stringify(payload));
+  });
+});
+
+describe('PostgresTransactionalProjectionMessageJournal', () => {
+  it('fails a write whose message carries no operation instead of inventing one', async () => {
+    const journal = new PostgresTransactionalProjectionMessageJournal(
+      { warn: () => undefined } as never,
+      { publish: async () => undefined } as never
+    );
+    const result = await journal.append(
+      { actorId: ActorId.create('system')._unsafeUnwrap() } as never,
+      [
+        {
+          eventId: 'evt1',
+          messageName: 'table.records.batch-created.v1',
+          schemaVersion: 1,
+          payload: {},
+          route: { transactionScope: 'data', baseId: 'bse1', tableId: 'tbl1' },
+          context: { actorId: 'system' },
+          occurredAt: new Date('2026-12-09T00:00:00.000Z'),
+          batchId: 'batch1',
+          batchOrdinal: 0,
+          catalogGeneration: 1,
+          requiredConsumers: [],
+          mode: 'active',
+        } as never,
+      ]
+    );
+    expect(result._unsafeUnwrapErr().code).toBe('projection_message.attribution_missing');
   });
 });

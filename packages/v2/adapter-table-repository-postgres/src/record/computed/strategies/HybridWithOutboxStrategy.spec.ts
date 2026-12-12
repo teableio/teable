@@ -14,6 +14,7 @@ import {
   type ILogger,
   domainError,
   ok,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { sql } from 'kysely';
 import { err } from 'neverthrow';
@@ -242,7 +243,10 @@ describe('HybridWithOutboxStrategy', () => {
     );
     const actorId = ActorId.create('usr_test')._unsafeUnwrap();
 
-    const result = await strategy.execute(updater, plan, { actorId });
+    const result = await strategy.execute(updater, plan, {
+      operationAttribution: startOperationAttribution(),
+      actorId,
+    });
     expect(result.isOk()).toBe(true);
 
     expect(executePreparedSteps).toHaveBeenCalledTimes(1);
@@ -296,7 +300,10 @@ describe('HybridWithOutboxStrategy', () => {
     );
     const actorId = ActorId.create('usr_test')._unsafeUnwrap();
 
-    const result = await strategy.execute(updater, plan, { actorId });
+    const result = await strategy.execute(updater, plan, {
+      operationAttribution: startOperationAttribution(),
+      actorId,
+    });
     expect(result.isOk()).toBe(true);
 
     expect(executePreparedSteps).toHaveBeenCalledTimes(1);
@@ -378,6 +385,7 @@ describe('HybridWithOutboxStrategy', () => {
     );
 
     const result = await strategy.execute(updater, plan, {
+      operationAttribution: startOperationAttribution(),
       actorId: ActorId.create('usr_test')._unsafeUnwrap(),
     });
     expect(result.isOk()).toBe(true);
@@ -471,6 +479,7 @@ describe('HybridWithOutboxStrategy', () => {
     );
 
     const result = await strategy.execute(updater, plan, {
+      operationAttribution: startOperationAttribution(),
       actorId: ActorId.create('usr_test')._unsafeUnwrap(),
     });
     expect(result.isOk()).toBe(true);
@@ -552,6 +561,7 @@ describe('HybridWithOutboxStrategy', () => {
     );
 
     const result = await strategy.execute(updater, plan, {
+      operationAttribution: startOperationAttribution(),
       actorId: ActorId.create('usr_test')._unsafeUnwrap(),
     });
     expect(result.isOk()).toBe(true);
@@ -614,6 +624,7 @@ describe('HybridWithOutboxStrategy', () => {
     );
 
     const result = await strategy.execute(updater, plan, {
+      operationAttribution: startOperationAttribution(),
       actorId: ActorId.create('usr_test')._unsafeUnwrap(),
     });
     expect(result.isOk()).toBe(true);
@@ -678,6 +689,7 @@ describe('HybridWithOutboxStrategy', () => {
     );
 
     const result = await strategy.execute(updater, plan, {
+      operationAttribution: startOperationAttribution(),
       actorId: ActorId.create('usr_test')._unsafeUnwrap(),
     });
     expect(result.isOk()).toBe(true);
@@ -788,6 +800,7 @@ describe('HybridWithOutboxStrategy', () => {
     );
 
     const result = await strategy.execute(updater, plan, {
+      operationAttribution: startOperationAttribution(),
       actorId: ActorId.create('usr_test')._unsafeUnwrap(),
     });
     expect(result.isOk()).toBe(true);
@@ -852,7 +865,10 @@ describe('HybridWithOutboxStrategy', () => {
     );
     const actorId = ActorId.create('usr_test')._unsafeUnwrap();
 
-    const result = await strategy.execute(updater, plan, { actorId });
+    const result = await strategy.execute(updater, plan, {
+      operationAttribution: startOperationAttribution(),
+      actorId,
+    });
     expect(result.isOk()).toBe(true);
 
     expect(executePreparedSteps).toHaveBeenCalledTimes(1);
@@ -930,7 +946,10 @@ describe('HybridWithOutboxStrategy', () => {
     );
     const actorId = ActorId.create('usr_test')._unsafeUnwrap();
 
-    const result = await strategy.execute(updater, plan, { actorId });
+    const result = await strategy.execute(updater, plan, {
+      operationAttribution: startOperationAttribution(),
+      actorId,
+    });
     expect(result.isOk()).toBe(true);
 
     expect(executePreparedSteps).not.toHaveBeenCalled();
@@ -991,7 +1010,10 @@ describe('HybridWithOutboxStrategy', () => {
     );
     const actorId = ActorId.create('usr_test')._unsafeUnwrap();
 
-    const result = await strategy.execute(updater, plan, { actorId });
+    const result = await strategy.execute(updater, plan, {
+      operationAttribution: startOperationAttribution(),
+      actorId,
+    });
     expect(result.isOk()).toBe(true);
 
     expect(prepareDirtyState).not.toHaveBeenCalled();
@@ -1034,6 +1056,7 @@ describe('HybridWithOutboxStrategy', () => {
     );
 
     const result = await strategy.execute(updater, plan, {
+      operationAttribution: startOperationAttribution(),
       actorId: ActorId.create('usr_test')._unsafeUnwrap(),
     });
 
@@ -1080,6 +1103,7 @@ describe('HybridWithOutboxStrategy', () => {
     );
 
     const result = await strategy.execute(updater, plan, {
+      operationAttribution: startOperationAttribution(),
       actorId: ActorId.create('usr_test')._unsafeUnwrap(),
     });
 
@@ -1158,6 +1182,7 @@ describe('HybridWithOutboxStrategy', () => {
     );
 
     const result = await strategy.execute(updater, plan, {
+      operationAttribution: startOperationAttribution(),
       actorId: ActorId.create('usr_test')._unsafeUnwrap(),
     });
 
@@ -1225,6 +1250,7 @@ describe('HybridWithOutboxStrategy', () => {
           );
 
           const result = await strategy.execute(updater, plan, {
+            operationAttribution: startOperationAttribution(),
             actorId: ActorId.create('usr_test')._unsafeUnwrap(),
             transaction: new PostgresUnitOfWorkTransaction(trx, 'data'),
           });
@@ -1298,7 +1324,10 @@ describe('HybridWithOutboxStrategy', () => {
     );
     const actorId = ActorId.create('usr_test')._unsafeUnwrap();
 
-    const result = await strategy.execute(updater, plan, { actorId });
+    const result = await strategy.execute(updater, plan, {
+      operationAttribution: startOperationAttribution(),
+      actorId,
+    });
     expect(result.isOk()).toBe(true);
 
     expect(executePreparedSteps).toHaveBeenCalledTimes(1);
@@ -1357,7 +1386,10 @@ describe('HybridWithOutboxStrategy', () => {
     );
     const actorId = ActorId.create('usr_test')._unsafeUnwrap();
 
-    const result = await strategy.execute(updater, plan, { actorId });
+    const result = await strategy.execute(updater, plan, {
+      operationAttribution: startOperationAttribution(),
+      actorId,
+    });
     expect(result.isOk()).toBe(true);
 
     expect(executePreparedSteps).toHaveBeenCalledTimes(1);
@@ -1412,7 +1444,10 @@ describe('HybridWithOutboxStrategy', () => {
     );
     const actorId = ActorId.create('usr_test')._unsafeUnwrap();
 
-    const result = await strategy.execute(updater, plan, { actorId });
+    const result = await strategy.execute(updater, plan, {
+      operationAttribution: startOperationAttribution(),
+      actorId,
+    });
     expect(result.isOk()).toBe(true);
 
     expect(executePreparedSteps).not.toHaveBeenCalled();
@@ -1467,7 +1502,10 @@ describe('HybridWithOutboxStrategy', () => {
     );
     const actorId = ActorId.create('usr_test')._unsafeUnwrap();
 
-    const result = await strategy.execute(updater, plan, { actorId });
+    const result = await strategy.execute(updater, plan, {
+      operationAttribution: startOperationAttribution(),
+      actorId,
+    });
     expect(result.isOk()).toBe(true);
 
     expect(acquireLocks).toHaveBeenCalledWith(plan, expect.anything(), {
@@ -1518,6 +1556,7 @@ describe('HybridWithOutboxStrategy', () => {
     );
 
     const result = await strategy.execute(updater, plan, {
+      operationAttribution: startOperationAttribution(),
       actorId: ActorId.create('usr_test')._unsafeUnwrap(),
     });
     expect(result.isOk()).toBe(true);
@@ -1589,6 +1628,7 @@ describe('HybridWithOutboxStrategy', () => {
     );
 
     const result = await strategy.execute(updater, plan, {
+      operationAttribution: startOperationAttribution(),
       actorId: ActorId.create('usr_test')._unsafeUnwrap(),
     });
     expect(result.isOk()).toBe(true);
@@ -1646,6 +1686,7 @@ describe('HybridWithOutboxStrategy', () => {
     );
 
     const result = await strategy.execute(updater, plan, {
+      operationAttribution: startOperationAttribution(),
       actorId: ActorId.create('usr_test')._unsafeUnwrap(),
     });
     expect(result.isOk()).toBe(true);
@@ -1656,6 +1697,69 @@ describe('HybridWithOutboxStrategy', () => {
     expect(enqueueOrMerge).not.toHaveBeenCalled();
     expect(enqueueSeedTask).toHaveBeenCalledTimes(1);
   });
+
+  it.each(['seed', 'dirty target'])(
+    'requeues only the original update impact on a %s lock miss',
+    async (phase) => {
+      const plan = createPlan();
+      const value = FieldId.create(`fld${'v'.repeat(16)}`)._unsafeUnwrap();
+      const link = FieldId.create(`fld${'l'.repeat(16)}`)._unsafeUnwrap();
+      plan.changedFieldIds = [value, link];
+      plan.updateImpact = { valueFieldIds: [value], linkFieldIds: [link] };
+      plan.beforeImageRecords = [
+        { recordId: plan.seedRecordIds[0], fieldValuesByDbName: { amount: 2 } },
+      ];
+      plan.edges = [
+        {
+          fromTableId: plan.seedTableId,
+          toTableId: plan.steps[1].tableId,
+          fromFieldId: value,
+          toFieldId: plan.steps[1].fieldIds[0],
+          linkFieldId: plan.steps[2].fieldIds[0],
+          propagationMode: 'linkTraversal',
+          order: 1,
+        },
+      ];
+      const { updater, acquireLocks, prepareDirtyState, executePreparedSteps } =
+        createUpdaterStub();
+      const { outbox, enqueueSeedTask } = createOutboxStub();
+      const miss = err(
+        domainError.infrastructure({
+          code: COMPUTED_UPDATE_LOCK_UNAVAILABLE_CODE,
+          message: 'Computed update lock unavailable: lock-key',
+        })
+      );
+      if (phase === 'seed') acquireLocks.mockResolvedValue(miss);
+      else {
+        prepareDirtyState.mockResolvedValue(
+          ok(createPreparedState([{ tableId: SEED_TABLE_ID, recordCount: 1 }]))
+        );
+        executePreparedSteps.mockResolvedValue(miss);
+      }
+      enqueueSeedTask.mockResolvedValue(ok({ taskId: 'retry', merged: false }));
+      const strategy = new HybridWithOutboxStrategy(
+        outbox,
+        createWorkerStub().worker,
+        undefined,
+        createLogger(),
+        testHasher,
+        createPlannerStub().planner,
+        createEventBusStub()
+      );
+      (
+        await strategy.execute(updater, plan, {
+          operationAttribution: startOperationAttribution(),
+          actorId: ActorId.create('usr_test')._unsafeUnwrap(),
+        })
+      )._unsafeUnwrap();
+      expect(enqueueSeedTask).toHaveBeenCalledOnce();
+      expect(enqueueSeedTask.mock.calls[0][0]).toMatchObject({
+        changedFieldIds: [value.toString(), link.toString()],
+        impact: { valueFieldIds: [value.toString()], linkFieldIds: [link.toString()] },
+        beforeImageRecords: [{ recordId: RECORD_ID, fieldValuesByDbName: { amount: 2 } }],
+      });
+    }
+  );
 
   it('queues a seed task instead of waiting when a wide cascade cannot take locks', async () => {
     const plan = createPlan();
@@ -1701,7 +1805,10 @@ describe('HybridWithOutboxStrategy', () => {
       );
       const actorId = ActorId.create('usr_test')._unsafeUnwrap();
 
-      const result = await strategy.execute(updater, plan, { actorId });
+      const result = await strategy.execute(updater, plan, {
+        operationAttribution: startOperationAttribution(),
+        actorId,
+      });
       expect(result.isOk()).toBe(true);
 
       expect(acquireLocks).toHaveBeenCalledWith(plan, expect.anything(), {
@@ -1783,7 +1890,10 @@ describe('HybridWithOutboxStrategy', () => {
       );
       const actorId = ActorId.create('usr_test')._unsafeUnwrap();
 
-      const result = await strategy.execute(updater, plan, { actorId });
+      const result = await strategy.execute(updater, plan, {
+        operationAttribution: startOperationAttribution(),
+        actorId,
+      });
       expect(result.isOk()).toBe(true);
 
       await vi.runAllTimersAsync();
@@ -1833,6 +1943,7 @@ describe('HybridWithOutboxStrategy', () => {
     );
 
     const result = await strategy.execute(updater, plan, {
+      operationAttribution: startOperationAttribution(),
       actorId: ActorId.create('usr_test')._unsafeUnwrap(),
     });
 

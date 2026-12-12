@@ -11,6 +11,7 @@ import {
   type IAggregateTableRecordsQueryOptions,
   type IQueryBus,
   type RecordFilter,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -53,7 +54,7 @@ describe('[A02][A03][A04][A09][A11][A12] aggregate records via query bus (e2e, v
       throw new Error(`Invalid aggregate query input: ${query.error.message}`);
     }
     const result = await queryBus.execute<AggregateTableRecordsQuery, AggregateTableRecordsResult>(
-      { actorId, windowId: 'e2e-window' },
+      { operationAttribution: startOperationAttribution(), actorId, windowId: 'e2e-window' },
       query.value
     );
     if (result.isErr()) {
@@ -1473,7 +1474,7 @@ describe('[A02][A03][A04][A09][A11][A12] aggregate records via query bus (e2e, v
         AggregateTableRecordsQuery,
         AggregateTableRecordsResult
       >(
-        { actorId, windowId: 'e2e-window' },
+        { operationAttribution: startOperationAttribution(), actorId, windowId: 'e2e-window' },
         AggregateTableRecordsQuery.create({
           tableId: table.id,
           viewId: table.views[0].id,

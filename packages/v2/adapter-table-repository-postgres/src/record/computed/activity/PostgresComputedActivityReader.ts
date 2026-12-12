@@ -4,6 +4,7 @@ import {
   resolvePostgresDbOrTx,
 } from '@teable/v2-adapter-db-postgres-shared';
 import {
+  startOperationAttribution,
   ActorId,
   bindUnitOfWorkTransaction,
   domainError,
@@ -479,7 +480,10 @@ export class PostgresComputedActivityReader implements IComputedActivityReader {
       const value = await this.db.transaction().execute(async (trx) => {
         unit = new PostgresUnitOfWorkTransaction(trx, 'data');
         const scopedContext = bindUnitOfWorkTransaction(
-          context ?? { actorId: ActorId.create('system')._unsafeUnwrap() },
+          context ?? {
+            actorId: ActorId.create('system')._unsafeUnwrap(),
+            operationAttribution: startOperationAttribution(),
+          },
           unit
         );
         const connection = await trx.getExecutor().provideConnection(async (value) => value);

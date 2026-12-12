@@ -18,6 +18,7 @@ import {
   ok,
   type ILogger,
   type ITableRepository,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { Pg16TypeValidationStrategy } from '@teable/v2-formula-sql-pg';
 import { sql } from 'kysely';
@@ -690,7 +691,10 @@ describe('value-gated link propagation', () => {
     await data.db.transaction().execute(async (trx) => {
       const result = await createUpdater(trx, [orders, customers]).execute(
         plan,
-        { actorId: ActorId.create(ACTOR_ID)._unsafeUnwrap() },
+        {
+          operationAttribution: startOperationAttribution(),
+          actorId: ActorId.create(ACTOR_ID)._unsafeUnwrap(),
+        },
         undefined,
         { collectChanges: true }
       );
@@ -761,7 +765,10 @@ describe('value-gated link propagation', () => {
       (
         await createUpdater(trx, [orders, customers]).execute(
           plan,
-          { actorId: ActorId.create(ACTOR_ID)._unsafeUnwrap() },
+          {
+            operationAttribution: startOperationAttribution(),
+            actorId: ActorId.create(ACTOR_ID)._unsafeUnwrap(),
+          },
           undefined,
           { collectChanges: true }
         )
@@ -834,7 +841,10 @@ describe('value-gated link propagation', () => {
     await data.db.transaction().execute(async (trx) => {
       const preparedResult = await createUpdater(trx, [orders, customers]).prepareDirtyState(
         plan,
-        { actorId: ActorId.create(ACTOR_ID)._unsafeUnwrap() },
+        {
+          operationAttribution: startOperationAttribution(),
+          actorId: ActorId.create(ACTOR_ID)._unsafeUnwrap(),
+        },
         { deferValueGatedEdges: true }
       );
       expect(preparedResult.isOk()).toBe(true);
@@ -896,7 +906,10 @@ describe('value-gated link propagation', () => {
       (
         await createUpdater(trx, [orders, customers]).execute(
           plan,
-          { actorId: ActorId.create(ACTOR_ID)._unsafeUnwrap() },
+          {
+            operationAttribution: startOperationAttribution(),
+            actorId: ActorId.create(ACTOR_ID)._unsafeUnwrap(),
+          },
           undefined,
           { collectChanges: true }
         )
@@ -1071,7 +1084,10 @@ describe('value-gated link propagation', () => {
       (
         await createUpdater(trx, [orders, customers, invoices]).execute(
           plan,
-          { actorId: ActorId.create(ACTOR_ID)._unsafeUnwrap() },
+          {
+            operationAttribution: startOperationAttribution(),
+            actorId: ActorId.create(ACTOR_ID)._unsafeUnwrap(),
+          },
           undefined,
           { collectChanges: true }
         )
@@ -1136,7 +1152,10 @@ describe('value-gated link propagation', () => {
 
     await data.db.transaction().execute(async (trx) => {
       const updater = createUpdater(trx, [orders, customers]);
-      const actor = { actorId: ActorId.create(ACTOR_ID)._unsafeUnwrap() };
+      const actor = {
+        operationAttribution: startOperationAttribution(),
+        actorId: ActorId.create(ACTOR_ID)._unsafeUnwrap(),
+      };
       const abort = await updater.execute(plan, actor, undefined, {
         collectChanges: true,
         maxDirtyRecords: 2,
@@ -1196,7 +1215,10 @@ describe('value-gated link propagation', () => {
       (
         await createUpdater(trx, [tables.orders, tables.customers, tables.invoices]).execute(
           plan,
-          { actorId: ActorId.create(ACTOR_ID)._unsafeUnwrap() },
+          {
+            operationAttribution: startOperationAttribution(),
+            actorId: ActorId.create(ACTOR_ID)._unsafeUnwrap(),
+          },
           undefined,
           { collectChanges: true }
         )
@@ -1255,7 +1277,10 @@ describe('value-gated link propagation', () => {
       (
         await createUpdater(trx, [tables.orders, tables.customers, tables.invoices]).execute(
           plan,
-          { actorId: ActorId.create(ACTOR_ID)._unsafeUnwrap() },
+          {
+            operationAttribution: startOperationAttribution(),
+            actorId: ActorId.create(ACTOR_ID)._unsafeUnwrap(),
+          },
           undefined,
           { collectChanges: true }
         )

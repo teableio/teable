@@ -4,6 +4,7 @@ import {
   NoopLogger,
   RecordQueryPluginRunner,
   type IExecutionContext,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { ok } from 'neverthrow';
 import { describe, expect, expectTypeOf, it, vi } from 'vitest';
@@ -30,7 +31,10 @@ const definition = {
   tableId: `tbl${'a'.repeat(16)}`,
   select: [{ fieldId: `fld${'b'.repeat(16)}`, alias: 'title' }],
 };
-const context: IExecutionContext = { actorId: ActorId.create('reader')._unsafeUnwrap() };
+const context: IExecutionContext = {
+  operationAttribution: startOperationAttribution(),
+  actorId: ActorId.create('reader')._unsafeUnwrap(),
+};
 
 // Invalid definitions must stop at the shared boundary, before loading live metadata or reading rows.
 const service = new QueryExecutionService(

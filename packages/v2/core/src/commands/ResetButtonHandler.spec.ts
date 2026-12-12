@@ -14,6 +14,7 @@ import { NoopTableRecordQueryRepository } from '../ports/defaults/NoopTableRecor
 import { NoopTableRecordRepository } from '../ports/defaults/NoopTableRecordRepository';
 import type { IEventBus } from '../ports/EventBus';
 import type { IExecutionContext } from '../ports/ExecutionContext';
+import { startOperationAttribution } from '../ports/ExecutionContext';
 import { EventBusDomainWriteTransaction } from '../ports/memory/EventBusDomainWriteTransaction';
 import { MemoryTableRepository } from '../ports/memory/MemoryTableRepository';
 import type { TableRecordReadModel } from '../ports/TableRecordReadModel';
@@ -98,6 +99,7 @@ describe('Button mutation actor afterimages', () => {
       const fieldId = button.id().toString();
       const recordId = `rec${'r'.repeat(16)}`;
       const context: IExecutionContext = {
+        operationAttribution: startOperationAttribution(),
         actorId: ActorId.create('system')._unsafeUnwrap(),
         initiator: { type: 'user', id: 'usr_reset' },
       };
@@ -181,7 +183,10 @@ describe('Button mutation actor afterimages', () => {
     const button = table.getFields().find((field) => field.type().toString() === 'button')!;
     const fieldId = button.id().toString();
     const recordId = `rec${'c'.repeat(16)}`;
-    const context: IExecutionContext = { actorId: ActorId.create('system')._unsafeUnwrap() };
+    const context: IExecutionContext = {
+      operationAttribution: startOperationAttribution(),
+      actorId: ActorId.create('system')._unsafeUnwrap(),
+    };
     const actors: RecordActorAttribution = {
       createdByActorType: 'appUser',
       createdByActorId: 'apu_creator',

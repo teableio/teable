@@ -9,6 +9,7 @@ import {
 import type { CreateTableResult, ICommandBus, IQueryBus, ListTablesResult } from '@teable/v2-core';
 import { describe, expect, it } from 'vitest';
 
+import { startOperationAttribution } from '../ports/ExecutionContext';
 import { useV2NodeUnitTestContainer } from '../testkit/useV2NodeUnitTestContainer';
 import { getV2NodeUnitTestContainer } from '../testkit/v2NodeUnitTestContainer';
 
@@ -27,7 +28,7 @@ const createTable = async (
   undefined;
 
   const result = await commandBus.execute<CreateTableCommand, CreateTableResult>(
-    { actorId },
+    { operationAttribution: startOperationAttribution(), actorId },
     commandResult._unsafeUnwrap()
   );
   const resultValue = result._unsafeUnwrap();
@@ -59,7 +60,7 @@ describe('ListTablesHandler', () => {
     queryResult._unsafeUnwrap();
 
     const result = await queryBus.execute<ListTablesQuery, ListTablesResult>(
-      { actorId },
+      { operationAttribution: startOperationAttribution(), actorId },
       queryResult._unsafeUnwrap()
     );
     const resultValue = result._unsafeUnwrap();
@@ -93,7 +94,7 @@ describe('ListTablesHandler', () => {
     queryResult._unsafeUnwrap();
 
     const result = await queryBus.execute<ListTablesQuery, ListTablesResult>(
-      { actorId },
+      { operationAttribution: startOperationAttribution(), actorId },
       queryResult._unsafeUnwrap()
     );
     const resultValue = result._unsafeUnwrap();
@@ -122,7 +123,7 @@ describe('ListTablesHandler', () => {
     queryResult._unsafeUnwrap();
 
     const result = await queryBus.execute<ListTablesQuery, ListTablesResult>(
-      { actorId },
+      { operationAttribution: startOperationAttribution(), actorId },
       queryResult._unsafeUnwrap()
     );
     const resultValue = result._unsafeUnwrap();

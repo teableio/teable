@@ -2811,7 +2811,7 @@ describe('OpenAPI SelectionController (e2e)', () => {
         records: [{ fields: { Name: 'A', Status: 'Todo' } }],
       });
 
-      const legacyRead = useV2 ? vi.spyOn(app.get(FieldService), 'getFieldsByQuery') : undefined;
+      const legacyRead = useV2 ? vi.spyOn(FieldService.prototype, 'getFieldsByQuery') : undefined;
       try {
         const [, status, labels] = idTable.fields;
         const selfLink = await createField(idTable.id, {

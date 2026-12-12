@@ -28,6 +28,7 @@ import {
   type CreateFieldsResult,
   type DuplicateBaseResult,
   type ITableMapper,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import {
   createFormulaCompileBudgetPolicy,
@@ -40,7 +41,10 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 describe('formula admission persistence', () => {
   let test: IV2NodeTestContainer;
   let commands: ICommandBus;
-  const context = { actorId: ActorId.create('system')._unsafeUnwrap() };
+  const context = {
+    operationAttribution: startOperationAttribution(),
+    actorId: ActorId.create('system')._unsafeUnwrap(),
+  };
   beforeEach(async () => {
     test = await createV2NodeTestContainer({
       connectionString: process.env.FORMULA_PLAN_DATABASE_URL ?? 'memory://',

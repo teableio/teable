@@ -9,12 +9,14 @@ import { Table } from '../../domain/table/Table';
 import { TableId } from '../../domain/table/TableId';
 import { TableName } from '../../domain/table/TableName';
 import type { IExecutionContext } from '../../ports/ExecutionContext';
+import { startOperationAttribution } from '../../ports/ExecutionContext';
 import { DefaultTableMapper } from '../../ports/mappers/defaults/DefaultTableMapper';
 import { MemoryTableRepository } from '../../ports/memory/MemoryTableRepository';
 import { FieldConversionPreparationService } from './FieldConversionPreparationService';
 import { ForeignTableLoaderService } from './ForeignTableLoaderService';
 
 const context: IExecutionContext = {
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('system')._unsafeUnwrap(),
 };
 

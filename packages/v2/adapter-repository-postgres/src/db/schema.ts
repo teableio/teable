@@ -321,6 +321,24 @@ export const ensureV1MetaSchema = async (db: Kysely<V1TeableDatabase>): Promise<
     .execute();
 
   await db.schema
+    .createTable('record_trash_member')
+    .ifNotExists()
+    .addColumn('operation_id', 'text', (col) =>
+      col.notNull().references('table_trash.id').onDelete('cascade').onUpdate('cascade')
+    )
+    .addColumn('record_id', 'text', (col) => col.notNull())
+    .addColumn('table_id', 'text', (col) => col.notNull())
+    .addColumn('created_time', 'timestamptz', (col) => col.notNull().defaultTo(sql`now()`))
+    .addPrimaryKeyConstraint('record_trash_member_pkey', ['operation_id', 'record_id'])
+    .execute();
+  await db.schema
+    .createIndex('record_trash_member_table_id_record_id_idx')
+    .ifNotExists()
+    .on('record_trash_member')
+    .columns(['table_id', 'record_id'])
+    .execute();
+
+  await db.schema
     .createTable('record_trash')
     .ifNotExists()
     .addColumn('id', 'text', (col) => col.primaryKey())

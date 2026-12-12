@@ -141,6 +141,7 @@ export type UndoRedoStackReplayContext = UndoRedoStackScopeContext &
   UndoRedoStackTracingContext & {
     readonly requestId?: string;
     readonly initiator?: ExecutionContextPort.IExecutionContext['initiator'];
+    readonly operationAttribution: ExecutionContextPort.IExecutionContext['operationAttribution'];
     readonly transaction?: ExecutionContextPort.IExecutionContext['transaction'];
     readonly config?: ExecutionContextPort.IExecutionContext['config'];
     readonly $t?: ExecutionContextPort.IExecutionContext['$t'];
@@ -203,11 +204,20 @@ export const toUndoRedoStackAppendContext = (
 export const toUndoRedoStackReplayContext = (
   context: Pick<
     ExecutionContextPort.IExecutionContext,
-    'actorId' | 'initiator' | 'windowId' | 'requestId' | 'tracer' | 'transaction' | 'config' | '$t'
+    | 'actorId'
+    | 'initiator'
+    | 'operationAttribution'
+    | 'windowId'
+    | 'requestId'
+    | 'tracer'
+    | 'transaction'
+    | 'config'
+    | '$t'
   >
 ): UndoRedoStackReplayContext => ({
   actorId: context.actorId,
   initiator: context.initiator,
+  operationAttribution: context.operationAttribution,
   windowId: context.windowId,
   requestId: context.requestId,
   tracer: context.tracer,
@@ -771,9 +781,16 @@ export class UndoRedoStackService {
                   yield* checkLease();
                   const inverse = mode === 'undo' ? entry.redoCommand : entry.undoCommand;
                   // create, duplicate and delete each record one view command per entry.
-                  progressState.refreshViewInverse = inverse.type === 'ApplyViewSnapshot'
-                    ? (next) => service.undoRedoStore.replaceReservedInverse(scope, reserved.token, index, next)
-                    : undefined;
+                  progressState.refreshViewInverse =
+                    inverse.type === 'ApplyViewSnapshot'
+                      ? (next) =>
+                          service.undoRedoStore.replaceReservedInverse(
+                            scope,
+                            reserved.token,
+                            index,
+                            next
+                          )
+                      : undefined;
                   const command = mode === 'undo' ? entry.undoCommand : entry.redoCommand;
                   const leafCount = command.type === 'Batch' ? command.payload.length : 1;
                   progressState.leafOffset = leafOffset;
@@ -1287,6 +1304,7 @@ export class UndoRedoStackService {
     return {
       actorId: context.actorId,
       initiator: context.initiator,
+      operationAttribution: context.operationAttribution,
       windowId: context.windowId,
       requestId: context.requestId,
       tracer: context.tracer,

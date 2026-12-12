@@ -30,6 +30,7 @@ import {
   type ICommandBus,
   type IUnitOfWork,
   type UpdateRecordsResult,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import createKnex from 'knex';
 import { sql } from 'kysely';
@@ -118,7 +119,10 @@ it.runIf(process.env.TEABLE_V2_RUN_PG_INTEGRATION === '1').each(['insert', 'upda
         },
       },
     });
-    const context = { actorId: ActorId.create('system')._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: ActorId.create('system')._unsafeUnwrap(),
+    };
     const bus = runtime.container.resolve<ICommandBus>(v2CoreTokens.commandBus);
     const outbox = runtime.container.resolve<IComputedUpdateOutbox>(
       v2RecordRepositoryPostgresTokens.computedUpdateOutbox
@@ -381,7 +385,10 @@ it
         },
       },
     });
-    const context = { actorId: ActorId.create('system')._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: ActorId.create('system')._unsafeUnwrap(),
+    };
     const bus = runtime.container.resolve<ICommandBus>(v2CoreTokens.commandBus);
     const outbox = runtime.container.resolve<IComputedUpdateOutbox>(
       v2RecordRepositoryPostgresTokens.computedUpdateOutbox
@@ -807,7 +814,10 @@ it.runIf(process.env.TEABLE_V2_RUN_PG_INTEGRATION === '1')(
         },
       },
     });
-    const context = { actorId: ActorId.create('system')._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: ActorId.create('system')._unsafeUnwrap(),
+    };
     const bus = runtime.container.resolve<ICommandBus>(v2CoreTokens.commandBus);
     const outbox = runtime.container.resolve<IComputedUpdateOutbox>(
       v2RecordRepositoryPostgresTokens.computedUpdateOutbox
@@ -1376,7 +1386,10 @@ it
         },
       },
     });
-    const context = { actorId: ActorId.create('system')._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: ActorId.create('system')._unsafeUnwrap(),
+    };
     const bus = runtime.container.resolve<ICommandBus>(v2CoreTokens.commandBus);
     const outbox = runtime.container.resolve<IComputedUpdateOutbox>(
       v2RecordRepositoryPostgresTokens.computedUpdateOutbox

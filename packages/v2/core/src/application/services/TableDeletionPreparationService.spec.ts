@@ -17,6 +17,7 @@ import { TableId } from '../../domain/table/TableId';
 import { TableName } from '../../domain/table/TableName';
 import type { TableSortKey } from '../../domain/table/TableSortKey';
 import type { IExecutionContext } from '../../ports/ExecutionContext';
+import { startOperationAttribution } from '../../ports/ExecutionContext';
 import type { IFindOptions } from '../../ports/RepositoryQuery';
 import type {
   ITableRepository,
@@ -27,7 +28,10 @@ import type {
 import { TableDeletionPreparationService } from './TableDeletionPreparationService';
 import type { TableDeletionSideEffectPreparation } from './TableDeletionSideEffectService';
 
-const context: IExecutionContext = { actorId: ActorId.create('system')._unsafeUnwrap() };
+const context: IExecutionContext = {
+  operationAttribution: startOperationAttribution(),
+  actorId: ActorId.create('system')._unsafeUnwrap(),
+};
 
 const createTable = () => {
   const builder = TableAggregate.builder()

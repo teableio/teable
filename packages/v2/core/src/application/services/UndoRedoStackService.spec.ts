@@ -21,6 +21,7 @@ import { RecordId } from '../../domain/table/records/RecordId';
 import { TableId } from '../../domain/table/TableId';
 import type { ICommandBus } from '../../ports/CommandBus';
 import type { IExecutionContext } from '../../ports/ExecutionContext';
+import { startOperationAttribution } from '../../ports/ExecutionContext';
 import { MemoryUndoRedoStore } from '../../ports/memory/MemoryUndoRedoStore';
 import type { ISpan, ITracer, SpanAttributes } from '../../ports/Tracer';
 import { TeableSpanAttributes } from '../../ports/Tracer';
@@ -148,6 +149,7 @@ class FakeTracer implements ITracer {
 }
 
 const buildContext = (): IExecutionContext => ({
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('actor')._unsafeUnwrap(),
   windowId: 'window-1',
   requestId: 'req-1',

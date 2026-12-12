@@ -4,6 +4,7 @@ import {
   type SchemaOperationRecord,
   type SchemaOperationSelector,
   type SchemaOperationStatus,
+  startOperationAttribution,
   v2CoreTokens,
 } from '@teable/v2-core';
 import { Effect, Layer } from 'effect';
@@ -31,7 +32,7 @@ const createContext = () => {
   if (actorIdResult.isErr()) {
     throw CliError.fromUnknown(actorIdResult.error);
   }
-  return { actorId: actorIdResult.value };
+  return { actorId: actorIdResult.value, operationAttribution: startOperationAttribution() };
 };
 
 const toIso = (value: Date | null | undefined): string | null =>

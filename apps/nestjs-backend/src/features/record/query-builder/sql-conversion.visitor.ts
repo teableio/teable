@@ -56,7 +56,8 @@ import type {
   IDatetimeFormatting,
   ITeableToDbFunctionConverter,
 } from '@teable/core';
-import type { RootContext, UnaryOpContext } from '@teable/formula';
+import { UnaryOpContext } from '@teable/formula';
+import type { RootContext } from '@teable/formula';
 import type { Knex } from 'knex';
 import { match } from 'ts-pattern';
 import type { IFieldSelectName } from './field-select.type';
@@ -89,11 +90,16 @@ const STRING_FUNCTIONS = new Set<FunctionName>([
   FunctionName.TextBefore,
   FunctionName.TextSplit,
   FunctionName.Replace,
+  FunctionName.RegExpReplace,
+  FunctionName.Rept,
   FunctionName.T,
+  FunctionName.EncodeUrlComponent,
   FunctionName.Blank,
+  FunctionName.DatetimeFormat,
   FunctionName.Datestr,
   FunctionName.Timestr,
   FunctionName.ArrayJoin,
+  FunctionName.RecordId,
 ]);
 
 const NUMBER_FUNCTIONS = new Set<FunctionName>([
@@ -106,6 +112,9 @@ const NUMBER_FUNCTIONS = new Set<FunctionName>([
   FunctionName.RoundDown,
   FunctionName.Ceiling,
   FunctionName.Floor,
+  FunctionName.Even,
+  FunctionName.Odd,
+  FunctionName.Int,
   FunctionName.Abs,
   FunctionName.Sqrt,
   FunctionName.Power,
@@ -116,9 +125,22 @@ const NUMBER_FUNCTIONS = new Set<FunctionName>([
   FunctionName.Find,
   FunctionName.Search,
   FunctionName.Len,
+  FunctionName.Year,
+  FunctionName.Month,
+  FunctionName.WeekNum,
+  FunctionName.Weekday,
+  FunctionName.Day,
+  FunctionName.Hour,
+  FunctionName.Minute,
+  FunctionName.Second,
+  FunctionName.FromNow,
+  FunctionName.ToNow,
+  FunctionName.DatetimeDiff,
+  FunctionName.WorkdayDiff,
   FunctionName.Count,
   FunctionName.CountA,
   FunctionName.CountAll,
+  FunctionName.AutoNumber,
 ]);
 
 const BOOLEAN_FUNCTIONS = new Set<FunctionName>([
@@ -495,8 +517,8 @@ abstract class BaseSqlConversionVisitor<
           .with(FunctionName.Round, () => this.formulaQuery.round(params[0], params[1]))
           .with(FunctionName.RoundUp, () => this.formulaQuery.roundUp(params[0], params[1]))
           .with(FunctionName.RoundDown, () => this.formulaQuery.roundDown(params[0], params[1]))
-          .with(FunctionName.Ceiling, () => this.formulaQuery.ceiling(params[0]))
-          .with(FunctionName.Floor, () => this.formulaQuery.floor(params[0]))
+          .with(FunctionName.Ceiling, () => this.formulaQuery.ceiling(params[0], params[1]))
+          .with(FunctionName.Floor, () => this.formulaQuery.floor(params[0], params[1]))
           .with(FunctionName.Even, () => this.formulaQuery.even(params[0]))
           .with(FunctionName.Odd, () => this.formulaQuery.odd(params[0]))
           .with(FunctionName.Int, () => this.formulaQuery.int(params[0]))
@@ -582,8 +604,12 @@ abstract class BaseSqlConversionVisitor<
           .with(FunctionName.Day, () => this.formulaQuery.day(params[0]))
           .with(FunctionName.FromNow, () => this.formulaQuery.fromNow(params[0], params[1]))
           .with(FunctionName.Hour, () => this.formulaQuery.hour(params[0]))
-          .with(FunctionName.IsAfter, () => this.formulaQuery.isAfter(params[0], params[1]))
-          .with(FunctionName.IsBefore, () => this.formulaQuery.isBefore(params[0], params[1]))
+          .with(FunctionName.IsAfter, () =>
+            this.formulaQuery.isAfter(params[0], params[1], params[2])
+          )
+          .with(FunctionName.IsBefore, () =>
+            this.formulaQuery.isBefore(params[0], params[1], params[2])
+          )
           .with(FunctionName.IsSame, () =>
             this.formulaQuery.isSame(params[0], params[1], params[2])
           )
@@ -776,7 +802,9 @@ abstract class BaseSqlConversionVisitor<
           // Array Functions
           .with(FunctionName.Count, () => this.formulaQuery.count(params))
           .with(FunctionName.CountA, () => this.formulaQuery.countA(params))
-          .with(FunctionName.CountAll, () => this.formulaQuery.countAll(params[0]))
+          .with(FunctionName.CountAll, () =>
+            this.formulaQuery.countAll(params[0], ...params.slice(1))
+          )
           .with(FunctionName.ArrayJoin, () => this.formulaQuery.arrayJoin(params[0], params[1]))
           .with(FunctionName.ArrayUnique, () => this.formulaQuery.arrayUnique(params))
           .with(FunctionName.ArrayFlatten, () => this.formulaQuery.arrayFlatten(params))
@@ -1044,11 +1072,11 @@ abstract class BaseSqlConversionVisitor<
         );
       case FunctionName.Floor:
         return this.buildPgNumericScalarAggregator(params[0], (scalar) =>
-          this.formulaQuery.floor(scalar)
+          this.formulaQuery.floor(scalar, params[1])
         );
       case FunctionName.Ceiling:
         return this.buildPgNumericScalarAggregator(params[0], (scalar) =>
-          this.formulaQuery.ceiling(scalar)
+          this.formulaQuery.ceiling(scalar, params[1])
         );
       case FunctionName.Int:
         return this.buildPgNumericScalarAggregator(params[0], (scalar) =>
@@ -1658,6 +1686,11 @@ abstract class BaseSqlConversionVisitor<
     // Handle binary operations
     if (ctx instanceof BinaryOpContext) {
       return this.inferBinaryOperationType(ctx);
+    }
+
+    // Unary minus coerces its operand to a scalar number, including nullable fields.
+    if (ctx instanceof UnaryOpContext) {
+      return 'number';
     }
 
     // Handle parentheses - infer from inner expression

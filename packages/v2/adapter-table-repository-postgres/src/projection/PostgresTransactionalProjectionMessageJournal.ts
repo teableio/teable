@@ -77,6 +77,17 @@ export class PostgresTransactionalProjectionMessageJournal implements ITransacti
       if (message.mode === 'shadow') {
         continue;
       }
+      // Every write context carries the operation its entry point started; a message without
+      // one would be rejected by every durable consumer, so the write fails here instead.
+      const operationId = message.context.operationAttribution?.operationId;
+      if (!operationId) {
+        return err(
+          domainError.invariant({
+            code: 'projection_message.attribution_missing',
+            message: `Projection message ${message.messageName} has no operation attribution`,
+          })
+        );
+      }
       const scope = message.route.transactionScope;
       const transaction = getPostgresTransaction<V1TeableDatabase>(context, scope);
       if (!transaction) {
@@ -90,10 +101,7 @@ export class PostgresTransactionalProjectionMessageJournal implements ITransacti
       const attribution = {
         version: 1,
         eventId: message.eventId,
-        operationId:
-          message.context.operationAttribution?.operationId ??
-          message.route.operationId ??
-          message.batchId,
+        operationId,
         occurredAt: message.occurredAt.toISOString(),
         context: message.context,
       };

@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/naming-convention */
 /* eslint-disable sonarjs/no-duplicate-string */
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { promises as dns } from 'node:dns';
 import { isIP } from 'node:net';
 import { Inject, Injectable, Optional } from '@nestjs/common';
@@ -85,6 +85,7 @@ const DATA_PLANE_TABLES = [
 // Each additive migration group is checked independently as all-or-none: a partially
 // applied group is still incompatible and must be repaired before adoption.
 const ADDITIVE_DATA_PLANE_TABLE_GROUPS = [
+  ['record_trash_member'],
   ['computed_reliability_issue', 'computed_reliability_scope'],
   ['base_vcs_head', 'base_vcs_change', 'base_vcs_commit'],
   ['base_vcs_object', 'base_vcs_checkpoint'],
@@ -476,6 +477,26 @@ export class DataDbPreflightService {
         classification: 'non-empty-unknown',
         internalSchema,
       });
+    } finally {
+      await client.destroy().catch(() => undefined);
+    }
+  }
+
+  async findMissingBaseSchema(url: string, baseIds: string[]): Promise<string | undefined> {
+    if (!baseIds.length) return undefined;
+    const { pinnedHost, error } = await this.resolveConnectionTarget(url);
+    if (error) throw new Error(error.message);
+    const client = this.clientFactory(url, pinnedHost);
+    try {
+      const rows = normalizeRawRows(
+        await client.raw<{ id: string }>(
+          `SELECT id FROM unnest(?::text[]) AS expected(id)
+           WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = expected.id)
+           LIMIT 1`,
+          [baseIds]
+        )
+      );
+      return rows[0]?.id;
     } finally {
       await client.destroy().catch(() => undefined);
     }
@@ -875,7 +896,7 @@ export class DataDbPreflightService {
       });
     }
 
-    const schemaName = `__teable_byodb_preflight_${Date.now()}`;
+    const schemaName = `__teable_byodb_preflight_${randomUUID()}`;
     try {
       await client.raw(`CREATE SCHEMA "${schemaName}"`);
       capabilities.createSchema = true;
@@ -920,7 +941,9 @@ export class DataDbPreflightService {
             }
       );
     } finally {
-      await client.raw(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`).catch(() => undefined);
+      if (capabilities.createSchema) {
+        await client.raw(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`).catch(() => undefined);
+      }
     }
 
     try {

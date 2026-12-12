@@ -10,6 +10,7 @@ import {
   DeleteViewCommand,
   type DeleteViewResult,
   type ICommandBus,
+  startOperationAttribution,
   v2CoreTokens,
 } from '@teable/v2-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -341,7 +342,7 @@ describe('v2 http View read contracts (e2e)', () => {
     if (command.isErr()) return;
     const actorId = ActorId.create(TEST_USER.id)._unsafeUnwrap();
     const deleted = await commandBus.execute<DeleteViewCommand, DeleteViewResult>(
-      { actorId },
+      { operationAttribution: startOperationAttribution(), actorId },
       command.value
     );
     expect(deleted.isOk()).toBe(true);

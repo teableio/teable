@@ -206,10 +206,8 @@ export class V2PublicProcedureService {
     try {
       const pendingCreation = await this.collectPendingTableCreationState(path, input);
       const resourceId = await this.authorizeProcedure(path, policy, input, pendingCreation);
-      const invocation = await this.createInvocation(path, policy, input, resourceId);
-      if (pendingCreation) this.pendingTableCreations.set(invocation, pendingCreation);
       const hook = this.hook();
-      const execute = async () => {
+      const execute = async (invocation: IV2PublicProcedureInvocation) => {
         registerPublicPermissionPlugins(invocation.container, this.permissions, () => {
           const activeInvocation = this.scope.getStore();
           return {
@@ -245,11 +243,15 @@ export class V2PublicProcedureService {
         const output = await this.filterMemberMetadata(filtered);
         return { ...result, output: output as T };
       };
-      const run = async () =>
-        this.scope.run(invocation, () =>
-          hook?.around ? hook.around(invocation, execute) : execute()
+      // Created inside the procedure's audit operation, so the commands it runs carry it.
+      const run = async () => {
+        const invocation = await this.createInvocation(path, policy, input, resourceId);
+        if (pendingCreation) this.pendingTableCreations.set(invocation, pendingCreation);
+        return this.scope.run(invocation, () =>
+          hook?.around ? hook.around(invocation, () => execute(invocation)) : execute(invocation)
         );
-      return await this.runAudited(invocation, run);
+      };
+      return await this.runAudited({ path, policy, input, resourceId }, run);
     } catch (error) {
       this.rethrowPublicError(error);
     }
@@ -544,7 +546,7 @@ export class V2PublicProcedureService {
   }
 
   private async runAudited<T>(
-    invocation: IV2PublicProcedureInvocation,
+    invocation: Pick<IV2PublicProcedureInvocation, 'path' | 'policy' | 'input' | 'resourceId'>,
     run: () => Promise<T>
   ): Promise<T> {
     const { path, policy, input, resourceId } = invocation;

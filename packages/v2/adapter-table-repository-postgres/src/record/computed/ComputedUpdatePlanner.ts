@@ -167,6 +167,8 @@ export type ComputedDependencyEdge = {
   /** Complete source provenance for a deduplicated path. Missing on legacy
    * payloads: fromFieldId alone cannot prove which changes trigger the path. */
   propagationSourceFieldIds?: ReadonlyArray<FieldId>;
+  /** The planner saw a leaf same-table conditional lookup in the unsplit field graph. */
+  terminalSelfLookup?: true;
   /**
    * Target computed fields covered by this propagation edge. Planner-level deduplication
    * may collapse multiple target fields that share the same dirty-propagation path.
@@ -215,6 +217,8 @@ export type ComputedUpdatePlan = {
    * slices keep the original mutation, not every formula input.
    */
   changedFieldIds?: ReadonlyArray<FieldId>;
+  /** Original update inputs for a lock-miss replan, before expanding dependent fields. */
+  updateImpact?: UpdateImpactHint;
 
   cyclePolicy?: ComputedUpdateCyclePolicy;
   /**
@@ -960,6 +964,12 @@ export class ComputedUpdatePlanner {
               beforeImageRecords
             );
 
+            // Splitting can hide outgoing dependencies. Establish this property on the
+            // original graph only, after equivalent propagation edges have been merged.
+            if (context.changeType === 'update' && !cycleInfo) {
+              markTerminalSelfLookups(propagationEdges, graphEdges, fieldsById);
+            }
+
             const steps = yield* buildSteps(ordered, levels, fieldsById);
 
             // For delete operations, seed-table updates are usually unnecessary because
@@ -1024,6 +1034,14 @@ export class ComputedUpdatePlanner {
               cyclePolicy: context.cyclePolicy,
               sameTableBatches,
               cycleInfo,
+              ...(context.changeType === 'update'
+                ? {
+                    updateImpact: {
+                      valueFieldIds: impact.valueSeedFieldIds,
+                      linkFieldIds: impact.linkSeedFieldIds,
+                    },
+                  }
+                : {}),
               ...(context.changedFieldIds.length
                 ? { changedFieldIds: context.changedFieldIds }
                 : {}),
@@ -1117,6 +1135,45 @@ const tableHasComputedTargetFields = (table: Table): boolean =>
 
     return field.computed().toBoolean() && !systemComputedFieldTypes.has(fieldType);
   });
+
+const markTerminalSelfLookups = (
+  propagationEdges: ReadonlyArray<ComputedDependencyEdge>,
+  graphEdges: ReadonlyArray<FieldDependencyEdge>,
+  fieldsById: ReadonlyMap<string, FieldMeta>
+): void => {
+  let sources: Set<string> | undefined;
+  for (const edge of propagationEdges) {
+    if (
+      edge.propagationMode !== 'allTargetRecords' ||
+      !edge.fromTableId.equals(edge.toTableId) ||
+      edge.allTargetRecordsReasons?.length !== 1 ||
+      edge.allTargetRecordsReasons[0] !== 'conditional_filter_field_recomputed' ||
+      edge.propagationTargetFieldIds?.length !== 1
+    ) {
+      continue;
+    }
+
+    const target = edge.toFieldId.toString();
+    const field = fieldsById.get(target);
+    const options = field?.conditionalOptions;
+    if (
+      field?.type !== 'conditionalLookup' ||
+      options?.foreignTableId !== edge.toTableId.toString() ||
+      options.lookupFieldId === target ||
+      options.conditionFieldIds.includes(target)
+    ) {
+      continue;
+    }
+
+    if (!sources) {
+      sources = new Set<string>();
+      for (const dependency of graphEdges) sources.add(dependency.fromFieldId.toString());
+    }
+    if (!sources.has(target)) {
+      edge.terminalSelfLookup = true;
+    }
+  }
+};
 
 const collectImpactSeedFieldIds = (
   changedFieldIds: ReadonlyArray<FieldId>,

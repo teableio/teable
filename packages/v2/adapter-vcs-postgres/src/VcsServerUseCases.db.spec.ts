@@ -41,6 +41,7 @@ import {
   type IExecutionContext,
   type IQueryBus,
   type ITableRecordQueryRepository,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { container as rootContainer } from '@teable/v2-di';
 import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
@@ -91,6 +92,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { IBaseVcsDatabase } from './PostgresBaseVcsLogRepository';
 
 const createContext = (actor = 'usr_test_sync'): IExecutionContext => ({
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create(actor)._unsafeUnwrap(),
 });
 

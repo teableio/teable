@@ -15,6 +15,7 @@ import {
   Table,
   TableId,
   TableName,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import {
   ComputedUpdatePlanner,
@@ -37,7 +38,10 @@ const amountId = FieldId.create(`fld${'3'.repeat(16)}`)._unsafeUnwrap();
 const doubledId = FieldId.create(`fld${'4'.repeat(16)}`)._unsafeUnwrap();
 const tripledId = FieldId.create(`fld${'5'.repeat(16)}`)._unsafeUnwrap();
 const recordId = RecordId.create(`rec${'c'.repeat(16)}`)._unsafeUnwrap();
-const context = { actorId: ActorId.create('record-profile-test')._unsafeUnwrap() };
+const context = {
+  operationAttribution: startOperationAttribution(),
+  actorId: ActorId.create('record-profile-test')._unsafeUnwrap(),
+};
 
 const createTable = () => {
   const amount = NumberField.create({

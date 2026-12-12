@@ -10,6 +10,7 @@ import {
   Table,
   TableName,
   domainError,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { Pg16TypeValidationStrategy } from '@teable/v2-formula-sql-pg';
 import { err } from 'neverthrow';
@@ -87,6 +88,7 @@ describe('field backfill queue after a failed backfill', () => {
     try {
       const result = await service.backfillMany(
         {
+          operationAttribution: startOperationAttribution(),
           actorId: ActorId.create(`usr${'a'.repeat(16)}`)._unsafeUnwrap(),
           transaction: new PostgresUnitOfWorkTransaction(transaction, 'data'),
         },

@@ -34,6 +34,7 @@ import {
   TableId,
   v2CoreTokens,
   type ITableRepository,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { BufferedTableQueryObservationPublisher } from '@teable/v2-table-query-ops';
 import { sql, type Kysely } from 'kysely';
@@ -908,7 +909,10 @@ describe.skipIf(globalThis.testConfig.driver !== DriverClient.Pg)(
       const container = await app.get(V2ContainerService).getContainerForTable(table.id);
       metaDb = container.resolve<Kysely<UnknownPostgresDatabase>>(v2MetaDbTokens.db);
       const dataDb = container.resolve<Kysely<UnknownPostgresDatabase>>(v2DataDbTokens.db);
-      const context = { actorId: ActorId.create('system')._unsafeUnwrap() };
+      const context = {
+        operationAttribution: startOperationAttribution(),
+        actorId: ActorId.create('system')._unsafeUnwrap(),
+      };
       const domainTable = (
         await container
           .resolve<ITableRepository>(v2CoreTokens.tableRepository)
@@ -1094,7 +1098,10 @@ describe.skipIf(globalThis.testConfig.driver !== DriverClient.Pg)(
       const container = await app.get(V2ContainerService).getContainerForTable(tableId);
       const metaDb = container.resolve<Kysely<UnknownPostgresDatabase>>(v2MetaDbTokens.db);
       const dataDb = container.resolve<Kysely<UnknownPostgresDatabase>>(v2DataDbTokens.db);
-      const context = { actorId: ActorId.create('system')._unsafeUnwrap() };
+      const context = {
+        operationAttribution: startOperationAttribution(),
+        actorId: ActorId.create('system')._unsafeUnwrap(),
+      };
       const domainTable = (
         await container
           .resolve<ITableRepository>(v2CoreTokens.tableRepository)

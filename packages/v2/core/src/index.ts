@@ -138,6 +138,7 @@ export * from './application/projections/SameTxProjection';
 export * from './application/projections/DurableProjection';
 export * from './application/projections/recordProjectionCodecs';
 export * from './application/projections/viewDeletedProjectionCodec';
+export * from './application/projections/tableTrashedProjectionCodec';
 export * from './application/projections/tableImportCompletedCodec';
 export * from './application/projections/RealtimeProjection';
 export * from './application/projections/BatchRecordRefreshPolicy';

@@ -150,7 +150,7 @@ describe('ComputedTableRecordQueryBuilder with CreatedBy/LastModifiedBy fields',
     const qb = new ComputedTableRecordQueryBuilder(db, { typeValidationStrategy });
     const { sql, parameters } = compileQuery(db, qb.from(table));
 
-    expect(sql).not.toContain('public.users');
+    expect(sql).not.toContain('FROM users u');
     expect(sql).not.toContain('where u.id');
     expect(sql).toContain('to_jsonb("t"."col_created_by")');
     expect(sql).toContain('"t"."__created_by"');
@@ -165,7 +165,7 @@ describe('ComputedTableRecordQueryBuilder with CreatedBy/LastModifiedBy fields',
     const qb = new ComputedTableRecordQueryBuilder(db, { typeValidationStrategy });
     const { sql } = compileQuery(db, qb.from(table));
 
-    expect(sql).not.toContain('public.users');
+    expect(sql).not.toContain('FROM users u');
     expect(sql).toContain('to_jsonb("t"."col_last_modified_by")');
     expect(sql).toContain('"t"."__last_modified_by"');
   });
@@ -179,7 +179,7 @@ describe('ComputedTableRecordQueryBuilder with CreatedBy/LastModifiedBy fields',
 
     expect(sql).toContain('as "col_created_by"');
     expect(sql).toContain('as "col_last_modified_by"');
-    expect(sql).not.toContain('public.users');
+    expect(sql).not.toContain('FROM users u');
     expect(parameters).toEqual([]);
   });
 
@@ -197,7 +197,7 @@ describe('ComputedTableRecordQueryBuilder with CreatedBy/LastModifiedBy fields',
     });
     const { sql, parameters } = compileQuery(db, qb.from(table));
 
-    expect(sql).not.toContain('public.users');
+    expect(sql).not.toContain('FROM users u');
     expect(parameters).toContain('usrTestUserId');
     expect(parameters).toContain('test');
     expect(parameters).toContain('test@teable.ai');

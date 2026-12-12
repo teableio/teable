@@ -38,9 +38,12 @@ import type {
   ProjectionMessageJson,
 } from '@teable/v2-core';
 import {
+  startOperationAttribution,
   ActorId,
   getDurableProjectionRegistrations,
   ProjectionMessageCodecRegistry,
+  TableTrashed,
+  tableTrashedProjectionCodec,
   ViewDeleted,
   v2CoreTokens,
   viewDeletedProjectionCodec,
@@ -733,15 +736,18 @@ export class V2ContainerService implements OnApplicationBootstrap, OnModuleDestr
       }
       const metadataHandlers = new Map<string, IDurableProjectionHandler<ProjectionMessageJson>>();
       for (const registration of getDurableProjectionRegistrations()) {
-        if (registration.event !== ViewDeleted) continue;
-        metadataHandlers.set(
-          registration.id,
-          container.resolve(
-            registration.handler as InjectionToken<IDurableProjectionHandler<ProjectionMessageJson>>
-          )
-        );
+        if (registration.event !== ViewDeleted && registration.event !== TableTrashed) continue;
+        // A cold worker may load a decorator without installing the owning Nest module.
+        const token = registration.handler as InjectionToken<
+          IDurableProjectionHandler<ProjectionMessageJson>
+        >;
+        if (registration.event === TableTrashed && !container.isRegistered(token, true)) continue;
+        metadataHandlers.set(registration.id, container.resolve(token));
       }
-      const metadataCodecs = ProjectionMessageCodecRegistry.create([viewDeletedProjectionCodec]);
+      const metadataCodecs = ProjectionMessageCodecRegistry.create([
+        viewDeletedProjectionCodec,
+        tableTrashedProjectionCodec,
+      ]);
       if (metadataCodecs.isErr()) throw new Error(metadataCodecs.error.message);
       container.registerInstance(
         v2RecordRepositoryPostgresTokens.metadataDomainEventOutboxWorker,
@@ -1090,6 +1096,7 @@ export class V2ContainerService implements OnApplicationBootstrap, OnModuleDestr
 
     return {
       actorId: actorId.value,
+      operationAttribution: startOperationAttribution(),
       tracer: container.resolve(v2CoreTokens.tracer),
       requestId: 'v2-table-query-ops:nest',
       $t: (key) => key,

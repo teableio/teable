@@ -9,6 +9,7 @@ import {
   ActorId,
   type IExecutionContext,
   type ITableRepository,
+  startOperationAttribution,
   v2CoreTokens,
 } from '@teable/v2-core';
 import type {
@@ -49,7 +50,7 @@ export const createV2TableQueryOpsOrpcRouter = (
     (() => {
       const actorIdResult = ActorId.create('system');
       if (actorIdResult.isErr()) throw actorIdResult.error;
-      return { actorId: actorIdResult.value };
+      return { actorId: actorIdResult.value, operationAttribution: startOperationAttribution() };
     });
 
   const resolveContainer = async (): Promise<IHandlerResolver> => {

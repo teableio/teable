@@ -46,6 +46,8 @@ export type ComputedDependencyEdgeDto = {
   propagationTargetFieldIds?: string[];
   /** Absent in old tasks; never infer complete provenance from fromFieldId. */
   propagationSourceFieldIds?: string[];
+  /** Absent on older plans, which keep the conservative self-reference behavior. */
+  terminalSelfLookup?: true;
   fromTableId: string;
   toTableId: string;
   linkFieldId?: string;
@@ -585,6 +587,9 @@ export const deserializeComputedUpdatePlan = (
                     linkFieldId: undefined,
                     fromFieldId,
                     toFieldId,
+                    ...(edge.terminalSelfLookup === true
+                      ? { terminalSelfLookup: true as const }
+                      : {}),
                     propagationTargetFieldIds,
                     propagationSourceFieldIds,
                     fromTableId,
@@ -660,6 +665,7 @@ const serializeSameTableBatch = (batch: SameTableBatch): SameTableBatchDto => ({
 const serializeEdge = (edge: ComputedDependencyEdge): ComputedDependencyEdgeDto => ({
   fromFieldId: edge.fromFieldId.toString(),
   toFieldId: edge.toFieldId.toString(),
+  ...(edge.terminalSelfLookup ? { terminalSelfLookup: true } : {}),
   ...(edge.propagationSourceFieldIds?.length
     ? {
         propagationSourceFieldIds: [

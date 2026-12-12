@@ -160,6 +160,14 @@ export type ActorColumnsCompletionInput = {
   leaseFence: TableSchemaLeaseFence;
 };
 
+export type ActorColumnsEnqueueOptions = {
+  /**
+   * When true, keep existing `error` and `dead` operations untouched on conflict
+   * instead of resetting them to `pending`. Used by automatic background triggers.
+   */
+  readonly preserveFailed?: boolean;
+};
+
 export interface ISchemaOperationRepository {
   readonly workerLane?: string;
   /** Unsupported adapters must fail closed, not publish an unfenced capability. */
@@ -171,7 +179,8 @@ export interface ISchemaOperationRepository {
   ): Promise<Result<ActorColumnsTarget, DomainError>>;
   enqueueActorColumns?(
     context: IExecutionContext,
-    target: ActorColumnsTarget
+    target: ActorColumnsTarget,
+    options?: ActorColumnsEnqueueOptions
   ): Promise<Result<SchemaOperationRecord, DomainError>>;
   completeActorColumns?(
     context: IExecutionContext,

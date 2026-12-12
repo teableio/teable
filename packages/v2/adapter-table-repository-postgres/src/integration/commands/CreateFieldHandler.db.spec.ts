@@ -12,6 +12,7 @@ import {
   type ICommandBus,
   type ITableRepository,
   v2CoreTokens,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
 import { createAllFieldTypesFields } from '@teable/v2-table-templates';
@@ -66,7 +67,10 @@ describe('CreateFieldHandler (db)', () => {
     const actorIdResult = ActorId.create('system');
     actorIdResult._unsafeUnwrap();
 
-    const context = { actorId: actorIdResult._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: actorIdResult._unsafeUnwrap(),
+    };
 
     const createTableResult = CreateTableCommand.create({
       baseId: baseId.toString(),
@@ -505,7 +509,10 @@ describe('CreateFieldHandler (db)', () => {
 
     const actorIdResult = ActorId.create('system');
     actorIdResult._unsafeUnwrap();
-    const context = { actorId: actorIdResult._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: actorIdResult._unsafeUnwrap(),
+    };
 
     const titleFieldId = FieldId.mustGenerate().toString();
     const notesFieldId = FieldId.mustGenerate().toString();
@@ -619,7 +626,10 @@ describe('CreateFieldHandler (db)', () => {
 
     const actorIdResult = ActorId.create('system');
     actorIdResult._unsafeUnwrap();
-    const context = { actorId: actorIdResult._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: actorIdResult._unsafeUnwrap(),
+    };
 
     const createTableResult = CreateTableCommand.create({
       baseId: baseId.toString(),
@@ -696,7 +706,10 @@ describe('CreateFieldHandler (db)', () => {
     const actorIdResult = ActorId.create('system');
     actorIdResult._unsafeUnwrap();
 
-    const context = { actorId: actorIdResult._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: actorIdResult._unsafeUnwrap(),
+    };
 
     const createHostResult = CreateTableCommand.create({
       baseId: baseId.toString(),
@@ -1138,7 +1151,10 @@ describe('CreateFieldHandler (db)', () => {
 
     const actorIdResult = ActorId.create('system');
     actorIdResult._unsafeUnwrap();
-    const context = { actorId: actorIdResult._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: actorIdResult._unsafeUnwrap(),
+    };
 
     const createHostResult = CreateTableCommand.create({
       baseId: baseId.toString(),
@@ -1257,7 +1273,10 @@ describe('CreateFieldHandler (db)', () => {
 
     const actorIdResult = ActorId.create('system');
     actorIdResult._unsafeUnwrap();
-    const context = { actorId: actorIdResult._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: actorIdResult._unsafeUnwrap(),
+    };
 
     const foreignPrimaryFieldId = `fld${'u'.repeat(16)}`;
     const foreignStatusFieldId = `fld${'v'.repeat(16)}`;
@@ -1383,7 +1402,10 @@ describe('CreateFieldHandler (db)', () => {
 
     const actorIdResult = ActorId.create('system');
     actorIdResult._unsafeUnwrap();
-    const context = { actorId: actorIdResult._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: actorIdResult._unsafeUnwrap(),
+    };
 
     const createHostResult = CreateTableCommand.create({
       baseId: baseId.toString(),

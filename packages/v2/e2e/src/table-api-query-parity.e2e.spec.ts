@@ -13,6 +13,7 @@ import {
   type GetViewSelectionCopyResult,
   type IQueryBus,
   v2CoreTokens,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -174,7 +175,14 @@ describe('[C17] remaining table API queries (e2e, v1 integration parity)', () =>
       const result = await queryBus.execute<
         GetFieldFilterLinkRecordsQuery,
         GetViewFilterLinkRecordsResult
-      >({ actorId, windowId: 'field-filter-link-e2e' }, query);
+      >(
+        {
+          operationAttribution: startOperationAttribution(),
+          actorId,
+          windowId: 'field-filter-link-e2e',
+        },
+        query
+      );
 
       expect(result.isOk(), result.isErr() ? result.error.message : undefined).toBe(true);
       if (result.isErr()) return;
@@ -276,7 +284,14 @@ describe('[C17] remaining table API queries (e2e, v1 integration parity)', () =>
       const result = await queryBus.execute<
         GetRecordCollaboratorsQuery,
         GetRecordCollaboratorsResult
-      >({ actorId, windowId: 'record-collaborators-e2e' }, query);
+      >(
+        {
+          operationAttribution: startOperationAttribution(),
+          actorId,
+          windowId: 'record-collaborators-e2e',
+        },
+        query
+      );
       if (result.isErr()) throw new Error(result.error.message);
       return result.value;
     };
@@ -392,7 +407,14 @@ describe('[C17] remaining table API queries (e2e, v1 integration parity)', () =>
       const result = await queryBus.execute<
         GetCalendarDailyCollectionQuery,
         GetCalendarDailyCollectionResult
-      >({ actorId, windowId: 'calendar-daily-collection-e2e' }, query.value);
+      >(
+        {
+          operationAttribution: startOperationAttribution(),
+          actorId,
+          windowId: 'calendar-daily-collection-e2e',
+        },
+        query.value
+      );
 
       expect(result.isOk(), result.isErr() ? result.error.message : undefined).toBe(true);
       if (result.isErr()) return;
@@ -452,7 +474,11 @@ describe('[C17] remaining table API queries (e2e, v1 integration parity)', () =>
         maxCopyCells: 10,
       })._unsafeUnwrap();
       const result = await queryBus.execute<GetViewSelectionCopyQuery, GetViewSelectionCopyResult>(
-        { actorId, windowId: 'selection-copy-e2e' },
+        {
+          operationAttribution: startOperationAttribution(),
+          actorId,
+          windowId: 'selection-copy-e2e',
+        },
         query
       );
 
@@ -470,7 +496,14 @@ describe('[C17] remaining table API queries (e2e, v1 integration parity)', () =>
       const overLimit = await queryBus.execute<
         GetViewSelectionCopyQuery,
         GetViewSelectionCopyResult
-      >({ actorId, windowId: 'selection-copy-limit-e2e' }, overLimitQuery);
+      >(
+        {
+          operationAttribution: startOperationAttribution(),
+          actorId,
+          windowId: 'selection-copy-limit-e2e',
+        },
+        overLimitQuery
+      );
       expect(overLimit.isErr()).toBe(true);
       if (overLimit.isErr()) {
         expect(overLimit.error.code).toBe('view_selection_copy.exceed_max_copy_cells');
@@ -521,7 +554,11 @@ describe('[C17] remaining table API queries (e2e, v1 integration parity)', () =>
         filter: { fieldId: statusFieldId, operator: 'is', value: 'open' },
       })._unsafeUnwrap();
       const result = await queryBus.execute<GetRecordStatusQuery, GetRecordStatusResult>(
-        { actorId, windowId: 'record-status-e2e' },
+        {
+          operationAttribution: startOperationAttribution(),
+          actorId,
+          windowId: 'record-status-e2e',
+        },
         query
       );
       if (result.isErr()) throw new Error(result.error.message);

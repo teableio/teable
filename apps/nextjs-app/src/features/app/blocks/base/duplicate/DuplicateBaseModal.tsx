@@ -36,7 +36,6 @@ import {
 } from '@teable/ui-lib/shadcn';
 import { toast } from '@teable/ui-lib/shadcn/ui/sonner';
 import type { IOperationPreviewRequestDto } from '@teable/v2-contract-http/operationPreview';
-import { AppWindow } from 'lucide-react';
 import { useRouter } from 'next/router';
 import { useTranslation } from 'next-i18next';
 import { useEffect, useMemo, useState } from 'react';
@@ -68,7 +67,7 @@ const DuplicateBase = ({ base }: { base: IGetBaseVo }) => {
   const { t } = useTranslation(spaceConfig.i18nNamespaces);
   const isNextProject = base.runtime === BASE_RUNTIME_NEXT;
   const [baseName, setBaseName] = useState(
-    `${getBaseDisplayName(base.name, t, base.runtime)} (${t('space:baseModal.copy')})`
+    `${getBaseDisplayName(base.name, t)} (${t('space:baseModal.copy')})`
   );
   const [successDuplicate, setSuccessDuplicate] = useState(false);
   const [newBaseId, setNewBaseId] = useState<string>();
@@ -194,7 +193,7 @@ const DuplicateBase = ({ base }: { base: IGetBaseVo }) => {
       <DialogHeader>
         <DialogTitle>
           {t('space:baseModal.duplicate', {
-            baseName: getBaseDisplayName(base.name, t, base.runtime),
+            baseName: getBaseDisplayName(base.name, t),
           })}
         </DialogTitle>
       </DialogHeader>
@@ -203,8 +202,6 @@ const DuplicateBase = ({ base }: { base: IGetBaseVo }) => {
           <div className="size-14 min-w-14 text-[3.5rem] leading-none">
             <Emoji emoji={base.icon} size={56} />
           </div>
-        ) : isNextProject ? (
-          <AppWindow className="size-14 min-w-14" />
         ) : (
           <LayoutGrid className="size-14 min-w-14" />
         )}

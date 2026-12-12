@@ -21,6 +21,7 @@ import {
   TableDataSafetyLimitComposer,
   domainError,
   ok,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import type {
   IExecutionContext,
@@ -904,7 +905,10 @@ describe('ComputedFieldUpdater', () => {
         changeType: 'update',
         sameTableBatches: [],
       },
-      { actorId: ActorId.create(ACTOR_ID)._unsafeUnwrap() },
+      {
+        operationAttribution: startOperationAttribution(),
+        actorId: ActorId.create(ACTOR_ID)._unsafeUnwrap(),
+      },
       undefined,
       { ledgerScopeId: 'scope', valueFrontier: { tableIds: [] } }
     );
@@ -946,7 +950,11 @@ describe('ComputedFieldUpdater', () => {
       createTypeValidationStrategy()
     );
 
-    const result = await updater.acquireLocks(plan, { actorId }, { wait: false });
+    const result = await updater.acquireLocks(
+      plan,
+      { operationAttribution: startOperationAttribution(), actorId },
+      { wait: false }
+    );
 
     expect(result.isErr()).toBe(true);
     expect(result._unsafeUnwrapErr().code).toBe(COMPUTED_UPDATE_LOCK_UNAVAILABLE_CODE);
@@ -1072,7 +1080,10 @@ describe('ComputedFieldUpdater', () => {
       createTypeValidationStrategy()
     );
 
-    const result = await updater.prepareDirtyState(plan, { actorId });
+    const result = await updater.prepareDirtyState(plan, {
+      operationAttribution: startOperationAttribution(),
+      actorId,
+    });
 
     expect(result.isOk()).toBe(true);
     expect(
@@ -1128,7 +1139,10 @@ describe('ComputedFieldUpdater', () => {
       typeValidationStrategy
     );
 
-    const context: IExecutionContext = { actorId };
+    const context: IExecutionContext = {
+      operationAttribution: startOperationAttribution(),
+      actorId,
+    };
     const result = await updater.execute(plan, context);
     expect(result.isOk()).toBe(true);
 
@@ -1262,7 +1276,12 @@ describe('ComputedFieldUpdater', () => {
       ])
     );
 
-    const result = await updater.execute(plan, { actorId }, undefined, { collectChanges: true });
+    const result = await updater.execute(
+      plan,
+      { operationAttribution: startOperationAttribution(), actorId },
+      undefined,
+      { collectChanges: true }
+    );
 
     expect(result.isErr()).toBe(true);
     expect(result._unsafeUnwrapErr().code).toBe('validation.limit.computed_cell_value_max_bytes');
@@ -1313,10 +1332,15 @@ describe('ComputedFieldUpdater', () => {
       ])
     );
 
-    const result = await updater.execute(plan, { actorId }, undefined, {
-      collectChanges: true,
-      isolateOversizedComputedCells: true,
-    });
+    const result = await updater.execute(
+      plan,
+      { operationAttribution: startOperationAttribution(), actorId },
+      undefined,
+      {
+        collectChanges: true,
+        isolateOversizedComputedCells: true,
+      }
+    );
 
     expect(result.isOk()).toBe(true);
     const value = result._unsafeUnwrap();
@@ -1403,7 +1427,12 @@ describe('ComputedFieldUpdater', () => {
       ])
     );
 
-    const result = await updater.execute(plan, { actorId }, undefined, { collectChanges: true });
+    const result = await updater.execute(
+      plan,
+      { operationAttribution: startOperationAttribution(), actorId },
+      undefined,
+      { collectChanges: true }
+    );
 
     expect(result.isOk()).toBe(true);
     expect(result._unsafeUnwrap().changesByStep[0]?.recordChanges[0]?.changes).toEqual([
@@ -1476,7 +1505,10 @@ describe('ComputedFieldUpdater', () => {
       typeValidationStrategy
     );
 
-    const context: IExecutionContext = { actorId };
+    const context: IExecutionContext = {
+      operationAttribution: startOperationAttribution(),
+      actorId,
+    };
     const result = await updater.execute(plan, context);
     expect(result.isOk()).toBe(true);
 
@@ -1531,7 +1563,10 @@ describe('ComputedFieldUpdater', () => {
       createTypeValidationStrategy()
     );
 
-    const result = await updater.execute(plan, { actorId });
+    const result = await updater.execute(plan, {
+      operationAttribution: startOperationAttribution(),
+      actorId,
+    });
 
     expect(result.isOk()).toBe(true);
     const failure = result.isErr() ? result.error.message : '';
@@ -1588,7 +1623,10 @@ describe('ComputedFieldUpdater', () => {
       createTypeValidationStrategy()
     );
 
-    const result = await updater.execute(plan, { actorId });
+    const result = await updater.execute(plan, {
+      operationAttribution: startOperationAttribution(),
+      actorId,
+    });
 
     expect(result.isOk()).toBe(true);
     const failure = result.isErr() ? result.error.message : '';
@@ -1671,7 +1709,11 @@ describe('ComputedFieldUpdater', () => {
     );
     const { tracer, spans } = createTracerRecorder();
 
-    const context: IExecutionContext = { actorId, tracer: tracer as never };
+    const context: IExecutionContext = {
+      operationAttribution: startOperationAttribution(),
+      actorId,
+      tracer: tracer as never,
+    };
     const result = await updater.execute(plan, context);
     expect(result.isOk()).toBe(true);
 
@@ -1742,7 +1784,10 @@ describe('ComputedFieldUpdater', () => {
       createTypeValidationStrategy()
     );
 
-    const result = await updater.execute(plan, { actorId });
+    const result = await updater.execute(plan, {
+      operationAttribution: startOperationAttribution(),
+      actorId,
+    });
     expect(result.isOk()).toBe(true);
 
     const propagationQueries = driver.queries.filter(
@@ -1831,7 +1876,10 @@ describe('ComputedFieldUpdater', () => {
       typeValidationStrategy
     );
 
-    const context: IExecutionContext = { actorId };
+    const context: IExecutionContext = {
+      operationAttribution: startOperationAttribution(),
+      actorId,
+    };
     const prepared = await updater.prepareDirtyState(plan, context);
     expect(prepared.isOk()).toBe(true);
 
@@ -1972,7 +2020,10 @@ describe('ComputedFieldUpdater', () => {
           undefined,
           createTypeValidationStrategy()
         );
-        const result = await updater.prepareDirtyState(plan, { actorId });
+        const result = await updater.prepareDirtyState(plan, {
+          operationAttribution: startOperationAttribution(),
+          actorId,
+        });
         expect(result.isOk()).toBe(true);
 
         const dirtyTargets = await trx
@@ -2068,7 +2119,10 @@ describe('ComputedFieldUpdater', () => {
           undefined,
           createTypeValidationStrategy()
         );
-        const result = await updater.prepareDirtyState(plan, { actorId });
+        const result = await updater.prepareDirtyState(plan, {
+          operationAttribution: startOperationAttribution(),
+          actorId,
+        });
         expect(result.isOk()).toBe(true);
 
         const dirtyRecords = await trx
@@ -2159,7 +2213,10 @@ describe('ComputedFieldUpdater', () => {
       createTypeValidationStrategy()
     );
 
-    const result = await updater.execute(plan, { actorId });
+    const result = await updater.execute(plan, {
+      operationAttribution: startOperationAttribution(),
+      actorId,
+    });
     expect(result.isOk()).toBe(true);
 
     const propagationQueries = driver.queries.filter(
@@ -2270,7 +2327,10 @@ describe('ComputedFieldUpdater', () => {
           undefined,
           createTypeValidationStrategy()
         );
-        const result = await updater.prepareDirtyState(plan, { actorId });
+        const result = await updater.prepareDirtyState(plan, {
+          operationAttribution: startOperationAttribution(),
+          actorId,
+        });
         expect(result.isOk()).toBe(true);
 
         const dirtyRecords = await trx
@@ -2375,7 +2435,10 @@ describe('ComputedFieldUpdater', () => {
           undefined,
           createTypeValidationStrategy()
         );
-        const result = await updater.prepareDirtyState(plan, { actorId });
+        const result = await updater.prepareDirtyState(plan, {
+          operationAttribution: startOperationAttribution(),
+          actorId,
+        });
         expect(result.isOk()).toBe(true);
         expect(result._unsafeUnwrap().totalDirtyRecords).toBe(1);
 
@@ -2473,7 +2536,10 @@ describe('ComputedFieldUpdater', () => {
       typeValidationStrategy
     );
 
-    const context: IExecutionContext = { actorId };
+    const context: IExecutionContext = {
+      operationAttribution: startOperationAttribution(),
+      actorId,
+    };
     const result = await updater.execute(plan, context);
     expect(result.isOk()).toBe(true);
 
@@ -2606,7 +2672,12 @@ describe('ComputedFieldUpdater', () => {
             undefined,
             createTypeValidationStrategy()
           );
-          (await updater.execute(plan, { actorId }))._unsafeUnwrap();
+          (
+            await updater.execute(plan, {
+              operationAttribution: startOperationAttribution(),
+              actorId,
+            })
+          )._unsafeUnwrap();
         });
 
       await recomputeInNewTransaction();
@@ -2663,7 +2734,10 @@ describe('ComputedFieldUpdater', () => {
       // Simulate a lost temporary dirty table. A failed COUNT is not evidence of zero rows.
       const result = await updater.executePreparedSteps(
         plan,
-        { actorId: ActorId.create(ACTOR_ID)._unsafeUnwrap() },
+        {
+          operationAttribution: startOperationAttribution(),
+          actorId: ActorId.create(ACTOR_ID)._unsafeUnwrap(),
+        },
         {
           db: data.db as unknown as Kysely<DynamicDB>,
           tableById: new Map([[table.id().toString(), table]]),
@@ -2745,7 +2819,11 @@ describe('ComputedFieldUpdater', () => {
         },
       };
       const { tracer, spans } = createTracerRecorder();
-      const context = { actorId: ActorId.create(ACTOR_ID)._unsafeUnwrap(), tracer };
+      const context = {
+        operationAttribution: startOperationAttribution(),
+        actorId: ActorId.create(ACTOR_ID)._unsafeUnwrap(),
+        tracer,
+      };
       const empty = (
         await updater.executePreparedSteps(
           plan,
@@ -2840,7 +2918,11 @@ describe('ComputedFieldUpdater', () => {
     );
     driver.dirtyCounts.push(42, 17, 43, 18);
     const { tracer, spans } = createTracerRecorder();
-    const context = { actorId: ActorId.create(ACTOR_ID)._unsafeUnwrap(), tracer };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: ActorId.create(ACTOR_ID)._unsafeUnwrap(),
+      tracer,
+    };
     const counts = () =>
       driver.queries.filter((query) =>
         query.sql.startsWith('select count(*) as "count" from "pg_temp"."tmp_computed_dirty"')
@@ -2890,7 +2972,11 @@ describe('ComputedFieldUpdater', () => {
     const { tracer, spans } = createTracerRecorder();
     const result = await updater.execute(
       plan,
-      { actorId: ActorId.create(ACTOR_ID)._unsafeUnwrap(), tracer },
+      {
+        operationAttribution: startOperationAttribution(),
+        actorId: ActorId.create(ACTOR_ID)._unsafeUnwrap(),
+        tracer,
+      },
       undefined,
       {
         collectChanges: true,
@@ -2978,7 +3064,10 @@ describe('ComputedFieldUpdater', () => {
       Array.from({ length: 1 }, (_, i) => `rec${(i + 1000).toString().padStart(16, '0')}`),
     ];
 
-    const context: IExecutionContext = { actorId };
+    const context: IExecutionContext = {
+      operationAttribution: startOperationAttribution(),
+      actorId,
+    };
     const result = await updater.execute(plan, context);
     expect(result.isOk()).toBe(true);
 
@@ -3064,6 +3153,7 @@ describe('ComputedFieldUpdater', () => {
     };
 
     const result = await updater.execute(plan, {
+      operationAttribution: startOperationAttribution(),
       actorId: ActorId.create(ACTOR_ID)._unsafeUnwrap(),
     });
     expect(result.isOk()).toBe(true);
@@ -3139,7 +3229,10 @@ describe('ComputedFieldUpdater', () => {
       Array.from({ length: 1 }, (_, i) => `rec${(i + 1000).toString().padStart(16, '0')}`),
     ];
 
-    const context: IExecutionContext = { actorId };
+    const context: IExecutionContext = {
+      operationAttribution: startOperationAttribution(),
+      actorId,
+    };
     const result = await updater.execute(plan, context);
     expect(result.isOk()).toBe(true);
 
@@ -3204,7 +3297,10 @@ describe('ComputedFieldUpdater', () => {
         changeType: 'update',
         sameTableBatches: [],
       },
-      { actorId: ActorId.create(ACTOR_ID)._unsafeUnwrap() },
+      {
+        operationAttribution: startOperationAttribution(),
+        actorId: ActorId.create(ACTOR_ID)._unsafeUnwrap(),
+      },
       undefined,
       { collectChanges: true }
     );
@@ -3249,6 +3345,7 @@ describe('ComputedFieldUpdater', () => {
             sameTableBatches: [],
           },
           {
+            operationAttribution: startOperationAttribution(),
             actorId: ActorId.create(ACTOR_ID)._unsafeUnwrap(),
             transaction: { kind: 'unitOfWorkTransaction', db: transaction },
           } as IExecutionContext,
@@ -3307,7 +3404,10 @@ describe('ComputedFieldUpdater', () => {
     driver.dirtyCounts.push(1001);
     updaterInternal.getDirtyRecordIdChunks = async () => recordIdChunks;
 
-    const result = await updater.execute(plan, { actorId });
+    const result = await updater.execute(plan, {
+      operationAttribution: startOperationAttribution(),
+      actorId,
+    });
     expect(result.isOk()).toBe(true);
 
     const conditionalUpdates = driver.queries.filter(
@@ -3337,7 +3437,10 @@ describe('ComputedFieldUpdater', () => {
     fallbackInternal.getDirtyRecordIdChunks = async () => recordIdChunks;
     fallbackInternal.hasBoundedDistinctHostKeys = async () => ok(false);
 
-    const fallbackResult = await fallbackUpdater.execute(plan, { actorId });
+    const fallbackResult = await fallbackUpdater.execute(plan, {
+      operationAttribution: startOperationAttribution(),
+      actorId,
+    });
     expect(fallbackResult.isOk()).toBe(true);
     const fallbackUpdates = fallbackDb.driver.queries.filter(
       (query) => query.sql.startsWith('update ') && query.sql.includes('"__host_key"')

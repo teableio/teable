@@ -9,6 +9,7 @@ import {
   type ITablePersistenceDTO,
   type RecordQueryPluginScope,
   type Table,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { DataQueryBinding, DataQueryDefinition, DataQueryService } from '@teable/v2-data-query';
 import { sql } from 'kysely';
@@ -56,7 +57,10 @@ describe('conditional user identity masks with actor fallback', () => {
   const createdById = `fld${'c'.repeat(16)}`;
   const lastModifiedById = `fld${'l'.repeat(16)}`;
   const physicalTable = 'Boundary "masks';
-  const context = { actorId: ActorId.create('mask-reader')._unsafeUnwrap() };
+  const context = {
+    operationAttribution: startOperationAttribution(),
+    actorId: ActorId.create('mask-reader')._unsafeUnwrap(),
+  };
   const tableDto = createTableDto(
     tableId,
     [
@@ -188,6 +192,7 @@ describe('formula source budget without a supplied binding', () => {
   /** Deep enough for the default 64-node source budget, shallow for this context. */
   const nestedSource = 'ABS(ABS(ABS(ABS(1))))';
   const strictContext: IExecutionContext = {
+    operationAttribution: startOperationAttribution(),
     actorId: ActorId.create('budget-reader')._unsafeUnwrap(),
     config: { formulaSourceBudget: { astDepth: 3, visitedNodes: 100, policyVersion: 1 } },
   };
@@ -264,7 +269,10 @@ describe('formula source budget without a supplied binding', () => {
       ],
     })._unsafeUnwrap();
     const result = await new PostgresDataQueryExecutor(database.db).execute(
-      { actorId: ActorId.create('formula-id-reader')._unsafeUnwrap() },
+      {
+        operationAttribution: startOperationAttribution(),
+        actorId: ActorId.create('formula-id-reader')._unsafeUnwrap(),
+      },
       table,
       definition.bind({})._unsafeUnwrap(),
       {}
@@ -292,7 +300,10 @@ describe('formula source budget without a supplied binding', () => {
       ],
     })._unsafeUnwrap();
     const result = await new PostgresDataQueryExecutor(database.db).execute(
-      { actorId: ActorId.create('formula-id-reader')._unsafeUnwrap() },
+      {
+        operationAttribution: startOperationAttribution(),
+        actorId: ActorId.create('formula-id-reader')._unsafeUnwrap(),
+      },
       table,
       definition.bind({})._unsafeUnwrap(),
       {}

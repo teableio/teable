@@ -8,6 +8,7 @@ import {
   type IExecutionContext,
   type ISchemaOperationRepository,
   type SchemaOperationRunnerService,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { sql } from 'kysely';
 import { beforeAll, describe, expect, it } from 'vitest';
@@ -307,6 +308,7 @@ describe('v2 createTable with a legacy foreign physical name (T8412)', () => {
         );
 
         const context: IExecutionContext = {
+          operationAttribution: startOperationAttribution(),
           actorId: ActorId.create('system')._unsafeUnwrap(),
           requestId: `e2e-legacy-host-${fixture.sourceId}`,
         };

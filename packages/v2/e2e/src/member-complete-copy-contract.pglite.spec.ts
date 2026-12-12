@@ -6,6 +6,7 @@ import {
   RecordsBatchCreated,
   RecordsBatchUpdated,
   RedoCommand,
+  startOperationAttribution,
   UndoCommand,
   v2CoreTokens,
 } from '@teable/v2-core';
@@ -711,6 +712,7 @@ describe('member complete-copy contract (PGlite)', () => {
     expect(JSON.stringify(memberChanges)).not.toContain('Forged history title');
 
     const context = {
+      operationAttribution: startOperationAttribution(),
       actorId: ActorId.create(ctx.testUser.id)._unsafeUnwrap(),
       windowId: 'e2e-window',
     };

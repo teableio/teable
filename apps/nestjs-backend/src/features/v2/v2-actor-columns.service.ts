@@ -1,6 +1,7 @@
 import {
   ConflictException,
   ForbiddenException,
+  HttpException,
   Injectable,
   Logger,
   NotFoundException,
@@ -14,6 +15,7 @@ import type { ITableActorColumnsVo } from '@teable/openapi';
 import { mapDomainErrorToHttpError, mapDomainErrorToHttpStatus } from '@teable/v2-contract-http';
 import {
   v2CoreTokens,
+  type ActorColumnsEnqueueOptions,
   type ActorColumnsTarget,
   type IExecutionContext,
   type ISchemaOperationRepository,
@@ -70,6 +72,10 @@ const safeFailureSummaries: ReadonlyMap<string, string> = new Map([
     'actor_columns.lease_lost',
     'The enable operation lost its schema lease. Retry to recheck the table.',
   ],
+  [
+    'schema_coordination.busy',
+    'The table is temporarily busy with concurrent writes. Enable will retry automatically.',
+  ],
 ]);
 
 const publicOperation = (
@@ -113,10 +119,15 @@ const actorColumnsStatus = (
     ...(operation ? { operation: publicOperation(operation) } : {}),
   };
 };
+const SYSTEM_ENQUEUE_COOLDOWN_MS = 60_000;
+const SYSTEM_ENQUEUE_COOLDOWN_MAX_ENTRIES = 10_000;
+const CONFIRMED_READY_MAX_ENTRIES = 10_000;
 
 @Injectable()
 export class V2ActorColumnsService {
   private readonly logger = new Logger(V2ActorColumnsService.name);
+  private readonly systemEnqueueCooldown = new Map<string, number>();
+  private readonly confirmedReadyTables = new Set<string>();
   constructor(
     private readonly prisma: PrismaService,
     private readonly containers: V2ContainerService,
@@ -207,9 +218,113 @@ export class V2ActorColumnsService {
     return this.enqueueCurrentTarget(baseId, tableId);
   }
 
+  /**
+   * Internal non-throwing auto-enablement seam for legacy tables.
+   * Caches confirmed version-1 tables in a bounded LRU set, coalesces version-0
+   * bursts in-process, runs in a clean system CLS scope (no @Audit), and
+   * atomically preserves existing error/dead operations.
+   */
+  async enqueueForSystem(baseId: string, tableId: string): Promise<void> {
+    const key = `${baseId}:${tableId}`;
+    if (this.isConfirmedReady(key)) {
+      return;
+    }
+    if (!this.claimSystemEnqueueCooldown(key)) {
+      return;
+    }
+    try {
+      await this.cls.runWith(
+        { user: { id: 'system', name: 'system', email: '' } } as IClsStore,
+        () => this.enqueueForSystemInCleanScope(baseId, tableId, key)
+      );
+    } catch (error) {
+      const reason = this.formatSystemEnqueueFailureReason(error);
+      this.logger.warn(`Auto-enqueue actor columns skipped for table ${tableId} (${reason})`);
+    }
+  }
+
+  private isConfirmedReady(key: string): boolean {
+    if (!this.confirmedReadyTables.has(key)) {
+      return false;
+    }
+    this.confirmedReadyTables.delete(key);
+    this.confirmedReadyTables.add(key);
+    return true;
+  }
+
+  private markConfirmedReady(key: string): void {
+    this.systemEnqueueCooldown.delete(key);
+    if (this.confirmedReadyTables.has(key)) {
+      this.confirmedReadyTables.delete(key);
+    } else if (this.confirmedReadyTables.size >= CONFIRMED_READY_MAX_ENTRIES) {
+      const oldestKey = this.confirmedReadyTables.values().next().value;
+      if (oldestKey !== undefined) {
+        this.confirmedReadyTables.delete(oldestKey);
+      }
+    }
+    this.confirmedReadyTables.add(key);
+  }
+
+  private claimSystemEnqueueCooldown(key: string): boolean {
+    const now = Date.now();
+    const expiresAt = this.systemEnqueueCooldown.get(key);
+    if (expiresAt !== undefined && expiresAt > now) {
+      return false;
+    }
+    if (expiresAt !== undefined) {
+      this.systemEnqueueCooldown.delete(key);
+    } else if (this.systemEnqueueCooldown.size >= SYSTEM_ENQUEUE_COOLDOWN_MAX_ENTRIES) {
+      const oldestKey = this.systemEnqueueCooldown.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.systemEnqueueCooldown.delete(oldestKey);
+      }
+    }
+    this.systemEnqueueCooldown.set(key, now + SYSTEM_ENQUEUE_COOLDOWN_MS);
+    return true;
+  }
+
+  private formatSystemEnqueueFailureReason(error: unknown): string {
+    if (error instanceof HttpException) {
+      return `http_${error.getStatus()}`;
+    }
+    if (error instanceof Error) {
+      return error.name;
+    }
+    return 'unknown_error';
+  }
+
+  private async enqueueForSystemInCleanScope(
+    baseId: string,
+    tableId: string,
+    key: string
+  ): Promise<void> {
+    const table = await this.prisma.tableMeta.findFirst({
+      where: {
+        id: tableId,
+        baseId,
+        deletedTime: null,
+        provisionState: 'ready',
+        base: { deletedTime: null },
+      },
+      select: { actorStorageVersion: true },
+    });
+    if (!table) {
+      return;
+    }
+    if (table.actorStorageVersion === 1) {
+      this.markConfirmedReady(key);
+      return;
+    }
+    const status = await this.enqueueCurrentTarget(baseId, tableId, { preserveFailed: true });
+    if (status.actorStorageVersion === 1) {
+      this.markConfirmedReady(key);
+    }
+  }
+
   private async enqueueCurrentTarget(
     baseId: string,
-    tableId: string
+    tableId: string,
+    options?: ActorColumnsEnqueueOptions
   ): Promise<ITableActorColumnsVo> {
     await this.migrationGuard.assertTableWritable(tableId);
     const database = await this.databases.getDataDatabaseForBase(baseId);
@@ -238,7 +353,7 @@ export class V2ActorColumnsService {
     ) {
       throw new ConflictException('Record attribution target database binding changed');
     }
-    return this.enqueueTarget(baseId, tableId, context, operations, target.value);
+    return this.enqueueTarget(baseId, tableId, context, operations, target.value, options);
   }
 
   private async enqueueTarget(
@@ -246,9 +361,10 @@ export class V2ActorColumnsService {
     tableId: string,
     context: IExecutionContext,
     operations: ISchemaOperationRepository,
-    target: ActorColumnsTarget
+    target: ActorColumnsTarget,
+    options?: ActorColumnsEnqueueOptions
   ): Promise<ITableActorColumnsVo> {
-    const enqueued = await operations.enqueueActorColumns!(context, target);
+    const enqueued = await operations.enqueueActorColumns!(context, target, options);
     if (enqueued.isOk()) return actorColumnsStatus(tableId, 0, enqueued.value);
     // A committed capability must never be rearmed from a stale API snapshot.
     if (enqueued.error.code === 'actor_columns.fence_lost') {

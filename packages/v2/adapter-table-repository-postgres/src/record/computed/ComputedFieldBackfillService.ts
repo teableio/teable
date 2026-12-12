@@ -1271,7 +1271,6 @@ export class ComputedFieldBackfillService implements IComputedFieldBackfillServi
       }
       const users = ids.length
         ? await resolvePostgresDbOrTx(this.metaDb, context, 'meta')
-            .withSchema('public')
             .selectFrom('users')
             .select(['id', 'name', 'email'])
             .where('id', 'in', ids)

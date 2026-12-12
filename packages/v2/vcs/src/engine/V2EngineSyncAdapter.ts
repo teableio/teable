@@ -1,4 +1,5 @@
 import {
+  startOperationAttribution,
   ActorId,
   ApplyRecordOrdersCommand,
   ApplyViewSnapshotCommand,
@@ -600,7 +601,7 @@ export class V2EngineSyncAdapter implements IVcsLocalEnginePort {
     if (actorRes.isErr()) {
       return err(actorRes.error);
     }
-    return ok({ actorId: actorRes.value });
+    return ok({ actorId: actorRes.value, operationAttribution: startOperationAttribution() });
   }
 
   private async runFlushComputed(): Promise<number> {

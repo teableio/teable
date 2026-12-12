@@ -15,6 +15,7 @@ import { Table } from '../domain/table/Table';
 import type { TableUpdateResult } from '../domain/table/TableMutator';
 import { TableName } from '../domain/table/TableName';
 import type { IExecutionContext } from '../ports/ExecutionContext';
+import { startOperationAttribution } from '../ports/ExecutionContext';
 import type { ITableRepository } from '../ports/TableRepository';
 import type { IViewOperationPlugin } from '../ports/ViewOperationPlugin';
 import { ViewOperationKind } from '../ports/ViewOperationPlugin';
@@ -23,6 +24,7 @@ import { DuplicateViewCommand } from './DuplicateViewCommand';
 import { DuplicateViewHandler } from './DuplicateViewHandler';
 
 const context: IExecutionContext = {
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('actor')._unsafeUnwrap(),
 };
 

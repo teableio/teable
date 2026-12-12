@@ -48,3 +48,12 @@ export const generateUuid = (): string => {
   const hex = hexId(32);
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
 };
+
+const uuidV7Pattern = /^([0-9a-f]{8})-([0-9a-f]{4})-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+/** The creation time embedded in a UUIDv7, or undefined for any other id format. */
+export const uuidV7Time = (id: string): Date | undefined => {
+  const match = uuidV7Pattern.exec(id);
+  if (!match) return undefined;
+  return new Date(Number.parseInt(`${match[1]}${match[2]}`, 16));
+};

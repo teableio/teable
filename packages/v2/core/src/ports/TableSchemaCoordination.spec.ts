@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { ActorId } from '../domain/shared/ActorId';
 import type { DomainError } from '../domain/shared/DomainError';
 import type { IExecutionContext } from './ExecutionContext';
+import { startOperationAttribution } from './ExecutionContext';
 import {
   createTableSchemaCoordinationLease,
   TableSchemaCoordination,
@@ -31,6 +32,7 @@ class FakeTableSchemaCoordination extends TableSchemaCoordination {
 }
 
 const createContext = (): IExecutionContext => ({
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('system')._unsafeUnwrap(),
 });
 

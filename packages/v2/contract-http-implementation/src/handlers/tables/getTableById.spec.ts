@@ -20,12 +20,16 @@ import {
   type IComputedActivityReader,
   type IQueryBus,
   type TableComputeActivitySnapshot,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { describe, expect, it, vi } from 'vitest';
 import { executeGetTableByIdEndpoint } from './getTableById';
 
 const setup = async (mode: 'all' | 'field' | 'rows' | 'denied' | 'unavailable' | 'throw') => {
-  const context = { actorId: ActorId.create('restricted-user')._unsafeUnwrap() };
+  const context = {
+    operationAttribution: startOperationAttribution(),
+    actorId: ActorId.create('restricted-user')._unsafeUnwrap(),
+  };
   const builder = Table.builder()
     .withBaseId(BaseId.create(`bse${'a'.repeat(16)}`)._unsafeUnwrap())
     .withId(TableId.create(`tbl${'a'.repeat(16)}`)._unsafeUnwrap())

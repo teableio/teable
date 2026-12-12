@@ -15,11 +15,13 @@ import { ViewName } from '../domain/table/views/ViewName';
 import { ViewQueryDefaults } from '../domain/table/views/ViewQueryDefaults';
 import { ViewVersion } from '../domain/table/views/ViewVersion';
 import type { IExecutionContext } from '../ports/ExecutionContext';
+import { startOperationAttribution } from '../ports/ExecutionContext';
 import { MemoryTableRepository } from '../ports/memory/MemoryTableRepository';
 import { GetViewSnapshotsHandler } from './GetViewSnapshotsHandler';
 import { GetViewSnapshotsQuery } from './GetViewSnapshotsQuery';
 
 const context: IExecutionContext = {
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('actor')._unsafeUnwrap(),
 };
 const fieldId = FieldId.create(`fld${'a'.repeat(16)}`)._unsafeUnwrap();

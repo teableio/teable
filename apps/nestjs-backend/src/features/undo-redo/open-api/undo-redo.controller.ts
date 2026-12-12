@@ -20,7 +20,6 @@ import {
   UndoRedoService,
   X_TEABLE_UNDO_REDO_ENGINE_HEADER,
   type IUndoRedoEngine,
-  type IUndoRedoReplaySelected,
 } from './undo-redo.service';
 
 const undoMode = 'undo';
@@ -73,8 +72,8 @@ export class UndoRedoController {
     @Param('tableId') tableId: string,
     @Res() response: Response
   ): Promise<void> {
-    await this.streamUndoRedoResponse(response, undoMode, (onReplaySelected) =>
-      this.undoRedoService.undoStream(tableId, windowId, onReplaySelected)
+    await this.streamUndoRedoResponse(response, undoMode, () =>
+      this.undoRedoService.undoStream(tableId, windowId)
     );
   }
 
@@ -86,14 +85,13 @@ export class UndoRedoController {
     @Param('tableId') tableId: string,
     @Res() response: Response
   ): Promise<void> {
-    await this.streamUndoRedoResponse(response, redoMode, (onReplaySelected) =>
-      this.undoRedoService.redoStream(tableId, windowId, onReplaySelected)
+    await this.streamUndoRedoResponse(response, redoMode, () =>
+      this.undoRedoService.redoStream(tableId, windowId)
     );
   }
 
-  // Stack preference, not the canary guard, selects the replay stack. This is
-  // not proof that every command used that table engine (legacy stacks can
-  // contain v2 commands). Empty results do not prove either stack replayed.
+  // Empty results do not execute either stack, so leave the request's canary
+  // attribution untouched unless an entry actually replayed.
   private applyUndoRedoEngineAttribution(engine: IUndoRedoEngine, status: IUndoVo['status']) {
     if (status === 'empty') {
       return;
@@ -105,9 +103,6 @@ export class UndoRedoController {
     trace.getActiveSpan()?.setAttributes(getV2AttributionSpanAttributes(attribution));
   }
 
-  // Report the replay stack without changing the routing flag while it runs.
-  // Legacy archive replay selects its engine from CLS, and forcing it to v1
-  // here would bypass the v2 row-scope admission that guarded the request.
   private getReplayAttribution(engine: IUndoRedoEngine) {
     return {
       ...getV2Attribution(this.cls),
@@ -148,18 +143,29 @@ export class UndoRedoController {
       (response as Response & { flush?: () => void }).flush?.();
     }, 15_000);
 
-    response.on('close', () => clearInterval(heartbeat));
-    return heartbeat;
+    const onClose = () => clearInterval(heartbeat);
+    response.on('close', onClose);
+    return () => {
+      clearInterval(heartbeat);
+      response.off?.('close', onClose);
+    };
+  }
+
+  private resolveStreamEngine(event: IUndoRedoStreamEvent): IUndoRedoEngine | undefined {
+    if (event.id === 'done' && event.status === 'empty') {
+      return undefined;
+    }
+    return event.engine === 'v2' ? 'v2' : undefined;
   }
 
   private async streamUndoRedoResponse(
     response: Response,
     mode: typeof undoMode | typeof redoMode,
-    createStream: (onReplaySelected: IUndoRedoReplaySelected) => AsyncIterable<IUndoRedoStreamEvent>
+    createStream: () => AsyncIterable<IUndoRedoStreamEvent>
   ) {
     let prepared = false;
     let selectedEngine: IUndoRedoEngine | undefined;
-    let heartbeat: NodeJS.Timeout | undefined;
+    let stopHeartbeat: (() => void) | undefined;
     const prepare = (engine?: IUndoRedoEngine) => {
       if (prepared || this.isUndoRedoStreamClosed(response)) {
         return;
@@ -173,16 +179,16 @@ export class UndoRedoController {
         setV2AttributionHeaders(response, attribution);
       }
       this.prepareUndoRedoStreamResponse(response);
-      heartbeat = this.startUndoRedoHeartbeat(response);
+      stopHeartbeat = this.startUndoRedoHeartbeat(response);
       prepared = true;
     };
 
     try {
-      for await (const event of createStream(prepare)) {
+      for await (const event of createStream()) {
         if (this.isUndoRedoStreamClosed(response)) {
           break;
         }
-        prepare(event.id === 'done' && event.status === 'empty' ? undefined : event.engine);
+        prepare(this.resolveStreamEngine(event));
         this.sendUndoRedoSseEvent(response, event);
       }
     } catch (error) {
@@ -192,18 +198,14 @@ export class UndoRedoController {
         id: 'error',
         mode,
         message: error instanceof Error ? error.message : 'Undo/redo stream failed',
-        // A refused v1 replay surfaces here (the stream already answered 200):
-        // keep the http error code so the client can tell a 403 from a failure.
         ...(error instanceof CustomHttpException ? { code: error.code } : {}),
         ...(localization ? { localization } : {}),
       });
     } finally {
-      // Routing is only corrected after replay, never while archive operations
-      // still read CLS to choose their permission-enforcing engine.
       if (selectedEngine) {
         this.applyUndoRedoEngineAttribution(selectedEngine, 'fulfilled');
       }
-      clearInterval(heartbeat);
+      stopHeartbeat?.();
       if (!this.isUndoRedoStreamClosed(response)) {
         response.end();
       }

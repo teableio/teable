@@ -11,7 +11,6 @@ import { RecordQueryBuilderModule } from './query-builder';
 import { RecordPermissionService } from './record-permission.service';
 import { RecordQueryService } from './record-query.service';
 import { RecordService } from './record.service';
-import { UserNameListener } from './user-name.listener.service';
 
 @Module({
   imports: [
@@ -24,13 +23,7 @@ import { UserNameListener } from './user-name.listener.service';
     RecordActorStorageModule,
     RecordMutationPolicyModule,
   ],
-  providers: [
-    UserNameListener,
-    RecordService,
-    RecordQueryService,
-    DbProvider,
-    RecordPermissionService,
-  ],
+  providers: [RecordService, RecordQueryService, DbProvider, RecordPermissionService],
   exports: [RecordService, RecordQueryService, RecordPermissionService],
   // Shared by the hosted raw/legacy writer entry points as well as RecordService.
 })

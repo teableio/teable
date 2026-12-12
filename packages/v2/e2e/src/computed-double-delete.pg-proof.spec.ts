@@ -349,7 +349,13 @@ it.skipIf(process.env.COMPUTED_DOUBLE_DELETE_PROOF !== '1')(
       })._unsafeUnwrap();
       const bus = h.testContainer.container.resolve<ICommandBus>(v2CoreTokens.commandBus);
       const result = await bus.execute<DeleteRecordsCommand, DeleteRecordsResult>(
-        { actorId: ActorId.create('system')._unsafeUnwrap() },
+        {
+          operationAttribution: {
+            operationId: '01a25d3f-ec00-7000-8000-000000000000',
+            occurredAt: '2026-12-10T00:00:00.000Z',
+          },
+          actorId: ActorId.create('system')._unsafeUnwrap(),
+        },
         command
       );
       result._unsafeUnwrap();

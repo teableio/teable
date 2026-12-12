@@ -1,6 +1,7 @@
 import { getPostgresTransaction } from '@teable/v2-adapter-db-postgres-shared';
 import type { PostgresSqlExecutionDiagnostics } from '@teable/v2-adapter-db-postgres-shared';
 import {
+  startOperationAttribution,
   ActorId,
   BaseId,
   domainError,
@@ -532,6 +533,32 @@ export const shouldWaitForSmallHostTask = (
   return false;
 };
 
+// A full scan of a leaf lookup cannot discover another generation through its
+// own output. The original source head still drives the scan until it finishes.
+const isTerminalSelfLookupStage = (plan: ComputedUpdatePlan): boolean => {
+  if (plan.changeType !== 'update' || plan.steps.length !== 1 || plan.edges.length !== 1) {
+    return false;
+  }
+  const [step] = plan.steps;
+  const [edge] = plan.edges;
+  return (
+    edge.terminalSelfLookup === true &&
+    edge.propagationMode === 'allTargetRecords' &&
+    edge.allTargetRecordsReasons?.length === 1 &&
+    edge.allTargetRecordsReasons[0] === 'conditional_filter_field_recomputed' &&
+    !edge.linkFieldId &&
+    edge.restrictDirtySourceRecordIds === undefined &&
+    edge.fromTableId.equals(step.tableId) &&
+    edge.toTableId.equals(step.tableId) &&
+    step.fieldIds.length === 1 &&
+    step.fieldIds[0].equals(edge.toFieldId) &&
+    edge.propagationTargetFieldIds?.length === 1 &&
+    edge.propagationTargetFieldIds[0].equals(edge.toFieldId) &&
+    !!edge.propagationSourceFieldIds?.length &&
+    !edge.propagationSourceFieldIds.some((id) => id.equals(edge.toFieldId))
+  );
+};
+
 const isTableSelfReachable = (
   targetTableKey: string | undefined,
   edges: ReadonlyArray<{ fromTableId: { toString(): string }; toTableId: { toString(): string } }>
@@ -980,6 +1007,7 @@ export class ComputedUpdateWorker {
 
           const baseContext: IExecutionContext = {
             actorId: actorIdResult.value,
+            operationAttribution: startOperationAttribution(),
             tracer: params.tracer,
             requestId: params.requestId,
           };
@@ -1054,6 +1082,7 @@ export class ComputedUpdateWorker {
 
           const context: IExecutionContext = {
             actorId: actorIdResult.value,
+            operationAttribution: startOperationAttribution(),
             tracer: params.tracer,
             requestId: params.requestId,
           };
@@ -1671,7 +1700,12 @@ export class ComputedUpdateWorker {
     relayWorkerId?: string,
     cancellation?: ComputedTaskExecutionCancellation
   ): Promise<Result<boolean, DomainError>> {
-    const context: IExecutionContext = { actorId, tracer, requestId };
+    const context: IExecutionContext = {
+      actorId,
+      operationAttribution: startOperationAttribution(),
+      tracer,
+      requestId,
+    };
     const runLogContext = {
       computedRunId: computedTask.runId,
       computedOriginRunIds: computedTask.originRunIds,
@@ -2680,7 +2714,12 @@ export class ComputedUpdateWorker {
     relayWorkerId?: string,
     cancellation?: ComputedTaskExecutionCancellation
   ): Promise<Result<boolean, DomainError>> {
-    const context: IExecutionContext = { actorId, tracer, requestId };
+    const context: IExecutionContext = {
+      actorId,
+      operationAttribution: startOperationAttribution(),
+      tracer,
+      requestId,
+    };
     const runLogContext = {
       computedRunId: task.runId,
       computedTaskId: task.id,
@@ -3026,7 +3065,12 @@ export class ComputedUpdateWorker {
     relayWorkerId?: string,
     cancellation?: ComputedTaskExecutionCancellation
   ): Promise<Result<boolean, DomainError>> {
-    const context: IExecutionContext = { actorId, tracer, requestId };
+    const context: IExecutionContext = {
+      actorId,
+      operationAttribution: startOperationAttribution(),
+      tracer,
+      requestId,
+    };
     const runLogContext = {
       computedRunId: task.runId,
       computedTaskId: task.id,
@@ -3606,14 +3650,15 @@ export class ComputedUpdateWorker {
       if (stepCount <= 1) {
         // Floor: batch the single step by target records — a record's computed value
         // depends only on its own sources, so executing a partial dirty set is safe.
-        // Self-referential plans (the floor table feeds itself) additionally carry
+        // Potentially recursive plans (the floor table feeds itself) additionally carry
         // this batch's processed rows as next-batch seeds (the frontier), so later
         // generations stay reachable while the exclusion set keeps every batch's
         // budget slots reserved for genuinely-new rows.
         const frontierSourceTableIds = [
           ...new Set(split.stagePlan.steps.map((step) => step.tableId.toString())),
         ].filter((tableKey) => isTableSelfReachable(tableKey, split.stagePlan.edges));
-        const selfReferential = frontierSourceTableIds.length > 0;
+        const selfReferential =
+          frontierSourceTableIds.length > 0 && !isTerminalSelfLookupStage(split.stagePlan);
         if (selfReferential) {
           this.logger.info('computed:worker:stage_dirty_budget_floor_self_referential', {
             maxDirtyRecords,

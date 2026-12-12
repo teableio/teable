@@ -114,6 +114,10 @@ describe('SpaceDataDbMigrationService', () => {
   };
   const prismaService = {
     $tx: vi.fn(async (fn: (client: typeof txClient) => Promise<unknown>) => fn(txClient)),
+    dataDbConnection: {
+      findFirst: vi.fn().mockResolvedValue(null),
+      updateMany: vi.fn(),
+    },
     spaceDataDbBinding: {
       findUnique: vi.fn(),
       findMany: vi.fn(),
@@ -152,6 +156,7 @@ describe('SpaceDataDbMigrationService', () => {
     preflight: vi.fn(),
   };
   const baselineService = {
+    withTargetLock: <T>(_url: string, _schema: string, work: () => Promise<T>) => work(),
     initialize: vi.fn(),
     validateSchemaVersion: vi.fn(),
   };
@@ -201,6 +206,7 @@ describe('SpaceDataDbMigrationService', () => {
     txClient.spaceDataDbMigrationJob.create.mockReset().mockResolvedValue({ id: 'sdmjxxx' });
     txClient.spaceDataDbMigrationJob.update.mockReset().mockResolvedValue(undefined);
     prismaService.$tx.mockClear();
+    prismaService.dataDbConnection.updateMany.mockReset().mockResolvedValue({ count: 1 });
     prismaService.spaceDataDbBinding.findUnique.mockReset().mockResolvedValue(null);
     prismaService.spaceDataDbMigrationJob.findFirst.mockReset().mockResolvedValue(null);
     prismaService.spaceDataDbMigrationJob.findMany.mockReset().mockResolvedValue([]);
@@ -713,6 +719,34 @@ describe('SpaceDataDbMigrationService', () => {
     expect(targetClient.raw).not.toHaveBeenCalled();
     expect(baselineService.initialize).not.toHaveBeenCalled();
     expect(prismaService.$tx).not.toHaveBeenCalled();
+  });
+
+  it('rejects a retry when another worker registered a job before the target lock was acquired', async () => {
+    const service = createService();
+    const lock = vi
+      .spyOn(baselineService, 'withTargetLock')
+      .mockImplementationOnce(async (_url, _schema, work) => {
+        prismaService.spaceDataDbMigrationJob.findFirst.mockResolvedValueOnce({
+          id: 'sdmjother',
+          state: 'waiting_worker',
+        });
+        return work();
+      });
+    try {
+      await expect(
+        service.startMigrationForSpace('spcxxx', 'usrxxx', {
+          url: dataUrl,
+          targetMode: 'migrate-space',
+          internalSchema,
+        })
+      ).rejects.toMatchObject({
+        code: HttpErrorCode.CONFLICT,
+        data: expect.objectContaining({ migrationJobId: 'sdmjother' }),
+      });
+      expect(txClient.spaceDataDbMigrationJob.create).not.toHaveBeenCalled();
+    } finally {
+      lock.mockRestore();
+    }
   });
 
   it('starts a large estimated migration when operator confirmation is present', async () => {
@@ -3697,15 +3731,31 @@ describe('SpaceDataDbMigrationService', () => {
     const service = createService();
 
     await expect(
-      service.cleanupTargetArtifactsForJob('sdmjxxx', 'copy_failed')
+      service.cleanupTargetArtifactsForJob('sdmjxxx', 'pre_switch_failure')
     ).resolves.toMatchObject({
-      reason: 'copy_failed',
+      reason: 'pre_switch_failure',
       baseSchemas: [{ schemaName: 'bsexxx', dropped: true }],
       sharedTables: expect.arrayContaining([
         expect.objectContaining({ table: 'record_history', deletedRows: 3 }),
       ]),
     });
 
+    expect(prismaService.dataDbConnection.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: 'dcnxxx',
+        internalSchema,
+        spaceBindings: { none: {} },
+        targetMigrationJobs: {
+          none: {
+            id: { not: 'sdmjxxx' },
+            OR: expect.arrayContaining([
+              expect.objectContaining({ state: 'succeeded', switchOnCompletion: false }),
+            ]),
+          },
+        },
+      },
+      data: { status: 'disabled' },
+    });
     expect(targetClient.raw).toHaveBeenCalledWith('DROP SCHEMA IF EXISTS "bsexxx" CASCADE');
     expect(targetClient.raw).toHaveBeenCalledWith(
       `DROP SCHEMA IF EXISTS "${internalSchema}" CASCADE`
@@ -3725,13 +3775,51 @@ describe('SpaceDataDbMigrationService', () => {
           copyStats: expect.objectContaining({
             phase: 'shared_rows_failed',
             targetCleanup: expect.objectContaining({
-              reason: 'copy_failed',
+              reason: 'pre_switch_failure',
               completedAt: expect.any(String),
             }),
           }),
         }),
       })
     );
+  });
+
+  it('cleans the dry-run base for promotion while keeping a shared connection and its other rows', async () => {
+    prismaService.spaceDataDbMigrationJob.findUnique.mockResolvedValue({
+      id: 'sdmjxxx',
+      spaceId: 'spcxxx',
+      state: 'succeeded',
+      switchOnCompletion: false,
+      targetConnectionId: 'dcnxxx',
+      targetInternalSchema: internalSchema,
+      targetConnection: { encryptedUrl: encryptDataDbUrl(dataUrl) },
+      inventory: { baseIds: ['bsexxx'], tableIds: ['tblxxx'], dbTableNames: ['bsexxx.sheet1'] },
+    });
+    prismaService.spaceDataDbBinding.count.mockImplementation(async ({ where }) =>
+      where.spaceId ? 0 : 1
+    );
+    targetClient.raw.mockImplementation(async (sql: string) => {
+      if (sql.includes('FROM information_schema.schemata'))
+        return { rows: [{ schemaName: 'bsexxx' }] };
+      if (sql.includes('to_regclass')) return { rows: [{ exists: true }] };
+      return { rows: [] };
+    });
+    const stats = await createService().cleanupTargetArtifactsForJob(
+      'sdmjxxx',
+      'retry_before_start',
+      { truncateSharedTables: true }
+    );
+    expect(stats).toMatchObject({
+      truncateSharedTables: false,
+      baseSchemas: [{ schemaName: 'bsexxx', dropped: true }],
+      internalSchema: { schemaName: internalSchema, dropped: false },
+    });
+    expect(
+      targetClient.raw.mock.calls.some(
+        ([sql]) => typeof sql === 'string' && sql.startsWith('TRUNCATE TABLE')
+      )
+    ).toBe(false);
+    expect(prismaService.dataDbConnection.updateMany).not.toHaveBeenCalled();
   });
 
   it('keeps the target internal schema when another successful dry-run still uses it', async () => {
@@ -3757,7 +3845,9 @@ describe('SpaceDataDbMigrationService', () => {
       expect(args).toMatchObject({
         where: {
           targetConnectionId: 'dcnxxx',
-          OR: expect.arrayContaining([{ state: 'succeeded', switchOnCompletion: false }]),
+          OR: expect.arrayContaining([
+            expect.objectContaining({ state: 'succeeded', switchOnCompletion: false }),
+          ]),
         },
       });
       return 1;
@@ -3774,10 +3864,23 @@ describe('SpaceDataDbMigrationService', () => {
     const service = createService();
 
     await expect(
-      service.cleanupTargetArtifactsForJob('sdmjxxx', 'copy_failed')
+      service.cleanupTargetArtifactsForJob('sdmjxxx', 'pre_switch_failure')
     ).resolves.toMatchObject({
       internalSchema: { schemaName: internalSchema, dropped: false },
     });
+    expect(prismaService.dataDbConnection.updateMany).not.toHaveBeenCalled();
+    expect(targetClient.raw).not.toHaveBeenCalledWith(
+      `DROP SCHEMA IF EXISTS "${internalSchema}" CASCADE`
+    );
+  });
+
+  it('keeps the target schema if a concurrent user prevents retirement during stale recovery', async () => {
+    prismaService.dataDbConnection.updateMany.mockResolvedValue({ count: 0 });
+    const service = createService();
+
+    await expect(
+      service.cleanupTargetArtifactsForJob('sdmjxxx', 'stale_active_job')
+    ).resolves.toMatchObject({ internalSchema: { schemaName: internalSchema, dropped: false } });
     expect(targetClient.raw).not.toHaveBeenCalledWith(
       `DROP SCHEMA IF EXISTS "${internalSchema}" CASCADE`
     );
@@ -3915,6 +4018,138 @@ describe('SpaceDataDbMigrationService', () => {
     });
 
     expect(targetClient.raw).not.toHaveBeenCalled();
+  });
+
+  it('cleans failed scoped artifacts on shared targets without truncating or retiring the connection', async () => {
+    prismaService.spaceDataDbBinding.count.mockImplementation(async ({ where }) =>
+      where?.spaceId ? 0 : 1
+    );
+    prismaService.dataDbConnection.findFirst.mockResolvedValue(null);
+    targetClient.raw.mockImplementation(async (sql: string) => {
+      if (sql.includes('FROM information_schema.schemata')) {
+        return { rows: [{ schemaName: 'bsexxx' }] };
+      }
+      if (sql.includes('to_regclass')) return { rows: [{ exists: true }] };
+      if (sql.includes('WITH deleted')) return { rows: [{ count: '2' }] };
+      return { rows: [] };
+    });
+
+    for (const reason of ['pre_switch_failure', 'retry_before_start'] as const) {
+      prismaService.spaceDataDbMigrationJob.findUnique.mockResolvedValue({
+        id: 'sdmjxxx',
+        spaceId: 'spcxxx',
+        state: 'failed',
+        switchOnCompletion: false,
+        targetConnectionId: 'dcnxxx',
+        targetInternalSchema: internalSchema,
+        targetConnection: { encryptedUrl: encryptDataDbUrl(dataUrl) },
+        inventory: { baseIds: ['bsexxx'], tableIds: ['tblxxx'], dbTableNames: ['bsexxx.sheet1'] },
+      });
+      const stats = await createService().cleanupTargetArtifactsForJob('sdmjxxx', reason, {
+        truncateSharedTables: true,
+      });
+      expect(stats).toMatchObject({
+        reason,
+        truncateSharedTables: false,
+        baseSchemas: [{ schemaName: 'bsexxx', dropped: true }],
+        internalSchema: { schemaName: internalSchema, dropped: false },
+      });
+      expect(stats.releasedDryRun).toBeUndefined();
+      expect(prismaService.dataDbConnection.updateMany).not.toHaveBeenCalled();
+      expect(targetClient.raw).toHaveBeenCalledWith('DROP SCHEMA IF EXISTS "bsexxx" CASCADE');
+      expect(targetClient.raw).not.toHaveBeenCalledWith(
+        `DROP SCHEMA IF EXISTS "${internalSchema}" CASCADE`
+      );
+      expect(
+        targetClient.raw.mock.calls.some(
+          ([sql]) => typeof sql === 'string' && sql.startsWith('TRUNCATE TABLE')
+        )
+      ).toBe(false);
+    }
+  });
+
+  it('allows scoped cleanup across distinct databases sharing an internal schema name without retiring aliases', async () => {
+    prismaService.spaceDataDbBinding.count.mockResolvedValue(0);
+    prismaService.dataDbConnection.findFirst.mockResolvedValue({ id: 'dcn-other' });
+    targetClient.raw.mockImplementation(async (sql: string) => {
+      if (sql.includes('FROM information_schema.schemata')) {
+        return { rows: [{ schemaName: 'bsexxx' }] };
+      }
+      if (sql.includes('to_regclass')) return { rows: [{ exists: true }] };
+      if (sql.includes('WITH deleted')) return { rows: [{ count: '1' }] };
+      return { rows: [] };
+    });
+
+    prismaService.spaceDataDbMigrationJob.findUnique.mockResolvedValue({
+      id: 'sdmjxxx',
+      spaceId: 'spcxxx',
+      state: 'succeeded',
+      switchOnCompletion: false,
+      targetConnectionId: 'dcnxxx',
+      targetInternalSchema: 'public',
+      targetConnection: { encryptedUrl: encryptDataDbUrl(dataUrl) },
+      inventory: { baseIds: ['bsexxx'], tableIds: ['tblxxx'], dbTableNames: ['bsexxx.sheet1'] },
+    });
+    const promoted = await createService().cleanupTargetArtifactsForJob(
+      'sdmjxxx',
+      'retry_before_start',
+      { truncateSharedTables: true }
+    );
+    expect(promoted).toMatchObject({
+      truncateSharedTables: false,
+      releasedDryRun: true,
+      baseSchemas: [{ schemaName: 'bsexxx', dropped: true }],
+      internalSchema: { schemaName: 'public', dropped: false },
+    });
+
+    prismaService.spaceDataDbMigrationJob.findUnique.mockResolvedValue({
+      id: 'sdmjxxx',
+      spaceId: 'spcxxx',
+      state: 'failed',
+      switchOnCompletion: false,
+      targetConnectionId: 'dcnxxx',
+      targetInternalSchema: 'public',
+      targetConnection: { encryptedUrl: encryptDataDbUrl(dataUrl) },
+      inventory: { baseIds: ['bsexxx'], tableIds: ['tblxxx'], dbTableNames: ['bsexxx.sheet1'] },
+    });
+    const failedCleanup = await createService().cleanupTargetArtifactsForJob(
+      'sdmjxxx',
+      'pre_switch_failure',
+      { truncateSharedTables: true }
+    );
+    expect(failedCleanup).toMatchObject({
+      truncateSharedTables: false,
+      baseSchemas: [{ schemaName: 'bsexxx', dropped: true }],
+      internalSchema: { schemaName: 'public', dropped: false },
+    });
+    expect(failedCleanup.releasedDryRun).toBeUndefined();
+    expect(prismaService.dataDbConnection.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('ignores 42P01 when checking target conflicts during a concurrent schema drop', async () => {
+    targetClient.raw.mockImplementation(async (sql: string) => {
+      if (sql.includes('to_regclass')) return { rows: [{ exists: true }] };
+      if (sql.includes('SELECT COUNT(*)')) {
+        throw Object.assign(new Error('relation does not exist'), { code: '42P01' });
+      }
+      return { rows: [] };
+    });
+    const conflicts: unknown[] = [];
+    await expect(
+      (
+        createService() as unknown as {
+          pushConflictCount: (
+            client: typeof targetClient,
+            out: unknown[],
+            schema: string,
+            table: string,
+            whereSql: string,
+            bindings: unknown[]
+          ) => Promise<void>;
+        }
+      ).pushConflictCount(targetClient, conflicts, internalSchema, 'record_history', '1=1', [])
+    ).resolves.toBeUndefined();
+    expect(conflicts).toEqual([]);
   });
 
   it('fails validation on base table row-count mismatch and does not switch routing', async () => {
@@ -7754,9 +7989,9 @@ describe('SpaceDataDbMigrationService', () => {
     expect(
       sourceClient.raw.mock.calls.filter(([sql]) => sql.includes(sourcePauseUpdate))
     ).toHaveLength(1);
-    expect(
-      targetClient.raw.mock.calls.filter(([sql]) => sql.includes('to_regclass'))
-    ).toHaveLength(scenario.targetPauseProbes);
+    expect(targetClient.raw.mock.calls.filter(([sql]) => sql.includes('to_regclass'))).toHaveLength(
+      scenario.targetPauseProbes
+    );
     expect(sourceClient.raw).not.toHaveBeenCalledWith(expect.stringContaining('to_regclass'), [
       '"public"."computed_update_pause_scope"',
     ]);

@@ -21,6 +21,7 @@ import {
   type ICommandBus,
   type IExecutionContext,
   type Table,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
@@ -32,7 +33,7 @@ import { getV2NodeTestContainer, setV2NodeTestContainer } from '../testkit/v2Nod
 
 const createContext = (): IExecutionContext => {
   const actorId = ActorId.create('system')._unsafeUnwrap();
-  return { actorId };
+  return { operationAttribution: startOperationAttribution(), actorId };
 };
 
 interface ICreateTableInput {

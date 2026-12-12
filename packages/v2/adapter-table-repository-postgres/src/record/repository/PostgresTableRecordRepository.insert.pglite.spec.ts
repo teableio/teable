@@ -19,6 +19,7 @@ import {
   TableName,
   ViewName,
   ok,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { Pg16TypeValidationStrategy } from '@teable/v2-formula-sql-pg';
 import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
@@ -393,12 +394,16 @@ describe('PostgresTableRecordRepository.insert (pglite)', () => {
         createLogger()
       );
       const context: IExecutionContext & { actorName: string; actorEmail: string } = {
+        operationAttribution: startOperationAttribution(),
         actorId: ActorId.create('robot')._unsafeUnwrap(),
         actorName: 'Robot',
         actorEmail: 'robot@example.com',
         initiator: { type: 'appUser', id: 'apu_customer_a' },
       };
-      const unknown: IExecutionContext = { actorId: context.actorId };
+      const unknown: IExecutionContext = {
+        operationAttribution: startOperationAttribution(),
+        actorId: context.actorId,
+      };
       const user: IExecutionContext = {
         ...context,
         initiator: { type: 'user', id: 'usr_editor_b' },
@@ -548,6 +553,7 @@ describe('PostgresTableRecordRepository.insert (pglite)', () => {
     createdSchemas.push(schemaName);
     const repository = createRepository(db as unknown as Kysely<DynamicDB>, table);
     const context: IExecutionContext & { actorName: string; actorEmail: string } = {
+      operationAttribution: startOperationAttribution(),
       actorId: ActorId.create('robot')._unsafeUnwrap(),
       initiator: { type: 'appUser', id: 'apu_live' },
       actorName: 'Robot',
@@ -733,7 +739,7 @@ describe('PostgresTableRecordRepository.insert (pglite)', () => {
               yield ok(updates);
             })()
           ),
-        { actorId: context.actorId }
+        { operationAttribution: startOperationAttribution(), actorId: context.actorId }
       )
     )._unsafeUnwrap();
     expect(streamNoop.totalUpdated).toBe(0);
@@ -755,7 +761,7 @@ describe('PostgresTableRecordRepository.insert (pglite)', () => {
                 yield ok(clearedUpdates);
               })()
             ),
-          { actorId: context.actorId }
+          { operationAttribution: startOperationAttribution(), actorId: context.actorId }
         )
       ).isOk()
     ).toBe(true);
@@ -786,6 +792,7 @@ describe('PostgresTableRecordRepository.insert (pglite)', () => {
     const firstInsertResult = await db.transaction().execute(async (trx) =>
       repository.insert(
         {
+          operationAttribution: startOperationAttribution(),
           ...actorContext,
           transaction: new PostgresUnitOfWorkTransaction(trx as never),
         },
@@ -796,15 +803,17 @@ describe('PostgresTableRecordRepository.insert (pglite)', () => {
     expect(firstInsertResult.isOk()).toBe(true);
 
     const recordB = table.createRecord(new Map([[primaryFieldId, 'B']]))._unsafeUnwrap().record;
-    const secondInsertResult = await db
-      .transaction()
-      .execute(async (trx) =>
-        repository.insert(
-          { ...actorContext, transaction: new PostgresUnitOfWorkTransaction(trx as never) },
-          table,
-          recordB
-        )
-      );
+    const secondInsertResult = await db.transaction().execute(async (trx) =>
+      repository.insert(
+        {
+          operationAttribution: startOperationAttribution(),
+          ...actorContext,
+          transaction: new PostgresUnitOfWorkTransaction(trx as never),
+        },
+        table,
+        recordB
+      )
+    );
     expect(secondInsertResult.isOk()).toBe(true);
 
     const fullTableName = `${schemaName}.${tableName}`;
@@ -837,15 +846,17 @@ describe('PostgresTableRecordRepository.insert (pglite)', () => {
     const firstRecord = table
       .createRecord(new Map([[primaryFieldId, 'Alpha']]))
       ._unsafeUnwrap().record;
-    const firstInsertResult = await db
-      .transaction()
-      .execute(async (trx) =>
-        repository.insert(
-          { ...actorContext, transaction: new PostgresUnitOfWorkTransaction(trx as never) },
-          table,
-          firstRecord
-        )
-      );
+    const firstInsertResult = await db.transaction().execute(async (trx) =>
+      repository.insert(
+        {
+          operationAttribution: startOperationAttribution(),
+          ...actorContext,
+          transaction: new PostgresUnitOfWorkTransaction(trx as never),
+        },
+        table,
+        firstRecord
+      )
+    );
     expect(firstInsertResult.isOk()).toBe(true);
     expect(firstInsertResult._unsafeUnwrap().recordSnapshot).toMatchObject({
       recordId: firstRecord.id().toString(),
@@ -857,15 +868,17 @@ describe('PostgresTableRecordRepository.insert (pglite)', () => {
     const secondRecord = table
       .createRecord(new Map([[primaryFieldId, 'Beta']]))
       ._unsafeUnwrap().record;
-    const secondInsertResult = await db
-      .transaction()
-      .execute(async (trx) =>
-        repository.insertMany(
-          { ...actorContext, transaction: new PostgresUnitOfWorkTransaction(trx as never) },
-          table,
-          [secondRecord]
-        )
-      );
+    const secondInsertResult = await db.transaction().execute(async (trx) =>
+      repository.insertMany(
+        {
+          operationAttribution: startOperationAttribution(),
+          ...actorContext,
+          transaction: new PostgresUnitOfWorkTransaction(trx as never),
+        },
+        table,
+        [secondRecord]
+      )
+    );
     expect(secondInsertResult.isOk()).toBe(true);
     expect(secondInsertResult._unsafeUnwrap().recordSnapshots).toEqual([
       expect.objectContaining({
@@ -908,15 +921,17 @@ describe('PostgresTableRecordRepository.insert (pglite)', () => {
     };
 
     const record = table.createRecord(new Map([[primaryFieldId, 'Gamma']]))._unsafeUnwrap().record;
-    const insertResult = await db
-      .transaction()
-      .execute(async (trx) =>
-        repository.insert(
-          { ...actorContext, transaction: new PostgresUnitOfWorkTransaction(trx as never) },
-          table,
-          record
-        )
-      );
+    const insertResult = await db.transaction().execute(async (trx) =>
+      repository.insert(
+        {
+          operationAttribution: startOperationAttribution(),
+          ...actorContext,
+          transaction: new PostgresUnitOfWorkTransaction(trx as never),
+        },
+        table,
+        record
+      )
+    );
 
     expect(insertResult.isErr()).toBe(true);
     expect(insertResult._unsafeUnwrapErr().message).toContain(
@@ -952,15 +967,17 @@ describe('PostgresTableRecordRepository.insert (pglite)', () => {
     const recordA = table.createRecord(new Map([[primaryFieldId, 'A']]))._unsafeUnwrap().record;
     const recordB = table.createRecord(new Map([[primaryFieldId, 'B']]))._unsafeUnwrap().record;
 
-    const result = await db
-      .transaction()
-      .execute(async (trx) =>
-        repository.insertMany(
-          { ...actorContext, transaction: new PostgresUnitOfWorkTransaction(trx as never) },
-          table,
-          [recordA, recordB]
-        )
-      );
+    const result = await db.transaction().execute(async (trx) =>
+      repository.insertMany(
+        {
+          operationAttribution: startOperationAttribution(),
+          ...actorContext,
+          transaction: new PostgresUnitOfWorkTransaction(trx as never),
+        },
+        table,
+        [recordA, recordB]
+      )
+    );
     expect(result.isOk()).toBe(true);
 
     const statsAfter = await sql<{ count: string }>`
@@ -1015,16 +1032,18 @@ describe('PostgresTableRecordRepository.insert (pglite)', () => {
     };
 
     try {
-      const result = await db
-        .transaction()
-        .execute(async (trx) =>
-          repository.insertMany(
-            { ...actorContext, transaction: new PostgresUnitOfWorkTransaction(trx as never) },
-            table,
-            records,
-            { skipSnapshotCapture: true, skipChangedFields: true, skipComputedUpdates: true }
-          )
-        );
+      const result = await db.transaction().execute(async (trx) =>
+        repository.insertMany(
+          {
+            operationAttribution: startOperationAttribution(),
+            ...actorContext,
+            transaction: new PostgresUnitOfWorkTransaction(trx as never),
+          },
+          table,
+          records,
+          { skipSnapshotCapture: true, skipChangedFields: true, skipComputedUpdates: true }
+        )
+      );
       const resultErrorMessage = result.isErr()
         ? [
             result._unsafeUnwrapErr().message,
@@ -1058,7 +1077,7 @@ describe('PostgresTableRecordRepository.insert (pglite)', () => {
 
     const repository = createRepository(db as unknown as Kysely<DynamicDB>, table);
     const actorId = ActorId.create('tester')._unsafeUnwrap();
-    const context = { actorId };
+    const context = { operationAttribution: startOperationAttribution(), actorId };
 
     const emptyRecord = table.createRecord(new Map())._unsafeUnwrap().record;
     const insertResult = await repository.insert(context, table, emptyRecord);

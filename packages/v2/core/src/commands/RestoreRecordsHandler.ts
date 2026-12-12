@@ -4,7 +4,6 @@ import type { Result } from 'neverthrow';
 
 import { RecordWritePluginRunner } from '../application/services/RecordWritePluginRunner';
 import { TableQueryService } from '../application/services/TableQueryService';
-import { assertRecordActorStorageEnabled } from '../application/services/withRecordWriteCoordination';
 import type { DomainError } from '../domain/shared/DomainError';
 import type { IDomainEvent } from '../domain/shared/DomainEvent';
 import type {
@@ -97,8 +96,6 @@ export class RestoreRecordsHandler implements ICommandHandler<
     }
 
     const table = tableResult.value;
-    const actorStorage = assertRecordActorStorageEnabled(context, table);
-    if (actorStorage.isErr()) return err(actorStorage.error);
 
     const selfLinkFieldIds = this.collectSelfReferentialLinkFieldIds(table);
     command.onTableSelfLinkFieldsResolved?.(selfLinkFieldIds);
@@ -337,6 +334,7 @@ export class RestoreRecordsHandler implements ICommandHandler<
       events.push(...flushResult.value);
     }
 
+    await pluginExecutionResult.value.afterCommit();
     return ok(RestoreRecordsResult.create(restoredCount, events));
   }
 

@@ -160,6 +160,7 @@ export class CrossSpaceLinkConversionRecoveryService implements ISchemaOperation
       // Never inherit an outer transaction: this receipt must survive its rollback.
       const durableContext: IExecutionContext = {
         actorId: context.actorId,
+        operationAttribution: context.operationAttribution,
         requestId: context.requestId,
       };
       const saved = await repository.upsert(durableContext, {

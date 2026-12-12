@@ -12,6 +12,7 @@ import {
   type IExecutionContext,
   type IQueryBus,
   type IUnitOfWork,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import {
   diffSnapshots,
@@ -35,7 +36,10 @@ it('checks changed rows and linked target IDs without loading a shared table or 
     const uow = container.container.resolve<IUnitOfWork>(v2CoreTokens.unitOfWork);
     const repo = new PostgresBaseVcsLogRepository(db, uow);
     const base = BaseId.generate()._unsafeUnwrap();
-    const ctx = { actorId: ActorId.create('usr_history_test')._unsafeUnwrap() };
+    const ctx = {
+      operationAttribution: startOperationAttribution(),
+      actorId: ActorId.create('usr_history_test')._unsafeUnwrap(),
+    };
     const id = (kind: string, char: string) => kind + char.repeat(16);
     const title = id('fld', 'a');
     const link = id('fld', 'b');

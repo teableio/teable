@@ -41,6 +41,7 @@ import type {
   TableDataSafetyLimitConfig,
 } from '@teable/v2-core';
 import {
+  startOperationAttribution,
   ActorId,
   BackgroundTaskTracker,
   normalizeSchemaOperationWorkerLane,
@@ -854,5 +855,8 @@ export const createStandaloneExecutionContext = async (
       ])
     )
     .executeTakeFirstOrThrow();
-  return { actorId: ActorId.create(base.created_by)._unsafeUnwrap() };
+  return {
+    actorId: ActorId.create(base.created_by)._unsafeUnwrap(),
+    operationAttribution: startOperationAttribution(),
+  };
 };

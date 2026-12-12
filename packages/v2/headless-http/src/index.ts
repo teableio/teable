@@ -8,6 +8,7 @@ import {
   createV2OpenApiFetchHandler,
 } from '@teable/v2-contract-http-openapi';
 import {
+  startOperationAttribution,
   ActorId,
   BackgroundTaskTracker,
   compileDurableSubscriptionCatalog,
@@ -251,7 +252,12 @@ export const createHeadlessHttpApp = <TRealtime extends IRealtimeEngine>(
   }
 
   const storage = new AsyncLocalStorage<IExecutionContext>();
-  const fallbackContext: IExecutionContext = { actorId: fallbackActor.value };
+  // each call is its own entry: a request outside the actor middleware starts its own operation
+  const currentContext = (): IExecutionContext =>
+    storage.getStore() ?? {
+      actorId: fallbackActor.value,
+      operationAttribution: startOperationAttribution(),
+    };
   const app = new Hono();
 
   app.get('/health', (c) => c.json({ ok: true as const, data: { status: 'live' as const } }));
@@ -299,7 +305,10 @@ export const createHeadlessHttpApp = <TRealtime extends IRealtimeEngine>(
     }
     const actorId = ActorId.create(identity.actorId);
     if (actorId.isErr()) return c.json(invalidActorBody, 400);
-    await storage.run({ actorId: actorId.value }, next);
+    await storage.run(
+      { actorId: actorId.value, operationAttribution: startOperationAttribution() },
+      next
+    );
   });
 
   // Computed-queue and realtime drains are runtime operations, not part of the
@@ -348,12 +357,12 @@ export const createHeadlessHttpApp = <TRealtime extends IRealtimeEngine>(
 
   const v2Middleware = createV2HonoMiddleware({
     createContainer: () => runtime.container,
-    createExecutionContext: () => storage.getStore() ?? fallbackContext,
+    createExecutionContext: currentContext,
   });
   const vcsOpenApiHandler = createV2OpenApiFetchHandler(
     createV2VcsOrpcRouter({
       createContainer: () => runtime.container,
-      createExecutionContext: () => storage.getStore() ?? fallbackContext,
+      createExecutionContext: currentContext,
     })
   );
   const vcsMiddleware = async (c: Context, next: Next) => {
@@ -369,9 +378,9 @@ export const createHeadlessHttpApp = <TRealtime extends IRealtimeEngine>(
 
   const mutatingMethods = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
-  registerHeadlessVcsRoutes(app, runtime, () => storage.getStore() ?? fallbackContext);
+  registerHeadlessVcsRoutes(app, runtime, currentContext);
 
-  registerHeadlessOpenApiCompatRoutes(app, runtime, () => storage.getStore() ?? fallbackContext, {
+  registerHeadlessOpenApiCompatRoutes(app, runtime, currentContext, {
     defaultBaseId: options.defaultBaseId,
     defaultBaseName: options.defaultBaseName,
   });

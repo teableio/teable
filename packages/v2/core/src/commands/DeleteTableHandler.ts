@@ -14,8 +14,6 @@ import type {
 } from '../application/services/TableDeletionPreparationService';
 import { TableDeletionSideEffectService } from '../application/services/TableDeletionSideEffectService';
 import { TableOperationPluginRunner } from '../application/services/TableOperationPluginRunner';
-import { TableOperationKind } from '../ports/TableOperationPlugin';
-import { NoopLogger } from '../ports/defaults/NoopLogger';
 import {
   beginTableSchemaOperation,
   completeTableSchemaOperation,
@@ -25,16 +23,19 @@ import {
 import { domainError, type DomainError } from '../domain/shared/DomainError';
 import type { IDomainEvent } from '../domain/shared/DomainEvent';
 import { composeAndSpecs } from '../domain/shared/specification/composeAndSpecs';
-import { AttachmentPublicAccess } from '../domain/table/fields/types/AttachmentPublicAccess';
-import { UpdateAttachmentPublicAccessSpec } from '../domain/table/specs/field-updates/UpdateAttachmentPublicAccessSpec';
-import type { FieldlessTrashTarget } from '../domain/table/FieldlessTrashTarget';
 import { TableDeleted } from '../domain/table/events/TableDeleted';
 import { TableTrashed } from '../domain/table/events/TableTrashed';
+import type { FieldlessTrashTarget } from '../domain/table/FieldlessTrashTarget';
+import { AttachmentPublicAccess } from '../domain/table/fields/types/AttachmentPublicAccess';
+import { LinkField } from '../domain/table/fields/types/LinkField';
+import { UpdateAttachmentPublicAccessSpec } from '../domain/table/specs/field-updates/UpdateAttachmentPublicAccessSpec';
 import type { Table } from '../domain/table/Table';
+import { NoopLogger } from '../ports/defaults/NoopLogger';
 import * as EventBusPort from '../ports/EventBus';
 import * as ExecutionContextPort from '../ports/ExecutionContext';
 import * as LoggerPort from '../ports/Logger';
 import type * as SameTxProjectionDispatcherPort from '../ports/SameTxProjectionDispatcher';
+import { TableOperationKind } from '../ports/TableOperationPlugin';
 import * as TableRepositoryPort from '../ports/TableRepository';
 import {
   NoopTableSchemaCoordination,
@@ -79,6 +80,56 @@ const turnOffPublicAccess = async (
     yield* await tableRepository.updateOne(context, updated, spec);
     return ok(undefined);
   });
+
+/**
+ * Decides a retry of a table still marked `deleting`:
+ * - a pre-upgrade intent records no `deletionId`; the retry is as safe as before this
+ *   change and is the documented exit from a stuck table;
+ * - a newer intent with no data-commit receipt means its data transaction rolled back,
+ *   so the intent is marked dead and the retry starts a fresh deletion;
+ * - an intent with a receipt committed its data, so the conflict stands for manual
+ *   reconciliation.
+ */
+const recoverInterruptedDeletion = async (
+  unitOfWork: UnitOfWorkPort.IUnitOfWork,
+  tableRepository: TableRepositoryPort.ITableRepository,
+  tableSchemaRepository: TableSchemaRepositoryPort.ITableSchemaRepository,
+  context: ExecutionContextPort.IExecutionContext,
+  table: Table
+): Promise<Result<void, DomainError>> => {
+  const readIntent = tableRepository.getInterruptedTableDeletion;
+  if (!readIntent) return ok(undefined);
+  const intentResult = await readIntent.call(tableRepository, context, table);
+  if (intentResult.isErr()) return err(intentResult.error);
+  const intent = intentResult.value;
+  if (!intent) return ok(undefined);
+
+  if (intent.deletionId) {
+    const conflict = domainError.conflict({
+      code: 'table.delete_outcome_unknown',
+      message: 'An earlier table deletion requires reconciliation',
+    });
+    const hasEvidence = tableSchemaRepository.hasDeletionCommitEvidence;
+    if (!hasEvidence) return err(conflict);
+    const evidenceResult = await hasEvidence.call(
+      tableSchemaRepository,
+      context,
+      table,
+      intent.deletionId
+    );
+    if (evidenceResult.isErr()) return err(evidenceResult.error);
+    if (evidenceResult.value) return err(conflict);
+  }
+
+  return failRecoverableTableSchemaOperation(unitOfWork, tableRepository, context, table, {
+    type: 'table.delete',
+    ...(intent.operationId ? { operationId: intent.operationId } : {}),
+    ...(intent.idempotencyKey ? { idempotencyKey: intent.idempotencyKey } : {}),
+    status: 'dead',
+    nextRunAt: new Date(),
+    lastError: 'Retried an interrupted table deletion whose data transaction did not commit',
+  });
+};
 
 export class DeleteTableResult {
   private constructor(
@@ -248,22 +299,39 @@ export class DeleteTableHandler implements ICommandHandler<DeleteTableCommand, D
       const sideEffectEvents: IDomainEvent[] = [];
       const sideEffectPostPersistEvents: IDomainEvent[] = [];
       const ownEvents: IDomainEvent[] = [];
-      // A fieldless table has no physical schema changes. Its trash row, metadata and
-      // history admission belong to one transaction, including a concurrent enrollment.
-      if (!preparation.fieldless) {
-        yield* await beginTableSchemaOperation(unitOfWork, tableRepository, context, table, {
+      const deletionId = crypto.randomUUID();
+      const soft = preparation.mode === 'soft';
+      const shared =
+        soft && !preparation.fieldless && unitOfWork.usesSinglePhysicalDatabase?.() === true;
+      // A retry must not start a second deletion behind an outcome it cannot see, but it
+      // must not strand a table whose interrupted data transaction never committed either.
+      if (soft && !preparation.fieldless)
+        yield* await recoverInterruptedDeletion(
+          unitOfWork,
+          tableRepository,
+          tableSchemaRepository,
+          context,
+          preparation.table
+        );
+      const beginDelete = (transactionContext: ExecutionContextPort.IExecutionContext) =>
+        beginTableSchemaOperation(unitOfWork, tableRepository, transactionContext, table, {
           type: 'table.delete',
           phase: 'deleting',
           state: 'deleting',
-          payload: { mode: preparation.mode },
+          payload: { mode: preparation.mode, deletionId },
         });
-      }
-
+      // A fieldless table has no physical schema changes. Its trash row, metadata and
+      // history admission belong to one transaction, including a concurrent enrollment.
+      // A split commit can leave the two databases inconsistent. Keep the intent
+      // outside the business transaction so an interrupted request remains identifiable.
+      if (!preparation.fieldless && !shared) yield* await beginDelete(context);
+      let dataWorkReturned = false;
       let dataPhaseCompleted = false;
       const deleteResult = await unitOfWork.withTransaction(
         context,
         async (metaTransactionContext) =>
           safeTry<void, DomainError>(async function* () {
+            if (shared) yield* await beginDelete(metaTransactionContext);
             if (preparation.fieldless && preparation.mode === 'permanent') {
               const lookup = tableRepository.findFieldlessTrashTarget;
               if (!lookup)
@@ -315,6 +383,24 @@ export class DeleteTableHandler implements ICommandHandler<DeleteTableCommand, D
                     }
                   } else {
                     const aggregate = preparation.table;
+                    if (soft) {
+                      const fields = shared
+                        ? []
+                        : preparation.sideEffects.candidatePlans.flatMap(({ sourceTable }) =>
+                            sourceTable
+                              .getFields()
+                              .filter(
+                                (field): field is LinkField =>
+                                  field instanceof LinkField &&
+                                  field.foreignTableId().equals(table.id())
+                              )
+                          );
+                      // Capture split-database receipts and edges before side effects convert the links.
+                      yield* await tableSchemaRepository.delete(dataTransactionContext, aggregate, {
+                        mode: 'soft',
+                        ...(shared ? {} : { linkRecovery: { operationId: deletionId, fields } }),
+                      });
+                    }
                     const sideEffectResult =
                       yield* await tableDeletionSideEffectService.executePrepared(
                         dataTransactionContext,
@@ -329,10 +415,10 @@ export class DeleteTableHandler implements ICommandHandler<DeleteTableCommand, D
                         aggregate
                       );
                     }
-                    yield* await tableSchemaRepository.delete(dataTransactionContext, aggregate, {
-                      mode: preparation.mode,
-                    });
                     if (preparation.mode === 'permanent') {
+                      yield* await tableSchemaRepository.delete(dataTransactionContext, aggregate, {
+                        mode: 'permanent',
+                      });
                       yield* aggregate.markDeleted({ sourceState: preparation.sourceState });
                     } else {
                       yield* aggregate.markTrashed();
@@ -340,18 +426,45 @@ export class DeleteTableHandler implements ICommandHandler<DeleteTableCommand, D
                     tableEvents = aggregate.pullDomainEvents();
                   }
                   ownEvents.push(...tableEvents);
-                  yield* await dispatchSameTxEvents(
-                    dataTransactionContext,
-                    sameTxProjectionDispatcher,
-                    tableEvents,
-                    preparation.fieldless ? undefined : { previousTables: [preparation.table] }
-                  );
+                  const hints = preparation.fieldless
+                    ? undefined
+                    : { previousTables: [preparation.table] };
+                  if (!soft) {
+                    yield* await dispatchSameTxEvents(
+                      dataTransactionContext,
+                      sameTxProjectionDispatcher,
+                      tableEvents,
+                      hints
+                    );
+                  }
                   // Stage the target metadata delete before an independent data transaction may
                   // commit. Same-database adapters share one transaction; split adapters return a
                   // metadata SQL failure while the relation conversion can still roll back.
                   yield* await tableRepository.delete(metaTransactionContext, table, {
                     mode: preparation.mode,
                   });
+                  if (soft) {
+                    yield* await dispatchSameTxEvents(
+                      dataTransactionContext,
+                      sameTxProjectionDispatcher,
+                      tableEvents,
+                      hints
+                    );
+                  }
+                  if (soft && !preparation.fieldless) {
+                    // Stage the metadata receipt while the data transaction is still open.
+                    // A failure here rolls the data side back instead of committing it
+                    // without a receipt, which would leave converted links behind a
+                    // `deleting` table.
+                    yield* await completeTableSchemaOperation(
+                      unitOfWork,
+                      tableRepository,
+                      dataTransactionContext,
+                      table,
+                      { type: 'table.delete' }
+                    );
+                  }
+                  dataWorkReturned = true;
                   return ok(undefined);
                 }),
               { scope: 'data', retry: false }
@@ -362,35 +475,28 @@ export class DeleteTableHandler implements ICommandHandler<DeleteTableCommand, D
         { scope: 'meta', retry: false }
       );
       if (deleteResult.isErr()) {
-        if (context.batchTransaction || preparation.fieldless) {
+        if (
+          context.batchTransaction ||
+          preparation.fieldless ||
+          shared ||
+          (soft && dataWorkReturned)
+        ) {
           return err(deleteResult.error);
         }
-        // A failure before the data transaction commits rolls both scopes back. Once a split data
-        // transaction succeeds, do not replay it through the outer metadata transaction retry loop.
-        const failResult = !dataPhaseCompleted
-          ? await failRecoverableTableSchemaOperation(unitOfWork, tableRepository, context, table, {
-              type: 'table.delete',
-              status: 'dead',
-              nextRunAt: new Date(),
-              lastError: deleteResult.error.message,
-            })
-          : preparation.mode === 'soft'
-            ? await failRecoverableTableSchemaOperation(
-                unitOfWork,
-                tableRepository,
-                context,
-                table,
-                {
-                  type: 'table.delete',
-                  status: 'dead',
-                  nextRunAt: new Date(),
-                  lastError: deleteResult.error.message,
-                }
-              )
-            : await failTableSchemaOperation(unitOfWork, tableRepository, context, table, {
-                type: 'table.delete',
-                lastError: deleteResult.error.message,
-              });
+        const failure = { type: 'table.delete', lastError: deleteResult.error.message } as const;
+        const failResult = dataPhaseCompleted
+          ? await failTableSchemaOperation(unitOfWork, tableRepository, context, table, failure)
+          : await failRecoverableTableSchemaOperation(
+              unitOfWork,
+              tableRepository,
+              context,
+              preparation.table,
+              {
+                ...failure,
+                status: 'dead',
+                nextRunAt: new Date(),
+              }
+            );
         if (failResult.isErr()) {
           logger.warn('DeleteTableHandler.failStateUpdateFailed', {
             error: failResult.error.message,
@@ -399,7 +505,7 @@ export class DeleteTableHandler implements ICommandHandler<DeleteTableCommand, D
         }
         return err(deleteResult.error);
       }
-      if (!preparation.fieldless) {
+      if (!soft && !preparation.fieldless) {
         yield* await completeTableSchemaOperation(unitOfWork, tableRepository, context, table, {
           type: 'table.delete',
         });

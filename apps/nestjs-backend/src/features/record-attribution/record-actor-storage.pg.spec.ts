@@ -5,7 +5,7 @@ import { ConfigService } from '@nestjs/config';
 import { DataPrismaService } from '@teable/db-data-prisma';
 import { defaultPgPoolFactory, PgPoolRegistry, PrismaService } from '@teable/db-main-prisma';
 import { V2PgTableSchemaCoordination } from '@teable/v2-adapter-db-postgres-pg';
-import { ActorId } from '@teable/v2-core';
+import { ActorId, startOperationAttribution } from '@teable/v2-core';
 import { ClsService } from 'nestjs-cls';
 import type { Pool } from 'pg';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -15,7 +15,10 @@ import { RecordActorStorageService } from './record-actor-storage.service';
 // Explicit owner-provisioned official Prisma schema only. Never fall back to a
 // developer/customer URL, create a database, or bootstrap look-alike SQL tables.
 const ownedUrl = process.env.RECORD_ACTOR_PG_URL;
-const actorContext = { actorId: ActorId.create('system')._unsafeUnwrap() };
+const actorContext = {
+  operationAttribution: startOperationAttribution(),
+  actorId: ActorId.create('system')._unsafeUnwrap(),
+};
 const v2ApplicationName = 'app-platform-record-actor-v2-proof';
 const metadataTable = `"${(ownedUrl ? (new URL(ownedUrl).searchParams.get('schema') ?? 'public') : 'public').replaceAll('"', '""')}"."table_meta"`;
 

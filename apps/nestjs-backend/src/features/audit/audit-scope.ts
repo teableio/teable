@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import type { CreateRecordAction, UpdateRecordAction } from '@teable/openapi';
-import { nanoid } from 'nanoid';
+import { startOperationAttribution, uuidV7Time } from '@teable/v2-core';
 import { ClsService } from 'nestjs-cls';
 import { Events } from '../../event-emitter/events';
 import type { IClsStore } from '../../types/cls';
@@ -27,7 +27,8 @@ export interface IAuditOperation {
   rootAction: IAuditAction;
   resourceId?: string;
   // Stable id shared by every audit row produced inside this operation. Lets queries group
-  // "all rows from this one operation". Defaults to a fresh nanoid if not supplied.
+  // "all rows from this one operation". A UUIDv7 minted with occurredAt, unless the entry
+  // resumes an operation it was handed (a queued job continuing its request's operation).
   operationId: string;
   occurredAt: string;
   // Optional override for the audit row's user_id field. Used for automation/AI internal
@@ -192,10 +193,18 @@ export class AuditScope {
       return this.cls.runWith({ ...currentStore, audit: existing }, fn);
     }
 
+    // A carried operation keeps the start time its id encodes; jobs queued before ids were
+    // UUIDv7 carry no time.
+    const { operationId, occurredAt } = input.operationId
+      ? {
+          operationId: input.operationId,
+          occurredAt: (uuidV7Time(input.operationId) ?? new Date()).toISOString(),
+        }
+      : startOperationAttribution();
     const operation: IAuditOperation = {
       rootAction: input.rootAction,
-      operationId: input.operationId ?? nanoid(),
-      occurredAt: new Date().toISOString(),
+      operationId,
+      occurredAt,
       ...(input.resourceId !== undefined ? { resourceId: input.resourceId } : {}),
       ...(input.userId !== undefined ? { userId: input.userId } : {}),
       ...(input.params !== undefined ? { params: input.params } : {}),

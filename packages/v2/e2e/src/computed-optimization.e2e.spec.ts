@@ -31,6 +31,7 @@ import {
   UpdateRecordCommand,
   type UpdateRecordResult,
   v2CoreTokens,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
 import type { Kysely } from 'kysely';
@@ -44,7 +45,7 @@ type DynamicDb = V1TeableDatabase & Record<string, Record<string, unknown>>;
 
 const createContext = (): IExecutionContext => {
   const actorId = ActorId.create('system')._unsafeUnwrap();
-  return { actorId };
+  return { operationAttribution: startOperationAttribution(), actorId };
 };
 
 let testContainer: IV2NodeTestContainer | undefined;

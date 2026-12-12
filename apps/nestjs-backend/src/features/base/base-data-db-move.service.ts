@@ -358,12 +358,13 @@ export class BaseDataDbMoveService {
         copyStats: this.buildCopyStats('copying_shared_rows', 0.65),
       });
 
-      const sourceHasDeadLetterSeed = await this.withPgClient(sourceUrl, async (client) => {
-        const result = await client.query<{ exists: boolean }>(
-          `SELECT to_regclass($1::text) IS NOT NULL AS exists`,
-          [`${this.quoteIdent(inventory.sourceInternalSchema)}."computed_update_dead_letter_seed"`]
+      const available = await this.withPgClient(sourceUrl, async (client) => {
+        const schema = this.quoteIdent(inventory.sourceInternalSchema);
+        const result = await client.query<{ seeds: boolean; members: boolean }>(
+          'SELECT to_regclass($1::text) IS NOT NULL AS seeds, to_regclass($2::text) IS NOT NULL AS members',
+          [schema + '.computed_update_dead_letter_seed', schema + '.record_trash_member']
         );
-        return result.rows[0]?.exists === true;
+        return result.rows[0];
       });
 
       const sharedPlans = buildMigrationSharedTablePsqlCopyPlans({
@@ -375,7 +376,8 @@ export class BaseDataDbMoveService {
         spaceIds: [],
         baseIds: [inventory.baseId],
         tableIds: inventory.tableIds,
-        sourceHasDeadLetterSeed,
+        sourceHasDeadLetterSeed: available?.seeds === true,
+        sourceHasRecordTrashMember: available?.members === true,
         includePauseScopes: true,
         includeSpacePauseScopes: false,
       });

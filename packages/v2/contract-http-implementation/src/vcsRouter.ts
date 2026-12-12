@@ -7,7 +7,7 @@ import {
   type V2VcsContract,
   v2VcsContract,
 } from '@teable/v2-contract-http';
-import { ActorId, type IExecutionContext } from '@teable/v2-core';
+import { ActorId, type IExecutionContext, startOperationAttribution } from '@teable/v2-core';
 import {
   type BaseVcsHistoryService,
   type CloneVcsSnapshotService,
@@ -76,7 +76,7 @@ export const createV2VcsOrpcRouter = (options: IV2VcsOrpcRouterOptions = {}): V2
     (() => {
       const actorIdResult = ActorId.create('system');
       if (actorIdResult.isErr()) throw actorIdResult.error;
-      return { actorId: actorIdResult.value };
+      return { actorId: actorIdResult.value, operationAttribution: startOperationAttribution() };
     });
 
   const resolveContainer = async (): Promise<IHandlerResolver> => {

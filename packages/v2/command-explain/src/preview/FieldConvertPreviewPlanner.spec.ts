@@ -15,13 +15,17 @@ import {
   type TableRecordAggregationField,
   type IExecutionContext,
   type ITableRecordAggregationQueryRepository,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { ok } from 'neverthrow';
 import { describe, expect, it, vi } from 'vitest';
 
 import { FieldConvertPreviewPlanner } from './FieldConvertPreviewPlanner';
 
-const context: IExecutionContext = { actorId: ActorId.create('system')._unsafeUnwrap() };
+const context: IExecutionContext = {
+  operationAttribution: startOperationAttribution(),
+  actorId: ActorId.create('system')._unsafeUnwrap(),
+};
 const options = { detail: 'full' as const, includeComplexity: false, maxItems: 100 };
 
 const buildTable = (char: string) => {

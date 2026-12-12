@@ -152,6 +152,15 @@ describe('TextFunc', () => {
 
       expect(result).toBe(8);
     });
+
+    it('should search case-insensitively', () => {
+      const result = searchFunc.eval([
+        new TypedValue('teable', CellValueType.String, false),
+        new TypedValue(targetString, CellValueType.String, false),
+      ]);
+
+      expect(result).toBe(8);
+    });
   });
 
   describe('Mid', () => {
@@ -159,20 +168,75 @@ describe('TextFunc', () => {
     const targetString = 'Hello, Teable';
     const targetMultipleValue = ['Hello', 'Teable'];
 
-    it('should return a specific number of characters in a text string starting at a specified position', () => {
+    it('should return a specific number of characters in a text string starting at a 1-based position', () => {
       const result = midFunc.eval([
         new TypedValue(targetString, CellValueType.String, false),
-        new TypedValue(7, CellValueType.Number, false),
+        new TypedValue(8, CellValueType.Number, false),
         new TypedValue(6, CellValueType.Number, false),
       ]);
 
       expect(result).toBe('Teable');
+      expect(
+        midFunc.eval([
+          new TypedValue('Hello Teable', CellValueType.String, false),
+          new TypedValue(7, CellValueType.Number, false),
+          new TypedValue(6, CellValueType.Number, false),
+        ])
+      ).toBe('Teable');
+      expect(
+        midFunc.eval([
+          new TypedValue('abcdef', CellValueType.String, false),
+          new TypedValue(1, CellValueType.Number, false),
+          new TypedValue(2, CellValueType.Number, false),
+        ])
+      ).toBe('ab');
+      expect(
+        midFunc.eval([
+          new TypedValue('abcdef', CellValueType.String, false),
+          new TypedValue(0, CellValueType.Number, false),
+          new TypedValue(2, CellValueType.Number, false),
+        ])
+      ).toBe('a');
+      expect(
+        midFunc.eval([
+          new TypedValue('abcdef', CellValueType.String, false),
+          new TypedValue(-1, CellValueType.Number, false),
+          new TypedValue(2, CellValueType.Number, false),
+        ])
+      ).toBe('');
     });
 
-    it('should return a specific number of characters in a multiple values starting at a specified position', () => {
+    it.each([
+      ['😀A', 1, 1, '😀'],
+      ['😀A', 2, 1, 'A'],
+      ['A😀B', 2, 1, '😀'],
+      ['😀AB', 2, 20, 'AB'],
+      ['😀AB', 4, 1, ''],
+      ['😀AB', 5, 1, ''],
+      ['😀AB', 1, 0, ''],
+      ['😀AB', 1, -1, ''],
+      ['😀AB', 0, 2, '😀'],
+      ['😀AB', -1, 3, '😀'],
+      ['😀AB', -1, 2, ''],
+      ['😀AB', 2, undefined, 'AB'],
+      ['😀AB', 0, undefined, '😀AB'],
+      ['😀AB', 4, undefined, ''],
+      ['e\u0301😀', 2, 1, '\u0301'],
+    ])('slices %j from %s for %s code points as %j', (text, start, count, expected) => {
+      const params = [
+        new TypedValue(text, CellValueType.String, false),
+        new TypedValue(start, CellValueType.Number, false),
+      ];
+      if (count !== undefined) {
+        params.push(new TypedValue(count, CellValueType.Number, false));
+      }
+      expect(midFunc.eval(params)).toBe(expected);
+    });
+
+    it('should return a specific number of characters in a multiple values starting at a 1-based position', () => {
       const result = midFunc.eval([
         new TypedValue(targetMultipleValue, CellValueType.String, true),
-        new TypedValue(7, CellValueType.Number, false),
+        new TypedValue(8, CellValueType.Number, false),
         new TypedValue(6, CellValueType.Number, false),
       ]);
 
@@ -182,7 +246,7 @@ describe('TextFunc', () => {
     it('should return a blank string if truncate length is a negative number', () => {
       const result = midFunc.eval([
         new TypedValue(targetString, CellValueType.String, true),
-        new TypedValue(7, CellValueType.Number, false),
+        new TypedValue(8, CellValueType.Number, false),
         new TypedValue(-1, CellValueType.Number, false),
       ]);
 

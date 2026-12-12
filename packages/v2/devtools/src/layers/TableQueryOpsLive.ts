@@ -21,6 +21,7 @@ import {
   v2RecordRepositoryPostgresTokens,
 } from '@teable/v2-adapter-table-repository-postgres';
 import {
+  startOperationAttribution,
   ActorId,
   buildRecordConditionSpec,
   FieldId,
@@ -1573,6 +1574,7 @@ const createContext = (container: {
   if (actorId.isErr()) throw actorId.error;
   const context: IExecutionContext = {
     actorId: actorId.value,
+    operationAttribution: startOperationAttribution(),
     requestId: 'teable-devtools:table-query-ops',
     $t: (key) => key,
     ...(container.isRegistered(v2CoreTokens.tracer)

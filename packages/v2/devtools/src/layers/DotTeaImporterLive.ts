@@ -1,4 +1,9 @@
-import { ActorId, ImportDotTeaStructureCommand, v2CoreTokens } from '@teable/v2-core';
+import {
+  ActorId,
+  ImportDotTeaStructureCommand,
+  startOperationAttribution,
+  v2CoreTokens,
+} from '@teable/v2-core';
 import type { ICommandBus, ImportDotTeaStructureResult } from '@teable/v2-core';
 import { Lifecycle } from '@teable/v2-di';
 import { DotTeaParser } from '@teable/v2-dottea';
@@ -56,7 +61,10 @@ export const DotTeaImporterLive = Layer.effect(
             }
 
             const commandBus = container.resolve(v2CoreTokens.commandBus) as ICommandBus;
-            const context = { actorId: actorIdResult.value };
+            const context = {
+              operationAttribution: startOperationAttribution(),
+              actorId: actorIdResult.value,
+            };
             const result = await commandBus.execute<
               ImportDotTeaStructureCommand,
               ImportDotTeaStructureResult

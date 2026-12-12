@@ -149,3 +149,169 @@ describe('native actor columns metadata publication', () => {
     ).rejects.toBe(failure);
   });
 });
+
+describe('V2ActorColumnsService.enqueueForSystem', () => {
+  const systemFixture = () => {
+    const cls = new ClsService<IClsStore>(new AsyncLocalStorage());
+    const prisma = {
+      tableMeta: {
+        findFirst: vi.fn().mockResolvedValue({ actorStorageVersion: 0 }),
+      },
+    };
+    const target = {
+      baseId: 'bseSys',
+      tableId: 'tblSys',
+      dbTableName: 'public.tbl_sys',
+      connectionId: null,
+      internalSchema: null,
+      storageEpoch: 'epoch-1',
+      tableVersion: 3,
+      runtimeRouteKey: 'route-1',
+    };
+    const operations = {
+      list: vi.fn().mockResolvedValue(ok({ items: [], total: 0 })),
+      getActorColumnsTarget: vi.fn().mockResolvedValue(ok(target)),
+      enqueueActorColumns: vi.fn().mockResolvedValue(
+        ok({
+          id: 'sgoSys1',
+          type: 'table.actor_columns.enable',
+          status: 'pending',
+          phase: 'pending',
+          attempts: 0,
+          maxAttempts: 8,
+          nextRunAt: new Date(),
+          lastError: null,
+        })
+      ),
+    };
+    const container = {
+      resolve: vi.fn((token) => {
+        if (token === v2CoreTokens.schemaOperationRepository) return operations;
+        throw new Error('Unexpected dependency in system enqueue fixture');
+      }),
+    };
+    const containers = {
+      getContainer: vi.fn().mockResolvedValue(container),
+      getContainerForBase: vi.fn().mockResolvedValue(container),
+    };
+    const observedClsSnapshots: Array<{
+      userId: unknown;
+      appId: unknown;
+      tempAuthBaseId: unknown;
+      recordInitiator: unknown;
+    }> = [];
+    const contexts = {
+      createContext: vi.fn(async () => {
+        observedClsSnapshots.push({
+          userId: cls.get('user.id'),
+          appId: cls.get('appId'),
+          tempAuthBaseId: cls.get('tempAuthBaseId'),
+          recordInitiator: cls.get('recordInitiator'),
+        });
+        return { actorId: ActorId.create(cls.get('user.id') ?? 'system')._unsafeUnwrap() };
+      }),
+    };
+    const databases = {
+      getDataDatabaseForBase: vi.fn().mockResolvedValue({
+        url: 'postgresql://localhost/test',
+        connectionId: null,
+        internalSchema: null,
+      }),
+    };
+    const migrationGuard = { assertTableWritable: vi.fn().mockResolvedValue(undefined) };
+    const audit = { withOperation: vi.fn(), emitAtomic: vi.fn() };
+    const service = new V2ActorColumnsService(
+      prisma as never,
+      containers as never,
+      contexts as never,
+      databases as never,
+      migrationGuard as never,
+      cls,
+      audit as never,
+      { get: vi.fn() } as never,
+      { publishOpsMap: vi.fn() } as never
+    );
+    return {
+      cls,
+      prisma,
+      operations,
+      containers,
+      contexts,
+      databases,
+      migrationGuard,
+      audit,
+      service,
+      observedClsSnapshots,
+    };
+  };
+
+  it('runs in a clean system CLS scope, coalesces 60s bursts, and does not trigger @Audit', async () => {
+    const f = systemFixture();
+    await f.cls.run(async () => {
+      f.cls.set('user', { id: APP_ROBOT_ID, name: 'App Robot', email: '' });
+      f.cls.set('appId', 'appCaller');
+      f.cls.set('tempAuthBaseId', 'bseSys');
+      f.cls.set('recordInitiator', { type: 'appUser', id: 'apuCaller' });
+
+      await Promise.all([
+        f.service.enqueueForSystem('bseSys', 'tblSys'),
+        f.service.enqueueForSystem('bseSys', 'tblSys'),
+        f.service.enqueueForSystem('bseSys', 'tblSys'),
+      ]);
+
+      // Outer request CLS remains untouched.
+      expect(f.cls.get('appId')).toBe('appCaller');
+      expect(f.cls.get('recordInitiator')).toEqual({ type: 'appUser', id: 'apuCaller' });
+    });
+
+    expect(f.prisma.tableMeta.findFirst).toHaveBeenCalledOnce();
+    expect(f.containers.getContainer).not.toHaveBeenCalled();
+    expect(f.containers.getContainerForBase).toHaveBeenCalledExactlyOnceWith('bseSys');
+    expect(f.operations.list).not.toHaveBeenCalled();
+    expect(f.operations.enqueueActorColumns).toHaveBeenCalledExactlyOnceWith(
+      expect.anything(),
+      expect.objectContaining({ baseId: 'bseSys', tableId: 'tblSys' }),
+      { preserveFailed: true }
+    );
+    expect(f.audit.withOperation).not.toHaveBeenCalled();
+    expect(f.audit.emitAtomic).not.toHaveBeenCalled();
+    expect(f.observedClsSnapshots.length).toBe(1);
+    expect(f.observedClsSnapshots[0]).toEqual({
+      userId: 'system',
+      appId: undefined,
+      tempAuthBaseId: undefined,
+      recordInitiator: undefined,
+    });
+  });
+
+  it('caches confirmed actorStorageVersion 1 tables beyond the 60s cooldown without re-querying', async () => {
+    vi.useFakeTimers();
+    try {
+      const f = systemFixture();
+      f.prisma.tableMeta.findFirst.mockResolvedValue({ actorStorageVersion: 1 });
+      await f.service.enqueueForSystem('bseSys', 'tblAlreadyEnabled');
+      expect(f.prisma.tableMeta.findFirst).toHaveBeenCalledOnce();
+      expect(f.containers.getContainer).not.toHaveBeenCalled();
+      expect(f.containers.getContainerForBase).not.toHaveBeenCalled();
+      expect(f.operations.enqueueActorColumns).not.toHaveBeenCalled();
+
+      // Advance well past the 60s cooldown; confirmed version-1 tables stay cached in the bounded LRU.
+      vi.advanceTimersByTime(60 * 60 * 1000);
+      await f.service.enqueueForSystem('bseSys', 'tblAlreadyEnabled');
+      expect(f.prisma.tableMeta.findFirst).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('swallows infrastructure/migration errors without rejecting the caller', async () => {
+    const f = systemFixture();
+    f.migrationGuard.assertTableWritable.mockRejectedValueOnce(
+      new Error('postgres://secret-dsn-must-not-leak migration active')
+    );
+    const warn = vi.spyOn(f.service['logger'], 'warn').mockImplementation(() => undefined);
+    await expect(f.service.enqueueForSystem('bseSys', 'tblFail')).resolves.toBeUndefined();
+    expect(warn).toHaveBeenCalledOnce();
+    expect(String(warn.mock.calls[0]?.[0])).not.toContain('secret-dsn-must-not-leak');
+  });
+});

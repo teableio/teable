@@ -6,6 +6,7 @@ import {
   domainError,
   type IExecutionContext,
   type ITablePersistenceDTO,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { err, ok } from 'neverthrow';
 import { describe, expect, it } from 'vitest';
@@ -26,6 +27,7 @@ const externalLinkFieldId = `fld${'f'.repeat(16)}`;
 const viewId = `viw${'g'.repeat(16)}`;
 
 const context: IExecutionContext = {
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('system')._unsafeUnwrap(),
 };
 const options: PreviewOptions = {

@@ -39,6 +39,7 @@ import {
   type ITableRecordRepository,
   type IUnitOfWork,
   type UpsertRecordsResult,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
 import { sql, type Kysely } from 'kysely';
@@ -49,6 +50,7 @@ import { ensureV1MetaSchema } from '../../../../adapter-repository-postgres/src/
 import { setV2NodeTestContainer } from '../testkit/v2NodeTestContainer';
 
 const createContext = (actor = 'system'): IExecutionContext => ({
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create(actor)._unsafeUnwrap(),
 });
 

@@ -599,7 +599,7 @@
     },
     "MID": {
       "summary": "Extrahieren Sie eine Teilzeichenkette von count-Zeichen, die bei whereToStart beginnt.",
-      "example": "MID(\"Hallo Teable\", 6, 6) => \"Teable\""
+      "example": "MID(\"Hallo Teable\", 7, 6) => \"Teable\""
     },
     "LEFT": {
       "summary": "Extrahiert howMany Zeichen vom Anfang der Zeichenkette.",
@@ -615,7 +615,7 @@
     },
     "REGEXP_REPLACE": {
       "summary": "Ersetzt alle Teilzeichenfolgen, die dem regulären Ausdruck entsprechen, durch Ersetzung.",
-      "example": "REGEXP_REPLACE(\"Hallo Table\", \"H.* \", \"\") => \"Teable\""
+      "example": "REGEXP_REPLACE(\"Hallo Teable\", \"H.* \", \"\") => \"Teable\""
     },
     "SUBSTITUTE": {
       "summary": "Ersetzt Vorkommen von alter_text durch new_text.\nSie können optional eine Indexnummer (beginnend mit 1) angeben, um nur ein bestimmtes Vorkommen von alter_text zu ersetzen. Wenn keine Indexnummer angegeben wird, werden alle Vorkommen von alter_text ersetzt.",
@@ -795,7 +795,7 @@
     },
     "COUNTALL": {
       "summary": "Gibt die Anzahl aller Elemente einschließlich Text und Leerzeichen zurück.",
-      "example": "COUNTALL(100, 200, \"\", \"Teable\", TRUE()) => 5"
+      "example": "COUNTALL(100, 200, \"\", \"Teable\", TRUE) => 5"
     },
     "COUNTA": {
       "summary": "Gibt die Anzahl der nicht leeren Werte zurück. Diese Funktion zählt sowohl numerische als auch Textwerte.",
@@ -807,19 +807,19 @@
     },
     "ARRAY_JOIN": {
       "summary": "Fügen Sie das Array der Rollup-Elemente zu einer Zeichenkette mit einem Trennzeichen zusammen.",
-      "example": "ARRAY_JOIN([\"Tom\", \"Jerry\", \"Mike\"], \"; \") => \"Tom; Jerry; Mike\""
+      "example": "ARRAY_JOIN({Tags}, \"; \") => \"Tom; Jerry; Mike\""
     },
     "ARRAY_UNIQUE": {
       "summary": "Gibt nur eindeutige Elemente im Array zurück.",
-      "example": "ARRAY_UNIQUE([1, 2, 3, 2, 1]) => [1, 2, 3]"
+      "example": "ARRAY_UNIQUE({Tags1}, {Tags2}) => [\"A\", \"B\", \"C\"]"
     },
     "ARRAY_FLATTEN": {
       "summary": "Flacht das Array ab, indem es jegliche Arrayverschachtelung entfernt. Alle Elemente werden zu Elementen eines einzigen Arrays.",
-      "example": "ARRAY_FLATTEN([1, 2, \" \", 3, true], [\"ABC\"]) => [1, 2, 3, \" \", true, \"ABC\"]"
+      "example": "ARRAY_FLATTEN({Tags1}, {Tags2}) => [\"A\", \"B\", \"B\", \"C\"]"
     },
     "ARRAY_COMPACT": {
       "summary": "Entfernt leere Zeichenketten und Nullwerte aus dem Array. Behält \"false\" und Zeichenketten, die ein oder mehrere Leerzeichen enthalten.",
-      "example": "ARRAY_COMPACT([1, 2, 3, \"\", null, \"ABC\"]) => [1, 2, 3, \"ABC\"]"
+      "example": "ARRAY_COMPACT({Items}) => [\"A\", \"B\", \"C\"]"
     },
     "TEXT_ALL": {
       "summary": "Gibt alle Textwerte zurück",

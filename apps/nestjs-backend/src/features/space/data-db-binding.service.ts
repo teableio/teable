@@ -80,15 +80,17 @@ export class DataDbBindingService {
     createdBy: string,
     dataDb?: IDataDbCreateOptions
   ) {
-    const prepared = await this.prepareBindingForNewSpace(dataDb);
-    await this.createPreparedBindingForNewSpace(spaceId, createdBy, prepared);
+    return this.withPreparedBindingForNewSpace(dataDb, (prepared) =>
+      this.createPreparedBindingForNewSpace(spaceId, createdBy, prepared)
+    );
   }
 
-  async prepareBindingForNewSpace(
-    dataDb?: IDataDbCreateOptions
-  ): Promise<IPreparedDataDbBinding | null> {
+  async withPreparedBindingForNewSpace<T>(
+    dataDb: IDataDbCreateOptions | undefined,
+    publish: (prepared: IPreparedDataDbBinding | null) => Promise<T>
+  ): Promise<T> {
     if (!dataDb || dataDb.mode === 'default') {
-      return null;
+      return publish(null);
     }
 
     if (dataDb.targetMode && dataDb.targetMode !== initializeEmptyTargetMode) {
@@ -102,13 +104,14 @@ export class DataDbBindingService {
       throw new CustomHttpException(dataDbUrlRequiredError, HttpErrorCode.VALIDATION_ERROR);
     }
 
-    return await this.prepareByodbBinding(
+    return await this.withPreparedByodbBinding(
       {
         url: dataDb.url,
         targetMode: dataDb.targetMode ?? initializeEmptyTargetMode,
         internalSchema: dataDb.internalSchema,
       },
-      dataDb.targetMode ?? initializeEmptyTargetMode
+      dataDb.targetMode ?? initializeEmptyTargetMode,
+      publish
     );
   }
 
@@ -420,66 +423,74 @@ export class DataDbBindingService {
       );
     }
 
-    const prepared = await this.prepareByodbBinding(dataDb, adoptExistingTargetMode);
-    let connectionId: string | undefined;
-    await this.prismaService.$tx(async (prisma) => {
-      const connection = await prisma.dataDbConnection.upsert({
-        where: { urlFingerprint: prepared.urlFingerprint },
-        create: {
-          provider: 'postgres',
-          encryptedUrl: prepared.encryptedUrl,
-          urlFingerprint: prepared.urlFingerprint,
-          displayHost: prepared.displayHost,
-          displayDatabase: prepared.displayDatabase,
-          internalSchema: prepared.internalSchema,
-          status: 'ready',
-          schemaVersion: prepared.schemaVersion,
-          capabilities: prepared.capabilities,
-          lastValidatedAt: new Date(),
-          createdBy,
-        },
-        update: {
-          encryptedUrl: prepared.encryptedUrl,
-          displayHost: prepared.displayHost,
-          displayDatabase: prepared.displayDatabase,
-          internalSchema: prepared.internalSchema,
-          status: 'ready',
-          schemaVersion: prepared.schemaVersion,
-          capabilities: prepared.capabilities,
-          lastValidatedAt: new Date(),
-          lastError: null,
-        },
-        select: { id: true },
-      });
-      connectionId = connection.id;
+    return this.withPreparedByodbBinding(
+      dataDb,
+      adoptExistingTargetMode,
+      async (prepared) => {
+        let connectionId: string | undefined;
+        await this.prismaService.$tx(async (prisma) => {
+          const connection = await prisma.dataDbConnection.upsert({
+            where: { urlFingerprint: prepared.urlFingerprint },
+            create: {
+              provider: 'postgres',
+              encryptedUrl: prepared.encryptedUrl,
+              urlFingerprint: prepared.urlFingerprint,
+              displayHost: prepared.displayHost,
+              displayDatabase: prepared.displayDatabase,
+              internalSchema: prepared.internalSchema,
+              status: 'ready',
+              schemaVersion: prepared.schemaVersion,
+              capabilities: prepared.capabilities,
+              lastValidatedAt: new Date(),
+              createdBy,
+            },
+            update: {
+              encryptedUrl: prepared.encryptedUrl,
+              displayHost: prepared.displayHost,
+              displayDatabase: prepared.displayDatabase,
+              internalSchema: prepared.internalSchema,
+              status: 'ready',
+              schemaVersion: prepared.schemaVersion,
+              capabilities: prepared.capabilities,
+              lastValidatedAt: new Date(),
+              lastError: null,
+            },
+            select: { id: true },
+          });
+          connectionId = connection.id;
 
-      await invalidateSearchIndexesForDataDbRouting(prisma, { spaceIds: [spaceId] });
+          await invalidateSearchIndexesForDataDbRouting(prisma, { spaceIds: [spaceId] });
 
-      await prisma.spaceDataDbBinding.upsert({
-        where: { spaceId },
-        create: {
-          spaceId,
-          dataDbConnectionId: connection.id,
-          mode: 'byodb',
-          state: 'ready',
-          createdBy,
-        },
-        update: {
-          dataDbConnectionId: connection.id,
-          mode: 'byodb',
-          state: 'ready',
-        },
-      });
-    });
-    if (connectionId) {
-      await this.dataDbClientManager.invalidateConnection(connectionId);
-    }
+          await prisma.spaceDataDbBinding.upsert({
+            where: { spaceId },
+            create: {
+              spaceId,
+              dataDbConnectionId: connection.id,
+              mode: 'byodb',
+              state: 'ready',
+              createdBy,
+            },
+            update: {
+              dataDbConnectionId: connection.id,
+              mode: 'byodb',
+              state: 'ready',
+            },
+          });
+        });
+        if (connectionId) {
+          await this.dataDbClientManager.invalidateConnection(connectionId);
+        }
+      },
+      spaceId
+    );
   }
 
-  private async prepareByodbBinding(
+  private async withPreparedByodbBinding<T>(
     dataDb: IDataDbPreflightRo,
-    targetMode: IDataDbPreflightRo['targetMode']
-  ): Promise<IPreparedDataDbBinding> {
+    targetMode: IDataDbPreflightRo['targetMode'],
+    publish: (prepared: IPreparedDataDbBinding) => Promise<T>,
+    existingSpaceId?: string
+  ): Promise<T> {
     const preflight = await this.preflightService.preflight({
       url: dataDb.url,
       targetMode,
@@ -493,24 +504,52 @@ export class DataDbBindingService {
 
     const internalSchema =
       preflight.internalSchema ?? resolveDataDbInternalSchema(dataDb.internalSchema, dataDb.url);
-    const schemaVersion = await this.baselineService.initialize(dataDb.url, internalSchema);
-
-    const { displayHost, displayDatabase } =
-      preflight.displayHost && preflight.displayDatabase != null
-        ? {
-            displayHost: preflight.displayHost,
-            displayDatabase: preflight.displayDatabase,
-          }
-        : getDatabaseUrlDisplayParts(dataDb.url);
-    return {
-      encryptedUrl: encryptDataDbUrl(dataDb.url),
-      urlFingerprint: fingerprintDataDbConnection(dataDb.url, internalSchema),
-      displayHost,
-      displayDatabase,
+    return this.baselineService.withTargetLock(
+      dataDb.url,
       internalSchema,
-      schemaVersion,
-      capabilities: preflight.capabilities,
-    };
+      async () => {
+        if (existingSpaceId) {
+          const bases = await this.prismaService.base.findMany({
+            where: {
+              spaceId: existingSpaceId,
+              deletedTime: null,
+              OR: [{ provisionState: 'ready' }, { tables: { some: {} } }],
+            },
+            select: { id: true },
+          });
+          const missingBaseId = await this.preflightService.findMissingBaseSchema(
+            dataDb.url,
+            bases.map((base) => base.id)
+          );
+          if (missingBaseId) {
+            throw new CustomHttpException(
+              `Cannot adopt the target database: base schema ${missingBaseId} is missing`,
+              HttpErrorCode.CONFLICT,
+              { errorCode: 'BYODB_ADOPT_BASE_SCHEMA_MISSING', baseId: missingBaseId }
+            );
+          }
+        }
+        const schemaVersion = await this.baselineService.initialize(dataDb.url, internalSchema);
+
+        const { displayHost, displayDatabase } =
+          preflight.displayHost && preflight.displayDatabase != null
+            ? {
+                displayHost: preflight.displayHost,
+                displayDatabase: preflight.displayDatabase,
+              }
+            : getDatabaseUrlDisplayParts(dataDb.url);
+        return publish({
+          encryptedUrl: encryptDataDbUrl(dataDb.url),
+          urlFingerprint: fingerprintDataDbConnection(dataDb.url, internalSchema),
+          displayHost,
+          displayDatabase,
+          internalSchema,
+          schemaVersion,
+          capabilities: preflight.capabilities,
+        });
+      },
+      existingSpaceId ? [existingSpaceId] : undefined
+    );
   }
 
   private async getByodbBinding(spaceId: string) {
