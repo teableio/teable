@@ -24,6 +24,7 @@ import { TableName } from '../domain/table/TableName';
 import type { TableSortKey } from '../domain/table/TableSortKey';
 import type { IEventBus } from '../ports/EventBus';
 import type { IExecutionContext, IUnitOfWorkTransaction } from '../ports/ExecutionContext';
+import { startOperationAttribution } from '../ports/ExecutionContext';
 import { EventBusDomainWriteTransaction } from '../ports/memory/EventBusDomainWriteTransaction';
 import { RecordWriteOperationKind } from '../ports/RecordWritePlugin';
 import type { IFindOptions } from '../ports/RepositoryQuery';
@@ -47,7 +48,7 @@ import {
 
 const createContext = (): IExecutionContext => {
   const actorId = ActorId.create('system')._unsafeUnwrap();
-  return { actorId };
+  return { operationAttribution: startOperationAttribution(), actorId };
 };
 
 const createRecordMutationSpecResolver = () =>
@@ -348,16 +349,12 @@ describe('CreateRecordsStreamHandler', () => {
         {
           ...createContext(),
           initiator: { type: 'appUser', id: 'apu_verified' },
-          requireActorStorage: true,
         },
         command
       );
-      if (version === 0) {
-        expect(app._unsafeUnwrapErr().code).toBe('actor_storage.not_enabled');
-        expect(recordRepository.records).toHaveLength(before);
-      } else {
-        expect(app._unsafeUnwrap().totalCreated).toBe(1);
-      }
+      expect(app._unsafeUnwrap().totalCreated).toBe(1);
+      expect(recordRepository.records).toHaveLength(before + 1);
+      expect(recordRepository.lastTable?.actorStorageVersion()).toBe(version);
       expect(leased).toBe(false);
     }
   );

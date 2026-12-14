@@ -12,7 +12,7 @@ import { useLocalStorage, useMap, useSet } from 'react-use';
 import { usePreviewUrl } from '@/features/app/hooks/usePreviewUrl';
 import { tableConfig } from '@/features/i18n/table.config';
 import { getFormPrefillValues } from '../prefill';
-import { generateUniqLocalKey, isProtectedField } from '../util';
+import { generateUniqLocalKey, isEmptyFormValue, isProtectedField } from '../util';
 import { FormField } from './FormField';
 
 interface IFormBodyProps {
@@ -98,7 +98,7 @@ export const FormBody = (props: IFormBodyProps) => {
   const { name, description, columnMeta } = view;
 
   const onChange = (fieldId: string, value: unknown) => {
-    if (errors.has(fieldId) && value != null && value != '') {
+    if (errors.has(fieldId) && !isEmptyFormValue(value)) {
       removeError(fieldId);
     }
 
@@ -140,7 +140,7 @@ export const FormBody = (props: IFormBodyProps) => {
     let firstErrorFieldId = '';
 
     requiredFieldIds.forEach((fieldId) => {
-      if (formData[fieldId] != null) return;
+      if (!isEmptyFormValue(formData[fieldId])) return;
       if (!firstErrorFieldId) firstErrorFieldId = fieldId;
       addError(fieldId);
     });

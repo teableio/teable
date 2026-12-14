@@ -42,6 +42,7 @@ import type {
   IUnitOfWorkTransaction,
   UnitOfWorkScope,
 } from '../../ports/ExecutionContext';
+import { startOperationAttribution } from '../../ports/ExecutionContext';
 import type { IFindOptions } from '../../ports/RepositoryQuery';
 import type {
   ITableRepository,
@@ -59,6 +60,7 @@ import {
 } from './TableUpdateTransactionScope';
 
 const createContext = (): IExecutionContext => ({
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('system')._unsafeUnwrap(),
 });
 

@@ -14,7 +14,12 @@ import {
   SingleNumberDisplayType,
 } from '@teable/core';
 import { axios } from '@teable/openapi';
-import { ActorId, type IComputedUpdateDrainService, v2CoreTokens } from '@teable/v2-core';
+import {
+  ActorId,
+  type IComputedUpdateDrainService,
+  startOperationAttribution,
+  v2CoreTokens,
+} from '@teable/v2-core';
 import { V2ContainerService } from '../src/features/v2/v2-container.service';
 import {
   createBase,
@@ -102,7 +107,10 @@ describe('Field PATCH options (v2)', () => {
     const drainService = container.resolve<IComputedUpdateDrainService>(
       v2CoreTokens.computedUpdateDrainService
     );
-    const context = { actorId: ActorId.create('system')._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: ActorId.create('system')._unsafeUnwrap(),
+    };
     for (let i = 0; i < 5; i++) {
       const result = await drainService.drainOnce(context, { workerId: 'test-worker', limit: 100 });
       if (result.isErr()) throw new Error(result.error.message);

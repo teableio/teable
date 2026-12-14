@@ -22,6 +22,7 @@ import type { IExecutionContext, IUnitOfWorkTransaction } from '../../ports/Exec
 import {
   bindUnitOfWorkTransaction,
   scheduleExecutionContextBackgroundTask,
+  startOperationAttribution,
 } from '../../ports/ExecutionContext';
 import type {
   ILegacyEventDispatcher,
@@ -74,6 +75,7 @@ class TestSameTxProjection implements IEventHandler<TestRecordChanged> {
 }
 
 const context: IExecutionContext = {
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('usr-test')._unsafeUnwrap(),
   requestId: 'req-test',
 };
@@ -441,9 +443,11 @@ describe('DomainWriteTransaction', () => {
       backgroundTasks
     );
     const firstContext: IExecutionContext = {
+      operationAttribution: startOperationAttribution(),
       actorId: ActorId.create('usr-first')._unsafeUnwrap(),
     };
     const secondContext: IExecutionContext = {
+      operationAttribution: startOperationAttribution(),
       actorId: ActorId.create('usr-second')._unsafeUnwrap(),
     };
 
@@ -882,6 +886,7 @@ describe('withBatchTransaction', () => {
     );
 
     const rootContext: IExecutionContext = {
+      operationAttribution: startOperationAttribution(),
       actorId: ActorId.create('usr-batch')._unsafeUnwrap(),
     };
 
@@ -989,6 +994,7 @@ describe('withBatchTransaction', () => {
     );
 
     const rootContext: IExecutionContext = {
+      operationAttribution: startOperationAttribution(),
       actorId: ActorId.create('usr-rollback')._unsafeUnwrap(),
     };
 
@@ -1068,6 +1074,7 @@ describe('withBatchTransaction', () => {
     );
 
     const rootContext: IExecutionContext = {
+      operationAttribution: startOperationAttribution(),
       actorId: ActorId.create('usr-reentrant')._unsafeUnwrap(),
     };
 
@@ -1158,6 +1165,7 @@ describe('withBatchTransaction', () => {
       };
 
       const rootContext: IExecutionContext = {
+        operationAttribution: startOperationAttribution(),
         actorId: ActorId.create('usr-bus-batch')._unsafeUnwrap(),
       };
 

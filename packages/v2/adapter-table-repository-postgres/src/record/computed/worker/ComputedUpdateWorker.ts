@@ -1,6 +1,7 @@
 import { getPostgresTransaction } from '@teable/v2-adapter-db-postgres-shared';
 import type { PostgresSqlExecutionDiagnostics } from '@teable/v2-adapter-db-postgres-shared';
 import {
+  startOperationAttribution,
   ActorId,
   BaseId,
   domainError,
@@ -45,12 +46,14 @@ import type { ComputedActivityFieldError } from '../activity/IComputedActivityPr
 import { toComputedActivityBatch } from '../activity/IComputedActivityProjector';
 import {
   hasAllTargetRecordsEdge,
+  planTargetFieldIds,
   resolveFieldTargetsFromPlan,
 } from '../activity/resolveFieldTargets';
 import {
   buildBeforeImageRecordsFromStepChanges,
   mergeBeforeImageRecords,
 } from '../ComputedBeforeImageFromChanges';
+import { resolveDeferredMatches } from '../ComputedConditionalMatch';
 import { collectContinuationFieldIdsFromExecutedSteps } from '../ComputedContinuationFields';
 import type { ComputedFieldBackfillService } from '../ComputedFieldBackfillService';
 import type {
@@ -124,6 +127,10 @@ import type {
 } from '../outbox/IComputedUpdateOutbox';
 import { isFieldBackfillOutboxItem, isSeedOutboxItem } from '../outbox/IComputedUpdateOutbox';
 import {
+  noopComputedUpdatePauseRegistry,
+  type IComputedUpdatePauseRegistry,
+} from '../pause/IComputedUpdatePauseRegistry';
+import {
   noopPeriodicFieldRefreshLifecycleSink,
   type IPeriodicFieldRefreshLifecycleSink,
 } from '../PeriodicFieldRefreshLifecycleSink';
@@ -141,6 +148,14 @@ const MAX_STAGE_DEPTH = 50;
 const RUN_TASK_BY_ID_CONTINUATION_BUDGET = 50;
 // Soft fairness limit, checked between atomic task transactions only.
 const CONTINUATION_TIME_BUDGET_MS = 5000;
+// Keep relay chains bounded by both elapsed time and consecutive single-field work.
+// A fresh queue claim gets a turn after this many completed single-field tasks.
+const SINGLE_FIELD_TASK_FAIRNESS_CAP = 8;
+// Batch tuning is local to one worker instance and never changes durable partitions.
+const ADAPTIVE_BATCH_TARGET_MS = 250;
+const ADAPTIVE_BATCH_GROWTH_FACTOR = 1.25;
+const ADAPTIVE_MIN_DIRTY_RECORDS = 2;
+const ADAPTIVE_STATE_MAX_ENTRIES = 64;
 /**
  * Lock-miss requeues carry no attempt budget (they must not consume retries toward the
  * dead letter), so a task starving on a hot key only surfaces through this warning.
@@ -149,7 +164,9 @@ const TASK_REQUEUE_STARVATION_WARN_AGE_MS = 5 * 60 * 1000;
 /** Operational-delay warning only; this is not an availability or latency SLO. */
 const LONG_CONTINUATION_CHAIN_WARN_ELAPSED_MS = 5 * 60 * 1000;
 const TRACE_ORIGIN_RUN_IDS_MAX = 10;
-const FIELD_BACKFILL_OWNERSHIP_LOST = 'computed:worker:field_backfill_predecessor_ownership_lost';
+const OWNERSHIP_LOST = 'computed:worker:predecessor_ownership_lost';
+const ownershipLost = (): Result<never, DomainError> =>
+  err(domainError.conflict({ message: OWNERSHIP_LOST }));
 
 /**
  * Missing physical column (PostgreSQL 42703). Raised when a statement was built
@@ -530,6 +547,32 @@ export const shouldWaitForSmallHostTask = (
   // Outbox workers must try-lock. A blocking wait deadlocks when the holder is
   // another open transaction (computed-outbox-recovery lock contention).
   return false;
+};
+
+// A full scan of a leaf lookup cannot discover another generation through its
+// own output. The original source head still drives the scan until it finishes.
+const isTerminalSelfLookupStage = (plan: ComputedUpdatePlan): boolean => {
+  if (plan.changeType !== 'update' || plan.steps.length !== 1 || plan.edges.length !== 1) {
+    return false;
+  }
+  const [step] = plan.steps;
+  const [edge] = plan.edges;
+  return (
+    edge.terminalSelfLookup === true &&
+    edge.propagationMode === 'allTargetRecords' &&
+    edge.allTargetRecordsReasons?.length === 1 &&
+    edge.allTargetRecordsReasons[0] === 'conditional_filter_field_recomputed' &&
+    !edge.linkFieldId &&
+    edge.restrictDirtySourceRecordIds === undefined &&
+    edge.fromTableId.equals(step.tableId) &&
+    edge.toTableId.equals(step.tableId) &&
+    step.fieldIds.length === 1 &&
+    step.fieldIds[0].equals(edge.toFieldId) &&
+    edge.propagationTargetFieldIds?.length === 1 &&
+    edge.propagationTargetFieldIds[0].equals(edge.toFieldId) &&
+    !!edge.propagationSourceFieldIds?.length &&
+    !edge.propagationSourceFieldIds.some((id) => id.equals(edge.toFieldId))
+  );
 };
 
 const isTableSelfReachable = (
@@ -925,6 +968,8 @@ export const stageValueFrontierTableIds = (split: {
 export class ComputedUpdateWorker {
   private nextValueFrontierMaintenanceAt = 0;
   private valueFrontierMaintenanceCursor = '';
+  private readonly fieldBackfillBatchSizes = new Map<string, number>();
+  private readonly fullScanDirtyBudgets = new Map<string, number>();
   constructor(
     @inject(v2RecordRepositoryPostgresTokens.computedUpdateOutbox)
     private readonly outbox: IComputedUpdateOutbox,
@@ -951,8 +996,81 @@ export class ComputedUpdateWorker {
     @inject(v2CoreTokens.sameTxProjectionDispatcher)
     private readonly sameTxProjectionDispatcher: ISameTxProjectionDispatcher = new NoopSameTxProjectionDispatcher(),
     @inject(v2RecordRepositoryPostgresTokens.periodicFieldRefreshLifecycleSink)
-    private readonly periodicRefreshLifecycleSink: IPeriodicFieldRefreshLifecycleSink = noopPeriodicFieldRefreshLifecycleSink
+    private readonly periodicRefreshLifecycleSink: IPeriodicFieldRefreshLifecycleSink = noopPeriodicFieldRefreshLifecycleSink,
+    @inject(v2RecordRepositoryPostgresTokens.computedUpdatePauseRegistry)
+    private readonly pauseRegistry: IComputedUpdatePauseRegistry = noopComputedUpdatePauseRegistry
   ) {}
+
+  private readAdaptiveBatchSize(
+    values: Map<string, number>,
+    key: string,
+    configured: number
+  ): number {
+    const existing = values.get(key);
+    if (existing === undefined) return configured;
+    values.delete(key);
+    values.set(key, existing);
+    return existing;
+  }
+
+  private recordAdaptiveBatchSize(
+    values: Map<string, number>,
+    key: string,
+    configured: number,
+    current: number,
+    elapsedMs: number
+  ): void {
+    let next = current;
+    if (elapsedMs > ADAPTIVE_BATCH_TARGET_MS) {
+      next = Math.max(
+        ADAPTIVE_MIN_DIRTY_RECORDS,
+        Math.floor((current * ADAPTIVE_BATCH_TARGET_MS) / elapsedMs)
+      );
+    } else if (elapsedMs <= ADAPTIVE_BATCH_TARGET_MS / 2) {
+      next = Math.min(configured, Math.ceil(current * ADAPTIVE_BATCH_GROWTH_FACTOR));
+    }
+    values.delete(key);
+    if (next === configured) return;
+    values.set(key, next);
+    if (values.size > ADAPTIVE_STATE_MAX_ENTRIES) {
+      values.delete(values.keys().next().value!);
+    }
+  }
+
+  private isRegularFullScanPlan(plan: ComputedUpdatePlan): boolean {
+    return (
+      hasAllTargetRecordsEdge(plan.edges) ||
+      (plan.seedAllTableIds?.length ?? 0) > 0 ||
+      (plan.changeType === 'update' &&
+        plan.seedRecordIds.length === 0 &&
+        plan.extraSeedRecords.length === 0)
+    );
+  }
+
+  private isSingleFieldFullScanTask(task: AnyOutboxItem): boolean {
+    if (isFieldBackfillOutboxItem(task) || isSeedOutboxItem(task)) return false;
+    return (
+      task.steps.length === 1 &&
+      task.steps[0]!.fieldIds.length === 1 &&
+      (task.edges.some((edge) => edge.propagationMode === 'allTargetRecords') ||
+        (task.seedAllTableIds?.length ?? 0) > 0 ||
+        (task.changeType === 'update' &&
+          task.seedRecordIds.length === 0 &&
+          task.extraSeedRecords.length === 0))
+    );
+  }
+
+  private async releaseTasksForHandoff(
+    tasks: ReadonlyArray<AnyOutboxItem>,
+    context: IExecutionContext,
+    reason: string,
+    leaseManager: ClaimedTaskLeaseManager
+  ): Promise<void> {
+    for (const task of tasks) {
+      await this.releaseClaimedTaskForHandoff(task, context, reason);
+      leaseManager.releaseTask(task.id);
+    }
+  }
 
   private async maintainValueFrontier(context: IExecutionContext): Promise<void> {
     if (Date.now() < this.nextValueFrontierMaintenanceAt) return;
@@ -980,6 +1098,7 @@ export class ComputedUpdateWorker {
 
           const baseContext: IExecutionContext = {
             actorId: actorIdResult.value,
+            operationAttribution: startOperationAttribution(),
             tracer: params.tracer,
             requestId: params.requestId,
           };
@@ -1054,6 +1173,7 @@ export class ComputedUpdateWorker {
 
           const context: IExecutionContext = {
             actorId: actorIdResult.value,
+            operationAttribution: startOperationAttribution(),
             tracer: params.tracer,
             requestId: params.requestId,
           };
@@ -1173,6 +1293,8 @@ export class ComputedUpdateWorker {
     let firstTaskProcessed = false;
     let continuationBudget = params.continuationBudget;
     let isFirst = true;
+    let consecutiveSingleFieldTasks = 0;
+    let relayFairnessCapReached = false;
     const queue: AnyOutboxItem[] = [...params.initialTasks];
 
     try {
@@ -1203,9 +1325,29 @@ export class ComputedUpdateWorker {
           }
           break;
         }
-        const task = queue.shift()!;
+        let task = queue.shift()!;
         const taskIsFirst = isFirst;
         isFirst = false;
+        if (
+          consecutiveSingleFieldTasks >= SINGLE_FIELD_TASK_FAIRNESS_CAP &&
+          this.isSingleFieldFullScanTask(task)
+        ) {
+          const nextIndex = queue.findIndex(
+            (queuedTask) => !this.isSingleFieldFullScanTask(queuedTask)
+          );
+          if (nextIndex < 0) {
+            await this.releaseTasksForHandoff(
+              [task, ...queue.splice(0)],
+              params.baseContext,
+              'relay_single_field_fairness_cap',
+              leaseManager
+            );
+            break;
+          }
+          const alternate = queue.splice(nextIndex, 1)[0]!;
+          queue.push(task);
+          task = alternate;
+        }
         if (!(await leaseManager.ensureTaskActive(task.id))) {
           this.logger.warn('computed:worker:task_skipped_lost_lease', {
             taskId: task.id,
@@ -1215,6 +1357,11 @@ export class ComputedUpdateWorker {
           continue;
         }
 
+        const isSingleFieldFullScan = this.isSingleFieldFullScanTask(task);
+        const hitSingleFieldCap =
+          isSingleFieldFullScan &&
+          consecutiveSingleFieldTasks + 1 >= SINGLE_FIELD_TASK_FAIRNESS_CAP;
+        const canRelay = continuationBudget > 0 && !relayFairnessCapReached && !hitSingleFieldCap;
         const continuations: ContinuationRef[] = [];
         try {
           const processResult = await this.processClaimedTask(
@@ -1223,7 +1370,7 @@ export class ComputedUpdateWorker {
             params.tracer,
             params.requestId,
             continuations,
-            continuationBudget > 0 ? params.workerId : undefined,
+            canRelay ? params.workerId : undefined,
             params.recordTaskSettlement,
             params.cancellation
           );
@@ -1233,6 +1380,12 @@ export class ComputedUpdateWorker {
           if (processResult.isOk() && processResult.value) {
             processed += 1;
             if (taskIsFirst) firstTaskProcessed = true;
+            consecutiveSingleFieldTasks = isSingleFieldFullScan
+              ? consecutiveSingleFieldTasks + 1
+              : 0;
+            // A queued alternative can break the streak, but must not reopen
+            // relay admission for this same invocation.
+            relayFairnessCapReached ||= hitSingleFieldCap;
           }
         } finally {
           leaseManager.releaseTask(task.id);
@@ -1241,7 +1394,7 @@ export class ComputedUpdateWorker {
         for (const continuation of continuations) {
           const timeBudgetExhausted = performance.now() >= continuationDeadline;
           const cancelled = params.cancellation?.signal.aborted ?? false;
-          if (cancelled || continuationBudget <= 0 || timeBudgetExhausted) {
+          if (cancelled || timeBudgetExhausted || !canRelay || continuationBudget <= 0) {
             // A relay-claimed continuation would sit in `processing` until its
             // lease expires; hand it back to the wakeup path right away.
             if (continuation.claimed) {
@@ -1252,7 +1405,9 @@ export class ComputedUpdateWorker {
                   ? 'relay_claim_admission_lease_lost'
                   : timeBudgetExhausted
                     ? 'relay_claim_continuation_time_budget_exhausted'
-                    : 'relay_claim_continuation_budget_exhausted'
+                    : relayFairnessCapReached || hitSingleFieldCap
+                      ? 'relay_single_field_fairness_cap'
+                      : 'relay_claim_continuation_budget_exhausted'
               );
             }
             continue;
@@ -1671,7 +1826,12 @@ export class ComputedUpdateWorker {
     relayWorkerId?: string,
     cancellation?: ComputedTaskExecutionCancellation
   ): Promise<Result<boolean, DomainError>> {
-    const context: IExecutionContext = { actorId, tracer, requestId };
+    const context: IExecutionContext = {
+      actorId,
+      operationAttribution: startOperationAttribution(),
+      tracer,
+      requestId,
+    };
     const runLogContext = {
       computedRunId: computedTask.runId,
       computedOriginRunIds: computedTask.originRunIds,
@@ -1713,6 +1873,7 @@ export class ComputedUpdateWorker {
       continuations
     );
     if (splitResult.isErr()) {
+      if (splitResult.error.message === OWNERSHIP_LOST) return ok(false);
       logTaskFailure(splitResult.error);
       await this.handleTaskFailure(computedTask, splitResult.error.message, context);
       return err(splitResult.error);
@@ -1823,7 +1984,7 @@ export class ComputedUpdateWorker {
           finalSplit.stagePlan.steps,
           stageChanges.changesByStep,
           computedTask.ledgerScopeId && computedTask.ledgerScopeId !== computedTask.id
-            ? computedTask.affectedFieldIds
+            ? (computedTask.partialOutputFieldIds ?? computedTask.affectedFieldIds)
             : [],
           stageChanges.rejectedCells
         );
@@ -1861,7 +2022,11 @@ export class ComputedUpdateWorker {
           },
         });
         if (settleResult.isErr()) return err(settleResult.error);
-        if (settleResult.value.kind === 'done') return ok(settleResult.value.processed);
+        // Cancellation can revoke a claim while this transaction is executing.
+        // A false completion must roll back writes, ledger changes and children.
+        if (settleResult.value.kind === 'done') {
+          return settleResult.value.processed ? ok(true) : ownershipLost();
+        }
         const { seedGroups, seedAllTableIds, completedStepsAfter } = settleResult.value;
 
         failurePhase = 'plan_next_stage';
@@ -1972,8 +2137,7 @@ export class ComputedUpdateWorker {
           doneValue = doneResult.value;
         }
 
-        if (!doneValue) return ok(false);
-        return ok(true);
+        return doneValue ? ok(true) : ownershipLost();
       });
     const transactionOutcome = await this.runSchemaCoordinatedTransaction(
       context,
@@ -1998,6 +2162,7 @@ export class ComputedUpdateWorker {
       pushAll(continuations, stagedContinuations);
     }
     if (executeResult.isErr()) {
+      if (executeResult.error.message === OWNERSHIP_LOST) return ok(false);
       if (isComputedUpdateLockUnavailable(executeResult.error)) {
         await this.releaseTaskForRetry(
           computedTask,
@@ -2157,6 +2322,7 @@ export class ComputedUpdateWorker {
       ...(fieldErrors?.length ? { fieldErrors } : {}),
     });
     if (doneResult.isErr()) return err(doneResult.error);
+    if (!doneResult.value) return ownershipLost();
 
     const startedAt = task.lockedAt ?? task.createdAt;
     const durationMs =
@@ -2465,17 +2631,20 @@ export class ComputedUpdateWorker {
     const chunks = splitComputedTaskForSeedRecordLimit(task, maxSeedRecordsPerTask);
     if (chunks.length === 0) return ok(false);
 
-    // Parallel chunk splits are deliberately not relay-claimed: leaving them
-    // pending lets other workers' wakeups pick chunks up concurrently.
-    for (const chunk of chunks) {
-      const enqueueResult = await this.outbox.enqueueOrMerge(chunk, context);
-      if (enqueueResult.isErr()) return err(enqueueResult.error);
-      continuations?.push({ taskId: enqueueResult.value.taskId });
-    }
-
-    const doneResult = await this.markTaskDone(task, context);
-    if (doneResult.isErr()) return err(doneResult.error);
-    if (!doneResult.value) return ok(false);
+    // Keep split children invisible until their parent's claim is settled.
+    const split = await this.unitOfWork.withTransaction(context, async (txContext) => {
+      const children: ContinuationRef[] = [];
+      for (const chunk of chunks) {
+        const enqueued = await this.outbox.enqueueOrMerge(chunk, txContext);
+        if (enqueued.isErr()) return err(enqueued.error);
+        children.push({ taskId: enqueued.value.taskId });
+      }
+      const done = await this.markTaskDone(task, txContext);
+      if (done.isErr()) return err(done.error);
+      return done.value ? ok(children) : ownershipLost();
+    });
+    if (split.isErr()) return err(split.error);
+    if (continuations) pushAll(continuations, split.value);
 
     this.logger.info('computed:worker:large_task_split', {
       taskId: task.id,
@@ -2680,7 +2849,12 @@ export class ComputedUpdateWorker {
     relayWorkerId?: string,
     cancellation?: ComputedTaskExecutionCancellation
   ): Promise<Result<boolean, DomainError>> {
-    const context: IExecutionContext = { actorId, tracer, requestId };
+    const context: IExecutionContext = {
+      actorId,
+      operationAttribution: startOperationAttribution(),
+      tracer,
+      requestId,
+    };
     const runLogContext = {
       computedRunId: task.runId,
       computedTaskId: task.id,
@@ -2799,17 +2973,40 @@ export class ComputedUpdateWorker {
 
           // Execute sync backfill for all fields. Whoever queued them has left out the
           // two-way one-many links that need no backfill.
+          const backfillAdaptiveKey = `${task.baseId}:${task.tableId}:${fieldsToBackfill
+            .map((field) => field.id().toString())
+            .join(',')}`;
+          const configuredBackfillSize = this.outboxConfig.fieldBackfillBatchSize;
+          const backfillSize = this.readAdaptiveBatchSize(
+            this.fieldBackfillBatchSizes,
+            backfillAdaptiveKey,
+            configuredBackfillSize
+          );
+          const backfillStartedAt = performance.now();
           const backfillResult = await this.backfillService.executeSyncMany(txContext, {
             table,
             fields: fieldsToBackfill,
             includeOneManyTwoWay: true,
             recordBatch: {
               cursor: task.cursor,
-              size: this.outboxConfig.fieldBackfillBatchSize,
+              size: backfillSize,
             },
           });
           if (backfillResult.isErr()) return err(backfillResult.error);
           const { batch } = backfillResult.value;
+          if (
+            configuredBackfillSize > ADAPTIVE_MIN_DIRTY_RECORDS &&
+            batch?.hasMore &&
+            batch.recordCount === backfillSize
+          ) {
+            this.recordAdaptiveBatchSize(
+              this.fieldBackfillBatchSizes,
+              backfillAdaptiveKey,
+              configuredBackfillSize,
+              backfillSize,
+              performance.now() - backfillStartedAt
+            );
+          }
 
           let pendingContinuation: ContinuationRef | undefined;
           let stageNotifyTargetsOnCommit: FieldBackfillStageEntry[] | undefined;
@@ -2877,7 +3074,7 @@ export class ComputedUpdateWorker {
           if (!doneResult.value) {
             // Roll back the relay-claimed continuation so another worker cannot
             // process overlapping cursor batches after this lease is lost.
-            return err(domainError.infrastructure({ message: FIELD_BACKFILL_OWNERSHIP_LOST }));
+            return ownershipLost();
           }
           if (pendingContinuation) {
             stagedContinuations.push(pendingContinuation);
@@ -2910,7 +3107,7 @@ export class ComputedUpdateWorker {
     if (executeResult.isOk() && continuations) pushAll(continuations, stagedContinuations);
 
     if (executeResult.isErr()) {
-      if (executeResult.error.message === FIELD_BACKFILL_OWNERSHIP_LOST) {
+      if (executeResult.error.message === OWNERSHIP_LOST) {
         return ok(false);
       }
       const obsoleteCompletion = await this.completeBackfillWhenTargetsRemoved({
@@ -3026,7 +3223,12 @@ export class ComputedUpdateWorker {
     relayWorkerId?: string,
     cancellation?: ComputedTaskExecutionCancellation
   ): Promise<Result<boolean, DomainError>> {
-    const context: IExecutionContext = { actorId, tracer, requestId };
+    const context: IExecutionContext = {
+      actorId,
+      operationAttribution: startOperationAttribution(),
+      tracer,
+      requestId,
+    };
     const runLogContext = {
       computedRunId: task.runId,
       computedTaskId: task.id,
@@ -3172,6 +3374,27 @@ export class ComputedUpdateWorker {
           const timeoutResult = await this.applyTaskStatementTimeout(txContext, runLogContext);
           if (timeoutResult.isErr()) return err(timeoutResult.error);
 
+          // Seed rows carry input fields only. Fence the actual outputs after planning,
+          // in the transaction that would write them. Never discard the original seed.
+          const targetFieldIds = planTargetFieldIds(plan);
+          const pause = await this.pauseRegistry.getActiveFieldPause(targetFieldIds, txContext);
+          if (pause.isErr()) return err(pause.error);
+          if (pause.value) {
+            const released = await this.outbox.releaseForRetry(
+              {
+                task,
+                reason: 'field_paused',
+                fieldPause: {
+                  scopeId: pause.value.scopeId,
+                  resumeAt: pause.value.resumeAt,
+                  targetFieldIds,
+                },
+              },
+              txContext
+            );
+            return released.map(() => false);
+          }
+
           const run = createComputedUpdateRun({
             runId: task.runId,
             totalSteps: plan.steps.length,
@@ -3257,7 +3480,9 @@ export class ComputedUpdateWorker {
             },
           });
           if (settleResult.isErr()) return err(settleResult.error);
-          if (settleResult.value.kind === 'done') return ok(settleResult.value.processed);
+          if (settleResult.value.kind === 'done') {
+            return settleResult.value.processed ? ok(true) : ownershipLost();
+          }
           const { seedGroups, seedAllTableIds } = settleResult.value;
 
           // Plan next stage if needed
@@ -3272,8 +3497,7 @@ export class ComputedUpdateWorker {
               stageChanges.fieldErrors
             );
             if (doneResult.isErr()) return err(doneResult.error);
-            if (!doneResult.value) return ok(false);
-            return ok(true);
+            return doneResult.value ? ok(true) : ownershipLost();
           }
           failurePhase = 'plan_next_stage';
           const nextPlanResult = (
@@ -3346,9 +3570,7 @@ export class ComputedUpdateWorker {
             stageChanges.fieldErrors
           );
           if (doneResult.isErr()) return err(doneResult.error);
-          if (!doneResult.value) return ok(false);
-
-          return ok(true);
+          return doneResult.value ? ok(true) : ownershipLost();
         });
       } finally {
         await lease.release();
@@ -3372,6 +3594,7 @@ export class ComputedUpdateWorker {
       pushAll(continuations, stagedContinuations);
     }
     if (executeResult.isErr()) {
+      if (executeResult.error.message === OWNERSHIP_LOST) return ok(false);
       if (isComputedUpdateLockUnavailable(executeResult.error)) {
         await this.releaseTaskForRetry(
           task,
@@ -3407,6 +3630,7 @@ export class ComputedUpdateWorker {
       return err(error);
     }
 
+    if (!executeResult.value) return ok(false);
     this.logger.debug('computed:worker:seed_done', {
       taskId: task.id,
       seedTableId: task.seedTableId,
@@ -3464,7 +3688,13 @@ export class ComputedUpdateWorker {
           dirtyRecordEstimate,
           stageMaxDirtyRecords: this.outboxConfig.stageMaxDirtyRecords,
         }));
-    if (!skipOneLevelClamp && this.outboxConfig.stageMaxDirtyRecords > 0 && plan.steps.length > 1) {
+    // Resolve old/new matches before the target can consume the fallback edge,
+    // including deployments that have disabled the dirty-record limit.
+    if (
+      plan.steps.length > 1 &&
+      ((!skipOneLevelClamp && this.outboxConfig.stageMaxDirtyRecords > 0) ||
+        plan.edges.some((edge) => edge.pendingMatch))
+    ) {
       const firstLevel = Math.min(...plan.steps.map((step) => step.level));
       const firstLevelStepCount = plan.steps.filter((step) => step.level === firstLevel).length;
       const hasLaterLevel = plan.steps.some((step) => step.level > firstLevel);
@@ -3606,14 +3836,15 @@ export class ComputedUpdateWorker {
       if (stepCount <= 1) {
         // Floor: batch the single step by target records — a record's computed value
         // depends only on its own sources, so executing a partial dirty set is safe.
-        // Self-referential plans (the floor table feeds itself) additionally carry
+        // Potentially recursive plans (the floor table feeds itself) additionally carry
         // this batch's processed rows as next-batch seeds (the frontier), so later
         // generations stay reachable while the exclusion set keeps every batch's
         // budget slots reserved for genuinely-new rows.
         const frontierSourceTableIds = [
           ...new Set(split.stagePlan.steps.map((step) => step.tableId.toString())),
         ].filter((tableKey) => isTableSelfReachable(tableKey, split.stagePlan.edges));
-        const selfReferential = frontierSourceTableIds.length > 0;
+        const selfReferential =
+          frontierSourceTableIds.length > 0 && !isTerminalSelfLookupStage(split.stagePlan);
         if (selfReferential) {
           this.logger.info('computed:worker:stage_dirty_budget_floor_self_referential', {
             maxDirtyRecords,
@@ -3667,6 +3898,21 @@ export class ComputedUpdateWorker {
             },
           };
         }
+        // Only the floor's dirty-row limit adapts. Abort-mode probes and the
+        // durable partialStageBudget still choose exactly the same plan partition.
+        const fullScanAdaptive =
+          maxDirtyRecords > ADAPTIVE_MIN_DIRTY_RECORDS && this.isRegularFullScanPlan(params.plan);
+        const batchDirtyBudget = fullScanAdaptive
+          ? Math.min(
+              maxDirtyRecords,
+              this.readAdaptiveBatchSize(
+                this.fullScanDirtyBudgets,
+                params.ledgerScopeId,
+                this.outboxConfig.stageMaxDirtyRecords
+              )
+            )
+          : maxDirtyRecords;
+        const startedAt = fullScanAdaptive ? performance.now() : 0;
         const result = await this.updater.execute(
           floorSplit.stagePlan,
           params.context,
@@ -3677,7 +3923,7 @@ export class ComputedUpdateWorker {
             lockWaitTimeoutMs: params.lockOptions.waitTimeoutMs,
             maxStatements,
             valueFrontier,
-            maxDirtyRecords,
+            maxDirtyRecords: batchDirtyBudget,
             dirtyBudgetMode: 'partial' as const,
             ledgerScopeId: params.ledgerScopeId,
             preserveConsumedFrontier: floorSplit.deferred !== null,
@@ -3691,6 +3937,15 @@ export class ComputedUpdateWorker {
         if (result.isErr()) {
           if (shrinkForStatements(result.error)) continue;
           return err(terminalBudgetError(result.error));
+        }
+        if (fullScanAdaptive && result.value.dirtyBudget?.status === 'partial') {
+          this.recordAdaptiveBatchSize(
+            this.fullScanDirtyBudgets,
+            params.ledgerScopeId,
+            this.outboxConfig.stageMaxDirtyRecords,
+            batchDirtyBudget,
+            performance.now() - startedAt
+          );
         }
         return finishStage(floorSplit, result.value, selfReferential);
       }
@@ -3957,13 +4212,45 @@ export class ComputedUpdateWorker {
     if (clearResult.isErr()) return err(clearResult.error);
 
     if (finalSplit.deferred) {
+      let deferred = finalSplit.deferred;
+      let continuationSeeds = seedGroups;
+      if (deferred.edges.some((edge) => edge.pendingMatch)) {
+        const resolved = await resolveDeferredMatches({
+          plan,
+          stage: finalStagePlan,
+          deferred,
+          result: stageChanges,
+          context: params.context,
+          repository: this.tableRepository,
+          limit:
+            this.outboxConfig.stageMaxCollectedSeedIds -
+            seedGroups.reduce((total, group) => total + group.recordIds.length, 0),
+        });
+        if (resolved.isErr()) return err(resolved.error);
+        if (resolved.value.skip) {
+          params.setPhase('mark_done');
+          const done = await this.markTaskDone(
+            params.task,
+            params.context,
+            stageChanges.rejectedCells,
+            toRunHistoryPlan(plan),
+            stageChanges.fieldErrors
+          );
+          if (done.isErr()) return err(done.error);
+          return ok({ kind: 'done', processed: done.value });
+        }
+        deferred = resolved.value.deferred;
+        if (resolved.value.targets.length) {
+          continuationSeeds = mergeComputedSeedGroups(seedGroups, resolved.value.targets);
+        }
+      }
       const finishResult = await this.finishStageWithContinuation({
         task: params.task,
         setPhase: params.setPhase,
         plan: { ...plan, terminalFieldErrors: stageChanges.fieldErrors },
-        deferred: finalSplit.deferred,
+        deferred,
         valuePrunedTableIds,
-        seedGroups,
+        seedGroups: continuationSeeds,
         seedAllTableIds,
         runId: params.runId,
         originRunIds: params.originRunIds,
@@ -4055,12 +4342,12 @@ export class ComputedUpdateWorker {
       predecessorTaskId: params.task.id,
       orchestration: params.orchestration,
       sourceFieldIds: sourceFieldIdsOf(params.task),
-      affectedFieldIds: [...params.affectedFieldIds],
       traceparent: params.task.traceparent,
       tracestate: params.task.tracestate,
     });
     const nextTask = {
       ...builtTask,
+      partialOutputFieldIds: params.affectedFieldIds,
       planHash: buildContinuationPlanHash(builtTask.planHash, {
         runId: params.runId,
         stageIndex: params.runCompletedStepsBefore,

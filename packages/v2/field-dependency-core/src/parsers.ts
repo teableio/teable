@@ -74,7 +74,7 @@ export const readOptionalBoolean = (
  *   filterSet: Array<{ fieldId: string, operator: string, value: unknown } | NestedFilter>
  * }
  */
-export const extractConditionFieldIds = (filter: unknown): string[] => {
+export const extractConditionFieldIds = (filter: unknown, sortFieldId?: unknown): string[] => {
   const fieldIds: string[] = [];
 
   const extractFieldRefs = (value: unknown): void => {
@@ -106,7 +106,9 @@ export const extractConditionFieldIds = (filter: unknown): string[] => {
         fieldIds.push(record.fieldId);
       }
 
-      if ('value' in record) {
+      if (record.isSymbol === true && typeof record.value === 'string' && record.value.length) {
+        fieldIds.push(record.value);
+      } else if ('value' in record) {
         extractFieldRefs(record.value);
       }
 
@@ -117,13 +119,13 @@ export const extractConditionFieldIds = (filter: unknown): string[] => {
     }
   };
 
-  if (typeof filter !== 'object' || filter === null) return fieldIds;
-
-  const filterRecord = filter as Record<string, unknown>;
-  if (Array.isArray(filterRecord.filterSet)) {
-    extractFromFilterSet(filterRecord.filterSet);
+  if (typeof filter === 'object' && filter !== null && 'filterSet' in filter) {
+    extractFromFilterSet(filter.filterSet);
   }
-
+  // A rank change can replace the selected row without changing membership.
+  if (typeof sortFieldId === 'string' && sortFieldId && !fieldIds.includes(sortFieldId)) {
+    fieldIds.push(sortFieldId);
+  }
   return fieldIds;
 };
 
@@ -221,15 +223,10 @@ export const parseConditionalFieldOptions = (
     return ok(null);
   }
 
-  // Extract filter from either v1 format (value.filter) or v2 format (value.condition.filter)
-  let filter: unknown = value.filter;
-  if (!filter && typeof value.condition === 'object' && value.condition !== null) {
-    const condition = value.condition as Record<string, unknown>;
-    filter = condition.filter;
-  }
-
-  // Extract field IDs from the condition filter
-  const conditionFieldIds = extractConditionFieldIds(filter);
+  const condition = value.condition as Record<string, unknown> | undefined;
+  const filter = value.filter ?? condition?.filter;
+  const sort = (value.sort ?? condition?.sort) as Record<string, unknown> | undefined;
+  const conditionFieldIds = extractConditionFieldIds(filter, sort?.fieldId);
 
   return ok({
     foreignTableId: foreignTableId.value,

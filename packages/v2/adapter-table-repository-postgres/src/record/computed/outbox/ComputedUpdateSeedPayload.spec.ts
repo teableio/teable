@@ -65,6 +65,31 @@ describe('ComputedUpdateSeedPayload', () => {
     });
   });
 
+  it('does not restore conditional history by merging a missing snapshot with a later one', () => {
+    const seed: ComputedUpdateSeedPayload = {
+      taskType: 'seed',
+      baseId: `bse${'a'.repeat(16)}`,
+      seedTableId: `tbl${'b'.repeat(16)}`,
+      seedRecordIds: ['line'],
+      extraSeedRecords: [],
+      beforeImageRecords: [{ recordId: 'line', fieldValuesByDbName: { group: 'A' } }],
+      changedFieldIds: [`fld${'d'.repeat(16)}`],
+      changeType: 'update',
+    };
+    const missing = { ...seed, beforeImageRecords: [] };
+    const same = mergeSeedPayloads(seed, seed);
+    expect(same.beforeImageRecords).toEqual(seed.beforeImageRecords);
+    for (const merged of [mergeSeedPayloads(seed, missing), mergeSeedPayloads(missing, seed)]) {
+      expect(mergeSeedPayloads(merged, seed).beforeImageRecords).toEqual([
+        {
+          recordId: 'line',
+          fieldValuesByDbName: { group: 'A' },
+          incompleteConditionalHistory: true,
+        },
+      ]);
+    }
+  });
+
   it('retains only capture proof shared by both merged tasks, including legacy tasks', () => {
     const base: ComputedUpdateSeedPayload = {
       taskType: 'seed',

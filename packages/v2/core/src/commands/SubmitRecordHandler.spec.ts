@@ -24,13 +24,17 @@ import { ViewColumnMeta } from '../domain/table/views/ViewColumnMeta';
 import { ViewProperties, type ViewPropertiesValue } from '../domain/table/views/ViewProperties';
 import { CloneViewVisitor } from '../domain/table/views/visitors/CloneViewVisitor';
 import type { IExecutionContext } from '../ports/ExecutionContext';
+import { startOperationAttribution } from '../ports/ExecutionContext';
 import type { ITableSchemaCoordination } from '../ports/TableSchemaCoordination';
 import { SubmitRecordCommand } from './SubmitRecordCommand';
 import { SubmitRecordHandler } from './SubmitRecordHandler';
 
 const createContext = (): IExecutionContext => {
   const actorIdResult = ActorId.create('system');
-  return { actorId: actorIdResult._unsafeUnwrap() };
+  return {
+    operationAttribution: startOperationAttribution(),
+    actorId: actorIdResult._unsafeUnwrap(),
+  };
 };
 
 const createTestTable = () => {

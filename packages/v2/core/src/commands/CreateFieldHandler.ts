@@ -173,6 +173,8 @@ export class CreateFieldHandler implements ICommandHandler<CreateFieldCommand, C
           parseTableFieldSpec(normalizedField, {
             isPrimary: false,
             executionContext: context,
+            hostTable: table,
+            foreignTables,
           })
             .andThen((spec) =>
               spec.createField({ baseId: command.baseId, tableId: command.tableId })

@@ -553,6 +553,22 @@ export class TableMoveService {
             );
           }
         }
+        if (await relationExists('__auto_number_counter')) {
+          for (const { oldName, newName } of relations) {
+            if (oldName === newName) continue;
+            // Clear any orphan counter left at newName by a previously deleted table
+            // so the rename cannot hit PK violation (23505) or inherit stale watermarks.
+            await prisma.$executeRawUnsafe(
+              `delete from "__auto_number_counter" where "table_name" = $1`,
+              newName
+            );
+            await prisma.$executeRawUnsafe(
+              `update "__auto_number_counter" set "table_name" = $1 where "table_name" = $2`,
+              newName,
+              oldName
+            );
+          }
+        }
         await this.rewriteTrashSnapshots(prisma, tableIds, from, to, relations);
       },
       { timeout: this.thresholdConfig.bigTransactionTimeout }

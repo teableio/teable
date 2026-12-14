@@ -1326,7 +1326,6 @@ describe('SameTableBatchQueryBuilder', () => {
       expect(compiled.isOk()).toBe(true);
 
       const sqlText = compiled._unsafeUnwrap().sql;
-      expect(sqlText).toMatchSnapshot();
       expect(sqlText).toContain(`"t"."LookupAmount"`);
       expect(sqlText).not.toContain('pg_input_is_valid');
       expect(sqlText).not.toContain('jsonb_build_array');

@@ -7,6 +7,7 @@ import {
   type ITablePersistenceDTO,
   type RecordQueryPluginScope,
   type Table,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import {
   dataQueryCompositionSource,
@@ -54,7 +55,10 @@ const invoicePhysical = 'pglite_p19_invoice';
 const vendorContractJunction = 'pglite_p19_vendor_contract';
 const contractInvoiceJunction = 'pglite_p19_contract_invoice';
 
-const context = { actorId: ActorId.create('system')._unsafeUnwrap() };
+const context = {
+  operationAttribution: startOperationAttribution(),
+  actorId: ActorId.create('system')._unsafeUnwrap(),
+};
 const mapper = new DefaultTableMapper();
 
 const vendorDto = (): ITablePersistenceDTO => ({

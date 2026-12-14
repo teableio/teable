@@ -25,6 +25,7 @@ import {
   type ICommandBus,
   type UpdateRecordResult,
   v2CoreTokens,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
 import type { Kysely } from 'kysely';
@@ -56,7 +57,10 @@ describe('Computed Field Version Increment (db)', () => {
 
   const createContext = () => {
     const actorIdResult = ActorId.create('system');
-    return { actorId: actorIdResult._unsafeUnwrap() };
+    return {
+      operationAttribution: startOperationAttribution(),
+      actorId: actorIdResult._unsafeUnwrap(),
+    };
   };
 
   it('increments __version when updating a field that triggers formula computation', async () => {

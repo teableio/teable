@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import { PostgresUnitOfWorkTransaction } from '@teable/v2-adapter-db-postgres-shared';
 import type {
   BaseDataBulkCopyPlan,
@@ -27,6 +26,8 @@ import { sql } from 'kysely';
 import { err, ok, type Result } from 'neverthrow';
 
 import { v2RecordRepositoryPostgresTokens } from '../record/di/tokens';
+import type { DynamicDB } from '../record/query-builder';
+import { syncAutoNumberCounterValue } from '../shared/autoNumberCounter';
 import { isForeignKeyViolation } from '../shared/errors';
 
 const quoteIdentifier = (value: string): string => `"${value.replaceAll('"', '""')}"`;
@@ -157,11 +158,7 @@ export class PostgresBaseDataBulkCopier implements IBaseDataBulkCopier {
     const operationContext: IExecutionContext = {
       ...context,
       initiator: context.initiator ? Object.freeze({ ...context.initiator }) : undefined,
-      operationAttribution: Object.freeze(
-        context.operationAttribution
-          ? { ...context.operationAttribution }
-          : { operationId: randomUUID(), occurredAt: new Date().toISOString() }
-      ),
+      operationAttribution: Object.freeze({ ...context.operationAttribution }),
     };
     const catalog = this.subscriptionCatalog.snapshot(operationContext);
     if (catalog.isErr()) return err(catalog.error);
@@ -480,9 +477,13 @@ export class PostgresBaseDataBulkCopier implements IBaseDataBulkCopier {
               oldColumns,
               titleDowngradeByColumn,
               textOrderSources,
-              sourceHasCreatedActor
+              sourceHasCreatedActor,
+              0
             )
           : { recordCount: 0, recordIds: [] };
+      if (summary.recordCount > 0) {
+        await this.syncTargetAutoNumberState(trx, table.targetDbTableName, summary.recordCount);
+      }
       progressState.processedRows += summary.recordCount;
       return summary;
     }
@@ -509,6 +510,7 @@ export class PostgresBaseDataBulkCopier implements IBaseDataBulkCopier {
         titleDowngradeByColumn,
         textOrderSources,
         sourceHasCreatedActor,
+        summary.recordCount,
         {
           minAutoNumberExclusive: lastAutoNumber,
           maxAutoNumberInclusive: batchLastAutoNumber,
@@ -531,7 +533,26 @@ export class PostgresBaseDataBulkCopier implements IBaseDataBulkCopier {
       });
       lastAutoNumber = batchLastAutoNumber;
     }
+    if (summary.recordCount > 0) {
+      await this.syncTargetAutoNumberState(trx, table.targetDbTableName, summary.recordCount);
+    }
     return summary;
+  }
+
+  private async syncTargetAutoNumberState(
+    trx: Transaction<V1TeableDatabase>,
+    targetDbTableName: string,
+    recordCount: number
+  ): Promise<void> {
+    const dynamicTrx = trx as unknown as Kysely<DynamicDB>;
+    await syncAutoNumberCounterValue(dynamicTrx, dynamicTrx, targetDbTableName, recordCount);
+    const sequenceResult = await sql<{ seq_name: string | null }>`
+      SELECT pg_get_serial_sequence(${qualifiedTableName(targetDbTableName)}, '__auto_number') AS seq_name
+    `.execute(trx);
+    const sequenceName = sequenceResult.rows[0]?.seq_name;
+    if (sequenceName) {
+      await sql`SELECT setval(${sequenceName}, ${recordCount}::bigint, true)`.execute(trx);
+    }
   }
 
   private async ensureRowOrderColumn(
@@ -576,10 +597,13 @@ export class PostgresBaseDataBulkCopier implements IBaseDataBulkCopier {
     titleDowngradeByColumn: ReadonlyMap<string, boolean>,
     textOrderSources: ReadonlySet<string>,
     sourceHasCreatedActor: boolean,
+    autoNumberOffset: number,
     range?: { minAutoNumberExclusive?: number; maxAutoNumberInclusive?: number }
   ): Promise<CopySummary> {
     const actorColumns = table.targetActorStorageVersion === 1 ? ACTOR_COLUMNS : [];
-    const newColumnList = [...newColumns, ...actorColumns].map(quoteIdentifier).join(', ');
+    const newColumnList = [AUTO_NUMBER_COLUMN, ...newColumns, ...actorColumns]
+      .map(quoteIdentifier)
+      .join(', ');
     const dateConversions = new Map(
       table.dateTimeZoneConversions?.map((conversion) => [conversion.dbFieldName, conversion])
     );
@@ -637,7 +661,8 @@ export class PostgresBaseDataBulkCopier implements IBaseDataBulkCopier {
         ? sql.ref(column)
         : sql`NULL::text`
     );
-    const selectValues = sql.join([...oldColumnList, ...actorValues]);
+    const autoNumberExpr = sql`(${autoNumberOffset}::bigint + row_number() OVER (ORDER BY ${sql.raw(quoteIdentifier(AUTO_NUMBER_COLUMN))}))::integer AS ${sql.raw(quoteIdentifier(AUTO_NUMBER_COLUMN))}`;
+    const selectValues = sql.join([autoNumberExpr, ...oldColumnList, ...actorValues]);
     const result = await sql<{ recordCount: string; recordIds: string[] }>`WITH inserted AS (
       INSERT INTO ${sql.raw(qualifiedTableName(table.targetDbTableName))}
       (${sql.raw(newColumnList)}) SELECT ${selectValues}

@@ -29,6 +29,7 @@ import type { TableSortKey } from '../domain/table/TableSortKey';
 import { ViewName } from '../domain/table/views/ViewName';
 import type { IEventBus } from '../ports/EventBus';
 import type { IExecutionContext, IUnitOfWorkTransaction } from '../ports/ExecutionContext';
+import { startOperationAttribution } from '../ports/ExecutionContext';
 import {
   FieldOperationKind,
   FieldOperationTargetKind,
@@ -53,6 +54,7 @@ import {
 } from './fieldOperationPluginRunnerTestUtils';
 
 const createContext = (windowId?: string): IExecutionContext => ({
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('system')._unsafeUnwrap(),
   ...(windowId ? { windowId } : {}),
 });

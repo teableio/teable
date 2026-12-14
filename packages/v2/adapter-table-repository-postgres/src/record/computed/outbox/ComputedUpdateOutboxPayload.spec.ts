@@ -99,7 +99,7 @@ describe('ComputedUpdateOutboxPayload', () => {
     expect(deserializeComputedUpdatePlan(payload).isErr()).toBe(true);
   });
 
-  it('uses step outputs without refeeding edge targets when steps exist', () => {
+  it('fences both step and propagation targets for mixed tasks', () => {
     const plan = {
       ...createPlan(),
       edges: [
@@ -123,7 +123,7 @@ describe('ComputedUpdateOutboxPayload', () => {
       runCompletedStepsBefore: 0,
     });
 
-    expect(task.affectedFieldIds).toEqual([FIELD_ID, SECOND_FIELD_ID]);
+    expect(task.affectedFieldIds).toEqual([FIELD_ID, SECOND_FIELD_ID, THIRD_FIELD_ID]);
   });
 
   it('tracks edge target tables for edge-only tasks', () => {
@@ -202,6 +202,7 @@ describe('ComputedUpdateOutboxPayload', () => {
     expect(merged).toEqual([
       {
         recordId: RECORD_ID,
+        incompleteConditionalHistory: true,
         fieldValuesByDbName: {
           col_status: 'open',
           col_score: 1,

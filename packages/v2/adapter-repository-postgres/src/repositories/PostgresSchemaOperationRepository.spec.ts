@@ -7,6 +7,7 @@ import {
   TableId,
   TableName,
   type IExecutionContext,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
 import { PostgreSqlContainer } from '@testcontainers/postgresql';
@@ -34,6 +35,7 @@ const createPgDb = async (connectionString: string): Promise<Kysely<V1TeableData
 };
 
 const context = (): IExecutionContext => ({
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('system')._unsafeUnwrap(),
 });
 
@@ -42,12 +44,17 @@ describe('PostgresSchemaOperationRepository (pg)', () => {
   let db: Kysely<V1TeableDatabase>;
 
   beforeAll(async () => {
-    pgContainer = await new PostgreSqlContainer('postgres:16-alpine')
-      .withDatabase('teable_v2_schema_operation_test')
-      .withUsername('teable')
-      .withPassword('teable')
-      .start();
-    db = await createPgDb(pgContainer.getConnectionUri());
+    const envConnectionString = process.env.TEABLE_V2_TEST_DATABASE_URL;
+    if (envConnectionString) {
+      db = await createPgDb(envConnectionString);
+    } else {
+      pgContainer = await new PostgreSqlContainer('postgres:16-alpine')
+        .withDatabase('teable_v2_schema_operation_test')
+        .withUsername('teable')
+        .withPassword('teable')
+        .start();
+      db = await createPgDb(pgContainer.getConnectionUri());
+    }
     await ensureV1MetaSchema(db);
   });
 
@@ -550,6 +557,25 @@ describe('PostgresSchemaOperationRepository (pg)', () => {
       workerLane: 'staging',
       status: 'error',
       lastError: 'settled on owning lane',
+    });
+
+    const preservedError = (
+      await stagingRepo.enqueueActorColumns(context(), stagingTarget, { preserveFailed: true })
+    )._unsafeUnwrap();
+    expect(preservedError).toMatchObject({
+      id: enqueuedActor.id,
+      status: 'error',
+      lastError: 'settled on owning lane',
+    });
+
+    const operatorRetry = (
+      await stagingRepo.enqueueActorColumns(context(), stagingTarget)
+    )._unsafeUnwrap();
+    expect(operatorRetry).toMatchObject({
+      id: enqueuedActor.id,
+      status: 'pending',
+      attempts: 0,
+      lastError: null,
     });
   });
 

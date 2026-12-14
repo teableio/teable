@@ -27,7 +27,10 @@ import {
   TrashType,
 } from '@teable/openapi';
 import { v2DataDbTokens, v2MetaDbTokens } from '@teable/v2-adapter-db-postgres-pg';
-import { deleteAttachmentTableRefsByFieldIds } from '@teable/v2-adapter-table-repository-postgres';
+import {
+  deleteAttachmentTableRefsByFieldIds,
+  RECORD_TRASH_MEMBER_SNAPSHOT,
+} from '@teable/v2-adapter-table-repository-postgres';
 import {
   DELETED_RECORD_TRASH_MARKER_SNAPSHOT,
   RECORD_REMOVAL_REASON,
@@ -121,6 +124,12 @@ const IN_CHUNK = 5000;
 // The list only previews the first few resources of each trash item (name resolution
 // included); the full set is paged through the item records endpoint.
 const TABLE_TRASH_RESOURCE_PREVIEW_LIMIT = 20;
+
+// A member-backed preview only shows members whose snapshot already exists: a batch
+// whose projection failed must not hide rows that later batches already projected. Page
+// the deletion order in bounded chunks so one list page never scans a whole head.
+const TABLE_TRASH_MEMBER_PREVIEW_PAGE = 200;
+const TABLE_TRASH_MEMBER_PREVIEW_SCAN_LIMIT = 2000;
 
 const TRASH_RECORD_DEFAULT_TAKE = 50;
 
@@ -250,8 +259,9 @@ type ITableTrashDelegate = {
     snapshot: string;
     createdTime: Date;
   }>;
+  updateMany: DataPrismaService['tableTrash']['updateMany'];
   delete<TArgs>(args: TArgs): Promise<unknown>;
-  deleteMany<TArgs>(args: TArgs): Promise<unknown>;
+  deleteMany: DataPrismaService['tableTrash']['deleteMany'];
 };
 
 type IRecordTrashDelegate = {
@@ -274,6 +284,7 @@ type IRecordTrashDelegate = {
 type ITrashDataPrisma = {
   tableTrash: ITableTrashDelegate;
   recordTrash: IRecordTrashDelegate;
+  recordTrashMember: DataPrismaService['recordTrashMember'];
   $executeRawUnsafe(query: string, ...values: unknown[]): Promise<number>;
 };
 
@@ -928,6 +939,111 @@ export class TrashService {
     }
   }
 
+  // Member-backed heads keep only ids in record_trash_member, and projection writes their
+  // snapshots batch by batch. Preview only ids that already have a snapshot from this
+  // deletion, in deletion order, so a failed or never-run batch cannot hide the rows other
+  // batches projected, and stale snapshots from an earlier delete cannot expose the item.
+  private async projectRecordMemberPreview(
+    dataPrisma: ITrashDataPrisma,
+    tableId: string,
+    operationId: string
+  ): Promise<string[]> {
+    // record_trash rows carry the creating command's operation id, which the head may
+    // store with an 'opr' prefix. Match both spellings, like the projection lock does.
+    const operationIds = operationId.startsWith('opr')
+      ? [operationId, operationId.slice(3)]
+      : [operationId];
+    const preview: string[] = [];
+    let skip = 0;
+    while (
+      preview.length < TABLE_TRASH_RESOURCE_PREVIEW_LIMIT &&
+      skip < TABLE_TRASH_MEMBER_PREVIEW_SCAN_LIMIT
+    ) {
+      const members = await dataPrisma.recordTrashMember.findMany({
+        where: { operationId },
+        select: { recordId: true },
+        orderBy: [{ createdTime: 'asc' }, { recordId: 'asc' }],
+        skip,
+        take: TABLE_TRASH_MEMBER_PREVIEW_PAGE,
+      });
+      if (members.length === 0) {
+        break;
+      }
+      skip += members.length;
+      const memberIds = members.map((member) => member.recordId);
+      const projected = new Set(
+        (
+          await dataPrisma.recordTrash.findMany({
+            where: {
+              tableId,
+              recordId: { in: memberIds },
+              reason: RECORD_REMOVAL_REASON.Deleted,
+              operationId: { in: operationIds },
+            },
+            select: { recordId: true, snapshot: true },
+          })
+        )
+          // The list's name map skips deleted markers, so the preview must too.
+          .filter((row) => row.snapshot !== DELETED_RECORD_TRASH_MARKER_SNAPSHOT)
+          .map((row) => row.recordId)
+      );
+      preview.push(...memberIds.filter((recordId) => projected.has(recordId)));
+    }
+    if (preview.length > 0) {
+      return preview.slice(0, TABLE_TRASH_RESOURCE_PREVIEW_LIMIT);
+    }
+
+    // Nothing projected within the scan bound. If any member of this deletion has a
+    // snapshot, list the earliest projected members instead of hiding restorable rows.
+    // Eligibility is applied in the query, and members are ordered before the limit so
+    // ineligible rows cannot fill the preview.
+    const projectedIds = Array.from(
+      new Set(
+        (
+          await dataPrisma.recordTrash.findMany({
+            where: {
+              tableId,
+              reason: RECORD_REMOVAL_REASON.Deleted,
+              operationId: { in: operationIds },
+              snapshot: { not: DELETED_RECORD_TRASH_MARKER_SNAPSHOT },
+            },
+            select: { recordId: true },
+          })
+        ).map(({ recordId }) => recordId)
+      )
+    );
+    if (projectedIds.length === 0) {
+      return [];
+    }
+    // Keep every stage inside the bind-parameter budget: order each chunk in the
+    // database, keep its top rows, and repeat on the merged candidates.
+    let candidateIds = projectedIds;
+    while (candidateIds.length > IN_CHUNK) {
+      const ranked = await Promise.all(
+        chunk(candidateIds, IN_CHUNK).map((chunkIds) =>
+          dataPrisma.recordTrashMember.findMany({
+            where: { operationId, recordId: { in: chunkIds } },
+            select: { recordId: true },
+            orderBy: [{ createdTime: 'asc' }, { recordId: 'asc' }],
+            take: TABLE_TRASH_RESOURCE_PREVIEW_LIMIT,
+          })
+        )
+      );
+      candidateIds = Array.from(new Set(ranked.flat().map(({ recordId }) => recordId)));
+    }
+    if (candidateIds.length === 0) {
+      return [];
+    }
+    // Re-read the candidates so the database applies the same ordering and collation.
+    const ordered = await dataPrisma.recordTrashMember.findMany({
+      where: { operationId, recordId: { in: candidateIds } },
+      select: { recordId: true },
+      orderBy: [{ createdTime: 'asc' }, { recordId: 'asc' }],
+      take: TABLE_TRASH_RESOURCE_PREVIEW_LIMIT,
+    });
+    return ordered.map(({ recordId }) => recordId);
+  }
+
   async getTableTrashItems(
     trashItemsRo: ITrashItemsRo,
     options?: IGetTrashItemsOptions
@@ -963,7 +1079,7 @@ export class TrashService {
     const list = await dataPrisma.tableTrash.findMany({
       where: {
         tableId,
-        ...(resourceTypes?.length ? { resourceType: { in: resourceTypes } } : {}),
+        resourceType: resourceTypes?.length ? { in: resourceTypes } : { not: 'deleteLinkRecovery' },
         ...(deletedBy?.length ? { createdBy: { in: deletedBy } } : {}),
         ...(createdTimeGte || createdTimeLte
           ? {
@@ -1002,28 +1118,40 @@ export class TrashService {
       [TableTrashType.Record]: [],
     };
     const deletedBySet: Set<string> = new Set();
-    const trashItems = list.map((item) => {
-      const { id, snapshot, createdBy, createdTime } = item;
-      const parsedSnapshot = JSON.parse(snapshot);
-      const resourceType = item.resourceType as TableTrashType;
+    const trashItems = await Promise.all(
+      list.map(async (item) => {
+        const { id, snapshot, createdBy, createdTime } = item;
+        const parsedSnapshot = JSON.parse(snapshot);
+        const resourceType = item.resourceType as TableTrashType;
 
-      const resourceIds: string[] =
-        resourceType === TableTrashType.Field
-          ? (parsedSnapshot.fields as IFieldVo[]).map(({ id }) => id)
-          : parsedSnapshot;
-      const previewResourceIds = resourceIds.slice(0, TABLE_TRASH_RESOURCE_PREVIEW_LIMIT);
-      deletedResourceMap[resourceType].push(...previewResourceIds);
-      deletedBySet.add(createdBy);
+        const resourceIds: string[] =
+          resourceType === TableTrashType.Field
+            ? (parsedSnapshot.fields as IFieldVo[]).map(({ id }) => id)
+            : parsedSnapshot;
+        const memberBacked =
+          resourceType === TableTrashType.Record && snapshot === RECORD_TRASH_MEMBER_SNAPSHOT;
+        const [previewResourceIds, totalResourceCount] = memberBacked
+          ? await Promise.all([
+              this.projectRecordMemberPreview(dataPrisma, tableId, id),
+              dataPrisma.recordTrashMember.count({ where: { operationId: id } }),
+            ])
+          : ([
+              resourceIds.slice(0, TABLE_TRASH_RESOURCE_PREVIEW_LIMIT),
+              resourceIds.length,
+            ] as const);
+        deletedResourceMap[resourceType].push(...previewResourceIds);
+        deletedBySet.add(createdBy);
 
-      return {
-        id,
-        resourceType: resourceType,
-        deletedTime: createdTime.toISOString(),
-        deletedBy: createdBy,
-        resourceIds: previewResourceIds,
-        totalResourceCount: resourceIds.length,
-      };
-    });
+        return {
+          id,
+          resourceType: resourceType,
+          deletedTime: createdTime.toISOString(),
+          deletedBy: createdBy,
+          resourceIds: previewResourceIds,
+          totalResourceCount,
+        };
+      })
+    );
 
     const resourceMap: IResourceMapVo = {};
 
@@ -1037,12 +1165,16 @@ export class TrashService {
     const userList = await this.userService.getUserInfoList(Array.from(deletedBySet));
     // Delete commits a table_trash index before recycle-bin JSON lands. Hide the
     // item until every preview id has a real snapshot so list/restore cannot race
-    // the async projection.
+    // the async projection. A member preview only contains projected ids, so a batch
+    // whose projection failed cannot hide the rows other batches already projected.
     const readyTrashItems = trashItems.filter((item) => {
       if (item.resourceType !== TableTrashType.Record) {
         return true;
       }
-      return item.resourceIds.every((resourceId) => resourceMap[resourceId] != null);
+      return (
+        item.resourceIds.length > 0 &&
+        item.resourceIds.every((resourceId) => resourceMap[resourceId] != null)
+      );
     });
 
     return {
@@ -1077,8 +1209,19 @@ export class TrashService {
         .then((fields) => fields.map(createFieldInstanceByRaw)),
     ]);
 
-    const recordIds = JSON.parse(trashItem.snapshot) as string[];
-    const idSet = new Set(recordIds);
+    const legacyIds =
+      trashItem.snapshot === RECORD_TRASH_MEMBER_SNAPSHOT
+        ? undefined
+        : new Set(JSON.parse(trashItem.snapshot) as string[]);
+    const candidateMembers = legacyIds
+      ? undefined
+      : async (ids: string[]) => {
+          const members = await dataPrisma.recordTrashMember.findMany({
+            where: { operationId: trashId, recordId: { in: ids } },
+            select: { recordId: true },
+          });
+          return new Set(members.map((row) => row.recordId));
+        };
 
     // Dual-zone cursor, mirroring the archive list merge: while pages come from PG the
     // cursor is the rth1: keyset form; once a page is served (even partially) from cold
@@ -1099,7 +1242,8 @@ export class TrashService {
         trashId,
         tableId,
         itemCreatedTime: trashItem.createdTime,
-        idSet,
+        legacyIds,
+        candidateMembers,
         query,
         take,
         hotCursor,
@@ -1117,7 +1261,9 @@ export class TrashService {
     if (fillFromCold) {
       ({ coldRows, nextCursor } = await this.fillTrashItemColdPage({
         tableId,
-        idSet,
+        legacyIds,
+        candidateMembers,
+        trashId,
         itemCreatedTime: trashItem.createdTime,
         query,
         pageSize: take,
@@ -1169,7 +1315,8 @@ export class TrashService {
     trashId: string;
     tableId: string;
     itemCreatedTime: Date;
-    idSet: Set<string>;
+    legacyIds?: Set<string>;
+    candidateMembers?: (ids: string[]) => Promise<Set<string>>;
     query: IGetTrashItemRecordsQuery;
     take: number;
     hotCursor?: { k: Date; id: string };
@@ -1178,13 +1325,22 @@ export class TrashService {
     nextCursor: string | null;
     boundary?: IRemovalColdBoundary;
   }> {
-    const { dataPrisma, trashId, tableId, itemCreatedTime, idSet, query, take } = params;
+    const {
+      dataPrisma,
+      trashId,
+      tableId,
+      itemCreatedTime,
+      legacyIds,
+      candidateMembers,
+      query,
+      take,
+    } = params;
     const probe = await dataPrisma.recordTrash.findMany({
       where: { tableId, operationId: trashId, reason: RECORD_REMOVAL_REASON.Deleted },
       select: { id: true },
       take: 1,
     });
-    const usesOperationId = probe.length > 0;
+    const usesOperationId = !legacyIds || probe.length > 0;
     const filters = this.buildTrashRecordSnapshotFilters(query);
 
     const rows: ITrashRecordHotRow[] = [];
@@ -1219,7 +1375,10 @@ export class TrashService {
       })) as ITrashRecordHotRow[];
 
       scanned += batch.length;
-      this.collectHotTrashBatch({ batch, take, idSet, servedRecordIds, rows });
+      if (batch.length) {
+        const idSet = legacyIds ?? (await candidateMembers!(batch.map((row) => row.recordId)));
+        this.collectHotTrashBatch({ batch, take, idSet, servedRecordIds, rows });
+      }
       if (batch.length < batchTake) {
         exhausted = true;
       } else {
@@ -1304,14 +1463,26 @@ export class TrashService {
   // rule, mirroring the archive list merge.
   private async fillTrashItemColdPage(params: {
     tableId: string;
-    idSet: Set<string>;
+    legacyIds?: Set<string>;
+    candidateMembers?: (ids: string[]) => Promise<Set<string>>;
+    trashId: string;
     itemCreatedTime: Date;
     query: IGetTrashItemRecordsQuery;
     pageSize: number;
     hotRows: ITrashRecordHotRow[];
     boundary?: IRemovalColdBoundary;
   }): Promise<{ coldRows: IColdRemovalRow[]; nextCursor: string | null }> {
-    const { tableId, idSet, itemCreatedTime, query, pageSize, hotRows, boundary } = params;
+    const {
+      tableId,
+      legacyIds,
+      candidateMembers,
+      trashId,
+      itemCreatedTime,
+      query,
+      pageSize,
+      hotRows,
+      boundary,
+    } = params;
     const shortfall = pageSize - hotRows.length;
     // seeded with the hot page ids: rows already sunk to parts but not yet deleted from
     // the buffer exist in both stores and must not be served twice
@@ -1344,7 +1515,10 @@ export class TrashService {
         },
         // item membership: rows of other delete operations in the same month do not
         // count toward the page
-        rowPredicate: (row) => idSet.has(row.recordId),
+        rowPredicate: legacyIds
+          ? (row) => legacyIds.has(row.recordId)
+          : (row) => row.operationId === trashId,
+        filterCandidateIds: candidateMembers,
         isTombstoned: (recordId, removedTime) => isTombstonedAt(tombstones, recordId, removedTime),
         seenIds,
       });
@@ -1370,7 +1544,8 @@ export class TrashService {
   private async lookupColdTrashRows(
     tableId: string,
     recordIds: string[],
-    itemCreatedTime: Date
+    itemCreatedTime: Date,
+    operationId?: string
   ): Promise<IColdRemovalRow[]> {
     const client = await this.trashTombstoneClientForTable(tableId);
     const tombstones = await this.recordRemovalTombstoneService.loadTombstonedRecordIds(
@@ -1384,7 +1559,9 @@ export class TrashService {
       isTombstoned: (recordId, removedTime) => isTombstonedAt(tombstones, recordId, removedTime),
     });
     const itemTimeIso = itemCreatedTime.toISOString();
-    return [...found.values()].filter((row) => row.removedTime <= itemTimeIso);
+    return [...found.values()].filter(
+      (row) => row.removedTime <= itemTimeIso && (!operationId || row.operationId === operationId)
+    );
   }
 
   private buildTrashRecordSnapshotFilters(query: IGetTrashItemRecordsQuery) {
@@ -1400,6 +1577,64 @@ export class TrashService {
           }
         : {}),
     };
+  }
+
+  private async consumeRestoredTrashMembers(
+    prisma: ITrashDataPrisma,
+    trashId: string,
+    originSnapshot: string,
+    restoredIds: string[]
+  ): Promise<void> {
+    if (originSnapshot === RECORD_TRASH_MEMBER_SNAPSHOT) {
+      // Lock the header before consuming children, in the same order as projection and delete.
+      const head = await prisma.tableTrash.updateMany({
+        where: { id: trashId, snapshot: originSnapshot },
+        data: { snapshot: originSnapshot },
+      });
+      if (!head.count) return;
+      for (const ids of chunk(restoredIds, IN_CHUNK)) {
+        await prisma.recordTrashMember.deleteMany({
+          where: { operationId: trashId, recordId: { in: ids } },
+        });
+      }
+      await prisma.tableTrash.deleteMany({ where: { id: trashId, members: { none: {} } } });
+      return;
+    }
+    const restored = new Set(restoredIds);
+    let snapshot = originSnapshot;
+    for (;;) {
+      const previous = JSON.parse(snapshot) as string[];
+      const remaining = previous.filter((id) => !restored.has(id));
+      if (remaining.length === previous.length) return;
+      const where = { id: trashId, snapshot };
+      const changed = remaining.length
+        ? await prisma.tableTrash.updateMany({
+            where,
+            data: { snapshot: JSON.stringify(remaining) },
+          })
+        : await prisma.tableTrash.deleteMany({ where });
+      if (changed.count) return;
+      const current = await prisma.tableTrash.findUnique({
+        where: { id: trashId },
+        select: { snapshot: true },
+      });
+      if (!current) return;
+      snapshot = current.snapshot;
+    }
+  }
+
+  private async recordTrashIds(
+    dataPrisma: ITrashDataPrisma,
+    operationId: string,
+    snapshot: string
+  ): Promise<string[]> {
+    if (snapshot !== RECORD_TRASH_MEMBER_SNAPSHOT) return JSON.parse(snapshot) as string[];
+    const members = await dataPrisma.recordTrashMember.findMany({
+      where: { operationId },
+      select: { recordId: true },
+      orderBy: { recordId: 'asc' },
+    });
+    return members.map(({ recordId }) => recordId);
   }
 
   private async loadRecordTrashItem(
@@ -2094,12 +2329,17 @@ export class TrashService {
       true
     );
 
-    const recordIds = JSON.parse(originSnapshot) as string[];
+    const recordIds = await this.recordTrashIds(lookupDataPrisma, trashId, originSnapshot);
     const recordTrashRows = (
       await Promise.all(
         chunk(recordIds, IN_CHUNK).map((ids) =>
           lookupDataPrisma.recordTrash.findMany({
-            where: { tableId, recordId: { in: ids }, reason: RECORD_REMOVAL_REASON.Deleted },
+            where: {
+              tableId,
+              recordId: { in: ids },
+              reason: RECORD_REMOVAL_REASON.Deleted,
+              ...(originSnapshot === RECORD_TRASH_MEMBER_SNAPSHOT ? { operationId: trashId } : {}),
+            },
             select: {
               id: true,
               recordId: true,
@@ -2118,7 +2358,12 @@ export class TrashService {
     );
     // Cold fallback: ids with no PG snapshot row may have sunk past the flush horizon.
     const coldTrashRows = missingIds.length
-      ? await this.lookupColdTrashRows(tableId, missingIds, createdTime)
+      ? await this.lookupColdTrashRows(
+          tableId,
+          missingIds,
+          createdTime,
+          originSnapshot === RECORD_TRASH_MEMBER_SNAPSHOT ? trashId : undefined
+        )
       : [];
     const readyRows = [...matchedRecordTrashRows, ...coldTrashRows].filter(({ snapshot }) =>
       this.isReadyRecordTrashSnapshot(snapshot)
@@ -2214,7 +2459,12 @@ export class TrashService {
     }
 
     await this.trashDataPrismaTransactionForTable(tableId, async (prisma) => {
-      await prisma.tableTrash.deleteMany({ where: { id: trashId } });
+      await this.consumeRestoredTrashMembers(
+        prisma,
+        trashId,
+        originSnapshot,
+        readyRows.map((row) => row.recordId)
+      );
       await prisma.recordTrash.deleteMany({
         where: { id: { in: matchedRecordTrashRows.map(({ id }) => id) } },
       });
@@ -2526,12 +2776,19 @@ export class TrashService {
         return;
       }
       case TableTrashType.Record: {
-        const recordIds = snapshot as string[];
+        const recordIds = await this.recordTrashIds(dataPrisma, trashId, originSnapshot);
         const recordTrashRows = (
           await Promise.all(
             chunk(recordIds, IN_CHUNK).map((ids) =>
               dataPrisma.recordTrash.findMany({
-                where: { tableId, recordId: { in: ids }, reason: RECORD_REMOVAL_REASON.Deleted },
+                where: {
+                  tableId,
+                  recordId: { in: ids },
+                  reason: RECORD_REMOVAL_REASON.Deleted,
+                  ...(originSnapshot === RECORD_TRASH_MEMBER_SNAPSHOT
+                    ? { operationId: trashId }
+                    : {}),
+                },
                 select: {
                   id: true,
                   recordId: true,
@@ -2548,7 +2805,12 @@ export class TrashService {
           this.pickHotRecordTrashRowsForRestore(recordIds, recordTrashRows, createdTime);
         // Cold fallback: ids with no PG snapshot row may have sunk past the flush horizon.
         const coldTrashRows = missingIds.length
-          ? await this.lookupColdTrashRows(tableId, missingIds, createdTime)
+          ? await this.lookupColdTrashRows(
+              tableId,
+              missingIds,
+              createdTime,
+              originSnapshot === RECORD_TRASH_MEMBER_SNAPSHOT ? trashId : undefined
+            )
           : [];
         const readyRows = [...matchedRecordTrashRows, ...coldTrashRows].filter(({ snapshot }) =>
           this.isReadyRecordTrashSnapshot(snapshot)
@@ -2560,7 +2822,12 @@ export class TrashService {
 
         await this.recordRestoreService.restoreRecordSnapshots(tableId, records);
         await this.trashDataPrismaTransactionForTable(tableId, async (prisma) => {
-          await prisma.tableTrash.deleteMany({ where: { id: trashId } });
+          await this.consumeRestoredTrashMembers(
+            prisma,
+            trashId,
+            originSnapshot,
+            readyRows.map((row) => row.recordId)
+          );
           await prisma.recordTrash.deleteMany({
             where: { id: { in: matchedRecordTrashRows.map(({ id }) => id) } },
           });
@@ -2858,14 +3125,14 @@ export class TrashService {
 
     const dataPrisma = this.getTrashDataPrismaExecutor(await this.trashDataPrismaForTable(tableId));
     const deletedList = await dataPrisma.tableTrash.findMany({
-      where: { tableId },
-      select: { resourceType: true, snapshot: true },
+      where: { tableId, resourceType: { not: 'deleteLinkRecovery' } },
+      select: { id: true, resourceType: true, snapshot: true },
     });
     let deletedViewIds: string[] = [];
     let deletedFieldIds: string[] = [];
     let deletedRecordIds: string[] = [];
 
-    deletedList.forEach(({ resourceType, snapshot }) => {
+    for (const { id, resourceType, snapshot } of deletedList) {
       const parsedSnapshot = JSON.parse(snapshot);
 
       if (resourceType === TableTrashType.View) {
@@ -2877,9 +3144,10 @@ export class TrashService {
       }
 
       if (resourceType === TableTrashType.Record) {
-        deletedRecordIds.push(...parsedSnapshot);
+        for (const recordId of await this.recordTrashIds(dataPrisma, id, snapshot))
+          deletedRecordIds.push(recordId);
       }
-    });
+    }
 
     deletedViewIds = [...new Set(deletedViewIds)];
     deletedFieldIds = [...new Set(deletedFieldIds)];
@@ -2926,7 +3194,7 @@ export class TrashService {
       // Lock and delete the same rows in id order, matching undo cleanup.
       await prisma.$executeRawUnsafe(
         `WITH locked AS (
-           SELECT id FROM table_trash WHERE table_id = $1 ORDER BY id FOR UPDATE
+           SELECT id FROM table_trash WHERE table_id = $1 AND resource_type <> 'deleteLinkRecovery' ORDER BY id FOR UPDATE
          )
          DELETE FROM table_trash USING locked WHERE table_trash.id = locked.id`,
         tableId

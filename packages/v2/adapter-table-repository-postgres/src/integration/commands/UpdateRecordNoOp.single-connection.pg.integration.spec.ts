@@ -14,6 +14,7 @@ import {
   type ICommandBus,
   type UpdateRecordResult,
   v2CoreTokens,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
 import type { StartedPostgreSqlContainer } from '@testcontainers/postgresql';
@@ -63,7 +64,10 @@ describe('UpdateRecord no-op authoritative read (single-connection postgres)', (
 
     const commandBus = testContainer.container.resolve<ICommandBus>(v2CoreTokens.commandBus);
     const db = testContainer.container.resolve<Kysely<DynamicDb>>(v2PostgresDbTokens.db);
-    const context = { actorId: ActorId.create('system')._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: ActorId.create('system')._unsafeUnwrap(),
+    };
 
     const createTableResult = await commandBus.execute<CreateTableCommand, CreateTableResult>(
       context,

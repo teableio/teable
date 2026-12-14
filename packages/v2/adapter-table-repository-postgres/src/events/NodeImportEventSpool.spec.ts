@@ -25,13 +25,17 @@ import {
   type LegacyEventDispatch,
   type ProjectionMessageDraft,
   type ProjectionEventRoutingDecision,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { err, ok, type Result } from 'neverthrow';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { NodeImportEventSpoolFactory } from './NodeImportEventSpool';
 
-const context: IExecutionContext = { actorId: ActorId.create('usr-import')._unsafeUnwrap() };
+const context: IExecutionContext = {
+  operationAttribution: startOperationAttribution(),
+  actorId: ActorId.create('usr-import')._unsafeUnwrap(),
+};
 const baseId = BaseId.generate()._unsafeUnwrap();
 const tableId = TableId.generate()._unsafeUnwrap();
 const longValue = '完整导入快照'.repeat(400);

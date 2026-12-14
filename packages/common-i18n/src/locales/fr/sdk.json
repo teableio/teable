@@ -603,7 +603,7 @@
     },
     "MID": {
       "summary": "Extrait une sous-chaîne de count caractères en commençant à whereToStart.",
-      "example": "MID(\"Hello Teable\", 6, 6) => \"Teable\""
+      "example": "MID(\"Hello Teable\", 7, 6) => \"Teable\""
     },
     "LEFT": {
       "summary": "Extrait howMany caractères du début de la chaîne.",
@@ -619,7 +619,7 @@
     },
     "REGEXP_REPLACE": {
       "summary": "Remplace toutes les sous-chaînes correspondant à l'expression régulière par le remplacement.",
-      "example": "REGEXP_REPLACE(\"Hello Table\", \"H.* \", \"\") => \"Teable\""
+      "example": "REGEXP_REPLACE(\"Hello Teable\", \"H.* \", \"\") => \"Teable\""
     },
     "SUBSTITUTE": {
       "summary": "Remplace les occurrences de old_text par new_text.\nVous pouvez optionnellement spécifier un numéro d'index (commençant à 1) pour remplacer juste une occurrence spécifique de old_text. Si aucun numéro d'index n'est spécifié, toutes les occurrences de old_text seront remplacées.",
@@ -799,7 +799,7 @@
     },
     "COUNTALL": {
       "summary": "Renvoie le nombre total d'éléments, y compris les textes et les cases vides.",
-      "example": "COUNTALL(100, 200, \"\", \"Teable\", TRUE()) => 5"
+      "example": "COUNTALL(100, 200, \"\", \"Teable\", TRUE) => 5"
     },
     "COUNTA": {
       "summary": "Renvoie le nombre de valeurs non vides. Cette fonction compte à la fois les valeurs numériques et textuelles.",
@@ -811,19 +811,19 @@
     },
     "ARRAY_JOIN": {
       "summary": "Joint le tableau des éléments rollup en une chaîne avec un séparateur.",
-      "example": "ARRAY_JOIN([\"Tom\", \"Jerry\", \"Mike\"], \"; \") => \"Tom; Jerry; Mike\""
+      "example": "ARRAY_JOIN({Tags}, \"; \") => \"Tom; Jerry; Mike\""
     },
     "ARRAY_UNIQUE": {
       "summary": "Renvoie uniquement les éléments uniques du tableau.",
-      "example": "ARRAY_UNIQUE([1, 2, 3, 2, 1]) => [1, 2, 3]"
+      "example": "ARRAY_UNIQUE({Tags1}, {Tags2}) => [\"A\", \"B\", \"C\"]"
     },
     "ARRAY_FLATTEN": {
       "summary": "Aplati le tableau en supprimant tout niveau d'imbrication. Tous les éléments deviennent des éléments d'un seul tableau.",
-      "example": "ARRAY_FLATTEN([1, 2, \" \", 3, true], [\"ABC\"]) => [1, 2, 3, \" \", true, \"ABC\"]"
+      "example": "ARRAY_FLATTEN({Tags1}, {Tags2}) => [\"A\", \"B\", \"B\", \"C\"]"
     },
     "ARRAY_COMPACT": {
       "summary": "Supprime les chaînes vides et les valeurs nulles du tableau. Conserve \"false\" et les chaînes contenant un ou plusieurs caractères blancs.",
-      "example": "ARRAY_COMPACT([1, 2, 3, \"\", null, \"ABC\"]) => [1, 2, 3, \"ABC\"]"
+      "example": "ARRAY_COMPACT({Items}) => [\"A\", \"B\", \"C\"]"
     },
     "TEXT_ALL": {
       "summary": "Renvoie toutes les valeurs textuelles.",

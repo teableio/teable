@@ -11,6 +11,7 @@ import {
   type IRecordQueryPlugin,
   type RecordQueryPluginScope,
   type ITablePersistenceDTO,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import {
   DataQueryBinding,
@@ -40,7 +41,10 @@ const describePg = process.env.TEABLE_V2_RUN_PG_INTEGRATION === '1' ? describe :
 const baseId = BaseId.create(`bse${'x'.repeat(16)}`)._unsafeUnwrap();
 const tableId = TableId.create(`tbl${'x'.repeat(16)}`)._unsafeUnwrap();
 const titleId = FieldId.create(`fld${'x'.repeat(16)}`)._unsafeUnwrap();
-const context = { actorId: ActorId.create('explain-actor')._unsafeUnwrap() };
+const context = {
+  operationAttribution: startOperationAttribution(),
+  actorId: ActorId.create('explain-actor')._unsafeUnwrap(),
+};
 const bindSentinel = 'BIND_SENTINEL_T7974_5f19b1';
 const storedSentinel = 'STORED_SENTINEL_T7974_5f19b1';
 const defaultSentinel = 'DEFAULT_SENTINEL_T8304_57fc';

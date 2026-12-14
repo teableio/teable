@@ -1123,14 +1123,15 @@ export class FieldDependencyGraph {
 
               const conditionMeta = fieldsById.get(condFieldId.toString());
               const conditionTableId = conditionMeta?.tableId ?? foreignTableId;
-              const isSameTable = conditionTableId.equals(field.tableId);
+              const hostOnly =
+                conditionTableId.equals(field.tableId) && !conditionTableId.equals(foreignTableId);
 
               derivedEdges.push({
                 fromFieldId: condFieldId,
                 toFieldId: field.id,
                 fromTableId: conditionTableId,
                 toTableId: field.tableId,
-                kind: isSameTable ? 'same_record' : 'cross_record',
+                kind: hostOnly ? 'same_record' : 'cross_record',
                 semantic:
                   type === 'conditionalRollup'
                     ? 'conditional_rollup_source'

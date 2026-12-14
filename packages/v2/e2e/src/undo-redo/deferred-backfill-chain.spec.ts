@@ -34,6 +34,7 @@ import {
   getRandomString,
   v2CoreTokens,
   type ICommandBus,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import express from 'express';
 import { sql } from 'kysely';
@@ -285,7 +286,7 @@ describe('undo-redo: dependent repair waits for every source backfill batch', ()
 
     const commandBus = testContainer.container.resolve<ICommandBus>(v2CoreTokens.commandBus);
     const undoResult = await commandBus.execute(
-      { actorId, windowId: WINDOW_ID },
+      { operationAttribution: startOperationAttribution(), actorId, windowId: WINDOW_ID },
       UndoCommand.create({ tableId: source.id, windowId: WINDOW_ID })._unsafeUnwrap()
     );
     if (undoResult.isErr()) throw new Error(`Undo failed: ${undoResult.error.message}`);
@@ -430,7 +431,7 @@ describe('undo-redo: dependent repair waits for every source backfill batch', ()
     );
     const commandBus = testContainer.container.resolve<ICommandBus>(v2CoreTokens.commandBus);
     const undoResult = await commandBus.execute(
-      { actorId, windowId: WINDOW_ID },
+      { operationAttribution: startOperationAttribution(), actorId, windowId: WINDOW_ID },
       UndoCommand.create({ tableId: source.id, windowId: WINDOW_ID })._unsafeUnwrap()
     );
     if (undoResult.isErr()) throw new Error(`Undo failed: ${undoResult.error.message}`);
@@ -606,7 +607,7 @@ describe('undo-redo: dependent repair waits for every source backfill batch', ()
     const commandBus = testContainer.container.resolve<ICommandBus>(v2CoreTokens.commandBus);
     const undoTable = async (tableId: string) => {
       const result = await commandBus.execute(
-        { actorId, windowId: WINDOW_ID },
+        { operationAttribution: startOperationAttribution(), actorId, windowId: WINDOW_ID },
         UndoCommand.create({ tableId, windowId: WINDOW_ID })._unsafeUnwrap()
       );
       if (result.isErr()) throw new Error(`Undo failed: ${result.error.message}`);
@@ -946,7 +947,7 @@ describe('undo-redo: dependent repair waits for every source backfill batch', ()
     );
     const commandBus = testContainer.container.resolve<ICommandBus>(v2CoreTokens.commandBus);
     const undoResult = await commandBus.execute(
-      { actorId, windowId: WINDOW_ID },
+      { operationAttribution: startOperationAttribution(), actorId, windowId: WINDOW_ID },
       UndoCommand.create({ tableId: source.id, windowId: WINDOW_ID })._unsafeUnwrap()
     );
     if (undoResult.isErr()) throw new Error(`Undo failed: ${undoResult.error.message}`);
@@ -1099,7 +1100,7 @@ describe('undo-redo: dependent repair waits for every source backfill batch', ()
     );
     const commandBus = testContainer.container.resolve<ICommandBus>(v2CoreTokens.commandBus);
     const undoResult = await commandBus.execute(
-      { actorId, windowId: WINDOW_ID },
+      { operationAttribution: startOperationAttribution(), actorId, windowId: WINDOW_ID },
       UndoCommand.create({ tableId: source.id, windowId: WINDOW_ID })._unsafeUnwrap()
     );
     if (undoResult.isErr()) throw new Error(`Undo failed: ${undoResult.error.message}`);

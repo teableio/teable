@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { ActorId } from '../domain/shared/ActorId';
 import { domainError, type DomainError } from '../domain/shared/DomainError';
 import type { IExecutionContext } from '../ports/ExecutionContext';
+import { startOperationAttribution } from '../ports/ExecutionContext';
 import type {
   IUserRenamePropagationService,
   UserRenamePropagationInput,
@@ -12,6 +13,7 @@ import { PropagateUserRenameCommand } from './PropagateUserRenameCommand';
 import { PropagateUserRenameHandler } from './PropagateUserRenameHandler';
 
 const createContext = (): IExecutionContext => ({
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create(`usr${'a'.repeat(17)}`)._unsafeUnwrap(),
 });
 

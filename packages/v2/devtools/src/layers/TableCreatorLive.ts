@@ -1,4 +1,9 @@
-import { ActorId, CreateTableCommand, v2CoreTokens } from '@teable/v2-core';
+import {
+  ActorId,
+  CreateTableCommand,
+  startOperationAttribution,
+  v2CoreTokens,
+} from '@teable/v2-core';
 import type { CreateTableResult as CoreCreateTableResult, ICommandBus } from '@teable/v2-core';
 import { Effect, Layer } from 'effect';
 import { CliError } from '../errors/CliError';
@@ -41,7 +46,10 @@ export const TableCreatorLive = Layer.effect(
             if (actorIdResult.isErr()) {
               throw actorIdResult.error;
             }
-            const context = { actorId: actorIdResult.value };
+            const context = {
+              operationAttribution: startOperationAttribution(),
+              actorId: actorIdResult.value,
+            };
             const result = await commandBus.execute<CreateTableCommand, CoreCreateTableResult>(
               context,
               commandResult.value

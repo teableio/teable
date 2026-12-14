@@ -10,6 +10,7 @@ import {
   TableName,
   TableRestored,
   TableTrashed,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import {
   Kysely,
@@ -144,6 +145,7 @@ describe('V2TableTrashedProjection', () => {
     } = createV2ContainerService();
     const projection = new V2TableTrashedProjection(v2ContainerService as never);
     const context = {
+      operationAttribution: startOperationAttribution(),
       actorId: ActorId.create('usrTestUserId')._unsafeUnwrap(),
     };
     const event = TableTrashed.create({
@@ -208,7 +210,10 @@ describe('V2TableTrashedProjection', () => {
     });
 
     const result = await projection.handle(
-      { actorId: ActorId.create('usrTestUserId')._unsafeUnwrap() },
+      {
+        operationAttribution: startOperationAttribution(),
+        actorId: ActorId.create('usrTestUserId')._unsafeUnwrap(),
+      },
       event
     );
 
@@ -226,6 +231,7 @@ describe('V2TableRestoredProjection', () => {
     const { db, dataDb, deleteQuery, service: v2ContainerService } = createV2ContainerService();
     const projection = new V2TableRestoredProjection(v2ContainerService as never);
     const context = {
+      operationAttribution: startOperationAttribution(),
       actorId: ActorId.create('usrTestUserId')._unsafeUnwrap(),
     };
     const event = TableRestored.create({
@@ -1188,6 +1194,7 @@ describe('V2RecordsDeletedTableTrashProjection', () => {
     const projection = new V2RecordsDeletedTableTrashProjection(v2RecordTrashService as never);
     const tracer = new FakeTracer();
     const context = {
+      operationAttribution: startOperationAttribution(),
       actorId: ActorId.create('usrTestUserId')._unsafeUnwrap(),
       windowId: 'winTestWindowId',
       tracer,

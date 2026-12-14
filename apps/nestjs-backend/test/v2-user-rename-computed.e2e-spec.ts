@@ -18,7 +18,12 @@ import {
   urlBuilder,
   USER_ME,
 } from '@teable/openapi';
-import { ActorId, type IComputedUpdateDrainService, v2CoreTokens } from '@teable/v2-core';
+import {
+  ActorId,
+  type IComputedUpdateDrainService,
+  startOperationAttribution,
+  v2CoreTokens,
+} from '@teable/v2-core';
 import type { AxiosInstance } from 'axios';
 import { EventEmitterService } from '../src/event-emitter/event-emitter.service';
 import { Events } from '../src/event-emitter/events';
@@ -72,7 +77,10 @@ describe('Computed user field rename propagation (e2e)', () => {
     const drainService = container.resolve<IComputedUpdateDrainService>(
       v2CoreTokens.computedUpdateDrainService
     );
-    const context = { actorId: ActorId.create('system')._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: ActorId.create('system')._unsafeUnwrap(),
+    };
     let iterations = 0;
 
     while (iterations < 100) {

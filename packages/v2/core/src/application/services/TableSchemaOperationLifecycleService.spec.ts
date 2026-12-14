@@ -10,6 +10,7 @@ import type {
   IUnitOfWorkTransaction,
   UnitOfWorkAfterCommitHandler,
 } from '../../ports/ExecutionContext';
+import { startOperationAttribution } from '../../ports/ExecutionContext';
 import type {
   ITableRepository,
   TableProvisionOperationOptions,
@@ -27,6 +28,7 @@ import {
 } from './TableSchemaOperationLifecycleService';
 
 const context = (): IExecutionContext => ({
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('system')._unsafeUnwrap(),
 });
 

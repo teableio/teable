@@ -17,6 +17,7 @@ import {
   TableName,
   type ITablePersistenceDTO,
   type ITracer,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import {
   dataQueryCompositionSource,
@@ -42,7 +43,10 @@ registerTopNPostgresCases();
 const describePg = process.env.TEABLE_V2_RUN_PG_INTEGRATION === '1' ? describe : describe.skip;
 const baseId = BaseId.create(`bse${'s'.repeat(16)}`)._unsafeUnwrap();
 const titleId = FieldId.create(`fld${'t'.repeat(16)}`)._unsafeUnwrap();
-const context = { actorId: ActorId.create('query-budget-actor')._unsafeUnwrap() };
+const context = {
+  operationAttribution: startOperationAttribution(),
+  actorId: ActorId.create('query-budget-actor')._unsafeUnwrap(),
+};
 
 function requireOk<T, E extends { message: string }>(result: Result<T, E>): T {
   if (result.isErr()) throw new Error(result.error.message, { cause: result.error });
@@ -892,7 +896,11 @@ describePg('PostgresDataQueryExecutor transaction isolation (Postgres)', () => {
         })
       );
       const masked = requireOk(
-        await service.executeComposition({ actorId: maskedActor }, request, maskedComposition)
+        await service.executeComposition(
+          { operationAttribution: startOperationAttribution(), actorId: maskedActor },
+          request,
+          maskedComposition
+        )
       );
       expect(masked.rows).toEqual([
         {

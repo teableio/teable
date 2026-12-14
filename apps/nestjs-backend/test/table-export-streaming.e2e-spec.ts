@@ -12,7 +12,6 @@ import {
   type ITableCsvExport,
 } from '../src/features/export/open-api/export-open-api.service';
 import { RecordOpenApiV2Service } from '../src/features/record/open-api/record-open-api-v2.service';
-import { RecordService } from '../src/features/record/record.service';
 import { createRecords, createTable, initApp, permanentDeleteTable } from './utils/init-app';
 
 const rowCount = 2507;
@@ -143,11 +142,7 @@ describe('CSV export streaming over HTTP', () => {
     const releaseQuery = deferred();
     let pages = 0;
     // The barrier surrounds, but never substitutes for, the real record query.
-    const records = (
-      process.env.FORCE_V2_ALL !== 'false'
-        ? app.get(RecordOpenApiV2Service)
-        : app.get(RecordService)
-    ) as Pick<RecordOpenApiV2Service, 'getRecords'>;
+    const records = app.get(RecordOpenApiV2Service) as Pick<RecordOpenApiV2Service, 'getRecords'>;
     const getRecords = records.getRecords.bind(records);
     const querySpy = vi.spyOn(records, 'getRecords');
     querySpy.mockImplementation(async (id, query) => {

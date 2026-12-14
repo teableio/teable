@@ -358,13 +358,32 @@ export class BaseDataDbMoveService {
         copyStats: this.buildCopyStats('copying_shared_rows', 0.65),
       });
 
-      const sourceHasDeadLetterSeed = await this.withPgClient(sourceUrl, async (client) => {
-        const result = await client.query<{ exists: boolean }>(
-          `SELECT to_regclass($1::text) IS NOT NULL AS exists`,
-          [`${this.quoteIdent(inventory.sourceInternalSchema)}."computed_update_dead_letter_seed"`]
-        );
-        return result.rows[0]?.exists === true;
-      });
+      const [available, targetAvailable] = await Promise.all([
+        this.withPgClient(sourceUrl, async (client) => {
+          const schema = this.quoteIdent(inventory.sourceInternalSchema);
+          const result = await client.query<{
+            seeds: boolean;
+            members: boolean;
+            counters: boolean;
+          }>(
+            'SELECT to_regclass($1::text) IS NOT NULL AS seeds, to_regclass($2::text) IS NOT NULL AS members, to_regclass($3::text) IS NOT NULL AS counters',
+            [
+              schema + '.computed_update_dead_letter_seed',
+              schema + '.record_trash_member',
+              schema + '.__auto_number_counter',
+            ]
+          );
+          return result.rows[0];
+        }),
+        this.withPgClient(targetUrl, async (client) => {
+          const schema = this.quoteIdent(inventory.targetInternalSchema);
+          const result = await client.query<{ counters: boolean }>(
+            'SELECT to_regclass($1::text) IS NOT NULL AS counters',
+            [schema + '.__auto_number_counter']
+          );
+          return result.rows[0];
+        }),
+      ]);
 
       const sharedPlans = buildMigrationSharedTablePsqlCopyPlans({
         sourceUrl,
@@ -375,7 +394,10 @@ export class BaseDataDbMoveService {
         spaceIds: [],
         baseIds: [inventory.baseId],
         tableIds: inventory.tableIds,
-        sourceHasDeadLetterSeed,
+        sourceHasDeadLetterSeed: available?.seeds === true,
+        sourceHasRecordTrashMember: available?.members === true,
+        sourceHasAutoNumberCounter:
+          available?.counters === true && targetAvailable?.counters === true,
         includePauseScopes: true,
         includeSpacePauseScopes: false,
       });
@@ -782,7 +804,8 @@ export class BaseDataDbMoveService {
     await client.query(
       `DELETE FROM ${schemaIdent}."computed_update_pause_scope"
        WHERE (scope_type = 'base' AND scope_id = $1)
-          OR (scope_type = 'table' AND scope_id = ANY($2::text[]))`,
+          OR (scope_type = 'table' AND scope_id = ANY($2::text[]))
+          OR (scope_type = 'field' AND table_id = ANY($2::text[]))`,
       [baseId, tableIds]
     );
     await client.query(
@@ -790,6 +813,17 @@ export class BaseDataDbMoveService {
        WHERE split_part(table_name, '.', 1) = $1`,
       [baseId]
     );
+    const hasCounter = await client.query<{ present: boolean }>(
+      `SELECT to_regclass($1::text) IS NOT NULL AS present`,
+      [`${schemaIdent}."__auto_number_counter"`]
+    );
+    if (hasCounter.rows[0]?.present) {
+      await client.query(
+        `DELETE FROM ${schemaIdent}."__auto_number_counter"
+         WHERE split_part(table_name, '.', 1) = $1`,
+        [baseId]
+      );
+    }
   }
 
   private quoteIdent(identifier: string) {

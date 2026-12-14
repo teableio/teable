@@ -15,6 +15,7 @@ import {
   TableId,
   TableName,
   getRandomString,
+  startOperationAttribution,
   v2CoreTokens,
 } from '@teable/v2-core';
 import { container } from '@teable/v2-di';
@@ -65,7 +66,7 @@ describe('PostgresTableRepository pre-allocated ID conflict checks (PGlite)', ()
       const repo = c.resolve<ITableRepository>(v2CoreTokens.tableRepository);
 
       const actorId = ActorId.create('system')._unsafeUnwrap();
-      const context = { actorId };
+      const context = { operationAttribution: startOperationAttribution(), actorId };
       const spaceId = `spc${getRandomString(16)}`;
       const baseA = BaseId.create(`bse${getRandomString(16)}`)._unsafeUnwrap();
       const baseB = BaseId.create(`bse${getRandomString(16)}`)._unsafeUnwrap();

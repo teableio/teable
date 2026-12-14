@@ -7,6 +7,7 @@ import { BaseName } from '../domain/base/BaseName';
 import { ActorId } from '../domain/shared/ActorId';
 import { domainError } from '../domain/shared/DomainError';
 import type { IExecutionContext } from '../ports/ExecutionContext';
+import { startOperationAttribution } from '../ports/ExecutionContext';
 import { DuplicateBaseByIdCommand } from './DuplicateBaseByIdCommand';
 import { DuplicateBaseByIdHandler } from './DuplicateBaseByIdHandler';
 
@@ -19,6 +20,7 @@ describe('DuplicateBaseByIdHandler', () => {
       .build()
       ._unsafeUnwrap();
     const context: IExecutionContext = {
+      operationAttribution: startOperationAttribution(),
       actorId: ActorId.create('system')._unsafeUnwrap(),
     };
     let insertedBaseId: BaseId | undefined;

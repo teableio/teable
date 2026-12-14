@@ -22,6 +22,7 @@ import {
   type AttachmentSignedUrls,
   type DomainError,
   type IQueryBus,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import type { Result } from 'neverthrow';
 import { describe, expect, it, vi } from 'vitest';
@@ -56,7 +57,10 @@ const createClientWithQueryError = (error: DomainError) => {
   return createRouterClient(
     createV2OrpcRouter({
       createContainer: () => container,
-      createExecutionContext: () => ({ actorId: ActorId.create('system')._unsafeUnwrap() }),
+      createExecutionContext: () => ({
+        operationAttribution: startOperationAttribution(),
+        actorId: ActorId.create('system')._unsafeUnwrap(),
+      }),
     }),
     { context: {} }
   );
@@ -73,7 +77,10 @@ const createCommandClient = (error: DomainError) => {
   return createRouterClient(
     createV2OrpcRouter({
       createContainer: () => container,
-      createExecutionContext: () => ({ actorId: ActorId.create('system')._unsafeUnwrap() }),
+      createExecutionContext: () => ({
+        operationAttribution: startOperationAttribution(),
+        actorId: ActorId.create('system')._unsafeUnwrap(),
+      }),
     }),
     { context: {} }
   );
@@ -256,7 +263,10 @@ describe('v2 orpc record reads', () => {
     const client = createRouterClient(
       createV2OrpcRouter({
         createContainer: () => container,
-        createExecutionContext: () => ({ actorId: ActorId.create('system')._unsafeUnwrap() }),
+        createExecutionContext: () => ({
+          operationAttribution: startOperationAttribution(),
+          actorId: ActorId.create('system')._unsafeUnwrap(),
+        }),
       }),
       { context: {} }
     );
@@ -298,7 +308,10 @@ describe('v2 orpc record reads', () => {
     );
 
     const result = await executeListTableRecordsEndpoint(
-      { actorId: ActorId.create('system')._unsafeUnwrap() },
+      {
+        operationAttribution: startOperationAttribution(),
+        actorId: ActorId.create('system')._unsafeUnwrap(),
+      },
       { tableId: TABLE_ID },
       queryBus,
       { container, signer }
@@ -319,7 +332,10 @@ describe('v2 orpc record reads', () => {
     const { container, queryBus } = setup();
 
     const result = await executeListTableRecordsEndpoint(
-      { actorId: ActorId.create('system')._unsafeUnwrap() },
+      {
+        operationAttribution: startOperationAttribution(),
+        actorId: ActorId.create('system')._unsafeUnwrap(),
+      },
       { tableId: TABLE_ID },
       queryBus,
       { container }

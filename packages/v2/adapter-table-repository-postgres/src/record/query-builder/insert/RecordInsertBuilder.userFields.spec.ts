@@ -179,7 +179,7 @@ describe('RecordInsertBuilder with CreatedBy/LastModifiedBy fields', () => {
 
     // SQL should not contain subquery-based user lookup
     expect(sql).not.toContain('jsonb_build_object');
-    expect(sql).not.toContain('public.users');
+    expect(sql).not.toContain('FROM users u');
 
     // SQL should include system columns
     expect(sql).toContain('__created_by');

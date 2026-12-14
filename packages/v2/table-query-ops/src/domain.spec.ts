@@ -103,6 +103,31 @@ describe('TableQueryRemediationTask ownership and cancellation', () => {
     expect(generic.start('replacement', now).isErr()).toBe(true);
   });
 
+  it('resumes a confirmed computed build under its new reservation, including the last attempt', () => {
+    const payload = {
+      trigger: 'admin_index',
+      executionMode: 'manual',
+      confirmed: true,
+      confirmationKey: 'reviewed',
+      computedIndex: { keys: ['created'] },
+    };
+    const running = (changes: Partial<typeof payload>) =>
+      TableQueryRemediationTask.rehydrate({
+        ...queued().snapshot(),
+        kind: 'create_filter_index',
+        status: 'running',
+        attempts: 3,
+        lockedAt: now,
+        lockedBy: 'replacement',
+        payload: { ...payload, ...changes },
+      })._unsafeUnwrap();
+    expect(running({}).start('replacement', now)._unsafeUnwrap().snapshot().attempts).toBe(3);
+    expect(running({}).start('departed', now).isErr()).toBe(true);
+    expect(running({ confirmed: false }).start('replacement', now).isErr()).toBe(true);
+    expect(running({ confirmationKey: '' }).start('replacement', now).isErr()).toBe(true);
+    expect(running({ executionMode: 'auto' }).start('replacement', now).isErr()).toBe(true);
+  });
+
   it('resumes reserved running reclamation without admitting a generic running drop', () => {
     const snapshot = {
       ...queued().snapshot(),

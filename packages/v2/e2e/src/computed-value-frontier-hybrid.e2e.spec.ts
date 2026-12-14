@@ -6,7 +6,10 @@
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
-import type { IV2NodeTestContainer } from '@teable/v2-container-node-test';
+import {
+  createStandaloneExecutionContext,
+  type IV2NodeTestContainer,
+} from '@teable/v2-container-node-test';
 import {
   createRecordOkResponseSchema,
   createTableOkResponseSchema,
@@ -17,8 +20,6 @@ import { getRandomString } from '@teable/v2-core';
 import express from 'express';
 import { sql } from 'kysely';
 import { afterEach, expect, it } from 'vitest';
-
-import { createStandaloneExecutionContext } from '@teable/v2-container-node-test';
 
 import { createE2eTestContainer } from './shared/createE2eTestContainer';
 
@@ -179,6 +180,79 @@ const numericCell = (value: unknown): number => {
   const parsed = typeof value === 'string' && value.startsWith('[') ? JSON.parse(value) : value;
   return Number(Array.isArray(parsed) ? parsed[0] : parsed);
 };
+
+it('moves a conditional rollup between old and new groups after two formula levels', async () => {
+  const harness = await createHarness({ stageMaxSteps: 1, stageSmallRunComplexityThreshold: 0 });
+  const [name, amount, rounded, key, group, total] = Array.from({ length: 6 }, createFieldId);
+  const source = await createTable(harness, {
+    baseId: harness.baseId,
+    name: 'Group inputs',
+    fields: [
+      { id: name, name: 'Name', type: 'singleLineText', isPrimary: true },
+      { id: amount, name: 'Input', type: 'number' },
+      {
+        id: rounded,
+        name: 'Rounded',
+        type: 'formula',
+        options: { expression: `ROUND({${amount}}, 0)` },
+      },
+      { id: key, name: 'Key', type: 'formula', options: { expression: `{${rounded}} * 10` } },
+    ],
+    views: [{ type: 'grid' }],
+  });
+  const target = await createTable(harness, {
+    baseId: harness.baseId,
+    name: 'Grouped totals',
+    fields: [
+      { name: 'Title', type: 'singleLineText', isPrimary: true },
+      { id: group, name: 'Group', type: 'number' },
+      {
+        id: total,
+        name: 'Total',
+        type: 'conditionalRollup',
+        options: { expression: 'countall({values})' },
+        config: {
+          foreignTableId: source.id,
+          lookupFieldId: name,
+          condition: {
+            filter: {
+              conjunction: 'and',
+              filterSet: [{ fieldId: key, operator: 'is', value: group, isSymbol: true }],
+            },
+          },
+        },
+      },
+    ],
+    views: [{ type: 'grid' }],
+  });
+  for (const value of [10, 20, 30])
+    await createRecord(harness, target.id, { Title: `${value}`, [group]: value });
+  const row = await createRecord(harness, source.id, { [name]: 'Subject', [amount]: 1.2 });
+  await drain(harness);
+  const totals = async () =>
+    (await listRecords(harness, target.id))
+      .sort((a, b) => Number(a.fields[group]) - Number(b.fields[group]))
+      .map((record) => Number(record.fields[total] ?? 0));
+  const change = async (value: number) => {
+    const response = await fetch(`${harness.baseUrl}/tables/updateRecord`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ tableId: source.id, recordId: row.id, fields: { [amount]: value } }),
+    });
+    expect(response.status, await response.text()).toBe(200);
+    await drain(harness);
+  };
+  expect(await totals()).toEqual([1, 0, 0]);
+  const initial = await versions(harness, target.id);
+  await change(1.4);
+  expect(await versions(harness, target.id)).toEqual(initial);
+  await change(1.6);
+  expect(await totals()).toEqual([0, 1, 0]);
+  const untouched = (await listRecords(harness, target.id)).find(
+    (record) => record.fields[group] === 30
+  )!;
+  expect((await versions(harness, target.id)).get(untouched.id)).toBe(initial.get(untouched.id));
+});
 
 it('preserves changes computed in a synchronous prefix before asynchronous frontier pruning', async () => {
   const harness = await createHarness({ stageMaxSteps: 1, stageSmallRunComplexityThreshold: 0 });

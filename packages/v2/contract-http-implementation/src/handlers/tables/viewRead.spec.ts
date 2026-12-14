@@ -10,6 +10,7 @@ import {
   err,
   ok,
   type ViewQueryResultView,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -19,6 +20,7 @@ import { executeListViewsEndpoint } from './listViews';
 const tableId = `tbl${'a'.repeat(16)}`;
 const viewId = `viw${'a'.repeat(16)}`;
 const context: IExecutionContext = {
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('system')._unsafeUnwrap(),
 };
 const view: ViewQueryResultView = {

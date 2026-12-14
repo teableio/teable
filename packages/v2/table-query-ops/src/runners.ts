@@ -143,7 +143,12 @@ export const startTableQueryOpsTaskWorkerIfEnabled = (
   );
 };
 
-/** Starts only explicitly admitted admin search jobs, never automatic maintenance sweeps. */
+export const canExecuteComputedIndex = (config: TableQueryOpsTaskWorkerConfig): boolean =>
+  config.scope !== 'search_maintenance' &&
+  config.allowManualIndexExecution &&
+  config.allowedKinds.includes('create_filter_index');
+
+/** Handles confirmed search and computed-index jobs without enabling automatic sweeps. */
 export const startTableQueryOpsManualSearchTaskWorker = (
   container: DependencyContainer,
   context: IExecutionContext,
@@ -164,6 +169,7 @@ export const startTableQueryOpsManualSearchTaskWorker = (
       'create_search_access_path',
       'rebuild_search_access_path',
       'drop_search_access_path',
+      ...(canExecuteComputedIndex(workerConfig) ? (['create_filter_index'] as const) : []),
     ],
   };
   return startTaskInterval(

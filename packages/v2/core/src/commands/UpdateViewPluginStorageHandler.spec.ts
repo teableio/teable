@@ -8,14 +8,19 @@ import { FieldName } from '../domain/table/fields/FieldName';
 import { Table } from '../domain/table/Table';
 import { TableName } from '../domain/table/TableName';
 import type { IExecutionContext } from '../ports/ExecutionContext';
+import { startOperationAttribution } from '../ports/ExecutionContext';
 import type { ITableRepository } from '../ports/TableRepository';
 import type { IUnitOfWork } from '../ports/UnitOfWork';
 import type { IViewPluginRepository } from '../ports/ViewPluginRepository';
 import { UpdateViewPluginStorageCommand } from './UpdateViewPluginStorageCommand';
 import { UpdateViewPluginStorageHandler } from './UpdateViewPluginStorageHandler';
 
-const context: IExecutionContext = { actorId: ActorId.create('actor')._unsafeUnwrap() };
+const context: IExecutionContext = {
+  operationAttribution: startOperationAttribution(),
+  actorId: ActorId.create('actor')._unsafeUnwrap(),
+};
 const transactionContext: IExecutionContext = {
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('transaction')._unsafeUnwrap(),
 };
 

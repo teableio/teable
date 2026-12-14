@@ -1,5 +1,11 @@
 /* eslint-disable @typescript-eslint/naming-convention */
-import { ActorId, type ICommandBus, UpsertRecordsCommand, v2CoreTokens } from '@teable/v2-core';
+import {
+  ActorId,
+  type ICommandBus,
+  UpsertRecordsCommand,
+  startOperationAttribution,
+  v2CoreTokens,
+} from '@teable/v2-core';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 
 import { getSharedTestContext, type SharedTestContext } from './shared/globalTestContext';
@@ -665,7 +671,10 @@ describe('v2 HTTP member write permission boundary (PGlite)', () => {
       fieldKeyType: 'id',
     })._unsafeUnwrap();
     const rejected = await commandBus.execute(
-      { actorId: ActorId.create(ctx.testUser.id)._unsafeUnwrap() },
+      {
+        operationAttribution: startOperationAttribution(),
+        actorId: ActorId.create(ctx.testUser.id)._unsafeUnwrap(),
+      },
       command
     );
     expect(rejected.isErr()).toBe(true);
@@ -685,7 +694,10 @@ describe('v2 HTTP member write permission boundary (PGlite)', () => {
       field: { type: 'singleLineText', unique: true },
     });
     const commandBus = ctx.testContainer.container.resolve<ICommandBus>(v2CoreTokens.commandBus);
-    const actor = { actorId: ActorId.create(ctx.testUser.id)._unsafeUnwrap() };
+    const actor = {
+      operationAttribution: startOperationAttribution(),
+      actorId: ActorId.create(ctx.testUser.id)._unsafeUnwrap(),
+    };
     const acceptedCommand = UpsertRecordsCommand.create({
       tableId: table.id,
       records: [

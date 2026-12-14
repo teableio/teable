@@ -1783,6 +1783,54 @@ describe('OpenAPI OAuthController (e2e)', () => {
       expect(tokens.data.scopes).toEqual(teableNextCliOAuthApp.scopes);
     });
 
+    it('recovers one lost gateway refresh response only while its successor is current', async () => {
+      const clientId = teableNextCliOAuthApp.clientId;
+      const device = await requestDeviceCode({ client_id: clientId });
+      await axios.post('/oauth/device/decision', {
+        userCode: device.data.user_code,
+        approve: true,
+      });
+      const original = await pollToken(device.data.device_code, clientId);
+      const id = () => crypto.randomBytes(32).toString('hex');
+      const retryId = id();
+      const refresh = (token: string, requestId?: string) =>
+        anonymousAxios.post(
+          '/oauth/access_token',
+          new URLSearchParams({
+            grant_type: 'refresh_token',
+            client_id: clientId,
+            refresh_token: token,
+            ...(requestId && { refresh_request_id: requestId }),
+          }).toString(),
+          urlencoded
+        );
+      const retry = () => refresh(original.data.refresh_token, retryId);
+      // Two pods may process the same request while the first response is still in flight.
+      const [first, concurrent] = await Promise.all([retry(), retry()]);
+      expect(first.status).toBe(201);
+      expect(first.data.refresh_token === original.data.refresh_token).toBe(false);
+      const recovered = await retry();
+      for (const response of [concurrent, recovered]) {
+        expect(response.status).toBe(201);
+        expect(response.data.access_token === first.data.access_token).toBe(true);
+        expect(response.data.refresh_token === first.data.refresh_token).toBe(true);
+      }
+      // Either concurrent request can win. The later retry cannot extend either lifetime.
+      for (const response of [first, concurrent]) {
+        expect(recovered.data.expires_in).toBeLessThanOrEqual(response.data.expires_in);
+        expect(recovered.data.refresh_expires_in).toBeLessThanOrEqual(
+          response.data.refresh_expires_in
+        );
+      }
+      for (const other of [undefined, 'bad', id()]) {
+        const refused = await refresh(original.data.refresh_token, other);
+        expect(refused.status).toBe(400);
+        expect(refused.data.error).toBe('invalid_grant');
+      }
+      expect((await refresh(recovered.data.refresh_token, id())).status).toBe(201);
+      expect((await retry()).data.error).toBe('invalid_grant');
+    });
+
     it('answers authorization_pending, then slow_down to a hasty poll', async () => {
       const device = await requestDeviceCode({
         // eslint-disable-next-line @typescript-eslint/naming-convention

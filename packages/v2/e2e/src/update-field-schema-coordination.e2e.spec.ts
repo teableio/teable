@@ -25,6 +25,7 @@ import {
   v2CoreTokens,
   type ITableSchemaCoordination,
   type ITableSchemaCoordinationLease,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
 import express from 'express';
@@ -140,7 +141,10 @@ describe('T8882 field update schema coordination', () => {
       );
       lease = (
         await coordination.acquire(
-          { actorId: ActorId.create('system')._unsafeUnwrap() },
+          {
+            operationAttribution: startOperationAttribution(),
+            actorId: ActorId.create('system')._unsafeUnwrap(),
+          },
           [tableId],
           'shared'
         )
@@ -247,7 +251,10 @@ describe('T8882 field update schema coordination', () => {
       );
       lease = (
         await independent.acquire(
-          { actorId: ActorId.create('system')._unsafeUnwrap() },
+          {
+            operationAttribution: startOperationAttribution(),
+            actorId: ActorId.create('system')._unsafeUnwrap(),
+          },
           [tableId],
           'shared'
         )

@@ -200,6 +200,8 @@ model ComputedUpdatePauseScope {
   pausedBy  String?   @map("paused_by")
   resumeAt  DateTime? @map("resume_at")
   reason    String?
+  mode      String    @default("pause")
+  tableId   String?   @map("table_id")
   writePolicy String  @default("allow_bounded") @map("write_policy")
   updatedAt DateTime  @updatedAt @map("updated_at")
   updatedBy String?   @map("updated_by")
@@ -282,6 +284,7 @@ model RecordHistory {
 }
 
 model TableTrash {
+  members      RecordTrashMember[]
   id           String   @id @default(cuid())
   tableId      String   @map("table_id")
   resourceType String   @map("resource_type")
@@ -291,6 +294,18 @@ model TableTrash {
 
   @@index([tableId])
   @@map("table_trash")
+}
+
+model RecordTrashMember {
+  operationId String     @map("operation_id")
+  recordId    String     @map("record_id")
+  tableId     String     @map("table_id")
+  createdTime DateTime   @default(now()) @map("created_time")
+  operation   TableTrash @relation(fields: [operationId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+  @@id([operationId, recordId])
+  @@index([tableId, recordId])
+  @@map("record_trash_member")
 }
 
 model RecordTrash {

@@ -24,6 +24,7 @@ export * from './outbox/ComputedUpdateSeedPayload';
 export * from './outbox/FieldBackfillOutboxPayload';
 export * from './outbox/IComputedUpdateOutbox';
 export * from './pause/ComputedUpdatePauseRegistry';
+export { COMPUTED_FIELD_CONTROL_IDS_SQL } from './pause/fieldControlIds';
 export * from './pause/IComputedUpdatePauseRegistry';
 export * from './strategies/index';
 export * from './types/index';

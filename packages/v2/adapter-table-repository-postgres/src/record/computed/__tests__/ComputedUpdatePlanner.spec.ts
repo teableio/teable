@@ -19,6 +19,10 @@ import type {
   FieldDependencyEdge,
   FieldMeta,
 } from '../FieldDependencyGraph';
+import {
+  deserializeComputedUpdatePlan,
+  serializeComputedUpdatePlan,
+} from '../outbox/ComputedUpdateOutboxPayload';
 
 const edgeTargetsField = (
   edge: Pick<ComputedDependencyEdge, 'toFieldId' | 'propagationTargetFieldIds'>,
@@ -28,6 +32,114 @@ const edgeTargetsField = (
   edge.propagationTargetFieldIds?.some((targetFieldId) => targetFieldId.equals(fieldId)) === true;
 
 describe('ComputedUpdatePlanner', () => {
+  it('only certifies terminal same-table conditional lookups across a plan round trip', async () => {
+    const tableId = TableId.create(`tbl${'t'.repeat(16)}`)._unsafeUnwrap();
+    const [value, key, lookup, dependent] = ['v', 'k', 'l', 'd'].map((letter) =>
+      FieldId.create(`fld${letter.repeat(16)}`)._unsafeUnwrap()
+    );
+    const field = (id: FieldId, type: string): FieldMeta => ({
+      id,
+      tableId,
+      type,
+      isComputed: type !== 'number',
+      options: null,
+      lookupOptions: null,
+      conditionalOptions: null,
+    });
+    const fields: FieldMeta[] = [
+      field(value, 'number'),
+      field(key, 'formula'),
+      field(dependent, 'formula'),
+      {
+        ...field(lookup, 'conditionalLookup'),
+        conditionalOptions: {
+          foreignTableId: tableId.toString(),
+          lookupFieldId: value.toString(),
+          conditionFieldIds: [key.toString()],
+          filterDto: {
+            conjunction: 'and',
+            filterSet: [{ fieldId: key.toString(), operator: 'isGreater', value: 0 }],
+          },
+        },
+      },
+    ];
+    const edges: FieldDependencyEdge[] = [
+      {
+        fromTableId: tableId,
+        toTableId: tableId,
+        fromFieldId: value,
+        toFieldId: key,
+        kind: 'same_record',
+        semantic: 'formula_ref',
+      },
+      {
+        fromTableId: tableId,
+        toTableId: tableId,
+        fromFieldId: value,
+        toFieldId: lookup,
+        kind: 'cross_record',
+        semantic: 'conditional_lookup_source',
+      },
+      {
+        fromTableId: tableId,
+        toTableId: tableId,
+        fromFieldId: key,
+        toFieldId: lookup,
+        kind: 'cross_record',
+        semantic: 'conditional_lookup_source',
+      },
+    ];
+    const graph = { fieldsById: new Map(fields.map((f) => [f.id.toString(), f])), edges };
+    const planner = new ComputedUpdatePlanner({
+      load: vi.fn().mockResolvedValue(ok(graph)),
+    } as never);
+    const plan = async () =>
+      (
+        await planner.planStage({
+          baseId: BaseId.create(`bse${'b'.repeat(16)}`)._unsafeUnwrap(),
+          seedTableId: tableId,
+          seedRecordIds: [RecordId.create(`rec${'r'.repeat(16)}`)._unsafeUnwrap()],
+          extraSeedRecords: [],
+          changedFieldIds: [value],
+          changeType: 'update',
+        })
+      )._unsafeUnwrap();
+
+    const initial = await plan();
+    expect(initial.edges).toHaveLength(1);
+    expect(initial.edges[0].allTargetRecordsReasons).toEqual([
+      'conditional_filter_field_recomputed',
+    ]);
+    expect(initial.updateImpact).toEqual({ valueFieldIds: [value], linkFieldIds: [] });
+    const payload = serializeComputedUpdatePlan(initial);
+    expect(
+      deserializeComputedUpdatePlan(payload)._unsafeUnwrap().edges[0].pendingMatch
+    ).toMatchObject({
+      inputFieldIds: [key.toString()],
+      seedChange: 'update',
+    });
+    const replay = {
+      ...payload,
+      edges: payload.edges.map((edge) => ({ ...edge, propagationSourceFieldIds: undefined })),
+    };
+    expect(
+      deserializeComputedUpdatePlan(replay)._unsafeUnwrap().edges[0].pendingMatch
+    ).toBeUndefined();
+    expect(deserializeComputedUpdatePlan(payload)._unsafeUnwrap().edges[0].terminalSelfLookup).toBe(
+      true
+    );
+
+    edges.push({
+      fromTableId: tableId,
+      toTableId: tableId,
+      fromFieldId: lookup,
+      toFieldId: dependent,
+      kind: 'same_record',
+      semantic: 'formula_ref',
+    });
+    expect((await plan()).edges[0].terminalSelfLookup).toBeUndefined();
+  });
+
   it('skips dependency graph loading when a base has no computed targets', async () => {
     const baseId = BaseId.create(`bse${'a'.repeat(15)}0`)._unsafeUnwrap();
     const tableId = TableId.create(`tbl${'b'.repeat(15)}0`)._unsafeUnwrap();
@@ -636,6 +748,7 @@ describe('ComputedUpdatePlanner', () => {
     const hostLinkFieldId = FieldId.create(`fld${'f'.repeat(15)}1`)._unsafeUnwrap();
     const symmetricLinkFieldId = FieldId.create(`fld${'g'.repeat(15)}1`)._unsafeUnwrap();
     const recordId = RecordId.create(`rec${'h'.repeat(15)}1`)._unsafeUnwrap();
+    const lookupId = FieldId.create(`fld${'i'.repeat(15)}1`)._unsafeUnwrap();
 
     const fields: FieldMeta[] = [
       {
@@ -686,7 +799,36 @@ describe('ComputedUpdatePlanner', () => {
       },
     ];
 
+    fields.push({
+      id: lookupId,
+      tableId: foreignTableId,
+      type: 'conditionalLookup',
+      isComputed: true,
+      options: null,
+      lookupOptions: null,
+      conditionalOptions: {
+        foreignTableId: foreignTableId.toString(),
+        lookupFieldId: foreignPrimaryFieldId.toString(),
+        conditionFieldIds: [symmetricLinkFieldId.toString()],
+        filterDto: {
+          conjunction: 'and',
+          filterSet: [
+            { fieldId: symmetricLinkFieldId.toString(), operator: 'isNotEmpty', value: null },
+          ],
+        },
+      },
+    });
+    // The graph is deliberately not topologically ordered. The level-one
+    // lookup sorts behind both level-zero traversals.
     const edges: FieldDependencyEdge[] = [
+      {
+        fromFieldId: symmetricLinkFieldId,
+        toFieldId: lookupId,
+        fromTableId: foreignTableId,
+        toTableId: foreignTableId,
+        kind: 'cross_record',
+        semantic: 'conditional_lookup_source',
+      },
       {
         fromFieldId: foreignPrimaryFieldId,
         toFieldId: hostLinkFieldId,
@@ -763,6 +905,10 @@ describe('ComputedUpdatePlanner', () => {
         edge.toTableId.equals(foreignTableId)
     );
     expect(symmetricEdge?.linkFieldId?.equals(symmetricLinkFieldId)).toBe(true);
+    expect(symmetricEdge?.propagationSourceFieldIds).toContainEqual(hostLinkFieldId);
+    const lookupEdge = plan.edges.find((edge) => edgeTargetsField(edge, lookupId));
+    expect(lookupEdge?.propagationTargetFieldIds).toEqual([lookupId]);
+    expect(lookupEdge?.pendingMatch?.inputFieldIds).toEqual([symmetricLinkFieldId.toString()]);
   });
 
   it('skips cycle fields for delete while keeping ordered updates', async () => {
@@ -1512,6 +1658,29 @@ describe('ComputedUpdatePlanner', () => {
       expect(conditionalEdge?.allTargetRecordsReasons).toBeUndefined();
     });
 
+    it.each(['update', 'delete'] as const)(
+      'keeps the broad edge if any %s seed lacks its old key',
+      async (changeType) => {
+        const plan = (
+          await createPlanner().planStage({
+            baseId,
+            seedTableId: productsTableId,
+            seedRecordIds: [recordId, RecordId.create(`rec${'Z'.repeat(16)}`)._unsafeUnwrap()],
+            extraSeedRecords: [],
+            beforeImageRecords: [
+              { recordId, fieldValuesByDbName: { col_category: 'electronics-choice-id' } },
+            ],
+            changedFieldIds: [categoryFieldId],
+            changeType,
+          })
+        )._unsafeUnwrap();
+        expect(
+          plan.edges.find((edge) => edgeTargetsField(edge, conditionalRollupFieldId))
+            ?.propagationMode
+        ).toBe('allTargetRecords');
+      }
+    );
+
     it('annotates conditional allTargetRecords edges with explicit reasons', async () => {
       const planner = createPlanner();
 
@@ -1737,8 +1906,9 @@ describe('ComputedUpdatePlanner', () => {
         edgeTargetsField(edge, sameConditionalRollupFieldId)
       );
       expect(sameTableEdge?.toTableId.equals(sameTableId)).toBe(true);
-      expect(sameTableEdge?.propagationMode).toBe('allTargetRecords');
-      expect(sameTableEdge?.allTargetRecordsReasons).toEqual(['conditional_delete']);
+      expect(sameTableEdge?.propagationMode).toBe('conditionalFiltered');
+      expect(sameTableEdge?.filterCondition?.includeBeforeImage).toBe(true);
+      expect(sameTableEdge?.restrictDirtySourceRecordIds).toEqual([sameRecordId.toString()]);
     });
 
     it('uses allTargetRecords mode when filter field and value field are both changed', async () => {

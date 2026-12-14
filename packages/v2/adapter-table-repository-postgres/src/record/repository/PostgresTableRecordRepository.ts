@@ -22,6 +22,14 @@ import { sql, Transaction, type Expression, type Kysely, type SqlBool } from 'ky
 import { err, ok, safeTry } from 'neverthrow';
 import type { Result } from 'neverthrow';
 
+import {
+  advanceUnderlyingSequenceFloor,
+  allocateAutoNumbersWithStatus,
+  parseAutoNumberPrimaryKeyViolation,
+  syncAutoNumberCounterFromTable,
+  syncAutoNumberCounterValue,
+  type AllocatedAutoNumberResult,
+} from '../../shared/autoNumberCounter';
 import { resolvePostgresDbOrTx } from '../../shared/db';
 import { ensureRowOrderColumns } from '../../shared/ensureRowOrderColumnOnline';
 import {
@@ -68,6 +76,11 @@ import { dispatchComputedSameTxEvents } from '../computed/dispatchComputedSameTx
 import { v2RecordRepositoryPostgresTokens } from '../di/tokens';
 import { normalizeStoredLinkItems } from '../normalizeLinkItems';
 import type { DynamicDB } from '../query-builder';
+import {
+  appendRecordTrashMembers,
+  RECORD_TRASH_MEMBER_SNAPSHOT,
+  writeRecordTrashMembers,
+} from '../recordTrashMembers';
 import {
   RecordInsertBuilder,
   type CompiledSqlStatement,
@@ -317,13 +330,28 @@ const cleanupRestoredRecordTrash = async (
     .selectFrom('table_trash')
     .where('table_id', '=', tableId)
     .where('resource_type', '=', RECORD_TRASH_RESOURCE_TYPE);
-  const candidates = (await indexes.select(['id', 'snapshot']).execute()).flatMap((item) => {
+  const removedIds = [...removedIndexIds];
+  // On pre-migration BYODB databases the operation headers contain JSON arrays
+  // and record_trash_member does not exist. A member-backed header is the
+  // capability proof, including after the write flag is disabled again.
+  const heads = await indexes.select(['id', 'snapshot']).execute();
+  const candidates = heads.flatMap((item) => {
     const id = asString(item.id);
     return id &&
       parseTrashedRecordIds(item.snapshot).some((recordId) => removedIndexIds.has(recordId))
       ? [id]
       : [];
   });
+  if (heads.some((item) => item.snapshot === RECORD_TRASH_MEMBER_SNAPSHOT)) {
+    const memberHeads = await db
+      .selectFrom('record_trash_member')
+      .distinct()
+      .select('operation_id')
+      .where('table_id', '=', tableId)
+      .where(sql<boolean>`record_id = ANY(${removedIds}::text[])`)
+      .execute();
+    for (const row of memberHeads) candidates.push(String(row.operation_id));
+  }
 
   // Serialize with projections on the overlapping indexes only. Re-read the
   // snapshots under the lock because another restore may have shrunk them.
@@ -353,6 +381,21 @@ const cleanupRestoredRecordTrash = async (
       continue;
     }
 
+    if (item.snapshot === RECORD_TRASH_MEMBER_SNAPSHOT) {
+      await db
+        .deleteFrom('record_trash_member')
+        .where('operation_id', '=', id)
+        .where(sql<boolean>`record_id = ANY(${removedIds}::text[])`)
+        .execute();
+      const remaining = await db
+        .selectFrom('record_trash_member')
+        .select('record_id')
+        .where('operation_id', '=', id)
+        .limit(1)
+        .executeTakeFirst();
+      if (!remaining) staleTrashIds.push(id);
+      continue;
+    }
     const parsedRecordIds = parseTrashedRecordIds(item.snapshot);
     const unrestoredIds = parsedRecordIds.filter((recordId) => !removedIndexIds.has(recordId));
     if (unrestoredIds.length === parsedRecordIds.length) {
@@ -957,23 +1000,110 @@ const buildMissingSnapshotError = (
 
 async function syncAutoNumberSequence(db: Kysely<DynamicDB>, tableName: string): Promise<void> {
   const qualifiedTableName = toQualifiedIdentifierLiteral(tableName);
-  const sequenceResult = await sql<{ seq_name: string | null }>`
-    SELECT pg_get_serial_sequence(${qualifiedTableName}, '__auto_number') AS seq_name
+  const tableRef = toSqlTableRef(tableName);
+  const maxResult = await sql<{ max_val: number | string | bigint | null }>`
+    SELECT GREATEST(COALESCE(MAX("__auto_number"), 0), 1) AS max_val
+    FROM ${tableRef}
   `.execute(db);
+  const floorValue = Number(maxResult.rows[0]?.max_val ?? 1);
+  await advanceUnderlyingSequenceFloor(db, qualifiedTableName, floorValue);
+}
 
-  const sequenceName = sequenceResult.rows[0]?.seq_name;
-  if (!sequenceName) {
-    return;
+const MAX_AUTO_NUMBER_INSERT_RETRIES = 8;
+// Keep auto-number retry savepoints strictly below PostgreSQL's 64-SubXid
+// per-transaction cache limit (PGPROC_MAX_CACHED_SUBXIDS) to prevent pg_subtrans overflow.
+const MAX_TX_AUTO_NUMBER_SAVEPOINTS = 32;
+const txAutoNumberSavepointCounts = new WeakMap<object, number>();
+
+const reserveTxAutoNumberSavepointSlot = (txDb: Kysely<DynamicDB>): number | undefined => {
+  const used = txAutoNumberSavepointCounts.get(txDb) ?? 0;
+  if (used >= MAX_TX_AUTO_NUMBER_SAVEPOINTS) {
+    return undefined;
+  }
+  txAutoNumberSavepointCounts.set(txDb, used + 1);
+  return used;
+};
+
+async function executeInsertWithAutoNumberRetry<T>(params: {
+  nonTxDb: Kysely<DynamicDB>;
+  db: Kysely<DynamicDB>;
+  tableName: string;
+  autoAllocatedRows: ReadonlyArray<Record<string, unknown>>;
+  initialRequiresSavepoint: boolean;
+  execute: () => Promise<T>;
+}): Promise<T> {
+  const { nonTxDb, db, tableName, autoAllocatedRows, execute } = params;
+  if (autoAllocatedRows.length === 0) {
+    return execute();
   }
 
-  const tableRef = toSqlTableRef(tableName);
-  await sql`
-    SELECT setval(
-      ${sequenceName},
-      GREATEST(COALESCE((SELECT MAX(__auto_number) FROM ${tableRef}), 0), 1),
-      true
-    )
-  `.execute(db);
+  const inOpenTx = (db as Transaction<DynamicDB>).isTransaction === true;
+  let wantSavepoint = inOpenTx && params.initialRequiresSavepoint;
+
+  for (let attempt = 0; attempt <= MAX_AUTO_NUMBER_INSERT_RETRIES; attempt += 1) {
+    const savepointSlot = wantSavepoint ? reserveTxAutoNumberSavepointSlot(db) : undefined;
+    const savepointId =
+      savepointSlot !== undefined ? `"teable_autonum_retry_${savepointSlot}"` : undefined;
+    const canRetry = !inOpenTx || savepointId !== undefined;
+
+    if (savepointId) {
+      await sql.raw(`SAVEPOINT ${savepointId}`).execute(db);
+    }
+
+    try {
+      const result = await execute();
+      if (savepointId) {
+        await sql.raw(`RELEASE SAVEPOINT ${savepointId}`).execute(db);
+      }
+      return result;
+    } catch (error) {
+      if (savepointId) {
+        try {
+          await sql.raw(`ROLLBACK TO SAVEPOINT ${savepointId}`).execute(db);
+          await sql.raw(`RELEASE SAVEPOINT ${savepointId}`).execute(db);
+        } catch {
+          throw error;
+        }
+      }
+
+      if (!canRetry || attempt >= MAX_AUTO_NUMBER_INSERT_RETRIES) {
+        throw error;
+      }
+
+      const violation = parseAutoNumberPrimaryKeyViolation(error);
+      if (!violation.isAutoNumberPkViolation) {
+        throw error;
+      }
+
+      // In mixed explicit-restore + auto-allocated batches, never retry or burn
+      // counter values when the colliding __auto_number belongs to an explicit restore row.
+      if (
+        violation.conflictingValue !== undefined &&
+        !autoAllocatedRows.some((row) => row.__auto_number === violation.conflictingValue)
+      ) {
+        throw error;
+      }
+
+      const reallocated = await allocateAutoNumbersWithStatus(
+        nonTxDb,
+        db,
+        tableName,
+        autoAllocatedRows.length
+      );
+      if (!reallocated) {
+        throw error;
+      }
+
+      let nextAutoNumber = reallocated.start;
+      for (const rowValues of autoAllocatedRows) {
+        rowValues.__auto_number = nextAutoNumber++;
+      }
+
+      wantSavepoint = inOpenTx;
+    }
+  }
+
+  throw new Error(`Failed to insert into "${tableName}" after auto-number conflict retries`);
 }
 
 async function tableHasExistingRows(db: Kysely<DynamicDB>, tableName: string): Promise<boolean> {
@@ -1454,6 +1584,19 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
           [valuesWithViewOrder]
         );
 
+        let autoNumberAllocated: AllocatedAutoNumberResult | undefined;
+        if (restoreValues?.autoNumber === undefined) {
+          autoNumberAllocated = await allocateAutoNumbersWithStatus(
+            this.db as unknown as Kysely<DynamicDB>,
+            db,
+            tableName,
+            1
+          );
+          if (autoNumberAllocated) {
+            valuesWithViewOrder.__auto_number = autoNumberAllocated.start;
+          }
+        }
+
         let snapshotCaptureSession: IPostgresRecordMutationSnapshotCaptureSession | undefined;
         try {
           snapshotCaptureSession = yield* await this.recordMutationSnapshotCapture.begin(
@@ -1462,15 +1605,30 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
             tableName
           );
 
-          const insertedRow = (await db
-            .insertInto(tableName)
-            .values(valuesWithViewOrder)
-            .returning([
-              ...buildChangedFieldReturningSelects(changedFieldColumns),
-              ...actorReturningSelections(table),
-            ])
-            .executeTakeFirstOrThrow()) as Record<string, unknown>;
+          const insertedRow = await executeInsertWithAutoNumberRetry({
+            nonTxDb: this.db as unknown as Kysely<DynamicDB>,
+            db,
+            tableName,
+            autoAllocatedRows: autoNumberAllocated ? [valuesWithViewOrder] : [],
+            initialRequiresSavepoint:
+              autoNumberAllocated?.sequenceConflictUpperBound !== undefined &&
+              autoNumberAllocated.start <= autoNumberAllocated.sequenceConflictUpperBound,
+            execute: async () =>
+              (await db
+                .insertInto(tableName)
+                .values(valuesWithViewOrder)
+                .returning([
+                  ...buildChangedFieldReturningSelects(changedFieldColumns),
+                  ...actorReturningSelections(table),
+                ])
+                .executeTakeFirstOrThrow()) as Record<string, unknown>,
+          });
           if (restoreValues?.autoNumber !== undefined) {
+            await syncAutoNumberCounterFromTable(
+              this.db as unknown as Kysely<DynamicDB>,
+              db,
+              tableName
+            );
             await syncAutoNumberSequence(db, tableName);
           }
 
@@ -1837,6 +1995,45 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
           allValues
         );
 
+        let autoAllocateCount = 0;
+        let maxExplicitAutoNumber = 0;
+        for (const rowValues of allValues) {
+          if (typeof rowValues.__auto_number === 'number') {
+            if (rowValues.__auto_number > maxExplicitAutoNumber) {
+              maxExplicitAutoNumber = rowValues.__auto_number;
+            }
+          } else {
+            autoAllocateCount += 1;
+          }
+        }
+        const autoAllocatedRowSet = new Set<Record<string, unknown>>();
+        let batchAutoNumberAllocated: AllocatedAutoNumberResult | undefined;
+        if (autoAllocateCount > 0) {
+          if (maxExplicitAutoNumber > 0) {
+            await syncAutoNumberCounterValue(
+              this.db as unknown as Kysely<DynamicDB>,
+              db,
+              tableName,
+              maxExplicitAutoNumber
+            );
+          }
+          batchAutoNumberAllocated = await allocateAutoNumbersWithStatus(
+            this.db as unknown as Kysely<DynamicDB>,
+            db,
+            tableName,
+            autoAllocateCount
+          );
+          if (batchAutoNumberAllocated) {
+            let nextAutoNumber = batchAutoNumberAllocated.start;
+            for (const rowValues of allValues) {
+              if (typeof rowValues.__auto_number !== 'number') {
+                rowValues.__auto_number = nextAutoNumber++;
+                autoAllocatedRowSet.add(rowValues);
+              }
+            }
+          }
+        }
+
         let snapshotCaptureSession: IPostgresRecordMutationSnapshotCaptureSession | undefined;
         try {
           if (shouldCaptureSnapshot) {
@@ -1868,9 +2065,15 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
           const changedFieldsByRecord = new Map<string, ReadonlyMap<string, unknown>>();
           const recordActorsByRecord = new Map<string, core.RecordActorAttribution>();
           const actorSelects = actorReturningSelections(table);
+          const batches: Array<Array<Record<string, unknown>>> = [];
           for (let i = 0; i < allValues.length; i += batchSize) {
-            const batch = allValues.slice(i, i + batchSize);
-            const rows = (await db
+            batches.push(allValues.slice(i, i + batchSize));
+          }
+
+          const executeInsertChunk = async (
+            batch: ReadonlyArray<Record<string, unknown>>
+          ): Promise<Array<Record<string, unknown>>> =>
+            (await db
               .insertInto(tableName)
               .values(batch)
               .returning([
@@ -1879,6 +2082,8 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
                 ...actorSelects,
               ])
               .execute()) as Array<Record<string, unknown>>;
+
+          const recordInsertedChunkRows = (rows: ReadonlyArray<Record<string, unknown>>): void => {
             for (const row of rows) {
               const recordId = asString(row.record_id);
               if (!recordId) {
@@ -1891,9 +2096,84 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
                 changedFieldsByRecord.set(recordId, changedFields);
               }
             }
+          };
+
+          const inOpenTx = (db as Transaction<DynamicDB>).isTransaction === true;
+          const conflictUpperBound = batchAutoNumberAllocated?.sequenceConflictUpperBound;
+
+          if (inOpenTx) {
+            // Auto-allocated numbers are assigned in ascending order across allValues, so
+            // any chunks overlapping `sequenceConflictUpperBound` form a contiguous prefix.
+            // Wrap that entire prefix in AT MOST ONE SAVEPOINT (1 SubXid total, never
+            // scaling with chunk count) and execute all remaining chunks without savepoints.
+            let overlappingEndExclusive = 0;
+            if (conflictUpperBound !== undefined && autoAllocatedRowSet.size > 0) {
+              for (let idx = 0; idx < batches.length; idx += 1) {
+                const batch = batches[idx]!;
+                if (
+                  batch.some(
+                    (row) =>
+                      autoAllocatedRowSet.has(row) &&
+                      typeof row.__auto_number === 'number' &&
+                      row.__auto_number <= conflictUpperBound
+                  )
+                ) {
+                  overlappingEndExclusive = idx + 1;
+                }
+              }
+            }
+
+            if (overlappingEndExclusive > 0) {
+              const prefixBatches = batches.slice(0, overlappingEndExclusive);
+              const prefixAutoAllocatedRows = prefixBatches.flatMap((batch) =>
+                batch.filter((row) => autoAllocatedRowSet.has(row))
+              );
+              const prefixRows = await executeInsertWithAutoNumberRetry({
+                nonTxDb: this.db as unknown as Kysely<DynamicDB>,
+                db,
+                tableName,
+                autoAllocatedRows: prefixAutoAllocatedRows,
+                initialRequiresSavepoint: true,
+                execute: async () => {
+                  const collected: Array<Record<string, unknown>> = [];
+                  for (const batch of prefixBatches) {
+                    const rows = await executeInsertChunk(batch);
+                    collected.push(...rows);
+                  }
+                  return collected;
+                },
+              });
+              recordInsertedChunkRows(prefixRows);
+            }
+
+            for (let idx = overlappingEndExclusive; idx < batches.length; idx += 1) {
+              const rows = await executeInsertChunk(batches[idx]!);
+              recordInsertedChunkRows(rows);
+            }
+          } else {
+            for (const batch of batches) {
+              const batchAutoAllocatedRows =
+                autoAllocatedRowSet.size > 0
+                  ? batch.filter((row) => autoAllocatedRowSet.has(row))
+                  : [];
+              const rows = await executeInsertWithAutoNumberRetry({
+                nonTxDb: this.db as unknown as Kysely<DynamicDB>,
+                db,
+                tableName,
+                autoAllocatedRows: batchAutoAllocatedRows,
+                initialRequiresSavepoint: false,
+                execute: () => executeInsertChunk(batch),
+              });
+              recordInsertedChunkRows(rows);
+            }
           }
           await analyzeSeededTable(db, tableName, tableWasEmpty);
           if (hasExplicitAutoNumberRestore) {
+            await syncAutoNumberCounterFromTable(
+              this.db as unknown as Kysely<DynamicDB>,
+              db,
+              tableName
+            );
             await syncAutoNumberSequence(db, tableName);
           }
 
@@ -2579,10 +2859,14 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
       return ok({ rowCount: 0, recordIds: [] });
     }
 
-    const targetCols = activeColumns
-      .map((column) => toQualifiedIdentifierLiteral(column.targetColumn))
-      .join(', ');
-    const sourceExprs = activeColumns.map((column) => column.sourceSql).join(', ');
+    const targetCols = [
+      toQualifiedIdentifierLiteral('__auto_number'),
+      ...activeColumns.map((column) => toQualifiedIdentifierLiteral(column.targetColumn)),
+    ].join(', ');
+    const sourceExprs = [
+      `row_number() OVER (ORDER BY "__auto_number")::integer AS "__auto_number"`,
+      ...activeColumns.map((column) => column.sourceSql),
+    ].join(', ');
     const targetRef = toSqlTableRef(plan.targetTableName);
     const sourceRef = toSqlTableRef(plan.sourceTableName);
 
@@ -2593,6 +2877,11 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
           ORDER BY ${sql.id('__auto_number')}
           RETURNING ${sql.id('__id')}
         `.execute(db);
+
+    if (result.rows.length > 0) {
+      await syncAutoNumberCounterValue(db, db, plan.targetTableName, result.rows.length);
+      await syncAutoNumberSequence(db, plan.targetTableName);
+    }
 
     const junctionCopies = plan.junctionCopies ?? [];
     for (const junction of junctionCopies) {
@@ -4576,57 +4865,41 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
         : generatePrefixedId('opr', 16);
       const createdTime = new Date(input.createdTime);
 
-      if (input.operationId) {
-        const existing = (await db
-          .selectFrom('table_trash')
-          .select(['id', 'snapshot'])
-          .where('id', '=', tableTrashId)
-          .where('table_id', '=', tableId)
-          .forUpdate()
-          .executeTakeFirst()) as { id?: string; snapshot?: unknown } | undefined;
-
-        if (existing) {
-          const existingIds = (() => {
-            if (Array.isArray(existing.snapshot)) {
-              return existing.snapshot.filter((id): id is string => typeof id === 'string');
-            }
-            if (typeof existing.snapshot === 'string') {
-              try {
-                const parsed = JSON.parse(existing.snapshot);
-                if (Array.isArray(parsed)) {
-                  return parsed.filter((id): id is string => typeof id === 'string');
-                }
-              } catch {
-                return [];
-              }
-            }
-            return [];
-          })();
-          const mergedIds = Array.from(new Set([...existingIds, ...input.recordIds]));
-          await db
-            .updateTable('table_trash')
-            .set({
-              snapshot: JSON.stringify(mergedIds),
-              created_time: createdTime,
-            })
-            .where('id', '=', tableTrashId)
-            .where('table_id', '=', tableId)
-            .execute();
-          return ok(undefined);
-        }
-      }
-
-      await db
+      const memberHead = input.operationId && writeRecordTrashMembers();
+      const inserted = await db
         .insertInto('table_trash')
         .values({
           id: tableTrashId,
           table_id: tableId,
           resource_type: RECORD_TRASH_RESOURCE_TYPE,
-          snapshot: JSON.stringify(input.recordIds),
+          snapshot: memberHead ? RECORD_TRASH_MEMBER_SNAPSHOT : JSON.stringify(input.recordIds),
           created_by: input.createdBy,
           created_time: createdTime,
         })
-        .execute();
+        .onConflict((conflict) => conflict.column('id').doNothing())
+        .returning('snapshot')
+        .executeTakeFirst();
+      const head =
+        inserted ??
+        (await db
+          .selectFrom('table_trash')
+          .select('snapshot')
+          .where('id', '=', tableTrashId)
+          .where('table_id', '=', tableId)
+          .forUpdate()
+          .executeTakeFirstOrThrow());
+      if (head.snapshot === RECORD_TRASH_MEMBER_SNAPSHOT) {
+        await appendRecordTrashMembers(db, tableId, tableTrashId, input.recordIds);
+      } else if (!inserted) {
+        const mergedIds = [
+          ...new Set([...parseTrashedRecordIds(head.snapshot), ...input.recordIds]),
+        ];
+        await db
+          .updateTable('table_trash')
+          .set({ snapshot: JSON.stringify(mergedIds), created_time: createdTime })
+          .where('id', '=', tableTrashId)
+          .execute();
+      }
       return ok(undefined);
     } catch (error) {
       return err(wrapDatabaseError(error, 'insert', { tableName: 'table_trash' }));
@@ -4650,11 +4923,12 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
     try {
       const db = resolvePostgresDbOrTx(this.db, context) as unknown as Kysely<DynamicDB>;
       const tableId = table.id().toString();
+      const projectedOperations = new Set<string>();
       const CHUNK = 5000;
       for (let index = 0; index < recordIds.length; index += CHUNK) {
         const rows = await db
           .selectFrom('record_trash')
-          .select('record_id')
+          .select(['record_id', 'operation_id'])
           .distinct()
           .where('table_id', '=', tableId)
           .where('reason', '=', reason)
@@ -4663,21 +4937,37 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
         for (const row of rows) {
           if (typeof row.record_id === 'string') {
             existing.add(row.record_id);
+            if (typeof row.operation_id === 'string') {
+              projectedOperations.add(
+                row.operation_id.startsWith('opr') ? row.operation_id : `opr${row.operation_id}`
+              );
+            }
           }
         }
       }
-      if (existing.size > 0 || reason !== RECORD_REMOVAL_REASON.Deleted) {
-        return ok(existing);
-      }
-
-      const requested = new Set(recordIds);
+      if (reason !== RECORD_REMOVAL_REASON.Deleted) return ok(existing);
+      const hasProjectedRows = existing.size > 0;
       const tableTrashItems = await db
         .selectFrom('table_trash')
-        .select('snapshot')
+        .select(['id', 'snapshot'])
         .where('table_id', '=', tableId)
         .where('resource_type', '=', RECORD_TRASH_RESOURCE_TYPE)
         .execute();
+      if (tableTrashItems.some((item) => item.snapshot === RECORD_TRASH_MEMBER_SNAPSHOT)) {
+        const members = await db
+          .selectFrom('record_trash_member')
+          .select('record_id')
+          .where('table_id', '=', tableId)
+          .where(sql<boolean>`record_id = ANY(${recordIds}::text[])`)
+          .execute();
+        for (const row of members) existing.add(String(row.record_id));
+      }
+      const requested = new Set(recordIds);
       for (const item of tableTrashItems) {
+        // An attributed sibling proves this head owns the pending projection.
+        // Historical snapshots without provenance cannot distinguish a missing
+        // pending row from an individually purged row left in a stale JSON head.
+        if (hasProjectedRows && !projectedOperations.has(String(item.id))) continue;
         for (const recordId of parseTrashedRecordIds(item.snapshot)) {
           if (requested.has(recordId)) {
             existing.add(recordId);
@@ -5098,21 +5388,22 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
     tableId: string,
     actorId: string
   ): Promise<void> {
-    const db = this.resolveMetaDb(context);
-    await db
-      .withSchema('public')
-      .updateTable('table_meta')
-      .set({
-        // Ensure monotonic millisecond progression for cache-key invalidation.
-        // If multiple writes happen within the same millisecond, advance by 1ms.
-        last_modified_time: sql<Date>`CASE
-          WHEN "last_modified_time" IS NULL THEN CURRENT_TIMESTAMP
-          ELSE GREATEST(CURRENT_TIMESTAMP, "last_modified_time" + interval '1 millisecond')
-        END`,
-        last_modified_by: actorId,
-      })
-      .where('id', '=', tableId)
-      .execute();
+    // Raw SQL on purpose: a query-builder call takes the schema of the handle, and the handle of
+    // a BYODB data database is scoped to its internal schema. Named bare, `table_meta` resolves
+    // on the connection like the other metadata statements.
+    //
+    // Ensure monotonic millisecond progression for cache-key invalidation.
+    // If multiple writes happen within the same millisecond, advance by 1ms.
+    await sql`
+      UPDATE table_meta
+      SET
+        last_modified_time = CASE
+          WHEN last_modified_time IS NULL THEN CURRENT_TIMESTAMP
+          ELSE GREATEST(CURRENT_TIMESTAMP, last_modified_time + interval '1 millisecond')
+        END,
+        last_modified_by = ${actorId}
+      WHERE id = ${tableId}
+    `.execute(this.resolveMetaDb(context));
   }
 
   private resolveMetaDb(context: core.IExecutionContext): Kysely<DynamicDB> {
@@ -5132,7 +5423,7 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
     try {
       const row = await sql<{ name: string | null; email: string | null }>`
         SELECT u.name, u.email
-        FROM public.users u
+        FROM users u
         WHERE u.id = ${actorId}::text
         LIMIT 1
       `.execute(db);

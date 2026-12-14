@@ -1,6 +1,13 @@
 import { LastVisitResourceType, PinType } from '@teable/openapi';
 import { v2MetaDbTokens } from '@teable/v2-adapter-db-postgres-pg';
-import { ActorId, BaseId, TableId, ViewDeleted, ViewId } from '@teable/v2-core';
+import {
+  ActorId,
+  BaseId,
+  TableId,
+  ViewDeleted,
+  ViewId,
+  startOperationAttribution,
+} from '@teable/v2-core';
 import { vi } from 'vitest';
 
 import {
@@ -66,7 +73,10 @@ describe('V2ViewDeleteSideEffectService', () => {
     const projection = new V2ViewDeletedResourceCleanupProjection(db as never);
 
     const result = await projection.handle(
-      { actorId: ActorId.create('system')._unsafeUnwrap() },
+      {
+        operationAttribution: startOperationAttribution(),
+        actorId: ActorId.create('system')._unsafeUnwrap(),
+      },
       event
     );
 

@@ -13,6 +13,7 @@ import {
   ok,
   type IExecutionContext,
   type IQueryBus,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -132,6 +133,7 @@ describe('tableToVcsSnapshot mappers', () => {
     };
 
     const ctx: IExecutionContext = {
+      operationAttribution: startOperationAttribution(),
       actorId: ActorId.create('usrVcsMapper0001')._unsafeUnwrap(),
     };
 

@@ -9,6 +9,7 @@ import {
   ListBasesQuery,
   type CreateBaseResult,
   type ListBasesResult,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import type { Result } from 'neverthrow';
 import { describe, expect, it } from 'vitest';
@@ -32,7 +33,10 @@ const unwrap = <T, E>(result: Result<T, E>): T => {
   return result.value;
 };
 
-const createContext = () => ({ actorId: unwrap(ActorId.create('usr_headless')) });
+const createContext = () => ({
+  operationAttribution: startOperationAttribution(),
+  actorId: unwrap(ActorId.create('usr_headless')),
+});
 
 const freePort = async (): Promise<number> => {
   const server = createServer();

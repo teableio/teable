@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   HttpException,
   Injectable,
@@ -5,7 +6,13 @@ import {
   NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
-import { getRandomString, HttpErrorCode, mcpOAuthScopes, nullsToUndefined } from '@teable/core';
+import {
+  getRandomString,
+  HttpErrorCode,
+  mcpOAuthScopes,
+  nullsToUndefined,
+  teableNextCliOAuthApp,
+} from '@teable/core';
 import { PrismaService } from '@teable/db-main-prisma';
 import type { DecisionInfoGetVo, IUserMeVo } from '@teable/openapi';
 import type { Response, Request } from 'express';
@@ -28,6 +35,7 @@ import { CustomHttpException } from '../../custom.exception';
 import { Events } from '../../event-emitter/events';
 import type { IClsStore } from '../../types/cls';
 import { second } from '../../utils/second';
+import { getAccessToken } from '../access-token/access-token.encryptor';
 import { AccessTokenService } from '../access-token/access-token.service';
 import { AuditScope } from '../audit/audit-scope';
 import { Audit } from '../audit/audit.decorator';
@@ -42,8 +50,20 @@ import type { IAuthorizeClient, ITokenClient, IOAuth2Server, IAuthorizeRequest }
 const invalidOAuthRequest = (message: string) =>
   new CustomHttpException(message, HttpErrorCode.VALIDATION_ERROR);
 
-/** Prisma's "record to update not found" (P2025), as opposed to the database failing. */
-const isRecordNotFound = (error: unknown) => (error as { code?: unknown } | null)?.code === 'P2025';
+const refreshRetrySeconds = 120;
+
+// The gateway derives a different request id for each refresh with its device secret.
+// Neither the old token alone nor an id from another rotation can recover the pair.
+function refreshRetryKey(client: ITokenClient, token: string, requestId: unknown) {
+  if (
+    client.type !== 'pkce' ||
+    client.clientId !== teableNextCliOAuthApp.clientId ||
+    typeof requestId !== 'string' ||
+    !/^[a-f0-9]{64}$/.test(requestId)
+  )
+    return;
+  return `oauth:refresh:${createHash('sha256').update(token).update('\0').update(requestId).digest('hex')}` as const;
+}
 
 @Injectable()
 export class OAuthServerService {
@@ -72,7 +92,17 @@ export class OAuthServerService {
     this.server.grant(require('oauth2orize-pkce').extensions());
     this.server.exchange(oauth2orize.exchange.code(this.codeExchange));
     (this.server as unknown as IOAuth2Server<ITokenClient>).exchange(
-      oauth2orize.exchange.refreshToken(this.refreshTokenExchange)
+      // oauth2orize passes the form body to a five-argument exchange.
+      oauth2orize.exchange.refreshToken(
+        {},
+        (
+          client: ITokenClient,
+          token: string,
+          _scope: string[],
+          body: Record<string, unknown>,
+          issued: ExchangeDoneFunction
+        ) => this.refreshTokenExchange(client, token, issued, body.refresh_request_id)
+      )
     );
     // Device grant: a plain middleware rather than an oauth2orize exchange
     // factory, because the client polls the same endpoint many times and most
@@ -461,7 +491,12 @@ export class OAuthServerService {
     });
   }
 
-  private getRefreshToken(client: ITokenClient, accessTokenId: string, sign: string) {
+  private getRefreshToken(
+    client: ITokenClient,
+    accessTokenId: string,
+    sign: string,
+    issuedAt?: number
+  ) {
     // Confidential clients are bound to the secret row, not to the secret hash:
     // a JWT payload is readable by whoever holds the refresh token. Deleting
     // that secret still invalidates every refresh token issued under it.
@@ -469,9 +504,12 @@ export class OAuthServerService {
       client.type === 'pkce'
         ? { clientId: client.clientId, accessTokenId, sign }
         : { clientId: client.clientId, secretId: client.secretId, accessTokenId, sign };
-    return this.jwtService.signAsync(payload, {
-      expiresIn: this.oauth2Config.refreshTokenExpireIn,
-    });
+    return this.jwtService.signAsync(
+      issuedAt === undefined ? payload : { ...payload, iat: issuedAt },
+      {
+        expiresIn: this.oauth2Config.refreshTokenExpireIn,
+      }
+    );
   }
 
   private getRefreshTokenExpireTime() {
@@ -712,11 +750,47 @@ export class OAuthServerService {
     return completeExchange();
   };
 
+  /** The first request may have committed just before the connection broke. Only
+   * reproduce its result while BOTH rows still exist and the sign is current.
+   * Pin iat and shorten the advertised lifetimes so retries never extend either. */
+  private async recoverRefresh(
+    key: `oauth:refresh:${string}`,
+    client: ITokenClient,
+    userId: string
+  ) {
+    const receipt = await this.cacheService.get(key);
+    if (!receipt) return;
+    const { accessTokenId, refreshTokenSign, issuedAt } = receipt;
+    const now = Date.now();
+    const age = Math.floor(now / 1000) - issuedAt;
+    if (age < 0 || age >= refreshRetrySeconds) return;
+    const db = this.prismaService.txClient();
+    const grant = await db.oAuthAppToken.findUnique({
+      where: { refreshTokenSign, clientId: client.clientId, createdBy: userId, appSecretId: null },
+      select: { expiredTime: true },
+    });
+    if (!grant || grant.expiredTime.getTime() <= now) return;
+    const access = await db.accessToken.findUnique({
+      where: { id: accessTokenId, clientId: client.clientId, userId },
+      select: { sign: true, expiredTime: true },
+    });
+    if (!access) return;
+    const remaining = Math.floor((access.expiredTime.getTime() - now) / 1000);
+    if (remaining <= 0 || age >= second(this.oauth2Config.refreshTokenExpireIn)) return;
+    return {
+      token: getAccessToken(accessTokenId, access.sign),
+      refreshToken: await this.getRefreshToken(client, accessTokenId, refreshTokenSign, issuedAt),
+      remaining,
+      age,
+    };
+  }
+
   private readonly refreshTokenExchange: (
     client: ITokenClient,
     refreshToken: string,
-    issued: ExchangeDoneFunction
-  ) => void = (client, refreshToken, done) => {
+    issued: ExchangeDoneFunction,
+    requestId?: unknown
+  ) => void = (client, refreshToken, done, requestId) => {
     return this.prismaService
       .$tx(async () => {
         let decoded: {
@@ -781,46 +855,51 @@ export class OAuthServerService {
         }
 
         const scopes = oldAccessToken.scopes ? JSON.parse(oldAccessToken.scopes) : [];
+        const key = refreshRetryKey(client, refreshToken, requestId);
+        const refreshTokenSign = getRandomString(16);
+        // Claim the unique sign before minting anything. Concurrent requests wait
+        // for the winner's commit and only the winner creates an access token.
+        const { count } = await this.prismaService.txClient().oAuthAppToken.updateMany({
+          where: {
+            clientId: decoded.clientId,
+            refreshTokenSign: decoded.sign,
+            appSecretId: client.secretId ?? null,
+            createdBy: oldAccessToken.userId,
+          },
+          data: { refreshTokenSign, expiredTime: this.getRefreshTokenExpireTime() },
+        });
+        if (!count) {
+          const result = key && (await this.recoverRefresh(key, client, oldAccessToken.userId));
+          if (!result) return invalidGrant('Refresh token has already been used or revoked');
+          return () =>
+            done(null, result.token, result.refreshToken, {
+              scopes,
+              expires_in: result.remaining,
+              refresh_expires_in: second(this.oauth2Config.refreshTokenExpireIn) - result.age,
+            });
+        }
         const accessToken = await this.generateAccessToken({
           userId: oldAccessToken.userId,
           scopes,
           clientId: decoded.clientId,
           clientName: client.name,
         });
-
-        const oauthAppToken = await this.prismaService
-          .txClient()
-          .oAuthAppToken.update({
-            where: {
-              clientId: decoded.clientId,
-              refreshTokenSign: decoded.sign,
-              appSecretId: client.secretId,
-            },
-            data: {
-              refreshTokenSign: getRandomString(16),
-              expiredTime: this.getRefreshTokenExpireTime(),
-            },
-            select: { refreshTokenSign: true },
-          })
-          .catch((error) => {
-            // No row under this sign: the token was rotated by an earlier
-            // refresh (the client is replaying it) or revoked. Only that is
-            // an invalid grant; a failing database must not tell clients to
-            // throw their tokens away.
-            if (isRecordNotFound(error)) {
-              throw new OAuthTokenError(
-                'invalid_grant',
-                'Refresh token has already been used or revoked'
-              );
-            }
-            throw error;
-          });
-
+        const issuedAt = Math.floor(Date.now() / 1000);
         const newRefreshToken = await this.getRefreshToken(
           client,
           accessToken.id,
-          oauthAppToken.refreshTokenSign
+          refreshTokenSign,
+          issuedAt
         );
+        if (key) {
+          // Save before commit so a lost reply is recoverable even across pods.
+          // A rollback leaves no matching rows, hence no usable receipt.
+          await this.cacheService.setDetail(
+            key,
+            { accessTokenId: accessToken.id, refreshTokenSign, issuedAt },
+            refreshRetrySeconds
+          );
+        }
         return () =>
           done(null, accessToken.token, newRefreshToken, {
             scopes,

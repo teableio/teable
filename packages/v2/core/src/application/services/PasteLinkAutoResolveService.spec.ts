@@ -19,6 +19,7 @@ import { Table } from '../../domain/table/Table';
 import { TableId } from '../../domain/table/TableId';
 import { TableName } from '../../domain/table/TableName';
 import type { IExecutionContext } from '../../ports/ExecutionContext';
+import { startOperationAttribution } from '../../ports/ExecutionContext';
 import type { ITableRecordQueryRepository } from '../../ports/TableRecordQueryRepository';
 import type { TableRecordReadModel } from '../../ports/TableRecordReadModel';
 import type {
@@ -32,6 +33,7 @@ import type { RecordBatchCreationService } from './RecordBatchCreationService';
 import { TableQueryService } from './TableQueryService';
 
 const createContext = (): IExecutionContext => ({
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('system')._unsafeUnwrap(),
 });
 
@@ -262,7 +264,6 @@ describe('PasteLinkAutoResolveService', () => {
       const context: IExecutionContext = {
         ...createContext(),
         ...(app ? { initiator: { type: 'appUser' as const, id: 'apu_verified' } } : {}),
-        requireActorStorage: app,
       };
       const result = await service.resolve(context, {
         table: hostTable,
@@ -270,13 +271,8 @@ describe('PasteLinkAutoResolveService', () => {
         rowDataList: [['New target']],
       });
       expect(metadataReads).toBe(2);
-      if (app && capability === 0) {
-        expect(result._unsafeUnwrapErr().code).toBe('actor_storage.not_enabled');
-        expect(createdVersions).toEqual([]);
-      } else {
-        expect(result.isOk()).toBe(true);
-        expect(createdVersions).toEqual([capability]);
-      }
+      expect(result.isOk()).toBe(true);
+      expect(createdVersions).toEqual([capability]);
       const beforeExisting = [...createdVersions];
       const existingService = new PasteLinkAutoResolveService(
         queryService,

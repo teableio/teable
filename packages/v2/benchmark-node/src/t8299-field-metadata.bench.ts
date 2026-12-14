@@ -36,6 +36,7 @@ import {
   v2CoreTokens,
   ViewId,
   ViewName,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { beforeAll, bench, describe } from 'vitest';
 
@@ -59,6 +60,7 @@ const benchOptions = {
   throws: true,
 };
 const context: IExecutionContext = {
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('t8299-field-metadata-benchmark')._unsafeUnwrap(),
 };
 

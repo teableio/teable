@@ -712,11 +712,7 @@ export class DomainWriteTransaction implements IDomainWriteTransaction {
       // A nested write must not inherit a previous commit's projection snapshot.
       getCommittedTable: undefined,
       ...(context.initiator ? { initiator: Object.freeze({ ...context.initiator }) } : {}),
-      operationAttribution: Object.freeze(
-        context.operationAttribution
-          ? { ...context.operationAttribution }
-          : { operationId: generateUuid(), occurredAt: new Date().toISOString() }
-      ),
+      operationAttribution: Object.freeze({ ...context.operationAttribution }),
     };
   }
 
@@ -763,9 +759,7 @@ export class DomainWriteTransaction implements IDomainWriteTransaction {
 const snapshotContext = (context: IExecutionContext): StoredProjectionMessageContext => ({
   actorId: context.actorId.toString(),
   ...(context.initiator ? { initiator: { ...context.initiator } } : {}),
-  ...(context.operationAttribution
-    ? { operationAttribution: { ...context.operationAttribution } }
-    : {}),
+  operationAttribution: { ...context.operationAttribution },
   ...(context.requestId ? { requestId: context.requestId } : {}),
   ...(context.windowId ? { windowId: context.windowId } : {}),
   ...(context.undoRedo?.mode ? { undoRedoMode: context.undoRedo.mode } : {}),

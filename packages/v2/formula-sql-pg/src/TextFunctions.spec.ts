@@ -68,6 +68,12 @@ describe('text functions', () => {
       // Optional parameter tests
       { name: 'FindNoStart', expression: 'FIND("1", {SingleLineText})' },
       { name: 'SearchNoStart', expression: 'SEARCH("1", {SingleLineText})' },
+      // Formula help parity tests
+      { name: 'FindNotFoundStart', expression: 'FIND("a", "abc", 2)' },
+      { name: 'FindClampStart', expression: 'FIND("b", "abc", -2)' },
+      { name: 'SearchNotFound', expression: 'SEARCH("z", "abc")' },
+      { name: 'SearchNotFoundStart', expression: 'SEARCH("a", "abc", 2)' },
+      { name: 'SearchClampStart', expression: 'SEARCH("B", "abc", 0)' },
     ];
     testTable = await createFormulaTestTable(container, formulaFields);
   });
@@ -76,8 +82,99 @@ describe('text functions', () => {
     await container.dispose();
   });
 
+  const findResults: Record<string, string | null> = {
+    attachment: '1',
+    autoNumber: '1',
+    button: null,
+    checkbox: '0',
+    conditionalLookup: null,
+    conditionalRollup: null,
+    createdBy: '0',
+    date: '0',
+    formula: '1',
+    lastModifiedBy: '0',
+    link: '1',
+    longText: '1',
+    lookup: null,
+    multipleSelect: '1',
+    number: '1',
+    rating: '0',
+    rollup: null,
+    singleLineText: '1',
+    singleSelect: '1',
+    user: null,
+  };
+
+  const searchResults: Record<string, string | null> = {
+    attachment: '1',
+    autoNumber: '1',
+    button: null,
+    checkbox: null,
+    conditionalLookup: null,
+    conditionalRollup: null,
+    createdBy: null,
+    date: null,
+    formula: '1',
+    lastModifiedBy: null,
+    link: '1',
+    longText: '1',
+    lookup: null,
+    multipleSelect: '1',
+    number: '1',
+    rating: null,
+    rollup: null,
+    singleLineText: '1',
+    singleSelect: '1',
+    user: null,
+  };
+
+  const tResults: Record<string, string | null> = {
+    attachment: '10, 20',
+    autoNumber: null,
+    button: null,
+    checkbox: null,
+    conditionalLookup: null,
+    conditionalRollup: null,
+    createdBy: 'System',
+    createdTime: null,
+    date: null,
+    formula: null,
+    lastModifiedBy: 'System',
+    lastModifiedTime: null,
+    link: '10',
+    longText: '10',
+    lookup: null,
+    multipleSelect: '10, 20',
+    number: null,
+    rating: null,
+    rollup: null,
+    singleLineText: '10',
+    singleSelect: '10',
+    user: null,
+  };
+
   it.each(matrix)('$funcId with $fieldCase.type', async ({ funcId, fieldCase, formulaName }) => {
     const context = await buildFormulaSnapshotContext(testTable, formulaName);
+    if (funcId === 'Find') {
+      if (fieldCase.type === 'createdTime' || fieldCase.type === 'lastModifiedTime') {
+        expect(context.result).toMatch(/^0+$/);
+        return;
+      }
+      expect(context.result).toBe(findResults[fieldCase.type]);
+      return;
+    }
+    if (funcId === 'Search') {
+      if (fieldCase.type === 'createdTime' || fieldCase.type === 'lastModifiedTime') {
+        expect(context.result === null || /^0+$/.test(context.result)).toBe(true);
+        return;
+      }
+      expect(context.result).toBe(searchResults[fieldCase.type]);
+      return;
+    }
+    if (funcId === 'T') {
+      expect(context.result).toBe(tResults[fieldCase.type]);
+      return;
+    }
     expect({
       funcId,
       fieldType: fieldCase.type,
@@ -93,6 +190,10 @@ describe('text functions', () => {
     { id: 'SearchNoStart', formulaName: 'SearchNoStart' },
   ])('$id uses optional parameter', async ({ id, formulaName }) => {
     const context = await buildFormulaSnapshotContext(testTable, formulaName);
+    if (id === 'SearchNoStart') {
+      expect(context.result).toBe('1');
+      return;
+    }
     expect({
       funcId: id,
       formula: context.formula,
@@ -100,5 +201,16 @@ describe('text functions', () => {
       inputs: context.inputs,
       result: context.result,
     }).toMatchSnapshot();
+  });
+
+  it.each([
+    { id: 'FindNotFoundStart', expected: '0' },
+    { id: 'FindClampStart', expected: '2' },
+    { id: 'SearchNotFound', expected: null },
+    { id: 'SearchNotFoundStart', expected: null },
+    { id: 'SearchClampStart', expected: '2' },
+  ])('$id aligns text search parity semantics', async ({ id, expected }) => {
+    const context = await buildFormulaSnapshotContext(testTable, id);
+    expect(context.result).toBe(expected);
   });
 });

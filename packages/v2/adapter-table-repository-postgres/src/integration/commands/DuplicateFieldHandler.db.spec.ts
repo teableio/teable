@@ -10,6 +10,7 @@ import {
   type DuplicateFieldResult,
   type ICommandBus,
   v2CoreTokens,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
 import type { Kysely } from 'kysely';
@@ -27,7 +28,10 @@ describe('DuplicateFieldHandler (db)', () => {
     const commandBus = container.resolve<ICommandBus>(v2CoreTokens.commandBus);
     const db = container.resolve<Kysely<V1TeableDatabase>>(v2PostgresDbTokens.db);
 
-    const context = { actorId: ActorId.create('system')._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: ActorId.create('system')._unsafeUnwrap(),
+    };
 
     const createTableCommand = CreateTableCommand.create({
       baseId: baseId.toString(),
@@ -96,7 +100,10 @@ describe('DuplicateFieldHandler (db)', () => {
     const commandBus = container.resolve<ICommandBus>(v2CoreTokens.commandBus);
     const db = container.resolve<Kysely<V1TeableDatabase>>(v2PostgresDbTokens.db);
 
-    const context = { actorId: ActorId.create('system')._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: ActorId.create('system')._unsafeUnwrap(),
+    };
 
     const foreignPrimaryFieldId = `fld${'a'.repeat(16)}`;
     const foreignStatusFieldId = `fld${'b'.repeat(16)}`;

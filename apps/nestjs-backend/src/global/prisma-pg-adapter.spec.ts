@@ -14,6 +14,38 @@ const emptyQueryResult: QueryResult = {
   oid: 0,
 };
 
+const TEXT = 25;
+const TIMESTAMP = 1114;
+const TIMESTAMPTZ = 1184;
+const TIMETZ = 1266;
+
+interface IPrismaPgQuery {
+  types: { getTypeParser: (oid: number, format: 'text') => (text: string) => unknown };
+}
+
+/** One row answered the way pg does: each text value goes through the parser the query asked for. */
+const pgRow = (
+  query: unknown,
+  columns: Array<{ oid: number; text: string | null }>
+): QueryResult => ({
+  ...emptyQueryResult,
+  rowCount: 1,
+  fields: columns.map(({ oid }, index) => ({
+    name: `c${index}`,
+    tableID: 0,
+    columnID: 0,
+    dataTypeID: oid,
+    dataTypeSize: -1,
+    dataTypeModifier: -1,
+    format: 'text',
+  })),
+  rows: [
+    columns.map(({ oid, text }) =>
+      text === null ? null : (query as IPrismaPgQuery).types.getTypeParser(oid, 'text')(text)
+    ),
+  ],
+});
+
 const createPool = () =>
   new Pool({
     connectionString: 'postgresql://teable:teable@127.0.0.1:1/teable',
@@ -121,5 +153,65 @@ describe('createPrismaPgAdapter', () => {
     expect(query).toHaveBeenCalledTimes(1);
     await transaction.value.rollback();
     expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  // PostgreSQL prints timestamptz in the session time zone. The adapter reads it as that zone's
+  // wall clock, but west of UTC it left the offset on and the query engine failed with P2010.
+  it.each([
+    ['west of UTC', '2026-12-10 21:00:00.5-05', '2026-12-10 21:00:00.5'],
+    ['west of UTC with minutes', '2026-12-10 22:30:00-03:30', '2026-12-10 22:30:00'],
+    ['a local mean time offset', '1883-11-18 12:00:00-04:56:02', '1883-11-18 12:00:00'],
+    ['east of UTC', '2026-12-11 07:30:00.123456+05:30', '2026-12-11 07:30:00.123456'],
+    ['UTC', '2026-12-11 02:00:00+00', '2026-12-11 02:00:00'],
+  ])('reads timestamptz as the session wall clock: %s', async (_zone, text, expected) => {
+    const pool = createPool();
+    pools.push(pool);
+    vi.spyOn(pool, 'query').mockImplementation((async (query: unknown) =>
+      pgRow(query, [
+        { oid: TIMESTAMPTZ, text },
+        { oid: TIMESTAMPTZ, text: null },
+      ])) as never);
+
+    await expect(createPrismaPgAdapter(pool).queryRaw(rawQuery)).resolves.toMatchObject({
+      ok: true,
+      value: { rows: [[expected, null]] },
+    });
+  });
+
+  it('cuts the offset of timetz and leaves other columns as they are', async () => {
+    const pool = createPool();
+    pools.push(pool);
+    vi.spyOn(pool, 'query').mockImplementation((async (query: unknown) =>
+      pgRow(query, [
+        { oid: TIMETZ, text: '21:00:00-05' },
+        { oid: TEXT, text: '2026-12-10 21:00:00-05' },
+        { oid: TIMESTAMP, text: '2026-12-10 21:00:00' },
+      ])) as never);
+
+    await expect(createPrismaPgAdapter(pool).queryRaw(rawQuery)).resolves.toMatchObject({
+      ok: true,
+      value: { rows: [['21:00:00', '2026-12-10 21:00:00-05', '2026-12-10 21:00:00']] },
+    });
+  });
+
+  it('reads timestamptz west of UTC inside a transaction', async () => {
+    const pool = createPool();
+    pools.push(pool);
+    const query = vi.fn(async (statement: unknown) =>
+      pgRow(statement, [{ oid: TIMESTAMPTZ, text: '2026-12-10 21:00:00-05' }])
+    );
+    const release = vi.fn();
+    vi.spyOn(pool, 'connect').mockResolvedValue({ query, release } as never);
+
+    const context = await createPrismaPgAdapter(pool).transactionContext();
+    if (!context.ok) throw new Error('Expected a transaction context');
+    const transaction = await context.value.startTransaction();
+    if (!transaction.ok) throw new Error('Expected a transaction');
+
+    await expect(transaction.value.queryRaw(rawQuery)).resolves.toMatchObject({
+      ok: true,
+      value: { rows: [['2026-12-10 21:00:00']] },
+    });
+    await transaction.value.rollback();
   });
 });

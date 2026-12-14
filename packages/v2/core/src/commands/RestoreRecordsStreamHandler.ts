@@ -8,9 +8,7 @@ import {
   type RecordWritePluginExecution,
 } from '../application/services/RecordWritePluginRunner';
 import { TableQueryService } from '../application/services/TableQueryService';
-import { assertRecordActorStorageEnabled } from '../application/services/withRecordWriteCoordination';
 import { domainError, isDomainError, type DomainError } from '../domain/shared/DomainError';
-import { generateUuid } from '../domain/shared/IdGenerator';
 import { FieldId } from '../domain/table/fields/FieldId';
 import { RecordId } from '../domain/table/records/RecordId';
 import { TableRecord } from '../domain/table/records/TableRecord';
@@ -116,11 +114,7 @@ export class RestoreRecordsStreamHandler implements ICommandHandler<
     context = {
       ...context,
       initiator: context.initiator ? Object.freeze({ ...context.initiator }) : undefined,
-      operationAttribution: Object.freeze(
-        context.operationAttribution
-          ? { ...context.operationAttribution }
-          : { operationId: generateUuid(), occurredAt: new Date().toISOString() }
-      ),
+      operationAttribution: Object.freeze({ ...context.operationAttribution }),
     };
     const catalog = this.subscriptionCatalog.snapshot(context);
     if (catalog.isErr()) {
@@ -134,11 +128,6 @@ export class RestoreRecordsStreamHandler implements ICommandHandler<
     }
 
     const table = tableResult.value;
-    const actorStorage = assertRecordActorStorageEnabled(context, table);
-    if (actorStorage.isErr()) {
-      yield this.createErrorEvent(actorStorage.error, 'preparing', -1, 0);
-      return;
-    }
     let totalInserted = 0;
     let batchIndex = 0;
     let previousPluginExecution: RecordWritePluginExecution | undefined;
@@ -249,6 +238,7 @@ export class RestoreRecordsStreamHandler implements ICommandHandler<
           return;
         }
 
+        await previousPluginExecution.afterCommit();
         totalInserted += streamResult.value.totalInserted;
         if (progressEvent) {
           yield progressEvent;

@@ -321,6 +321,24 @@ export const ensureV1MetaSchema = async (db: Kysely<V1TeableDatabase>): Promise<
     .execute();
 
   await db.schema
+    .createTable('record_trash_member')
+    .ifNotExists()
+    .addColumn('operation_id', 'text', (col) =>
+      col.notNull().references('table_trash.id').onDelete('cascade').onUpdate('cascade')
+    )
+    .addColumn('record_id', 'text', (col) => col.notNull())
+    .addColumn('table_id', 'text', (col) => col.notNull())
+    .addColumn('created_time', 'timestamptz', (col) => col.notNull().defaultTo(sql`now()`))
+    .addPrimaryKeyConstraint('record_trash_member_pkey', ['operation_id', 'record_id'])
+    .execute();
+  await db.schema
+    .createIndex('record_trash_member_table_id_record_id_idx')
+    .ifNotExists()
+    .on('record_trash_member')
+    .columns(['table_id', 'record_id'])
+    .execute();
+
+  await db.schema
     .createTable('record_trash')
     .ifNotExists()
     .addColumn('id', 'text', (col) => col.primaryKey())
@@ -486,6 +504,8 @@ export const ensureV1MetaSchema = async (db: Kysely<V1TeableDatabase>): Promise<
     .addColumn('paused_by', 'text')
     .addColumn('resume_at', 'timestamptz')
     .addColumn('reason', 'text')
+    .addColumn('mode', 'text', (col) => col.notNull().defaultTo('pause'))
+    .addColumn('table_id', 'text')
     .addColumn('write_policy', 'text', (col) => col.notNull().defaultTo('allow_bounded'))
     .addColumn('updated_at', 'timestamptz', (col) => col.notNull().defaultTo(sql`now()`))
     .addColumn('updated_by', 'text')
@@ -700,10 +720,29 @@ export const ensureV1MetaSchema = async (db: Kysely<V1TeableDatabase>): Promise<
     .column('resume_at')
     .execute();
 
-  await sql`
-    ALTER TABLE computed_update_pause_scope
-    ADD COLUMN IF NOT EXISTS write_policy text NOT NULL DEFAULT 'allow_bounded'
-  `.execute(db);
+  const pauseScopeColumns = new Set(
+    (
+      await sql<{ column_name: string }>`
+      select column_name from information_schema.columns
+      where table_schema = current_schema() and table_name = 'computed_update_pause_scope'
+    `.execute(db)
+    ).rows.map((row) => row.column_name)
+  );
+  if (!pauseScopeColumns.has('mode')) {
+    await sql`alter table computed_update_pause_scope add column if not exists mode text not null default 'pause'`.execute(
+      db
+    );
+  }
+  if (!pauseScopeColumns.has('table_id')) {
+    await sql`alter table computed_update_pause_scope add column if not exists table_id text`.execute(
+      db
+    );
+  }
+  if (!pauseScopeColumns.has('write_policy')) {
+    await sql`alter table computed_update_pause_scope add column if not exists write_policy text not null default 'allow_bounded'`.execute(
+      db
+    );
+  }
 
   await db.schema
     .createIndex('computed_update_dead_letter_base_id_seed_table_id_idx')

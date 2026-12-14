@@ -14,7 +14,7 @@ import {
   type IUndoRedoStore,
   type UpdateRecordResult,
 } from '@teable/v2-core';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   createBasicTable,
@@ -116,6 +116,45 @@ describe('undo-redo/deleteRecords (db)', () => {
     await harness.redo(table.id().toString());
     expect(harness.probe.names()).toEqual(['RedoCommand', 'DeleteRecordsCommand']);
     expect(await fetchRowById(harness.db, table, deletedId)).toBeUndefined();
+  });
+
+  it('[Y5901] restores live members and leaves a purged member deleted before projection', async () => {
+    if (!harness) throw new Error('Missing harness');
+    vi.stubEnv('TEABLE_RECORD_TRASH_MEMBER_WRITES', 'true');
+    try {
+      const table = await createBasicTable(harness, 'Member-backed restore');
+      const tableId = table.id().toString();
+      const title = findField(table, 'Title').id().toString();
+      const result = await harness.execute<CreateRecordsCommand, CreateRecordsResult>(
+        CreateRecordsCommand.create({
+          tableId,
+          records: ['keep', 'purge'].map((value) => ({ fields: { [title]: value } })),
+        })._unsafeUnwrap()
+      );
+      const [keep, purge] = result.records.map((record) => record.id().toString());
+      await harness.execute(
+        DeleteRecordsCommand.create({ tableId, recordIds: [keep!, purge!] })._unsafeUnwrap()
+      );
+      const purged = await harness.db
+        .deleteFrom('record_trash_member')
+        .where('table_id', '=', tableId)
+        .where('record_id', '=', purge!)
+        .returning('record_id')
+        .execute();
+      expect(purged).toEqual([{ record_id: purge }]);
+      await harness.undo(tableId);
+      expect(await fetchRowById(harness.db, table, keep!)).toBeDefined();
+      expect(await fetchRowById(harness.db, table, purge!)).toBeUndefined();
+      expect(
+        await harness.db
+          .selectFrom('table_trash')
+          .select('id')
+          .where('table_id', '=', tableId)
+          .execute()
+      ).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   // The undo entry embeds full snapshots; the replay must consult trash so

@@ -3,7 +3,7 @@
 import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import { DraggableHandle, Trash2, Image as ImageIcon } from '@teable/icons';
-import type { IGatewayModel, IModelAbility, GatewayModelProvider } from '@teable/openapi';
+import type { IGatewayModel, IModelAbility } from '@teable/openapi';
 import { Button, Switch, Badge, Input, cn } from '@teable/ui-lib/shadcn';
 import { useTranslation } from 'next-i18next';
 import { useState } from 'react';
@@ -13,17 +13,8 @@ import {
   formatMultiplier,
   formatPriceToCredits,
 } from '../ai-model-select/utils';
-import { GATEWAY_PROVIDER_ICONS } from '../constant';
+import { getGatewayModelIcon } from '../constant';
 import { CAPABILITY_LABELS } from '../GatewayModelPickerDialog';
-
-// Extract provider from model ID (e.g., "anthropic/claude-sonnet-4.5" -> "anthropic")
-function getProviderFromModelId(modelId: string): GatewayModelProvider | undefined {
-  const provider = modelId.split('/')[0];
-  if (provider && provider in GATEWAY_PROVIDER_ICONS) {
-    return provider as GatewayModelProvider;
-  }
-  return undefined;
-}
 
 interface IModelCardProps {
   model: IGatewayModel;
@@ -65,11 +56,7 @@ export function ModelCard({
     transform: CSS.Transform.toString(transform ? { ...transform, scaleX: 1, scaleY: 1 } : null),
   };
 
-  // Try ownedBy first, fallback to extracting from model ID
-  const provider = model.ownedBy || getProviderFromModelId(model.id);
-  const ProviderIcon = provider
-    ? GATEWAY_PROVIDER_ICONS[provider as keyof typeof GATEWAY_PROVIDER_ICONS]
-    : undefined;
+  const ProviderIcon = getGatewayModelIcon(model.id, model.ownedBy);
 
   return (
     <div

@@ -262,7 +262,7 @@ export interface TableSearchAccessPathReclaimSource {
  * Which queued tasks a worker may claim.
  *
  * - `all`: every admitted kind, subject to the execution flags.
- * - `manual_search`: only admin one-click search access path jobs.
+ * - `manual_search`: admin search access paths and explicitly confirmed computed indexes only.
  * - `search_maintenance`: only search access path work a table write enqueued (`schema_change`)
  *   or an idle-path reclaim enqueued, so index maintenance can run without the advisor stack.
  */

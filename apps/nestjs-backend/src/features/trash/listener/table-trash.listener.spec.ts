@@ -2,8 +2,10 @@ import { ResourceType } from '@teable/openapi';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { IDeleteRecordsPayload } from '../../../event-emitter/events/delete-records-payload';
-import type { IDeleteFieldsPayload } from '../../undo-redo/operations/delete-fields.operation';
-import type { IDeleteViewPayload } from '../../undo-redo/operations/delete-view.operation';
+import type {
+  IDeleteFieldsPayload,
+  IDeleteViewPayload,
+} from '../../../event-emitter/events/delete-table-resource-payload';
 import { TableTrashListener } from './table-trash.listener';
 
 describe('TableTrashListener', () => {

@@ -1,5 +1,5 @@
 import { PostgresUnitOfWorkTransaction } from '@teable/v2-adapter-db-postgres-shared';
-import { ActorId } from '@teable/v2-core';
+import { ActorId, startOperationAttribution } from '@teable/v2-core';
 import {
   Kysely,
   PostgresAdapter,
@@ -608,12 +608,26 @@ describe('ensureRowOrderColumnOnline', () => {
     const { db } = createCapturingDb();
     const actorId = ActorId.create('system')._unsafeUnwrap();
 
-    expect(hasOpenDataTransaction(db, { actorId })).toBe(false);
+    expect(
+      hasOpenDataTransaction(db, { operationAttribution: startOperationAttribution(), actorId })
+    ).toBe(false);
     await db.transaction().execute(async (trx) => {
       const dataTransaction = new PostgresUnitOfWorkTransaction(trx as never, 'data');
-      expect(hasOpenDataTransaction(db, { actorId, transaction: dataTransaction })).toBe(true);
+      expect(
+        hasOpenDataTransaction(db, {
+          operationAttribution: startOperationAttribution(),
+          actorId,
+          transaction: dataTransaction,
+        })
+      ).toBe(true);
       const metaTransaction = new PostgresUnitOfWorkTransaction(trx as never, 'meta');
-      expect(hasOpenDataTransaction(db, { actorId, transaction: metaTransaction })).toBe(false);
+      expect(
+        hasOpenDataTransaction(db, {
+          operationAttribution: startOperationAttribution(),
+          actorId,
+          transaction: metaTransaction,
+        })
+      ).toBe(false);
     });
   });
 

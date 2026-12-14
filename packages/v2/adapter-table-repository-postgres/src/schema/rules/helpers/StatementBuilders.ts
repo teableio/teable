@@ -4,6 +4,7 @@ import { baseRecordColumnNames } from '../../naming';
 import type {
   TableSchemaStatementBuilder,
   TableSchemaStatementCompiler,
+  TableSchemaStatementExecutorProvider,
   TableSchemaStatementScope,
 } from '../core/ISchemaRule';
 
@@ -61,19 +62,26 @@ export const parseDbTableName = (dbTableName: string): TableIdentifier => {
   };
 };
 
+/**
+ * Whether an unqualified relation name resolves on this connection, the way a query that names
+ * it without a schema would. For the metadata tables (`table_meta`, `field`): they sit in the
+ * schema the metadata connection is configured for, which is not always `public`.
+ */
+export const isRelationVisible = async (
+  db: TableSchemaStatementExecutorProvider,
+  relation: string
+): Promise<boolean> => {
+  const result = await sql<{ visible: boolean }>`
+    SELECT to_regclass(${relation}) IS NOT NULL AS visible
+  `.execute(db);
+  return result.rows[0]?.visible ?? false;
+};
+
 export const resolveTableIdentifierFromMeta = async (
   metaDb: Parameters<NonNullable<TableSchemaStatementBuilder['execute']>>[0]['metaDb'],
   targetTableMetaId: string
 ): Promise<TableIdentifier | undefined> => {
-  const tableMetaExists = await sql<{ exists: boolean }>`
-    SELECT EXISTS (
-      SELECT 1
-      FROM information_schema.tables
-      WHERE table_schema = 'public'
-        AND table_name = 'table_meta'
-    ) AS exists
-  `.execute(metaDb);
-  if (!tableMetaExists.rows[0]?.exists) {
+  if (!(await isRelationVisible(metaDb, 'table_meta'))) {
     return undefined;
   }
 

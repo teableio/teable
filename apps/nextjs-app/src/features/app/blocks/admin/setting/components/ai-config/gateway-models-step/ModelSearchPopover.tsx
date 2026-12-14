@@ -23,7 +23,7 @@ import {
   formatMultiplier,
   formatPriceToCredits,
 } from '../ai-model-select/utils';
-import { GATEWAY_PROVIDER_ICONS } from '../constant';
+import { getGatewayProviderIcon } from '../constant';
 import type { IGatewayModelAPI } from './types';
 import { detectIsImageModel, getPricingFromApiModel } from './utils';
 
@@ -121,9 +121,7 @@ export function ModelSearchPopover({
                   const isAlreadyAdded = gatewayModels.some((m) => m.id === model.id);
                   const pricing = getPricingFromApiModel(model);
                   const isImage = detectIsImageModel(model.id, model);
-                  const ModelIcon = model.ownedBy
-                    ? GATEWAY_PROVIDER_ICONS[model.ownedBy as keyof typeof GATEWAY_PROVIDER_ICONS]
-                    : undefined;
+                  const ModelIcon = getGatewayProviderIcon(model.ownedBy);
                   return (
                     <CommandItem
                       key={model.id}

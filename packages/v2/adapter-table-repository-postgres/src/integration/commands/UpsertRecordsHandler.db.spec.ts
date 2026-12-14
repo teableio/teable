@@ -24,6 +24,7 @@ import {
   type TableRecord,
   type UpdateRecordsResult,
   type UpsertRecordsResult,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { sql } from 'kysely';
 import { err, ok, type Result } from 'neverthrow';
@@ -480,7 +481,10 @@ describe('UpsertRecordsHandler (db)', () => {
   }> = [
     {
       label: 'without a window',
-      buildContext: ({ actorId }) => ({ actorId }),
+      buildContext: ({ actorId }) => ({
+        operationAttribution: startOperationAttribution(),
+        actorId,
+      }),
       recordsUndoEntry: false,
     },
     {
@@ -574,7 +578,13 @@ describe('UpsertRecordsHandler (db)', () => {
     readonly label: string;
     readonly buildContext: (base: IExecutionContext) => IExecutionContext;
   }> = [
-    { label: 'without a window', buildContext: ({ actorId }) => ({ actorId }) },
+    {
+      label: 'without a window',
+      buildContext: ({ actorId }) => ({
+        operationAttribution: startOperationAttribution(),
+        actorId,
+      }),
+    },
     {
       label: 'during undo replay',
       buildContext: (base) => ({ ...base, undoRedo: { mode: 'undo', operationId: 'op-undo' } }),
@@ -662,7 +672,7 @@ describe('UpsertRecordsHandler (db)', () => {
 
     const { applied } = await runInDataTransaction(
       table,
-      { actorId: activeHarness.context.actorId },
+      { operationAttribution: startOperationAttribution(), actorId: activeHarness.context.actorId },
       updateAmountWithinTransaction(table, recordId, 5)
     );
     await applied.afterCommit();

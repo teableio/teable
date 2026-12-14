@@ -2,10 +2,17 @@ import { err, ok } from 'neverthrow';
 import type { Result } from 'neverthrow';
 
 import { domainError, type DomainError } from '../../shared/DomainError';
+import { isEmptyCellValue } from '../records/values/isEmptyCellValue';
 import type { Table } from '../Table';
 import { ViewType } from '../views/ViewType';
 
-const isMissingRequiredValue = (value: unknown): boolean => value === null || value === undefined;
+/**
+ * Whether a required field was left unanswered. An answer that was filled in and cleared again
+ * arrives as `''` or `[]`, not as null, and a text of only spaces is stored as an empty cell.
+ * `0` and `false` are answers.
+ */
+const isMissingRequiredValue = (value: unknown): boolean =>
+  isEmptyCellValue(value) || (typeof value === 'string' && value.trim() === '');
 
 export function validateFormSubmission(
   this: Table,

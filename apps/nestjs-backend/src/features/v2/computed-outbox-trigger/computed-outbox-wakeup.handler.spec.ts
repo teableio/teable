@@ -1,6 +1,7 @@
 import { Writable } from 'node:stream';
 
 import {
+  createComputedOutboxWakeup,
   v2RecordRepositoryPostgresTokens,
   type OutboxTaskClaimEligibility,
 } from '@teable/v2-adapter-table-repository-postgres';
@@ -240,6 +241,65 @@ describe('ComputedOutboxWakeupHandler', () => {
     expect(publish).toHaveBeenCalledExactlyOnceWith(successor);
     expect(events).toEqual(['release writer', 'release base', 'publish']);
   });
+
+  it.each(['created', 'retry'] as const)(
+    'relays a blocked sibling at the original resume cutoff after a %s delivery',
+    async (cause) => {
+      const publish = vi.fn().mockResolvedValue({ status: 'accepted' });
+      const publisher = createRoleAwareWakeupPublisher(
+        { publish },
+        { producerEnabled: false, consumerEnabled: true }
+      );
+      const relayDueBeforeMs = Date.parse(wakeup.availableAt) - 1000;
+      const sibling = createComputedOutboxWakeup({
+        taskId: 'cuo-sibling',
+        baseId: wakeup.baseId,
+        cause: 'replay',
+        relayDueBeforeMs,
+      });
+      const runTaskById = async ({ taskId }: { taskId: string }) => {
+        if (taskId === wakeup.taskId) {
+          await publisher.publish(
+            createComputedOutboxWakeup({
+              taskId: 'cuo-cursor',
+              baseId: wakeup.baseId,
+              cause,
+            })
+          );
+        }
+        return { isErr: () => false, value: true };
+      };
+      const getNextPendingWakeup = vi
+        .fn()
+        .mockResolvedValueOnce({ isErr: () => false, value: null })
+        .mockResolvedValueOnce({ isErr: () => false, value: sibling });
+      const handler = new ComputedOutboxWakeupHandler(
+        {
+          getComputedWriter,
+          getContainerForBase: async () => ({
+            resolve: () => ({ runTaskById, getNextPendingWakeup }),
+          }),
+        } as never,
+        createMetrics() as never,
+        publisher,
+        createActiveAdmission()
+      );
+
+      await handler.handle({ ...wakeup, cause: 'replay', relayDueBeforeMs });
+      expect(publish).toHaveBeenCalledTimes(1);
+      const cursor = computedOutboxWakeupWireSchema.parse(
+        JSON.parse(JSON.stringify(publish.mock.calls[0][0]))
+      );
+      await handler.handle(cursor);
+
+      expect(getNextPendingWakeup).toHaveBeenNthCalledWith(
+        2,
+        wakeup.baseId,
+        new Date(relayDueBeforeMs)
+      );
+      expect(publish).toHaveBeenNthCalledWith(2, sibling);
+    }
+  );
 
   it('skips the successor lookup on an ordinary successful delivery', async () => {
     const { handler, runTaskById, getNextPendingWakeup } = createClaimMissHandler({
@@ -792,8 +852,20 @@ describe('ComputedOutboxWakeupHandler', () => {
   });
 
   it('runs worker-created wakeups inside the consumer publish capability', async () => {
-    const runAsConsumer = vi.fn(async (operation) => operation());
-    const runTaskById = vi.fn().mockResolvedValue({ isErr: () => false, value: true });
+    const publish = vi.fn().mockResolvedValue({ status: 'accepted' });
+    const publisher = createRoleAwareWakeupPublisher(
+      { publish },
+      { producerEnabled: false, consumerEnabled: true }
+    );
+    const child = createComputedOutboxWakeup({
+      taskId: 'cuo-child',
+      baseId: wakeup.baseId,
+      cause: 'created',
+    });
+    const runTaskById = async () => {
+      await publisher.publish(child);
+      return { isErr: () => false, value: true };
+    };
     const runOnce = vi.fn().mockResolvedValue({ isErr: () => false, value: 0 });
     const handler = new ComputedOutboxWakeupHandler(
       {
@@ -803,14 +875,13 @@ describe('ComputedOutboxWakeupHandler', () => {
         }),
       } as never,
       createMetrics() as never,
-      { publish: vi.fn(), runAsConsumer } as never,
+      publisher,
       createActiveAdmission()
     );
 
     await expect(handler.handle(wakeup)).resolves.toEqual({ status: 'processed' });
 
-    expect(runAsConsumer).toHaveBeenCalledWith(expect.any(Function));
-    expect(runTaskById).toHaveBeenCalledOnce();
+    expect(publish).toHaveBeenCalledExactlyOnceWith(child);
     expect(runOnce).not.toHaveBeenCalled();
   });
 

@@ -22,6 +22,8 @@ const pauseScope = (
   scopeType: 'base',
   scopeId: 'bse_target',
   scopeName: 'Target Base',
+  tableId: null,
+  mode: 'pause',
   baseId: 'bse_target',
   baseName: 'Target Base',
   spaceId: 'spc_target',
@@ -68,6 +70,8 @@ const runResume = async (
 
 const registryStub = (): IComputedUpdatePauseRegistry => ({
   pauseScope: vi.fn(),
+  cancelField: vi.fn(),
+  getActiveFieldPause: vi.fn(),
   resumeScope: vi.fn(),
   releaseLease: vi.fn(),
   extendLease: vi.fn(),
@@ -117,6 +121,32 @@ describe('ComputedTaskControlLive resume', () => {
       resumed: true,
       remainingBlockers: [{ id: inherited.id }, { id: descendant.id }],
     });
+  });
+
+  it('reports only the released field and its ancestors as remaining blockers', async () => {
+    const target = pauseScope({ scopeType: 'field', scopeId: 'fld_target', tableId: 'tbl_target' });
+    const active = [
+      pauseScope({ id: 'cup_space', scopeType: 'space', scopeId: 'spc_target', baseId: null }),
+      pauseScope({ id: 'cup_base' }),
+      pauseScope({ id: 'cup_table', scopeType: 'table', scopeId: 'tbl_target' }),
+      { ...target, id: 'cup_field' },
+      pauseScope({ id: 'cup_other_table', scopeType: 'table', scopeId: 'tbl_other' }),
+      { ...target, id: 'cup_other_field', scopeId: 'fld_other' },
+    ];
+    const registry = registryStub();
+    vi.mocked(registry.listScopes)
+      .mockResolvedValueOnce(ok([target, ...active]))
+      .mockResolvedValueOnce(ok(active));
+    vi.mocked(registry.releaseLease).mockResolvedValue(ok(true));
+
+    const result = await runResume(registry, { leaseId: target.id });
+
+    expect(result.remainingBlockers.map((scope) => scope.id)).toEqual([
+      'cup_space',
+      'cup_base',
+      'cup_table',
+      'cup_field',
+    ]);
   });
 
   it('keeps scope-wide resume as an explicit force-compatible path', async () => {

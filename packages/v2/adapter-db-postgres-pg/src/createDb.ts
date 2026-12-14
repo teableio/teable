@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/naming-convention */
+import { registerPostgresPoolShortTxSlotAcquirer } from '@teable/v2-adapter-db-postgres-shared';
 import { Kysely, PostgresDialect } from 'kysely';
 import type * as Pg from 'pg';
 import { createCancellablePool } from './cancellablePool';
@@ -67,6 +68,8 @@ const createMaintenanceProbe = (Pool: typeof Pg.Pool, connectionString: string) 
     }));
 };
 
+const shortTxBorrowsByPool = new WeakMap<object, number>();
+
 const createPgDb = async <DB>(
   config: IV2PostgresDbConfig,
   dependencies: IV2PostgresDbDependencies
@@ -117,7 +120,36 @@ const createPgDb = async <DB>(
       pool: dialectPool,
     }),
   });
-  return config.pg.schema ? db.withSchema(config.pg.schema) : db;
+  const tryAcquireShortTxSlot = () => {
+    const max = pool.options?.max ?? poolOptions.max ?? 10;
+    const inUse = (pool.totalCount ?? 0) - (pool.idleCount ?? 0);
+    const activeShortTxBorrows = shortTxBorrowsByPool.get(pool) ?? 0;
+    // Reserve at least one free slot beyond active + in-flight short-tx borrows
+    // across all containers sharing this Pg.Pool so concurrent open transactions
+    // cannot TOCTOU-saturate the pool.
+    if (max <= 1 || pool.waitingCount > 0 || inUse + activeShortTxBorrows + 1 >= max) {
+      return undefined;
+    }
+    shortTxBorrowsByPool.set(pool, activeShortTxBorrows + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const current = shortTxBorrowsByPool.get(pool) ?? 0;
+      if (current <= 1) {
+        shortTxBorrowsByPool.delete(pool);
+      } else {
+        shortTxBorrowsByPool.set(pool, current - 1);
+      }
+    };
+  };
+  registerPostgresPoolShortTxSlotAcquirer(db, tryAcquireShortTxSlot);
+  if (!config.pg.schema) {
+    return db;
+  }
+  const scopedDb = db.withSchema(config.pg.schema);
+  registerPostgresPoolShortTxSlotAcquirer(scopedDb, tryAcquireShortTxSlot);
+  return scopedDb;
 };
 
 export const createV2PostgresDb = async <DB = unknown>(

@@ -499,6 +499,14 @@ export class DecideTableQueryRecommendationHandler implements ICommandHandler<
   }
 }
 
+const terminalRemediationErrors: Record<string, true> = {
+  'table_query_ops.search_target_changed': true,
+  'table_query_ops.computed_index_target_changed': true,
+  'table_query_ops.computed_index_name_conflict': true,
+  'table_query_ops.invalid_computed_index_payload': true,
+  'table_query_ops.computed_index_not_confirmed': true,
+};
+
 @CommandHandler(RunTableQueryRemediationTaskCommand)
 @injectable()
 export class RunTableQueryRemediationTaskHandler implements ICommandHandler<
@@ -551,7 +559,7 @@ export class RunTableQueryRemediationTaskHandler implements ICommandHandler<
           const failed = yield* savedRunning.fail(
             executed.error.message,
             this.clock.now(),
-            executed.error.code !== 'table_query_ops.search_target_changed'
+            !terminalRemediationErrors[executed.error.code]
           );
           const savedFailed = yield* await this.taskRepository.save(context, failed);
           await this.recordDecisionOutcome(context, savedFailed, false);
@@ -670,7 +678,7 @@ export class RunTableQueryRecommendedIndexHandler implements ICommandHandler<
           const failed = yield* savedRunning.fail(
             executed.error.message,
             this.clock.now(),
-            executed.error.code !== 'table_query_ops.search_target_changed'
+            !terminalRemediationErrors[executed.error.code]
           );
           const savedFailed = yield* await this.taskRepository.save(context, failed);
           return ok(savedFailed);

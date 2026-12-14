@@ -86,7 +86,7 @@ export class PostgresTableSearchVectorStatusReader implements TableSearchVectorS
   async read(_context: IExecutionContext, tableId: string, options?: { verifyPhysical?: boolean }) {
     try {
       const relation = await sql<{ relation_name: string | null }>`
-        SELECT to_regclass('public.table_query_search_vector_config')::text AS relation_name
+        SELECT to_regclass('table_query_search_vector_config')::text AS relation_name
       `.execute(this.metaDb);
       if (!relation.rows[0]?.relation_name) return ok(disabledStatus(tableId));
 

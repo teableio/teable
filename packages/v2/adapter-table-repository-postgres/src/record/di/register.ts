@@ -26,6 +26,7 @@ import {
   ComputedActivityProjector,
   PostgresComputedActivityReader,
   ComputedUpdateOutbox,
+  ComputedUpdatePauseRegistry,
   ComputedUpdatePlanner,
   ExternalComputedRefreshService,
   PeriodicFieldRefreshEngine,
@@ -205,6 +206,13 @@ export const registerV2RecordRepositoryPostgresAdapter = (
   c.register(v2RecordRepositoryPostgresTokens.computedUpdateOutbox, ComputedUpdateOutbox, {
     lifecycle: Lifecycle.Singleton,
   });
+  c.register(
+    v2RecordRepositoryPostgresTokens.computedUpdatePauseRegistry,
+    ComputedUpdatePauseRegistry,
+    {
+      lifecycle: Lifecycle.Singleton,
+    }
+  );
   c.register(v2RecordRepositoryPostgresTokens.computedUpdateWorker, ComputedUpdateWorker, {
     lifecycle: Lifecycle.Singleton,
   });

@@ -134,6 +134,7 @@ export const mapDomainErrorToHttpStatus = (error: DomainError): HttpErrorStatus 
   if (isNotImplementedError(error)) return 501;
   if (error.code === COMPUTE_PAUSED_WRITE_BLOCKED_CODE) return 409;
   if (error.code === 'schema_coordination.busy') return 409;
+  if (error.code === 'table.delete_outcome_unknown') return 409;
   if (error.code === 'table.fieldless_active_references') return 409;
   // A conditional write waited past its lock budget behind another write: retryable.
   if (error.code === 'db.lock_timeout') return 409;

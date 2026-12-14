@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { ActorId } from '../../domain/shared/ActorId';
 import { domainError, type DomainError } from '../../domain/shared/DomainError';
 import type { IExecutionContext } from '../../ports/ExecutionContext';
+import { startOperationAttribution } from '../../ports/ExecutionContext';
 import type {
   ISchemaOperationRepository,
   SchemaOperationAdvanceInput,
@@ -17,6 +18,7 @@ import {
 } from './SchemaOperationRunnerService';
 
 const context = (): IExecutionContext => ({
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('system')._unsafeUnwrap(),
   requestId: 'req-runner',
 });
@@ -231,6 +233,38 @@ describe('SchemaOperationRunnerService', () => {
       terminal: true,
       status: 'dead',
       delayMs: 0,
+    },
+    {
+      code: 'schema_coordination.busy',
+      attempts: 1,
+      retryable: true,
+      terminal: false,
+      status: 'error',
+      delayMs: 2_000,
+    },
+    {
+      code: 'schema_coordination.busy',
+      attempts: 7,
+      retryable: true,
+      terminal: true,
+      status: 'dead',
+      delayMs: 0,
+    },
+    {
+      code: 'actor_columns.lease_lost',
+      attempts: 1,
+      retryable: true,
+      terminal: false,
+      status: 'error',
+      delayMs: 2_000,
+    },
+    {
+      code: 'actor_columns.fence_lost',
+      attempts: 1,
+      retryable: true,
+      terminal: false,
+      status: 'error',
+      delayMs: 2_000,
     },
     {
       code: 'conflict',

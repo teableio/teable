@@ -1,5 +1,5 @@
 /* eslint-disable sonarjs/no-duplicate-string */
-import { ActorId, RealtimeDocId } from '@teable/v2-core';
+import { ActorId, RealtimeDocId, startOperationAttribution } from '@teable/v2-core';
 import { ok } from 'neverthrow';
 import ShareDb from 'sharedb';
 import type { Doc } from 'sharedb/lib/client';
@@ -364,7 +364,10 @@ describe('ShareDbRealtimeEngine', () => {
     const presence = createPresencePublisher();
     const engine = createEngine({ publish: vi.fn().mockResolvedValue(ok(undefined)) }, presence);
 
-    const result = await engine.notifyTableComputeActivity({ actorId }, 'tbl_signal');
+    const result = await engine.notifyTableComputeActivity(
+      { operationAttribution: startOperationAttribution(), actorId },
+      'tbl_signal'
+    );
 
     expect(result.isOk()).toBe(true);
     expect(presence.publish).toHaveBeenCalledWith('__action_trigger_tbl_signal', [
@@ -376,7 +379,7 @@ describe('ShareDbRealtimeEngine', () => {
     if (!runtime) throw new Error('Missing ShareDB runtime');
 
     const actorId = ActorId.create('test-actor')._unsafeUnwrap();
-    const context = { actorId };
+    const context = { operationAttribution: startOperationAttribution(), actorId };
     const collection = 'tbl_test';
     const documentId = 'doc_1';
     const docId = RealtimeDocId.fromParts(collection, documentId)._unsafeUnwrap();
@@ -406,7 +409,7 @@ describe('ShareDbRealtimeEngine', () => {
     if (!runtime) throw new Error('Missing ShareDB runtime');
 
     const actorId = ActorId.create('test-actor')._unsafeUnwrap();
-    const context = { actorId };
+    const context = { operationAttribution: startOperationAttribution(), actorId };
     const collection = 'tbl_test';
     const documentId = 'doc_ot';
     const docId = RealtimeDocId.fromParts(collection, documentId)._unsafeUnwrap();
@@ -451,7 +454,7 @@ describe('ShareDbRealtimeEngine', () => {
     if (!runtime) throw new Error('Missing ShareDB runtime');
 
     const actorId = ActorId.create('test-actor')._unsafeUnwrap();
-    const context = { actorId };
+    const context = { operationAttribution: startOperationAttribution(), actorId };
     const collection = 'tbl_test';
     const documentId = 'doc_field_update';
     const docId = RealtimeDocId.fromParts(collection, documentId)._unsafeUnwrap();
@@ -517,7 +520,7 @@ describe('ShareDbRealtimeEngine', () => {
     });
 
     const actorId = ActorId.create('test-actor')._unsafeUnwrap();
-    const context = { actorId };
+    const context = { operationAttribution: startOperationAttribution(), actorId };
     const engine = createEngine(new ShareDbBackendPublisher(runtime.backend));
     const docId = RealtimeDocId.fromParts(collection, documentId)._unsafeUnwrap();
 
@@ -547,7 +550,7 @@ describe('ShareDbRealtimeEngine', () => {
 
   it('emits od when set change provides oldValue', async () => {
     const actorId = ActorId.create('test-actor')._unsafeUnwrap();
-    const context = { actorId };
+    const context = { operationAttribution: startOperationAttribution(), actorId };
     const docId = RealtimeDocId.fromParts('fld_tbl_test', 'fld_test')._unsafeUnwrap();
 
     let publishedOp: unknown;
@@ -574,7 +577,7 @@ describe('ShareDbRealtimeEngine', () => {
 
   it('never emits instruction-less ops when a set change carries undefined values', async () => {
     const actorId = ActorId.create('test-actor')._unsafeUnwrap();
-    const context = { actorId };
+    const context = { operationAttribution: startOperationAttribution(), actorId };
     const docId = RealtimeDocId.fromParts('viw_tbl_test', 'viw_test')._unsafeUnwrap();
 
     let publishedOp: ShareDbOp | undefined;
@@ -604,7 +607,11 @@ describe('ShareDbRealtimeEngine', () => {
 
   it('publishes an expected-existing ensure to doc subscribers only', async () => {
     const actorId = ActorId.create('test-actor')._unsafeUnwrap();
-    const context = { actorId, requestId: 'ensure-request' };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId,
+      requestId: 'ensure-request',
+    };
     const published: Array<{ channels: ReadonlyArray<string>; op: ShareDbOp }> = [];
     const publisher = {
       publish: async (channels: ReadonlyArray<string>, op: ShareDbOp) => {
@@ -632,7 +639,11 @@ describe('ShareDbRealtimeEngine', () => {
 
   it('publishes collection-only invalidation without a synthetic document', async () => {
     const actorId = ActorId.create('test-actor')._unsafeUnwrap();
-    const context = { actorId, requestId: 'manual-sort-request' };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId,
+      requestId: 'manual-sort-request',
+    };
     let publishedChannels: ReadonlyArray<string> = [];
     let publishedOp: unknown;
     const publisher = {
@@ -665,7 +676,7 @@ describe('ShareDbRealtimeEngine', () => {
     if (!runtime) throw new Error('Missing ShareDB runtime');
 
     const actorId = ActorId.create('test-actor')._unsafeUnwrap();
-    const context = { actorId };
+    const context = { operationAttribution: startOperationAttribution(), actorId };
     const collection = 'tbl_test';
     const documentId = 'doc_delete';
     const docId = RealtimeDocId.fromParts(collection, documentId)._unsafeUnwrap();
@@ -700,7 +711,7 @@ describe('ShareDbRealtimeEngine', () => {
     if (!runtime) throw new Error('Missing ShareDB runtime');
 
     const actorId = ActorId.create('test-actor')._unsafeUnwrap();
-    const context = { actorId };
+    const context = { operationAttribution: startOperationAttribution(), actorId };
     const collection = 'viw_tbl_test';
     const documentId = 'view_delete_after_update';
     const docId = RealtimeDocId.fromParts(collection, documentId)._unsafeUnwrap();
@@ -747,7 +758,7 @@ describe('ShareDbRealtimeEngine', () => {
       if (!runtime) throw new Error('Missing ShareDB runtime');
 
       const actorId = ActorId.create('test-actor')._unsafeUnwrap();
-      const context = { actorId };
+      const context = { operationAttribution: startOperationAttribution(), actorId };
       const collection = 'tbl_test';
       const docId = RealtimeDocId.fromParts(collection, documentId)._unsafeUnwrap();
       const initial = { id: documentId, fields: {} as Record<string, unknown> };

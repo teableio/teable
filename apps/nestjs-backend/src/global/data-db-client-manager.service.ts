@@ -28,6 +28,7 @@ import { getBaseCached, getTableMetaWithBaseCached } from '../utils/meta-ancestr
 import { resolveByodbDataDbPoolSettings } from './byodb-data-db-pool-budget';
 import {
   assembleComputedOutboxBasePendingCapacityPage,
+  buildComputedAnomaliesQuery,
   buildComputedOutboxAnomalyListQuery,
   buildComputedOutboxBasePendingCapacityQuery,
   buildComputedOutboxDeadLetterBatchSelectionQuery,
@@ -40,6 +41,9 @@ import {
   buildComputedOutboxStaleRecoverySelectQuery,
   buildComputedOutboxTaskStatesQuery,
   buildComputedOutboxWakeupCandidatesQuery,
+  type ComputedAnomalyFocus,
+  type ComputedAnomalyProbeCursors,
+  type ComputedAnomalyProbeRow,
   type ComputedOutboxBasePendingCapacityPageRequest,
   type ComputedOutboxDeadLetterBatchSelection,
   type ComputedOutboxWakeupCandidateQueryOptions,
@@ -344,11 +348,19 @@ const COMPUTED_OUTBOX_DEAD_LETTER_COLUMNS = {
   affectedTableIds: 'affected_table_ids',
   affectedFieldIds: 'affected_field_ids',
   syncMaxLevel: 'sync_max_level',
-  sourceChangedAt: 'source_changed_at',
   stageDepth: 'stage_depth',
   predecessorTaskId: 'predecessor_task_id',
-  createdAt: 'created_at',
 } as const;
+
+const selectComputedOutboxDeadLetterColumns = (trx: Knex.Transaction) => [
+  COMPUTED_OUTBOX_DEAD_LETTER_COLUMNS,
+  trx.raw(
+    `(case when pg_typeof(source_changed_at) = 'timestamptz'::regtype then source_changed_at::timestamptz else (source_changed_at at time zone 'UTC')::timestamptz end) as "sourceChangedAt"`
+  ),
+  trx.raw(
+    `(case when pg_typeof(created_at) = 'timestamptz'::regtype then created_at::timestamptz else (created_at at time zone 'UTC')::timestamptz end) as "createdAt"`
+  ),
+];
 
 type ComputedRecoverySeedGroup = { tableId: string; recordIds: string[] };
 type PreparedComputedTaskRerun = {
@@ -633,7 +645,7 @@ const prepareComputedTaskRerun = (
       status: 'pending',
       attempts: 0,
       max_attempts: dead.maxAttempts,
-      next_run_at: now,
+      next_run_at: now.toISOString(),
       locked_at: null,
       locked_by: null,
       last_error: null,
@@ -642,11 +654,14 @@ const prepareComputedTaskRerun = (
       dead_letter_restore_version: 1,
       origin_run_ids: originRunIds,
       run_completed_steps_before: 0,
-      source_changed_at: dead.sourceChangedAt,
+      source_changed_at:
+        dead.sourceChangedAt instanceof Date
+          ? dead.sourceChangedAt.toISOString()
+          : dead.sourceChangedAt,
       stage_depth: 0,
       predecessor_task_id: null,
-      created_at: now,
-      updated_at: now,
+      created_at: now.toISOString(),
+      updated_at: now.toISOString(),
     },
   };
 };
@@ -1227,6 +1242,49 @@ export class DataDbClientManager {
     }
   }
 
+  async readComputedAnomalyProbe(
+    target: IComputedOutboxMaintenanceTarget,
+    tableId?: string,
+    limit = 500,
+    cursors?: ComputedAnomalyProbeCursors,
+    focus?: ComputedAnomalyFocus
+  ): Promise<ComputedAnomalyProbeRow[]> {
+    const query = buildComputedAnomaliesQuery(target, tableId, limit, cursors, focus);
+    const client = createComputedOutboxMaintenanceKnex(target);
+    try {
+      const result = await client
+        .raw<{ rows: Array<Record<string, unknown>> }>(query.sql, query.bindings)
+        .timeout(COMPUTED_OUTBOX_MAINTENANCE_QUERY_TIMEOUT_MS, { cancel: true });
+      return result.rows.map((row) => ({
+        sourceKind: String(row.source_kind) as ComputedAnomalyProbeRow['sourceKind'],
+        spaceId: row.space_id == null ? undefined : String(row.space_id),
+        taskId: String(row.task_id),
+        baseId: String(row.base_id),
+        seedTableId: String(row.seed_table_id),
+        changeType: String(row.change_type),
+        runId: row.run_id == null ? null : String(row.run_id),
+        status: String(row.status),
+        sourceChangedAt: row.source_changed_at as Date | string | null,
+        progressAt: row.progress_at as Date | string | null,
+        estimatedComplexity: row.estimated_complexity as number | string | null,
+        completedSteps: row.completed_steps as number | string | null,
+        totalSteps: row.total_steps as number | string | null,
+        stageDepth: Number(row.stage_depth ?? 0),
+        affectedTableIds: row.affected_table_ids as string[] | null,
+        affectedFieldIds: row.affected_field_ids as string[] | null,
+        steps: row.steps,
+        statementTimeouts: row.statement_timeouts as number | string | null,
+        fullTable: row.full_table === true,
+        durationMs: row.duration_ms as number | string | null,
+        focusFields: Array.isArray(row.focus_fields)
+          ? (row.focus_fields as Array<string | null>)
+          : undefined,
+      }));
+    } finally {
+      await client.destroy();
+    }
+  }
+
   async inspectComputedOutboxMaintenanceTarget(
     target: IComputedOutboxMaintenanceTarget,
     processingLeaseMs: number
@@ -1536,7 +1594,7 @@ export class DataDbClientManager {
 
       return await client.transaction(async (trx) => {
         const dead = (await computedOutboxKnexTable(trx, target, 'computed_update_dead_letter')
-          .select(COMPUTED_OUTBOX_DEAD_LETTER_COLUMNS)
+          .select(selectComputedOutboxDeadLetterColumns(trx))
           .where({ id: taskId })
           .where('worker_lane', resolveComputedWorkerLane())
           .forUpdate()
@@ -1583,7 +1641,7 @@ export class DataDbClientManager {
             offset + COMPUTED_OUTBOX_RECOVERY_INSERT_CHUNK_SIZE
           );
           const fetched = (await computedOutboxKnexTable(trx, target, 'computed_update_dead_letter')
-            .select(COMPUTED_OUTBOX_DEAD_LETTER_COLUMNS)
+            .select(selectComputedOutboxDeadLetterColumns(trx))
             .whereIn('id', chunkIds)) as IComputedOutboxDeadLetterRow[];
           const byTaskId = new Map(fetched.map((row) => [row.taskId, row]));
           const rows = chunkIds.flatMap((id) => byTaskId.get(id) ?? []);

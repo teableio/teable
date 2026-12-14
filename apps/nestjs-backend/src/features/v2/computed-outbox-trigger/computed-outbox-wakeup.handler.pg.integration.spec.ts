@@ -16,6 +16,7 @@ import {
   type ICommandBus,
   type IUnitOfWork,
   type UpdateRecordsResult,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { sql } from 'kysely';
 import { expect, it, vi } from 'vitest';
@@ -76,7 +77,10 @@ it.runIf(process.env.TEABLE_V2_RUN_PG_INTEGRATION === '1')(
         },
       },
     });
-    const context = { actorId: ActorId.create('system')._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: ActorId.create('system')._unsafeUnwrap(),
+    };
     const bus = runtime.container.resolve<ICommandBus>(v2CoreTokens.commandBus);
     const ids = {
       name: `fld${getRandomString(16)}`,

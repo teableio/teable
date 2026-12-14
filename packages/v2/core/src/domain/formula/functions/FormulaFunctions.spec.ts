@@ -99,6 +99,7 @@ describe('formula functions', () => {
       const countAll = new CountAll();
       expect(countAll.validateParams([]).isErr()).toBe(true);
       expect(countAll.validateParams([stringValue]).isOk()).toBe(true);
+      expect(countAll.validateParams([numberValue, stringValue, booleanValue]).isOk()).toBe(true);
       expect(countAll.getReturnType().isOk()).toBe(true);
       expect(countAll.getReturnType([stringValue]).isOk()).toBe(true);
 

@@ -9,6 +9,7 @@ import {
   TableName,
   ViewName,
   type DomainError,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import {
   TableQueryRemediationTask,
@@ -18,6 +19,8 @@ import {
 import { sql, type Kysely } from 'kysely';
 import type { Result } from 'neverthrow';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { computedIndexName, inspectComputedIndexTarget } from './computedIndex';
+import { PostgresTableQueryRemediationExecutor } from './executor';
 import { PostgresTableQueryRemediationTaskRepository } from './repositories';
 import { ensureTableQueryOpsSchema, type TableQueryOpsDatabase } from './schema';
 import { PostgresTableSearchVectorSchemaMaintenanceScheduler } from './searchVectorMaintenance';
@@ -30,7 +33,10 @@ if (enabled && !connectionString)
     'Management PG acceptance requires PRISMA_DATABASE_URL pointing to a disposable local PostgreSQL database'
   );
 const schema = `t7188_${randomUUID().replaceAll('-', '')}`;
-const context = { actorId: ActorId.create('system')._unsafeUnwrap() };
+const context = {
+  operationAttribution: startOperationAttribution(),
+  actorId: ActorId.create('system')._unsafeUnwrap(),
+};
 const queued = (
   id: string,
   tableId: string,
@@ -72,7 +78,12 @@ const unwrapTaskResult = <T>(result: Result<T, DomainError>): T => {
       pg: { connectionString: url.toString(), pool: { max: 6 } },
     });
     await ensureTableQueryOpsSchema(db);
-    await sql`CREATE TABLE table_meta (id text PRIMARY KEY, search_index jsonb)`.execute(db);
+    await sql`CREATE TABLE table_meta (id text PRIMARY KEY, search_index jsonb,
+      base_id text, db_table_name text, deleted_time timestamptz)`.execute(db);
+    await sql`CREATE TABLE field (id text PRIMARY KEY, table_id text, type text,
+      version integer, is_computed boolean, is_conditional_lookup boolean, deleted_time timestamptz)`.execute(
+      db
+    );
     await sql`CREATE TABLE base (id text PRIMARY KEY, space_id text NOT NULL)`.execute(db);
     repository = new PostgresTableQueryRemediationTaskRepository(db);
   });
@@ -271,7 +282,7 @@ const unwrapTaskResult = <T>(result: Result<T, DomainError>): T => {
       now,
       scope,
       allowedKinds,
-      allowManualIndexExecution: false,
+      allowManualIndexExecution: scope === 'manual_search',
       allowPolicyIndexExecution: false,
     });
 
@@ -522,6 +533,209 @@ const unwrapTaskResult = <T>(result: Result<T, DomainError>): T => {
     expect(row.result).toEqual({ receipt: true });
   });
 
+  it('bounds the combined key and payload width even on an empty table', async () => {
+    await sql`CREATE TABLE width_check (a varchar(400), b varchar(400), c text, d integer)`.execute(
+      db
+    );
+    const inspect = (keys: string[], include: string[]) =>
+      inspectComputedIndexTarget(db as unknown as Kysely<UnknownPostgresDatabase>, {
+        schema,
+        tableName: 'width_check',
+        keys,
+        include,
+        notNull: keys,
+      });
+    expect((await inspect(['a'], ['d']))?.spec?.include).toEqual(['d']);
+    expect((await inspect(['a'], ['b']))?.spec?.include).toEqual([]);
+    expect((await inspect(['a', 'b'], []))?.spec).toBeUndefined();
+    expect((await inspect(['c'], ['d']))?.spec).toBeUndefined();
+  });
+
+  it('builds a confirmed covering partial index and verifies it on retry', async () => {
+    const spec = {
+      schema,
+      tableName: 'computed_target',
+      keys: ['Date Key', 'other'],
+      include: ['value'],
+      notNull: ['Date Key', 'other'],
+    };
+    const tableId = 'tblComputedDdl';
+    await sql`CREATE TABLE ${sql.id(schema, spec.tableName)} ("Date Key" date, other integer, value text)`.execute(
+      db
+    );
+    await sql`INSERT INTO table_meta (id, base_id, db_table_name)
+      VALUES (${tableId}, 'bseExample', ${`${schema}.${spec.tableName}`})`.execute(db);
+    await sql`INSERT INTO field (id, table_id, type, version, is_computed, is_conditional_lookup)
+      VALUES ('fldComputedDdl', ${tableId}, 'singleLineText', 1, true, true)`.execute(db);
+    const task = queued(
+      'tqt_computed_ddl',
+      tableId,
+      {
+        trigger: 'admin_index',
+        executionMode: 'manual',
+        confirmed: true,
+        confirmationKey: 'confirmation-key',
+        taskId: 'cuoOriginal',
+        computedFieldId: 'fldComputedDdl',
+        computedFieldVersion: 1,
+        computedIndex: spec,
+      },
+      'create_filter_index'
+    );
+    unwrapTaskResult(await repository.save(context, task));
+    const claimed = unwrapTaskResult(
+      await claim('computed-worker', new Date(), 'manual_search', ['create_filter_index'])
+    )!;
+    const running = unwrapTaskResult(
+      await repository.save(context, unwrapTaskResult(claimed.start('computed-worker', new Date())))
+    );
+    const executorDb = db as unknown as Kysely<UnknownPostgresDatabase>;
+    const executor = new PostgresTableQueryRemediationExecutor(executorDb, executorDb);
+    const run = () => executor.execute(context, { task: running, allowManualIndexExecution: true });
+    const indexName = computedIndexName(tableId, spec);
+    // Reject a previously approved covering column that has become unbounded.
+    expect((await run())._unsafeUnwrapErr().code).toBe(
+      'table_query_ops.computed_index_target_changed'
+    );
+    await sql`ALTER TABLE ${sql.id(schema, spec.tableName)} ALTER COLUMN value TYPE varchar(50)`.execute(
+      db
+    );
+    await sql`CREATE INDEX ${sql.id(indexName)} ON ${sql.id(schema, spec.tableName)} ("Date Key" DESC, other)
+      INCLUDE (value) WHERE "Date Key" IS NOT NULL AND other IS NOT NULL`.execute(db);
+    expect((await run())._unsafeUnwrapErr().code).toBe(
+      'table_query_ops.computed_index_name_conflict'
+    );
+    await sql`DROP INDEX ${sql.id(schema, indexName)}`.execute(db);
+    await sql`UPDATE field SET version = 2 WHERE id = 'fldComputedDdl'`.execute(db);
+    expect((await run())._unsafeUnwrapErr().code).toBe(
+      'table_query_ops.computed_index_target_changed'
+    );
+    await sql`UPDATE field SET version = 1 WHERE id = 'fldComputedDdl'`.execute(db);
+    expect(unwrapTaskResult(await run())).toEqual({ createdOrVerified: true, indexName });
+    expect(unwrapTaskResult(await run())).toEqual({
+      createdOrVerified: true,
+      indexName,
+      idempotent: true,
+    });
+    unwrapTaskResult(
+      await repository.save(context, unwrapTaskResult(running.succeed({ indexName }, new Date())))
+    );
+    expect((await run())._unsafeUnwrapErr().code).toBe('table_query_ops.task_ownership_conflict');
+  });
+
+  it('claims only confirmed computed index tasks in the manual scope', async () => {
+    const payload = (overrides: Record<string, unknown> = {}) => ({
+      trigger: 'admin_index',
+      executionMode: 'manual',
+      confirmed: true,
+      confirmationKey: 'confirmation-key',
+      taskId: 'tqt_computed',
+      computedFieldId: 'fldComputed',
+      computedFieldVersion: 2,
+      computedIndex: {
+        schema: 'bseExample',
+        tableName: 'tblComputed',
+        keys: ['condition_date'],
+        include: ['result_value'],
+        notNull: ['condition_date'],
+      },
+      ...overrides,
+    });
+    await repository.save(
+      context,
+      queued(
+        'tqt_unconfirmed_computed',
+        'tblComputed',
+        payload({ confirmed: false }),
+        'create_filter_index'
+      )
+    );
+    await repository.save(
+      context,
+      queued(
+        'tqt_generic_computed',
+        'tblComputedGeneric',
+        {
+          trigger: 'admin_index',
+          executionMode: 'manual',
+          confirmed: true,
+          confirmationKey: 'confirmation-key',
+        },
+        'create_filter_index'
+      )
+    );
+    await repository.save(
+      context,
+      queued('tqt_computed', 'tblComputedConfirmed', payload(), 'create_filter_index')
+    );
+    expect(
+      (
+        await claim('maintenance', new Date(), 'search_maintenance', ['create_filter_index'])
+      )._unsafeUnwrap()
+    ).toBeUndefined();
+    expect(
+      (await claim('manual', new Date(), 'manual_search', ['create_filter_index']))
+        ._unsafeUnwrap()
+        ?.snapshot().id
+    ).toBe('tqt_computed');
+  });
+
+  it('fences stale computed reservations with the dedicated advisory lock', async () => {
+    const task = queued(
+      'tqt_computed_orphan',
+      'tblComputedOrphan',
+      {
+        trigger: 'admin_index',
+        executionMode: 'manual',
+        confirmed: true,
+        confirmationKey: 'confirmation-key',
+        taskId: 'tqt_computed_orphan',
+        computedFieldId: 'fldComputed',
+        computedFieldVersion: 2,
+        computedIndex: {
+          schema: 'bseExample',
+          tableName: 'tblComputedOrphan',
+          keys: ['condition_date'],
+          include: ['result_value'],
+          notNull: ['condition_date'],
+        },
+      },
+      'create_filter_index'
+    );
+    await repository.save(context, task);
+    await db
+      .updateTable('table_query_remediation_task')
+      .set({
+        status: 'running',
+        attempts: 1,
+        locked_by: 'departed',
+        locked_at: new Date(Date.now() - 120_000),
+      })
+      .where('id', '=', task.snapshot().id)
+      .execute();
+    await db.connection().execute(async (session) => {
+      await sql`SELECT pg_advisory_lock(hashtext('teable.table_query_ops.computed_index'), hashtext('tblComputedOrphan'))`.execute(
+        session
+      );
+      try {
+        expect(
+          (
+            await claim('replacement', new Date(), 'manual_search', ['create_filter_index'])
+          )._unsafeUnwrap()
+        ).toBeUndefined();
+      } finally {
+        await sql`SELECT pg_advisory_unlock(hashtext('teable.table_query_ops.computed_index'), hashtext('tblComputedOrphan'))`.execute(
+          session
+        );
+      }
+    });
+    expect(
+      (await claim('replacement', new Date(), 'manual_search', ['create_filter_index']))
+        ._unsafeUnwrap()
+        ?.snapshot().id
+    ).toBe(task.snapshot().id);
+  });
+
   it('claims only explicitly marked modern search tasks in the manual scope', async () => {
     await repository.save(
       context,
@@ -557,7 +771,7 @@ const unwrapTaskResult = <T>(result: Result<T, DomainError>): T => {
     expect((await claim('general'))._unsafeUnwrap()?.snapshot().id).not.toBe('tqt_manual');
   });
 
-  it('claims write-triggered search maintenance work in the search maintenance scope', async () => {
+  it('serializes same-space schema and reclaim tasks in the search maintenance scope', async () => {
     const kinds = [
       'create_search_access_path',
       'rebuild_search_access_path',
@@ -592,7 +806,22 @@ const unwrapTaskResult = <T>(result: Result<T, DomainError>): T => {
       claim('maintenance', new Date(), 'search_maintenance', kinds),
       claim('maintenance-2', new Date(), 'search_maintenance', kinds),
     ]);
-    expect(claimed.map((result) => result._unsafeUnwrap()?.snapshot().id).sort()).toEqual([
+    const reserved = claimed.map(unwrapTaskResult).filter((task) => task !== undefined);
+    expect(reserved).toHaveLength(1);
+    const first = reserved[0];
+    const running = unwrapTaskResult(
+      await repository.save(
+        context,
+        unwrapTaskResult(first.start(first.snapshot().lockedBy!, new Date()))
+      )
+    );
+    unwrapTaskResult(
+      await repository.save(context, unwrapTaskResult(running.succeed({}, new Date())))
+    );
+    const next = unwrapTaskResult(
+      await claim('maintenance-3', new Date(), 'search_maintenance', kinds)
+    );
+    expect([first.snapshot().id, next?.snapshot().id].sort()).toEqual([
       'tqt_reclaim_drop',
       'tqt_schema_rebuild',
     ]);

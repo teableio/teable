@@ -6,6 +6,7 @@ import { ComputedActivityBatchChanged } from '../../domain/computed/events/Compu
 import type { FieldComputeMetaDto } from '../../domain/computed/FieldComputeMeta';
 import { ActorId } from '../../domain/shared/ActorId';
 import { domainError } from '../../domain/shared/DomainError';
+import { startOperationAttribution } from '../../ports/ExecutionContext';
 import { ComputedActivityRealtimeProjection } from './ComputedActivityRealtimeProjection';
 
 const createEvent = (generation: number, extraTableId?: string) => {
@@ -63,7 +64,10 @@ const createEvent = (generation: number, extraTableId?: string) => {
 };
 
 describe('ComputedActivityRealtimeProjection', () => {
-  const context = { actorId: ActorId.create('usrTest')._unsafeUnwrap() };
+  const context = {
+    operationAttribution: startOperationAttribution(),
+    actorId: ActorId.create('usrTest')._unsafeUnwrap(),
+  };
 
   it('notifies each affected table once, including field-only tables', async () => {
     const notifyTableComputeActivity = vi.fn().mockResolvedValue(ok(undefined));

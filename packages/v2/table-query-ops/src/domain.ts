@@ -1261,6 +1261,16 @@ export class TableQueryRecommendation {
   }
 }
 
+// Only the manually admitted shape can resume a running filter-index task. The
+// Postgres executor validates the physical definition against the current table.
+const confirmedComputedIndex = z.object({
+  trigger: z.literal('admin_index'),
+  executionMode: z.literal('manual'),
+  confirmed: z.literal(true),
+  confirmationKey: z.string().min(1),
+  computedIndex: z.object({}),
+});
+
 export class TableQueryRemediationTask {
   private constructor(
     private readonly props: {
@@ -1315,10 +1325,10 @@ export class TableQueryRemediationTask {
     return ok(new TableQueryRemediationTask(input));
   }
 
-  start(workerId: string, now: Date): Result<TableQueryRemediationTask, DomainError> {
+  private canResumeAttempt(workerId: string): boolean {
     const trigger = (this.props.payload as { trigger?: string } | null)?.trigger;
     const reclaim = this.props.kind === 'drop_search_access_path' && trigger === 'reclaim';
-    const recoveringSearch =
+    return (
       ((this.props.status === 'running' &&
         this.props.lockedBy === workerId &&
         this.props.lockedAt !== undefined) ||
@@ -1332,10 +1342,19 @@ export class TableQueryRemediationTask {
         'create_search_vector',
         'rebuild_search_vector',
       ].includes(this.props.kind) ||
-        reclaim);
-    if (this.props.status !== 'queued' && this.props.status !== 'failed' && !recoveringSearch) {
+        reclaim ||
+        (this.props.kind === 'create_filter_index' &&
+          confirmedComputedIndex.safeParse(this.props.payload).success))
+    );
+  }
+
+  start(workerId: string, now: Date): Result<TableQueryRemediationTask, DomainError> {
+    const resumingAttempt = this.canResumeAttempt(workerId);
+    if (this.props.status !== 'queued' && this.props.status !== 'failed' && !resumingAttempt) {
       return err(
-        domainError.conflict({ message: 'Only queued, failed or reserved search tasks can start' })
+        domainError.conflict({
+          message: 'Only queued, failed or recoverable reserved tasks can start',
+        })
       );
     }
     if (this.props.lockedBy && this.props.lockedBy !== workerId) {
@@ -1344,14 +1363,14 @@ export class TableQueryRemediationTask {
     if (this.props.lockedAt && this.props.lockedAt.getTime() < now.getTime() - 60_000) {
       return err(domainError.conflict({ message: 'Task reservation has expired' }));
     }
-    if (!recoveringSearch && this.props.attempts >= this.props.maxAttempts) {
+    if (!resumingAttempt && this.props.attempts >= this.props.maxAttempts) {
       return err(domainError.conflict({ message: 'Task retry budget is exhausted' }));
     }
     return ok(
       new TableQueryRemediationTask({
         ...this.props,
         status: 'running',
-        attempts: this.props.attempts + (recoveringSearch ? 0 : 1),
+        attempts: this.props.attempts + (resumingAttempt ? 0 : 1),
         resumeAttempt: false,
         lockedBy: workerId,
         lockedAt: this.props.lockedAt ?? now,

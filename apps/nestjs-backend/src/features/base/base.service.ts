@@ -1156,7 +1156,12 @@ export class BaseService {
       const scopedDataPrisma = await this.dataDbClientManager.dataPrismaForBase(baseId, {
         useTransaction: true,
       });
-      await this.getDataPrismaExecutor(scopedDataPrisma).$executeRawUnsafe(sql);
+      const dataExecutor = this.getDataPrismaExecutor(scopedDataPrisma);
+      await dataExecutor.$executeRawUnsafe(sql);
+      const escapedBaseId = baseId.replaceAll("'", "''");
+      await dataExecutor.$executeRawUnsafe(
+        `DO $$ BEGIN IF to_regclass('"__auto_number_counter"') IS NOT NULL THEN DELETE FROM "__auto_number_counter" WHERE split_part("table_name", '.', 1) = '${escapedBaseId}'; END IF; END $$`
+      );
     } catch (error) {
       handleBestEffortDataDbDropError({
         error,
@@ -1202,7 +1207,10 @@ export class BaseService {
         await executor.$executeRawUnsafe(statement, baseId);
       }
       await executor.$executeRawUnsafe(
-        `delete from "computed_update_pause_scope" where ("scope_type" = 'base' and "scope_id" = $1) or ("scope_type" = 'table' and "scope_id" in (select jsonb_array_elements_text($2::jsonb)))`,
+        `delete from "computed_update_pause_scope"
+          where ("scope_type" = 'base' and "scope_id" = $1)
+             or ("scope_type" = 'table' and "scope_id" in (select jsonb_array_elements_text($2::jsonb)))
+             or ("scope_type" = 'field' and "table_id" in (select jsonb_array_elements_text($2::jsonb)))`,
         baseId,
         JSON.stringify(tableIds)
       );

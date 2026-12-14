@@ -10,6 +10,7 @@ import {
   type IExecutionContext,
   type ITableDeletionPreparationService,
   type TableDeletionPreparation,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { err, ok, type Result } from 'neverthrow';
 import { describe, expect, it } from 'vitest';
@@ -21,6 +22,7 @@ import {
 } from './TableDeletePreviewPlanner';
 
 const context: IExecutionContext = {
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('system')._unsafeUnwrap(),
 };
 

@@ -61,7 +61,7 @@ export const BaseSelectPanel = (props: IBaseSelectPanelProps) => {
   const baseName = useMemo(() => {
     if (!baseId) return t('settings.templateAdmin.baseSelectPanel.selectBase');
     const base = baseList.find((base) => base.id === baseId);
-    return base ? getBaseDisplayName(base.name, t, base.runtime) : undefined;
+    return base ? getBaseDisplayName(base.name, t) : undefined;
   }, [baseId, baseList, t]);
 
   const [search, setSearch] = useState('');
@@ -75,9 +75,7 @@ export const BaseSelectPanel = (props: IBaseSelectPanelProps) => {
             ...group,
             bases: search
               ? bases.filter((base) =>
-                  getBaseDisplayName(base.name, t, base.runtime)
-                    .toLowerCase()
-                    .includes(search.toLowerCase())
+                  getBaseDisplayName(base.name, t).toLowerCase().includes(search.toLowerCase())
                 )
               : bases,
           };
@@ -140,9 +138,9 @@ export const BaseSelectPanel = (props: IBaseSelectPanelProps) => {
                       <span
                         dir={contentDir}
                         className="truncate"
-                        title={getBaseDisplayName(base.name, t, base.runtime)}
+                        title={getBaseDisplayName(base.name, t)}
                       >
-                        {getBaseDisplayName(base.name, t, base.runtime)}
+                        {getBaseDisplayName(base.name, t)}
                       </span>
                     </Button>
                   ))}

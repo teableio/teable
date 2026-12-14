@@ -46,8 +46,6 @@ export interface IClsStore extends ClsStore {
   accessTokenId?: string;
   /** Set by authenticated host/session/job adapters, never from a request payload. */
   recordInitiator?: RecordInitiator;
-  /** Trusted host write policy; never copied from a request payload. */
-  requireActorStorage?: boolean;
   actorStorageScope?: IRecordActorStorageScope;
   actorStorageLeases?: Map<
     string,

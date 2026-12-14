@@ -11,6 +11,7 @@ import { NotificationModule } from '../notification/notification.module';
 import { SpaceDataDbMigrationGuardModule } from '../space/space-data-db-migration-guard.module';
 import { PairConversionRecoveryModule } from '../table-lifecycle/pair-conversion-recovery.module';
 import { V2ViewTrashService } from '../trash/v2-view-trash.service';
+import { ComputedAnomalyNotificationService } from './computed-outbox-trigger/computed-anomaly-notification.service';
 import { ComputedOutboxAnomalyService } from './computed-outbox-trigger/computed-outbox-anomaly.service';
 import { ComputedOutboxClaimConcurrencyService } from './computed-outbox-trigger/computed-outbox-claim-concurrency.service';
 import { ComputedOutboxLineageService } from './computed-outbox-trigger/computed-outbox-lineage.service';
@@ -182,6 +183,7 @@ export const toV2HttpError = (
     ComputedOutboxRedriveService,
     ComputedReliabilityReconciliationService,
     ComputedOutboxMonitorService,
+    ComputedAnomalyNotificationService,
     ComputedOutboxAnomalyService,
     ComputedOutboxLineageService,
     ComputedOutboxWorkerConcurrencyService,
@@ -200,6 +202,7 @@ export const toV2HttpError = (
     V2DeletionReferenceEvidenceNormalizer,
     ComputedOutboxWakeupProducerModule,
     ComputedOutboxMonitorService,
+    ComputedAnomalyNotificationService,
     ComputedOutboxAnomalyService,
     ComputedOutboxLineageService,
     ComputedOutboxWorkerConcurrencyService,

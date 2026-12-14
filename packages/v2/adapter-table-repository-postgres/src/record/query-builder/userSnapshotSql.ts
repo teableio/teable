@@ -160,7 +160,7 @@ export const buildUserJsonObjectFromSnapshotWithLookupExpr = (
       'title', COALESCE(u.name, u.id),
       'email', u.email
     ))
-    FROM public.users u
+    FROM users u
     WHERE u.id = ${idFallbackExpr}::text
     LIMIT 1
   )`;

@@ -9,6 +9,7 @@ import {
   LinkFieldConfig,
   Table,
   TableName,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { Pg16TypeValidationStrategy } from '@teable/v2-formula-sql-pg';
 import { ok } from 'neverthrow';
@@ -20,7 +21,10 @@ import {
 } from '../../schema/visitors/__tests__/helpers/createPGliteDb';
 import { ComputedFieldBackfillService } from './ComputedFieldBackfillService';
 
-const context = { actorId: ActorId.create(`usr${'a'.repeat(16)}`)._unsafeUnwrap() };
+const context = {
+  operationAttribution: startOperationAttribution(),
+  actorId: ActorId.create(`usr${'a'.repeat(16)}`)._unsafeUnwrap(),
+};
 const alice = { id: 'usrAlice', title: 'Alice', email: 'alice@example.com' };
 const bob = { id: 'usrBob', title: 'Bob', email: 'bob@example.com' };
 const nameId = `fld${'a'.repeat(16)}`;

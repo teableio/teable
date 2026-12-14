@@ -19,6 +19,7 @@ import {
   TableActionTriggerRequested,
   v2CoreTokens,
   type IEventBus,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import express from 'express';
 import { sql } from 'kysely';
@@ -83,6 +84,7 @@ describe('B01/B02/B03: system field stamping and tracking', () => {
       createV2ExpressRouter({
         createContainer: () => ctx.testContainer.container,
         createExecutionContext: () => ({
+          operationAttribution: startOperationAttribution(),
           actorId: ActorId.create(OTHER_USER_ID)._unsafeUnwrap(),
           windowId: 'audit-other-editor',
         }),

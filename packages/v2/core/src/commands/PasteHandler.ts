@@ -37,7 +37,6 @@ import {
   toUndoRedoStackAppendContext,
   UndoRedoStackService,
 } from '../application/services/UndoRedoStackService';
-import { assertRecordActorStorageEnabled } from '../application/services/withRecordWriteCoordination';
 import {
   domainError,
   type DomainError,
@@ -409,8 +408,6 @@ export class PasteHandler implements ICommandHandler<PasteCommand, PasteResult> 
         // A concurrent schema edit can introduce another auto-create target.
         // Release the whole set before reacquiring; do not consume any input yet.
         if (tableIds.size !== targets.length) continue;
-        const actorStorage = assertRecordActorStorageEnabled(context, fresh.value);
-        if (actorStorage.isErr()) return err(actorStorage.error);
         return await execute();
       } finally {
         await acquired.value.release();
@@ -431,7 +428,6 @@ export class PasteHandler implements ICommandHandler<PasteCommand, PasteResult> 
         includeSchemaProjection: false,
       });
       const persistedTable = preparation.persistedTable;
-      yield* assertRecordActorStorageEnabled(context, persistedTable);
       const tableForPaste = preparation.tableForPaste;
       const editableColumns = preparation.editableColumns;
       const plannedColumnExpansion = preparation.columnExpansion
@@ -2375,8 +2371,6 @@ export class PasteStreamApplicationService extends PasteHandler {
       return err(persistedTableResult.error);
     }
     const persistedTable = persistedTableResult.value;
-    const actorStorage = assertRecordActorStorageEnabled(context, persistedTable);
-    if (actorStorage.isErr()) return err(actorStorage.error);
     let tableForPaste = persistedTable;
 
     let orderedFieldIds = persistedTable.getOrderedVisibleFieldIds(command.viewId.toString(), {

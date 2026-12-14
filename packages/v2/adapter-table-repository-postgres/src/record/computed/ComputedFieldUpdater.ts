@@ -1562,10 +1562,51 @@ export class ComputedFieldUpdater {
         const stageFieldIds = new Set(
           plan.steps.flatMap((step) => step.fieldIds.map((fieldId) => fieldId.toString()))
         );
-        const edgesToPropagate = plan.edges.filter(
+        let edgesToPropagate = plan.edges.filter(
           (edge) =>
             !valueGatedEdgeSet.has(edge) && canInsertEdgeChangeTargets(plan, edge, stageFieldIds)
         );
+        // A missing old column cannot be inferred from a new value or a deleted row.
+        // Check physical names after the worker loaded the coordinated schema.
+        if (plan.beforeImageRecords?.length) {
+          const source = tableById.get(plan.seedTableId.toString());
+          const snapshots = plan.beforeImageRecords;
+          edgesToPropagate = edgesToPropagate.map((edge) => {
+            if (
+              !source ||
+              !edge.fromTableId.equals(plan.seedTableId) ||
+              !edge.filterCondition?.includeBeforeImage
+            )
+              return edge;
+            const condition = FieldCondition.create({ filter: edge.filterCondition.filterDto });
+            if (condition.isErr()) return edge;
+            for (const id of condition.value.referencedFieldIds()) {
+              const field = source.getField((candidate) => candidate.id().equals(id));
+              if (field.isErr()) continue;
+              const column = field.value.dbFieldName().andThen((name) => name.value());
+              if (
+                column.isErr() ||
+                snapshots.some(
+                  (row) =>
+                    row.incompleteConditionalHistory ||
+                    row.fieldValuesByDbName[column.value] === undefined
+                )
+              ) {
+                return {
+                  ...edge,
+                  propagationMode: 'allTargetRecords',
+                  allTargetRecordsReasons: [
+                    plan.changeType === 'delete'
+                      ? 'conditional_delete'
+                      : 'conditional_filter_field_changed',
+                  ],
+                  filterCondition: undefined,
+                };
+              }
+            }
+            return edge;
+          });
+        }
         const valueGatedPropagateOptions = {
           ...(options?.maxDirtyRecords !== undefined
             ? { maxDirtyRecords: options.maxDirtyRecords }
@@ -3775,7 +3816,10 @@ const seedBeforeImageRecords = async (
     const values = beforeImageRecords.map((record) => ({
       [DIRTY_TABLE_ID_COL]: tableId.toString(),
       [DIRTY_RECORD_ID_COL]: record.recordId.toString(),
-      [BEFORE_IMAGE_SNAPSHOT_COL]: JSON.stringify(record.fieldValuesByDbName),
+      [BEFORE_IMAGE_SNAPSHOT_COL]: JSON.stringify({
+        ...record.fieldValuesByDbName,
+        __id: record.recordId.toString(),
+      }),
     }));
     const batchSize = 500;
     for (let i = 0; i < values.length; i += batchSize) {

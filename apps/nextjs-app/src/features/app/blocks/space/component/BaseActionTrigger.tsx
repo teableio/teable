@@ -321,11 +321,11 @@ export const BaseActionTrigger: React.FC<React.PropsWithChildren<IBaseActionTrig
     const newSpace = spaceList?.find((space) => space.id === spaceId)?.name;
     toast.success(t('space:tip.moveBaseSuccessTitle'), {
       description: t('space:tip.moveBaseSuccessDescription', {
-        baseName: getBaseDisplayName(base.name, t, base.runtime),
+        baseName: getBaseDisplayName(base.name, t),
         spaceName: newSpace,
       }),
     });
-  }, [base.id, base.name, base.runtime, base.spaceId, queryClient, spaceId, spaceList, t]);
+  }, [base.id, base.name, base.spaceId, queryClient, spaceId, spaceList, t]);
 
   const { mutate: moveBaseFn, isPending: moveBaseLoading } = useMutation({
     mutationFn: ({ baseId }: { baseId: string }) =>
@@ -698,7 +698,7 @@ export const BaseActionTrigger: React.FC<React.PropsWithChildren<IBaseActionTrig
       <ConfirmDialog
         open={deleteConfirm}
         onOpenChange={setDeleteConfirm}
-        title={t('base.deleteTip', { name: getBaseDisplayName(base.name, t, base.runtime) })}
+        title={t('base.deleteTip', { name: getBaseDisplayName(base.name, t) })}
         onCancel={() => setDeleteConfirm(false)}
         content={
           <>
@@ -736,7 +736,7 @@ export const BaseActionTrigger: React.FC<React.PropsWithChildren<IBaseActionTrig
             <DialogTitle className="flex min-w-0 items-center gap-2 pe-6">
               <span className="shrink-0">{t('space:tip.exportTitle')}</span>
               <LayoutGrid className="size-5 shrink-0" />
-              <span className="truncate">{getBaseDisplayName(base.name, t, base.runtime)}</span>
+              <span className="truncate">{getBaseDisplayName(base.name, t)}</span>
             </DialogTitle>
           </DialogHeader>
 
@@ -843,7 +843,7 @@ export const BaseActionTrigger: React.FC<React.PropsWithChildren<IBaseActionTrig
         onOpenChange={setMoveConfirm}
         content={moveBaseContent}
         title={t('space:baseModal.moveBaseToAnotherSpace', {
-          baseName: getBaseDisplayName(base.name, t, base.runtime),
+          baseName: getBaseDisplayName(base.name, t),
         })}
         cancelText={t('actions.cancel')}
         confirmText={t('actions.confirm')}
@@ -994,7 +994,7 @@ export const BaseActionTrigger: React.FC<React.PropsWithChildren<IBaseActionTrig
 
       <BaseShareDialog
         baseId={base.id}
-        baseName={getBaseDisplayName(base.name, t, base.runtime)}
+        baseName={getBaseDisplayName(base.name, t)}
         isBaseShared={!!base.isShared}
         open={shareOpen}
         onOpenChange={setShareOpen}

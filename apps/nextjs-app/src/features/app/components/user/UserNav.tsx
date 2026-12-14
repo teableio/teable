@@ -14,6 +14,7 @@ import {
 import { useRouter } from 'next/router';
 import { useTranslation } from 'next-i18next';
 import React from 'react';
+import { SIGNED_OUT_LOGIN_PATH } from '@/lib/signed-out';
 import { UserNavExtras } from '@overridable/UserNavExtras';
 import { useIsCloud } from '../../hooks/useIsCloud';
 import { useUpgradeCtaEnabled } from '../../hooks/useUpgradeCtaEnabled';
@@ -33,7 +34,7 @@ export const UserNav: React.FC<React.PropsWithChildren> = (props) => {
 
   const loginOutClick = async () => {
     await loginOut();
-    router.push('/auth/login');
+    router.push(SIGNED_OUT_LOGIN_PATH);
   };
 
   return (

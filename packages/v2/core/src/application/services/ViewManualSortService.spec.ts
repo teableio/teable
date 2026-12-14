@@ -11,6 +11,7 @@ import { Table } from '../../domain/table/Table';
 import { TableId } from '../../domain/table/TableId';
 import { TableName } from '../../domain/table/TableName';
 import type { IExecutionContext } from '../../ports/ExecutionContext';
+import { startOperationAttribution } from '../../ports/ExecutionContext';
 import type { ITableRecordQueryRepository } from '../../ports/TableRecordQueryRepository';
 import type { TableRecordReadModel } from '../../ports/TableRecordReadModel';
 import type {
@@ -22,7 +23,10 @@ import type { ITableSchemaRepository } from '../../ports/TableSchemaRepository';
 import type { IUnitOfWork } from '../../ports/UnitOfWork';
 import { ViewManualSortService } from './ViewManualSortService';
 
-const context: IExecutionContext = { actorId: ActorId.create('actor')._unsafeUnwrap() };
+const context: IExecutionContext = {
+  operationAttribution: startOperationAttribution(),
+  actorId: ActorId.create('actor')._unsafeUnwrap(),
+};
 
 const buildTable = (): Table => {
   const builder = Table.builder()

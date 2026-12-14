@@ -67,6 +67,7 @@ import {
   type IV2NodeTestContainer,
 } from '@teable/v2-container-node-test';
 import {
+  startOperationAttribution,
   ActorId,
   CreateBaseCommand,
   CreateFieldCommand,
@@ -199,7 +200,7 @@ describe('computed repro (generated)', () => {
         outboxConfig: { maxAttempts: 1, baseBackoffMs: 0, maxBackoffMs: 0 },
       },
     });
-    context = { actorId: unwrap(ActorId.create('repro-spec')) };
+    context = { actorId: unwrap(ActorId.create('repro-spec')), operationAttribution: startOperationAttribution() };
     commandBus = testContainer.container.resolve(v2CoreTokens.commandBus) as ICommandBus;
     queryBus = testContainer.container.resolve(v2CoreTokens.queryBus) as IQueryBus;
 

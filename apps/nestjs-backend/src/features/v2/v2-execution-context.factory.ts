@@ -1,7 +1,7 @@
-import { randomUUID } from 'node:crypto';
 import { Injectable, HttpException, HttpStatus } from '@nestjs/common';
 import {
   ActorId,
+  startOperationAttribution,
   v2CoreTokens,
   type FormulaSourceBudget,
   type IExecutionContext,
@@ -188,13 +188,15 @@ export class V2ExecutionContextFactory {
     const context: IExecutionContext = {
       actorId,
       initiator: this.cls.get('recordInitiator'),
-      requireActorStorage: this.cls.get('requireActorStorage'),
-      operationAttribution: {
-        operationId: audit?.operationId ?? randomUUID(),
-        occurredAt: audit?.occurredAt ?? new Date().toISOString(),
-        ...(audit?.rootAction ? { action: audit.rootAction } : {}),
-        attributes: Object.freeze(attributes),
-      },
+      // A v2 command outside any audit operation is its own entry and starts one.
+      operationAttribution: audit
+        ? {
+            operationId: audit.operationId,
+            occurredAt: audit.occurredAt,
+            ...(audit.rootAction ? { action: audit.rootAction } : {}),
+            attributes: Object.freeze(attributes),
+          }
+        : startOperationAttribution({ attributes: Object.freeze(attributes) }),
       ...(requestAbortSignal ? { abortSignal: requestAbortSignal } : {}),
       tracer,
       requestId,

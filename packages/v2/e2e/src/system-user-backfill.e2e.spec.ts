@@ -23,7 +23,7 @@ import {
   updateRecordOkResponseSchema,
 } from '@teable/v2-contract-http';
 import { createV2ExpressRouter } from '@teable/v2-contract-http-express';
-import { ActorId, TableByIdSpec, TableId } from '@teable/v2-core';
+import { ActorId, TableByIdSpec, TableId, startOperationAttribution } from '@teable/v2-core';
 import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
 import express from 'express';
 import { sql } from 'kysely';
@@ -111,7 +111,10 @@ describe.each(['split', 'shared'] as const)('[T8450] system-user backfill (%s DB
       app.use(
         createV2ExpressRouter({
           createContainer: () => container,
-          createExecutionContext: () => ({ actorId: ActorId.create(actor.id)._unsafeUnwrap() }),
+          createExecutionContext: () => ({
+            operationAttribution: startOperationAttribution(),
+            actorId: ActorId.create(actor.id)._unsafeUnwrap(),
+          }),
         })
       );
       const listening = Promise.withResolvers<Server>();
@@ -200,7 +203,10 @@ describe.each(['split', 'shared'] as const)('[T8450] system-user backfill (%s DB
       expect(await storedRows()).toEqual(expectedRows);
       await assertUsersPlacement();
 
-      const context = { actorId: ActorId.create(alice.id)._unsafeUnwrap() };
+      const context = {
+        operationAttribution: startOperationAttribution(),
+        actorId: ActorId.create(alice.id)._unsafeUnwrap(),
+      };
       const aggregate = (
         await fixture.tableRepository.findOne(
           context,

@@ -36,6 +36,7 @@ import {
   type ILogger,
   type IRecordSearchAccessPath,
   type ITableRepository,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { Pg16TypeValidationStrategy } from '@teable/v2-formula-sql-pg';
 import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
@@ -437,7 +438,10 @@ const setupRepositoryFixture = async ({
     new Pg16TypeValidationStrategy()
   );
   const repository = new PostgresTableRecordQueryRepository(manager, db, createLogger());
-  const context = { actorId: ActorId.create('tester')._unsafeUnwrap() };
+  const context = {
+    operationAttribution: startOperationAttribution(),
+    actorId: ActorId.create('tester')._unsafeUnwrap(),
+  };
 
   return {
     repository,
@@ -874,7 +878,10 @@ describe('PostgresTableRecordQueryRepository projection (pglite)', () => {
       new Pg16TypeValidationStrategy()
     );
     const repository = new PostgresTableRecordQueryRepository(manager, db, createLogger());
-    const context = { actorId: ActorId.create('tester')._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: ActorId.create('tester')._unsafeUnwrap(),
+    };
 
     driver.queries.length = 0;
     driver.rowSnapshots.length = 0;
@@ -1173,7 +1180,10 @@ describe('PostgresTableRecordQueryRepository projection (pglite)', () => {
       new Pg16TypeValidationStrategy()
     );
     const repository = new PostgresTableRecordQueryRepository(manager, db, createLogger());
-    const context = { actorId: ActorId.create('tester')._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: ActorId.create('tester')._unsafeUnwrap(),
+    };
     const accessPath: IRecordSearchAccessPath = {
       kind: 'generated_text',
       searchScope: 'selected_fields',
@@ -1347,7 +1357,10 @@ describe('PostgresTableRecordQueryRepository projection (pglite)', () => {
       new Pg16TypeValidationStrategy()
     );
     const repository = new PostgresTableRecordQueryRepository(manager, db, createLogger());
-    const context = { actorId: ActorId.create('tester')._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: ActorId.create('tester')._unsafeUnwrap(),
+    };
     const viewId = table.views()[0]!.id().toString();
 
     driver.queries.length = 0;
@@ -1466,7 +1479,10 @@ describe('PostgresTableRecordQueryRepository projection (pglite)', () => {
       new Pg16TypeValidationStrategy()
     );
     const repository = new PostgresTableRecordQueryRepository(manager, db, createLogger());
-    const context = { actorId: ActorId.create('tester')._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: ActorId.create('tester')._unsafeUnwrap(),
+    };
     const ownerField = table
       .getField((field) => field.id().equals(ownerFieldId))
       ._unsafeUnwrap() as Parameters<typeof repository.findDistinctUserIds>[2];
@@ -1554,7 +1570,10 @@ describe('PostgresTableRecordQueryRepository projection (pglite)', () => {
         ('clb-system', 'space', ${spaceId}, 'usr-system', 'user', '2025-01-01')
     `.execute(db);
     const service = new PostgresCollaboratorDirectoryService(db);
-    const context = { actorId: ActorId.create('tester')._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: ActorId.create('tester')._unsafeUnwrap(),
+    };
     const firstPage = OffsetPagination.create(
       PageLimit.create(1)._unsafeUnwrap(),
       PageOffset.zero()
@@ -2055,7 +2074,10 @@ describe('PostgresTableRecordQueryRepository projection (pglite)', () => {
       new Pg16TypeValidationStrategy()
     );
     const repository = new PostgresTableRecordQueryRepository(manager, db, createLogger());
-    const context = { actorId: ActorId.create('tester')._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: ActorId.create('tester')._unsafeUnwrap(),
+    };
 
     const singleResult = await repository.find(context, table, undefined, {
       mode: 'stored',
@@ -2345,7 +2367,10 @@ describe('PostgresTableRecordQueryRepository projection (pglite)', () => {
       new Pg16TypeValidationStrategy()
     );
     const repository = new PostgresTableRecordQueryRepository(manager, db, createLogger());
-    const context = { actorId: ActorId.create('tester')._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: ActorId.create('tester')._unsafeUnwrap(),
+    };
 
     const result = await repository.find(context, table, undefined, {
       mode: 'stored',
@@ -3672,7 +3697,10 @@ describe('PostgresTableRecordQueryRepository projection (pglite)', () => {
       new Pg16TypeValidationStrategy()
     );
     const repository = new PostgresTableRecordQueryRepository(manager, db, createLogger());
-    const context = { actorId: ActorId.create('tester')._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: ActorId.create('tester')._unsafeUnwrap(),
+    };
     const aggregation = table
       .createRecordAggregation({
         viewId: table.defaultView()._unsafeUnwrap().id().toString(),
@@ -3799,7 +3827,10 @@ describe('PostgresTableRecordQueryRepository projection (pglite)', () => {
       new Pg16TypeValidationStrategy()
     );
     const repository = new PostgresTableRecordQueryRepository(manager, db, createLogger());
-    const context = { actorId: ActorId.create('tester')._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: ActorId.create('tester')._unsafeUnwrap(),
+    };
     const calendar = table
       .createRecordCalendarDailyCollection({
         viewId: table.defaultView()._unsafeUnwrap().id().toString(),

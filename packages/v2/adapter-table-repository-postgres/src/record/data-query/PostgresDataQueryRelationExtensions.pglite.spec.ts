@@ -4,6 +4,7 @@ import {
   DefaultTableMapper,
   type ITablePersistenceDTO,
   type RecordQueryPluginScope,
+  startOperationAttribution,
   type Table,
 } from '@teable/v2-core';
 import {
@@ -42,7 +43,10 @@ const targetPhysical = 'pglite_p15_target';
 const departmentPhysical = 'pglite_p15_department';
 const junctionTags = 'junction_p15_tags';
 
-const context = { actorId: ActorId.create('system')._unsafeUnwrap() };
+const context = {
+  operationAttribution: startOperationAttribution(),
+  actorId: ActorId.create('system')._unsafeUnwrap(),
+};
 const mapper = new DefaultTableMapper();
 
 const rootDto = (): ITablePersistenceDTO => ({

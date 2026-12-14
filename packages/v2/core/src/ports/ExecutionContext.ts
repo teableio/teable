@@ -1,6 +1,7 @@
 import { defaultFormulaSourceBudgetLimits } from '@teable/formula';
 import type { TableI18nKey } from '@teable/i18n-keys';
 import { err, type Result } from 'neverthrow';
+import { v7 as uuidV7 } from 'uuid';
 
 import type { ActorId } from '../domain/shared/ActorId';
 import type { IDomainContext, IDomainContextConfig } from '../domain/shared/DomainContext';
@@ -108,24 +109,39 @@ export type IExecutionContextTransactions = Partial<
   Record<UnitOfWorkScope, IUnitOfWorkTransaction>
 >;
 
+/**
+ * The logical operation a write belongs to. Only an entry point starts one, with
+ * startOperationAttribution(); everything downstream carries it unchanged.
+ */
+export type IOperationAttribution = Readonly<{
+  /** UUIDv7 minted together with occurredAt; audit reads its embedded time. */
+  operationId: string;
+  occurredAt: string;
+  action?: string;
+  source?: string;
+  /** Bounded host provenance carried unchanged across durable delivery. */
+  attributes?: Readonly<Record<string, string | boolean>>;
+}>;
+
+/** RFC 9562 UUIDv7: the first 48 bits are the Unix epoch milliseconds of `at`. */
+export const generateUuidV7 = (at: Date): string => uuidV7({ msecs: at.getTime() });
+
+export const startOperationAttribution = (
+  input: Omit<IOperationAttribution, 'operationId' | 'occurredAt'> = {}
+): IOperationAttribution => {
+  const at = new Date();
+  return { ...input, operationId: generateUuidV7(at), occurredAt: at.toISOString() };
+};
+
 export interface IExecutionContext {
   actorId: ActorId;
   /** The business initiator, independent from the technical executor in actorId. */
   initiator?: RecordInitiator;
-  /** Trusted write admission policy supplied by the host, never by record input. */
-  requireActorStorage?: boolean;
   /** Only host-authorized field names may appear in a delete conflict. */
   visibleDeletionReferenceNames?: (
     fields: ReadonlyArray<{ id: string; tableId: string; name: string }>
   ) => Promise<string[]>;
-  operationAttribution?: Readonly<{
-    operationId: string;
-    occurredAt: string;
-    action?: string;
-    source?: string;
-    /** Bounded host provenance carried unchanged across durable delivery. */
-    attributes?: Readonly<Record<string, string | boolean>>;
-  }>;
+  operationAttribution: IOperationAttribution;
   abortSignal?: AbortSignal;
   transaction?: IUnitOfWorkTransaction;
   transactions?: IExecutionContextTransactions;

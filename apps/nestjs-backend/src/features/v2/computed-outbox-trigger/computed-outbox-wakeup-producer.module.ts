@@ -12,24 +12,38 @@ import {
 import { ConfigModule } from '../../../configs/config.module';
 import { BullMqComputedOutboxWakeupPublisher } from './bullmq-computed-outbox-wakeup.publisher';
 import { ComputedOutboxTriggerMetrics } from './computed-outbox-trigger.metrics';
-import type { IComputedOutboxWakeupAppPublisher } from './computed-outbox-wakeup.publisher';
+import type {
+  ComputedOutboxWakeupRelay,
+  IComputedOutboxWakeupAppPublisher,
+} from './computed-outbox-wakeup.publisher';
 import { COMPUTED_OUTBOX_WAKEUP_PUBLISHER, COMPUTED_OUTBOX_WAKEUP_QUEUE } from './constants';
 
 export const createRoleAwareWakeupPublisher = (
   publisher: IComputedOutboxWakeupPublisher,
   roles: Pick<IComputedOutboxTriggerConfig, 'producerEnabled' | 'consumerEnabled'>
 ): IComputedOutboxWakeupAppPublisher => {
-  const consumerScope = new AsyncLocalStorage<boolean>();
+  // A null store authorizes ordinary consumers. Outside a consumer the store is undefined.
+  const consumerScope = new AsyncLocalStorage<ComputedOutboxWakeupRelay | null>();
 
   return {
     publish: async (wakeup) => {
-      const consumerCanPublish = roles.consumerEnabled && consumerScope.getStore() === true;
+      const relay = consumerScope.getStore();
+      const consumerCanPublish = roles.consumerEnabled && relay !== undefined;
       if (!roles.producerEnabled && !consumerCanPublish) {
         return { status: 'disabled' as const };
       }
+      // A cursor successor can still block a sibling when the current delivery scans.
+      // Keep the original batch cutoff across enqueue, without extending it on retry.
+      if (
+        relay?.baseId === wakeup.baseId &&
+        wakeup.relayDueBeforeMs == null &&
+        (wakeup.cause === 'created' || wakeup.cause === 'merged' || wakeup.cause === 'retry')
+      ) {
+        return publisher.publish({ ...wakeup, relayDueBeforeMs: relay.relayDueBeforeMs });
+      }
       return publisher.publish(wakeup);
     },
-    runAsConsumer: (operation) => consumerScope.run(true, operation),
+    runAsConsumer: (operation, relay) => consumerScope.run(relay ?? null, operation),
     recordSkip: (reason) => publisher.recordSkip?.(reason),
     onDeliveryRecovered: (listener) =>
       publisher.onDeliveryRecovered?.(listener) ?? (() => undefined),

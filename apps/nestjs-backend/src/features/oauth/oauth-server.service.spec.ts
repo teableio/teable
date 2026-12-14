@@ -3,7 +3,7 @@
 import { Logger, UnauthorizedException } from '@nestjs/common';
 import type { TestingModule } from '@nestjs/testing';
 import { Test } from '@nestjs/testing';
-import { HttpErrorCode } from '@teable/core';
+import { HttpErrorCode, teableNextCliOAuthApp } from '@teable/core';
 import { PrismaService } from '@teable/db-main-prisma';
 import type { Mock, MockInstance } from 'vitest';
 import { mockDeep } from 'vitest-mock-extended';
@@ -447,7 +447,7 @@ describe('OAuthServerService', () => {
       mockGenerateAccessToken = vitest.spyOn(service as any, 'generateAccessToken');
       mockGetRefreshToken = vitest.spyOn(service as any, 'getRefreshToken');
       mockGetRefreshTokenExpireTime = vitest.spyOn(service as any, 'getRefreshTokenExpireTime');
-      mockUpdateRefreshToken = prismaService.txClient().oAuthAppToken.update as any;
+      mockUpdateRefreshToken = prismaService.txClient().oAuthAppToken.updateMany as any;
       mockFindAuthorized = prismaService.txClient().oAuthAppAuthorized.findUnique as any;
     });
 
@@ -488,7 +488,7 @@ describe('OAuthServerService', () => {
       mockGenerateAccessToken.mockResolvedValue(newAccessToken);
       mockGetRefreshToken.mockResolvedValue(newRefreshToken);
       mockFindAccessToken.mockResolvedValue(oldAccessToken);
-      mockUpdateRefreshToken.mockResolvedValue({ refreshTokenSign: 'refreshTokenSign' });
+      mockUpdateRefreshToken.mockResolvedValue({ count: 1 });
       mockFindAuthorized.mockResolvedValueOnce({
         clientId: client.clientId,
         userId: 'userId',
@@ -515,24 +515,23 @@ describe('OAuthServerService', () => {
         userId: oldAccessToken.userId,
         scopes: ['user|email_read'],
       });
-      expect(prismaService.txClient().oAuthAppToken.update).toHaveBeenCalledWith({
+      expect(mockUpdateRefreshToken).toHaveBeenCalledWith({
         where: {
           clientId: client.clientId,
           refreshTokenSign: verifiedToken.sign,
           appSecretId: client.secretId,
+          createdBy: oldAccessToken.userId,
         },
         data: {
           refreshTokenSign: expect.any(String),
           expiredTime: expect.any(String),
         },
-        select: {
-          refreshTokenSign: true,
-        },
       });
       expect(service['getRefreshToken']).toHaveBeenCalledWith(
         client,
         newAccessToken.id,
-        'refreshTokenSign'
+        mockUpdateRefreshToken.mock.calls[0][0].data.refreshTokenSign,
+        expect.any(Number)
       );
       expect(mockDone).toHaveBeenCalledWith(null, newAccessToken.token, newRefreshToken, {
         scopes: ['user|email_read'],
@@ -671,20 +670,48 @@ describe('OAuthServerService', () => {
 
     it('answers invalid_grant for a refresh token that was already rotated (no row to update)', async () => {
       const client = rotatedTokenSetup();
-      // Prisma P2025: the sign in the token matches no row, i.e. an earlier
-      // refresh already rotated it. This is the loop an MCP client got stuck
-      // in: replaying a used refresh token and being told 401 instead of
-      // invalid_grant.
-      mockUpdateRefreshToken.mockRejectedValueOnce(
-        Object.assign(new Error('Record to update not found.'), { code: 'P2025' })
-      );
+      mockUpdateRefreshToken.mockResolvedValueOnce({ count: 0 });
 
-      await service['refreshTokenExchange'](client, 'usedRefreshToken', mockDone);
+      await service['refreshTokenExchange'](client, 'usedRefreshToken', mockDone, 'a'.repeat(64));
+      expect(mockGenerateAccessToken).not.toHaveBeenCalled();
 
       expect(mockDone).toHaveBeenCalledWith(
         new OAuthTokenError('invalid_grant', 'Refresh token has already been used or revoked')
       );
     });
+
+    it.each(['expired receipt', 'revoked grant', 'deleted access token'])(
+      'refuses a gateway retry with a %s',
+      async (reason) => {
+        const client = { type: 'pkce', ...teableNextCliOAuthApp } as const;
+        jwtService.verifyAsync.mockResolvedValue({
+          clientId: client.clientId,
+          accessTokenId: 'old',
+          sign: 'oldSign',
+        });
+        mockFindAccessToken.mockResolvedValueOnce({ userId: 'userId' }).mockResolvedValueOnce(null);
+        mockFindAuthorized.mockResolvedValueOnce({ userId: 'userId' });
+        mockUpdateRefreshToken.mockResolvedValueOnce({ count: 0 });
+        const receipt = {
+          refreshTokenSign: 'newSign',
+          accessTokenId: 'newId',
+          issuedAt: Math.floor(Date.now() / 1000) - (reason === 'expired receipt' ? 121 : 1),
+        };
+        cacheService.get.mockResolvedValueOnce(receipt);
+        const grant = prismaService.txClient().oAuthAppToken.findUnique as Mock;
+        grant.mockReset();
+        grant.mockResolvedValueOnce(
+          reason === 'revoked grant' ? null : { expiredTime: new Date(Date.now() + 60_000) }
+        );
+        await service['refreshTokenExchange'](client, 'oldToken', mockDone, 'b'.repeat(64));
+        expect(grant).toHaveBeenCalledTimes(reason === 'expired receipt' ? 0 : 1);
+        expect(mockFindAccessToken).toHaveBeenCalledTimes(
+          reason === 'deleted access token' ? 2 : 1
+        );
+        expect(mockGenerateAccessToken).not.toHaveBeenCalled();
+        expect(mockDone).toHaveBeenCalledWith(expect.objectContaining({ error: 'invalid_grant' }));
+      }
+    );
 
     it('passes a database failure through instead of calling the grant invalid', async () => {
       const client = rotatedTokenSetup();

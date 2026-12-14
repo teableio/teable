@@ -14,6 +14,7 @@ import { TableName } from '../../domain/table/TableName';
 import type { TableSortKey } from '../../domain/table/TableSortKey';
 import { ViewName } from '../../domain/table/views/ViewName';
 import type { IExecutionContext } from '../../ports/ExecutionContext';
+import { startOperationAttribution } from '../../ports/ExecutionContext';
 import type { IFindOptions } from '../../ports/RepositoryQuery';
 import {
   TableOperationCreateManySource,
@@ -109,7 +110,10 @@ class FakeTableRepository implements ITableRepository {
   }
 }
 
-const createExecutionContext = (): IExecutionContext => ({ actorId });
+const createExecutionContext = (): IExecutionContext => ({
+  operationAttribution: startOperationAttribution(),
+  actorId,
+});
 
 const createPlugin = (repository: ITableRepository, maxNameLength = 10) =>
   new TableDataSafetyLimitTableOperationPlugin(

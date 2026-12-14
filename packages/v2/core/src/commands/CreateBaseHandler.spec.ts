@@ -10,12 +10,13 @@ import type { OffsetPagination } from '../domain/shared/pagination/OffsetPaginat
 import type { IBaseRepository } from '../ports/BaseRepository';
 import type { IEventBus } from '../ports/EventBus';
 import type { IExecutionContext } from '../ports/ExecutionContext';
+import { startOperationAttribution } from '../ports/ExecutionContext';
 import { CreateBaseCommand } from './CreateBaseCommand';
 import { CreateBaseHandler } from './CreateBaseHandler';
 
 const createContext = (): IExecutionContext => {
   const actorId = ActorId.create('system')._unsafeUnwrap();
-  return { actorId };
+  return { operationAttribution: startOperationAttribution(), actorId };
 };
 
 class FakeBaseRepository implements IBaseRepository {

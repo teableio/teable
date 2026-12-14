@@ -6,6 +6,7 @@ import {
   type CreateRecordResult,
   type DuplicateRecordResult,
   type IUndoRedoStore,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
@@ -105,7 +106,7 @@ describe('undo-redo/duplicateRecord (db)', () => {
         tableId: table.id().toString(),
         recordId: sourceId,
       })._unsafeUnwrap(),
-      { actorId: harness.context.actorId }
+      { operationAttribution: startOperationAttribution(), actorId: harness.context.actorId }
     );
     const duringReplay = await harness.execute<DuplicateRecordCommand, DuplicateRecordResult>(
       DuplicateRecordCommand.create({

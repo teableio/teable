@@ -2,8 +2,9 @@ import type { Result } from 'neverthrow';
 
 import type { DomainError } from '../domain/shared/DomainError';
 import type { ISpecification } from '../domain/shared/specification/ISpecification';
-import type { ITableSpecVisitor } from '../domain/table/specs/ITableSpecVisitor';
 import type { FieldlessTrashTarget } from '../domain/table/FieldlessTrashTarget';
+import type { LinkField } from '../domain/table/fields/types/LinkField';
+import type { ITableSpecVisitor } from '../domain/table/specs/ITableSpecVisitor';
 import type { Table } from '../domain/table/Table';
 import type { IExecutionContext } from './ExecutionContext';
 import type { TableDeleteOptions } from './TableRepository';
@@ -22,6 +23,13 @@ export type TableSchemaInsertManyOptions = {
   skipUndoCaptureSetup?: boolean;
 };
 
+export type TableSchemaDeleteOptions = TableDeleteOptions & {
+  /** Retain authoritative edges for manual reconciliation across an independent data commit. */
+  linkRecovery?: { operationId: string; fields: ReadonlyArray<LinkField> };
+};
+
+export type ActorColumnsEnablePhase = 'prepare' | 'validate' | 'verify';
+
 export interface ITableSchemaRepository {
   insert(context: IExecutionContext, table: Table): Promise<Result<void, DomainError>>;
   ensureInserted?(context: IExecutionContext, table: Table): Promise<Result<void, DomainError>>;
@@ -35,9 +43,21 @@ export interface ITableSchemaRepository {
   ): Promise<Result<void, DomainError>>;
   /**
    * Explicitly enable physical actor storage in the caller's data transaction.
-   * The schema-operation caller publishes capability only after that transaction commits.
+   * The schema-operation caller publishes capability only after all required phases commit.
+   *
+   * When coordinated across multiple leases:
+   * - `'prepare'`: install missing columns and unvalidated invariants under a short exclusive lease
+   *   (no-op if compatible columns and matching invariants are already present).
+   * - `'validate'`: validate existing rows online outside the exclusive schema lease
+   *   (no-op if invariants are already validated).
+   * - `'verify'`: read-only check under the final exclusive lease before capability publication.
+   * - omitted: install and validate in the caller's single transaction (empty-table repair).
    */
-  ensureActorColumns(context: IExecutionContext, table: Table): Promise<Result<void, DomainError>>;
+  ensureActorColumns(
+    context: IExecutionContext,
+    table: Table,
+    phase?: ActorColumnsEnablePhase
+  ): Promise<Result<void, DomainError>>;
   insertMany(
     context: IExecutionContext,
     tables: ReadonlyArray<Table>,
@@ -66,6 +86,16 @@ export interface ITableSchemaRepository {
   delete(
     context: IExecutionContext,
     table: Table | FieldlessTrashTarget,
-    options?: TableDeleteOptions
+    options?: TableSchemaDeleteOptions
   ): Promise<Result<void, DomainError>>;
+  /**
+   * Whether the data side of a soft deletion committed. Split databases commit the
+   * data transaction before the metadata settlement, so a retry uses this receipt to
+   * tell an interrupted (rolled back) deletion from an ambiguous one.
+   */
+  hasDeletionCommitEvidence?(
+    context: IExecutionContext,
+    table: Table,
+    deletionId: string
+  ): Promise<Result<boolean, DomainError>>;
 }

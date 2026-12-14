@@ -24,3 +24,13 @@ export const isProtectedField = (field: IFieldInstance) => {
     defaultValue === false
   );
 };
+
+/**
+ * Whether a form answer counts as not filled in. An editor that held a value and was cleared
+ * reports `[]` (multiple select, multiple user) or `''` (a text of only spaces), not null, and
+ * the backend stores all of them as an empty cell.
+ */
+export const isEmptyFormValue = (value: unknown) =>
+  value == null ||
+  (typeof value === 'string' && value.trim() === '') ||
+  (Array.isArray(value) && value.length === 0);

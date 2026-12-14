@@ -1,5 +1,11 @@
-export const computedOutboxPauseScopeTypes = ['space', 'base', 'table'] as const;
+export const computedOutboxInheritedPauseScopeTypes = ['space', 'base', 'table'] as const;
+export const computedOutboxPauseScopeTypes = [
+  ...computedOutboxInheritedPauseScopeTypes,
+  'field',
+] as const;
 export type ComputedOutboxPauseScopeType = (typeof computedOutboxPauseScopeTypes)[number];
+export const computedOutboxPauseModes = ['pause', 'cancel'] as const;
+export type ComputedOutboxPauseMode = (typeof computedOutboxPauseModes)[number];
 export const computedOutboxPauseWritePolicies = ['allow_bounded', 'block'] as const;
 export type ComputedOutboxPauseWritePolicy = (typeof computedOutboxPauseWritePolicies)[number];
 
@@ -66,6 +72,8 @@ export type ComputedOutboxPauseScope = {
   scopeType: ComputedOutboxPauseScopeType;
   scopeId: string;
   scopeName: string | null;
+  tableId: string | null;
+  mode: ComputedOutboxPauseMode;
   baseId: string | null;
   baseName: string | null;
   spaceId: string | null;
@@ -356,7 +364,7 @@ export type DiscardComputedOutboxAnomalyBatchResult = {
 
 export type ResumeComputedOutboxScopeResult = {
   targetId: string;
-  scopeType: ComputedOutboxPauseScopeType;
+  scopeType: (typeof computedOutboxInheritedPauseScopeTypes)[number];
   scopeId: string;
   resumed: boolean;
 };

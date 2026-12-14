@@ -280,7 +280,7 @@ export const ShareSelectSpaceDialog = React.forwardRef<IShareSelectSpaceDialogRe
       () =>
         baseListInSpace
           ?.filter((b) => RolePermission[b.role]['base|update'])
-          .map((b) => ({ id: b.id, name: getBaseDisplayName(b.name, t, b.runtime) })),
+          .map((b) => ({ id: b.id, name: getBaseDisplayName(b.name, t) })),
       [baseListInSpace, t]
     );
 

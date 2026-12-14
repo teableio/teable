@@ -25,6 +25,7 @@ import {
   v2CoreTokens,
 } from '@teable/v2-core';
 
+import { startOperationAttribution } from '../ports/ExecutionContext';
 import { useV2NodeUnitTestContainer } from '../testkit/useV2NodeUnitTestContainer';
 import { getV2NodeUnitTestContainer } from '../testkit/v2NodeUnitTestContainer';
 
@@ -64,7 +65,10 @@ describe('CreateTableHandler', () => {
     const actorIdResult = ActorId.create('system');
     actorIdResult._unsafeUnwrap();
 
-    const context = { actorId: actorIdResult._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: actorIdResult._unsafeUnwrap(),
+    };
     const result = await commandBus.execute<CreateTableCommand, CreateTableResult>(
       context,
       commandResult._unsafeUnwrap()
@@ -117,7 +121,10 @@ describe('CreateTableHandler', () => {
     const actorIdResult = ActorId.create('system');
     actorIdResult._unsafeUnwrap();
 
-    const context = { actorId: actorIdResult._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: actorIdResult._unsafeUnwrap(),
+    };
     const result = await commandBus.execute<CreateTableCommand, CreateTableResult>(
       context,
       commandResult._unsafeUnwrap()
@@ -143,7 +150,10 @@ describe('CreateTableHandler', () => {
 
     const actorIdResult = ActorId.create('system');
     actorIdResult._unsafeUnwrap();
-    const context = { actorId: actorIdResult._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: actorIdResult._unsafeUnwrap(),
+    };
 
     const foreignCommandResult = CreateTableCommand.create({
       baseId: baseId.toString(),
@@ -222,7 +232,10 @@ describe('CreateTableHandler', () => {
     const actorIdResult = ActorId.create('system');
     actorIdResult._unsafeUnwrap();
 
-    const context = { actorId: actorIdResult._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: actorIdResult._unsafeUnwrap(),
+    };
     const commandResultOne = CreateTableCommand.create({
       baseId: baseId.toString(),
       name: 'Duplicate',
@@ -336,7 +349,10 @@ describe('CreateTableHandler', () => {
     const actorIdResult = ActorId.create('system');
     actorIdResult._unsafeUnwrap();
 
-    const context = { actorId: actorIdResult._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: actorIdResult._unsafeUnwrap(),
+    };
     const result = await commandBus.execute<CreateTableCommand, CreateTableResult>(
       context,
       commandResult._unsafeUnwrap()
@@ -378,7 +394,10 @@ describe('CreateTableHandler', () => {
     const actorIdResult = ActorId.create('system');
     actorIdResult._unsafeUnwrap();
 
-    const context = { actorId: actorIdResult._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: actorIdResult._unsafeUnwrap(),
+    };
     const result = await commandBus.execute<CreateTableCommand, CreateTableResult>(
       context,
       commandResult._unsafeUnwrap()
@@ -454,7 +473,10 @@ describe('CreateTableHandler', () => {
     const actorIdResult = ActorId.create('system');
     actorIdResult._unsafeUnwrap();
 
-    const context = { actorId: actorIdResult._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: actorIdResult._unsafeUnwrap(),
+    };
     const result = await commandBus.execute<CreateTableCommand, CreateTableResult>(
       context,
       commandResult._unsafeUnwrap()
@@ -497,7 +519,10 @@ describe('CreateTableHandler', () => {
     const actorIdResult = ActorId.create('system');
     actorIdResult._unsafeUnwrap();
 
-    const context = { actorId: actorIdResult._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: actorIdResult._unsafeUnwrap(),
+    };
     const result = await commandBus.execute<CreateTableCommand, CreateTableResult>(
       context,
       commandResult._unsafeUnwrap()
@@ -562,7 +587,10 @@ describe('CreateTableHandler', () => {
     const actorIdResult = ActorId.create('system');
     actorIdResult._unsafeUnwrap();
 
-    const context = { actorId: actorIdResult._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: actorIdResult._unsafeUnwrap(),
+    };
     const result = await commandBus.execute<CreateTableCommand, CreateTableResult>(
       context,
       commandResult._unsafeUnwrap()
@@ -599,7 +627,10 @@ describe('CreateTableHandler', () => {
     const actorIdResult = ActorId.create('system');
     actorIdResult._unsafeUnwrap();
 
-    const context = { actorId: actorIdResult._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: actorIdResult._unsafeUnwrap(),
+    };
     const result = await commandBus.execute<CreateTableCommand, CreateTableResult>(
       context,
       commandResult._unsafeUnwrap()
@@ -617,7 +648,10 @@ describe('CreateTableHandler', () => {
       const actorIdResult = ActorId.create('system');
       actorIdResult._unsafeUnwrap();
 
-      const context = { actorId: actorIdResult._unsafeUnwrap() };
+      const context = {
+        operationAttribution: startOperationAttribution(),
+        actorId: actorIdResult._unsafeUnwrap(),
+      };
 
       const foreignCommandResult = CreateTableCommand.create({
         baseId: baseId.toString(),

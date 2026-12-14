@@ -2,6 +2,8 @@ import { describe, it, expect } from 'vitest';
 import { normalizeDatetimeFormatExpression } from '../utils/datetime-format.util';
 
 describe('normalizeDatetimeFormatExpression', () => {
+  // PostgreSQL reads bare letters as template keys, so literal letters come back double-quoted.
+  // The single-character token cases below compare the literal text after that quoting is removed.
   describe('default handling', () => {
     it('should return default for null input', () => {
       expect(normalizeDatetimeFormatExpression(null)).toBe("'YYYY-MM-DD'");

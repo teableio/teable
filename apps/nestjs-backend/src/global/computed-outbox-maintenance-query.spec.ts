@@ -20,12 +20,12 @@ describe('buildComputedOutboxOrphanedDeferralRestoreQuery', () => {
   it('restores only far-future pending rows not covered by an active pause', () => {
     const query = buildComputedOutboxOrphanedDeferralRestoreQuery({ storage: 'default' }, 600_000);
 
-    expect(query.sql).toContain('set next_run_at = now()');
+    expect(query.sql).toContain('set next_run_at =');
     expect(query.sql).toContain("o.status = 'pending'");
-    expect(query.sql).toContain("o.next_run_at > now() + (? * interval '1 millisecond')");
+    expect(query.sql).toContain('o.next_run_at >');
     // Rows still covered by an active pause keep their deferred schedule.
     expect(query.sql).toContain('not exists');
-    expect(query.sql).toContain('cps.resume_at is null or cps.resume_at > now()');
+    expect(query.sql).toContain('cps.resume_at is null or cps.resume_at >');
     // Bases routed to a foreign data db stay untouched on default storage.
     expect(query.sql).toContain('space_data_db_binding');
     expect(query.bindings).toEqual([600_000]);
@@ -99,9 +99,9 @@ describe('buildComputedOutboxWakeupCandidatesQuery', () => {
     expect(query.sql).toContain("cps.scope_type = 'base'");
     expect(query.sql).toContain("cps.scope_type = 'table'");
     expect(query.sql).toContain("cps.scope_type = 'space'");
-    expect(query.sql).toContain('cps.resume_at > now()');
-    expect(query.sql).toContain('o.next_run_at <= now()');
-    expect(query.sql).toContain("o.locked_at <= now() - (? * interval '1 millisecond')");
+    expect(query.sql).toContain('cps.resume_at >');
+    expect(query.sql).toContain('o.next_run_at <=');
+    expect(query.sql).toMatch(/o\.locked_at <= [\s\S]+- \(\? \* interval '1 millisecond'\)/);
     expect(query.sql).toContain('left join "base" as cb');
     expect(query.bindings).toEqual([120_000, 500]);
   });

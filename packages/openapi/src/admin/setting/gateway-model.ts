@@ -69,8 +69,12 @@ export const GatewayModelProviderValues = [
   'xiaomi',
   'zai',
 ] as const;
-export type GatewayModelProvider = (typeof GatewayModelProviderValues)[number];
-export const gatewayModelProviderSchema = z.enum(GatewayModelProviderValues);
+export type KnownGatewayModelProvider = (typeof GatewayModelProviderValues)[number];
+// The gateway adds providers without notice, and the value is only display metadata: a provider
+// missing from the list above must not fail the save of a whole model list. The known values
+// key the icon table.
+export type GatewayModelProvider = string;
+export const gatewayModelProviderSchema = z.string().min(1);
 
 // Gateway model default assignment targets
 export enum GatewayModelDefaultFor {
@@ -179,7 +183,7 @@ export function convertGatewayApiModel(raw: IGatewayApiModelRaw): IGatewayApiMod
     contextWindow: raw.context_window,
     maxTokens: raw.max_tokens,
     created: raw.created,
-    ownedBy: raw.owned_by,
+    ownedBy: raw.owned_by || undefined,
     pricing: normalizeGatewayPricing(raw.pricing),
   };
 }

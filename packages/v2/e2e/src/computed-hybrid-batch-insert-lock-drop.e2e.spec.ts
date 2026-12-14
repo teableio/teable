@@ -20,7 +20,10 @@
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
-import type { IV2NodeTestContainer } from '@teable/v2-container-node-test';
+import {
+  createStandaloneExecutionContext,
+  type IV2NodeTestContainer,
+} from '@teable/v2-container-node-test';
 import {
   createFieldOkResponseSchema,
   createRecordsOkResponseSchema,
@@ -35,11 +38,11 @@ import { sql } from 'kysely';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import {
+  computedUpdateLockKeyForRecord,
   v2RecordRepositoryPostgresTokens,
   type ComputedUpdateWorker,
 } from '../../adapter-table-repository-postgres/src';
 
-import { createStandaloneExecutionContext } from '@teable/v2-container-node-test';
 import { createE2eTestContainer } from './shared/createE2eTestContainer';
 
 type TestHarness = {
@@ -274,7 +277,10 @@ type CircularSchema = {
   itemFormulaFieldId: string;
 };
 
-const prepareCircularSchema = async (harness: TestHarness): Promise<CircularSchema> => {
+const prepareCircularSchema = async (
+  harness: TestHarness,
+  price?: { amount: string; rounded: string }
+): Promise<CircularSchema> => {
   const itemNameFieldId = createFieldId();
   const hostNameFieldId = createFieldId();
   const hostLinkFieldId = createFieldId();
@@ -286,7 +292,20 @@ const prepareCircularSchema = async (harness: TestHarness): Promise<CircularSche
   const itemsTable = await createTable(harness, {
     baseId: harness.baseId,
     name: 'Items',
-    fields: [{ type: 'singleLineText', id: itemNameFieldId, name: 'Name', isPrimary: true }],
+    fields: [
+      { type: 'singleLineText', id: itemNameFieldId, name: 'Name', isPrimary: true },
+      ...(price
+        ? [
+            { type: 'number', id: price.amount, name: 'Amount' },
+            {
+              type: 'formula',
+              id: price.rounded,
+              name: 'Rounded',
+              options: { expression: `ROUND({${price.amount}}, 0)` },
+            },
+          ]
+        : []),
+    ],
     views: [{ type: 'grid' }],
   });
 
@@ -308,11 +327,11 @@ const prepareCircularSchema = async (harness: TestHarness): Promise<CircularSche
       {
         type: 'lookup',
         id: hostLookupFieldId,
-        name: 'ItemName',
+        name: price ? 'Rounded amount' : 'ItemName',
         options: {
           linkFieldId: hostLinkFieldId,
           foreignTableId: itemsTable.id,
-          lookupFieldId: itemNameFieldId,
+          lookupFieldId: price?.rounded ?? itemNameFieldId,
         },
       },
       {
@@ -490,6 +509,110 @@ describe('[C14][S19] computed hybrid batch insert lock drop (e2e) T7018', () => 
     `.execute(harness.testContainer.db);
     expect(Number(dead.rows[0]?.cnt ?? 0)).toBe(0);
   }, 300_000);
+
+  it('retries a value update through reciprocal lookups without replaying a link write', async () => {
+    const harness = await createHarness({
+      computedUpdate: {
+        hybridConfig: { dispatchMode: 'external', syncPolicy: 'seedTableOnly' },
+      },
+    });
+    const schema = await prepareCircularSchema(harness);
+    const [item] = await createRecords(harness, schema.itemsTableId, [
+      { fields: { [schema.itemNameFieldId]: 'original' } },
+    ]);
+    await createRecords(harness, schema.hostsTableId, [
+      { fields: { [schema.hostNameFieldId]: 'host', [schema.hostLinkFieldId]: { id: item.id } } },
+    ]);
+    await waitForOutboxQuiesce(harness);
+
+    const { db } = harness.testContainer;
+    await db.transaction().execute(async (trx) => {
+      await sql`select pg_advisory_xact_lock(
+        ('x' || substr(md5(${tableLockKey(schema.itemsTableId)}), 1, 16))::bit(64)::bigint
+      )`.execute(trx);
+      const { status, rawBody } = await postJson(harness, '/tables/updateRecord', {
+        tableId: schema.itemsTableId,
+        recordId: item.id,
+        fields: { [schema.itemNameFieldId]: 'updated' },
+      });
+      expect(status, JSON.stringify(rawBody)).toBe(200);
+      const seeds = await sql`
+        SELECT affected_field_ids, dirty_stats->'impact' AS impact
+        FROM computed_update_outbox
+        WHERE base_id = ${harness.baseId} AND change_type = 'seed'
+      `.execute(db);
+      expect(seeds.rows).toEqual([
+        {
+          affected_field_ids: [schema.itemNameFieldId],
+          impact: { valueFieldIds: [schema.itemNameFieldId], linkFieldIds: [] },
+        },
+      ]);
+    });
+
+    await waitForOutboxQuiesce(harness);
+    const [host] = await listRecordsWithoutDrain(harness, schema.hostsTableId);
+    const [updated] = await listRecordsWithoutDrain(harness, schema.itemsTableId);
+    expect(cellText(host.fields[schema.hostFormulaFieldId])).toBe('H-updated');
+    expect(cellText(updated.fields[schema.itemFormulaFieldId])).toBe('I-H-updated');
+  }, 120_000);
+
+  it('T8986 retries a formula change after a downstream record lock miss', async () => {
+    const harness = await createHarness({
+      computedUpdate: {
+        hybridConfig: { dispatchMode: 'external', syncPolicy: 'threshold' },
+      },
+    });
+    const amount = createFieldId();
+    const rounded = createFieldId();
+    const schema = await prepareCircularSchema(harness, { amount, rounded });
+    const [item] = await createRecords(harness, schema.itemsTableId, [
+      { fields: { [schema.itemNameFieldId]: 'item', [amount]: 1.2 } },
+    ]);
+    const [host] = await createRecords(harness, schema.hostsTableId, [
+      { fields: { [schema.hostNameFieldId]: 'host', [schema.hostLinkFieldId]: { id: item.id } } },
+    ]);
+    await waitForOutboxQuiesce(harness);
+    const readItem = async () => (await listRecordsWithoutDrain(harness, schema.itemsTableId))[0];
+    const readHost = async () => (await listRecordsWithoutDrain(harness, schema.hostsTableId))[0];
+    expect((await readItem()).fields[rounded]).toBe(1);
+    expect(cellText((await readHost()).fields[schema.hostLookupFieldId])).toBe('1');
+
+    // The host is reachable only after ROUND changes. Its reverse lookup puts
+    // the host step inside the threshold policy's synchronous levels.
+    const { db } = harness.testContainer;
+    const key = computedUpdateLockKeyForRecord(schema.hostsTableId, host.id);
+    await db.transaction().execute(async (trx) => {
+      await sql`select pg_advisory_xact_lock(
+        ('x' || substr(md5(${key}), 1, 16))::bit(64)::bigint
+      )`.execute(trx);
+      const { status, rawBody } = await postJson(harness, '/tables/updateRecord', {
+        tableId: schema.itemsTableId,
+        recordId: item.id,
+        fields: { [amount]: 2.2 },
+      });
+      expect(status, JSON.stringify(rawBody)).toBe(200);
+      const pending = await readItem();
+      expect(pending.fields[amount]).toBe(2.2);
+      expect(pending.fields[rounded]).toBe(1);
+      const seeds = await sql`
+        SELECT affected_field_ids, dirty_stats->'impact' AS impact
+        FROM computed_update_outbox WHERE base_id = ${harness.baseId} AND change_type = 'seed'
+      `.execute(db);
+      expect(seeds.rows).toEqual([
+        {
+          // The planner includes direct dependents. Only Amount was edited.
+          affected_field_ids: [amount, rounded],
+          impact: { valueFieldIds: [amount], linkFieldIds: [] },
+        },
+      ]);
+    });
+
+    await waitForOutboxQuiesce(harness);
+    const updated = await readItem();
+    expect(updated.fields[rounded]).toBe(2);
+    expect(cellText((await readHost()).fields[schema.hostLookupFieldId])).toBe('2');
+    expect(cellText(updated.fields[schema.itemFormulaFieldId])).toBe('I-H-2');
+  }, 120_000);
 
   it('requeues host batch compute when the seed table lock is held', async () => {
     const harness = await createHarness({

@@ -1,11 +1,13 @@
-import type { DomainError, IExecutionContext } from '@teable/v2-core';
-import { ok, type Result } from 'neverthrow';
+import { domainError, type DomainError, type IExecutionContext } from '@teable/v2-core';
+import { err, ok, type Result } from 'neverthrow';
 import { describe, expect, it } from 'vitest';
 
 import {
   AcceptTableQueryRecommendationCommand,
   DecideTableQueryRecommendationCommand,
   DecideTableQueryRecommendationHandler,
+  RunTableQueryRemediationTaskCommand,
+  RunTableQueryRemediationTaskHandler,
 } from './application';
 import { TableQueryDecisionPolicy, type TableQueryDecisionLogEntry } from './decisionPolicy';
 import {
@@ -26,6 +28,44 @@ const unwrap = <T>(result: Result<T, DomainError>, label: string): T => {
   if (result.isErr()) throw new Error(`${label}: ${JSON.stringify(result.error)}`);
   return result.value;
 };
+
+describe('computed index retry policy', () => {
+  it.each([
+    ['table_query_ops.computed_index_target_changed', 1],
+    ['table_query_ops.computed_index_name_conflict', 1],
+    ['table_query_ops.invalid_computed_index_payload', 1],
+    ['table_query_ops.computed_index_not_confirmed', 1],
+    ['infrastructure', 3],
+  ] as const)('limits attempts on %s', async (code, maxAttempts) => {
+    const task = TableQueryRemediationTask.createQueued({
+      tableId: 'tblExample',
+      baseId: 'bseExample',
+      kind: 'create_filter_index',
+      payload: { trigger: 'admin_index' },
+      now: NOW,
+    })._unsafeUnwrap();
+    const repository = {
+      findById: async () => ok(task),
+      save: async (_: IExecutionContext, saved: TableQueryRemediationTask) => ok(saved),
+    };
+    const handler = new RunTableQueryRemediationTaskHandler(
+      repository as never,
+      { execute: async () => err(domainError.infrastructure({ code, message: 'build rejected' })) },
+      new TableQueryDecisionPolicy(),
+      {} as never,
+      { now: () => NOW }
+    );
+    const result = await handler.handle(
+      context,
+      new RunTableQueryRemediationTaskCommand(task.snapshot().id, true)
+    );
+    expect(unwrap(result, code).snapshot()).toMatchObject({
+      status: 'failed',
+      attempts: 1,
+      maxAttempts,
+    });
+  });
+});
 
 const buildScenario = (input: { estimatedRows: number; requestCount?: number }) => {
   const requestCount = input.requestCount ?? 6;

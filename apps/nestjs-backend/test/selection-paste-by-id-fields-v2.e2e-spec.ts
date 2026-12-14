@@ -479,18 +479,11 @@ describe('Selection paste-by-id field expansion (v2, non-stream HTTP)', () => {
     await hideFieldInView(target.id, target.views[0].id, tailField.id);
     await hideFieldInView(target.id, secondView.id, tailField.id);
 
-    const fieldCreatingService = app.get(FieldCreatingService) as unknown as {
-      alterCreateFieldsInExistingTable: (...args: unknown[]) => Promise<unknown>;
-    };
-    const legacyExpander = fieldCreatingService.alterCreateFieldsInExistingTable;
+    const legacyExpanderSpy = vi
+      .spyOn(FieldCreatingService.prototype, 'alterCreateFieldsInExistingTable')
+      .mockRejectedValue(new Error('legacy expander must not be called'));
 
     try {
-      Object.defineProperty(fieldCreatingService, 'alterCreateFieldsInExistingTable', {
-        configurable: true,
-        writable: true,
-        value: undefined,
-      });
-
       const v2Response = await pasteById(target.id, {
         viewId: target.views[0].id,
         selection: { recordIds: [target.records[0].id], fieldIds: [nameField.id, tailField.id] },
@@ -524,11 +517,7 @@ describe('Selection paste-by-id field expansion (v2, non-stream HTTP)', () => {
         ).toBe(true);
       }
     } finally {
-      Object.defineProperty(fieldCreatingService, 'alterCreateFieldsInExistingTable', {
-        configurable: true,
-        writable: true,
-        value: legacyExpander,
-      });
+      legacyExpanderSpy.mockRestore();
       await permanentDeleteTable(baseId, target.id);
     }
 

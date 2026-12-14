@@ -11,7 +11,10 @@
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
-import type { IV2NodeTestContainer } from '@teable/v2-container-node-test';
+import {
+  createStandaloneExecutionContext,
+  type IV2NodeTestContainer,
+} from '@teable/v2-container-node-test';
 import {
   createRecordOkResponseSchema,
   createTableOkResponseSchema,
@@ -24,7 +27,10 @@ import express from 'express';
 import { sql } from 'kysely';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { createStandaloneExecutionContext } from '@teable/v2-container-node-test';
+import {
+  v2RecordRepositoryPostgresTokens,
+  type ComputedUpdateWorker,
+} from '../../adapter-table-repository-postgres/src';
 
 import { createE2eTestContainer } from './shared/createE2eTestContainer';
 
@@ -1193,6 +1199,90 @@ describe('[C14][S19] computed stage budget continuation (e2e)', () => {
       SELECT count(*)::int as cnt FROM computed_update_dead_letter
     `.execute(harness.testContainer.db);
     expect(Number(dead.rows[0]?.cnt ?? 0)).toBe(0);
+  }, 120_000);
+
+  it('finishes a terminal same-table lookup without reseeding each output batch', async () => {
+    const harness = await createHarness({ stageMaxSteps: 1, stageMaxDirtyRecords: 3 });
+    const name = createFieldId();
+    const key = createFieldId();
+    const table = await createTable(harness, {
+      baseId: harness.baseId,
+      name: 'Terminal lookup',
+      fields: [
+        { type: 'singleLineText', id: name, name: 'Name', isPrimary: true },
+        {
+          type: 'formula',
+          id: key,
+          name: 'Key',
+          options: { expression: `CONCATENATE({${name}})` },
+        },
+      ],
+      views: [{ type: 'grid' }],
+    });
+    const source = await createRecord(harness, table.id, { [name]: 'initial' });
+    for (let i = 1; i < 10; i += 1) {
+      await createRecord(harness, table.id, { [name]: `row-${i}` });
+    }
+    await drainOutbox(harness);
+    const lookup = await createField(harness, table.id, {
+      type: 'conditionalLookup',
+      id: createFieldId(),
+      name: 'Matches',
+      options: {
+        foreignTableId: table.id,
+        lookupFieldId: name,
+        condition: {
+          filter: {
+            conjunction: 'and',
+            filterSet: [{ fieldId: key, operator: 'is', value: 'match' }],
+          },
+        },
+      },
+    });
+    await drainOutbox(harness);
+
+    await updateRecord(harness, table.id, source.id, { [name]: 'match' });
+    const { db, container } = harness.testContainer;
+    const worker = container.resolve<ComputedUpdateWorker>(
+      v2RecordRepositoryPostgresTokens.computedUpdateWorker
+    );
+    let partialBatches = 0;
+    // Yield between stages to observe the ledger before the worker drains the queue.
+    for (let i = 0; i < 10; i += 1) {
+      const pending = await sql<{ id: string }>`
+        SELECT id FROM computed_update_outbox
+        WHERE base_id = ${harness.baseId} AND status = 'pending'
+        ORDER BY created_at, id LIMIT 1
+      `.execute(db);
+      if (pending.rows.length === 0) break;
+      const result = await worker.runTaskById({
+        taskId: pending.rows[0].id,
+        workerId: 'lookup-worker',
+        yieldAfterTask: true,
+      });
+      expect(result._unsafeUnwrap()).toBe(true);
+      const ledger = await sql<{ excluded: number; generated: number }>`
+        SELECT count(*) FILTER (WHERE kind = 'excluded')::int AS excluded,
+          count(*) FILTER (WHERE kind = 'frontier' AND record_id <> ${source.id})::int AS generated
+        FROM computed_update_stage_ledger WHERE table_id = ${table.id}
+      `.execute(db);
+      if (ledger.rows[0].excluded > 0) {
+        partialBatches += 1;
+        expect(ledger.rows[0].generated).toBe(0);
+      }
+    }
+    await drainOutbox(harness);
+    const records = await listRecords(harness, table.id);
+    expect(records).toHaveLength(10);
+    for (const record of records) {
+      expect(record.fields[lookup]).toEqual(['match']);
+    }
+    expect(partialBatches).toBeGreaterThan(1);
+    const ledger =
+      await sql`SELECT 1 FROM computed_update_stage_ledger WHERE table_id = ${table.id}`.execute(
+        db
+      );
+    expect(ledger.rows).toHaveLength(0);
   }, 120_000);
 
   it('converges a self-referential link chain under the dirty budget', async () => {

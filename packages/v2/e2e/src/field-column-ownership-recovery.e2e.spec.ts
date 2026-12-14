@@ -26,6 +26,7 @@ import {
   getRandomString,
   v2CoreTokens,
   type ITableRepository,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { sql } from 'kysely';
 import { beforeAll, describe, expect, it } from 'vitest';
@@ -137,7 +138,10 @@ describe('[T8446] link cache column recovery for duplicate physical names', () =
     const backfillService = ctx.testContainer.container.resolve<ComputedFieldBackfillService>(
       v2RecordRepositoryPostgresTokens.computedFieldBackfillService
     );
-    const context = { actorId: ActorId.create(ctx.testUser.id)._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: ActorId.create(ctx.testUser.id)._unsafeUnwrap(),
+    };
 
     const table = (
       await tableRepository.findOne(

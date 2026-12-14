@@ -181,6 +181,14 @@ describe('error handling', () => {
 
   it.each(errorTestCases)('$id: $description', async ({ id, description }) => {
     const context = await buildFormulaSnapshotContext(testTable, id);
+    if (id === 'LogTypeError') {
+      expect(context.result).toBe('#ERROR:TYPE:cannot_cast_to_number');
+      return;
+    }
+    if (id === 'SearchTypeError') {
+      expect(context.result).toBeNull();
+      return;
+    }
     expect({
       funcId: id,
       description,

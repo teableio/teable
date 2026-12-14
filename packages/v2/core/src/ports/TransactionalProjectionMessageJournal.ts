@@ -9,7 +9,7 @@ import type { ProjectionMessageJson, ProjectionMessageRoute } from './Projection
 export type StoredProjectionMessageContext = Readonly<{
   actorId: string;
   initiator?: RecordInitiator;
-  operationAttribution?: IExecutionContext['operationAttribution'];
+  operationAttribution: IExecutionContext['operationAttribution'];
   requestId?: string;
   windowId?: string;
   undoRedoMode?: 'undo' | 'redo' | 'normal';

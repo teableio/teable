@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   getPostgresTransaction,
   randomIntBelow,
@@ -5,6 +6,7 @@ import {
   PostgresUnitOfWorkTransaction,
 } from '@teable/v2-adapter-db-postgres-shared';
 import {
+  startOperationAttribution,
   ActorId,
   BaseId,
   bindUnitOfWorkTransaction,
@@ -22,7 +24,13 @@ import {
 } from '@teable/v2-core';
 import { inject, injectable } from '@teable/v2-di';
 import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
-import { sql, type ExpressionBuilder, type Kysely, type Transaction } from 'kysely';
+import {
+  sql,
+  type ExpressionBuilder,
+  type Kysely,
+  type RawBuilder,
+  type Transaction,
+} from 'kysely';
 import { err, ok } from 'neverthrow';
 import type { Result } from 'neverthrow';
 
@@ -51,7 +59,16 @@ import { CHANGE_FRONTIER_TABLE } from '../ComputedChangeFrontier';
 import type { DirtyRecordStats } from '../ComputedFieldUpdater';
 import { clearStageLedger, compactStageLedgerWhenEmpty } from '../ComputedStageLedger';
 import { toErrorLogFields } from '../errorLog';
-import { buildComputedTaskNotPausedCondition } from '../pause/ComputedUpdatePauseRegistry';
+import {
+  buildComputedTaskNotPausedCondition,
+  computedDatabaseInstant,
+  computedDatabaseTimestamp as claimClock,
+  computedScheduleInstant,
+  computedScheduleTimestamp,
+  computedTimestampAsInstant,
+  tryAcquireFieldClaimFence,
+} from '../pause/ComputedUpdatePauseRegistry';
+import { fieldControlIds } from '../pause/fieldControlIds';
 import { COMPUTED_UPDATE_PAUSE_SCOPE_TABLE } from '../pause/IComputedUpdatePauseRegistry';
 import { isComputedReliabilityEnabled } from '../reliability/config';
 import { PostgresComputedReliabilityStore } from '../reliability/PostgresComputedReliabilityStore';
@@ -151,6 +168,31 @@ export const buildComputedTaskNotForeignBoundCondition = (
 const DEFAULT_STATUS = 'pending';
 const PROCESSING_STATUS = 'processing';
 
+const leaseCutoff = (leaseMs: number) => computedScheduleTimestamp(-leaseMs);
+
+const outboxInstantColumns = (alias?: string) => {
+  const ref = (column: string) => sql.ref(alias ? `${alias}.${column}` : column);
+  return [
+    computedTimestampAsInstant(ref('next_run_at')).as('next_run_at_instant'),
+    computedTimestampAsInstant(ref('locked_at')).as('locked_at_instant'),
+    computedTimestampAsInstant(ref('source_changed_at')).as('source_changed_at_instant'),
+    computedTimestampAsInstant(ref('created_at')).as('created_at_instant'),
+    computedTimestampAsInstant(ref('updated_at')).as('updated_at_instant'),
+  ];
+};
+
+const readOutboxTimestamp = (
+  row: OutboxRow,
+  column: 'next_run_at' | 'locked_at' | 'source_changed_at' | 'created_at' | 'updated_at'
+): Date | undefined => parseDateColumn(row[`${column}_instant`] ?? row[column]);
+
+const readRetryClock = async (trx: Kysely<DynamicDB>): Promise<Date | string> => {
+  const row = await trx
+    .selectNoFrom(computedDatabaseInstant.as('retry_now'))
+    .executeTakeFirstOrThrow();
+  return row.retry_now;
+};
+
 // Recorded on tasks dead-lettered at claim time: the previous execution died
 // without a graceful markFailed (OOM kill / SIGKILL), so the lease expiry is
 // the only observable evidence of the failure.
@@ -232,7 +274,7 @@ const runWithDeadlockRetry = async <T>(
 const buildProcessingConcurrencyCondition = (
   eb: ExpressionBuilder<DynamicDB, keyof DynamicDB>,
   alias: string,
-  reclaimBefore: Date,
+  reclaimBefore: Date | ReturnType<typeof leaseCutoff>,
   config: ComputedUpdateOutboxConfig
 ) => {
   const activeForBase = eb
@@ -240,7 +282,7 @@ const buildProcessingConcurrencyCondition = (
     .select(({ fn }) => fn.countAll<number>().as('count'))
     .where('active.status', '=', 'processing')
     .where('active.locked_at', 'is not', null)
-    .where('active.locked_at', '>', reclaimBefore)
+    .where('active.locked_at', '>', computedScheduleInstant(reclaimBefore))
     .whereRef('active.base_id', '=', `${alias}.base_id`);
   const activeForSeedTable = activeForBase.whereRef(
     'active.seed_table_id',
@@ -384,6 +426,7 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
     const actorId = ActorId.create('system');
     return {
       actorId: actorId.isOk() ? actorId.value : (undefined as never),
+      operationAttribution: startOperationAttribution(),
     };
   }
 
@@ -712,64 +755,68 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
     });
 
     const executeEnqueue = async (): Promise<Result<ActivityEnqueueOutcome, DomainError>> => {
-      const now = new Date();
       const db = resolvePostgresDbOrTx(this.db, context) as unknown as Kysely<DynamicDB>;
 
       return runInTransaction<ActivityEnqueueOutcome>(
         db,
         context,
         async (trx) => {
+          const fullScan = await this.resolveFullScanState(trx, task);
           // Try-lock only: losing the merge race must never park the caller's (often the
           // user's write) transaction behind another enqueuer. Losers insert a fresh task
           // under a bypass plan hash instead; recomputes are idempotent.
-          const mergeLockAcquired = await tryAcquireOutboxAdvisoryLock(
-            trx,
-            buildOutboxLockKey({
-              baseId: task.baseId,
-              seedTableId: task.seedTableId,
-              planHash: task.planHash,
-              changeType: task.changeType,
-            }),
-            'merge'
-          );
-          const existing = mergeLockAcquired
-            ? await trx
-                .selectFrom(OUTBOX_TABLE)
-                .selectAll()
-                .where('base_id', '=', task.baseId)
-                .where('worker_lane', '=', this.config.workerLane)
-                .where('seed_table_id', '=', task.seedTableId)
-                .where((eb) => buildPendingMergeFamilyCondition(eb, task.planHash, task))
-                .where('change_type', '=', task.changeType)
-                .where('status', '=', DEFAULT_STATUS)
-                .orderBy('created_at')
-                .orderBy('id')
-                .limit(1)
-                .forUpdate()
-                .executeTakeFirst()
-            : undefined;
-
-          if (!existing) {
-            const identityOccupied =
-              mergeLockAcquired &&
-              (await this.isPendingPlanIdentityOccupied(trx, {
+          const mergeLockAcquired =
+            !fullScan &&
+            (await tryAcquireOutboxAdvisoryLock(
+              trx,
+              buildOutboxLockKey({
                 baseId: task.baseId,
                 seedTableId: task.seedTableId,
                 planHash: task.planHash,
                 changeType: task.changeType,
-              }));
-            const effectiveTask =
-              mergeLockAcquired && !identityOccupied
-                ? task
-                : { ...task, planHash: uniquifyPlanHash(task.planHash) };
-            if (!mergeLockAcquired || identityOccupied) {
+              }),
+              'merge'
+            ));
+          const existing = fullScan
+            ? await this.findFreshFullScan(trx, task.baseId, task.seedTableId, fullScan)
+            : mergeLockAcquired
+              ? await trx
+                  .selectFrom(OUTBOX_TABLE)
+                  .selectAll()
+                  .select(outboxInstantColumns())
+                  .where('base_id', '=', task.baseId)
+                  .where('worker_lane', '=', this.config.workerLane)
+                  .where('seed_table_id', '=', task.seedTableId)
+                  .where((eb) => buildPendingMergeFamilyCondition(eb, task.planHash, task))
+                  .where('change_type', '=', task.changeType)
+                  .where('status', '=', DEFAULT_STATUS)
+                  .orderBy('created_at')
+                  .orderBy('id')
+                  .limit(1)
+                  .forUpdate()
+                  .executeTakeFirst()
+              : undefined;
+
+          if (!existing) {
+            const effectiveTask = fullScan
+              ? { ...task, planHash: fullScanPlanHash(task.planHash, fullScan) }
+              : !mergeLockAcquired ||
+                  (await this.isPendingPlanIdentityOccupied(trx, {
+                    baseId: task.baseId,
+                    seedTableId: task.seedTableId,
+                    planHash: task.planHash,
+                    changeType: task.changeType,
+                  }))
+                ? { ...task, planHash: uniquifyPlanHash(task.planHash) }
+                : task;
+            if (effectiveTask !== task) {
               this.logger.debug('computed:outbox:merge_lock_busy_bypass_insert', {
                 baseId: task.baseId,
                 seedTableId: task.seedTableId,
                 planHash: effectiveTask.planHash,
               });
             }
-            const taskId = await this.insertOutbox(trx, effectiveTask, now);
+            const taskId = await this.insertOutbox(trx, effectiveTask, claimClock, fullScan);
             const verified = await this.verifyOutboxTaskPersisted(trx, {
               taskId,
               planHash: effectiveTask.planHash,
@@ -780,6 +827,7 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
               changeType: task.changeType,
             });
             if (verified.isErr()) return err(verified.error);
+            const now = verified.value;
             const projected = await this.projectEnqueuedItem(
               {
                 taskId,
@@ -807,8 +855,8 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
                 {
                   taskId,
                   task: effectiveTask,
+                  fullScan,
                   relayClaim: options.relayClaim,
-                  now,
                   skipActivityProjection: options?.skipActivityProjection,
                 },
                 context
@@ -833,7 +881,7 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
             });
           }
 
-          const { taskId, merged } = await this.mergeComputedTask(trx, existing, task, now);
+          const { taskId, merged } = await this.mergeComputedTask(trx, existing, task, claimClock);
           const verified = await this.verifyOutboxTaskPersisted(trx, {
             taskId,
             planHash: task.planHash,
@@ -844,6 +892,7 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
             changeType: task.changeType,
           });
           if (verified.isErr()) return err(verified.error);
+          const now = verified.value;
           const projected = await this.projectEnqueuedItem(
             {
               taskId,
@@ -937,9 +986,12 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
     trx: Kysely<DynamicDB> | Transaction<DynamicDB>,
     params: {
       taskId: string;
-      task: Pick<ComputedUpdateOutboxTaskInput, 'baseId' | 'seedTableId' | 'affectedTableIds'>;
+      task: Pick<
+        ComputedUpdateOutboxTaskInput,
+        'baseId' | 'seedTableId' | 'affectedTableIds' | 'affectedFieldIds'
+      >;
+      fullScan?: FullScanState;
       relayClaim: NonNullable<EnqueueOrMergeOptions['relayClaim']>;
-      now: Date;
       /**
        * Skip the onTasksClaimed round; the caller (which also skipped
        * onTaskEnqueued) is responsible for marking `taskId` as claimed via a
@@ -960,20 +1012,22 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
     >
   > {
     if (!this.config.continuationRelayClaimEnabled) return ok(null);
-    const { taskId, task, relayClaim, now } = params;
+    const { taskId, task, relayClaim } = params;
 
+    if (!(await tryAcquireFieldClaimFence(trx, task.affectedFieldIds))) return ok(null);
     const pauseProbeRow: OutboxRow = {
       base_id: task.baseId,
       seed_table_id: task.seedTableId,
-      affected_table_ids: [...task.affectedTableIds],
+      affected_table_ids: task.affectedTableIds,
+      control_field_ids: task.affectedFieldIds,
     };
-    const pauseRetryAt = await this.getPauseRetryAt(trx, pauseProbeRow, now, context);
+    const pauseRetryAt = await this.getPauseRetryAt(trx, pauseProbeRow, claimClock, context);
     if (pauseRetryAt !== undefined) return ok(null);
 
     // Concurrency caps are re-read per call so runtime overrides keep applying.
     // The predecessor is excluded: it is deleted by markDone in this same
     // transaction, so the hand-off keeps the committed active count unchanged.
-    const reclaimBefore = new Date(now.getTime() - this.config.processingLeaseMs);
+    const reclaimBefore = leaseCutoff(this.config.processingLeaseMs);
     const activeRows = (await trx
       .selectFrom(OUTBOX_TABLE)
       .select(['seed_table_id'])
@@ -993,14 +1047,32 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
       return ok(null);
     }
 
+    if (
+      params.fullScan &&
+      !(await this.admitFullScan(
+        trx,
+        {
+          id: taskId,
+          base_id: task.baseId,
+          seed_table_id: task.seedTableId,
+          dirty_stats: { fullScan: params.fullScan },
+        },
+        undefined,
+        relayClaim.predecessorTaskId
+      ))
+    ) {
+      return ok(null);
+    }
+
     const claimOwner = createClaimOwner(relayClaim.workerId);
     const relayRow = await trx
       .updateTable(OUTBOX_TABLE)
       .set({
         status: 'processing',
-        locked_at: now,
+        locked_at: claimClock,
         locked_by: claimOwner,
-        updated_at: now,
+        updated_at: claimClock,
+        ...(params.fullScan ? { dirty_stats: startFullScanSql } : {}),
       })
       .where('id', '=', taskId)
       .where((eb) =>
@@ -1019,6 +1091,7 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
         ])
       )
       .returningAll()
+      .returning(outboxInstantColumns())
       .executeTakeFirst();
     // Only oversized spilled inputs need preparation in separate transactions.
     if (!relayRow) return ok(null);
@@ -1033,7 +1106,7 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
     const activityResult = await this.activityProjector.onTasksClaimed(
       {
         tasks: [{ taskId, baseId: task.baseId }],
-        now,
+        now: claimed.lockedAt!,
         trx,
       },
       context
@@ -1059,63 +1132,56 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
     });
 
     const executeEnqueue = async (): Promise<Result<ActivityEnqueueOutcome, DomainError>> => {
-      const now = new Date();
       const db = resolvePostgresDbOrTx(this.db, context) as unknown as Kysely<DynamicDB>;
 
       return runInTransaction<ActivityEnqueueOutcome>(
         db,
         context,
         async (trx) => {
-          // Try-lock only; see enqueueOrMerge for the bypass-insert rationale.
-          const mergeLockAcquired = await tryAcquireOutboxAdvisoryLock(
-            trx,
-            buildOutboxLockKey({
-              baseId: task.baseId,
-              seedTableId: task.tableId,
-              planHash: task.planHash,
-              changeType: FIELD_BACKFILL_CHANGE_TYPE,
-            }),
-            'merge'
-          );
-          // Check for existing pending backfill task for same table/fields
-          const existing = mergeLockAcquired
-            ? await trx
-                .selectFrom(OUTBOX_TABLE)
-                .selectAll()
-                .where('base_id', '=', task.baseId)
-                .where('worker_lane', '=', this.config.workerLane)
-                .where('seed_table_id', '=', task.tableId)
-                .where((eb) => buildPendingMergeFamilyCondition(eb, task.planHash, task))
-                .where('change_type', '=', FIELD_BACKFILL_CHANGE_TYPE)
-                .where('status', '=', DEFAULT_STATUS)
-                .orderBy('created_at')
-                .orderBy('id')
-                .limit(1)
-                .forUpdate()
-                .executeTakeFirst()
-            : undefined;
+          const fullScan = await this.resolveFullScanState(trx, task);
+          const identity = {
+            baseId: task.baseId,
+            seedTableId: task.tableId,
+            planHash: task.planHash,
+            changeType: FIELD_BACKFILL_CHANGE_TYPE,
+          };
+          const mergeLockAcquired =
+            !fullScan &&
+            (await tryAcquireOutboxAdvisoryLock(trx, buildOutboxLockKey(identity), 'merge'));
+          const existing = fullScan
+            ? await this.findFreshFullScan(trx, task.baseId, task.tableId, fullScan)
+            : mergeLockAcquired
+              ? await trx
+                  .selectFrom(OUTBOX_TABLE)
+                  .selectAll()
+                  .select(outboxInstantColumns())
+                  .where('base_id', '=', task.baseId)
+                  .where('worker_lane', '=', this.config.workerLane)
+                  .where('seed_table_id', '=', task.tableId)
+                  .where((eb) => buildPendingMergeFamilyCondition(eb, task.planHash, task))
+                  .where('change_type', '=', FIELD_BACKFILL_CHANGE_TYPE)
+                  .where('status', '=', DEFAULT_STATUS)
+                  .orderBy('created_at')
+                  .orderBy('id')
+                  .limit(1)
+                  .forUpdate()
+                  .executeTakeFirst()
+              : undefined;
 
           if (!existing) {
-            const identityOccupied =
-              mergeLockAcquired &&
-              (await this.isPendingPlanIdentityOccupied(trx, {
-                baseId: task.baseId,
-                seedTableId: task.tableId,
-                planHash: task.planHash,
-                changeType: FIELD_BACKFILL_CHANGE_TYPE,
-              }));
-            const effectiveTask =
-              mergeLockAcquired && !identityOccupied
-                ? task
-                : { ...task, planHash: uniquifyPlanHash(task.planHash) };
-            if (!mergeLockAcquired || identityOccupied) {
+            const effectiveTask = fullScan
+              ? { ...task, planHash: fullScanPlanHash(task.planHash, fullScan) }
+              : !mergeLockAcquired || (await this.isPendingPlanIdentityOccupied(trx, identity))
+                ? { ...task, planHash: uniquifyPlanHash(task.planHash) }
+                : task;
+            if (effectiveTask !== task) {
               this.logger.debug('computed:outbox:backfill_merge_lock_busy_bypass_insert', {
                 baseId: task.baseId,
                 tableId: task.tableId,
                 planHash: effectiveTask.planHash,
               });
             }
-            const taskId = await this.insertFieldBackfill(trx, effectiveTask, now);
+            const taskId = await this.insertFieldBackfill(trx, effectiveTask, claimClock, fullScan);
             const verified = await this.verifyOutboxTaskPersisted(trx, {
               taskId,
               planHash: effectiveTask.planHash,
@@ -1126,6 +1192,7 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
               changeType: FIELD_BACKFILL_CHANGE_TYPE,
             });
             if (verified.isErr()) return err(verified.error);
+            const now = verified.value;
             const projected = await this.projectEnqueuedItem(
               {
                 taskId,
@@ -1155,9 +1222,10 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
                     baseId: task.baseId,
                     seedTableId: task.tableId,
                     affectedTableIds: [task.tableId],
+                    affectedFieldIds: task.fieldIds,
                   },
+                  fullScan,
                   relayClaim: options.relayClaim,
-                  now,
                 },
                 context
               );
@@ -1184,6 +1252,10 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
           const existingFieldIds = parseStringArray(existing.affected_field_ids);
           const mergedFieldIds = [...new Set([...existingFieldIds, ...task.fieldIds])];
 
+          const mergedSourceChangedAt = minDate(
+            readOutboxTimestamp(existing, 'source_changed_at'),
+            task.sourceChangedAt
+          );
           const updated = await trx
             .updateTable(OUTBOX_TABLE)
             .set({
@@ -1192,7 +1264,13 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
                 String(task.runId),
                 ...(task.originRunIds ?? []),
               ]),
-              updated_at: now,
+              source_changed_at: mergedSourceChangedAt
+                ? computedScheduleInstant(mergedSourceChangedAt)
+                : claimClock,
+              ...(fullScan && {
+                estimated_complexity: sql`greatest(estimated_complexity, ${task.estimatedRowCount ?? 0})`,
+              }),
+              updated_at: claimClock,
             })
             .where('id', '=', taskId)
             .returning('id')
@@ -1213,7 +1291,7 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
               ...task,
               planHash: uniquifyPlanHash(task.planHash),
             };
-            mergedTaskId = await this.insertFieldBackfill(trx, fallbackTask, now);
+            mergedTaskId = await this.insertFieldBackfill(trx, fallbackTask, claimClock, fullScan);
             backfillMerged = false;
           } else {
             this.logger.debug('computed:outbox:field_backfill_merged', {
@@ -1232,7 +1310,7 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
             changeType: FIELD_BACKFILL_CHANGE_TYPE,
           });
           if (verifiedMerge.isErr()) return err(verifiedMerge.error);
-
+          const now = verifiedMerge.value;
           const projected = await this.projectEnqueuedItem(
             {
               taskId: mergedTaskId,
@@ -1331,7 +1409,6 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
     });
 
     const executeEnqueue = async (): Promise<Result<ActivityEnqueueOutcome, DomainError>> => {
-      const now = new Date();
       const db = resolvePostgresDbOrTx(this.db, context) as unknown as Kysely<DynamicDB>;
 
       return runInTransaction<ActivityEnqueueOutcome>(
@@ -1342,6 +1419,7 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
             ? await trx
                 .selectFrom(OUTBOX_TABLE)
                 .selectAll()
+                .select(outboxInstantColumns())
                 .where('id', '=', ownedTaskId)
                 .where('worker_lane', '=', this.config.workerLane)
                 .where('status', '=', DEFAULT_STATUS)
@@ -1372,7 +1450,7 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
               seedTableId: task.seedTableId,
               planHash: bypassTask.planHash,
             });
-            const taskId = await this.insertSeedTask(trx, bypassTask, now);
+            const taskId = await this.insertSeedTask(trx, bypassTask, claimClock);
             if (!taskId) {
               return err(
                 domainError.infrastructure({
@@ -1390,6 +1468,7 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
               changeType: SEED_CHANGE_TYPE,
             });
             if (verifiedBypass.isErr()) return err(verifiedBypass.error);
+            const now = verifiedBypass.value;
             const projected = await this.projectEnqueuedItem(
               {
                 taskId,
@@ -1429,7 +1508,7 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
             const effectiveTask = identityOccupied
               ? { ...task, planHash: uniquifyPlanHash(task.planHash) }
               : task;
-            const taskId = await this.insertSeedTask(trx, effectiveTask, now);
+            const taskId = await this.insertSeedTask(trx, effectiveTask, claimClock);
             if (taskId) {
               const verifiedInsert = await this.verifyOutboxTaskPersisted(trx, {
                 taskId,
@@ -1441,6 +1520,7 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
                 changeType: SEED_CHANGE_TYPE,
               });
               if (verifiedInsert.isErr()) return err(verifiedInsert.error);
+              const now = verifiedInsert.value;
               const projected = await this.projectEnqueuedItem(
                 {
                   taskId,
@@ -1481,7 +1561,7 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
               trx,
               conflicted,
               task,
-              now
+              claimClock
             );
             const verifiedConflictMerge = await this.verifyOutboxTaskPersisted(trx, {
               taskId: mergedTaskId,
@@ -1493,6 +1573,7 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
               changeType: SEED_CHANGE_TYPE,
             });
             if (verifiedConflictMerge.isErr()) return err(verifiedConflictMerge.error);
+            const now = verifiedConflictMerge.value;
             const projected = await this.projectEnqueuedItem(
               {
                 taskId: mergedTaskId,
@@ -1520,7 +1601,7 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
             });
           }
 
-          const { taskId, merged } = await this.mergeSeedTask(trx, existing, task, now);
+          const { taskId, merged } = await this.mergeSeedTask(trx, existing, task, claimClock);
           const verifiedMerge = await this.verifyOutboxTaskPersisted(trx, {
             taskId,
             planHash: task.planHash,
@@ -1531,6 +1612,7 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
             changeType: SEED_CHANGE_TYPE,
           });
           if (verifiedMerge.isErr()) return err(verifiedMerge.error);
+          const now = verifiedMerge.value;
           const projected = await this.projectEnqueuedItem(
             {
               taskId,
@@ -1602,6 +1684,182 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
     }
   }
 
+  private async resolveFullScanState(
+    trx: Kysely<DynamicDB> | Transaction<DynamicDB>,
+    task: ComputedUpdateOutboxTaskInput | FieldBackfillOutboxTaskInput
+  ): Promise<FullScanState | undefined> {
+    const family = classifyFreshFullScan(task);
+    const backfill = 'taskType' in task;
+    // Cursor/exclusion continuations keep the parent's generation. A new plan
+    // discovered after settling a stage has its own coverage and starts fresh.
+    if (task.predecessorTaskId && (backfill ? task.cursor : task.partialStageBudget)) {
+      const parent = await trx
+        .selectFrom(OUTBOX_TABLE)
+        .select('dirty_stats')
+        .where('id', '=', task.predecessorTaskId)
+        .where('base_id', '=', task.baseId)
+        .where('worker_lane', '=', this.config.workerLane)
+        .where('status', '=', PROCESSING_STATUS)
+        .executeTakeFirst();
+      const active = parseFullScanState(parent?.dirty_stats);
+      if (active?.started) return active;
+    }
+    return family;
+  }
+
+  private async findFreshFullScan(
+    trx: Kysely<DynamicDB> | Transaction<DynamicDB>,
+    baseId: string,
+    seedTableId: string,
+    scan: FullScanState
+  ): Promise<OutboxRow | undefined> {
+    if (scan.started) return undefined;
+    // Never wait behind another writer. Concurrent inserts have independent
+    // identities and are consolidated under the claim fence before execution.
+    return trx
+      .selectFrom(OUTBOX_TABLE)
+      .selectAll()
+      .select(outboxInstantColumns())
+      .where('base_id', '=', baseId)
+      .where('worker_lane', '=', this.config.workerLane)
+      .where('seed_table_id', '=', seedTableId)
+      .where('status', '=', DEFAULT_STATUS)
+      .where(sql<boolean>`dirty_stats->'fullScan'->>'family' = ${scan.family}`)
+      .where(sql<boolean>`dirty_stats->'fullScan'->>'started' is null`)
+      .orderBy('created_at')
+      .orderBy('id')
+      .limit(1)
+      .forUpdate()
+      .skipLocked()
+      .executeTakeFirst();
+  }
+
+  private fullScanAvailableCondition(
+    eb: ExpressionBuilder<DynamicDB, keyof DynamicDB>,
+    reclaimBefore?: Date
+  ) {
+    // Match the claim fence by output scope, including scans from different merge families.
+    return eb.or([
+      sql<boolean>`o.dirty_stats->'fullScan' is null`,
+      eb.not(
+        eb.exists(
+          eb
+            .selectFrom(`${OUTBOX_TABLE} as scan_blocker`)
+            .select(sql<number>`1`.as('one'))
+            .whereRef('scan_blocker.base_id', '=', 'o.base_id')
+            .whereRef('scan_blocker.worker_lane', '=', 'o.worker_lane')
+            .whereRef('scan_blocker.id', '!=', 'o.id')
+            .where('scan_blocker.status', 'in', [DEFAULT_STATUS, PROCESSING_STATUS])
+            .where(
+              buildFullScanBlockerCondition(
+                sql<string>`o.dirty_stats->'fullScan'->>'scope'`,
+                sql<string | null>`o.dirty_stats->'fullScan'->>'generation'`,
+                reclaimBefore
+                  ? {
+                      before: reclaimBefore,
+                      id: sql<string>`o.id`,
+                      fenced: sql<boolean>`o.locked_by is null`,
+                    }
+                  : undefined
+              )
+            )
+        )
+      ),
+    ]);
+  }
+
+  private fullScanBlockers(
+    db: Kysely<DynamicDB> | Transaction<DynamicDB>,
+    row: OutboxRow,
+    scan: FullScanState,
+    reclaimBefore?: Date,
+    predecessorId?: string
+  ) {
+    const relayPredecessorId = scan.started ? predecessorId : undefined;
+    const owner = relayPredecessorId
+      ? 'relay'
+      : row.status === PROCESSING_STATUS && reclaimBefore
+        ? { before: reclaimBefore, id: String(row.id), fenced: row.locked_by == null }
+        : undefined;
+    const blockers = db
+      .selectFrom(`${OUTBOX_TABLE} as scan_blocker`)
+      .where('scan_blocker.base_id', '=', String(row.base_id))
+      .where('scan_blocker.worker_lane', '=', this.config.workerLane)
+      .where('scan_blocker.id', '!=', String(row.id))
+      .where('scan_blocker.status', 'in', [DEFAULT_STATUS, PROCESSING_STATUS])
+      .where(buildFullScanBlockerCondition(scan.scope, scan.generation ?? null, owner));
+    return relayPredecessorId
+      ? blockers.where('scan_blocker.id', '!=', relayPredecessorId)
+      : blockers;
+  }
+
+  private async admitFullScan(
+    trx: Kysely<DynamicDB> | Transaction<DynamicDB>,
+    row: OutboxRow,
+    reclaimBefore?: Date,
+    predecessorId?: string
+  ): Promise<boolean> {
+    const scan = parseFullScanState(row.dirty_stats);
+    if (!scan) return true;
+    const acquired = await tryAcquireOutboxAdvisoryLock(
+      trx,
+      `v2:outbox:full-claim:${this.config.workerLane}:${String(row.base_id)}:${scan.scope}`,
+      'claim_base'
+    );
+    // Batch, targeted, takeover and relay claims use the same lock. Re-read
+    // blockers after locking so competing transactions cannot both admit work.
+    if (!acquired) return false;
+    const blocker = await this.fullScanBlockers(trx, row, scan, reclaimBefore, predecessorId)
+      .select(sql<number>`1`.as('one'))
+      .limit(1)
+      .executeTakeFirst();
+    return !blocker;
+  }
+
+  // Called under the scope lock after all other claim gates have passed. Lock
+  // every stale peer before revoking any token. A missed heartbeat or settlement
+  // lock must leave the whole scope untouched so the next attempt can retry.
+  private async fenceExpiredScanPeers(
+    trx: Kysely<DynamicDB> | Transaction<DynamicDB>,
+    row: OutboxRow,
+    reclaimBefore: Date
+  ): Promise<boolean> {
+    if (row.locked_by == null) return true;
+    const scan = parseFullScanState(row.dirty_stats);
+    if (!scan) return true;
+    const peers = trx
+      .selectFrom(OUTBOX_TABLE)
+      .select('id')
+      .where('worker_lane', '=', this.config.workerLane)
+      .where('base_id', '=', String(row.base_id))
+      .where('id', '!=', String(row.id))
+      .where('status', '=', PROCESSING_STATUS)
+      .where('locked_by', 'is not', null)
+      .where(sql<boolean>`dirty_stats->'fullScan'->>'scope' = ${scan.scope}`)
+      .where(sql<boolean>`dirty_stats->'fullScan'->>'started' = 'true'`);
+    const locked = await peers
+      .where(
+        sql<boolean>`(locked_at is null or locked_at <= ${computedScheduleInstant(reclaimBefore)})`
+      )
+      .forUpdate()
+      .skipLocked()
+      .execute();
+    const ids = locked.map((peer) => String(peer.id));
+    const busy = await (ids.length ? peers.where('id', 'not in', ids) : peers)
+      .limit(1)
+      .executeTakeFirst();
+    if (busy) return false;
+    if (ids.length) {
+      // Processing status preserves attempt accounting and exhaustion on reclaim.
+      await trx
+        .updateTable(OUTBOX_TABLE)
+        .set({ locked_by: null, locked_at: null })
+        .where('id', 'in', ids)
+        .execute();
+    }
+    return true;
+  }
+
   private async isPendingPlanIdentityOccupied(
     trx: Kysely<DynamicDB> | Transaction<DynamicDB>,
     params: { baseId: string; seedTableId: string; planHash: string; changeType: string }
@@ -1646,8 +1904,11 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
     selectedIds: string[],
     context?: IExecutionContext
   ): Promise<Result<OutboxRow, DomainError>> {
+    const fullScan = parseFullScanState(row.dirty_stats);
     if (
       row.status !== DEFAULT_STATUS ||
+      fullScan?.started ||
+      hasPendingMatch(parseJsonArray<ComputedUpdateOutboxTaskInput['edges'][number]>(row.edges)) ||
       String(row.plan_hash).includes(DEPENDENT_REPAIR_PLAN_HASH_PREFIX) ||
       hasProtectedMergeState((parseJsonValue(row.dirty_stats) ?? {}) as object)
     ) {
@@ -1671,13 +1932,18 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
     const siblings = await trx
       .selectFrom(OUTBOX_TABLE)
       .selectAll()
+      .select(outboxInstantColumns())
       .where('base_id', '=', String(row.base_id))
       .where('worker_lane', '=', this.config.workerLane)
       .where('seed_table_id', '=', String(row.seed_table_id))
       .where('change_type', '=', String(row.change_type))
-      .where((eb) => buildPendingMergeFamilyCondition(eb, String(row.plan_hash)))
+      .where((eb) =>
+        fullScan
+          ? sql<boolean>`dirty_stats->'fullScan'->>'family' = ${fullScan.family} and dirty_stats->'fullScan'->>'started' is null`
+          : buildPendingMergeFamilyCondition(eb, String(row.plan_hash))
+      )
       .where('status', '=', DEFAULT_STATUS)
-      .where('next_run_at', '<=', now)
+      .where('next_run_at', '<=', computedScheduleInstant(now))
       .where('id', 'not in', [taskId, ...selectedIds])
       .orderBy('created_at')
       .orderBy('id')
@@ -1725,12 +1991,18 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
       if (seedCount + siblingCount > maxSeeds) continue;
       const seedMap = await this.loadSeedRecords(trx, [sibling]);
       const incoming = toAnyOutboxItem(sibling, seedMap.get(String(sibling.id)) ?? []);
-      const sourceFirst =
-        new Date(sibling.created_at as Date).getTime() < new Date(row.created_at as Date).getTime();
-      const beforeImages = mergeBeforeImageRecordDtos(
-        parseBeforeImageRecordDtos(sourceFirst ? sibling.dirty_stats : row.dirty_stats),
-        parseBeforeImageRecordDtos(sourceFirst ? row.dirty_stats : sibling.dirty_stats)
-      );
+      const siblingCreatedAt = readOutboxTimestamp(sibling, 'created_at')!;
+      const rowCreatedAt = readOutboxTimestamp(row, 'created_at')!;
+      const siblingSourceChangedAt = readOutboxTimestamp(sibling, 'source_changed_at');
+      const siblingNextRunAt = readOutboxTimestamp(sibling, 'next_run_at')!;
+      const sourceFirst = siblingCreatedAt.getTime() < rowCreatedAt.getTime();
+      // Seed merging owns its history, including markers for missing intermediate images.
+      const beforeImages = isSeedOutboxItem(incoming)
+        ? undefined
+        : mergeBeforeImageRecordDtos(
+            parseBeforeImageRecordDtos(sourceFirst ? sibling.dirty_stats : row.dirty_stats),
+            parseBeforeImageRecordDtos(sourceFirst ? row.dirty_stats : sibling.dirty_stats)
+          );
       const merged = await this.mergeRetryTaskIntoPending(trx, row, incoming, now);
       if (!merged.merged || merged.taskId !== taskId) {
         return err(
@@ -1742,10 +2014,16 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
       row = await trx
         .updateTable(OUTBOX_TABLE)
         .set({
-          created_at: sql`LEAST(created_at, ${sibling.created_at})`,
-          source_changed_at: sql`LEAST(source_changed_at, ${sibling.source_changed_at})`,
-          next_run_at: sql`LEAST(next_run_at, ${sibling.next_run_at})`,
-          dirty_stats: sql`jsonb_set(coalesce(dirty_stats, '{}'::jsonb), '{beforeImageRecords}', ${JSON.stringify(beforeImages)}::jsonb)`,
+          created_at: sql`LEAST(created_at, ${computedScheduleInstant(siblingCreatedAt)})`,
+          source_changed_at: siblingSourceChangedAt
+            ? sql`LEAST(source_changed_at, ${computedScheduleInstant(siblingSourceChangedAt)})`
+            : sql`source_changed_at`,
+          next_run_at: sql`LEAST(next_run_at, ${computedScheduleInstant(siblingNextRunAt)})`,
+          ...(beforeImages
+            ? {
+                dirty_stats: sql`jsonb_set(coalesce(dirty_stats, '{}'::jsonb), '{beforeImageRecords}', ${JSON.stringify(beforeImages)}::jsonb)`,
+              }
+            : {}),
           origin_run_ids: [
             ...new Set([
               ...parseStringArray(row.origin_run_ids),
@@ -1757,6 +2035,7 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
         .where('id', '=', taskId)
         .where('status', '=', DEFAULT_STATUS)
         .returningAll()
+        .returning(outboxInstantColumns())
         .executeTakeFirstOrThrow();
       // Transfer field activity before removing the donor's queued references.
       const mergedSeeds = await this.loadSeedRecords(trx, [row]);
@@ -1889,7 +2168,7 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
               status: DEFAULT_STATUS,
               locked_at: null,
               locked_by: null,
-              next_run_at: now,
+              next_run_at: computedScheduleInstant(now),
               plan_hash: frontierPlanHash,
               dirty_stats: toJsonValue({
                 ...progress,
@@ -2035,17 +2314,19 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
       await this.publishSeedChunkWakeups(baseId, seedTableId, `${planHash}:chunk:`, publishContext);
     });
 
+    const nowSql = computedScheduleInstant(now);
     const first = await trx
       .updateTable(OUTBOX_TABLE)
       .set({
         status: 'processing',
-        locked_at: now,
+        locked_at: nowSql,
         locked_by: row.locked_by,
-        updated_at: now,
+        updated_at: nowSql,
       })
       .where('id', '=', firstTaskId)
       .where('status', '=', DEFAULT_STATUS)
       .returningAll()
+      .returning(outboxInstantColumns())
       .executeTakeFirstOrThrow();
     // A concurrent source may already have merged into this chunk. Its own
     // pending row is locked by enqueueSeedTask; bound that union as well.
@@ -2063,7 +2344,7 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
     while (hasMore) {
       let query = this.db
         .selectFrom(OUTBOX_TABLE)
-        .select(['id', 'next_run_at'])
+        .select(['id', computedTimestampAsInstant(sql.ref('next_run_at')).as('next_run_at')])
         .where('base_id', '=', baseId)
         .where('worker_lane', '=', this.config.workerLane)
         .where('seed_table_id', '=', seedTableId)
@@ -2087,7 +2368,10 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
     }
   }
 
-  private claimScopeAvailable(eb: ExpressionBuilder<DynamicDB, keyof DynamicDB>, now: Date) {
+  private claimScopeAvailable(
+    eb: ExpressionBuilder<DynamicDB, keyof DynamicDB>,
+    now: Date | typeof claimClock
+  ) {
     const includeSpaceScope = this.db === this.metaDb;
     const notPaused = buildComputedTaskNotPausedCondition(eb, 'o', now, { includeSpaceScope });
     return includeSpaceScope
@@ -2101,7 +2385,7 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
 
   async getNextPendingWakeup(
     baseId: string,
-    dueBefore: Date
+    dueBefore?: Date
   ): Promise<Result<ComputedOutboxWakeup | null, DomainError>> {
     return this.withDeadLetterGateFallback(() =>
       this.executeGetNextPendingWakeup(baseId, dueBefore)
@@ -2110,15 +2394,14 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
 
   private async executeGetNextPendingWakeup(
     baseId: string,
-    dueBefore: Date
+    dueBefore?: Date
   ): Promise<Result<ComputedOutboxWakeup | null, DomainError>> {
     try {
       const db = this.db as unknown as Kysely<DynamicDB>;
-      const now = new Date();
-      const reclaimBefore = new Date(now.getTime() - this.config.processingLeaseMs);
+      const reclaimBefore = leaseCutoff(this.config.processingLeaseMs);
       const candidate = await db
         .selectFrom(`${OUTBOX_TABLE} as o`)
-        .select(['o.id', 'o.base_id'])
+        .select(['o.id', 'o.base_id', computedDatabaseInstant.as('claim_now')])
         .select([
           sql<string | null>`o.dirty_stats ->> 'traceparent'`.as('traceparent'),
           sql<string | null>`o.dirty_stats ->> 'tracestate'`.as('tracestate'),
@@ -2126,8 +2409,13 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
         .where('o.base_id', '=', baseId)
         .where('o.worker_lane', '=', this.config.workerLane)
         .where('o.status', '=', DEFAULT_STATUS)
-        .where('o.next_run_at', '<=', new Date(Math.min(now.getTime(), dueBefore.getTime())))
-        .where((eb) => this.claimScopeAvailable(eb, now))
+        // Let the column type determine how PostgreSQL interprets each bound.
+        .where('o.next_run_at', '<=', claimClock)
+        .$if(dueBefore != null, (qb) =>
+          qb.where('o.next_run_at', '<=', computedScheduleInstant(dueBefore!))
+        )
+        .where((eb) => this.claimScopeAvailable(eb, claimClock))
+        .where((eb) => this.fullScanAvailableCondition(eb))
         .where((eb) => buildProcessingConcurrencyCondition(eb, 'o', reclaimBefore, this.config))
         .orderBy('o.next_run_at', 'asc')
         .orderBy('o.id', 'asc')
@@ -2136,6 +2424,7 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
         .skipLocked()
         .executeTakeFirst();
       if (!candidate) return ok(null);
+      const now = new Date(candidate.claim_now);
       // A space pause covers every candidate for this base in a split database.
       if (
         this.db !== this.metaDb &&
@@ -2149,7 +2438,7 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
           baseId,
           taskId,
           wakeupId: `cuwp-${taskId}`,
-          relayDueBeforeMs: dueBefore.getTime(),
+          relayDueBeforeMs: (dueBefore ?? now).getTime(),
           cause: 'replay',
           ...parseTracePropagationCarrier(candidate),
         })
@@ -2187,8 +2476,6 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
       preparationProgress?: boolean;
     };
     const executeClaim = async (): Promise<Result<ClaimBatchResult, DomainError>> => {
-      const now = params.now ?? new Date();
-      const reclaimBefore = new Date(now.getTime() - this.config.processingLeaseMs);
       const reclaimLimit = Math.min(params.limit, this.config.reclaimBatchSize);
       const claimOwner = createClaimOwner(params.workerId);
       const db = resolvePostgresDbOrTx(this.db, context) as unknown as Kysely<DynamicDB>;
@@ -2200,8 +2487,13 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
       // probe ignores pause/concurrency filters on purpose — it may report
       // work that the full round then filters out, never the reverse. Built on
       // the query builder (not raw sql) so withSchema table rewriting applies.
+      const probeNow = computedScheduleInstant(params.now ?? claimClock);
+      const probeReclaimBefore = params.now
+        ? computedScheduleInstant(new Date(params.now.getTime() - this.config.processingLeaseMs))
+        : leaseCutoff(this.config.processingLeaseMs);
       const probe = await db
         .selectNoFrom((eb) => [
+          computedDatabaseInstant.as('claim_now'),
           eb
             .exists(
               eb
@@ -2209,7 +2501,7 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
                 .select(sql<number>`1`.as('one'))
                 .where('status', '=', DEFAULT_STATUS)
                 .where('worker_lane', '=', this.config.workerLane)
-                .where('next_run_at', '<=', now)
+                .where('next_run_at', '<=', probeNow)
             )
             .as('pending'),
           eb
@@ -2219,7 +2511,7 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
                 .select(sql<number>`1`.as('one'))
                 .where('status', '=', 'processing')
                 .where('worker_lane', '=', this.config.workerLane)
-                .where(sql<boolean>`("locked_at" is null or "locked_at" <= ${reclaimBefore})`)
+                .where(sql<boolean>`("locked_at" is null or "locked_at" <= ${probeReclaimBefore})`)
             )
             .as('stale'),
         ])
@@ -2228,6 +2520,10 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
         return ok({ tasks: [], activity: null, deadLetterActivities: [] });
       }
 
+      const now = params.now ?? new Date(probe.claim_now);
+      const reclaimBefore = new Date(now.getTime() - this.config.processingLeaseMs);
+      const nowSql = computedScheduleInstant(now);
+      const reclaimBeforeSql = computedScheduleInstant(reclaimBefore);
       return runInTransaction<ClaimBatchResult>(
         db,
         context,
@@ -2252,10 +2548,16 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
               ? await trx
                   .selectFrom(`${OUTBOX_TABLE} as o`)
                   .selectAll('o')
+                  .select([
+                    ...outboxInstantColumns('o'),
+                    fieldControlIds('o').as('control_field_ids'),
+                  ])
                   .where('o.status', '=', 'processing')
                   .where('o.worker_lane', '=', this.config.workerLane)
-                  .where(sql<boolean>`("locked_at" is null or "locked_at" <= ${reclaimBefore})`)
-                  .where((eb) => this.claimScopeAvailable(eb, now))
+                  .where(sql<boolean>`("locked_at" is null or "locked_at" <= ${reclaimBeforeSql})`)
+                  .where((eb) => this.claimScopeAvailable(eb, nowSql))
+                  // A blocked generation must not occupy the entire reclaim page.
+                  .where((eb) => this.fullScanAvailableCondition(eb, reclaimBefore))
                   .orderBy('locked_at', 'asc')
                   .orderBy('created_at', 'asc')
                   .limit(reclaimLimit)
@@ -2291,7 +2593,12 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
               const terminalActivity = await this.moveToDeadLetterInTrx(
                 trx,
                 task,
-                { nextAttempts, error: STALE_LEASE_EXHAUSTED_ERROR, now },
+                {
+                  nextAttempts,
+                  error: STALE_LEASE_EXHAUSTED_ERROR,
+                  now,
+                  opsStatementTimeouts: 0,
+                },
                 context
               );
               if (terminalActivity.isErr()) return err(terminalActivity.error);
@@ -2307,15 +2614,23 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
           }
 
           const remaining = Math.max(params.limit - retryableStale.length, 0);
+          const fairnessCutoffSql = computedScheduleInstant(
+            new Date(now.getTime() - PENDING_FAIRNESS_AGE_MS)
+          );
           const pendingRows =
             remaining > 0
               ? await trx
                   .selectFrom(`${OUTBOX_TABLE} as o`)
                   .selectAll('o')
+                  .select([
+                    ...outboxInstantColumns('o'),
+                    fieldControlIds('o').as('control_field_ids'),
+                  ])
                   .where('o.status', '=', DEFAULT_STATUS)
                   .where('o.worker_lane', '=', this.config.workerLane)
-                  .where('o.next_run_at', '<=', now)
-                  .where((eb) => this.claimScopeAvailable(eb, now))
+                  .where('o.next_run_at', '<=', nowSql)
+                  .where((eb) => this.claimScopeAvailable(eb, nowSql))
+                  .where((eb) => this.fullScanAvailableCondition(eb))
                   .where((eb) =>
                     buildProcessingConcurrencyCondition(eb, 'o', reclaimBefore, this.config)
                   )
@@ -2323,7 +2638,7 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
                   // lightweight-first heuristic, but cannot overtake aged due
                   // work forever. next_run_at remains an eligibility fence.
                   .orderBy(
-                    sql`case when o.created_at <= ${new Date(now.getTime() - PENDING_FAIRNESS_AGE_MS)} then o.created_at else null end`,
+                    sql`case when o.created_at <= ${fairnessCutoffSql} then o.created_at else null end`,
                     'asc'
                   )
                   .orderBy('o.estimated_complexity', 'asc')
@@ -2347,8 +2662,30 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
           const unpausedRows = includeSpaceScopeInSql
             ? candidateRows
             : await this.filterRowsPausedBySpace(trx, candidateRows, now, context);
-          let rows = await this.filterRowsByConcurrency(trx, unpausedRows, reclaimBefore);
-
+          const availableRows: OutboxRow[] = [];
+          const selectedFullScans = new Set<string>();
+          for (const row of unpausedRows) {
+            const fullScan = parseFullScanState(row.dirty_stats);
+            if (fullScan) {
+              const key = `${String(row.base_id)}:${fullScan.scope}`;
+              if (
+                selectedFullScans.has(key) ||
+                !(await this.admitFullScan(trx, row, reclaimBefore))
+              ) {
+                continue;
+              }
+              selectedFullScans.add(key);
+            }
+            availableRows.push(row);
+          }
+          let rows = await this.filterRowsByConcurrency(trx, availableRows, reclaimBefore);
+          const fencedRows: OutboxRow[] = [];
+          for (const row of rows) {
+            if (await tryAcquireFieldClaimFence(trx, parseStringArray(row.control_field_ids))) {
+              fencedRows.push(row);
+            }
+          }
+          rows = fencedRows;
           if (rows.length === 0) return ok({ tasks: [], activity: null, deadLetterActivities });
 
           const selectedIds = rows.map((row) => String(row.id));
@@ -2363,12 +2700,17 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
             if (consolidated.isErr()) return err(consolidated.error);
             rows[index] = consolidated.value;
           }
-          const heldRepairIds = new Set<string>();
+          const blockedIds = new Set<string>();
           for (const row of rows) {
-            if (await this.isDependentRepairHeld(trx, row)) heldRepairIds.add(String(row.id));
+            if (
+              (await this.isDependentRepairHeld(trx, row)) ||
+              (row.status === PROCESSING_STATUS &&
+                !(await this.fenceExpiredScanPeers(trx, row, reclaimBefore)))
+            )
+              blockedIds.add(String(row.id));
           }
-          if (heldRepairIds.size > 0) {
-            rows = rows.filter((row) => !heldRepairIds.has(String(row.id)));
+          if (blockedIds.size > 0) {
+            rows = rows.filter((row) => !blockedIds.has(String(row.id)));
           }
           if (rows.length === 0) return ok({ tasks: [], activity: null, deadLetterActivities });
 
@@ -2381,25 +2723,34 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
               .updateTable(OUTBOX_TABLE)
               .set({
                 status: 'processing',
-                locked_at: now,
+                locked_at: nowSql,
                 locked_by: claimOwner,
-                updated_at: now,
+                updated_at: nowSql,
+                ...(selectedFullScans.size
+                  ? {
+                      dirty_stats: sql`case when dirty_stats ? 'fullScan' then ${startFullScanSql} else dirty_stats end`,
+                    }
+                  : {}),
               })
               .where('id', 'in', freshIds)
               .execute();
           }
+          let reclaimedStats: Map<string, unknown> | undefined;
           if (reclaimedIds.length > 0) {
-            await trx
+            const reclaimed = await trx
               .updateTable(OUTBOX_TABLE)
               .set({
                 status: 'processing',
-                locked_at: now,
+                locked_at: nowSql,
                 locked_by: claimOwner,
-                updated_at: now,
+                updated_at: nowSql,
                 attempts: sql<number>`"attempts" + 1`,
+                dirty_stats: resetClaimTimeouts,
               })
               .where('id', 'in', reclaimedIds)
+              .returning(['id', 'dirty_stats'])
               .execute();
+            reclaimedStats = new Map(reclaimed.map((item) => [String(item.id), item.dirty_stats]));
           }
 
           const afterCommit: Array<() => Promise<void>> = [];
@@ -2409,13 +2760,18 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
               trx,
               {
                 ...row,
+                dirty_stats: reclaimedIdSet.has(String(row.id))
+                  ? reclaimedStats!.get(String(row.id))
+                  : startedFullScanMetadata(row),
                 status: 'processing',
                 attempts: reclaimedIdSet.has(String(row.id))
                   ? Number(row.attempts) + 1
                   : row.attempts,
                 locked_at: now,
+                locked_at_instant: now,
                 locked_by: claimOwner,
                 updated_at: now,
+                updated_at_instant: now,
               },
               now,
               afterCommit,
@@ -2520,19 +2876,21 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
     }
   }
 
-  private async filterRowsPausedBySpace(
+  private async filterRowsPausedBySpace<Row extends OutboxRow>(
     db: Kysely<DynamicDB> | Transaction<DynamicDB>,
-    rows: ReadonlyArray<OutboxRow>,
+    rows: ReadonlyArray<Row>,
     now: Date,
     context?: IExecutionContext
-  ): Promise<OutboxRow[]> {
+  ): Promise<Row[]> {
     if (rows.length === 0) return [];
 
     const pausedSpaceRows = (await db
       .selectFrom(COMPUTED_UPDATE_PAUSE_SCOPE_TABLE)
       .select('scope_id')
       .where('scope_type', '=', 'space')
-      .where((eb) => eb.or([eb('resume_at', 'is', null), eb('resume_at', '>', now)]))
+      .where((eb) =>
+        eb.or([eb('resume_at', 'is', null), eb('resume_at', '>', computedScheduleInstant(now))])
+      )
       .execute()) as Array<{ scope_id: string }>;
 
     const pausedSpaceIds = new Set(pausedSpaceRows.map((row) => String(row.scope_id)));
@@ -2574,7 +2932,7 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
       .select(['base_id', 'seed_table_id'])
       .where('status', '=', 'processing')
       .where('locked_at', 'is not', null)
-      .where('locked_at', '>', reclaimBefore)
+      .where('locked_at', '>', computedScheduleInstant(reclaimBefore))
       .where('base_id', 'in', baseIds)
       .execute()) as OutboxRow[];
 
@@ -2629,8 +2987,6 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
       preparationProgress?: boolean;
     } | null;
     const executeClaim = async (): Promise<Result<ClaimByIdResult, DomainError>> => {
-      const now = params.now ?? new Date();
-      const reclaimBefore = new Date(now.getTime() - this.config.processingLeaseMs);
       const claimOwner = createClaimOwner(params.workerId);
       const db = resolvePostgresDbOrTx(this.db, context) as unknown as Kysely<DynamicDB>;
 
@@ -2638,22 +2994,7 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
         db,
         context,
         async (trx) => {
-          let row: OutboxRow | undefined;
-          if (params.allowProcessingTakeover) {
-            row = await trx
-              .selectFrom(`${OUTBOX_TABLE} as o`)
-              .selectAll('o')
-              .where('o.id', '=', params.taskId)
-              .where('o.worker_lane', '=', this.config.workerLane)
-              .where('o.status', 'in', [DEFAULT_STATUS, 'processing'])
-              .where((eb) => this.dependentRepairReadyCondition(eb))
-              .forUpdate()
-              .skipLocked()
-              .executeTakeFirst();
-            if (row && (await this.getPauseRetryAt(trx, row, now, context)) !== undefined) {
-              row = undefined;
-            }
-          } else {
+          if (!params.allowProcessingTakeover) {
             const locator = await trx
               .selectFrom(`${OUTBOX_TABLE} as o`)
               .select('o.base_id')
@@ -2672,28 +3013,40 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
               'claim_base'
             );
             if (!acquired) return ok(null);
-            const candidate = await trx
-              .selectFrom(`${OUTBOX_TABLE} as o`)
-              .selectAll('o')
-              .where('o.id', '=', params.taskId)
-              .where('o.worker_lane', '=', this.config.workerLane)
-              .where('o.status', 'in', [DEFAULT_STATUS, 'processing'])
-              .forUpdate()
-              .skipLocked()
-              .executeTakeFirst();
-            if (candidate) {
-              const deferral = await this.getClaimDeferral(
-                trx,
-                candidate,
-                now,
-                reclaimBefore,
-                context
-              );
-              if (!deferral) row = candidate;
-            }
           }
 
-          if (!row) return ok(null);
+          const candidate = await trx
+            .selectFrom(`${OUTBOX_TABLE} as o`)
+            .selectAll('o')
+            .select([
+              ...outboxInstantColumns('o'),
+              computedDatabaseInstant.as('claim_now'),
+              fieldControlIds('o').as('control_field_ids'),
+            ])
+            .where('o.id', '=', params.taskId)
+            .where('o.worker_lane', '=', this.config.workerLane)
+            .where('o.status', 'in', [DEFAULT_STATUS, 'processing'])
+            .$if(Boolean(params.allowProcessingTakeover), (qb) =>
+              qb.where((eb) => this.dependentRepairReadyCondition(eb))
+            )
+            .forUpdate()
+            .skipLocked()
+            .executeTakeFirst();
+          if (!candidate) return ok(null);
+          const now = params.now ?? new Date(candidate.claim_now);
+          const reclaimBefore = new Date(now.getTime() - this.config.processingLeaseMs);
+          if (params.allowProcessingTakeover) {
+            if ((await this.getPauseRetryAt(trx, candidate, now, context)) !== undefined) {
+              return ok(null);
+            }
+          } else if (await this.getClaimDeferral(trx, candidate, now, reclaimBefore, context)) {
+            return ok(null);
+          }
+          let row: OutboxRow = candidate;
+          if (!(await this.admitFullScan(trx, row, reclaimBefore))) return ok(null);
+          if (!(await tryAcquireFieldClaimFence(trx, parseStringArray(row.control_field_ids)))) {
+            return ok(null);
+          }
 
           const consolidated = await this.consolidatePendingFamily(trx, row, now, [], context);
           if (consolidated.isErr()) return err(consolidated.error);
@@ -2706,10 +3059,10 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
           // retry budget is spent instead of replaying the crash. A takeover of
           // a live lease (continuation relay) is a deliberate handover and
           // burns no attempt.
+          const rowLockedAt = readOutboxTimestamp(row, 'locked_at');
           const leaseExpired =
             String(row.status) === 'processing' &&
-            (row.locked_at == null ||
-              new Date(row.locked_at as Date | string).getTime() <= reclaimBefore.getTime());
+            (rowLockedAt == null || rowLockedAt.getTime() <= reclaimBefore.getTime());
           const nextAttempts = leaseExpired ? Number(row.attempts) + 1 : Number(row.attempts);
           if (leaseExpired && nextAttempts >= Number(row.max_attempts)) {
             const deadSeedMap = await this.loadSeedRecords(trx, [row]);
@@ -2717,7 +3070,12 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
             const terminalActivity = await this.moveToDeadLetterInTrx(
               trx,
               task,
-              { nextAttempts, error: STALE_LEASE_EXHAUSTED_ERROR, now },
+              {
+                nextAttempts,
+                error: STALE_LEASE_EXHAUSTED_ERROR,
+                now,
+                opsStatementTimeouts: 0,
+              },
               context
             );
             if (terminalActivity.isErr()) return err(terminalActivity.error);
@@ -2731,26 +3089,44 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
             return ok({ task: null, activity: terminalActivity.value });
           }
 
-          await trx
+          if (
+            row.status === PROCESSING_STATUS &&
+            !(await this.fenceExpiredScanPeers(trx, row, reclaimBefore))
+          ) {
+            return ok(null);
+          }
+          const nowSql = computedScheduleInstant(now);
+          const claim = trx
             .updateTable(OUTBOX_TABLE)
             .set({
               status: 'processing',
               attempts: nextAttempts,
-              locked_at: now,
+              locked_at: nowSql,
               locked_by: claimOwner,
-              updated_at: now,
+              updated_at: nowSql,
+              ...(leaseExpired
+                ? { dirty_stats: resetClaimTimeouts }
+                : parseFullScanState(row.dirty_stats)
+                  ? { dirty_stats: startFullScanSql }
+                  : {}),
             })
             .where('id', '=', params.taskId)
-            .where('status', '=', String(row.status))
-            .execute();
+            .where('status', '=', String(row.status));
+          const reclaimed = leaseExpired
+            ? await claim.returning('dirty_stats').executeTakeFirstOrThrow()
+            : undefined;
+          if (!leaseExpired) await claim.execute();
 
           const claimedRow = {
             ...row,
+            dirty_stats: reclaimed ? reclaimed.dirty_stats : startedFullScanMetadata(row),
             status: 'processing',
             attempts: nextAttempts,
             locked_at: now,
+            locked_at_instant: now,
             locked_by: claimOwner,
             updated_at: now,
+            updated_at_instant: now,
           };
           const afterCommit: Array<() => Promise<void>> = [];
           const bounded = await this.boundSeedTaskForClaim(
@@ -2853,30 +3229,35 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
     context?: IExecutionContext
   ): Promise<Result<OutboxTaskClaimEligibility | null, DomainError>> {
     try {
-      const now = new Date();
-      const reclaimBefore = new Date(now.getTime() - this.config.processingLeaseMs);
       const db = resolvePostgresDbOrTx(this.db, context) as unknown as Kysely<DynamicDB>;
-      const row = (await db
+      const row = await db
         .selectFrom(OUTBOX_TABLE)
         .select([
+          computedDatabaseInstant.as('claim_now'),
           'id',
           'status',
-          'next_run_at',
-          'locked_at',
+          computedTimestampAsInstant(sql.ref('next_run_at')).as('next_run_at'),
+          computedTimestampAsInstant(sql.ref('locked_at')).as('locked_at'),
+          'locked_by',
           'base_id',
           'seed_table_id',
           'affected_table_ids',
+          fieldControlIds().as('control_field_ids'),
+          'change_type',
           'plan_hash',
+          'dirty_stats',
         ])
         .where('id', '=', taskId)
         .where('worker_lane', '=', this.config.workerLane)
-        .executeTakeFirst()) as OutboxRow | undefined;
+        .executeTakeFirst();
       if (!row) return ok(null);
 
       const status = String(row.status);
       if (status === 'done' || status === 'dead') return ok({ status: 'terminal' });
       if (status !== DEFAULT_STATUS && status !== 'processing') return ok(null);
 
+      const now = new Date(row.claim_now);
+      const reclaimBefore = new Date(now.getTime() - this.config.processingLeaseMs);
       const deferral = await this.getClaimDeferral(db, row, now, reclaimBefore, context);
       return ok(deferral ?? { status: 'eligible' });
     } catch (error) {
@@ -2896,8 +3277,8 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
     context?: IExecutionContext
   ): Promise<OutboxClaimDeferral | null> {
     const status = String(row.status);
-    if (status === 'processing' && row.locked_at != null) {
-      const lockedAt = new Date(row.locked_at as Date | string);
+    if (status === 'processing' && (row.locked_at_instant ?? row.locked_at) != null) {
+      const lockedAt = readOutboxTimestamp(row, 'locked_at')!;
       if (lockedAt.getTime() > reclaimBefore.getTime()) {
         return {
           status: 'deferred',
@@ -2928,10 +3309,35 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
     }
 
     if (status === DEFAULT_STATUS) {
-      const nextRunAt = new Date(row.next_run_at as Date | string);
+      const nextRunAt = readOutboxTimestamp(row, 'next_run_at')!;
       if (nextRunAt.getTime() > now.getTime()) {
         return { status: 'deferred', reason: 'not_due', retryAt: nextRunAt };
       }
+    }
+
+    const scan = parseFullScanState(row.dirty_stats);
+    const scanBlocker = scan
+      ? await this.fullScanBlockers(db, row, scan, reclaimBefore)
+          .select([
+            computedTimestampAsInstant(sql.ref('scan_blocker.locked_at')).as('locked_at'),
+            computedTimestampAsInstant(sql.ref('scan_blocker.next_run_at')).as('next_run_at'),
+          ])
+          .orderBy(sql<boolean>`scan_blocker.status = 'processing'`, 'desc')
+          .orderBy(scanBlockerGeneration)
+          .orderBy('scan_blocker.id')
+          .limit(1)
+          .executeTakeFirst()
+      : undefined;
+    if (scanBlocker) {
+      const lockedAt = parseDateColumn(scanBlocker.locked_at);
+      const retryAt = lockedAt
+        ? new Date(lockedAt.getTime() + this.config.processingLeaseMs)
+        : parseDateColumn(scanBlocker.next_run_at);
+      return {
+        status: 'deferred',
+        reason: 'concurrency',
+        retryAt: new Date(Math.max(now.getTime() + 500, retryAt?.getTime() ?? 0)),
+      };
     }
 
     const concurrencyRetryAt = await this.getConcurrencyRetryAt(db, row, reclaimBefore);
@@ -2968,13 +3374,19 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
   private async getPauseRetryAt(
     db: Kysely<DynamicDB> | Transaction<DynamicDB>,
     row: OutboxRow,
-    now: Date,
+    now: Date | typeof claimClock,
     context?: IExecutionContext
   ): Promise<Date | null | undefined> {
     const activePauses = (await db
       .selectFrom(COMPUTED_UPDATE_PAUSE_SCOPE_TABLE)
-      .select(['scope_type', 'scope_id', 'resume_at'])
-      .where((eb) => eb.or([eb('resume_at', 'is', null), eb('resume_at', '>', now)]))
+      .select([
+        'scope_type',
+        'scope_id',
+        computedTimestampAsInstant(sql.ref('resume_at')).as('resume_at'),
+      ])
+      .where((eb) =>
+        eb.or([eb('resume_at', 'is', null), eb('resume_at', '>', computedScheduleInstant(now))])
+      )
       .execute()) as Array<{
       scope_type: string;
       scope_id: string;
@@ -2986,6 +3398,7 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
       String(row.seed_table_id),
       ...((row.affected_table_ids as string[] | null) ?? []).map(String),
     ]);
+    const fieldIds = new Set(parseStringArray(row.control_field_ids));
     let spaceId: string | null = null;
     if (activePauses.some((pause) => pause.scope_type === 'space')) {
       const metaDb = resolvePostgresDbOrTx(
@@ -3005,6 +3418,7 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
       (pause) =>
         (pause.scope_type === 'base' && pause.scope_id === String(row.base_id)) ||
         (pause.scope_type === 'table' && tableIds.has(pause.scope_id)) ||
+        (pause.scope_type === 'field' && fieldIds.has(pause.scope_id)) ||
         (pause.scope_type === 'space' && spaceId != null && pause.scope_id === spaceId)
     );
     if (matching.length === 0) return undefined;
@@ -3021,10 +3435,14 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
   ): Promise<Date | undefined> {
     const activeRows = (await db
       .selectFrom(OUTBOX_TABLE)
-      .select(['base_id', 'seed_table_id', 'locked_at'])
+      .select([
+        'base_id',
+        'seed_table_id',
+        computedTimestampAsInstant(sql.ref('locked_at')).as('locked_at'),
+      ])
       .where('status', '=', 'processing')
       .where('locked_at', 'is not', null)
-      .where('locked_at', '>', reclaimBefore)
+      .where('locked_at', '>', computedScheduleInstant(reclaimBefore))
       .where('base_id', '=', String(row.base_id))
       .execute()) as OutboxRow[];
     const sameSeedRows = activeRows.filter(
@@ -3058,7 +3476,7 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
     });
 
     const executeRenew = async (): Promise<Result<ReadonlyArray<string>, DomainError>> => {
-      const now = params.now ?? new Date();
+      const now = computedScheduleInstant(params.now ?? claimClock);
       const db = resolvePostgresDbOrTx(this.db, context) as unknown as Kysely<DynamicDB>;
       return runInTransaction(
         db,
@@ -3125,23 +3543,20 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
         db,
         context,
         async (trx) => {
-          const deleted = leaseOwner
-            ? await trx
-                .deleteFrom(OUTBOX_TABLE)
-                .where('id', '=', taskId)
-                .where('worker_lane', '=', this.config.workerLane)
-                .where('status', '=', 'processing')
-                .where('locked_by', '=', leaseOwner)
-                .returningAll()
-                .execute()
-            : await trx
-                .deleteFrom(OUTBOX_TABLE)
-                .where('id', '=', taskId)
-                .where('worker_lane', '=', this.config.workerLane)
-                .returningAll()
-                .execute();
+          const deleteTask = trx
+            .deleteFrom(OUTBOX_TABLE)
+            .where('id', '=', taskId)
+            .where('worker_lane', '=', this.config.workerLane);
+          const deleted = await (
+            leaseOwner
+              ? deleteTask.where('status', '=', 'processing').where('locked_by', '=', leaseOwner)
+              : deleteTask
+          )
+            .returningAll()
+            .returning([...outboxInstantColumns(), computedDatabaseInstant.as('completed_at')])
+            .executeTakeFirst();
 
-          if (deleted.length === 0) {
+          if (!deleted) {
             if (leaseOwner) {
               this.logger.warn('computed:outbox:markDone_skipped_owner_mismatch', {
                 taskId,
@@ -3178,12 +3593,13 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
             return ok({ done: false as const, activity: activityResult.value });
           }
 
+          const completedAt = parseDateColumn(deleted.completed_at)!;
           await trx.deleteFrom(OUTBOX_SEED_TABLE).where('task_id', '=', taskId).execute();
 
-          if (isComputedReliabilityEnabled(String(deleted[0].base_id), this.reliability)) {
-            const baseId = String(deleted[0].base_id);
+          if (isComputedReliabilityEnabled(String(deleted.base_id), this.reliability)) {
+            const baseId = String(deleted.base_id);
             const taskForTargets =
-              typeof taskOrId === 'string' ? toOutboxItem(deleted[0] as OutboxRow, []) : taskOrId;
+              typeof taskOrId === 'string' ? toOutboxItem(deleted, []) : taskOrId;
             const targets = resolveFieldTargetsFromOutboxItem(taskForTargets);
             const failedFieldIds = new Set((fieldErrors ?? []).map((item) => item.fieldId));
             const succeededTargets = targets.isOk()
@@ -3200,7 +3616,7 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
                     failure: {
                       taskId,
                       baseId,
-                      sourceTableId: String(deleted[0].seed_table_id),
+                      sourceTableId: String(deleted.seed_table_id),
                       error: fieldErrors.map((item) => item.error.message).join('; '),
                       errorCode: fieldErrors.length === 1 ? fieldErrors[0].error.code : undefined,
                       fieldIds: fieldErrors.map((item) => item.fieldId),
@@ -3219,9 +3635,9 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
 
           await this.insertRunHistory(
             trx,
-            deleted[0] as unknown as Record<string, unknown>,
+            deleted,
             typeof taskOrId === 'string' ? null : taskOrId,
-            new Date(),
+            completedAt,
             options,
             seedRecordCount
           );
@@ -3238,14 +3654,15 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
             typeof taskOrId === 'string'
               ? undefined
               : (taskOrId.lockedAt ?? taskOrId.createdAt ?? undefined);
-          const durationMs =
-            startedAt instanceof Date ? Math.max(0, Date.now() - startedAt.getTime()) : undefined;
+          const durationMs = startedAt
+            ? Math.max(0, completedAt.getTime() - startedAt.getTime())
+            : undefined;
           const activityResult = await this.activityProjector.onTaskDone(
             {
               taskId,
               baseId,
               durationMs,
-              now: new Date(),
+              now: completedAt,
               trx,
               ...(fieldErrors?.length ? { fieldErrors } : {}),
             },
@@ -3309,8 +3726,13 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
     if (!(await this.hasRunHistoryTable(trx))) return;
 
     const changeType = String(row.change_type);
-    const enqueuedAt = parseDateColumn(row.created_at) ?? now;
-    const startedAt = parseDateColumn(row.locked_at) ?? null;
+    const enqueuedAt = readOutboxTimestamp(row, 'created_at') ?? now;
+    // Heartbeats renew the persisted lock; the claimed item keeps the attempt start.
+    const startedAt =
+      (taskItem?.lockedAt instanceof Date ? taskItem.lockedAt : undefined) ??
+      readOutboxTimestamp(row, 'locked_at') ??
+      null;
+    const sourceChangedAt = readOutboxTimestamp(row, 'source_changed_at') ?? null;
     const durationMs = startedAt ? Math.max(0, now.getTime() - startedAt.getTime()) : 0;
     const affectedFieldIds = parseStringArray(row.affected_field_ids);
     const plan = resolveRunHistoryPlan(row, taskItem, options?.runHistoryPlan);
@@ -3344,10 +3766,10 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
         estimated_complexity: Number(row.estimated_complexity ?? 0),
         attempts: Number(row.attempts ?? 0),
         outcome: 'succeeded',
-        source_changed_at: parseDateColumn(row.source_changed_at) ?? null,
-        enqueued_at: enqueuedAt,
-        started_at: startedAt,
-        completed_at: now,
+        source_changed_at: sourceChangedAt ? computedScheduleInstant(sourceChangedAt) : null,
+        enqueued_at: computedScheduleInstant(enqueuedAt),
+        started_at: startedAt ? computedScheduleInstant(startedAt) : null,
+        completed_at: computedScheduleInstant(now),
         duration_ms: durationMs,
       })
       .onConflict((oc) => oc.column('task_id').doNothing())
@@ -3395,7 +3817,7 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
     this.lastRunHistoryPruneAtMs = nowMs;
 
     try {
-      const cutoff = new Date(nowMs - this.config.runHistoryRetentionMs);
+      const cutoff = leaseCutoff(this.config.runHistoryRetentionMs);
       const db = this.db as unknown as Kysely<DynamicDB>;
       const deadline = nowMs + RUN_HISTORY_PRUNE_TIME_BUDGET_MS;
       let pruned = 0;
@@ -3740,7 +4162,7 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
                 .updateTable(OUTBOX_TABLE)
                 .set({
                   affected_field_ids: survivors,
-                  updated_at: now,
+                  updated_at: computedScheduleInstant(now),
                 })
                 .where('id', '=', taskId)
                 .where('status', '=', DEFAULT_STATUS)
@@ -4032,11 +4454,7 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
       activity?: ComputedActivityProjectionResult | null;
     };
     const executeRelease = async (): Promise<Result<ReleaseOutcome, DomainError>> => {
-      const now = params.now ?? new Date();
-      const retryDelayMs = applyRetryJitter(
-        Math.max(0, Math.trunc(params.retryDelayMs ?? this.config.baseBackoffMs))
-      );
-      const nextRunAt = new Date(now.getTime() + retryDelayMs);
+      const { fieldPause } = params;
       const leaseOwner = params.task.lockedBy ?? null;
       const db = resolvePostgresDbOrTx(this.db, context) as unknown as Kysely<DynamicDB>;
       const lockKey = buildOutboxLockKey({
@@ -4050,15 +4468,18 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
         db,
         context,
         async (trx) => {
+          let fullScan: FullScanState | undefined;
+          let retryNow: Date | string | undefined;
           // Try-lock only: a busy merge key just skips merge-into-pending; the row is
           // re-released under a bypass plan hash so the pending-unique index cannot
           // collide with a twin we did not inspect.
-          const mergeLockAcquired = await tryAcquireOutboxAdvisoryLock(trx, lockKey, 'merge');
+          const mergeLockAcquired =
+            !fieldPause && (await tryAcquireOutboxAdvisoryLock(trx, lockKey, 'merge'));
 
           if (leaseOwner) {
             const ownedRow = await trx
               .selectFrom(OUTBOX_TABLE)
-              .selectAll()
+              .select(['dirty_stats', computedDatabaseInstant.as('retry_now')])
               .where('id', '=', params.task.id)
               .where('worker_lane', '=', this.config.workerLane)
               .where('status', '=', 'processing')
@@ -4073,26 +4494,59 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
               });
               return ok({ released: false });
             }
+            fullScan = parseFullScanState(ownedRow.dirty_stats);
+            retryNow = ownedRow.retry_now;
           }
 
-          const pending = mergeLockAcquired
-            ? await trx
-                .selectFrom(OUTBOX_TABLE)
-                .selectAll()
-                .where('base_id', '=', params.task.baseId)
-                .where('worker_lane', '=', this.config.workerLane)
-                .where('seed_table_id', '=', getOutboxRowSeedTableId(params.task))
-                .where((eb) =>
-                  buildPendingMergeFamilyCondition(eb, params.task.planHash, params.task)
-                )
-                .where('change_type', '=', getOutboxRowChangeType(params.task))
-                .where('status', '=', DEFAULT_STATUS)
-                .orderBy('created_at')
-                .orderBy('id')
-                .limit(1)
-                .forUpdate()
-                .executeTakeFirst()
-            : undefined;
+          const now = params.now ?? new Date(retryNow ?? (await readRetryClock(trx)));
+          const nextRunAt = fieldPause
+            ? (fieldPause.resumeAt ?? new Date('9999-01-01T00:00:00.000Z'))
+            : new Date(
+                now.getTime() +
+                  applyRetryJitter(
+                    Math.max(0, Math.trunc(params.retryDelayMs ?? this.config.baseBackoffMs))
+                  )
+              );
+
+          // A backfill retry before its first cursor owns no committed output.
+          // A fresh sibling can absorb its run IDs, keeping dependent repairs
+          // gated. Never fold an advanced cursor or a staged scan into it.
+          const retryFamily =
+            fullScan &&
+            isFieldBackfillOutboxItem(params.task) &&
+            !params.task.cursor &&
+            fullScan.generation === params.task.id
+              ? fullScan.family
+              : undefined;
+          let pending: OutboxRow | undefined;
+          if (mergeLockAcquired && (!fullScan || retryFamily)) {
+            const candidates = trx
+              .selectFrom(OUTBOX_TABLE)
+              .selectAll()
+              .select(outboxInstantColumns())
+              .where('base_id', '=', params.task.baseId)
+              .where('worker_lane', '=', this.config.workerLane)
+              .where('seed_table_id', '=', getOutboxRowSeedTableId(params.task))
+              .where('change_type', '=', getOutboxRowChangeType(params.task))
+              .where('status', '=', DEFAULT_STATUS)
+              .orderBy('created_at')
+              .orderBy('id')
+              .limit(1);
+            pending = await (
+              retryFamily
+                ? candidates
+                    .where(
+                      sql<boolean>`dirty_stats->'fullScan'->>'family' = ${retryFamily} and dirty_stats->'fullScan'->>'started' is null`
+                    )
+                    .forUpdate()
+                    .skipLocked()
+                : candidates
+                    .where((eb) =>
+                      buildPendingMergeFamilyCondition(eb, params.task.planHash, params.task)
+                    )
+                    .forUpdate()
+            ).executeTakeFirst();
+          }
 
           if (pending && String(pending.id) !== params.task.id) {
             const { taskId: mergedTaskId, merged: retryMerged } =
@@ -4105,8 +4559,8 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
             await trx
               .updateTable(OUTBOX_TABLE)
               .set({
-                created_at: sql`LEAST(created_at, ${taskCreatedAt})`,
-                next_run_at: sql`GREATEST(next_run_at, ${nextRunAt})`,
+                created_at: sql`LEAST(created_at, ${computedScheduleInstant(taskCreatedAt)})`,
+                next_run_at: sql`GREATEST(next_run_at, ${computedScheduleInstant(nextRunAt)})`,
               })
               .where('id', '=', mergedTaskId)
               .execute();
@@ -4152,12 +4606,11 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
               nextRunAt,
             });
 
+            const pendingNextRunAt = readOutboxTimestamp(pending, 'next_run_at')!;
             return ok({
               released: true,
               taskId: mergedTaskId,
-              availableAt: new Date(
-                Math.max(nextRunAt.getTime(), new Date(pending.next_run_at as Date).getTime())
-              ),
+              availableAt: new Date(Math.max(nextRunAt.getTime(), pendingNextRunAt.getTime())),
               activity: dropActivity.value,
             });
           }
@@ -4166,15 +4619,22 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
             .updateTable(OUTBOX_TABLE)
             .set({
               status: DEFAULT_STATUS,
-              ...(mergeLockAcquired &&
-              !String(params.task.planHash ?? '').includes(DEPENDENT_REPAIR_PLAN_HASH_PREFIX)
-                ? {}
+              ...(fieldPause
+                ? {
+                    // Keep the parked seed outside its old merge family. Later edits
+                    // may target different fields, and must not erase the wakeup key.
+                    plan_hash: `paused:${params.task.id}`,
+                    dirty_stats: sql`coalesce(dirty_stats, '{}'::jsonb) || jsonb_build_object(
+                      'pausedFieldId', ${fieldPause.scopeId}::text,
+                      'pausedTargetFieldIds', ${sql.val(fieldPause.targetFieldIds)}::text[]
+                    )`,
+                  }
                 : { plan_hash: uniquifyPlanHash(params.task.planHash) }),
-              next_run_at: nextRunAt,
-              last_error: params.reason,
+              next_run_at: computedScheduleInstant(nextRunAt),
+              last_error: fieldPause ? null : params.reason,
               locked_at: null,
               locked_by: null,
-              updated_at: now,
+              updated_at: computedScheduleInstant(now),
             })
             .where('id', '=', params.task.id)
             .where('worker_lane', '=', this.config.workerLane)
@@ -4202,7 +4662,7 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
           return ok({
             released: true,
             taskId: params.task.id,
-            availableAt: nextRunAt,
+            availableAt: fieldPause?.resumeAt === null ? undefined : nextRunAt,
             activity: retryActivity.value,
           });
         },
@@ -4283,7 +4743,6 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
       activity?: ComputedActivityProjectionResult | null;
     };
     const executeMarkFailed = async (): Promise<Result<MarkFailedOutcome, DomainError>> => {
-      const now = new Date();
       const db = resolvePostgresDbOrTx(this.db, context) as unknown as Kysely<DynamicDB>;
       const nextAttempts = task.attempts + 1;
       const leaseOwner = task.lockedBy ?? null;
@@ -4292,27 +4751,37 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
         db,
         context,
         async (trx) => {
+          const terminal = options.directDeadLetter === true || nextAttempts >= task.maxAttempts;
+          const timedOut = options.failureKind === 'statement_timeout';
+          let ownership = trx
+            .selectFrom(OUTBOX_TABLE)
+            .where('id', '=', task.id)
+            .where('worker_lane', '=', this.config.workerLane);
           if (leaseOwner) {
-            const ownedRow = await trx
-              .selectFrom(OUTBOX_TABLE)
-              .select(['id'])
-              .where('id', '=', task.id)
-              .where('worker_lane', '=', this.config.workerLane)
+            ownership = ownership
               .where('status', '=', 'processing')
-              .where('locked_by', '=', leaseOwner)
-              .forUpdate()
-              .executeTakeFirst();
-
-            if (!ownedRow) {
-              this.logger.warn('computed:outbox:markFailed_skipped_owner_mismatch', {
-                taskId: task.id,
-                leaseOwner,
-              });
-              return ok({ updated: false });
-            }
+              .where('locked_by', '=', leaseOwner);
+          }
+          const ownedRow = await ownership
+            .select(computedDatabaseInstant.as('retry_now'))
+            .$if(timedOut, (query) => query.select(['dirty_stats', 'last_error']))
+            .forUpdate()
+            .executeTakeFirst();
+          if (!ownedRow) {
+            this.logger.warn('computed:outbox:markFailed_skipped_owner_mismatch', {
+              taskId: task.id,
+              leaseOwner,
+            });
+            return ok({ updated: false });
           }
 
-          if (options.directDeadLetter === true || nextAttempts >= task.maxAttempts) {
+          const now = new Date(ownedRow.retry_now);
+          // A different failure or lease takeover ends the task's timeout streak.
+          const stats = timedOut ? parseJsonValue(ownedRow.dirty_stats) : undefined;
+          const opsStatementTimeouts = timedOut
+            ? parseStatementTimeouts(stats, ownedRow.last_error) + 1
+            : 0;
+          if (terminal) {
             const terminalActivity = await this.moveToDeadLetterInTrx(
               trx,
               task,
@@ -4322,6 +4791,7 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
                 now,
                 diagnostics: options.diagnostics,
                 failureKind: options.failureKind,
+                opsStatementTimeouts,
                 remainingTargets: options.remainingTargets,
               },
               context
@@ -4349,11 +4819,19 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
             .set({
               status: DEFAULT_STATUS,
               attempts: nextAttempts,
-              next_run_at: nextRunAt,
+              // An incompatible pending run can own the original key while this task runs.
+              plan_hash: uniquifyPlanHash(task.planHash),
+              next_run_at: computedScheduleInstant(nextRunAt),
               last_error: error,
+              dirty_stats: timedOut
+                ? toJsonValue({
+                    ...(Array.isArray(stats) ? { dirtyStats: stats } : (stats as object)),
+                    opsStatementTimeouts,
+                  })
+                : clearStatementTimeouts,
               locked_at: null,
               locked_by: null,
-              updated_at: now,
+              updated_at: computedScheduleInstant(now),
             })
             .where('id', '=', task.id)
             .where('worker_lane', '=', this.config.workerLane)
@@ -4439,6 +4917,7 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
       error: string;
       now: Date;
       diagnostics?: MarkFailedOptions['diagnostics'];
+      opsStatementTimeouts: number;
       failureKind?: string;
       remainingTargets?: MarkFailedOptions['remainingTargets'];
     },
@@ -4476,6 +4955,7 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
       error,
       now,
       diagnostics,
+      opsStatementTimeouts: params.opsStatementTimeouts || undefined,
     });
 
     await trx
@@ -4562,7 +5042,8 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
   private async insertOutbox(
     trx: Kysely<DynamicDB> | Transaction<DynamicDB>,
     task: ComputedUpdateOutboxTaskInput,
-    now: Date
+    now: Date | typeof claimClock,
+    fullScan?: FullScanState
   ): Promise<string> {
     const seedAllTableIds = task.seedAllTableIds ?? [];
     const seedAllSet = new Set(seedAllTableIds);
@@ -4583,6 +5064,10 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
     const inlineSeeds = initializeFrontier ? [] : seedGroups;
     const useSeedTable = !initializeFrontier && seedCount > this.computedSeedInlineLimit;
 
+    const nowSql = computedScheduleInstant(now);
+    const sourceChangedAtSql = task.sourceChangedAt
+      ? computedScheduleInstant(task.sourceChangedAt)
+      : nowSql;
     const record = await trx
       .insertInto(OUTBOX_TABLE)
       .values({
@@ -4597,7 +5082,7 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
         status: DEFAULT_STATUS,
         attempts: 0,
         max_attempts: this.config.maxAttempts,
-        next_run_at: now,
+        next_run_at: nowSql,
         locked_at: null,
         locked_by: null,
         last_error: null,
@@ -4623,6 +5108,8 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
               }
             : task.partialStageBudget,
           terminalFieldErrors: task.terminalFieldErrors,
+          partialOutputFieldIds: task.partialOutputFieldIds,
+          fullScan,
           sourceFieldIds: task.sourceFieldIds?.length ? [...task.sourceFieldIds] : undefined,
           traceparent: task.traceparent,
           tracestate: task.tracestate,
@@ -4634,11 +5121,11 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
         affected_table_ids: task.affectedTableIds,
         affected_field_ids: task.affectedFieldIds,
         sync_max_level: task.syncMaxLevel,
-        source_changed_at: task.sourceChangedAt ?? now,
+        source_changed_at: sourceChangedAtSql,
         stage_depth: task.stageDepth ?? 0,
         predecessor_task_id: task.predecessorTaskId ?? null,
-        created_at: now,
-        updated_at: now,
+        created_at: nowSql,
+        updated_at: nowSql,
       })
       .returning('id')
       .executeTakeFirstOrThrow();
@@ -4692,13 +5179,13 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
       seedTableId: string;
       changeType: string;
     }
-  ): Promise<Result<void, DomainError>> {
+  ): Promise<Result<Date, DomainError>> {
     const row = await trx
       .selectFrom(OUTBOX_TABLE)
-      .select(sql<number>`1`.as('one'))
+      .select(computedTimestampAsInstant(sql.ref('updated_at')).as('updated_at'))
       .where('id', '=', params.taskId)
       .executeTakeFirst();
-    if (row) return ok(undefined);
+    if (row) return ok(parseDateColumn(row.updated_at)!);
 
     this.logger.error('computed:outbox:enqueue_lost', {
       taskId: params.taskId,
@@ -4720,7 +5207,7 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
     trx: Kysely<DynamicDB> | Transaction<DynamicDB>,
     existing: OutboxRow,
     task: ComputedUpdateOutboxTaskInput,
-    now: Date
+    now: Date | typeof claimClock
   ): Promise<{ taskId: string; merged: boolean }> {
     const taskId = String(existing.id);
     const seedAllTableIds = mergeSeedAllTableIds(
@@ -4750,12 +5237,14 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
     );
     const mergedOriginRunIds = mergeOriginRunIds(
       parseStringArray(existing.origin_run_ids),
-      task.originRunIds
+      parseFullScanState(existing.dirty_stats)
+        ? [task.runId, ...task.originRunIds].filter((id) => id !== existing.run_id)
+        : task.originRunIds
     );
     const existingRunId = existing.run_id ? String(existing.run_id) : null;
     const mergedRunId = existingRunId ?? task.runId;
     const mergedSourceChangedAt = minDate(
-      parseDateColumn(existing.source_changed_at),
+      readOutboxTimestamp(existing, 'source_changed_at'),
       task.sourceChangedAt
     );
 
@@ -4775,6 +5264,7 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
       .set({
         seed_record_ids: useSeedTable ? null : toJsonValue(mergedSeedGroups),
         dirty_stats: toJsonValue({
+          opsStatementTimeouts: parseStatementTimeouts(existing.dirty_stats) || undefined,
           ...(parseTracePropagationCarrier(existing.dirty_stats) ??
             normalizeTracePropagationCarrier(task)),
           dirtyStats: mergedDirtyStats,
@@ -4797,6 +5287,8 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
             task.partialStageBudget ?? parsePartialStageBudget(existing.dirty_stats),
           terminalFieldErrors:
             task.terminalFieldErrors ?? parseTerminalFieldErrors(existing.dirty_stats),
+          partialOutputFieldIds: mergePartialOutputs(existing, task),
+          fullScan: parseFullScanState(existing.dirty_stats),
           sourceFieldIds: mergeSourceFieldIds(
             parseSourceFieldIds(existing.dirty_stats),
             task.sourceFieldIds
@@ -4817,7 +5309,9 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
         // Lineage: keep the earliest source mutation and the deepest stage so
         // end-to-end latency never shrinks and the cascade-depth guard stays
         // conservative across merges.
-        source_changed_at: mergedSourceChangedAt ?? now,
+        source_changed_at: mergedSourceChangedAt
+          ? computedScheduleInstant(mergedSourceChangedAt)
+          : computedScheduleInstant(now),
         stage_depth: Math.max(Number(existing.stage_depth ?? 0), task.stageDepth ?? 0),
         predecessor_task_id:
           (existing.predecessor_task_id ? String(existing.predecessor_task_id) : null) ??
@@ -4829,7 +5323,7 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
         affected_field_ids: [
           ...new Set([...parseStringArray(existing.affected_field_ids), ...task.affectedFieldIds]),
         ],
-        updated_at: now,
+        updated_at: computedScheduleInstant(now),
       })
       .where('id', '=', taskId)
       .returning('id')
@@ -4856,7 +5350,12 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
         ...task,
         planHash: uniquifyPlanHash(task.planHash),
       };
-      const insertedId = await this.insertOutbox(trx, fallbackTask, now);
+      const insertedId = await this.insertOutbox(
+        trx,
+        fallbackTask,
+        now,
+        parseFullScanState(existing.dirty_stats)
+      );
       return { taskId: insertedId, merged: false };
     }
 
@@ -4877,7 +5376,9 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
     now: Date
   ): Promise<{ taskId: string; merged: boolean }> {
     if (isSeedOutboxItem(task)) {
-      return this.mergeSeedTask(trx, pending, seedOutboxItemToTaskInput(task), now);
+      const pendingCreatedAt = readOutboxTimestamp(pending, 'created_at')!;
+      const incomingFirst = task.createdAt.getTime() < pendingCreatedAt.getTime();
+      return this.mergeSeedTask(trx, pending, seedOutboxItemToTaskInput(task), now, incomingFirst);
     }
 
     if (isFieldBackfillOutboxItem(task)) {
@@ -4897,6 +5398,10 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
     const mergedFieldIds = [
       ...new Set([...parseStringArray(existing.affected_field_ids), ...task.fieldIds]),
     ];
+    const mergedSourceChangedAt = minDate(
+      readOutboxTimestamp(existing, 'source_changed_at'),
+      task.sourceChangedAt
+    );
 
     const updated = await trx
       .updateTable(OUTBOX_TABLE)
@@ -4906,11 +5411,14 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
           String(task.runId),
           ...(task.originRunIds ?? []),
         ]),
+        source_changed_at: mergedSourceChangedAt
+          ? computedScheduleInstant(mergedSourceChangedAt)
+          : computedScheduleInstant(now),
         estimated_complexity: Math.max(
           Number(existing.estimated_complexity ?? 0),
           task.estimatedRowCount ?? 0
         ),
-        updated_at: now,
+        updated_at: computedScheduleInstant(now),
       })
       .where('id', '=', taskId)
       .returning('id')
@@ -5053,8 +5561,13 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
   private async insertFieldBackfill(
     trx: Kysely<DynamicDB> | Transaction<DynamicDB>,
     task: FieldBackfillOutboxTaskInput,
-    now: Date
+    now: Date | typeof claimClock,
+    fullScan?: FullScanState
   ): Promise<string> {
+    const nowSql = computedScheduleInstant(now);
+    const sourceChangedAtSql = task.sourceChangedAt
+      ? computedScheduleInstant(task.sourceChangedAt)
+      : nowSql;
     const record = await trx
       .insertInto(OUTBOX_TABLE)
       .values({
@@ -5069,7 +5582,7 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
         status: DEFAULT_STATUS,
         attempts: 0,
         max_attempts: this.config.maxAttempts,
-        next_run_at: now,
+        next_run_at: nowSql,
         locked_at: null,
         locked_by: null,
         last_error: null,
@@ -5077,6 +5590,7 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
         plan_hash: task.planHash,
         dirty_stats: toJsonValue({
           fieldBackfillCursor: task.cursor,
+          fullScan,
           ...(task.stageChain ? { periodicRefreshStageChain: task.stageChain } : {}),
           ...(task.dependentGateRunIds?.length
             ? { dependentGateRunIds: task.dependentGateRunIds }
@@ -5091,11 +5605,11 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
         affected_table_ids: [task.tableId],
         affected_field_ids: task.fieldIds,
         sync_max_level: 0,
-        source_changed_at: task.sourceChangedAt ?? now,
+        source_changed_at: sourceChangedAtSql,
         stage_depth: task.stageDepth ?? 0,
         predecessor_task_id: task.predecessorTaskId ?? null,
-        created_at: now,
-        updated_at: now,
+        created_at: nowSql,
+        updated_at: nowSql,
       })
       .returning('id')
       .executeTakeFirstOrThrow();
@@ -5119,6 +5633,7 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
     return await trx
       .selectFrom(OUTBOX_TABLE)
       .selectAll()
+      .select(outboxInstantColumns())
       .where('base_id', '=', task.baseId)
       .where('worker_lane', '=', this.config.workerLane)
       .where('seed_table_id', '=', task.seedTableId)
@@ -5136,11 +5651,14 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
     trx: Kysely<DynamicDB> | Transaction<DynamicDB>,
     existing: OutboxRow,
     task: ComputedUpdateSeedTaskInput,
-    now: Date
+    now: Date | typeof claimClock,
+    incomingFirst = false
   ): Promise<{ taskId: string; merged: boolean }> {
     const taskId = String(existing.id);
     const existingPayload = parseSeedPayloadFromRow(existing);
-    const mergedPayload = mergeSeedPayloads(existingPayload, task);
+    const mergedPayload = incomingFirst
+      ? mergeSeedPayloads(task, existingPayload)
+      : mergeSeedPayloads(existingPayload, task);
     const mergedSeedGroups = buildSeedGroupsFromSeedPayload(mergedPayload);
     const mergedSeedCount = countSeedRecords(mergedSeedGroups);
     // NULL marks a durable spill. Never demote it back to inline based on the
@@ -5163,6 +5681,10 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
       parseStringArray(existing.origin_run_ids),
       task.runId && task.runId !== existingSeedRunId ? [task.runId] : []
     );
+    const mergedSourceChangedAt = minDate(
+      readOutboxTimestamp(existing, 'source_changed_at'),
+      task.sourceChangedAt
+    );
 
     const updated = await trx
       .updateTable(OUTBOX_TABLE)
@@ -5170,6 +5692,7 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
         seed_record_ids: useSeedTable ? null : toJsonValue(mergedSeedGroups),
         affected_field_ids: mergedPayload.changedFieldIds,
         dirty_stats: toJsonValue({
+          opsStatementTimeouts: parseStatementTimeouts(existing.dirty_stats) || undefined,
           ...(parseTracePropagationCarrier(existing.dirty_stats) ??
             normalizeTracePropagationCarrier(task)),
           changeType: mergedPayload.changeType,
@@ -5179,7 +5702,10 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
           orchestration: mergedPayload.orchestration,
         }),
         origin_run_ids: mergedSeedOriginRunIds,
-        updated_at: now,
+        source_changed_at: mergedSourceChangedAt
+          ? computedScheduleInstant(mergedSourceChangedAt)
+          : computedScheduleInstant(now),
+        updated_at: computedScheduleInstant(now),
       })
       .where('id', '=', taskId)
       .returning('id')
@@ -5220,11 +5746,15 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
   private async insertSeedTask(
     trx: Kysely<DynamicDB> | Transaction<DynamicDB>,
     task: ComputedUpdateSeedTaskInput,
-    now: Date
+    now: Date | typeof claimClock
   ): Promise<string | null> {
     const seedGroups = buildSeedGroupsFromSeedPayload(task);
     const seedCount = countSeedRecords(seedGroups);
     const useSeedTable = seedCount > this.config.seedInlineLimit;
+    const nowSql = computedScheduleInstant(now);
+    const sourceChangedAtSql = task.sourceChangedAt
+      ? computedScheduleInstant(task.sourceChangedAt)
+      : nowSql;
     const values = {
       id: createOutboxId(),
       base_id: task.baseId,
@@ -5237,7 +5767,7 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
       status: DEFAULT_STATUS,
       attempts: 0,
       max_attempts: this.config.maxAttempts,
-      next_run_at: now,
+      next_run_at: nowSql,
       locked_at: null,
       locked_by: null,
       last_error: null,
@@ -5265,11 +5795,11 @@ export class ComputedUpdateOutbox implements IComputedUpdateOutbox {
       // Seed tasks are enqueued inside the mutating transaction, so `now` IS
       // the source-change time this lineage chain traces back to (chunk
       // re-enqueues carry the original time instead).
-      source_changed_at: task.sourceChangedAt ?? now,
+      source_changed_at: sourceChangedAtSql,
       stage_depth: task.stageDepth ?? 0,
       predecessor_task_id: task.predecessorTaskId ?? null,
-      created_at: now,
-      updated_at: now,
+      created_at: nowSql,
+      updated_at: nowSql,
     };
 
     const record = (await this.hasPendingSeedUniqueIndex(trx))
@@ -5371,6 +5901,7 @@ const toOutboxItem = (
     ledgerScopeId: parseLedgerScopeId(row.dirty_stats),
     partialStageBudget: parsePartialStageBudget(row.dirty_stats),
     terminalFieldErrors: parseTerminalFieldErrors(row.dirty_stats),
+    partialOutputFieldIds: parsePartialOutputs(row.dirty_stats),
     orchestration: parseRealtimeOrchestration(row.dirty_stats),
     sourceFieldIds: parseSourceFieldIds(row.dirty_stats),
     ...(parseTracePropagationCarrier(row.dirty_stats) ?? {}),
@@ -5380,18 +5911,18 @@ const toOutboxItem = (
     runCompletedStepsBefore: Number(row.run_completed_steps_before ?? 0),
     syncMaxLevel: Number(row.sync_max_level ?? 0),
     stageDepth: Number(row.stage_depth ?? 0),
-    sourceChangedAt: parseDateColumn(row.source_changed_at),
+    sourceChangedAt: readOutboxTimestamp(row, 'source_changed_at'),
     predecessorTaskId: row.predecessor_task_id ? String(row.predecessor_task_id) : undefined,
     affectedTableIds: parseStringArray(row.affected_table_ids),
     affectedFieldIds: parseStringArray(row.affected_field_ids),
     status: String(row.status) as ComputedUpdateOutboxItem['status'],
     attempts: Number(row.attempts ?? 0),
     maxAttempts: Number(row.max_attempts ?? 0),
-    nextRunAt: new Date(String(row.next_run_at)),
-    lockedAt: row.locked_at ? new Date(String(row.locked_at)) : null,
+    nextRunAt: readOutboxTimestamp(row, 'next_run_at')!,
+    lockedAt: readOutboxTimestamp(row, 'locked_at') ?? null,
     lockedBy: row.locked_by ? String(row.locked_by) : null,
-    createdAt: new Date(String(row.created_at)),
-    updatedAt: new Date(String(row.updated_at)),
+    createdAt: readOutboxTimestamp(row, 'created_at')!,
+    updatedAt: readOutboxTimestamp(row, 'updated_at')!,
   };
 };
 
@@ -5439,6 +5970,29 @@ const minDate = (a: Date | undefined, b: Date | undefined): Date | undefined => 
   return a.getTime() <= b.getTime() ? a : b;
 };
 
+const clearStatementTimeouts = sql`case when dirty_stats->'opsStatementTimeouts' is not null
+  then dirty_stats - 'opsStatementTimeouts' else dirty_stats end`;
+
+// Keep the last error for diagnostics, but distinguish a takeover from an old
+// worker that stored a timeout in last_error before counters were introduced.
+const resetClaimTimeouts = sql`case when last_error ~* 'statement timeout|statement_timeout'
+  then (case when jsonb_typeof(dirty_stats) = 'array'
+    then jsonb_build_object('dirtyStats', dirty_stats) else coalesce(dirty_stats, '{}'::jsonb) end)
+      || '{"opsStatementTimeouts":0}'::jsonb
+  else ${clearStatementTimeouts} end`;
+
+const parseStatementTimeouts = (value: unknown, lastError?: unknown): number => {
+  const stats = parseJsonValue(value) as { opsStatementTimeouts?: unknown } | null;
+  const count = stats?.opsStatementTimeouts;
+  if (
+    count == null &&
+    typeof lastError === 'string' &&
+    /statement timeout|statement_timeout/i.test(lastError)
+  )
+    return 1;
+  return typeof count === 'number' && Number.isSafeInteger(count) && count > 0 ? count : 0;
+};
+
 const parseDirtyStats = (value: unknown): ReadonlyArray<DirtyRecordStats> | undefined => {
   const parsed = parseJsonValue(value);
   // Rolling upgrade compatibility: older rows store dirty_stats as the raw stats array,
@@ -5459,6 +6013,27 @@ const parseDirtyStats = (value: unknown): ReadonlyArray<DirtyRecordStats> | unde
       };
     })
     .filter((item): item is DirtyRecordStats => item !== null);
+};
+
+// An empty list proves no earlier output changed. Missing metadata is a
+// legacy continuation that carried its outputs in affected_field_ids.
+const parsePartialOutputs = (value: unknown): string[] | undefined => {
+  const parsed = parseJsonValue(value) as { partialOutputFieldIds?: unknown } | null;
+  return Array.isArray(parsed?.partialOutputFieldIds)
+    ? parseStringArray(parsed.partialOutputFieldIds)
+    : undefined;
+};
+
+const mergePartialOutputs = (existing: OutboxRow, task: ComputedUpdateOutboxTaskInput) => {
+  if (!task.partialStageBudget) return undefined;
+  const previous = parsePartialOutputs(existing.dirty_stats);
+  if (!previous && !task.partialOutputFieldIds) return undefined;
+  return [
+    ...new Set([
+      ...(previous ?? parseStringArray(existing.affected_field_ids)),
+      ...(task.partialOutputFieldIds ?? task.affectedFieldIds),
+    ]),
+  ];
 };
 
 const parseSourceFieldIds = (value: unknown): string[] | undefined => {
@@ -5496,6 +6071,7 @@ const parseBeforeImageRecordDtos = (
       const record = item as {
         recordId?: unknown;
         fieldValuesByDbName?: unknown;
+        incompleteConditionalHistory?: unknown;
       };
       if (typeof record.recordId !== 'string') return null;
       if (!record.fieldValuesByDbName || typeof record.fieldValuesByDbName !== 'object') {
@@ -5503,6 +6079,9 @@ const parseBeforeImageRecordDtos = (
       }
       return {
         recordId: record.recordId,
+        ...(record.incompleteConditionalHistory === true
+          ? { incompleteConditionalHistory: true as const }
+          : {}),
         fieldValuesByDbName: {
           ...(record.fieldValuesByDbName as Record<string, unknown>),
         },
@@ -5781,6 +6360,7 @@ const computedOutboxItemToTaskInput = (
   seedAllCursors: task.seedAllCursors,
   ledgerScopeId: task.ledgerScopeId,
   partialStageBudget: task.partialStageBudget,
+  partialOutputFieldIds: task.partialOutputFieldIds,
   terminalFieldErrors: task.terminalFieldErrors,
 });
 
@@ -6003,6 +6583,166 @@ const CONTENTION_SUFFIX_PATTERN = new RegExp(CONTENTION_SUFFIX);
 const logicalPlanHash = (planHash: string): string =>
   planHash.replace(CONTENTION_SUFFIX_PATTERN, '');
 
+type FullScanState = {
+  family: string;
+  scope: string;
+  started?: true;
+  generation?: string;
+};
+
+const scanBlockerGeneration = sql<string>`
+  (scan_blocker.dirty_stats->'fullScan'->>'generation') collate "C"
+`;
+
+// Previous workers could start separate merge families for the same output.
+// Order their pending work by generation, which survives cursor handoffs and
+// retries. A higher-priority retry reserves the scope even before it is due.
+// A processing owner (including relay/reclaim) must be able to finish before
+// handing the scope to any pending contender.
+const buildFullScanBlockerCondition = (
+  scope: string | RawBuilder<string>,
+  generation: string | RawBuilder<string | null> | null,
+  owner?:
+    | 'relay'
+    | { before: Date; id: string | RawBuilder<string>; fenced: boolean | RawBuilder<boolean> }
+) => {
+  const processing = sql<boolean>`scan_blocker.status = 'processing'`;
+  const owned = sql<boolean>`(${processing} and scan_blocker.locked_by is not null)`;
+  let blocks = owned;
+  if (!owner) {
+    blocks = sql<boolean>`(
+      ${owned}
+      or (${generation})::text is null
+      or ${scanBlockerGeneration} < (${generation})
+    )`;
+  } else if (owner !== 'relay') {
+    // A fenced generation waits like a pending cursor until the winner finishes.
+    const earlier = sql<boolean>`(coalesce(${scanBlockerGeneration}, scan_blocker.id), scan_blocker.id collate "C")
+         < (coalesce(${generation}::text, ${owner.id}::text), ${owner.id}::text)`;
+    blocks = sql<boolean>`(case when ${owner.fenced} then ${owned} or ${earlier}
+      else ${owned} and (scan_blocker.locked_at > ${computedScheduleInstant(owner.before)} or ${earlier}) end)`;
+  }
+  return sql<boolean>`
+    scan_blocker.dirty_stats->'fullScan'->>'scope' = ${scope}
+    and scan_blocker.dirty_stats->'fullScan'->>'started' = 'true'
+    and ${blocks}
+  `;
+};
+
+const parseFullScanState = (metadata: unknown): FullScanState | undefined => {
+  const scan = (parseJsonValue(metadata) as { fullScan?: FullScanState } | null)?.fullScan;
+  return scan && typeof scan.family === 'string' && typeof scan.scope === 'string'
+    ? scan
+    : undefined;
+};
+
+const startFullScanSql = sql`jsonb_set(
+  dirty_stats, '{fullScan}', (dirty_stats->'fullScan') || jsonb_build_object(
+    'started', true, 'generation', coalesce(dirty_stats->'fullScan'->>'generation', id)
+  )
+)`;
+
+const hasPendingMatch = (edges?: ComputedUpdateOutboxTaskInput['edges']): boolean =>
+  edges?.some((edge) => edge.pendingMatch != null) === true;
+
+const fullScanPlanHash = (planHash: string, scan: FullScanState): string =>
+  uniquifyPlanHash(scan.started ? planHash : `${planHash}:full-scan-v1:${scan.family}`);
+
+// The preparation path rewrites metadata while the locked row is still in
+// memory. Its input must include the start marker written by the claim.
+const startedFullScanMetadata = (row: OutboxRow): unknown => {
+  const scan = parseFullScanState(row.dirty_stats);
+  if (!scan || scan.started) return row.dirty_stats;
+  return {
+    ...(parseJsonValue(row.dirty_stats) as object),
+    fullScan: { ...scan, started: true, generation: String(row.id) },
+  };
+};
+
+const fullScanDigest = (shape: unknown): string =>
+  createHash('sha256').update(JSON.stringify(shape)).digest('hex');
+
+/** Scope controls admission. Only scans with interchangeable inputs share a family. */
+const classifyFreshFullScan = (
+  task: ComputedUpdateOutboxTaskInput | FieldBackfillOutboxTaskInput
+): FullScanState | undefined => {
+  if (hasProtectedMergeState(task) || task.planHash.includes(DEPENDENT_REPAIR_PLAN_HASH_PREFIX))
+    return undefined;
+  if ('taskType' in task) {
+    if (!task.fieldIds.length || task.stageChain || task.dependentGateRunIds?.length)
+      return undefined;
+    const scope = fullScanDigest([task.tableId, [...new Set(task.fieldIds)].sort()]);
+    return { scope, family: fullScanDigest(['backfill', scope, logicalPlanHash(task.planHash)]) };
+  }
+
+  if (
+    task.changeType !== 'update' ||
+    task.steps.length !== 1 ||
+    task.terminalFieldErrors?.length ||
+    task.orchestration ||
+    task.planHash.includes(':chunk:')
+  )
+    return undefined;
+  const [step] = task.steps;
+  const fields = new Set(step.fieldIds);
+  if (
+    !fields.size ||
+    task.affectedTableIds.length !== 1 ||
+    task.affectedTableIds[0] !== step.tableId ||
+    task.affectedFieldIds.length !== fields.size ||
+    !task.affectedFieldIds.every((id) => fields.has(id))
+  )
+    return undefined;
+
+  const wholeSeedTables = task.seedAllTableIds ?? [];
+  const hasRecordSeeds = task.seedRecordIds.length > 0 || task.extraSeedRecords.length > 0;
+  if (task.edges.length === 0) {
+    const explicit = wholeSeedTables.length === 1 && wholeSeedTables[0] === step.tableId;
+    const implicit =
+      !hasRecordSeeds && !wholeSeedTables.length && task.seedTableId === step.tableId;
+    if (!explicit && !implicit) return undefined;
+  } else {
+    const covered = new Set<string>();
+    for (const edge of task.edges) {
+      if (
+        edge.propagationMode !== 'allTargetRecords' ||
+        edge.toTableId !== step.tableId ||
+        !edge.propagationTargetFieldIds?.length ||
+        !edge.propagationTargetFieldIds.includes(edge.toFieldId) ||
+        !edge.propagationSourceFieldIds?.includes(edge.fromFieldId) ||
+        edge.filterCondition ||
+        edge.pendingMatch ||
+        edge.linkFieldId ||
+        edge.restrictDirtySourceRecordIds !== undefined
+      )
+        return undefined;
+      edge.propagationTargetFieldIds.forEach((id) => covered.add(id));
+    }
+    if (covered.size !== fields.size || ![...fields].every((id) => covered.has(id)))
+      return undefined;
+  }
+
+  const scope = fullScanDigest([step.tableId, [...fields].sort()]);
+  // Overflow can leave a full-target edge with the old values of a specific write.
+  // Serialize by output, but never fold its snapshot into another scan at enqueue or claim.
+  if (task.beforeImageRecords.length) return { scope, family: createOutboxId() };
+  // The payload hash covers plan steps and edge semantics. Keep opaque
+  // versions/recovery identities and only remove the worker's lineage suffix.
+  const version = logicalPlanHash(task.planHash).replace(/:run:[^:]+:stage:\d+:from:[^:]+$/, '');
+  return {
+    scope,
+    family: fullScanDigest([
+      'plan',
+      version,
+      task.seedTableId,
+      step,
+      task.edges,
+      task.sameTableBatches ?? [],
+      [...new Set(wholeSeedTables)].sort(),
+    ]),
+  };
+};
+
 const hasProtectedMergeState = (task: object): boolean => {
   const state = task as Record<string, unknown>;
   return (
@@ -6022,9 +6762,14 @@ const buildPendingMergeFamilyCondition = (
   const state = (incoming ?? {}) as Record<string, unknown>;
   // A dependent repair carries its own gate and never merges: merging would
   // either drop a run from the gate or hand its wait to another row's identity.
-  const candidateIsNotDependentRepair = eb.not(
-    eb('plan_hash', 'like', `%${DEPENDENT_REPAIR_PLAN_HASH_PREFIX}%`)
-  );
+  const candidateIsNotDependentRepair = eb.and([
+    eb.not(eb('plan_hash', 'like', `%${DEPENDENT_REPAIR_PLAN_HASH_PREFIX}%`)),
+    sql<boolean>`not coalesce(dirty_stats ? 'fullScan', false)`,
+    ...(hasPendingMatch(state.edges as ComputedUpdateOutboxTaskInput['edges'] | undefined) &&
+    typeof state.runId === 'string'
+      ? [eb('run_id', '=', state.runId)]
+      : [sql<boolean>`not coalesce(jsonb_path_exists(edges, '$[*].pendingMatch'), false)`]),
+  ]);
   // Runs absorbed by a merge are recorded in origin_run_ids, which the
   // dependent-repair gate also matches, so dedupe keeps every gate alive.
   const candidateHasNoCheckpoint = eb.and([
@@ -6152,11 +6897,11 @@ const toFieldBackfillOutboxItem = (row: OutboxRow): FieldBackfillOutboxItem => {
     status: String(row.status) as FieldBackfillOutboxItem['status'],
     attempts: Number(row.attempts ?? 0),
     maxAttempts: Number(row.max_attempts ?? 0),
-    nextRunAt: new Date(String(row.next_run_at)),
-    lockedAt: row.locked_at ? new Date(String(row.locked_at)) : null,
+    nextRunAt: readOutboxTimestamp(row, 'next_run_at')!,
+    lockedAt: readOutboxTimestamp(row, 'locked_at') ?? null,
     lockedBy: row.locked_by ? String(row.locked_by) : null,
     lastError: row.last_error ? String(row.last_error) : null,
-    sourceChangedAt: parseDateColumn(row.source_changed_at),
+    sourceChangedAt: readOutboxTimestamp(row, 'source_changed_at'),
     stageDepth: Number(row.stage_depth ?? 0),
     predecessorTaskId: row.predecessor_task_id ? String(row.predecessor_task_id) : undefined,
     originRunIds: parseStringArray(row.origin_run_ids),
@@ -6164,8 +6909,8 @@ const toFieldBackfillOutboxItem = (row: OutboxRow): FieldBackfillOutboxItem => {
       const gateRunIds = parseDependentGateRunIds(row.dirty_stats);
       return gateRunIds.length ? { dependentGateRunIds: gateRunIds } : {};
     })(),
-    createdAt: new Date(String(row.created_at)),
-    updatedAt: new Date(String(row.updated_at)),
+    createdAt: readOutboxTimestamp(row, 'created_at')!,
+    updatedAt: readOutboxTimestamp(row, 'updated_at')!,
   };
 };
 
@@ -6303,15 +7048,15 @@ const toSeedOutboxItem = (row: OutboxRow, seedGroupsFromTable: SeedGroup[]): See
     status: String(row.status) as SeedOutboxItem['status'],
     attempts: Number(row.attempts ?? 0),
     maxAttempts: Number(row.max_attempts ?? 0),
-    nextRunAt: new Date(String(row.next_run_at)),
-    lockedAt: row.locked_at ? new Date(String(row.locked_at)) : null,
+    nextRunAt: readOutboxTimestamp(row, 'next_run_at')!,
+    lockedAt: readOutboxTimestamp(row, 'locked_at') ?? null,
     lockedBy: row.locked_by ? String(row.locked_by) : null,
     lastError: row.last_error ? String(row.last_error) : null,
-    sourceChangedAt: parseDateColumn(row.source_changed_at),
+    sourceChangedAt: readOutboxTimestamp(row, 'source_changed_at'),
     stageDepth: Number(row.stage_depth ?? 0),
     predecessorTaskId: row.predecessor_task_id ? String(row.predecessor_task_id) : undefined,
-    createdAt: new Date(String(row.created_at)),
-    updatedAt: new Date(String(row.updated_at)),
+    createdAt: readOutboxTimestamp(row, 'created_at')!,
+    updatedAt: readOutboxTimestamp(row, 'updated_at')!,
   };
 };
 
@@ -6337,7 +7082,7 @@ const parseSeedPayloadFromRow = (row: OutboxRow): ComputedUpdateSeedTaskInput =>
     orchestration: parseRealtimeOrchestration(row.dirty_stats),
     ...(parseTracePropagationCarrier(row.dirty_stats) ?? {}),
     runId: String(row.run_id ?? ''),
-    sourceChangedAt: parseDateColumn(row.source_changed_at),
+    sourceChangedAt: readOutboxTimestamp(row, 'source_changed_at'),
     stageDepth: Number(row.stage_depth ?? 0),
     predecessorTaskId: row.predecessor_task_id ? String(row.predecessor_task_id) : undefined,
     planHash: String(row.plan_hash),
@@ -6514,6 +7259,7 @@ const buildDeadLetterValues = (
   params: {
     isBackfill: boolean;
     isSeed: boolean;
+    opsStatementTimeouts?: number;
     nextAttempts: number;
     error: string;
     now: Date;
@@ -6529,19 +7275,19 @@ const buildDeadLetterValues = (
     status: 'dead',
     attempts: nextAttempts,
     max_attempts: task.maxAttempts,
-    next_run_at: task.nextRunAt,
-    locked_at: task.lockedAt ?? null,
+    next_run_at: computedScheduleInstant(task.nextRunAt),
+    locked_at: task.lockedAt ? computedScheduleInstant(task.lockedAt) : null,
     locked_by: task.lockedBy ?? null,
     last_error: error,
     trace_data: diagnostics ? toJsonValue(diagnostics) : null,
     plan_hash: task.planHash,
     run_id: task.runId,
-    source_changed_at: task.sourceChangedAt ?? null,
+    source_changed_at: task.sourceChangedAt ? computedScheduleInstant(task.sourceChangedAt) : null,
     stage_depth: task.stageDepth ?? 0,
     predecessor_task_id: task.predecessorTaskId ?? (null as string | null),
-    failed_at: now,
-    created_at: task.createdAt,
-    updated_at: now,
+    failed_at: computedScheduleInstant(now),
+    created_at: computedScheduleInstant(task.createdAt),
+    updated_at: computedScheduleInstant(now),
   };
 
   if (isBackfill) {
@@ -6555,6 +7301,7 @@ const buildDeadLetterValues = (
       edges: toJsonValue([]),
       estimated_complexity: backfillTask.estimatedRowCount ?? 0,
       dirty_stats: toJsonValue({
+        opsStatementTimeouts: params.opsStatementTimeouts,
         fieldBackfillCursor: backfillTask.cursor,
         ...(backfillTask.stageChain ? { periodicRefreshStageChain: backfillTask.stageChain } : {}),
         ...(backfillTask.dependentGateRunIds?.length
@@ -6585,6 +7332,7 @@ const buildDeadLetterValues = (
       edges: toJsonValue([]),
       estimated_complexity: seedTask.seedRecordIds.length,
       dirty_stats: toJsonValue({
+        opsStatementTimeouts: params.opsStatementTimeouts,
         changeType: seedTask.changeType,
         impact: seedTask.impact ?? null,
         beforeImageRecords: seedTask.beforeImageRecords,
@@ -6615,6 +7363,7 @@ const buildDeadLetterValues = (
     edges: toJsonValue(computedTask.edges),
     estimated_complexity: computedTask.estimatedComplexity,
     dirty_stats: toJsonValue({
+      opsStatementTimeouts: params.opsStatementTimeouts,
       dirtyStats: computedTask.dirtyStats,
       beforeImageRecords: computedTask.beforeImageRecords,
       orchestration: computedTask.orchestration,

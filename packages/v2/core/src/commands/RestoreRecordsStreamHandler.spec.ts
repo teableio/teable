@@ -19,6 +19,7 @@ import type { TableSortKey } from '../domain/table/TableSortKey';
 import { NoopTableRecordRepository } from '../ports/defaults/NoopTableRecordRepository';
 import type { IDurableSubscriptionCatalog } from '../ports/DurableSubscriptionCatalog';
 import type { IExecutionContext, IUnitOfWorkTransaction } from '../ports/ExecutionContext';
+import { startOperationAttribution } from '../ports/ExecutionContext';
 import { type IFindOptions } from '../ports/RepositoryQuery';
 import type { RecordRestoreSystemValues } from '../ports/TableRecordRepository';
 import {
@@ -39,6 +40,7 @@ import type { RestoreRecordsStreamEvent } from './RestoreRecordsStreamHandler';
 import { RestoreRecordsStreamHandler } from './RestoreRecordsStreamHandler';
 
 const createContext = (): IExecutionContext => ({
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('system')._unsafeUnwrap(),
 });
 
@@ -214,7 +216,6 @@ describe('RestoreRecordsStreamHandler', () => {
       const context = {
         ...createContext(),
         initiator: { type: 'appUser' as const, id: 'apuCurrent' },
-        requireActorStorage: true,
       };
       const stream = (await handler.handle(context, command))._unsafeUnwrap();
       const events = await collectRestoreStreamEvents(stream);
@@ -306,7 +307,7 @@ describe('RestoreRecordsStreamHandler', () => {
       }
   });
 
-  it('rejects trusted App imports from a table without actor storage', async () => {
+  it('allows trusted App imports into a capability-0 table under a shared schema lease', async () => {
     const { table, tableId, textFieldId } = buildTable();
     const tableRepository = new FakeTableRepository();
     tableRepository.tables.push(
@@ -328,13 +329,26 @@ describe('RestoreRecordsStreamHandler', () => {
         )
         ._unsafeUnwrap()
     );
+    let acquiredMode: string | undefined;
+    let released = false;
     const records = new CapturingTableRecordRepository();
     const handler = new RestoreRecordsStreamHandler(
       new TableQueryService(tableRepository),
       records,
       new FakeUnitOfWork(),
       createRecordWritePluginRunner(),
-      new NoopTableSchemaCoordination(),
+      {
+        acquire: async (_context, ids, mode) => {
+          acquiredMode = mode;
+          return ok({
+            mode,
+            tableIds: ids,
+            release: async () => {
+              released = true;
+            },
+          });
+        },
+      },
       emptyCatalog,
       emptyJournal
     );
@@ -342,7 +356,6 @@ describe('RestoreRecordsStreamHandler', () => {
       {
         ...createContext(),
         initiator: { type: 'appUser', id: 'apuActor' },
-        requireActorStorage: true,
       },
       RestoreRecordsStreamCommand.create({
         tableId: tableId.toString(),
@@ -352,14 +365,10 @@ describe('RestoreRecordsStreamHandler', () => {
       })._unsafeUnwrap()
     );
     const events = await collectRestoreStreamEvents(result._unsafeUnwrap());
-    expect(events).toEqual([
-      expect.objectContaining({
-        id: 'error',
-        phase: 'preparing',
-        code: 'actor_storage.not_enabled',
-      }),
-    ]);
-    expect(records.batchSizes).toEqual([]);
+    expect(events[events.length - 1]).toEqual({ id: 'done', restoredCount: 1 });
+    expect(records.batchSizes).toEqual([1]);
+    expect(acquiredMode).toBe('shared');
+    expect(released).toBe(true);
   });
 
   it('loads fresh metadata under a shared lease and releases on consumer cancellation', async () => {

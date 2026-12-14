@@ -1,4 +1,9 @@
-import { ActorId, FormulaField, FormulaExpression } from '@teable/v2-core';
+import {
+  ActorId,
+  FormulaField,
+  FormulaExpression,
+  startOperationAttribution,
+} from '@teable/v2-core';
 import { Pg16TypeValidationStrategy } from '@teable/v2-formula-sql-pg';
 import { ok } from 'neverthrow';
 import { describe, expect, it, vi } from 'vitest';
@@ -10,7 +15,10 @@ import {
   planBackfillFieldChunks,
 } from './ComputedFieldBackfillService';
 
-const context = { actorId: ActorId.create(`usr${'a'.repeat(16)}`)._unsafeUnwrap() };
+const context = {
+  operationAttribution: startOperationAttribution(),
+  actorId: ActorId.create(`usr${'a'.repeat(16)}`)._unsafeUnwrap(),
+};
 const seed = `INSERT INTO scalar_fusion (__id, __version, col_0, col_1, col_2, col_3, col_4, col_6) VALUES
  ('rec0000000000000000', 10, NULL, NULL, NULL, NULL, NULL, NULL),
  ('rec0000000000000001', 10, '  Foo  ', 1.25, '2024-03-10 06:30:00+00', TRUE, NULL, NULL),

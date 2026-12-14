@@ -11,6 +11,7 @@ import {
 import { err, ok } from 'neverthrow';
 import type { Result } from 'neverthrow';
 
+import { planTargetFieldIds } from '../activity/resolveFieldTargets';
 import type { DirtyRecordStats } from '../ComputedFieldUpdater';
 import type {
   AllTargetRecordsReason,
@@ -46,6 +47,8 @@ export type ComputedDependencyEdgeDto = {
   propagationTargetFieldIds?: string[];
   /** Absent in old tasks; never infer complete provenance from fromFieldId. */
   propagationSourceFieldIds?: string[];
+  /** Absent on older plans, which keep the conservative self-reference behavior. */
+  terminalSelfLookup?: true;
   fromTableId: string;
   toTableId: string;
   linkFieldId?: string;
@@ -57,8 +60,29 @@ export type ComputedDependencyEdgeDto = {
     filterDto: unknown;
     includeBeforeImage?: boolean;
   };
+  pendingMatch?: ComputedDependencyEdge['pendingMatch'];
   restrictDirtySourceRecordIds?: string[];
   order: number;
+};
+
+// Optional evidence can be discarded on legacy or incomplete payloads. The
+// all-target edge is authoritative until all of its inputs have settled.
+const canResolvePendingMatch = (edge: ComputedDependencyEdgeDto): boolean => {
+  const match = edge.pendingMatch;
+  return Boolean(
+    match &&
+    edge.propagationMode === 'allTargetRecords' &&
+    edge.propagationSourceFieldIds?.length &&
+    edge.propagationTargetFieldIds?.length === 1 &&
+    edge.propagationTargetFieldIds[0] === edge.toFieldId &&
+    Array.isArray(match.inputFieldIds) &&
+    match.inputFieldIds.length &&
+    match.inputFieldIds.every((id) => typeof id === 'string' && FieldId.create(id).isOk()) &&
+    (match.seedChange === undefined || ['insert', 'update', 'filter'].includes(match.seedChange)) &&
+    (match.matchedRecordIds === undefined ||
+      (Array.isArray(match.matchedRecordIds) &&
+        match.matchedRecordIds.every((id) => typeof id === 'string' && RecordId.create(id).isOk())))
+  );
 };
 
 export type ComputedUpdateSeedGroupDto = {
@@ -69,6 +93,7 @@ export type ComputedUpdateSeedGroupDto = {
 export type ComputedBeforeImageRecordDto = {
   recordId: string;
   fieldValuesByDbName: Record<string, unknown>;
+  incompleteConditionalHistory?: true;
 };
 
 export type ComputedRealtimeOrchestrationDto = {
@@ -134,19 +159,31 @@ export const mergeBeforeImageRecordDtos = (
   existing: ReadonlyArray<ComputedBeforeImageRecordDto>,
   incoming: ReadonlyArray<ComputedBeforeImageRecordDto>
 ): ComputedBeforeImageRecordDto[] => {
-  const byRecordId = new Map<string, Record<string, unknown>>();
-
+  const byRecordId = new Map<string, ComputedBeforeImageRecordDto>();
   const merge = (records: ReadonlyArray<ComputedBeforeImageRecordDto>): void => {
     for (const record of records) {
-      const existingFields = byRecordId.get(record.recordId);
-      if (!existingFields) {
-        byRecordId.set(record.recordId, { ...record.fieldValuesByDbName });
+      const prior = byRecordId.get(record.recordId);
+      if (!prior) {
+        byRecordId.set(record.recordId, {
+          ...record,
+          fieldValuesByDbName: { ...record.fieldValuesByDbName },
+        });
         continue;
       }
 
-      for (const [dbFieldName, oldValue] of Object.entries(record.fieldValuesByDbName)) {
-        if (!(dbFieldName in existingFields)) {
-          existingFields[dbFieldName] = oldValue;
+      // Keep the earliest values for link traversal and deletes. A backfill may
+      // already have published an intermediate state that these values omit.
+      const fields = prior.fieldValuesByDbName;
+      const entries = Object.entries(record.fieldValuesByDbName);
+      if (record.incompleteConditionalHistory || Object.keys(fields).length !== entries.length) {
+        prior.incompleteConditionalHistory = true;
+      }
+      for (const [column, oldValue] of entries) {
+        if (!Object.hasOwn(fields, column)) {
+          fields[column] = oldValue;
+          prior.incompleteConditionalHistory = true;
+        } else if (!Object.is(fields[column], oldValue)) {
+          prior.incompleteConditionalHistory = true;
         }
       }
     }
@@ -154,11 +191,7 @@ export const mergeBeforeImageRecordDtos = (
 
   merge(existing);
   merge(incoming);
-
-  return [...byRecordId].map(([recordId, fieldValuesByDbName]) => ({
-    recordId,
-    fieldValuesByDbName,
-  }));
+  return [...byRecordId.values()];
 };
 
 export type ComputedUpdateOutboxPayload = {
@@ -203,6 +236,8 @@ export type ComputedUpdateOutboxTaskInput = ComputedUpdateOutboxPayload &
     dirtyStats?: ReadonlyArray<DirtyRecordStats>;
     affectedTableIds: string[];
     affectedFieldIds: string[];
+    /** Actual earlier outputs for a partial stage, independent of its pause fences. */
+    partialOutputFieldIds?: readonly string[];
     syncMaxLevel: number;
     /**
      * Earliest source-mutation time the task's work traces back to. Carried
@@ -303,14 +338,7 @@ export const buildOutboxTaskInput = (params: {
       ...payload.edges.map((edge) => edge.toTableId),
     ]),
   ];
-  const stepOutputFieldIds = payload.steps.flatMap((step) => step.fieldIds);
-  const affectedFieldIds = params.affectedFieldIds ?? [
-    ...new Set(
-      stepOutputFieldIds.length > 0
-        ? stepOutputFieldIds
-        : payload.edges.flatMap((edge) => edge.propagationTargetFieldIds ?? [edge.toFieldId])
-    ),
-  ];
+  const affectedFieldIds = planTargetFieldIds(params.plan, params.affectedFieldIds);
 
   return {
     ...payload,
@@ -585,6 +613,12 @@ export const deserializeComputedUpdatePlan = (
                     linkFieldId: undefined,
                     fromFieldId,
                     toFieldId,
+                    ...(edge.terminalSelfLookup === true
+                      ? { terminalSelfLookup: true as const }
+                      : {}),
+                    // Fresh reruns deliberately strip source provenance. They
+                    // must not certify a zero delta from already-written rows.
+                    ...(canResolvePendingMatch(edge) ? { pendingMatch: edge.pendingMatch } : {}),
                     propagationTargetFieldIds,
                     propagationSourceFieldIds,
                     fromTableId,
@@ -660,6 +694,7 @@ const serializeSameTableBatch = (batch: SameTableBatch): SameTableBatchDto => ({
 const serializeEdge = (edge: ComputedDependencyEdge): ComputedDependencyEdgeDto => ({
   fromFieldId: edge.fromFieldId.toString(),
   toFieldId: edge.toFieldId.toString(),
+  ...(edge.terminalSelfLookup ? { terminalSelfLookup: true } : {}),
   ...(edge.propagationSourceFieldIds?.length
     ? {
         propagationSourceFieldIds: [
@@ -688,6 +723,7 @@ const serializeEdge = (edge: ComputedDependencyEdge): ComputedDependencyEdgeDto 
         includeBeforeImage: edge.filterCondition.includeBeforeImage,
       }
     : undefined,
+  ...(edge.pendingMatch ? { pendingMatch: edge.pendingMatch } : {}),
   ...(edge.restrictDirtySourceRecordIds
     ? { restrictDirtySourceRecordIds: [...edge.restrictDirtySourceRecordIds] }
     : {}),
@@ -737,6 +773,7 @@ const serializeBeforeImageRecords = (
   records: ReadonlyArray<ComputedBeforeImageRecord>
 ): ComputedBeforeImageRecordDto[] =>
   records.map((record) => ({
+    ...record,
     recordId: record.recordId.toString(),
     fieldValuesByDbName: { ...record.fieldValuesByDbName },
   }));
@@ -749,6 +786,7 @@ const deserializeBeforeImageRecords = (
       acc.andThen((parsed) =>
         RecordId.create(record.recordId).map((recordId) => {
           parsed.push({
+            ...record,
             recordId,
             fieldValuesByDbName: { ...record.fieldValuesByDbName },
           });

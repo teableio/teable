@@ -17,6 +17,7 @@ import { Table } from '../../domain/table/Table';
 import { TableId } from '../../domain/table/TableId';
 import { TableName } from '../../domain/table/TableName';
 import type { IExecutionContext } from '../../ports/ExecutionContext';
+import { startOperationAttribution } from '../../ports/ExecutionContext';
 import type {
   ITableRecordQueryRepository,
   ITableRecordQueryStreamOptions,
@@ -26,6 +27,7 @@ import { PastePreparationService } from './PastePreparationService';
 import type { RecordWritePluginExecution } from './RecordWritePluginRunner';
 
 const context: IExecutionContext = {
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('system')._unsafeUnwrap(),
 };
 

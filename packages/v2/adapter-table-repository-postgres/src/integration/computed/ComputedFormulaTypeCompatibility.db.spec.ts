@@ -20,6 +20,7 @@ import {
   type ICommandBus,
   type UpdateRecordResult,
   v2CoreTokens,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
@@ -46,7 +47,10 @@ describe('Computed Formula Type Compatibility (db)', () => {
 
   const createContext = () => {
     const actorIdResult = ActorId.create('system');
-    return { actorId: actorIdResult._unsafeUnwrap() };
+    return {
+      operationAttribution: startOperationAttribution(),
+      actorId: actorIdResult._unsafeUnwrap(),
+    };
   };
 
   it('treats numeric IF blank branches as nulls without type errors', async () => {

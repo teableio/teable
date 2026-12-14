@@ -1,6 +1,7 @@
 import { resolve } from 'node:path';
 import type { IV2NodeTestContainer } from '@teable/v2-container-node-test';
 import {
+  startOperationAttribution,
   ActorId,
   CreateRecordCommand,
   DeleteRecordsCommand,
@@ -583,7 +584,15 @@ export async function createPGliteDomainLayer(
   const recordQueryRepo = testContainer.container.resolve<ITableRecordQueryRepository>(
     v2CoreTokens.tableRecordQueryRepository
   );
-  const context: IExecutionContext = { actorId: ActorId.create('system')._unsafeUnwrap() };
+  const context: IExecutionContext = {
+    actorId: ActorId.create('system')._unsafeUnwrap(),
+    operationAttribution: startOperationAttribution(),
+  };
+  // each repository write is a command of its own
+  const commandContext = (): IExecutionContext => ({
+    ...context,
+    operationAttribution: startOperationAttribution(),
+  });
   const queryService = new DataQueryService(
     testContainer.tableRepository,
     new RecordQueryPluginRunner([], new NoopLogger()),
@@ -869,7 +878,7 @@ export async function createPGliteDomainLayer(
           const execRes = await commandBus.execute<
             CreateRecordCommand,
             { readonly record: { id(): { toString(): string } } }
-          >(context, cmdRes.value);
+          >(commandContext(), cmdRes.value);
           if (execRes.isErr()) {
             throw mapV2ErrorToRepoError(execRes.error, { entity: entityName });
           }
@@ -922,7 +931,7 @@ export async function createPGliteDomainLayer(
             if (cmdRes.isErr()) {
               throw mapV2ErrorToRepoError(cmdRes.error, { entity: entityName, recordId: realId });
             }
-            const execRes = await commandBus.execute(context, cmdRes.value);
+            const execRes = await commandBus.execute(commandContext(), cmdRes.value);
             if (execRes.isErr()) {
               throw mapV2ErrorToRepoError(execRes.error, { entity: entityName, recordId: realId });
             }
@@ -969,7 +978,7 @@ export async function createPGliteDomainLayer(
           if (cmdRes.isErr()) {
             throw mapV2ErrorToRepoError(cmdRes.error, { entity: entityName, recordId: realId });
           }
-          const execRes = await commandBus.execute(context, cmdRes.value);
+          const execRes = await commandBus.execute(commandContext(), cmdRes.value);
           if (execRes.isErr()) {
             throw mapV2ErrorToRepoError(execRes.error, { entity: entityName, recordId: realId });
           }

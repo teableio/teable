@@ -722,6 +722,47 @@ describe('record-removal cold storage', () => {
       });
     };
 
+    it.each([false, true])(
+      'stops an underfilled desc page at the first raw row below its inclusive lower bound (membership=%s)',
+      async (checkMembership) => {
+        const bound = '2026-05-20T12:00:00.000Z';
+        const older = '2026-05-20T11:59:59.999Z';
+        const rows = [
+          makeRow({ id: 'new', recordId: 'new', removedTime: '2026-05-20T12:00:01.000Z' }),
+          makeRow({ id: 'b', recordId: 'b', removedTime: bound }),
+          makeRow({ id: 'a', recordId: 'a', removedTime: bound }),
+          ...Array.from({ length: 256 }, (_, i) => makeRow({ id: `old-${i}`, removedTime: older })),
+        ];
+        await seedParts(
+          storage,
+          tableId,
+          reason,
+          { yyyymm: '202605', kind: 'day', dd: '20' },
+          rows
+        );
+        const original = storage.iterateRowsCached.bind(storage);
+        let rawRowsRead = 0;
+        vi.spyOn(storage, 'iterateRowsCached').mockImplementation(async function* (...args) {
+          for await (const item of original(...args)) {
+            if (item.row) rawRowsRead++;
+            yield item;
+          }
+        });
+        const page = await collect({
+          limit: 20,
+          filters: { removedTimeStart: bound },
+          filterCandidateIds: checkMembership
+            ? async (ids) => new Set(ids.filter((id) => id !== 'b'))
+            : undefined,
+        });
+        expect(page.rows.map((row) => row.id)).toEqual(
+          checkMembership ? ['new', 'a'] : ['new', 'b', 'a']
+        );
+        expect(page.nextCursor).toBeNull();
+        expect(rawRowsRead).toBe(4);
+      }
+    );
+
     it('fills desc pages across months with stats pruning and reason isolation', async () => {
       const mayNew = await seedParts(
         storage,

@@ -29,13 +29,222 @@ import {
   type ITableRepository,
   type ITableSchemaCoordination,
   type ITableSchemaCoordinationLease,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import express from 'express';
 import { sql } from 'kysely';
 import { describe, expect, it, vi } from 'vitest';
 
 import { createE2eTestContainer } from './shared/createE2eTestContainer';
+import { createE2eRequestClient } from './shared/globalTestContext';
 import { observeSchemaAcquisitions } from './shared/observeSchemaAcquisitions';
+
+it('T8988 waits past a lock timeout to delete a sorted self lookup during backfill', async () => {
+  const runtime = await createE2eTestContainer({
+    dbMode: 'postgres',
+    schemaCoordination: { lockTimeoutMillis: 500 },
+    computedUpdate: {
+      mode: 'hybrid',
+      hybridConfig: { dispatchMode: 'external', syncPolicy: 'none' },
+    },
+  });
+  const context = await createStandaloneExecutionContext(runtime);
+  const app = express();
+  app.use(
+    createV2ExpressRouter({
+      createContainer: () => runtime.container,
+      createExecutionContext: () => context,
+    })
+  );
+  const listening = Promise.withResolvers<Server>();
+  const server = app.listen(0, '127.0.0.1', () => listening.resolve(server));
+  server.once('error', listening.reject);
+  const release = Promise.withResolvers<void>();
+  let running: Promise<boolean> | undefined;
+  let restoreBackfill: (() => void) | undefined;
+  let restoreAcquisition: (() => void) | undefined;
+  try {
+    await listening.promise;
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Missing HTTP test address');
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+    const baseId = runtime.baseId.toString();
+    const client = createE2eRequestClient({
+      baseUrl,
+      baseId,
+      drainOutbox: async () => {
+        await runtime.processOutbox();
+      },
+    });
+    const id = () => `fld${getRandomString(16)}`;
+    const name = id();
+    const ordinal = id();
+    const key = id();
+    const day = id();
+    const rank = id();
+    const value = id();
+    const lookup = id();
+    const { id: tableId } = await client.createTable({
+      baseId,
+      name: 'Events',
+      fields: [
+        { id: name, type: 'singleLineText', name: 'Name', isPrimary: true },
+        { id: ordinal, type: 'number', name: 'Ordinal' },
+        { id: key, type: 'formula', name: 'Key', options: { expression: `LOWER({${name}})` } },
+        { id: day, type: 'formula', name: 'Day', options: { expression: `{${ordinal}} + 1` } },
+        { id: rank, type: 'formula', name: 'Rank', options: { expression: `{${ordinal}} * 2` } },
+        {
+          id: value,
+          type: 'singleSelect',
+          name: 'Label',
+          options: { choices: [{ id: 'Alpha', name: 'Alpha', color: 'blue' }] },
+        },
+      ],
+      records: [1, 2].map((n) => ({ fields: { [name]: 'A', [ordinal]: n, [value]: 'Alpha' } })),
+    });
+    await client.createField({
+      baseId,
+      tableId,
+      field: {
+        id: lookup,
+        type: 'conditionalLookup',
+        name: 'Next label',
+        options: {
+          foreignTableId: tableId,
+          lookupFieldId: value,
+          condition: {
+            filter: {
+              conjunction: 'and',
+              filterSet: [
+                { fieldId: key, operator: 'isNotEmpty', value: null },
+                { fieldId: key, operator: 'is', value: key, isSymbol: true },
+                { fieldId: day, operator: 'isGreater', value: day, isSymbol: true },
+              ],
+            },
+            sort: { fieldId: rank, order: 'desc' },
+            limit: 1,
+          },
+        },
+      },
+    });
+    const before = await client.listRecords(tableId);
+    expect(before.find((row) => row.fields[ordinal] === 1)?.fields[lookup]).toEqual(['Alpha']);
+    const outbox = runtime.container.resolve<IComputedUpdateOutbox>(
+      v2RecordRepositoryPostgresTokens.computedUpdateOutbox
+    );
+    const task = await outbox.enqueueFieldBackfill(
+      buildFieldBackfillTaskInput({
+        baseId: runtime.baseId,
+        tableId: TableId.create(tableId)._unsafeUnwrap(),
+        fieldIds: [FieldId.create(lookup)._unsafeUnwrap()],
+        hasher: runtime.container.resolve<IHasher>(v2CoreTokens.hasher),
+        runId: `bfr${getRandomString(16)}`,
+        estimatedRowCount: 2,
+      })
+    );
+    const backfill = runtime.container.resolve<ComputedFieldBackfillService>(
+      v2RecordRepositoryPostgresTokens.computedFieldBackfillService
+    );
+    const execute = backfill.executeSyncMany.bind(backfill);
+    const started = Promise.withResolvers<void>();
+    const backfillSpy = vi
+      .spyOn(backfill, 'executeSyncMany')
+      .mockImplementationOnce(async (...args) => {
+        started.resolve();
+        await release.promise;
+        return execute(...args);
+      });
+    restoreBackfill = () => backfillSpy.mockRestore();
+    const worker = runtime.container.resolve<ComputedUpdateWorker>(
+      v2RecordRepositoryPostgresTokens.computedUpdateWorker
+    );
+    running = worker
+      .runTaskById({
+        taskId: task._unsafeUnwrap().taskId,
+        workerId: 'lookup-backfill',
+        requestId: getRandomString(16),
+      })
+      .then((result) => result._unsafeUnwrap());
+    await Promise.race([
+      started.promise,
+      running.then(() => {
+        throw new Error('Worker finished before starting the backfill');
+      }),
+    ]);
+
+    const blocked = await fetch(`${baseUrl}/tables/deleteField`, {
+      method: 'DELETE',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ baseId, tableId, fieldId: lookup }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    expect(blocked.status).toBe(409);
+    expect(apiErrorResponseDtoSchema.parse(await blocked.json()).error.code).toBe(
+      'schema_coordination.busy'
+    );
+    expect((await client.getTableById(tableId)).fields.map((f) => f.id)).toContain(lookup);
+
+    // Queue a record writer behind the first exclusive wait. It must get a turn
+    // while the worker still holds its shared lease, before deletion can succeed.
+    const coordination = runtime.container.resolve<ITableSchemaCoordination>(
+      v2CoreTokens.tableSchemaCoordination
+    );
+    const acquire = coordination.acquire.bind(coordination);
+    const queued = Promise.withResolvers<void>();
+    const timedOut = Promise.withResolvers<void>();
+    const spy = vi.spyOn(coordination, 'acquire').mockImplementation(async (...args) => {
+      const pending = acquire(...args);
+      if (args[2] === 'exclusive') queued.resolve();
+      const result = await pending;
+      if (
+        args[2] === 'exclusive' &&
+        result.isErr() &&
+        result.error.code === 'schema_coordination.busy'
+      ) {
+        timedOut.resolve();
+      }
+      return result;
+    });
+    restoreAcquisition = () => spy.mockRestore();
+    const edited = before[0]!.id;
+    const writeDuringWait = async () => {
+      await queued.promise;
+      await client.updateRecord(tableId, edited, { [name]: 'B' });
+      const records = await client.listRecordsWithoutDrain(tableId);
+      expect(records.find((row) => row.id === edited)?.fields[name]).toBe('B');
+      await timedOut.promise;
+      release.resolve();
+    };
+    await Promise.all([client.deleteField({ tableId, fieldId: lookup }), writeDuringWait()]);
+    expect(await running).toBe(true);
+    expect((await client.getTableById(tableId)).fields.map((f) => f.id).sort()).toEqual(
+      [name, ordinal, key, day, rank, value].sort()
+    );
+    const after = await client.listRecords(tableId);
+    expect(after).toHaveLength(2);
+    for (const row of before) {
+      const expectedName = row.id === edited ? 'B' : 'A';
+      const n = Number(row.fields[ordinal]);
+      expect(after.find((record) => record.id === row.id)?.fields).toMatchObject({
+        [name]: expectedName,
+        [ordinal]: n,
+        [key]: expectedName.toLowerCase(),
+        [day]: n + 1,
+        [rank]: n * 2,
+        [value]: 'Alpha',
+      });
+    }
+  } finally {
+    release.resolve();
+    restoreAcquisition?.();
+    restoreBackfill?.();
+    await Promise.allSettled([running]);
+    const closed = Promise.withResolvers<void>();
+    server.close((error) => (error ? closed.reject(error) : closed.resolve()));
+    await closed.promise;
+    await runtime.dispose();
+  }
+}, 120_000);
 
 /**
  * T8549: sanitized manyOne/oneMany + filtered multi-value lookup, with a real
@@ -82,7 +291,10 @@ describe('computed work racing with link deletion (postgres e2e)', () => {
       );
       lease = (
         await coordination.acquire(
-          { actorId: ActorId.create('system')._unsafeUnwrap() },
+          {
+            operationAttribution: startOperationAttribution(),
+            actorId: ActorId.create('system')._unsafeUnwrap(),
+          },
           [table.id],
           'exclusive'
         )

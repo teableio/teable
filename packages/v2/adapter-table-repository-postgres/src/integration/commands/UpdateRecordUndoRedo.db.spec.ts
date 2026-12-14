@@ -14,6 +14,7 @@ import {
   type ICommandBus,
   type UpdateRecordResult,
   v2CoreTokens,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
 import type { Kysely } from 'kysely';
@@ -31,7 +32,11 @@ describe('UpdateRecord undo/redo (db)', () => {
 
   const createContext = (windowId: string) => {
     const actorIdResult = ActorId.create('system');
-    return { actorId: actorIdResult._unsafeUnwrap(), windowId };
+    return {
+      operationAttribution: startOperationAttribution(),
+      actorId: actorIdResult._unsafeUnwrap(),
+      windowId,
+    };
   };
 
   const unwrap = <T, E extends { message: string }>(result: Result<T, E>, label: string): T => {

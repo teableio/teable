@@ -10,6 +10,7 @@ import {
   type IEventBus,
   type IExecutionContext,
   type IUnitOfWorkTransaction,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import {
   Kysely,
@@ -26,6 +27,7 @@ import { err, ok } from 'neverthrow';
 import { describe, expect, it, vi } from 'vitest';
 
 const createContext = (transaction?: IUnitOfWorkTransaction): IExecutionContext => ({
+  operationAttribution: startOperationAttribution(),
   actorId: 'usrTest' as never,
   ...(transaction ? { transaction } : {}),
 });

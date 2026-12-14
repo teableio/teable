@@ -169,6 +169,20 @@ export class TableLifecycleCleanupService {
             .toQuery(),
           { useTransaction: true }
         );
+        const counterKey = table.dbTableName.includes('.')
+          ? table.dbTableName
+          : `public.${table.dbTableName}`;
+        await this.databaseRouter.executeDataPrismaForTable(
+          table.id,
+          this.databaseRouter
+            .dataKnex()
+            .raw(
+              `DO $$ BEGIN IF to_regclass('"__auto_number_counter"') IS NOT NULL THEN DELETE FROM "__auto_number_counter" WHERE "table_name" = ?; END IF; END $$`,
+              [counterKey]
+            )
+            .toQuery(),
+          { useTransaction: true }
+        );
       } catch (error) {
         handleBestEffortDataDbDropError({
           error,

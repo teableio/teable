@@ -40,6 +40,7 @@ import type {
   IUnitOfWorkTransaction,
   UnitOfWorkScope,
 } from '../ports/ExecutionContext';
+import { startOperationAttribution } from '../ports/ExecutionContext';
 import { FieldOperationKind } from '../ports/FieldOperationPlugin';
 import type { IFindOptions } from '../ports/RepositoryQuery';
 import type {
@@ -70,7 +71,10 @@ import { createTableOperationPluginRunner } from './tableOperationPluginRunnerTe
 const createContext = (): IExecutionContext => {
   const actorIdResult = ActorId.create('system');
   actorIdResult._unsafeUnwrap();
-  return { actorId: actorIdResult._unsafeUnwrap() };
+  return {
+    operationAttribution: startOperationAttribution(),
+    actorId: actorIdResult._unsafeUnwrap(),
+  };
 };
 
 const createTableLimitPluginRunner = (tableRepository: ITableRepository) =>

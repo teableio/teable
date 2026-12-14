@@ -1,4 +1,5 @@
 import {
+  startOperationAttribution,
   v2CoreTokens,
   CreateRecordCommand,
   UpdateRecordCommand,
@@ -24,7 +25,10 @@ const createContext = () => {
   if (actorIdResult.isErr()) {
     return Effect.fail(CliError.fromUnknown(actorIdResult.error));
   }
-  return Effect.succeed({ actorId: actorIdResult.value });
+  return Effect.succeed({
+    actorId: actorIdResult.value,
+    operationAttribution: startOperationAttribution(),
+  });
 };
 
 export const RecordMutationLive = Layer.effect(

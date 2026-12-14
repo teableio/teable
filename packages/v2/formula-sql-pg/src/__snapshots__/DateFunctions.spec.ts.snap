@@ -10477,19 +10477,19 @@ exports[`date functions batch 3 > 'IsSameUnitField' with 'longText' 1`] = `
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
       END) FROM (SELECT '2024-01-03T00:00:00Z' AS val) AS v) END)) AT TIME ZONE 'UTC')
-      WHEN LOWER("t"."LongText") IN ('week', 'weeks') THEN DATE_TRUNC('week', ((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2024-01-02T00:00:00Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
+      WHEN LOWER("t"."LongText") IN ('week', 'weeks') THEN DATE_TRUNC('week', (((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2024-01-02T00:00:00Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
-      END) FROM (SELECT '2024-01-02T00:00:00Z' AS val) AS v) END)) AT TIME ZONE 'UTC') = DATE_TRUNC('week', ((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2024-01-03T00:00:00Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
+      END) FROM (SELECT '2024-01-02T00:00:00Z' AS val) AS v) END)) AT TIME ZONE 'UTC') + INTERVAL '1 day') = DATE_TRUNC('week', (((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2024-01-03T00:00:00Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
-      END) FROM (SELECT '2024-01-03T00:00:00Z' AS val) AS v) END)) AT TIME ZONE 'UTC')
+      END) FROM (SELECT '2024-01-03T00:00:00Z' AS val) AS v) END)) AT TIME ZONE 'UTC') + INTERVAL '1 day')
       WHEN LOWER("t"."LongText") IN ('day', 'days') THEN DATE_TRUNC('day', ((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2024-01-02T00:00:00Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
@@ -10697,19 +10697,19 @@ exports[`date functions batch 3 > 'IsSameUnitField' with 'singleLineText' 1`] = 
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
       END) FROM (SELECT '2024-01-03T00:00:00Z' AS val) AS v) END)) AT TIME ZONE 'UTC')
-      WHEN LOWER("t"."SingleLineText") IN ('week', 'weeks') THEN DATE_TRUNC('week', ((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2024-01-02T00:00:00Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
+      WHEN LOWER("t"."SingleLineText") IN ('week', 'weeks') THEN DATE_TRUNC('week', (((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2024-01-02T00:00:00Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
-      END) FROM (SELECT '2024-01-02T00:00:00Z' AS val) AS v) END)) AT TIME ZONE 'UTC') = DATE_TRUNC('week', ((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2024-01-03T00:00:00Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
+      END) FROM (SELECT '2024-01-02T00:00:00Z' AS val) AS v) END)) AT TIME ZONE 'UTC') + INTERVAL '1 day') = DATE_TRUNC('week', (((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2024-01-03T00:00:00Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL::timestamptz
-      END) FROM (SELECT '2024-01-03T00:00:00Z' AS val) AS v) END)) AT TIME ZONE 'UTC')
+      END) FROM (SELECT '2024-01-03T00:00:00Z' AS val) AS v) END)) AT TIME ZONE 'UTC') + INTERVAL '1 day')
       WHEN LOWER("t"."SingleLineText") IN ('day', 'days') THEN DATE_TRUNC('day', ((CASE WHEN (SELECT (v.val IS NOT NULL AND NOT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp'))) FROM (SELECT '2024-01-02T00:00:00Z' AS val) AS v) THEN NULL ELSE (SELECT (CASE
         WHEN v.val IS NULL THEN NULL::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND ((BTRIM((v.val)::text) ~ '[ T][0-9]{1,2}:[0-9]{2}') AND NOT (BTRIM((v.val)::text) ~* '(Z|[+-][0-9]{2}:[0-9]{2}|[+-][0-9]{4}|[+-][0-9]{2})$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
