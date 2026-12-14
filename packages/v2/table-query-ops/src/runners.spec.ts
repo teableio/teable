@@ -438,7 +438,11 @@ describe('startTableQueryOpsManualSearchTaskWorker', () => {
     vi.useRealTimers();
   });
 
-  const createManualRunnerContainer = (claimNextAccepted: Mock) => {
+  const createManualRunnerContainer = (
+    claimNextAccepted: Mock,
+    scope?: 'search_maintenance',
+    allowManualIndexExecution = true
+  ) => {
     const values = new Map<symbol, unknown>([
       [
         v2TableOpsTokens.taskWorkerConfig,
@@ -446,9 +450,10 @@ describe('startTableQueryOpsManualSearchTaskWorker', () => {
           enabled: false,
           intervalMs: 60_000,
           workerId: 'task-worker',
-          allowManualIndexExecution: false,
+          allowManualIndexExecution,
           allowPolicyIndexExecution: false,
-          allowedKinds: ['manual_investigation'],
+          allowedKinds: ['manual_investigation', 'create_filter_index'],
+          scope,
         },
       ],
       [v2TableOpsTokens.clock, { now: () => NOW }],
@@ -464,7 +469,27 @@ describe('startTableQueryOpsManualSearchTaskWorker', () => {
     };
   };
 
-  it('claims only manual search jobs immediately even when the general worker is disabled', async () => {
+  it.each(['search_maintenance', 'manual_disabled'] as const)(
+    'keeps computed indexes out of %s deployments',
+    async (mode) => {
+      vi.useFakeTimers();
+      const claim = vi.fn().mockResolvedValue(ok(null));
+      const { container } = createManualRunnerContainer(
+        claim,
+        mode === 'search_maintenance' ? mode : undefined,
+        mode !== 'manual_disabled'
+      );
+      const handle = startTableQueryOpsManualSearchTaskWorker(container, {} as IExecutionContext);
+      try {
+        await vi.advanceTimersByTimeAsync(0);
+        expect(claim.mock.calls[0][1].allowedKinds).not.toContain('create_filter_index');
+      } finally {
+        handle.stop();
+      }
+    }
+  );
+
+  it('claims manual admin jobs immediately even when the general worker is disabled', async () => {
     vi.useFakeTimers();
     const claimNextAccepted = vi.fn().mockResolvedValue(ok(null));
     const { container, resolve } = createManualRunnerContainer(claimNextAccepted);
@@ -482,6 +507,7 @@ describe('startTableQueryOpsManualSearchTaskWorker', () => {
           'create_search_access_path',
           'rebuild_search_access_path',
           'drop_search_access_path',
+          'create_filter_index',
         ],
       });
       expect(resolve).not.toHaveBeenCalledWith(v2TableOpsTokens.observationReader);

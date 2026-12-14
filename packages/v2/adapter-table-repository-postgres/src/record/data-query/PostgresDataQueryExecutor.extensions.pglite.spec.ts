@@ -6,6 +6,7 @@ import {
   LookupField,
   type ITablePersistenceDTO,
   type Table,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { DataQueryDefinition } from '@teable/v2-data-query';
 import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
@@ -23,7 +24,10 @@ const categoryId = `fld${'c'.repeat(16)}`;
 const linkId = `fld${'d'.repeat(16)}`;
 const lookupId = `fld${'e'.repeat(16)}`;
 const foreignValueId = `fld${'f'.repeat(16)}`;
-const context = { actorId: ActorId.create('system')._unsafeUnwrap() };
+const context = {
+  operationAttribution: startOperationAttribution(),
+  actorId: ActorId.create('system')._unsafeUnwrap(),
+};
 const physicalTable = 'pglite_query_extensions';
 const mapper = new DefaultTableMapper();
 

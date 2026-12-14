@@ -7,7 +7,6 @@ import type {
   ComputedOutboxOverview,
   ComputedOutboxPauseList,
   ComputedOutboxPauseScope,
-  ComputedOutboxPauseScopeType,
   ComputedOutboxPauseSpace,
   ComputedOutboxQueueJobScanResult,
   ComputedOutboxQueueJobState,
@@ -70,9 +69,30 @@ export interface IComputedOutboxAdmin {
     input: { targetId: string; leaseId: string; durationMinutes: number; actor: string | null }
   ): Promise<Result<ComputedOutboxPauseScope, DomainError>>;
 
+  pauseField(
+    context: IExecutionContext,
+    input: {
+      targetId: string;
+      fieldId: string;
+      reason?: string;
+      durationMinutes?: number;
+      actor: string | null;
+    }
+  ): Promise<Result<ComputedOutboxPauseScope, DomainError>>;
+
+  cancelField(
+    context: IExecutionContext,
+    input: { targetId: string; fieldId: string; reason?: string; actor: string | null }
+  ): Promise<Result<{ lease: ComputedOutboxPauseScope; parkedTaskCount: number }, DomainError>>;
+
+  resumeField(
+    context: IExecutionContext,
+    input: { targetId: string; leaseId: string; actor: string | null }
+  ): Promise<Result<ComputedOutboxPauseScope | null, DomainError>>;
+
   resumeScope(
     context: IExecutionContext,
-    input: { targetId: string; scopeType: ComputedOutboxPauseScopeType; scopeId: string }
+    input: Omit<ResumeComputedOutboxScopeResult, 'resumed'>
   ): Promise<Result<ResumeComputedOutboxScopeResult, DomainError>>;
 
   recoverAnomaly(

@@ -1,17 +1,7 @@
 import type { IModelDefinationMap } from '@teable/openapi';
-import { GATEWAY_PROVIDER_ICONS, LLM_PROVIDER_ICONS } from '../constant';
+import { getGatewayModelIcon, LLM_PROVIDER_ICONS } from '../constant';
 import { parseModelKey, isGatewayModelKey, isImageOutputModel } from '../utils';
 import type { IModelOption } from './types';
-
-/**
- * Parse provider from gateway model ID (e.g., "anthropic/claude-sonnet-4" → "anthropic")
- */
-const parseProviderFromModelId = (modelId: string): string | undefined => {
-  if (modelId.includes('/')) {
-    return modelId.split('/')[0];
-  }
-  return undefined;
-};
 
 /**
  * Get icon component for a model (gateway or standard provider)
@@ -22,21 +12,9 @@ export const getModelIcon = (
 ): React.ComponentType<{ className?: string }> | undefined => {
   const { type, model } = parseModelKey(modelKey);
 
-  // For gateway models, try to get icon from ownedBy or parse from model ID
   if (isGatewayModelKey(modelKey)) {
-    // First try ownedBy if available
-    if (ownedBy) {
-      const icon = GATEWAY_PROVIDER_ICONS[ownedBy as keyof typeof GATEWAY_PROVIDER_ICONS];
-      if (icon) return icon;
-    }
-    // Fallback: parse provider from model ID (e.g., "anthropic/claude-sonnet-4")
-    if (model) {
-      const parsedProvider = parseProviderFromModelId(model);
-      if (parsedProvider) {
-        const icon = GATEWAY_PROVIDER_ICONS[parsedProvider as keyof typeof GATEWAY_PROVIDER_ICONS];
-        if (icon) return icon;
-      }
-    }
+    const icon = getGatewayModelIcon(model ?? '', ownedBy);
+    if (icon) return icon;
   }
 
   // For standard providers, use LLM_PROVIDER_ICONS

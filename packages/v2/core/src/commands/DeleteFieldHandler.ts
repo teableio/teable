@@ -41,6 +41,7 @@ import {
 } from '../ports/UndoRedoStore';
 import { CommandHandler, type ICommandHandler } from './CommandHandler';
 import { DeleteFieldCommand } from './DeleteFieldCommand';
+import { withFieldDeletionCoordination } from './withFieldDeletionCoordination';
 
 export class DeleteFieldResult {
   private constructor(
@@ -89,20 +90,12 @@ export class DeleteFieldHandler implements ICommandHandler<DeleteFieldCommand, D
     context: ExecutionContextPort.IExecutionContext,
     command: DeleteFieldCommand
   ): Promise<Result<DeleteFieldResult, DomainError>> {
-    const leaseResult = await this.tableSchemaCoordination.acquire(
+    return withFieldDeletionCoordination(
       context,
-      [command.tableId.toString()],
-      'exclusive'
+      command.tableId,
+      this.tableSchemaCoordination,
+      () => this.execute(context, command)
     );
-    if (leaseResult.isErr()) {
-      return err(leaseResult.error);
-    }
-    const lease = leaseResult.value;
-    try {
-      return await this.execute(context, command);
-    } finally {
-      await lease.release();
-    }
   }
 
   private async execute(
@@ -189,6 +182,9 @@ export class DeleteFieldHandler implements ICommandHandler<DeleteFieldCommand, D
         payload: {
           fieldId: command.fieldId,
           targetField,
+          symmetricFieldIds: preparation.symmetricTargets.length
+            ? Object.freeze(preparation.symmetricTargets.map(({ fieldId }) => fieldId))
+            : undefined,
           foreignTables,
           skipUndoRedo: command.skipUndoRedo(),
         },

@@ -21,6 +21,7 @@ import {
   type IDomainEvent,
   type IEventBus,
   type RestoreViewResult,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import type { Connection, Doc } from 'sharedb/lib/client';
 import { BatchService } from '../src/features/calculation/batch.service';
@@ -250,7 +251,10 @@ describe.runIf(process.env.FORCE_V2_ALL === 'true')(
           if (actor.isErr()) throw new Error(actor.error.message);
           const command = RestoreViewCommand.create({ tableId: table.id, viewId: original.id });
           if (command.isErr()) throw new Error(command.error.message);
-          const context = { actorId: actor.value };
+          const context = {
+            operationAttribution: startOperationAttribution(),
+            actorId: actor.value,
+          };
           const results = await Promise.all([
             commandBus.execute<RestoreViewCommand, RestoreViewResult>(context, command.value),
             commandBus.execute<RestoreViewCommand, RestoreViewResult>(context, command.value),
@@ -305,7 +309,10 @@ describe.runIf(process.env.FORCE_V2_ALL === 'true')(
         where: { id: original.id },
         data: { enableShare: false, shareId: null, shareMeta: null },
       });
-      const result = await commandBus.execute({ actorId: actor.value }, command.value);
+      const result = await commandBus.execute(
+        { operationAttribution: startOperationAttribution(), actorId: actor.value },
+        command.value
+      );
       if (result.isErr()) throw new Error(result.error.message);
       const after = await prisma.view.findUniqueOrThrow({ where: { id: original.id } });
       expect(after.enableShare).toBe(false);

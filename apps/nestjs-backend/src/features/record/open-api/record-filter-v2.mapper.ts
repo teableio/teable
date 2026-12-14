@@ -13,6 +13,7 @@ import {
   type CreatedTimeField,
   domainError,
   type DomainError,
+  type Field,
   FieldType as V2FieldType,
   FieldValueTypeVisitor,
   isDateField,
@@ -416,15 +417,41 @@ export const normalizeLegacyRecordFilterForV2 = (
     return normalizeMappedNode(mapped, fieldMetaById, currentUserId, source) ?? undefined;
   });
 
-type TriggerFilterFieldMeta = IRecordFilterFieldMeta & {
+type ResolvedFilterFieldMeta = IRecordFilterFieldMeta & {
   type: FieldType;
   cellValueType: CellValueType;
   isMultipleCellValue: boolean;
 };
 
+const fieldValueTypeVisitor = new FieldValueTypeVisitor();
+
+export const resolveLegacyFilterFieldMeta = (
+  field: Field
+): Result<ResolvedFilterFieldMeta, DomainError> =>
+  safeTry(function* () {
+    const { cellValueType, isMultipleCellValue } = yield* field.accept(fieldValueTypeVisitor);
+    const source =
+      field instanceof LookupField || field instanceof ConditionalLookupField
+        ? yield* field.innerField()
+        : field;
+    const sourceType = source.type();
+    const formatting = isDateField(source)
+      ? source.formatting()
+      : sourceType.equals(V2FieldType.createdTime()) ||
+          sourceType.equals(V2FieldType.lastModifiedTime())
+        ? (source as CreatedTimeField | LastModifiedTimeField).formatting()
+        : undefined;
+    return ok({
+      type: sourceType.toString() as FieldType,
+      cellValueType: cellValueType.toString() as CellValueType,
+      isMultipleCellValue: isMultipleCellValue.toBoolean(),
+      options: formatting && { formatting: { timeZone: formatting.timeZone().toString() } },
+    });
+  });
+
 const normalizeTriggerFilter = (
   filter: IFilterSet,
-  fieldMetaById: ReadonlyMap<string, TriggerFilterFieldMeta>,
+  fieldMetaById: ReadonlyMap<string, ResolvedFilterFieldMeta>,
   currentUserId: string
 ): Result<RecordFilter, DomainError> => {
   const items: RecordFilterNode[] = [];
@@ -469,28 +496,10 @@ export const normalizeLegacyTriggerFilterForV2 = (
   currentUserId: string
 ): Result<RecordFilter, DomainError> =>
   safeTry(function* () {
-    const fieldMetaById = new Map<string, TriggerFilterFieldMeta>();
-    const visitor = new FieldValueTypeVisitor();
+    const fieldMetaById = new Map<string, ResolvedFilterFieldMeta>();
     for (const fieldId of extractFieldIdsFromFilter(filter)) {
       const field = yield* table.getField((candidate) => candidate.id().toString() === fieldId);
-      const { cellValueType, isMultipleCellValue } = yield* field.accept(visitor);
-      const source =
-        field instanceof LookupField || field instanceof ConditionalLookupField
-          ? yield* field.innerField()
-          : field;
-      const sourceType = source.type();
-      const formatting = isDateField(source)
-        ? source.formatting()
-        : sourceType.equals(V2FieldType.createdTime()) ||
-            sourceType.equals(V2FieldType.lastModifiedTime())
-          ? (source as CreatedTimeField | LastModifiedTimeField).formatting()
-          : undefined;
-      fieldMetaById.set(fieldId, {
-        type: sourceType.toString() as FieldType,
-        cellValueType: cellValueType.toString() as CellValueType,
-        isMultipleCellValue: isMultipleCellValue.toBoolean(),
-        options: formatting && { formatting: { timeZone: formatting.timeZone().toString() } },
-      });
+      fieldMetaById.set(fieldId, yield* resolveLegacyFilterFieldMeta(field));
     }
     return normalizeTriggerFilter(filter, fieldMetaById, currentUserId);
   });

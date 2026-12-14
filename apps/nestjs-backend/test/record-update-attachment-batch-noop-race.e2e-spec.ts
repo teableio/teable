@@ -455,8 +455,7 @@ describe('V2 attachment batch no-op race (real multipart/PostgreSQL e2e)', () =>
       );
       expect(undoResponse.status).toBe(201);
       expect(undoResponse.headers[X_TEABLE_V2_HEADER]).toBe('true');
-      // An empty v2 scope falls through to the empty legacy scope for response attribution only.
-      expect(undoResponse.headers[X_TEABLE_UNDO_REDO_ENGINE_HEADER]).toBe('v1');
+      expect(undoResponse.headers[X_TEABLE_UNDO_REDO_ENGINE_HEADER]).toBe('v2');
       expect(undoResponse.data).toMatchObject({ status: 'empty' });
     } finally {
       await gate?.release();

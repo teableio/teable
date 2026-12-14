@@ -71,6 +71,8 @@ import {
 import { type ITableRepository, v2CoreTokens } from '@teable/v2-core';
 import { sample } from 'lodash';
 import { vi } from 'vitest';
+import { DB_PROVIDER_SYMBOL } from '../src/db-provider/db.provider';
+import type { IDbProvider } from '../src/db-provider/db.provider.interface';
 import { EventEmitterService } from '../src/event-emitter/event-emitter.service';
 import { Events } from '../src/event-emitter/events';
 import {
@@ -79,6 +81,7 @@ import {
   X_TEABLE_V2_REASON_HEADER,
 } from '../src/features/canary/interceptors/v2-indicator.interceptor';
 import { V2ContainerService } from '../src/features/v2/v2-container.service';
+import { ROW_ORDER_FIELD_PREFIX } from '../src/features/view/constant';
 import { ViewOpenApiService } from '../src/features/view/open-api/view-open-api.service';
 import { ViewService } from '../src/features/view/view.service';
 import { x_20 } from './data-helpers/20x';
@@ -123,15 +126,26 @@ describe('OpenAPI ViewController (e2e)', () => {
   let table: ITableFullVo;
   const baseId = globalThis.testConfig.baseId;
   let prismaService: PrismaService;
+  let dbProvider: IDbProvider;
   let viewService: ViewService;
   let viewOpenApiService: ViewOpenApiService;
   let eventEmitterService: EventEmitterService;
+  const existRowIndex = async (dbTableName: string, viewId: string) => {
+    const columnName = `${ROW_ORDER_FIELD_PREFIX}_${viewId}`;
+    const exists = await dbProvider.checkColumnExist(
+      dbTableName,
+      columnName,
+      prismaService.txClient()
+    );
+    return exists ? columnName : undefined;
+  };
   beforeAll(async () => {
     const appCtx = await initApp();
     app = appCtx.app;
     prismaService = app.get(PrismaService);
-    viewService = app.get(ViewService);
-    viewOpenApiService = app.get(ViewOpenApiService);
+    dbProvider = app.get<IDbProvider>(DB_PROVIDER_SYMBOL);
+    viewService = ViewService.prototype;
+    viewOpenApiService = ViewOpenApiService.prototype;
     eventEmitterService = app.get(EventEmitterService);
   });
 
@@ -1643,9 +1657,7 @@ describe('OpenAPI ViewController (e2e)', () => {
         where: { id: table.id },
         select: { dbTableName: true },
       });
-      await expect(
-        viewService.existIndex(dbTableName, response.data.id, prismaService.txClient())
-      ).resolves.toBeUndefined();
+      await expect(existRowIndex(dbTableName, response.data.id)).resolves.toBeUndefined();
       expectNoLegacyViewEvent(eventSpy);
     });
 
@@ -1767,9 +1779,7 @@ describe('OpenAPI ViewController (e2e)', () => {
           where: { id: table.id },
           select: { dbTableName: true },
         });
-        await expect(
-          viewService.existIndex(dbTableName, response.data.id, prismaService.txClient())
-        ).resolves.toBeUndefined();
+        await expect(existRowIndex(dbTableName, response.data.id)).resolves.toBeUndefined();
       }
     );
 
@@ -2178,7 +2188,11 @@ describe('OpenAPI ViewController (e2e)', () => {
   });
 
   it('should batch update view when create field', async () => {
-    const initialColumnMeta = await viewService.generateViewOrderColumnMeta(table.id);
+    const initialFields = await getFields(table.id);
+    const initialColumnMeta = initialFields.reduce<Record<string, IColumn>>((acc, field, index) => {
+      acc[field.id] = { order: index };
+      return acc;
+    }, {});
     const createData: Prisma.ViewCreateManyInput[] = [];
     const num = 100;
     for (let i = 0; i < num; i++) {
@@ -2244,7 +2258,18 @@ describe('OpenAPI ViewController (e2e)', () => {
     const viewAfter = await getView(table.id, view.id);
     const viewsAfter = await getViews(table.id);
     const viewFromList = viewsAfter.find(({ id }) => id === view.id);
-    const [viewSnapshot] = await viewService.getSnapshotBulk(table.id, [view.id]);
+    const [viewSnapshot] = (
+      await axios.get<
+        Array<{
+          id: string;
+          v: number;
+          type: string;
+          data: { columnMeta?: Record<string, unknown> };
+        }>
+      >(`/table/${table.id}/view/socket/snapshot-bulk`, {
+        params: { ids: [view.id] },
+      })
+    ).data;
 
     expect(viewAfter.columnMeta?.[staleField.id]).toBeUndefined();
     expect(
@@ -5205,11 +5230,7 @@ describe('OpenAPI ViewController (e2e)', () => {
         where: { id: table.id },
         select: { dbTableName: true },
       });
-      const duplicatedRowOrderColumn = await viewService.existIndex(
-        dbTableName,
-        duplicatedView.id,
-        prismaService.txClient()
-      );
+      const duplicatedRowOrderColumn = await existRowIndex(dbTableName, duplicatedView.id);
 
       expect(duplicatedView.name).toEqual('grid_view 2');
       expect(duplicatedView.type).toEqual(ViewType.Grid);

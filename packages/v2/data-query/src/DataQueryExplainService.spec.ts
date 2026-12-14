@@ -5,6 +5,7 @@ import {
   RecordQueryPluginRunner,
   type IRecordQueryPlugin,
   type ITablePersistenceDTO,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { ok } from 'neverthrow';
 import { describe, expect, it, vi } from 'vitest';
@@ -19,7 +20,10 @@ const numberId = `fld${'b'.repeat(16)}`;
 const secretId = `fld${'c'.repeat(16)}`;
 const linkId = `fld${'d'.repeat(16)}`;
 const mapper = new DefaultTableMapper();
-const context = { actorId: ActorId.create('reader')._unsafeUnwrap() };
+const context = {
+  operationAttribution: startOperationAttribution(),
+  actorId: ActorId.create('reader')._unsafeUnwrap(),
+};
 
 const tableDto = (id: string): ITablePersistenceDTO => ({
   id,

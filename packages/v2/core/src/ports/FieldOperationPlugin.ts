@@ -80,6 +80,10 @@ export type FieldOperationUpdateResult = {
 
 export type FieldOperationDeletePayload = {
   readonly fieldId: FieldId;
+  /** Ordered targets shared by the per-field hooks of a bulk deletion. */
+  readonly batchFieldIds?: ReadonlyArray<FieldId>;
+  /** Reciprocal deletions in the same transaction, available on the direct hooks. */
+  readonly symmetricFieldIds?: ReadonlyArray<string>;
   readonly targetField: Field;
   readonly foreignTables: ReadonlyArray<Table>;
   readonly skipUndoRedo: boolean;

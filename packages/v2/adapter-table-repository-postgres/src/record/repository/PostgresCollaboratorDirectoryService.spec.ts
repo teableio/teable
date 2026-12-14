@@ -1,5 +1,12 @@
 import { PGlite } from '@electric-sql/pglite';
-import { ActorId, BaseId, OffsetPagination, PageLimit, PageOffset } from '@teable/v2-core';
+import {
+  ActorId,
+  BaseId,
+  OffsetPagination,
+  PageLimit,
+  PageOffset,
+  startOperationAttribution,
+} from '@teable/v2-core';
 import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
 import type { Dialect, QueryResult } from 'kysely';
 import {
@@ -50,7 +57,10 @@ const createPGliteDialect = (client: PGlite): Dialect => ({
 
 describe('PostgresCollaboratorDirectoryService (pglite)', () => {
   let db: Kysely<V1TeableDatabase>;
-  const context = { actorId: ActorId.create('tester')._unsafeUnwrap() };
+  const context = {
+    operationAttribution: startOperationAttribution(),
+    actorId: ActorId.create('tester')._unsafeUnwrap(),
+  };
   const baseId = BaseId.create(BASE_ID)._unsafeUnwrap();
   const defaultPage = OffsetPagination.create(
     PageLimit.create(50)._unsafeUnwrap(),

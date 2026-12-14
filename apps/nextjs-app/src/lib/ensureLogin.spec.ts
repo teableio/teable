@@ -1,6 +1,6 @@
 import { HttpError } from '@teable/core';
 import type { GetServerSidePropsContext } from 'next';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getUserMe } from '@/backend/api/rest/get-user';
 import ensureLogin from './ensureLogin';
 
@@ -9,7 +9,7 @@ vi.mock('@/backend/api/rest/get-user', () => ({
 }));
 
 vi.mock('@/features/auth/components/SocialAuth', () => ({
-  providersAll: [],
+  providersAll: [{ id: 'oidc', authUrl: '/api/auth/oidc' }],
 }));
 
 const mockedGetUserMe = vi.mocked(getUserMe);
@@ -164,4 +164,55 @@ describe('ensureLogin serial mode (default)', () => {
     expect(handler).toHaveBeenCalledTimes(1);
     expect(result).toEqual({ props: { foo: 1, user } });
   });
+});
+
+describe('ensureLogin on the login page of an instance with one social provider only', () => {
+  const anonymous = { id: 'anonymous', name: 'Anonymous' };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.stubEnv('PASSWORD_LOGIN_DISABLED', 'true');
+    vi.stubEnv('SOCIAL_AUTH_PROVIDERS', 'oidc');
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  const notSignedIn = [
+    [
+      'the session is rejected',
+      () => mockedGetUserMe.mockRejectedValue(new HttpError('Unauthorized', 401)),
+    ],
+    ['the visitor is anonymous', () => mockedGetUserMe.mockResolvedValue(anonymous as never)],
+  ] as const;
+
+  it.each(notSignedIn)('sends the visitor to the provider when %s', async (_label, arrange) => {
+    arrange();
+    const handler = vi.fn().mockResolvedValue({ props: {} });
+
+    const result = await ensureLogin(handler, true)(createContext('/auth/login?redirect=%2Fspace'));
+
+    expect(handler).not.toHaveBeenCalled();
+    expect(result).toEqual({
+      redirect: {
+        destination: `/api/auth/oidc?redirect_uri=${encodeURIComponent('/space')}`,
+        permanent: false,
+      },
+    });
+  });
+
+  it.each(notSignedIn)(
+    'shows the login page after a sign-out instead of the provider when %s',
+    async (_label, arrange) => {
+      arrange();
+      const handler = vi.fn().mockResolvedValue({ props: { page: 'login' } });
+
+      const result = await ensureLogin(handler, true)(createContext('/auth/login?signedOut=1'));
+
+      expect(handler).toHaveBeenCalledOnce();
+      expect(result).toMatchObject({ props: { page: 'login' } });
+      expect(result).not.toHaveProperty('redirect');
+    }
+  );
 });

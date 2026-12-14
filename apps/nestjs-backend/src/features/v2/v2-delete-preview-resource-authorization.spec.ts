@@ -19,6 +19,7 @@ import {
   v2CoreTokens,
   type IExecutionContext,
   type ITableRepository,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import type { DependencyContainer } from '@teable/v2-di';
 import { describe, expect, it, vi } from 'vitest';
@@ -28,6 +29,7 @@ import { V2DeletePreviewResourceAuthorizationRegistrar } from './v2-delete-previ
 const id = (prefix: 'bse' | 'tbl' | 'fld', seed: string) => `${prefix}${seed.repeat(16)}`;
 const baseId = BaseId.create(id('bse', 'a'))._unsafeUnwrap();
 const context: IExecutionContext = {
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('usr_preview_names')._unsafeUnwrap(),
 };
 

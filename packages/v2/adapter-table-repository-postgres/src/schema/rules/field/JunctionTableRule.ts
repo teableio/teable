@@ -73,7 +73,7 @@ const resolveTableIdentifierByMetaId = async (params: {
   }
 
   const metaIntrospector = new PostgresSchemaIntrospector(ctx.metaDb);
-  const tableMetaExists = await metaIntrospector.tableExists('public', 'table_meta');
+  const tableMetaExists = await metaIntrospector.relationVisible('table_meta');
   if (tableMetaExists.isErr()) {
     return err(tableMetaExists.error);
   }

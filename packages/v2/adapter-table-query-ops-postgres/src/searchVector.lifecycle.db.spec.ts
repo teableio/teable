@@ -30,6 +30,7 @@ import {
   type ITableRepository,
   type Table,
   type UpdateFieldResult,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import {
   defaultTableQueryDecisionPolicyConfig,
@@ -90,6 +91,7 @@ type SearchVectorPhysicalState = {
 };
 
 const context: IExecutionContext = {
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('system')._unsafeUnwrap(),
   requestId: 'search-vector-schema-lifecycle-e2e',
 };

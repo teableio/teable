@@ -603,7 +603,7 @@
     },
     "MID": {
       "summary": "Estrae una sottostringa di count caratteri a partire da whereToStart.",
-      "example": "MID(\"Hello Teable\", 6, 6) => \"Teable\""
+      "example": "MID(\"Hello Teable\", 7, 6) => \"Teable\""
     },
     "LEFT": {
       "summary": "Estrae howMany caratteri dall'inizio della stringa.",
@@ -619,7 +619,7 @@
     },
     "REGEXP_REPLACE": {
       "summary": "Sostituisce tutte le sottostringhe che corrispondono all'espressione regolare con la sostituzione.",
-      "example": "REGEXP_REPLACE(\"Hello Table\", \"H.* \", \"\") => \"Teable\""
+      "example": "REGEXP_REPLACE(\"Hello Teable\", \"H.* \", \"\") => \"Teable\""
     },
     "SUBSTITUTE": {
       "summary": "Sostituisce le occorrenze di old_text con new_text.\nPuoi opzionalmente specificare un numero di indice (a partire da 1) per sostituire solo una specifica occorrenza di old_text. Se non viene specificato alcun numero di indice, tutte le occorrenze di old_text verranno sostituite.",
@@ -799,7 +799,7 @@
     },
     "COUNTALL": {
       "summary": "Restituisce il numero di tutti gli elementi inclusi testo e vuoti.",
-      "example": "COUNTALL(100, 200, \"\", \"Teable\", TRUE()) => 5"
+      "example": "COUNTALL(100, 200, \"\", \"Teable\", TRUE) => 5"
     },
     "COUNTA": {
       "summary": "Restituisce il numero di valori non vuoti. Questa funzione conta sia i valori numerici che quelli di testo.",
@@ -811,19 +811,19 @@
     },
     "ARRAY_JOIN": {
       "summary": "Unisce l'array di elementi di rollup in una stringa con un separatore.",
-      "example": "ARRAY_JOIN([\"Tom\", \"Jerry\", \"Mike\"], \"; \") => \"Tom; Jerry; Mike\""
+      "example": "ARRAY_JOIN({Tags}, \"; \") => \"Tom; Jerry; Mike\""
     },
     "ARRAY_UNIQUE": {
       "summary": "Restituisce solo gli elementi unici nell'array.",
-      "example": "ARRAY_UNIQUE([1, 2, 3, 2, 1]) => [1, 2, 3]"
+      "example": "ARRAY_UNIQUE({Tags1}, {Tags2}) => [\"A\", \"B\", \"C\"]"
     },
     "ARRAY_FLATTEN": {
       "summary": "Appiattisce l'array rimuovendo qualsiasi nidificazione dell'array. Tutti gli elementi diventano elementi di un singolo array.",
-      "example": "ARRAY_FLATTEN([1, 2, \" \", 3, true], [\"ABC\"]) => [1, 2, 3, \" \", true, \"ABC\"]"
+      "example": "ARRAY_FLATTEN({Tags1}, {Tags2}) => [\"A\", \"B\", \"B\", \"C\"]"
     },
     "ARRAY_COMPACT": {
       "summary": "Rimuove le stringhe vuote e i valori nulli dall'array. Mantiene \"false\" e stringhe che contengono uno o più caratteri vuoti.",
-      "example": "ARRAY_COMPACT([1, 2, 3, \"\", null, \"ABC\"]) => [1, 2, 3, \"ABC\"]"
+      "example": "ARRAY_COMPACT({Items}) => [\"A\", \"B\", \"C\"]"
     },
     "TEXT_ALL": {
       "summary": "Restituisce tutti i valori di testo",

@@ -7,6 +7,7 @@ import {
   ViewId,
   ViewShareDisabled,
   ViewShareIdRefreshed,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { vi } from 'vitest';
 
@@ -91,7 +92,10 @@ describe('V2ViewShareSideEffectService', () => {
     const projection = new V2ViewShareIdRefreshedShortLinkProjection(db as never, cache as never);
 
     const result = await projection.handle(
-      { actorId: ActorId.create('system')._unsafeUnwrap() },
+      {
+        operationAttribution: startOperationAttribution(),
+        actorId: ActorId.create('system')._unsafeUnwrap(),
+      },
       buildEvent()
     );
 
@@ -117,7 +121,10 @@ describe('V2ViewShareSideEffectService', () => {
     const projection = new V2ViewShareIdRefreshedShortLinkProjection(db as never, cache as never);
 
     const result = await projection.handle(
-      { actorId: ActorId.create('system')._unsafeUnwrap() },
+      {
+        operationAttribution: startOperationAttribution(),
+        actorId: ActorId.create('system')._unsafeUnwrap(),
+      },
       buildDisabledEvent()
     );
 

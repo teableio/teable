@@ -6,6 +6,7 @@ import {
   RecordsBatchUpdated,
   RedoCommand,
   UndoCommand,
+  startOperationAttribution,
   v2CoreTokens,
 } from '@teable/v2-core';
 import { beforeAll, describe, expect, test } from 'vitest';
@@ -94,6 +95,7 @@ describe('paste canonical member events and history (PGlite)', () => {
 
       const commandBus = ctx.testContainer.container.resolve<ICommandBus>(v2CoreTokens.commandBus);
       const context = {
+        operationAttribution: startOperationAttribution(),
         actorId: ActorId.create(ctx.testUser.id)._unsafeUnwrap(),
         windowId: 'e2e-window',
       };

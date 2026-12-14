@@ -1,3 +1,9 @@
+export {
+  computedIndexDdl,
+  computedIndexName,
+  inspectComputedIndexTarget,
+  type ComputedIndexSpec,
+} from './computedIndex';
 export * from './executor';
 export * from './helpers';
 export * from './indexInspection';

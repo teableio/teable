@@ -3,7 +3,7 @@ import { ConflictException, Injectable } from '@nestjs/common';
 import { getMetaDatabaseUrl } from '@teable/db-data-prisma';
 import { PrismaService } from '@teable/db-main-prisma';
 import { V2PgTableSchemaCoordination } from '@teable/v2-adapter-db-postgres-pg';
-import { ActorId } from '@teable/v2-core';
+import { startOperationAttribution, ActorId } from '@teable/v2-core';
 import { ClsService } from 'nestjs-cls';
 import { Client } from 'pg';
 import { DataDbRuntimeCacheService } from '../../global/data-db-runtime-cache.service';
@@ -104,7 +104,11 @@ export class ActorStorageRoutingService implements OnModuleDestroy {
     const ids = [...new Set(tableIds)].sort();
     const actor = ActorId.create('system');
     if (actor.isErr()) throw new ConflictException('Unable to coordinate database routing');
-    const acquired = await this.coordination.acquire({ actorId: actor.value }, ids, 'exclusive');
+    const acquired = await this.coordination.acquire(
+      { actorId: actor.value, operationAttribution: startOperationAttribution() },
+      ids,
+      'exclusive'
+    );
     if (acquired.isErr()) throw new ConflictException('Unable to acquire database routing lease');
     const lease = acquired.value;
     let target: Client | undefined;

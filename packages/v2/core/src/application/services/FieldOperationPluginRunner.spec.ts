@@ -13,6 +13,7 @@ import { Table as TableAggregate } from '../../domain/table/Table';
 import { TableId } from '../../domain/table/TableId';
 import { TableName } from '../../domain/table/TableName';
 import type { IExecutionContext } from '../../ports/ExecutionContext';
+import { startOperationAttribution } from '../../ports/ExecutionContext';
 import {
   FieldOperationKind,
   FieldOperationTargetKind,
@@ -677,6 +678,7 @@ describe('FieldOperationPluginRunner', () => {
     expect(
       (
         await execution.beforePersist({
+          operationAttribution: startOperationAttribution(),
           actorId: ActorId.create('system')._unsafeUnwrap(),
           tracer,
           transaction: { kind: 'unitOfWorkTransaction' },

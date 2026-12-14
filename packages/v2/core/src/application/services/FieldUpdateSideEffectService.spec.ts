@@ -33,6 +33,7 @@ import { ViewQueryDefaults } from '../../domain/table/views/ViewQueryDefaults';
 import { CloneViewVisitor } from '../../domain/table/views/visitors/CloneViewVisitor';
 import type { IEventBus } from '../../ports/EventBus';
 import type { IExecutionContext, IUnitOfWorkTransaction } from '../../ports/ExecutionContext';
+import { startOperationAttribution } from '../../ports/ExecutionContext';
 import { MemoryTableRepository } from '../../ports/memory/MemoryTableRepository';
 import type { ITableRepository, TableFindOptions } from '../../ports/TableRepository';
 import type { ITableSchemaRepository } from '../../ports/TableSchemaRepository';
@@ -43,6 +44,7 @@ import { LinkFieldUpdateSideEffectService } from './LinkFieldUpdateSideEffectSer
 import { TableUpdateFlow } from './TableUpdateFlow';
 
 const createContext = (): IExecutionContext => ({
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('system')._unsafeUnwrap(),
 });
 

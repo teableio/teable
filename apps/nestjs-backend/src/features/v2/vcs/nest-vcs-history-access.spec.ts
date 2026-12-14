@@ -1,6 +1,6 @@
 import { Role, cliOAuthApp, type Action } from '@teable/core';
 import type { PrismaService } from '@teable/db-main-prisma';
-import { ActorId, BaseId, ok } from '@teable/v2-core';
+import { ActorId, BaseId, ok, startOperationAttribution } from '@teable/v2-core';
 import type { DependencyContainer } from '@teable/v2-di';
 import type { ClsService } from 'nestjs-cls';
 import { describe, expect, it, vi } from 'vitest';
@@ -15,7 +15,10 @@ vi.mock('../v2-delete-preview-resource-authorization', () => ({
 }));
 
 const baseId = BaseId.create(`bse${'a'.repeat(16)}`)._unsafeUnwrap();
-const ctx = { actorId: ActorId.create('usr_history')._unsafeUnwrap() };
+const ctx = {
+  operationAttribution: startOperationAttribution(),
+  actorId: ActorId.create('usr_history')._unsafeUnwrap(),
+};
 
 // History may contain a whole table even when the actor's live query returns no tables.
 async function resolveEmptyBaseAccess(

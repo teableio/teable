@@ -11,12 +11,14 @@ import { TableName } from '../domain/table/TableName';
 import { ViewId } from '../domain/table/views/ViewId';
 import type { ICollaboratorDirectoryService } from '../ports/CollaboratorDirectoryService';
 import type { IExecutionContext } from '../ports/ExecutionContext';
+import { startOperationAttribution } from '../ports/ExecutionContext';
 import { MemoryTableRepository } from '../ports/memory/MemoryTableRepository';
 import type { ITableRecordCollaboratorQueryRepository } from '../ports/TableRecordQueryRepository';
 import { GetViewCollaboratorsHandler } from './GetViewCollaboratorsHandler';
 import { GetViewCollaboratorsQuery } from './GetViewCollaboratorsQuery';
 
 const context: IExecutionContext = {
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create(`usr${'a'.repeat(16)}`)._unsafeUnwrap(),
 };
 const id = (prefix: 'bse' | 'tbl' | 'fld' | 'viw', seed: string) => `${prefix}${seed.repeat(16)}`;

@@ -59,7 +59,7 @@ export const QueryBuilder = () => {
     () =>
       baseListReq?.map((base) => ({
         id: base.id,
-        name: getBaseDisplayName(base.name, t, base.runtime),
+        name: getBaseDisplayName(base.name, t),
       })),
     [baseListReq, t]
   );

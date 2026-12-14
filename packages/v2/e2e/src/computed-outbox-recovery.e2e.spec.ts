@@ -35,6 +35,7 @@ import {
   type DomainError,
   type ITableSchemaCoordination,
   type IUnitOfWork,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import express from 'express';
 import { sql } from 'kysely';
@@ -456,7 +457,10 @@ describe('[C14][S19] computed outbox recovery (e2e)', () => {
     );
     const blocker = (
       await coordination.acquire(
-        { actorId: ActorId.create('system')._unsafeUnwrap() },
+        {
+          operationAttribution: startOperationAttribution(),
+          actorId: ActorId.create('system')._unsafeUnwrap(),
+        },
         [scenario.sourceTableId],
         'exclusive'
       )

@@ -8,6 +8,7 @@ import {
   domainError,
   err,
   ok,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import type { IExecutionContext, ITableRepository } from '@teable/v2-core';
 import { describe, expect, it, vi } from 'vitest';
@@ -73,6 +74,7 @@ describe('ComputedFieldCascadeAfterSchemaUpdate', () => {
     );
 
     const context: IExecutionContext = {
+      operationAttribution: startOperationAttribution(),
       actorId: ActorId.create('usr_test')._unsafeUnwrap(),
     };
 
@@ -135,6 +137,7 @@ describe('ComputedFieldCascadeAfterSchemaUpdate', () => {
     );
 
     const context: IExecutionContext = {
+      operationAttribution: startOperationAttribution(),
       actorId: ActorId.create('usr_test')._unsafeUnwrap(),
     };
 
@@ -198,6 +201,7 @@ describe('ComputedFieldCascadeAfterSchemaUpdate', () => {
     );
 
     const context: IExecutionContext = {
+      operationAttribution: startOperationAttribution(),
       actorId: ActorId.create('usr_test')._unsafeUnwrap(),
     };
 
@@ -256,7 +260,11 @@ describe('ComputedFieldCascadeAfterSchemaUpdate', () => {
         enqueueStages,
         cascade: (transaction?: IExecutionContext['transaction']) =>
           service.cascade(
-            { actorId: ActorId.create('usr_test')._unsafeUnwrap(), transaction },
+            {
+              operationAttribution: startOperationAttribution(),
+              actorId: ActorId.create('usr_test')._unsafeUnwrap(),
+              transaction,
+            },
             { table, selfBackfillFieldIds: [changedFieldId], valueChangedFieldIds: [] }
           ),
       };

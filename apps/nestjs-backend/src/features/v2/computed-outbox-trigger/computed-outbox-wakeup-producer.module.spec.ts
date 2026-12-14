@@ -12,6 +12,33 @@ describe('createRoleAwareWakeupPublisher', () => {
       cause: 'created',
     });
 
+  it('inherits a cutoff only for same-base successors without their own cutoff', async () => {
+    const publish = vi.fn().mockResolvedValue({ status: 'accepted' });
+    const publisher = createRoleAwareWakeupPublisher(
+      { publish },
+      { producerEnabled: true, consumerEnabled: true }
+    );
+    const event = wakeup();
+    const relay = { baseId: event.baseId, relayDueBeforeMs: 100 };
+    await publisher.runAsConsumer(async () => {
+      await publisher.publish({ ...event, cause: 'merged' });
+      await publisher.publish({ ...event, cause: 'retry' });
+      await publisher.publish({ ...event, cause: 'replay' });
+      await publisher.publish({ ...event, baseId: 'bse-other' });
+      await publisher.publish({ ...event, relayDueBeforeMs: 50 });
+    }, relay);
+    await publisher.publish(event);
+
+    expect(publish.mock.calls.map(([delivery]) => delivery.relayDueBeforeMs)).toEqual([
+      100,
+      100,
+      undefined,
+      undefined,
+      50,
+      undefined,
+    ]);
+  });
+
   it('allows consumer-generated wakeups without enabling ordinary request producers', async () => {
     const publish = vi.fn().mockResolvedValue({ status: 'accepted' });
     const publisher = createRoleAwareWakeupPublisher(

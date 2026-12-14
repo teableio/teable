@@ -1,15 +1,28 @@
-import type { DomainError, FieldId, IExecutionContext, TableId } from '@teable/v2-core';
+import {
+  v2CoreTokens,
+  type DomainError,
+  type FieldId,
+  type IExecutionContext,
+  type ITableRepository,
+  type TableId,
+} from '@teable/v2-core';
 import { inject, injectable } from '@teable/v2-di';
 import { err, ok } from 'neverthrow';
 import type { Result } from 'neverthrow';
 
 import { v2RecordRepositoryPostgresTokens } from '../../di/tokens';
+import { planTargetFieldIds } from '../activity/resolveFieldTargets';
+import { resolveDeferredMatches } from '../ComputedConditionalMatch';
 import { collectContinuationFieldIds } from '../ComputedContinuationFields';
 import type {
   ComputedFieldUpdater,
   ComputedUpdateResult,
   StepChangeData,
 } from '../ComputedFieldUpdater';
+import {
+  buildDeferredStagePlan,
+  splitComputedPlanForStageBudget,
+} from '../ComputedStagePlanSplitter';
 import type {
   ComputedSeedGroup,
   ComputedUpdatePlan,
@@ -22,9 +35,16 @@ import {
   type ComputedUpdateRuntimeConfig,
 } from '../ComputedUpdateRuntimeConfig';
 import { withInlineComputedStatementTimeout } from '../ComputedUpdateTransactionSettings';
+import {
+  defaultComputedUpdateOutboxConfig,
+  type ComputedUpdateOutboxConfig,
+} from '../outbox/IComputedUpdateOutbox';
 import { pushAll } from '../pushAll';
 import type { IComputedUpdatePauseRegistry } from '../pause/IComputedUpdatePauseRegistry';
-import { noopComputedUpdatePauseRegistry } from '../pause/IComputedUpdatePauseRegistry';
+import {
+  computedPausedWriteBlockedError,
+  noopComputedUpdatePauseRegistry,
+} from '../pause/IComputedUpdatePauseRegistry';
 import type {
   IUpdateStrategy,
   UpdateStrategyExecuteOptions,
@@ -42,10 +62,14 @@ export class SyncInTransactionStrategy implements IUpdateStrategy {
   constructor(
     @inject(v2RecordRepositoryPostgresTokens.computedUpdatePlanner)
     private readonly planner: ComputedUpdatePlanner,
+    @inject(v2CoreTokens.tableRepository)
+    private readonly tableRepository: ITableRepository,
     @inject(v2RecordRepositoryPostgresTokens.computedUpdateRuntimeConfig)
     private readonly runtimeConfig: ComputedUpdateRuntimeConfig = defaultComputedUpdateRuntimeConfig,
     @inject(v2RecordRepositoryPostgresTokens.computedUpdatePauseRegistry)
-    private readonly pauseRegistry: IComputedUpdatePauseRegistry = noopComputedUpdatePauseRegistry
+    private readonly pauseRegistry: IComputedUpdatePauseRegistry = noopComputedUpdatePauseRegistry,
+    @inject(v2RecordRepositoryPostgresTokens.computedUpdateOutboxConfig)
+    private readonly outboxConfig: ComputedUpdateOutboxConfig = defaultComputedUpdateOutboxConfig
   ) {}
 
   async execute(
@@ -106,6 +130,24 @@ export class SyncInTransactionStrategy implements IUpdateStrategy {
     const allChangesByStep: StepChangeData[] = [];
 
     while (currentPlan.steps.length > 0 || currentPlan.edges.length > 0) {
+      // A synchronous transaction has no outbox to preserve deferred work.
+      const pause = await this.pauseRegistry.getActiveFieldPause(
+        planTargetFieldIds(currentPlan),
+        context
+      );
+      if (pause.isErr()) return err(pause.error);
+      if (pause.value) {
+        const { id, scopeType, scopeId, reason, resumeAt } = pause.value;
+        return err(
+          computedPausedWriteBlockedError({
+            leaseId: id,
+            scopeType,
+            scopeId,
+            reason,
+            retryAt: resumeAt?.toISOString() ?? null,
+          })
+        );
+      }
       const run = createComputedUpdateRun({
         runId,
         originRunIds,
@@ -118,8 +160,10 @@ export class SyncInTransactionStrategy implements IUpdateStrategy {
       });
       if (lockResult.isErr()) return err(lockResult.error);
 
-      // Execute with collectChanges enabled to get the updated values
-      const stageResult = await updater.execute(currentPlan, context, run, {
+      // Preserve the same old/new boundary as the worker, without committing
+      // or dispatching the remainder outside this synchronous transaction.
+      const { stagePlan, deferred } = splitBeforeConditionalTargets(currentPlan);
+      const stageResult = await updater.execute(stagePlan, context, run, {
         collectChanges: true,
       });
       if (stageResult.isErr()) return err(stageResult.error);
@@ -127,20 +171,44 @@ export class SyncInTransactionStrategy implements IUpdateStrategy {
       // Accumulate changes from this stage
       pushAll(allChangesByStep, stageResult.value.changesByStep);
 
-      completedSteps += currentPlan.steps.length;
+      completedSteps += stagePlan.steps.length;
 
       // Record updated fields to avoid re-updating them in subsequent stages
-      for (const step of currentPlan.steps) {
+      for (const step of stagePlan.steps) {
         for (const fieldId of step.fieldIds) {
           updatedFieldIds.add(fieldId.toString());
         }
       }
 
-      const tableIds = collectStepTableIds(currentPlan);
+      const tableIds = collectStepTableIds(stagePlan);
       const seedGroupsResult = await updater.collectDirtySeedGroups(context, tableIds);
       if (seedGroupsResult.isErr()) return err(seedGroupsResult.error);
 
       const { groups: seedGroups, seedAllTableIds } = seedGroupsResult.value;
+      if (deferred) {
+        const resolved = await resolveDeferredMatches({
+          plan: currentPlan,
+          stage: stagePlan,
+          deferred,
+          result: stageResult.value,
+          context,
+          repository: this.tableRepository,
+          limit:
+            this.outboxConfig.stageMaxCollectedSeedIds -
+            seedGroups.reduce((n, group) => n + group.recordIds.length, 0),
+        });
+        if (resolved.isErr()) return err(resolved.error);
+        if (resolved.value.skip) break;
+        currentPlan = buildDeferredStagePlan({
+          plan: currentPlan,
+          deferred: resolved.value.deferred,
+          dirtySeedGroups: resolved.value.targets.length
+            ? [...seedGroups, ...resolved.value.targets]
+            : seedGroups,
+          dirtySeedAllTableIds: seedAllTableIds,
+        });
+        continue;
+      }
 
       const nextSeedFieldIds = collectContinuationFieldIds(
         currentPlan,
@@ -210,6 +278,27 @@ export class SyncInTransactionStrategy implements IUpdateStrategy {
     );
   }
 }
+
+const splitBeforeConditionalTargets = (plan: ComputedUpdatePlan) => {
+  if (plan.steps.length < 2) return { stagePlan: plan, deferred: null };
+  // Propagation reads stored values before any step writes. Even an insert
+  // with only a current-side filter must wait for its computed key to exist.
+  const firstLevel = plan.steps[0].level;
+  if (
+    !plan.edges.some(
+      (edge) =>
+        edge.pendingMatch ||
+        (edge.propagationMode === 'conditionalFiltered' && edge.order > firstLevel)
+    )
+  ) {
+    return { stagePlan: plan, deferred: null };
+  }
+  return splitComputedPlanForStageBudget(plan, {
+    maxSteps: plan.steps.filter((step) => step.level === firstLevel).length,
+    maxFields: 0,
+    maxEdges: 0,
+  });
+};
 
 /** Output tables of a plan: step tables plus propagation edge target tables. */
 const collectStepTableIds = (plan: ComputedUpdatePlan): TableId[] => {

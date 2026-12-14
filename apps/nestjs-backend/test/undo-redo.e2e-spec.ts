@@ -67,8 +67,6 @@ import {
   redo,
   enableShareView,
   undo,
-  UPDATE_RECORD,
-  UPDATE_RECORDS,
   updateRecord,
   updateRecordOrders,
   updateRecords,
@@ -91,20 +89,18 @@ import { ok, ViewOperationPluginRunner } from '@teable/v2-core';
 import type { AxiosInstance } from 'axios';
 import { onTestFinished } from 'vitest';
 import { CacheService } from '../src/cache/cache.service';
-import { OperationName } from '../src/cache/types';
-import { CanaryService } from '../src/features/canary/canary.service';
 import { EventEmitterService } from '../src/event-emitter/event-emitter.service';
 import { Events } from '../src/event-emitter/events';
+import { CanaryService } from '../src/features/canary/canary.service';
 import { X_TEABLE_V2_HEADER } from '../src/features/canary/interceptors/v2-indicator.interceptor';
-import { RecordService } from '../src/features/record/record.service';
 import { SymmetricFieldTargetSchemaCapabilityProvider } from '../src/features/field-reference-admission/symmetric-field-target-schema-capability.service';
+import { RecordService } from '../src/features/record/record.service';
 import {
   buildLegacyRedoKey,
   buildUndoRedoEnginePreferenceKey,
 } from '../src/features/undo-redo/open-api/undo-redo-engine-preference';
 import { X_TEABLE_UNDO_REDO_ENGINE_HEADER } from '../src/features/undo-redo/open-api/undo-redo.service';
 import { createNewUserAxios } from './utils/axios-instance/new-user';
-import { createEventPromise } from './utils/event-promise';
 import { getError } from './utils/get-error';
 import { initApp, permanentDeleteTable, createTable, updateRecordByApi } from './utils/init-app';
 
@@ -158,20 +154,8 @@ describe('Undo Redo (e2e)', () => {
     eventEmitterService = app.get(EventEmitterService);
     windowId = 'win' + getRandomString(8);
     ensureUndoRedoWindowIdHeader(windowId);
-    // Per-request routing can select v2 even without FORCE_V2_ALL (e.g. the
-    // seeded base is v2Enabled); v2 paths append undo entries without emitting
-    // the v1 OPERATION_PUSH event, so only wait for it on v1-routed responses.
-    awaitWithEvent = isForceV2
-      ? async <T>(action: () => Promise<T>) => await action()
-      : async <T>(action: () => Promise<T>) => {
-          const eventPromise = createEventPromise(eventEmitterService, Events.OPERATION_PUSH);
-          const response = await action();
-          const headers = (response as { headers?: Record<string, unknown> } | undefined)?.headers;
-          if (headers?.[X_TEABLE_V2_HEADER] !== 'true') {
-            await eventPromise;
-          }
-          return response;
-        };
+    // Undo/redo is v2-only and no longer emits v1 OPERATION_PUSH events.
+    awaitWithEvent = async <T>(action: () => Promise<T>) => await action();
   });
 
   afterAll(async () => {
@@ -248,7 +232,7 @@ describe('Undo Redo (e2e)', () => {
         (await getRecords(tableId, { viewId })).data.records.map((r) => r.id);
       const original = await orderedIds();
       const order = { viewId, anchorId: original[0], position: 'after' };
-      const indexes = vi.spyOn(app.get(RecordService), 'getRecordIndexes');
+      const indexes = vi.spyOn(RecordService.prototype, 'getRecordIndexes');
       const emitted = vi.spyOn(eventEmitterService, 'emitAsync');
       onTestFinished(() => {
         indexes.mockRestore();
@@ -292,78 +276,6 @@ describe('Undo Redo (e2e)', () => {
       expect(await replay(OPERATION_REDO)).toBe('fulfilled');
       expect(await orderedIds()).toEqual(afterDuplicate);
       expect(indexes).not.toHaveBeenCalled();
-    }
-  );
-
-  it.skipIf(!canRunCanaryV2).each(['create', 'duplicate', 'update', 'bulk-update'] as const)(
-    'a v2 %s invalidates only the writing window’s legacy redo',
-    async (action) => {
-      const tableId = table.id;
-      const fieldId = table.fields[0].id;
-      const recordId = table.records[0].id;
-      const userId = globalThis.testConfig.userId;
-      const writer = 'win' + getRandomString(8);
-      const other = 'win' + getRandomString(8);
-      const config = (window: string) => ({
-        headers: { [windowIdHeader]: window, [X_CANARY_HEADER]: 'true' },
-      });
-      const cache = app.get(CacheService);
-      // A window may still have a valid v1 redo entry after a base switches engines.
-      for (const window of [writer, other]) {
-        await cache.set(
-          `operations:redo:${userId}:${tableId}:${window}`,
-          [
-            {
-              name: OperationName.UpdateRecords,
-              params: { tableId, recordIds: [recordId], fieldIds: [fieldId] },
-              result: { cellContexts: [{ recordId, fieldId, newValue: 'legacy redo' }] },
-            },
-          ],
-          60
-        );
-      }
-
-      const write =
-        action === 'create'
-          ? await axios.post(
-              urlBuilder(CREATE_RECORD, { tableId }),
-              { records: [{ fields: {} }] },
-              config(writer)
-            )
-          : action === 'update'
-            ? await axios.patch(
-                urlBuilder(UPDATE_RECORD, { tableId, recordId }),
-                {
-                  fieldKeyType: FieldKeyType.Id,
-                  record: { fields: { [fieldId]: 'updated' } },
-                },
-                config(writer)
-              )
-            : action === 'bulk-update'
-              ? await axios.patch(
-                  urlBuilder(UPDATE_RECORDS, { tableId }),
-                  {
-                    fieldKeyType: FieldKeyType.Id,
-                    records: [{ id: recordId, fields: { [fieldId]: 'updated' } }],
-                  },
-                  config(writer)
-                )
-              : await axios.post(
-                  urlBuilder(DUPLICATE_URL, { tableId, recordId }),
-                  undefined,
-                  config(writer)
-                );
-      expect(write.headers[X_TEABLE_V2_HEADER]).toBe('true');
-      const redoUrl = urlBuilder(OPERATION_REDO, { tableId });
-      expect((await axios.post<IUndoVo>(redoUrl, undefined, config(writer))).data.status).toBe(
-        'empty'
-      );
-      const replay = await axios.post<IUndoVo>(redoUrl, undefined, config(other));
-      expect(replay.data.status).toBe('fulfilled');
-      expect(replay.headers[X_TEABLE_UNDO_REDO_ENGINE_HEADER]).toBe('v1');
-      expect(
-        (await getRecord(tableId, recordId, { fieldKeyType: FieldKeyType.Id })).data.fields[fieldId]
-      ).toBe('legacy redo');
     }
   );
 
@@ -1643,7 +1555,7 @@ describe('Undo Redo (e2e)', () => {
       const source = table.views[0];
       const duplicateResponse = await duplicateView(table.id, source.id);
       const duplicated = duplicateResponse.data;
-      const expectedEngine = duplicateResponse.headers[X_TEABLE_V2_HEADER] === 'true' ? 'v2' : 'v1';
+      const expectedEngine = 'v2';
 
       const undoResponse = await undo(table.id);
       expect(undoResponse.headers[X_TEABLE_UNDO_REDO_ENGINE_HEADER]).toBe(expectedEngine);
@@ -1953,10 +1865,8 @@ describe('Undo Redo (e2e)', () => {
   it('should undo / redo update view property', async () => {
     // name
     const view = table.views[0];
-    const renameResponse = await awaitWithEvent(() =>
-      updateViewName(table.id, view.id, { name: 'newName' })
-    );
-    const renameEngine = renameResponse.headers[X_TEABLE_V2_HEADER] === 'true' ? 'v2' : 'v1';
+    await awaitWithEvent(() => updateViewName(table.id, view.id, { name: 'newName' }));
+    const renameEngine = 'v2';
 
     const renameUndo = await undo(table.id);
     expect(renameUndo.headers[X_TEABLE_UNDO_REDO_ENGINE_HEADER]).toBe(renameEngine);
@@ -1969,11 +1879,10 @@ describe('Undo Redo (e2e)', () => {
     expect((await getView(table.id, view.id)).data.name).toEqual('newName');
 
     // description
-    const descriptionResponse = await awaitWithEvent(() =>
+    await awaitWithEvent(() =>
       updateViewDescription(table.id, view.id, { description: 'newName' })
     );
-    const descriptionEngine =
-      descriptionResponse.headers[X_TEABLE_V2_HEADER] === 'true' ? 'v2' : 'v1';
+    const descriptionEngine = 'v2';
 
     const descriptionUndo = await undo(table.id);
     expect(descriptionUndo.headers[X_TEABLE_UNDO_REDO_ENGINE_HEADER]).toBe(descriptionEngine);
@@ -1986,7 +1895,7 @@ describe('Undo Redo (e2e)', () => {
     expect((await getView(table.id, view.id)).data.description).toEqual('newName');
 
     // filter
-    const filterResponse = await awaitWithEvent(() =>
+    await awaitWithEvent(() =>
       updateViewFilter(table.id, view.id, {
         filter: {
           filterSet: [
@@ -2000,7 +1909,7 @@ describe('Undo Redo (e2e)', () => {
         },
       })
     );
-    const filterEngine = filterResponse.headers[X_TEABLE_V2_HEADER] === 'true' ? 'v2' : 'v1';
+    const filterEngine = 'v2';
 
     const filterUndo = await undo(table.id);
     expect(filterUndo.headers[X_TEABLE_UNDO_REDO_ENGINE_HEADER]).toBe(filterEngine);
@@ -2026,8 +1935,8 @@ describe('Undo Redo (e2e)', () => {
       sortObjs: [{ fieldId: table.fields![0].id, order: SortFunc.Desc }],
       manualSort: false,
     };
-    const sortResponse = await awaitWithEvent(() => updateViewSort(table.id, view.id, { sort }));
-    const sortEngine = sortResponse.headers[X_TEABLE_V2_HEADER] === 'true' ? 'v2' : 'v1';
+    await awaitWithEvent(() => updateViewSort(table.id, view.id, { sort }));
+    const sortEngine = 'v2';
 
     const sortUndo = await undo(table.id);
     expect(sortUndo.headers[X_TEABLE_UNDO_REDO_ENGINE_HEADER]).toBe(sortEngine);
@@ -2039,8 +1948,8 @@ describe('Undo Redo (e2e)', () => {
 
     // group
     const group = [{ fieldId: table.fields![0].id, order: SortFunc.Asc }];
-    const groupResponse = await awaitWithEvent(() => updateViewGroup(table.id, view.id, { group }));
-    const groupEngine = groupResponse.headers[X_TEABLE_V2_HEADER] === 'true' ? 'v2' : 'v1';
+    await awaitWithEvent(() => updateViewGroup(table.id, view.id, { group }));
+    const groupEngine = 'v2';
 
     const groupUndo = await undo(table.id);
     expect(groupUndo.headers[X_TEABLE_UNDO_REDO_ENGINE_HEADER]).toBe(groupEngine);
@@ -2052,10 +1961,8 @@ describe('Undo Redo (e2e)', () => {
 
     // options
     const options = { rowHeight: 'tall' as const, fieldNameDisplayLines: 2 };
-    const optionsResponse = await awaitWithEvent(() =>
-      updateViewOptions(table.id, view.id, { options })
-    );
-    const optionsEngine = optionsResponse.headers[X_TEABLE_V2_HEADER] === 'true' ? 'v2' : 'v1';
+    await awaitWithEvent(() => updateViewOptions(table.id, view.id, { options }));
+    const optionsEngine = 'v2';
 
     const optionsUndo = await undo(table.id);
     expect(optionsUndo.headers[X_TEABLE_UNDO_REDO_ENGINE_HEADER]).toBe(optionsEngine);
@@ -2197,7 +2104,7 @@ describe('Undo Redo (e2e)', () => {
 
   it('should undo / redo update view column meta', async () => {
     const view = table.views[0];
-    const updateResponse = await awaitWithEvent(() =>
+    await awaitWithEvent(() =>
       updateViewColumnMeta(table.id, view.id, [
         {
           fieldId: table.fields[1].id,
@@ -2207,7 +2114,7 @@ describe('Undo Redo (e2e)', () => {
         },
       ])
     );
-    const expectedEngine = updateResponse.headers[X_TEABLE_V2_HEADER] === 'true' ? 'v2' : 'v1';
+    const expectedEngine = 'v2';
 
     const fields = (await getFields(table.id, { viewId: view.id })).data;
 
@@ -2781,12 +2688,12 @@ describe('Undo Redo (e2e)', () => {
 
     it('refuses to replay a delete after the caller became a viewer, without consuming the entry', async () => {
       const recordId = table.records[0].id;
-      const deleteRes = await awaitWithEvent(() =>
+      await awaitWithEvent(() =>
         editorAxios.delete(urlBuilder(DELETE_RECORD_URL, { tableId: table.id, recordId }), {
           headers: { [windowIdHeader]: editorWindowId },
         })
       );
-      const expectedEngine = deleteRes.headers[X_TEABLE_V2_HEADER] === 'true' ? 'v2' : 'v1';
+      const expectedEngine = 'v2';
       expect(await hasRecord(recordId)).toBe(false);
 
       await setEditorRole(Role.Viewer);

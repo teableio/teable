@@ -19,6 +19,7 @@ import {
   v2CoreTokens,
   type ICommandBus,
   type ITableRepository,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import {
   v2RecordRepositoryPostgresTokens,
@@ -289,7 +290,10 @@ describeByodbRunner('V2 schema operation runner BYODB routing (e2e)', () => {
         csvData: `Key\n${keys.join('\n')}`,
       })._unsafeUnwrap();
       const result = await bus.execute(
-        { actorId: ActorId.create(globalThis.testConfig.userId)._unsafeUnwrap() },
+        {
+          operationAttribution: startOperationAttribution(),
+          actorId: ActorId.create(globalThis.testConfig.userId)._unsafeUnwrap(),
+        },
         command
       );
       expect(result._unsafeUnwrapErr().details).toMatchObject({ committed: true });

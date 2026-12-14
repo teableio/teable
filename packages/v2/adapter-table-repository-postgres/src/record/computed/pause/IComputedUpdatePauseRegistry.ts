@@ -10,9 +10,12 @@ import type { Result } from 'neverthrow';
 
 export const COMPUTED_UPDATE_PAUSE_SCOPE_TABLE = 'computed_update_pause_scope';
 
-export const computedUpdatePauseScopeTypes = ['space', 'base', 'table'] as const;
+export const computedUpdatePauseScopeTypes = ['space', 'base', 'table', 'field'] as const;
 
 export type ComputedUpdatePauseScopeType = (typeof computedUpdatePauseScopeTypes)[number];
+
+export const computedUpdatePauseModes = ['pause', 'cancel'] as const;
+export type ComputedUpdatePauseMode = (typeof computedUpdatePauseModes)[number];
 
 export { computedOutboxPauseWritePolicies as computedUpdatePauseWritePolicies } from '@teable/v2-core';
 export type ComputedUpdatePauseWritePolicy = ComputedOutboxPauseWritePolicy;
@@ -27,6 +30,8 @@ export type ComputedUpdatePauseScope = {
   scopeType: ComputedUpdatePauseScopeType;
   scopeId: string;
   scopeName: string | null;
+  tableId: string | null;
+  mode: ComputedUpdatePauseMode;
   baseId: string | null;
   baseName: string | null;
   spaceId: string | null;
@@ -45,9 +50,17 @@ export type PauseComputedUpdateScopeParams = {
   scopeType: ComputedUpdatePauseScopeType;
   scopeId: string;
   resumeAt?: Date | null;
+  /** Relative to the routed database clock when no absolute expiry is supplied. */
+  durationMs?: number;
   reason?: string | null;
   actor?: string | null;
   writePolicy?: ComputedUpdatePauseWritePolicy;
+};
+
+export type CancelComputedUpdateFieldParams = {
+  fieldId: string;
+  actor?: string | null;
+  reason?: string | null;
 };
 
 export type ResumeComputedUpdateScopeParams = {
@@ -109,6 +122,17 @@ export interface IComputedUpdatePauseRegistry {
     context?: IExecutionContext
   ): Promise<Result<ComputedUpdatePauseScope, DomainError>>;
 
+  cancelField(
+    params: CancelComputedUpdateFieldParams,
+    context?: IExecutionContext
+  ): Promise<Result<{ lease: ComputedUpdatePauseScope; parkedTaskCount: number }, DomainError>>;
+
+  /** Hold field control fences for the caller's computation transaction. */
+  getActiveFieldPause(
+    fieldIds: readonly string[],
+    context?: IExecutionContext
+  ): Promise<Result<ComputedUpdatePauseScope | null, DomainError>>;
+
   resumeScope(
     params: ResumeComputedUpdateScopeParams,
     context?: IExecutionContext
@@ -148,6 +172,9 @@ export interface IComputedUpdatePauseRegistry {
 export const noopComputedUpdatePauseRegistry: IComputedUpdatePauseRegistry = {
   pauseScope: async () =>
     err(domainError.notImplemented({ message: 'Computed pause registry is not configured' })),
+  cancelField: async () =>
+    err(domainError.notImplemented({ message: 'Computed field cancellation is not configured' })),
+  getActiveFieldPause: async () => ok(null),
   resumeScope: async () => ok(false),
   releaseLease: async () => ok(false),
   extendLease: async () => ok(null),

@@ -660,6 +660,13 @@ const resolveDateRange = (
       return ok(exactDate);
     };
 
+    if (mode === 'exactDateTime') {
+      // Bind the validated ISO instant directly. A Dayjs round trip drops
+      // sub-millisecond digits before PostgreSQL can compare the timestamp.
+      const instant = yield* requireExactDate();
+      return ok({ start: instant, end: instant });
+    }
+
     const requireNumberOfDays = (): Result<number, DomainError> => {
       if (numberOfDays == null) {
         return err(
@@ -707,13 +714,6 @@ const resolveDateRange = (
           hasTimeFormat ? start : start.startOf('day'),
           hasTimeFormat ? end : end.endOf('day'),
         ]);
-      });
-    };
-
-    const determineExactDateTimeRange = (): Result<[Dayjs, Dayjs], DomainError> => {
-      return requireExactDate().map((raw) => {
-        const parsed = dateUtil.date(raw);
-        return [parsed, parsed];
       });
     };
 
@@ -796,7 +796,6 @@ const resolveDateRange = (
         .with('daysFromNow', () => calculateDateRangeForOffsetDays(false))
         .with('exactDate', () => determineExactDateRange())
         .with('dateRange', () => determineDateRangeSpan())
-        .with('exactDateTime', () => determineExactDateTimeRange())
         .with('exactFormatDate', () => determineExactFormatDateRange())
         .with('currentWeek', () => ok(generateRelativeDateFromCurrentDateRange('current', 'week')))
         .with('currentMonth', () =>

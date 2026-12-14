@@ -9,9 +9,13 @@ import {
   TableId,
   UndoRedoStackService,
 } from '@teable/v2-core';
-import type { UndoEntry, UndoEntryInput, UndoRedoReplayOptions } from '@teable/v2-core';
+import type {
+  UndoEntry,
+  UndoEntryInput,
+  UndoRedoCommandLeafData,
+  UndoRedoReplayOptions,
+} from '@teable/v2-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { OperationName } from '../../../cache/types';
 import { CustomHttpException } from '../../../custom.exception';
 import { UndoRedoService } from './undo-redo.service';
 
@@ -27,16 +31,8 @@ describe('UndoRedoService permission gate', () => {
   const cls = {
     get: vi.fn((key: string) => clsStore[key]),
   };
-  const cacheService = { get: vi.fn() };
-  const undoRedoStackService = {
-    popUndo: vi.fn(),
-    popRedo: vi.fn(),
-    peekUndo: vi.fn(),
-    peekRedo: vi.fn(),
-  };
-  const undoRedoOperationService = { undo: vi.fn(), redo: vi.fn() };
   const permissionService = { validPermissions: vi.fn() };
-  const v2StackService = { applyUndo: vi.fn(), applyRedo: vi.fn(), peekEntry: vi.fn() };
+  const v2StackService = { applyUndo: vi.fn(), applyRedo: vi.fn() };
   const v2ContainerService = {
     getContainerForTable: vi.fn().mockResolvedValue({ resolve: () => v2StackService }),
   };
@@ -45,17 +41,18 @@ describe('UndoRedoService permission gate', () => {
   };
 
   const permissionResolver = { resolveTableActions: vi.fn() };
+  const txClient = { tx: 'data' };
+  const dataPrisma = { txClient: () => txClient };
+  const dataDbClientManager = { dataPrismaForTable: vi.fn().mockResolvedValue(dataPrisma) };
+  const recordRemovalTombstoneService = { markRestored: vi.fn() };
 
   const service = (resolver?: typeof permissionResolver) =>
     new UndoRedoService(
       v2ContainerService as never,
       v2ContextFactory as never,
       cls as never,
-      cacheService as never,
-      undoRedoStackService as never,
-      undoRedoOperationService as never,
-      { dataPrismaForTable: vi.fn() } as never,
-      { markRestored: vi.fn() } as never,
+      dataDbClientManager as never,
+      recordRemovalTombstoneService as never,
       permissionService as never,
       undefined,
       resolver as never
@@ -63,147 +60,16 @@ describe('UndoRedoService permission gate', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    dataDbClientManager.dataPrismaForTable.mockResolvedValue(dataPrisma);
     for (const key of Object.keys(clsStore)) {
       delete clsStore[key];
     }
     clsStore['user.id'] = 'usrxxx';
     clsStore['accessTokenId'] = 'acc_token';
-    cacheService.get.mockResolvedValue('v1');
-    // Stack peeks are part of engine selection on every replay; keep each test's
-    // overrides from leaking into the next one.
     v2ContainerService.getContainerForTable
       .mockReset()
       .mockResolvedValue({ resolve: () => v2StackService });
     v2ContextFactory.createContext.mockReset().mockResolvedValue({ actorId: 'usrxxx' });
-    undoRedoStackService.peekUndo.mockReset().mockResolvedValue(undefined);
-    undoRedoStackService.peekRedo.mockReset().mockResolvedValue(undefined);
-    v2StackService.peekEntry.mockReset().mockResolvedValue(ok(null));
-  });
-
-  describe('v1 engine', () => {
-    const push = vi.fn();
-    const deleteRecordsOperation = {
-      name: OperationName.DeleteRecords,
-      params: { tableId },
-      result: { records: [] },
-    };
-
-    beforeEach(() => {
-      undoRedoStackService.popUndo.mockResolvedValue({ operation: deleteRecordsOperation, push });
-      undoRedoStackService.popRedo.mockResolvedValue({ operation: deleteRecordsOperation, push });
-      undoRedoStackService.peekUndo.mockResolvedValue(deleteRecordsOperation);
-      undoRedoStackService.peekRedo.mockResolvedValue(deleteRecordsOperation);
-      v2StackService.peekEntry.mockResolvedValue(ok(null));
-    });
-
-    it('checks the actions the replay writes, with the token scope, before replaying', async () => {
-      permissionService.validPermissions.mockResolvedValue(['record|create']);
-      undoRedoOperationService.undo.mockResolvedValue({ name: OperationName.CreateRecords });
-
-      await expect(service().undo(tableId, windowId)).resolves.toMatchObject({
-        body: { status: 'fulfilled' },
-        engine: 'v1',
-      });
-
-      expect(permissionService.validPermissions).toHaveBeenCalledWith(
-        tableId,
-        ['record|create'],
-        'acc_token'
-      );
-      expect(undoRedoOperationService.undo).toHaveBeenCalledWith(deleteRecordsOperation);
-      expect(push).toHaveBeenCalled();
-    });
-
-    it('rejects an undo the caller may no longer perform without touching the stack', async () => {
-      permissionService.validPermissions.mockRejectedValue(denied);
-
-      await expect(service().undo(tableId, windowId)).rejects.toBe(denied);
-
-      expect(undoRedoOperationService.undo).not.toHaveBeenCalled();
-      expect(push).not.toHaveBeenCalled();
-      // A refused v1 replay must not fall through to the v2 engine either.
-      expect(v2StackService.applyUndo).not.toHaveBeenCalled();
-    });
-
-    it('checks the inverse action set for redo', async () => {
-      permissionService.validPermissions.mockRejectedValue(denied);
-
-      await expect(service().redo(tableId, windowId)).rejects.toBe(denied);
-
-      expect(permissionService.validPermissions).toHaveBeenCalledWith(
-        tableId,
-        ['record|delete'],
-        'acc_token'
-      );
-      expect(undoRedoOperationService.redo).not.toHaveBeenCalled();
-    });
-
-    it('fails closed on an operation it cannot map', async () => {
-      undoRedoStackService.popUndo.mockResolvedValue({
-        operation: { name: 'somethingNew', params: { tableId } },
-        push,
-      });
-
-      await expect(service().undo(tableId, windowId)).rejects.toMatchObject({
-        code: HttpErrorCode.RESTRICTED_RESOURCE,
-      });
-
-      expect(permissionService.validPermissions).not.toHaveBeenCalled();
-      expect(undoRedoOperationService.undo).not.toHaveBeenCalled();
-    });
-
-    it('uses the share-scoped permission set for a share-view request', async () => {
-      clsStore['shareViewId'] = 'shrxxx';
-      clsStore['permissions'] = ['table|read', 'record|update'];
-
-      await expect(service().undo(tableId, windowId)).rejects.toMatchObject({
-        code: HttpErrorCode.RESTRICTED_RESOURCE,
-      });
-      expect(permissionService.validPermissions).not.toHaveBeenCalled();
-      expect(undoRedoOperationService.undo).not.toHaveBeenCalled();
-
-      clsStore['permissions'] = ['table|read', 'record|create'];
-      undoRedoOperationService.undo.mockResolvedValue({ name: OperationName.CreateRecords });
-      await expect(service().undo(tableId, windowId)).resolves.toMatchObject({
-        body: { status: 'fulfilled' },
-      });
-      expect(permissionService.validPermissions).not.toHaveBeenCalled();
-    });
-
-    it('checks against the edition resolver set instead of the base role when it governs the table', async () => {
-      // e.g. an authority-matrix member: base role Viewer, matrix grants record|create.
-      permissionResolver.resolveTableActions.mockResolvedValue(['table|read', 'record|create']);
-      undoRedoOperationService.undo.mockResolvedValue({ name: OperationName.CreateRecords });
-
-      await expect(service(permissionResolver).undo(tableId, windowId)).resolves.toMatchObject({
-        body: { status: 'fulfilled' },
-      });
-      expect(permissionResolver.resolveTableActions).toHaveBeenCalledWith(tableId);
-      expect(permissionService.validPermissions).not.toHaveBeenCalled();
-
-      // The matrix withdrew record|create: refused even if the base role would allow it.
-      permissionResolver.resolveTableActions.mockResolvedValue(['table|read', 'record|update']);
-      permissionService.validPermissions.mockResolvedValue(['record|create']);
-      undoRedoOperationService.undo.mockClear();
-
-      await expect(service(permissionResolver).undo(tableId, windowId)).rejects.toMatchObject({
-        code: HttpErrorCode.RESTRICTED_RESOURCE,
-      });
-      expect(permissionService.validPermissions).not.toHaveBeenCalled();
-      expect(undoRedoOperationService.undo).not.toHaveBeenCalled();
-    });
-
-    it('falls back to the base role when the resolver does not govern the table', async () => {
-      permissionResolver.resolveTableActions.mockResolvedValue(undefined);
-      permissionService.validPermissions.mockRejectedValue(denied);
-
-      await expect(service(permissionResolver).undo(tableId, windowId)).rejects.toBe(denied);
-      expect(permissionService.validPermissions).toHaveBeenCalledWith(
-        tableId,
-        ['record|create'],
-        'acc_token'
-      );
-    });
   });
 
   describe('v2 engine', () => {
@@ -239,10 +105,6 @@ describe('UndoRedoService permission gate', () => {
     };
 
     beforeEach(() => {
-      cacheService.get.mockResolvedValue('v2');
-      undoRedoStackService.peekUndo.mockResolvedValue(undefined);
-      undoRedoStackService.peekRedo.mockResolvedValue(undefined);
-      v2StackService.peekEntry.mockResolvedValue(ok({ createdAt: entry.createdAt }));
       v2StackService.applyUndo.mockImplementation((_ctx, _tableId, _windowId, options) =>
         engineReplay(options, 'undo')
       );
@@ -373,8 +235,6 @@ describe('UndoRedoService permission gate', () => {
         ['record|create'],
         'acc_token'
       );
-      // Nothing to fall back to: the refusal must not pop the v1 stack.
-      expect(undoRedoStackService.popUndo).not.toHaveBeenCalled();
     });
 
     it('lets a permitted replay through', async () => {
@@ -467,6 +327,117 @@ describe('UndoRedoService permission gate', () => {
         message: 'Invalid TableName',
         localization,
       });
+    });
+
+    it('marks cold tombstones restored on both undo and redo when RestoreRecords replays', async () => {
+      const restoredId = `rec${'a'.repeat(16)}`;
+      const redoRestoreEntry: UndoEntryInput = {
+        scope: entry.scope,
+        undoCommand: createUndoRedoCommand('DeleteRecords', {
+          tableId,
+          recordIds: [restoredId],
+        }),
+        redoCommand: createUndoRedoCommand('RestoreRecords', {
+          tableId,
+          records: [{ recordId: restoredId, fields: {} }],
+        }),
+        createdAt: new Date().toISOString(),
+      };
+
+      v2StackService.applyUndo.mockImplementation((_ctx, _tableId, _windowId, options) =>
+        engineReplay(options, 'undo')
+      );
+      permissionService.validPermissions.mockResolvedValue([]);
+      await expect(service().undo(tableId, windowId)).resolves.toMatchObject({
+        body: { status: 'fulfilled' },
+      });
+      expect(recordRemovalTombstoneService.markRestored).toHaveBeenCalledWith(txClient, tableId, [
+        restoredId,
+      ]);
+
+      vi.clearAllMocks();
+      permissionService.validPermissions.mockResolvedValue([]);
+      v2StackService.applyRedo.mockImplementation(async (_ctx, _tableId, _windowId, options) => {
+        const veto = await options?.beforeReplay?.(redoRestoreEntry, 'redo');
+        if (veto?.isErr()) {
+          return err(veto.error);
+        }
+        await options?.onEntryReplayed?.(redoRestoreEntry, 'redo');
+        return ok({ entryCount: 1 });
+      });
+
+      await expect(service().redo(tableId, windowId)).resolves.toMatchObject({
+        body: { status: 'fulfilled' },
+      });
+      expect(recordRemovalTombstoneService.markRestored).toHaveBeenCalledWith(txClient, tableId, [
+        restoredId,
+      ]);
+    });
+
+    it('fails closed when a v2 replay entry has no action mapping', async () => {
+      const unknownLeaf = {
+        type: 'UnknownReplayCommand',
+        version: 1,
+        payload: {},
+      } as unknown as UndoRedoCommandLeafData;
+      const unknownEntry: UndoEntryInput = {
+        ...entry,
+        undoCommand: unknownLeaf,
+        redoCommand: unknownLeaf,
+      };
+      v2StackService.applyUndo.mockImplementation(async (_ctx, _tableId, _windowId, options) => {
+        const veto = await options?.beforeReplay?.(unknownEntry, 'undo');
+        if (veto?.isErr()) {
+          return err(veto.error);
+        }
+        return ok({ entryCount: 1 });
+      });
+
+      await expect(service(permissionResolver).undo(tableId, windowId)).rejects.toMatchObject({
+        code: HttpErrorCode.RESTRICTED_RESOURCE,
+        data: { localization: { i18nKey: 'httpErrors.permission.notAllowedOperation' } },
+      });
+      expect(permissionService.validPermissions).not.toHaveBeenCalled();
+      expect(permissionResolver.resolveTableActions).not.toHaveBeenCalled();
+    });
+
+    it('lets share-scoped replays pass without permissionService when cls permissions satisfy actions', async () => {
+      clsStore['shareViewId'] = `viw${'a'.repeat(16)}`;
+      clsStore['permissions'] = ['record|create'];
+
+      await expect(service(permissionResolver).undo(tableId, windowId)).resolves.toMatchObject({
+        body: { status: 'fulfilled' },
+        engine: 'v2',
+      });
+      expect(permissionService.validPermissions).not.toHaveBeenCalled();
+      expect(permissionResolver.resolveTableActions).not.toHaveBeenCalled();
+    });
+
+    it('lets matrix-resolved actions override base role without falling through to permissionService', async () => {
+      permissionResolver.resolveTableActions.mockResolvedValueOnce(['record|create']);
+
+      await expect(service(permissionResolver).undo(tableId, windowId)).resolves.toMatchObject({
+        body: { status: 'fulfilled' },
+        engine: 'v2',
+      });
+      expect(permissionResolver.resolveTableActions).toHaveBeenCalledWith(tableId);
+      expect(permissionService.validPermissions).not.toHaveBeenCalled();
+    });
+
+    it('falls back to permissionService when permissionResolver returns undefined', async () => {
+      permissionResolver.resolveTableActions.mockResolvedValueOnce(undefined);
+      permissionService.validPermissions.mockResolvedValueOnce(['record|create']);
+
+      await expect(service(permissionResolver).undo(tableId, windowId)).resolves.toMatchObject({
+        body: { status: 'fulfilled' },
+        engine: 'v2',
+      });
+      expect(permissionResolver.resolveTableActions).toHaveBeenCalledWith(tableId);
+      expect(permissionService.validPermissions).toHaveBeenCalledWith(
+        tableId,
+        ['record|create'],
+        'acc_token'
+      );
     });
   });
 });

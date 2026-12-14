@@ -93,10 +93,7 @@ export const recordsBatchCreatedProjectionCodec: IProjectionMessageCodec<Records
       })
     ),
   decode: passThroughDecode,
-  route: (event) => ({
-    ...tableRoute(event),
-    operationId: event.orchestration?.operationId,
-  }),
+  route: tableRoute,
 };
 
 export const recordUpdatedProjectionCodec: IProjectionMessageCodec<RecordUpdated> = {
@@ -145,10 +142,7 @@ export const recordsBatchUpdatedProjectionCodec: IProjectionMessageCodec<Records
       })
     ),
   decode: passThroughDecode,
-  route: (event) => ({
-    ...tableRoute(event),
-    operationId: event.orchestration?.operationId,
-  }),
+  route: tableRoute,
 };
 
 export const recordsDeletedProjectionCodec: IProjectionMessageCodec<RecordsDeleted> = {
@@ -169,10 +163,7 @@ export const recordsDeletedProjectionCodec: IProjectionMessageCodec<RecordsDelet
       })
     ),
   decode: passThroughDecode,
-  route: (event) => ({
-    ...tableRoute(event),
-    operationId: event.orchestration?.operationId,
-  }),
+  route: tableRoute,
 };
 
 export const recordReorderedProjectionCodec: IProjectionMessageCodec<RecordReordered> = {

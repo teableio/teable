@@ -29,6 +29,12 @@ export interface ICacheStore {
   [key: `workflow:running:${string}`]: string;
   [key: `workflow:repeatKey:${string}`]: string;
   [key: `oauth:code:${string}`]: IOAuthCodeState;
+  // The live rows to check on a gateway's retry. No bearer credentials in the cache.
+  [key: `oauth:refresh:${string}`]: {
+    accessTokenId: string;
+    refreshTokenSign: string;
+    issuedAt: number;
+  };
   [key: `oauth:txn:${string}`]: IOAuthTxnStore;
   // Device authorization grant: the state lives under the device code the CLI
   // polls with, and the user code the person types is only an index into it.

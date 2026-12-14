@@ -11,11 +11,13 @@ import { TableName } from '../domain/table/TableName';
 import { ViewId } from '../domain/table/views/ViewId';
 import { ViewName } from '../domain/table/views/ViewName';
 import type { IExecutionContext } from '../ports/ExecutionContext';
+import { startOperationAttribution } from '../ports/ExecutionContext';
 import { MemoryTableRepository } from '../ports/memory/MemoryTableRepository';
 import { GetFieldSnapshotsHandler } from './GetFieldSnapshotsHandler';
 import { GetFieldSnapshotsQuery } from './GetFieldSnapshotsQuery';
 
 const context: IExecutionContext = {
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('system')._unsafeUnwrap(),
 };
 

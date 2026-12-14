@@ -141,7 +141,7 @@ const BasePicker = ({ baseId, onChange }: IBasePickerProps) => {
     queryKey: ReactQueryKeys.baseAll(),
     queryFn: () =>
       getBaseAll().then((data) => data.data) as Promise<
-        { id: string; name: string | null; icon?: string; spaceId: string; runtime?: string }[]
+        { id: string; name: string | null; icon?: string; spaceId: string }[]
       >,
   });
 
@@ -154,7 +154,7 @@ const BasePicker = ({ baseId, onChange }: IBasePickerProps) => {
     bases = (bases ?? []).concat({
       id: baseId,
       name: grandfathered
-        ? getBaseDisplayName(grandfathered.name, t, grandfathered.runtime)
+        ? getBaseDisplayName(grandfathered.name, t)
         : t('table:field.editor.baseNoPermission'),
       spaceId: grandfathered?.spaceId ?? '',
     });
@@ -167,7 +167,7 @@ const BasePicker = ({ baseId, onChange }: IBasePickerProps) => {
       onChange={(baseId) => onChange?.(baseId)}
       candidates={bases?.map((base) => ({
         id: base.id,
-        name: getBaseDisplayName(base.name, t, base.runtime),
+        name: getBaseDisplayName(base.name, t),
         icon: base.icon || <LayoutGrid className="size-4 shrink-0" />,
       }))}
       placeholder={t('table:field.editor.selectBase')}

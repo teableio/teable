@@ -4,7 +4,12 @@ import {
   type RunComputedTaskByIdResult,
   v2RecordRepositoryPostgresTokens,
 } from '@teable/v2-adapter-table-repository-postgres';
-import { ActorId, type IInternalCommandBus, v2CoreTokens } from '@teable/v2-core';
+import {
+  ActorId,
+  type IInternalCommandBus,
+  startOperationAttribution,
+  v2CoreTokens,
+} from '@teable/v2-core';
 import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
 import { Effect, Layer } from 'effect';
 import type { Kysely, SelectQueryBuilder } from 'kysely';
@@ -563,7 +568,7 @@ const createContext = () => {
   if (actorIdResult.isErr()) {
     throw CliError.fromUnknown(actorIdResult.error);
   }
-  return { actorId: actorIdResult.value };
+  return { actorId: actorIdResult.value, operationAttribution: startOperationAttribution() };
 };
 
 export const ComputedTaskInspectorLive = Layer.effect(

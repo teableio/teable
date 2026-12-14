@@ -19,6 +19,7 @@ import {
   type IExecutionContext,
   type IQueryBus,
   type ListTableRecordsResult,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { DataQueryDefinition, DataQueryService } from '@teable/v2-data-query';
 import * as Schema from 'effect/Schema';
@@ -74,7 +75,10 @@ describe('@teable/v2-domain PGlite real v2 integration', () => {
       process.env.TEABLE_V2_TEST_DATABASE_URL || 'memory://';
     testContainer = await createV2NodeTestContainer({ logLevel: 'silent' });
     commandBus = testContainer.container.resolve<ICommandBus>(v2CoreTokens.commandBus);
-    context = { actorId: ActorId.create('system')._unsafeUnwrap() };
+    context = {
+      actorId: ActorId.create('system')._unsafeUnwrap(),
+      operationAttribution: startOperationAttribution(),
+    };
     queryService = new DataQueryService(
       testContainer.tableRepository,
       new RecordQueryPluginRunner([], new NoopLogger()),

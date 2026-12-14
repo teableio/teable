@@ -1,4 +1,9 @@
-import { ActorId, FormulaExpression, FormulaField } from '@teable/v2-core';
+import {
+  ActorId,
+  FormulaExpression,
+  FormulaField,
+  startOperationAttribution,
+} from '@teable/v2-core';
 import { Pg16TypeValidationStrategy } from '@teable/v2-formula-sql-pg';
 import { ok } from 'neverthrow';
 import { describe, expect, it, vi } from 'vitest';
@@ -71,6 +76,7 @@ describe('bounded formula backfill fusion', () => {
           new Pg16TypeValidationStrategy()
         );
         const context = {
+          operationAttribution: startOperationAttribution(),
           actorId: ActorId.create(`usr${'a'.repeat(16)}`)._unsafeUnwrap({ withStackTrace: true }),
         };
         const execute = vi.spyOn(db, 'executeQuery');

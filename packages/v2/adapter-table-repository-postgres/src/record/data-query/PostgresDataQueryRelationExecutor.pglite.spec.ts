@@ -7,6 +7,7 @@ import {
   type ITablePersistenceDTO,
   type RecordQueryPluginScope,
   type Table,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import {
   DataQueryDefinition,
@@ -39,7 +40,10 @@ const inversePartnerId = `fld${'q'.repeat(16)}`;
 const dueDateId = `fld${'r'.repeat(16)}`;
 const rootPhysical = 'pglite_relation_root';
 const targetPhysical = 'pglite_relation_target';
-const context = { actorId: ActorId.create('system')._unsafeUnwrap() };
+const context = {
+  operationAttribution: startOperationAttribution(),
+  actorId: ActorId.create('system')._unsafeUnwrap(),
+};
 const mapper = new DefaultTableMapper();
 const reference = (fieldId: string, source?: string): DataQueryFormulaReference => ({
   type: 'field',

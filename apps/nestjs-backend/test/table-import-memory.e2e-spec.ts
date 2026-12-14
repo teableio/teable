@@ -338,7 +338,8 @@ describe('T7528 product HTTP import retained memory', () => {
     let eventSnapshotAlive: boolean | undefined;
     let earlierRowAlive: boolean | undefined;
     let sampled = false;
-    let peakMiB = 0;
+    let firstRowMiB = 0;
+    let lastRowMiB = 0;
     const baselineMiB = (await retainedHeap()) / mib;
     RecordsBatchCreated.create = (params) => {
       const event = originalCreate(params);
@@ -361,7 +362,9 @@ describe('T7528 product HTTP import retained memory', () => {
             if (count === 502) earlierRow = new WeakRef(row);
             if (count === 1 || count === rowCount) {
               sampled = true;
-              peakMiB = Math.max(peakMiB, (await retainedHeap()) / mib);
+              const heapMiB = (await retainedHeap()) / mib;
+              if (count === 1) firstRowMiB = heapMiB;
+              else lastRowMiB = heapMiB;
               if (count === rowCount) {
                 earlierRowAlive = earlierRow?.deref() !== undefined;
                 if (eventSnapshot) eventSnapshotAlive = eventSnapshot.deref() !== undefined;
@@ -380,7 +383,13 @@ describe('T7528 product HTTP import retained memory', () => {
         eventSnapshotAlive,
         `${format} complete event snapshots must be released before commit`
       ).toBe(false);
-      return { rows: rowCount, retainedMiB: peakMiB - baselineMiB };
+      return {
+        rows: rowCount,
+        baselineMiB,
+        firstRowMiB,
+        lastRowMiB,
+        retainedMiB: Math.max(firstRowMiB, lastRowMiB) - baselineMiB,
+      };
     } finally {
       adapter.parse = originalParse;
       RecordsBatchCreated.create = originalCreate;
@@ -483,7 +492,10 @@ describe('T7528 product HTTP import retained memory', () => {
         );
       }
       console.info(`T7528 product new-table ${format} retained heap`, measurements);
-      expect(measurements[1].retainedMiB - measurements[0].retainedMiB).toBeLessThan(16);
+      expect(
+        measurements[1].retainedMiB - measurements[0].retainedMiB,
+        `${format} retained heap samples (MiB): ${JSON.stringify(measurements)}`
+      ).toBeLessThan(16);
     },
     360_000
   );
@@ -526,7 +538,10 @@ describe('T7528 product HTTP import retained memory', () => {
       }
       await expectImportedRecords(table.id, 22_000, 20_000);
       console.info(`T7528 product append ${format} retained heap`, measurements);
-      expect(measurements[1].retainedMiB - measurements[0].retainedMiB).toBeLessThan(16);
+      expect(
+        measurements[1].retainedMiB - measurements[0].retainedMiB,
+        `${format} retained heap samples (MiB): ${JSON.stringify(measurements)}`
+      ).toBeLessThan(16);
     },
     360_000
   );

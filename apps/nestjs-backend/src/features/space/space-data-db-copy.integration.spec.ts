@@ -233,6 +233,12 @@ const createSharedTables = async (client: Client, schema: string) => {
     )
   `);
   await client.query(`
+    CREATE TABLE "${schema}"."record_trash_member" (
+      "operation_id" text REFERENCES "${schema}"."table_trash"("id") ON DELETE CASCADE,
+      "record_id" text, "table_id" text, "created_time" timestamp, PRIMARY KEY ("operation_id", "record_id")
+    )
+  `);
+  await client.query(`
     CREATE TABLE "${schema}"."record_trash" (
       "id" text PRIMARY KEY,
       "table_id" text,
@@ -391,6 +397,9 @@ const createSharedTables = async (client: Client, schema: string) => {
       "id" text PRIMARY KEY,
       "scope_type" text,
       "scope_id" text,
+      "table_id" text,
+      "mode" text NOT NULL DEFAULT 'pause',
+      "write_policy" text NOT NULL DEFAULT 'allow_bounded',
       "paused_at" timestamp,
       "paused_by" text,
       "resume_at" timestamp,
@@ -435,6 +444,13 @@ const createSharedTables = async (client: Client, schema: string) => {
       "old_row" jsonb,
       "new_row" jsonb,
       "created_at" timestamp
+    )
+  `);
+  await client.query(`
+    CREATE TABLE "${schema}"."__auto_number_counter" (
+      "table_name" text PRIMARY KEY,
+      "last_value" bigint NOT NULL DEFAULT 0,
+      "updated_at" timestamptz NOT NULL DEFAULT now()
     )
   `);
 
@@ -590,6 +606,11 @@ const seedSourceData = async (client: Client) => {
     [tableId]
   );
   await client.query(
+    `INSERT INTO "public"."record_trash_member"(operation_id, record_id, table_id, created_time)
+      VALUES ('tt1','rec1',$1,now()), ('tt1','rec2',$1,now()), ('tt2','rec9','tblother',now())`,
+    [tableId]
+  );
+  await client.query(
     `INSERT INTO "public"."record_trash"
       ("id", "table_id", "record_id", "snapshot", "created_time", "created_by", "reason", "operation_id")
      VALUES
@@ -659,6 +680,14 @@ const seedSourceData = async (client: Client) => {
       `${otherBaseId}.${mainRelationName}`,
       JSON.stringify({ xmin: '123', ctid: '(0,1)', relationOid: '456', relationFilenode: '789' }),
     ]
+  );
+  await client.query(
+    `INSERT INTO "public"."__auto_number_counter"
+      ("table_name", "last_value", "updated_at")
+     VALUES
+      ($1, 42, now()),
+      ($2, 99, now())`,
+    [`${baseId}.${mainRelationName}`, `${otherBaseId}.${mainRelationName}`]
   );
 
   await client.query(
@@ -1370,6 +1399,7 @@ describeWithPostgres('SpaceDataDbCopyService integration', () => {
           'computed_update_outbox_seed',
           'computed_update_dead_letter_seed',
           '__undo_log',
+          '__auto_number_counter',
           'domain_event_outbox',
           'domain_event_delivery',
           'domain_event_inbox',
@@ -1491,6 +1521,16 @@ describeWithPostgres('SpaceDataDbCopyService integration', () => {
             `SELECT COUNT(*) AS count FROM "${targetSchema}"."table_trash" WHERE "table_id" = 'tblother'`
           )
         ).resolves.toBe(0);
+        const members = await target.query(
+          `SELECT operation_id, record_id, table_id FROM "${targetSchema}"."record_trash_member" ORDER BY record_id`
+        );
+        expect(members.rows).toEqual(
+          ['rec1', 'rec2'].map((recordId) => ({
+            operation_id: 'tt1',
+            record_id: recordId,
+            table_id: tableId,
+          }))
+        );
         await expect(
           queryCount(
             target,
@@ -1614,6 +1654,20 @@ describeWithPostgres('SpaceDataDbCopyService integration', () => {
             old_tuple: null,
           },
         ]);
+        await expect(
+          queryCount(
+            target,
+            `SELECT COUNT(*) AS count FROM "${targetSchema}"."__auto_number_counter"`
+          )
+        ).resolves.toBe(1);
+        expect(
+          (
+            await target.query(
+              `SELECT "table_name", "last_value"::text AS "last_value"
+               FROM "${targetSchema}"."__auto_number_counter"`
+            )
+          ).rows
+        ).toEqual([{ table_name: `${baseId}.${mainRelationName}`, last_value: '42' }]);
         await expect(
           queryCount(
             target,

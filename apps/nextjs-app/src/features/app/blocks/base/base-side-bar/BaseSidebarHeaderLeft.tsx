@@ -201,9 +201,9 @@ const BaseDropdownMenu = ({
                     <span
                       dir={contentDir}
                       className="truncate"
-                      title={getBaseDisplayName(base.name, t, base.runtime)}
+                      title={getBaseDisplayName(base.name, t)}
                     >
-                      {getBaseDisplayName(base.name, t, base.runtime)}
+                      {getBaseDisplayName(base.name, t)}
                     </span>
                   </Link>
                 </DropdownMenuItem>

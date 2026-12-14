@@ -1,6 +1,7 @@
 import { v2DataDbTokens, v2MetaDbTokens } from '@teable/v2-adapter-db-postgres-pg';
 import { splitSchemaQualifiedTableName } from '@teable/v2-adapter-table-repository-postgres';
 import {
+  startOperationAttribution,
   v2CoreTokens,
   TableId,
   RecordId,
@@ -162,7 +163,7 @@ export const DebugDataLive = Layer.effect(
     const createContext = () => {
       const actorIdResult = ActorId.create('cli-debug-data');
       if (actorIdResult.isErr()) throw actorIdResult.error;
-      return { actorId: actorIdResult.value };
+      return { actorId: actorIdResult.value, operationAttribution: startOperationAttribution() };
     };
 
     return {

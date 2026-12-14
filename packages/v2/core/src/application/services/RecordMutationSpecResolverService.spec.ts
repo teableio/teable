@@ -23,6 +23,7 @@ import type {
   IAttachmentLookupService,
 } from '../../ports/AttachmentLookupService';
 import type { IExecutionContext } from '../../ports/ExecutionContext';
+import { startOperationAttribution } from '../../ports/ExecutionContext';
 import type { ITableRecordQueryRepository } from '../../ports/TableRecordQueryRepository';
 import type { TableRecordReadModel } from '../../ports/TableRecordReadModel';
 import type { ITableRepository } from '../../ports/TableRepository';
@@ -33,6 +34,7 @@ import { RecordMutationSpecResolverService } from './RecordMutationSpecResolverS
 import { UserValueResolverService } from './UserValueResolverService';
 
 const createContext = (): IExecutionContext => ({
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('system')._unsafeUnwrap(),
 });
 

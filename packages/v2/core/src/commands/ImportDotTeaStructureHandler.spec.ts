@@ -32,6 +32,7 @@ import type {
   IUnitOfWorkTransaction,
   UnitOfWorkScope,
 } from '../ports/ExecutionContext';
+import { startOperationAttribution } from '../ports/ExecutionContext';
 import {
   FieldOperationKind,
   FieldOperationTargetKind,
@@ -54,7 +55,7 @@ const baseId = `bse${'d'.repeat(16)}`;
 
 const createContext = (): IExecutionContext => {
   const actorId = ActorId.create('system')._unsafeUnwrap();
-  return { actorId };
+  return { operationAttribution: startOperationAttribution(), actorId };
 };
 
 class FakeDotTeaParser implements IDotTeaParser {

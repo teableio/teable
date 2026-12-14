@@ -46,6 +46,11 @@ async function createLedgerTables(
        base_id text not null,
        seed_table_id text not null,
        affected_table_ids text[],
+       affected_field_ids text[],
+       change_type text,
+       dirty_stats jsonb,
+       steps jsonb,
+       edges jsonb,
        status text not null,
        next_run_at timestamptz not null default now(),
        created_at timestamptz not null default now(),
@@ -216,6 +221,32 @@ describe('computed outbox per-base pending capacity (real SQL)', () => {
 
     // Exact boundary: threshold-1 stays silent, threshold fires.
     expect((await runPage(target, { threshold: 11, limit: 50 })).page.bases).toEqual([]);
+  });
+
+  it('counts unrelated work while a field lease holds both planned tasks and deferred seeds', async () => {
+    await client.exec(`set search_path to ${schema}`);
+    await insertBases(client, ['bse-orders']);
+    await insertPending(client, 'bse-orders', 5);
+    await client.exec(`
+      update computed_update_outbox set affected_field_ids = array['fld-expensive']
+        where id = 'task-bse-orders-0';
+      update computed_update_outbox set change_type = 'seed',
+        dirty_stats = '{"pausedFieldId":"fld-expensive"}'::jsonb where id = 'task-bse-orders-1';
+      update computed_update_outbox set dirty_stats = '{"ledgerScopeId":"parent"}'::jsonb,
+        steps = '[{"fieldIds":["fld-expensive"]}]'::jsonb where id = 'task-bse-orders-2';
+      update computed_update_outbox set dirty_stats = '{"ledgerScopeId":"parent"}'::jsonb,
+        edges = '[{"propagationTargetFieldIds":["fld-expensive"]}]'::jsonb
+        where id = 'task-bse-orders-3';
+      insert into computed_update_pause_scope (id, scope_type, scope_id)
+        values ('hold', 'field', 'fld-expensive')`);
+    const request = { threshold: 1, limit: 10 };
+    expect((await runPage(target, request)).page.bases).toEqual([
+      { baseId: 'bse-orders', pending: 1 },
+    ]);
+    await client.exec(`update computed_update_pause_scope set resume_at = now() where id = 'hold'`);
+    expect((await runPage(target, request)).page.bases).toEqual([
+      { baseId: 'bse-orders', pending: 5 },
+    ]);
   });
 
   it('pages by base id so the (N+1)th over-threshold base is reachable', async () => {

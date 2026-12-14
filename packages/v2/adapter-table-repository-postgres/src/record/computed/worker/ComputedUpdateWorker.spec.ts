@@ -7,6 +7,7 @@ import {
   TableId,
 } from '@teable/v2-core';
 import type {
+  Field,
   IEventBus,
   IHasher,
   ISpan,
@@ -1622,84 +1623,93 @@ describe('ComputedUpdateWorker', () => {
       expect(markDone).toHaveBeenCalledWith(task, expect.anything(), expect.anything());
     });
 
-    it('registers planned computed targets for seed tasks before execution', async () => {
-      const task = createMockSeedTask();
-      const baseId = BaseId.create(BASE_ID)._unsafeUnwrap();
-      const tableId = TableId.create(TABLE_ID)._unsafeUnwrap();
-      const recordId = RecordId.create(RECORD_ID)._unsafeUnwrap();
-      const computedFieldId = FieldId.create(`fld${'e'.repeat(16)}`)._unsafeUnwrap();
-      const table = {
-        id: () => tableId,
-        baseId: () => baseId,
-      } as unknown as Table;
-      const plan: ComputedUpdatePlan = {
-        baseId,
-        seedTableId: tableId,
-        seedRecordIds: [recordId],
-        extraSeedRecords: [],
-        beforeImageRecords: [],
-        steps: [{ level: 0, tableId, fieldIds: [computedFieldId] }],
-        edges: [],
-        estimatedComplexity: 7,
-        changeType: 'update',
-        sameTableBatches: [],
-      };
-      const registerPlannedTaskActivity = vi.fn().mockResolvedValue(ok(undefined));
-      const execute = vi.fn().mockResolvedValue(ok({ changesByStep: [] }));
-      const markDone = vi.fn().mockResolvedValue(ok(true));
-      const outbox = createOutboxStub({
-        claimBatch: vi.fn().mockResolvedValue(ok([task])),
-        registerPlannedTaskActivity,
-        markDone,
-      });
-      const updater = createUpdaterStub({
-        execute,
-        collectDirtySeedGroups: vi.fn().mockResolvedValue(ok({ groups: [], seedAllTableIds: [] })),
-      });
-      const planner = {
-        planStage: vi.fn().mockResolvedValue(ok(plan)),
-      } as unknown as ComputedUpdatePlanner;
-      const tableRepository = {
-        ...createTableRepository(),
-        findOne: vi.fn().mockResolvedValue(ok(table)),
-      } as ITableRepository;
-      const worker = new ComputedUpdateWorker(
-        outbox,
-        defaultComputedUpdateOutboxConfig,
-        updater,
-        planner,
-        createUnitOfWork(),
-        createLogger(),
-        createHasher(),
-        tableRepository,
-        createBackfillService(),
-        createEventBus()
-      );
+    it.each([true, false])(
+      'registers seed targets and settles only a current claim (owned: %s)',
+      async (owned) => {
+        const task = createMockSeedTask();
+        const baseId = BaseId.create(BASE_ID)._unsafeUnwrap();
+        const tableId = TableId.create(TABLE_ID)._unsafeUnwrap();
+        const recordId = RecordId.create(RECORD_ID)._unsafeUnwrap();
+        const computedFieldId = FieldId.create(`fld${'e'.repeat(16)}`)._unsafeUnwrap();
+        const table = {
+          id: () => tableId,
+          baseId: () => baseId,
+        } as unknown as Table;
+        const plan: ComputedUpdatePlan = {
+          baseId,
+          seedTableId: tableId,
+          seedRecordIds: [recordId],
+          extraSeedRecords: [],
+          beforeImageRecords: [],
+          steps: [{ level: 0, tableId, fieldIds: [computedFieldId] }],
+          edges: [],
+          estimatedComplexity: 7,
+          changeType: 'update',
+          sameTableBatches: [],
+        };
+        const registerPlannedTaskActivity = vi.fn().mockResolvedValue(ok(undefined));
+        const execute = vi.fn().mockResolvedValue(ok({ changesByStep: [] }));
+        const markDone = vi.fn().mockResolvedValue(ok(owned));
+        const unit = createUnitOfWork();
+        const outbox = createOutboxStub({
+          claimBatch: vi.fn().mockResolvedValue(ok([task])),
+          registerPlannedTaskActivity,
+          markDone,
+        });
+        const updater = createUpdaterStub({
+          execute,
+          collectDirtySeedGroups: vi
+            .fn()
+            .mockResolvedValue(ok({ groups: [], seedAllTableIds: [] })),
+        });
+        const planner = {
+          planStage: vi.fn().mockResolvedValue(ok(plan)),
+        } as unknown as ComputedUpdatePlanner;
+        const tableRepository = {
+          ...createTableRepository(),
+          findOne: vi.fn().mockResolvedValue(ok(table)),
+        } as ITableRepository;
+        const worker = new ComputedUpdateWorker(
+          outbox,
+          defaultComputedUpdateOutboxConfig,
+          updater,
+          planner,
+          unit,
+          createLogger(),
+          createHasher(),
+          tableRepository,
+          createBackfillService(),
+          createEventBus()
+        );
 
-      const result = await worker.runOnce({ workerId: 'worker-1', limit: 10 });
+        const result = await worker.runOnce({ workerId: 'worker-1', limit: 10 });
 
-      expect(result._unsafeUnwrap()).toBe(1);
-      expect(registerPlannedTaskActivity).toHaveBeenCalledWith(
-        {
-          taskId: task.id,
-          baseId: BASE_ID,
-          targets: [{ tableId, fieldId: computedFieldId }],
-          metrics: {
-            estimatedComplexity: 7,
-            estimatedDirtyRecords: 1,
-            hasAllTargetRecords: false,
+        expect(result._unsafeUnwrap()).toBe(owned ? 1 : 0);
+        const settlement = await vi.mocked(unit.withTransaction).mock.results.at(-1)!.value;
+        expect(settlement.isOk()).toBe(owned);
+        expect(outbox.markFailed).not.toHaveBeenCalled();
+        expect(registerPlannedTaskActivity).toHaveBeenCalledWith(
+          {
+            taskId: task.id,
+            baseId: BASE_ID,
+            targets: [{ tableId, fieldId: computedFieldId }],
+            metrics: {
+              estimatedComplexity: 7,
+              estimatedDirtyRecords: 1,
+              hasAllTargetRecords: false,
+            },
           },
-        },
-        expect.anything()
-      );
-      expect(registerPlannedTaskActivity.mock.invocationCallOrder[0]).toBeLessThan(
-        execute.mock.invocationCallOrder[0]
-      );
-      expect(execute.mock.calls[0][3]).toEqual(
-        expect.objectContaining({ isolateOversizedComputedCells: true })
-      );
-      expect(markDone).toHaveBeenCalledWith(task, expect.anything(), expect.anything());
-    });
+          expect.anything()
+        );
+        expect(registerPlannedTaskActivity.mock.invocationCallOrder[0]).toBeLessThan(
+          execute.mock.invocationCallOrder[0]
+        );
+        expect(execute.mock.calls[0][3]).toEqual(
+          expect.objectContaining({ isolateOversizedComputedCells: true })
+        );
+        expect(markDone).toHaveBeenCalledWith(task, expect.anything(), expect.anything());
+      }
+    );
 
     it('completes seed tasks when the seed table exists but is not active', async () => {
       const task = createMockSeedTask();
@@ -3063,6 +3073,100 @@ describe('ComputedUpdateWorker stage budget', () => {
     runTotalSteps: 3,
   };
 
+  it('rolls back a revoked stage without publishing a continuation or charging a failure', async () => {
+    const task = createMockTask(threeStepTaskFields);
+    const enqueued = vi.fn().mockResolvedValue(ok({ taskId: 'child', merged: false }));
+    const outbox = createOutboxStub({
+      claimBatch: vi.fn().mockResolvedValue(ok([task])),
+      enqueueOrMerge: enqueued,
+      markDone: vi.fn().mockResolvedValue(ok(false)),
+    });
+    const unit = createUnitOfWork();
+    const worker = new ComputedUpdateWorker(
+      outbox,
+      stagedConfig,
+      createUpdaterStub({ execute: vi.fn().mockResolvedValue(ok({ changesByStep: [] })) }),
+      {} as ComputedUpdatePlanner,
+      unit,
+      createLogger(),
+      createHasher(),
+      createTableRepository(),
+      createBackfillService(),
+      createEventBus()
+    );
+    const result = await worker.runOnce({ workerId: 'worker-1', limit: 1 });
+    expect(result._unsafeUnwrap()).toBe(0);
+    expect(enqueued).toHaveBeenCalledTimes(1);
+    const transaction = await vi.mocked(unit.withTransaction).mock.results[0].value;
+    expect(transaction.isErr()).toBe(true);
+    expect(outbox.claimById).not.toHaveBeenCalled();
+    expect(outbox.markFailed).not.toHaveBeenCalled();
+  });
+
+  it('adapts regular full-scan dirty batches while preserving partial partitions', async () => {
+    const task = createMockTask({
+      steps: [{ level: 0, tableId: TABLE_ID, fieldIds: [FIELD_ID] }],
+      edges: [],
+      seedRecordIds: [],
+      extraSeedRecords: [],
+      changeType: 'update',
+      partialStageBudget: { maxSteps: 1, maxFields: 1, maxEdges: 0 },
+    });
+    const execute = vi.fn().mockImplementation(async () => {
+      const current = execute.mock.calls.length;
+      return ok({
+        changesByStep: [],
+        dirtyBudget:
+          current < 3
+            ? { status: 'partial', truncated: 'propagation', propagatedDirtyRecords: 2 }
+            : undefined,
+      });
+    });
+    const outbox = createOutboxStub({
+      claimBatch: vi.fn().mockResolvedValue(ok([task])),
+      enqueueOrMerge: vi.fn().mockResolvedValue(ok({ taskId: 'cuo-next', merged: false })),
+    });
+    const updater = createUpdaterStub({ execute });
+    const worker = new ComputedUpdateWorker(
+      outbox,
+      {
+        ...defaultComputedUpdateOutboxConfig,
+        stageMaxDirtyRecords: 100,
+        stageSmallRunComplexityThreshold: 0,
+      },
+      updater,
+      {} as ComputedUpdatePlanner,
+      createUnitOfWork(),
+      createLogger(),
+      createHasher(),
+      createTableRepository(),
+      createBackfillService(),
+      createEventBus()
+    );
+    const clock = vi.spyOn(performance, 'now');
+    let now = 0;
+    clock.mockImplementation(() => now);
+    execute.mockImplementation(async () => {
+      now += execute.mock.calls.length === 1 ? 1000 : 25;
+      const current = execute.mock.calls.length;
+      return ok({
+        changesByStep: [],
+        dirtyBudget:
+          current < 3
+            ? { status: 'partial', truncated: 'propagation', propagatedDirtyRecords: 2 }
+            : undefined,
+      });
+    });
+    try {
+      expect((await worker.runOnce({ workerId: 'worker-1', limit: 1 })).isOk()).toBe(true);
+      expect(execute.mock.calls[0]?.[3]).toEqual(expect.objectContaining({ maxDirtyRecords: 100 }));
+      expect((await worker.runOnce({ workerId: 'worker-1', limit: 1 })).isOk()).toBe(true);
+      expect(execute.mock.calls[1]?.[3]).toEqual(expect.objectContaining({ maxDirtyRecords: 25 }));
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it('executes a bounded stage and enqueues the deferred continuation for computed tasks', async () => {
     const task = createMockTask(threeStepTaskFields);
     const execute = vi.fn().mockResolvedValue(ok({ changesByStep: [] }));
@@ -3497,6 +3601,166 @@ describe('ComputedUpdateWorker stage budget', () => {
       typeof call[0] === 'string' ? call[0] : call[0].id
     );
     expect(markedDoneIds).toEqual(expect.arrayContaining([task.id, 'cuo-backfill-2']));
+  });
+
+  it.each([1, 2, 100])(
+    'adapts backfill batches without skipping cursors (ceiling %s)',
+    async (ceiling) => {
+      const fieldId = FieldId.create(FIELD_ID)._unsafeUnwrap();
+      const field = { id: () => fieldId } as Field;
+      const table = {
+        id: () => TableId.create(TABLE_ID)._unsafeUnwrap(),
+        baseId: () => BaseId.create(BASE_ID)._unsafeUnwrap(),
+        getField: () => ok(field),
+      } as unknown as Table;
+      let pending: FieldBackfillOutboxItem | null = {
+        ...createMockTask({ id: 'cuo-adaptive-backfill' }),
+        taskType: 'field-backfill',
+        tableId: TABLE_ID,
+        fieldIds: [FIELD_ID],
+      };
+      let now = 0;
+      const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
+      try {
+        const source = Array.from({ length: 185 }, (_, i) => `rec${String(i).padStart(16, '0')}`);
+        const written: string[] = [];
+        const sizes: number[] = [];
+        const executeSyncMany: ComputedFieldBackfillService['executeSyncMany'] = async (
+          _context,
+          input
+        ) => {
+          const { cursor, size } = input.recordBatch!;
+          const start = cursor === undefined ? 0 : source.indexOf(cursor) + 1;
+          const rows = source.slice(start, start + size);
+          written.push(...rows);
+          sizes.push(size);
+          now += sizes.length === 1 ? 1000 : 25;
+          return ok({
+            fields: [field],
+            batch: {
+              recordCount: rows.length,
+              lastRecordId: rows.at(-1),
+              hasMore: start + rows.length < source.length,
+            },
+          });
+        };
+        const outbox = createOutboxStub({
+          claimById: async () => {
+            const claimed = pending;
+            pending = null;
+            return ok(claimed);
+          },
+          enqueueFieldBackfill: async (input) => {
+            pending = {
+              ...createMockTask({ id: `cuo-backfill-${sizes.length}` }),
+              ...input,
+              taskType: 'field-backfill',
+            };
+            return ok({ taskId: pending.id, merged: false });
+          },
+        });
+        const worker = new ComputedUpdateWorker(
+          outbox,
+          { ...defaultComputedUpdateOutboxConfig, fieldBackfillBatchSize: ceiling },
+          createUpdaterStub(),
+          {} as ComputedUpdatePlanner,
+          createUnitOfWork(),
+          createLogger(),
+          createHasher(),
+          { ...createTableRepository(), findOne: async () => ok(table) },
+          { executeSyncMany } as ComputedFieldBackfillService,
+          createEventBus()
+        );
+
+        for (let round = 0; pending !== null && round < source.length; round++) {
+          const result = await worker.runTaskById({
+            taskId: pending.id,
+            workerId: 'worker-1',
+            yieldAfterTask: true,
+          });
+          expect(result._unsafeUnwrap()).toBe(true);
+        }
+        expect(pending).toBeNull();
+        expect(written).toEqual(source);
+        if (ceiling <= 2) {
+          expect(sizes.every((size) => size === ceiling)).toBe(true);
+        } else {
+          expect(sizes.slice(0, 3)).toEqual([100, 25, 32]);
+          expect(sizes.every((size) => size <= ceiling && size >= 2)).toBe(true);
+        }
+      } finally {
+        clock.mockRestore();
+      }
+    }
+  );
+
+  it('gives increments and backfills a turn after a streak of single-field scans', async () => {
+    const scans = Array.from({ length: 9 }, (_, i) =>
+      createMockTask({ id: `cuo-scan-${i}`, seedAllTableIds: [TABLE_ID], seedRecordIds: [] })
+    );
+    const incremental = createMockTask({ id: 'cuo-incremental' });
+    const backfill: FieldBackfillOutboxItem = {
+      ...createMockTask({ id: 'cuo-waiting-backfill' }),
+      taskType: 'field-backfill',
+      tableId: TABLE_ID,
+      fieldIds: [FIELD_ID],
+    };
+    const field = { id: () => FieldId.create(FIELD_ID)._unsafeUnwrap() } as Field;
+    const table = {
+      id: () => TableId.create(TABLE_ID)._unsafeUnwrap(),
+      baseId: () => BaseId.create(BASE_ID)._unsafeUnwrap(),
+      getField: () => ok(field),
+    } as unknown as Table;
+    const settled: string[] = [];
+    const claimById = vi.fn().mockResolvedValue(ok(null));
+    const enqueueFieldBackfill = vi
+      .fn()
+      .mockResolvedValue(ok({ taskId: 'cuo-more', merged: false }));
+    const outbox = createOutboxStub({
+      claimBatch: async () => ok([...scans, incremental, backfill]),
+      claimById,
+      enqueueFieldBackfill,
+      markDone: async (task) => {
+        settled.push(task.id);
+        return ok(true);
+      },
+    });
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(0);
+    try {
+      const worker = new ComputedUpdateWorker(
+        outbox,
+        defaultComputedUpdateOutboxConfig,
+        createUpdaterStub({ execute: async () => ok({ changesByStep: [] }) }),
+        {} as ComputedUpdatePlanner,
+        createUnitOfWork(),
+        createLogger(),
+        createHasher(),
+        { ...createTableRepository(), findOne: async () => ok(table) },
+        {
+          executeSyncMany: async () =>
+            ok({
+              fields: [field],
+              batch: { recordCount: 500, hasMore: true, lastRecordId: RECORD_ID },
+            }),
+        } as ComputedFieldBackfillService,
+        createEventBus()
+      );
+      expect((await worker.runOnce({ workerId: 'worker-1', limit: 20 }))._unsafeUnwrap()).toBe(11);
+      expect(settled).toEqual([
+        ...scans.slice(0, 8).map(({ id }) => id),
+        incremental.id,
+        backfill.id,
+        scans[8]!.id,
+      ]);
+      expect(enqueueFieldBackfill).toHaveBeenCalledWith(
+        expect.objectContaining({ cursor: RECORD_ID }),
+        expect.anything(),
+        undefined
+      );
+      expect(claimById).not.toHaveBeenCalled();
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it('does not chase a field-backfill continuation when predecessor markDone loses ownership', async () => {
@@ -4048,7 +4312,8 @@ describe('ComputedUpdateWorker dirty-record budget', () => {
     expect(continuation.ledgerScopeId).toBe(task.id);
     expect(continuation.seedRecordIds).toEqual([]);
     expect(continuation.extraSeedRecords).toEqual([]);
-    expect(continuation.affectedFieldIds).toEqual([]);
+    expect(continuation.affectedFieldIds).toEqual([FIELD_ID_B]);
+    expect(continuation.partialOutputFieldIds).toEqual([]);
     expect(continuation.dirtyStats).toEqual([{ tableId: TABLE_ID_B, recordCount: 1 }]);
     expect(continuation.planHash).toBe('hash123:run:run123:stage:0:from:cuo123456789012345');
     expect(markDone).toHaveBeenCalledWith(task, expect.anything(), expect.anything());
@@ -4127,6 +4392,113 @@ describe('ComputedUpdateWorker dirty-record budget', () => {
     expect(continuation.seedRecordIds).toEqual([]);
     expect(continuation.ledgerScopeId).toBe(task.id);
   });
+
+  it.each([
+    {
+      label: 'a terminal lookup',
+      terminal: true,
+      changeType: 'update',
+      sources: [FIELD_ID_B],
+      append: false,
+    },
+    {
+      label: 'a legacy lookup',
+      terminal: false,
+      changeType: 'update',
+      sources: [FIELD_ID_B],
+      append: true,
+    },
+    {
+      label: 'a delete',
+      terminal: true,
+      changeType: 'delete',
+      sources: [FIELD_ID_B],
+      append: true,
+    },
+    {
+      label: 'incomplete source metadata',
+      terminal: true,
+      changeType: 'update',
+      sources: undefined,
+      append: true,
+    },
+    {
+      label: 'a recursive input',
+      terminal: true,
+      changeType: 'update',
+      sources: [FIELD_ID_B, FIELD_ID],
+      append: true,
+    },
+  ] as const)(
+    'retains the original frontier for $label while propagation is partial',
+    async ({ terminal, changeType, sources, append }) => {
+      const task = createMockTask({
+        changeType,
+        edges: [
+          {
+            fromFieldId: FIELD_ID_B,
+            toFieldId: FIELD_ID,
+            fromTableId: TABLE_ID,
+            toTableId: TABLE_ID,
+            propagationSourceFieldIds: sources ? [...sources] : undefined,
+            propagationTargetFieldIds: [FIELD_ID],
+            propagationMode: 'allTargetRecords',
+            allTargetRecordsReasons: ['conditional_filter_field_recomputed'],
+            ...(terminal ? { terminalSelfLookup: true as const } : {}),
+            order: 0,
+          },
+        ],
+      });
+      const execute = vi.fn().mockResolvedValue(
+        ok({
+          changesByStep: [],
+          dirtyBudget: {
+            status: 'partial',
+            propagatedDirtyRecords: 10,
+            truncated: 'propagation',
+            frontierConsumed: 1,
+            frontierMaxSeq: '1',
+          },
+        })
+      );
+      const settleStageLedgerPartialBatch = vi.fn().mockResolvedValue(
+        ok({
+          processedByTable: [],
+          newFrontierRows: 0,
+          retiredFrontierRows: 0,
+        })
+      );
+      const enqueueOrMerge = vi.fn().mockResolvedValue(ok({ taskId: 'next', merged: false }));
+      const outbox = createOutboxStub({
+        claimBatch: vi.fn().mockResolvedValue(ok([task])),
+        enqueueOrMerge,
+        markDone: vi.fn().mockResolvedValue(ok(true)),
+      });
+      const updater = createUpdaterStub({ execute, settleStageLedgerPartialBatch });
+      const worker = new ComputedUpdateWorker(
+        outbox,
+        { ...defaultComputedUpdateOutboxConfig, stageMaxDirtyRecords: 10 },
+        updater,
+        {} as ComputedUpdatePlanner,
+        createUnitOfWork(),
+        createLogger(),
+        createHasher(),
+        createTableRepository(),
+        createBackfillService(),
+        createEventBus()
+      );
+      expect((await worker.runOnce({ workerId: 'worker-1', limit: 10 }))._unsafeUnwrap()).toBe(1);
+      expect(updater.pushStageLedgerFrontierSeeds).toHaveBeenCalledOnce();
+      expect(settleStageLedgerPartialBatch.mock.calls[0][1]).toMatchObject({
+        scopeId: task.id,
+        appendFrontier: append,
+        retireFrontierUpToSeq: null,
+      });
+      const next = enqueueOrMerge.mock.calls[0][0];
+      expect(next.ledgerScopeId).toBe(task.id);
+      expect(next.edges[0].terminalSelfLookup).toBe(task.edges[0].terminalSelfLookup);
+    }
+  );
 
   it('appends the self-referential frontier during SQL-side settlement', async () => {
     const task = createMockTask({
@@ -4224,7 +4596,7 @@ describe('ComputedUpdateWorker dirty-record budget', () => {
     expect(continuation.extraSeedRecords).toEqual([]);
     // Fresh tasks ignore their broad input scope and start accumulation from
     // this batch's actual changes.
-    expect(continuation.affectedFieldIds).toEqual([FIELD_ID_B]);
+    expect(continuation.partialOutputFieldIds).toEqual([FIELD_ID_B]);
     expect(markDone).toHaveBeenCalledWith(task, expect.anything(), expect.anything());
   });
 
@@ -4411,7 +4783,8 @@ describe('ComputedUpdateWorker dirty-record budget', () => {
     });
     const continuation = enqueueOrMerge.mock.calls[0][0];
     expect(continuation.ledgerScopeId).toBe(chainRootTaskId);
-    expect(continuation.affectedFieldIds).toEqual([FIELD_ID, FIELD_ID_B]);
+    expect(continuation.affectedFieldIds).toEqual([FIELD_ID_B]);
+    expect(continuation.partialOutputFieldIds).toEqual([FIELD_ID, FIELD_ID_B]);
   });
 
   it('keeps a small same-table formula chain in one transaction', async () => {

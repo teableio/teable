@@ -11,6 +11,7 @@ import type { TableRecord } from '../TableRecord';
 import { isEmptyCellValue } from '../values/isEmptyCellValue';
 import type { ITableRecordConditionSpecVisitor } from './ITableRecordConditionSpecVisitor';
 import {
+  parseTimestamp,
   resolveRecordConditionDateFormatting,
   resolveRecordConditionDateRange,
 } from './RecordConditionDateRange';
@@ -73,37 +74,6 @@ const toUserLikePrimitiveArray = (value: unknown): ReadonlyArray<Primitive> | un
 const toPrimitiveArray = (value: unknown): ReadonlyArray<Primitive> | undefined => {
   if (Array.isArray(value) && value.every(isPrimitive)) return value;
   if (isPrimitive(value)) return [value];
-  return undefined;
-};
-
-const MICROSECONDS_PER_MILLISECOND = 1000n;
-
-// PostgreSQL timestamptz keeps microseconds, while Date.parse truncates to
-// milliseconds. Compare at exact microsecond precision (BigInt, so far-future
-// dates do not lose precision) so a stored value such as `...:00.0005Z` is
-// not treated as equal to a `...:00.000Z` boundary.
-const parseTimestamp = (value: unknown): bigint | undefined => {
-  if (value instanceof Date) {
-    const timestamp = value.getTime();
-    return Number.isFinite(timestamp)
-      ? BigInt(timestamp) * MICROSECONDS_PER_MILLISECOND
-      : undefined;
-  }
-  if (typeof value === 'number') {
-    if (!Number.isFinite(value)) return undefined;
-    const whole = Math.trunc(value);
-    const fraction = Math.round((value - whole) * 1000);
-    return BigInt(whole) * MICROSECONDS_PER_MILLISECOND + BigInt(fraction);
-  }
-  if (typeof value === 'string') {
-    const parsed = Date.parse(value);
-    if (Number.isNaN(parsed)) return undefined;
-    const fraction = /T\d{2}:\d{2}:\d{2}\.(\d+)/.exec(value);
-    const microseconds = fraction ? BigInt(fraction[1].padEnd(6, '0').slice(0, 6)) : 0n;
-    return (
-      BigInt(parsed) * MICROSECONDS_PER_MILLISECOND + (microseconds % MICROSECONDS_PER_MILLISECOND)
-    );
-  }
   return undefined;
 };
 
@@ -351,6 +321,21 @@ const evaluateDateCondition = (
   return false;
 };
 
+const matchesButtonCount = (cell: unknown, expected: number | string): boolean => {
+  if (cell == null || typeof cell !== 'object' || !('count' in cell)) return false;
+  const count = cell.count;
+  if (typeof expected === 'number') return count === expected;
+  const text = expected.trim();
+  if (!text || Number(text) !== count) return false;
+  if (String(count) === text) return true;
+  // A numeric string may round to an integer in JS while retaining a fractional
+  // part in PostgreSQL numeric. The count is integral, so check the scale too.
+  const [mantissa, exponent = '0'] = text.split(/e/i);
+  const fraction = mantissa.split('.')[1] ?? '';
+  const scale = fraction.length - Number(exponent);
+  return scale <= 0 || !/[1-9]/.test(mantissa.replace('.', '').slice(-scale));
+};
+
 const evaluateRecordCondition = (
   field: Field,
   operator: RecordConditionOperator,
@@ -361,6 +346,19 @@ const evaluateRecordCondition = (
   if (operator === 'isEmpty') return isEmptyCellValue(recordValue);
   if (operator === 'isNotEmpty') return !isEmptyCellValue(recordValue);
   if (!value) return false;
+
+  if (
+    (operator === 'is' || operator === 'isNot') &&
+    field.type().toString() === 'button' &&
+    isRecordConditionLiteralValue(value)
+  ) {
+    // SQL uses = and IS DISTINCT FROM on the click count. An unset cell is
+    // distinct from an explicit count of zero.
+    const expected = value.toValue();
+    if (typeof expected === 'boolean') return false;
+    const matches = matchesButtonCount(recordValue, expected);
+    return operator === 'is' ? matches : !matches;
+  }
 
   const comparisonValue = resolveComparisonValue(value, record);
   if (comparisonValue === undefined) return false;

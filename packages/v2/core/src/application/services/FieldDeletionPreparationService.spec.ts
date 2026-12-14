@@ -19,6 +19,7 @@ import { ViewColumnMeta } from '../../domain/table/views/ViewColumnMeta';
 import { ViewQueryDefaults } from '../../domain/table/views/ViewQueryDefaults';
 import { CloneViewVisitor } from '../../domain/table/views/visitors/CloneViewVisitor';
 import type { IExecutionContext } from '../../ports/ExecutionContext';
+import { startOperationAttribution } from '../../ports/ExecutionContext';
 import { DefaultTableMapper } from '../../ports/mappers/defaults/DefaultTableMapper';
 import type { ITableRepository } from '../../ports/TableRepository';
 import { FieldDeletionPreparationService } from './FieldDeletionPreparationService';
@@ -29,6 +30,7 @@ const baseId = BaseId.create(`bse${'a'.repeat(16)}`)._unsafeUnwrap();
 const tableId = (seed: string) => TableId.create(`tbl${seed.repeat(16)}`)._unsafeUnwrap();
 const fieldId = (seed: string) => FieldId.create(`fld${seed.repeat(16)}`)._unsafeUnwrap();
 const context: IExecutionContext = {
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('system')._unsafeUnwrap(),
 };
 

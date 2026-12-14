@@ -5,6 +5,7 @@ import {
   NoopLogger,
   RecordQueryPluginRunner,
   type ITablePersistenceDTO,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { ok } from 'neverthrow';
 import { describe, expect, it } from 'vitest';
@@ -1151,7 +1152,10 @@ describe('V5 root relation existence', () => {
           new NoopLogger()
         );
         const authorized = await authorizeDataQueryExpressionDependencies(
-          { actorId: ActorId.create('reader')._unsafeUnwrap() },
+          {
+            operationAttribution: startOperationAttribution(),
+            actorId: ActorId.create('reader')._unsafeUnwrap(),
+          },
           plugins,
           definition,
           root(),

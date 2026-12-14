@@ -8,6 +8,7 @@ import {
   TableName,
   ok,
   type IQueryBus,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { describe, expect, it } from 'vitest';
 
@@ -199,7 +200,10 @@ describe('historical metadata projection', () => {
       execute: async () =>
         ok({ records: [{ id: rowId, fields: { [title]: 'Task', [estimate]: 7 } }] }),
     } as unknown as IQueryBus;
-    const ctx = { actorId: ActorId.create('usr_history')._unsafeUnwrap() };
+    const ctx = {
+      operationAttribution: startOperationAttribution(),
+      actorId: ActorId.create('usr_history')._unsafeUnwrap(),
+    };
     const visibility = async (...endpoints: IBaseVcsSnapshot[]) =>
       (await readHistoryVisibility(ctx, queries, [scope], endpoints))._unsafeUnwrap();
 

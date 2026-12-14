@@ -14,6 +14,7 @@ import {
   RecordSearch,
   type Table,
   v2CoreTokens,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
 import type { CompiledQuery, Expression, Kysely, SqlBool } from 'kysely';
@@ -34,7 +35,10 @@ type ExplainOutput = {
 
 const createContext = () => {
   const actorIdResult = ActorId.create('system');
-  return { actorId: actorIdResult._unsafeUnwrap() };
+  return {
+    operationAttribution: startOperationAttribution(),
+    actorId: actorIdResult._unsafeUnwrap(),
+  };
 };
 
 const getDbTableLocation = (table: Table, defaultSchema: string) => {

@@ -23,6 +23,7 @@ import {
   TableId,
   TableName,
   type TableByIdSpec,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import {
   createFormulaCompileBudgetPolicy,
@@ -277,12 +278,14 @@ const collectFinalCheckResults = async (
 
 describe('PostgresTableSchemaRepository', () => {
   let pglite: PGlite;
+  let dialect: PGliteDialect;
   let db: Kysely<V1TeableDatabase>;
 
   beforeAll(async () => {
     pglite = await PGlite.create();
+    dialect = new PGliteDialect(pglite);
     db = new Kysely<V1TeableDatabase>({
-      dialect: new PGliteDialect(pglite),
+      dialect,
     });
 
     await createReferenceTable(db);
@@ -300,7 +303,10 @@ describe('PostgresTableSchemaRepository', () => {
       '__last_modified_by_actor_type',
       '__last_modified_by_actor_id',
     ];
-    const context: IExecutionContext = { actorId: ActorId.create('system')._unsafeUnwrap() };
+    const context: IExecutionContext = {
+      operationAttribution: startOperationAttribution(),
+      actorId: ActorId.create('system')._unsafeUnwrap(),
+    };
     type ActorStorageFixture = {
       table: Table;
       target: RawBuilder<unknown>;
@@ -601,6 +607,236 @@ describe('PostgresTableSchemaRepository', () => {
       await enable(input);
       await assertPairChecks(input, 'legacy-row');
     });
+
+    it('supports three-phase ensureActorColumns (prepare -> validate -> verify) and skips redundant DDL/scans on retry', async () => {
+      const input = fixture();
+      await createLegacy(input);
+
+      // Step 1: install columns and NOT VALID constraints under short ACCESS EXCLUSIVE.
+      await db.transaction().execute(async (trx) => {
+        const ensured = await input.repository.ensureActorColumns(
+          { ...context, transaction: new PostgresUnitOfWorkTransaction(trx as never) },
+          input.table,
+          'prepare'
+        );
+        ensured._unsafeUnwrap();
+        const checks = await sql<{ conname: string; convalidated: boolean }>`
+          SELECT c.conname, c.convalidated
+          FROM pg_constraint c
+          JOIN pg_class t ON t.oid = c.conrelid
+          JOIN pg_namespace n ON n.oid = t.relnamespace
+          WHERE n.nspname = ${input.schema ?? 'public'} AND t.relname = ${input.tableName}
+            AND c.contype = 'c'
+            AND c.conname IN ('__created_by_actor_pair_check', '__last_modified_by_actor_pair_check')
+          ORDER BY c.conname`.execute(trx);
+        expect(checks.rows).toEqual([
+          { conname: '__created_by_actor_pair_check', convalidated: false },
+          { conname: '__last_modified_by_actor_pair_check', convalidated: false },
+        ]);
+      });
+
+      // Verification before validation must fail closed.
+      await db.transaction().execute(async (trx) => {
+        const beforeValidate = await input.repository.ensureActorColumns(
+          { ...context, transaction: new PostgresUnitOfWorkTransaction(trx as never) },
+          input.table,
+          'verify'
+        );
+        expect(beforeValidate._unsafeUnwrapErr().code).toBe('actor_columns.incompatible_schema');
+      });
+
+      // Step 2: validate constraints in their own transaction without taking ACCESS EXCLUSIVE.
+      await db.transaction().execute(async (trx) => {
+        const validated = await input.repository.ensureActorColumns(
+          { ...context, transaction: new PostgresUnitOfWorkTransaction(trx as never) },
+          input.table,
+          'validate'
+        );
+        validated._unsafeUnwrap();
+        const settings = await sql<{ lock_timeout: string; statement_timeout: string }>`
+          SELECT current_setting('lock_timeout') AS lock_timeout,
+            current_setting('statement_timeout') AS statement_timeout`.execute(trx);
+        expect(settings.rows).toEqual([{ lock_timeout: '3s', statement_timeout: '1min' }]);
+        const checks = await sql<{ conname: string; convalidated: boolean }>`
+          SELECT c.conname, c.convalidated
+          FROM pg_constraint c
+          JOIN pg_class t ON t.oid = c.conrelid
+          JOIN pg_namespace n ON n.oid = t.relnamespace
+          WHERE n.nspname = ${input.schema ?? 'public'} AND t.relname = ${input.tableName}
+            AND c.contype = 'c'
+            AND c.conname IN ('__created_by_actor_pair_check', '__last_modified_by_actor_pair_check')
+          ORDER BY c.conname`.execute(trx);
+        expect(checks.rows).toEqual([
+          { conname: '__created_by_actor_pair_check', convalidated: true },
+          { conname: '__last_modified_by_actor_pair_check', convalidated: true },
+        ]);
+      });
+
+      // Retry of prepare + validate after validation must not take ACCESS EXCLUSIVE, drop constraints, or re-validate.
+      const queryCountBeforeRetry = dialect.driver.queries.length;
+      await db.transaction().execute(async (trx) => {
+        (
+          await input.repository.ensureActorColumns(
+            { ...context, transaction: new PostgresUnitOfWorkTransaction(trx as never) },
+            input.table,
+            'prepare'
+          )
+        )._unsafeUnwrap();
+      });
+      await db.transaction().execute(async (trx) => {
+        (
+          await input.repository.ensureActorColumns(
+            { ...context, transaction: new PostgresUnitOfWorkTransaction(trx as never) },
+            input.table,
+            'validate'
+          )
+        )._unsafeUnwrap();
+      });
+      const retrySql = dialect.driver.queries
+        .slice(queryCountBeforeRetry)
+        .map((q) => q.sql)
+        .join('\n');
+      expect(retrySql).not.toContain('ACCESS EXCLUSIVE');
+      expect(retrySql).not.toContain('DROP CONSTRAINT');
+      expect(retrySql).not.toContain('VALIDATE CONSTRAINT');
+
+      // Step 3: read-only catalog verification passes once validated.
+      await db.transaction().execute(async (trx) => {
+        const verified = await input.repository.ensureActorColumns(
+          { ...context, transaction: new PostgresUnitOfWorkTransaction(trx as never) },
+          input.table,
+          'verify'
+        );
+        verified._unsafeUnwrap();
+      });
+      await assertPairChecks(input, 'legacy-row');
+    });
+
+    it('maps check-constraint violations during validate phase to actor_columns.incompatible_schema', async () => {
+      const input = fixture();
+      await createLegacy(input);
+      await sql`ALTER TABLE ${input.target} ADD COLUMN __created_by_actor_type text`.execute(db);
+      await sql`UPDATE ${input.target} SET __created_by_actor_type = 'user'`.execute(db);
+      await db.transaction().execute(async (trx) => {
+        const ensured = await input.repository.ensureActorColumns(
+          { ...context, transaction: new PostgresUnitOfWorkTransaction(trx as never) },
+          input.table,
+          'prepare'
+        );
+        ensured._unsafeUnwrap();
+      });
+
+      const rollback = new Error('rollback expected validate conflict');
+      await db
+        .transaction()
+        .execute(async (trx) => {
+          const validated = await input.repository.ensureActorColumns(
+            { ...context, transaction: new PostgresUnitOfWorkTransaction(trx as never) },
+            input.table,
+            'validate'
+          );
+          const error = validated._unsafeUnwrapErr();
+          expect(error.code).toBe('actor_columns.incompatible_schema');
+          expect(error.tags).toContain('conflict');
+          throw rollback;
+        })
+        .catch((error: unknown) => {
+          if (error !== rollback) throw error;
+        });
+
+      await sql`UPDATE ${input.target} SET __created_by_actor_type = NULL`.execute(db);
+      await db.transaction().execute(async (trx) => {
+        (
+          await input.repository.ensureActorColumns(
+            { ...context, transaction: new PostgresUnitOfWorkTransaction(trx as never) },
+            input.table,
+            'validate'
+          )
+        )._unsafeUnwrap();
+      });
+      await db.transaction().execute(async (trx) => {
+        (
+          await input.repository.ensureActorColumns(
+            { ...context, transaction: new PostgresUnitOfWorkTransaction(trx as never) },
+            input.table,
+            'verify'
+          )
+        )._unsafeUnwrap();
+      });
+    });
+
+    it('replaces a weak existing actor pair check constraint with duplicate predicates during prepare/verify', async () => {
+      const input = fixture();
+      await createLegacy(input);
+      await sql`
+        ALTER TABLE ${input.target}
+          ADD COLUMN __created_by_actor_type text,
+          ADD COLUMN __created_by_actor_id text,
+          ADD COLUMN __last_modified_by_actor_type text,
+          ADD COLUMN __last_modified_by_actor_id text
+      `.execute(db);
+      await sql`
+        ALTER TABLE ${input.target}
+          ADD CONSTRAINT __created_by_actor_pair_check CHECK (
+            (__created_by_actor_type IS NULL AND __created_by_actor_type IS NULL)
+            OR (
+              __created_by_actor_type IS NOT NULL
+              AND __created_by_actor_type IS NOT NULL
+              AND length(__created_by_actor_type) > 0
+              AND length(__created_by_actor_type) > 0
+            )
+          ),
+          ADD CONSTRAINT __last_modified_by_actor_pair_check CHECK (
+            (__last_modified_by_actor_type IS NULL AND __last_modified_by_actor_id IS NULL)
+            OR (
+              __last_modified_by_actor_type IS NOT NULL
+              AND __last_modified_by_actor_id IS NOT NULL
+              AND length(__last_modified_by_actor_type) > 0
+              AND length(__last_modified_by_actor_id) > 0
+            )
+          )
+      `.execute(db);
+
+      // verify must reject the weak duplicate-predicate constraint.
+      await db.transaction().execute(async (trx) => {
+        const verified = await input.repository.ensureActorColumns(
+          { ...context, transaction: new PostgresUnitOfWorkTransaction(trx as never) },
+          input.table,
+          'verify'
+        );
+        expect(verified._unsafeUnwrapErr().code).toBe('actor_columns.incompatible_schema');
+      });
+
+      // prepare must replace the weak constraint instead of short-circuiting as ready.
+      await db.transaction().execute(async (trx) => {
+        (
+          await input.repository.ensureActorColumns(
+            { ...context, transaction: new PostgresUnitOfWorkTransaction(trx as never) },
+            input.table,
+            'prepare'
+          )
+        )._unsafeUnwrap();
+      });
+      await db.transaction().execute(async (trx) => {
+        (
+          await input.repository.ensureActorColumns(
+            { ...context, transaction: new PostgresUnitOfWorkTransaction(trx as never) },
+            input.table,
+            'validate'
+          )
+        )._unsafeUnwrap();
+      });
+      await db.transaction().execute(async (trx) => {
+        (
+          await input.repository.ensureActorColumns(
+            { ...context, transaction: new PostgresUnitOfWorkTransaction(trx as never) },
+            input.table,
+            'verify'
+          )
+        )._unsafeUnwrap();
+      });
+      await assertPairChecks(input, 'legacy-row');
+    });
   });
 
   it('rejects an empty-table import batch before creating even its valid sibling schema', async () => {
@@ -649,7 +885,10 @@ describe('PostgresTableSchemaRepository', () => {
         }),
       }
     );
-    const context = { actorId: ActorId.create('system')._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: ActorId.create('system')._unsafeUnwrap(),
+    };
     const single = await repository.insert(context, rejected);
     expect(single._unsafeUnwrapErr().code).toBe('validation.limit.formula_compile_depth_max');
     const batch = await repository.insertMany(context, [valid, rejected], {
@@ -717,7 +956,10 @@ describe('PostgresTableSchemaRepository', () => {
     );
     const candidate = spec.mutate(table)._unsafeUnwrap();
     const result = await repository.update(
-      { actorId: ActorId.create('system')._unsafeUnwrap() },
+      {
+        operationAttribution: startOperationAttribution(),
+        actorId: ActorId.create('system')._unsafeUnwrap(),
+      },
       candidate,
       spec
     );
@@ -732,7 +974,10 @@ describe('PostgresTableSchemaRepository', () => {
     const tableName = TableName.create('Backfill')._unsafeUnwrap();
     const fieldName = FieldName.create('Name')._unsafeUnwrap();
     const actorId = ActorId.create('system')._unsafeUnwrap();
-    const context: IExecutionContext = { actorId };
+    const context: IExecutionContext = {
+      operationAttribution: startOperationAttribution(),
+      actorId,
+    };
 
     const builder = Table.builder().withBaseId(baseId).withId(tableId).withName(tableName);
     builder.field().singleLineText().withName(fieldName).done();
@@ -782,7 +1027,10 @@ describe('PostgresTableSchemaRepository', () => {
     const tableName = TableName.create('Drop Target')._unsafeUnwrap();
     const fieldName = FieldName.create('Name')._unsafeUnwrap();
     const actorId = ActorId.create('system')._unsafeUnwrap();
-    const context: IExecutionContext = { actorId };
+    const context: IExecutionContext = {
+      operationAttribution: startOperationAttribution(),
+      actorId,
+    };
 
     const builder = Table.builder().withBaseId(baseId).withId(tableId).withName(tableName);
     builder.field().singleLineText().withName(fieldName).done();
@@ -848,7 +1096,10 @@ describe('PostgresTableSchemaRepository', () => {
     const tableId = TableId.generate()._unsafeUnwrap();
     const tableName = TableName.create('Field Drop Target')._unsafeUnwrap();
     const actorId = ActorId.create('system')._unsafeUnwrap();
-    const context: IExecutionContext = { actorId };
+    const context: IExecutionContext = {
+      operationAttribution: startOperationAttribution(),
+      actorId,
+    };
 
     const builder = Table.builder().withBaseId(baseId).withId(tableId).withName(tableName);
     builder.field().singleLineText().withName(FieldName.create('Keep')._unsafeUnwrap()).done();
@@ -911,7 +1162,10 @@ describe('PostgresTableSchemaRepository', () => {
     const tableName = TableName.create('Schema Clean')._unsafeUnwrap();
     const fieldName = FieldName.create('Name')._unsafeUnwrap();
     const actorId = ActorId.create('system')._unsafeUnwrap();
-    const context: IExecutionContext = { actorId };
+    const context: IExecutionContext = {
+      operationAttribution: startOperationAttribution(),
+      actorId,
+    };
 
     const builder = Table.builder().withBaseId(baseId).withId(tableId).withName(tableName);
     builder.field().singleLineText().withName(fieldName).done();
@@ -948,7 +1202,10 @@ describe('PostgresTableSchemaRepository', () => {
     const tableId = TableId.generate()._unsafeUnwrap();
     const tableName = TableName.create('Generated Columns')._unsafeUnwrap();
     const actorId = ActorId.create('system')._unsafeUnwrap();
-    const context: IExecutionContext = { actorId };
+    const context: IExecutionContext = {
+      operationAttribution: startOperationAttribution(),
+      actorId,
+    };
 
     const builder = Table.builder().withBaseId(baseId).withId(tableId).withName(tableName);
     builder.field().singleLineText().withName(FieldName.create('Name')._unsafeUnwrap()).done();
@@ -1024,7 +1281,10 @@ describe('PostgresTableSchemaRepository', () => {
     const tableName = TableName.create('Ensure Existing')._unsafeUnwrap();
     const fieldName = FieldName.create('Name')._unsafeUnwrap();
     const actorId = ActorId.create('system')._unsafeUnwrap();
-    const context: IExecutionContext = { actorId };
+    const context: IExecutionContext = {
+      operationAttribution: startOperationAttribution(),
+      actorId,
+    };
 
     const builder = Table.builder().withBaseId(baseId).withId(tableId).withName(tableName);
     builder.field().singleLineText().withName(fieldName).done();
@@ -1077,7 +1337,10 @@ describe('PostgresTableSchemaRepository', () => {
     const tableName = TableName.create('Ensure Physical')._unsafeUnwrap();
     const fieldName = FieldName.create('Name')._unsafeUnwrap();
     const actorId = ActorId.create('system')._unsafeUnwrap();
-    const context: IExecutionContext = { actorId };
+    const context: IExecutionContext = {
+      operationAttribution: startOperationAttribution(),
+      actorId,
+    };
 
     const builder = Table.builder().withBaseId(baseId).withId(tableId).withName(tableName);
     builder.field().singleLineText().withName(fieldName).done();
@@ -1143,7 +1406,10 @@ describe('PostgresTableSchemaRepository', () => {
 
       const baseId = BaseId.generate()._unsafeUnwrap();
       const actorId = ActorId.create('system')._unsafeUnwrap();
-      const context: IExecutionContext = { actorId };
+      const context: IExecutionContext = {
+        operationAttribution: startOperationAttribution(),
+        actorId,
+      };
 
       const hostTableBuilder = Table.builder()
         .withBaseId(baseId)
@@ -1256,7 +1522,10 @@ describe('PostgresTableSchemaRepository', () => {
   it('passes includeOneManyTwoWay=true when adding two-way oneMany link field', async () => {
     const baseId = BaseId.generate()._unsafeUnwrap();
     const actorId = ActorId.create('system')._unsafeUnwrap();
-    const context: IExecutionContext = { actorId };
+    const context: IExecutionContext = {
+      operationAttribution: startOperationAttribution(),
+      actorId,
+    };
 
     const hostTableBuilder = Table.builder()
       .withBaseId(baseId)
@@ -1346,7 +1615,10 @@ describe('PostgresTableSchemaRepository', () => {
   it('creates batch table schemas when a two-way oneMany link stores FK on a later table', async () => {
     const baseId = BaseId.generate()._unsafeUnwrap();
     const actorId = ActorId.create('system')._unsafeUnwrap();
-    const context: IExecutionContext = { actorId };
+    const context: IExecutionContext = {
+      operationAttribution: startOperationAttribution(),
+      actorId,
+    };
 
     const hostTableBuilder = Table.builder()
       .withBaseId(baseId)
@@ -1442,7 +1714,10 @@ describe('PostgresTableSchemaRepository', () => {
 
       const baseId = BaseId.generate()._unsafeUnwrap();
       const actorId = ActorId.create('system')._unsafeUnwrap();
-      const context: IExecutionContext = { actorId };
+      const context: IExecutionContext = {
+        operationAttribution: startOperationAttribution(),
+        actorId,
+      };
       const tables = ['Batch Undo A', 'Batch Undo B'].map((name) => {
         const builder = Table.builder()
           .withBaseId(baseId)
@@ -1491,7 +1766,10 @@ describe('PostgresTableSchemaRepository', () => {
 
       const baseId = BaseId.generate()._unsafeUnwrap();
       const actorId = ActorId.create('system')._unsafeUnwrap();
-      const context: IExecutionContext = { actorId };
+      const context: IExecutionContext = {
+        operationAttribution: startOperationAttribution(),
+        actorId,
+      };
       const tables = ['Batch Import A', 'Batch Import B'].map((name) => {
         const builder = Table.builder()
           .withBaseId(baseId)
@@ -1555,7 +1833,10 @@ describe('PostgresTableSchemaRepository', () => {
 
       const baseId = BaseId.generate()._unsafeUnwrap();
       const actorId = ActorId.create('system')._unsafeUnwrap();
-      const context: IExecutionContext = { actorId };
+      const context: IExecutionContext = {
+        operationAttribution: startOperationAttribution(),
+        actorId,
+      };
 
       const hostTableBuilder = Table.builder()
         .withBaseId(baseId)

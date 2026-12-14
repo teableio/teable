@@ -2,7 +2,15 @@ import { Injectable } from '@nestjs/common';
 import { ANONYMOUS_USER_ID, HttpErrorCode } from '@teable/core';
 import type { ILinkFieldOptions } from '@teable/core';
 import { v2MetaDbTokens } from '@teable/v2-adapter-db-postgres-pg';
-import { ActorId, FieldId, FieldType, TableByIdSpec, TableId, v2CoreTokens } from '@teable/v2-core';
+import {
+  ActorId,
+  FieldId,
+  FieldType,
+  TableByIdSpec,
+  TableId,
+  startOperationAttribution,
+  v2CoreTokens,
+} from '@teable/v2-core';
 import type {
   ConditionalLookupField,
   IExecutionContext,
@@ -29,6 +37,7 @@ export type ILinkShareTarget = {
 
 const publicShareContext = (): IExecutionContext => ({
   actorId: publicShareActorId,
+  operationAttribution: startOperationAttribution(),
 });
 
 /**
@@ -61,9 +70,11 @@ export class SharedViewAccessV2Service {
 
     let view: IShareViewInfo['view'];
     try {
-      view = await this.viewOpenApiV2Service.getView(identity.table_id, identity.id, {
-        actorId: publicShareActorId,
-      });
+      view = await this.viewOpenApiV2Service.getView(
+        identity.table_id,
+        identity.id,
+        publicShareContext()
+      );
     } catch (error) {
       if (error instanceof CustomHttpException && error.code === HttpErrorCode.NOT_FOUND) {
         return undefined;

@@ -54,6 +54,7 @@ describe('DataDbBindingService', () => {
   };
   const prismaService = {
     $tx: vi.fn(async (fn: (client: typeof txClient) => Promise<unknown>) => fn(txClient)),
+    base: { findMany: vi.fn().mockResolvedValue([{ id: 'bsexxx' }]) },
     dataDbConnection: {
       update: vi.fn(),
     },
@@ -64,9 +65,11 @@ describe('DataDbBindingService', () => {
   };
   const preflightService = {
     preflight: vi.fn(),
+    findMissingBaseSchema: vi.fn().mockResolvedValue(undefined),
     inspectDatabaseIdentity: vi.fn(),
   };
   const baselineService = {
+    withTargetLock: <T>(_url: string, _schema: string, work: () => Promise<T>) => work(),
     initialize: vi.fn(),
   };
   const dataDbClientManager = {
@@ -309,12 +312,15 @@ describe('DataDbBindingService', () => {
     );
 
     await expect(
-      service.prepareBindingForNewSpace({
-        mode: 'byodb',
-        url: dataUrl,
-        targetMode: initializeEmptyTargetMode,
-        internalSchema,
-      })
+      service.withPreparedBindingForNewSpace(
+        {
+          mode: 'byodb',
+          url: dataUrl,
+          targetMode: initializeEmptyTargetMode,
+          internalSchema,
+        },
+        vi.fn()
+      )
     ).rejects.toMatchObject({ code: HttpErrorCode.CONFLICT });
     expect(baselineService.initialize).not.toHaveBeenCalled();
     expect(prismaService.$tx).not.toHaveBeenCalled();
@@ -479,6 +485,14 @@ describe('DataDbBindingService', () => {
       targetMode: 'adopt-existing',
       internalSchema,
     });
+    expect(prismaService.base.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          spaceId: 'spcxxx',
+          deletedTime: null,
+        }),
+      })
+    );
     expect(baselineService.initialize).toHaveBeenCalledWith(dataUrl, internalSchema);
     expect(txClient.spaceDataDbBinding.upsert).toHaveBeenCalledWith({
       where: { spaceId: 'spcxxx' },

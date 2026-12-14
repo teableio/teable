@@ -7,6 +7,7 @@ import {
   type CreateRecordsResult,
   type IExecutionContext,
   type IUndoRedoStore,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
@@ -246,7 +247,13 @@ describe('undo-redo/createRecord (db)', () => {
     readonly label: string;
     readonly buildContext: (base: IExecutionContext) => IExecutionContext;
   }> = [
-    { label: 'without a window', buildContext: ({ actorId }) => ({ actorId }) },
+    {
+      label: 'without a window',
+      buildContext: ({ actorId }) => ({
+        operationAttribution: startOperationAttribution(),
+        actorId,
+      }),
+    },
     {
       label: 'during undo replay',
       buildContext: (base) => ({ ...base, undoRedo: { mode: 'undo' } }),

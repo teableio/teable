@@ -42,8 +42,8 @@ export interface ITeableToDbFunctionConverter<TReturn, TContext> {
   round(value: string, precision?: string): TReturn;
   roundUp(value: string, precision?: string): TReturn;
   roundDown(value: string, precision?: string): TReturn;
-  ceiling(value: string): TReturn;
-  floor(value: string): TReturn;
+  ceiling(value: string, places?: string): TReturn;
+  floor(value: string, places?: string): TReturn;
   even(value: string): TReturn;
   odd(value: string): TReturn;
   int(value: string): TReturn;
@@ -94,8 +94,8 @@ export interface ITeableToDbFunctionConverter<TReturn, TContext> {
   day(date: string): TReturn;
   fromNow(date: string, unit?: string): TReturn;
   hour(date: string): TReturn;
-  isAfter(date1: string, date2: string): TReturn;
-  isBefore(date1: string, date2: string): TReturn;
+  isAfter(date1: string, date2: string, unit?: string): TReturn;
+  isBefore(date1: string, date2: string, unit?: string): TReturn;
   isSame(date1: string, date2: string, unit?: string): TReturn;
   lastModifiedTime(): TReturn;
   minute(date: string): TReturn;
@@ -128,7 +128,7 @@ export interface ITeableToDbFunctionConverter<TReturn, TContext> {
   // Array Functions
   count(params: string[]): TReturn;
   countA(params: string[]): TReturn;
-  countAll(value: string): TReturn;
+  countAll(value: string, ...rest: string[]): TReturn;
   arrayJoin(array: string, separator?: string): TReturn;
   arrayUnique(arrays: string[]): TReturn;
   arrayFlatten(arrays: string[]): TReturn;

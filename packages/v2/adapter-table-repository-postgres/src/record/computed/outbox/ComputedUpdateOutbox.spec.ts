@@ -28,6 +28,7 @@ import {
 const BASE_ID = `bse${'a'.repeat(16)}`;
 const TABLE_ID = `tbl${'b'.repeat(16)}`;
 const FIELD_ID = `fld${'c'.repeat(16)}`;
+const TASK_ID = 'cuo123456789012345';
 
 // Create a mock logger
 const createLogger = (): ILogger => ({
@@ -43,7 +44,7 @@ const createLogger = (): ILogger => ({
 const createMockTask = (
   overrides: Partial<ComputedUpdateOutboxItem> = {}
 ): ComputedUpdateOutboxItem => ({
-  id: 'cuo123456789012345',
+  id: TASK_ID,
   baseId: BASE_ID,
   seedTableId: TABLE_ID,
   seedRecordIds: ['rec123'],
@@ -76,9 +77,38 @@ const createMockTask = (
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type MockDb = Kysely<any>;
 
-// Legacy unit fixtures have no reliability schema. The dummy driver returns no
-// catalog rows while preserving real Kysely raw-query compilation/execution.
-const createUnmigratedQueryDb = () => {
+const extractScheduledDate = (value: unknown): Date => {
+  if (value instanceof Date) return value;
+  if (typeof value === 'string') return new Date(value);
+  if (
+    value &&
+    typeof value === 'object' &&
+    'compile' in value &&
+    typeof (value as { compile: unknown }).compile === 'function'
+  ) {
+    const compilerDb = new Kysely<Record<string, never>>({
+      dialect: {
+        createAdapter: () => new PostgresAdapter(),
+        createDriver: () => new DummyDriver(),
+        createIntrospector: (innerDb) => new PostgresIntrospector(innerDb),
+        createQueryCompiler: () => new PostgresQueryCompiler(),
+      },
+    });
+    const compilable = value as {
+      compile: (db: Kysely<Record<string, never>>) => { parameters: readonly unknown[] };
+    };
+    const compiled = compilable.compile(compilerDb);
+    const iso = compiled.parameters.find(
+      (param): param is string => typeof param === 'string' && !Number.isNaN(Date.parse(param))
+    );
+    if (iso) return new Date(iso);
+  }
+  throw new TypeError('Expected a scheduled retry date');
+};
+
+// markFailed locks the task before retry or dead-letter handling. Only the outbox
+// has a row here, so catalog probes still see the unmigrated schema.
+const createUnmigratedQueryDb = (databaseNow = new Date()) => {
   const db = new Kysely<Record<string, never>>({
     dialect: {
       createAdapter: () => new PostgresAdapter(),
@@ -87,7 +117,15 @@ const createUnmigratedQueryDb = () => {
       createQueryCompiler: () => new PostgresQueryCompiler(),
     },
   });
-  return { getExecutor: () => db.getExecutor(), selectFrom: db.selectFrom.bind(db) };
+  const outboxDb = db.withPlugin({
+    transformQuery: ({ node }) => node,
+    transformResult: async () => ({ rows: [{ id: TASK_ID, retry_now: databaseNow }] }),
+  });
+  return {
+    getExecutor: () => db.getExecutor(),
+    selectFrom: (table: string) =>
+      (table === 'computed_update_outbox' ? outboxDb : db).selectFrom(table),
+  };
 };
 
 const createMockExecutor = () => {
@@ -101,8 +139,8 @@ const createMockExecutor = () => {
 
 // claimBatch emptiness probe: report claimable work so tests exercise the
 // full claim round.
-const createProbeChain = () => ({
-  executeTakeFirst: vi.fn().mockResolvedValue({ pending: true, stale: true }),
+const createProbeChain = (claimNow = new Date()) => ({
+  executeTakeFirst: vi.fn().mockResolvedValue({ pending: true, stale: true, claim_now: claimNow }),
 });
 
 describe('ComputedUpdateOutbox', () => {
@@ -110,7 +148,7 @@ describe('ComputedUpdateOutbox', () => {
     it('returns a processing task to pending without incrementing attempts', async () => {
       const now = new Date('2026-01-05T12:00:00Z');
       const order: string[] = [];
-      let updateValues: Record<string, unknown> | null = null;
+      const updates: Record<string, unknown>[] = [];
       let selectedLeaseOwner: string | null = null;
       const selectedRows = [{ id: 'cuo123456789012345' }, undefined];
       const executor = {
@@ -120,6 +158,7 @@ describe('ComputedUpdateOutbox', () => {
       };
 
       const selectChain = {
+        select: vi.fn().mockReturnThis(),
         where: vi.fn().mockImplementation((_col, _op, value) => {
           if (String(value).startsWith('worker-')) {
             selectedLeaseOwner = String(value);
@@ -148,7 +187,7 @@ describe('ComputedUpdateOutbox', () => {
         }),
         updateTable: vi.fn().mockReturnValue({
           set: vi.fn().mockImplementation((values) => {
-            updateValues = values;
+            updates.push(values);
             return {
               where: vi.fn().mockReturnThis(),
               execute: vi.fn().mockResolvedValue([]),
@@ -213,18 +252,17 @@ describe('ComputedUpdateOutbox', () => {
       expect(result.isOk()).toBe(true);
       expect(result._unsafeUnwrap()).toBe(true);
       expect(selectedLeaseOwner).toBe('worker-1:cuc_lock');
+      const [updateValues] = updates;
       expect(updateValues).toMatchObject({
         status: 'pending',
         last_error: 'lock busy',
         locked_at: null,
         locked_by: null,
-        updated_at: now,
       });
+      expect(extractScheduledDate(updateValues?.updated_at)).toEqual(now);
       expect(updateValues?.attempts).toBeUndefined();
       // Retry delays carry jitter across [0.5x, 1.5x) of the requested delay.
-      const nextRunAt = updateValues?.next_run_at;
-      expect(nextRunAt).toBeInstanceOf(Date);
-      if (!(nextRunAt instanceof Date)) throw new TypeError('Expected a scheduled retry date');
+      const nextRunAt = extractScheduledDate(updateValues?.next_run_at);
       const nextRunAtMs = nextRunAt.getTime();
       expect(nextRunAtMs).toBeGreaterThanOrEqual(now.getTime() + 125);
       expect(nextRunAtMs).toBeLessThanOrEqual(now.getTime() + 375);
@@ -237,6 +275,7 @@ describe('ComputedUpdateOutbox', () => {
     it('publishes only after the local transaction commits', async () => {
       const order: string[] = [];
       const selectChain = {
+        select: vi.fn().mockReturnThis(),
         where: vi.fn().mockReturnThis(),
         orderBy: vi.fn().mockReturnThis(),
         limit: vi.fn().mockReturnThis(),
@@ -252,7 +291,7 @@ describe('ComputedUpdateOutbox', () => {
         executeTakeFirst: vi
           .fn()
           .mockResolvedValueOnce(undefined)
-          .mockResolvedValueOnce({ one: 1 }),
+          .mockResolvedValueOnce({ updated_at: new Date() }),
       };
       const mockDb = {
         transaction: () => ({
@@ -459,6 +498,7 @@ describe('ComputedUpdateOutbox', () => {
       const updateCalls: Array<{ next_run_at: Date; attempts: number }> = [];
 
       const mockDb = {
+        ...createUnmigratedQueryDb(),
         transaction: () => ({
           execute: async <T>(fn: (trx: unknown) => Promise<T>) =>
             fn({ ...mockDb, isTransaction: true }),
@@ -489,25 +529,27 @@ describe('ComputedUpdateOutbox', () => {
       const task = createMockTask({ attempts: 2, maxAttempts: 8 });
       const result = await outbox.markFailed(task, 'Test error');
 
-      expect(result.isOk()).toBe(true);
+      expect(result._unsafeUnwrap()).toBe(true);
       expect(updateCalls.length).toBe(1);
       expect(updateCalls[0].attempts).toBe(3); // 2 + 1
     });
 
     it('calculates correct exponential backoff for each attempt', async () => {
+      const databaseNow = new Date('2026-01-05T12:00:00Z');
       vi.useFakeTimers();
-      vi.setSystemTime(new Date('2026-01-05T12:00:00Z'));
+      vi.setSystemTime(new Date('2026-01-05T12:10:00Z'));
       const backoffs: number[] = [];
       try {
         const mockDb = {
+          ...createUnmigratedQueryDb(databaseNow),
           transaction: () => ({
             execute: async <T>(fn: (trx: unknown) => Promise<T>) =>
               fn({ ...mockDb, isTransaction: true }),
           }),
           updateTable: vi.fn().mockReturnValue({
             set: vi.fn().mockImplementation((values) => {
-              const now = new Date();
-              const delay = values.next_run_at.getTime() - now.getTime();
+              const delay =
+                extractScheduledDate(values.next_run_at).getTime() - databaseNow.getTime();
               backoffs.push(delay);
               return {
                 where: vi.fn().mockReturnThis(),
@@ -529,7 +571,8 @@ describe('ComputedUpdateOutbox', () => {
         // Test backoff for different attempt numbers
         for (const attempts of [0, 1, 2, 3]) {
           const task = createMockTask({ attempts, maxAttempts: 8 });
-          await outbox.markFailed(task, 'Test error');
+          const result = await outbox.markFailed(task, 'Test error');
+          expect(result._unsafeUnwrap()).toBe(true);
         }
 
         // Exponential base: 1000 * 2^0..2^3, each spread by jitter across [0.5x, 1.5x).
@@ -594,7 +637,7 @@ describe('ComputedUpdateOutbox', () => {
       const task = createMockTask({ attempts: 7, maxAttempts: 8 }); // Next attempt = 8 = maxAttempts
       const result = await outbox.markFailed(task, 'Final error');
 
-      expect(result.isOk()).toBe(true);
+      expect(result._unsafeUnwrap()).toBe(true);
       expect(deadLetterInserted).toBe(true);
       expect(outboxDeleted).toBe(true);
       expect(seedDeleted).toBe(true);
@@ -677,6 +720,7 @@ describe('ComputedUpdateOutbox', () => {
 
       const createSelectChain = (rows: unknown[]) => ({
         selectAll: vi.fn().mockReturnValue({
+          select: vi.fn().mockReturnThis(),
           where: vi.fn().mockImplementation((col, _op, val) => {
             if (String(col).endsWith('status')) statuses.push(String(val));
             return {
@@ -750,6 +794,7 @@ describe('ComputedUpdateOutbox', () => {
 
       const createSelectChain = (rows: unknown[]) => ({
         selectAll: vi.fn().mockReturnValue({
+          select: vi.fn().mockReturnThis(),
           where: vi.fn().mockImplementation(() => {
             const chain = {
               where: vi.fn().mockReturnThis(),
@@ -813,6 +858,7 @@ describe('ComputedUpdateOutbox', () => {
   describe('enqueueOrMerge skipActivityProjection', () => {
     it('resolves pendingActivityEnqueue instead of calling onTaskEnqueued', async () => {
       const selectChain = {
+        select: vi.fn().mockReturnThis(),
         where: vi.fn().mockReturnThis(),
         orderBy: vi.fn().mockReturnThis(),
         limit: vi.fn().mockReturnThis(),
@@ -825,7 +871,7 @@ describe('ComputedUpdateOutbox', () => {
         executeTakeFirst: vi
           .fn()
           .mockResolvedValueOnce(undefined)
-          .mockResolvedValueOnce({ one: 1 }),
+          .mockResolvedValueOnce({ updated_at: new Date() }),
       };
       const mockDb = {
         transaction: () => ({
@@ -904,6 +950,7 @@ describe('ComputedUpdateOutbox', () => {
       };
 
       const selectAllChain = {
+        select: vi.fn().mockReturnThis(),
         where: vi.fn().mockReturnThis(),
         orderBy: vi.fn().mockReturnThis(),
         limit: vi.fn().mockReturnThis(),
@@ -913,7 +960,7 @@ describe('ComputedUpdateOutbox', () => {
       };
       const verifyChain = {
         where: vi.fn().mockReturnValue({
-          executeTakeFirst: vi.fn().mockResolvedValue({ one: 1 }),
+          executeTakeFirst: vi.fn().mockResolvedValue({ updated_at: new Date() }),
         }),
       };
       const deleteFromCalls: string[] = [];
@@ -998,6 +1045,7 @@ describe('ComputedUpdateOutbox', () => {
       // enqueued/merged without it actually being visible in this transaction,
       // enqueueOrMerge must not return ok(...) for it.
       const selectAllChain = {
+        select: vi.fn().mockReturnThis(),
         where: vi.fn().mockReturnThis(),
         orderBy: vi.fn().mockReturnThis(),
         limit: vi.fn().mockReturnThis(),
@@ -1056,6 +1104,7 @@ describe('retry jitter', () => {
     const executor = createMockExecutor();
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const selectChain: Record<string, any> = {};
+    selectChain.select = vi.fn().mockReturnValue(selectChain);
     selectChain.where = vi.fn().mockReturnValue(selectChain);
     selectChain.orderBy = vi.fn().mockReturnValue(selectChain);
     selectChain.limit = vi.fn().mockReturnValue(selectChain);
@@ -1079,7 +1128,7 @@ describe('retry jitter', () => {
       }),
       updateTable: vi.fn().mockReturnValue({
         set: vi.fn().mockImplementation((values) => {
-          delays.push(new Date(values.next_run_at).getTime() - now.getTime());
+          delays.push(extractScheduledDate(values.next_run_at).getTime() - now.getTime());
           return {
             where: vi.fn().mockReturnThis(),
             execute: vi.fn().mockResolvedValue([]),

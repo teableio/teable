@@ -2,7 +2,13 @@
 import type { Server } from 'node:http';
 import { updateRecordsOkResponseSchema } from '@teable/v2-contract-http';
 import { createV2ExpressRouter } from '@teable/v2-contract-http-express';
-import { ActorId, FieldKeyType, getRandomString, RecordsBatchUpdated } from '@teable/v2-core';
+import {
+  ActorId,
+  FieldKeyType,
+  getRandomString,
+  RecordsBatchUpdated,
+  startOperationAttribution,
+} from '@teable/v2-core';
 import express from 'express';
 import { sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -55,6 +61,7 @@ describe('v2 HTTP updateRecords readonly system fields on PostgreSQL (e2e)', () 
       createV2ExpressRouter({
         createContainer: () => ctx.testContainer.container,
         createExecutionContext: () => ({
+          operationAttribution: startOperationAttribution(),
           actorId: ActorId.create(OTHER_USER_ID)._unsafeUnwrap(),
           windowId: 'batch-readonly-system-fields',
         }),

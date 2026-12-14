@@ -58,6 +58,8 @@ import {
   RecordUpdated,
   SameTxProjectionDispatcher,
   TableCreated,
+  TableTrashed,
+  tableTrashedProjectionCodec,
   TableImportCompleted,
   TargetedLegacyEventDispatcher,
   ViewDeleted,
@@ -434,6 +436,7 @@ export const registerV2NodePgDependencies = async (
         RecordsDeleted,
         RecordReordered,
         TableCreated,
+        TableTrashed,
         TableImportCompleted,
         FieldCreated,
         FieldUpdated,
@@ -448,6 +451,7 @@ export const registerV2NodePgDependencies = async (
   const codecResult = ProjectionMessageCodecRegistry.create([
     ...recordProjectionCodecs,
     viewDeletedProjectionCodec,
+    tableTrashedProjectionCodec,
     tableImportCompletedCodec,
   ]);
   if (codecResult.isErr()) {
@@ -478,7 +482,7 @@ export const registerV2NodePgDependencies = async (
   const validationConsumer = new ValidationInboxDurableProjection(dataDb, options.dataSchema);
   // The metadata worker owns view deletion even when both scopes share a database.
   const dataProjectionRegistrations = getDurableProjectionRegistrations().filter(
-    ({ event }) => event !== ViewDeleted
+    ({ event }) => event !== ViewDeleted && event !== TableTrashed
   );
   c.registerInstance(
     v2RecordRepositoryPostgresTokens.domainEventOutboxWorker,

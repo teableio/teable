@@ -49,6 +49,7 @@ import {
 } from '../ports/UndoRedoStore';
 import { CommandHandler, type ICommandHandler } from './CommandHandler';
 import { DeleteFieldsCommand } from './DeleteFieldsCommand';
+import { withFieldDeletionCoordination } from './withFieldDeletionCoordination';
 
 export class DeleteFieldsResult {
   private constructor(
@@ -93,20 +94,12 @@ export class DeleteFieldsHandler implements ICommandHandler<
     context: ExecutionContextPort.IExecutionContext,
     command: DeleteFieldsCommand
   ): Promise<Result<DeleteFieldsResult, DomainError>> {
-    const leaseResult = await this.tableSchemaCoordination.acquire(
+    return withFieldDeletionCoordination(
       context,
-      [command.tableId.toString()],
-      'exclusive'
+      command.tableId,
+      this.tableSchemaCoordination,
+      () => this.execute(context, command)
     );
-    if (leaseResult.isErr()) {
-      return err(leaseResult.error);
-    }
-    const lease = leaseResult.value;
-    try {
-      return await this.execute(context, command);
-    } finally {
-      await lease.release();
-    }
   }
 
   private async execute(
@@ -200,6 +193,10 @@ export class DeleteFieldsHandler implements ICommandHandler<
         sideEffects: plannedSideEffects,
       });
 
+      const batchFieldIds = Object.freeze([...command.fieldIds]);
+      const symmetricFieldIds = preparation.symmetricTargets.length
+        ? Object.freeze(preparation.symmetricTargets.map(({ fieldId }) => fieldId))
+        : undefined;
       const pluginContexts: IFieldOperationDeleteContext[] = targetFields.map((targetField) => ({
         kind: FieldOperationKind.delete,
         executionContext: context,
@@ -211,6 +208,8 @@ export class DeleteFieldsHandler implements ICommandHandler<
         },
         payload: {
           fieldId: targetField.id(),
+          batchFieldIds,
+          symmetricFieldIds,
           targetField,
           foreignTables,
           skipUndoRedo: true,

@@ -23,6 +23,9 @@ jobs:
     env:
       CI: 1
       TESTCONTAINERS_REUSE_ENABLE: 'false'
+      # Runners are discarded after the job, so no leak reaper is needed. It quits 10 s after its last
+      # client leaves, and a spec starting right then fails with "Failed to connect to Reaper".
+      TESTCONTAINERS_RYUK_DISABLED: 'true'
 
     strategy:
       matrix:

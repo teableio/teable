@@ -16,6 +16,7 @@ import {
   v2CoreTokens,
   type AggregateTableRecordsResult,
   type IQueryBus,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -67,7 +68,7 @@ describe('F01/F02/F10: text and attachment display contract', () => {
     });
     if (query.isErr()) throw new Error(query.error.message);
     const result = await queryBus.execute<AggregateTableRecordsQuery, AggregateTableRecordsResult>(
-      { actorId, windowId: 'e2e-window' },
+      { operationAttribution: startOperationAttribution(), actorId, windowId: 'e2e-window' },
       query.value
     );
     if (result.isErr()) throw new Error(result.error.message);

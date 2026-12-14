@@ -603,7 +603,7 @@
     },
     "MID": {
       "summary": "מחלץ תת-מחרוזת באורך count תווים החל מ-whereToStart.",
-      "example": "MID(\"Hello Teable\", 6, 6) => \"Teable\""
+      "example": "MID(\"Hello Teable\", 7, 6) => \"Teable\""
     },
     "LEFT": {
       "summary": "מחלץ howMany תווים מתחילת המחרוזת.",
@@ -619,7 +619,7 @@
     },
     "REGEXP_REPLACE": {
       "summary": "מחליף את כל תתי-המחרוזות התואמות לביטוי הרגולרי בטקסט החלופי.",
-      "example": "REGEXP_REPLACE(\"Hello Table\", \"H.* \", \"\") => \"Teable\""
+      "example": "REGEXP_REPLACE(\"Hello Teable\", \"H.* \", \"\") => \"Teable\""
     },
     "SUBSTITUTE": {
       "summary": "מחליף מופעים של old_text ב-new_text.\nניתן לציין מספר אינדקס (החל מ-1) כדי להחליף מופע מסוים בלבד של old_text. אם לא צוין מספר אינדקס, כל המופעים של old_text יוחלפו.",
@@ -799,7 +799,7 @@
     },
     "COUNTALL": {
       "summary": "מחזירה את מספר כל הפריטים, כולל טקסט וערכים ריקים.",
-      "example": "COUNTALL(100, 200, \"\", \"Teable\", TRUE()) => 5"
+      "example": "COUNTALL(100, 200, \"\", \"Teable\", TRUE) => 5"
     },
     "COUNTA": {
       "summary": "מחזירה את מספר הערכים שאינם ריקים. הפונקציה סופרת ערכים מספריים וגם ערכי טקסט.",
@@ -811,19 +811,19 @@
     },
     "ARRAY_JOIN": {
       "summary": "מחברת את מערך פריטי הצבירה למחרוזת אחת עם מפריד.",
-      "example": "ARRAY_JOIN([\"Tom\", \"Jerry\", \"Mike\"], \"; \") => \"Tom; Jerry; Mike\""
+      "example": "ARRAY_JOIN({Tags}, \"; \") => \"Tom; Jerry; Mike\""
     },
     "ARRAY_UNIQUE": {
       "summary": "מחזירה רק את הפריטים הייחודיים במערך.",
-      "example": "ARRAY_UNIQUE([1, 2, 3, 2, 1]) => [1, 2, 3]"
+      "example": "ARRAY_UNIQUE({Tags1}, {Tags2}) => [\"A\", \"B\", \"C\"]"
     },
     "ARRAY_FLATTEN": {
       "summary": "משטחת את המערך ומסירה כל קינון. כל הפריטים הופכים לאיברים של מערך אחד.",
-      "example": "ARRAY_FLATTEN([1, 2, \" \", 3, true], [\"ABC\"]) => [1, 2, 3, \" \", true, \"ABC\"]"
+      "example": "ARRAY_FLATTEN({Tags1}, {Tags2}) => [\"A\", \"B\", \"B\", \"C\"]"
     },
     "ARRAY_COMPACT": {
       "summary": "מסירה מהמערך מחרוזות ריקות וערכי null. שומרת על \"false\" ועל מחרוזות שמכילות תו רווח אחד או יותר.",
-      "example": "ARRAY_COMPACT([1, 2, 3, \"\", null, \"ABC\"]) => [1, 2, 3, \"ABC\"]"
+      "example": "ARRAY_COMPACT({Items}) => [\"A\", \"B\", \"C\"]"
     },
     "TEXT_ALL": {
       "summary": "מחזירה את כל ערכי הטקסט",

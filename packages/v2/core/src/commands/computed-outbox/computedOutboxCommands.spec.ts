@@ -5,6 +5,7 @@ import { ActorId } from '../../domain/shared/ActorId';
 import { domainError } from '../../domain/shared/DomainError';
 import type { IComputedOutboxAdmin } from '../../ports/ComputedOutboxAdmin';
 import type { IExecutionContext } from '../../ports/ExecutionContext';
+import { startOperationAttribution } from '../../ports/ExecutionContext';
 import { ExtendComputedOutboxPauseCommand } from './ExtendComputedOutboxPauseCommand';
 import { ExtendComputedOutboxPauseHandler } from './ExtendComputedOutboxPauseHandler';
 import { PauseComputedOutboxCommand } from './PauseComputedOutboxCommand';
@@ -14,6 +15,7 @@ import { RecoverComputedOutboxAnomalyHandler } from './RecoverComputedOutboxAnom
 import { UpdateComputedOutboxWorkerConcurrencyCommand } from './UpdateComputedOutboxWorkerConcurrencyCommand';
 
 const context = (): IExecutionContext => ({
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('usrxxxxxxxxxxxxxxxxx')._unsafeUnwrap(),
 });
 
@@ -36,6 +38,8 @@ describe('computed outbox commands', () => {
       scopeName: 'Ops',
       baseId: null,
       baseName: null,
+      tableId: null,
+      mode: 'pause' as const,
       spaceId: 'spc1',
       spaceName: 'Ops',
       pausedAt: '2026-08-07T00:00:00.000Z',
@@ -77,6 +81,8 @@ describe('computed outbox commands', () => {
       scopeName: 'Operations',
       baseId: 'bse1',
       baseName: 'Operations',
+      tableId: null,
+      mode: 'pause' as const,
       spaceId: 'spc1',
       spaceName: 'Ops',
       pausedAt: '2026-08-07T00:00:00.000Z',

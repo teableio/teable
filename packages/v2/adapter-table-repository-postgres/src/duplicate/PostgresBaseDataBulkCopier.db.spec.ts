@@ -8,7 +8,13 @@ import type {
   IDurableSubscriptionCatalog,
   ITransactionalProjectionMessageJournal,
 } from '@teable/v2-core';
-import { ActorId, TableId, domainError, v2CoreTokens } from '@teable/v2-core';
+import {
+  ActorId,
+  TableId,
+  domainError,
+  startOperationAttribution,
+  v2CoreTokens,
+} from '@teable/v2-core';
 import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
 import type { Kysely } from 'kysely';
 import { sql } from 'kysely';
@@ -83,6 +89,7 @@ describe('PostgresBaseDataBulkCopier (db)', () => {
       const copier = new PostgresBaseDataBulkCopier(db, catalog, journal);
       const result = await copier.copyBaseData(
         {
+          operationAttribution: startOperationAttribution(),
           actorId: ActorId.create('usrExecutor')._unsafeUnwrap(),
           initiator: { type: 'appUser', id: 'apuCurrent' },
         },
@@ -175,6 +182,7 @@ describe('PostgresBaseDataBulkCopier (db)', () => {
       plan.tables[0]!.targetActorStorageVersion = targetVersion;
       const result = await copier.copyBaseData(
         {
+          operationAttribution: startOperationAttribution(),
           actorId: ActorId.create('usrExecutor')._unsafeUnwrap(),
           initiator: { type: 'appUser', id: 'apuCurrent' },
         },
@@ -332,7 +340,10 @@ describe('PostgresBaseDataBulkCopier (db)', () => {
     const { container, baseId } = getV2NodeTestContainer();
     const copier = container.resolve<IBaseDataBulkCopier>(v2CoreTokens.baseDataBulkCopier);
     const db = container.resolve<Kysely<V1TeableDatabase>>(v2PostgresDbTokens.db);
-    const context = { actorId: ActorId.create('system')._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: ActorId.create('system')._unsafeUnwrap(),
+    };
     const schema = baseId.toString();
     await sql.raw(`CREATE SCHEMA IF NOT EXISTS ${quoteIdentifier(schema)}`).execute(db);
     for (const name of ['date_src', 'date_target']) {
@@ -407,7 +418,10 @@ describe('PostgresBaseDataBulkCopier (db)', () => {
     const { container, baseId } = getV2NodeTestContainer();
     const copier = container.resolve<IBaseDataBulkCopier>(v2CoreTokens.baseDataBulkCopier);
     const db = container.resolve<Kysely<V1TeableDatabase>>(v2PostgresDbTokens.db);
-    const context = { actorId: ActorId.create('system')._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: ActorId.create('system')._unsafeUnwrap(),
+    };
     const schema = baseId.toString();
     await createDataTables(db, schema);
     const plan = buildPlan(schema);
@@ -505,7 +519,10 @@ describe('PostgresBaseDataBulkCopier (db)', () => {
   it('reports unsupported when a source schema is not reachable', async () => {
     const { container, baseId } = getV2NodeTestContainer();
     const copier = container.resolve<IBaseDataBulkCopier>(v2CoreTokens.baseDataBulkCopier);
-    const context = { actorId: ActorId.create('system')._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: ActorId.create('system')._unsafeUnwrap(),
+    };
     const schema = baseId.toString();
     const plan = buildPlan(schema);
     const unreachablePlan: BaseDataBulkCopyPlan = {
@@ -527,7 +544,10 @@ describe('PostgresBaseDataBulkCopier (db)', () => {
     const { container, baseId } = getV2NodeTestContainer();
     const db = container.resolve<Kysely<V1TeableDatabase>>(v2PostgresDbTokens.db);
     const copier = container.resolve<IBaseDataBulkCopier>(v2CoreTokens.baseDataBulkCopier);
-    const context = { actorId: ActorId.create('system')._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: ActorId.create('system')._unsafeUnwrap(),
+    };
     const schema = baseId.toString();
     await sql.raw(`CREATE SCHEMA IF NOT EXISTS ${quoteIdentifier(schema)}`).execute(db);
 
@@ -540,7 +560,10 @@ describe('PostgresBaseDataBulkCopier (db)', () => {
     const { container, baseId } = getV2NodeTestContainer();
     const db = container.resolve<Kysely<V1TeableDatabase>>(v2PostgresDbTokens.db);
     const copier = container.resolve<IBaseDataBulkCopier>(v2CoreTokens.baseDataBulkCopier);
-    const context = { actorId: ActorId.create('system')._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: ActorId.create('system')._unsafeUnwrap(),
+    };
     const schema = baseId.toString();
     await createDataTables(db, schema);
     await sql.raw(`DROP TABLE ${qualified(`${schema}.junction_bulk_old`)}`).execute(db);
@@ -562,7 +585,10 @@ describe('PostgresBaseDataBulkCopier (db)', () => {
     const { container, baseId } = getV2NodeTestContainer();
     const copier = container.resolve<IBaseDataBulkCopier>(v2CoreTokens.baseDataBulkCopier);
     const db = container.resolve<Kysely<V1TeableDatabase>>(v2PostgresDbTokens.db);
-    const context = { actorId: ActorId.create('system')._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: ActorId.create('system')._unsafeUnwrap(),
+    };
     const schema = baseId.toString();
     await sql.raw(`CREATE SCHEMA IF NOT EXISTS ${quoteIdentifier(schema)}`).execute(db);
 
@@ -733,7 +759,10 @@ describe('PostgresBaseDataBulkCopier (db)', () => {
     const { container, baseId } = getV2NodeTestContainer();
     const copier = container.resolve<IBaseDataBulkCopier>(v2CoreTokens.baseDataBulkCopier);
     const db = container.resolve<Kysely<V1TeableDatabase>>(v2PostgresDbTokens.db);
-    const context = { actorId: ActorId.create('system')._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: ActorId.create('system')._unsafeUnwrap(),
+    };
     const schema = baseId.toString();
     await sql.raw(`CREATE SCHEMA IF NOT EXISTS ${quoteIdentifier(schema)}`).execute(db);
 

@@ -14,6 +14,7 @@ import { ActorId } from '../domain/shared/ActorId';
 import { domainError, type DomainError } from '../domain/shared/DomainError';
 import type { IDomainEvent } from '../domain/shared/DomainEvent';
 import type { ISpecification } from '../domain/shared/specification/ISpecification';
+import { DbTableName } from '../domain/table/DbTableName';
 import { ViewColumnMetaUpdated } from '../domain/table/events/ViewColumnMetaUpdated';
 import { FieldId } from '../domain/table/fields/FieldId';
 import { FieldName } from '../domain/table/fields/FieldName';
@@ -32,6 +33,7 @@ import { ViewColumnMeta } from '../domain/table/views/ViewColumnMeta';
 import { ViewName } from '../domain/table/views/ViewName';
 import type { IEventBus } from '../ports/EventBus';
 import type { IExecutionContext, IUnitOfWorkTransaction } from '../ports/ExecutionContext';
+import { startOperationAttribution } from '../ports/ExecutionContext';
 import { FieldOperationKind } from '../ports/FieldOperationPlugin';
 import type { IFindOptions } from '../ports/RepositoryQuery';
 import type { ITableRepository } from '../ports/TableRepository';
@@ -55,6 +57,7 @@ const createContext = (options?: {
   actorIdResult._unsafeUnwrap();
   actorIdResult._unsafeUnwrap();
   return {
+    operationAttribution: startOperationAttribution(),
     actorId: actorIdResult._unsafeUnwrap(),
     config:
       options?.maxFieldsPerTable == null && !options?.tableLimits
@@ -1463,5 +1466,128 @@ describe('CreateFieldHandler', () => {
 
     expect(result.isOk()).toBe(true);
     expectFieldOperationPluginToBeSkipped(calls, FieldOperationKind.create);
+  });
+  it('uses legacy host and foreign physical dbTableNames for link fields and symmetric side effects (T8973)', async () => {
+    const baseId = `bse${'l'.repeat(16)}`;
+    const hostTableId = `tbl${'m'.repeat(16)}`;
+    const foreignTableId = `tbl${'n'.repeat(16)}`;
+    const hostPrimaryId = `fld${'o'.repeat(16)}`;
+    const foreignPrimaryId = `fld${'p'.repeat(16)}`;
+    const hostLegacyDbName = `${baseId}.Legacy_Host_Table`;
+    const foreignLegacyDbName = `${baseId}.Legacy_Foreign_Table`;
+
+    const hostTable = Table.builder()
+      .withId(TableId.create(hostTableId)._unsafeUnwrap())
+      .withBaseId(BaseId.create(baseId)._unsafeUnwrap())
+      .withName(TableName.create('Legacy Host')._unsafeUnwrap())
+      .withDbTableName(DbTableName.rehydrate(hostLegacyDbName)._unsafeUnwrap())
+      .field()
+      .singleLineText()
+      .withId(FieldId.create(hostPrimaryId)._unsafeUnwrap())
+      .withName(FieldName.create('Host Name')._unsafeUnwrap())
+      .primary()
+      .done()
+      .view()
+      .defaultGrid()
+      .done()
+      .build()
+      ._unsafeUnwrap();
+
+    const foreignTable = Table.builder()
+      .withId(TableId.create(foreignTableId)._unsafeUnwrap())
+      .withBaseId(BaseId.create(baseId)._unsafeUnwrap())
+      .withName(TableName.create('Legacy Foreign')._unsafeUnwrap())
+      .withDbTableName(DbTableName.rehydrate(foreignLegacyDbName)._unsafeUnwrap())
+      .field()
+      .singleLineText()
+      .withId(FieldId.create(foreignPrimaryId)._unsafeUnwrap())
+      .withName(FieldName.create('Foreign Name')._unsafeUnwrap())
+      .primary()
+      .done()
+      .view()
+      .defaultGrid()
+      .done()
+      .build()
+      ._unsafeUnwrap();
+
+    const tableRepository = new InMemoryTableRepository();
+    tableRepository.tables.push(hostTable, foreignTable);
+    const tableSchemaRepository = new FakeTableSchemaRepository();
+    const eventBus = new FakeEventBus();
+    const unitOfWork = new FakeUnitOfWork();
+    const tableUpdateFlow = new TableUpdateFlow(
+      tableRepository,
+      tableSchemaRepository,
+      eventBus,
+      unitOfWork
+    );
+    const fieldCreationSideEffectService = new FieldCreationSideEffectService(tableUpdateFlow);
+    const foreignTableLoaderService = new ForeignTableLoaderService(tableRepository);
+    const handler = new CreateFieldHandler(
+      tableRepository,
+      tableUpdateFlow,
+      fieldCreationSideEffectService,
+      foreignTableLoaderService,
+      createFieldOperationPluginRunner(),
+      createNoopUndoRedoStackService(),
+      noopFieldUndoRedoSnapshotService
+    );
+
+    const manyOneCmd = CreateFieldCommand.create({
+      baseId,
+      tableId: hostTableId,
+      field: {
+        type: 'link',
+        name: 'Primary Contact',
+        options: {
+          relationship: 'manyOne',
+          foreignTableId,
+          lookupFieldId: foreignPrimaryId,
+          isOneWay: false,
+        },
+      },
+    })._unsafeUnwrap();
+
+    const manyOneRes = (await handler.handle(createContext(), manyOneCmd))._unsafeUnwrap();
+    const createdManyOne = manyOneRes.table
+      .getField((field) => field.name().toString() === 'Primary Contact')
+      ._unsafeUnwrap() as LinkField;
+    expect(createdManyOne.fkHostTableNameString()._unsafeUnwrap()).toBe(hostLegacyDbName);
+    const updatedForeign = tableRepository.tables.find(
+      (t) => t.id().toString() === foreignTableId
+    )!;
+    const reciprocalOneMany = updatedForeign
+      .getField((field) => field.id().equals(createdManyOne.symmetricFieldId()!))
+      ._unsafeUnwrap() as LinkField;
+    expect(reciprocalOneMany.fkHostTableNameString()._unsafeUnwrap()).toBe(hostLegacyDbName);
+
+    const oneOneCmd = CreateFieldCommand.create({
+      baseId,
+      tableId: hostTableId,
+      field: {
+        type: 'link',
+        name: 'Exclusive Partner',
+        options: {
+          relationship: 'oneOne',
+          foreignTableId,
+          lookupFieldId: foreignPrimaryId,
+          isOneWay: false,
+        },
+      },
+    })._unsafeUnwrap();
+
+    const oneOneRes = (await handler.handle(createContext(), oneOneCmd))._unsafeUnwrap();
+    const createdOneOne = oneOneRes.table
+      .getField((field) => field.name().toString() === 'Exclusive Partner')
+      ._unsafeUnwrap() as LinkField;
+    expect(createdOneOne.fkHostTableNameString()._unsafeUnwrap()).toBe(hostLegacyDbName);
+    const updatedForeignAfterOneOne = tableRepository.tables.find(
+      (t) => t.id().toString() === foreignTableId
+    )!;
+    const reciprocalOneOne = updatedForeignAfterOneOne
+      .getField((field) => field.id().equals(createdOneOne.symmetricFieldId()!))
+      ._unsafeUnwrap() as LinkField;
+    expect(reciprocalOneOne.fkHostTableNameString()._unsafeUnwrap()).toBe(hostLegacyDbName);
+    expect(reciprocalOneOne.foreignKeyNameString()._unsafeUnwrap()).toBe('__id');
   });
 });

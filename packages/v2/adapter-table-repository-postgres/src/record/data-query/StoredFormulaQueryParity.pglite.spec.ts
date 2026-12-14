@@ -37,6 +37,7 @@ import {
   type IExecutionContext,
   type ITableRecordQueryRepository,
   type UpdateRecordResult,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import {
   DataQueryDefinition,
@@ -319,7 +320,10 @@ describe('stored computed formula parity with query formulas (PGlite)', () => {
           CreateRecordCommand.create({
             tableId: outputTable.id().toString(),
             fields: Object.fromEntries(
-              Object.entries(input).map(([key, value]) => [source[key as keyof typeof source], value])
+              Object.entries(input).map(([key, value]) => [
+                source[key as keyof typeof source],
+                value,
+              ])
             ),
           })._unsafeUnwrap()
         )
@@ -537,7 +541,10 @@ describe('stored computed formula parity with query formulas (PGlite)', () => {
     recordRepository = testContainer.container.resolve<ITableRecordQueryRepository>(
       v2CoreTokens.tableRecordQueryRepository
     );
-    readContext = { actorId: ActorId.create('system')._unsafeUnwrap() };
+    readContext = {
+      actorId: ActorId.create('system')._unsafeUnwrap(),
+      operationAttribution: startOperationAttribution(),
+    };
     const baseId = testContainer.baseId.toString();
 
     // Collaborators of the base are the only users a user cell may resolve to.

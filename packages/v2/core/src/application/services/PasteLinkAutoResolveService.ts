@@ -19,7 +19,6 @@ import type { UndoRedoCommandLeafData } from '../../ports/UndoRedoStore';
 import { LinkTitleResolverService } from './LinkTitleResolverService';
 import { RecordBatchCreationService } from './RecordBatchCreationService';
 import { TableQueryService } from './TableQueryService';
-import { assertRecordActorStorageEnabled } from './withRecordWriteCoordination';
 
 export interface ResolvedLinkValue {
   readonly id: string;
@@ -226,7 +225,6 @@ export class PasteLinkAutoResolveService {
             ? 'activeWithPending'
             : 'active'
         );
-        yield* assertRecordActorStorageEnabled(targetContext, createTable);
         const creationResult = yield* await service.recordBatchCreationService.create(
           targetContext,
           {

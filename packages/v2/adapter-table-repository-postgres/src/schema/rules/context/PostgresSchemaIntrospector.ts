@@ -4,6 +4,7 @@ import { sql } from 'kysely';
 import { err, ok } from 'neverthrow';
 import type { Result } from 'neverthrow';
 
+import { isRelationVisible } from '../helpers/StatementBuilders';
 import type {
   ColumnInfo,
   ConstraintInfo,
@@ -19,6 +20,23 @@ import type {
 export class PostgresSchemaIntrospector implements SchemaIntrospector {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   constructor(private readonly db: Kysely<any>) {}
+
+  /**
+   * Whether an unqualified relation name resolves on this connection; see `isRelationVisible`.
+   */
+  async relationVisible(relation: string): Promise<Result<boolean, DomainError>> {
+    try {
+      return ok(await isRelationVisible(this.db, relation));
+    } catch (error) {
+      return err(
+        domainError.infrastructure({
+          message: `Failed to check relation visibility: ${error instanceof Error ? error.message : String(error)}`,
+          code: 'schema.introspection_failed',
+          details: { relation },
+        })
+      );
+    }
+  }
 
   async columnExists(
     schema: string | null,

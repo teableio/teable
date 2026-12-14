@@ -16,13 +16,17 @@ import { Table } from '../domain/table/Table';
 import type { TableUpdateResult } from '../domain/table/TableMutator';
 import { TableName } from '../domain/table/TableName';
 import type { IExecutionContext } from '../ports/ExecutionContext';
+import { startOperationAttribution } from '../ports/ExecutionContext';
 import type { ITableRepository } from '../ports/TableRepository';
 import type { IViewOperationPlugin } from '../ports/ViewOperationPlugin';
 import { ViewOperationKind } from '../ports/ViewOperationPlugin';
 import { ApplyViewManualSortCommand } from './ApplyViewManualSortCommand';
 import { ApplyViewManualSortHandler } from './ApplyViewManualSortHandler';
 
-const context: IExecutionContext = { actorId: ActorId.create('actor')._unsafeUnwrap() };
+const context: IExecutionContext = {
+  operationAttribution: startOperationAttribution(),
+  actorId: ActorId.create('actor')._unsafeUnwrap(),
+};
 
 const buildTable = (): Table => {
   const builder = Table.builder()

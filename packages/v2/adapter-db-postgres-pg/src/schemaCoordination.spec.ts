@@ -1,5 +1,10 @@
 import { pgErrorCode } from '@teable/v2-adapter-db-postgres-shared';
-import { ActorId, type DomainError, type IExecutionContext } from '@teable/v2-core';
+import {
+  ActorId,
+  type DomainError,
+  type IExecutionContext,
+  startOperationAttribution,
+} from '@teable/v2-core';
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from '@testcontainers/postgresql';
 import type { Result } from 'neverthrow';
 import { Pool as PgPool } from 'pg';
@@ -14,6 +19,7 @@ const TABLE_A = `tbl${'a'.repeat(16)}`;
 const TABLE_B = `tbl${'b'.repeat(16)}`;
 
 const createContext = (): IExecutionContext => ({
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('system')._unsafeUnwrap(),
 });
 

@@ -10,6 +10,7 @@ import { ActorId } from '../domain/shared/ActorId';
 import { domainError, type DomainError } from '../domain/shared/DomainError';
 import type { Table } from '../domain/table/Table';
 import type { IExecutionContext } from '../ports/ExecutionContext';
+import { startOperationAttribution } from '../ports/ExecutionContext';
 import type { RecordActorAttribution } from '../ports/TableRecordRepository';
 import { UpsertRecordsCommand } from './UpsertRecordsCommand';
 import { UpsertRecordsHandler } from './UpsertRecordsHandler';
@@ -17,6 +18,7 @@ import { UpsertRecordsHandler } from './UpsertRecordsHandler';
 const TBL_ID = `tbl${'a'.repeat(16)}`;
 
 const context: IExecutionContext = {
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('system')._unsafeUnwrap(),
   windowId: 'window-upsert',
 };

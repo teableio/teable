@@ -4,9 +4,16 @@ import type { Result } from 'neverthrow';
 
 import { domainError, type DomainError } from '../../domain/shared/DomainError';
 import { composeAndSpecs } from '../../domain/shared/specification/composeAndSpecs';
+import type { ISpecification } from '../../domain/shared/specification/ISpecification';
 import { LinkField } from '../../domain/table/fields/types/LinkField';
+import type { LinkFieldConfig } from '../../domain/table/fields/types/LinkFieldConfig';
+import { LookupField } from '../../domain/table/fields/types/LookupField';
+import { RollupField } from '../../domain/table/fields/types/RollupField';
 import type { LinkForeignTableReference } from '../../domain/table/fields/visitors/LinkForeignTableReferenceVisitor';
 import { UpdateLinkConfigSpec } from '../../domain/table/specs/field-updates/UpdateLinkConfigSpec';
+import { UpdateLookupOptionsSpec } from '../../domain/table/specs/field-updates/UpdateLookupOptionsSpec';
+import { UpdateRollupConfigSpec } from '../../domain/table/specs/field-updates/UpdateRollupConfigSpec';
+import type { ITableSpecVisitor } from '../../domain/table/specs/ITableSpecVisitor';
 import type { Table } from '../../domain/table/Table';
 import { Table as TableAggregate } from '../../domain/table/Table';
 import { TableId } from '../../domain/table/TableId';
@@ -429,28 +436,103 @@ export class TableSchemaOperationRepairHandler implements ISchemaOperationHandle
       const tablesById = new Map(
         [...foreignTables, ...tables].map((table) => [table.id().toString(), table] as const)
       );
-      const updates = new Map<Table, UpdateLinkConfigSpec[]>();
-      for (const table of tables) {
-        for (const field of table.getFields()) {
+      const updates = new Map<Table, Array<ISpecification<Table, ITableSpecVisitor>>>();
+      const repairedLinks = new Set<string>();
+
+      const recordNormalizedLink = (
+        ownerTable: Table,
+        linkField: LinkField,
+        previousConfig: LinkFieldConfig
+      ) => {
+        const key = `${ownerTable.id().toString()}:${linkField.id().toString()}`;
+        if (repairedLinks.has(key)) return;
+        repairedLinks.add(key);
+        const specs = updates.get(ownerTable) ?? [];
+        specs.push(UpdateLinkConfigSpec.create(linkField.id(), previousConfig, linkField.config()));
+        // Refresh lookup_options on resolved dependent lookup/rollup fields in
+        // the same metadata transaction so stored fkHostTableName stays aligned.
+        // Skip pending lookups so a broken lookup is never rewritten as text.
+        for (const candidate of ownerTable.getFields()) {
           if (
-            !(field instanceof LinkField) ||
-            field.relationship().toString() !== 'oneMany' ||
-            field.isOneWay()
+            candidate instanceof LookupField &&
+            !candidate.isPending() &&
+            candidate.linkFieldId().equals(linkField.id())
           ) {
+            specs.push(
+              UpdateLookupOptionsSpec.create(
+                candidate.id(),
+                candidate.lookupOptions(),
+                candidate.lookupOptions()
+              )
+            );
+          } else if (
+            candidate instanceof RollupField &&
+            candidate.linkFieldId().equals(linkField.id())
+          ) {
+            specs.push(
+              UpdateRollupConfigSpec.create(candidate.id(), candidate.config(), candidate.config())
+            );
+          }
+        }
+        updates.set(ownerTable, specs);
+      };
+
+      for (const table of tables) {
+        const hostTableDbTableNameResult = table.dbTableName();
+        const hostTableDbTableName = hostTableDbTableNameResult.isOk()
+          ? hostTableDbTableNameResult.value
+          : undefined;
+        for (const field of table.getFields()) {
+          if (!(field instanceof LinkField)) {
+            continue;
+          }
+          const relationship = field.relationship().toString();
+          if (relationship === 'manyMany' || (relationship === 'oneMany' && field.isOneWay())) {
             continue;
           }
           const foreignTable = tablesById.get(field.foreignTableId().toString());
-          if (!foreignTable) continue;
+          const foreignTableDbTableNameResult = foreignTable?.dbTableName();
+          const foreignTableDbTableName = foreignTableDbTableNameResult?.isOk()
+            ? foreignTableDbTableNameResult.value
+            : undefined;
+          if (!hostTableDbTableName && !foreignTableDbTableName) continue;
           const previousConfig = field.config();
           yield* field.ensureDbConfig({
             baseId: table.baseId(),
             hostTableId: table.id(),
-            foreignTableDbTableName: yield* foreignTable.dbTableName(),
+            hostTableDbTableName,
+            foreignTableDbTableName,
           });
-          if (field.config() === previousConfig) continue;
-          const specs = updates.get(table) ?? [];
-          specs.push(UpdateLinkConfigSpec.create(field.id(), previousConfig, field.config()));
-          updates.set(table, specs);
+          if (field.config() !== previousConfig) {
+            recordNormalizedLink(table, field, previousConfig);
+          }
+
+          // When a two-way reciprocal field already exists on the foreign table,
+          // side-effect replay skips it; normalize it in the same transaction so
+          // reverse writes and exclusivity checks target the real physical table.
+          const symmetricFieldId = field.symmetricFieldId();
+          if (symmetricFieldId && foreignTable) {
+            const reciprocalResult = foreignTable.getField((candidate) =>
+              candidate.id().equals(symmetricFieldId)
+            );
+            if (reciprocalResult.isOk() && reciprocalResult.value instanceof LinkField) {
+              const reciprocalField = reciprocalResult.value;
+              const prevReciprocalConfig = reciprocalField.config();
+              yield* reciprocalField.ensureDbConfig({
+                baseId: foreignTable.baseId(),
+                hostTableId: foreignTable.id(),
+                hostTableDbTableName: foreignTableDbTableName,
+                foreignTableDbTableName: hostTableDbTableName,
+                previousFkHostTableName:
+                  field.config() !== previousConfig && previousConfig.hasDbConfig()
+                    ? previousConfig.fkHostTableName()
+                    : undefined,
+              });
+              if (reciprocalField.config() !== prevReciprocalConfig) {
+                recordNormalizedLink(foreignTable, reciprocalField, prevReciprocalConfig);
+              }
+            }
+          }
         }
       }
       if (updates.size === 0) return ok(undefined);

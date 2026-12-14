@@ -16,6 +16,8 @@ import type {
 } from '../../../global/data-db-client-manager.service';
 import { DataDbClientManager } from '../../../global/data-db-client-manager.service';
 import { mapWithConcurrency } from '../../../utils/map-with-concurrency';
+import { readComputedAnomalies, readComputedAnomalyMonitorPage } from './computed-anomalies';
+import { ComputedAnomalyNotificationService } from './computed-anomaly-notification.service';
 import {
   COMPUTED_OUTBOX_CLAIM_CONCURRENCY_MAX,
   COMPUTED_OUTBOX_CLAIM_CONCURRENCY_MIN,
@@ -250,7 +252,9 @@ export class ComputedOutboxMonitorService implements OnApplicationBootstrap, OnM
     @Optional()
     private readonly workerConcurrency?: ComputedOutboxWorkerConcurrencyService,
     @Optional()
-    private readonly claimConcurrency?: ComputedOutboxClaimConcurrencyService
+    private readonly claimConcurrency?: ComputedOutboxClaimConcurrencyService,
+    @Optional()
+    private readonly anomalyNotifications?: ComputedAnomalyNotificationService
   ) {}
 
   onApplicationBootstrap(): void {
@@ -482,6 +486,14 @@ export class ComputedOutboxMonitorService implements OnApplicationBootstrap, OnM
   private async collect(): Promise<ComputedOutboxMonitorSnapshot> {
     const sampledAt = new Date().toISOString();
     const [queue, outbox] = await Promise.all([this.inspectQueue(), this.inspectOutbox()]);
+    void this.anomalyNotifications?.sample((tableId, cursors, scope) =>
+      tableId
+        ? readComputedAnomalies(this.dataDbClientManager, {
+            tableId,
+            ...(scope ? { fieldId: scope.fieldId ?? null, changeType: scope.changeType } : {}),
+          })
+        : readComputedAnomalyMonitorPage(this.dataDbClientManager, cursors)
+    );
     const reasons = this.healthReasons(queue, outbox);
     const critical = reasons.some((reason) =>
       ['queue_unavailable', 'queue_paused', 'consumer_unavailable'].includes(reason)

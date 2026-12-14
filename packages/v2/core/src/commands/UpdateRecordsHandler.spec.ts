@@ -45,6 +45,7 @@ import type { TableSortKey } from '../domain/table/TableSortKey';
 import { NoopLogger } from '../ports/defaults/NoopLogger';
 import type { IEventBus } from '../ports/EventBus';
 import type { IExecutionContext, IUnitOfWorkTransaction } from '../ports/ExecutionContext';
+import { startOperationAttribution } from '../ports/ExecutionContext';
 import { EventBusDomainWriteTransaction } from '../ports/memory/EventBusDomainWriteTransaction';
 import type { IRecordOrderCalculator } from '../ports/RecordOrderCalculator';
 import type { IRecordOrderColumnPreparer } from '../ports/RecordOrderColumnPreparer';
@@ -87,7 +88,12 @@ import { UpdateRecordsHandler } from './UpdateRecordsHandler';
 
 const createContext = (config?: IExecutionContext['config']): IExecutionContext => {
   const actorId = ActorId.create('system')._unsafeUnwrap();
-  return { actorId, windowId: 'test-window', config };
+  return {
+    operationAttribution: startOperationAttribution(),
+    actorId,
+    windowId: 'test-window',
+    config,
+  };
 };
 
 class FakeSpan implements ISpan {

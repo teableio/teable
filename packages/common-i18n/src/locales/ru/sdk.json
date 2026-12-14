@@ -607,7 +607,7 @@
     },
     "MID": {
       "summary": "Извлекает подстроку длиной count символов, начиная с позиции whereToStart.",
-      "example": "MID(\"Hello Teable\", 6, 6) => \"Teable\""
+      "example": "MID(\"Hello Teable\", 7, 6) => \"Teable\""
     },
     "LEFT": {
       "summary": "Извлекает howMany символов с начала строки.",
@@ -623,7 +623,7 @@
     },
     "REGEXP_REPLACE": {
       "summary": "Заменяет все подстроки, совпадающие с регулярным выражением, на текст замены.",
-      "example": "REGEXP_REPLACE(\"Hello Table\", \"H.* \", \"\") => \"Teable\""
+      "example": "REGEXP_REPLACE(\"Hello Teable\", \"H.* \", \"\") => \"Teable\""
     },
     "SUBSTITUTE": {
       "summary": "Заменяет вхождения old_text на new_text. Можно указать индекс для замены конкретного вхождения old_text.",
@@ -803,7 +803,7 @@
     },
     "COUNTALL": {
       "summary": "Возвращает количество всех элементов, включая текст и пустые значения.",
-      "example": "COUNTALL(100, 200, \"\", \"Teable\", TRUE()) => 5"
+      "example": "COUNTALL(100, 200, \"\", \"Teable\", TRUE) => 5"
     },
     "COUNTA": {
       "summary": "Возвращает количество непустых значений.",
@@ -815,19 +815,19 @@
     },
     "ARRAY_JOIN": {
       "summary": "Объединяет массив элементов в строку с указанным разделителем.",
-      "example": "ARRAY_JOIN([\"Том\", \"Джерри\", \"Майк\"], \"; \") => \"Том; Джерри; Майк\""
+      "example": "ARRAY_JOIN({Tags}, \"; \") => \"Том; Джерри; Майк\""
     },
     "ARRAY_UNIQUE": {
       "summary": "Возвращает уникальные элементы массива.",
-      "example": "ARRAY_UNIQUE([1, 2, 3, 2, 1]) => [1, 2, 3]"
+      "example": "ARRAY_UNIQUE({Tags1}, {Tags2}) => [\"A\", \"B\", \"C\"]"
     },
     "ARRAY_FLATTEN": {
       "summary": "Разворачивает массив, удаляя любые вложенные массивы.",
-      "example": "ARRAY_FLATTEN([1, 2, \" \", 3, true], [\"ABC\"]) => [1, 2, 3, \" \", true, \"ABC\"]"
+      "example": "ARRAY_FLATTEN({Tags1}, {Tags2}) => [\"A\", \"B\", \"B\", \"C\"]"
     },
     "ARRAY_COMPACT": {
       "summary": "Удаляет пустые строки и null-значения из массива.",
-      "example": "ARRAY_COMPACT([1, 2, 3, \"\", null, \"ABC\"]) => [1, 2, 3, \"ABC\"]"
+      "example": "ARRAY_COMPACT({Items}) => [\"A\", \"B\", \"C\"]"
     },
     "TEXT_ALL": {
       "summary": "Возвращает все текстовые значения.",

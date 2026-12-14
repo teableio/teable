@@ -1,11 +1,11 @@
 import type { ICommandBus, IExecutionContext, IPublicCommand, IQueryBus } from '@teable/v2-core';
-import { ActorId, v2CoreTokens } from '@teable/v2-core';
+import { ActorId, startOperationAttribution, v2CoreTokens } from '@teable/v2-core';
 import type { DependencyContainer } from '@teable/v2-di';
 
 export const createReproContext = (): IExecutionContext => {
   const actorIdResult = ActorId.create('cli-repro-computed');
   if (actorIdResult.isErr()) throw actorIdResult.error;
-  return { actorId: actorIdResult.value };
+  return { actorId: actorIdResult.value, operationAttribution: startOperationAttribution() };
 };
 
 export const executeReproCommand = async <TCommand extends IPublicCommand, TResult>(

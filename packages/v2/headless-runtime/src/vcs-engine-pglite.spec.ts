@@ -12,6 +12,7 @@ import {
   type CreateBaseResult,
   type CreateFieldResult,
   type CreateTableResult,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { diffSnapshots, type IBaseVcsSnapshot } from '@teable/v2-vcs';
 import {
@@ -61,7 +62,7 @@ async function seedRelationalOrdersBase(
   runtime: Awaited<ReturnType<typeof createHeadlessRuntime>>
 ): Promise<IBaseVcsSnapshot> {
   const actorId = ActorId.create('usr_headless')._unsafeUnwrap();
-  const ctx = { actorId };
+  const ctx = { operationAttribution: startOperationAttribution(), actorId };
 
   expect(
     (
@@ -437,7 +438,10 @@ describe('engine: V2EngineSyncAdapter & PgliteLocalEngineAdapter', () => {
     });
     const orderNoteFieldId = 'fldOrderNote0000001';
     try {
-      const ctx = { actorId: ActorId.create('usr_local_dev')._unsafeUnwrap() };
+      const ctx = {
+        operationAttribution: startOperationAttribution(),
+        actorId: ActorId.create('usr_local_dev')._unsafeUnwrap(),
+      };
       const addFieldRes = await localRuntime.commandBus.execute(
         ctx,
         CreateFieldCommand.create({
@@ -658,7 +662,10 @@ describe('engine: V2EngineSyncAdapter & PgliteLocalEngineAdapter', () => {
       backend: { kind: 'pglite', dataDir: pgliteDir },
     });
     try {
-      const ctx = { actorId: ActorId.create('usr_local_edit')._unsafeUnwrap() };
+      const ctx = {
+        operationAttribution: startOperationAttribution(),
+        actorId: ActorId.create('usr_local_edit')._unsafeUnwrap(),
+      };
       const updRes = await editRuntime.commandBus.execute(
         ctx,
         UpdateRecordsCommand.create({

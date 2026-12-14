@@ -3992,6 +3992,9 @@ importers:
       ts-pattern:
         specifier: 5.0.8
         version: 5.0.8
+      uuid:
+        specifier: 11.1.1
+        version: 11.1.1
       zod:
         specifier: 4.6.7
         version: 4.6.7

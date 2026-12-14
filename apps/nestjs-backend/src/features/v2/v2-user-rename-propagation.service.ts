@@ -1,6 +1,11 @@
 import { Injectable, Logger } from '@nestjs/common';
 import type { IExecutionContext, IInternalCommandBus, ITracer } from '@teable/v2-core';
-import { ActorId, PropagateUserRenameCommand, v2CoreTokens } from '@teable/v2-core';
+import {
+  ActorId,
+  PropagateUserRenameCommand,
+  startOperationAttribution,
+  v2CoreTokens,
+} from '@teable/v2-core';
 
 import { V2ContainerService } from './v2-container.service';
 
@@ -34,6 +39,7 @@ export class V2UserRenamePropagationService {
     const tracer = container.resolve<ITracer>(v2CoreTokens.tracer);
     const context: IExecutionContext = {
       actorId: actorIdResult.value,
+      operationAttribution: startOperationAttribution(),
       tracer,
       requestId: input.requestId ?? `user-rename:${input.userId}:${Date.now()}`,
     };

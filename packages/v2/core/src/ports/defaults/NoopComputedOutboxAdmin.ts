@@ -126,6 +126,20 @@ export class NoopComputedOutboxAdmin implements IComputedOutboxAdmin {
     return err(domainError.notImplemented({ message: NOT_CONFIGURED }));
   }
 
+  async pauseField(): Promise<Result<ComputedOutboxPauseScope, DomainError>> {
+    return err(domainError.notImplemented({ message: NOT_CONFIGURED }));
+  }
+
+  async cancelField(): Promise<
+    Result<{ lease: ComputedOutboxPauseScope; parkedTaskCount: number }, DomainError>
+  > {
+    return err(domainError.notImplemented({ message: NOT_CONFIGURED }));
+  }
+
+  async resumeField(): Promise<Result<ComputedOutboxPauseScope | null, DomainError>> {
+    return err(domainError.notImplemented({ message: NOT_CONFIGURED }));
+  }
+
   async resumeScope(): Promise<Result<ResumeComputedOutboxScopeResult, DomainError>> {
     return err(domainError.notImplemented({ message: NOT_CONFIGURED }));
   }

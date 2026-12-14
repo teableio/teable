@@ -33,6 +33,10 @@ class FakeMigrationClient implements IDataDbPreflightClient {
     return { rows: [] as T[] };
   }
 
+  async beginTransaction() {
+    return { raw: this.raw.bind(this), rollback: async () => undefined };
+  }
+
   async destroy() {
     return undefined;
   }
@@ -216,6 +220,7 @@ describe('DataDbMigrationService', () => {
       },
     };
     const brokenClient: IDataDbPreflightClient = {
+      beginTransaction: () => client.beginTransaction(),
       destroy: () => client.destroy(),
       raw: async <T = unknown>(sql: string, bindings?: unknown[]) => {
         if (sql === 'SELECT broken') {

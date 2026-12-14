@@ -595,7 +595,7 @@
     },
     "MID": {
       "summary": "从 whereToStart 开始提取 count 个字符的子字符串。",
-      "example": "MID(\"Hello Teable\", 6, 6) => \"Teable\""
+      "example": "MID(\"Hello Teable\", 7, 6) => \"Teable\""
     },
     "LEFT": {
       "summary": "从字符串开头提取 howMany 个字符。",
@@ -611,7 +611,7 @@
     },
     "REGEXP_REPLACE": {
       "summary": "用替换文本替换所有匹配正则表达式的子字符串。",
-      "example": "REGEXP_REPLACE(\"Hello Table\", \"H.* \", \"\") => \"Teable\""
+      "example": "REGEXP_REPLACE(\"Hello Teable\", \"H.* \", \"\") => \"Teable\""
     },
     "SUBSTITUTE": {
       "summary": "将 old_text 替换为 new_text。\n可指定一个序号 N（从 1 开始），只替换第 N 次出现的 old_text；不指定时替换所有出现的 old_text。",
@@ -791,7 +791,7 @@
     },
     "COUNTALL": {
       "summary": "返回包括文本和空白在内的所有元素的数量。",
-      "example": "COUNTALL(100, 200, \"\", \"Teable\", TRUE()) => 5"
+      "example": "COUNTALL(100, 200, \"\", \"Teable\", TRUE) => 5"
     },
     "COUNTA": {
       "summary": "返回非空值的数量。此函数同时计算数字和文本值。",
@@ -803,19 +803,19 @@
     },
     "ARRAY_JOIN": {
       "summary": "使用分隔符将汇总项数组连接成一个字符串。",
-      "example": "ARRAY_JOIN([\"Tom\", \"Jerry\", \"Mike\"], \"; \") => \"Tom; Jerry; Mike\""
+      "example": "ARRAY_JOIN({Tags}, \"; \") => \"Tom; Jerry; Mike\""
     },
     "ARRAY_UNIQUE": {
       "summary": "返回数组中的唯一项。",
-      "example": "ARRAY_UNIQUE([1, 2, 3, 2, 1]) => [1, 2, 3]"
+      "example": "ARRAY_UNIQUE({Tags1}, {Tags2}) => [\"A\", \"B\", \"C\"]"
     },
     "ARRAY_FLATTEN": {
       "summary": "通过移除任何数组嵌套来扁平化数组。所有项目成为单个数组的元素。",
-      "example": "ARRAY_FLATTEN([1, 2, \" \", 3, true], [\"ABC\"]) => [1, 2, 3, \" \", true, \"ABC\"]"
+      "example": "ARRAY_FLATTEN({Tags1}, {Tags2}) => [\"A\", \"B\", \"B\", \"C\"]"
     },
     "ARRAY_COMPACT": {
       "summary": "从数组中移除空字符串和空值。保留 \"false\" 和包含一个或多个空白字符的字符串。",
-      "example": "ARRAY_COMPACT([1, 2, 3, \"\", null, \"ABC\"]) => [1, 2, 3, \"ABC\"]"
+      "example": "ARRAY_COMPACT({Items}) => [\"A\", \"B\", \"C\"]"
     },
     "TEXT_ALL": {
       "summary": "返回所有字符串",

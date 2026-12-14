@@ -24,7 +24,7 @@ import {
   formatMultiplier,
   formatPriceToCredits,
 } from './ai-model-select/utils';
-import { GATEWAY_PROVIDER_ICONS } from './constant';
+import { getGatewayProviderIcon } from './constant';
 
 // Capability labels for display
 export const CAPABILITY_LABELS: Record<string, string> = {
@@ -248,9 +248,7 @@ export function GatewayModelPickerDialog({
                 {filteredModels.map((model) => {
                   const isSelected = selectedModelId === model.id;
                   const isDisabled = isModelDisabled?.(model) ?? false;
-                  const ProviderIcon = model.ownedBy
-                    ? GATEWAY_PROVIDER_ICONS[model.ownedBy as keyof typeof GATEWAY_PROVIDER_ICONS]
-                    : undefined;
+                  const ProviderIcon = getGatewayProviderIcon(model.ownedBy);
 
                   return (
                     <button

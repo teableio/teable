@@ -185,7 +185,6 @@ describeSplitDb('Dual DB split smoke (e2e)', () => {
   let dataPrisma: DataPrismaService;
   let eventEmitterService: EventEmitterService;
   let awaitWithRecordHistory: <T>(fn: () => Promise<T>) => Promise<T>;
-  let awaitWithOperation: <T>(fn: () => Promise<T>) => Promise<T>;
   let baseConfigService: IBaseConfig;
   let recordHistoryDisabled: boolean | undefined;
 
@@ -204,7 +203,6 @@ describeSplitDb('Dual DB split smoke (e2e)', () => {
       eventEmitterService,
       Events.RECORD_HISTORY_CREATE
     );
-    awaitWithOperation = createAwaitWithEvent(eventEmitterService, Events.OPERATION_PUSH);
     ensureUndoRedoWindowIdHeader(`win_split_${Date.now()}`);
     baseConfigService = app.get(baseConfig.KEY) as IBaseConfig;
     recordHistoryDisabled = baseConfigService.recordHistoryDisabled;
@@ -303,7 +301,7 @@ describeSplitDb('Dual DB split smoke (e2e)', () => {
     createdTables.push(table);
 
     const recordId = table.records[0].id;
-    await awaitWithOperation(() => deleteRecord(table.id, recordId));
+    await deleteRecord(table.id, recordId);
 
     await expect(
       waitForCount(() => countTableTrash(dataPrisma, table.id, ResourceType.Record), 1)
@@ -335,7 +333,7 @@ describeSplitDb('Dual DB split smoke (e2e)', () => {
     const recordsAfterRestore = await getRecords(table.id, { fieldKeyType: FieldKeyType.Id });
     expect(recordsAfterRestore.records.some((record) => record.id === recordId)).toBe(true);
 
-    await awaitWithOperation(() => deleteRecord(table.id, recordId));
+    await deleteRecord(table.id, recordId);
     await expect(
       waitForCount(() => countTableTrash(dataPrisma, table.id, ResourceType.Record), 1)
     ).resolves.toBe(1);

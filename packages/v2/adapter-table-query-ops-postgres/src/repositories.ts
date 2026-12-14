@@ -21,11 +21,19 @@ import type { Insertable, Kysely } from 'kysely';
 import { sql } from 'kysely';
 import { err, ok, type Result } from 'neverthrow';
 
+import { COMPUTED_INDEX_LOCK_NAMESPACE } from './computedIndex';
 import { getTablePhysicalName, toInfrastructureError } from './helpers';
 import type { TableQueryObservationDatabase, TableQueryOpsDatabase } from './schema';
 import type { UnknownPostgresDatabase } from './types';
 
 const toJsonb = (value: unknown) => sql`${JSON.stringify(value)}::jsonb`;
+
+const computedIndexTask = sql<boolean>`(kind = 'create_filter_index'
+  AND payload->>'trigger' = 'admin_index' AND payload->>'executionMode' = 'manual'
+  AND jsonb_typeof(payload->'computedIndex') = 'object'
+  AND payload->'confirmed' = 'true'::jsonb
+  AND jsonb_typeof(payload->'confirmationKey') = 'string'
+  AND length(payload->>'confirmationKey') > 0)`;
 
 export type PostgresTableQueryObservationRepositoryOptions = {
   readonly lockTimeoutMs?: number;
@@ -1086,7 +1094,8 @@ export class PostgresTableQueryRemediationTaskRepository {
           AND (${owned} OR (locked_by IS NULL AND locked_at IS NULL)))
           OR (status = 'running' AND attempts = ${snapshot.attempts} AND ${owned}
             AND (kind IN ('create_search_access_path', 'rebuild_search_access_path', 'create_search_vector', 'rebuild_search_vector')
-              OR (kind = 'drop_search_access_path' AND payload->>'trigger' = 'reclaim'))))
+              OR (kind = 'drop_search_access_path' AND payload->>'trigger' = 'reclaim')
+              OR ${computedIndexTask})))
           AND ${snapshot.lockedAt}::timestamptz >= ${reservationCutoff}::timestamptz`
       : isDeferred
         ? sql`(${owned}) AND status = 'running'
@@ -1278,9 +1287,13 @@ export class PostgresTableQueryRemediationTaskRepository {
               AND ((kind IN ('create_search_access_path', 'rebuild_search_access_path', 'create_search_vector', 'rebuild_search_vector')
                 AND (execution_state IS NOT NULL OR payload->>'trigger' = 'schema_change'
                   OR (payload ->> 'trigger' = 'admin_search_access_path' AND payload ->> 'executionMode' = 'manual')))
-                OR (kind = 'drop_search_access_path' AND payload->>'trigger' = 'reclaim'))
+                OR (kind = 'drop_search_access_path' AND payload->>'trigger' = 'reclaim')
+                OR ${computedIndexTask})
             ))
-            AND (
+            AND CASE WHEN payload ? 'computedIndex' THEN
+              ${input.scope === 'manual_search' && input.allowManualIndexExecution && input.allowedKinds.includes('create_filter_index')}
+              AND ${computedIndexTask}
+            ELSE (
               ${input.scope === 'all'}
               OR (
                 ${input.scope === 'manual_search'}
@@ -1293,7 +1306,7 @@ export class PostgresTableQueryRemediationTaskRepository {
                 AND payload ->> 'trigger' IN ('schema_change', 'reclaim')
                 AND kind IN ('create_search_access_path', 'rebuild_search_access_path', 'drop_search_access_path')
               )
-            )
+            ) END
             AND (payload->>'trigger' IS DISTINCT FROM 'reclaim' OR (
               kind = 'drop_search_access_path' AND EXISTS (
                 SELECT 1 FROM table_query_search_vector_config config
@@ -1365,7 +1378,8 @@ export class PostgresTableQueryRemediationTaskRepository {
                   OR (kind = 'drop_search_access_path' AND payload->>'trigger' = 'reclaim'))))
             AND (locked_at IS NULL OR locked_at < ${new Date(input.now.getTime() - 60_000)})
             AND (status <> 'running' OR pg_try_advisory_xact_lock(
-              hashtext('teable.table_query_ops.search_vector'), hashtext(table_id)))
+              hashtext(CASE WHEN ${computedIndexTask} THEN ${COMPUTED_INDEX_LOCK_NAMESPACE}
+                ELSE 'teable.table_query_ops.search_vector' END), hashtext(table_id)))
           ORDER BY CASE WHEN payload->>'trigger' = 'schema_change'
               OR (kind = 'drop_search_access_path' AND payload->>'trigger' = 'reclaim')
             THEN coalesce(last_modified_time, created_time) ELSE created_time END ASC

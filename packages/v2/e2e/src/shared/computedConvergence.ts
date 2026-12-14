@@ -7,6 +7,7 @@ import {
   createTableOkResponseSchema,
   deleteRecordsOkResponseSchema,
   updateRecordOkResponseSchema,
+  updateRecordsOkResponseSchema,
 } from '@teable/v2-contract-http';
 import { createV2ExpressRouter } from '@teable/v2-contract-http-express';
 import { RecordId } from '@teable/v2-core';
@@ -78,10 +79,12 @@ export const createConvergenceHarness = async (profile: ExecutionProfile) => {
   });
   const executionContext = await createStandaloneExecutionContext(testContainer);
   const app = express();
-  app.use(createV2ExpressRouter({
-    createContainer: () => testContainer.container,
-    createExecutionContext: () => executionContext,
-  }));
+  app.use(
+    createV2ExpressRouter({
+      createContainer: () => testContainer.container,
+      createExecutionContext: () => executionContext,
+    })
+  );
   const server = await new Promise<Server>((resolve, reject) => {
     const listening = app.listen(0, '127.0.0.1', () => resolve(listening));
     listening.once('error', reject);
@@ -142,6 +145,15 @@ export const createConvergenceHarness = async (profile: ExecutionProfile) => {
       updateRecordOkResponseSchema.parse(
         await request('updateRecord', { tableId: table.id, recordId, fields })
       );
+    },
+    async updateRecords(
+      table: ConvergenceTable,
+      records: { id: string; fields: Record<string, unknown> }[]
+    ) {
+      const result = updateRecordsOkResponseSchema.parse(
+        await request('updateRecords', { tableId: table.id, records })
+      );
+      expect(result.data.updatedCount).toBe(records.length);
     },
     async deleteRecord(table: ConvergenceTable, recordId: string) {
       deleteRecordsOkResponseSchema.parse(

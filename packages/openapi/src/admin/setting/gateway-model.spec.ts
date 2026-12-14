@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { gatewayModelSchema } from './gateway-model';
+import {
+  convertGatewayApiModel,
+  gatewayApiModelSchema,
+  gatewayModelSchema,
+  GatewayModelProviderValues,
+} from './gateway-model';
+import { updateSettingRoSchema } from './update';
 
 describe('gateway model schemas', () => {
   it.each([
@@ -28,6 +34,41 @@ describe('gateway model schemas', () => {
       });
       expect(parsed.ownedBy).toBe(ownedBy);
     }
+  });
+
+  it('accepts a provider the gateway added after the known list was written', () => {
+    const ownedBy = 'provider-added-later';
+    expect(GatewayModelProviderValues).not.toContain(ownedBy);
+
+    const fromGateway = convertGatewayApiModel({ id: `${ownedBy}/some-model`, owned_by: ownedBy });
+    expect(gatewayApiModelSchema.parse(fromGateway).ownedBy).toBe(ownedBy);
+    expect(
+      gatewayModelSchema.parse({ id: fromGateway.id, label: 'Some Model', ownedBy }).ownedBy
+    ).toBe(ownedBy);
+  });
+
+  it('saves a model list that holds a provider outside the known list', () => {
+    const parsed = updateSettingRoSchema.safeParse({
+      aiConfig: {
+        gatewayModels: [
+          { id: 'openai/gpt-4o', label: 'GPT-4o', ownedBy: 'openai' },
+          {
+            id: 'provider-added-later/some-model',
+            label: 'Some Model',
+            ownedBy: 'provider-added-later',
+          },
+        ],
+      },
+    });
+
+    expect(parsed.success).toBe(true);
+  });
+
+  it('drops an empty provider from the gateway instead of keeping a value no schema accepts', () => {
+    expect(convertGatewayApiModel({ id: 'x/some-model', owned_by: '' }).ownedBy).toBeUndefined();
+    expect(
+      gatewayModelSchema.safeParse({ id: 'x/some-model', label: 'X', ownedBy: '' }).success
+    ).toBe(false);
   });
 
   it('accepts a normal gateway model id', () => {

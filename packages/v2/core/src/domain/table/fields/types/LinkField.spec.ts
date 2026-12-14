@@ -1395,3 +1395,348 @@ describe('LinkField order column resolution', () => {
     expect(symmetric.orderColumnName()._unsafeUnwrap()).toBe('__fk_link_order');
   });
 });
+
+describe('LinkField physical fkHostTableName normalization (T8973)', () => {
+  const baseId = createBaseId('r')._unsafeUnwrap();
+  const hostTableId = createTableId('s')._unsafeUnwrap();
+  const foreignTableId = createTableId('t')._unsafeUnwrap();
+  const hostPrimaryId = createFieldId('u')._unsafeUnwrap();
+  const foreignPrimaryId = createFieldId('v')._unsafeUnwrap();
+  const linkFieldId = createFieldId('w')._unsafeUnwrap();
+  const symmetricFieldId = createFieldId('x')._unsafeUnwrap();
+  const hostLegacyDbName = DbTableName.rehydrate(
+    `${baseId.toString()}.Legacy_Host_Table`
+  )._unsafeUnwrap();
+  const foreignLegacyDbName = DbTableName.rehydrate(
+    `${baseId.toString()}.Legacy_Foreign_Table`
+  )._unsafeUnwrap();
+
+  const buildLegacyTable = (params: {
+    tableId: TableId;
+    name: string;
+    primaryFieldId: FieldId;
+    dbTableName?: DbTableName;
+  }) => {
+    const builder = Table.builder()
+      .withBaseId(baseId)
+      .withId(params.tableId)
+      .withName(TableName.create(params.name)._unsafeUnwrap());
+    if (params.dbTableName) {
+      builder.withDbTableName(params.dbTableName);
+    }
+    builder
+      .field()
+      .singleLineText()
+      .withId(params.primaryFieldId)
+      .withName(FieldName.create('Name')._unsafeUnwrap())
+      .primary()
+      .done();
+    builder.view().defaultGrid().done();
+    return builder.build()._unsafeUnwrap();
+  };
+
+  it('normalizes stale fallback fkHostTableName in ensureDbConfig across hosting and symmetric link shapes', () => {
+    const staleHost = `${baseId.toString()}.${hostTableId.toString()}`;
+    const staleForeign = `${baseId.toString()}.${foreignTableId.toString()}`;
+
+    const manyOne = LinkField.create({
+      id: linkFieldId,
+      name: FieldName.create('ManyOne')._unsafeUnwrap(),
+      config: LinkFieldConfig.create({
+        relationship: 'manyOne',
+        foreignTableId: foreignTableId.toString(),
+        lookupFieldId: foreignPrimaryId.toString(),
+        isOneWay: true,
+        fkHostTableName: staleHost,
+        selfKeyName: '__id',
+        foreignKeyName: `__fk_${linkFieldId.toString()}`,
+      })._unsafeUnwrap(),
+    })._unsafeUnwrap();
+
+    const oneOneHosting = LinkField.create({
+      id: linkFieldId,
+      name: FieldName.create('OneOneHost')._unsafeUnwrap(),
+      config: LinkFieldConfig.create({
+        relationship: 'oneOne',
+        foreignTableId: foreignTableId.toString(),
+        lookupFieldId: foreignPrimaryId.toString(),
+        isOneWay: false,
+        symmetricFieldId: symmetricFieldId.toString(),
+        fkHostTableName: staleHost,
+        selfKeyName: '__id',
+        foreignKeyName: `__fk_${linkFieldId.toString()}`,
+      })._unsafeUnwrap(),
+    })._unsafeUnwrap();
+
+    const oneOneSymmetric = LinkField.create({
+      id: symmetricFieldId,
+      name: FieldName.create('OneOneSym')._unsafeUnwrap(),
+      config: LinkFieldConfig.create({
+        relationship: 'oneOne',
+        foreignTableId: foreignTableId.toString(),
+        lookupFieldId: foreignPrimaryId.toString(),
+        isOneWay: false,
+        symmetricFieldId: linkFieldId.toString(),
+        fkHostTableName: staleForeign,
+        selfKeyName: `__fk_${linkFieldId.toString()}`,
+        foreignKeyName: '__id',
+      })._unsafeUnwrap(),
+    })._unsafeUnwrap();
+
+    const oneManyTwoWay = LinkField.create({
+      id: linkFieldId,
+      name: FieldName.create('OneMany')._unsafeUnwrap(),
+      config: LinkFieldConfig.create({
+        relationship: 'oneMany',
+        foreignTableId: foreignTableId.toString(),
+        lookupFieldId: foreignPrimaryId.toString(),
+        isOneWay: false,
+        symmetricFieldId: symmetricFieldId.toString(),
+        fkHostTableName: staleForeign,
+        selfKeyName: `__fk_${symmetricFieldId.toString()}`,
+        foreignKeyName: '__id',
+      })._unsafeUnwrap(),
+    })._unsafeUnwrap();
+
+    const junctionName = `${baseId.toString()}.junction_custom`;
+    const manyMany = LinkField.create({
+      id: linkFieldId,
+      name: FieldName.create('ManyMany')._unsafeUnwrap(),
+      config: LinkFieldConfig.create({
+        relationship: 'manyMany',
+        foreignTableId: foreignTableId.toString(),
+        lookupFieldId: foreignPrimaryId.toString(),
+        isOneWay: true,
+        fkHostTableName: junctionName,
+        selfKeyName: `__fk_${symmetricFieldId.toString()}`,
+        foreignKeyName: `__fk_${linkFieldId.toString()}`,
+      })._unsafeUnwrap(),
+    })._unsafeUnwrap();
+
+    for (const field of [manyOne, oneOneHosting, oneOneSymmetric, oneManyTwoWay, manyMany]) {
+      field
+        .ensureDbConfig({
+          baseId,
+          hostTableId,
+          hostTableDbTableName: hostLegacyDbName,
+          foreignTableDbTableName: foreignLegacyDbName,
+        })
+        ._unsafeUnwrap();
+    }
+
+    expect(manyOne.fkHostTableNameString()._unsafeUnwrap()).toBe(
+      `${baseId.toString()}.Legacy_Host_Table`
+    );
+    expect(oneOneHosting.fkHostTableNameString()._unsafeUnwrap()).toBe(
+      `${baseId.toString()}.Legacy_Host_Table`
+    );
+    expect(oneOneSymmetric.fkHostTableNameString()._unsafeUnwrap()).toBe(
+      `${baseId.toString()}.Legacy_Foreign_Table`
+    );
+    expect(oneManyTwoWay.fkHostTableNameString()._unsafeUnwrap()).toBe(
+      `${baseId.toString()}.Legacy_Foreign_Table`
+    );
+    expect(manyMany.fkHostTableNameString()._unsafeUnwrap()).toBe(junctionName);
+  });
+
+  it('normalizes fallback fkHostTableName in validateForeignTables and tolerates unset dbTableName on rehydrated tables', () => {
+    const hostTable = buildLegacyTable({
+      tableId: hostTableId,
+      name: 'Host',
+      primaryFieldId: hostPrimaryId,
+      dbTableName: hostLegacyDbName,
+    });
+    const foreignTable = buildLegacyTable({
+      tableId: foreignTableId,
+      name: 'Foreign',
+      primaryFieldId: foreignPrimaryId,
+      dbTableName: foreignLegacyDbName,
+    });
+
+    const manyOne = LinkField.createNew({
+      id: linkFieldId,
+      name: FieldName.create('HostManyOne')._unsafeUnwrap(),
+      config: LinkFieldConfig.create({
+        relationship: 'manyOne',
+        foreignTableId: foreignTableId.toString(),
+        lookupFieldId: foreignPrimaryId.toString(),
+        isOneWay: true,
+      })._unsafeUnwrap(),
+      baseId,
+      hostTableId,
+    })._unsafeUnwrap();
+    expect(manyOne.fkHostTableNameString()._unsafeUnwrap()).toBe(
+      `${baseId.toString()}.${hostTableId.toString()}`
+    );
+
+    manyOne
+      .validateForeignTables({
+        hostTable,
+        foreignTables: [foreignTable],
+      })
+      ._unsafeUnwrap();
+    expect(manyOne.fkHostTableNameString()._unsafeUnwrap()).toBe(
+      `${baseId.toString()}.Legacy_Host_Table`
+    );
+
+    const rehydratedHostWithoutDbName = Table.rehydrate({
+      id: hostTableId,
+      baseId,
+      name: TableName.create('Rehydrated Host')._unsafeUnwrap(),
+      fields: [...hostTable.getFields()],
+      views: [...hostTable.views()],
+      primaryFieldId: hostPrimaryId,
+    })._unsafeUnwrap();
+    const rehydratedForeignWithoutDbName = Table.rehydrate({
+      id: foreignTableId,
+      baseId,
+      name: TableName.create('Rehydrated Foreign')._unsafeUnwrap(),
+      fields: [...foreignTable.getFields()],
+      views: [...foreignTable.views()],
+      primaryFieldId: foreignPrimaryId,
+    })._unsafeUnwrap();
+
+    expect(
+      manyOne
+        .validateForeignTables({
+          hostTable: rehydratedHostWithoutDbName,
+          foreignTables: [rehydratedForeignWithoutDbName],
+        })
+        .isOk()
+    ).toBe(true);
+  });
+
+  it('preserves explicit non-fallback fkHostTableName, honors reverse one-way oneOne keys, handles incomplete fallback dbConfig, and qualifies cross-base unqualified hosts', () => {
+    const externalHost = 'bseExternal00000000.vendor_orders';
+    const explicitExternalManyOne = LinkField.create({
+      id: linkFieldId,
+      name: FieldName.create('External ManyOne')._unsafeUnwrap(),
+      config: LinkFieldConfig.create({
+        relationship: 'manyOne',
+        foreignTableId: foreignTableId.toString(),
+        lookupFieldId: foreignPrimaryId.toString(),
+        isOneWay: true,
+        fkHostTableName: externalHost,
+        selfKeyName: '__id',
+        foreignKeyName: `__fk_${linkFieldId.toString()}`,
+      })._unsafeUnwrap(),
+    })._unsafeUnwrap();
+
+    explicitExternalManyOne
+      .ensureDbConfig({
+        baseId,
+        hostTableId,
+        hostTableDbTableName: hostLegacyDbName,
+        foreignTableDbTableName: foreignLegacyDbName,
+      })
+      ._unsafeUnwrap();
+    expect(explicitExternalManyOne.fkHostTableNameString()._unsafeUnwrap()).toBe(externalHost);
+
+    // Integrity repair can flip a reverse oneOne to isOneWay: true while keeping
+    // foreignKeyName === '__id' (FK column remains on the foreign table).
+    const reverseOneWayOneOne = LinkField.create({
+      id: symmetricFieldId,
+      name: FieldName.create('Reverse OneWay OneOne')._unsafeUnwrap(),
+      config: LinkFieldConfig.create({
+        relationship: 'oneOne',
+        foreignTableId: foreignTableId.toString(),
+        lookupFieldId: foreignPrimaryId.toString(),
+        isOneWay: true,
+        fkHostTableName: `${baseId.toString()}.${foreignTableId.toString()}`,
+        selfKeyName: `__fk_${linkFieldId.toString()}`,
+        foreignKeyName: '__id',
+      })._unsafeUnwrap(),
+    })._unsafeUnwrap();
+
+    reverseOneWayOneOne
+      .ensureDbConfig({
+        baseId,
+        hostTableId,
+        hostTableDbTableName: hostLegacyDbName,
+        foreignTableDbTableName: foreignLegacyDbName,
+      })
+      ._unsafeUnwrap();
+    expect(reverseOneWayOneOne.fkHostTableNameString()._unsafeUnwrap()).toBe(
+      `${baseId.toString()}.Legacy_Foreign_Table`
+    );
+
+    // Incomplete dbConfig carrying a stale table-id fallback fkHostTableName
+    // replaces only the stale host, fills missing keys, and preserves any
+    // explicitly supplied key column name.
+    const partialFallbackManyOne = LinkField.create({
+      id: linkFieldId,
+      name: FieldName.create('Partial Fallback')._unsafeUnwrap(),
+      config: LinkFieldConfig.create({
+        relationship: 'manyOne',
+        foreignTableId: foreignTableId.toString(),
+        lookupFieldId: foreignPrimaryId.toString(),
+        isOneWay: true,
+        fkHostTableName: `${baseId.toString()}.${hostTableId.toString()}`,
+        foreignKeyName: '__fk_legacy_custom',
+      })._unsafeUnwrap(),
+    })._unsafeUnwrap();
+
+    partialFallbackManyOne
+      .ensureDbConfig({
+        baseId,
+        hostTableId,
+        hostTableDbTableName: hostLegacyDbName,
+        foreignTableDbTableName: foreignLegacyDbName,
+      })
+      ._unsafeUnwrap();
+    expect(partialFallbackManyOne.fkHostTableNameString()._unsafeUnwrap()).toBe(
+      `${baseId.toString()}.Legacy_Host_Table`
+    );
+    expect(partialFallbackManyOne.selfKeyNameString()._unsafeUnwrap()).toBe('__id');
+    expect(partialFallbackManyOne.foreignKeyNameString()._unsafeUnwrap()).toBe(
+      '__fk_legacy_custom'
+    );
+
+    // Cross-base two-way oneMany still rejects unresolved fallback when foreign dbTableName is missing
+    const foreignBaseId = createBaseId('q')._unsafeUnwrap();
+    const crossBaseOneMany = LinkField.createNew({
+      id: linkFieldId,
+      name: FieldName.create('CrossBase OneMany')._unsafeUnwrap(),
+      config: LinkFieldConfig.create({
+        baseId: foreignBaseId.toString(),
+        relationship: 'oneMany',
+        foreignTableId: foreignTableId.toString(),
+        lookupFieldId: foreignPrimaryId.toString(),
+        isOneWay: false,
+      })._unsafeUnwrap(),
+      baseId,
+      hostTableId,
+    })._unsafeUnwrap();
+    const hostTable = buildLegacyTable({
+      tableId: hostTableId,
+      name: 'Host',
+      primaryFieldId: hostPrimaryId,
+      dbTableName: hostLegacyDbName,
+    });
+    const foreignWithoutDbName = Table.rehydrate({
+      id: foreignTableId,
+      baseId: foreignBaseId,
+      name: TableName.create('Foreign Missing DbName')._unsafeUnwrap(),
+      fields: [
+        buildLegacyTable({
+          tableId: foreignTableId,
+          name: 'Foreign',
+          primaryFieldId: foreignPrimaryId,
+        })
+          .primaryField()
+          ._unsafeUnwrap(),
+      ],
+      views: [],
+      primaryFieldId: foreignPrimaryId,
+    })._unsafeUnwrap();
+
+    expect(
+      crossBaseOneMany
+        .validateForeignTables({
+          hostTable,
+          foreignTables: [foreignWithoutDbName],
+        })
+        .isErr()
+    ).toBe(true);
+  });
+});

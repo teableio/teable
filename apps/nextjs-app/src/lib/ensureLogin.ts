@@ -10,6 +10,7 @@ import { getUserMe } from '@/backend/api/rest/get-user';
 import { providersAll } from '@/features/auth/components/SocialAuth';
 import { isValidRedirectPath } from './isValidRedirectPath';
 import { getUnauthenticatedRedirect, markReturningUser } from './returning-user-cookie';
+import { SIGNED_OUT_QUERY } from './signed-out';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type GetServerSideProps<
@@ -149,7 +150,10 @@ async function ensureLoginParallel<P extends { [key: string]: any }>(
 
 // Redirect to social auth if password login is disabled and only one provider is available
 function redirectSocialAuth(req: GetServerSidePropsContext['req']) {
-  const rawRedirect = new URLSearchParams(req?.url?.split('?')[1] ?? '').get('redirect');
+  const query = new URLSearchParams(req?.url?.split('?')[1] ?? '');
+  // The user just signed out: show the login page, the provider would sign them back in.
+  if (query.get(SIGNED_OUT_QUERY) === '1') return undefined;
+  const rawRedirect = query.get('redirect');
   const redirect = rawRedirect && isValidRedirectPath(rawRedirect) ? rawRedirect : null;
   const envProviders = process.env.SOCIAL_AUTH_PROVIDERS?.split(',') ?? [];
   const envPasswordLoginDisabled = process.env.PASSWORD_LOGIN_DISABLED === 'true';

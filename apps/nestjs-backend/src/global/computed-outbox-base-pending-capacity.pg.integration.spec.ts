@@ -6,6 +6,9 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   assembleComputedOutboxBasePendingCapacityPage,
   buildComputedOutboxBasePendingCapacityQuery,
+  buildComputedOutboxOrphanedDeferralRestoreQuery,
+  buildComputedOutboxStaleRecoverySelectQuery,
+  buildComputedOutboxWakeupCandidatesQuery,
 } from './computed-outbox-maintenance-query';
 import type { IComputedOutboxMaintenanceTarget } from './data-db-client-manager.service';
 
@@ -95,6 +98,11 @@ describePg('computed outbox base capacity paging collation (PostgreSQL)', () => 
          base_id text collate ${quoteCollation(collation)} not null,
          seed_table_id text not null,
          affected_table_ids text[],
+         affected_field_ids text[],
+         change_type text,
+         dirty_stats jsonb,
+         steps jsonb,
+         edges jsonb,
          status text not null,
          next_run_at timestamptz not null default now()
        )`
@@ -142,6 +150,106 @@ describePg('computed outbox base capacity paging collation (PostgreSQL)', () => 
       request
     );
   };
+
+  it('Y7325 preserves a retry, pause and live heartbeat across the repeated Los Angeles hour', async () => {
+    const tenant = { storage: 'byodb' as const, internalSchema: schema };
+    const runAt = (query: { sql: string; bindings: unknown[] }, instant: string) => {
+      const sql = query.sql.replaceAll('statement_timestamp()', `timestamptz '${instant}'`);
+      const { text, parameters } = positionSql(sql, query.bindings);
+      return client.query(text, parameters);
+    };
+    await client.query('begin');
+    try {
+      await client.query(`select set_config('TimeZone', 'America/Los_Angeles', true)`);
+      await client.query(`truncate computed_update_outbox;
+        alter table computed_update_outbox alter column next_run_at type timestamp(3),
+          add locked_at timestamp(3), add updated_at timestamp(3), add attempts int default 0;
+        alter table computed_update_pause_scope alter column resume_at type timestamp(3);
+        insert into computed_update_pause_scope (id, scope_type, scope_id, resume_at)
+        values ('dst-pause', 'field', 'fld_dst', '2026-11-01 09:03:00');
+        insert into computed_update_outbox
+          (id, base_id, seed_table_id, status, change_type, affected_field_ids, next_run_at, locked_at)
+        values ('retry', 'base', 'seed', 'pending', 'update', array['fld_other'], '2026-11-01 08:58:00', null),
+               ('paused', 'base', 'seed', 'pending', 'update', array['fld_dst'], '2026-11-01 09:03:00', null),
+               ('active', 'base', 'seed', 'processing', 'update', array['fld_other'], 'epoch', '2026-11-01 09:00:30')`);
+      const restore = buildComputedOutboxOrphanedDeferralRestoreQuery(tenant, 600_000);
+      expect((await runAt(restore, '2026-11-01 01:55-07')).rowCount).toBe(0);
+      const wakeup = buildComputedOutboxWakeupCandidatesQuery(tenant, 120_000, 10, undefined, {
+        actionableOnly: false,
+      });
+      expect((await runAt(wakeup, '2026-11-01 01:58:05-07')).rows.map((r) => r.taskId)).toEqual([
+        'active',
+        'retry',
+      ]);
+      expect((await runAt(wakeup, '2026-11-01 01:03:01-08')).rows.map((r) => r.taskId)).toEqual([
+        'active',
+        'paused',
+        'retry',
+      ]);
+      const stale = buildComputedOutboxStaleRecoverySelectQuery(tenant, 'active', 120_000);
+      expect((await runAt(stale, '2026-11-01 01:01-08')).rows).toEqual([]);
+      expect((await runAt(stale, '2026-11-01 01:03-08')).rows).toEqual([{ baseId: 'base' }]);
+    } finally {
+      await client.query('rollback');
+    }
+  });
+
+  it.each(['UTC', 'America/Los_Angeles', 'Asia/Singapore'])(
+    'Y7325 restores and redrives only released BYODB fields in a %s session',
+    async (zone) => {
+      const tenant = { storage: 'byodb' as const, internalSchema: schema };
+      const run = (query: { sql: string; bindings: unknown[] }) => {
+        const { text, parameters } = positionSql(query.sql, query.bindings);
+        return client.query(text, parameters);
+      };
+      await client.query('begin');
+      try {
+        await client.query(`select set_config('TimeZone', $1, true)`, [zone]);
+        await client.query(`
+          truncate computed_update_outbox;
+          alter table computed_update_outbox
+            alter column next_run_at type timestamp(3), add locked_at timestamp(3),
+            add updated_at timestamp(3) default now(), add attempts int default 0;
+          alter table computed_update_pause_scope alter column resume_at type timestamp(3);
+          insert into computed_update_pause_scope (id, scope_type, scope_id, resume_at) values
+            ('one', 'field', 'released', (now() at time zone 'UTC') - interval '1 minute'),
+            ('two', 'field', 'held', (now() at time zone 'UTC') + interval '5 minutes');
+          insert into computed_update_outbox
+            (id, base_id, seed_table_id, status, change_type, affected_field_ids, next_run_at)
+            select scope_id, 'base', 'seed', 'pending', 'update', array[scope_id], resume_at
+            from computed_update_pause_scope;
+          insert into computed_update_outbox
+            (id, base_id, seed_table_id, status, change_type, affected_field_ids, next_run_at)
+            values ('orphan', 'base', 'seed', 'pending', 'update', array['other'],
+              (now() at time zone 'UTC') + interval '30 minutes');
+        `);
+        expect(
+          (await run(buildComputedOutboxOrphanedDeferralRestoreQuery(tenant, 600_000))).rowCount
+        ).toBe(1);
+        const restored = await client.query(`select id from computed_update_outbox
+          where next_run_at <= (statement_timestamp() at time zone 'UTC')::timestamp(3) order by id`);
+        expect(restored.rows).toEqual([{ id: 'orphan' }, { id: 'released' }]);
+        for (const actionableOnly of [true, false]) {
+          const result = await run(
+            buildComputedOutboxWakeupCandidatesQuery(tenant, 120_000, 10, undefined, {
+              actionableOnly,
+            })
+          );
+          expect(result.rows.map((row) => row.taskId)).toEqual(['orphan', 'released']);
+        }
+        await client.query(`update computed_update_outbox set status = 'processing',
+          locked_at = now() at time zone 'UTC' where id = 'released'`);
+        const stale = buildComputedOutboxStaleRecoverySelectQuery(tenant, 'released', 120_000);
+        expect((await run(stale)).rows).toEqual([]);
+        await client.query(
+          `update computed_update_outbox set locked_at = locked_at - interval '3 minutes'`
+        );
+        expect((await run(stale)).rows).toEqual([{ baseId: 'base' }]);
+      } finally {
+        await client.query('rollback');
+      }
+    }
+  );
 
   it('pages mixed-case ids in the same byte order the monitor compares', async () => {
     expect(await orderedIds(collation)).not.toEqual(byteOrder);

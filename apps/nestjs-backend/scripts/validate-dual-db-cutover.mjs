@@ -12,6 +12,7 @@ const DATA_PLANE_TABLES = [
   'table_trash',
   'record_trash',
   '__undo_log',
+  '__auto_number_counter',
 ];
 
 const META_PLANE_TABLES = ['base', 'table_meta', 'field'];

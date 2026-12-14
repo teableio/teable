@@ -38,6 +38,17 @@ describe('ArrayFunc', () => {
       const result2 = countAllFunc.eval([new TypedValue([[null]], CellValueType.String, true)]);
       expect(result2).toBe(1);
     });
+
+    it('should count variadic parameters including empty strings and booleans', () => {
+      const result = countAllFunc.eval([
+        new TypedValue(100, CellValueType.Number, false),
+        new TypedValue(200, CellValueType.Number, false),
+        new TypedValue('', CellValueType.String, false),
+        new TypedValue('Teable', CellValueType.String, false),
+        new TypedValue(true, CellValueType.Boolean, false),
+      ]);
+      expect(result).toBe(5);
+    });
   });
 
   describe('CountA', () => {

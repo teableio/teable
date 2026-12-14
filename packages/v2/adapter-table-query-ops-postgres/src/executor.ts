@@ -17,6 +17,7 @@ import type { Kysely } from 'kysely';
 import { sql } from 'kysely';
 import { err, ok, type Result } from 'neverthrow';
 
+import { executeComputedIndex } from './computedIndexExecutor';
 import {
   getTablePhysicalName,
   makePhysicalTableSql,
@@ -56,6 +57,9 @@ export class PostgresTableQueryRemediationExecutor implements TableQueryRemediat
     }
   ): Promise<Result<unknown, DomainError>> {
     const task = input.task.snapshot();
+    if (task.payload && typeof task.payload === 'object' && 'computedIndex' in task.payload) {
+      return executeComputedIndex(this.metaDb, this.dataDb, task, input.allowManualIndexExecution);
+    }
     let result: Result<unknown, DomainError>;
     try {
       result = await this.executeTask(context, input);

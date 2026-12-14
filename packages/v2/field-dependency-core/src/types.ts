@@ -121,7 +121,7 @@ export interface ParsedLinkOptions {
 export interface ParsedConditionalOptions {
   foreignTableId: string;
   lookupFieldId: string;
-  /** Field IDs referenced in the condition filter - changes to these fields should trigger recalculation */
+  /** Filter operands and ranking inputs that can change the selected records. */
   conditionFieldIds: string[];
   /** Original filter DTO for precise dirty propagation */
   filterDto?: unknown;

@@ -8,6 +8,7 @@ import {
   type ITablePersistenceDTO,
   type IRecordQueryPlugin,
   type RecordQueryPluginScope,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import {
   DataQueryBinding,
@@ -41,7 +42,10 @@ const discountId = `fld${'d'.repeat(16)}`;
 const occurredAtId = `fld${'o'.repeat(16)}`;
 const emailId = `fld${'m'.repeat(16)}`;
 const paidId = `fld${'b'.repeat(16)}`;
-const context = { actorId: ActorId.create('expression-reader')._unsafeUnwrap() };
+const context = {
+  operationAttribution: startOperationAttribution(),
+  actorId: ActorId.create('expression-reader')._unsafeUnwrap(),
+};
 const physicalTable = 'Expression "orders';
 const onlyAlpha = {
   type: 'formula',

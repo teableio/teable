@@ -26,6 +26,8 @@ beforeAll(async () => {
   await capacityClient.exec(
     `create table computed_update_outbox (
        id text primary key, base_id text not null, seed_table_id text not null,
+       affected_field_ids text[], change_type text, dirty_stats jsonb,
+       steps jsonb, edges jsonb,
        affected_table_ids text[], status text not null, next_run_at timestamptz not null default now()
      )`
   );

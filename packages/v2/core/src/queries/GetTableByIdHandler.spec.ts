@@ -10,6 +10,7 @@ import { TableId } from '../domain/table/TableId';
 import { TableName } from '../domain/table/TableName';
 import { NoopLogger } from '../ports/defaults/NoopLogger';
 import type { IExecutionContext } from '../ports/ExecutionContext';
+import { startOperationAttribution } from '../ports/ExecutionContext';
 import { MemoryTableRepository } from '../ports/memory/MemoryTableRepository';
 import type { ITableRepository } from '../ports/TableRepository';
 import { GetTableByIdHandler } from './GetTableByIdHandler';
@@ -17,7 +18,7 @@ import { GetTableByIdQuery } from './GetTableByIdQuery';
 
 const createContext = (): IExecutionContext => {
   const actorId = ActorId.create('system')._unsafeUnwrap();
-  return { actorId };
+  return { operationAttribution: startOperationAttribution(), actorId };
 };
 
 const buildTable = (baseIdSeed: string, tableIdSeed: string, name: string) => {

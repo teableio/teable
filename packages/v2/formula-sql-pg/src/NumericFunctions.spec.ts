@@ -39,6 +39,30 @@ const numericFunctionCases: ReadonlyArray<NumericFunctionCase> = [
 
 const buildFormulaName = (funcId: string, fieldName: string): string => `${funcId}_${fieldName}`;
 
+const emptyPlacesCases = ['ROUND', 'ROUNDUP', 'ROUNDDOWN', 'CEILING', 'FLOOR'].flatMap((func) => [
+  {
+    name: `${func}EmptyPlaces`,
+    expression: `${func}(2.49, BLANK())`,
+    expected: func === 'ROUNDUP' || func === 'CEILING' ? '3' : '2',
+  },
+  {
+    name: `${func}DynamicEmptyPlaces`,
+    expression: `${func}(2.49, IF({Number}, BLANK(), 1))`,
+    expected: func === 'ROUNDUP' || func === 'CEILING' ? '3' : '2',
+  },
+  { name: `${func}EmptyValue`, expression: `${func}(BLANK(), BLANK())`, expected: null },
+  {
+    name: `${func}DynamicEmptyValue`,
+    expression: `${func}(IF({Number}, BLANK(), 2.49), 0)`,
+    expected: null,
+  },
+  {
+    name: `${func}ArrayEmptyPlaces`,
+    expression: `${func}({MultipleSelect}, BLANK())`,
+    expected: '[10, 20]',
+  },
+]);
+
 describe('numeric functions', () => {
   const fieldCases = createFieldTypeCases();
   const matrix = numericFunctionCases.flatMap((fn) =>
@@ -74,6 +98,17 @@ describe('numeric functions', () => {
       { name: 'MaxWithArray', expression: 'MAX({MultipleSelect})' },
       { name: 'MinWithArray', expression: 'MIN({MultipleSelect})' },
       { name: 'SumArrayAndScalar', expression: 'SUM({MultipleSelect}, 5)' },
+      // Formula help parity tests
+      { name: 'CeilingPlaces', expression: 'CEILING(1.23, 1)' },
+      { name: 'CeilingNegPlaces', expression: 'CEILING(-1.23, 1)' },
+      { name: 'FloorPlaces', expression: 'FLOOR(1.29, 1)' },
+      { name: 'FloorNegPlaces', expression: 'FLOOR(-1.23, 1)' },
+      { name: 'EvenNegative', expression: 'EVEN(-3.1)' },
+      { name: 'RoundUpNegative', expression: 'ROUNDUP(-1.23, 1)' },
+      { name: 'RoundDownNegative', expression: 'ROUNDDOWN(-1.29, 1)' },
+      { name: 'ValueCurrency', expression: 'VALUE("$1,000,000")' },
+      { name: 'ValueCurrencyUnit', expression: 'VALUE("20分钟")' },
+      ...emptyPlacesCases,
     ];
     testTable = await createFormulaTestTable(container, formulaFields);
   });
@@ -82,8 +117,145 @@ describe('numeric functions', () => {
     await container.dispose();
   });
 
+  const numericResultsByFunc = {
+    Round: {
+      attachment: '[10.0, 20.0]',
+      autoNumber: '1.0',
+      button: '#ERROR:TYPE:cannot_cast_to_number',
+      checkbox: '1.0',
+      conditionalLookup: null,
+      conditionalRollup: null,
+      createdBy: '#ERROR:TYPE:cannot_cast_to_number',
+      createdTime: '#ERROR:TYPE:cannot_cast_datetime_to_number_round',
+      date: '#ERROR:TYPE:cannot_cast_datetime_to_number_round',
+      formula: '10.0',
+      lastModifiedBy: '#ERROR:TYPE:cannot_cast_to_number',
+      lastModifiedTime: '#ERROR:TYPE:cannot_cast_datetime_to_number_round',
+      link: '#ERROR:TYPE:cannot_cast_to_number',
+      longText: '10.0',
+      lookup: null,
+      multipleSelect: '[10.0, 20.0]',
+      number: '10.0',
+      rating: '4.0',
+      rollup: null,
+      singleLineText: '10.0',
+      singleSelect: '10.0',
+      user: null,
+    },
+    Even: {
+      attachment: '10',
+      autoNumber: '2',
+      button: '#ERROR:TYPE:cannot_cast_to_number',
+      checkbox: '2',
+      conditionalLookup: null,
+      conditionalRollup: null,
+      createdBy: '#ERROR:TYPE:cannot_cast_to_number',
+      createdTime: '#ERROR:TYPE:cannot_cast_datetime_to_number_even',
+      date: '#ERROR:TYPE:cannot_cast_datetime_to_number_even',
+      formula: '10',
+      lastModifiedBy: '#ERROR:TYPE:cannot_cast_to_number',
+      lastModifiedTime: '#ERROR:TYPE:cannot_cast_datetime_to_number_even',
+      link: '#ERROR:TYPE:cannot_cast_to_number',
+      longText: '10',
+      lookup: null,
+      multipleSelect: '10',
+      number: '10',
+      rating: '4',
+      rollup: null,
+      singleLineText: '10',
+      singleSelect: '10',
+      user: null,
+    },
+    RoundUp: {
+      attachment: '[10, 20]',
+      autoNumber: '1',
+      button: '#ERROR:TYPE:cannot_cast_to_number',
+      checkbox: '1',
+      conditionalLookup: null,
+      conditionalRollup: null,
+      createdBy: '#ERROR:TYPE:cannot_cast_to_number',
+      createdTime: '#ERROR:TYPE:cannot_cast_datetime_to_number_roundup',
+      date: '#ERROR:TYPE:cannot_cast_datetime_to_number_roundup',
+      formula: '10',
+      lastModifiedBy: '#ERROR:TYPE:cannot_cast_to_number',
+      lastModifiedTime: '#ERROR:TYPE:cannot_cast_datetime_to_number_roundup',
+      link: '#ERROR:TYPE:cannot_cast_to_number',
+      longText: '10',
+      lookup: null,
+      multipleSelect: '[10, 20]',
+      number: '10',
+      rating: '4',
+      rollup: null,
+      singleLineText: '10',
+      singleSelect: '10',
+      user: null,
+    },
+    RoundDown: {
+      attachment: '[10, 20]',
+      autoNumber: '1',
+      button: '#ERROR:TYPE:cannot_cast_to_number',
+      checkbox: '1',
+      conditionalLookup: null,
+      conditionalRollup: null,
+      createdBy: '#ERROR:TYPE:cannot_cast_to_number',
+      createdTime: '#ERROR:TYPE:cannot_cast_datetime_to_number_rounddown',
+      date: '#ERROR:TYPE:cannot_cast_datetime_to_number_rounddown',
+      formula: '10',
+      lastModifiedBy: '#ERROR:TYPE:cannot_cast_to_number',
+      lastModifiedTime: '#ERROR:TYPE:cannot_cast_datetime_to_number_rounddown',
+      link: '#ERROR:TYPE:cannot_cast_to_number',
+      longText: '10',
+      lookup: null,
+      multipleSelect: '[10, 20]',
+      number: '10',
+      rating: '4',
+      rollup: null,
+      singleLineText: '10',
+      singleSelect: '10',
+      user: null,
+    },
+    Value: {
+      attachment: '[10, 20]',
+      autoNumber: '1',
+      button: '#ERROR:TYPE:cannot_cast_to_number',
+      checkbox: '1',
+      conditionalLookup: null,
+      conditionalRollup: null,
+      createdBy: '#ERROR:TYPE:cannot_cast_to_number',
+      createdTime: '#ERROR:TYPE:cannot_cast_datetime_to_number_value',
+      date: '#ERROR:TYPE:cannot_cast_datetime_to_number_value',
+      formula: '10',
+      lastModifiedBy: '#ERROR:TYPE:cannot_cast_to_number',
+      lastModifiedTime: '#ERROR:TYPE:cannot_cast_datetime_to_number_value',
+      link: '#ERROR:TYPE:cannot_cast_to_number',
+      longText: '10',
+      lookup: null,
+      multipleSelect: '[10, 20]',
+      number: '10',
+      rating: '4',
+      rollup: null,
+      singleLineText: '10',
+      singleSelect: '10',
+      user: null,
+    },
+  } as const;
+
+  const constantResultOverrides: Record<string, string | null> = {
+    ValueComma: '1000',
+    ValueBad: '#ERROR:TYPE:cannot_cast_to_number',
+    RoundUpNoPrecision: '10',
+    RoundDownNoPrecision: '10',
+    LogNoBase: '1',
+  };
+
   it.each(matrix)('$funcId with $fieldCase.type', async ({ funcId, fieldCase, formulaName }) => {
     const context = await buildFormulaSnapshotContext(testTable, formulaName);
+    if (funcId in numericResultsByFunc) {
+      const expected =
+        numericResultsByFunc[funcId as keyof typeof numericResultsByFunc][fieldCase.type];
+      expect(context.result).toBe(expected);
+      return;
+    }
     expect({
       funcId,
       fieldType: fieldCase.type,
@@ -109,6 +281,10 @@ describe('numeric functions', () => {
     { id: 'SumArrayAndScalar', formulaName: 'SumArrayAndScalar' },
   ])('$id uses constant input', async ({ id, formulaName }) => {
     const context = await buildFormulaSnapshotContext(testTable, formulaName);
+    if (id in constantResultOverrides) {
+      expect(context.result).toBe(constantResultOverrides[id]);
+      return;
+    }
     expect({
       funcId: id,
       formula: context.formula,
@@ -116,5 +292,28 @@ describe('numeric functions', () => {
       inputs: context.inputs,
       result: context.result,
     }).toMatchSnapshot();
+  });
+
+  it.each(emptyPlacesCases)(
+    '$name defaults empty places to zero and preserves empty values',
+    async ({ name, expected }) => {
+      const context = await buildFormulaSnapshotContext(testTable, name);
+      expect(context.result).toBe(expected);
+    }
+  );
+
+  it.each([
+    { id: 'CeilingPlaces', expected: '1.3' },
+    { id: 'CeilingNegPlaces', expected: '-1.2' },
+    { id: 'FloorPlaces', expected: '1.2' },
+    { id: 'FloorNegPlaces', expected: '-1.3' },
+    { id: 'EvenNegative', expected: '-4' },
+    { id: 'RoundUpNegative', expected: '-1.3' },
+    { id: 'RoundDownNegative', expected: '-1.2' },
+    { id: 'ValueCurrency', expected: '1000000' },
+    { id: 'ValueCurrencyUnit', expected: '20' },
+  ])('$id aligns numeric help parity semantics', async ({ id, expected }) => {
+    const context = await buildFormulaSnapshotContext(testTable, id);
+    expect(context.result).toBe(expected);
   });
 });

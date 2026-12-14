@@ -15,13 +15,17 @@ import type { TableUpdateResult } from '../domain/table/TableMutator';
 import { TableName } from '../domain/table/TableName';
 import type { ViewId } from '../domain/table/views/ViewId';
 import type { IExecutionContext } from '../ports/ExecutionContext';
+import { startOperationAttribution } from '../ports/ExecutionContext';
 import type { ITableRepository } from '../ports/TableRepository';
 import type { IViewOperationPlugin } from '../ports/ViewOperationPlugin';
 import { ViewOperationKind } from '../ports/ViewOperationPlugin';
 import { DisableViewShareCommand } from './DisableViewShareCommand';
 import { DisableViewShareHandler } from './DisableViewShareHandler';
 
-const context: IExecutionContext = { actorId: ActorId.create('actor')._unsafeUnwrap() };
+const context: IExecutionContext = {
+  operationAttribution: startOperationAttribution(),
+  actorId: ActorId.create('actor')._unsafeUnwrap(),
+};
 
 const buildSharedTable = (): { table: Table; viewId: ViewId; shareId: string } => {
   const builder = Table.builder()

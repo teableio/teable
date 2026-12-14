@@ -6,6 +6,7 @@ import {
   type IRecordQueryPlugin,
   type ITablePersistenceDTO,
   type Table,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { ok } from 'neverthrow';
 import { describe, expect, it, vi } from 'vitest';
@@ -20,7 +21,10 @@ const linkId = `fld${'c'.repeat(16)}`;
 const targetId = `tbl${'b'.repeat(16)}`;
 const targetTitleId = `fld${'d'.repeat(16)}`;
 const mapper = new DefaultTableMapper();
-const context = { actorId: ActorId.create('app-principal')._unsafeUnwrap() };
+const context = {
+  operationAttribution: startOperationAttribution(),
+  actorId: ActorId.create('app-principal')._unsafeUnwrap(),
+};
 const dto = (): ITablePersistenceDTO => ({
   id: tableId,
   baseId: `bse${'a'.repeat(16)}`,

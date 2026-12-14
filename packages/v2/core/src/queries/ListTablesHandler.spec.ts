@@ -8,6 +8,7 @@ import { FieldName } from '../domain/table/fields/FieldName';
 import { Table } from '../domain/table/Table';
 import { TableName } from '../domain/table/TableName';
 import type { IExecutionContext } from '../ports/ExecutionContext';
+import { startOperationAttribution } from '../ports/ExecutionContext';
 import { MemoryTableRepository } from '../ports/memory/MemoryTableRepository';
 import type { ITableRepository } from '../ports/TableRepository';
 import { ListTablesHandler } from './ListTablesHandler';
@@ -15,7 +16,7 @@ import { ListTablesQuery } from './ListTablesQuery';
 
 const createContext = (): IExecutionContext => {
   const actorId = ActorId.create('system')._unsafeUnwrap();
-  return { actorId };
+  return { operationAttribution: startOperationAttribution(), actorId };
 };
 
 const buildTable = (baseIdSeed: string, name: string) => {

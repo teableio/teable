@@ -24,6 +24,7 @@ import {
   CreateRecordsCommand,
   CreateRecordsStreamCommand,
   CreateTableCommand,
+  startOperationAttribution,
   v2CoreTokens,
 } from '@teable/v2-core';
 import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
@@ -67,7 +68,10 @@ describe('CreateRecordsStream benchmark', () => {
 
   const createContext = () => {
     const actorIdResult = ActorId.create('system');
-    return { actorId: actorIdResult._unsafeUnwrap() };
+    return {
+      operationAttribution: startOperationAttribution(),
+      actorId: actorIdResult._unsafeUnwrap(),
+    };
   };
 
   let testContainer: IV2NodeTestContainer;

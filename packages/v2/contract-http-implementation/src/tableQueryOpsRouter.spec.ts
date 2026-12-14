@@ -1,6 +1,12 @@
 import { createRouterClient } from '@orpc/server';
 import type { IHandlerResolver } from '@teable/v2-contract-http';
-import { ActorId, domainError, err, v2CoreTokens } from '@teable/v2-core';
+import {
+  ActorId,
+  domainError,
+  err,
+  startOperationAttribution,
+  v2CoreTokens,
+} from '@teable/v2-core';
 import { v2TableOpsTokens } from '@teable/v2-table-query-ops';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -27,7 +33,10 @@ describe('table query ops orpc domain error dispatch', () => {
     const client = createRouterClient(
       createV2TableQueryOpsOrpcRouter({
         createContainer: () => container,
-        createExecutionContext: () => ({ actorId: ActorId.create('system')._unsafeUnwrap() }),
+        createExecutionContext: () => ({
+          operationAttribution: startOperationAttribution(),
+          actorId: ActorId.create('system')._unsafeUnwrap(),
+        }),
       }),
       { context: {} }
     );

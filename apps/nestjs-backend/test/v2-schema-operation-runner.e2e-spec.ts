@@ -10,6 +10,7 @@ import {
   v2CoreTokens,
   type IExecutionContext,
   type SchemaOperationRunnerService,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { DB_PROVIDER_SYMBOL } from '../src/db-provider/db.provider';
 import type { IDbProvider } from '../src/db-provider/db.provider.interface';
@@ -76,6 +77,7 @@ describeV2('V2 schema operation runner recovery (e2e)', () => {
   const baseId = globalThis.testConfig.baseId;
   const createdTables: ITableFullVo[] = [];
   const runnerContext: IExecutionContext = {
+    operationAttribution: startOperationAttribution(),
     actorId: ActorId.create('system')._unsafeUnwrap(),
     requestId: 'e2e-schema-operation-runner',
   };

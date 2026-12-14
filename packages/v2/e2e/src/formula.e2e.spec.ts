@@ -5775,7 +5775,7 @@ describe('[C01][C04][C08][F12] v2 http formula (e2e)', () => {
       expect(record).toBeDefined();
       if (!record) return;
 
-      expect(record.fields[formulaFieldId]).toBe('123');
+      expect(record.fields[formulaFieldId]).toBeNull();
     });
 
     /**

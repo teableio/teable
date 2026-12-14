@@ -5,6 +5,7 @@ import {
   RecordQueryPluginRunner,
   type ITableFieldPersistenceDTO,
   type ITablePersistenceDTO,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { ok } from 'neverthrow';
 import { describe, expect, it } from 'vitest';
@@ -18,7 +19,10 @@ const conditionId = `fld${'b'.repeat(16)}`;
 const otherwiseId = `fld${'c'.repeat(16)}`;
 const unusedId = `fld${'d'.repeat(16)}`;
 const mapper = new DefaultTableMapper();
-const context = { actorId: ActorId.create('reader')._unsafeUnwrap() };
+const context = {
+  operationAttribution: startOperationAttribution(),
+  actorId: ActorId.create('reader')._unsafeUnwrap(),
+};
 const tableDto = (): ITablePersistenceDTO => ({
   id: tableId,
   baseId: `bse${'a'.repeat(16)}`,

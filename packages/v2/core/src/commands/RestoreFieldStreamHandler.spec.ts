@@ -33,6 +33,7 @@ import type { TableSortKey } from '../domain/table/TableSortKey';
 import type { ICommandBus } from '../ports/CommandBus';
 import type { IEventBus } from '../ports/EventBus';
 import type { IExecutionContext, IUnitOfWorkTransaction } from '../ports/ExecutionContext';
+import { startOperationAttribution } from '../ports/ExecutionContext';
 import {
   FieldOperationKind,
   FieldOperationTargetKind,
@@ -567,6 +568,7 @@ class InlineUnitOfWork implements IUnitOfWork {
 
 describe('RestoreFieldStreamApplicationService', () => {
   const createContext = (): IExecutionContext => ({
+    operationAttribution: startOperationAttribution(),
     actorId: ActorId.create('usrRestore00000001')._unsafeUnwrap(),
   });
 

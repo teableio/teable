@@ -31,6 +31,7 @@ import {
   type ListBasesResult,
   type ListTableRecordsResult,
   type UpdateRecordResult,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { LocalAttachmentStore } from '@teable/v2-local-attachments';
 import { sql, type Kysely } from 'kysely';
@@ -52,7 +53,7 @@ const unwrap = <T, E>(result: Result<T, E>): T => {
 
 const createContext = () => {
   const actorId = unwrap(ActorId.create('usr_headless'));
-  return { actorId };
+  return { operationAttribution: startOperationAttribution(), actorId };
 };
 
 describe('createHeadlessRuntime', () => {

@@ -116,6 +116,7 @@ export const serializeSeedPayload = (params: {
   })),
   capturedDeleteLinkFieldIds: params.capturedDeleteLinkFieldIds?.slice(),
   beforeImageRecords: (params.beforeImageRecords ?? []).map((record) => ({
+    ...record,
     recordId: record.recordId.toString(),
     fieldValuesByDbName: { ...record.fieldValuesByDbName },
   })),
@@ -193,6 +194,7 @@ export const deserializeSeedPayload = (
       acc.andThen((parsed) =>
         RecordId.create(record.recordId).map((recordId) => {
           parsed.push({
+            ...record,
             recordId,
             fieldValuesByDbName: { ...record.fieldValuesByDbName },
           });
@@ -425,6 +427,26 @@ export const mergeSeedPayloads = (
     existing.beforeImageRecords ?? [],
     incoming.beforeImageRecords ?? []
   );
+  if (existing.changeType === 'update' && mergedBeforeImageRecords.length) {
+    // A snapshot from one write cannot repair a missing snapshot from another.
+    // Spilled seeds omit their IDs until claim, so overlap cannot be ruled out.
+    for (const payload of [existing, incoming]) {
+      if (!payload.seedRecordIds.length) {
+        if (payload.extraSeedRecords.length) continue;
+        const captured = new Set(payload.beforeImageRecords?.map((record) => record.recordId));
+        for (const record of mergedBeforeImageRecords) {
+          if (!captured.has(record.recordId)) record.incompleteConditionalHistory = true;
+        }
+        continue;
+      }
+      const missing = new Set(payload.seedRecordIds);
+      for (const record of payload.beforeImageRecords ?? []) missing.delete(record.recordId);
+      if (!missing.size) continue;
+      for (const record of mergedBeforeImageRecords) {
+        if (missing.has(record.recordId)) record.incompleteConditionalHistory = true;
+      }
+    }
+  }
   let capturedDeleteLinkFieldIds: string[] | undefined;
   if (existing.capturedDeleteLinkFieldIds && incoming.capturedDeleteLinkFieldIds) {
     const incomingLinks = new Set(incoming.capturedDeleteLinkFieldIds);

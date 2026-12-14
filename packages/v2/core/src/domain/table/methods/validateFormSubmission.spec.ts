@@ -283,6 +283,40 @@ describe('Table.validateFormSubmission', () => {
     expect(result.isOk()).toBe(true);
   });
 
+  it.each([
+    ['null', null],
+    ['an empty string', ''],
+    ['only spaces', ' \n\t '],
+    ['an empty list', []],
+  ])('fails when a required form field is submitted as %s', (_label, cleared) => {
+    const { table, textFieldId, formViewId } = createTestTable();
+    const tableWithRequiredField = withFormRequiredFields(table, formViewId, [textFieldId]);
+
+    const error = tableWithRequiredField
+      .validateFormSubmission(formViewId, new Map<string, unknown>([[textFieldId, cleared]]))
+      ._unsafeUnwrapErr();
+
+    expect(error.code).toBe('view.required_fields_missing');
+    expect(error.details).toEqual({ missingFieldIds: [textFieldId] });
+  });
+
+  it.each([
+    ['zero', 0],
+    ['false', false],
+    ['a list with an item', ['item']],
+    ['a text with surrounding spaces', ' text '],
+  ])('takes %s as an answer to a required form field', (_label, value) => {
+    const { table, textFieldId, formViewId } = createTestTable();
+    const tableWithRequiredField = withFormRequiredFields(table, formViewId, [textFieldId]);
+
+    const result = tableWithRequiredField.validateFormSubmission(
+      formViewId,
+      new Map<string, unknown>([[textFieldId, value]])
+    );
+
+    expect(result.isOk()).toBe(true);
+  });
+
   it('passes when a stale required form field is computed', () => {
     const { table, computedFieldId, formViewId } = createTestTable();
     const tableWithRequiredComputedField = withFormRequiredFields(table, formViewId, [

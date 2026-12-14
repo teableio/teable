@@ -607,7 +607,7 @@
     },
     "MID": {
       "summary": "Витягніть підрядок символів підрахунку, починаючи з індексу.",
-      "example": "MID(\"Hello Teable\", 6, 6) => \"Teable\""
+      "example": "MID(\"Hello Teable\", 7, 6) => \"Teable\""
     },
     "LEFT": {
       "summary": "Витягніть скільки символів з початку рядка.",
@@ -623,7 +623,7 @@
     },
     "REGEXP_REPLACE": {
       "summary": "Замінює всі підрядки, що відповідають регулярному виразу, заміною.",
-      "example": "REGEXP_REPLACE(\"Hello Table\", \"H.* \", \"\") => \"Teable\""
+      "example": "REGEXP_REPLACE(\"Hello Teable\", \"H.* \", \"\") => \"Teable\""
     },
     "SUBSTITUTE": {
       "summary": "Замінює входження old_text на new_text.\nДодатково можна вказати номер індексу (починаючи з 1), щоб замінити лише певний екземпляр old_text. Якщо номер індексу не вказано, усі входження old_text буде замінено.",
@@ -803,7 +803,7 @@
     },
     "COUNTALL": {
       "summary": "Повертає кількість усіх елементів, включаючи текст і пробіли.",
-      "example": "COUNTALL(100, 200, \"\", \"Teable\", TRUE()) => 5"
+      "example": "COUNTALL(100, 200, \"\", \"Teable\", TRUE) => 5"
     },
     "COUNTA": {
       "summary": "Повертає кількість непорожніх значень. Ця функція підраховує як числові, так і текстові значення.",
@@ -815,19 +815,19 @@
     },
     "ARRAY_JOIN": {
       "summary": "Об’єднайте масив елементів зведення в рядок із роздільником.",
-      "example": "ARRAY_JOIN([\"Tom\", \"Jerry\", \"Mike\"], \"; \") => \"Tom; Jerry; Mike\""
+      "example": "ARRAY_JOIN({Tags}, \"; \") => \"Tom; Jerry; Mike\""
     },
     "ARRAY_UNIQUE": {
       "summary": "Повертає лише унікальні елементи в масиві.",
-      "example": "ARRAY_UNIQUE([1, 2, 3, 2, 1]) => [1, 2, 3]"
+      "example": "ARRAY_UNIQUE({Tags1}, {Tags2}) => [\"A\", \"B\", \"C\"]"
     },
     "ARRAY_FLATTEN": {
       "summary": "Зрівнює масив, видаляючи будь-яке вкладення масиву. Усі елементи стають елементами єдиного масиву.",
-      "example": "ARRAY_FLATTEN([1, 2, \" \", 3, true], [\"ABC\"]) => [1, 2, 3, \" \", true, \"ABC\"]"
+      "example": "ARRAY_FLATTEN({Tags1}, {Tags2}) => [\"A\", \"B\", \"B\", \"C\"]"
     },
     "ARRAY_COMPACT": {
       "summary": "Видаляє порожні рядки та нульові значення з масиву. Зберігає \"false\" і рядки, які містять один або кілька пробілів.",
-      "example": "ARRAY_COMPACT([1, 2, 3, \"\", null, \"ABC\"]) => [1, 2, 3, \"ABC\"]"
+      "example": "ARRAY_COMPACT({Items}) => [\"A\", \"B\", \"C\"]"
     },
     "TEXT_ALL": {
       "summary": "Повертає всі текстові значення",

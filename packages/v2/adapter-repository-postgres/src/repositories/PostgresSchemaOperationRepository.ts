@@ -215,16 +215,20 @@ export class PostgresSchemaOperationRepository implements core.ISchemaOperationR
 
   async enqueueActorColumns(
     context: core.IExecutionContext,
-    target: core.ActorColumnsTarget
+    target: core.ActorColumnsTarget,
+    options?: core.ActorColumnsEnqueueOptions
   ): Promise<Result<core.SchemaOperationRecord, DomainError>> {
     const db = resolvePostgresDbOrTx(this.db, context, 'meta');
     const now = new Date();
+    const rearmableStatuses = options?.preserveFailed
+      ? sql`('ready')`
+      : sql`('error', 'dead', 'ready')`;
     try {
       const result = await sql<SchemaOperationRow>`
         WITH current_target AS MATERIALIZED (${actorTargetQuery(target.baseId, target.tableId)}),
         eligible AS MATERIALIZED (
           SELECT t.id FROM table_meta t JOIN current_target r ON r.table_id = t.id
-          WHERE t.actor_storage_version = 0 AND t.version = ${target.tableVersion}
+          WHERE t.actor_storage_version = 0
             AND t.base_id = ${target.baseId} AND t.db_table_name = ${target.dbTableName}
             AND t.deleted_time IS NULL AND t.provision_state = 'ready'
             AND r.storage_epoch = ${target.storageEpoch} AND NOT r.actor_collision
@@ -241,19 +245,19 @@ export class PostgresSchemaOperationRepository implements core.ISchemaOperationR
           ${now}, ${context.actorId.toString()}, ${now}, ${context.actorId.toString()}
         FROM eligible WHERE TRUE
         ON CONFLICT (idempotency_key) DO UPDATE SET
-          worker_lane = CASE WHEN schema_operation.status IN ('error', 'dead', 'ready') THEN EXCLUDED.worker_lane ELSE schema_operation.worker_lane END,
-          status = CASE WHEN schema_operation.status IN ('error', 'dead', 'ready') THEN 'pending' ELSE schema_operation.status END,
-          phase = CASE WHEN schema_operation.status IN ('error', 'dead', 'ready') THEN 'pending' ELSE schema_operation.phase END,
-          payload = CASE WHEN schema_operation.status IN ('error', 'dead', 'ready') THEN EXCLUDED.payload ELSE schema_operation.payload END,
-          result = CASE WHEN schema_operation.status IN ('error', 'dead', 'ready') THEN NULL ELSE schema_operation.result END,
-          base_id = CASE WHEN schema_operation.status IN ('error', 'dead', 'ready') THEN EXCLUDED.base_id ELSE schema_operation.base_id END,
-          attempts = CASE WHEN schema_operation.status IN ('error', 'dead', 'ready') THEN 0 ELSE schema_operation.attempts END,
-          next_run_at = CASE WHEN schema_operation.status IN ('error', 'dead', 'ready') THEN EXCLUDED.next_run_at ELSE schema_operation.next_run_at END,
-          last_error = CASE WHEN schema_operation.status IN ('error', 'dead', 'ready') THEN NULL ELSE schema_operation.last_error END,
-          locked_at = CASE WHEN schema_operation.status IN ('error', 'dead', 'ready') THEN NULL ELSE schema_operation.locked_at END,
-          locked_by = CASE WHEN schema_operation.status IN ('error', 'dead', 'ready') THEN NULL ELSE schema_operation.locked_by END,
-          last_modified_time = CASE WHEN schema_operation.status IN ('error', 'dead', 'ready') THEN EXCLUDED.last_modified_time ELSE schema_operation.last_modified_time END,
-          last_modified_by = CASE WHEN schema_operation.status IN ('error', 'dead', 'ready') THEN EXCLUDED.last_modified_by ELSE schema_operation.last_modified_by END
+          worker_lane = CASE WHEN schema_operation.status IN ${rearmableStatuses} THEN EXCLUDED.worker_lane ELSE schema_operation.worker_lane END,
+          status = CASE WHEN schema_operation.status IN ${rearmableStatuses} THEN 'pending' ELSE schema_operation.status END,
+          phase = CASE WHEN schema_operation.status IN ${rearmableStatuses} THEN 'pending' ELSE schema_operation.phase END,
+          payload = CASE WHEN schema_operation.status IN ${rearmableStatuses} THEN EXCLUDED.payload ELSE schema_operation.payload END,
+          result = CASE WHEN schema_operation.status IN ${rearmableStatuses} THEN NULL ELSE schema_operation.result END,
+          base_id = CASE WHEN schema_operation.status IN ${rearmableStatuses} THEN EXCLUDED.base_id ELSE schema_operation.base_id END,
+          attempts = CASE WHEN schema_operation.status IN ${rearmableStatuses} THEN 0 ELSE schema_operation.attempts END,
+          next_run_at = CASE WHEN schema_operation.status IN ${rearmableStatuses} THEN EXCLUDED.next_run_at ELSE schema_operation.next_run_at END,
+          last_error = CASE WHEN schema_operation.status IN ${rearmableStatuses} THEN NULL ELSE schema_operation.last_error END,
+          locked_at = CASE WHEN schema_operation.status IN ${rearmableStatuses} THEN NULL ELSE schema_operation.locked_at END,
+          locked_by = CASE WHEN schema_operation.status IN ${rearmableStatuses} THEN NULL ELSE schema_operation.locked_by END,
+          last_modified_time = CASE WHEN schema_operation.status IN ${rearmableStatuses} THEN EXCLUDED.last_modified_time ELSE schema_operation.last_modified_time END,
+          last_modified_by = CASE WHEN schema_operation.status IN ${rearmableStatuses} THEN EXCLUDED.last_modified_by ELSE schema_operation.last_modified_by END
         WHERE schema_operation.type = 'table.actor_columns.enable'
           AND schema_operation.table_id = EXCLUDED.table_id
           AND schema_operation.resource_type = 'table' AND schema_operation.resource_id = EXCLUDED.resource_id
@@ -291,11 +295,10 @@ export class PostgresSchemaOperationRepository implements core.ISchemaOperationR
           UPDATE table_meta t SET actor_storage_version = 1, version = t.version + 1
           FROM current_target r, owned o
           WHERE t.id = r.table_id AND t.actor_storage_version = 0
-            AND t.version = ${target.tableVersion} AND t.base_id = ${target.baseId}
+            AND t.version = r.version AND t.base_id = ${target.baseId}
             AND t.db_table_name = ${target.dbTableName} AND t.deleted_time IS NULL
             AND t.provision_state = 'ready'
             AND r.base_id = ${target.baseId} AND r.db_table_name = ${target.dbTableName}
-            AND r.version = ${target.tableVersion}
             AND r.connection_id IS NOT DISTINCT FROM ${target.connectionId}
             AND r.internal_schema IS NOT DISTINCT FROM ${target.internalSchema}
             AND r.storage_epoch = ${target.storageEpoch}
@@ -310,20 +313,21 @@ export class PostgresSchemaOperationRepository implements core.ISchemaOperationR
                 AND l.classid::bigint = ((hashtextextended(${`teable.schema:table:${target.tableId}`}, 0) >> 32) & 4294967295)
                 AND l.objid::bigint = (hashtextextended(${`teable.schema:table:${target.tableId}`}, 0) & 4294967295)
             )
-          RETURNING t.id
+          RETURNING t.id AS published_table_id, t.version - 1 AS old_version, t.version AS new_version
         )
         UPDATE schema_operation SET status = 'ready', phase = 'ready', last_error = NULL,
           locked_at = NULL, locked_by = NULL, last_modified_time = now(),
           last_modified_by = ${context.actorId.toString()},
-          result = ${jsonbValue({
-            baseId: target.baseId,
-            tableId: target.tableId,
-            oldVersion: target.tableVersion,
-            newVersion: target.tableVersion + 1,
-            notificationDelivered: false,
-          })}
-        WHERE ${actorClaimWhere(operation, this.workerLane)} AND EXISTS (SELECT 1 FROM published)
-        RETURNING *
+          result = jsonb_build_object(
+            'baseId', ${target.baseId}::text,
+            'tableId', ${target.tableId}::text,
+            'oldVersion', p.old_version,
+            'newVersion', p.new_version,
+            'notificationDelivered', false
+          )
+        FROM published p
+        WHERE ${actorClaimWhere(operation, this.workerLane)}
+        RETURNING schema_operation.*
       `.execute(db);
       return result.rows[0] ? ok(mapRow(result.rows[0])) : err(actorFenceLost());
     } catch {

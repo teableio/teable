@@ -10,8 +10,10 @@
  *
  * Customer names, ids, and cell values are not copied.
  */
+import { domainError, v2CoreTokens, type ITableRepository } from '@teable/v2-core';
 import { sql } from 'kysely';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { err } from 'neverthrow';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { getSharedTestContext, type SharedTestContext } from './shared/globalTestContext';
 
@@ -156,7 +158,54 @@ describe('[R11] v2 delete table with lookup of link (e2e)', () => {
         );
         expect(JSON.stringify(before?.fields[lookupFieldId])).toContain('Far A');
 
-        await ctx.deleteTable(far.id, { mode: 'soft' });
+        // Interrupt the receipt write after relationship conversion. The delete must
+        // roll back completely, leaving the user free to decide whether to retry.
+        const repository = ctx.testContainer.container.resolve<ITableRepository>(
+          v2CoreTokens.tableRepository
+        );
+        const setState = repository.setProvisionState!.bind(repository);
+        const fault = vi.spyOn(repository, 'setProvisionState');
+        fault.mockImplementation((context, table, state, operation) => {
+          if (
+            table.id().toString() === far.id &&
+            state === 'ready' &&
+            operation?.operationType === 'table.delete'
+          ) {
+            return Promise.resolve(
+              err(domainError.infrastructure({ message: 'receipt interrupted' }))
+            );
+          }
+          return setState(context, table, state, operation);
+        });
+        try {
+          await expect(ctx.deleteTable(far.id, { mode: 'soft' })).rejects.toThrow('receipt interrupted');
+        } finally {
+          fault.mockRestore();
+        }
+        expect((await ctx.getTableById(far.id)).id).toBe(far.id);
+        expect(await ctx.listRecords(far.id)).toContainEqual(
+          expect.objectContaining({ id: farRecord.id })
+        );
+        const survivingMiddle = await ctx.getTableById(middle.id);
+        expect(survivingMiddle.fields.find((field) => field.id === middleLinkFieldId)?.type).toBe(
+          'link'
+        );
+        const survivingRow = (await ctx.listRecords(middle.id)).find(
+          (row) => row.id === middleRecord.id
+        );
+        expect(survivingRow?.fields[middleLinkFieldId]).toMatchObject({ id: farRecord.id });
+
+        // A table left in `deleting` by an interrupted pre-upgrade delete records no
+        // data-commit receipt, so a retry must delete it as before this change.
+        await sql`UPDATE table_meta SET provision_state = 'deleting' WHERE id = ${far.id}`.execute(
+          ctx.testContainer.db
+        );
+        const repeated = await fetch(`${ctx.baseUrl}/tables/delete`, {
+          method: 'DELETE',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ baseId: ctx.baseId, tableId: far.id, mode: 'soft' }),
+        });
+        expect(repeated.status).toBe(200);
         await drainOutbox();
 
         const farMeta = await sql<{

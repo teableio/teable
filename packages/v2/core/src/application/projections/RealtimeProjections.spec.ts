@@ -66,6 +66,7 @@ import type {
 import { NoopTableRecordQueryRepository } from '../../ports/defaults/NoopTableRecordQueryRepository';
 import { createEventDispatchScope } from '../../ports/EventHandler';
 import type { IExecutionContext } from '../../ports/ExecutionContext';
+import { startOperationAttribution } from '../../ports/ExecutionContext';
 import { DefaultTableMapper } from '../../ports/mappers/defaults/DefaultTableMapper';
 import type { ITableMapper, ITablePersistenceDTO } from '../../ports/mappers/TableMapper';
 import type { RealtimeChange } from '../../ports/RealtimeChange';
@@ -139,7 +140,7 @@ const fieldUpdateSemantics = {
 
 const createContext = (): IExecutionContext => {
   const actorId = ActorId.create('system')._unsafeUnwrap();
-  return { actorId };
+  return { operationAttribution: startOperationAttribution(), actorId };
 };
 
 const buildTable = (baseSeed: string, tableSeed: string, fieldSeed: string) => {

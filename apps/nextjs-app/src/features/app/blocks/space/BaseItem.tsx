@@ -13,7 +13,7 @@ import type { IGetBaseVo } from '@teable/openapi';
 import { BASE_RUNTIME_NEXT, PinType } from '@teable/openapi';
 import { useLanDayjs } from '@teable/sdk/hooks';
 import { Avatar, AvatarFallback, AvatarImage, Button, cn, Input } from '@teable/ui-lib/shadcn';
-import { AppWindow, ArrowRight, LayoutTemplate } from 'lucide-react';
+import { ArrowRight, LayoutTemplate } from 'lucide-react';
 import { useTranslation } from 'next-i18next';
 import type { FC } from 'react';
 import { useState, useRef, useEffect } from 'react';
@@ -72,8 +72,8 @@ export const BaseItem: FC<IBaseItemProps> = (props) => {
   const hasMovePermission = !base.restrictedAuthority && hasPermission(base.role, 'space|create');
 
   const stopPropagation = (e: React.MouseEvent) => e.stopPropagation();
-  // A teable-next project is an app, with no tables here to unfold: a click opens its builder.
-  const isApp = base.runtime === BASE_RUNTIME_NEXT;
+  // A teable-next project has no tables here to unfold: a click opens its builder.
+  const isNextProject = base.runtime === BASE_RUNTIME_NEXT;
 
   const startEditing = () => {
     setIsEditing(true);
@@ -108,7 +108,7 @@ export const BaseItem: FC<IBaseItemProps> = (props) => {
         'relative group flex h-12 items-center cursor-pointer hover:bg-accent dark:hover:bg-popover',
         className
       )}
-      onClick={() => (isApp ? onEnterBase?.() : onToggleExpand?.())}
+      onClick={() => (isNextProject ? onEnterBase?.() : onToggleExpand?.())}
     >
       {showDragHandle && (
         <div
@@ -119,7 +119,7 @@ export const BaseItem: FC<IBaseItemProps> = (props) => {
           <DraggableHandle className="size-3.5 text-muted-foreground opacity-0 group-hover:opacity-100" />
         </div>
       )}
-      {isApp ? (
+      {isNextProject ? (
         <span className="size-4 shrink-0" />
       ) : (
         <Button
@@ -155,8 +155,6 @@ export const BaseItem: FC<IBaseItemProps> = (props) => {
               <Emoji emoji={base.icon} size="1rem" />
             ) : isTemplateProject ? (
               <LayoutTemplate className="size-4" />
-            ) : isApp ? (
-              <AppWindow className="size-4" />
             ) : (
               <LayoutGrid className="size-4" />
             )}
@@ -169,7 +167,7 @@ export const BaseItem: FC<IBaseItemProps> = (props) => {
               ref={inputRef}
               className="size-full"
               value={editingValue}
-              placeholder={getUntitledBaseName(t, base.runtime)}
+              placeholder={getUntitledBaseName(t)}
               onClick={stopPropagation}
               onMouseDown={stopPropagation}
               onChange={(e) => setEditingValue(e.target.value)}
@@ -187,10 +185,10 @@ export const BaseItem: FC<IBaseItemProps> = (props) => {
             <>
               <div
                 className="flex min-w-0 flex-1 cursor-pointer items-center gap-2"
-                title={getBaseDisplayName(base.name, t, base.runtime)}
+                title={getBaseDisplayName(base.name, t)}
               >
                 <span className="truncate text-sm font-medium">
-                  {getBaseDisplayName(base.name, t, base.runtime)}
+                  {getBaseDisplayName(base.name, t)}
                 </span>
                 {nameExtra}
                 {base.isShared && <Share2 className="size-3.5 shrink-0 text-muted-foreground" />}

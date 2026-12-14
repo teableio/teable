@@ -8,12 +8,13 @@ import { ActorId } from '../domain/shared/ActorId';
 import { domainError } from '../domain/shared/DomainError';
 import type { IBaseRepository } from '../ports/BaseRepository';
 import type { IExecutionContext } from '../ports/ExecutionContext';
+import { startOperationAttribution } from '../ports/ExecutionContext';
 import { ListBasesHandler } from './ListBasesHandler';
 import { ListBasesQuery } from './ListBasesQuery';
 
 const createContext = (): IExecutionContext => {
   const actorId = ActorId.create('system')._unsafeUnwrap();
-  return { actorId };
+  return { operationAttribution: startOperationAttribution(), actorId };
 };
 
 const buildBase = (seed: string) => {

@@ -11,6 +11,7 @@ import { TableId } from '../domain/table/TableId';
 import { TableName } from '../domain/table/TableName';
 import { NoopLogger } from '../ports/defaults/NoopLogger';
 import type { IExecutionContext } from '../ports/ExecutionContext';
+import { startOperationAttribution } from '../ports/ExecutionContext';
 import { MemoryTableRepository } from '../ports/memory/MemoryTableRepository';
 import type {
   IRecordSearchAccessPath,
@@ -20,6 +21,7 @@ import { AggregateTableRecordsHandler } from './AggregateTableRecordsHandler';
 import { AggregateTableRecordsQuery } from './AggregateTableRecordsQuery';
 
 const context: IExecutionContext = {
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('usr_current')._unsafeUnwrap(),
 };
 

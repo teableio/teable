@@ -20,6 +20,7 @@ import {
   domainError,
   type ILogger,
   type ITableRepository,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import {
   createFormulaCompileBudgetPolicy,
@@ -253,10 +254,15 @@ for (const backend of ['pglite', 'postgres'] as const) {
             let updates: CompiledQuery[];
             try {
               result = (
-                await updater.execute(selectedPlan, { actorId }, undefined, {
-                  collectChanges: true,
-                  isolateOversizedComputedCells: true,
-                })
+                await updater.execute(
+                  selectedPlan,
+                  { operationAttribution: startOperationAttribution(), actorId },
+                  undefined,
+                  {
+                    collectChanges: true,
+                    isolateOversizedComputedCells: true,
+                  }
+                )
               )._unsafeUnwrap({ withStackTrace: true });
               updates = submitted.mock.calls
                 .map(([query]) => query)
@@ -334,11 +340,7 @@ for (const backend of ['pglite', 'postgres'] as const) {
       it('splits batches whose combined MATERIALIZED formula CTE count exceeds the limit', async () => {
         const shared = `LEN(${ref(inputId)})`;
         const expression = `IF(${shared} > 0, ${shared} + 1, 0)`;
-        const data = await fixture([
-          { expression },
-          { expression },
-          { expression },
-        ]);
+        const data = await fixture([{ expression }, { expression }, { expression }]);
         const fused = measurement();
         const normal = await data.run(fused.config, data.plan());
         expect(fused.maximum('materializedCtes')).toBeGreaterThan(0);

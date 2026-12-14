@@ -7,6 +7,7 @@ import { domainError } from '../domain/shared/DomainError';
 import type { DomainError } from '../domain/shared/DomainError';
 // eslint-disable-next-line @typescript-eslint/consistent-type-imports
 import type { IExecutionContext } from './ExecutionContext';
+import { startOperationAttribution } from './ExecutionContext';
 import type { ISpan, ITracer, SpanAttributes } from './Tracer';
 import { TeableSpanAttributes } from './Tracer';
 import { TraceSpan } from './TraceSpan';
@@ -95,7 +96,7 @@ class TestHandler {
 
 const createContext = (tracer?: ITracer): IExecutionContext => {
   const actorId = ActorId.create('system')._unsafeUnwrap();
-  return { actorId, tracer };
+  return { operationAttribution: startOperationAttribution(), actorId, tracer };
 };
 
 describe('TraceSpan', () => {

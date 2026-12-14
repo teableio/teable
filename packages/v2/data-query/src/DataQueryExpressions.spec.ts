@@ -8,6 +8,7 @@ import {
   RecordQueryPluginRunner,
   getFormulaSourceBudget,
   type ITablePersistenceDTO,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { ok } from 'neverthrow';
 import { describe, expect, it, vi } from 'vitest';
@@ -607,7 +608,10 @@ describe('version 3 canonical expressions', () => {
       )
     )._unsafeUnwrap();
     const result = await service.execute(
-      { actorId: ActorId.create('reader')._unsafeUnwrap() },
+      {
+        operationAttribution: startOperationAttribution(),
+        actorId: ActorId.create('reader')._unsafeUnwrap(),
+      },
       definition
     );
     expect(result._unsafeUnwrapErr().code).toBe('data_query.field_forbidden');

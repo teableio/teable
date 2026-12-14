@@ -34,8 +34,10 @@ export class CountAll extends ArrayFunc {
   acceptMultipleValue = true;
 
   validateParams(params: TypedValue[]) {
-    if (params.length !== 1) {
-      return err(domainError.validation({ message: `${FunctionName.CountAll} needs 1 param` }));
+    if (params.length < 1) {
+      return err(
+        domainError.validation({ message: `${FunctionName.CountAll} needs at least 1 param` })
+      );
     }
     return ok(undefined);
   }

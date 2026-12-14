@@ -37,6 +37,22 @@ export const resolveFieldTargetsFromPlan = (
   return [...targets.values()];
 };
 
+/** Pause fences include propagation targets even when a stage also has update steps. */
+export const planTargetFieldIds = (
+  plan: Pick<ComputedUpdatePlan, 'steps' | 'edges'>,
+  additional?: readonly string[]
+): string[] => {
+  const targets = new Set<string>(additional);
+  for (const step of plan.steps) {
+    for (const fieldId of step.fieldIds) targets.add(fieldId.toString());
+  }
+  for (const edge of plan.edges) {
+    targets.add(edge.toFieldId.toString());
+    for (const fieldId of edge.propagationTargetFieldIds ?? []) targets.add(fieldId.toString());
+  }
+  return [...targets];
+};
+
 /**
  * Resolve (fieldId, tableId) pairs for a computed outbox task.
  * Prefer step-level field placements; fall back to seed/table + affectedFieldIds.

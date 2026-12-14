@@ -10,6 +10,7 @@ import {
   generateRecordTrashId,
 } from '@teable/core';
 import { PrismaService } from '@teable/db-main-prisma';
+import { RECORD_TRASH_MEMBER_SNAPSHOT } from '@teable/v2-adapter-table-repository-postgres';
 import type {
   IGetTrashItemRecordsQuery,
   ITableTrashItemVo,
@@ -196,7 +197,7 @@ describe('Trash (e2e)', () => {
     cookie = appCtx.cookie;
     prisma = app.get(PrismaService);
     eventEmitterService = app.get(EventEmitterService);
-    recordOpenApiService = app.get(RecordOpenApiService);
+    recordOpenApiService = RecordOpenApiService.prototype;
 
     awaitWithViewEvent = createAwaitWithEvent(eventEmitterService, Events.OPERATION_VIEW_DELETE);
     awaitWithFieldEvent = createAwaitWithEvent(eventEmitterService, Events.OPERATION_FIELDS_DELETE);
@@ -258,6 +259,139 @@ describe('Trash (e2e)', () => {
         deletedRecordIds
       );
     });
+
+    it('[Y6583] lists the later projected batch when the early batch has no snapshot', async () => {
+      const recordsData = await getRecords(tableId);
+      const earlyIds = recordsData.records
+        .slice(0, 5)
+        .map(({ id }) => id)
+        .sort();
+      const laterIds = recordsData.records
+        .slice(5)
+        .map(({ id }) => id)
+        .sort();
+      const operationId = `opr${Date.now().toString(36)}`;
+      const createdBy = globalThis.testConfig.userId;
+      const insertLaterSnapshots = () =>
+        prisma.recordTrash.createMany({
+          data: laterIds.map((recordId) => ({
+            id: generateRecordTrashId(),
+            tableId,
+            recordId,
+            createdBy,
+            snapshot: JSON.stringify({ id: recordId, name: `projected-${recordId}`, fields: {} }),
+            operationId,
+          })),
+        });
+
+      try {
+        await prisma.tableTrash.create({
+          data: {
+            id: operationId,
+            tableId,
+            resourceType: TableTrashType.Record,
+            snapshot: RECORD_TRASH_MEMBER_SNAPSHOT,
+            createdBy,
+          },
+        });
+        await prisma.recordTrashMember.createMany({
+          data: [
+            ...earlyIds.map((recordId) => ({
+              operationId,
+              tableId,
+              recordId,
+              createdTime: new Date('2026-01-01T00:00:01Z'),
+            })),
+            ...laterIds.map((recordId) => ({
+              operationId,
+              tableId,
+              recordId,
+              createdTime: new Date('2026-01-01T00:00:02Z'),
+            })),
+          ],
+        });
+        await insertLaterSnapshots();
+
+        const listed = await getTrashItems({
+          resourceId: tableId,
+          resourceType: TrashType.Table,
+        });
+        const item = listed.data.trashItems.find(({ id }) => id === operationId) as
+          | ITableTrashItemVo
+          | undefined;
+        expect(item?.resourceIds).toHaveLength(laterIds.length);
+        expect([...(item?.resourceIds ?? [])].sort()).toEqual([...laterIds].sort());
+        expect(item?.resourceIds.some((id) => earlyIds.includes(id))).toBe(false);
+        expect(item?.totalResourceCount).toBe(recordsData.records.length);
+
+        await prisma.recordTrash.deleteMany({ where: { operationId } });
+        const hidden = await getTrashItems({
+          resourceId: tableId,
+          resourceType: TrashType.Table,
+        });
+        expect(hidden.data.trashItems.some(({ id }) => id === operationId)).toBe(false);
+      } finally {
+        await prisma.tableTrash.deleteMany({ where: { id: operationId } });
+        await prisma.recordTrash.deleteMany({ where: { operationId } });
+      }
+    });
+
+    it.skipIf(!isForceV2)(
+      '[Y6583] lists a real member-backed delete once its projection lands',
+      async () => {
+        const recordsData = await getRecords(tableId);
+        const deletedIds = recordsData.records.slice(0, 3).map(({ id }) => id);
+        vi.stubEnv('TEABLE_RECORD_TRASH_MEMBER_WRITES', 'true');
+        try {
+          await deleteRecords(tableId, deletedIds);
+
+          let head: { id: string; snapshot: string } | null = null;
+          let ready = false;
+          for (let attempt = 0; attempt < 100; attempt += 1) {
+            head = await prisma.tableTrash.findFirst({
+              where: { tableId, resourceType: TableTrashType.Record },
+              select: { id: true, snapshot: true },
+            });
+            if (head?.snapshot === RECORD_TRASH_MEMBER_SNAPSHOT) {
+              const operationIds = [head.id, head.id.replace(/^opr/, '')];
+              const members = await prisma.recordTrashMember.count({
+                where: { operationId: head.id },
+              });
+              const snapshots = await prisma.recordTrash.count({
+                where: { operationId: { in: operationIds } },
+              });
+              if (members === deletedIds.length && snapshots === deletedIds.length) {
+                ready = true;
+                break;
+              }
+            }
+            await sleep(100);
+          }
+          expect(ready).toBe(true);
+          expect(head?.snapshot).toBe(RECORD_TRASH_MEMBER_SNAPSHOT);
+
+          let itemIds: string[] = [];
+          for (let attempt = 0; attempt < 100; attempt += 1) {
+            const listed = await getTrashItems({
+              resourceId: tableId,
+              resourceType: TrashType.Table,
+            });
+            const item = listed.data.trashItems.find(({ id }) => id === head?.id) as
+              | ITableTrashItemVo
+              | undefined;
+            itemIds = item?.resourceIds ?? [];
+            if (item?.resourceIds.length === deletedIds.length) {
+              break;
+            }
+            await sleep(100);
+          }
+          expect(itemIds).toHaveLength(deletedIds.length);
+          expect([...itemIds].sort()).toEqual([...deletedIds].sort());
+        } finally {
+          vi.unstubAllEnvs();
+        }
+      }
+    );
 
     it('should expose the primary-field display name for V2 record trash and legacy snapshots', async () => {
       await updateSetting({

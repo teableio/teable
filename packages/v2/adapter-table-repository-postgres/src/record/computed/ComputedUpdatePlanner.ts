@@ -74,6 +74,8 @@ export type ComputedBeforeImageRecord = {
    * to supply unchanged values.
    */
   fieldValuesByDbName: Readonly<Record<string, unknown>>;
+  /** Earlier merged writes may have exposed another set of conditional matches. */
+  incompleteConditionalHistory?: true;
 };
 
 export type ComputedBeforeImageRequirements = {
@@ -167,6 +169,8 @@ export type ComputedDependencyEdge = {
   /** Complete source provenance for a deduplicated path. Missing on legacy
    * payloads: fromFieldId alone cannot prove which changes trigger the path. */
   propagationSourceFieldIds?: ReadonlyArray<FieldId>;
+  /** The planner saw a leaf same-table conditional lookup in the unsplit field graph. */
+  terminalSelfLookup?: true;
   /**
    * Target computed fields covered by this propagation edge. Planner-level deduplication
    * may collapse multiple target fields that share the same dirty-propagation path.
@@ -183,6 +187,13 @@ export type ComputedDependencyEdge = {
   allTargetRecordsReasons?: ReadonlyArray<AllTargetRecordsReason>;
   /** Filter condition for conditionalFiltered mode */
   filterCondition?: ConditionalFilterCondition;
+  /** Keep the broad edge executable until every computed source has settled. */
+  pendingMatch?: {
+    filterDto: unknown;
+    inputFieldIds: readonly string[];
+    seedChange?: 'insert' | 'update' | 'filter';
+    matchedRecordIds?: readonly string[];
+  };
   /**
    * When set, this edge's dirty scan is restricted to these source record ids.
    * Empty array skips the edge. Absent means unrestricted (other edges in the
@@ -215,6 +226,8 @@ export type ComputedUpdatePlan = {
    * slices keep the original mutation, not every formula input.
    */
   changedFieldIds?: ReadonlyArray<FieldId>;
+  /** Original update inputs for a lock-miss replan, before expanding dependent fields. */
+  updateImpact?: UpdateImpactHint;
 
   cyclePolicy?: ComputedUpdateCyclePolicy;
   /**
@@ -643,27 +656,20 @@ export class ComputedUpdatePlanner {
 
                 const fieldId = field.id().toString();
                 if (!fieldsById.has(fieldId)) {
-                  const conditionalOptions = (() => {
-                    if (fieldType === 'conditionalRollup') {
-                      const config = (field as ConditionalRollupField).configDto();
-                      const filter = config.condition?.filter ?? null;
-                      return {
-                        foreignTableId: config.foreignTableId,
-                        lookupFieldId: config.lookupFieldId,
-                        conditionFieldIds: extractConditionFieldIds(filter),
-                        filterDto: filter,
-                      };
-                    }
-
-                    const config = (field as ConditionalLookupField).conditionalLookupOptionsDto();
-                    const filter = config.condition?.filter ?? null;
-                    return {
-                      foreignTableId: config.foreignTableId,
-                      lookupFieldId: config.lookupFieldId,
-                      conditionFieldIds: extractConditionFieldIds(filter),
-                      filterDto: filter,
-                    };
-                  })();
+                  const config =
+                    fieldType === 'conditionalRollup'
+                      ? (field as ConditionalRollupField).configDto()
+                      : (field as ConditionalLookupField).conditionalLookupOptionsDto();
+                  const filter = config.condition?.filter ?? null;
+                  const conditionalOptions = {
+                    foreignTableId: config.foreignTableId,
+                    lookupFieldId: config.lookupFieldId,
+                    conditionFieldIds: extractConditionFieldIds(
+                      filter,
+                      config.condition?.sort?.fieldId
+                    ),
+                    filterDto: filter,
+                  };
 
                   fieldsById.set(fieldId, {
                     id: field.id(),
@@ -957,8 +963,15 @@ export class ComputedUpdatePlanner {
               impactSeedFieldIds,
               context.changeType,
               countSeedRecords(context.seedRecordIds, context.extraSeedRecords) > 0,
-              beforeImageRecords
+              beforeImageRecords,
+              context.seedRecordIds
             );
+
+            // Splitting can hide outgoing dependencies. Establish this property on the
+            // original graph only, after equivalent propagation edges have been merged.
+            if (context.changeType === 'update' && !cycleInfo) {
+              markTerminalSelfLookups(propagationEdges, graphEdges, fieldsById);
+            }
 
             const steps = yield* buildSteps(ordered, levels, fieldsById);
 
@@ -968,11 +981,7 @@ export class ComputedUpdatePlanner {
             // deleted rows, such as same-table conditionalLookup / conditionalRollup.
             const keepSeedTableStepsOnDelete =
               context.changeType === 'delete' &&
-              propagationEdges.some(
-                (edge) =>
-                  edge.toTableId.equals(context.seedTableId) &&
-                  edge.propagationMode === 'allTargetRecords'
-              );
+              propagationEdges.some((edge) => refreshesSurvivors(edge, context.seedTableId));
 
             const filteredSteps =
               context.changeType === 'delete'
@@ -984,6 +993,24 @@ export class ComputedUpdatePlanner {
                         relevantEdges,
                         context.seedTableId
                       );
+                      // A surviving row's recomputed key, value or rank can change
+                      // another host's result even when the deleted row never matched.
+                      // Deleted-row snapshots alone cannot bound that second hop.
+                      for (const edge of propagationEdges) {
+                        if (
+                          !edge.restrictDirtySourceRecordIds ||
+                          !edge.toTableId.equals(context.seedTableId) ||
+                          !edge.fromTableId.equals(context.seedTableId) ||
+                          !(edge.propagationSourceFieldIds ?? [edge.fromFieldId]).some((id) =>
+                            seedFieldIdsToKeep.has(id.toString())
+                          )
+                        )
+                          continue;
+                        edge.propagationMode = 'allTargetRecords';
+                        edge.allTargetRecordsReasons = ['conditional_delete'];
+                        delete edge.filterCondition;
+                        delete edge.restrictDirtySourceRecordIds;
+                      }
                       return steps.flatMap((step) => {
                         if (!step.tableId.equals(context.seedTableId)) {
                           return [step];
@@ -1024,6 +1051,14 @@ export class ComputedUpdatePlanner {
               cyclePolicy: context.cyclePolicy,
               sameTableBatches,
               cycleInfo,
+              ...(context.changeType === 'update'
+                ? {
+                    updateImpact: {
+                      valueFieldIds: impact.valueSeedFieldIds,
+                      linkFieldIds: impact.linkSeedFieldIds,
+                    },
+                  }
+                : {}),
               ...(context.changedFieldIds.length
                 ? { changedFieldIds: context.changedFieldIds }
                 : {}),
@@ -1117,6 +1152,45 @@ const tableHasComputedTargetFields = (table: Table): boolean =>
 
     return field.computed().toBoolean() && !systemComputedFieldTypes.has(fieldType);
   });
+
+const markTerminalSelfLookups = (
+  propagationEdges: ReadonlyArray<ComputedDependencyEdge>,
+  graphEdges: ReadonlyArray<FieldDependencyEdge>,
+  fieldsById: ReadonlyMap<string, FieldMeta>
+): void => {
+  let sources: Set<string> | undefined;
+  for (const edge of propagationEdges) {
+    if (
+      edge.propagationMode !== 'allTargetRecords' ||
+      !edge.fromTableId.equals(edge.toTableId) ||
+      edge.allTargetRecordsReasons?.length !== 1 ||
+      edge.allTargetRecordsReasons[0] !== 'conditional_filter_field_recomputed' ||
+      edge.propagationTargetFieldIds?.length !== 1
+    ) {
+      continue;
+    }
+
+    const target = edge.toFieldId.toString();
+    const field = fieldsById.get(target);
+    const options = field?.conditionalOptions;
+    if (
+      field?.type !== 'conditionalLookup' ||
+      options?.foreignTableId !== edge.toTableId.toString() ||
+      options.lookupFieldId === target ||
+      options.conditionFieldIds.includes(target)
+    ) {
+      continue;
+    }
+
+    if (!sources) {
+      sources = new Set<string>();
+      for (const dependency of graphEdges) sources.add(dependency.fromFieldId.toString());
+    }
+    if (!sources.has(target)) {
+      edge.terminalSelfLookup = true;
+    }
+  }
+};
 
 const collectImpactSeedFieldIds = (
   changedFieldIds: ReadonlyArray<FieldId>,
@@ -1236,6 +1310,10 @@ const collectConditionalBeforeImageRequirements = (params: {
   const changedFieldIdSet = new Set(params.changedFieldIds.map((id) => id.toString()));
   const requiredFieldIds = new Map<string, FieldId>();
   let needsBeforeImage = false;
+  // Stored generated keys change inside the original UPDATE and never appear
+  // in a worker's RETURNING list. Follow same-record dependencies while the
+  // previous row is still available to the writer.
+  let affected: Set<string> | undefined;
 
   for (const edge of params.edges) {
     if (edge.kind !== 'cross_record') continue;
@@ -1261,7 +1339,18 @@ const collectConditionalBeforeImageRequirements = (params: {
       );
     });
     const requiresOldMatchTracking =
-      filterFieldsChanged || params.changeType === 'delete' || !filterFieldsInConditionalTables;
+      filterFieldsChanged ||
+      params.changeType === 'delete' ||
+      !filterFieldsInConditionalTables ||
+      filterFieldIds.some((id) => {
+        const field = params.fieldsById.get(id);
+        if (field?.type !== 'formula' || !field.tableId.equals(params.seedTableId)) return false;
+        affected ??= collectDirectAffectedFieldIds(
+          params.edges.filter((item) => item.kind === 'same_record'),
+          params.changedFieldIds
+        );
+        return affected.has(id);
+      });
 
     if (!requiresOldMatchTracking) {
       continue;
@@ -1671,15 +1760,19 @@ const getPropagationTargetFieldIds = (
   edge: Pick<ComputedDependencyEdge, 'toFieldId' | 'propagationTargetFieldIds'>
 ): ReadonlyArray<FieldId> => edge.propagationTargetFieldIds ?? [edge.toFieldId];
 
+const refreshesSurvivors = (edge: ComputedDependencyEdge, seedTableId: TableId): boolean =>
+  edge.toTableId.equals(seedTableId) &&
+  (edge.propagationMode === 'allTargetRecords' ||
+    (edge.propagationMode === 'conditionalFiltered' &&
+      edge.filterCondition?.includeBeforeImage === true));
+
 const collectDeleteSeedTableRetainedFieldIds = (
   propagationEdges: ReadonlyArray<ComputedDependencyEdge>,
   relevantEdges: ReadonlyArray<FieldDependencyEdge>,
   seedTableId: TableId
 ): Set<string> => {
   const refreshSeedFieldIds = propagationEdges
-    .filter(
-      (edge) => edge.toTableId.equals(seedTableId) && edge.propagationMode === 'allTargetRecords'
-    )
+    .filter((edge) => refreshesSurvivors(edge, seedTableId))
     .flatMap(getPropagationTargetFieldIds);
 
   const retained = new Set(refreshSeedFieldIds.map((fieldId) => fieldId.toString()));
@@ -1747,10 +1840,21 @@ const buildPropagationEdges = (
   changedFieldIds: ReadonlyArray<FieldId>,
   changeType: 'insert' | 'update' | 'delete',
   hasSeedRecords: boolean,
-  beforeImageRecords: ReadonlyArray<ComputedBeforeImageRecord>
+  beforeImageRecords: ReadonlyArray<ComputedBeforeImageRecord>,
+  seedRecordIds: ReadonlyArray<RecordId>
 ): Result<ReadonlyArray<ComputedDependencyEdge>, DomainError> => {
   const result: ComputedDependencyEdge[] = [];
   const changedFieldIdSet = new Set(changedFieldIds.map((id) => id.toString()));
+  const incompleteHistory =
+    changeType === 'update' && beforeImageRecords.some((row) => row.incompleteConditionalHistory);
+  const captured =
+    beforeImageRecords.length && !incompleteHistory
+      ? new Set(beforeImageRecords.map((row) => row.recordId.toString()))
+      : undefined;
+  const completeSnapshots =
+    captured &&
+    seedRecordIds.length > 0 &&
+    seedRecordIds.every((id) => captured.has(id.toString()));
   const edgeIndexByKey = new Map<string, number>();
   const filterConditionKey = (edge: Pick<ComputedDependencyEdge, 'filterCondition'>): string =>
     edge.filterCondition
@@ -1771,6 +1875,10 @@ const buildPropagationEdges = (
       isSelfRefresh ? 'self' : 'gated',
       edge.linkFieldId?.toString() ?? '',
       filterConditionKey(edge),
+      // A full refresh used to collapse unrelated predicates. Their evidence
+      // and output rows are independent until the fallback is actually taken.
+      edge.pendingMatch ? edge.toFieldId.toString() : '',
+      edge.restrictDirtySourceRecordIds ? 'restricted' : '',
     ].join('|');
   };
   const addPropagationEdge = (edge: ComputedDependencyEdge): void => {
@@ -1888,8 +1996,7 @@ const buildPropagationEdges = (
         edge.fromTableId.equals(seedTableId) &&
         !extraSeedTableIds.has(edge.fromTableId.toString()) &&
         !seedTableRecomputesOwnConditional;
-      const canUseBeforeImage =
-        beforeImageRecords.length > 0 && edge.fromTableId.equals(seedTableId);
+      const canUseBeforeImage = completeSnapshots && edge.fromTableId.equals(seedTableId);
       const sourceRowsDeleted = changeType === 'delete' && edge.fromTableId.equals(seedTableId);
       const requiresOldMatchTracking =
         sourceRowsDeleted ||
@@ -1899,6 +2006,15 @@ const buildPropagationEdges = (
         changeType === 'delete' &&
         edge.fromTableId.equals(seedTableId) &&
         edge.toTableId.equals(seedTableId);
+      // A matched target is not another source of this edit. Re-feeding it
+      // widens a bounded range into its transitive closure on a self lookup.
+      const directSelfEdit =
+        edge.fromTableId.equals(seedTableId) &&
+        edge.toTableId.equals(seedTableId) &&
+        seedRecordIds.length > 0 &&
+        !extraSeedTableIds.has(sourceTableId) &&
+        !recomputedFilterFields.length &&
+        !computedFieldIds.has(conditionalOptions?.lookupFieldId ?? '');
 
       // Use allTargetRecords only when we need old match tracking but do not have a before image.
       // INSERT only has a "new" side, so current conditional filtering is precise enough even
@@ -1916,21 +2032,52 @@ const buildPropagationEdges = (
           allTargetRecordsReasons: ['conditional_missing_filter'],
           order: levels.get(toId) ?? 0,
         });
-      } else if (isSameTableDelete) {
+      } else if (sourceRowsDeleted && !canUseBeforeImage) {
         addPropagationEdge({
           fromFieldId: edge.fromFieldId,
           toFieldId: edge.toFieldId,
           fromTableId: edge.fromTableId,
           toTableId: edge.toTableId,
           propagationMode: 'allTargetRecords',
-          allTargetRecordsReasons: ['conditional_delete'],
+          allTargetRecordsReasons: [
+            resolveConditionalAllTargetRecordsReason({
+              filterFieldsChanged,
+              filterDto,
+              changeType,
+            }),
+          ],
+          order: levels.get(toId) ?? 0,
+        });
+      } else if (isSameTableDelete) {
+        addPropagationEdge({
+          fromFieldId: edge.fromFieldId,
+          toFieldId: edge.toFieldId,
+          fromTableId: edge.fromTableId,
+          toTableId: edge.toTableId,
+          propagationMode: 'conditionalFiltered',
+          filterCondition: {
+            foreignTableId: edge.fromTableId,
+            filterDto,
+            includeBeforeImage: true,
+          },
+          restrictDirtySourceRecordIds: seedRecordIds.map(String),
           order: levels.get(toId) ?? 0,
         });
       } else if (recomputedFilterFields.length > 0 && !insertOnlyNewSourceRows) {
-        // The filter value is computed by this cascade, so which rows match can
-        // change without any dirty source row carrying the old value (stage
-        // splits may run the recompute and the propagation in separate plans).
-        // Refresh every target row instead of trusting a per-row match.
+        // A single condition can combine multiple levels and a ranked value.
+        // Wait for the complete set, including any same-record dependencies.
+        const inputs = new Set(recomputedFilterFields);
+        const lookup = conditionalOptions?.lookupFieldId;
+        if (lookup && computedFieldIds.has(lookup)) inputs.add(lookup);
+        const fromSeed = edge.fromTableId.equals(seedTableId);
+        const seedChange: NonNullable<ComputedDependencyEdge['pendingMatch']>['seedChange'] =
+          fromSeed && changeType === 'insert'
+            ? 'insert'
+            : fromSeed && filterFieldsChanged
+              ? 'filter'
+              : fromSeed && lookup && changedFieldIdSet.has(lookup)
+                ? 'update'
+                : undefined;
         addPropagationEdge({
           fromFieldId: edge.fromFieldId,
           toFieldId: edge.toFieldId,
@@ -1938,6 +2085,15 @@ const buildPropagationEdges = (
           toTableId: edge.toTableId,
           propagationMode: 'allTargetRecords',
           allTargetRecordsReasons: ['conditional_filter_field_recomputed'],
+          ...(hasSeedRecords &&
+          filterFieldsInConditionalTables &&
+          !sourceRowsDeleted &&
+          !(fromSeed && incompleteHistory) &&
+          conditionalOptions?.foreignTableId === sourceTableId &&
+          [...inputs].every((id) => (levels.get(id) ?? 0) < (levels.get(toId) ?? 0)) &&
+          (seedChange !== 'filter' || canUseBeforeImage)
+            ? { pendingMatch: { filterDto, inputFieldIds: [...inputs], seedChange } }
+            : {}),
           order: levels.get(toId) ?? 0,
         });
       } else if (requiresOldMatchTracking && canUseBeforeImage) {
@@ -1952,6 +2108,7 @@ const buildPropagationEdges = (
             filterDto,
             includeBeforeImage: true,
           },
+          ...(directSelfEdit ? { restrictDirtySourceRecordIds: seedRecordIds.map(String) } : {}),
           order: levels.get(toId) ?? 0,
         });
       } else if (requiresOldMatchTracking) {
@@ -1982,6 +2139,7 @@ const buildPropagationEdges = (
             foreignTableId: edge.fromTableId,
             filterDto,
           },
+          ...(directSelfEdit ? { restrictDirtySourceRecordIds: seedRecordIds.map(String) } : {}),
           order: levels.get(toId) ?? 0,
         });
       }
@@ -2070,8 +2228,8 @@ const buildPropagationEdges = (
     });
   }
 
-  result.sort((a, b) => a.order - b.order);
-
+  // edgeIndexByKey still refers to insertion positions. Symmetric traversals
+  // must merge before sorting or their sources can land on a conditional edge.
   const symmetricPropagationMode: DirtyPropagationMode = hasSeedRecords
     ? 'linkTraversal'
     : 'allTargetRecords';

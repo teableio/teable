@@ -1,5 +1,14 @@
 import { PostgresUnitOfWorkTransaction } from '@teable/v2-adapter-db-postgres-shared';
-import { ActorId, BaseId, FieldId, RecordId, TableId, ok } from '@teable/v2-core';
+import {
+  ActorId,
+  BaseId,
+  FieldId,
+  type ITableRepository,
+  RecordId,
+  TableId,
+  ok,
+  startOperationAttribution,
+} from '@teable/v2-core';
 import { sql } from 'kysely';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -48,11 +57,12 @@ describe('SyncInTransactionStrategy', () => {
           changeType: 'update',
           sameTableBatches: [],
         };
-        const strategy = new SyncInTransactionStrategy(planner, {
+        const strategy = new SyncInTransactionStrategy(planner, {} as ITableRepository, {
           inlineStatementTimeoutMs: 12_000,
         });
 
         const result = await strategy.execute(updater, plan, {
+          operationAttribution: startOperationAttribution(),
           actorId: ActorId.create('usr_test')._unsafeUnwrap(),
           transaction: new PostgresUnitOfWorkTransaction(trx, 'data'),
         });

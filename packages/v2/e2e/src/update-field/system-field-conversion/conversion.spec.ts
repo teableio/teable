@@ -3,7 +3,7 @@ import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { createRecordOkResponseSchema } from '@teable/v2-contract-http';
 import { createV2ExpressRouter } from '@teable/v2-contract-http-express';
-import { ActorId } from '@teable/v2-core';
+import { ActorId, startOperationAttribution } from '@teable/v2-core';
 import express from 'express';
 import { sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
@@ -364,6 +364,7 @@ describe('update-field: computed/system conversions (source + target)', () => {
         createV2ExpressRouter({
           createContainer: () => ctx.testContainer.container,
           createExecutionContext: () => ({
+            operationAttribution: startOperationAttribution(),
             actorId: ActorId.create(secondUser.id)._unsafeUnwrap(),
           }),
         })

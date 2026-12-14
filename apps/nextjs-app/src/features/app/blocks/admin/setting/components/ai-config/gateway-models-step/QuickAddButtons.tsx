@@ -1,7 +1,6 @@
 'use client';
 
 import { Plus } from '@teable/icons';
-import type { GatewayModelProvider } from '@teable/openapi';
 import {
   Button,
   Label,
@@ -16,18 +15,9 @@ import {
   formatMultiplier,
   formatPriceToCredits,
 } from '../ai-model-select/utils';
-import { GATEWAY_PROVIDER_ICONS } from '../constant';
+import { getGatewayModelIcon } from '../constant';
 import type { IGatewayModelAPI } from './types';
 import { detectIsImageModel, generateLabelFromId, getPricingFromApiModel } from './utils';
-
-// Extract provider from model ID (e.g., "anthropic/claude-sonnet-4.5" -> "anthropic")
-function getProviderFromModelId(modelId: string): GatewayModelProvider | undefined {
-  const provider = modelId.split('/')[0];
-  if (provider && provider in GATEWAY_PROVIDER_ICONS) {
-    return provider as GatewayModelProvider;
-  }
-  return undefined;
-}
 
 interface IQuickAddButtonsProps {
   availableRecommendedIds: string[];
@@ -61,10 +51,7 @@ export function QuickAddButtons({
           availableRecommendedIds.slice(0, 6).map((modelId) => {
             const apiModel = findApiModel(modelId);
             const pricing = getPricingFromApiModel(apiModel);
-            const provider = apiModel?.ownedBy || getProviderFromModelId(modelId);
-            const ProviderIcon = provider
-              ? GATEWAY_PROVIDER_ICONS[provider as keyof typeof GATEWAY_PROVIDER_ICONS]
-              : Plus;
+            const ProviderIcon = getGatewayModelIcon(modelId, apiModel?.ownedBy) ?? Plus;
             return (
               <TooltipProvider key={modelId}>
                 <Tooltip>

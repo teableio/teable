@@ -126,6 +126,35 @@ export const resolveRecordConditionDateFormatting = (
   return undefined;
 };
 
+const MICROSECONDS_PER_MILLISECOND = 1000n;
+
+// PostgreSQL timestamptz keeps microseconds, while Date.parse truncates to
+// milliseconds. Compare both record values and exact boundaries at that precision.
+export const parseTimestamp = (value: unknown): bigint | undefined => {
+  if (value instanceof Date) {
+    const timestamp = value.getTime();
+    return Number.isFinite(timestamp)
+      ? BigInt(timestamp) * MICROSECONDS_PER_MILLISECOND
+      : undefined;
+  }
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) return undefined;
+    const whole = Math.trunc(value);
+    const fraction = Math.round((value - whole) * 1000);
+    return BigInt(whole) * MICROSECONDS_PER_MILLISECOND + BigInt(fraction);
+  }
+  if (typeof value === 'string') {
+    const parsed = Date.parse(value);
+    if (Number.isNaN(parsed)) return undefined;
+    const fraction = /T\d{2}:\d{2}:\d{2}\.(\d+)/.exec(value);
+    const microseconds = fraction ? BigInt(fraction[1].padEnd(6, '0').slice(0, 6)) : 0n;
+    return (
+      BigInt(parsed) * MICROSECONDS_PER_MILLISECOND + (microseconds % MICROSECONDS_PER_MILLISECOND)
+    );
+  }
+  return undefined;
+};
+
 const toRange = (start: Dayjs, end: Dayjs): RecordConditionDateRange | undefined => {
   const startValue = start.valueOf();
   const endValue = end.valueOf();
@@ -134,8 +163,8 @@ const toRange = (start: Dayjs, end: Dayjs): RecordConditionDateRange | undefined
   }
   // Compare at the PostgreSQL timestamptz precision used by the SQL compiler.
   return {
-    start: BigInt(Math.trunc(startValue)) * 1000n,
-    end: BigInt(Math.trunc(endValue)) * 1000n,
+    start: BigInt(Math.trunc(startValue)) * MICROSECONDS_PER_MILLISECOND,
+    end: BigInt(Math.trunc(endValue)) * MICROSECONDS_PER_MILLISECOND,
   };
 };
 
@@ -272,9 +301,8 @@ export const resolveRecordConditionDateRange = (
     case 'dateRange':
       return dateRangeSpan();
     case 'exactDateTime': {
-      if (!exactDate) return undefined;
-      const parsed = dateUtil.date(exactDate);
-      return toRange(parsed, parsed);
+      const instant = parseTimestamp(exactDate);
+      return instant == null ? undefined : { start: instant, end: instant };
     }
     case 'exactFormatDate':
       return exactFormatDateRange();

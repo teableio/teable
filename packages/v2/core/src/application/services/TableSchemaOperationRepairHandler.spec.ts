@@ -5,12 +5,22 @@ import { describe, expect, it, vi } from 'vitest';
 import { BaseId } from '../../domain/base/BaseId';
 import { ActorId } from '../../domain/shared/ActorId';
 import { domainError, type DomainError } from '../../domain/shared/DomainError';
+import { DbTableName } from '../../domain/table/DbTableName';
+import { FieldId } from '../../domain/table/fields/FieldId';
 import { FieldName } from '../../domain/table/fields/FieldName';
+import { LinkField } from '../../domain/table/fields/types/LinkField';
+import { LinkFieldConfig } from '../../domain/table/fields/types/LinkFieldConfig';
+import { LookupField } from '../../domain/table/fields/types/LookupField';
+import { LookupOptions } from '../../domain/table/fields/types/LookupOptions';
+import { SingleLineTextField } from '../../domain/table/fields/types/SingleLineTextField';
+import type { UpdateLinkConfigSpec } from '../../domain/table/specs/field-updates/UpdateLinkConfigSpec';
+import type { UpdateLookupOptionsSpec } from '../../domain/table/specs/field-updates/UpdateLookupOptionsSpec';
 import type { Table } from '../../domain/table/Table';
 import { Table as TableAggregate } from '../../domain/table/Table';
 import { TableId } from '../../domain/table/TableId';
 import { TableName } from '../../domain/table/TableName';
 import type { IExecutionContext } from '../../ports/ExecutionContext';
+import { startOperationAttribution } from '../../ports/ExecutionContext';
 import type { SchemaOperationRecord } from '../../ports/SchemaOperationRepository';
 import type {
   ITableRepository,
@@ -22,6 +32,7 @@ import type { IUnitOfWork, IUnitOfWorkOptions, UnitOfWorkOperation } from '../..
 import { TableSchemaOperationRepairHandler } from './TableSchemaOperationRepairHandler';
 
 const context = (): IExecutionContext => ({
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('system')._unsafeUnwrap(),
   requestId: 'repair-run',
 });
@@ -72,6 +83,7 @@ const operation = (
 
 class FakeUnitOfWork implements IUnitOfWork {
   readonly scopes: Array<IUnitOfWorkOptions['scope']> = [];
+  private txCounter = 0;
 
   async withTransaction<T>(
     context: IExecutionContext,
@@ -79,7 +91,11 @@ class FakeUnitOfWork implements IUnitOfWork {
     options?: IUnitOfWorkOptions
   ): Promise<Result<T, DomainError>> {
     this.scopes.push(options?.scope);
-    return work(context);
+    this.txCounter += 1;
+    return work({
+      ...context,
+      transaction: { kind: `tx:${options?.scope ?? 'default'}:${this.txCounter}` },
+    });
   }
 }
 
@@ -101,6 +117,8 @@ class FakeTableRepository implements Partial<ITableRepository> {
       ____?: TableProvisionOperationOptions
     ) => ok(undefined)
   );
+
+  readonly updateOne = vi.fn(async () => ok(undefined));
 
   constructor(private readonly tables: ReadonlyArray<Table>) {}
 
@@ -635,5 +653,241 @@ describe('TableSchemaOperationRepairHandler', () => {
       code: 'schema_operation.repair_not_supported',
     });
     expect(tableSchemaRepository.ensureInsertedMany).not.toHaveBeenCalled();
+  });
+
+  it('normalizes stale fallback fkHostTableName for manyOne link on legacy host table before DDL replay (T8973)', async () => {
+    const baseId = BaseId.create(`bse${'z'.repeat(16)}`)._unsafeUnwrap();
+    const hostTableId = TableId.create(`tbl${'y'.repeat(16)}`)._unsafeUnwrap();
+    const foreignTableId = TableId.create(`tbl${'x'.repeat(16)}`)._unsafeUnwrap();
+    const foreignPrimaryId = FieldId.create(`fld${'w'.repeat(16)}`)._unsafeUnwrap();
+    const linkFieldId = FieldId.create(`fld${'v'.repeat(16)}`)._unsafeUnwrap();
+    const legacyHostName = `${baseId.toString()}.Legacy_Host_Repair`;
+
+    const foreignBuilder = TableAggregate.builder()
+      .withBaseId(baseId)
+      .withId(foreignTableId)
+      .withName(TableName.create('Foreign')._unsafeUnwrap());
+    foreignBuilder
+      .field()
+      .singleLineText()
+      .withId(foreignPrimaryId)
+      .withName(FieldName.create('Name')._unsafeUnwrap())
+      .primary()
+      .done();
+    foreignBuilder.view().defaultGrid().done();
+    const foreignTable = foreignBuilder.build()._unsafeUnwrap();
+
+    const staleLink = LinkField.create({
+      id: linkFieldId,
+      name: FieldName.create('Stale ManyOne')._unsafeUnwrap(),
+      config: LinkFieldConfig.create({
+        relationship: 'manyOne',
+        foreignTableId: foreignTableId.toString(),
+        lookupFieldId: foreignPrimaryId.toString(),
+        isOneWay: true,
+        fkHostTableName: `${baseId.toString()}.${hostTableId.toString()}`,
+        selfKeyName: '__id',
+        foreignKeyName: `__fk_${linkFieldId.toString()}`,
+      })._unsafeUnwrap(),
+    })._unsafeUnwrap();
+
+    const hostBuilder = TableAggregate.builder()
+      .withBaseId(baseId)
+      .withId(hostTableId)
+      .withName(TableName.create('Legacy Host')._unsafeUnwrap())
+      .withDbTableName(DbTableName.rehydrate(legacyHostName)._unsafeUnwrap());
+    hostBuilder.field().singleLineText().withName(FieldName.create('Name')._unsafeUnwrap()).done();
+    hostBuilder.view().defaultGrid().done();
+    const hostBase = hostBuilder.build()._unsafeUnwrap();
+    const hostTable = TableAggregate.rehydrate({
+      id: hostBase.id(),
+      baseId: hostBase.baseId(),
+      name: hostBase.name(),
+      dbTableName: DbTableName.rehydrate(legacyHostName)._unsafeUnwrap(),
+      fields: [...hostBase.getFields(), staleLink],
+      views: [...hostBase.views()],
+      primaryFieldId: hostBase.primaryFieldId(),
+    })._unsafeUnwrap();
+
+    const { handler, tableRepository, foreignTableLoaderService } = createHandler([hostTable]);
+    foreignTableLoaderService.load.mockResolvedValueOnce(ok([foreignTable]));
+
+    const result = await handler.run(
+      context(),
+      operation(hostTable, {
+        type: 'table.update',
+        payload: { tableId: hostTableId.toString() },
+        lastError: null,
+      })
+    );
+
+    expect(result.isOk()).toBe(true);
+    expect(staleLink.fkHostTableNameString()._unsafeUnwrap()).toBe(legacyHostName);
+    expect(tableRepository.updateOne).toHaveBeenCalledTimes(1);
+  });
+
+  it('normalizes an existing reciprocal link and refreshes dependent lookup metadata in the same repair transaction (T8973)', async () => {
+    const baseId = BaseId.create(`bse${'a'.repeat(16)}`)._unsafeUnwrap();
+    const hostTableId = TableId.create(`tbl${'b'.repeat(16)}`)._unsafeUnwrap();
+    const foreignTableId = TableId.create(`tbl${'c'.repeat(16)}`)._unsafeUnwrap();
+    const hostPrimaryId = FieldId.create(`fld${'d'.repeat(16)}`)._unsafeUnwrap();
+    const foreignPrimaryId = FieldId.create(`fld${'e'.repeat(16)}`)._unsafeUnwrap();
+    const linkFieldId = FieldId.create(`fld${'f'.repeat(16)}`)._unsafeUnwrap();
+    const reciprocalFieldId = FieldId.create(`fld${'g'.repeat(16)}`)._unsafeUnwrap();
+    const resolvedLookupFieldId = FieldId.create(`fld${'h'.repeat(16)}`)._unsafeUnwrap();
+    const pendingLookupFieldId = FieldId.create(`fld${'i'.repeat(16)}`)._unsafeUnwrap();
+    const legacyHostName = `${baseId.toString()}.Legacy_Host_Reciprocal`;
+    const staleHostName = `${baseId.toString()}.${hostTableId.toString()}`;
+
+    const staleHostOneOne = LinkField.create({
+      id: linkFieldId,
+      name: FieldName.create('Host OneOne')._unsafeUnwrap(),
+      config: LinkFieldConfig.create({
+        relationship: 'oneOne',
+        foreignTableId: foreignTableId.toString(),
+        lookupFieldId: foreignPrimaryId.toString(),
+        isOneWay: false,
+        symmetricFieldId: reciprocalFieldId.toString(),
+        fkHostTableName: staleHostName,
+        selfKeyName: '__id',
+        foreignKeyName: `__fk_${linkFieldId.toString()}`,
+      })._unsafeUnwrap(),
+    })._unsafeUnwrap();
+
+    const resolvedLookup = LookupField.create({
+      id: resolvedLookupFieldId,
+      name: FieldName.create('Resolved Lookup')._unsafeUnwrap(),
+      innerField: SingleLineTextField.create({
+        id: foreignPrimaryId,
+        name: FieldName.create('Name')._unsafeUnwrap(),
+      })._unsafeUnwrap(),
+      lookupOptions: LookupOptions.create({
+        linkFieldId: linkFieldId.toString(),
+        foreignTableId: foreignTableId.toString(),
+        lookupFieldId: foreignPrimaryId.toString(),
+      })._unsafeUnwrap(),
+    })._unsafeUnwrap();
+
+    const pendingLookup = LookupField.createPending({
+      id: pendingLookupFieldId,
+      name: FieldName.create('Pending Lookup')._unsafeUnwrap(),
+      lookupOptions: LookupOptions.create({
+        linkFieldId: linkFieldId.toString(),
+        foreignTableId: foreignTableId.toString(),
+        lookupFieldId: foreignPrimaryId.toString(),
+      })._unsafeUnwrap(),
+    })._unsafeUnwrap();
+
+    const staleReciprocalOneOne = LinkField.create({
+      id: reciprocalFieldId,
+      name: FieldName.create('Reciprocal OneOne')._unsafeUnwrap(),
+      config: LinkFieldConfig.create({
+        relationship: 'oneOne',
+        foreignTableId: hostTableId.toString(),
+        lookupFieldId: hostPrimaryId.toString(),
+        isOneWay: false,
+        symmetricFieldId: linkFieldId.toString(),
+        fkHostTableName: staleHostName,
+        selfKeyName: `__fk_${linkFieldId.toString()}`,
+        foreignKeyName: '__id',
+      })._unsafeUnwrap(),
+    })._unsafeUnwrap();
+
+    const hostBuilder = TableAggregate.builder()
+      .withBaseId(baseId)
+      .withId(hostTableId)
+      .withName(TableName.create('Legacy Host')._unsafeUnwrap())
+      .withDbTableName(DbTableName.rehydrate(legacyHostName)._unsafeUnwrap());
+    hostBuilder
+      .field()
+      .singleLineText()
+      .withId(hostPrimaryId)
+      .withName(FieldName.create('Name')._unsafeUnwrap())
+      .primary()
+      .done();
+    hostBuilder.view().defaultGrid().done();
+    const hostBase = hostBuilder.build()._unsafeUnwrap();
+    const hostTable = TableAggregate.rehydrate({
+      id: hostBase.id(),
+      baseId: hostBase.baseId(),
+      name: hostBase.name(),
+      dbTableName: DbTableName.rehydrate(legacyHostName)._unsafeUnwrap(),
+      fields: [...hostBase.getFields(), staleHostOneOne, resolvedLookup, pendingLookup],
+      views: [...hostBase.views()],
+      primaryFieldId: hostPrimaryId,
+    })._unsafeUnwrap();
+
+    const foreignBuilder = TableAggregate.builder()
+      .withBaseId(baseId)
+      .withId(foreignTableId)
+      .withName(TableName.create('Foreign')._unsafeUnwrap());
+    foreignBuilder
+      .field()
+      .singleLineText()
+      .withId(foreignPrimaryId)
+      .withName(FieldName.create('Name')._unsafeUnwrap())
+      .primary()
+      .done();
+    foreignBuilder.view().defaultGrid().done();
+    const foreignBase = foreignBuilder.build()._unsafeUnwrap();
+    const foreignTable = TableAggregate.rehydrate({
+      id: foreignBase.id(),
+      baseId: foreignBase.baseId(),
+      name: foreignBase.name(),
+      dbTableName: foreignBase.dbTableName()._unsafeUnwrap(),
+      fields: [...foreignBase.getFields(), staleReciprocalOneOne],
+      views: [...foreignBase.views()],
+      primaryFieldId: foreignPrimaryId,
+    })._unsafeUnwrap();
+
+    const { handler, tableRepository, foreignTableLoaderService } = createHandler([hostTable]);
+    foreignTableLoaderService.load.mockResolvedValueOnce(ok([foreignTable]));
+
+    const result = await handler.run(
+      context(),
+      operation(hostTable, {
+        type: 'table.update',
+        payload: { tableId: hostTableId.toString() },
+        lastError: null,
+      })
+    );
+
+    expect(result.isOk()).toBe(true);
+    expect(staleHostOneOne.fkHostTableNameString()._unsafeUnwrap()).toBe(legacyHostName);
+    expect(staleReciprocalOneOne.fkHostTableNameString()._unsafeUnwrap()).toBe(legacyHostName);
+    expect(tableRepository.updateOne).toHaveBeenCalledTimes(2);
+
+    const [hostCall, foreignCall] = tableRepository.updateOne.mock.calls as unknown as Array<
+      [IExecutionContext, Table, { accept: (visitor: Record<string, unknown>) => unknown }]
+    >;
+    // Both writes share the same metadata transaction
+    expect(hostCall![0].transaction).toBeDefined();
+    expect(hostCall![0].transaction).toEqual(foreignCall![0].transaction);
+
+    const hostLinkSpecIds: string[] = [];
+    const hostLookupSpecIds: string[] = [];
+    hostCall![2].accept({
+      visit: () => ok(undefined),
+      visitUpdateLinkConfig: (spec: UpdateLinkConfigSpec) => {
+        hostLinkSpecIds.push(spec.fieldId().toString());
+        return ok(undefined);
+      },
+      visitUpdateLookupOptions: (spec: UpdateLookupOptionsSpec) => {
+        hostLookupSpecIds.push(spec.fieldId().toString());
+        return ok(undefined);
+      },
+    });
+    expect(hostLinkSpecIds).toEqual([linkFieldId.toString()]);
+    expect(hostLookupSpecIds).toEqual([resolvedLookupFieldId.toString()]);
+
+    const foreignLinkSpecIds: string[] = [];
+    foreignCall![2].accept({
+      visit: () => ok(undefined),
+      visitUpdateLinkConfig: (spec: UpdateLinkConfigSpec) => {
+        foreignLinkSpecIds.push(spec.fieldId().toString());
+        return ok(undefined);
+      },
+    });
+    expect(foreignLinkSpecIds).toEqual([reciprocalFieldId.toString()]);
   });
 });

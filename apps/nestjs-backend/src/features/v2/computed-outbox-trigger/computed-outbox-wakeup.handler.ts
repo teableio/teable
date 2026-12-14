@@ -192,7 +192,11 @@ export class ComputedOutboxWakeupHandler {
   ) {}
 
   async handle(wakeup: ComputedOutboxWakeupWire): Promise<ComputedOutboxWakeupHandlerOutcome> {
-    return this.wakeupPublisher.runAsConsumer(() => this.handleAsConsumer(wakeup));
+    const relayDueBeforeMs = resolveRelayDueBeforeMs(wakeup);
+    return this.wakeupPublisher.runAsConsumer(
+      () => this.handleAsConsumer(wakeup),
+      relayDueBeforeMs == null ? undefined : { baseId: wakeup.baseId, relayDueBeforeMs }
+    );
   }
 
   private async handleAsConsumer(

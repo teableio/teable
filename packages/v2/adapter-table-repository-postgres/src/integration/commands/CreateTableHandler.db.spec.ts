@@ -18,6 +18,7 @@ import {
   type ITableRecordRepository,
   type IUnitOfWork,
   v2CoreTokens,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
 import { createAllFieldTypesFields } from '@teable/v2-table-templates';
@@ -71,7 +72,10 @@ describe('CreateTableHandler (db)', () => {
     const actorIdResult = ActorId.create('system');
     actorIdResult._unsafeUnwrap();
 
-    const context = { actorId: actorIdResult._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: actorIdResult._unsafeUnwrap(),
+    };
 
     const createTableResult = CreateTableCommand.create({
       baseId: baseId.toString(),
@@ -170,7 +174,10 @@ describe('CreateTableHandler (db)', () => {
     const actorIdResult = ActorId.create('system');
     actorIdResult._unsafeUnwrap();
 
-    const context = { actorId: actorIdResult._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: actorIdResult._unsafeUnwrap(),
+    };
 
     const createTableResult = CreateTableCommand.create({
       baseId: baseId.toString(),
@@ -209,7 +216,10 @@ describe('CreateTableHandler (db)', () => {
     const commandBus = container.resolve<ICommandBus>(v2CoreTokens.commandBus);
     const db = container.resolve<Kysely<V1Db>>(v2PostgresDbTokens.db);
 
-    const context = { actorId: ActorId.create('system')._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: ActorId.create('system')._unsafeUnwrap(),
+    };
 
     const createTableResult = CreateTableCommand.create({
       baseId: baseId.toString(),
@@ -255,7 +265,10 @@ describe('CreateTableHandler (db)', () => {
       v2CoreTokens.tableRecordRepository
     );
 
-    const context = { actorId: ActorId.create('system')._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: ActorId.create('system')._unsafeUnwrap(),
+    };
 
     const createTableResult = CreateTableCommand.create({
       baseId: baseId.toString(),
@@ -344,7 +357,10 @@ describe('CreateTableHandler (db)', () => {
     const { container, baseId } = getV2NodeTestContainer();
     const commandBus = container.resolve<ICommandBus>(v2CoreTokens.commandBus);
     const db = container.resolve<Kysely<V1Db>>(v2PostgresDbTokens.db);
-    const context = { actorId: ActorId.create('system')._unsafeUnwrap() };
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: ActorId.create('system')._unsafeUnwrap(),
+    };
 
     const parentResult = await commandBus.execute<CreateTableCommand, CreateTableResult>(
       context,

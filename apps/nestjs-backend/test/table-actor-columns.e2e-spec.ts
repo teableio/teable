@@ -11,6 +11,7 @@ import {
   type ISchemaOperationRepository,
   type SchemaOperationRunnerService,
   ActorId,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
 import type { Kysely } from 'kysely';
@@ -255,7 +256,10 @@ describe('Table actor enable API (real PostgreSQL)', () => {
     const runner = container.resolve<SchemaOperationRunnerService>(
       v2CoreTokens.schemaOperationRunnerService
     );
-    const context: IExecutionContext = { actorId: ActorId.create('system')._unsafeUnwrap() };
+    const context: IExecutionContext = {
+      operationAttribution: startOperationAttribution(),
+      actorId: ActorId.create('system')._unsafeUnwrap(),
+    };
     const claimed = (await runner.claimNext(context, { workerId, now }))._unsafeUnwrap();
     if (claimed.status !== 'claimed') throw new Error('Enable should be immediately claimable');
     expect(claimed.operation.id).toBe(operationId);
@@ -398,7 +402,10 @@ describe('Table actor enable API (real PostgreSQL)', () => {
       const stagingRunner = stagingContainer.resolve<SchemaOperationRunnerService>(
         v2CoreTokens.schemaOperationRunnerService
       );
-      const context: IExecutionContext = { actorId: ActorId.create('system')._unsafeUnwrap() };
+      const context: IExecutionContext = {
+        operationAttribution: startOperationAttribution(),
+        actorId: ActorId.create('system')._unsafeUnwrap(),
+      };
       const due = new Date(0);
       await prisma.schemaOperation.update({ where: { id: operationId }, data: { nextRunAt: due } });
 
@@ -474,7 +481,10 @@ describe('Table actor enable API (real PostgreSQL)', () => {
       const stagingRunner = stagingContainer.resolve<SchemaOperationRunnerService>(
         v2CoreTokens.schemaOperationRunnerService
       );
-      const context: IExecutionContext = { actorId: ActorId.create('system')._unsafeUnwrap() };
+      const context: IExecutionContext = {
+        operationAttribution: startOperationAttribution(),
+        actorId: ActorId.create('system')._unsafeUnwrap(),
+      };
       const target = (
         await stagingOps.getActorColumnsTarget!(context, baseId, table.id, stagingRouteKey)
       )._unsafeUnwrap();
@@ -527,7 +537,10 @@ describe('Table actor enable API (real PostgreSQL)', () => {
       const stagingOps = stagingContainer.resolve<ISchemaOperationRepository>(
         v2CoreTokens.schemaOperationRepository
       );
-      const context: IExecutionContext = { actorId: ActorId.create('system')._unsafeUnwrap() };
+      const context: IExecutionContext = {
+        operationAttribution: startOperationAttribution(),
+        actorId: ActorId.create('system')._unsafeUnwrap(),
+      };
       const target = (
         await stagingOps.getActorColumnsTarget!(context, baseId, table.id, stagingRouteKey)
       )._unsafeUnwrap();

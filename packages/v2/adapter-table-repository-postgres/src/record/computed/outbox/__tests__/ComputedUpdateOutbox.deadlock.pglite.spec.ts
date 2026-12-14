@@ -592,6 +592,29 @@ describe('ComputedUpdateOutbox deadlock (pglite integration)', () => {
     await pglite.close();
   });
 
+  it('keeps a zero-delay retry due in a non-UTC timestamptz session', async () => {
+    const outbox = createTestOutbox(db);
+    await sql`set time zone 'Asia/Singapore'`.execute(db);
+    try {
+      const taskId = 'cuo-local-retry';
+      await insertOutboxRow(db, { id: taskId, status: 'pending', nextRunAt: new Date(0) });
+      const task = (await outbox.claimById({ taskId, workerId: 'first' }))._unsafeUnwrap();
+      if (!task) throw new Error('Expected first claim');
+      const released = await outbox.releaseForRetry({ task, reason: 'handoff', retryDelayMs: 0 });
+      expect(released._unsafeUnwrap()).toBe(true);
+      const wakeup = (await outbox.getNextPendingWakeup(PRIMARY_BASE_ID))._unsafeUnwrap();
+      expect(wakeup?.taskId).toBe(taskId);
+      const cutoff = new Date(wakeup!.relayDueBeforeMs!);
+      expect(
+        (await outbox.getNextPendingWakeup(PRIMARY_BASE_ID, cutoff))._unsafeUnwrap()?.taskId
+      ).toBe(taskId);
+      const batch = await outbox.claimBatch({ workerId: 'next', limit: 1 });
+      expect(batch._unsafeUnwrap().map((item) => item.id)).toEqual([taskId]);
+    } finally {
+      await sql`reset timezone`.execute(db);
+    }
+  });
+
   it('does not claim a task by id before next_run_at', async () => {
     const now = new Date('2026-01-05T12:00:00Z');
     await insertOutboxRow(db, {
@@ -1296,6 +1319,108 @@ describe('ComputedUpdateOutbox deadlock (pglite integration)', () => {
 
     expect(result.isOk()).toBe(true);
     expect(publisher.wakeups).toEqual([]);
+  });
+
+  it.each(['pending', 'processing'] as const)(
+    'counts a legacy statement timeout only without takeover of a %s task',
+    async (status) => {
+      const taskId = 'cuo-legacy-timeout';
+      await insertOutboxRow(db, {
+        id: taskId,
+        status,
+        attempts: 1,
+        lockedBy: status === 'processing' ? 'old' : null,
+      });
+      await db
+        .updateTable('computed_update_outbox')
+        .set({ last_error: 'canceling statement due to statement timeout' })
+        .where('id', '=', taskId)
+        .execute();
+      const outbox = createTestOutbox(db);
+      const task = (await outbox.claimById({ taskId, workerId: 'worker' }))._unsafeUnwrap()!;
+      expect(
+        (
+          await outbox.markFailed(task, 'timeout', undefined, { failureKind: 'statement_timeout' })
+        )._unsafeUnwrap()
+      ).toBe(true);
+      const row = await db
+        .selectFrom('computed_update_outbox')
+        .select('dirty_stats')
+        .where('id', '=', taskId)
+        .executeTakeFirstOrThrow();
+      expect(row.dirty_stats).toMatchObject({ opsStatementTimeouts: status === 'pending' ? 2 : 1 });
+    }
+  );
+
+  it.each(['targeted', 'batch'])(
+    'retains the timeout reset through %s legacy preparation',
+    async (mode) => {
+      const taskId = 'cuo-reclaimed-prepared';
+      await insertOutboxRow(db, {
+        id: taskId,
+        status: 'processing',
+        lockedBy: 'old',
+        lockedAt: new Date(0),
+      });
+      await sql`update computed_update_outbox set seed_record_ids = '[]'::jsonb,
+      last_error = 'statement timeout', dirty_stats = jsonb_build_object('ledgerScopeId', id, 'opsStatementTimeouts', 2)
+      where id = ${taskId}`.execute(db);
+      const outbox = createTestOutbox(db);
+      const task =
+        mode === 'batch'
+          ? (await outbox.claimBatch({ workerId: 'next', limit: 1 }))._unsafeUnwrap()[0]
+          : (await outbox.claimById({ taskId, workerId: 'next' }))._unsafeUnwrap();
+      if (!task) throw new Error('Expected a reclaimed task');
+      expect(
+        (
+          await outbox.markFailed(task, 'timeout', undefined, { failureKind: 'statement_timeout' })
+        )._unsafeUnwrap()
+      ).toBe(true);
+      const row = await db
+        .selectFrom('computed_update_outbox')
+        .select('dirty_stats')
+        .where('id', '=', taskId)
+        .executeTakeFirstOrThrow();
+      expect(row.dirty_stats).toMatchObject({ seedRecordCount: 0, opsStatementTimeouts: 1 });
+    }
+  );
+
+  it('counts only owned statement timeouts across retries and archives the final timeout', async () => {
+    const taskId = 'cuo-timeout-evidence';
+    const dirtyStats = [{ tableId: PRIMARY_SEED_TABLE_ID, recordCount: 17 }];
+    await insertOutboxRow(db, { id: taskId, status: 'pending', dirtyStats, maxAttempts: 4 });
+    const outbox = createTestOutbox(db);
+    for (const [failureKind, streak] of [
+      ['statement_timeout', 1],
+      ['deadlock', 0],
+      ['statement_timeout', 1],
+      ['statement_timeout', 2],
+    ] as const) {
+      await db
+        .updateTable('computed_update_outbox')
+        .set({ next_run_at: new Date(0) })
+        .where('id', '=', taskId)
+        .execute();
+      const task = (await outbox.claimById({ taskId, workerId: 'worker' }))._unsafeUnwrap()!;
+      const stale = { ...task, lockedBy: 'previous-owner' };
+      expect(
+        (
+          await outbox.markFailed(stale, 'timeout', undefined, { failureKind: 'statement_timeout' })
+        )._unsafeUnwrap()
+      ).toBe(false);
+      expect(
+        (await outbox.markFailed(task, 'failed', undefined, { failureKind }))._unsafeUnwrap()
+      ).toBe(true);
+      const terminal = task.attempts === 3;
+      const row = await db
+        .selectFrom(terminal ? 'computed_update_dead_letter' : 'computed_update_outbox')
+        .select('dirty_stats')
+        .where('id', '=', taskId)
+        .executeTakeFirstOrThrow();
+      expect(row.dirty_stats).toMatchObject({ dirtyStats });
+      if (streak) expect(row.dirty_stats).toMatchObject({ opsStatementTimeouts: streak });
+      else expect(row.dirty_stats).not.toHaveProperty('opsStatementTimeouts');
+    }
   });
 
   it('publishes a delayed wake-up when a claimed task is scheduled for retry', async () => {
@@ -3244,6 +3369,81 @@ describe('ComputedUpdateOutbox deadlock (pglite integration)', () => {
       );
     });
 
+    it.each(['seed', 'field-backfill'] as const)(
+      'keeps the oldest %s source and its run lineage across merges',
+      async (kind) => {
+        const outbox = createTestOutbox(db);
+        const fieldId = `fld${'c'.repeat(16)}`;
+        const freshAt = new Date();
+        const oldSource = new Date(freshAt.getTime() - 180_000);
+        const enqueue = async (runId: string, sourceChangedAt: Date, recordIndex: number) => {
+          const common = {
+            baseId: PRIMARY_BASE_ID,
+            planHash: 'source-age',
+            runId,
+            sourceChangedAt,
+          };
+          const result =
+            kind === 'seed'
+              ? await outbox.enqueueSeedTask({
+                  ...common,
+                  taskType: 'seed',
+                  seedTableId: PRIMARY_SEED_TABLE_ID,
+                  seedRecordIds: [createRecordId(recordIndex).toString()],
+                  extraSeedRecords: [],
+                  beforeImageRecords: [],
+                  changedFieldIds: [fieldId],
+                  changeType: 'update',
+                })
+              : await outbox.enqueueFieldBackfill({
+                  ...common,
+                  taskType: 'field-backfill',
+                  tableId: PRIMARY_SEED_TABLE_ID,
+                  fieldIds: [fieldId],
+                });
+          return result._unsafeUnwrap();
+        };
+
+        const { taskId } = await enqueue('run-old', oldSource, 1);
+        const task = (await outbox.claimById({ taskId, workerId: 'retry-worker' }))._unsafeUnwrap();
+        if (!task) throw new Error('Expected a claimed task');
+        const pending = await enqueue('run-fresh', freshAt, 2);
+        expect(pending.merged).toBe(false);
+        expect((await outbox.releaseForRetry({ task, reason: 'lock busy' }))._unsafeUnwrap()).toBe(
+          true
+        );
+
+        const rows = await db
+          .selectFrom('computed_update_outbox')
+          .select(['id', 'status', 'source_changed_at', 'run_id', 'origin_run_ids'])
+          .execute();
+        expect(rows).toEqual([
+          {
+            id: pending.taskId,
+            status: 'pending',
+            source_changed_at: oldSource,
+            run_id: 'run-fresh',
+            origin_run_ids: ['run-old'],
+          },
+        ]);
+
+        const earlierSource = new Date(oldSource.getTime() - 1_000);
+        expect(await enqueue('run-earlier', earlierSource, 3)).toMatchObject({
+          taskId: pending.taskId,
+          merged: true,
+        });
+        const merged = await db
+          .selectFrom('computed_update_outbox')
+          .select(['source_changed_at', 'origin_run_ids'])
+          .where('id', '=', pending.taskId)
+          .executeTakeFirstOrThrow();
+        expect(merged).toEqual({
+          source_changed_at: earlierSource,
+          origin_run_ids: ['run-old', 'run-earlier'],
+        });
+      }
+    );
+
     it('restores the first durable trace origin for DB-only redrive after a merge', async () => {
       const outbox = createTestOutbox(db);
       const firstTraceparent = '00-11111111111111111111111111111111-1111111111111111-01';
@@ -3447,6 +3647,55 @@ describe('ComputedUpdateOutbox deadlock (pglite integration)', () => {
         .where('id', '=', taskId)
         .executeTakeFirst();
       expect(remaining).toBeUndefined();
+    });
+
+    it('records the reclaimed attempt start after a heartbeat and fences the expired owner', async () => {
+      const outbox = createTestOutbox(db, undefined, {
+        processingLeaseMs: 32_000,
+        runHistoryRetentionMs: 0,
+      });
+      const { taskId } = (await outbox.enqueueOrMerge(buildComputedTaskInput()))._unsafeUnwrap();
+      const { rows } = await sql<{ started_at: Date }>`
+        update computed_update_outbox set next_run_at = 'epoch' where id = ${taskId}
+        returning statement_timestamp()::timestamptz(3) - interval '35 seconds' as started_at
+      `.execute(db);
+      const startedAt = rows[0]!.started_at.getTime();
+      const expired = (
+        await outbox.claimById({ taskId, workerId: 'old', now: new Date(startedAt - 60_000) })
+      )._unsafeUnwrap();
+      if (!expired?.lockedBy) throw new Error('Expected the first attempt');
+
+      const [task] = (
+        await outbox.claimBatch({ workerId: 'current', limit: 1, now: new Date(startedAt) })
+      )._unsafeUnwrap();
+      if (!task?.lockedBy) throw new Error('Expected the reclaimed attempt');
+      expect((await outbox.markDone(expired))._unsafeUnwrap()).toBe(false);
+      const renewals = await outbox.renewLease({
+        taskIds: [taskId],
+        leaseOwner: task.lockedBy,
+        now: new Date(startedAt + 30_000),
+      });
+      expect(renewals._unsafeUnwrap()).toEqual([taskId]);
+      expect(
+        (
+          await outbox.claimById({
+            taskId,
+            workerId: 'other',
+            now: new Date(startedAt + 35_000),
+          })
+        )._unsafeUnwrap()
+      ).toBeNull();
+      expect((await outbox.markDone(task))._unsafeUnwrap()).toBe(true);
+
+      const history = await db
+        .selectFrom('computed_update_run_history')
+        .select(['started_at', 'completed_at', 'duration_ms', 'attempts'])
+        .where('task_id', '=', taskId)
+        .executeTakeFirstOrThrow();
+      expect(history.started_at).toEqual(new Date(startedAt));
+      expect(history.attempts).toBe(1);
+      expect(history.duration_ms).toBeGreaterThanOrEqual(35_000);
+      expect(history.duration_ms).toBe(new Date(history.completed_at).getTime() - startedAt);
     });
 
     it('keeps a real zero-input completion at zero', async () => {

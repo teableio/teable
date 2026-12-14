@@ -266,6 +266,23 @@ describe('parsers', () => {
       });
     });
 
+    it('tracks both sides of a symbolic comparison and the top-N sort input', () => {
+      const filter = {
+        conjunction: 'and',
+        filterSet: [
+          { fieldId: 'fldDate', operator: 'isGreater', value: 'fldCutoff', isSymbol: true },
+        ],
+      };
+      const raw = JSON.stringify({
+        foreignTableId: 'tblSource',
+        lookupFieldId: 'fldValue',
+        condition: { filter, sort: { fieldId: 'fldRank', order: 'desc' }, limit: 1 },
+      });
+      const parsed = parseConditionalFieldOptions(raw)._unsafeUnwrap();
+      expect(parsed?.conditionFieldIds).toEqual(['fldDate', 'fldCutoff', 'fldRank']);
+      expect(parsed?.filterDto).toEqual(filter);
+    });
+
     it('parses v2 format (filter in condition)', () => {
       const raw = JSON.stringify({
         foreignTableId: 'tbl1',

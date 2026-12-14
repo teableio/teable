@@ -25,6 +25,7 @@ import { TableName } from '../../domain/table/TableName';
 import { domainWrite } from '../../ports/DomainWriteTransaction';
 import type { IEventBus } from '../../ports/EventBus';
 import type { IExecutionContext, IUnitOfWorkTransaction } from '../../ports/ExecutionContext';
+import { startOperationAttribution } from '../../ports/ExecutionContext';
 import { EventBusDomainWriteTransaction } from '../../ports/memory/EventBusDomainWriteTransaction';
 import type { RecordQueryPluginScope } from '../../ports/RecordQueryPlugin';
 import type { TableRecordReadModel } from '../../ports/TableRecordReadModel';
@@ -480,7 +481,10 @@ describe('RecordUpsertService behaviours', () => {
         },
       });
       const native = await harness.upsertService.upsert(
-        { actorId: ActorId.create('robot')._unsafeUnwrap() },
+        {
+          operationAttribution: startOperationAttribution(),
+          actorId: ActorId.create('robot')._unsafeUnwrap(),
+        },
         baseInput(stale, [{ [stale.keyFieldId]: 'k2' }])
       );
       expect(native.isOk()).toBe(true);
@@ -489,18 +493,15 @@ describe('RecordUpsertService behaviours', () => {
       const beforeAppCreates = harness.createCalls;
       const app = await harness.upsertService.upsert(
         {
+          operationAttribution: startOperationAttribution(),
           actorId: ActorId.create('robot')._unsafeUnwrap(),
           initiator: { type: 'appUser', id: 'apu_verified' },
-          requireActorStorage: true,
         },
         baseInput(stale, [{ [stale.keyFieldId]: 'k3' }])
       );
-      if (version === 0) {
-        expect(app._unsafeUnwrapErr().code).toBe('actor_storage.not_enabled');
-        expect(harness.createCalls).toBe(beforeAppCreates);
-      } else {
-        expect(app.isOk()).toBe(true);
-      }
+      expect(app.isOk()).toBe(true);
+      expect(harness.createCalls).toBe(beforeAppCreates + 1);
+      expect(harness.createTables[1]?.actorStorageVersion()).toBe(version);
       expect(leased).toBe(false);
     }
   );
@@ -1240,6 +1241,7 @@ describe('RecordUpsertService behaviours', () => {
     );
 
     const rootCtx: IExecutionContext = {
+      operationAttribution: startOperationAttribution(),
       actorId: ActorId.create('usrUpsertBatch')._unsafeUnwrap(),
     };
     const batchResult = await realDomainWriteTx.withBatchTransaction(rootCtx, async (batchCtx) => {
@@ -1375,6 +1377,7 @@ describe('RecordUpsertService behaviours', () => {
     );
 
     const rootCtx: IExecutionContext = {
+      operationAttribution: startOperationAttribution(),
       actorId: ActorId.create('usrUpsertIsolated')._unsafeUnwrap(),
     };
     const batchResult = await realDomainWriteTx.withBatchTransaction(rootCtx, async (batchCtx) =>

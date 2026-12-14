@@ -1,66 +1,11 @@
 import { createUndoRedoCommand } from '@teable/v2-core';
 import type { UndoRedoCommandLeafData } from '@teable/v2-core';
 import { describe, expect, it } from 'vitest';
-import type { IUndoRedoOperation } from '../../cache/types';
-import { OperationName } from '../../cache/types';
-import { getV1UndoRedoRequiredActions, getV2UndoRedoRequiredActions } from './undo-redo-permission';
+import { getV2UndoRedoRequiredActions } from './undo-redo-permission';
 
 const tableId = 'tblxxxxxxxxxxxxxxxx';
 const viewId = 'viwxxxxxxxxxxxxxxxx';
 const fieldId = 'fldxxxxxxxxxxxxxxxx';
-
-const v1 = (name: OperationName, result: Record<string, unknown> = {}) =>
-  ({ name, params: { tableId }, result }) as unknown as IUndoRedoOperation;
-
-describe('getV1UndoRedoRequiredActions', () => {
-  it.each([
-    [OperationName.CreateRecords, ['record|delete'], ['record|create']],
-    [OperationName.DeleteRecords, ['record|create'], ['record|delete']],
-    [OperationName.ArchiveRecords, ['record|archive'], ['record|archive']],
-    [OperationName.UpdateRecords, ['record|update'], ['record|update']],
-    [OperationName.UpdateRecordsOrder, ['view|update'], ['view|update']],
-    [OperationName.CreateFields, ['field|delete'], ['field|create']],
-    [OperationName.DeleteFields, ['field|create'], ['field|delete']],
-    [OperationName.ConvertField, ['field|update'], ['field|update']],
-    [OperationName.ConvertFieldV2, ['field|update'], ['field|update']],
-    [OperationName.CreateView, ['view|delete'], ['view|create']],
-    [OperationName.DeleteView, ['view|create'], ['view|delete']],
-    [OperationName.UpdateView, ['view|update'], ['view|update']],
-  ])('%s: undo needs %j, redo needs %j', (name, undoActions, redoActions) => {
-    expect(getV1UndoRedoRequiredActions(v1(name), 'undo')).toEqual(undoActions);
-    expect(getV1UndoRedoRequiredActions(v1(name), 'redo')).toEqual(redoActions);
-  });
-
-  it('paste: cell updates alone only need record|update', () => {
-    const operation = v1(OperationName.PasteSelection, {
-      updateRecords: { recordIds: [], fieldIds: [], cellContexts: [] },
-    });
-    expect(getV1UndoRedoRequiredActions(operation, 'undo')).toEqual(['record|update']);
-    expect(getV1UndoRedoRequiredActions(operation, 'redo')).toEqual(['record|update']);
-  });
-
-  it('paste: expanded rows and columns need the matching create/delete actions', () => {
-    const operation = v1(OperationName.PasteSelection, {
-      updateRecords: { recordIds: [], fieldIds: [], cellContexts: [] },
-      newRecords: [{ id: 'recxxxxxxxxxxxxxxxx', fields: {} }],
-      newFields: [{ id: fieldId }],
-    });
-    expect(getV1UndoRedoRequiredActions(operation, 'undo')).toEqual([
-      'record|update',
-      'record|delete',
-      'field|delete',
-    ]);
-    expect(getV1UndoRedoRequiredActions(operation, 'redo')).toEqual([
-      'record|update',
-      'record|create',
-      'field|create',
-    ]);
-  });
-
-  it('fails closed on an operation it does not know', () => {
-    expect(getV1UndoRedoRequiredActions(v1('somethingNew' as OperationName), 'undo')).toBeNull();
-  });
-});
 
 describe('getV2UndoRedoRequiredActions', () => {
   const snapshotField = { id: fieldId, name: 'f', type: 'singleLineText' };

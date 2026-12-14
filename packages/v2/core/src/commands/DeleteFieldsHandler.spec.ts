@@ -1,6 +1,6 @@
 import { err, ok } from 'neverthrow';
 import type { Result } from 'neverthrow';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { FieldDeletionPreparationService } from '../application/services/FieldDeletionPreparationService';
 import { FieldDeletionSideEffectService } from '../application/services/FieldDeletionSideEffectService';
@@ -35,6 +35,7 @@ import type { TableSortKey } from '../domain/table/TableSortKey';
 import { ViewName } from '../domain/table/views/ViewName';
 import type { IEventBus } from '../ports/EventBus';
 import type { IExecutionContext, IUnitOfWorkTransaction } from '../ports/ExecutionContext';
+import { startOperationAttribution } from '../ports/ExecutionContext';
 import type { FieldDeleteSnapshotSinkInput } from '../ports/FieldDeleteSnapshotSink';
 import { FieldOperationKind } from '../ports/FieldOperationPlugin';
 import { DefaultTableMapper } from '../ports/mappers/defaults/DefaultTableMapper';
@@ -57,6 +58,7 @@ import {
 } from './fieldOperationPluginRunnerTestUtils';
 
 const createContext = (): IExecutionContext => ({
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('system')._unsafeUnwrap(),
 });
 
@@ -798,42 +800,90 @@ describe('DeleteFieldsHandler', () => {
     ).toEqual(bothHalves.map((fieldId) => fieldId.toString()));
   });
 
-  it('holds an exclusive lease through bulk field deletion', async () => {
-    const baseId = createBaseId('j');
-    const tableId = createTableId('j');
-    const targetFieldA = createFieldId('k');
-    const targetFieldB = createFieldId('l');
-    const initialTable = buildTable(baseId, tableId, [targetFieldA, targetFieldB]);
-    const harness = createHarness(initialTable);
-    const coordination = new RecordingTableSchemaCoordination();
-    const handler = new DeleteFieldsHandler(
-      harness.tableRepository,
-      harness.tableUpdateFlow,
-      harness.sideEffectService as unknown as FieldDeletionSideEffectService,
-      new FieldDeletionPreparationService(
+  it.each(['cancel', 'timeout', 'late grant', 'release'] as const)(
+    'handles a contended bulk field deletion on %s without replaying writes',
+    async (outcome) => {
+      const baseId = createBaseId('j');
+      const tableId = createTableId('j');
+      const targetFieldA = createFieldId('k');
+      const targetFieldB = createFieldId('l');
+      const initialTable = buildTable(baseId, tableId, [targetFieldA, targetFieldB]);
+      const harness = createHarness(initialTable);
+      const coordination = new RecordingTableSchemaCoordination();
+      const controller = new AbortController();
+      const busy = domainError.conflict({ code: 'schema_coordination.busy', message: 'busy' });
+      const grant = Promise.withResolvers<void>();
+      const waiting = Promise.withResolvers<void>();
+      let first = true;
+      const contended: ITableSchemaCoordination = {
+        acquire: async (context, tableIds, mode, signal) => {
+          if (first) {
+            first = false;
+            return err(busy);
+          }
+          waiting.resolve();
+          await grant.promise;
+          expect(signal?.aborted).toBe(outcome === 'cancel' || outcome === 'timeout');
+          return coordination.acquire(context, tableIds, mode);
+        },
+      };
+      const handler = new DeleteFieldsHandler(
         harness.tableRepository,
-        harness.foreignTableLoader as unknown as ForeignTableLoaderService,
-        { prepare: FieldDeletionSideEffectService.prepare },
-        new DefaultTableMapper()
-      ),
-      createFieldOperationPluginRunner(),
-      harness.snapshotService as unknown as FieldUndoRedoSnapshotService,
-      harness.undoRedoService as unknown as UndoRedoStackService,
-      harness.fieldDeleteSnapshotSink,
-      coordination
-    );
+        harness.tableUpdateFlow,
+        harness.sideEffectService as unknown as FieldDeletionSideEffectService,
+        new FieldDeletionPreparationService(
+          harness.tableRepository,
+          harness.foreignTableLoader as unknown as ForeignTableLoaderService,
+          { prepare: FieldDeletionSideEffectService.prepare },
+          new DefaultTableMapper()
+        ),
+        createFieldOperationPluginRunner(),
+        harness.snapshotService as unknown as FieldUndoRedoSnapshotService,
+        harness.undoRedoService as unknown as UndoRedoStackService,
+        harness.fieldDeleteSnapshotSink,
+        contended
+      );
 
-    const command = DeleteFieldsCommand.create({
-      baseId: baseId.toString(),
-      tableId: tableId.toString(),
-      fieldIds: [targetFieldA.toString(), targetFieldB.toString()],
-    })._unsafeUnwrap();
-    const result = await handler.handle(createContext(), command);
-    result._unsafeUnwrap();
-
-    expect(coordination.calls).toEqual([{ tableIds: [tableId.toString()], mode: 'exclusive' }]);
-    expect(coordination.releaseCount).toBe(1);
-  });
+      const command = DeleteFieldsCommand.create({
+        baseId: baseId.toString(),
+        tableId: tableId.toString(),
+        fieldIds: [targetFieldA.toString(), targetFieldB.toString()],
+      })._unsafeUnwrap();
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const clock = vi.spyOn(performance, 'now').mockReturnValue(100);
+      try {
+        const deletion = handler.handle(
+          { ...createContext(), abortSignal: controller.signal },
+          command
+        );
+        await Promise.race([waiting.promise, deletion]);
+        if (outcome === 'cancel') controller.abort();
+        if (outcome === 'timeout') await vi.advanceTimersByTimeAsync(15_000);
+        if (outcome === 'late grant') clock.mockReturnValue(15_350);
+        // The coordinator may grant a lease concurrently with cancellation.
+        grant.resolve();
+        const result = await deletion;
+        if (outcome === 'release') {
+          result._unsafeUnwrap();
+          expect(harness.schemaRepository.updated).toHaveLength(1);
+          expect(harness.undoRedoService.entries).toHaveLength(1);
+        } else {
+          expect(result._unsafeUnwrapErr().code).toBe(
+            outcome === 'cancel' ? 'schema_coordination.cancelled' : 'schema_coordination.busy'
+          );
+          expect(harness.tableRepository.findCalls).toBe(0);
+          expect(harness.schemaRepository.updated).toHaveLength(0);
+          expect(harness.undoRedoService.entries).toHaveLength(0);
+        }
+        expect(coordination.calls).toEqual([{ tableIds: [tableId.toString()], mode: 'exclusive' }]);
+        expect(coordination.releaseCount).toBe(1);
+      } finally {
+        grant.resolve();
+        clock.mockRestore();
+        vi.useRealTimers();
+      }
+    }
+  );
 
   it('returns not found before updating or recording undo/redo when a target field is missing', async () => {
     const baseId = createBaseId('f');

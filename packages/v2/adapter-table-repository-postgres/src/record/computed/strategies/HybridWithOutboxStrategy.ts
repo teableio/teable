@@ -19,10 +19,12 @@ import {
   withoutTransaction,
 } from '@teable/v2-core';
 import { inject, injectable } from '@teable/v2-di';
+import { sql } from 'kysely';
 import { err, ok } from 'neverthrow';
 import type { Result } from 'neverthrow';
 
 import { v2RecordRepositoryPostgresTokens } from '../../di/tokens';
+import { planTargetFieldIds } from '../activity/resolveFieldTargets';
 import {
   buildBeforeImageRecordsFromStepChanges,
   mergeBeforeImageRecords,
@@ -250,15 +252,20 @@ export class HybridWithOutboxStrategy implements IUpdateStrategy {
       orchestration?: IBatchMutationOrchestration;
     }
   ): Promise<Result<{ taskId: string; merged: boolean }, DomainError>> {
+    // Traversing a link to refresh a value does not change the relation. Replay
+    // the planner's inputs so the worker doesn't invent a symmetric link write.
+    const updateImpact = plan.changeType === 'update' ? plan.updateImpact : undefined;
     const task = buildSeedTaskInput({
       baseId: plan.baseId,
       seedTableId: plan.seedTableId,
       seedRecordIds: plan.seedRecordIds,
       extraSeedRecords: plan.extraSeedRecords,
       beforeImageRecords: plan.beforeImageRecords,
-      changedFieldIds: collectSeedTaskChangedFieldIds(plan),
+      changedFieldIds: updateImpact
+        ? (plan.changedFieldIds ?? [])
+        : collectSeedTaskChangedFieldIds(plan),
       changeType: plan.changeType,
-      impact: collectSeedTaskImpact(plan),
+      impact: updateImpact ?? collectSeedTaskImpact(plan),
       cyclePolicy: plan.cyclePolicy,
       hasher: this.hasher,
       runId: details.runId,
@@ -368,10 +375,18 @@ export class HybridWithOutboxStrategy implements IUpdateStrategy {
       // Whole-table seeding/propagation is expensive before the first UPDATE is
       // even built. Defer before prepareDirtyState so a tiny seed cannot expand
       // an unbounded dirty set inside the user transaction.
-      const asyncReason = wholeTableAsyncReason(currentPlan);
+      let asyncReason: ReturnType<typeof wholeTableAsyncReason> | 'field_paused' =
+        wholeTableAsyncReason(currentPlan);
+      if (!asyncReason) {
+        const pause = await this.pauseRegistry.getActiveFieldPause(
+          planTargetFieldIds(currentPlan),
+          context
+        );
+        if (pause.isErr()) return err(pause.error);
+        if (pause.value) asyncReason = 'field_paused';
+      }
       if (asyncReason) {
         const runLogger = this.logger.child(toRunLogContext(baseRun));
-        const affectedFieldIds = collectStepFieldIds(currentPlan).map((id) => id.toString());
         const task = buildOutboxTaskInput({
           plan: currentPlan,
           syncMaxLevel: -1,
@@ -380,7 +395,6 @@ export class HybridWithOutboxStrategy implements IUpdateStrategy {
           originRunIds: [...originRunIds],
           runTotalSteps: totalSteps,
           runCompletedStepsBefore: completedSteps,
-          ...(affectedFieldIds.length > 0 ? { affectedFieldIds } : {}),
           affectedTableIds: collectStepTableIds(currentPlan).map((id) => id.toString()),
           sourceFieldIds,
           orchestration: options?.orchestration,
@@ -506,6 +520,14 @@ export class HybridWithOutboxStrategy implements IUpdateStrategy {
         })),
       });
 
+      if (syncSteps.length > 0) {
+        runLogger.debug('computed:dirtyStats', {
+          totalDirtyRecords: prepared.value.totalDirtyRecords,
+          affectedTables: prepared.value.dirtyStats,
+          propagationStats: prepared.value.propagationStats,
+        });
+      }
+
       const runSpan =
         syncSteps.length > 0
           ? context.tracer?.startSpan('teable.ComputedUpdateRun', {
@@ -531,11 +553,25 @@ export class HybridWithOutboxStrategy implements IUpdateStrategy {
                 logContext: toRunLogContext(run),
               }
             );
+      // Only value-gated propagation can discover more locks after writing a level.
+      // Keep the user's edit and previous stages outside this savepoint. Otherwise
+      // a seed retry sees the new formula value and skips its downstream lookup.
+      const { db, valueGatedEdges } = prepared.value;
+      const protectSyncWrites =
+        syncSteps.length > 0 &&
+        Boolean(valueGatedEdges?.length) &&
+        'isTransaction' in db &&
+        db.isTransaction === true;
+      if (protectSyncWrites) await sql`SAVEPOINT computed_hybrid_steps`.execute(db);
       const syncResult =
         runSpan && context.tracer
           ? await context.tracer.withSpan(runSpan, syncWork)
           : await syncWork();
       runSpan?.end();
+      if (protectSyncWrites) {
+        if (syncResult.isErr()) await sql`ROLLBACK TO SAVEPOINT computed_hybrid_steps`.execute(db);
+        await sql`RELEASE SAVEPOINT computed_hybrid_steps`.execute(db);
+      }
       if (syncResult.isErr()) {
         // Dirty-target locks use wait=false; requeue the whole stage on conflict so a later
         // worker recomputes against the latest committed source values.
@@ -800,6 +836,7 @@ export class HybridWithOutboxStrategy implements IUpdateStrategy {
     // Preserve requestId for ShareDB src matching.
     const dispatchContext: IExecutionContext = {
       actorId: context.actorId,
+      operationAttribution: context.operationAttribution,
       tracer: context.tracer,
       requestId: context.requestId,
     };

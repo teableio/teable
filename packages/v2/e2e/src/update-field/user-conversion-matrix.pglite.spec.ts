@@ -6,6 +6,7 @@ import {
   GetRecordCollaboratorsQuery,
   type GetRecordCollaboratorsResult,
   type IQueryBus,
+  startOperationAttribution,
   v2CoreTokens,
 } from '@teable/v2-core';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
@@ -243,7 +244,10 @@ describe('update-field: complete user conversion behavior matrix (PGlite)', () =
           })._unsafeUnwrap();
           const collaborators = (
             await queryBus.execute<GetRecordCollaboratorsQuery, GetRecordCollaboratorsResult>(
-              { actorId: ActorId.create(ctx.testUser.id)._unsafeUnwrap() },
+              {
+                operationAttribution: startOperationAttribution(),
+                actorId: ActorId.create(ctx.testUser.id)._unsafeUnwrap(),
+              },
               query
             )
           )._unsafeUnwrap().collaborators;

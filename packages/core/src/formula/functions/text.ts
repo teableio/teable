@@ -125,7 +125,9 @@ export class Search extends TextFunc {
     if (findString == null || targetString == null) return null;
 
     startPosition = isNumber(startPosition) && startPosition > 0 ? startPosition - 1 : 0;
-    const position = String(targetString).indexOf(String(findString), startPosition) + 1;
+    const position =
+      String(targetString).toLowerCase().indexOf(String(findString).toLowerCase(), startPosition) +
+      1;
     return position === 0 ? null : position;
   }
 }
@@ -153,9 +155,27 @@ export class Mid extends TextFunc {
 
     if (targetString == null) return null;
 
-    const startPosition = Number(params[1]?.value ?? 0);
-    const truncateCount = Number(params[2]?.value ?? targetString.length);
-    return targetString.slice(startPosition, startPosition + truncateCount);
+    const startPosition = Math.trunc(Number(params[1]?.value ?? 1));
+    const truncateCount = params[2]?.value == null ? Infinity : Math.trunc(Number(params[2].value));
+    if (Number.isNaN(startPosition) || Number.isNaN(truncateCount) || truncateCount <= 0) {
+      return '';
+    }
+    const startIndex = Math.max(startPosition - 1, 0);
+    const endIndex = Math.max(startPosition - 1 + truncateCount, 0);
+    if (endIndex <= startIndex) {
+      return '';
+    }
+    // Translate code point positions to UTF-16 offsets without allocating a character array.
+    let position = 0;
+    let startOffset = 0;
+    let endOffset = 0;
+    for (const character of targetString) {
+      if (position >= endIndex) break;
+      endOffset += character.length;
+      if (position < startIndex) startOffset = endOffset;
+      position++;
+    }
+    return targetString.slice(startOffset, endOffset);
   }
 }
 

@@ -2546,7 +2546,9 @@ export class FieldOpenApiV2Service {
     const container = await this.v2ContainerService.getContainerForTable(tableId);
     const commandBus = container.resolve<ICommandBus>(v2CoreTokens.commandBus);
     const tableQueryService = container.resolve<TableQueryService>(v2CoreTokens.tableQueryService);
-    const context = await this.v2ContextFactory.createContext(container);
+    const context = await this.v2ContextFactory.createContext(container, {
+      useRequestAbortSignal: true,
+    });
     const tableIdResult = TableId.create(tableId);
     if (tableIdResult.isErr()) {
       throw new HttpException('Invalid table id', HttpStatus.BAD_REQUEST);
@@ -2583,7 +2585,9 @@ export class FieldOpenApiV2Service {
     const container = await this.v2ContainerService.getContainerForTable(tableId);
     const commandBus = container.resolve<ICommandBus>(v2CoreTokens.commandBus);
     const tableQueryService = container.resolve<TableQueryService>(v2CoreTokens.tableQueryService);
-    const context = await this.v2ContextFactory.createContext(container);
+    const context = await this.v2ContextFactory.createContext(container, {
+      useRequestAbortSignal: true,
+    });
     const tableIdResult = TableId.create(tableId);
     if (tableIdResult.isErr()) {
       throw new HttpException('Invalid table id', HttpStatus.BAD_REQUEST);

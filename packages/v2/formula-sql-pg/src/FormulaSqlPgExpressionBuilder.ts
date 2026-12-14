@@ -63,6 +63,16 @@ type DatetimeDiffUnit =
   | 'quarter'
   | 'year';
 type IsSameUnit = 'year' | 'month' | 'week' | 'day' | 'hour' | 'minute' | 'second';
+type DateCompareUnit =
+  | 'millisecond'
+  | 'second'
+  | 'minute'
+  | 'hour'
+  | 'day'
+  | 'week'
+  | 'month'
+  | 'quarter'
+  | 'year';
 
 export const DATE_ADD_UNIT_ALIASES: Record<string, DateAddUnit> = {
   millisecond: 'millisecond',
@@ -124,6 +134,45 @@ export const DATETIME_DIFF_UNIT_ALIASES: Record<string, DatetimeDiffUnit> = {
   year: 'year',
   years: 'year',
 };
+
+export const DATE_COMPARE_UNIT_ALIASES: Record<string, DateCompareUnit> = {
+  millisecond: 'millisecond',
+  milliseconds: 'millisecond',
+  ms: 'millisecond',
+  second: 'second',
+  seconds: 'second',
+  s: 'second',
+  sec: 'second',
+  secs: 'second',
+  minute: 'minute',
+  minutes: 'minute',
+  min: 'minute',
+  mins: 'minute',
+  m: 'minute',
+  hour: 'hour',
+  hours: 'hour',
+  h: 'hour',
+  hr: 'hour',
+  hrs: 'hour',
+  day: 'day',
+  days: 'day',
+  d: 'day',
+  week: 'week',
+  weeks: 'week',
+  w: 'week',
+  month: 'month',
+  months: 'month',
+  quarter: 'quarter',
+  quarters: 'quarter',
+  q: 'quarter',
+  year: 'year',
+  years: 'year',
+  y: 'year',
+};
+
+export const DATE_COMPARE_UNIT_SQL = Object.keys(DATE_COMPARE_UNIT_ALIASES)
+  .map((unit) => `'${unit}'`)
+  .join(', ');
 
 export const IS_SAME_UNIT_ALIASES: Record<string, IsSameUnit> = {
   year: 'year',
@@ -225,7 +274,9 @@ export class FormulaSqlPgExpressionBuilder {
   protected budgetedConcat(parts: readonly string[], maxBytes: number): string {
     const columns = parts.map((part, index) => this.budget.sql`(${part})::text AS p${index}`);
     const values = parts.map((_, index) => this.budget.sql`_concat.p${index}`);
-    const sizes = values.map((value) => this.budget.sql`COALESCE(OCTET_LENGTH(${value}), 0)::bigint`);
+    const sizes = values.map(
+      (value) => this.budget.sql`COALESCE(OCTET_LENGTH(${value}), 0)::bigint`
+    );
     const args = this.budget.join(values, ', ');
     // PostgreSQL accepts at most 100 ordinary function arguments.
     const concatArgs = values.length > 100 ? this.budget.sql`VARIADIC ARRAY[${args}]` : args;
@@ -537,10 +588,15 @@ export class FormulaSqlPgExpressionBuilder {
     const valueSql =
       maxBytes === undefined
         ? this.budget.sql`(${this.budget.join(
-            parts.map((part) => this.budget.sql`COALESCE(((${part.valueSql})::text), ${emptyText})`),
+            parts.map(
+              (part) => this.budget.sql`COALESCE(((${part.valueSql})::text), ${emptyText})`
+            ),
             ' || '
           )})`
-        : this.budgetedConcat(parts.map((part) => part.valueSql), maxBytes);
+        : this.budgetedConcat(
+            parts.map((part) => part.valueSql),
+            maxBytes
+          );
     return makeExpr(
       guardValueSql(valueSql, errorCondition, this.budget),
       'string',
@@ -1348,7 +1404,9 @@ export class FormulaSqlPgExpressionBuilder {
 
     const textValue = this.coerceToString(base);
     const numericTextSql = this.nullifyBlankCaseBranches(textValue.valueSql);
-    const numericCast = this.buildLooseNumericCast(numericTextSql);
+    const numericCast = this.buildLooseNumericCast(numericTextSql, {
+      allowCurrency: reason === 'value',
+    });
     const valueSql = numericCast.valueSql;
     const errorCondition = numericCast.invalidSql;
     const combinedErrorCondition = combineErrorConditions(
@@ -1607,7 +1665,10 @@ export class FormulaSqlPgExpressionBuilder {
     END)`;
   }
 
-  protected buildLooseNumericCast(valueSql: string): {
+  protected buildLooseNumericCast(
+    valueSql: string,
+    opts?: { allowCurrency?: boolean }
+  ): {
     valueSql: string;
     castableSql: string;
     invalidSql: string;
@@ -1629,10 +1690,18 @@ export class FormulaSqlPgExpressionBuilder {
       '^([+-]?\\d+\\.?\\d*|[+-]?\\d*\\.\\d+)[eE][+-]?\\d+',
       this.budget
     );
-    const valueExpr = this.withValueAlias(valueSql, (ref) => {
+    const normalizeNumericInputSql = (ref: string): string => {
       const textSql = this.budget.sql`(${ref})::text`;
       const trimmed = this.budget.sql`BTRIM(${textSql})`;
-      const normalized = this.budget.sql`NULLIF(REGEXP_REPLACE(${trimmed}, '[,\\s]', '', 'g'), '')`;
+      if (!opts?.allowCurrency) {
+        return this.budget.sql`NULLIF(REGEXP_REPLACE(${trimmed}, '[,\\s]', '', 'g'), '')`;
+      }
+      const currencyStripped = this.budget
+        .sql`REGEXP_REPLACE(${trimmed}, '^([$€£¥￥₹₩]\\s*([+-]){0,1}|([+-]){0,1}\\s*[$€£¥￥₹₩])\\s*([0-9.])', '\\2\\3\\4')`;
+      return this.budget.sql`NULLIF(REGEXP_REPLACE(${currencyStripped}, '[,\\s]', '', 'g'), '')`;
+    };
+    const valueExpr = this.withValueAlias(valueSql, (ref) => {
+      const normalized = normalizeNumericInputSql(ref);
       // Extract numeric prefix instead of requiring exact match
       const extracted = this.budget.sql`SUBSTRING(${normalized} FROM ${numericPattern})`;
       const hasExponent = this.budget
@@ -1646,9 +1715,7 @@ export class FormulaSqlPgExpressionBuilder {
       END)`;
     });
     const castableExpr = this.withValueAlias(valueSql, (ref) => {
-      const textSql = this.budget.sql`(${ref})::text`;
-      const trimmed = this.budget.sql`BTRIM(${textSql})`;
-      const normalized = this.budget.sql`NULLIF(REGEXP_REPLACE(${trimmed}, '[,\\s]', '', 'g'), '')`;
+      const normalized = normalizeNumericInputSql(ref);
       const extracted = this.budget.sql`SUBSTRING(${normalized} FROM ${numericPattern})`;
       const hasExponent = this.budget
         .sql`(${normalized} IS NOT NULL AND ${normalized} ~ ${exponentPattern})`;
@@ -1656,9 +1723,7 @@ export class FormulaSqlPgExpressionBuilder {
         .sql`(${extracted} IS NOT NULL AND NOT ${hasExponent} AND ${this.typeValidation.isValidForType(extracted, 'numeric', this.budget)})`;
     });
     const invalidExpr = this.withValueAlias(valueSql, (ref) => {
-      const textSql = this.budget.sql`(${ref})::text`;
-      const trimmed = this.budget.sql`BTRIM(${textSql})`;
-      const normalized = this.budget.sql`NULLIF(REGEXP_REPLACE(${trimmed}, '[,\\s]', '', 'g'), '')`;
+      const normalized = normalizeNumericInputSql(ref);
       const extracted = this.budget.sql`SUBSTRING(${normalized} FROM ${numericPattern})`;
       const hasExponent = this.budget
         .sql`(${normalized} IS NOT NULL AND ${normalized} ~ ${exponentPattern})`;
@@ -2092,18 +2157,8 @@ export class FormulaSqlPgExpressionBuilder {
   }
 
   protected buildIsSameSql(unit: IsSameUnit, leftSql: string, rightSql: string): string {
-    const left = this.applyFormulaTimeZone(leftSql);
-    const right = this.applyFormulaTimeZone(rightSql);
-    const sqlByUnit: Record<IsSameUnit, string> = {
-      year: this.budget.sql`DATE_TRUNC('year', ${left}) = DATE_TRUNC('year', ${right})`,
-      month: this.budget.sql`DATE_TRUNC('month', ${left}) = DATE_TRUNC('month', ${right})`,
-      week: this.budget.sql`DATE_TRUNC('week', ${left}) = DATE_TRUNC('week', ${right})`,
-      day: this.budget.sql`DATE_TRUNC('day', ${left}) = DATE_TRUNC('day', ${right})`,
-      hour: this.budget.sql`DATE_TRUNC('hour', ${left}) = DATE_TRUNC('hour', ${right})`,
-      minute: this.budget.sql`DATE_TRUNC('minute', ${left}) = DATE_TRUNC('minute', ${right})`,
-      second: this.budget.sql`DATE_TRUNC('second', ${left}) = DATE_TRUNC('second', ${right})`,
-    };
-    return sqlByUnit[unit];
+    // Reuse IS_AFTER/IS_BEFORE truncation so week buckets start on Sunday too.
+    return this.buildDateCompareSql('=', unit, leftSql, rightSql);
   }
 
   protected buildIsSameCaseSql(unitSql: string, leftSql: string, rightSql: string): string {
@@ -2127,6 +2182,54 @@ export class FormulaSqlPgExpressionBuilder {
         leftSql,
         rightSql
       )}
+      ELSE NULL
+    END)`;
+  }
+
+  protected normalizeDateCompareUnitLiteral(
+    literal: string | undefined
+  ): DateCompareUnit | undefined {
+    if (!literal) return undefined;
+    const trimmed = literal.trim();
+    if (trimmed === 'M') return 'month';
+    return DATE_COMPARE_UNIT_ALIASES[trimmed.toLowerCase()];
+  }
+
+  protected buildDateCompareSql(
+    operator: '>' | '<' | '=',
+    unit: DateCompareUnit,
+    leftSql: string,
+    rightSql: string
+  ): string {
+    const left = this.applyFormulaTimeZone(leftSql);
+    const right = this.applyFormulaTimeZone(rightSql);
+    if (unit === 'week') {
+      // Shift localized timestamps before truncation to use Dayjs Sunday week boundaries.
+      return this.budget
+        .sql`DATE_TRUNC('week', (${left}) + INTERVAL '1 day') ${operator} DATE_TRUNC('week', (${right}) + INTERVAL '1 day')`;
+    }
+    return this.budget
+      .sql`DATE_TRUNC('${unit}', ${left}) ${operator} DATE_TRUNC('${unit}', ${right})`;
+  }
+
+  protected buildDateCompareCaseSql(
+    operator: '>' | '<',
+    trimmedUnitSql: string,
+    lowerUnitSql: string,
+    leftSql: string,
+    rightSql: string
+  ): string {
+    return this.budget.sql`(CASE
+      WHEN ${trimmedUnitSql} = 'M' THEN ${this.buildDateCompareSql(operator, 'month', leftSql, rightSql)}
+      WHEN ${lowerUnitSql} IN ('millisecond', 'milliseconds', 'ms') THEN ${this.buildDateCompareSql(operator, 'millisecond', leftSql, rightSql)}
+      WHEN ${lowerUnitSql} IN ('second', 'seconds', 's', 'sec', 'secs') THEN ${this.buildDateCompareSql(operator, 'second', leftSql, rightSql)}
+      WHEN ${lowerUnitSql} IN ('minute', 'minutes', 'min', 'mins', 'm') THEN ${this.buildDateCompareSql(operator, 'minute', leftSql, rightSql)}
+      WHEN ${lowerUnitSql} IN ('hour', 'hours', 'h', 'hr', 'hrs') THEN ${this.buildDateCompareSql(operator, 'hour', leftSql, rightSql)}
+      WHEN ${lowerUnitSql} IN ('day', 'days', 'd') THEN ${this.buildDateCompareSql(operator, 'day', leftSql, rightSql)}
+      WHEN ${lowerUnitSql} IN ('week', 'weeks', 'w') THEN ${this.buildDateCompareSql(operator, 'week', leftSql, rightSql)}
+      WHEN ${lowerUnitSql} IN ('month', 'months') THEN ${this.buildDateCompareSql(operator, 'month', leftSql, rightSql)}
+      WHEN ${lowerUnitSql} IN ('quarter', 'quarters', 'q') THEN ${this.buildDateCompareSql(operator, 'quarter', leftSql, rightSql)}
+      WHEN ${lowerUnitSql} IN ('year', 'years', 'y') THEN ${this.buildDateCompareSql(operator, 'year', leftSql, rightSql)}
       ELSE NULL
     END)`;
   }

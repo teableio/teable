@@ -2,6 +2,11 @@
 import { Injectable } from '@nestjs/common';
 import { generateRecordTrashId } from '@teable/core';
 import { v2DataDbTokens } from '@teable/v2-adapter-db-postgres-pg';
+import {
+  RECORD_TRASH_MEMBER_SNAPSHOT,
+  survivingRecordTrashMembers,
+  type TrashMemberReader,
+} from '@teable/v2-adapter-table-repository-postgres';
 import { DELETED_RECORD_TRASH_MARKER_SNAPSHOT, type IExecutionContext } from '@teable/v2-core';
 import { sql, type RawBuilder } from 'kysely';
 import type { IDeleteRecordsPayload } from '../../event-emitter/events/delete-records-payload';
@@ -90,7 +95,8 @@ type TrashDbTransaction = {
   updateTable(table: 'table_trash'): TrashTableTrashUpdate;
   selectFrom(table: 'table_trash'): TrashTableTrashQuery;
   selectFrom(table: 'record_trash'): TrashRecordTrashProbeQuery;
-} & Parameters<RawBuilder<unknown>['execute']>[0];
+} & Parameters<RawBuilder<unknown>['execute']>[0] &
+  TrashMemberReader;
 
 type TrashDbClient = {
   transaction(): {
@@ -300,7 +306,10 @@ export class V2RecordTrashService {
       return undefined;
     }
 
-    const activeTrashIdSet = new Set(parseTableTrashRecordIds(lockedIndex.snapshot));
+    const activeTrashIdSet =
+      lockedIndex.snapshot === RECORD_TRASH_MEMBER_SNAPSHOT && lockedIndex.id
+        ? await survivingRecordTrashMembers(trx, lockedIndex.id, params.recordIds)
+        : new Set(parseTableTrashRecordIds(lockedIndex.snapshot));
     const survivingRecords = params.uniqueRecords.filter((record) =>
       activeTrashIdSet.has(record.id)
     );
@@ -335,9 +344,10 @@ export class V2RecordTrashService {
       .where('table_id', '=', params.tableId)
       .where('reason', '=', 'deleted')
       .where('snapshot', '=', DELETED_RECORD_TRASH_MARKER_SNAPSHOT);
-    const markerProbe = await (matchOperationIdOnly
-      ? markers.where('operation_id', 'in', [operationId, legacyOperationId])
-      : markers
+    const markerProbe = await (
+      matchOperationIdOnly
+        ? markers.where('operation_id', 'in', [operationId, legacyOperationId])
+        : markers
     )
       .where(sql<boolean>`${sql.ref('record_trash.record_id')} = ANY(${params.recordIds}::text[])`)
       .limit(1)
@@ -356,7 +366,10 @@ export class V2RecordTrashService {
 
     // Legacy marker filling also writes the operation index. Acquire its lock
     // before touching record_trash, just like the current projection path.
-    await this.lockTableTrashRowById(trx, params.tableId, params.operationId);
+    const head = await this.lockTableTrashRowById(trx, params.tableId, params.operationId);
+    // Membership for these heads is admitted only by the original delete transaction.
+    // Use the normal projection path to filter the event against its surviving members.
+    if (head?.snapshot === RECORD_TRASH_MEMBER_SNAPSHOT) return updatedRecordIds;
 
     for (const batch of params.batches) {
       const rows = batch.map((record) => ({
@@ -386,9 +399,10 @@ export class V2RecordTrashService {
         .where('table_id', '=', params.tableId)
         .where('reason', '=', 'deleted')
         .where('snapshot', '=', DELETED_RECORD_TRASH_MARKER_SNAPSHOT);
-      const updated = await (matchOperationIdOnly
-        ? updateMarkers.where('operation_id', 'in', [operationId, legacyOperationId])
-        : updateMarkers
+      const updated = await (
+        matchOperationIdOnly
+          ? updateMarkers.where('operation_id', 'in', [operationId, legacyOperationId])
+          : updateMarkers
       )
         .where(sql<boolean>`${sql.ref('record_trash.record_id')} = ANY(${batchRecordIds}::text[])`)
         .where(sql<boolean>`r ->> 'record_id' = ${sql.ref('record_trash.record_id')}`)
@@ -506,6 +520,10 @@ export class V2RecordTrashService {
       .forUpdate()
       .executeTakeFirst();
 
+    if (existingTableTrash?.snapshot === RECORD_TRASH_MEMBER_SNAPSHOT) {
+      // Only the original delete transaction can admit members for this generation.
+      return;
+    }
     if (existingTableTrash) {
       const mergedIds = Array.from(
         new Set([...parseTableTrashRecordIds(existingTableTrash.snapshot), ...params.recordIds])

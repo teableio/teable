@@ -11,6 +11,7 @@ import { ViewName } from '../../domain/table/views/ViewName';
 import { ViewOrder } from '../../domain/table/views/ViewOrder';
 import { ViewQueryDefaults } from '../../domain/table/views/ViewQueryDefaults';
 import type { IExecutionContext } from '../../ports/ExecutionContext';
+import { startOperationAttribution } from '../../ports/ExecutionContext';
 import type { UndoRedoStackEntryInput } from './UndoRedoStackService';
 import { ViewUndoRedoService } from './ViewUndoRedoService';
 
@@ -35,6 +36,7 @@ const buildTable = () => {
 };
 
 const context: IExecutionContext = {
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('actor')._unsafeUnwrap(),
   windowId: 'window',
 };

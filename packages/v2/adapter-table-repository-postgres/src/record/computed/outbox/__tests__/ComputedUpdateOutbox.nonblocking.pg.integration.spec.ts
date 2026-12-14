@@ -1,12 +1,18 @@
-import { createV2PostgresDb } from '@teable/v2-adapter-db-postgres-pg';
+import { readFile } from 'node:fs/promises';
+
+import { createV2PostgresDb, hasPgDefault, loadPg } from '@teable/v2-adapter-db-postgres-pg';
 import { PostgresUnitOfWorkTransaction } from '@teable/v2-adapter-db-postgres-shared';
-import { ActorId, bindUnitOfWorkTransaction } from '@teable/v2-core';
+import { ActorId, bindUnitOfWorkTransaction, startOperationAttribution } from '@teable/v2-core';
 import type { ILogger } from '@teable/v2-core';
 import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
 import type { Kysely } from 'kysely';
 import { CompiledQuery, sql } from 'kysely';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import {
+  computedTimestampAsInstant,
+  ComputedUpdatePauseRegistry,
+} from '../../pause/ComputedUpdatePauseRegistry';
 import { ComputedUpdateOutbox } from '../ComputedUpdateOutbox';
 import type { ComputedUpdateOutboxTaskInput } from '../ComputedUpdateOutboxPayload';
 import type { ComputedUpdateSeedTaskInput } from '../ComputedUpdateSeedPayload';
@@ -25,7 +31,7 @@ import {
  * must return within milliseconds while the lock is STILL held.
  *
  * Run with:
- *   TEABLE_V2_RUN_OUTBOX_LOCK_INTEGRATION=1 \
+ *   TZ=UTC TEABLE_V2_RUN_OUTBOX_LOCK_INTEGRATION=1 \
  *   PRISMA_DATABASE_URL=postgresql://user:pass@host:5432/db \
  *   pnpm --filter @teable/v2-adapter-table-repository-postgres exec vitest run \
  *     src/record/computed/outbox/__tests__/ComputedUpdateOutbox.nonblocking.pg.integration.spec.ts
@@ -127,11 +133,54 @@ const holdAdvisoryLock = async (
   };
 };
 
+const createFrozenClockDb = async (connectionString: string, getClock: () => Date) => {
+  const pg = await loadPg();
+  const Pool = pg.Pool ?? (hasPgDefault(pg) ? pg.default.Pool : undefined);
+  if (!Pool) throw new Error('Missing pg.Pool');
+  const pool = new Pool({ connectionString });
+  const rewrite = (query: unknown) => {
+    const frozen = `timestamptz '${getClock().toISOString()}'`;
+    if (typeof query === 'string') return query.replaceAll('statement_timestamp()', frozen);
+    if (query && typeof query === 'object' && 'text' in query && typeof query.text === 'string') {
+      return { ...query, text: query.text.replaceAll('statement_timestamp()', frozen) };
+    }
+    return query;
+  };
+  const origQuery = pool.query.bind(pool);
+  pool.query = ((q: unknown, ...rest: unknown[]) =>
+    (origQuery as (...args: unknown[]) => unknown)(rewrite(q), ...rest)) as typeof pool.query;
+  const origConnect = pool.connect.bind(pool);
+  pool.connect = (async (...args: unknown[]) => {
+    const client = await (origConnect as (...a: unknown[]) => Promise<Record<string, unknown>>)(
+      ...args
+    );
+    if (!client.__clockPatched) {
+      client.__clockPatched = true;
+      const origClientQuery = (client.query as (...a: unknown[]) => unknown).bind(client);
+      client.query = (q: unknown, ...rest: unknown[]) => origClientQuery(rewrite(q), ...rest);
+    }
+    return client;
+  }) as typeof pool.connect;
+  const frozenDb = await createV2PostgresDb<V1TeableDatabase>(
+    { pg: { connectionString } },
+    { pool }
+  );
+  return {
+    db: frozenDb,
+    destroy: async () => {
+      await frozenDb.destroy();
+      await pool.end();
+    },
+  };
+};
+
 describeNonBlocking('ComputedUpdateOutbox non-blocking locks (pg integration)', () => {
   const tempDbName = `outbox_lock_it_${process.pid}_${Math.floor(Math.random() * 1e6)}`;
+  let tempConnectionString: string;
   let adminDb: Kysely<V1TeableDatabase>;
   let db: Kysely<V1TeableDatabase>;
   let holderDb: Kysely<V1TeableDatabase>;
+  let nonUtcDb: Kysely<V1TeableDatabase>;
   let outbox: ComputedUpdateOutbox;
 
   beforeAll(async () => {
@@ -142,12 +191,19 @@ describeNonBlocking('ComputedUpdateOutbox non-blocking locks (pg integration)', 
 
     const tempUrl = new URL(adminDatabaseUrl!);
     tempUrl.pathname = `/${tempDbName}`;
+    tempConnectionString = tempUrl.toString();
     db = await createV2PostgresDb<V1TeableDatabase>({
-      pg: { connectionString: tempUrl.toString() },
+      pg: { connectionString: tempConnectionString },
     });
     holderDb = await createV2PostgresDb<V1TeableDatabase>({
+      pg: { connectionString: tempConnectionString },
+    });
+    tempUrl.searchParams.set('options', '-c timezone=Asia/Singapore');
+    nonUtcDb = await createV2PostgresDb<V1TeableDatabase>({
       pg: { connectionString: tempUrl.toString() },
     });
+    const timestamp = sql`timestamp(3)`;
+    const utcNow = sql`(now() at time zone 'UTC')`;
 
     await db.schema
       .createTable('space')
@@ -174,6 +230,12 @@ describeNonBlocking('ComputedUpdateOutbox non-blocking locks (pg integration)', 
       .addColumn('name', 'text')
       .addColumn('deleted_time', 'timestamptz')
       .execute();
+    await sql`create table field (id text primary key, table_id text not null, name text, deleted_time timestamptz)`.execute(
+      db
+    );
+    await sql`insert into field (id, table_id, name) values (${FIELD_ID}, ${SEED_TABLE_ID}, 'Total')`.execute(
+      db
+    );
     await db.schema
       .createTable('computed_update_outbox')
       .addColumn('id', 'text', (col) => col.primaryKey())
@@ -187,8 +249,8 @@ describeNonBlocking('ComputedUpdateOutbox non-blocking locks (pg integration)', 
       .addColumn('status', 'text', (col) => col.notNull())
       .addColumn('attempts', 'integer', (col) => col.notNull().defaultTo(0))
       .addColumn('max_attempts', 'integer', (col) => col.notNull().defaultTo(8))
-      .addColumn('next_run_at', 'timestamptz', (col) => col.notNull().defaultTo(sql`now()`))
-      .addColumn('locked_at', 'timestamptz')
+      .addColumn('next_run_at', timestamp, (col) => col.notNull().defaultTo(utcNow))
+      .addColumn('locked_at', timestamp)
       .addColumn('locked_by', 'text')
       .addColumn('last_error', 'text')
       .addColumn('estimated_complexity', 'integer', (col) => col.notNull().defaultTo(0))
@@ -207,11 +269,11 @@ describeNonBlocking('ComputedUpdateOutbox non-blocking locks (pg integration)', 
       )
       .addColumn('run_total_steps', 'integer', (col) => col.notNull().defaultTo(0))
       .addColumn('run_completed_steps_before', 'integer', (col) => col.notNull().defaultTo(0))
-      .addColumn('source_changed_at', 'timestamptz')
+      .addColumn('source_changed_at', timestamp)
       .addColumn('stage_depth', 'integer', (col) => col.notNull().defaultTo(0))
       .addColumn('predecessor_task_id', 'text')
-      .addColumn('created_at', 'timestamptz', (col) => col.notNull().defaultTo(sql`now()`))
-      .addColumn('updated_at', 'timestamptz', (col) => col.notNull().defaultTo(sql`now()`))
+      .addColumn('created_at', timestamp, (col) => col.notNull().defaultTo(utcNow))
+      .addColumn('updated_at', timestamp, (col) => col.notNull().defaultTo(utcNow))
       .execute();
     await db.schema
       .createTable('computed_update_dead_letter')
@@ -278,14 +340,39 @@ describeNonBlocking('ComputedUpdateOutbox non-blocking locks (pg integration)', 
       .addColumn('id', 'text', (col) => col.primaryKey())
       .addColumn('scope_type', 'text', (col) => col.notNull())
       .addColumn('scope_id', 'text', (col) => col.notNull())
-      .addColumn('paused_at', 'timestamptz', (col) => col.notNull().defaultTo(sql`now()`))
+      .addColumn('paused_at', timestamp, (col) => col.notNull().defaultTo(utcNow))
       .addColumn('paused_by', 'text')
-      .addColumn('resume_at', 'timestamptz')
+      .addColumn('resume_at', timestamp)
       .addColumn('reason', 'text')
+      .addCheckConstraint(
+        'computed_update_pause_scope_scope_type_check',
+        sql`scope_type in ('space', 'base', 'table')`
+      )
       .addColumn('write_policy', 'text', (col) => col.notNull().defaultTo('allow_bounded'))
-      .addColumn('updated_at', 'timestamptz', (col) => col.notNull().defaultTo(sql`now()`))
+      .addColumn('updated_at', timestamp, (col) => col.notNull().defaultTo(utcNow))
       .addColumn('updated_by', 'text')
       .execute();
+
+    // Upgrade the original tenant constraint, then exercise the real control API.
+    const migration = await readFile(
+      new URL(
+        '../../../../../../../db-data-prisma/prisma/migrations/20261213000000_add_computed_pause_field_controls/migration.sql',
+        import.meta.url
+      ),
+      'utf8'
+    );
+    await db.executeQuery(CompiledQuery.raw(migration));
+    const historyMigration = await readFile(
+      new URL(
+        '../../../../../../../db-data-prisma/prisma/migrations/20260823080000_add_computed_outbox_lineage_and_run_history/migration.sql',
+        import.meta.url
+      ),
+      'utf8'
+    );
+    await db.executeQuery(CompiledQuery.raw(historyMigration));
+    await sql`create unique index pause_scope_key on computed_update_pause_scope (scope_type, scope_id)`.execute(
+      db
+    );
 
     outbox = new ComputedUpdateOutbox(
       db,
@@ -296,6 +383,7 @@ describeNonBlocking('ComputedUpdateOutbox non-blocking locks (pg integration)', 
   }, 60_000);
 
   afterAll(async () => {
+    await nonUtcDb?.destroy();
     await holderDb?.destroy();
     await db?.destroy();
     if (adminDb) {
@@ -305,7 +393,8 @@ describeNonBlocking('ComputedUpdateOutbox non-blocking locks (pg integration)', 
   });
 
   beforeEach(async () => {
-    await db.deleteFrom('computed_update_pause_scope').execute();
+    await db.deleteFrom('computed_update_run_history').execute();
+    await sql`delete from computed_update_pause_scope`.execute(db);
     await db.deleteFrom('computed_update_change_frontier').execute();
     await db.deleteFrom('computed_update_stage_ledger').execute();
     await db.deleteFrom('computed_update_outbox_seed').execute();
@@ -313,17 +402,583 @@ describeNonBlocking('ComputedUpdateOutbox non-blocking locks (pg integration)', 
     await db.deleteFrom('table_meta').execute();
     await db.deleteFrom('base').execute();
     await db.deleteFrom('space').execute();
-    await db.insertInto('space').values({ id: SPACE_ID, name: 'Space' }).execute();
-    await db.insertInto('base').values({ id: BASE_ID, space_id: SPACE_ID, name: 'Base' }).execute();
+    // The fixture creates only the routing columns of the metadata tables.
+    await sql`insert into space (id, name) values (${SPACE_ID}, 'Space')`.execute(db);
+    await sql`insert into base (id, space_id, name) values (${BASE_ID}, ${SPACE_ID}, 'Base')`.execute(
+      db
+    );
+    await sql`insert into table_meta (id, base_id, name) values (${SEED_TABLE_ID}, ${BASE_ID}, 'Seed')`.execute(
+      db
+    );
+  });
+
+  it('Y7325 revokes a running claim and restores the original seed only for the current lease', async () => {
+    const registry = new ComputedUpdatePauseRegistry(holderDb, createLogger());
+    const { taskId } = unwrap(await outbox.enqueueOrMerge(createTaskInput('running')));
+    const active = unwrap(await outbox.claimById({ taskId, workerId: 'old-worker' }))!;
+    const pause = unwrap(await registry.pauseScope({ scopeType: 'field', scopeId: FIELD_ID }));
+    const held = unwrap(await registry.cancelField({ fieldId: FIELD_ID }));
+    expect(held).toMatchObject({ parkedTaskCount: 1, lease: { mode: 'cancel', resumeAt: null } });
+    expect(unwrap(await outbox.markDone(active))).toBe(false);
+    expect(unwrap(await registry.releaseLease({ leaseId: pause.id }))).toBe(false);
+    expect(
+      unwrap(
+        await outbox.claimById({ taskId, workerId: 'too-early', allowProcessingTakeover: true })
+      )
+    ).toBeNull();
+    expect(unwrap(await registry.releaseLease({ leaseId: held.lease.id }))).toBe(true);
+    const resumed = unwrap(await outbox.claimById({ taskId, workerId: 'new-worker' }));
+    expect(resumed).toMatchObject({ id: taskId, seedRecordIds: ['rec1'], runId: active.runId });
+  });
+
+  it.each([-1, 1])(
+    'Y7325 uses database time with application clock offset %i',
+    async (direction) => {
+      const clockOutbox = new ComputedUpdateOutbox(
+        nonUtcDb,
+        {
+          ...defaultComputedUpdateOutboxConfig,
+          runHistoryRetentionMs: 0,
+          baseBackoffMs: 60_000,
+        },
+        createLogger()
+      );
+      const registry = new ComputedUpdatePauseRegistry(nonUtcDb, createLogger());
+      const readDatabaseClock = async () => {
+        const { rows } = await sql<{ now: Date; zone: string }>`
+        select statement_timestamp()::timestamptz(3) as now, current_setting('TimeZone') as zone
+      `.execute(nonUtcDb);
+        expect(rows[0].zone).toBe('Asia/Singapore');
+        return rows[0].now.getTime();
+      };
+      const beforeEnqueue = await readDatabaseClock();
+
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        vi.setSystemTime(beforeEnqueue + direction * 10 * 60_000);
+        const { taskId } = unwrap(await clockOutbox.enqueueOrMerge(createTaskInput('clock-skew')));
+        expect(unwrap(await clockOutbox.getTaskClaimEligibility(taskId))).toEqual({
+          status: 'eligible',
+        });
+        const scope = { scopeType: 'field', scopeId: FIELD_ID } as const;
+        const pause = unwrap(await registry.pauseScope(scope));
+        expect(unwrap(await registry.getActiveFieldPause([FIELD_ID]))).toMatchObject({
+          id: pause.id,
+          active: true,
+        });
+        expect(unwrap(await clockOutbox.claimById({ taskId, workerId: 'paused' }))).toBeNull();
+        const { lease } = unwrap(await registry.cancelField({ fieldId: FIELD_ID }));
+        expect(unwrap(await registry.releaseLease({ leaseId: lease.id }))).toBe(true);
+        expect(unwrap(await registry.getActiveFieldPause([FIELD_ID]))).toBeNull();
+        const wake = unwrap(await clockOutbox.getNextPendingWakeup(BASE_ID));
+        expect(wake).toMatchObject({ taskId });
+        expect(wake!.relayDueBeforeMs).toBeGreaterThanOrEqual(beforeEnqueue);
+
+        const task = unwrap(await clockOutbox.claimById({ taskId, workerId: 'after-release' }))!;
+        expect(task.id).toBe(taskId);
+        expect(unwrap(await outbox.getTaskClaimEligibility(taskId))).toMatchObject({
+          status: 'deferred',
+          reason: 'active_lease',
+        });
+        const beforeHeartbeat = await readDatabaseClock();
+        expect(task.lockedAt!.getTime()).toBeGreaterThanOrEqual(beforeEnqueue);
+        expect(task.lockedAt!.getTime()).toBeLessThanOrEqual(beforeHeartbeat);
+        expect(
+          unwrap(await clockOutbox.renewLease({ taskIds: [taskId], leaseOwner: task.lockedBy! }))
+        ).toEqual([taskId]);
+        expect(unwrap(await outbox.getTaskClaimEligibility(taskId))).toMatchObject({
+          status: 'deferred',
+          reason: 'active_lease',
+        });
+        expect(unwrap(await outbox.claimById({ taskId, workerId: 'competing' }))).toBeNull();
+        expect(unwrap(await outbox.claimBatch({ workerId: 'batch', limit: 1 }))).toEqual([]);
+        const heartbeat = await db
+          .selectFrom('computed_update_outbox')
+          .select(computedTimestampAsInstant(sql.ref('locked_at')).as('locked_at'))
+          .where('id', '=', taskId)
+          .executeTakeFirstOrThrow();
+        expect(heartbeat.locked_at!.getTime()).toBeGreaterThanOrEqual(beforeHeartbeat);
+        expect(heartbeat.locked_at!.getTime()).toBeLessThanOrEqual(await readDatabaseClock());
+
+        expect(
+          unwrap(await clockOutbox.releaseForRetry({ task, reason: 'lock busy', retryDelayMs: 0 }))
+        ).toBe(true);
+        expect(unwrap(await clockOutbox.getTaskClaimEligibility(taskId))).toEqual({
+          status: 'eligible',
+        });
+        const beforeRetry = await readDatabaseClock();
+        const reclaimed = unwrap(await clockOutbox.claimById({ taskId, workerId: 'released' }))!;
+        expect(unwrap(await clockOutbox.markFailed(reclaimed, 'transient failure'))).toBe(true);
+        const retry = await db
+          .selectFrom('computed_update_outbox')
+          .select([
+            computedTimestampAsInstant(sql.ref('next_run_at')).as('next_run_at'),
+            computedTimestampAsInstant(sql.ref('updated_at')).as('updated_at'),
+          ])
+          .where('id', '=', taskId)
+          .executeTakeFirstOrThrow();
+        expect(retry.updated_at.getTime()).toBeGreaterThanOrEqual(beforeRetry);
+        expect(retry.updated_at.getTime()).toBeLessThanOrEqual(await readDatabaseClock());
+        const retryDelay = retry.next_run_at.getTime() - retry.updated_at.getTime();
+        expect(retryDelay).toBeGreaterThanOrEqual(30_000);
+        expect(retryDelay).toBeLessThan(90_000);
+        expect(unwrap(await clockOutbox.getTaskClaimEligibility(taskId))).toEqual({
+          status: 'deferred',
+          reason: 'not_due',
+          retryAt: retry.next_run_at,
+        });
+        // Make the retry due without waiting or overriding the next claim's clock.
+        await db
+          .updateTable('computed_update_outbox')
+          .set({ next_run_at: sql<Date>`updated_at` })
+          .where('id', '=', taskId)
+          .execute();
+        const retried = unwrap(await clockOutbox.claimById({ taskId, workerId: 'retry' }))!;
+        expect(
+          unwrap(await clockOutbox.renewLease({ taskIds: [taskId], leaseOwner: retried.lockedBy! }))
+        ).toEqual([taskId]);
+        expect(unwrap(await clockOutbox.markDone(retried))).toBe(true);
+        const history = await db
+          .selectFrom('computed_update_run_history')
+          .select([
+            computedTimestampAsInstant(sql.ref('enqueued_at')).as('enqueued_at'),
+            computedTimestampAsInstant(sql.ref('started_at')).as('started_at'),
+            computedTimestampAsInstant(sql.ref('completed_at')).as('completed_at'),
+            'duration_ms',
+          ])
+          .where('task_id', '=', taskId)
+          .executeTakeFirstOrThrow();
+        expect(history.enqueued_at.getTime()).toBeGreaterThanOrEqual(beforeEnqueue);
+        expect(history.enqueued_at.getTime()).toBeLessThanOrEqual(history.started_at!.getTime());
+        expect(history.started_at).toEqual(retried.lockedAt);
+        expect(history.completed_at.getTime()).toBeGreaterThanOrEqual(
+          history.started_at!.getTime()
+        );
+        expect(history.completed_at.getTime()).toBeLessThanOrEqual(await readDatabaseClock());
+        expect(history.duration_ms).toBe(
+          history.completed_at.getTime() - history.started_at!.getTime()
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+  );
+
+  it('T8990 same-zone renewed owner stays exclusive through the second 01:00 hour', async () => {
+    const { taskId } = unwrap(await outbox.enqueueOrMerge(createTaskInput('lease-clock-param')));
     await db
-      .insertInto('table_meta')
-      .values({
-        id: SEED_TABLE_ID,
-        base_id: BASE_ID,
-        name: 'Seed',
-        deleted_time: null,
-      })
+      .updateTable('computed_update_outbox')
+      .set({ next_run_at: new Date(0) })
+      .where('id', '=', taskId)
       .execute();
+    const first = unwrap(
+      await outbox.claimById({
+        taskId,
+        workerId: 'first',
+        now: new Date('2026-11-01T09:00:10Z'),
+      })
+    )!;
+    expect(first.id).toBe(taskId);
+    const heartbeat = new Date('2026-11-01T09:00:30Z');
+    expect(
+      unwrap(
+        await outbox.renewLease({
+          taskIds: [taskId],
+          leaseOwner: first.lockedBy!,
+          now: heartbeat,
+        })
+      )
+    ).toEqual([taskId]);
+    const other = new ComputedUpdateOutbox(
+      holderDb,
+      defaultComputedUpdateOutboxConfig,
+      createLogger(),
+      holderDb
+    );
+    const second = unwrap(
+      await other.claimById({
+        taskId,
+        workerId: 'other',
+        now: new Date(heartbeat.getTime() + 5000),
+      })
+    );
+    expect(second?.id ?? null).toBeNull();
+    expect(
+      unwrap(
+        await other.claimBatch({
+          workerId: 'batch-other',
+          limit: 1,
+          now: new Date(heartbeat.getTime() + 5000),
+        })
+      )
+    ).toEqual([]);
+    const expired = unwrap(
+      await other.claimById({
+        taskId,
+        workerId: 'after-lease',
+        now: new Date(
+          heartbeat.getTime() + defaultComputedUpdateOutboxConfig.processingLeaseMs + 5000
+        ),
+      })
+    );
+    expect(expired?.id).toBe(taskId);
+  });
+
+  it('T8990 keeps field pauses and existing UTC holds monotonic across fall-back', async () => {
+    let clock = new Date('2026-11-01T08:58:00.000Z');
+    const primary = await createFrozenClockDb(tempConnectionString, () => clock);
+    const peer = await createFrozenClockDb(tempConnectionString, () => clock);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const setClock = (iso: string) => {
+        clock = new Date(iso);
+        vi.setSystemTime(clock);
+      };
+      setClock('2026-11-01T08:58:00.000Z');
+      const primaryOutbox = new ComputedUpdateOutbox(
+        primary.db,
+        { ...defaultComputedUpdateOutboxConfig, seedInlineLimit: 0 },
+        createLogger(),
+        primary.db
+      );
+      const peerOutbox = new ComputedUpdateOutbox(
+        peer.db,
+        { ...defaultComputedUpdateOutboxConfig, seedInlineLimit: 0 },
+        createLogger(),
+        peer.db
+      );
+      const registry = new ComputedUpdatePauseRegistry(primary.db, createLogger());
+
+      const { taskId } = unwrap(await primaryOutbox.enqueueOrMerge(createTaskInput('dst-pause')));
+      const pause = unwrap(
+        await registry.pauseScope({
+          scopeType: 'field',
+          scopeId: FIELD_ID,
+          durationMs: 5 * 60_000,
+        })
+      );
+      const expectedResumeAt = new Date('2026-11-01T09:03:00.000Z');
+      expect(pause.resumeAt).toEqual(expectedResumeAt);
+
+      // Five seconds into the hold: still 01:58:05 PDT, while resumeAt is 01:03:00 PST (09:03Z).
+      setClock('2026-11-01T08:58:05.000Z');
+      expect(unwrap(await registry.getActiveFieldPause([FIELD_ID]))).toMatchObject({
+        id: pause.id,
+        active: true,
+        resumeAt: expectedResumeAt,
+      });
+      expect(unwrap(await peerOutbox.getTaskClaimEligibility(taskId))).toEqual({
+        status: 'deferred',
+        reason: 'paused',
+        retryAt: expectedResumeAt,
+      });
+      expect(unwrap(await peerOutbox.getNextPendingWakeup(BASE_ID))).toBeNull();
+      expect(unwrap(await peerOutbox.claimById({ taskId, workerId: 'paused-by-id' }))).toBeNull();
+      expect(unwrap(await peerOutbox.claimBatch({ workerId: 'paused-batch', limit: 1 }))).toEqual(
+        []
+      );
+
+      // Existing UTC pause row (as written by Prisma / TZ=UTC workers) stays active through 09:00:35Z.
+      setClock('2026-11-01T09:00:35.000Z');
+      expect(unwrap(await registry.getActiveFieldPause([FIELD_ID]))).toMatchObject({
+        id: pause.id,
+        active: true,
+        resumeAt: expectedResumeAt,
+      });
+      expect(unwrap(await peerOutbox.claimById({ taskId, workerId: 'still-paused' }))).toBeNull();
+
+      // Once 09:03Z passes, the hold expires and the task becomes claimable.
+      setClock('2026-11-01T09:03:01.000Z');
+      expect(unwrap(await registry.getActiveFieldPause([FIELD_ID]))).toBeNull();
+      expect(unwrap(await peerOutbox.getNextPendingWakeup(BASE_ID))).toMatchObject({ taskId });
+      const claimedAfterPause = unwrap(
+        await primaryOutbox.claimById({ taskId, workerId: 'after-pause' })
+      )!;
+      expect(claimedAfterPause.id).toBe(taskId);
+      expect(unwrap(await primaryOutbox.markDone(claimedAfterPause))).toBe(true);
+    } finally {
+      vi.useRealTimers();
+      await peer.destroy();
+      await primary.destroy();
+    }
+  });
+
+  it('T8990 keeps SQL-clock heartbeats and UTC leases exclusive across fall-back', async () => {
+    let clock = new Date('2026-11-01T09:00:10.000Z');
+    const primary = await createFrozenClockDb(tempConnectionString, () => clock);
+    const peer = await createFrozenClockDb(tempConnectionString, () => clock);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const setClock = (iso: string) => {
+        clock = new Date(iso);
+        vi.setSystemTime(clock);
+      };
+      setClock('2026-11-01T09:00:10.000Z');
+      const primaryOutbox = new ComputedUpdateOutbox(
+        primary.db,
+        { ...defaultComputedUpdateOutboxConfig, seedInlineLimit: 0 },
+        createLogger(),
+        primary.db
+      );
+      const peerOutbox = new ComputedUpdateOutbox(
+        peer.db,
+        { ...defaultComputedUpdateOutboxConfig, seedInlineLimit: 0 },
+        createLogger(),
+        peer.db
+      );
+
+      // SQL-clock heartbeat (without explicit `now`) during the second 01:00 hour (09:00:30Z).
+      const { taskId: leaseTaskId } = unwrap(
+        await primaryOutbox.enqueueOrMerge(createTaskInput('dst-sql-heartbeat'))
+      );
+      const owner = unwrap(await primaryOutbox.claimById({ taskId: leaseTaskId, workerId: 'w1' }))!;
+      expect(owner.lockedAt).toEqual(new Date('2026-11-01T09:00:10.000Z'));
+
+      setClock('2026-11-01T09:00:30.000Z');
+      expect(
+        unwrap(
+          await primaryOutbox.renewLease({ taskIds: [leaseTaskId], leaseOwner: owner.lockedBy! })
+        )
+      ).toEqual([leaseTaskId]);
+
+      setClock('2026-11-01T09:00:35.000Z');
+      expect(unwrap(await peerOutbox.getTaskClaimEligibility(leaseTaskId))).toEqual({
+        status: 'deferred',
+        reason: 'active_lease',
+        retryAt: new Date(
+          new Date('2026-11-01T09:00:30.000Z').getTime() +
+            defaultComputedUpdateOutboxConfig.processingLeaseMs
+        ),
+      });
+      expect(
+        unwrap(await peerOutbox.claimById({ taskId: leaseTaskId, workerId: 'w2' }))
+      ).toBeNull();
+      expect(unwrap(await peerOutbox.claimBatch({ workerId: 'w2-batch', limit: 1 }))).toEqual([]);
+
+      // Existing UTC processing row stored directly in SQL stays protected until its lease expires.
+      await sql`
+        update computed_update_outbox
+        set locked_at = timestamp '2026-11-01 09:00:30.000'
+        where id = ${leaseTaskId}
+      `.execute(primary.db);
+      expect(
+        unwrap(await peerOutbox.claimById({ taskId: leaseTaskId, workerId: 'w3' }))
+      ).toBeNull();
+
+      setClock('2026-11-01T09:02:35.000Z');
+      const reclaimed = unwrap(
+        await peerOutbox.claimById({ taskId: leaseTaskId, workerId: 'w3-reclaim' })
+      );
+      expect(reclaimed?.id).toBe(leaseTaskId);
+    } finally {
+      vi.useRealTimers();
+      await peer.destroy();
+      await primary.destroy();
+    }
+  });
+
+  it('Y7325 rejects replacing a 60-minute field pause with a 5-minute pause', async () => {
+    const registry = new ComputedUpdatePauseRegistry(holderDb, createLogger());
+    const { taskId } = unwrap(await outbox.enqueueOrMerge(createTaskInput('long-field-pause')));
+    const { taskId: retryTaskId } = unwrap(
+      await outbox.enqueueOrMerge(createTaskInput('later-retry'))
+    );
+    const scope = { scopeType: 'field', scopeId: FIELD_ID } as const;
+    const minute = 60_000;
+    const original = unwrap(await registry.pauseScope({ ...scope, durationMs: 60 * minute }));
+    const retryAt = new Date(original.pausedAt.getTime() + 90 * minute);
+    await db
+      .updateTable('computed_update_outbox')
+      .set({ next_run_at: retryAt, last_error: 'Transient failure' })
+      .where('id', '=', retryTaskId)
+      .execute();
+
+    const replacement = await registry.pauseScope({ ...scope, durationMs: 5 * minute });
+    expect(replacement._unsafeUnwrapErr().code).toBe('computed.field_pause_cannot_shorten');
+    expect(unwrap(await registry.getActiveFieldPause([FIELD_ID]))).toMatchObject({
+      id: original.id,
+      resumeAt: original.resumeAt,
+    });
+    expect(
+      unwrap(
+        await outbox.claimById({
+          taskId,
+          workerId: 'before-original-expiry',
+          now: new Date(original.pausedAt.getTime() + 6 * minute),
+        })
+      )
+    ).toBeNull();
+    const now = original.resumeAt!;
+    const due = unwrap(await outbox.claimById({ taskId, workerId: 'at-expiry', now }));
+    expect(due).toMatchObject({ id: taskId });
+    expect(unwrap(await outbox.markDone(due!))).toBe(true);
+    expect(
+      unwrap(await outbox.claimById({ taskId: retryTaskId, workerId: 'before-retry', now }))
+    ).toBeNull();
+    expect(
+      unwrap(await outbox.claimById({ taskId: retryTaskId, workerId: 'at-retry', now: retryAt }))
+    ).toMatchObject({ id: retryTaskId });
+  });
+
+  it('Y7325 fences the old lease after resuming and pausing for less time', async () => {
+    const registry = new ComputedUpdatePauseRegistry(holderDb, createLogger());
+    const { taskId } = unwrap(await outbox.enqueueOrMerge(createTaskInput('pause-again')));
+    const scope = { scopeType: 'field', scopeId: FIELD_ID } as const;
+    const original = unwrap(await registry.pauseScope({ ...scope, durationMs: 60 * 60_000 }));
+    expect(unwrap(await registry.releaseLease({ leaseId: original.id }))).toBe(true);
+
+    const shorter = unwrap(await registry.pauseScope({ ...scope, durationMs: 5 * 60_000 }));
+    expect(unwrap(await registry.releaseLease({ leaseId: original.id }))).toBe(false);
+    const expiry = shorter.pausedAt.getTime() + 5 * 60_000;
+    const claim = (now: number) =>
+      outbox.claimById({ taskId, workerId: 'after-repause', now: new Date(now) });
+    expect(unwrap(await claim(expiry - 1))).toBeNull();
+    expect(unwrap(await claim(expiry))).toMatchObject({ id: taskId, seedRecordIds: ['rec1'] });
+  });
+
+  it.each([15, 90])(
+    'Y7325 retains a %i-minute retry across release and a shorter pause',
+    async (minutes) => {
+      const registry = new ComputedUpdatePauseRegistry(holderDb, createLogger());
+      const { taskId } = unwrap(await outbox.enqueueOrMerge(createTaskInput('retry-deadline')));
+      const retryAt = new Date(Date.now() + minutes * 60_000);
+      await db
+        .updateTable('computed_update_outbox')
+        .set({ next_run_at: retryAt, last_error: 'Transient failure' })
+        .where('id', '=', taskId)
+        .execute();
+      const scope = { scopeType: 'field', scopeId: FIELD_ID } as const;
+      const original = unwrap(await registry.pauseScope({ ...scope, durationMs: 60 * 60_000 }));
+      expect(unwrap(await registry.releaseLease({ leaseId: original.id }))).toBe(true);
+      unwrap(await registry.pauseScope({ ...scope, durationMs: 5 * 60_000 }));
+      const claim = (now: Date) => outbox.claimById({ taskId, workerId: 'retry', now });
+      expect(unwrap(await claim(new Date(retryAt.getTime() - 1)))).toBeNull();
+      expect(unwrap(await claim(retryAt))).toMatchObject({ id: taskId });
+    }
+  );
+
+  it('Y7325 fences pre-upgrade partial work without overwriting its changed outputs', async () => {
+    const registry = new ComputedUpdatePauseRegistry(holderDb, createLogger());
+    const { taskId } = unwrap(await outbox.enqueueOrMerge(createTaskInput('legacy-partial')));
+    await db
+      .updateTable('computed_update_outbox')
+      .set({
+        affected_field_ids: [],
+        dirty_stats: sql`dirty_stats || '{"ledgerScopeId":"prior-task","partialStageBudget":{"maxSteps":1,"maxFields":1,"maxEdges":1}}'::jsonb`,
+      })
+      .where('id', '=', taskId)
+      .execute();
+    const { lease, parkedTaskCount } = unwrap(await registry.cancelField({ fieldId: FIELD_ID }));
+    expect(parkedTaskCount).toBe(1);
+    const claim = { taskId, workerId: 'legacy', allowProcessingTakeover: true };
+    expect(unwrap(await outbox.getTaskClaimEligibility(taskId))).toMatchObject({
+      status: 'deferred',
+      reason: 'paused',
+      retryAt: null,
+    });
+    expect(unwrap(await outbox.claimById(claim))).toBeNull();
+    expect(unwrap(await registry.releaseLease({ leaseId: lease.id }))).toBe(true);
+    expect(unwrap(await outbox.claimById(claim))).toMatchObject({
+      id: taskId,
+      affectedFieldIds: [],
+      ledgerScopeId: 'prior-task',
+    });
+  });
+
+  it('Y7325 excludes legacy edge targets from batch claims and rejects mixed cancellation', async () => {
+    const registry = new ComputedUpdatePauseRegistry(holderDb, createLogger());
+    const other = `fld${'d'.repeat(16)}`;
+    const lease = unwrap(await registry.pauseScope({ scopeType: 'field', scopeId: FIELD_ID }));
+    const { taskId } = unwrap(
+      await outbox.enqueueOrMerge({
+        ...createTaskInput('legacy-edge'),
+        affectedFieldIds: [other],
+        steps: [{ level: 0, tableId: SEED_TABLE_ID, fieldIds: [other] }],
+        sameTableBatches: undefined,
+        edges: [
+          {
+            fromTableId: SEED_TABLE_ID,
+            toTableId: SEED_TABLE_ID,
+            fromFieldId: other,
+            toFieldId: other,
+            propagationTargetFieldIds: [other, FIELD_ID],
+            order: 0,
+          },
+        ],
+        ledgerScopeId: 'older-owner',
+        partialStageBudget: { maxSteps: 1, maxFields: 2, maxEdges: 1 },
+      })
+    );
+    expect(unwrap(await outbox.getNextPendingWakeup(BASE_ID))).toBeNull();
+    expect(unwrap(await outbox.claimBatch({ workerId: 'batch', limit: 1 }))).toEqual([]);
+    const cancellation = await registry.cancelField({ fieldId: FIELD_ID });
+    expect(cancellation._unsafeUnwrapErr().code).toBe('computed.field_cancel_unsafe');
+    expect(unwrap(await registry.releaseLease({ leaseId: lease.id }))).toBe(true);
+    expect(unwrap(await outbox.getNextPendingWakeup(BASE_ID))).toMatchObject({ taskId });
+  });
+
+  it('Y7325 checks mixed tasks in the routed tenant schema before cancellation', async () => {
+    await sql`create schema tenant_controls`.execute(db);
+    await sql`create table tenant_controls.computed_update_outbox
+      (like public.computed_update_outbox including all)`.execute(db);
+    await sql`create table tenant_controls.computed_update_pause_scope
+      (like public.computed_update_pause_scope including all)`.execute(db);
+    const registry = new ComputedUpdatePauseRegistry(
+      db.withSchema('tenant_controls'),
+      createLogger(),
+      db
+    );
+    await sql`insert into tenant_controls.computed_update_outbox
+      (id, base_id, seed_table_id, change_type, status, plan_hash, run_id, affected_field_ids)
+      values ('mixed', ${BASE_ID}, ${SEED_TABLE_ID}, 'update', 'pending', 'tenant', 'tenant',
+        array[${FIELD_ID}, 'other'])`.execute(db);
+    expect((await registry.cancelField({ fieldId: FIELD_ID }))._unsafeUnwrapErr().code).toBe(
+      'computed.field_cancel_unsafe'
+    );
+    expect(unwrap(await registry.getActiveFieldPause([FIELD_ID]))).toBeNull();
+  });
+
+  it('Y7325 keeps a legacy parked seed fenced without assuming it has one output', async () => {
+    const registry = new ComputedUpdatePauseRegistry(holderDb, createLogger());
+    const { taskId } = unwrap(await outbox.enqueueOrMerge(createTaskInput('legacy-seed')));
+    await db
+      .updateTable('computed_update_outbox')
+      .set({
+        change_type: 'seed',
+        affected_field_ids: [],
+        dirty_stats: sql`jsonb_build_object('pausedFieldId', ${FIELD_ID}::text)`,
+      })
+      .where('id', '=', taskId)
+      .execute();
+    const lease = unwrap(await registry.pauseScope({ scopeType: 'field', scopeId: FIELD_ID }));
+    expect((await registry.cancelField({ fieldId: FIELD_ID }))._unsafeUnwrapErr().code).toBe(
+      'computed.field_cancel_unsafe'
+    );
+    expect(unwrap(await outbox.getTaskClaimEligibility(taskId))).toMatchObject({
+      reason: 'paused',
+    });
+    expect(unwrap(await registry.releaseLease({ leaseId: lease.id }))).toBe(true);
+    expect(unwrap(await outbox.getTaskClaimEligibility(taskId))).toEqual({ status: 'eligible' });
+  });
+
+  it('Y7325 leaves mixed work claimable when cancellation cannot isolate the field', async () => {
+    const registry = new ComputedUpdatePauseRegistry(holderDb, createLogger());
+    const fields = [FIELD_ID, `fld${'d'.repeat(16)}`];
+    const { taskId } = unwrap(
+      await outbox.enqueueOrMerge({
+        ...createTaskInput('mixed'),
+        affectedFieldIds: fields,
+        steps: [{ level: 0, tableId: SEED_TABLE_ID, fieldIds: fields }],
+        sameTableBatches: undefined,
+      })
+    );
+    const cancellation = await registry.cancelField({ fieldId: FIELD_ID });
+    expect(cancellation._unsafeUnwrapErr().code).toBe('computed.field_cancel_unsafe');
+    expect(unwrap(await registry.getActiveFieldPause(fields))).toBeNull();
+    expect(unwrap(await outbox.claimById({ taskId, workerId: 'mixed' }))).toMatchObject({
+      id: taskId,
+      affectedFieldIds: fields,
+    });
   });
 
   it('still merges duplicate enqueues when the merge lock is free', async () => {
@@ -337,9 +992,9 @@ describeNonBlocking('ComputedUpdateOutbox non-blocking locks (pg integration)', 
       workerId: 'merge-worker',
       limit: 10,
     });
-    expect(unwrap(claimed)[0]?.sameTableBatches).toEqual(
-      createTaskInput('plan-free').sameTableBatches
-    );
+    expect(unwrap(claimed)).toMatchObject([
+      { sameTableBatches: createTaskInput('plan-free').sameTableBatches },
+    ]);
   });
 
   it('enqueues without waiting while another session holds the merge lock', async () => {
@@ -393,7 +1048,10 @@ describeNonBlocking('ComputedUpdateOutbox non-blocking locks (pg integration)', 
     const transaction = db.transaction().execute(async (trx) => {
       try {
         const context = bindUnitOfWorkTransaction(
-          { actorId: unwrap(ActorId.create('test')) },
+          {
+            operationAttribution: startOperationAttribution(),
+            actorId: unwrap(ActorId.create('test')),
+          },
           new PostgresUnitOfWorkTransaction(trx, 'data')
         );
         const result = unwrap(
@@ -775,6 +1433,57 @@ describeNonBlocking('ComputedUpdateOutbox non-blocking locks (pg integration)', 
     }
   });
 
+  it.each([
+    ['release', true],
+    ['failure', true],
+    ['release', false],
+    ['failure', false],
+  ] as const)(
+    'Y7325 isolates %s from another conditional run (first has pending match: %s)',
+    async (mode, firstPending) => {
+      const input = (runId: string, pending: boolean): ComputedUpdateOutboxTaskInput => ({
+        ...createTaskInput('conditional-retry'),
+        runId,
+        seedRecordIds: [runId],
+        beforeImageRecords: [{ recordId: runId, fieldValuesByDbName: { code: runId } }],
+        edges: pending
+          ? [
+              {
+                fromTableId: SEED_TABLE_ID,
+                toTableId: SEED_TABLE_ID,
+                fromFieldId: FIELD_ID,
+                toFieldId: FIELD_ID,
+                order: 0,
+                propagationMode: 'allTargetRecords',
+                propagationSourceFieldIds: [FIELD_ID],
+                propagationTargetFieldIds: [FIELD_ID],
+                pendingMatch: { filterDto: {}, inputFieldIds: [FIELD_ID], seedChange: 'filter' },
+              },
+            ]
+          : [],
+      });
+      const a = input('first', firstPending);
+      const b = input('second', true);
+      const first = unwrap(await outbox.enqueueOrMerge(a));
+      const claim = (taskId: string) =>
+        outbox.claimById({ taskId, workerId: 'retry', now: new Date(Date.now() + 600_000) });
+      const active = unwrap(await outbox.claimById({ taskId: first.taskId, workerId: 'active' }))!;
+      const second = unwrap(await outbox.enqueueOrMerge(b));
+      const result =
+        mode === 'failure'
+          ? await outbox.markFailed(active, 'retry')
+          : await outbox.releaseForRetry({ task: active, reason: 'lock busy' });
+      expect(unwrap(result)).toBe(true);
+      const retried = unwrap(await claim(first.taskId))!;
+      expect(retried).toMatchObject({ runId: a.runId, beforeImageRecords: a.beforeImageRecords });
+      expect(unwrap(await outbox.markDone(retried))).toBe(true);
+      expect(unwrap(await claim(second.taskId))).toMatchObject({
+        runId: b.runId,
+        beforeImageRecords: b.beforeImageRecords,
+      });
+    }
+  );
+
   it('keeps the oldest enqueue time when a lock-miss retry merges into a newer pending task', async () => {
     const enqueued = unwrap(await outbox.enqueueOrMerge(createTaskInput('plan-age')));
     const oldestCreatedAt = new Date(Date.now() - 10 * 60 * 1000);
@@ -857,7 +1566,10 @@ describeNonBlocking('ComputedUpdateOutbox non-blocking locks (pg integration)', 
     await expect(
       db.transaction().execute(async (trx) => {
         const context = bindUnitOfWorkTransaction(
-          { actorId: unwrap(ActorId.create('test')) },
+          {
+            operationAttribution: startOperationAttribution(),
+            actorId: unwrap(ActorId.create('test')),
+          },
           new PostgresUnitOfWorkTransaction(trx, 'data')
         );
         const claimed = unwrap(
@@ -884,6 +1596,7 @@ describeNonBlocking('ComputedUpdateOutbox non-blocking locks (pg integration)', 
     expect(claimed.beforeImageRecords).toEqual([
       {
         recordId: 'shared',
+        incompleteConditionalHistory: true,
         fieldValuesByDbName: {
           [FIELD_ID]: 'first',
           'second-field': 'second',
@@ -1198,7 +1911,7 @@ describeNonBlocking('ComputedUpdateOutbox non-blocking locks (pg integration)', 
     expect(await db.selectFrom('computed_update_outbox').select('id').execute()).toHaveLength(0);
   });
 
-  it('T8158 consolidates backfill affected fields but keeps cursor continuations independent', async () => {
+  it('keeps distinct backfill field sets and independent cursors', async () => {
     const backfillFieldId = `fld${'d'.repeat(16)}`;
     const release = await holdAdvisoryLock(
       holderDb,
@@ -1234,11 +1947,553 @@ describeNonBlocking('ComputedUpdateOutbox non-blocking locks (pg integration)', 
     }
     const [task] = unwrap(await outbox.claimBatch({ workerId: 'backfill-worker', limit: 1 }));
     if (!task || !isFieldBackfillOutboxItem(task)) throw new Error('Expected backfill');
-    expect(new Set(task.fieldIds)).toEqual(new Set([FIELD_ID, backfillFieldId]));
-    expect(await db.selectFrom('computed_update_outbox').select('id').execute()).toHaveLength(2);
+    expect(task.fieldIds).toHaveLength(1);
     expect(unwrap(await outbox.markDone(task))).toBe(true);
     const cursor = unwrap(await outbox.claimById({ workerId: 'cursor-worker', taskId: cursorId }));
     expect(cursor && isFieldBackfillOutboxItem(cursor) && cursor.cursor).toBe('rec-cursor');
+  });
+
+  const allTargetTask = (): ComputedUpdateOutboxTaskInput => {
+    const trigger = `fld${'e'.repeat(16)}`;
+    return {
+      ...createTaskInput('all-target'),
+      edges: [
+        {
+          fromTableId: SEED_TABLE_ID,
+          toTableId: SEED_TABLE_ID,
+          fromFieldId: trigger,
+          toFieldId: FIELD_ID,
+          propagationTargetFieldIds: [FIELD_ID],
+          propagationSourceFieldIds: [trigger],
+          propagationMode: 'allTargetRecords',
+          allTargetRecordsReasons: ['conditional_filter_field_recomputed'],
+          order: 0,
+        },
+      ],
+    };
+  };
+
+  it('serializes fallback scans without merging different before-images of the same row', async () => {
+    const config = { ...defaultComputedUpdateOutboxConfig, maxConcurrentProcessingPerSeedTable: 3 };
+    const writer = new ComputedUpdateOutbox(db, config, createLogger());
+    const competing = new ComputedUpdateOutbox(holderDb, config, createLogger());
+    const task = allTargetTask();
+    const plain = unwrap(await writer.enqueueOrMerge(task));
+    const snapshot = (group: string) => ({
+      ...task,
+      runId: `write-${group}`,
+      beforeImageRecords: [{ recordId: 'rec1', fieldValuesByDbName: { group } }],
+    });
+    const first = unwrap(await writer.enqueueOrMerge(snapshot('A')));
+    const second = unwrap(await writer.enqueueOrMerge(snapshot('B')));
+    expect(first.taskId).not.toBe(plain.taskId);
+    expect(second.taskId).not.toBe(first.taskId);
+    const claim = (taskId: string) => competing.claimById({ taskId, workerId: 'snapshot' });
+    const active = unwrap(await writer.claimById({ taskId: plain.taskId, workerId: 'plain' }))!;
+    expect(unwrap(await claim(first.taskId))).toBeNull();
+    expect(unwrap(await writer.markDone(active))).toBe(true);
+    const a = unwrap(await claim(first.taskId))!;
+    expect(a).toMatchObject({
+      runId: 'write-A',
+      beforeImageRecords: snapshot('A').beforeImageRecords,
+    });
+    expect(unwrap(await writer.claimBatch({ workerId: 'other', limit: 3 }))).toEqual([]);
+    expect(unwrap(await competing.markDone(a))).toBe(true);
+    const b = unwrap(await claim(second.taskId))!;
+    expect(b).toMatchObject({
+      runId: 'write-B',
+      beforeImageRecords: snapshot('B').beforeImageRecords,
+    });
+    expect(unwrap(await competing.markDone(b))).toBe(true);
+  });
+
+  it('coalesces writes during an active all-target scan behind its partial continuation', async () => {
+    const competing = new ComputedUpdateOutbox(
+      holderDb,
+      { ...defaultComputedUpdateOutboxConfig, maxConcurrentProcessingPerSeedTable: 3 },
+      createLogger()
+    );
+    const outbox = new ComputedUpdateOutbox(
+      db,
+      { ...defaultComputedUpdateOutboxConfig, maxConcurrentProcessingPerSeedTable: 3 },
+      createLogger()
+    );
+    const task = allTargetTask();
+    const first = unwrap(await outbox.enqueueOrMerge(task));
+    const active = unwrap(await outbox.claimById({ workerId: 'first', taskId: first.taskId }))!;
+    const partial = await db.transaction().execute(async (trx) => {
+      const context = bindUnitOfWorkTransaction(
+        {
+          actorId: ActorId.create('system')._unsafeUnwrap(),
+          operationAttribution: startOperationAttribution(),
+        },
+        new PostgresUnitOfWorkTransaction(trx, 'data')
+      );
+      const result = unwrap(
+        await outbox.enqueueOrMerge(
+          {
+            ...task,
+            seedRecordIds: [],
+            predecessorTaskId: active.id,
+            ledgerScopeId: active.id,
+            seedAllCursors: { [SEED_TABLE_ID]: 'rec-cursor' },
+            partialStageBudget: { maxSteps: 1, maxFields: 1, maxEdges: 1 },
+            planHash: `${task.planHash}:run:${task.runId}:stage:0:from:${active.id}`,
+          },
+          context,
+          { relayClaim: { workerId: 'first', predecessorTaskId: active.id } }
+        )
+      );
+      expect(unwrap(await outbox.markDone(active, context))).toBe(true);
+      return result;
+    });
+    expect(partial.claimed).toMatchObject({
+      id: partial.taskId,
+      seedAllCursors: { [SEED_TABLE_ID]: 'rec-cursor' },
+    });
+
+    // Hold the first enqueue open. The competing user transaction must commit
+    // independently, with both durable inputs folded into one later scan.
+    const freshId = await db.transaction().execute(async (trx) => {
+      const context = bindUnitOfWorkTransaction(
+        {
+          actorId: ActorId.create('system')._unsafeUnwrap(),
+          operationAttribution: startOperationAttribution(),
+        },
+        new PostgresUnitOfWorkTransaction(trx, 'data')
+      );
+      const a = unwrap(
+        await outbox.enqueueOrMerge(
+          { ...task, runId: 'write-a', seedRecordIds: ['rec-already-scanned'] },
+          context
+        )
+      );
+      const started = performance.now();
+      const b = unwrap(
+        await competing.enqueueOrMerge({
+          ...task,
+          runId: 'write-b',
+          seedRecordIds: ['rec-other-source'],
+        })
+      );
+      expect(performance.now() - started).toBeLessThan(NON_BLOCKING_CEILING_MS);
+      expect(a.taskId).not.toBe(b.taskId);
+      return a.taskId;
+    });
+    expect(freshId).not.toBe(partial.taskId);
+    const [batch, targeted] = await Promise.all([
+      outbox.claimBatch({ workerId: 'batch', limit: 3 }),
+      competing.claimById({ workerId: 'by-id', taskId: freshId, allowProcessingTakeover: true }),
+    ]);
+    expect(unwrap(batch)).toEqual([]);
+    expect(unwrap(targeted)).toBeNull();
+    expect(unwrap(await outbox.markDone(partial.claimed!))).toBe(true);
+
+    const replay = unwrap(await competing.claimById({ workerId: 'replay', taskId: freshId }));
+    if (!replay || isFieldBackfillOutboxItem(replay) || isSeedOutboxItem(replay)) {
+      throw new Error('Expected fresh planned scan');
+    }
+    expect(replay.seedAllCursors).toBeUndefined();
+    expect(replay.ledgerScopeId).toBeUndefined();
+    expect(replay.seedRecordIds.slice().sort()).toEqual([
+      'rec-already-scanned',
+      'rec-other-source',
+    ]);
+    expect(new Set([replay.runId, ...replay.originRunIds])).toEqual(
+      new Set(['write-a', 'write-b'])
+    );
+    expect(unwrap(await outbox.markDone(replay))).toBe(true);
+    expect(unwrap(await competing.claimBatch({ workerId: 'extra', limit: 3 }))).toEqual([]);
+  });
+
+  it('serializes a backfill and an all-target scan of the same output across seed tables', async () => {
+    const competing = new ComputedUpdateOutbox(
+      holderDb,
+      defaultComputedUpdateOutboxConfig,
+      createLogger()
+    );
+    const otherSeedTableId = `tbl${'d'.repeat(16)}`;
+    const sourceFieldId = `fld${'e'.repeat(16)}`;
+    await sql`insert into table_meta (id, base_id, name) values (${otherSeedTableId}, ${BASE_ID}, 'Other seed')`.execute(
+      db
+    );
+
+    const backfill = unwrap(
+      await outbox.enqueueFieldBackfill({
+        taskType: 'field-backfill',
+        baseId: BASE_ID,
+        tableId: SEED_TABLE_ID,
+        fieldIds: [FIELD_ID],
+        planHash: 'backfill-scan',
+        runId: 'backfill-scan',
+      })
+    );
+    const active = unwrap(
+      await outbox.claimById({ workerId: 'backfill', taskId: backfill.taskId })
+    );
+    if (!active || !isFieldBackfillOutboxItem(active)) throw new Error('Expected claimed backfill');
+
+    const planned = unwrap(
+      await competing.enqueueOrMerge({
+        ...createTaskInput('cross-table-all-target'),
+        seedTableId: otherSeedTableId,
+        edges: [
+          {
+            fromTableId: otherSeedTableId,
+            toTableId: SEED_TABLE_ID,
+            fromFieldId: sourceFieldId,
+            toFieldId: FIELD_ID,
+            propagationTargetFieldIds: [FIELD_ID],
+            propagationSourceFieldIds: [sourceFieldId],
+            propagationMode: 'allTargetRecords',
+            allTargetRecordsReasons: ['conditional_filter_field_recomputed'],
+            order: 0,
+          },
+        ],
+      })
+    );
+    const dueBefore = new Date();
+    expect(unwrap(await competing.getNextPendingWakeup(BASE_ID, dueBefore))).toBeNull();
+    expect(
+      unwrap(
+        await competing.claimById({
+          workerId: 'planned-targeted',
+          taskId: planned.taskId,
+          allowProcessingTakeover: true,
+        })
+      )
+    ).toBeNull();
+    expect(unwrap(await competing.claimBatch({ workerId: 'planned-batch', limit: 1 }))).toEqual([]);
+
+    expect(unwrap(await outbox.markDone(active))).toBe(true);
+    expect(unwrap(await competing.getNextPendingWakeup(BASE_ID, dueBefore))?.taskId).toBe(
+      planned.taskId
+    );
+    const [unblocked] = unwrap(await competing.claimBatch({ workerId: 'planned-batch', limit: 1 }));
+    expect(unblocked).toMatchObject({ id: planned.taskId, seedTableId: otherSeedTableId });
+  });
+
+  it('Y7325 leaves every expired owner intact when a third scan is locked', async () => {
+    const ids: string[] = [];
+    for (const generation of ['a', 'b', 'c']) {
+      const { taskId } = unwrap(
+        await outbox.enqueueOrMerge({
+          ...allTargetTask(),
+          beforeImageRecords: [{ recordId: 'rec1', fieldValuesByDbName: { group: generation } }],
+        })
+      );
+      ids.push(taskId);
+      await sql`update computed_update_outbox set status = 'processing', locked_by = ${generation},
+        locked_at = 'epoch', dirty_stats = jsonb_set(dirty_stats, '{fullScan}',
+          dirty_stats->'fullScan' || jsonb_build_object('started', true, 'generation', ${generation}::text))
+        where id = ${taskId}`.execute(db);
+    }
+    await holderDb.transaction().execute(async (trx) => {
+      await trx
+        .selectFrom('computed_update_outbox')
+        .select('id')
+        .where('id', '=', ids[2]!)
+        .forUpdate()
+        .execute();
+      expect(unwrap(await outbox.claimById({ taskId: ids[0]!, workerId: 'targeted' }))).toBeNull();
+      expect(unwrap(await outbox.claimBatch({ workerId: 'batch', limit: 1 }))).toEqual([]);
+      const owners = await trx
+        .selectFrom('computed_update_outbox')
+        .select('locked_by')
+        .orderBy('locked_by')
+        .execute();
+      expect(owners.map((row) => row.locked_by)).toEqual(['a', 'b', 'c']);
+    });
+    for (const id of ids) {
+      const [claimed] = unwrap(await outbox.claimBatch({ workerId: 'reclaim', limit: 1 }));
+      expect(claimed).toMatchObject({ id, attempts: 1 });
+      expect(unwrap(await outbox.markDone(claimed!))).toBe(true);
+    }
+  });
+
+  it.each(['targeted', 'batch'])(
+    'Y7325 recovers two expired scan owners by generation with a %s claim',
+    async (mode) => {
+      const backfill = unwrap(
+        await outbox.enqueueFieldBackfill({
+          taskType: 'field-backfill',
+          baseId: BASE_ID,
+          tableId: SEED_TABLE_ID,
+          fieldIds: [FIELD_ID],
+          planHash: 'stale-backfill',
+          runId: 'stale-backfill',
+        })
+      );
+      const source = `tbl${'d'.repeat(16)}`;
+      const field = `fld${'e'.repeat(16)}`;
+      await sql`insert into table_meta (id, base_id, name) values (${source}, ${BASE_ID}, 'Source')`.execute(
+        db
+      );
+      const plan = unwrap(
+        await outbox.enqueueOrMerge({
+          ...createTaskInput('stale-all-target'),
+          seedTableId: source,
+          edges: [
+            {
+              fromTableId: source,
+              toTableId: SEED_TABLE_ID,
+              fromFieldId: field,
+              toFieldId: FIELD_ID,
+              propagationTargetFieldIds: [FIELD_ID],
+              propagationSourceFieldIds: [field],
+              propagationMode: 'allTargetRecords',
+              allTargetRecordsReasons: ['conditional_filter_field_recomputed'],
+              order: 0,
+            },
+          ],
+        })
+      );
+      // The later generation has the oldest heartbeat and would fill a one-row reclaim page.
+      await sql`update computed_update_outbox set status = 'processing', locked_by = 'old',
+        locked_at = case when id = ${backfill.taskId} then timestamp '2001-01-01' else timestamp '2000-01-01' end,
+        dirty_stats = jsonb_set(dirty_stats, '{fullScan}', dirty_stats->'fullScan' ||
+          jsonb_build_object('started', true, 'generation', case when id = ${backfill.taskId} then 'a' else 'b' end))
+      `.execute(db);
+      const claim = (taskId: string) => outbox.claimById({ taskId, workerId: 'targeted' });
+      const competing = new ComputedUpdateOutbox(
+        holderDb,
+        defaultComputedUpdateOutboxConfig,
+        createLogger()
+      );
+      expect(unwrap(await outbox.getTaskClaimEligibility(backfill.taskId))).toEqual({
+        status: 'eligible',
+      });
+      expect(unwrap(await outbox.getTaskClaimEligibility(plan.taskId))).toMatchObject({
+        reason: 'concurrency',
+      });
+      expect(unwrap(await claim(plan.taskId))).toBeNull();
+      const first =
+        mode === 'batch'
+          ? unwrap(await outbox.claimBatch({ workerId: 'batch', limit: 1 }))[0]
+          : unwrap(await claim(backfill.taskId));
+      expect(first).toMatchObject({ id: backfill.taskId, attempts: 1 });
+      expect(
+        unwrap(await competing.renewLease({ taskIds: [plan.taskId], leaseOwner: 'old' }))
+      ).toEqual([]);
+      expect(unwrap(await claim(plan.taskId))).toBeNull();
+      expect(unwrap(await outbox.claimBatch({ workerId: 'batch', limit: 1 }))).toEqual([]);
+      const cursor = unwrap(
+        await outbox.enqueueFieldBackfill({
+          taskType: 'field-backfill',
+          baseId: BASE_ID,
+          tableId: SEED_TABLE_ID,
+          fieldIds: [FIELD_ID],
+          planHash: 'stale-backfill-cursor',
+          runId: 'stale-backfill',
+          predecessorTaskId: first!.id,
+          cursor: 'rec-cursor',
+        })
+      );
+      expect(unwrap(await outbox.markDone(first!))).toBe(true);
+      expect(unwrap(await claim(plan.taskId))).toBeNull();
+      expect(unwrap(await competing.getNextPendingWakeup(BASE_ID))?.taskId).toBe(cursor.taskId);
+      const [next] = unwrap(await competing.claimBatch({ workerId: 'cursor', limit: 1 }));
+      expect(next).toMatchObject({ id: cursor.taskId, cursor: 'rec-cursor' });
+      expect(unwrap(await competing.markDone(next!))).toBe(true);
+      const second = unwrap(await claim(plan.taskId));
+      expect(second).toMatchObject({ id: plan.taskId, attempts: 1 });
+      expect(unwrap(await outbox.markDone(second!))).toBe(true);
+    }
+  );
+
+  it('drains previously started scan generations in order across an upgrade', async () => {
+    const otherSeedTableId = `tbl${'d'.repeat(16)}`;
+    const sourceFieldId = `fld${'e'.repeat(16)}`;
+    await sql`insert into table_meta (id, base_id, name) values (${otherSeedTableId}, ${BASE_ID}, 'Other seed')`.execute(
+      db
+    );
+
+    const backfill = {
+      taskType: 'field-backfill' as const,
+      baseId: BASE_ID,
+      tableId: SEED_TABLE_ID,
+      fieldIds: [FIELD_ID],
+      planHash: 'upgrade-backfill',
+      runId: 'upgrade-backfill',
+    };
+    const root = unwrap(await outbox.enqueueFieldBackfill(backfill));
+    // These fixture IDs sort before and after any generated scan ID respectively.
+    const rootId = 'cuo-upgrade-backfill-root';
+    const cursorId = 'cuo~upgrade-backfill-cursor';
+    await db
+      .updateTable('computed_update_outbox')
+      .set({ id: rootId })
+      .where('id', '=', root.taskId)
+      .execute();
+    const active = unwrap(await outbox.claimById({ workerId: 'backfill', taskId: rootId }));
+    if (!active || !isFieldBackfillOutboxItem(active)) throw new Error('Expected claimed backfill');
+    const cursor = unwrap(
+      await outbox.enqueueFieldBackfill({
+        ...backfill,
+        predecessorTaskId: active.id,
+        planHash: 'upgrade-backfill-cursor',
+        cursor: 'rec-cursor',
+      })
+    );
+    await db
+      .updateTable('computed_update_outbox')
+      .set({ id: cursorId })
+      .where('id', '=', cursor.taskId)
+      .execute();
+    expect(unwrap(await outbox.markDone(active))).toBe(true);
+    const planned = unwrap(
+      await outbox.enqueueOrMerge({
+        ...createTaskInput('upgrade-all-target'),
+        seedTableId: otherSeedTableId,
+        edges: [
+          {
+            fromTableId: otherSeedTableId,
+            toTableId: SEED_TABLE_ID,
+            fromFieldId: sourceFieldId,
+            toFieldId: FIELD_ID,
+            propagationTargetFieldIds: [FIELD_ID],
+            propagationSourceFieldIds: [sourceFieldId],
+            propagationMode: 'allTargetRecords',
+            allTargetRecordsReasons: ['conditional_filter_field_recomputed'],
+            order: 0,
+          },
+        ],
+      })
+    );
+    const fresh = unwrap(
+      await outbox.enqueueFieldBackfill({ ...backfill, runId: 'upgrade-fresh' })
+    );
+
+    // Both scan families could have started on older workers. Stage the
+    // plan's stale claim alongside the real backfill cursor.
+    const dueAt = new Date(0);
+    const retryAt = new Date('2100-01-01T00:00:00Z');
+    await db
+      .updateTable('computed_update_outbox')
+      .set({
+        status: 'processing',
+        locked_at: dueAt,
+        locked_by: 'previous-worker',
+        dirty_stats: sql`jsonb_set(dirty_stats, '{fullScan}',
+          (dirty_stats->'fullScan') || jsonb_build_object('started', true, 'generation', id))`,
+      })
+      .where('id', '=', planned.taskId)
+      .execute();
+    await db
+      .updateTable('computed_update_outbox')
+      .set({ next_run_at: dueAt })
+      .where('id', '=', cursorId)
+      .execute();
+    expect(unwrap(await outbox.getNextPendingWakeup(BASE_ID))).toBeNull();
+    expect(unwrap(await outbox.claimById({ workerId: 'targeted', taskId: cursorId }))).toBeNull();
+    const reclaimed = unwrap(await outbox.claimBatch({ workerId: 'reclaim', limit: 3 }));
+    expect(reclaimed.map((item) => item.id)).toEqual([planned.taskId]);
+    expect(unwrap(await outbox.markFailed(reclaimed[0]!, 'retry'))).toBe(true);
+
+    await db
+      .updateTable('computed_update_outbox')
+      .set({ next_run_at: dueAt })
+      .where('id', 'in', [planned.taskId, fresh.taskId])
+      .execute();
+    await db
+      .updateTable('computed_update_outbox')
+      .set({ attempts: 1, next_run_at: retryAt })
+      .where('id', '=', cursorId)
+      .execute();
+
+    expect(unwrap(await outbox.getTaskClaimEligibility(cursorId))).toEqual({
+      status: 'deferred',
+      reason: 'not_due',
+      retryAt,
+    });
+    for (const taskId of [planned.taskId, fresh.taskId]) {
+      expect(unwrap(await outbox.getTaskClaimEligibility(taskId))).toEqual({
+        status: 'deferred',
+        reason: 'concurrency',
+        retryAt,
+      });
+      expect(unwrap(await outbox.claimById({ workerId: 'targeted', taskId }))).toBeNull();
+    }
+    expect(unwrap(await outbox.getNextPendingWakeup(BASE_ID))).toBeNull();
+    expect(unwrap(await outbox.claimBatch({ workerId: 'batch', limit: 3 }))).toEqual([]);
+
+    await db
+      .updateTable('computed_update_outbox')
+      .set({ next_run_at: dueAt })
+      .where('id', '=', cursorId)
+      .execute();
+    expect(unwrap(await outbox.getTaskClaimEligibility(cursorId))).toEqual({ status: 'eligible' });
+    expect(unwrap(await outbox.getNextPendingWakeup(BASE_ID))?.taskId).toBe(cursorId);
+    const claimed = unwrap(await outbox.claimBatch({ workerId: 'batch', limit: 3 }));
+    expect(claimed.map((item) => item.id)).toEqual([cursorId]);
+    expect(claimed[0]).toMatchObject({ cursor: 'rec-cursor' });
+    expect(unwrap(await outbox.getNextPendingWakeup(BASE_ID))).toBeNull();
+    expect(
+      unwrap(
+        await outbox.claimById({
+          workerId: 'targeted',
+          taskId: planned.taskId,
+          allowProcessingTakeover: true,
+        })
+      )
+    ).toBeNull();
+    expect(unwrap(await outbox.markDone(claimed[0]!))).toBe(true);
+
+    expect(unwrap(await outbox.getNextPendingWakeup(BASE_ID))?.taskId).toBe(planned.taskId);
+    const second = unwrap(await outbox.claimById({ workerId: 'targeted', taskId: planned.taskId }));
+    expect(second).toMatchObject({ id: planned.taskId, seedTableId: otherSeedTableId });
+    expect(unwrap(await outbox.markDone(second!))).toBe(true);
+    expect(unwrap(await outbox.getNextPendingWakeup(BASE_ID))?.taskId).toBe(fresh.taskId);
+    const next = unwrap(await outbox.claimById({ workerId: 'targeted', taskId: fresh.taskId }));
+    expect(next).toMatchObject({ id: fresh.taskId, runId: 'upgrade-fresh' });
+  });
+
+  it('holds a fresh backfill across cursor handoff and failure retry', async () => {
+    const task = {
+      taskType: 'field-backfill' as const,
+      baseId: BASE_ID,
+      tableId: SEED_TABLE_ID,
+      fieldIds: [FIELD_ID],
+      planHash: 'root-backfill',
+      runId: 'backfill-root',
+    };
+    const first = unwrap(await outbox.enqueueFieldBackfill(task));
+    const active = unwrap(await outbox.claimById({ workerId: 'backfill', taskId: first.taskId }))!;
+    const fresh = unwrap(await outbox.enqueueFieldBackfill({ ...task, runId: 'write-a' }));
+    const coalesced = unwrap(await outbox.enqueueFieldBackfill({ ...task, runId: 'write-b' }));
+    expect(coalesced).toMatchObject({ taskId: fresh.taskId, merged: true });
+
+    const cursorId = await db.transaction().execute(async (trx) => {
+      const context = bindUnitOfWorkTransaction(
+        {
+          actorId: ActorId.create('system')._unsafeUnwrap(),
+          operationAttribution: startOperationAttribution(),
+        },
+        new PostgresUnitOfWorkTransaction(trx, 'data')
+      );
+      const next = unwrap(
+        await outbox.enqueueFieldBackfill(
+          {
+            ...task,
+            predecessorTaskId: first.taskId,
+            planHash: 'cursor-backfill',
+            cursor: 'rec-cursor',
+          },
+          context
+        )
+      );
+      expect(unwrap(await outbox.markDone(active, context))).toBe(true);
+      return next.taskId;
+    });
+    expect(unwrap(await outbox.claimById({ workerId: 'fresh', taskId: fresh.taskId }))).toBeNull();
+    const cursor = unwrap(await outbox.claimById({ workerId: 'cursor', taskId: cursorId }))!;
+    expect(cursor).toMatchObject({ cursor: 'rec-cursor' });
+    expect(unwrap(await outbox.markFailed(cursor, 'retry'))).toBe(true);
+    expect(unwrap(await outbox.claimById({ workerId: 'fresh', taskId: fresh.taskId }))).toBeNull();
+    expect(unwrap(await outbox.markDone(cursorId))).toBe(true);
+    const replay = unwrap(await outbox.claimById({ workerId: 'fresh', taskId: fresh.taskId }));
+    expect(replay).toMatchObject({ id: fresh.taskId, runId: 'write-a', originRunIds: ['write-b'] });
+    expect(replay && isFieldBackfillOutboxItem(replay) && replay.cursor).toBeUndefined();
   });
 
   it('T8163 never age-promotes a retry before next_run_at even after fresh family merges', async () => {

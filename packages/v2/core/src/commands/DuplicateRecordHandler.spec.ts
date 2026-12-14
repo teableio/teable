@@ -28,6 +28,7 @@ import type { TableSortKey } from '../domain/table/TableSortKey';
 import { NoopLogger } from '../ports/defaults/NoopLogger';
 import type { IEventBus } from '../ports/EventBus';
 import type { IExecutionContext, IUnitOfWorkTransaction } from '../ports/ExecutionContext';
+import { startOperationAttribution } from '../ports/ExecutionContext';
 import { EventBusDomainWriteTransaction } from '../ports/memory/EventBusDomainWriteTransaction';
 import { RecordQueryOperationKind, type RecordQueryPluginScope } from '../ports/RecordQueryPlugin';
 import { RecordWriteOperationKind, type IRecordWritePlugin } from '../ports/RecordWritePlugin';
@@ -60,7 +61,10 @@ import { createNoopUndoRedoStackService } from './undoRedoStackServiceTestUtils'
 
 const createContext = (): IExecutionContext => {
   const actorIdResult = ActorId.create('system');
-  return { actorId: actorIdResult._unsafeUnwrap() };
+  return {
+    operationAttribution: startOperationAttribution(),
+    actorId: actorIdResult._unsafeUnwrap(),
+  };
 };
 
 const noopUndoRedoService = createNoopUndoRedoStackService();

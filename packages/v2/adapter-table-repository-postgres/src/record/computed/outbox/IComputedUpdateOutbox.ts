@@ -392,6 +392,8 @@ export type RenewLeaseParams = {
 export type ReleaseForRetryParams = {
   task: AnyOutboxItem;
   reason: string;
+  /** Park a dynamically planned seed until its target is resumed, keeping its original inputs. */
+  fieldPause?: { scopeId: string; resumeAt: Date | null; targetFieldIds: readonly string[] };
   retryDelayMs?: number;
   now?: Date;
 };
@@ -556,10 +558,10 @@ export interface IComputedUpdateOutbox {
     context?: IExecutionContext
   ): Promise<Result<AnyOutboxItem | null, DomainError>>;
 
-  /** Locate one pending sibling already due when the contended batch began draining. */
+  /** Locate one pending sibling due by the supplied cutoff, or by the database clock. */
   getNextPendingWakeup(
     baseId: string,
-    dueBefore: Date
+    dueBefore?: Date
   ): Promise<Result<ComputedOutboxWakeup | null, DomainError>>;
 
   getTaskClaimEligibility(

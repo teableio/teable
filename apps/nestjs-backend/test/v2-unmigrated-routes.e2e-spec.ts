@@ -76,7 +76,7 @@ describe('T6893 remaining table APIs v2 dual-path (e2e)', () => {
     const appContext = await initApp();
     app = appContext.app;
     thresholds = app.get(thresholdConfig.KEY);
-    fieldOpenApiService = app.get(FieldOpenApiService);
+    fieldOpenApiService = FieldOpenApiService.prototype;
   });
 
   afterAll(async () => {
@@ -393,11 +393,13 @@ describe('T6893 remaining table APIs v2 dual-path (e2e)', () => {
         });
         const archive = () =>
           axios.delete(`/base/${baseId}/table/${legacy.id}`, { validateStatus: () => true });
+        const trashEvent = { baseId, tableId: legacy.id, messageName: 'table.trashed.v1' };
         if (link) {
           const blocked = await archive();
           expect(blocked.status).toBe(409);
           expect(JSON.stringify(blocked.data)).toContain(link.name);
           expect(await prisma.trash.count({ where: { resourceId: legacy.id } })).toBe(0);
+          expect(await prisma.domainEventOutbox.count({ where: trashEvent })).toBe(0);
           expect((await getTableList(baseId)).data.map(({ id }) => id)).toContain(legacy.id);
           expect((await getRecord(tableId, recordId)).fields[link.id]).toMatchObject({
             id: legacy.records[0].id,
@@ -405,6 +407,13 @@ describe('T6893 remaining table APIs v2 dual-path (e2e)', () => {
           await deleteField(tableId, link.id);
         }
         expect((await archive()).status).toBe(200);
+        const snapshots = await prisma.tableTrash.findMany({
+          where: { tableId: legacy.id, resourceType: 'table' },
+        });
+        expect(snapshots.map((row) => JSON.parse(row.snapshot))).toEqual([
+          expect.objectContaining({ fieldIds: [], viewIds: [legacy.defaultViewId] }),
+        ]);
+        expect(await prisma.domainEventOutbox.count({ where: trashEvent })).toBe(1);
         const ids = (await getTableList(baseId)).data.map(({ id }) => id);
         expect(ids).not.toContain(legacy.id);
         expect(ids).toContain(tableId);
@@ -414,14 +423,6 @@ describe('T6893 remaining table APIs v2 dual-path (e2e)', () => {
         expect(
           (await prisma.field.findUniqueOrThrow({ where: { id: legacy.fields[0].id } })).deletedTime
         ).toEqual(archivedAt);
-        await expect
-          .poll(async () => {
-            const snapshot = await prisma.tableTrash.findFirst({
-              where: { tableId: legacy.id, resourceType: 'table' },
-            });
-            return snapshot?.snapshot && JSON.parse(snapshot.snapshot);
-          })
-          .toMatchObject({ fieldIds: [], viewIds: [legacy.defaultViewId] });
       } finally {
         await prisma.field.updateMany({
           where: { tableId: legacy.id },
@@ -757,12 +758,11 @@ describe('T6893 remaining table APIs v2 dual-path (e2e)', () => {
   it('reads shared field socket snapshots and doc ids through v2', async () => {
     const share = await enableShareView({ tableId, viewId });
     const shareId = share.data.shareId;
-    const fieldService = app.get(FieldService);
     const legacyDocIds = vi
-      .spyOn(fieldService, 'getFieldsByQuery')
+      .spyOn(FieldService.prototype, 'getFieldsByQuery')
       .mockRejectedValue(new Error('legacy FieldService.getFieldsByQuery must not be used'));
     const legacySnapshots = vi
-      .spyOn(fieldService, 'getSnapshotBulk')
+      .spyOn(FieldService.prototype, 'getSnapshotBulk')
       .mockRejectedValue(new Error('legacy FieldService.getSnapshotBulk must not be used'));
     const getFieldSnapshots = vi.spyOn(GetFieldSnapshotsHandler.prototype, 'handle');
 

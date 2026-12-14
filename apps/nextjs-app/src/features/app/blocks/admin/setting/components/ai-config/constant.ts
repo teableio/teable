@@ -35,7 +35,7 @@ import {
   Prodia,
   Recraft,
 } from '@teable/icons';
-import type { GatewayModelProvider } from '@teable/openapi';
+import type { KnownGatewayModelProvider } from '@teable/openapi';
 import { LLMProviderType } from '@teable/openapi';
 
 export const LLM_PROVIDER_ICONS = {
@@ -197,11 +197,11 @@ export const LLM_PROVIDERS: readonly LLMProviderOption[] = [
   },
 ] as const;
 
-// Gateway provider icons (owned_by field from AI Gateway API)
-export const GATEWAY_PROVIDER_ICONS: Record<
-  GatewayModelProvider,
-  React.ComponentType<{ className?: string }>
-> = {
+type IProviderIcon = React.ComponentType<{ className?: string }>;
+
+// Gateway provider icons (owned_by field from AI Gateway API). Not exported: the gateway may name
+// any provider, `constructor` included, so a lookup must go through the functions below.
+const GATEWAY_PROVIDER_ICONS: Record<KnownGatewayModelProvider, IProviderIcon> = {
   alibaba: Qwen,
   amazon: AmazonBedrock,
   anthropic: Anthropic,
@@ -237,3 +237,13 @@ export const GATEWAY_PROVIDER_ICONS: Record<
   xiaomi: Xiaomi,
   zai: Zhipu,
 };
+
+/** The icon of a gateway provider. A provider outside the known list has none. */
+export const getGatewayProviderIcon = (provider?: string): IProviderIcon | undefined =>
+  provider && Object.hasOwn(GATEWAY_PROVIDER_ICONS, provider)
+    ? GATEWAY_PROVIDER_ICONS[provider as KnownGatewayModelProvider]
+    : undefined;
+
+/** The icon of a gateway model: its provider's, else the one its `<provider>/<model>` id names. */
+export const getGatewayModelIcon = (modelId: string, ownedBy?: string): IProviderIcon | undefined =>
+  getGatewayProviderIcon(ownedBy) ?? getGatewayProviderIcon(modelId.split('/')[0]);

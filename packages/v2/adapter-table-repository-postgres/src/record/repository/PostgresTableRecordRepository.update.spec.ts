@@ -21,6 +21,7 @@ import {
   domainError,
   err,
   ok,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import type {
   IHasher,
@@ -450,7 +451,12 @@ describe('PostgresTableRecordRepository.updateOne', () => {
     );
     const repo = createRepository(db, table);
 
-    const result = await repo.updateMany({ actorId }, table, emptySpec, mutateSpec);
+    const result = await repo.updateMany(
+      { operationAttribution: startOperationAttribution(), actorId },
+      table,
+      emptySpec,
+      mutateSpec
+    );
     expect(result.isErr()).toBe(true);
     expect(result._unsafeUnwrapErr().code).toBe('record.bulk_update.empty_filter');
     expect(driver.queries).toHaveLength(0);
@@ -514,7 +520,12 @@ describe('PostgresTableRecordRepository.updateOne', () => {
     const { db, driver } = createRecordingDb();
     const repo = createRepository(db, table);
 
-    const result = await repo.updateMany({ actorId }, table, filterSpec, mutateSpec);
+    const result = await repo.updateMany(
+      { operationAttribution: startOperationAttribution(), actorId },
+      table,
+      filterSpec,
+      mutateSpec
+    );
     expect(result.isOk()).toBe(true);
 
     const statements = toSnapshot(driver.queries);
@@ -575,7 +586,12 @@ describe('PostgresTableRecordRepository.updateOne', () => {
     const { db, driver } = createRecordingDb();
     const repo = createRepository(db, table);
 
-    const result = await repo.updateMany({ actorId }, table, targetSpec, mutateSpec);
+    const result = await repo.updateMany(
+      { operationAttribution: startOperationAttribution(), actorId },
+      table,
+      targetSpec,
+      mutateSpec
+    );
     expect(result.isOk()).toBe(true);
 
     const statements = toSnapshot(driver.queries);
@@ -636,7 +652,12 @@ describe('PostgresTableRecordRepository.updateOne', () => {
     const { db, driver } = createRecordingDb();
     const repo = createRepository(db, table);
 
-    const result = await repo.updateOne({ actorId }, table, recordId, mutateSpec);
+    const result = await repo.updateOne(
+      { operationAttribution: startOperationAttribution(), actorId },
+      table,
+      recordId,
+      mutateSpec
+    );
     expect(result.isOk()).toBe(true);
 
     const statements = toSnapshot(driver.queries);
@@ -714,18 +735,28 @@ describe('PostgresTableRecordRepository.updateOne', () => {
     });
 
     const { db, driver } = createRecordingDb((compiledQuery) => {
-      if (compiledQuery.sql.includes('FROM public.users')) {
+      if (compiledQuery.sql.includes('FROM users u')) {
         return [{ name: 'Resolved User', email: 'resolved@example.com' }];
       }
       return [];
     });
     const repo = createRepository(db, table);
 
-    const result = await repo.updateOne({ actorId }, table, recordId, mutateSpec);
+    const result = await repo.updateOne(
+      { operationAttribution: startOperationAttribution(), actorId },
+      table,
+      recordId,
+      mutateSpec
+    );
     expect(result.isOk()).toBe(true);
 
     const queries = toSnapshot(driver.queries);
-    expect(queries.some((query) => query.sql.includes('FROM public.users'))).toBe(true);
+    expect(queries.some((query) => query.sql.includes('FROM users u'))).toBe(true);
+    // The metadata tables are named without a schema: they are not always in `public`.
+    expect(queries.some((query) => /^\s*UPDATE table_meta\s/.test(query.sql))).toBe(true);
+    expect(queries.some((query) => /\bpublic"?\."?(?:users|table_meta)\b/.test(query.sql))).toBe(
+      false
+    );
     const updateQuery = queries.find((query) => query.sql.includes('col_last_modified_by'));
     expect(updateQuery).toBeDefined();
     expect(updateQuery?.parameters).toContain(expectedSnapshot);
@@ -794,7 +825,12 @@ describe('PostgresTableRecordRepository.updateOne', () => {
     );
     const repo = createRepository(db, table);
 
-    const result = await repo.updateOne({ actorId }, table, recordId, mutateSpec);
+    const result = await repo.updateOne(
+      { operationAttribution: startOperationAttribution(), actorId },
+      table,
+      recordId,
+      mutateSpec
+    );
     expect(result.isOk()).toBe(true);
     expect(result._unsafeUnwrap().updateSnapshot).toEqual({
       previous: {
@@ -890,7 +926,12 @@ describe('PostgresTableRecordRepository.updateOne', () => {
     );
     const repo = createRepository(db, table);
 
-    const result = await repo.updateOne({ actorId }, table, recordId, mutateSpec);
+    const result = await repo.updateOne(
+      { operationAttribution: startOperationAttribution(), actorId },
+      table,
+      recordId,
+      mutateSpec
+    );
     expect(result.isOk()).toBe(true);
     expect(result._unsafeUnwrap().updateSnapshot?.current).toEqual({
       recordId: recordId.toString(),
@@ -959,7 +1000,12 @@ describe('PostgresTableRecordRepository.updateOne', () => {
     );
     const repo = createRepository(db, table);
 
-    const result = await repo.updateOne({ actorId }, table, recordId, mutateSpec);
+    const result = await repo.updateOne(
+      { operationAttribution: startOperationAttribution(), actorId },
+      table,
+      recordId,
+      mutateSpec
+    );
     expect(result.isErr()).toBe(true);
     expect(result._unsafeUnwrapErr().message).toContain('missing __version');
 
@@ -1061,7 +1107,12 @@ describe('PostgresTableRecordRepository.updateOne', () => {
     );
     const repo = createRepository(db, table, computedUpdatePlanner);
 
-    const result = await repo.updateOne({ actorId }, table, recordId, mutateSpec);
+    const result = await repo.updateOne(
+      { operationAttribution: startOperationAttribution(), actorId },
+      table,
+      recordId,
+      mutateSpec
+    );
     expect(result.isOk()).toBe(true);
 
     expect(capturedPlanInputs[0]?.beforeImageRecords).toEqual([
@@ -1170,7 +1221,11 @@ describe('PostgresTableRecordRepository.updateOne', () => {
       yield ok([updateResultA, updateResultB]);
     }
 
-    const result = await repo.updateManyStream({ actorId }, table, batches());
+    const result = await repo.updateManyStream(
+      { operationAttribution: startOperationAttribution(), actorId },
+      table,
+      batches()
+    );
     expect(result.isOk()).toBe(true);
     expect(result._unsafeUnwrap().updatedRecords).toEqual([
       {
@@ -1292,7 +1347,11 @@ describe('PostgresTableRecordRepository.updateOne', () => {
     }
 
     const result = await runInRecordingTransaction(db, (transaction) =>
-      repo.updateManyStream({ actorId, transaction }, table, batches())
+      repo.updateManyStream(
+        { operationAttribution: startOperationAttribution(), actorId, transaction },
+        table,
+        batches()
+      )
     );
     expect(result.isOk()).toBe(true);
     expect(capturedPlanInputs[0]?.seedRecordIds).toEqual([recordId]);
@@ -1412,7 +1471,11 @@ describe('PostgresTableRecordRepository.updateOne', () => {
     const normalRun = createRecordingDb(rowProvider);
     const normalRepo = createRepository(normalRun.db, table);
     const normalResult = await runInRecordingTransaction(normalRun.db, (transaction) =>
-      normalRepo.updateManyStream({ actorId, transaction }, table, batches())
+      normalRepo.updateManyStream(
+        { operationAttribution: startOperationAttribution(), actorId, transaction },
+        table,
+        batches()
+      )
     );
     expect(normalResult.isOk()).toBe(true);
     expect(
@@ -1422,11 +1485,16 @@ describe('PostgresTableRecordRepository.updateOne', () => {
     const restoreRun = createRecordingDb(rowProvider);
     const restoreRepo = createRepository(restoreRun.db, table);
     const restoreResult = await runInRecordingTransaction(restoreRun.db, (transaction) =>
-      restoreRepo.updateManyStream({ actorId, transaction }, table, batches(), {
-        skipComputedUpdates: true,
-        fillLinkTitles: true,
-        assumeEmptyLinkState: true,
-      })
+      restoreRepo.updateManyStream(
+        { operationAttribution: startOperationAttribution(), actorId, transaction },
+        table,
+        batches(),
+        {
+          skipComputedUpdates: true,
+          fillLinkTitles: true,
+          assumeEmptyLinkState: true,
+        }
+      )
     );
     expect(restoreResult.isOk()).toBe(true);
 
@@ -1474,7 +1542,11 @@ describe('PostgresTableRecordRepository.updateOne', () => {
       },
     };
 
-    const result = await repo.insertManyStream({ actorId }, table, batches);
+    const result = await repo.insertManyStream(
+      { operationAttribution: startOperationAttribution(), actorId },
+      table,
+      batches
+    );
     expect(result._unsafeUnwrapErr()).toBe(sourceError);
     expect(close).toHaveBeenCalledTimes(1);
   });
@@ -1529,7 +1601,11 @@ describe('PostgresTableRecordRepository.updateOne', () => {
       },
     };
 
-    const result = await repo.insertManyStream({ actorId }, table, batches);
+    const result = await repo.insertManyStream(
+      { operationAttribution: startOperationAttribution(), actorId },
+      table,
+      batches
+    );
     const error = result._unsafeUnwrapErr();
     expect(error.code).toBe('record.insert_many_stream.source_interrupted');
     expect(error.tags).toContain('infrastructure');
@@ -1587,7 +1663,11 @@ describe('PostgresTableRecordRepository.updateOne', () => {
       },
     };
 
-    const result = await repo.insertManyStream({ actorId }, table, batches);
+    const result = await repo.insertManyStream(
+      { operationAttribution: startOperationAttribution(), actorId },
+      table,
+      batches
+    );
     expect(result._unsafeUnwrapErr()).toBe(writeError);
     expect(insertMany).toHaveBeenCalledTimes(1);
     expect(close).toHaveBeenCalledTimes(1);
@@ -1626,7 +1706,11 @@ describe('PostgresTableRecordRepository.updateOne', () => {
       },
     };
 
-    const result = await repo.insertManyStream({ actorId }, table, batches);
+    const result = await repo.insertManyStream(
+      { operationAttribution: startOperationAttribution(), actorId },
+      table,
+      batches
+    );
     const error = result._unsafeUnwrapErr();
     expect(error.code).toBe('record.insert_many_stream.source_interrupted');
     expect(error.details).toMatchObject({
@@ -1675,7 +1759,7 @@ describe('PostgresTableRecordRepository.updateOne', () => {
     const repo = createRepository(db, table);
 
     const result = await repo.insertManyStream(
-      { actorId },
+      { operationAttribution: startOperationAttribution(), actorId },
       table,
       [
         {
@@ -2053,9 +2137,14 @@ describe('PostgresTableRecordRepository hybrid/async computed update', () => {
       yield ok([updateResult]);
     }
 
-    const result = await repo.updateManyStream({ actorId }, table, batches(), {
-      skipComputedUpdates: true,
-    });
+    const result = await repo.updateManyStream(
+      { operationAttribution: startOperationAttribution(), actorId },
+      table,
+      batches(),
+      {
+        skipComputedUpdates: true,
+      }
+    );
     expect(result.isOk()).toBe(true);
 
     expect(resolveBeforeImageRequirementsSpy).not.toHaveBeenCalled();
@@ -2171,7 +2260,11 @@ describe('PostgresTableRecordRepository hybrid/async computed update', () => {
       yield ok([updateResult]);
     }
 
-    const result = await repo.updateManyStream({ actorId }, table, batches());
+    const result = await repo.updateManyStream(
+      { operationAttribution: startOperationAttribution(), actorId },
+      table,
+      batches()
+    );
     expect(result.isOk()).toBe(true);
 
     expect(planStageSpy).toHaveBeenCalledTimes(1);
@@ -2418,7 +2511,11 @@ describe('PostgresTableRecordRepository hybrid/async computed update', () => {
       yield ok([updateResult]);
     }
 
-    const result = await repo.updateManyStream({ actorId }, table, batches());
+    const result = await repo.updateManyStream(
+      { operationAttribution: startOperationAttribution(), actorId },
+      table,
+      batches()
+    );
     expect(result.isOk()).toBe(true);
 
     // In sync mode, planStage MUST still be called
@@ -2555,7 +2652,11 @@ describe('PostgresTableRecordRepository hybrid/async computed update', () => {
       yield ok([updateResult]);
     }
 
-    const result = await repo.updateManyStream({ actorId, transaction }, table, batches());
+    const result = await repo.updateManyStream(
+      { operationAttribution: startOperationAttribution(), actorId, transaction },
+      table,
+      batches()
+    );
     expect(result.isOk()).toBe(true);
     expect(publishedEvents).toHaveLength(0);
     expect(transaction.afterCommit).toHaveBeenCalledTimes(1);
@@ -2663,7 +2764,12 @@ describe('PostgresTableRecordRepository hybrid/async computed update', () => {
       computedUpdateStrategy,
     });
 
-    const result = await repo.updateMany({ actorId }, table, filterSpec, mutateSpec);
+    const result = await repo.updateMany(
+      { operationAttribution: startOperationAttribution(), actorId },
+      table,
+      filterSpec,
+      mutateSpec
+    );
     expect(result.isOk()).toBe(true);
 
     expect(planStageSpy).toHaveBeenCalledTimes(1);

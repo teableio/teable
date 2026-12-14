@@ -595,9 +595,11 @@ const buildMigrationSharedTableDefinitions = (input: {
    * they freeze computed updates on the target after switch. Base moves opt in.
    */
   includePauseScopes?: boolean;
-  /** When false, only base/table pause scopes are copied (base move). Default true. */
+  /** Base moves copy base, table and field leases, leaving the space lease behind. */
   includeSpacePauseScopes?: boolean;
   sourceHasDeadLetterSeed?: boolean;
+  sourceHasRecordTrashMember?: boolean;
+  sourceHasAutoNumberCounter?: boolean;
 }) => {
   const sharedTableIds = input.sharedTableIds?.length ? input.sharedTableIds : input.tableIds;
   const tablePredicate = textArrayPredicate('table_id', sharedTableIds);
@@ -634,6 +636,11 @@ const buildMigrationSharedTableDefinitions = (input: {
     {
       table: 'table_trash',
       columns: ['id', 'table_id', 'resource_type', 'snapshot', 'created_time', 'created_by'],
+      whereSql: tablePredicate,
+    },
+    {
+      table: 'record_trash_member',
+      columns: ['operation_id', 'record_id', 'table_id', 'created_time'],
       whereSql: tablePredicate,
     },
     {
@@ -677,6 +684,7 @@ const buildMigrationSharedTableDefinitions = (input: {
     const pauseScopeParts = [
       `("scope_type" = 'base' AND "scope_id" = ANY(${textArray(input.baseIds)}))`,
       `("scope_type" = 'table' AND "scope_id" = ANY(${textArray(sharedTableIds)}))`,
+      `("scope_type" = 'field' AND "table_id" = ANY(${textArray(sharedTableIds)}))`,
     ];
     if (input.includeSpacePauseScopes !== false) {
       pauseScopeParts.unshift(
@@ -689,6 +697,9 @@ const buildMigrationSharedTableDefinitions = (input: {
         'id',
         'scope_type',
         'scope_id',
+        'table_id',
+        'mode',
+        'write_policy',
         'paused_at',
         'paused_by',
         'resume_at',
@@ -754,6 +765,11 @@ const buildMigrationSharedTableDefinitions = (input: {
         'new_row',
         'created_at',
       ],
+      whereSql: undoPredicate,
+    },
+    {
+      table: '__auto_number_counter',
+      columns: ['table_name', 'last_value', 'updated_at'],
       whereSql: undoPredicate,
     },
     {
@@ -841,9 +857,13 @@ const buildMigrationSharedTableDefinitions = (input: {
     }
   );
 
-  return input.sourceHasDeadLetterSeed === false
-    ? definitions.filter((item) => item.table !== 'computed_update_dead_letter_seed')
-    : definitions;
+  return definitions.filter(
+    (item) =>
+      (item.table !== 'computed_update_dead_letter_seed' ||
+        input.sourceHasDeadLetterSeed !== false) &&
+      (item.table !== 'record_trash_member' || input.sourceHasRecordTrashMember !== false) &&
+      (item.table !== '__auto_number_counter' || input.sourceHasAutoNumberCounter !== false)
+  );
 };
 
 export const buildMigrationSharedTableSqlCopyPlans = (input: {
@@ -855,6 +875,8 @@ export const buildMigrationSharedTableSqlCopyPlans = (input: {
   tableIds: string[];
   sharedTableIds?: string[];
   sourceHasDeadLetterSeed?: boolean;
+  sourceHasRecordTrashMember?: boolean;
+  sourceHasAutoNumberCounter?: boolean;
   includePauseScopes?: boolean;
   includeSpacePauseScopes?: boolean;
 }): Array<{ table: string; resetSql: string; copySql: string }> => {
@@ -884,6 +906,8 @@ export const buildMigrationSharedTablePsqlCopyPlans = (input: {
   sharedTableIds?: string[];
   snapshotId?: string;
   sourceHasDeadLetterSeed?: boolean;
+  sourceHasRecordTrashMember?: boolean;
+  sourceHasAutoNumberCounter?: boolean;
   includePauseScopes?: boolean;
   includeSpacePauseScopes?: boolean;
 }): ISharedTablePsqlCopyPlan[] => {
@@ -918,6 +942,8 @@ export const buildMigrationSharedTablePostgresFdwCopyPlans = (input: {
   fdwSchemaPrefix: string;
   serverNamePrefix: string;
   sourceHasDeadLetterSeed?: boolean;
+  sourceHasRecordTrashMember?: boolean;
+  sourceHasAutoNumberCounter?: boolean;
   includePauseScopes?: boolean;
   includeSpacePauseScopes?: boolean;
 }): ISharedTablePostgresFdwCopyPlan[] => {

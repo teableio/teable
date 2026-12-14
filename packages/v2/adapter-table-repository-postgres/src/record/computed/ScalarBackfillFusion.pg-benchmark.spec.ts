@@ -2,7 +2,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 
 import { createV2PostgresDb } from '@teable/v2-adapter-db-postgres-pg';
-import { ActorId } from '@teable/v2-core';
+import { ActorId, startOperationAttribution } from '@teable/v2-core';
 import { Pg16TypeValidationStrategy } from '@teable/v2-formula-sql-pg';
 import { CompiledQuery, sql } from 'kysely';
 import { ok } from 'neverthrow';
@@ -26,7 +26,10 @@ it('compares singleton, numeric-only and expanded scalar backfill on native PG',
   const relation = `${schema}.fusion`;
   const rowCount = 10000;
   const { table, fields, columnDefinitions } = makeScalarBackfillTable(relation);
-  const context = { actorId: ActorId.create(`usr${'a'.repeat(16)}`)._unsafeUnwrap() };
+  const context = {
+    operationAttribution: startOperationAttribution(),
+    actorId: ActorId.create(`usr${'a'.repeat(16)}`)._unsafeUnwrap(),
+  };
   const service = new ComputedFieldBackfillService(
     { findOne: vi.fn(async () => ok(table)) } as never,
     { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } as never,

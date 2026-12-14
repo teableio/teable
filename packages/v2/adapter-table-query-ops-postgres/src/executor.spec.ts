@@ -1,4 +1,4 @@
-import { ActorId, type IExecutionContext } from '@teable/v2-core';
+import { ActorId, type IExecutionContext, startOperationAttribution } from '@teable/v2-core';
 import { TableQueryRemediationTask } from '@teable/v2-table-query-ops';
 import { ok } from 'neverthrow';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -16,6 +16,7 @@ vi.mock('./searchVector', () => ({
 import { PostgresTableQueryRemediationExecutor } from './executor';
 
 const context: IExecutionContext = {
+  operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('system')._unsafeUnwrap(),
 };
 

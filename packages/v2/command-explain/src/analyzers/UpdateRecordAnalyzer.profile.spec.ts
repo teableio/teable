@@ -14,6 +14,7 @@ import {
   TableId,
   TableName,
   UpdateRecordCommand,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import {
   ComputedUpdatePlanner,
@@ -39,7 +40,10 @@ const tableId = TableId.create(`tbl${'a'.repeat(16)}`)._unsafeUnwrap();
 const baseId = BaseId.create(`bse${'a'.repeat(16)}`)._unsafeUnwrap();
 const titleId = fieldId('1');
 const formulaId = fieldId('2');
-const context = { actorId: ActorId.create('complexity-profile-test')._unsafeUnwrap() };
+const context = {
+  operationAttribution: startOperationAttribution(),
+  actorId: ActorId.create('complexity-profile-test')._unsafeUnwrap(),
+};
 
 const createTable = (withFormula: boolean) => {
   const title = NumberField.create({

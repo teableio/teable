@@ -10,6 +10,7 @@ import {
   type ICreateTableCommandInput,
   type IExecutionContext,
   type SchemaOperationRunnerService,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { sql } from 'kysely';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
@@ -185,6 +186,7 @@ describe('table.create view conflict schema recovery (T8504, postgres)', () => {
         v2CoreTokens.schemaOperationRunnerService
       );
       const runnerContext: IExecutionContext = {
+        operationAttribution: startOperationAttribution(),
         actorId: ActorId.create(ctx.testUser.id)._unsafeUnwrap(),
         requestId,
       };

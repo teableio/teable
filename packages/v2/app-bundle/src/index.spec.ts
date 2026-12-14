@@ -9,6 +9,7 @@ import {
   type ListBasesResult,
   type ListTableRecordsResult,
   type ListTablesResult,
+  startOperationAttribution,
 } from '@teable/v2-core';
 import { Lifecycle } from '@teable/v2-di';
 import { DotTeaParser } from '@teable/v2-dottea';
@@ -203,7 +204,10 @@ const baseInput: IBuildAppBundleInput = {
   structure,
 };
 
-const actorContext = () => ({ actorId: unwrap(ActorId.create('usr_app')) });
+const actorContext = () => ({
+  operationAttribution: startOperationAttribution(),
+  actorId: unwrap(ActorId.create('usr_app')),
+});
 
 const registerDotTeaParser = (runtime: IHeadlessRuntime): void => {
   runtime.container.register(v2CoreTokens.dotTeaParser, DotTeaParser, {
