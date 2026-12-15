@@ -1591,7 +1591,8 @@
       "csvNoColumns": "אין בקובץ ה-CSV עמודות לייבוא",
       "excelSheetNoColumns": "אין בגיליון עמודות לייבוא",
       "columnIndexOutOfRange": "עמודה {{index}} מחוץ לטווח. בשורת הכותרות יש רק {{count}} עמודות.",
-      "invalidDotteaStructure": "מבנה קובץ ה-.tea אינו חוקי או אינו נתמך. יש לייצא שוב את הפרויקט ולנסות שוב."
+      "invalidDotteaStructure": "מבנה קובץ ה-.tea אינו חוקי או אינו נתמך. יש לייצא שוב את הפרויקט ולנסות שוב.",
+      "selectChoicesMax": "לשדה הבחירה \"{{fieldName}}\" בטבלה \"{{tableName}}\" יש יותר מדי אפשרויות. המקסימום הוא {{max}} אפשרויות."
     },
     "invitation": {
       "disallowSpaceInvitation": "מנהל המערכת חסם הזמנות למרחבים במופע הנוכחי",

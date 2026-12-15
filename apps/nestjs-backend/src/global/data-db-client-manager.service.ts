@@ -29,6 +29,7 @@ import { resolveByodbDataDbPoolSettings } from './byodb-data-db-pool-budget';
 import {
   assembleComputedOutboxBasePendingCapacityPage,
   buildComputedAnomaliesQuery,
+  buildComputedCostHistoryQuery,
   buildComputedOutboxAnomalyListQuery,
   buildComputedOutboxBasePendingCapacityQuery,
   buildComputedOutboxDeadLetterBatchSelectionQuery,
@@ -44,6 +45,7 @@ import {
   type ComputedAnomalyFocus,
   type ComputedAnomalyProbeCursors,
   type ComputedAnomalyProbeRow,
+  type ComputedCostHistoryRow,
   type ComputedOutboxBasePendingCapacityPageRequest,
   type ComputedOutboxDeadLetterBatchSelection,
   type ComputedOutboxWakeupCandidateQueryOptions,
@@ -1310,6 +1312,23 @@ export class DataDbClientManager {
         oldestPausedAgeMs: Number(row.oldest_paused_age_ms ?? 0),
         activePauseScopeCount: Number(row.active_pause_scope_count ?? 0),
       };
+    } finally {
+      await client.destroy();
+    }
+  }
+
+  async inspectComputedCostHistory(
+    target: IComputedOutboxMaintenanceTarget,
+    windowMs: number,
+    limit: number
+  ): Promise<ComputedCostHistoryRow[]> {
+    const client = createComputedOutboxMaintenanceKnex(target);
+    const query = buildComputedCostHistoryQuery(target, windowMs, limit);
+    try {
+      const result = await client
+        .raw<{ rows: ComputedCostHistoryRow[] }>(query.sql, query.bindings)
+        .timeout(1_500, { cancel: true });
+      return result.rows;
     } finally {
       await client.destroy();
     }

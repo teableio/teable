@@ -160,6 +160,8 @@ export type TableInputParserOptions = {
   executionContext?: IExecutionContext;
   /** Internal snapshot/import recovery only; public mutation boundaries stay strict. */
   aiConfigMode?: 'strict' | 'trustedRehydrate';
+  /** Lets a caller that builds many tables say which field an error belongs to. */
+  mapFieldError?: (error: DomainError, field: ITableFieldInput) => DomainError;
 };
 
 /**
@@ -209,7 +211,7 @@ export function parseFieldSpecs(
         isPrimary: index === primaryIndex,
         executionContext: options?.executionContext,
         aiConfigMode: options?.aiConfigMode,
-      })
+      }).mapErr((error) => options?.mapFieldError?.(error, field) ?? error)
     );
 
     return sequence(specs);

@@ -38,6 +38,8 @@ export interface ScrollerProps extends Pick<
   left?: number;
   top?: number;
   scrollEnable?: boolean;
+  /** whether the last mouse move left the pointer over a region of the canvas */
+  isHovered: boolean;
   scrollState: IScrollState;
   getLinearRow: (index: number) => ILinearRow;
   setScrollState: React.Dispatch<React.SetStateAction<IScrollState>>;
@@ -47,6 +49,8 @@ export interface ScrollerRef {
   scrollTo: (sl?: number, st?: number) => void;
   scrollBy: (deltaX: number, deltaY: number) => void;
 }
+
+const stageSelector = '[data-t-grid-stage]';
 
 // The vertical bar's `scrollbar-min-thumb` floor; the horizontal bar has none
 const VERTICAL_MIN_THUMB = 32;
@@ -99,6 +103,7 @@ const InfiniteScrollerBase: ForwardRefRenderFunction<ScrollerRef, ScrollerProps>
     smoothScrollY,
     scrollBarVisible,
     scrollEnable = true,
+    isHovered,
     scrollState,
     getLinearRow,
     setScrollState,
@@ -248,6 +253,9 @@ const InfiniteScrollerBase: ForwardRefRenderFunction<ScrollerRef, ScrollerProps>
   const onWheel = useCallback(
     (event: Event) => {
       if (!scrollEnable) return;
+      // An open editor covers the canvas and scrolls itself. Not hovered does not mean that,
+      // though: a window without focus gets the wheel but no mouse moves, so ask the target.
+      if (!isHovered && !(event.target as Element).closest(stageSelector)) return;
       event.preventDefault();
       const [fixedDeltaX, fixedDeltaY] = getWheelDelta({
         event: event as WheelEvent,
@@ -256,7 +264,7 @@ const InfiniteScrollerBase: ForwardRefRenderFunction<ScrollerRef, ScrollerProps>
       });
       scrollHandler(fixedDeltaX, fixedDeltaY);
     },
-    [scrollEnable, scrollHandler, coordInstance]
+    [scrollEnable, isHovered, scrollHandler, coordInstance]
   );
 
   const onTouchStart = useCallback((e: TouchEvent) => {

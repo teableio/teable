@@ -133,10 +133,11 @@ export const AiAutoFillDialog = (props: IAiAutoFillDialogProps) => {
     return actualAllCount;
   };
 
-  // Replace {{count}} or {{rowCount}} in description with actual count
-  const dynamicDescription = labels.description
-    .replaceAll('{{count}}', formatCount(getDisplayCount()) ?? '0')
-    .replaceAll('{{rowCount}}', formatCount(getDisplayCount()) ?? '0');
+  // Replace {{count}} in description with actual count, spaced in any way i18next would accept
+  const dynamicDescription = labels.description.replace(
+    /\{\{\s*count\s*\}\}/g,
+    formatCount(getDisplayCount()) ?? '0'
+  );
 
   return (
     <Dialog open={open} onOpenChange={(val) => !val && onClose()}>

@@ -74,6 +74,7 @@ import {
   shouldClampToOneDependencyLevel,
   splitComputedPlanForStageBudget,
 } from '../ComputedStagePlanSplitter';
+import type { ComputedStepCost } from '../ComputedStepCost';
 import type { ComputedTaskFailureClassification } from '../ComputedTaskFailureClassifier';
 import {
   classifyComputedTaskFailure,
@@ -209,9 +210,96 @@ const toComputedFieldErrors = (
   return [...byField.entries()].map(([fieldId, error]) => ({ fieldId, error }));
 };
 
-const toRunHistoryPlan = (plan: ComputedUpdatePlan) => {
-  const payload = serializeComputedUpdatePlan(plan);
-  return { steps: payload.steps, edges: payload.edges };
+const toRunHistoryPlan = (
+  plan: ComputedUpdatePlan,
+  costs?: ReadonlyArray<ComputedStepCost>,
+  stage: ComputedUpdatePlan = plan
+) => {
+  const { steps, edges } = serializeComputedUpdatePlan(plan);
+  if (!costs) return { steps, edges };
+  // Execution can fuse levels or slice a wide plan. Keep the original lineage
+  // and attach each actual observation to the logical step that owns that field.
+  const byTable = new Map<string, Map<string, ComputedStepCost['cost'][number]>>();
+  for (const { tableId, cost } of costs) {
+    const fields = byTable.get(tableId) ?? new Map();
+    for (const field of cost) fields.set(field.fieldId, field);
+    byTable.set(tableId, fields);
+  }
+  // A split step can contain both deferred and attempted fields. Only an
+  // attempted field missing from cost represents a gap in the measurement.
+  const attempted =
+    stage.steps === plan.steps
+      ? undefined
+      : new Set(stage.steps.flatMap((step) => step.fieldIds.map((id) => id.toString())));
+  return {
+    steps: steps.map((step) => {
+      const ids = attempted ? step.fieldIds.filter((id) => attempted.has(id)) : step.fieldIds;
+      return {
+        ...step,
+        ...(ids.length < step.fieldIds.length ? { costFieldIds: ids } : {}),
+        cost: ids.flatMap((fieldId) => {
+          const field = byTable.get(step.tableId)?.get(fieldId);
+          return field ? [field] : [];
+        }),
+      };
+    }),
+    edges,
+  };
+};
+
+const settleTerminalCosts = (costs?: ReadonlyArray<ComputedStepCost>): void => {
+  for (const step of costs ?? []) for (const field of step.cost) field.requeued = 0;
+};
+
+/** Attribute follow-up inputs only where the committed enqueue and the
+ * already-returned row evidence prove exact membership for this batch. */
+const settleQueuedCosts = (
+  result: ComputedUpdateResult,
+  task: ComputedUpdateOutboxTaskInput,
+  merged: boolean
+): void => {
+  if (!result.stepCosts?.length) return;
+  const measuredTables = new Set(result.stepCosts.map((step) => step.tableId));
+  const seedRows = new Map<string, Set<string>>();
+  for (const { tableId, recordIds } of task.extraSeedRecords) {
+    if (!measuredTables.has(tableId)) continue;
+    const rows = seedRows.get(tableId) ?? new Set<string>();
+    for (const id of recordIds) rows.add(id);
+    seedRows.set(tableId, rows);
+  }
+  if (task.seedRecordIds.length > 0 && measuredTables.has(task.seedTableId)) {
+    const rows = seedRows.get(task.seedTableId) ?? new Set<string>();
+    for (const id of task.seedRecordIds) rows.add(id);
+    seedRows.set(task.seedTableId, rows);
+  }
+  const returned = new Map<string, { observed: number; matching: number }>();
+  for (const { tableId, recordChanges } of result.changesByStep) {
+    // Full-table or merged inputs do not have exact incremental membership.
+    const seeds = seedRows.get(tableId);
+    if (!seeds?.size || task.seedAllTableIds?.includes(tableId) || merged) continue;
+    for (const { recordId, changes } of recordChanges) {
+      const matches = seeds.has(recordId);
+      for (const { fieldId } of changes) {
+        const counts = returned.get(fieldId) ?? { observed: 0, matching: 0 };
+        counts.observed++;
+        if (matches) counts.matching++;
+        returned.set(fieldId, counts);
+      }
+    }
+  }
+  for (const { tableId, cost } of result.stepCosts) {
+    const seeds = seedRows.get(tableId);
+    for (const field of cost) {
+      if (field.computed === 0 || (!seeds?.size && !task.seedAllTableIds?.includes(tableId))) {
+        field.requeued = 0;
+        continue;
+      }
+      const counts = returned.get(field.fieldId);
+      if (counts && (counts.observed === field.computed || counts.matching === seeds?.size)) {
+        field.requeued = counts.matching;
+      }
+    }
+  }
 };
 
 /** Failed definitions cannot become fresh merely because a later stage was queued. */
@@ -2114,7 +2202,7 @@ export class ComputedUpdateWorker {
                 stageChanges.rejectedCells,
                 stageChanges.fieldErrors
               ),
-              runHistoryPlan: toRunHistoryPlan(planResult.value),
+              history: { plan: planResult.value, result: stageChanges },
             });
             if (settled.isErr()) return err(settled.error);
             stagedContinuations.push({
@@ -2126,11 +2214,12 @@ export class ComputedUpdateWorker {
           }
         } else {
           failurePhase = 'mark_done';
+          settleTerminalCosts(stageChanges.stepCosts);
           const doneResult = await this.markTaskDone(
             computedTask,
             txContext,
             stageChanges.rejectedCells,
-            toRunHistoryPlan(planResult.value),
+            this.toMeasuredRunHistoryPlan(planResult.value, stageChanges),
             stageChanges.fieldErrors
           );
           if (doneResult.isErr()) return err(doneResult.error);
@@ -2270,6 +2359,18 @@ export class ComputedUpdateWorker {
     return ok(doneResult.value);
   }
 
+  private toMeasuredRunHistoryPlan(
+    plan: ComputedUpdatePlan,
+    result: ComputedUpdateResult,
+    stage?: ComputedUpdatePlan
+  ) {
+    return toRunHistoryPlan(
+      plan,
+      this.outboxConfig.runHistoryEnabled ? (result.stepCosts ?? []) : undefined,
+      stage
+    );
+  }
+
   private markTaskDone(
     task: AnyOutboxItem,
     context: IExecutionContext,
@@ -2302,7 +2403,7 @@ export class ComputedUpdateWorker {
     context: IExecutionContext;
     relayWorkerId?: string;
     fieldErrors?: ReadonlyArray<ComputedActivityFieldError>;
-    runHistoryPlan?: { steps: unknown; edges: unknown };
+    history: { plan: ComputedUpdatePlan; result: ComputedUpdateResult };
   }): Promise<
     Result<{ taskId: string; merged: boolean; claimed?: AnyOutboxItem; done: boolean }, DomainError>
   > {
@@ -2316,9 +2417,10 @@ export class ComputedUpdateWorker {
     });
     if (enqueueResult.isErr()) return err(enqueueResult.error);
 
+    settleQueuedCosts(params.history.result, nextTask, enqueueResult.value.merged);
     const doneResult = await this.outbox.markDone(task, context, {
       skipActivityProjection: true,
-      ...(params.runHistoryPlan ? { runHistoryPlan: params.runHistoryPlan } : {}),
+      runHistoryPlan: this.toMeasuredRunHistoryPlan(params.history.plan, params.history.result),
       ...(fieldErrors?.length ? { fieldErrors } : {}),
     });
     if (doneResult.isErr()) return err(doneResult.error);
@@ -2993,7 +3095,8 @@ export class ComputedUpdateWorker {
             },
           });
           if (backfillResult.isErr()) return err(backfillResult.error);
-          const { batch } = backfillResult.value;
+          const { batch, fields: backfilledFields } = backfillResult.value;
+          const backfillElapsedMs = performance.now() - backfillStartedAt;
           if (
             configuredBackfillSize > ADAPTIVE_MIN_DIRTY_RECORDS &&
             batch?.hasMore &&
@@ -3004,11 +3107,12 @@ export class ComputedUpdateWorker {
               backfillAdaptiveKey,
               configuredBackfillSize,
               backfillSize,
-              performance.now() - backfillStartedAt
+              backfillElapsedMs
             );
           }
 
           let pendingContinuation: ContinuationRef | undefined;
+          let sameTableNextStage = false;
           let stageNotifyTargetsOnCommit: FieldBackfillStageEntry[] | undefined;
           let periodicRefreshMetaOnCommit: FieldBackfillPeriodicRefreshMeta | undefined;
           if (batch?.hasMore && batch.lastRecordId) {
@@ -3059,6 +3163,7 @@ export class ComputedUpdateWorker {
                   : undefined
               );
               if (enqueueResult.isErr()) return err(enqueueResult.error);
+              sameTableNextStage = nextStageTask.tableId === task.tableId;
               pendingContinuation = {
                 taskId: enqueueResult.value.taskId,
                 ...(enqueueResult.value.claimed ? { claimed: enqueueResult.value.claimed } : {}),
@@ -3069,7 +3174,31 @@ export class ComputedUpdateWorker {
             }
           }
 
-          const doneResult = await this.markTaskDone(task, txContext);
+          let backfillHistory: { steps: unknown; edges: unknown } | undefined;
+          if (this.outboxConfig.runHistoryEnabled && batch && backfilledFields.length) {
+            const fieldIds = backfilledFields.map((field) => field.id().toString());
+            const { lockedRecordCount } = batch;
+            let cost: ComputedStepCost['cost'] = [];
+            // Selected ids advance the cursor even when deleted before the lock.
+            if (lockedRecordCount !== undefined) {
+              const elapsedMs = backfillElapsedMs / fieldIds.length;
+              // Cursor continuations start after this batch. A new sweep may overlap it.
+              const requeued = sameTableNextStage && lockedRecordCount > 0 ? null : 0;
+              cost = fieldIds.map((fieldId) => ({
+                fieldId,
+                computed: lockedRecordCount,
+                changed: null,
+                requeued,
+                elapsedMs,
+                fullScan: true,
+              }));
+            }
+            backfillHistory = {
+              steps: [{ tableId: task.tableId, level: 0, fieldIds, cost }],
+              edges: [],
+            };
+          }
+          const doneResult = await this.markTaskDone(task, txContext, undefined, backfillHistory);
           if (doneResult.isErr()) return doneResult;
           if (!doneResult.value) {
             // Roll back the relay-claimed continuation so another worker cannot
@@ -3489,11 +3618,12 @@ export class ComputedUpdateWorker {
           // If there are no cross-record propagation edges, the plan is purely same-record
           // (e.g. same-table formula chains) and should not enqueue follow-up stages.
           if (plan.edges.length === 0) {
+            settleTerminalCosts(stageChanges.stepCosts);
             const doneResult = await this.markTaskDone(
               task,
               txContext,
               stageChanges.rejectedCells,
-              toRunHistoryPlan(plan),
+              this.toMeasuredRunHistoryPlan(plan, stageChanges),
               stageChanges.fieldErrors
             );
             if (doneResult.isErr()) return err(doneResult.error);
@@ -3554,10 +3684,13 @@ export class ComputedUpdateWorker {
                 : undefined
             );
             if (enqueueResult.isErr()) return err(enqueueResult.error);
+            settleQueuedCosts(stageChanges, nextTask, enqueueResult.value.merged);
             stagedContinuations.push({
               taskId: enqueueResult.value.taskId,
               ...(enqueueResult.value.claimed ? { claimed: enqueueResult.value.claimed } : {}),
             });
+          } else {
+            settleTerminalCosts(stageChanges.stepCosts);
           }
 
           // Mark seed task as done
@@ -3566,7 +3699,7 @@ export class ComputedUpdateWorker {
             task,
             txContext,
             stageChanges.rejectedCells,
-            toRunHistoryPlan(plan),
+            this.toMeasuredRunHistoryPlan(plan, stageChanges),
             stageChanges.fieldErrors
           );
           if (doneResult.isErr()) return err(doneResult.error);
@@ -3817,6 +3950,7 @@ export class ComputedUpdateWorker {
       if (maxDirtyRecords <= 0) {
         const result = await this.updater.execute(split.stagePlan, params.context, params.run, {
           ...ASYNC_COMPUTED_EXECUTE_OPTIONS,
+          measureCost: this.outboxConfig.runHistoryEnabled,
           lockWait: params.lockOptions.wait,
           lockWaitTimeoutMs: params.lockOptions.waitTimeoutMs,
           maxStatements,
@@ -3919,6 +4053,7 @@ export class ComputedUpdateWorker {
           params.run,
           {
             ...ASYNC_COMPUTED_EXECUTE_OPTIONS,
+            measureCost: this.outboxConfig.runHistoryEnabled,
             lockWait: params.lockOptions.wait,
             lockWaitTimeoutMs: params.lockOptions.waitTimeoutMs,
             maxStatements,
@@ -3952,6 +4087,7 @@ export class ComputedUpdateWorker {
 
       const result = await this.updater.execute(split.stagePlan, params.context, params.run, {
         ...ASYNC_COMPUTED_EXECUTE_OPTIONS,
+        measureCost: this.outboxConfig.runHistoryEnabled,
         lockWait: params.lockOptions.wait,
         lockWaitTimeoutMs: params.lockOptions.waitTimeoutMs,
         maxStatements,
@@ -4090,6 +4226,7 @@ export class ComputedUpdateWorker {
         scopeId: params.ledgerScopeId,
         stepTableIds: stageStepTables,
         appendFrontier: params.selfReferential,
+        measureCost: Boolean(stageChanges.stepCosts?.length),
         ...(frontierSourceTableIds.length > 0 ? { frontierSourceTableIds } : {}),
         retireFrontierUpToSeq:
           !propagationTruncated && partialOutcome.frontierMaxSeq !== undefined
@@ -4098,6 +4235,26 @@ export class ComputedUpdateWorker {
         settlementMode,
       });
       if (ledgerResult.isErr()) return err(ledgerResult.error);
+      for (const { tableId, cost } of stageChanges.stepCosts ?? []) {
+        const added = ledgerResult.value.newFrontierRowsByTable?.get(tableId) ?? 0;
+        const dirty = ledgerResult.value.processedByTable.find((row) => row.tableId === tableId);
+        // The final batch can seed deferred steps from this batch's exclusion
+        // ledger, even when this batch inserted no frontier rows.
+        const maySeedLater =
+          finalSplit.deferred &&
+          (finalSplit.deferred.steps.some((step) => step.tableId.toString() === tableId) ||
+            finalSplit.deferred.edges.some((edge) => edge.fromTableId.toString() === tableId));
+        for (const field of cost) {
+          // The INSERT's output is a subset of this batch's dirty rows. A
+          // complete field evaluation proves that every inserted row was computed.
+          if (field.computed === 0 || ledgerResult.value.newFrontierRows === 0) {
+            field.requeued = 0;
+          } else if (ledgerResult.value.newFrontierRowsByTable) {
+            field.requeued = added === 0 || field.computed === dirty?.recordCount ? added : null;
+          }
+          if (maySeedLater && field.requeued !== field.computed) field.requeued = null;
+        }
+      }
       // Whole-table seeding progress: cursors advance only once the slice's
       // propagation completed; a truncated slice re-seeds from the old cursor.
       const seedAllCursors = propagationTruncated
@@ -4112,6 +4269,7 @@ export class ComputedUpdateWorker {
         partialOutcome.wholeTableSeedTables ?? []
       );
       const finishResult = await this.finishStageWithPartialBatch({
+        historyStage: finalStagePlan,
         task: params.task,
         setPhase: params.setPhase,
         plan,
@@ -4140,6 +4298,7 @@ export class ComputedUpdateWorker {
         orchestration: params.orchestration,
         context: params.context,
         logContext: params.logContext,
+        stageChanges,
         rejectedCells: stageChanges.rejectedCells,
         fieldErrors: stageChanges.fieldErrors,
       });
@@ -4229,11 +4388,12 @@ export class ComputedUpdateWorker {
         if (resolved.isErr()) return err(resolved.error);
         if (resolved.value.skip) {
           params.setPhase('mark_done');
+          settleTerminalCosts(stageChanges.stepCosts);
           const done = await this.markTaskDone(
             params.task,
             params.context,
             stageChanges.rejectedCells,
-            toRunHistoryPlan(plan),
+            this.toMeasuredRunHistoryPlan(plan, stageChanges, finalStagePlan),
             stageChanges.fieldErrors
           );
           if (done.isErr()) return err(done.error);
@@ -4245,6 +4405,7 @@ export class ComputedUpdateWorker {
         }
       }
       const finishResult = await this.finishStageWithContinuation({
+        historyStage: finalStagePlan,
         task: params.task,
         setPhase: params.setPhase,
         plan: { ...plan, terminalFieldErrors: stageChanges.fieldErrors },
@@ -4263,6 +4424,7 @@ export class ComputedUpdateWorker {
         logContext: params.logContext,
         continuations: params.continuations,
         relayWorkerId: params.relayWorkerId,
+        stageChanges,
         rejectedCells: stageChanges.rejectedCells,
         fieldErrors: stageChanges.fieldErrors,
       });
@@ -4280,6 +4442,7 @@ export class ComputedUpdateWorker {
    * hash. The step is not complete, so run progress does not advance.
    */
   private async finishStageWithPartialBatch(params: {
+    historyStage: ComputedUpdatePlan;
     continuations?: ContinuationRef[];
     /** When set, the continuation is relay-claimed for this worker. */
     relayWorkerId?: string;
@@ -4309,6 +4472,7 @@ export class ComputedUpdateWorker {
     orchestration?: ComputedRealtimeOrchestrationDto;
     context: IExecutionContext;
     logContext: Record<string, unknown>;
+    stageChanges: ComputedUpdateResult;
     rejectedCells?: ReadonlyArray<ComputedCellLimitRejection>;
     fieldErrors?: ReadonlyArray<ComputedActivityFieldError>;
   }): Promise<Result<boolean, DomainError>> {
@@ -4384,7 +4548,7 @@ export class ComputedUpdateWorker {
       params.task,
       params.context,
       params.rejectedCells,
-      toRunHistoryPlan(params.plan),
+      this.toMeasuredRunHistoryPlan(params.plan, params.stageChanges, params.historyStage),
       params.fieldErrors
     );
     if (doneResult.isErr()) return err(doneResult.error);
@@ -4400,8 +4564,10 @@ export class ComputedUpdateWorker {
       Parameters<ComputedUpdateWorker['enqueueStageContinuation']>[0],
       'predecessorTaskId'
     > & {
+      historyStage: ComputedUpdatePlan;
       task: AnyOutboxItem;
       setPhase: (phase: 'enqueue_stage_continuation' | 'mark_done') => void;
+      stageChanges: ComputedUpdateResult;
       rejectedCells?: ReadonlyArray<ComputedCellLimitRejection>;
       fieldErrors?: ReadonlyArray<ComputedActivityFieldError>;
     }
@@ -4415,13 +4581,22 @@ export class ComputedUpdateWorker {
       tracestate: params.task.tracestate,
     });
     if (continuationResult.isErr()) return err(continuationResult.error);
+    if (continuationResult.value) {
+      settleQueuedCosts(
+        params.stageChanges,
+        continuationResult.value.task,
+        continuationResult.value.merged
+      );
+    } else {
+      settleTerminalCosts(params.stageChanges.stepCosts);
+    }
 
     params.setPhase('mark_done');
     const doneResult = await this.markTaskDone(
       params.task,
       params.context,
       params.rejectedCells,
-      toRunHistoryPlan(params.plan),
+      this.toMeasuredRunHistoryPlan(params.plan, params.stageChanges, params.historyStage),
       params.fieldErrors
     );
     if (doneResult.isErr()) return err(doneResult.error);
@@ -4456,7 +4631,9 @@ export class ComputedUpdateWorker {
     tracestate?: string;
     context: IExecutionContext;
     logContext: Record<string, unknown>;
-  }): Promise<Result<void, DomainError>> {
+  }): Promise<
+    Result<{ task: ComputedUpdateOutboxTaskInput; merged: boolean } | undefined, DomainError>
+  > {
     const pruned = new Set(params.valuePrunedTableIds);
     const seedPlan = pruned.size
       ? {
@@ -4556,7 +4733,7 @@ export class ComputedUpdateWorker {
       continuationSeedAllTables: continuationPlan.seedAllTableIds?.length ?? 0,
       ...params.logContext,
     });
-    return ok(undefined);
+    return ok({ task: nextTask, merged: enqueueResult.value.merged });
   }
 
   private async planNextStage(

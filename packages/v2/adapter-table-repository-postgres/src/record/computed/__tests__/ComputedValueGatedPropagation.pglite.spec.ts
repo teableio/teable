@@ -23,7 +23,7 @@ import {
 import { Pg16TypeValidationStrategy } from '@teable/v2-formula-sql-pg';
 import { sql } from 'kysely';
 import { err } from 'neverthrow';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   createPGliteDb,
@@ -649,7 +649,7 @@ describe('value-gated link propagation', () => {
     }
   });
 
-  it('does not dirty a lookup when ROUND is unchanged', async () => {
+  it.each([true, false])('measures empty lookup work with ROUND storage=%s', async (hasStorage) => {
     data = await createPGliteDb();
     const { baseId, orders, customers, roundedId, lookupId, linkId, xId } = createLinkedTables();
     await data.pglite.exec(createSchemaSql());
@@ -660,6 +660,9 @@ describe('value-gated link propagation', () => {
       INSERT INTO "${BASE_ID}"."${CUSTOMERS_ID}"
         VALUES ('${customerId}', 1, 'c1', NULL, '${orderId}', '1'::jsonb);
     `);
+    if (!hasStorage) {
+      await data.pglite.exec(`ALTER TABLE "${BASE_ID}"."${ORDERS_ID}" DROP COLUMN col_rounded`);
+    }
 
     const plan: ComputedUpdatePlan = {
       baseId,
@@ -696,24 +699,132 @@ describe('value-gated link propagation', () => {
           actorId: ActorId.create(ACTOR_ID)._unsafeUnwrap(),
         },
         undefined,
-        { collectChanges: true }
+        { collectChanges: true, measureCost: true }
       );
-      expect(result.isOk()).toBe(true);
+      const costs = result._unsafeUnwrap().stepCosts?.flatMap((step) => step.cost) ?? [];
+      const formulaCost = costs.find((cost) => cost.fieldId === roundedId.toString());
+      const lookupCost = costs.find((cost) => cost.fieldId === lookupId.toString());
+      if (hasStorage) {
+        expect(formulaCost).toMatchObject({ computed: 1, changed: 0 });
+        expect(lookupCost).toMatchObject({ computed: 0, changed: 0, requeued: 0, fullScan: false });
+      } else {
+        expect(formulaCost).toBeUndefined();
+        expect(lookupCost).toBeUndefined();
+      }
     });
 
-    const order = (
-      await data.pglite.query(
-        `SELECT col_rounded FROM "${BASE_ID}"."${ORDERS_ID}" WHERE __id = '${orderId}'`
-      )
-    ).rows[0] as { col_rounded: number };
-    expect(order.col_rounded).toBe(1);
     const customer = (
       await data.pglite.query(
         `SELECT __version, col_lookup FROM "${BASE_ID}"."${CUSTOMERS_ID}" WHERE __id = '${customerId}'`
       )
     ).rows[0] as { __version: number; col_lookup: unknown };
     expect(customer.__version).toBe(1);
+    expect(lookupNumber(customer.col_lookup)).toBe(1);
     expect((await data.pglite.query('SELECT * FROM customer_updates')).rows).toEqual([]);
+  });
+
+  it('commits lookup updates without fabricated costs when scan attribution times out', async () => {
+    data = await createPGliteDb();
+    const { baseId, orders, customers, roundedId, lookupId } = createLinkedTables();
+    const orderId = rec('1');
+    await data.pglite.exec(`
+      ${createSchemaSql()}
+      INSERT INTO "${BASE_ID}"."${ORDERS_ID}" VALUES ('${orderId}', 1, 2.1, 2);
+      INSERT INTO "${BASE_ID}"."${CUSTOMERS_ID}"
+        VALUES ('${rec('4')}', 1, 'c1', NULL, '${orderId}', '1'::jsonb);
+      CREATE FUNCTION fail_scan_cost() RETURNS void LANGUAGE plpgsql AS $$
+        BEGIN
+          RAISE EXCEPTION 'canceling statement due to statement timeout' USING ERRCODE = '57014';
+        END;
+      $$;
+    `);
+    const query = data.pglite.query.bind(data.pglite);
+    vi.spyOn(data.pglite, 'query').mockImplementation((statement, params, options) =>
+      statement.includes('/* computed:scan-cost */')
+        ? query('select fail_scan_cost()')
+        : query(statement, params, options)
+    );
+    const plan: ComputedUpdatePlan = {
+      baseId,
+      seedTableId: orders.id(),
+      seedRecordIds: [RecordId.create(orderId)._unsafeUnwrap()],
+      extraSeedRecords: [],
+      steps: [{ tableId: customers.id(), fieldIds: [lookupId], level: 0 }],
+      edges: [
+        {
+          fromTableId: orders.id(),
+          toTableId: customers.id(),
+          fromFieldId: roundedId,
+          toFieldId: lookupId,
+          propagationMode: 'allTargetRecords',
+          order: 0,
+        },
+      ],
+      estimatedComplexity: 1,
+      changeType: 'update',
+      sameTableBatches: [],
+    };
+    const result = await data.db.transaction().execute(async (trx) =>
+      (
+        await createUpdater(trx, [orders, customers]).execute(
+          plan,
+          {
+            operationAttribution: startOperationAttribution(),
+            actorId: ActorId.create(ACTOR_ID)._unsafeUnwrap(),
+          },
+          undefined,
+          { collectChanges: true, measureCost: true }
+        )
+      )._unsafeUnwrap()
+    );
+    expect(result.stepCosts).toBeUndefined();
+    const { rows } = await data.pglite.query<{ col_lookup: unknown }>(
+      `SELECT col_lookup FROM "${BASE_ID}"."${CUSTOMERS_ID}"`
+    );
+    expect(lookupNumber(rows[0]?.col_lookup)).toBe(2);
+  });
+
+  it('keeps later lookup costs unknown after a value-gating input loses storage', async () => {
+    data = await createPGliteDb();
+    const tables = createCascadeTables();
+    const orderId = rec('1');
+    const customerId = rec('4');
+    await data.pglite.exec(`
+      ${createCascadeSchemaSql()}
+      INSERT INTO "${BASE_ID}"."${ORDERS_ID}" VALUES ('${orderId}', 1, 1.4, 1, NULL, 1);
+      INSERT INTO "${BASE_ID}"."${CUSTOMERS_ID}"
+        VALUES ('${customerId}', 1, 'c1', NULL, '${orderId}', '1'::jsonb, NULL, NULL);
+      INSERT INTO "${BASE_ID}"."${INVOICES_ID}"
+        VALUES ('${rec('7')}', 1, 'inv', NULL, '${customerId}', '1'::jsonb);
+      ALTER TABLE "${BASE_ID}"."${ORDERS_ID}" DROP COLUMN col_rounded;
+    `);
+
+    const { orders, customers, invoices, roundedId, lookupRoundId, invoiceLookupId } = tables;
+    const cascade = cascadePlan(tables);
+    const plan = {
+      ...cascade,
+      seedRecordIds: [RecordId.create(orderId)._unsafeUnwrap()],
+      steps: [
+        { tableId: orders.id(), fieldIds: [roundedId], level: 0 },
+        { tableId: customers.id(), fieldIds: [lookupRoundId], level: 1 },
+        { tableId: invoices.id(), fieldIds: [invoiceLookupId], level: 2 },
+      ],
+      edges: cascade.edges.filter((edge) =>
+        [lookupRoundId, invoiceLookupId].some((id) => id.equals(edge.toFieldId))
+      ),
+    };
+    await data.db.transaction().execute(async (trx) => {
+      const result = await createUpdater(trx, [orders, customers, invoices]).execute(
+        plan,
+        {
+          operationAttribution: startOperationAttribution(),
+          actorId: ActorId.create(ACTOR_ID)._unsafeUnwrap(),
+        },
+        undefined,
+        { collectChanges: true, measureCost: true }
+      );
+      expect(result._unsafeUnwrap().stepCosts).toBeUndefined();
+    });
   });
 
   it('dirties only linked targets of orders whose ROUND changed', async () => {

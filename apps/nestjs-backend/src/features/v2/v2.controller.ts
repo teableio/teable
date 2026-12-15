@@ -34,6 +34,7 @@ import {
   domainError,
   isForbiddenError,
   isNotFoundError,
+  ok,
   UpdateFieldCommand,
   DeleteTableCommand,
   v2CoreTokens,
@@ -68,6 +69,7 @@ import {
   captureFieldPreviewSource,
   captureFieldPreviewRoute,
   fieldPreviewRoute,
+  fieldPreviewSource,
 } from './v2-field-preview-input';
 import {
   authorizeFieldConversionForeignTables,
@@ -385,9 +387,13 @@ export class V2Controller {
     const command = UpdateFieldCommand.create(request.input, { allowNoop: true });
     if (command.isErr()) this.throwPreviewDomainError(command.error);
     const context = await this.v2ContextFactory.createContext(container);
-    const table = await container
-      .resolve<TableQueryService>(v2CoreTokens.tableQueryService)
-      .getById(context, command.value.tableId);
+    // Authorize the old references from the exact snapshot used by the conversion planner.
+    const source = fieldPreviewSource(request.input);
+    const table = source
+      ? ok(source)
+      : await container
+          .resolve<TableQueryService>(v2CoreTokens.tableQueryService)
+          .getById(context, command.value.tableId);
     if (table.isErr()) {
       this.throwPreviewDomainError(
         isNotFoundError(table.error) || isForbiddenError(table.error)

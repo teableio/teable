@@ -44,11 +44,33 @@ export const graphVoSchema = z
 
 export type IGraphVo = z.infer<typeof graphVoSchema>;
 
+export const fieldComputationRiskSchema = z.object({
+  reasons: z
+    .array(
+      z.enum([
+        'largeSelfLookup',
+        'formulaKey',
+        'sortedRange',
+        'missingIndex',
+        'frequentWrites',
+        'deepDependency',
+        'dependencyCycle',
+      ])
+    )
+    .min(1),
+  rowCount: z.number().int().nonnegative().optional(),
+  strategy: z.enum(['bounded', 'standard']),
+});
+
+export type IFieldComputationRisk = z.infer<typeof fieldComputationRiskSchema>;
+
 export const planFieldVoSchema = z.object({
   estimateTime: z.number(),
   graph: graphVoSchema,
   updateCellCount: z.number(),
   linkFieldCount: z.number().optional(),
+  computationRisk: fieldComputationRiskSchema.optional(),
+  riskAssessmentFailed: z.boolean().optional(),
 });
 
 export type IPlanFieldVo = z.infer<typeof planFieldVoSchema>;

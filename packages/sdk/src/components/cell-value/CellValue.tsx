@@ -16,7 +16,8 @@ import { CellValueType, FieldType, getTextActionType } from '@teable/core';
 import { useTheme } from '@teable/ui-lib';
 import type { JSX } from 'react';
 import type { IFieldInstance } from '../../model';
-import { isMarkdownShowAs, normalizeMarkdownValue, stripMarkdown } from '../editor/long-text/utils';
+import { getMarkdownPreview } from '../editor/long-text/markdown-preview';
+import { isMarkdownShowAs, normalizeMarkdownValue } from '../editor/long-text/utils';
 import { CellAttachment } from './cell-attachment';
 import { CellButton } from './cell-button';
 import { CellCheckbox } from './cell-checkbox';
@@ -70,9 +71,12 @@ const renderLongText: RenderFn = ({ value, className, plainLongText, options }) 
     return <CellMarkdown value={normalized} className={className} />;
   }
   const strValue = normalizeMarkdownValue(value);
+  if (plainLongText && isMarkdown) {
+    const { text, links } = getMarkdownPreview(strValue);
+    return <CellText value={text} links={links} className={className} ellipsis />;
+  }
   if (plainLongText) {
-    const stripped = isMarkdown ? stripMarkdown(strValue) : strValue;
-    const plainTextValue = stripped ? normalizeLongTextPlainPreview(stripped) : stripped;
+    const plainTextValue = strValue ? normalizeLongTextPlainPreview(strValue) : strValue;
     return <CellText value={plainTextValue} className={className} ellipsis />;
   }
   return <CellText value={strValue} className={className} />;

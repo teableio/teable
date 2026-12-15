@@ -791,6 +791,37 @@
       "unpaid": "Не оплачено",
       "paused": "Припинено",
       "seatLimitExceeded": "Перевищено кількість місць"
+    },
+    "creditUsageSummary": {
+      "automationAiAction": "Автоматизація AI дії",
+      "aiGeneration": "AI створення",
+      "aiImageGeneration": "Генерація зображень ШІ",
+      "fieldAiGeneration": "AI створення для полів",
+      "aiChat": "AI чат",
+      "appGeneration": "Конструктор додатків",
+      "scrape": "Веб-скрейпінг",
+      "apiProxy": "AI додатка",
+      "routine": "Рутина",
+      "appIntegration": "Сторонні застосунки",
+      "publicFileTraffic": "Трафік публічних файлів",
+      "system": "Система",
+      "nameColumn": "Назва",
+      "typeColumn": "Тип",
+      "creditsColumn": "Кредити",
+      "memberColumn": "Учасник",
+      "modelColumn": "Модель",
+      "refund": "Повернення",
+      "refundReason": {
+        "empty_response": "Асистент не повернув придатного результату, тому кредити за цей запит було повернуто.",
+        "stream_ended_in_error": "Виконання завершилося помилкою, тому кредити за невдалий запит було повернуто."
+      },
+      "notRecorded": "Не записано",
+      "appHosting": "Робота застосунків",
+      "hostingUsageDay": "Витрати за {{day}}",
+      "timeUtcColumn": "Час (UTC)",
+      "transactionTypeColumn": "Тип операції",
+      "refundReasonColumn": "Причина повернення",
+      "charge": "Списання"
     }
   },
   "admin": {
@@ -1228,7 +1259,7 @@
       "list": {
         "publicOrigin": {
           "title": "Змінна середовища PUBLIC_ORIGIN",
-          "description": "Налаштування змінної середовища <strong>PUBLIC_ORIGIN</strong> не відповідає поточній адресі доступу <underline>https://example.com</underline>, імпорт xlsx, csv та функції поля вкладень можуть працювати неправильно, рекомендується встановити на <underline>https://example.com</underline>"
+          "description": "Налаштування змінної середовища <strong>{{envPublicOrigin}}</strong> не відповідає поточній адресі доступу <underline>{{currentPublicOrigin}}</underline>, імпорт xlsx, csv та функції поля вкладень можуть працювати неправильно, рекомендується встановити на <underline>{{currentPublicOrigin}}</underline>"
         },
         "https": {
           "title": "Увімкнути HTTPS",

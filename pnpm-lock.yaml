@@ -1940,15 +1940,15 @@ importers:
       rehype-sanitize:
         specifier: 6.0.0
         version: 6.0.0
+      remark:
+        specifier: 15.0.1
+        version: 15.0.1(supports-color@10.2.2)
       remark-cjk-friendly:
         specifier: 2.0.1
         version: 2.0.1(@types/mdast@4.0.4)(micromark-util-types@2.0.1)(micromark@4.0.1(supports-color@10.2.2))(unified@11.0.5)
       remark-gfm:
         specifier: 4.0.0
         version: 4.0.0(supports-color@10.2.2)
-      remove-markdown:
-        specifier: 0.6.3
-        version: 0.6.3
       scroller:
         specifier: 0.0.3
         version: 0.0.3
@@ -1989,6 +1989,9 @@ importers:
       '@types/lodash':
         specifier: 4.17.0
         version: 4.17.0
+      '@types/mdast':
+        specifier: 4.0.4
+        version: 4.0.4
       '@types/node':
         specifier: 24.19.2
         version: 24.19.2
@@ -18644,9 +18647,6 @@ packages:
 
   remark@15.0.1:
     resolution: {integrity: sha512-Eht5w30ruCXgFmxVUSlNWQ9iiimq07URKeFS3hNc8cUWy1llX4KDWfyEDZRycMc+znsN9Ux5/tJ/BFdgdOwA3A==}
-
-  remove-markdown@0.6.3:
-    resolution: {integrity: sha512-Qvp2p0Q1irE7AaJO7QemJe04HdObHylJrG+q4hszvPlYp7q4EvfINpEIaIEFdB+3XTDp1h6fiyT60ae00gmRow==}
 
   rename-overwrite@5.0.4:
     resolution: {integrity: sha512-BOR/6Zr3F0vmTzwvkiCZaPrzv1NJZQVRhrWA4w2IQtj33owmh5Y4LRajsR4QrqdIgLlAqOLEEc1PiUf15ku9hQ==}
@@ -35552,8 +35552,6 @@ snapshots:
       unified: 11.0.5
     transitivePeerDependencies:
       - supports-color
-
-  remove-markdown@0.6.3: {}
 
   rename-overwrite@5.0.4:
     dependencies:

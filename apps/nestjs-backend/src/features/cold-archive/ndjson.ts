@@ -1,4 +1,5 @@
-import type { Readable } from 'node:stream';
+import type { Duplex, Readable } from 'node:stream';
+import { pipeline } from 'node:stream';
 
 const NEWLINE = 0x0a;
 
@@ -48,3 +49,19 @@ export async function* iterateNdjsonLines(stream: Readable): AsyncGenerator<stri
     stream.destroy();
   }
 }
+
+/**
+ * Lines of a compressed source. `source.pipe(decompressor)` would drop a source
+ * error (a connection lost mid-download, a missing run file): the decompressor
+ * never ends, the reader waits forever and the job keeps its lock. pipeline
+ * destroys the decompressor with that error, so the reader throws it, and
+ * closes the source when the reader stops early.
+ */
+export const iterateCompressedNdjsonLines = (
+  source: Readable,
+  decompressor: Duplex
+): AsyncGenerator<string> => {
+  // the error reaches the caller through the decompressor, not this callback
+  pipeline(source, decompressor, () => undefined);
+  return iterateNdjsonLines(decompressor);
+};

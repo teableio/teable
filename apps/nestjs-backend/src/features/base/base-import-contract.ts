@@ -1,3 +1,5 @@
+import type { DomainError } from '@teable/v2-core';
+
 export interface IBaseImportProgress {
   phase: string;
   detail?: string;
@@ -36,6 +38,16 @@ export const formatBaseImportError = (error: unknown, fallback = 'Import failed'
 
   return fallback;
 };
+
+/**
+ * The error an import step throws for a failed v2 command: the English message, with the
+ * domain error's translation kept for the stream's error event (`getErrorLocalization`).
+ */
+export const toBaseImportError = (error: DomainError, fallback: string): Error =>
+  Object.assign(
+    new Error(formatBaseImportError(error, fallback)),
+    error.localization ? { localization: error.localization } : {}
+  );
 
 const stringifyErrorDetails = (details: unknown): string | undefined => {
   if (details === undefined || details === null) {

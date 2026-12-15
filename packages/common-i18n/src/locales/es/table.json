@@ -357,6 +357,23 @@
         "saveFailedAfterFieldSaved": "Campo guardado, pero falló la actualización automática programada. Vuelve a abrir la configuración del campo para reintentarlo."
       },
       "confirmFieldChange": "Confirm Field Change",
+      "computationRisk": {
+        "title": "Este campo puede ralentizar las actualizaciones",
+        "moreSuggestions": "Más sugerencias ({{value}})",
+        "estimatedRows": "Registros estimados en esta tabla: {{rows}}",
+        "assessmentFailed": "No se pudo comprobar el riesgo de cálculo. Vuelve a la configuración del campo e intenta guardar otra vez para repetir la comprobación.",
+        "adjust": "Volver a la configuración del campo",
+        "saveAnyway": "Guardar de todos modos",
+        "reasons": {
+          "largeSelfLookup": "Esta búsqueda consulta la misma tabla, que es grande. Restringe el filtro o busca valores en una tabla más pequeña.",
+          "formulaKey": "La búsqueda de coincidencias usa un campo de fórmula. Si puedes, usa un campo de texto o numérico con valores almacenados.",
+          "sortedRange": "Ordenar muchos resultados puede ser lento. Restringe el filtro o quita la ordenación si el orden no importa.",
+          "missingIndex": "Un campo que se usa para buscar coincidencias u ordenar no tiene un índice adecuado. Pide a un administrador que revise los índices.",
+          "frequentWrites": "Los datos de origen cambian a menudo. Usa un origen que cambie con menor frecuencia o restringe el filtro.",
+          "deepDependency": "Este campo depende de una larga cadena de campos calculados. Acorta la cadena o usa un campo con valores almacenados.",
+          "dependencyCycle": "Las dependencias pueden formar un ciclo. Cambia las referencias para que el campo no dependa indirectamente de sí mismo."
+        }
+      },
       "areYouSurePerformIt": "¿Estás seguro de que quieres realizarlo?",
       "addDescription": "Agregar descripción",
       "dbFieldName": "Nombre de campo de DB",
@@ -575,11 +592,11 @@
       },
       "autoFillFieldDialog": {
         "title": "Actualizar todos los registros",
-        "description": "Todos los registros en la vista actual se actualizarán, incluidos todos los datos relacionados generados por el campo"
+        "description": "Se generarán valores para {{count}} filas de la vista actual. La tarea se ejecuta en segundo plano."
       },
       "autoFillConfirm": {
         "title": "¿Generar toda la columna?",
-        "description": "Generar toda la columna actualizará {{rowCount}} filas. Esta operación puede consumir muchos recursos de IA.",
+        "description": "Se generarán valores para {{count}} filas de la vista actual. La tarea se ejecuta en segundo plano.",
         "emptyOnlyMode": "Rellenar solo celdas vacías",
         "emptyOnlyModeDesc": "Generar solo para celdas vacías; el contenido existente no se sobrescribirá",
         "allMode": "Generar toda la columna",
@@ -2016,7 +2033,7 @@
     },
     "moveToBase": {
       "menu": "Mover",
-      "title": "Mover \"{{name}}\" a otro proyecto",
+      "title": "Mover <b>{{name}}</b> a otro proyecto",
       "confirm": "Mover",
       "targetLabel": "Proyecto de destino",
       "targetPlaceholder": "Selecciona un proyecto",
@@ -2058,7 +2075,6 @@
       "closeAndMove": "Cerrar sandbox y mover",
       "closingAndMoving": "Cerrando sandbox y moviendo…",
       "successTitle": "Trasladado",
-      "successDescription": "\"{{name}}\" ya está en {{baseName}}.",
       "successDescription_one": "<b>{{count}}</b> nodo movido a <b>{{baseName}}</b>",
       "successDescription_many": "<b>{{count}}</b> nodos movidos a <b>{{baseName}}</b>",
       "successDescription_other": "<b>{{count}}</b> nodos movidos a <b>{{baseName}}</b>",

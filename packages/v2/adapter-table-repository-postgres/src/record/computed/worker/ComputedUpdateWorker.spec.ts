@@ -3507,7 +3507,7 @@ describe('ComputedUpdateWorker stage budget', () => {
     }
   );
 
-  it('relay-claims field-backfill cursor continuations without a separate claimById round trip', async () => {
+  it.each([499, 0])('records %s locked rows and relays the backfill cursor', async (locked) => {
     const fieldId = FieldId.create(FIELD_ID)._unsafeUnwrap();
     const tableId = TableId.create(TABLE_ID)._unsafeUnwrap();
     const baseId = BaseId.create(BASE_ID)._unsafeUnwrap();
@@ -3550,12 +3550,18 @@ describe('ComputedUpdateWorker stage budget', () => {
       .mockResolvedValueOnce(
         ok({
           fields: [field],
-          batch: { recordCount: 500, lastRecordId: RECORD_ID, hasMore: true },
+          batch: {
+            recordCount: 500,
+            lockedRecordCount: locked,
+            lastRecordId: RECORD_ID,
+            hasMore: true,
+          },
         })
       )
       .mockResolvedValueOnce(
         ok({
           fields: [field],
+          // This batch carries pagination progress but no measurement evidence.
           batch: { recordCount: 167, lastRecordId: `rec${'e'.repeat(16)}`, hasMore: false },
         })
       );
@@ -3597,10 +3603,34 @@ describe('ComputedUpdateWorker stage budget', () => {
       })
     );
     expect(claimById).not.toHaveBeenCalled();
-    const markedDoneIds = markDone.mock.calls.map((call) =>
-      typeof call[0] === 'string' ? call[0] : call[0].id
-    );
-    expect(markedDoneIds).toEqual(expect.arrayContaining([task.id, 'cuo-backfill-2']));
+    expect(markDone).toHaveBeenNthCalledWith(1, task, expect.anything(), {
+      runHistoryPlan: {
+        steps: [
+          {
+            tableId: TABLE_ID,
+            level: 0,
+            fieldIds: [FIELD_ID],
+            cost: [
+              {
+                fieldId: FIELD_ID,
+                computed: locked,
+                changed: null,
+                requeued: 0,
+                elapsedMs: expect.any(Number),
+                fullScan: true,
+              },
+            ],
+          },
+        ],
+        edges: [],
+      },
+    });
+    expect(markDone).toHaveBeenNthCalledWith(2, relayClaimedContinuation, expect.anything(), {
+      runHistoryPlan: {
+        steps: [{ tableId: TABLE_ID, level: 0, fieldIds: [FIELD_ID], cost: [] }],
+        edges: [],
+      },
+    });
   });
 
   it.each([1, 2, 100])(
@@ -3639,6 +3669,7 @@ describe('ComputedUpdateWorker stage budget', () => {
             fields: [field],
             batch: {
               recordCount: rows.length,
+              lockedRecordCount: rows.length,
               lastRecordId: rows.at(-1),
               hasMore: start + rows.length < source.length,
             },

@@ -1,6 +1,7 @@
 /* eslint-disable sonarjs/no-identical-functions */
 /* eslint-disable sonarjs/no-duplicate-string */
 /* eslint-disable @typescript-eslint/naming-convention */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { HttpException, HttpStatus } from '@nestjs/common';
 
 import {
@@ -8,16 +9,22 @@ import {
   DbFieldType,
   FieldType,
   getDefaultFormatting,
+  type IFieldRo,
   type IFieldVo,
 } from '@teable/core';
+import { v2RecordRepositoryPostgresTokens } from '@teable/v2-adapter-table-repository-postgres';
 import type * as V2ContractHttp from '@teable/v2-contract-http';
 import {
   DefaultTableMapper,
   tableProvisionPendingError,
+  UpdateFieldCommand,
+  v2CoreTokens,
+  type FieldConversionPreparation,
+  type IExecutionContext,
   type ITablePersistenceDTO,
   type Table,
-  v2CoreTokens,
 } from '@teable/v2-core';
+import { ClsService } from 'nestjs-cls';
 import { err, ok, type Result } from 'neverthrow';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -71,6 +78,7 @@ vi.mock('@teable/v2-contract-http', async (importOriginal) => {
   };
 });
 
+import type { IClsStore } from '../../../types/cls';
 import { FieldOpenApiV2Service } from './field-open-api-v2.service';
 
 type ITestFieldOpenApiV2Service = {
@@ -3417,6 +3425,257 @@ describe('FieldOpenApiV2Service pending propagation', () => {
     expect(tableQueryService.getById).toHaveBeenCalledOnce();
     expect(commandBus.execute).toHaveBeenCalledOnce();
   });
+});
+
+describe('FieldOpenApiV2Service create plan without a current read-only route', () => {
+  const tableId = `tbl${'a'.repeat(16)}`;
+  const foreignTableId = `tbl${'b'.repeat(16)}`;
+  const fieldId = `fld${'c'.repeat(16)}`;
+  const fieldRo: IFieldRo = {
+    type: FieldType.SingleLineText as const,
+    isLookup: true,
+    isConditionalLookup: true,
+    lookupOptions: {
+      foreignTableId,
+      lookupFieldId: fieldId,
+      filter: {
+        conjunction: 'and' as const,
+        filterSet: [{ fieldId, operator: 'isNotEmpty' as const, value: null }],
+      },
+    },
+  };
+
+  const fixture = () => {
+    const cls = new ClsService<IClsStore>(new AsyncLocalStorage());
+    const admission = createFieldReferenceAdmissionService();
+    const containers = {
+      getPreviewContainerForTable: vi.fn().mockResolvedValue(null),
+      getContainerForTable: vi.fn().mockRejectedValue(new Error('Write route is unavailable')),
+    };
+    const service = new FieldOpenApiV2Service(
+      containers as never,
+      {} as never,
+      {} as never,
+      cls,
+      admission as never,
+      {} as never,
+      {} as never
+    );
+    return { cls, admission, service };
+  };
+
+  it('returns the dry header without provisioning a write route', async () => {
+    const { cls, service } = fixture();
+    await cls.run(async () => {
+      await expect(service.planFieldCreate(tableId, fieldRo)).resolves.toEqual({
+        estimateTime: 0,
+        updateCellCount: 0,
+      });
+    });
+  });
+
+  it('keeps a foreign reference admission refusal when advisory evidence is unavailable', async () => {
+    const { cls, admission, service } = fixture();
+    const forbidden = new HttpException('Foreign table is not readable', HttpStatus.FORBIDDEN);
+    admission.assertNewForeignTableAllowed.mockRejectedValue(forbidden);
+    await cls.run(async () => {
+      await expect(service.planFieldCreate(tableId, fieldRo)).rejects.toBe(forbidden);
+    });
+  });
+});
+
+describe('FieldOpenApiV2Service plan computation risk evidence', () => {
+  const tableId = `tbl${'a'.repeat(16)}`;
+  const titleId = `fld${'a'.repeat(16)}`;
+  const fieldId = `fld${'b'.repeat(16)}`;
+  const expression = 'countall({values})';
+  const filter = {
+    conjunction: 'and' as const,
+    filterSet: [{ fieldId: titleId, operator: 'is' as const, isSymbol: true, value: titleId }],
+  };
+  const fieldRo: IFieldRo = {
+    type: FieldType.ConditionalRollup,
+    name: 'Result',
+    options: { expression, foreignTableId: tableId, lookupFieldId: titleId, filter },
+  };
+  const tableDto: ITablePersistenceDTO = {
+    id: tableId,
+    baseId: `bse${'a'.repeat(16)}`,
+    name: 'Preview',
+    dbTableName: 'base.preview',
+    primaryFieldId: titleId,
+    fields: [
+      { id: titleId, name: 'Title', type: 'singleLineText', dbFieldName: 'title' },
+      { id: fieldId, name: 'Result', type: 'number', dbFieldName: 'result' },
+    ],
+    views: [{ id: `viw${'a'.repeat(16)}`, name: 'Grid', type: 'grid', columnMeta: {} }],
+  };
+
+  const fixture = ({ displayOnly = false, readable = true, linkSideEffectCount = 0 } = {}) => {
+    const mapper = new DefaultTableMapper();
+    const rollup = {
+      id: fieldId,
+      name: 'Result',
+      type: 'conditionalRollup' as const,
+      dbFieldName: 'result',
+      options: { expression },
+      config: { foreignTableId: tableId, lookupFieldId: titleId, condition: { filter } },
+      cellValueType: 'number',
+      isMultipleCellValue: false,
+    };
+    const table = mapper
+      .toDomain(displayOnly ? { ...tableDto, fields: [tableDto.fields[0]!, rollup] } : tableDto)
+      ._unsafeUnwrap();
+    const projectedTable = mapper
+      .toDomain({
+        ...tableDto,
+        fields: [tableDto.fields[0]!, { ...rollup, name: 'New Result' }],
+      })
+      ._unsafeUnwrap();
+    const command = UpdateFieldCommand.create({
+      tableId,
+      fieldId,
+      field: { name: 'New Result' },
+    })._unsafeUnwrap();
+    const facts: FieldConversionPreparation = {
+      command,
+      table,
+      projectedTable,
+      previousField: table.getField((field) => field.id().equals(command.fieldId))._unsafeUnwrap(),
+      foreignTables: [],
+      updateSpecs: [],
+      plannedSideEffects: [],
+      isNoop: false,
+      isTypeConversion: !displayOnly,
+      requiresDataRewrite: true,
+      affectedCellCount: null,
+      linkSideEffectCount,
+    };
+    const assessComputationRisk = vi.fn().mockRejectedValue(new Error('Catalog read failed'));
+    const aggregate = vi
+      .fn()
+      .mockResolvedValue(ok([{ fieldId: command.fieldId, statisticFunc: 'filled', value: 1 }]));
+    const dependencies = new Map<symbol, unknown>([
+      [v2CoreTokens.tableQueryService, { getById: vi.fn().mockResolvedValue(ok(table)) }],
+      [
+        v2CoreTokens.fieldConversionPreparationService,
+        { prepare: vi.fn().mockResolvedValue(ok(facts)) },
+      ],
+      [v2CoreTokens.tableRecordQueryRepository, { aggregate }],
+      [
+        v2CoreTokens.recordQueryPluginRunner,
+        {
+          prepare: vi.fn().mockResolvedValue(
+            ok({
+              guard: vi.fn().mockResolvedValue(ok(undefined)),
+              getScope: vi.fn(() => ok(undefined)),
+            })
+          ),
+        },
+      ],
+      [v2RecordRepositoryPostgresTokens.computedFieldBackfillService, { assessComputationRisk }],
+    ]);
+    const container = { resolve: (token: symbol) => dependencies.get(token) } as never;
+    const validPermissions = vi.fn().mockResolvedValue(undefined);
+    if (!readable) {
+      validPermissions.mockRejectedValue(new HttpException('Forbidden', HttpStatus.FORBIDDEN));
+    }
+    const cls = new ClsService<IClsStore>(new AsyncLocalStorage());
+    const context = {} as IExecutionContext;
+    const service = new FieldOpenApiV2Service(
+      {
+        getPreviewContainerForTable: vi.fn().mockResolvedValue(container),
+        getContainerForTable: vi.fn().mockResolvedValue(container),
+      } as never,
+      { createContext: vi.fn().mockResolvedValue(context) } as never,
+      {} as never,
+      cls,
+      createFieldReferenceAdmissionService() as never,
+      {} as never,
+      { estimateCalcCelPerMs: 1 } as never,
+      undefined,
+      undefined,
+      { validPermissions } as never
+    );
+    vi.spyOn(
+      service as unknown as { getFieldFromV2: FieldOpenApiV2Service['getFieldFromV2'] },
+      'getFieldFromV2'
+    ).mockResolvedValue(
+      (displayOnly
+        ? { id: fieldId, ...fieldRo }
+        : { id: fieldId, type: FieldType.Number }) as IFieldVo
+    );
+    return { aggregate, assessComputationRisk, cls, container, context, facts, service };
+  };
+
+  it('returns the unavailable advisory for create after a failed catalog read', async () => {
+    const { cls, service } = fixture();
+    await cls.run(async () => {
+      await expect(service.planFieldCreate(tableId, fieldRo)).resolves.toEqual({
+        estimateTime: 0,
+        updateCellCount: 0,
+        riskAssessmentFailed: true,
+      });
+    });
+  });
+
+  it.each([
+    {
+      displayOnly: false,
+      linkSideEffectCount: 0,
+      expected: { riskAssessmentFailed: true },
+    },
+    {
+      displayOnly: true,
+      linkSideEffectCount: 0,
+      expected: { skip: true, riskAssessmentFailed: true },
+    },
+    {
+      displayOnly: false,
+      linkSideEffectCount: 2,
+      expected: { linkFieldCount: 2, riskAssessmentFailed: true },
+    },
+  ])(
+    'preserves conversion review without a fallback count (display-only: $displayOnly, link side effects: $linkSideEffectCount)',
+    async ({ displayOnly, linkSideEffectCount, expected }) => {
+      const { aggregate, cls, container, context, facts, service } = fixture({
+        displayOnly,
+        linkSideEffectCount,
+      });
+      await cls.run(async () => {
+        await expect(
+          service.planFieldConvert(tableId, fieldId, { ...fieldRo, name: 'New Result' })
+        ).resolves.toEqual(expected);
+        await expect(service.conversionRiskChecks(container, context, facts)).resolves.toEqual({
+          riskAssessmentFailed: true,
+        });
+      });
+      expect(aggregate).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(['missing stats', 'permission denied'] as const)(
+    'does not return an unavailable advisory for %s',
+    async (reason) => {
+      const readable = reason !== 'permission denied';
+      const { assessComputationRisk, cls, container, context, facts, service } = fixture({
+        displayOnly: true,
+        readable,
+      });
+      if (readable) assessComputationRisk.mockResolvedValue(undefined);
+      await cls.run(async () => {
+        await expect(service.planFieldCreate(tableId, fieldRo)).resolves.toEqual({
+          estimateTime: 0,
+          updateCellCount: 0,
+        });
+        await expect(
+          service.planFieldConvert(tableId, fieldId, { ...fieldRo, name: 'New Result' })
+        ).resolves.toEqual({ skip: true });
+        await expect(service.conversionRiskChecks(container, context, facts)).resolves.toEqual({});
+      });
+      if (!readable) expect(assessComputationRisk).not.toHaveBeenCalled();
+    }
+  );
 });
 
 /** Every acquisition collaborator throws; only the supplied loaded table may be read. */

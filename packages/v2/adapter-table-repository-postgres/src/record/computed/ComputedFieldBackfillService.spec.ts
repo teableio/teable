@@ -1,27 +1,42 @@
+import { PostgresUnitOfWork, resolvePostgresDbOrTx } from '@teable/v2-adapter-db-postgres-shared';
 import {
+  ActorId,
   BaseId,
   CellValueMultiplicity,
   CellValueType,
+  ConditionalLookupField,
+  ConditionalLookupOptions,
   DbFieldName,
+  DefaultTableMapper,
   FieldId,
   FieldName,
   FormulaExpression,
   FormulaMeta,
   TableId,
   createFormulaField,
+  createSingleLineTextField,
   domainError,
+  startOperationAttribution,
   type Field,
   type IExecutionContext,
+  type IUnitOfWork,
   type Table,
 } from '@teable/v2-core';
+import { Pg16TypeValidationStrategy } from '@teable/v2-formula-sql-pg';
+import { sql } from 'kysely';
 import { err, ok } from 'neverthrow';
 import { describe, expect, it, vi } from 'vitest';
 
+import {
+  createPGliteDb,
+  type PGliteTestDb,
+} from '../../schema/visitors/__tests__/helpers/createPGliteDb';
 import { BackfillStageQueue } from './BackfillStageQueue';
 import {
   collectBackfillLockTableNames,
   ComputedFieldBackfillService,
   defaultFieldBackfillConfig,
+  type ComputedFieldBackfillBatchResult,
   type FieldBackfillConfig,
 } from './ComputedFieldBackfillService';
 
@@ -33,12 +48,17 @@ const FIELD_ID = `fld${'d'.repeat(16)}`;
 const SYMMETRIC_FIELD_ID = `fld${'f'.repeat(16)}`;
 const LINK_VALUE_COLUMN = 'Link_value';
 
-const createTestTable = (tableId = HOST_TABLE_ID, inBase = BASE_ID): Table => {
+const createTestTable = (
+  tableId = HOST_TABLE_ID,
+  inBase = BASE_ID,
+  fields: readonly Field[] = []
+): Table => {
   const id = TableId.create(tableId)._unsafeUnwrap();
   const baseId = BaseId.create(inBase)._unsafeUnwrap();
   return {
     id: () => id,
     baseId: () => baseId,
+    getFields: () => fields,
     dbTableName: () =>
       ok({
         split: () => ok({ schema: BASE_ID, tableName: HOST_TABLE_ID }),
@@ -55,6 +75,7 @@ const createComputedField = (id = FIELD_ID): Field => {
       equals: () => false,
     }),
     computed: () => ({ toBoolean: () => true }),
+    dependencies: () => [],
   } as unknown as Field;
 };
 
@@ -128,7 +149,10 @@ const createSymmetricOneOneLinkField = () => {
   };
 };
 
-const createService = (config: FieldBackfillConfig = { mode: 'sync', hybridThreshold: 5000 }) =>
+const createService = (
+  config: FieldBackfillConfig = { mode: 'sync', hybridThreshold: 5000 },
+  options?: { db: PGliteTestDb['db']; metaDb: PGliteTestDb['db']; unitOfWork: IUnitOfWork }
+) =>
   new ComputedFieldBackfillService(
     {
       findOne: vi.fn().mockResolvedValue(
@@ -147,14 +171,63 @@ const createService = (config: FieldBackfillConfig = { mode: 'sync', hybridThres
       error: vi.fn(),
     } as never,
     { sha256: vi.fn(() => 'hash') } as never,
-    {} as never,
+    options?.db ?? ({} as never),
     {
       enqueueFieldBackfill: vi.fn(async () => ok({ taskId: 'cuo_test', merged: false })),
     } as never,
     {} as never,
     config,
-    {} as never
+    new Pg16TypeValidationStrategy(),
+    undefined,
+    options?.metaDb,
+    undefined,
+    options?.unitOfWork
   );
+
+const createConditionalRiskFixture = (sourceId: string) => {
+  const labelId = FieldId.create(`fld${'l'.repeat(16)}`)._unsafeUnwrap();
+  const keyId = FieldId.create(`fld${'k'.repeat(16)}`)._unsafeUnwrap();
+  const label = createSingleLineTextField({
+    id: labelId,
+    name: FieldName.create('Label')._unsafeUnwrap(),
+  })._unsafeUnwrap();
+  const hostLabel =
+    sourceId === HOST_TABLE_ID
+      ? label
+      : createSingleLineTextField({
+          id: FieldId.create(`fld${'m'.repeat(16)}`)._unsafeUnwrap(),
+          name: FieldName.create('Host label')._unsafeUnwrap(),
+        })._unsafeUnwrap();
+  const key = createFormulaField({
+    id: keyId,
+    name: FieldName.create('Key')._unsafeUnwrap(),
+    expression: FormulaExpression.create(`{${hostLabel.id()}}`)._unsafeUnwrap(),
+  })._unsafeUnwrap();
+  const table = createTestTable(HOST_TABLE_ID, BASE_ID, [hostLabel, key]);
+  const sourceTable =
+    sourceId === HOST_TABLE_ID ? table : createTestTable(sourceId, BASE_ID, [label]);
+  const field = ConditionalLookupField.createPending({
+    id: FieldId.create(FIELD_ID)._unsafeUnwrap(),
+    name: FieldName.create('Lookup')._unsafeUnwrap(),
+    conditionalLookupOptions: ConditionalLookupOptions.create({
+      foreignTableId: sourceId,
+      lookupFieldId: labelId.toString(),
+      condition: {
+        filter: {
+          conjunction: 'and',
+          filterSet: [
+            {
+              fieldId: labelId.toString(),
+              operator: 'is',
+              value: { type: 'field', fieldId: keyId.toString() },
+            },
+          ],
+        },
+      },
+    })._unsafeUnwrap(),
+  })._unsafeUnwrap();
+  return { table, sourceTable, field };
+};
 
 describe('ComputedFieldBackfillService collectBackfillFields', () => {
   it('defaults new computed field backfills to hybrid mode', () => {
@@ -614,6 +687,137 @@ describe('ComputedFieldBackfillService collectBackfillFields', () => {
     expect((service as any).outbox.enqueueFieldBackfill).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['hybrid', 'sync'] as const)(
+    'uses the shared structural risk for %s without overriding explicit sync',
+    async (mode) => {
+      const service = createService({ mode, hybridThreshold: 5000 });
+      const { table, field } = createConditionalRiskFixture(HOST_TABLE_ID);
+      const estimate = vi
+        .spyOn(
+          service as unknown as {
+            estimateTableRowCount: () => Promise<number | undefined>;
+          },
+          'estimateTableRowCount'
+        )
+        .mockResolvedValue(1500);
+      const sync = vi.spyOn(service, 'executeSyncMany').mockResolvedValue(ok({ fields: [field] }));
+      const result = await service.backfillMany({} as IExecutionContext, {
+        table,
+        fields: [field],
+      });
+      expect(result.isOk()).toBe(true);
+      if (mode === 'hybrid') {
+        expect(estimate).toHaveBeenCalledTimes(1);
+        expect(sync).not.toHaveBeenCalled();
+        expect(service['outbox'].enqueueFieldBackfill).toHaveBeenCalledWith(
+          expect.objectContaining({ tableId: HOST_TABLE_ID, fieldIds: [FIELD_ID] }),
+          expect.anything()
+        );
+      } else {
+        expect(estimate).not.toHaveBeenCalled();
+        expect(service['outbox'].enqueueFieldBackfill).not.toHaveBeenCalled();
+        expect(sync).toHaveBeenCalledTimes(1);
+      }
+    }
+  );
+
+  it.each([
+    { layout: 'split', lookup: 'fails' },
+    { layout: 'shared', lookup: 'fails' },
+    { layout: 'split', lookup: 'succeeds' },
+    { layout: 'shared', lookup: 'succeeds' },
+  ])(
+    'commits a $layout field save when the foreign metadata probe $lookup',
+    async ({ layout, lookup }) => {
+      const metaDb = (await createPGliteDb()).db;
+      let db = metaDb;
+      try {
+        if (layout === 'split') db = (await createPGliteDb()).db;
+        const unitOfWork = new PostgresUnitOfWork(
+          metaDb,
+          db,
+          { pg: { connectionString: 'postgresql://localhost/meta' } },
+          {
+            pg: {
+              connectionString: `postgresql://localhost/${layout === 'split' ? 'data' : 'meta'}`,
+            },
+          }
+        );
+        const service = createService(
+          { mode: 'hybrid', hybridThreshold: 5000 },
+          { db, metaDb, unitOfWork }
+        );
+        const { table, sourceTable, field } = createConditionalRiskFixture(FOREIGN_TABLE_ID);
+        // Supply catalog estimates so the fixture only needs to store metadata.
+        vi.spyOn(
+          service as unknown as { estimateTableRowCount: () => Promise<number | undefined> },
+          'estimateTableRowCount'
+        ).mockResolvedValue(1500);
+        const sync = vi
+          .spyOn(service, 'executeSyncMany')
+          .mockResolvedValue(ok({ fields: [field] }));
+        const enqueue = service['outbox'].enqueueFieldBackfill;
+
+        await sql`create table saved_metadata (id text primary key)`.execute(metaDb);
+        await sql`create table saved_data (field_id text primary key)`.execute(db);
+        vi.mocked(service['tableRepository'].findOne).mockImplementation(async (context) => {
+          const column = lookup === 'fails' ? 'unavailable_column' : 'id';
+          try {
+            const { rows } = await sql`
+              select ${sql.ref(column)} from saved_metadata where id = ${FOREIGN_TABLE_ID}
+            `.execute(resolvePostgresDbOrTx(metaDb, context, 'meta'));
+            return rows.length
+              ? ok(sourceTable)
+              : err(domainError.notFound({ message: 'Source metadata is not visible' }));
+          } catch {
+            return err(domainError.infrastructure({ message: 'Source metadata query failed' }));
+          }
+        });
+
+        const save = await unitOfWork.withTransaction(
+          {
+            actorId: ActorId.create(`usr${'a'.repeat(16)}`)._unsafeUnwrap(),
+            operationAttribution: startOperationAttribution(),
+          },
+          async (metaContext) => {
+            const tx = resolvePostgresDbOrTx(metaDb, metaContext, 'meta');
+            await sql`insert into saved_metadata values (${FOREIGN_TABLE_ID})`.execute(tx);
+            const backfill = await unitOfWork.withTransaction(metaContext, async (dataContext) => {
+              const result = await service.backfillMany(dataContext, { table, fields: [field] });
+              if (result.isErr()) return result;
+              await sql`insert into saved_data values (${FIELD_ID})`.execute(
+                resolvePostgresDbOrTx(db, dataContext, 'data')
+              );
+              return result;
+            });
+            if (backfill.isErr()) return backfill;
+            await sql`insert into saved_metadata values (${FIELD_ID})`.execute(tx);
+            return backfill;
+          },
+          { scope: 'meta' }
+        );
+
+        expect(save._unsafeUnwrap({ withStackTrace: true })).toEqual({ fields: [field] });
+        const meta = await sql`select id from saved_metadata order by id`.execute(metaDb);
+        expect(meta.rows).toEqual([{ id: FIELD_ID }, { id: FOREIGN_TABLE_ID }]);
+        const data = await sql`select field_id from saved_data`.execute(db);
+        expect(data.rows).toEqual([{ field_id: FIELD_ID }]);
+        if (lookup === 'fails') {
+          expect(sync).toHaveBeenCalledTimes(1);
+          expect(enqueue).not.toHaveBeenCalled();
+        } else {
+          expect(sync).not.toHaveBeenCalled();
+          expect(enqueue).toHaveBeenCalledWith(
+            expect.objectContaining({ tableId: HOST_TABLE_ID, fieldIds: [FIELD_ID] }),
+            expect.anything()
+          );
+        }
+      } finally {
+        await Promise.all(db === metaDb ? [metaDb.destroy()] : [db.destroy(), metaDb.destroy()]);
+      }
+    }
+  );
+
   it('enqueues hybrid transaction backfill when table row estimate is unavailable', async () => {
     const service = createService({ mode: 'hybrid', hybridThreshold: 5000 });
     const table = createTestTable();
@@ -646,6 +850,159 @@ describe('ComputedFieldBackfillService collectBackfillFields', () => {
     );
     expect((service as any).outbox.enqueueFieldBackfill).toHaveBeenCalledTimes(1);
   });
+});
+
+describe('ComputedFieldBackfillService row evidence', () => {
+  it.each(['unanalyzed', 'failed'] as const)(
+    'preserves writeback when preview catalog evidence is %s',
+    async (evidence) => {
+      const { db } = await createPGliteDb();
+      try {
+        const connection = { pg: { connectionString: 'postgresql://localhost/test' } };
+        const unitOfWork = new PostgresUnitOfWork(db, db, connection, connection);
+        const service = createService(
+          { mode: 'hybrid', hybridThreshold: 5000 },
+          { db, metaDb: db, unitOfWork }
+        );
+        const { table, field } = createConditionalRiskFixture(HOST_TABLE_ID);
+        const physicalTable = sql.table(`${BASE_ID}.${HOST_TABLE_ID}`);
+        await sql`create schema ${sql.id(BASE_ID)}`.execute(db);
+        await sql`create table ${physicalTable} (id text primary key)`.execute(db);
+        vi.spyOn(service, 'executeSyncMany').mockResolvedValue(ok({ fields: [field] }));
+
+        const executionContext = {
+          actorId: ActorId.create(`usr${'a'.repeat(16)}`)._unsafeUnwrap(),
+          operationAttribution: startOperationAttribution(),
+        };
+        const saved = await unitOfWork.withTransaction(executionContext, async (context) => {
+          const tx = resolvePostgresDbOrTx(db, context, 'data');
+          if (evidence === 'failed') {
+            // Simulate a catalog SQL error without changing the physical table under test.
+            await sql`create temp table pg_stat_all_tables (relid oid)`.execute(tx);
+            await sql`set local search_path to pg_temp, pg_catalog, public`.execute(tx);
+            await expect(service.assessComputationRisk(context, table, field)).rejects.toThrow(
+              'Computed field risk evidence unavailable'
+            );
+          } else {
+            await expect(
+              service.assessComputationRisk(context, table, field)
+            ).resolves.toBeUndefined();
+          }
+          const backfill = await service.backfillMany(context, { table, fields: [field] });
+          if (backfill.isErr()) return backfill;
+          await sql`insert into ${physicalTable} values (${FIELD_ID})`.execute(tx);
+          return backfill;
+        });
+
+        expect(saved._unsafeUnwrap({ withStackTrace: true })).toEqual({ fields: [field] });
+        expect((await sql`select id from ${physicalTable}`.execute(db)).rows).toEqual([
+          { id: FIELD_ID },
+        ]);
+        expect(service.executeSyncMany).toHaveBeenCalledTimes(evidence === 'unanalyzed' ? 1 : 0);
+        expect(service['outbox'].enqueueFieldBackfill).toHaveBeenCalledTimes(
+          evidence === 'failed' ? 1 : 0
+        );
+      } finally {
+        await db.destroy();
+      }
+    }
+  );
+
+  it.each([false, true])(
+    'reports rows locked independently of the page cursor (last selected row deleted: %s)',
+    async (deleteLastSelected) => {
+      const { db, pglite } = await createPGliteDb();
+      try {
+        const [first, second, third] = [1, 2, 3].map((number) => `rec${'0'.repeat(15)}${number}`);
+        await sql`create table backfill_records (
+          __id text primary key, __version integer not null default 1,
+          title text, result double precision
+        )`.execute(db);
+        await sql`
+          insert into backfill_records (__id) values (${first}), (${second}), (${third})
+        `.execute(db);
+        const table = new DefaultTableMapper()
+          .toDomain({
+            id: HOST_TABLE_ID,
+            baseId: BASE_ID,
+            name: 'Records',
+            dbTableName: 'public.backfill_records',
+            primaryFieldId: `fld${'a'.repeat(16)}`,
+            fields: [
+              {
+                id: `fld${'a'.repeat(16)}`,
+                name: 'Title',
+                type: 'singleLineText',
+                dbFieldName: 'title',
+              },
+              {
+                id: FIELD_ID,
+                name: 'Result',
+                type: 'formula',
+                dbFieldName: 'result',
+                options: { expression: '1 + 2' },
+                cellValueType: 'number',
+                isMultipleCellValue: false,
+              },
+            ],
+            views: [{ id: `viw${'a'.repeat(16)}`, name: 'Grid', type: 'grid', columnMeta: {} }],
+          })
+          ._unsafeUnwrap({ withStackTrace: true });
+        const field = table
+          .getField((candidate) => candidate.id().toString() === FIELD_ID)
+          ._unsafeUnwrap();
+        const connection = { pg: { connectionString: 'postgresql://localhost/test' } };
+        const unitOfWork = new PostgresUnitOfWork(db, db, connection, connection);
+        const service = createService(undefined, { db, metaDb: db, unitOfWork });
+        if (deleteLastSelected) {
+          const query = pglite.query.bind(pglite);
+          vi.spyOn(pglite, 'query').mockImplementation((async (
+            statement: string,
+            params: unknown[]
+          ) => {
+            if (statement.includes('for no key update')) {
+              await query('delete from backfill_records where __id = $1', [second]);
+            }
+            return query(statement, params);
+          }) as never);
+        }
+        const executionContext = {
+          actorId: ActorId.create(`usr${'a'.repeat(16)}`)._unsafeUnwrap(),
+          operationAttribution: startOperationAttribution(),
+        };
+        const result = await unitOfWork.withTransaction<ComputedFieldBackfillBatchResult>(
+          executionContext,
+          (context) =>
+            service.executeSyncMany(context, { table, fields: [field], recordBatch: { size: 2 } })
+        );
+
+        expect(result._unsafeUnwrap({ withStackTrace: true }).batch).toEqual({
+          recordCount: 2,
+          lockedRecordCount: deleteLastSelected ? 1 : 2,
+          lastRecordId: second,
+          hasMore: true,
+        });
+        const rows = await sql`select __id, result from backfill_records order by __id`.execute(db);
+        expect(rows.rows).toEqual([
+          { __id: first, result: 3 },
+          ...(deleteLastSelected ? [] : [{ __id: second, result: 3 }]),
+          { __id: third, result: null },
+        ]);
+        const exhausted = await service.executeSyncMany({} as IExecutionContext, {
+          table,
+          fields: [field],
+          recordBatch: { cursor: third, size: 2 },
+        });
+        expect(exhausted._unsafeUnwrap({ withStackTrace: true }).batch).toMatchObject({
+          recordCount: 0,
+          lockedRecordCount: 0,
+          hasMore: false,
+        });
+      } finally {
+        await db.destroy();
+      }
+    }
+  );
 });
 
 describe('ComputedFieldBackfillService with a stage queue', () => {

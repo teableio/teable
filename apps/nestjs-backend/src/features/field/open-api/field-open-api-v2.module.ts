@@ -5,6 +5,7 @@ import { FieldPeriodicRefreshModule } from '../../field-periodic-refresh/field-p
 import { FieldReferenceAdmissionModule } from '../../field-reference-admission/field-reference-admission.module';
 import { TableIndexModule } from '../../table-index/table-index.module';
 import { V2Module } from '../../v2/v2.module';
+import { FieldConvertPreviewRegistrar } from './field-convert-preview-registrar-v2.service';
 import { FieldDependencyReadService } from './field-dependency-read.service';
 import { FieldOpenApiV2Service } from './field-open-api-v2.service';
 
@@ -18,6 +19,7 @@ import { FieldOpenApiV2Service } from './field-open-api-v2.service';
   ],
   providers: [
     FieldOpenApiV2Service,
+    FieldConvertPreviewRegistrar,
     FieldDependencyReadService,
     { provide: SHAREDB_NATIVE_FIELD_SNAPSHOT_READER, useExisting: FieldOpenApiV2Service },
   ],

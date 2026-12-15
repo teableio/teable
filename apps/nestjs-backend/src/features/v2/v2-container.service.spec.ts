@@ -16,7 +16,9 @@ import {
   AsyncMemoryEventBus,
   BackgroundTaskTracker,
   BaseId,
+  DbTableName,
   EventHandler,
+  FieldName,
   NoopTableRepository,
   NoopTableSchemaCoordination,
   NoopTableSchemaRepository,
@@ -24,12 +26,18 @@ import {
   RecordCreated,
   RecordId,
   SchemaOperationRunnerService,
+  Table,
   TableId,
+  TableName,
   v2CoreTokens,
   type IDomainEvent,
   type IEventHandler,
   type ISchemaOperationHandler,
   type ISchemaOperationRepository,
+  type ITableRepository,
+  type ITableSchemaCoordination,
+  type ITableSchemaRepository,
+  type SchemaOperationRecord,
   startOperationAttribution,
 } from '@teable/v2-core';
 import type { DependencyContainer } from '@teable/v2-di';
@@ -57,6 +65,7 @@ import { ShareDbService } from '../../share-db/share-db.service';
 import type { IClsStore } from '../../types/cls';
 import { AttachmentsStorageService } from '../attachments/attachments-storage.service';
 import { TableQueryObservationRuntimeService } from './table-query-observation-runtime.service';
+import { actorColumnsRuntimeRouteKey } from './v2-actor-columns-registration';
 import { V2ContainerService } from './v2-container.service';
 import { V2ProjectionRegistrar, type IV2ProjectionRegistrar } from './v2-projection-registrar';
 
@@ -195,37 +204,31 @@ const createContainerMock = (
     markDead: vi.fn<ISchemaOperationRepository['markDead']>(),
   };
   const handlers: ReadonlyArray<ISchemaOperationHandler> = [];
+  const providers = new Map<symbol, unknown>([
+    [v2CoreTokens.schemaOperationRepository, operations],
+    [v2CoreTokens.schemaOperationHandlers, handlers],
+    [
+      v2CoreTokens.schemaOperationRunnerService,
+      new SchemaOperationRunnerService(operations, handlers),
+    ],
+    [v2CoreTokens.tableRepository, new NoopTableRepository()],
+    [v2CoreTokens.tableSchemaRepository, new NoopTableSchemaRepository()],
+    [v2CoreTokens.tableSchemaCoordination, new NoopTableSchemaCoordination()],
+    [v2CoreTokens.unitOfWork, new NoopUnitOfWork()],
+    [v2CoreTokens.eventBus, eventBus],
+    [v2MetaDbTokens.db, db],
+    [v2DataDbTokens.db, db],
+    [v2CoreTokens.attachmentLookupService, {}],
+    [v2CoreTokens.attachmentValueDecoratorService, {}],
+    [v2CoreTokens.tracer, {}],
+  ]);
   return {
-    isRegistered: vi.fn(),
-    registerInstance: vi.fn(),
+    isRegistered: vi.fn((token: symbol) => providers.has(token)),
+    registerInstance: vi.fn((token: symbol, provider: unknown) => {
+      providers.set(token, provider);
+    }),
     resolve: vi.fn((token: symbol) => {
-      if (token === v2CoreTokens.schemaOperationRepository) return operations;
-      if (token === v2CoreTokens.schemaOperationHandlers) return handlers;
-      if (token === v2CoreTokens.tableRepository) return new NoopTableRepository();
-      if (token === v2CoreTokens.tableSchemaRepository) return new NoopTableSchemaRepository();
-      if (token === v2CoreTokens.tableSchemaCoordination) return new NoopTableSchemaCoordination();
-      if (token === v2CoreTokens.unitOfWork) return new NoopUnitOfWork();
-      if (token === v2CoreTokens.eventBus) {
-        return eventBus;
-      }
-      if (token === v2MetaDbTokens.db || token === v2DataDbTokens.db) {
-        return db;
-      }
-      if (token === v2CoreTokens.attachmentLookupService) {
-        return {};
-      }
-      if (token === v2CoreTokens.attachmentValueDecoratorService) {
-        return {};
-      }
-      if (token === v2CoreTokens.tracer) {
-        return {};
-      }
-      if (token === v2CoreTokens.undoRedoStore) {
-        return undefined;
-      }
-      if (token === v2CoreTokens.tracer) {
-        return undefined;
-      }
+      if (providers.has(token)) return providers.get(token);
       throw new Error(`Unexpected token: ${String(token)}`);
     }),
   } as unknown as DependencyContainer;
@@ -246,6 +249,7 @@ const createService = (providers: InstanceWrapper[] = [], pinoLogger?: PinoLogge
   };
   const shareDbService = {
     pubsub: { publish: vi.fn() },
+    publishOpsMap: vi.fn(),
   };
   const cacheService = { getKeyv: vi.fn().mockReturnValue({}) };
   const attachmentsStorageService = {
@@ -391,13 +395,15 @@ describe('V2ContainerService', () => {
     dataDbClientManager.getDataDatabaseForTable.mockResolvedValue({
       cacheKey: 'isolated-route',
       url: 'postgres://data-db',
+      internalSchema: 'teable_internal',
     });
 
-    await service.getContainer();
+    await expect(service.getContainerForTable('tblRoutingTarget')).resolves.toBe(requestContainer);
     const resolveExecution = mocks.startTableQueryOpsTaskWorkerIfEnabled.mock
       .calls[0][2] as TableQueryOpsExecutionResolver;
     expect((await resolveExecution('tblRoutingTarget')).container).toBe(maintenanceContainer);
     expect((await resolveExecution('tblRoutingTarget')).container).toBe(maintenanceContainer);
+    expect(maintenanceContainer.resolve(v2CoreTokens.schemaOperationHandlers)).toEqual([]);
     expect(() => service.getComputedWriter(maintenanceContainer)).toThrow(
       'Computed writer has no active data pool'
     );
@@ -1410,35 +1416,138 @@ describe('V2ContainerService', () => {
     expect(mocks.createV2NodePgContainer).toHaveBeenCalledTimes(2);
   });
 
-  it('promotes a preview-created container to normal workers on a regular acquisition', async () => {
-    const container = createContainerMock();
-    mocks.createV2NodePgContainer.mockResolvedValue(container);
-    const { service, configService, dataDbClientManager } = createService();
-    configService.get.mockImplementation((key: string) => {
-      if (key === 'V2_TABLE_QUERY_OPS_ENABLED') return 'true';
-      if (key === 'V2_TABLE_QUERY_OPS_ANALYZER_ENABLED') return 'true';
-      return undefined;
-    });
-    const route = {
-      cacheKey: 'dcn-preview',
-      url: 'postgres://space-data-db',
-      connectionUrl: 'postgres://space-data-db',
-      internalSchema: 'teable_internal',
-      isMetaFallback: false,
-      connectionId: 'dcn-preview',
-    };
-    dataDbClientManager.getDataDatabaseForTablePreviewReadOnly.mockResolvedValue(route);
-    dataDbClientManager.getDataDatabaseForTable.mockResolvedValue(route);
+  it.each([true, false])(
+    'runs actor-column enable after a cold BYODB preview with query ops enabled=%s',
+    async (queryOpsEnabled) => {
+      const container = createContainerMock();
+      mocks.createV2NodePgContainer.mockResolvedValue(container);
+      const { service, configService, dataDbClientManager, shareDbService } = createService();
+      configService.get.mockImplementation((key: string) => {
+        if (key === 'V2_TABLE_QUERY_OPS_ENABLED') return String(queryOpsEnabled);
+        if (key === 'V2_TABLE_QUERY_OPS_ANALYZER_ENABLED') return 'true';
+        return undefined;
+      });
+      const route = {
+        cacheKey: 'dcn-preview',
+        url: 'postgres://space-data-db',
+        connectionUrl: 'postgres://space-data-db',
+        internalSchema: 'teable_internal',
+        isMetaFallback: false,
+        connectionId: 'dcn-preview',
+      };
+      dataDbClientManager.getDataDatabaseForTablePreviewReadOnly.mockResolvedValue(route);
+      dataDbClientManager.getDataDatabaseForTable.mockResolvedValue(route);
+      dataDbClientManager.getDataDatabaseForBase.mockResolvedValue(route);
 
-    await service.getPreviewContainerForTable('tblxxx');
-    expect(mocks.startTableQueryOpsAnalyzerIfEnabled).not.toHaveBeenCalled();
+      const tableId = 'tblPreview000000001';
+      const baseId = 'bsePreview000000001';
+      const dbTableName = `${baseId}.${tableId}`;
+      const builder = Table.builder()
+        .withId(TableId.create(tableId)._unsafeUnwrap())
+        .withBaseId(BaseId.create(baseId)._unsafeUnwrap())
+        .withDbTableName(DbTableName.rehydrate(dbTableName)._unsafeUnwrap())
+        .withName(TableName.create('Preview source')._unsafeUnwrap());
+      builder.field().singleLineText().withName(FieldName.create('Title')._unsafeUnwrap()).done();
+      builder.view().defaultGrid().done();
+      const table = builder.build()._unsafeUnwrap();
+      const target = {
+        baseId,
+        tableId,
+        dbTableName,
+        connectionId: route.connectionId,
+        internalSchema: route.internalSchema,
+        storageEpoch: '1',
+        tableVersion: 1,
+        runtimeRouteKey: actorColumnsRuntimeRouteKey(route.connectionUrl, route.internalSchema),
+      };
+      const now = new Date('2026-04-28T00:00:00.000Z');
+      const operation: SchemaOperationRecord = {
+        id: 'sgoPreview000000001',
+        type: 'table.actor_columns.enable',
+        status: 'running',
+        phase: 'running',
+        target: { resourceType: 'table', resourceId: tableId, tableId, baseId },
+        idempotencyKey: `table:${tableId}:actor_columns:v1`,
+        payload: target,
+        attempts: 0,
+        maxAttempts: 8,
+        nextRunAt: now,
+        createdTime: now,
+        createdBy: 'system',
+      };
+      const completed = { ...operation, status: 'ready', phase: 'ready' } as const;
+      const operations = container.resolve<ISchemaOperationRepository>(
+        v2CoreTokens.schemaOperationRepository
+      );
+      Object.assign(operations, {
+        getActorColumnsTarget: vi.fn().mockResolvedValue(ok(target)),
+        completeActorColumns: vi.fn().mockResolvedValue(ok(completed)),
+      });
+      vi.spyOn(
+        container.resolve<ITableRepository>(v2CoreTokens.tableRepository),
+        'findOne'
+      ).mockResolvedValue(ok(table));
+      const leaseFence = { backendPid: 42, transactionId: '123' };
+      vi.spyOn(
+        container.resolve<ITableSchemaCoordination>(v2CoreTokens.tableSchemaCoordination),
+        'acquire'
+      ).mockResolvedValue(
+        ok({
+          mode: 'exclusive',
+          tableIds: [tableId],
+          fence: leaseFence,
+          assertHeld: async () => ok(undefined),
+          release: async () => undefined,
+        })
+      );
+      const ensureActorColumns = vi
+        .spyOn(
+          container.resolve<ITableSchemaRepository>(v2CoreTokens.tableSchemaRepository),
+          'ensureActorColumns'
+        )
+        .mockResolvedValue(ok(undefined));
 
-    await expect(service.getContainerForTable('tblxxx')).resolves.toBe(container);
-    expect(mocks.createV2NodePgContainer).toHaveBeenCalledOnce();
-    expect(mocks.startTableQueryOpsAnalyzerIfEnabled).toHaveBeenCalledOnce();
-    expect(mocks.startTableQueryOpsTaskWorkerIfEnabled).toHaveBeenCalledOnce();
-    expect(mocks.startTableQueryOpsManualSearchTaskWorker).toHaveBeenCalledOnce();
-  });
+      await expect(service.getPreviewContainerForTable(tableId)).resolves.toBe(container);
+      expect(ensureActorColumns).not.toHaveBeenCalled();
+      expect(shareDbService.publishOpsMap).not.toHaveBeenCalled();
+      expect(mocks.startTableQueryOpsAnalyzerIfEnabled).not.toHaveBeenCalled();
+      expect(mocks.startTableQueryOpsTaskWorkerIfEnabled).not.toHaveBeenCalled();
+      expect(mocks.startTableQueryOpsManualSearchTaskWorker).not.toHaveBeenCalled();
+
+      await expect(service.getContainerForTable(tableId)).resolves.toBe(container);
+      const routedContainer = await service.getContainerForBase(baseId);
+      expect(routedContainer).toBe(container);
+      const runner = routedContainer.resolve<SchemaOperationRunnerService>(
+        v2CoreTokens.schemaOperationRunnerService
+      );
+      const context = {
+        actorId: ActorId.create('system')._unsafeUnwrap(),
+        operationAttribution: startOperationAttribution(),
+      };
+      const result = await runner.runOperation(context, operation, { now });
+
+      expect(result._unsafeUnwrap()).toEqual({ status: 'completed', operation: completed });
+      expect(ensureActorColumns.mock.calls.map(([, , phase]) => phase)).toEqual([
+        'prepare',
+        'validate',
+        'verify',
+      ]);
+      expect(operations.completeActorColumns).toHaveBeenCalledWith(context, {
+        operation,
+        target,
+        leaseFence,
+      });
+      expect(shareDbService.publishOpsMap).toHaveBeenCalledOnce();
+      expect(container.resolve(v2CoreTokens.schemaOperationHandlers)).toEqual([
+        expect.any(ActorColumnsEnableHandler),
+      ]);
+      expect(mocks.createV2NodePgContainer).toHaveBeenCalledOnce();
+      const runnerStarts = queryOpsEnabled ? 1 : 0;
+      expect(mocks.startTableQueryOpsAnalyzerIfEnabled).toHaveBeenCalledTimes(runnerStarts);
+      expect(mocks.startTableQueryOpsTaskWorkerIfEnabled).toHaveBeenCalledTimes(runnerStarts);
+      expect(mocks.startTableQueryOpsManualSearchTaskWorker).toHaveBeenCalledTimes(runnerStarts);
+    }
+  );
 
   it('rejects a cached container whose connection signature no longer matches metadata', async () => {
     const container = createContainerMock();

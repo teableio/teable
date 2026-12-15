@@ -29,7 +29,9 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import {
   v2RecordRepositoryPostgresTokens,
+  type ComputedUpdateOutboxConfig,
   type ComputedUpdateWorker,
+  type IComputedUpdateOutbox,
 } from '../../adapter-table-repository-postgres/src';
 
 import { createE2eTestContainer } from './shared/createE2eTestContainer';
@@ -46,7 +48,7 @@ const activeHarnesses = new Set<TestHarness>();
 const createFieldId = () => `fld${getRandomString(16)}`;
 
 const createHarness = async (
-  outboxConfig: Record<string, number> = { stageMaxSteps: 1 },
+  outboxConfig: Partial<ComputedUpdateOutboxConfig> = { stageMaxSteps: 1 },
   fieldBackfillConfig?: { mode: 'async' }
 ): Promise<TestHarness> => {
   const testContainer = await createE2eTestContainer({
@@ -226,6 +228,36 @@ const cellText = (value: unknown): string => {
   return String(value);
 };
 
+type CostHistoryRow = {
+  taskId: string;
+  runId: string;
+  predecessorTaskId: string | null;
+  steps: Array<{
+    tableId: string;
+    level: number;
+    fieldIds: string[];
+    costFieldIds?: string[];
+    cost?: Array<{
+      fieldId: string;
+      sourceFieldIds?: string[];
+      computed: number;
+      changed: number | null;
+      requeued: number | null;
+      elapsedMs: number;
+      fullScan: boolean;
+    }>;
+  }>;
+};
+
+const readCostHistory = async (harness: TestHarness, seedTableId: string) =>
+  (
+    await sql<CostHistoryRow>`
+      SELECT task_id AS "taskId", run_id AS "runId", predecessor_task_id AS "predecessorTaskId", steps
+      FROM computed_update_run_history
+      WHERE seed_table_id = ${seedTableId}
+    `.execute(harness.testContainer.db)
+  ).rows;
+
 /** Drain the outbox to empty, returning the total number of processed tasks. */
 const drainOutbox = async (harness: TestHarness, rounds = 120): Promise<number> => {
   let totalProcessed = 0;
@@ -328,6 +360,18 @@ describe('[C14][S19] computed stage budget continuation (e2e)', () => {
 
     const processed = await drainOutbox(harness);
     expect(processed).toBe(3);
+
+    const history = await readCostHistory(harness, hostTable.id);
+    const costs = history.flatMap(({ steps }) =>
+      steps.flatMap(
+        (step) => step.cost?.filter((field) => field.fieldId === hostRollupFieldId) ?? []
+      )
+    );
+    expect(costs.map((field) => field.computed).sort()).toEqual([1, 2, 2]);
+    for (const field of costs) {
+      expect(field).toMatchObject({ changed: null, requeued: 0, fullScan: true });
+      expect(field.elapsedMs).toBeGreaterThan(0);
+    }
 
     const records = await listRecords(harness, hostTable.id);
     for (const [hostId, expected] of expectedByHostId) {
@@ -727,7 +771,12 @@ describe('[C14][S19] computed stage budget continuation (e2e)', () => {
           type: 'formula',
           id: fieldId,
           name: `F${index}`,
-          options: { expression: `CONCATENATE({${sourceFieldId}}, "-F${index}")` },
+          options: {
+            expression:
+              index === 0
+                ? `LEN({${sourceFieldId}})`
+                : `CONCATENATE({${sourceFieldId}}, "-F${index}")`,
+          },
         })),
       ],
       views: [{ type: 'grid' }],
@@ -735,8 +784,11 @@ describe('[C14][S19] computed stage budget continuation (e2e)', () => {
 
     const record = await createRecord(harness, table.id, { [sourceFieldId]: 'Seed' });
     await drainOutbox(harness);
+    const earlierTasks = new Set(
+      (await readCostHistory(harness, table.id)).map((row) => row.taskId)
+    );
 
-    await updateRecord(harness, table.id, record.id, { [sourceFieldId]: 'Seed-updated' });
+    await updateRecord(harness, table.id, record.id, { [sourceFieldId]: 'Next' });
 
     // 5 fields at 2 per stage: at least the seed task plus two continuations.
     const processed = await drainOutbox(harness);
@@ -746,7 +798,66 @@ describe('[C14][S19] computed stage budget continuation (e2e)', () => {
     const row = rows.find((entry) => entry.id === record.id);
     expect(row).toBeDefined();
     for (const [index, fieldId] of formulaFieldIds.entries()) {
-      expect(cellText(row?.fields[fieldId])).toBe(`Seed-updated-F${index}`);
+      expect(cellText(row?.fields[fieldId])).toBe(index === 0 ? '4' : `Next-F${index}`);
+    }
+
+    const history = (await readCostHistory(harness, table.id)).filter(
+      ({ taskId }) => !earlierTasks.has(taskId)
+    );
+    // Field IDs are random, so the last stage may contain only the unchanged LEN.
+    // Check re-entry against actual committed successors, independent of field order.
+    const continued = new Set(history.map(({ predecessorTaskId }) => predecessorTaskId));
+    const fields = history.flatMap(({ taskId, steps }) =>
+      steps.flatMap((step) => {
+        expect(step.tableId).toBe(table.id);
+        for (const field of step.cost ?? []) {
+          expect(step.fieldIds).toContain(field.fieldId);
+          expect(field.sourceFieldIds).toEqual([sourceFieldId]);
+          if (!continued.has(taskId)) expect(field.requeued).toBe(0);
+          else if (field.changed === 1) expect(field.requeued).toBe(1);
+        }
+        expect(step.cost?.map((field) => field.fieldId)).toEqual(
+          step.costFieldIds ?? step.fieldIds
+        );
+        return step.cost ?? [];
+      })
+    );
+    for (const [index, fieldId] of formulaFieldIds.entries()) {
+      expect(fields.filter((field) => field.fieldId === fieldId)).toEqual([
+        expect.objectContaining({ computed: 1, changed: index === 0 ? 0 : 1, fullScan: false }),
+      ]);
+    }
+    expect(fields.some((field) => field.requeued === 1)).toBe(true);
+    expect(fields.some((field) => field.requeued === 0)).toBe(true);
+
+    // A stale seed has no physical record and unchanged values produce no UPDATE
+    // RETURNING rows. The history still counts the one real evaluation per field.
+    const outbox = harness.testContainer.container.resolve<IComputedUpdateOutbox>(
+      v2RecordRepositoryPostgresTokens.computedUpdateOutbox
+    );
+    const replayRunId = `bfr${getRandomString(16)}`;
+    (
+      await outbox.enqueueSeedTask({
+        taskType: 'seed',
+        baseId: harness.baseId,
+        seedTableId: table.id,
+        seedRecordIds: [record.id, `rec${getRandomString(16)}`],
+        extraSeedRecords: [],
+        beforeImageRecords: [],
+        changedFieldIds: [sourceFieldId],
+        changeType: 'update',
+        runId: replayRunId,
+        planHash: `bfp${getRandomString(16)}`,
+      })
+    )._unsafeUnwrap();
+    await drainOutbox(harness);
+    const unchanged = (await readCostHistory(harness, table.id))
+      .filter(({ runId }) => runId === replayRunId)
+      .flatMap(({ steps }) => steps.flatMap(({ cost }) => cost ?? []));
+    expect(unchanged.map((field) => field.fieldId).sort()).toEqual([...formulaFieldIds].sort());
+    for (const field of unchanged) {
+      expect(field).toMatchObject({ computed: 1, changed: 0, fullScan: false });
+      expect(field.elapsedMs).toBeGreaterThan(0);
     }
 
     const dead = await sql<{ cnt: number }>`
@@ -973,6 +1084,239 @@ describe('[C14][S19] computed stage budget continuation (e2e)', () => {
       }
     }
     expect(staleCells, 'stale lookups after parent delete').toEqual([]);
+  }, 120_000);
+
+  it.each([true, false])(
+    'settles mixed linked and unlinked parent updates with history enabled=%s',
+    async (runHistoryEnabled) => {
+      const harness = await createHarness({
+        stageMaxSteps: 0,
+        stageMaxFields: 0,
+        stageMaxEdges: 0,
+        stageMaxDirtyRecords: 0,
+        runHistoryEnabled,
+      });
+      const parentName = createFieldId();
+      const childLink = createFieldId();
+      const childLookup = createFieldId();
+      const parentTable = await createTable(harness, {
+        baseId: harness.baseId,
+        name: 'Cost parents',
+        fields: [{ type: 'singleLineText', id: parentName, name: 'Name', isPrimary: true }],
+        views: [{ type: 'grid' }],
+      });
+      const childTable = await createTable(harness, {
+        baseId: harness.baseId,
+        name: 'Cost children',
+        fields: [
+          { type: 'singleLineText', name: 'Title', isPrimary: true },
+          {
+            type: 'link',
+            id: childLink,
+            name: 'Parent',
+            options: {
+              relationship: 'manyOne',
+              foreignTableId: parentTable.id,
+              lookupFieldId: parentName,
+            },
+          },
+          {
+            type: 'lookup',
+            id: childLookup,
+            name: 'Parent name',
+            options: {
+              linkFieldId: childLink,
+              foreignTableId: parentTable.id,
+              lookupFieldId: parentName,
+            },
+          },
+        ],
+        views: [{ type: 'grid' }],
+      });
+      const linked = await createRecord(harness, parentTable.id, { [parentName]: 'Linked' });
+      const unlinked = await createRecord(harness, parentTable.id, { [parentName]: 'Unlinked' });
+      const child = await createRecord(harness, childTable.id, {
+        Title: 'Child',
+        [childLink]: { id: linked.id },
+      });
+      await drainOutbox(harness);
+      const prior = new Set(
+        (await readCostHistory(harness, parentTable.id)).map(({ taskId }) => taskId)
+      );
+
+      // Drain each edit so merged seeds cannot mask the unlinked parent's empty batch.
+      await updateRecord(harness, parentTable.id, unlinked.id, { [parentName]: 'No children' });
+      await drainOutbox(harness);
+      await updateRecord(harness, parentTable.id, linked.id, { [parentName]: 'Renamed' });
+      await drainOutbox(harness);
+
+      const children = await listRecords(harness, childTable.id);
+      const lookup = children.find(({ id }) => id === child.id)?.fields[childLookup];
+      expect(cellText(parseArrayCell(lookup)[0] ?? lookup)).toBe('Renamed');
+      const history = (await readCostHistory(harness, parentTable.id)).filter(
+        ({ taskId }) => !prior.has(taskId)
+      );
+      if (!runHistoryEnabled) {
+        expect(history).toEqual([]);
+        return;
+      }
+      const lookupSteps = history
+        .flatMap(({ steps }) => steps)
+        .filter(
+          (step) =>
+            step.tableId === childTable.id &&
+            (step.costFieldIds ?? step.fieldIds).includes(childLookup)
+        );
+      expect(lookupSteps).toHaveLength(2);
+      const costs = lookupSteps
+        .map((step) => step.cost?.find(({ fieldId }) => fieldId === childLookup))
+        .sort((a, b) => (a?.computed ?? -1) - (b?.computed ?? -1));
+      expect(costs).toEqual([
+        expect.objectContaining({ computed: 0, changed: 0, requeued: 0, fullScan: false }),
+        expect.objectContaining({ computed: 1, changed: 1, requeued: 0, fullScan: false }),
+      ]);
+    },
+    120_000
+  );
+
+  it('records whole-table scan costs only when the upstream link finds a target', async () => {
+    const harness = await createHarness({
+      stageMaxSteps: 0,
+      stageMaxFields: 0,
+      stageMaxEdges: 0,
+      stageMaxDirtyRecords: 0,
+      runHistoryEnabled: true,
+    });
+    const name = createFieldId();
+    const link = createFieldId();
+    const lookup = createFieldId();
+    const linkedName = createFieldId();
+    const summary = createFieldId();
+    const source = await createTable(harness, {
+      baseId: harness.baseId,
+      name: 'Scan sources',
+      fields: [{ type: 'singleLineText', id: name, name: 'Name', isPrimary: true }],
+      views: [{ type: 'grid' }],
+    });
+    const linked = await createTable(harness, {
+      baseId: harness.baseId,
+      name: 'Scan links',
+      fields: [
+        { type: 'singleLineText', id: linkedName, name: 'Name', isPrimary: true },
+        {
+          type: 'link',
+          id: link,
+          name: 'Source',
+          options: { relationship: 'manyOne', foreignTableId: source.id, lookupFieldId: name },
+        },
+        {
+          type: 'lookup',
+          id: lookup,
+          name: 'Source name',
+          options: { linkFieldId: link, foreignTableId: source.id, lookupFieldId: name },
+        },
+      ],
+      views: [{ type: 'grid' }],
+    });
+    const target = await createTable(harness, {
+      baseId: harness.baseId,
+      name: 'Scan targets',
+      fields: [
+        { type: 'singleLineText', name: 'Name', isPrimary: true },
+        {
+          type: 'conditionalRollup',
+          id: summary,
+          name: 'Matching names',
+          options: { expression: 'countall({values})' },
+          config: {
+            foreignTableId: linked.id,
+            lookupFieldId: linkedName,
+            condition: {
+              filter: {
+                conjunction: 'and',
+                filterSet: [{ fieldId: lookup, operator: 'isNotEmpty', value: null }],
+              },
+            },
+          },
+        },
+      ],
+      views: [{ type: 'grid' }],
+    });
+    const matched = await createRecord(harness, source.id, { [name]: 'Matched' });
+    const unmatched = await createRecord(harness, source.id, { [name]: 'Unmatched' });
+    await createRecord(harness, linked.id, { Name: 'Link', [link]: { id: matched.id } });
+    const firstTarget = await createRecord(harness, target.id, { Name: 'First' });
+    await createRecord(harness, target.id, { Name: 'Second' });
+    await drainOutbox(harness);
+
+    const outbox = harness.testContainer.container.resolve<IComputedUpdateOutbox>(
+      v2RecordRepositoryPostgresTokens.computedUpdateOutbox
+    );
+    const measure = async (recordId: string, targetSeed?: string) => {
+      const runId = `bfr${getRandomString(16)}`;
+      // Replay a persisted coarse plan so the all-target edge cannot be replaced
+      // by pending old/new match resolution before the worker executes it.
+      (
+        await outbox.enqueueOrMerge({
+          baseId: harness.baseId,
+          seedTableId: source.id,
+          seedRecordIds: [recordId],
+          extraSeedRecords: targetSeed ? [{ tableId: target.id, recordIds: [targetSeed] }] : [],
+          beforeImageRecords: [],
+          steps: [
+            { tableId: linked.id, fieldIds: [lookup], level: 0 },
+            { tableId: target.id, fieldIds: [summary], level: 1 },
+          ],
+          edges: [
+            {
+              fromTableId: source.id,
+              toTableId: linked.id,
+              fromFieldId: name,
+              toFieldId: lookup,
+              linkFieldId: link,
+              propagationMode: 'linkTraversal',
+              order: 0,
+            },
+            {
+              fromTableId: linked.id,
+              toTableId: target.id,
+              fromFieldId: lookup,
+              toFieldId: summary,
+              propagationMode: 'allTargetRecords',
+              allTargetRecordsReasons: ['conditional_filter_field_recomputed'],
+              order: 1,
+            },
+          ],
+          estimatedComplexity: 5,
+          changeType: 'update',
+          runId,
+          originRunIds: [runId],
+          runTotalSteps: 2,
+          runCompletedStepsBefore: 0,
+          planHash: `bfp${getRandomString(16)}`,
+          affectedTableIds: [linked.id, target.id],
+          affectedFieldIds: [lookup, summary],
+          syncMaxLevel: -1,
+        })
+      )._unsafeUnwrap();
+      await drainOutbox(harness);
+      return (await readCostHistory(harness, source.id))
+        .filter((row) => row.runId === runId)
+        .flatMap(({ steps }) => steps.flatMap((step) => step.cost ?? []))
+        .filter((cost) => cost.fieldId === summary);
+    };
+
+    for (let run = 0; run < 3; run += 1) {
+      expect(await measure(unmatched.id)).toEqual([
+        expect.objectContaining({ computed: 0, changed: 0, requeued: 0, fullScan: false }),
+      ]);
+    }
+    expect(await measure(unmatched.id, firstTarget.id)).toEqual([
+      expect.objectContaining({ computed: 1, requeued: 0, fullScan: false }),
+    ]);
+    expect(await measure(matched.id)).toEqual([
+      expect.objectContaining({ computed: 2, requeued: 0, fullScan: true }),
+    ]);
   }, 120_000);
 
   it('converges when a continuation carries only a seed-all table', async () => {
@@ -1241,6 +1585,9 @@ describe('[C14][S19] computed stage budget continuation (e2e)', () => {
     });
     await drainOutbox(harness);
 
+    const earlierTasks = new Set(
+      (await readCostHistory(harness, table.id)).map((row) => row.taskId)
+    );
     await updateRecord(harness, table.id, source.id, { [name]: 'match' });
     const { db, container } = harness.testContainer;
     const worker = container.resolve<ComputedUpdateWorker>(
@@ -1278,6 +1625,13 @@ describe('[C14][S19] computed stage budget continuation (e2e)', () => {
       expect(record.fields[lookup]).toEqual(['match']);
     }
     expect(partialBatches).toBeGreaterThan(1);
+    const costs = (await readCostHistory(harness, table.id))
+      .filter(({ taskId }) => !earlierTasks.has(taskId))
+      .flatMap(({ steps }) =>
+        steps.flatMap((step) => step.cost?.filter((field) => field.fieldId === lookup) ?? [])
+      );
+    expect(costs.reduce((total, field) => total + (field.changed ?? 0), 0)).toBe(10);
+    expect(costs.every((field) => field.fullScan && field.requeued === 0)).toBe(true);
     const ledger =
       await sql`SELECT 1 FROM computed_update_stage_ledger WHERE table_id = ${table.id}`.execute(
         db
@@ -1437,10 +1791,31 @@ describe('[C14][S19] computed stage budget continuation (e2e)', () => {
 
     await drainOutbox(harness);
 
+    const earlierTasks = new Set(
+      (await readCostHistory(harness, table.id)).map((row) => row.taskId)
+    );
     await updateRecord(harness, table.id, root.id, { [nameFieldId]: 'Hub-updated' });
     const processed = await drainOutbox(harness);
     // Width 6 against a 2-row pool: several truncated batches are required.
     expect(processed).toBeGreaterThanOrEqual(3);
+
+    const history = (await readCostHistory(harness, table.id)).filter(
+      ({ taskId }) => !earlierTasks.has(taskId)
+    );
+    const lookupCosts = history.flatMap(({ steps }) =>
+      steps.flatMap(
+        (step) => step.cost?.filter((field) => field.fieldId === parentNameLookupId) ?? []
+      )
+    );
+    expect(lookupCosts.filter((field) => field.computed > 0).length).toBeGreaterThan(1);
+    expect(lookupCosts.reduce((total, field) => total + (field.changed ?? 0), 0)).toBe(
+      children.length
+    );
+    for (const field of lookupCosts) {
+      expect(field.fullScan).toBe(false);
+      if (field.computed === 0) expect(field).toMatchObject({ changed: 0, requeued: 0 });
+    }
+    expect(history.some(({ predecessorTaskId }) => predecessorTaskId !== null)).toBe(true);
 
     const records = await listRecords(harness, table.id);
     for (const child of children) {
@@ -1533,6 +1908,9 @@ describe('[C14][S19] computed stage budget continuation (e2e)', () => {
     }
 
     await drainOutbox(harness);
+    const prior = new Set(
+      (await readCostHistory(harness, parentTable.id)).map((row) => row.taskId)
+    );
 
     await updateRecord(harness, parentTable.id, parent.id, {
       [parentNameFieldId]: 'Base-updated',
@@ -1540,6 +1918,13 @@ describe('[C14][S19] computed stage budget continuation (e2e)', () => {
 
     const processed = await drainOutbox(harness);
     expect(processed).toBeGreaterThanOrEqual(2);
+    const lookupBatches = (await readCostHistory(harness, parentTable.id))
+      .filter((row) => !prior.has(row.taskId))
+      .flatMap(({ steps }) => steps.flatMap(({ cost }) => cost ?? []))
+      .filter((item) => item.fieldId === childLookupFieldId && item.computed > 0);
+    expect(lookupBatches.length).toBeGreaterThan(1);
+    expect(lookupBatches.some((item) => item.requeued === null)).toBe(true);
+    expect(lookupBatches.every((item) => item.requeued !== 0)).toBe(true);
 
     const records = await listRecords(harness, childTable.id);
     for (const child of children) {

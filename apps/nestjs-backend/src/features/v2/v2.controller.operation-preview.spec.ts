@@ -18,6 +18,7 @@ import {
   FieldId,
   FieldName,
   ForeignTableLoaderService,
+  LinkFieldConfig,
   MemoryTableRepository,
   Table,
   TableId,
@@ -29,6 +30,7 @@ import {
 import { err, ok } from 'neverthrow';
 import { describe, expect, it, vi } from 'vitest';
 
+import { FieldConvertPreviewRegistrar } from '../field/open-api/field-convert-preview-registrar-v2.service';
 import { FieldOpenApiV2Service } from '../field/open-api/field-open-api-v2.service';
 import { fieldPreviewSource } from './v2-field-preview-input';
 import {
@@ -105,7 +107,7 @@ const baseDuplicatePreview: OperationPreview = {
   },
 };
 
-const buildPreviewTable = (suffix = 'p') => {
+const buildPreviewTable = (suffix = 'p', foreignTableId?: string) => {
   const builder = Table.builder()
     .withId(TableId.create(`tbl${suffix.repeat(16)}`)._unsafeUnwrap())
     .withBaseId(BaseId.create(`bse${suffix.repeat(16)}`)._unsafeUnwrap())
@@ -117,6 +119,26 @@ const buildPreviewTable = (suffix = 'p') => {
     .withName(FieldName.create('Title')._unsafeUnwrap())
     .primary()
     .done();
+  if (foreignTableId) {
+    builder
+      .field()
+      .link()
+      .withId(FieldId.create(`fld${'l'.repeat(16)}`)._unsafeUnwrap())
+      .withName(FieldName.create('Source')._unsafeUnwrap())
+      .withConfig(
+        LinkFieldConfig.create({
+          relationship: 'manyMany',
+          foreignTableId,
+          lookupFieldId: `fld${'f'.repeat(16)}`,
+          symmetricFieldId: `fld${'s'.repeat(16)}`,
+          isOneWay: false,
+          fkHostTableName: 'host_foreign_link',
+          selfKeyName: '__fk_host',
+          foreignKeyName: '__fk_foreign',
+        })._unsafeUnwrap()
+      )
+      .done();
+  }
   builder.view().defaultGrid().done();
   return builder.build()._unsafeUnwrap();
 };
@@ -393,6 +415,79 @@ describe('V2Controller operation preview', () => {
       expect(failures[0]).toEqual(failures[1]);
     }
   );
+
+  it('denies the captured link even if it is replaced before community admission', async () => {
+    const fixture = createController(tableDeletePreview);
+    const hiddenId = `tbl${'h'.repeat(16)}`;
+    const original = buildPreviewTable('p', hiddenId);
+    fixture.tableQueryService.getById
+      .mockResolvedValueOnce(ok(original))
+      .mockResolvedValue(ok(buildPreviewTable('p', `tbl${'a'.repeat(16)}`)));
+    fixture.permissionService.validPermissions.mockImplementation(async (id) => {
+      if (id === hiddenId) throw new HttpException('Hidden', HttpStatus.FORBIDDEN);
+    });
+    await expect(
+      fixture.controller.operationPreview().callable()({
+        operation: 'field.convert',
+        input: {
+          inputFormat: 'field-openapi',
+          tableId: original.id().toString(),
+          fieldId: original.getFields()[1]!.id().toString(),
+          field: { type: 'singleLineText', name: 'Source' },
+        },
+      })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      data: { domainCode: 'preview.authorization.forbidden' },
+    });
+    expect(fixture.service.preview).not.toHaveBeenCalled();
+  });
+
+  it('retains the exact community impact once when the advisory is unavailable', async () => {
+    const fixture = createController(tableDeletePreview);
+    const repository = new MemoryTableRepository();
+    (await repository.insert(context, fixture.table))._unsafeUnwrap();
+    const preparation = new FieldConversionPreparationService(
+      repository,
+      new DefaultTableMapper(),
+      new ForeignTableLoaderService(repository)
+    );
+    const registry = PreviewPlannerRegistry.empty();
+    const fieldId = fixture.table.primaryFieldId();
+    const aggregate = vi.fn(async () => ok([{ fieldId, statisticFunc: 'filled', value: 7 }]));
+    const dependencies = new Map<symbol, unknown>([
+      [v2CommandExplainTokens.previewPlannerRegistry, registry],
+      [v2CoreTokens.fieldConversionPreparationService, preparation],
+      [v2CoreTokens.tableRecordQueryRepository, { aggregate }],
+    ]);
+    const fields = Object.create(FieldOpenApiV2Service.prototype) as FieldOpenApiV2Service;
+    vi.spyOn(fields, 'conversionRiskChecks').mockResolvedValue({ riskAssessmentFailed: true });
+    new FieldConvertPreviewRegistrar(fields).registerProjections({
+      resolve: (token: symbol) => dependencies.get(token),
+    } as never);
+    const service = new OperationPreviewService(registry);
+    vi.mocked(fixture.service.preview).mockImplementation((executionContext, request) =>
+      service.preview(executionContext, request)
+    );
+    const result = await fixture.controller.operationPreview().callable()({
+      operation: 'field.convert',
+      input: {
+        inputFormat: 'field-openapi',
+        tableId: fixture.table.id().toString(),
+        fieldId: fieldId.toString(),
+        field: { type: 'formula', options: { expression: '1 + 2' } },
+      },
+      options: { includeComplexity: false },
+    });
+    expect(result.data.effects[1]?.measures.affectedCells).toEqual({
+      basis: 'exact',
+      unit: 'cells',
+      value: 7,
+    });
+    expect(result.data.hostChecks).toMatchObject({ riskAssessmentFailed: true });
+    expect(aggregate).toHaveBeenCalledOnce();
+    expect(fixture.v2Container.getContainerForTable).not.toHaveBeenCalled();
+  });
 
   it('preserves an authorized foreign reference no-op through the real conversion planner', async () => {
     const fixture = createController(tableDeletePreview);

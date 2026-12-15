@@ -357,6 +357,23 @@
         "saveFailedAfterFieldSaved": "Campo salvato, ma l'aggiornamento automatico pianificato non è riuscito. Riapri le impostazioni del campo per riprovare."
       },
       "confirmFieldChange": "Confirm Field Change",
+      "computationRisk": {
+        "title": "Questo campo può rallentare gli aggiornamenti",
+        "moreSuggestions": "Altri suggerimenti ({{value}})",
+        "estimatedRows": "Numero stimato di record in questa tabella: {{rows}}",
+        "assessmentFailed": "Non è stato possibile verificare il rischio di calcolo. Torna alle impostazioni del campo e prova a salvare di nuovo per ripetere la verifica.",
+        "adjust": "Torna alle impostazioni del campo",
+        "saveAnyway": "Salva comunque",
+        "reasons": {
+          "largeSelfLookup": "Questo campo di ricerca legge i dati dalla stessa tabella, che è di grandi dimensioni. Restringi il filtro o cerca i valori in una tabella più piccola.",
+          "formulaKey": "La corrispondenza usa un campo formula. Se possibile, usa un campo di testo o numerico con valori memorizzati.",
+          "sortedRange": "Ordinare molti risultati può essere lento. Restringi il filtro o rimuovi l’ordinamento se non è necessario.",
+          "missingIndex": "Manca un indice adatto per un campo usato per la corrispondenza o l’ordinamento. Chiedi a un amministratore di controllare gli indici.",
+          "frequentWrites": "I dati di origine cambiano spesso. Usa un’origine che cambia meno frequentemente o restringi il filtro.",
+          "deepDependency": "Questo campo dipende da una lunga catena di campi calcolati. Accorcia la catena o usa un campo con valori memorizzati.",
+          "dependencyCycle": "Le dipendenze potrebbero formare un ciclo. Modifica i riferimenti affinché il campo non dipenda indirettamente da sé stesso."
+        }
+      },
       "areYouSurePerformIt": "Sei sicuro di voler eseguire questa operazione?",
       "addDescription": "Aggiungi Descrizione",
       "dbFieldName": "Nome campo DB",
@@ -575,11 +592,11 @@
       },
       "autoFillFieldDialog": {
         "title": "Aggiorna tutti i record",
-        "description": "Tutti i record nella vista corrente verranno aggiornati, incluso tutti i dati generati dal campo"
+        "description": "Verranno generati valori per {{count}} righe nella vista corrente. L'attività viene eseguita in background."
       },
       "autoFillConfirm": {
         "title": "Generare l'intera colonna?",
-        "description": "La generazione dell'intera colonna aggiornerà {{rowCount}} righe. Questa operazione può consumare molte risorse di IA.",
+        "description": "Verranno generati valori per {{count}} righe nella vista corrente. L'attività viene eseguita in background.",
         "emptyOnlyMode": "Compila solo le celle vuote",
         "emptyOnlyModeDesc": "Genera solo per le celle vuote; il contenuto esistente non verrà sovrascritto",
         "allMode": "Genera l’intera colonna",
@@ -2016,7 +2033,7 @@
     },
     "moveToBase": {
       "menu": "Sposta",
-      "title": "Sposta \"{{name}}\" in un altro progetto",
+      "title": "Sposta <b>{{name}}</b> in un altro progetto",
       "confirm": "Sposta",
       "targetLabel": "Progetto di destinazione",
       "targetPlaceholder": "Seleziona un progetto",
@@ -2058,7 +2075,6 @@
       "closeAndMove": "Chiudi sandbox e sposta",
       "closingAndMoving": "Chiusura del sandbox e spostamento…",
       "successTitle": "Spostato",
-      "successDescription": "\"{{name}}\" ora si trova in {{baseName}}.",
       "successDescription_one": "<b>{{count}}</b> nodo spostato in <b>{{baseName}}</b>",
       "successDescription_many": "<b>{{count}}</b> nodi spostati in <b>{{baseName}}</b>",
       "successDescription_other": "<b>{{count}}</b> nodi spostati in <b>{{baseName}}</b>",

@@ -1606,7 +1606,8 @@
       "csvNoColumns": "لا يحتوي ملف CSV على أعمدة لاستيرادها",
       "excelSheetNoColumns": "لا تحتوي ورقة العمل على أعمدة لاستيرادها",
       "columnIndexOutOfRange": "العمود {{index}} خارج النطاق. يحتوي صف العناوين على {{count}} عمود فقط.",
-      "invalidDotteaStructure": "بنية ملف .tea غير صالحة أو غير مدعومة. يُرجى تصدير المشروع مرة أخرى ثم إعادة المحاولة."
+      "invalidDotteaStructure": "بنية ملف .tea غير صالحة أو غير مدعومة. يُرجى تصدير المشروع مرة أخرى ثم إعادة المحاولة.",
+      "selectChoicesMax": "يحتوي حقل الاختيار \"{{fieldName}}\" في الجدول \"{{tableName}}\" على خيارات كثيرة جدًا. الحد الأقصى {{max}} خيار."
     },
     "invitation": {
       "disallowSpaceInvitation": "عطّل المسؤول دعوات المساحة في هذه النسخة",

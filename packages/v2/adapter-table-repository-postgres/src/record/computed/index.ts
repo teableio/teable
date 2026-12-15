@@ -1,4 +1,5 @@
 export * from './ComputedFieldBackfillService';
+export { conditionalRiskSourceTableId, isFieldRiskCandidate } from './ComputedFieldRisk';
 export * from './ComputedFieldCascadeAfterSchemaUpdate';
 export * from './PeriodicFieldRefreshEngine';
 export * from './PeriodicFieldRefreshLifecycleSink';

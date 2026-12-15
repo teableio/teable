@@ -16,6 +16,7 @@ import {
   FieldType,
   Relationship,
   Role,
+  SingleNumberDisplayType,
   SortFunc,
   ViewType,
 } from '@teable/core';
@@ -618,6 +619,7 @@ describe('OpenAPI BaseController for base import (e2e)', () => {
   describe('errored computed field import', () => {
     const lookupFieldName = 'Errored Lookup';
     const rollupFieldName = 'Errored Rollup';
+    const ringFieldName = 'Errored Ring';
     let erroredBaseId: string;
     let importedBaseId: string | undefined;
     let hostTable: ITableFullVo;
@@ -681,12 +683,36 @@ describe('OpenAPI BaseController for base import (e2e)', () => {
         })
       ).data;
 
+      // The number display is stored on the field and stays there once the source is gone.
+      const ringField = (
+        await createField(lookupTable.id, {
+          name: ringFieldName,
+          type: FieldType.Rollup,
+          options: {
+            expression: 'sum({values})',
+            showAs: {
+              type: SingleNumberDisplayType.Ring,
+              color: Colors.YellowBright,
+              showValue: true,
+              maxValue: 100,
+            },
+          },
+          lookupOptions: {
+            foreignTableId: hostTable.id,
+            linkFieldId: linkField.id,
+            lookupFieldId: hostNumberField.id,
+          },
+        })
+      ).data;
+
       await deleteField(hostTable.id, hostNumberField.id);
 
       const erroredLookup = await waitForFieldHasError(lookupTable.id, lookupField.id);
       const erroredRollup = await waitForFieldHasError(lookupTable.id, rollupField.id);
       expect(erroredLookup?.hasError).toBe(true);
       expect(erroredRollup?.hasError).toBe(true);
+      const erroredRing = await waitForFieldHasError(lookupTable.id, ringField.id);
+      expect(erroredRing).toMatchObject({ hasError: true, options: { showAs: { type: 'ring' } } });
 
       lookupTable.fields = (await getFields(lookupTable.id)).data;
 
@@ -761,6 +787,11 @@ describe('OpenAPI BaseController for base import (e2e)', () => {
       expect(importedRollupField.lookupOptions).toBeFalsy();
       expect(importedRollupField.hasError).toBeFalsy();
       expect(importedRollupField.isLookup).toBeFalsy();
+
+      const importedRingField = importedFields.find((field) => field.name === ringFieldName)!;
+      expect(importedRingField.type).toBe(FieldType.SingleLineText);
+      expect(importedRingField.hasError).toBeFalsy();
+      expect(importedRingField.options ?? {}).not.toHaveProperty('showAs');
     });
   });
 

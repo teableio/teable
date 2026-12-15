@@ -1587,7 +1587,8 @@
       "csvNoColumns": "CSV dosyasında içe aktarılacak sütun yok",
       "excelSheetNoColumns": "Çalışma sayfasında içe aktarılacak sütun yok",
       "columnIndexOutOfRange": "{{index}}. sütun aralık dışında. Başlık satırında yalnızca {{count}} sütun var.",
-      "invalidDotteaStructure": ".tea dosya yapısı geçersiz veya desteklenmiyor. Lütfen projeyi yeniden dışa aktarıp tekrar deneyin."
+      "invalidDotteaStructure": ".tea dosya yapısı geçersiz veya desteklenmiyor. Lütfen projeyi yeniden dışa aktarıp tekrar deneyin.",
+      "selectChoicesMax": "\"{{tableName}}\" tablosundaki \"{{fieldName}}\" seçim alanında çok fazla seçenek var. En fazla {{max}} seçenek olabilir."
     },
     "invitation": {
       "disallowSpaceInvitation": "Mevcut örnek, yönetici tarafından alan davetine izin vermiyor",

@@ -16,6 +16,7 @@ import { CustomHttpException } from '../../../custom.exception';
 import { exceptionParse } from '../../../utils/exception-parse';
 import { safeFetch } from '../../../utils/ssrf-http';
 import { toLineDelimitedStream } from './delimiter-stream';
+import { resolveImportSourceUrl } from './import-source-url';
 
 export const DEFAULT_IMPORT_CPU_USAGE = 0.5;
 
@@ -225,13 +226,8 @@ export abstract class Importer {
   }
 
   async getFile() {
-    const { url: _url, type } = this.config;
-    let url = _url.trim();
-    if (!z.string().url().safeParse(url).success) {
-      url = `http://localhost:${process.env.PORT}${url}`;
-    }
-
-    const { body, headers } = await safeFetch(url);
+    const { url, type } = this.config;
+    const { body, headers } = await safeFetch(resolveImportSourceUrl(url));
     // node-fetch returns a Node Readable; its v2 types expose only the narrower interface.
     const stream = body as Readable;
 

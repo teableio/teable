@@ -131,7 +131,9 @@ describe('PgPoolRegistry', () => {
       'bound'
     );
     const otherRole = createScopedDataPrismaClient(
-      registry.acquire('postgresql://teable:secret@db.example.com/teable?options=-c%20role%3Dreader'),
+      registry.acquire(
+        'postgresql://teable:secret@db.example.com/teable?options=-c%20role%3Dreader'
+      ),
       'bound'
     );
     const otherPool = createScopedDataPrismaClient(
@@ -155,6 +157,113 @@ describe('PgPoolRegistry', () => {
       ]);
       await meta.onModuleDestroy();
     }
+  });
+
+  describe('metadata schema on the search path', () => {
+    const metaUrl = 'postgresql://teable:secret@db.example.com/teable';
+    const realPoolRegistry = () => new PgPoolRegistry((config) => new Pool(config));
+    /** The schemas a physical connection of the pool is told to search first. */
+    const schemasOnConnect = (pool: Pool) => {
+      const query = vi.fn().mockResolvedValue(undefined);
+      pool.emit('connect', { query });
+      return query.mock.calls.map(([statement, values]) => {
+        expect(statement).toContain("'search_path'");
+        return values[0];
+      });
+    };
+
+    it('sets it on every connection of the pools of the metadata database', async () => {
+      vi.stubEnv('PRISMA_META_DATABASE_URL', `${metaUrl}?schema=teable_meta&connection_limit=5`);
+      const registry = realPoolRegistry();
+      const prisma = registry.acquire(`${metaUrl}?schema=teable_meta&connection_limit=5`);
+      // Same database reached without the Prisma parameter, and through a named pool.
+      const bare = registry.acquire('postgres://teable:secret@db.example.com:5432/teable');
+      const named = registry.acquire(metaUrl, { poolName: 'relay' });
+
+      try {
+        expect(bare.pool).toBe(prisma.pool);
+        expect(schemasOnConnect(prisma.pool)).toEqual(['"teable_meta"']);
+        expect(schemasOnConnect(named.pool)).toEqual(['"teable_meta"']);
+      } finally {
+        await Promise.all([prisma.release(), bare.release(), named.release()]);
+      }
+    });
+
+    it.each([
+      ['names public', `${metaUrl}?schema=public`],
+      ['names no schema', metaUrl],
+      ['leaves the schema empty', `${metaUrl}?schema=`],
+    ])('leaves connections alone when the metadata url %s', async (_label, url) => {
+      vi.stubEnv('PRISMA_META_DATABASE_URL', url);
+      const registry = realPoolRegistry();
+      const lease = registry.acquire(url);
+
+      try {
+        expect(schemasOnConnect(lease.pool)).toEqual([]);
+      } finally {
+        await lease.release();
+      }
+    });
+
+    it('leaves the pools of other databases alone, whatever schema their url names', async () => {
+      vi.stubEnv('PRISMA_META_DATABASE_URL', `${metaUrl}?schema=teable_meta`);
+      const registry = realPoolRegistry();
+      const otherDatabase = registry.acquire(
+        'postgresql://teable:secret@byodb.example.com/customer?schema=teable_meta'
+      );
+      const otherRole = registry.acquire(
+        'postgresql://reader:secret@db.example.com/teable?schema=teable_meta'
+      );
+      // What the URL of a space's own data database looks like when it is this same database.
+      const ownPath = registry.acquire(
+        `${metaUrl}?schema=internal&options=${encodeURIComponent('-c search_path=internal')}`
+      );
+
+      try {
+        expect(schemasOnConnect(otherDatabase.pool)).toEqual([]);
+        expect(schemasOnConnect(otherRole.pool)).toEqual([]);
+        expect(schemasOnConnect(ownPath.pool)).toEqual([]);
+      } finally {
+        await Promise.all([otherDatabase.release(), otherRole.release(), ownPath.release()]);
+      }
+    });
+
+    it.each([
+      ['quotes', 'Te"able meta', '"Te""able meta"'],
+      ['keeps the blanks around', ' other ', '" other "'],
+    ])('%s the schema name', async (_label, schema, quoted) => {
+      const url = `${metaUrl}?schema=${encodeURIComponent(schema)}`;
+      vi.stubEnv('PRISMA_META_DATABASE_URL', url);
+      const registry = realPoolRegistry();
+      const lease = registry.acquire(url);
+
+      try {
+        expect(schemasOnConnect(lease.pool)).toEqual([quoted]);
+      } finally {
+        await lease.release();
+      }
+    });
+
+    it('keeps the connection usable and logs when the statement fails', async () => {
+      vi.stubEnv('PRISMA_META_DATABASE_URL', `${metaUrl}?schema=teable_meta`);
+      const logged = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+      const registry = realPoolRegistry();
+      const lease = registry.acquire(metaUrl);
+
+      try {
+        const query = vi.fn().mockRejectedValue(new Error('connection lost'));
+        expect(() => lease.pool.emit('connect', { query })).not.toThrow();
+        await vi.waitFor(() =>
+          expect(logged).toHaveBeenCalledWith(
+            'Failed to set search_path on a connection to db.example.com/teable',
+            expect.any(String)
+          )
+        );
+      } finally {
+        logged.mockRestore();
+        await lease.release();
+      }
+    });
   });
 
   it('shares one physical pool for the same database and pool name', async () => {

@@ -1,6 +1,5 @@
 import type { Readable } from 'node:stream';
 import { Injectable, HttpException, HttpStatus, Logger, Optional } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { HttpErrorCode } from '@teable/core';
 import {
@@ -40,8 +39,6 @@ import { prepareExcelImportSource, type PreparedExcelImportSource } from '@teabl
 import { difference } from 'lodash';
 import { ClsService } from 'nestjs-cls';
 import { err, type Result } from 'neverthrow';
-import { z } from 'zod';
-import { BaseConfig, type IBaseConfig } from '../../../configs/base.config';
 import { CustomHttpException } from '../../../custom.exception';
 import { Events } from '../../../event-emitter/events';
 import type { IClsStore } from '../../../types/cls';
@@ -58,6 +55,7 @@ import {
   remainingImportRowCount,
   resolveTruncatedSheetRetryCap,
 } from './import-sheet-row-limit';
+import { resolveImportSourceUrl } from './import-source-url';
 
 const maxImportStreamBufferedEvents = 64;
 
@@ -83,35 +81,12 @@ export class ImportOpenApiV2Service {
     private readonly v2ContainerService: V2ContainerService,
     private readonly v2ContextFactory: V2ExecutionContextFactory,
     private readonly cls: ClsService<IClsStore>,
-    private readonly configService: ConfigService,
     private readonly audit: AuditScope,
     private readonly eventEmitter: EventEmitter2,
     private readonly baseNodeService: BaseNodeService,
-    @BaseConfig() private readonly baseConfig: IBaseConfig,
     @Optional()
     private readonly spaceDataDbMigrationGuard?: SpaceDataDbMigrationGuardService
   ) {}
-
-  /**
-   * Resolve a relative URL to an absolute URL.
-   * If the URL is already absolute, return as-is.
-   */
-  private resolveUrl(url: string): string {
-    const trimmedUrl = url.trim();
-    if (z.string().url().safeParse(trimmedUrl).success) {
-      return trimmedUrl;
-    }
-    const storagePrefix =
-      this.baseConfig.storagePrefix ?? process.env.STORAGE_PREFIX ?? process.env.PUBLIC_ORIGIN;
-    if (storagePrefix) {
-      const normalizedPrefix = storagePrefix.replace(/\/$/, '');
-      const normalizedPath = trimmedUrl.startsWith('/') ? trimmedUrl : `/${trimmedUrl}`;
-      return `${normalizedPrefix}${normalizedPath}`;
-    }
-    // For relative URLs, use localhost with the configured port
-    const port = this.configService.get<number>('PORT') || 3000;
-    return `http://localhost:${port}${trimmedUrl}`;
-  }
 
   /**
    * Create table(s) from a CSV or Excel file using V2.
@@ -164,7 +139,7 @@ export class ImportOpenApiV2Service {
             HttpStatus.INTERNAL_SERVER_ERROR
           );
         const parsed = await parser.parseAsync(
-          { type: 'url', url: this.resolveUrl(importOptions.attachmentUrl) },
+          { type: 'url', url: resolveImportSourceUrl(importOptions.attachmentUrl) },
           {
             hasHeader: worksheet.useFirstRowAsHeader,
           }
@@ -258,7 +233,7 @@ export class ImportOpenApiV2Service {
     const context = await this.v2ContextFactory.createContext(container, {
       captureAuditOrigin: true,
     });
-    const resolvedUrl = this.resolveUrl(importOptions.attachmentUrl);
+    const resolvedUrl = resolveImportSourceUrl(importOptions.attachmentUrl);
     const normalizedMaxRowCount = normalizeImportRowLimit(maxRowCount);
 
     const commandResult = ImportCsvCommand.createFromUrl({
@@ -387,7 +362,7 @@ export class ImportOpenApiV2Service {
 
         const result = await this.executeExcelSheet({
           baseId,
-          excelUrl: this.resolveUrl(importOptions.attachmentUrl),
+          excelUrl: resolveImportSourceUrl(importOptions.attachmentUrl),
           source,
           sheetKey,
           worksheet,
@@ -602,7 +577,7 @@ export class ImportOpenApiV2Service {
     this.validateImportProjection(sourceColumnMap, projection);
 
     // Resolve relative URL to absolute URL
-    const resolvedUrl = this.resolveUrl(attachmentUrl);
+    const resolvedUrl = resolveImportSourceUrl(attachmentUrl);
 
     const normalizedMaxRowCount = normalizeImportRowLimit(maxRowCount);
 
@@ -1005,7 +980,7 @@ export class ImportOpenApiV2Service {
 
   private async prepareExcelSource(url: string): Promise<PreparedExcelImportSource> {
     // The streaming response can start before a v2 container registers its fetch client.
-    const response = await safeFetch(this.resolveUrl(url));
+    const response = await safeFetch(resolveImportSourceUrl(url));
     const body = response.body as Readable | null;
     try {
       if (!response.ok || !body) {

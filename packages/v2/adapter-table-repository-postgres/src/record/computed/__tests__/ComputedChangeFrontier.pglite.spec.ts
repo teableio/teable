@@ -306,13 +306,17 @@ describe.each(['public', 'frontier_internal'])('durable actual-value frontier in
     (
       await pushStageLedgerFrontierHead(created.db, scopeId, [{ tableId, recordIds: ['original'] }])
     )._unsafeUnwrap();
-    await sql`insert into ${sql.table('tmp_computed_dirty')}(table_id,record_id) values(${tableId},'generated')`.execute(
-      created.db
-    );
+    await sql`insert into ${sql.table('tmp_computed_dirty')}(table_id,record_id)
+      values(${tableId},'original'),(${tableId},'generated')`.execute(created.db);
     const appended = (
-      await appendStageLedgerPartialBatch(created.db, scopeId, [tableId], { appendFrontier: true })
+      await appendStageLedgerPartialBatch(created.db, scopeId, [tableId], {
+        appendFrontier: true,
+        measureCost: true,
+      })
     )._unsafeUnwrap();
+    expect(appended.processedByTable).toEqual([{ tableId, recordCount: 2 }]);
     expect(appended.newFrontierRows).toBe(1);
+    expect(appended.newFrontierRowsByTable).toEqual(new Map([[tableId, 1]]));
     const retained = await created.pglite.query<{ record_id: string }>(
       `select record_id from ${ledgerTable} where kind='rerun-source' order by record_id`
     );

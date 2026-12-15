@@ -34,13 +34,11 @@ export const HoverWrapper = (props: IHoverWrapperProps) => {
       {
         <div
           className={cn(
-            'fixed start-0 flex transition-[z-index] will-change-auto',
+            // global.css takes the top banner off `h-screen`
+            'fixed start-0 flex h-screen transition-[z-index] will-change-auto',
             hover ? 'z-30 w-full' : 'w-auto z-0'
           )}
-          style={{
-            top: 'var(--teable-top-banner-height)',
-            height: 'calc(100vh - var(--teable-top-banner-height))',
-          }}
+          style={{ top: 'var(--teable-top-banner-height)' }}
         >
           <div
             className={cn(

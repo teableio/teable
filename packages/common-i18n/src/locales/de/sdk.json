@@ -1587,7 +1587,8 @@
       "csvNoColumns": "Die CSV-Datei enthält keine Spalten zum Importieren",
       "excelSheetNoColumns": "Das Tabellenblatt enthält keine Spalten zum Importieren",
       "columnIndexOutOfRange": "Spalte {{index}} liegt außerhalb des gültigen Bereichs. Die Kopfzeile hat nur {{count}} Spalten.",
-      "invalidDotteaStructure": "Die Struktur der .tea-Datei ist ungültig oder wird nicht unterstützt. Bitte exportieren Sie das Projekt erneut und versuchen Sie es noch einmal."
+      "invalidDotteaStructure": "Die Struktur der .tea-Datei ist ungültig oder wird nicht unterstützt. Bitte exportieren Sie das Projekt erneut und versuchen Sie es noch einmal.",
+      "selectChoicesMax": "Das Auswahlfeld \"{{fieldName}}\" in Tabelle \"{{tableName}}\" hat zu viele Optionen. Maximal zulässig sind {{max}} Optionen."
     },
     "invitation": {
       "disallowSpaceInvitation": "Die aktuelle Instanz verbietet Raumeinladungen durch den Administrator",

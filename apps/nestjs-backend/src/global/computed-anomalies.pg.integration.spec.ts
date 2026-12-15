@@ -17,6 +17,7 @@ import {
   readComputedAnomalyMonitorPage,
 } from '../features/v2/computed-outbox-trigger/computed-anomalies';
 import { ComputedAnomalyNotificationService } from '../features/v2/computed-outbox-trigger/computed-anomaly-notification.service';
+import { summarizeComputedCosts } from '../features/v2/computed-outbox-trigger/computed-cost';
 import {
   DataDbClientManager,
   type IComputedOutboxMaintenanceTarget,
@@ -88,6 +89,7 @@ describe.runIf(process.env.TEABLE_V2_RUN_PG_INTEGRATION === '1')(
       let runtime: IV2NodeTestContainer;
       let outbox: IComputedUpdateOutbox;
       let baseId: string;
+      let route: IComputedOutboxMaintenanceTarget;
       beforeAll(async () => {
         await pool.query(`CREATE SCHEMA ${runtimeSchema}`);
         const url = new URL(target.url);
@@ -101,14 +103,7 @@ describe.runIf(process.env.TEABLE_V2_RUN_PG_INTEGRATION === '1')(
         outbox = runtime.container.resolve<IComputedUpdateOutbox>(
           v2RecordRepositoryPostgresTokens.computedUpdateOutbox
         );
-      }, 30000);
-      afterAll(async () => {
-        await runtime?.dispose();
-        await pool.query(`DROP SCHEMA IF EXISTS ${runtimeSchema} CASCADE`);
-      });
-
-      const readTable = async (tableId: string) => {
-        const route: IComputedOutboxMaintenanceTarget = {
+        route = {
           storage: 'byodb',
           cacheKey: runtimeSchema,
           url: runtime.connectionString,
@@ -116,6 +111,13 @@ describe.runIf(process.env.TEABLE_V2_RUN_PG_INTEGRATION === '1')(
           isMetaFallback: false,
           baseSpaceMapping: [{ baseId, spaceId: 'one' }],
         };
+      }, 30000);
+      afterAll(async () => {
+        await runtime?.dispose();
+        await pool.query(`DROP SCHEMA IF EXISTS ${runtimeSchema} CASCADE`);
+      });
+
+      const readTable = async (tableId: string) => {
         const result = await readComputedAnomalies(
           {
             listComputedOutboxMaintenanceTargets: async () => [route],
@@ -202,7 +204,9 @@ describe.runIf(process.env.TEABLE_V2_RUN_PG_INTEGRATION === '1')(
           );
           const now = rows[0].claimed;
           claimTimes.push(now);
-          const task = (await outbox.claimById({ taskId, workerId: 'worker', now }))._unsafeUnwrap();
+          const task = (
+            await outbox.claimById({ taskId, workerId: 'worker', now })
+          )._unsafeUnwrap();
           if (!task?.lockedBy) throw new Error('Expected a leased batch');
           expect(
             (
@@ -238,6 +242,93 @@ describe.runIf(process.env.TEABLE_V2_RUN_PG_INTEGRATION === '1')(
             avgBatchMs: Math.round(durations.reduce((sum, duration) => sum + duration, 0) / 3),
           },
         ]);
+
+        // The same completed batches must remain visible to the cost monitor only on this route.
+        const costs = await manager.inspectComputedCostHistory(route, 300_000, 10);
+        const batches = costs.filter((row) => row.runId === runId);
+        expect(batches).toHaveLength(3);
+        for (const batch of batches) {
+          expect(batch).toMatchObject({ baseId, unfinished: false, lineageIncomplete: false });
+        }
+        const unmapped = { ...route, baseSpaceMapping: [] };
+        expect(await manager.inspectComputedCostHistory(unmapped, 300_000, 10)).toEqual([]);
+      });
+
+      it('withholds latency on overflowing lineage and linked backfills while retaining measured work', async () => {
+        const overflowRoute = {
+          ...route,
+          baseSpaceMapping: ['root', 'bridge', 'hot', 'ordinary'].map((baseId) => ({
+            baseId,
+            spaceId: 'one',
+          })),
+        };
+        await pool.query(`
+          INSERT INTO ${runtimeSchema}.computed_update_run_history
+            (task_id, base_id, seed_table_id, change_type, run_id, predecessor_task_id, stage_depth,
+             origin_run_ids, source_changed_at, completed_at, enqueued_at, outcome, steps, edges)
+          SELECT task_id, base_id, 'orders', change_type, run_id, predecessor, depth,
+            origins, date_trunc('second', now()) - interval '2 minutes',
+            date_trunc('second', now()) - interval '1 minute', now() - interval '2 minutes',
+            'succeeded', jsonb_build_array(jsonb_build_object(
+              'tableId', 'orders', 'fieldIds', array[run_id], 'cost', jsonb_build_array(
+                jsonb_build_object('fieldId', run_id, 'computed', 7, 'changed', 3, 'requeued', 0,
+                  'elapsedMs', 100, 'fullScan', false)))), '[]'
+          FROM (VALUES
+            ('backfill-root', 'root', 'backfill', 'field-backfill', NULL, 0, '{}'::text[]),
+            ('backfill-bridge', 'bridge', 'backfill', 'field-backfill', 'backfill-root', 1, '{}'),
+            ('backfill-hot', 'hot', 'backfill', 'field-backfill', 'backfill-bridge', 2, '{}'),
+            ('backfill-unrelated', 'ordinary', 'backfill', 'field-backfill', NULL, 0, '{}'),
+            ('update-merged', 'hot', 'merged', 'update', NULL, 0, '{absorbed}'),
+            ('update-absorbed', 'hot', 'absorbed', 'update', NULL, 0, '{}')
+          ) h(task_id, base_id, run_id, change_type, predecessor, depth, origins);
+          INSERT INTO ${runtimeSchema}.computed_update_outbox
+            (id, base_id, seed_table_id, change_type, run_id, status, plan_hash, origin_run_ids)
+          SELECT run_id, 'hot', 'orders', 'update', run_id, 'pending', run_id, '{}'
+          FROM (SELECT 'filler-' || n AS run_id FROM generate_series(1, 1023) n) q;
+          INSERT INTO ${runtimeSchema}.computed_update_outbox
+            (id, base_id, seed_table_id, change_type, run_id, status, plan_hash, origin_run_ids)
+          VALUES ('pending-merged', 'hot', 'orders', 'update', 'merged', 'pending', 'merged', '{absorbed}');
+        `);
+        const readCost = async () => {
+          const rows = await manager.inspectComputedCostHistory(overflowRoute, 300_000, 10);
+          const { partial, fields } = summarizeComputedCosts(rows);
+          return {
+            partial,
+            fields: new Map(
+              fields.map(({ baseId, fieldId, computed, maxLatencyMs }) => [
+                `${baseId}/${fieldId}`,
+                { computed, maxLatencyMs },
+              ])
+            ),
+          };
+        };
+        expect(await readCost()).toEqual({
+          partial: false,
+          fields: new Map([
+            ['root/backfill', { computed: 7, maxLatencyMs: 60_000 }],
+            ['bridge/backfill', { computed: 7, maxLatencyMs: 60_000 }],
+            ['hot/backfill', { computed: 7, maxLatencyMs: 60_000 }],
+            ['ordinary/backfill', { computed: 7, maxLatencyMs: 60_000 }],
+            ['hot/merged', { computed: 7, maxLatencyMs: null }],
+            ['hot/absorbed', { computed: 7, maxLatencyMs: null }],
+          ]),
+        });
+        await pool.query(`
+          INSERT INTO ${runtimeSchema}.computed_update_outbox
+            (id, base_id, seed_table_id, change_type, run_id, status, plan_hash)
+          VALUES ('overflow', 'hot', 'orders', 'update', 'overflow', 'pending', 'overflow');
+        `);
+        expect(await readCost()).toEqual({
+          partial: true,
+          fields: new Map([
+            ['root/backfill', { computed: 7, maxLatencyMs: null }],
+            ['bridge/backfill', { computed: 7, maxLatencyMs: null }],
+            ['hot/backfill', { computed: 7, maxLatencyMs: null }],
+            ['ordinary/backfill', { computed: 7, maxLatencyMs: 60_000 }],
+            ['hot/merged', { computed: 7, maxLatencyMs: null }],
+            ['hot/absorbed', { computed: 7, maxLatencyMs: null }],
+          ]),
+        });
       });
     });
 

@@ -10,7 +10,10 @@ import {
   assembleComputedOutboxBasePendingCapacityPage,
   buildComputedOutboxBasePendingCapacityQuery,
 } from '../../../global/computed-outbox-maintenance-query';
-import { ComputedOutboxMonitorService } from './computed-outbox-monitor.service';
+import {
+  ComputedOutboxMonitorService,
+  type ComputedOutboxMonitorSnapshot,
+} from './computed-outbox-monitor.service';
 
 let capacityClient: KyselyPGlite['client'];
 
@@ -127,6 +130,385 @@ const idleMaintenanceSnapshot = {
 };
 
 describe('ComputedOutboxMonitorService', () => {
+  it('reports field cost before a backlog forms, once across replicas, without degrading healthy targets', async () => {
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    const keys = new Set<string>();
+    const queue = {
+      client: Promise.resolve({
+        set: async (key: string) => {
+          if (keys.has(key)) return null;
+          keys.add(key);
+          return 'OK';
+        },
+      }),
+      getJobCounts: async () => ({}),
+      getWorkersCount: async () => 1,
+      getCompleted: async () => [],
+      getFailed: async () => [],
+    };
+    const dataDb = {
+      listComputedOutboxMaintenanceTargets: async () => targets,
+      inspectComputedOutboxMaintenanceTarget: async () => idleMaintenanceSnapshot,
+      inspectComputedCostHistory: vi.fn(async (target: { storage: string }) => {
+        if (target.storage === 'byodb') throw new Error('no run history');
+        return [
+          {
+            baseId: 'base',
+            runId: 'run',
+            rootRows: 1,
+            sourceMs: 1,
+            completedMs: 20,
+            unfinished: false,
+            edges: [],
+            steps: [
+              {
+                tableId: 'table',
+                cost: [
+                  {
+                    fieldId: 'field',
+                    computed: 1000,
+                    changed: 300,
+                    requeued: null,
+                    elapsedMs: 15,
+                    fullScan: false,
+                  },
+                ],
+              },
+            ],
+          },
+        ];
+      }),
+    };
+    const replica = () =>
+      new ComputedOutboxMonitorService(
+        bullConfig,
+        dataDb as never,
+        createMetrics() as never,
+        queue as never
+      );
+    try {
+      const service = replica();
+      const summary = await service.refresh();
+      expect(summary.status).toBe('healthy');
+      expect(summary.computationCost).toMatchObject({
+        partial: true,
+        fields: [{ fieldId: 'field', alerts: ['amplification'] }],
+      });
+      await service.refresh();
+      expect(dataDb.inspectComputedCostHistory).toHaveBeenCalledTimes(2);
+      await replica().refresh();
+      clock.mockReturnValue(1_060_000);
+      await service.refresh();
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith(
+        expect.objectContaining({
+          event: 'computed:outbox:field_cost',
+          fieldId: 'field',
+          sourceRows: 1,
+        })
+      );
+      keys.clear();
+      clock.mockReturnValue(1_300_000);
+      await service.refresh();
+      expect(warn).toHaveBeenCalledTimes(2);
+    } finally {
+      clock.mockRestore();
+      warn.mockRestore();
+    }
+  });
+
+  it('fills the warning budget with eligible fields when cooldowns overlap', async () => {
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    const fieldIds = Array.from({ length: 200 }, (_, i) => `field${String(i).padStart(3, '0')}`);
+    let sampledFieldIds = fieldIds;
+    const service = new ComputedOutboxMonitorService(
+      bullConfig,
+      {
+        listComputedOutboxMaintenanceTargets: async () => [targets[0]],
+        inspectComputedOutboxMaintenanceTarget: async () => idleMaintenanceSnapshot,
+        inspectComputedCostHistory: async () => [
+          {
+            baseId: 'base',
+            runId: 'run',
+            rootRows: 1,
+            sourceMs: 1,
+            completedMs: 20,
+            unfinished: false,
+            edges: [],
+            steps: [
+              {
+                tableId: 'table',
+                cost: sampledFieldIds.map((fieldId, i) => ({
+                  fieldId,
+                  computed: 1000,
+                  changed: 300,
+                  requeued: null,
+                  elapsedMs: 1_000 - i,
+                  fullScan: false,
+                })),
+              },
+            ],
+          },
+        ],
+      } as never,
+      createMetrics() as never
+    );
+    const warningsFor = (ids: string[]) =>
+      ids.map((fieldId) => [
+        expect.objectContaining({ event: 'computed:outbox:field_cost', fieldId }),
+      ]);
+    try {
+      const first = await service.refresh();
+      expect(first.computationCost).toEqual({
+        windowMs: expect.any(Number),
+        partial: true,
+        fields: expect.any(Array),
+      });
+      expect(first.computationCost?.fields.map(({ fieldId }) => fieldId)).toEqual(
+        fieldIds.slice(0, 100)
+      );
+      expect(warn.mock.calls).toEqual(warningsFor(fieldIds.slice(0, 100)));
+
+      clock.mockReturnValue(1_060_000);
+      const second = await service.refresh();
+      expect(second.computationCost).toEqual(first.computationCost);
+      expect(warn.mock.calls).toEqual(warningsFor(fieldIds));
+
+      clock.mockReturnValue(1_120_000);
+      await service.refresh();
+      expect(warn.mock.calls).toEqual(warningsFor(fieldIds));
+
+      // The first page expires while the second is still cooling. The new field
+      // has the lowest cost and follows all the cooling identities.
+      const newField = 'field200';
+      sampledFieldIds = [...fieldIds.slice(1), newField];
+      clock.mockReturnValue(1_300_000);
+      const refreshed = await service.refresh();
+      expect(refreshed.computationCost?.fields.map(({ fieldId }) => fieldId)).toEqual(
+        fieldIds.slice(1, 101)
+      );
+      expect(warn.mock.calls.slice(fieldIds.length)).toEqual(
+        expect.arrayContaining(warningsFor([...fieldIds.slice(1, 100), newField]))
+      );
+      expect(warn).toHaveBeenCalledTimes(fieldIds.length + 100);
+    } finally {
+      clock.mockRestore();
+      warn.mockRestore();
+    }
+  });
+
+  const history = (fieldId: string, baseId = 'base') => [
+    {
+      baseId,
+      runId: 'run',
+      rootRows: 1,
+      sourceMs: 1,
+      completedMs: 20,
+      unfinished: false,
+      edges: [],
+      steps: [
+        {
+          tableId: 'table',
+          cost: [{ fieldId, computed: 5, changed: 3, requeued: 0, elapsedMs: 15, fullScan: false }],
+        },
+      ],
+    },
+  ];
+
+  it('keeps completed costs and fleet health within one deadline even when probes hang', async () => {
+    vi.useFakeTimers({ now: 1_000_000 });
+    const fleet = [
+      targets[0],
+      ...Array.from({ length: 20 }, (_, i) => ({ ...targets[1], cacheKey: `tenant${i}` })),
+    ];
+    const { promise: hung, resolve: release } = Promise.withResolvers<void>();
+    const inspectComputedCostHistory = vi.fn(async ({ cacheKey }: { cacheKey: string }) => {
+      if (cacheKey === 'default') {
+        const { promise, resolve } = Promise.withResolvers<void>();
+        setTimeout(resolve, 900);
+        await promise;
+        return history('fast');
+      }
+      if (cacheKey === 'tenant0' || cacheKey === 'tenant1') {
+        await hung;
+        return history('late');
+      }
+      return cacheKey === 'tenant2' ? history('next') : [];
+    });
+    const metrics = createMetrics();
+    const sample = vi.fn();
+    const service = new ComputedOutboxMonitorService(
+      bullConfig,
+      {
+        listComputedOutboxMaintenanceTargets: async () => fleet,
+        inspectComputedOutboxMaintenanceTarget: async ({ cacheKey }: { cacheKey: string }) => ({
+          ...idleMaintenanceSnapshot,
+          duePending: cacheKey === 'tenant19' ? 7 : 0,
+        }),
+        inspectComputedCostHistory,
+      } as never,
+      metrics as never,
+      {
+        getJobCounts: async () => ({ waiting: 4 }),
+        getWorkersCount: async () => 1,
+        getCompleted: async () => [],
+        getFailed: async () => [],
+      } as never,
+      undefined,
+      undefined,
+      { sample } as never
+    );
+    try {
+      const complete = vi.fn<(snapshot: ComputedOutboxMonitorSnapshot) => void>();
+      void service.refresh().then(complete);
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(complete.mock.calls[0]?.[0]).toMatchObject({
+        status: 'healthy',
+        queue: { waiting: 4 },
+        outbox: { targetCount: fleet.length, duePending: 7, unavailableTargetCount: 0 },
+        computationCost: { partial: true, fields: [{ fieldId: 'fast', computed: 5 }] },
+      });
+      expect(metrics.recordMonitor).toHaveBeenCalledWith('success');
+      expect(sample).toHaveBeenCalledTimes(1);
+
+      // Timed-out work still occupies both slots, even in the next sampling window.
+      await vi.advanceTimersByTimeAsync(60_000);
+      const next = await service.refresh();
+      expect(next.computationCost).toMatchObject({ partial: true, fields: [] });
+      expect(inspectComputedCostHistory).toHaveBeenCalledTimes(3);
+      release();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect((await service.getOverview()).computationCost?.fields).toEqual([]);
+      expect(inspectComputedCostHistory).toHaveBeenCalledTimes(3);
+
+      const recovery = service.refresh();
+      await vi.advanceTimersByTimeAsync(900);
+      const recovered = await recovery;
+      expect(recovered.computationCost?.fields).toContainEqual(
+        expect.objectContaining({ fieldId: 'next' })
+      );
+    } finally {
+      release();
+      vi.useRealTimers();
+    }
+  });
+
+  it('gives a target cut short by an earlier probe a full turn on the next refresh', async () => {
+    vi.useFakeTimers({ now: 1_000_000 });
+    const service = new ComputedOutboxMonitorService(
+      { ...bullConfig, monitorConcurrency: 1 },
+      {
+        listComputedOutboxMaintenanceTargets: async () => targets,
+        inspectComputedOutboxMaintenanceTarget: async () => idleMaintenanceSnapshot,
+        inspectComputedCostHistory: async ({ cacheKey }: { cacheKey: string }) => {
+          const { promise, resolve } = Promise.withResolvers<void>();
+          setTimeout(resolve, 900);
+          await promise;
+          return history('result', cacheKey);
+        },
+      } as never,
+      createMetrics() as never
+    );
+    try {
+      for (const baseId of ['default', 'byodb', 'default']) {
+        const refresh = service.refresh();
+        await vi.advanceTimersByTimeAsync(1_500);
+        expect((await refresh).computationCost).toMatchObject({
+          partial: true,
+          fields: [{ baseId, computed: 5 }],
+        });
+        await vi.advanceTimersByTimeAsync(60_000);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('deduplicates overlapping samples within one Redis deadline and suppresses repeated alerts', async () => {
+    vi.useFakeTimers({ now: 1_000_000 });
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    let release!: () => void;
+    const hung = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const set = vi.fn(async (key: string) => (key.endsWith(':field0') ? null : hung));
+    const queue = {
+      client: Promise.resolve({ set }),
+      getJobCounts: async () => ({}),
+      getWorkersCount: async () => 1,
+      getCompleted: async () => [],
+      getFailed: async () => [],
+    };
+    const costs = Array.from({ length: 100 }, (_, i) => ({
+      fieldId: `field${i}`,
+      computed: 1000,
+      changed: 300,
+      requeued: null,
+      elapsedMs: 15,
+      fullScan: false,
+    }));
+    const inspectComputedCostHistory = vi.fn(async ({ storage }: { storage: string }) => [
+      {
+        baseId: 'base',
+        runId: 'run',
+        rootRows: 1,
+        sourceMs: 1,
+        completedMs: 20,
+        unfinished: false,
+        edges: [],
+        steps: [
+          {
+            tableId: 'table',
+            cost: storage === 'default' ? costs : [{ ...costs[1], elapsedMs: 25 }],
+          },
+        ],
+      },
+    ]);
+    const metrics = createMetrics();
+    const service = new ComputedOutboxMonitorService(
+      bullConfig,
+      {
+        listComputedOutboxMaintenanceTargets: async () => targets,
+        inspectComputedOutboxMaintenanceTarget: async () => idleMaintenanceSnapshot,
+        inspectComputedCostHistory,
+      } as never,
+      metrics as never,
+      queue as never
+    );
+    try {
+      const complete = vi.fn<(snapshot: ComputedOutboxMonitorSnapshot) => void>();
+      service.onApplicationBootstrap();
+      void service.getOverview({ force: true }).then(complete);
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      expect(complete.mock.calls[0]?.[0]).toMatchObject({ status: 'healthy' });
+      expect(complete.mock.calls[0]?.[0].computationCost?.fields).toHaveLength(100);
+      // One remote key already exists and only the in-flight SETs can hang.
+      expect(set).toHaveBeenCalledTimes(1 + bullConfig.monitorConcurrency);
+      expect(warn).toHaveBeenCalledTimes(99);
+      expect(warn.mock.calls).toEqual(
+        expect.arrayContaining(
+          costs.slice(1).map(({ fieldId }) => [expect.objectContaining({ fieldId })])
+        )
+      );
+
+      await vi.advanceTimersByTimeAsync(bullConfig.monitorIntervalMs);
+      expect(metrics.recordMonitor).toHaveBeenCalledTimes(2);
+
+      vi.setSystemTime(1_060_000);
+      await service.getOverview({ force: true });
+      expect(inspectComputedCostHistory).toHaveBeenCalledTimes(4);
+      expect(warn).toHaveBeenCalledTimes(99);
+    } finally {
+      release();
+      void service.onModuleDestroy();
+      warn.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps the durable snapshot fresh', async () => {
     vi.useFakeTimers();
     const dataDbClientManager = {

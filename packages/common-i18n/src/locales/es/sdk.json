@@ -1591,7 +1591,8 @@
       "csvNoColumns": "El archivo CSV no tiene columnas para importar",
       "excelSheetNoColumns": "La hoja de cálculo no tiene columnas para importar",
       "columnIndexOutOfRange": "La columna {{index}} está fuera de rango. La fila de encabezado solo tiene {{count}} columnas.",
-      "invalidDotteaStructure": "La estructura del archivo .tea no es válida o no es compatible. Vuelve a exportar el proyecto e inténtalo de nuevo."
+      "invalidDotteaStructure": "La estructura del archivo .tea no es válida o no es compatible. Vuelve a exportar el proyecto e inténtalo de nuevo.",
+      "selectChoicesMax": "El campo de selección \"{{fieldName}}\" de la tabla \"{{tableName}}\" tiene demasiadas opciones. El máximo es {{max}} opciones."
     },
     "invitation": {
       "disallowSpaceInvitation": "La instancia actual no permite invitaciones de espacio por parte del administrador",

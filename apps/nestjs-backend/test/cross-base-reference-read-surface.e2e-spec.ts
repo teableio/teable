@@ -11,6 +11,7 @@ import {
   emailBaseInvitation,
   getBaseErd,
   GET_RECORDS_URL,
+  PLAN_FIELD_CREATE,
   urlBuilder,
   USER_ME,
   type IBaseErdVo,
@@ -150,6 +151,31 @@ describe.each([
 
     const convert = (fieldId: string, ro: IConvertFieldRo) =>
       creator.put(urlBuilder(CONVERT_FIELD, { tableId: projects.id, fieldId }), ro);
+
+    it('refuses to plan a new conditional lookup over an unreadable table', async () => {
+      const error = await getError(() =>
+        creator.post(urlBuilder(PLAN_FIELD_CREATE, { tableId: projects.id }), {
+          type: FieldType.SingleLineText,
+          isLookup: true,
+          isConditionalLookup: true,
+          lookupOptions: {
+            foreignTableId: payroll.id,
+            lookupFieldId: salaryField.id,
+            filter: {
+              conjunction: 'and',
+              filterSet: [
+                {
+                  fieldId: salaryField.id,
+                  operator: 'is',
+                  value: { type: 'field', fieldId: projects.fields[0].id },
+                },
+              ],
+            },
+          },
+        })
+      );
+      expect(error?.status).toBe(403);
+    });
 
     it('refuses to point a lookup at another column of the foreign table', async () => {
       const error = await getError(() =>

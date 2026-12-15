@@ -352,6 +352,23 @@
         "saveFailedAfterFieldSaved": "Alan kaydedildi, ancak zamanlanmış otomatik yenileme güncellenemedi. Yeniden denemek için alan ayarlarını tekrar açın."
       },
       "confirmFieldChange": "Confirm Field Change",
+      "computationRisk": {
+        "title": "Bu alan güncellemeleri yavaşlatabilir",
+        "moreSuggestions": "Diğer öneriler ({{value}})",
+        "estimatedRows": "Bu tablodaki tahmini kayıt sayısı: {{rows}}",
+        "assessmentFailed": "Hesaplama riski kontrol edilemedi. Kontrolü tekrarlamak için alan ayarlarına dönün ve yeniden kaydetmeyi deneyin.",
+        "adjust": "Alan ayarlarına dön",
+        "saveAnyway": "Yine de kaydet",
+        "reasons": {
+          "largeSelfLookup": "Bu arama aynı büyük tablodan veri okuyor. Filtreyi daraltın veya daha küçük bir tabloda arama yapın.",
+          "formulaKey": "Eşleştirme bir formül alanı kullanıyor. Mümkünse değerleri saklanan bir metin veya sayı alanı kullanın.",
+          "sortedRange": "Çok sayıda eşleşmeyi sıralamak yavaş olabilir. Filtreyi daraltın veya sıra önemli değilse sıralamayı kaldırın.",
+          "missingIndex": "Eşleştirme veya sıralama için kullanılan bir alanın uygun dizini yok. Bir yöneticiden dizinleri incelemesini isteyin.",
+          "frequentWrites": "Kaynak veriler sık değişiyor. Daha seyrek değişen bir kaynak kullanın veya filtreyi daraltın.",
+          "deepDependency": "Bu alan uzun bir hesaplanan alan zincirine bağlı. Zinciri kısaltın veya değerleri saklanan bir alan kullanın.",
+          "dependencyCycle": "Bağımlılıklar bir döngü oluşturabilir. Bu alanın dolaylı olarak kendisine bağlı olmaması için başvuruları değiştirin."
+        }
+      },
       "areYouSurePerformIt": "Bunu gerçekleştirmek istediğinizden emin misiniz?",
       "addDescription": "Açıklama Ekle",
       "dbFieldName": "VT alan adı",
@@ -569,11 +586,11 @@
       },
       "autoFillFieldDialog": {
         "title": "Tüm kayıtları güncelle",
-        "description": "Mevcut görünümdeki tüm kayıtlar güncellenecektir, mevcut alanın oluşturduğu tüm ilgili verileri içerecektir"
+        "description": "Geçerli görünümdeki {{count}} satır için değer oluşturulacak. Görev arka planda çalışır."
       },
       "autoFillConfirm": {
         "title": "Tüm sütunu oluşturulsun mu?",
-        "description": "Tüm sütunu oluşturmak {{rowCount}} satırı güncelleyecektir. Bu işlem çok sayıda yapay zeka kaynağı tüketebilir.",
+        "description": "Geçerli görünümdeki {{count}} satır için değer oluşturulacak. Görev arka planda çalışır.",
         "emptyOnlyMode": "Yalnızca boş hücreleri doldur",
         "emptyOnlyModeDesc": "Yalnızca boş hücreler için üret; mevcut içerik üzerine yazılmaz",
         "allMode": "Tüm sütunu üret",
@@ -1958,7 +1975,7 @@
     },
     "moveToBase": {
       "menu": "Taşı",
-      "title": "\"{{name}}\" ögesini başka bir projeye taşı",
+      "title": "<b>{{name}}</b> ögesini başka bir projeye taşı",
       "confirm": "Taşı",
       "targetLabel": "Hedef proje",
       "targetPlaceholder": "Bir proje seçin",
@@ -1995,7 +2012,6 @@
       "closeAndMove": "Sanal alanı kapat ve taşı",
       "closingAndMoving": "Sanal alan kapatılıyor ve taşınıyor…",
       "successTitle": "Taşındı",
-      "successDescription": "\"{{name}}\" artık {{baseName}} içinde.",
       "successDescription_one": "<b>{{count}}</b> düğüm <b>{{baseName}}</b> projesine taşındı",
       "successDescription_other": "<b>{{count}}</b> düğüm <b>{{baseName}}</b> projesine taşındı",
       "open": "Aç",

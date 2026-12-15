@@ -22,6 +22,7 @@ import type { DomainError } from '../domain/shared/DomainError';
 import { FieldId } from '../domain/table/fields/FieldId';
 import { validateForeignTablesForFields } from '../domain/table/fields/ForeignTableRelatedField';
 import { LookupField } from '../domain/table/fields/types/LookupField';
+import { locateImportedSelectFieldOptionCountError } from '../domain/table/fields/types/SelectFieldOptionWriteConfig';
 import type { LinkForeignTableReference } from '../domain/table/fields/visitors/LinkForeignTableReferenceVisitor';
 import type { Table } from '../domain/table/Table';
 import { TableId } from '../domain/table/TableId';
@@ -172,12 +173,18 @@ const replaceMappedIds = <T>(value: T, replacements: ReadonlyMap<string, string>
   return JSON.parse(serialized) as T;
 };
 
-const remapFieldOptions = (field: DotTeaParserPort.NormalizedDotTeaField, ids: ReadonlyMap<string, string>) => {
+const remapFieldOptions = (
+  field: DotTeaParserPort.NormalizedDotTeaField,
+  ids: ReadonlyMap<string, string>
+) => {
   if (field.type !== 'formula' || typeof field.options?.expression !== 'string') {
     return replaceMappedIds(field.options, ids);
   }
   const { expression, ...options } = field.options;
-  return { ...replaceMappedIds(options, ids), expression: remapFormulaSourceReferences(expression, ids) };
+  return {
+    ...replaceMappedIds(options, ids),
+    expression: remapFormulaSourceReferences(expression, ids),
+  };
 };
 
 @CommandHandler(ImportDotTeaStructureCommand)
@@ -415,6 +422,13 @@ export class ImportDotTeaStructureHandler implements ICommandHandler<
               executionContext: context,
               // .tea rehydrate: same trusted boundary as DuplicateBaseHandler
               aiConfigMode: 'trustedRehydrate',
+              mapFieldError: (error, field) =>
+                field.name
+                  ? locateImportedSelectFieldOptionCountError(error, {
+                      tableName,
+                      fieldName: field.name,
+                    })
+                  : error,
             }
           );
         })

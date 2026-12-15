@@ -522,7 +522,7 @@
       "copy": "העתקה",
       "installPromptLabel": "פרומפט להתקנת המיומנות",
       "installCommandLabel": "פקודה להתקנת המיומנות",
-      "installPrompt": "יש לקרוא את https://github.com/teableio/agent-skills, לפעול לפי המדריך כדי להתקין עבורי את מיומנות הסוכן של Teable, ולהשלים את האימות ב-Teable CLI.",
+      "installPrompt": "יש לקרוא את https://github.com/teableio/agent-skills, לפעול לפי המדריך כדי להתקין עבורי את מיומנות הסוכן של Teable, ולהשלים את האימות ב-Teable CLI. מופע ה-Teable שלי הוא {{origin}}; יש לבצע מולו אימות באמצעות `teable auth login --endpoint {{origin}}`.",
       "step1Title": "התקנת המיומנות",
       "step1Description": "יש להעתיק את הפרומפט הזה לסוכן ה-AI שלך. הוא יתקין את מיומנות Teable ויפתח את הדפדפן להשלמת האימות ב-Teable CLI.",
       "step3Title": "התנסות במיומנות Teable",
@@ -788,6 +788,37 @@
       "unpaid": "לא שולם",
       "paused": "מושהה",
       "seatLimitExceeded": "חריגה ממגבלת המושבים"
+    },
+    "creditUsageSummary": {
+      "automationAiAction": "פעולת AI באוטומציה",
+      "aiGeneration": "הפקת AI",
+      "aiImageGeneration": "יצירת תמונות באמצעות AI",
+      "fieldAiGeneration": "הפקת AI בשדה",
+      "aiChat": "צ'אט AI",
+      "appGeneration": "בונה אפליקציות",
+      "scrape": "גריפת אתרים",
+      "apiProxy": "AI באפליקציה",
+      "routine": "רוטינה",
+      "nameColumn": "שם",
+      "typeColumn": "סוג",
+      "creditsColumn": "קרדיטים",
+      "memberColumn": "חבר",
+      "modelColumn": "מודל",
+      "refund": "החזר",
+      "refundReason": {
+        "empty_response": "העוזר לא החזיר תוכן שמיש, ולכן הקרדיטים עבור הסבב הזה הוחזרו.",
+        "stream_ended_in_error": "ההרצה הסתיימה בשגיאה, ולכן הקרדיטים עבור הסבב שנכשל הוחזרו."
+      },
+      "notRecorded": "לא נרשם",
+      "appIntegration": "אפליקציות צד שלישי",
+      "appHosting": "הרצת אפליקציות",
+      "hostingUsageDay": "שימוש {{day}}",
+      "publicFileTraffic": "תעבורת קבצים ציבוריים",
+      "system": "מערכת",
+      "timeUtcColumn": "שעה (UTC)",
+      "transactionTypeColumn": "סוג תנועה",
+      "refundReasonColumn": "סיבת ההחזר",
+      "charge": "חיוב"
     }
   },
   "admin": {
@@ -1219,7 +1250,7 @@
       "list": {
         "publicOrigin": {
           "title": "משתנה הסביבה PUBLIC_ORIGIN",
-          "description": "הגדרת משתנה הסביבה <strong>{{envPublicOrigin}}</strong> אינה תואמת את כתובת הגישה הנוכחית <underline>{{currentPublicOrigin}}</underline>, ולכן ייבוא xlsx ו-csv ופעולות של שדה קובץ מצורף עלולים לא לפעול כשורה. מומלץ להגדיר אותו ל-<underline>{{envPublicOrigin}}</underline>"
+          "description": "הגדרת משתנה הסביבה <strong>{{envPublicOrigin}}</strong> אינה תואמת את כתובת הגישה הנוכחית <underline>{{currentPublicOrigin}}</underline>, ולכן ייבוא xlsx ו-csv ופעולות של שדה קובץ מצורף עלולים לא לפעול כשורה. מומלץ להגדיר אותו ל-<underline>{{currentPublicOrigin}}</underline>"
         },
         "https": {
           "title": "הפעלת https",

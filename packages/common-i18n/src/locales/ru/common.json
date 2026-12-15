@@ -791,6 +791,37 @@
       "unpaid": "Не оплачено",
       "paused": "Приостановлено",
       "seatLimitExceeded": "Превышено количество мест"
+    },
+    "creditUsageSummary": {
+      "automationAiAction": "Автоматизация действия AI",
+      "aiGeneration": "Генерация AI",
+      "aiImageGeneration": "Генерация изображений ИИ",
+      "fieldAiGeneration": "Генерация AI для полей",
+      "aiChat": "AI-чат",
+      "appGeneration": "Конструктор приложений",
+      "scrape": "Веб-скрейпинг",
+      "apiProxy": "AI приложения",
+      "routine": "Рутина",
+      "appIntegration": "Сторонние приложения",
+      "publicFileTraffic": "Трафик публичных файлов",
+      "system": "Система",
+      "nameColumn": "Название",
+      "typeColumn": "Тип",
+      "creditsColumn": "Кредиты",
+      "memberColumn": "Участник",
+      "modelColumn": "Модель",
+      "refund": "Возврат",
+      "refundReason": {
+        "empty_response": "Ассистент не вернул пригодного результата, поэтому кредиты за этот запрос были возвращены.",
+        "stream_ended_in_error": "Выполнение завершилось ошибкой, поэтому кредиты за неудачный запрос были возвращены."
+      },
+      "notRecorded": "Не записано",
+      "appHosting": "Работа приложений",
+      "hostingUsageDay": "Расход за {{day}}",
+      "timeUtcColumn": "Время (UTC)",
+      "transactionTypeColumn": "Тип операции",
+      "refundReasonColumn": "Причина возврата",
+      "charge": "Списание"
     }
   },
   "admin": {
@@ -1228,7 +1259,7 @@
       "list": {
         "publicOrigin": {
           "title": "Переменная окружения PUBLIC_ORIGIN",
-          "description": "Ваша конфигурация переменной окружения <strong>PUBLIC_ORIGIN</strong> не соответствует текущему адресу доступа <underline>https://example.com</underline>, функции импорта xlsx, csv и поля вложений могут работать неправильно, рекомендуется установить на <underline>https://example.com</underline>"
+          "description": "Ваша конфигурация переменной окружения <strong>{{envPublicOrigin}}</strong> не соответствует текущему адресу доступа <underline>{{currentPublicOrigin}}</underline>, функции импорта xlsx, csv и поля вложений могут работать неправильно, рекомендуется установить на <underline>{{currentPublicOrigin}}</underline>"
         },
         "https": {
           "title": "Включить HTTPS",

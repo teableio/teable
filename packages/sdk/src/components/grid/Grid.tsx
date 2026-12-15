@@ -601,9 +601,10 @@ const GridBase: ForwardRefRenderFunction<IGridRef, IGridProps> = (props, forward
     };
   }, [activeColumnIndex, activeRowIndex, coordInstance, theme, getCellContent, real2RowIndex]);
 
-  const scrollEnable =
-    hoverRegionType !== RegionType.None &&
-    !(hoverRegionType === RegionType.ActiveCell && activeCellBound?.scrollEnable);
+  // An active cell taller than its row scrolls its own content
+  const scrollEnable = !(
+    hoverRegionType === RegionType.ActiveCell && activeCellBound?.scrollEnable
+  );
 
   const spriteManager = useMemo(
     () => new SpriteManager(customIcons, () => setForceRenderFlag(uniqueId('grid_'))),
@@ -815,6 +816,7 @@ const GridBase: ForwardRefRenderFunction<IGridRef, IGridProps> = (props, forward
         rootRef={ref}
         scrollState={scrollState}
         scrollEnable={scrollEnable}
+        isHovered={hoverRegionType !== RegionType.None}
         getLinearRow={getLinearRow}
         setScrollState={setScrollState}
         onScrollChanged={onScrollChanged}

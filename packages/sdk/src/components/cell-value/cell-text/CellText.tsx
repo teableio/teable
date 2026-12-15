@@ -1,6 +1,7 @@
 import type { ISingleLineTextActionType } from '@teable/core';
 import { cn } from '@teable/ui-lib';
 import type { MouseEvent, ReactNode } from 'react';
+import type { IUrlMatch } from '../../../utils/find-urls';
 import { findUrls } from '../../../utils/find-urls';
 import { toUrlHref } from '../../../utils/url';
 import { onMixedTextClick } from '../../editor/text/utils';
@@ -11,13 +12,14 @@ interface ICellText extends ICellValue<string> {
   // Email / phone turn the whole value into an action; otherwise URLs inside
   // the text are detected and rendered as links
   actionType?: ISingleLineTextActionType;
+  // Ranges in value to render as links; found with findUrls when not given
+  links?: IUrlMatch[];
 }
 
 const stopPropagation = (e: MouseEvent) => e.stopPropagation();
 
-// Splits the text into plain runs and anchors for every detected URL
-const renderLinkedText = (value: string): ReactNode => {
-  const links = findUrls(value);
+// Splits the text into plain runs and anchors for every link range
+const renderLinkedText = (value: string, links: IUrlMatch[]): ReactNode => {
   if (!links.length) return undefined;
 
   const nodes: ReactNode[] = [];
@@ -43,7 +45,7 @@ const renderLinkedText = (value: string): ReactNode => {
 };
 
 export const CellText = (props: ICellText) => {
-  const { value, className, style, ellipsis, actionType } = props;
+  const { value, className, style, ellipsis, actionType, links } = props;
 
   const onJump = () => {
     if (!actionType || !value) return;
@@ -53,7 +55,7 @@ export const CellText = (props: ICellText) => {
   return (
     <OverflowTooltip
       text={value}
-      content={!actionType && value ? renderLinkedText(value) : undefined}
+      content={!actionType && value ? renderLinkedText(value, links ?? findUrls(value)) : undefined}
       ellipsis={ellipsis}
       className={cn(
         'w-full text-[13px] leading-5',

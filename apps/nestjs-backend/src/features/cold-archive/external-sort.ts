@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createGunzip, createGzip } from 'node:zlib';
-import { iterateNdjsonLines } from './ndjson';
+import { iterateCompressedNdjsonLines } from './ndjson';
 
 /** rows per in-memory run before spilling (secondary, count-based cap) */
 const DEFAULT_RUN_SIZE = 50_000;
@@ -389,8 +389,7 @@ function* serializeRunRows<TRow>(rows: TRow[]): Generator<string> {
 }
 
 async function* readRunRows<TRow>(file: string): AsyncGenerator<TRow> {
-  const stream = createReadStream(file).pipe(createGunzip());
-  for await (const line of iterateNdjsonLines(stream)) {
+  for await (const line of iterateCompressedNdjsonLines(createReadStream(file), createGunzip())) {
     yield JSON.parse(line) as TRow;
   }
 }

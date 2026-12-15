@@ -16,6 +16,7 @@ import type { Result } from 'neverthrow';
 import unzipper from 'unzipper';
 import { z } from 'zod';
 import { normalizeFields } from './normalizer';
+import { dropInapplicableOptions } from './normalizer/dropInapplicableOptions';
 import { normalizeImportedFieldDependencies } from './normalizer/normalizeImportedConditions';
 
 const dotTeaFieldSchema = z
@@ -339,7 +340,9 @@ export class DotTeaParser implements IDotTeaParser {
       return {
         ...(table.id ? { id: table.id } : {}),
         name: table.name,
-        fields: normalizedFields[index],
+        fields: normalizedFields[index].map((field, fieldIndex) =>
+          dropInapplicableOptions(table.fields[fieldIndex], field)
+        ),
         views: table.views
           ?.filter((view) => (view.type ? allowedViewTypes.has(view.type) : true))
           .map((view) => ({
