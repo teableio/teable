@@ -782,6 +782,37 @@
       "unpaid": "未支付",
       "paused": "已暂停",
       "seatLimitExceeded": "席位超出上限"
+    },
+    "creditUsageSummary": {
+      "automationAiAction": "自动化 AI 操作",
+      "aiGeneration": "AI 生成",
+      "aiImageGeneration": "AI 生图",
+      "fieldAiGeneration": "字段 AI 生成",
+      "aiChat": "AI 对话",
+      "appGeneration": "应用构建器",
+      "scrape": "网页抓取",
+      "apiProxy": "应用 AI",
+      "routine": "任务",
+      "appIntegration": "第三方应用",
+      "publicFileTraffic": "公开文件流量",
+      "system": "系统",
+      "nameColumn": "名称",
+      "typeColumn": "类型",
+      "creditsColumn": "算力",
+      "memberColumn": "成员",
+      "modelColumn": "模型",
+      "refund": "返还",
+      "refundReason": {
+        "empty_response": "助手未返回任何有效内容，本轮算力已返还。",
+        "stream_ended_in_error": "运行以错误结束，失败轮次的算力已返还。"
+      },
+      "notRecorded": "未记录",
+      "appHosting": "应用运行",
+      "hostingUsageDay": "{{day}} 用量",
+      "timeUtcColumn": "时间 (UTC)",
+      "transactionTypeColumn": "交易类型",
+      "refundReasonColumn": "返还原因",
+      "charge": "扣费"
     }
   },
   "admin": {

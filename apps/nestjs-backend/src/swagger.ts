@@ -103,8 +103,12 @@ export async function setupSwagger(
     await generateCodeSamples(openApiDocumentation);
   }
 
-  const jsonString = JSON.stringify(openApiDocumentation);
-  fs.writeFileSync(path.join(__dirname, '/openapi.json'), jsonString);
+  // Input of `pnpm generate-openapi-types`. A deployment never reads it, and a
+  // container with a read-only root filesystem could not start if this wrote.
+  if (process.env.NODE_ENV !== 'production') {
+    const jsonString = JSON.stringify(openApiDocumentation);
+    fs.writeFileSync(path.join(__dirname, '/openapi.json'), jsonString);
+  }
   SwaggerModule.setup('/docs', app, openApiDocumentation as OpenAPIObject);
   setupRedoc(app, openApiDocumentation as OpenAPIObject);
 }

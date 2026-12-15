@@ -22,7 +22,6 @@ describe('V2 Excel import sheet summary', () => {
       v2ContextFactory: { createContext: vi.fn().mockResolvedValue({}) },
       eventEmitter: { emit: vi.fn() },
       logger: { error: vi.fn(), warn: vi.fn() },
-      resolveUrl: vi.fn((url: string) => url),
       executeExcelSheet: vi
         .fn()
         .mockResolvedValueOnce(ok({ table: importedTable, totalImported: 1 }))

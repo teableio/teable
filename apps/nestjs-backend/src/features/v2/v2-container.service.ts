@@ -678,7 +678,9 @@ export class V2ContainerService implements OnApplicationBootstrap, OnModuleDestr
         ...this.resolveTableRowLimitOption(),
       });
       createdContainer = container;
-      if (!options.previewReadOnly) {
+      // A preview can prime the request cache. Register the in-memory handler once so a
+      // later schema operation can dispatch on the same container.
+      if (!options.maintenance) {
         registerActorColumnsEnableHandler(
           container,
           dataConnectionString,

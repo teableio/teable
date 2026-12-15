@@ -10,25 +10,26 @@ import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
 import {
-  createFieldOkResponseSchema,
-  createRecordOkResponseSchema,
-  createRecordsOkResponseSchema,
-  createTableOkResponseSchema,
-} from '@teable/v2-contract-http';
+  v2RecordRepositoryPostgresTokens,
+  type ComputedUpdateWorker,
+  type IComputedUpdateOutbox,
+} from '@teable/v2-adapter-table-repository-postgres';
 import {
   createStandaloneExecutionContext,
   type IV2NodeTestContainer,
 } from '@teable/v2-container-node-test';
 import {
-  v2RecordRepositoryPostgresTokens,
-  type ComputedUpdateWorker,
-  type IComputedUpdateOutbox,
-} from '@teable/v2-adapter-table-repository-postgres';
+  createFieldOkResponseSchema,
+  createRecordOkResponseSchema,
+  createRecordsOkResponseSchema,
+  createTableOkResponseSchema,
+} from '@teable/v2-contract-http';
 import { createV2ExpressRouter } from '@teable/v2-contract-http-express';
-import { getRandomString } from '@teable/v2-core';
+import { domainError, getRandomString } from '@teable/v2-core';
 import express from 'express';
 import { sql } from 'kysely';
-import { afterEach, describe, expect, it } from 'vitest';
+import { err } from 'neverthrow';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createE2eTestContainer } from './shared/createE2eTestContainer';
 
@@ -62,6 +63,7 @@ const createHarness = async (): Promise<Harness> => {
       mode: 'hybrid',
       hybridConfig: { dispatchMode: 'external', syncPolicy: 'seedTableOnly' },
       outboxConfig: {
+        runHistoryEnabled: true,
         workerLane: `orders-${getRandomString(10)}`,
         baseBackoffMs: 1,
         stageMaxSteps: 1,
@@ -632,12 +634,32 @@ describe('Y7325 conditional order lookup across asynchronous stages', () => {
       addOrder('Moving order', a, '2026-01-13', 50, 50)
     );
 
+    // Y7327: a source edit can evaluate a key without changing its stored value.
+    // Compare the committed ledger across mutations, including a failed attempt.
+    const keyCost = async () => {
+      const { rows } = await sql<{ computed: number; changed: number; missing: number }>`
+        select coalesce(sum((cost->>'computed')::int), 0)::int as computed,
+          coalesce(sum((cost->>'changed')::int), 0)::int as changed,
+          count(*) filter (where cost->>'changed' is null)::int as missing
+        from computed_update_run_history h,
+          jsonb_array_elements(h.steps) step, jsonb_array_elements(step->'cost') cost
+        where h.base_id = ${harness.baseId} and step->>'tableId' = ${orders.id}
+          and cost->>'fieldId' = ${field.normalizedKey}
+      `.execute(harness.testContainer.db);
+      return rows[0];
+    };
+    const baseline = await keyCost();
     await mutateAndSettle('unchanged normalized key', async () => {
       aOld.rawEmail = 'alice@example.com';
       await updateRecord(harness, sources.id, aOld.sourceId, {
         [field.sourceEmail]: aOld.rawEmail,
       });
     });
+
+    const normalized = await keyCost();
+    expect(normalized.computed).toBeGreaterThan(baseline.computed);
+    expect(normalized.changed).toBe(baseline.changed);
+    expect(normalized.missing).toBe(baseline.missing);
 
     const { processedTasks: migrationTasks } = await mutateAndSettle(
       'email group A to B',
@@ -650,6 +672,10 @@ describe('Y7325 conditional order lookup across asynchronous stages', () => {
       migrationTasks,
       'the lookup and formula chain must execute across worker stages'
     ).toBeGreaterThan(1);
+
+    const migrated = await keyCost();
+    expect(migrated.changed - normalized.changed).toBe(1);
+    expect(migrated.missing).toBe(normalized.missing);
 
     await mutateAndSettle('date boundary', async () => {
       moving.date = bBoundary.date;
@@ -686,6 +712,7 @@ describe('Y7325 conditional order lookup across asynchronous stages', () => {
       }
     });
 
+    const beforeRetry = await keyCost();
     await mutateAndSettle('same order edited during retry', async () => {
       const { db, container } = harness.testContainer;
       const worker = container.resolve<ComputedUpdateWorker>(
@@ -704,15 +731,57 @@ describe('Y7325 conditional order lookup across asynchronous stages', () => {
       };
       moving.rawEmail = b;
       await updateRecord(harness, sources.id, moving.sourceId, { [field.sourceEmail]: b });
-      // Stop after committing the new key but before consuming the old/new host IDs.
+      // Fail after the real UPDATE and history INSERT, while both can still roll back.
+      const complete = outbox.markDone.bind(outbox);
+      let interrupted: string | undefined;
+      const completion = vi
+        .spyOn(outbox, 'markDone')
+        .mockImplementation(async (task, ctx, opts) => {
+          const result = await complete(task, ctx, opts);
+          const steps = opts?.runHistoryPlan?.steps;
+          if (
+            !interrupted &&
+            result.isOk() &&
+            result.value &&
+            Array.isArray(steps) &&
+            steps.some((step) =>
+              step.cost?.some(
+                (item: { fieldId: string; changed: number }) =>
+                  item.fieldId === field.normalizedKey && item.changed === 1
+              )
+            )
+          ) {
+            interrupted = typeof task === 'string' ? task : task.id;
+            return err(
+              domainError.infrastructure({ message: 'transient interruption after writeback' })
+            );
+          }
+          return result;
+        });
       let key: unknown;
-      for (let stage = 0; stage < 8 && key !== b; stage++) {
-        const result = await worker.runTaskById({ ...(await nextTask()), yieldAfterTask: true });
-        if (result.isErr()) throw new Error(result.error.message);
-        const rows = await readStoredRows(harness, orders.id, [field.normalizedKey]);
-        key = scalarCell(rows.find((row) => row.id === moving.id)?.cells[field.normalizedKey]);
+      try {
+        for (let stage = 0; stage < 8 && key !== b; stage++) {
+          const pending = await nextTask();
+          const result = await worker.runTaskById({ ...pending, yieldAfterTask: true });
+          if (result.isErr()) throw new Error(result.error.message);
+          const rows = await readStoredRows(harness, orders.id, [field.normalizedKey]);
+          key = scalarCell(rows.find((row) => row.id === moving.id)?.cells[field.normalizedKey]);
+          if (pending.taskId === interrupted && !result.value) {
+            expect(key).toBe(a.toLowerCase());
+            expect((await keyCost()).changed).toBe(beforeRetry.changed);
+            expect((await nextTask()).taskId).toBe(interrupted);
+          }
+        }
+      } finally {
+        completion.mockRestore();
       }
+      expect(interrupted).toBeDefined();
       expect(key).toBe(b);
+      const retried = await sql<{
+        attempts: number;
+      }>`select attempts from computed_update_run_history
+        where task_id = ${interrupted}`.execute(db);
+      expect(retried.rows).toEqual([{ attempts: 1 }]);
       const task = (await outbox.claimById(await nextTask()))._unsafeUnwrap();
       if (!task) throw new Error('Missing conditional retry task');
       expect(
@@ -725,6 +794,10 @@ describe('Y7325 conditional order lookup across asynchronous stages', () => {
         [field.sourceOrderDate]: moving.date,
       });
     });
+
+    const afterRetry = await keyCost();
+    expect(afterRetry.changed - beforeRetry.changed).toBe(1);
+    expect(afterRetry.missing).toBe(beforeRetry.missing);
 
     await mutateAndSettle('delete', async () => {
       await deleteRecord(harness, orders.id, moving.id);

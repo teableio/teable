@@ -782,6 +782,37 @@
       "unpaid": "未払い",
       "paused": "休止",
       "seatLimitExceeded": "席数制限超過"
+    },
+    "creditUsageSummary": {
+      "automationAiAction": "自動化 AI アクション",
+      "aiGeneration": "AI 生成",
+      "aiImageGeneration": "AI 画像生成",
+      "fieldAiGeneration": "フィールド AI 生成",
+      "aiChat": "AI チャット",
+      "appGeneration": "アプリビルダー",
+      "scrape": "Webスクレイピング",
+      "apiProxy": "アプリ AI",
+      "routine": "ルーティン",
+      "appIntegration": "サードパーティアプリ",
+      "publicFileTraffic": "公開ファイルの転送量",
+      "system": "システム",
+      "nameColumn": "名前",
+      "typeColumn": "タイプ",
+      "creditsColumn": "クレジット",
+      "memberColumn": "メンバー",
+      "modelColumn": "モデル",
+      "refund": "返金",
+      "refundReason": {
+        "empty_response": "アシスタントから利用可能な応答が返らなかったため、このターンのクレジットを返金しました。",
+        "stream_ended_in_error": "実行がエラーで終了したため、失敗したターンのクレジットを返金しました。"
+      },
+      "notRecorded": "未記録",
+      "appHosting": "アプリ実行",
+      "hostingUsageDay": "{{day}} の利用分",
+      "timeUtcColumn": "日時 (UTC)",
+      "transactionTypeColumn": "取引種別",
+      "refundReasonColumn": "返金理由",
+      "charge": "課金"
     }
   },
   "admin": {
@@ -1201,7 +1232,7 @@
       "list": {
         "publicOrigin": {
           "title": "PUBLIC_ORIGIN環境変数",
-          "description": "<strong>PUBLIC_ORIGIN</strong>環境変数設定が現在のアクセスアドレス<underline>https://example.com</underline>と一致しません。xlsx、csvインポートおよび添付ファイルフィールド機能が正常に動作しない可能性があります。<underline>https://example.com</underline>に設定することをお勧めします"
+          "description": "<strong>{{envPublicOrigin}}</strong>環境変数設定が現在のアクセスアドレス<underline>{{currentPublicOrigin}}</underline>と一致しません。xlsx、csvインポートおよび添付ファイルフィールド機能が正常に動作しない可能性があります。<underline>{{currentPublicOrigin}}</underline>に設定することをお勧めします"
         },
         "https": {
           "title": "HTTPSを有効にする",

@@ -84,7 +84,6 @@ export const scheduleClock = (
 
 const asInstant = (expr: string) =>
   `(case when pg_typeof(${expr}) = 'timestamptz'::regtype then (${expr})::timestamptz else ((${expr}) at time zone 'UTC')::timestamptz end)`;
-
 // Keep monitoring, stale recovery, wakeup and capacity aligned with worker claims.
 // A seed knows its blocked target only after planning, not when it is enqueued.
 const activePauseMatch = (
@@ -1016,6 +1015,207 @@ const buildComputedOutboxLineageLedgerSelect = (
       t.edges
     from ${qualified} as t
     where ${whereSql}`;
+};
+
+export type ComputedCostHistoryRow = {
+  baseId: string;
+  runId: string;
+  predecessorBaseId?: string | null;
+  originRunIds?: string[] | null;
+  rootRows: number | null;
+  sourceMs: number | null;
+  completedMs: number;
+  unfinished: boolean;
+  /** Queue evidence may be missing even when no unfinished member was found. */
+  lineageIncomplete?: boolean;
+  steps: unknown;
+  edges: unknown;
+};
+
+const COST_HISTORY_COLUMN_LIMIT_BYTES = 64 * 1024;
+const COST_HISTORY_STORED_BUDGET_BYTES = 8 * 1024 * 1024;
+const COST_HISTORY_PAYLOAD_BUDGET_BYTES = 4 * 1024 * 1024;
+const COST_HISTORY_ORIGIN_LIMIT = 64;
+const COST_HISTORY_ORIGIN_LIMIT_BYTES = 4 * 1024;
+const COST_HISTORY_QUEUE_ROWS_PER_BASE = 1_024;
+const COST_HISTORY_QUEUE_ROW_BUDGET = 16_384;
+
+const boundedCostOrigins = `case
+  when pg_column_size(origin_run_ids) > ${COST_HISTORY_ORIGIN_LIMIT_BYTES} then null
+  when cardinality(origin_run_ids) > ${COST_HISTORY_ORIGIN_LIMIT} then null
+  when octet_length(origin_run_ids::text) > ${COST_HISTORY_ORIGIN_LIMIT_BYTES} then null
+  else coalesce(origin_run_ids, '{}'::text[])
+end`;
+
+// Project only the field graph. Conditions can contain user values and must
+// never be copied to the admin snapshot, logs or the notification cache.
+export const buildComputedCostHistoryQuery = (
+  target: ComputedOutboxWakeupCandidateQueryTarget,
+  windowMs: number,
+  limit: number
+) => {
+  const route = buildComputedOutboxRoutedFilter(target);
+  const history = qualifyComputedOutboxTable(target, 'computed_update_run_history');
+  const pending = qualifyComputedOutboxTable(target, 'computed_update_outbox');
+  const dead = qualifyComputedOutboxTable(target, 'computed_update_dead_letter');
+  // The stored-size budget avoids opening TOAST values deeper in the sample.
+  // The separate wire-size budget accounts for JSON expansion after decompression.
+  // Keep the ledger rows so omitted payloads are visible as a partial sample.
+  // Share the queue budget across sampled bases, with one overflow sentinel per base.
+  // When a base overflows, its lineage is incomplete regardless of any direct run matches.
+  return {
+    sql: `with ${route.cte}, recent as materialized (
+      select base_id, run_id, task_id, steps, edges, source_changed_at, completed_at,
+        change_type, seed_table_id, affected_field_ids, predecessor_task_id, stage_depth,
+        ${boundedCostOrigins} as origin_run_ids,
+        case when stage_depth = 0 and predecessor_task_id is null and seed_record_count > 0
+          then seed_record_count end as root_rows
+      from ${history} h
+      where completed_at >= ${scheduleClock(history, 'completed_at', 'past')}
+        and ${route.condition('h.base_id')}
+      order by completed_at desc, task_id desc limit ?
+    ), backfill_parents as (
+      -- Exclude the overflow sentinel: its own predecessors are outside the sample.
+      select task_id, base_id, run_id, change_type from recent
+      order by completed_at desc, task_id desc limit ?
+    ), backfill_runs as (
+      select run_id, least(${COST_HISTORY_QUEUE_ROWS_PER_BASE},
+        ${COST_HISTORY_QUEUE_ROW_BUDGET} / count(*) over ()) as probe_limit
+      from (select distinct run_id from recent where change_type = 'field-backfill') r
+    ), successors as materialized (
+      -- A backfill can continue on a base with no recent history of its own.
+      -- Probe the run_id index, then require an explicit edge to a sampled task.
+      select r.run_id, q.base_id, q.predecessor_task_id,
+        count(*) over (partition by r.run_id) > r.probe_limit as overflow
+      from backfill_runs r
+      cross join lateral (
+        select base_id, predecessor_task_id from ${pending} where run_id = r.run_id
+        union all
+        select base_id, predecessor_task_id from ${dead} where run_id = r.run_id
+        limit (r.probe_limit + 1)
+      ) q
+    ), open_predecessors as (
+      select distinct run_id, predecessor_task_id from successors
+      where predecessor_task_id is not null and ${route.condition('base_id')}
+    ), sampled_bases as (
+      select base_id, least(${COST_HISTORY_QUEUE_ROWS_PER_BASE},
+        greatest(1, ${COST_HISTORY_QUEUE_ROW_BUDGET} / count(*) over ())) as queue_limit
+      from (select distinct base_id from recent) b
+    ), queue_rows as materialized (
+      select b.base_id, b.queue_limit, q.run_id, q.origin_run_ids
+      from sampled_bases b
+      cross join lateral (
+        select run_id, origin_run_ids from ${pending} where base_id = b.base_id
+        union all
+        select run_id, origin_run_ids from ${dead} where base_id = b.base_id
+        limit (b.queue_limit + 1)
+      ) q
+    ), overflow_bases as materialized (
+      select base_id from queue_rows group by base_id, queue_limit
+      having count(*) > queue_limit
+    ), queue_origins as materialized (
+      select q.base_id, q.run_id, ${boundedCostOrigins} as origin_run_ids
+      from queue_rows q
+      where not exists (select 1 from overflow_bases o where o.base_id = q.base_id)
+    ), incomplete_bases as (
+      select base_id from overflow_bases
+      union
+      select base_id from queue_origins where origin_run_ids is null
+    ), sampled_runs as materialized (
+      select r.task_id, r.base_id, member.run_id from recent r
+      cross join lateral unnest(array_prepend(r.run_id, r.origin_run_ids)) as member(run_id)
+      where not exists (select 1 from overflow_bases o where o.base_id = r.base_id)
+    ), sampled_members as materialized (
+      select distinct base_id, run_id from sampled_runs
+    ), unfinished_members as (
+      select distinct q.base_id, member.run_id
+      from queue_origins q
+      cross join lateral (
+        select q.run_id
+        union all
+        select unnest(q.origin_run_ids)
+      ) member
+      join sampled_members s on s.base_id = q.base_id and s.run_id = member.run_id
+    ), unfinished_tasks as (
+      select distinct s.task_id
+      from sampled_runs s join unfinished_members u using (base_id, run_id)
+    ), stored as (
+      select task_id, completed_at, steps, edges, steps_stored, edges_stored,
+        change_type, seed_table_id, affected_field_ids, sum(
+        case when steps_stored <= ${COST_HISTORY_COLUMN_LIMIT_BYTES} then steps_stored else 0 end
+        + case when edges_stored <= ${COST_HISTORY_COLUMN_LIMIT_BYTES} then edges_stored else 0 end
+      ) over (order by completed_at desc, task_id desc rows unbounded preceding) as bytes
+      from (
+        select task_id, completed_at, steps, edges, change_type, seed_table_id, affected_field_ids,
+          pg_column_size(steps) as steps_stored, pg_column_size(edges) as edges_stored
+        from recent
+      ) r
+    ), payloads as materialized (
+      select task_id, completed_at,
+        case when bytes <= ${COST_HISTORY_STORED_BUDGET_BYTES}
+          and steps_stored <= ${COST_HISTORY_COLUMN_LIMIT_BYTES} then
+            case
+              -- Older workers stored backfill identity but no field measurements.
+              -- Reuse the missing-step path and subject the projection to the wire budget.
+              when change_type = 'field-backfill' and steps = '[]'::jsonb then
+                case when pg_column_size(affected_field_ids) <= ${COST_HISTORY_COLUMN_LIMIT_BYTES}
+                  and cardinality(affected_field_ids) between 1 and ${COST_HISTORY_COLUMN_LIMIT_BYTES / 16}
+                  then jsonb_build_array(jsonb_build_object(
+                    'tableId', seed_table_id, 'fieldIds', affected_field_ids)) end
+              when jsonb_typeof(steps) = 'array' then steps end
+        end as steps,
+        case when bytes <= ${COST_HISTORY_STORED_BUDGET_BYTES}
+          and edges_stored <= ${COST_HISTORY_COLUMN_LIMIT_BYTES} then
+            case when jsonb_typeof(edges) = 'array'
+              and octet_length(edges::text) <= ${COST_HISTORY_COLUMN_LIMIT_BYTES} then (
+              select coalesce(jsonb_agg(jsonb_build_array(
+                coalesce(e->'propagationSourceFieldIds', e->'fromFieldId'),
+                coalesce(e->'propagationTargetFieldIds', e->'toFieldId')
+              )), '[]'::jsonb)
+              from jsonb_array_elements(edges) e
+            ) end
+        end as edges
+      from stored
+    ), sizes as materialized (
+      select task_id, completed_at,
+        octet_length(steps::text) as steps_bytes, octet_length(edges::text) as edges_bytes
+      from payloads
+    ), budgeted as (
+      select task_id, steps_bytes, edges_bytes, sum(
+        case when steps_bytes <= ${COST_HISTORY_COLUMN_LIMIT_BYTES} then steps_bytes else 0 end
+        + case when edges_bytes <= ${COST_HISTORY_COLUMN_LIMIT_BYTES} then edges_bytes else 0 end
+      ) over (order by completed_at desc, task_id desc rows unbounded preceding) as bytes
+      from sizes
+    )
+    select r.base_id as "baseId", r.run_id as "runId", r.origin_run_ids as "originRunIds",
+      r.root_rows as "rootRows",
+      (extract(epoch from r.source_changed_at) * 1000)::float8 as "sourceMs",
+      (extract(epoch from r.completed_at) * 1000)::float8 as "completedMs",
+      parent.base_id as "predecessorBaseId",
+      (r.origin_run_ids is null or u.task_id is not null or child.predecessor_task_id is not null)
+        as unfinished,
+      (i.base_id is not null or (r.change_type is not distinct from 'field-backfill' and (
+        -- Depth-zero dependent repairs have their own run and clock, even with a gate task.
+        (r.stage_depth > 0 and parent.task_id is null)
+        or r.run_id in (select run_id from successors where overflow)
+      ))) as "lineageIncomplete",
+      case when b.bytes <= ${COST_HISTORY_PAYLOAD_BUDGET_BYTES}
+        and b.steps_bytes <= ${COST_HISTORY_COLUMN_LIMIT_BYTES} then p.steps end as steps,
+      case when b.bytes <= ${COST_HISTORY_PAYLOAD_BUDGET_BYTES}
+        and b.edges_bytes <= ${COST_HISTORY_COLUMN_LIMIT_BYTES} then p.edges end as edges
+    from recent r
+    join payloads p using (task_id)
+    join budgeted b using (task_id)
+    left join unfinished_tasks u using (task_id)
+    left join incomplete_bases i on i.base_id = r.base_id
+    left join backfill_parents parent on r.change_type = 'field-backfill' and r.stage_depth > 0
+      and parent.change_type = 'field-backfill' and parent.task_id = r.predecessor_task_id
+      and parent.run_id = r.run_id
+    left join open_predecessors child on child.predecessor_task_id = r.task_id
+      and child.run_id = r.run_id and r.change_type = 'field-backfill'
+    order by r.completed_at desc, r.task_id desc`,
+    bindings: [...route.bindings, windowMs, limit + 1, limit],
+  };
 };
 
 const buildComputedOutboxLineageHistorySelect = (

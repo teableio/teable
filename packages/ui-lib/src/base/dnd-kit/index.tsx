@@ -24,17 +24,42 @@ interface IDraggableContainerProps {
   children: (provided: IProvidedProps) => React.ReactElement;
 }
 
+/**
+ * A menu or dialog that an item opens is drawn in a portal, yet React still hands a press inside it
+ * to the item's listeners: selecting text in the dialog would drag the item behind it.
+ */
+const isPressOnItem = ({ currentTarget, target }: React.SyntheticEvent) =>
+  currentTarget.contains(target as Node);
+
+class ItemMouseSensor extends MouseSensor {
+  static readonly activators: typeof MouseSensor.activators = MouseSensor.activators.map(
+    ({ eventName, handler }) => ({
+      eventName,
+      handler: (event, options) => isPressOnItem(event) && handler(event, options),
+    })
+  );
+}
+
+class ItemTouchSensor extends TouchSensor {
+  static readonly activators: typeof TouchSensor.activators = TouchSensor.activators.map(
+    ({ eventName, handler }) => ({
+      eventName,
+      handler: (event, options) => isPressOnItem(event) && handler(event, options),
+    })
+  );
+}
+
 const DndKitContext = (props: React.ComponentProps<typeof DndContext>) => {
   // dnd-kit's own ids come from a counter, which the server and the browser count differently.
   const id = useId();
   const sensors = useSensors(
-    useSensor(TouchSensor, {
+    useSensor(ItemTouchSensor, {
       activationConstraint: {
         delay: 250,
         tolerance: 5,
       },
     }),
-    useSensor(MouseSensor, {
+    useSensor(ItemMouseSensor, {
       activationConstraint: {
         distance: 8,
       },

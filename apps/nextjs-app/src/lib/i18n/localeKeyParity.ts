@@ -36,6 +36,12 @@ const listJsonFiles = (dir: string) =>
     .filter((name) => name.endsWith('.json'))
     .sort();
 
+const listLocales = (localesDir: string) =>
+  readdirSync(localesDir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && entry.name !== SOURCE_LOCALE)
+    .map((entry) => entry.name)
+    .sort();
+
 const findMissing = (source: IMessages, target: IMessages, categories: string[]) => {
   const pluralFamilies = new Set(
     [...source.keys()]
@@ -87,10 +93,7 @@ const findEmpty = (source: IMessages, target: IMessages) =>
  * the suffix with the target locale's rules and falls back to en when one is missing.
  */
 export const findLocaleKeyGaps = (localesDir: string): ILocaleKeyGap[] => {
-  const locales = readdirSync(localesDir, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory() && entry.name !== SOURCE_LOCALE)
-    .map((entry) => entry.name)
-    .sort();
+  const locales = listLocales(localesDir);
   const sourceFiles = listJsonFiles(join(localesDir, SOURCE_LOCALE));
   const gaps: ILocaleKeyGap[] = [];
 
@@ -112,3 +115,89 @@ export const findLocaleKeyGaps = (localesDir: string): ILocaleKeyGap[] => {
   }
   return gaps;
 };
+
+export interface ILocalePlaceholderGap {
+  locale: string;
+  file: string;
+  key: string;
+  /** Values and components the en message uses and this one leaves out. */
+  missing: string[];
+  /** Placeholders the en message does not have; they reach the user as raw `{{name}}` text. */
+  unknown: string[];
+}
+
+const VALUE_PLACEHOLDER = /\{\{([^{}]+)\}\}/g;
+/** `<b>` and `<input />`, and by position `<0></0>` and `<0/>`. */
+const COMPONENT_PLACEHOLDER = /<(\w[\w-]*)\s*\/?>/g;
+/** "one record", "two records": a form for a fixed number may spell it out. */
+const FIXED_NUMBER_FORM = /_(?:zero|one|two)$/;
+/** `count`, which picks the form, and the names calls pass the same number under for display. */
+const NUMBERS_SPELLED_OUT = ['count', 'formattedCount', 'length'];
+
+/** `{{value}}` and `{{- value, format}}` are both `value`. */
+const valuesOf = (text: string) =>
+  new Set(
+    [...text.matchAll(VALUE_PLACEHOLDER)].map(([, inner]) =>
+      inner.split(',')[0].trim().replace(/^-\s*/, '')
+    )
+  );
+
+/** Line breaks are left out: where a line ends is up to the translation. */
+const componentsOf = (text: string) =>
+  new Set(
+    [...text.matchAll(COMPONENT_PLACEHOLDER)].map(([, name]) => name).filter((n) => n !== 'br')
+  );
+
+const without = (names: Set<string>, others: Set<string>) =>
+  [...names].filter((name) => !others.has(name));
+
+const findSourceText = (source: IMessages, key: string) => {
+  const family = key.replace(PLURAL_SUFFIX, '');
+  return [key, `${family}_other`, family]
+    .map((candidate) => source.get(candidate))
+    .find((value): value is string => typeof value === 'string');
+};
+
+const comparePlaceholders = (
+  sourceText: string,
+  text: string,
+  options: { isFixedNumber: boolean; passed: Record<string, string[]> }
+) => {
+  const values = valuesOf(text);
+  const replaced = Object.entries(options.passed).flatMap(([name, enValues]) =>
+    values.has(name) ? enValues : []
+  );
+  const optional = new Set([...(options.isFixedNumber ? NUMBERS_SPELLED_OUT : []), ...replaced]);
+  return {
+    missing: [
+      ...without(valuesOf(sourceText), values).filter((name) => !optional.has(name)),
+      ...without(componentsOf(sourceText), componentsOf(text)).map((name) => `<${name}>`),
+    ],
+    unknown: without(values, valuesOf(sourceText)).filter((name) => !(name in options.passed)),
+  };
+};
+
+/**
+ * Compares the placeholders of every message with its en counterpart: `{{value}}` in both
+ * directions, and `<component>` ones a locale left out. `passed` lists, per `file:key`, values
+ * the code also passes although en does not show them, each with the en values a message using it
+ * may leave out.
+ */
+export const findLocalePlaceholderGaps = (
+  localesDir: string,
+  passed: Record<string, Record<string, string[]>> = {}
+): ILocalePlaceholderGap[] =>
+  listJsonFiles(join(localesDir, SOURCE_LOCALE)).flatMap((file) => {
+    const source = readMessages(join(localesDir, SOURCE_LOCALE, file));
+    return listLocales(localesDir).flatMap((locale) =>
+      [...readMessages(join(localesDir, locale, file))].flatMap(([key, text]) => {
+        const sourceText = findSourceText(source, key);
+        if (sourceText === undefined || typeof text !== 'string') return [];
+        const gap = comparePlaceholders(sourceText, text, {
+          isFixedNumber: FIXED_NUMBER_FORM.test(key),
+          passed: passed[`${file}:${key}`] ?? {},
+        });
+        return gap.missing.length || gap.unknown.length ? [{ locale, file, key, ...gap }] : [];
+      })
+    );
+  });

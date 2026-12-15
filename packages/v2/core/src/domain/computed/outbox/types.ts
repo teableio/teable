@@ -230,7 +230,41 @@ export type ComputedOutboxClaimConcurrency = {
   max: number;
 };
 
+export type ComputedFieldCostCounts = {
+  computed: number;
+  changed: number | null;
+  requeued: number | null;
+  elapsedMs: number;
+  sourceRows: number | null;
+};
+
+export type ComputedFieldRunCost = ComputedFieldCostCounts & {
+  runId: string;
+  path: string[];
+  /** A measured scan proves true. Only complete measurements can prove false. */
+  fullScan: boolean | null;
+  latencyMs: number | null;
+};
+
+export type ComputedFieldCost = ComputedFieldCostCounts & {
+  baseId: string;
+  tableId: string;
+  fieldId: string;
+  /** Confirmed runs, or null when incomplete measurements cannot establish zero. */
+  fullScanRuns: number | null;
+  maxLatencyMs: number | null;
+  alerts: Array<'amplification' | 'lowYield' | 'fullScans' | 'requeue' | 'occupancy' | 'latency'>;
+  runs: ComputedFieldRunCost[];
+};
+
+export type ComputedCostOverview = {
+  windowMs: number;
+  partial: boolean;
+  fields: ComputedFieldCost[];
+};
+
 export type ComputedOutboxOverview = {
+  computationCost?: ComputedCostOverview;
   status: ComputedOutboxHealthStatus;
   reasons: ComputedOutboxHealthReason[];
   sampledAt: string;

@@ -87,7 +87,7 @@ import { auditBaseCreated } from './base-create-audit';
 import { BASE_IMPORT_DATA_COMPLETE } from './base-import-completion';
 import { BaseImportComputedService } from './base-import-computed.service';
 import type { BaseImportProgressCallback, IBaseHostIdMaps } from './base-import-contract';
-import { formatBaseImportError } from './base-import-contract';
+import { formatBaseImportError, toBaseImportError } from './base-import-contract';
 import {
   buildImportBasePreview,
   toImportPreviewResources,
@@ -377,186 +377,224 @@ export class BaseImportV2Service {
     const context = await this.v2ContextFactory.createContext(container);
     const legacyTables = getLegacyFormulaTables(structure);
     const staged = legacyTables.size > 0;
-    const base = await this.createBaseV2(db, spaceId, structure.name, structure.icon || undefined, undefined, true, staged);
+    const base = await this.createBaseV2(
+      db,
+      spaceId,
+      structure.name,
+      structure.icon || undefined,
+      undefined,
+      true,
+      staged
+    );
     let unpublished = staged;
     try {
-    if (!staged) await auditBaseCreated(this.audit, { ...base, icon: structure.icon });
+      if (!staged) await auditBaseCreated(this.audit, { ...base, icon: structure.icon });
 
-    const dotTeaStream = await this.storageAdapter.downloadFile(
-      StorageAdapter.getBucket(UploadType.Import),
-      path
-    );
-    const commandResult = ImportDotTeaStructureCommand.createFromStream({
-      baseId: base.id,
-      dotTeaStream,
-      commitInSingleTransaction: false,
-      onProgress: (event) => onProgress?.(event),
-    });
-
-    if (commandResult.isErr()) {
-      throw new Error(formatBaseImportError(commandResult.error, 'Invalid dottea import command'));
-    }
-
-    const result = await commandBus.execute<
-      ImportDotTeaStructureCommand,
-      ImportDotTeaStructureResult
-    >(context, commandResult.value);
-
-    if (result.isErr()) {
-      throw new Error(formatBaseImportError(result.error, 'Failed to import dottea structure'));
-    }
-
-    const { tableIdMap, fieldIdMap, viewIdMap } = result.value;
-
-    if (!staged) onProgress?.('structure_created', base.id);
-    const restoreExtras = () => this.restoreBaseExtrasV2(
-        db,
-        base.id,
-        structure,
-        { tableIdMap, fieldIdMap, viewIdMap },
-        BaseDuplicateMode.Normal,
-        onProgress,
-        false,
-        true
+      const dotTeaStream = await this.storageAdapter.downloadFile(
+        StorageAdapter.getBucket(UploadType.Import),
+        path
       );
-    let extras = staged ? undefined : await restoreExtras();
-    const finalizeData = (maps: IBaseHostIdMaps) => this.eventEmitter.emitAsync(BASE_IMPORT_DATA_COMPLETE, {
-      baseId: base.id, operationId: this.audit.current()!.operationId, userId, structure,
-      tableIdMap, fieldIdMap, viewIdMap, hostResourceIdMaps: maps,
-    });
-    if (!staged) {
-      onProgress?.('queuing_attachments');
-      await this.importAttachmentsV2(db, path);
-    }
-    onProgress?.('importing_table_data');
-    const warnings: IBaseImportWarnings = {
-      skippedUserCells: 0,
-      skippedLinkCells: 0,
-      relaxedRequiredUserFields: 0,
-    };
-    try {
-      const hasTableCsv = await this.importTableDataV2(
-        path,
-        base.id,
-        structure,
-        tableIdMap,
-        viewIdMap,
-        commandBus,
-        queryBus,
-        context,
-        userLookupService,
-        warnings,
-        onProgress,
-        rowBudget
-      );
-      if (hasTableCsv) {
-        await this.importTableLinkFieldsV2(
+      const commandResult = ImportDotTeaStructureCommand.createFromStream({
+        baseId: base.id,
+        dotTeaStream,
+        commitInSingleTransaction: false,
+        onProgress: (event) => onProgress?.(event),
+      });
+
+      if (commandResult.isErr()) {
+        throw toBaseImportError(commandResult.error, 'Invalid dottea import command');
+      }
+
+      const result = await commandBus.execute<
+        ImportDotTeaStructureCommand,
+        ImportDotTeaStructureResult
+      >(context, commandResult.value);
+
+      if (result.isErr()) {
+        throw toBaseImportError(result.error, 'Failed to import dottea structure');
+      }
+
+      const { tableIdMap, fieldIdMap, viewIdMap } = result.value;
+
+      if (!staged) onProgress?.('structure_created', base.id);
+      const restoreExtras = () =>
+        this.restoreBaseExtrasV2(
+          db,
+          base.id,
+          structure,
+          { tableIdMap, fieldIdMap, viewIdMap },
+          BaseDuplicateMode.Normal,
+          onProgress,
+          false,
+          true
+        );
+      let extras = staged ? undefined : await restoreExtras();
+      const finalizeData = (maps: IBaseHostIdMaps) =>
+        this.eventEmitter.emitAsync(BASE_IMPORT_DATA_COMPLETE, {
+          baseId: base.id,
+          operationId: this.audit.current()!.operationId,
+          userId,
+          structure,
+          tableIdMap,
+          fieldIdMap,
+          viewIdMap,
+          hostResourceIdMaps: maps,
+        });
+      if (!staged) {
+        onProgress?.('queuing_attachments');
+        await this.importAttachmentsV2(db, path);
+      }
+      onProgress?.('importing_table_data');
+      const warnings: IBaseImportWarnings = {
+        skippedUserCells: 0,
+        skippedLinkCells: 0,
+        relaxedRequiredUserFields: 0,
+      };
+      try {
+        const hasTableCsv = await this.importTableDataV2(
           path,
           base.id,
           structure,
           tableIdMap,
+          viewIdMap,
+          commandBus,
           queryBus,
-          tableRecordRepository,
-          unitOfWork,
           context,
+          userLookupService,
           warnings,
-          onProgress
+          onProgress,
+          rowBudget
         );
-        await this.recomputeImportedTablesOrThrow(base.id, structure, tableIdMap, onProgress);
-      }
-      if (staged) {
-        const conflicts = new Set<string>();
-        await this.forEachDotTeaEntry(path,
-          (entryPath, entry) => entry.type === 'File' && legacyTables.has(entryPath),
-          async (entry) => {
-            const table = legacyTables.get(entry.path)!;
-            const config = await this.buildTableDataImportConfig(base.id, tableIdMap[table.id], queryBus, context);
-            const byId = new Map([...config.fieldsByDbFieldName.values()].map((field) => [field.id, field]));
-            const columns = new Map(table.fields.flatMap((field) => {
-              const column = byId.get(fieldIdMap[field.id]);
-              return column ? [[field.id, column] as const] : [];
-            }));
-            const rows = entry.pipe(csvParser.default({ mapHeaders: ({ header }) => header.replace(/^\uFEFF/, '') }));
-            await checkLegacyFormulaCsv(table, rows, container.resolve<Kysely<unknown>>(v2DataDbTokens.db), config.dbTableName, columns, conflicts);
+        if (hasTableCsv) {
+          await this.importTableLinkFieldsV2(
+            path,
+            base.id,
+            structure,
+            tableIdMap,
+            queryBus,
+            tableRecordRepository,
+            unitOfWork,
+            context,
+            warnings,
+            onProgress
+          );
+          await this.recomputeImportedTablesOrThrow(base.id, structure, tableIdMap, onProgress);
+        }
+        if (staged) {
+          const conflicts = new Set<string>();
+          await this.forEachDotTeaEntry(
+            path,
+            (entryPath, entry) => entry.type === 'File' && legacyTables.has(entryPath),
+            async (entry) => {
+              const table = legacyTables.get(entry.path)!;
+              const config = await this.buildTableDataImportConfig(
+                base.id,
+                tableIdMap[table.id],
+                queryBus,
+                context
+              );
+              const byId = new Map(
+                [...config.fieldsByDbFieldName.values()].map((field) => [field.id, field])
+              );
+              const columns = new Map(
+                table.fields.flatMap((field) => {
+                  const column = byId.get(fieldIdMap[field.id]);
+                  return column ? [[field.id, column] as const] : [];
+                })
+              );
+              const rows = entry.pipe(
+                csvParser.default({ mapHeaders: ({ header }) => header.replace(/^\uFEFF/, '') })
+              );
+              await checkLegacyFormulaCsv(
+                table,
+                rows,
+                container.resolve<Kysely<unknown>>(v2DataDbTokens.db),
+                config.dbTableName,
+                columns,
+                conflicts
+              );
+            }
+          );
+          if (conflicts.size)
+            throw new CustomHttpException(
+              `Import stopped. Archived formula results differ from recalculated values: ${[...conflicts].join(', ')}`,
+              HttpErrorCode.VALIDATION_ERROR
+            );
+          extras = await restoreExtras();
+          onProgress?.('queuing_attachments');
+          await this.importAttachmentsV2(db, path);
+          await finalizeData(extras);
+          await this.prismaService.base.update({
+            where: { id: base.id, provisionState: 'pending', deletedTime: { not: null } },
+            data: { deletedTime: null, provisionState: 'ready' },
           });
-        if (conflicts.size) throw new CustomHttpException(
-          `Import stopped. Archived formula results differ from recalculated values: ${[...conflicts].join(', ')}`,
-          HttpErrorCode.VALIDATION_ERROR
-        );
-        extras = await restoreExtras();
-        onProgress?.('queuing_attachments');
-        await this.importAttachmentsV2(db, path);
-        await finalizeData(extras);
-        await this.prismaService.base.update({
-          where: { id: base.id, provisionState: 'pending', deletedTime: { not: null } },
-          data: { deletedTime: null, provisionState: 'ready' },
-        });
-        unpublished = false;
-        await auditBaseCreated(this.audit, { ...base, icon: structure.icon });
-        onProgress?.('structure_created', base.id);
-      }
+          unpublished = false;
+          await auditBaseCreated(this.audit, { ...base, icon: structure.icon });
+          onProgress?.('structure_created', base.id);
+        }
 
-      if (rowBudget?.truncatedTables.length) {
-        // Keep the imported base and rows (truncate-and-keep), but surface the
-        // plan limit so the caller can run the upgrade flow; details name the
-        // truncated tables so the report is explicit, not a silent partial.
-        throw new CustomHttpException(
-          `Exceed max row limit: ${maxRowCount ?? 0}. Imported data was truncated (tables: ${rowBudget.truncatedTables.join(', ')})`,
-          HttpErrorCode.VALIDATION_ERROR,
-          {
-            domainCode: 'validation.limit.rows_per_table_max',
-            details: {
-              max: maxRowCount,
-              truncatedTables: rowBudget.truncatedTables,
-              baseId: base.id,
-            },
-            localization: {
-              i18nKey: 'httpErrors.billing.exceedMaxRowLimit',
-              context: { maxRowCount: maxRowCount ?? 0 },
-            },
-          }
-        );
+        if (rowBudget?.truncatedTables.length) {
+          // Keep the imported base and rows (truncate-and-keep), but surface the
+          // plan limit so the caller can run the upgrade flow; details name the
+          // truncated tables so the report is explicit, not a silent partial.
+          throw new CustomHttpException(
+            `Exceed max row limit: ${maxRowCount ?? 0}. Imported data was truncated (tables: ${rowBudget.truncatedTables.join(', ')})`,
+            HttpErrorCode.VALIDATION_ERROR,
+            {
+              domainCode: 'validation.limit.rows_per_table_max',
+              details: {
+                max: maxRowCount,
+                truncatedTables: rowBudget.truncatedTables,
+                baseId: base.id,
+              },
+              localization: {
+                i18nKey: 'httpErrors.billing.exceedMaxRowLimit',
+                context: { maxRowCount: maxRowCount ?? 0 },
+              },
+            }
+          );
+        }
+      } catch (error) {
+        if (unpublished) throw error;
+        try {
+          await notifyBaseImportWarnings(this.notificationService, base.id, userId, {
+            skippedUserCells: 0,
+            skippedLinkCells: 0,
+            relaxedRequiredUserFields: warnings.relaxedRequiredUserFields,
+          });
+        } catch {
+          this.logger.error('Failed to notify imported required User constraint changes');
+        }
+        throw error;
       }
-    } catch (error) {
-      if (unpublished) throw error;
-      try {
-        await notifyBaseImportWarnings(this.notificationService, base.id, userId, {
-          skippedUserCells: 0,
-          skippedLinkCells: 0,
-          relaxedRequiredUserFields: warnings.relaxedRequiredUserFields,
-        });
-      } catch {
-        this.logger.error('Failed to notify imported required User constraint changes');
-      }
-      throw error;
-    }
-    const { appIdMap, workflowIdMap, routineIdMap, dashboardIdMap, folderIdMap, nodeIdMap } = extras!;
-    await notifyBaseImportWarnings(this.notificationService, base.id, userId, warnings);
-    if (!staged) await finalizeData(extras!);
+      const { appIdMap, workflowIdMap, routineIdMap, dashboardIdMap, folderIdMap, nodeIdMap } =
+        extras!;
+      await notifyBaseImportWarnings(this.notificationService, base.id, userId, warnings);
+      if (!staged) await finalizeData(extras!);
 
-    return {
-      base,
-      tableIdMap,
-      fieldIdMap,
-      viewIdMap,
-      appIdMap,
-      workflowIdMap,
-      routineIdMap,
-      dashboardIdMap,
-      folderIdMap,
-      nodeIdMap,
-      // Source->new base id, so EE import can rewrite base-id references baked into app
-      // build artifacts (matches the v1 import/duplicate idMap; v2 dropped it).
-      baseIdMap: { [structure.id]: base.id },
-    } as IImportBaseVo & {
-      appIdMap: Record<string, string>;
-      workflowIdMap: Record<string, string>;
-      routineIdMap: Record<string, string>;
-      dashboardIdMap: Record<string, string>;
-      folderIdMap: Record<string, string>;
-      nodeIdMap: Record<string, string>;
-      baseIdMap: Record<string, string>;
-    };
+      return {
+        base,
+        tableIdMap,
+        fieldIdMap,
+        viewIdMap,
+        appIdMap,
+        workflowIdMap,
+        routineIdMap,
+        dashboardIdMap,
+        folderIdMap,
+        nodeIdMap,
+        // Source->new base id, so EE import can rewrite base-id references baked into app
+        // build artifacts (matches the v1 import/duplicate idMap; v2 dropped it).
+        baseIdMap: { [structure.id]: base.id },
+      } as IImportBaseVo & {
+        appIdMap: Record<string, string>;
+        workflowIdMap: Record<string, string>;
+        routineIdMap: Record<string, string>;
+        dashboardIdMap: Record<string, string>;
+        folderIdMap: Record<string, string>;
+        nodeIdMap: Record<string, string>;
+        baseIdMap: Record<string, string>;
+      };
     } catch (error) {
       if (unpublished) {
         // A static import would form the constructor-metadata cycle
@@ -564,7 +602,9 @@ export class BaseImportV2Service {
         // The trash module binds this handler to the active edition's purge service.
         const { BaseTrashHandler } = await import('./base.trash-handler');
         try {
-          await this.moduleRef.get(BaseTrashHandler, { strict: false }).purgeUnpublishedImport(base.id);
+          await this.moduleRef
+            .get(BaseTrashHandler, { strict: false })
+            .purgeUnpublishedImport(base.id);
         } catch (cleanupError) {
           this.logger.error(`Pending import ${base.id} requires cleanup`, cleanupError);
         }

@@ -1592,7 +1592,8 @@
       "csvNoColumns": "The CSV file has no columns to import",
       "excelSheetNoColumns": "The worksheet has no columns to import",
       "columnIndexOutOfRange": "Column {{index}} is out of range. The header row only has {{count}} columns.",
-      "invalidDotteaStructure": "The .tea file structure is invalid or not supported. Please export the project again and retry."
+      "invalidDotteaStructure": "The .tea file structure is invalid or not supported. Please export the project again and retry.",
+      "selectChoicesMax": "The select field \"{{fieldName}}\" in table \"{{tableName}}\" has too many choices. Maximum is {{max}} choices."
     },
     "invitation": {
       "disallowSpaceInvitation": "A system admin has turned off space invitations",

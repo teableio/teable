@@ -168,7 +168,7 @@
     "displayLabel_other": "Filtrer par {{fieldName}} et {{count}} autres champs",
     "addCondition": "Ajouter une condition",
     "addConditionGroup": "Ajouter un groupe de conditions",
-    "nestedLimitTip": "Les conditions de filtrage ne peuvent être imbriquées que jusqu'à 3 niveaux",
+    "nestedLimitTip": "Les conditions de filtrage ne peuvent être imbriquées que jusqu'à {{depth}} niveaux",
     "linkInputPlaceholder": "Entrez une valeur",
     "currentUser": "Moi (utilisateur actuel)",
     "invalidateSelected": "Invalid value",
@@ -1591,7 +1591,8 @@
       "csvNoColumns": "Le fichier CSV ne contient aucune colonne à importer",
       "excelSheetNoColumns": "La feuille de calcul ne contient aucune colonne à importer",
       "columnIndexOutOfRange": "La colonne {{index}} est hors limites. La ligne d'en-tête ne contient que {{count}} colonnes.",
-      "invalidDotteaStructure": "La structure du fichier .tea n'est pas valide ou n'est pas prise en charge. Veuillez exporter à nouveau le projet et réessayer."
+      "invalidDotteaStructure": "La structure du fichier .tea n'est pas valide ou n'est pas prise en charge. Veuillez exporter à nouveau le projet et réessayer.",
+      "selectChoicesMax": "Le champ de sélection \"{{fieldName}}\" de la table \"{{tableName}}\" contient trop de choix. Le maximum est de {{max}} choix."
     },
     "invitation": {
       "disallowSpaceInvitation": "L'instance actuelle interdit les invitations d'espace par l'administrateur",

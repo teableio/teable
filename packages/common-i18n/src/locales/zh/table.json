@@ -347,6 +347,23 @@
         "saveFailedAfterFieldSaved": "字段已保存，但自动定时刷新设置失败，请重新打开字段设置重试。"
       },
       "confirmFieldChange": "确认字段变更",
+      "computationRisk": {
+        "title": "此字段可能拖慢记录更新",
+        "moreSuggestions": "其他优化建议（{{value}}）",
+        "estimatedRows": "本表约 {{rows}} 条记录",
+        "assessmentFailed": "暂时无法评估计算量。可返回设置后重新保存，也可直接继续。",
+        "adjust": "返回字段设置",
+        "saveAnyway": "仍要保存",
+        "reasons": {
+          "largeSelfLookup": "查找范围较大，建议缩小本表的筛选范围。",
+          "formulaKey": "匹配条件用了公式字段，建议改用文本或数字字段。",
+          "sortedRange": "匹配后还需排序。请缩小筛选范围，或移除不必要的排序。",
+          "missingIndex": "匹配或排序缺少合适的索引，请联系管理员检查。",
+          "frequentWrites": "来源数据更新频繁，建议缩小筛选范围。",
+          "deepDependency": "此字段依赖多层计算，建议把中间结果存为普通字段。",
+          "dependencyCycle": "字段可能循环引用，请检查它是否间接引用了自身。"
+        }
+      },
       "areYouSurePerformIt": "确定要执行此操作吗？",
       "addDescription": "添加描述",
       "dbFieldName": "物理字段名",

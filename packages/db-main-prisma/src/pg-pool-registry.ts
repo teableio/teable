@@ -5,6 +5,7 @@ import type { OnApplicationShutdown } from '@nestjs/common';
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { Pool } from 'pg';
 import type { PoolClient, PoolConfig } from 'pg';
+import { getDatabaseUrl } from './database-url';
 
 const prismaOnlySearchParams = [
   'connection_limit',
@@ -247,6 +248,8 @@ interface INormalizedPoolConfig {
   connectionString: string;
   database: string;
   host: string;
+  /** What the connection string routes to: all of it but the Prisma-only parameters. */
+  identity: string;
   key: string;
   max: number;
   poolName?: string;
@@ -329,6 +332,7 @@ const normalizePoolConfig = (
     connectionString: normalizedConnectionString,
     database: url.pathname.replace(/^\//, ''),
     host: url.hostname,
+    identity: identityUrl.toString(),
     key: JSON.stringify([identityUrl.toString(), options.poolName ?? null]),
     max,
     ...(options.poolName !== undefined ? { poolName: options.poolName } : {}),
@@ -336,6 +340,43 @@ const normalizePoolConfig = (
     ...(queueLimit !== undefined ? { queueLimit } : {}),
     ...(queueTimeoutMillis !== undefined && queueTimeoutMillis > 0 ? { queueTimeoutMillis } : {}),
   };
+};
+
+const quoteIdentifier = (name: string): string => `"${name.replaceAll('"', '""')}"`;
+
+const prependSearchPath = `SELECT pg_catalog.set_config(
+  'search_path',
+  pg_catalog.concat_ws(', ', $1::text, NULLIF(pg_catalog.current_setting('search_path'), '')),
+  false
+)`;
+
+/**
+ * The schema the metadata database URL names with `?schema=`, for a pool on that database.
+ *
+ * Prisma reads the parameter and qualifies its own queries; pg does not know it. Everything else
+ * that names a metadata table bare (raw SQL, Knex, the v2 repositories) finds it through the
+ * connection's `search_path`, so the pools of the metadata database carry the schema there.
+ * `public` is on the default path already.
+ *
+ * The name is taken exactly as Prisma takes it, blanks included: a schema differing only in them
+ * is another schema, and bare statements must reach the tables the generated queries reach.
+ *
+ * A pool is on the metadata database when its URL equals the metadata URL in everything but the
+ * Prisma-only parameters, the protocol alias and a default port. Any other parameter counts as a
+ * difference, since `options` can name another role or `search_path` (the URL of a space's own
+ * data database does). Every caller that wants the metadata database passes the metadata URL
+ * itself. Pools of other databases are left alone: their clients qualify the schema they work in.
+ */
+const resolveMetaSearchPathSchema = (poolIdentity: string): string | undefined => {
+  try {
+    const metaUrl = getDatabaseUrl('meta');
+    const schema = new URL(metaUrl).searchParams.get('schema');
+    if (!schema || schema === 'public') return undefined;
+    return normalizePoolConfig(metaUrl, {}).identity === poolIdentity ? schema : undefined;
+  } catch {
+    // No metadata database is configured (a tool, a unit test): nothing to apply.
+    return undefined;
+  }
 };
 
 @Injectable()
@@ -385,6 +426,8 @@ export class PgPoolRegistry implements OnApplicationShutdown {
         references: 0,
       };
       this.entries.set(normalized.key, created);
+      const searchPathSchema = resolveMetaSearchPathSchema(normalized.identity);
+      if (searchPathSchema) this.applySearchPath(created, searchPathSchema);
       this.observePool(created);
       this.notifyObservers((observer) => observer.onPoolCreated(this.toSnapshot(created)));
       entry = created;
@@ -429,6 +472,26 @@ export class PgPoolRegistry implements OnApplicationShutdown {
       total: entry.pool.totalCount,
       waiting: entry.pool.waitingCount,
     };
+  }
+
+  /**
+   * Put `schema` first on the `search_path` of every physical connection of the pool, ahead of
+   * the path the role, the database or the URL sets: that one may name the schema an extension
+   * lives in.
+   *
+   * pg runs the statements of one client in order, so the statement issued here is settled before
+   * the first statement of whoever asked for the connection.
+   */
+  private applySearchPath(entry: IPgPoolEntry, schema: string): void {
+    const quotedSchema = quoteIdentifier(schema);
+    entry.pool.on?.('connect', (client) => {
+      client.query(prependSearchPath, [quotedSchema]).catch((error: unknown) => {
+        this.logger.error(
+          `Failed to set search_path on a connection to ${entry.host}/${entry.database}`,
+          error instanceof Error ? error.stack : undefined
+        );
+      });
+    });
   }
 
   /** Observation must never change pool behaviour, so every call is isolated. */

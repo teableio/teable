@@ -1591,7 +1591,8 @@
       "csvNoColumns": "Il file CSV non contiene colonne da importare",
       "excelSheetNoColumns": "Il foglio di lavoro non contiene colonne da importare",
       "columnIndexOutOfRange": "La colonna {{index}} è fuori intervallo. La riga di intestazione ha solo {{count}} colonne.",
-      "invalidDotteaStructure": "La struttura del file .tea non è valida o non è supportata. Esporta di nuovo il progetto e riprova."
+      "invalidDotteaStructure": "La struttura del file .tea non è valida o non è supportata. Esporta di nuovo il progetto e riprova.",
+      "selectChoicesMax": "Il campo di selezione \"{{fieldName}}\" della tabella \"{{tableName}}\" ha troppe opzioni. Il massimo è {{max}} opzioni."
     },
     "invitation": {
       "disallowSpaceInvitation": "L'istanza corrente non consente inviti allo spazio da parte dell'amministratore",

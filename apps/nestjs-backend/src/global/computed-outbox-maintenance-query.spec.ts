@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
+import { KyselyPGlite } from '../../../../packages/v2/adapter-db-postgres-pglite/src/kyselyPgliteBrowser';
 import {
+  buildComputedCostHistoryQuery,
   buildComputedOutboxAnomalyListQuery,
   buildComputedOutboxDeadLetterBatchSelectionQuery,
   buildComputedOutboxLineageRunChainQuery,
@@ -14,7 +16,249 @@ import {
   buildComputedOutboxTaskStatesQuery,
   buildComputedOutboxWakeupCandidatesQuery,
   normalizeComputedOutboxErrorSignature,
+  type ComputedCostHistoryRow,
+  type ComputedOutboxWakeupCandidateQueryTarget,
 } from './computed-outbox-maintenance-query';
+
+const createCostLedger = (schema: string) => `
+  create table ${schema}.computed_update_outbox (
+    base_id text, run_id text, origin_run_ids text[], predecessor_task_id text
+  );
+  create table ${schema}.computed_update_dead_letter (like ${schema}.computed_update_outbox);
+  create table ${schema}.computed_update_run_history (
+    base_id text, run_id text, task_id text primary key, origin_run_ids text[], steps jsonb, edges jsonb,
+    source_changed_at timestamp, completed_at timestamp, stage_depth int, predecessor_task_id text,
+    seed_record_count int, change_type text, seed_table_id text, affected_field_ids text[]
+  );`;
+
+const readCostHistory = async (
+  client: KyselyPGlite['client'],
+  target: ComputedOutboxWakeupCandidateQueryTarget
+) => {
+  const { sql, bindings } = buildComputedCostHistoryQuery(target, 300_000, 100);
+  let parameter = 0;
+  return (
+    await client.query<ComputedCostHistoryRow>(
+      sql.replaceAll('?', () => `$${++parameter}`),
+      bindings
+    )
+  ).rows;
+};
+
+describe('buildComputedCostHistoryQuery', () => {
+  it.each(['Pacific/Kiritimati', 'Etc/GMT+12'])(
+    'selects only the last five minutes of timestamptz history in %s',
+    async (zone) => {
+      const { client } = await KyselyPGlite.create('memory://');
+      try {
+        await client.exec(`
+          set time zone '${zone}';
+          create schema tenant;
+          ${createCostLedger('tenant')}
+          alter table tenant.computed_update_run_history alter column completed_at type timestamptz;
+          insert into tenant.computed_update_run_history (base_id, run_id, task_id, completed_at)
+          values ('a', 'old', 'old', now() - interval '6 minutes'),
+                 ('a', 'new', 'new', now() - interval '4 minutes');
+        `);
+        const rows = await readCostHistory(client, {
+          storage: 'byodb',
+          internalSchema: 'tenant',
+          baseSpaceMapping: [{ baseId: 'a', spaceId: 'one' }],
+        });
+        expect(rows.map((row) => row.runId)).toEqual(['new']);
+      } finally {
+        await client.close();
+      }
+    }
+  );
+
+  it('does not use the overflow sentinel as proof of an intact backfill chain', async () => {
+    const { client } = await KyselyPGlite.create('memory://');
+    try {
+      await client.exec(`
+        create schema tenant;
+        ${createCostLedger('tenant')}
+        insert into tenant.computed_update_run_history
+          (base_id, run_id, task_id, completed_at, stage_depth, predecessor_task_id, change_type)
+        select 'a', 'backfill', n::text,
+          (now() - n * interval '1 second') at time zone 'UTC',
+          102 - n, (n + 1)::text, 'field-backfill' from generate_series(1, 101) n;
+      `);
+      const rows = await readCostHistory(client, {
+        storage: 'byodb',
+        internalSchema: 'tenant',
+        baseSpaceMapping: [{ baseId: 'a', spaceId: 'one' }],
+      });
+      expect(rows[98].lineageIncomplete).toBe(false);
+      expect(rows[99].lineageIncomplete).toBe(true);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it('limits expanded JSONB columns and their combined wire size while retaining the sampled rows', async () => {
+    const { client } = await KyselyPGlite.create('memory://');
+    try {
+      await client.exec(`
+        create table "base" (id text, space_id text);
+        create table space_data_db_binding (space_id text, mode text);
+        ${createCostLedger('public')}
+        insert into computed_update_run_history
+        select 'b', 'run-' || n, 'task-' || n, '{}',
+          jsonb_build_array(jsonb_build_object('tableId', 'table', 'fieldIds', jsonb_build_array(repeat('é', 15000)))),
+          jsonb_build_array(jsonb_build_object('fromFieldId', repeat('界', 9000), 'toFieldId', 'target', 'filterCondition', 'private')),
+          null, (now() - n * interval '1 second') at time zone 'UTC', 0, null, 1
+        from generate_series(1, 80) n;
+        insert into computed_update_run_history values
+          ('b', 'oversized-steps', 'oversized-steps', '{}', to_jsonb(array[repeat('é', 40000)]),
+            '[]', null, now() at time zone 'UTC', 0, null, 1),
+          ('b', 'oversized-edges', 'oversized-edges', '{}', '[]',
+            jsonb_build_array(jsonb_build_object('fromFieldId', repeat('界', 25000), 'toFieldId', 'target')),
+            null, now() at time zone 'UTC', 0, null, 1);
+      `);
+
+      // Both values fit the old storage-size check because TOAST compresses them.
+      const { rows: stored } = await client.query(`
+        select pg_column_size(steps) <= 65536 and pg_column_size(edges) <= 65536 as fits
+        from computed_update_run_history where task_id in ('oversized-steps', 'oversized-edges')
+      `);
+      expect(stored).toEqual([{ fits: true }, { fits: true }]);
+
+      const rows = await readCostHistory(client, { storage: 'default' });
+      expect(rows).toHaveLength(82);
+      expect(rows.find(({ runId }) => runId === 'oversized-steps')).toMatchObject({
+        steps: null,
+        edges: [],
+        rootRows: 1,
+      });
+      expect(rows.find(({ runId }) => runId === 'oversized-edges')).toMatchObject({
+        steps: [],
+        edges: null,
+      });
+      expect(rows[2]).toMatchObject({ runId: 'run-1', edges: [['界'.repeat(9000), 'target']] });
+      expect(rows.at(-1)).toMatchObject({ runId: 'run-80', steps: null, edges: null, rootRows: 1 });
+      const bytes = rows.reduce(
+        (total, { steps, edges }) =>
+          total +
+          (steps === null ? 0 : Buffer.byteLength(JSON.stringify(steps))) +
+          (edges === null ? 0 : Buffer.byteLength(JSON.stringify(edges))),
+        0
+      );
+      expect(bytes).toBeLessThanOrEqual(4 * 1024 * 1024);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it('matches open lineage in the routed base and marks capped origins unknown', async () => {
+    const { client } = await KyselyPGlite.create('memory://');
+    try {
+      await client.exec(`
+        create schema "DataPlane";
+        ${createCostLedger('"DataPlane"')}
+        insert into "DataPlane".computed_update_run_history
+        select base_id, run_id, run_id, origin_run_ids, '[]', '[]', null,
+          now() at time zone 'UTC', 0, null, 1
+        from (values
+          ('b', 'merged-pending', '{}'::text[]),
+          ('b', 'merged-dead', '{ancestor}'::text[]),
+          ('b', 'malformed', '{}'::text[]),
+          ('b', 'primary-dead', '{current-origin}'::text[]),
+          ('b', 'direct-pending', null),
+          ('b', 'closed', '{other-base-origin}'::text[]),
+          ('b', 'too-many', array(select 'ancestor-' || n from generate_series(1, 65) n)),
+          ('orphan', 'unrouted', '{}'::text[])
+        ) as h(base_id, run_id, origin_run_ids);
+        update "DataPlane".computed_update_run_history
+          set steps = '{"tableId":"table"}', edges = 'null' where task_id = 'malformed';
+        insert into "DataPlane".computed_update_outbox values
+          ('b', 'absorbed-by', '{merged-pending}'),
+          ('b', 'direct-pending', null),
+          ('other-base', 'closed', '{other-base-origin}');
+        insert into "DataPlane".computed_update_dead_letter values
+          ('b', 'failed', '{ancestor}'),
+          ('b', 'current-origin', '{}');
+      `);
+
+      const rows = await readCostHistory(client, {
+        storage: 'byodb',
+        internalSchema: 'DataPlane',
+        baseSpaceMapping: [{ baseId: 'b', spaceId: 's' }],
+      });
+      expect(
+        rows.map(({ runId, originRunIds, unfinished }) => [runId, originRunIds, unfinished])
+      ).toEqual([
+        ['too-many', null, true],
+        ['primary-dead', ['current-origin'], true],
+        ['merged-pending', [], true],
+        ['merged-dead', ['ancestor'], true],
+        ['malformed', [], false],
+        ['direct-pending', [], true],
+        ['closed', ['other-base-origin'], false],
+      ]);
+      expect(rows.find(({ runId }) => runId === 'malformed')).toMatchObject({
+        steps: null,
+        edges: null,
+        lineageIncomplete: false,
+      });
+    } finally {
+      await client.close();
+    }
+  });
+
+  it('marks all runs on an overflowing base incomplete and resolves members at the queue limit', async () => {
+    const { client } = await KyselyPGlite.create('memory://');
+    try {
+      await client.exec(`
+        create schema "DataPlane";
+        ${createCostLedger('"DataPlane"')}
+        insert into "DataPlane".computed_update_run_history
+        select base_id, run_id, base_id || '/' || run_id, '{}', '[]', '[]', null,
+          now() at time zone 'UTC', 0, null, 7
+        from (values
+          ('hot', 'pending'), ('hot', 'dead'), ('hot', 'merged'), ('hot', 'closed'),
+          ('small', 'merged'), ('small', 'closed'),
+          ('oversized', 'large-origin'), ('oversized', 'large-successor')
+        ) as h(base_id, run_id);
+        insert into "DataPlane".computed_update_outbox
+        select base_id, 'unrelated-' || n, '{}'
+        from (values ('hot'), ('small')) b(base_id) cross join generate_series(1, 1023) n;
+        insert into "DataPlane".computed_update_outbox values
+          ('hot', 'pending', '{}'),
+          ('oversized', 'large-successor', array['large-origin', repeat('é', 3000)]);
+        insert into "DataPlane".computed_update_dead_letter values
+          ('hot', 'dead', '{merged}'),
+          ('small', 'absorbed-by', '{merged}');
+      `);
+
+      const rows = await readCostHistory(client, {
+        storage: 'byodb',
+        internalSchema: 'DataPlane',
+        baseSpaceMapping: ['hot', 'small', 'oversized'].map((baseId) => ({ baseId, spaceId: 's' })),
+      });
+      expect(
+        rows.map(({ baseId, runId, unfinished, lineageIncomplete, rootRows }) => [
+          baseId,
+          runId,
+          unfinished,
+          lineageIncomplete,
+          rootRows,
+        ])
+      ).toEqual([
+        ['small', 'merged', true, false, 7],
+        ['small', 'closed', false, false, 7],
+        ['oversized', 'large-successor', true, true, 7],
+        ['oversized', 'large-origin', false, true, 7],
+        ['hot', 'pending', false, true, 7],
+        ['hot', 'merged', false, true, 7],
+        ['hot', 'dead', false, true, 7],
+        ['hot', 'closed', false, true, 7],
+      ]);
+    } finally {
+      await client.close();
+    }
+  });
+});
 
 describe('buildComputedOutboxOrphanedDeferralRestoreQuery', () => {
   it('restores only far-future pending rows not covered by an active pause', () => {

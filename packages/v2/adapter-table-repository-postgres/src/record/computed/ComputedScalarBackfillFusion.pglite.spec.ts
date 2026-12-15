@@ -151,6 +151,7 @@ describe('deterministic scalar backfill fusion', () => {
         if (batch)
           expect(result.batch).toEqual({
             recordCount: 3,
+            lockedRecordCount: 3,
             lastRecordId: 'rec0000000000000003',
             hasMore: true,
           });

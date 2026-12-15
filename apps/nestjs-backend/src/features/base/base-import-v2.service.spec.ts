@@ -1,7 +1,7 @@
 import { PassThrough, Readable } from 'stream';
 import { DbFieldType, FieldType, HttpErrorCode } from '@teable/core';
 import { BaseDuplicateMode, type IBaseJson, type ImportBaseRo } from '@teable/openapi';
-import type { RestoreRecordInput } from '@teable/v2-core';
+import { domainError, type RestoreRecordInput } from '@teable/v2-core';
 import archiver from 'archiver';
 import {
   DummyDriver,
@@ -10,9 +10,11 @@ import {
   PostgresIntrospector,
   PostgresQueryCompiler,
 } from 'kysely';
+import { err } from 'neverthrow';
 import type * as unzipper from 'unzipper';
 import { vi, type Mock } from 'vitest';
 import { CustomHttpException } from '../../custom.exception';
+import { getErrorLocalization } from '../v2/v2-http-error';
 import { formatBaseImportError } from './base-import-contract';
 import { BaseImportV2Service } from './base-import-v2.service';
 
@@ -515,6 +517,58 @@ describe('BaseImportV2Service', () => {
         folderIdMap: {},
         nodeIdMap: {},
       });
+    });
+
+    it('keeps the translation of a failed structure import on the thrown error', async () => {
+      const localization = {
+        i18nKey: 'httpErrors.import.selectChoicesMax',
+        context: { tableName: 'Products', fieldName: 'Sku', max: 1000 },
+      } as const;
+      const commandBus = {
+        execute: vi.fn().mockResolvedValue(
+          err(
+            domainError.validation({
+              code: 'validation.field.select_options_limit',
+              message: 'Table "Products", field "Sku": too many choices',
+              localization,
+            })
+          )
+        ),
+      };
+      const service = Object.create(BaseImportV2Service.prototype) as IImportBaseV2Service;
+      service.storageAdapter = { downloadFile: vi.fn().mockReturnValue({}) };
+      service.readDotTeaStructure = vi.fn().mockResolvedValue({
+        id: 'bseSource',
+        name: 'Source base',
+        tables: [],
+        plugins: {},
+        folders: [],
+        nodes: [],
+      });
+      service.v2ContainerService = {
+        getContainerForSpace: vi.fn().mockResolvedValue({
+          resolve: (token: unknown) => (String(token).includes('commandBus') ? commandBus : {}),
+        }),
+      };
+      service.v2ContextFactory = { createContext: vi.fn().mockResolvedValue({}) };
+      service.createBaseV2 = vi.fn().mockResolvedValue({ id: 'bseImported', name: 'Source base' });
+      service.audit = {
+        withOperation: vi.fn((_resolved, run: () => Promise<unknown>) => run()),
+        current: () => ({ operationId: 'owned-import-operation' }),
+      };
+      service.cls = { get: vi.fn().mockReturnValue('usrImport') };
+
+      const error = await service
+        .importBaseV2({
+          spaceId: 'spcImport',
+          notify: { path: 'import.tea' } as ImportBaseRo['notify'],
+        })
+        .catch((caught: unknown) => caught);
+
+      expect(getErrorLocalization(error)).toEqual(localization);
+      expect(formatBaseImportError(error)).toBe(
+        'Table "Products", field "Sku": too many choices (validation.field.select_options_limit)'
+      );
     });
 
     it('rejects a hand-edited dbFieldName before touching the data database', async () => {

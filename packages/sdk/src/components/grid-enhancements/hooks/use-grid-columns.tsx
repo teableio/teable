@@ -36,7 +36,8 @@ import { findUrls } from '../../../utils/find-urls';
 import { normalizeCellValueForDisplay } from '../../../utils/normalize-cell-value';
 import { getDisplayChoiceMap } from '../../../utils/select-color';
 import { openUrl } from '../../../utils/url';
-import { isMarkdownShowAs, stripMarkdown } from '../../editor/long-text/utils';
+import { getMarkdownPreview } from '../../editor/long-text/markdown-preview';
+import { isMarkdownShowAs } from '../../editor/long-text/utils';
 import { getFilterFieldIds } from '../../filter/view-filter/utils';
 import type { IGridTheme } from '../../grid/configs';
 import { GRID_DEFAULT } from '../../grid/configs';
@@ -325,15 +326,15 @@ export const useCreateCellValue2GridDisplay = (
             const rawDisplayData = field.cellValue2String(cellValue);
             const isMarkdown = isMarkdownShowAs(field.options);
             const isLookupField = Boolean(field.isLookup);
-            const displayData = isMarkdown
-              ? stripMarkdown(rawDisplayData, { keepLines: true })
-              : rawDisplayData;
+            const { text: displayData, links } = isMarkdown
+              ? getMarkdownPreview(rawDisplayData, { keepLines: true })
+              : { text: rawDisplayData, links: findUrls(rawDisplayData) };
             return {
               ...baseCellProps,
               type: CellType.Text,
               data: (cellValue as string) || '',
               displayData,
-              links: findUrls(displayData),
+              links,
               onLinkClick: openUrl,
               isWrap: true,
               readonly: readonly || isLookupField,

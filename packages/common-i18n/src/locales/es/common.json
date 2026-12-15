@@ -788,6 +788,37 @@
       "unpaid": "No pagado",
       "paused": "Detenido",
       "seatLimitExceeded": "Límite de asiento excedido"
+    },
+    "creditUsageSummary": {
+      "automationAiAction": "Acción de IA en automatización",
+      "aiGeneration": "Generación con IA",
+      "aiImageGeneration": "Generación de imágenes con IA",
+      "fieldAiGeneration": "Generación con IA en campos",
+      "aiChat": "Chat de IA",
+      "appGeneration": "Creador de aplicaciones",
+      "scrape": "Extracción web",
+      "apiProxy": "IA de la aplicación",
+      "routine": "Rutina",
+      "appIntegration": "Aplicaciones de terceros",
+      "publicFileTraffic": "Tráfico de archivos públicos",
+      "system": "Sistema",
+      "nameColumn": "Nombre",
+      "typeColumn": "Tipo",
+      "creditsColumn": "Créditos",
+      "memberColumn": "Miembro",
+      "modelColumn": "Modelo",
+      "refund": "Reembolso",
+      "refundReason": {
+        "empty_response": "El asistente no devolvió nada aprovechable, así que se han reembolsado los créditos de este turno.",
+        "stream_ended_in_error": "La ejecución terminó con error, así que se han reembolsado los créditos del turno fallido."
+      },
+      "notRecorded": "Sin registrar",
+      "appHosting": "Ejecución de apps",
+      "hostingUsageDay": "Uso del {{day}}",
+      "timeUtcColumn": "Hora (UTC)",
+      "transactionTypeColumn": "Tipo de transacción",
+      "refundReasonColumn": "Motivo del reembolso",
+      "charge": "Cargo"
     }
   },
   "admin": {
@@ -1219,7 +1250,7 @@
       "list": {
         "publicOrigin": {
           "title": "Variable de entorno PUBLIC_ORIGIN",
-          "description": "Su configuración de variable de entorno <strong>PUBLIC_ORIGIN</strong> no coincide con la dirección de acceso actual <underline>https://example.com</underline>, las funciones de importación xlsx, csv y campo de adjunto pueden no funcionar normalmente, se recomienda configurar a <underline>https://example.com</underline>"
+          "description": "Su configuración de variable de entorno <strong>{{envPublicOrigin}}</strong> no coincide con la dirección de acceso actual <underline>{{currentPublicOrigin}}</underline>, las funciones de importación xlsx, csv y campo de adjunto pueden no funcionar normalmente, se recomienda configurar a <underline>{{currentPublicOrigin}}</underline>"
         },
         "https": {
           "title": "Habilitar HTTPS",

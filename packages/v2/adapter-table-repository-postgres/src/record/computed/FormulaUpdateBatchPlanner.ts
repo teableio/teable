@@ -27,6 +27,7 @@ import { UpdateFromSelectBuilder, type UpdateWithReturningResult } from './Updat
 export type FormulaUpdateQueryPlan = {
   selectQuery: QB;
   fieldIds: ReadonlyArray<FieldId>;
+  recordIds?: ReadonlyArray<string>;
   formulaBudget: FormulaCompileBudgetOptions;
   compiled: CompiledQuery;
   returning?: UpdateWithReturningResult;
@@ -95,6 +96,7 @@ export const planFormulaUpdateBatches = (params: {
   };
   isolateFailures: boolean;
   collectChanges: boolean;
+  measureCost?: boolean;
   deferVersion?: boolean;
   maxPlans?: number;
   dirtyRecordCount: number;
@@ -114,37 +116,50 @@ export const planFormulaUpdateBatches = (params: {
     selectQuery: QB,
     fieldIds: ReadonlyArray<FieldId>,
     formulaBudget: FormulaCompileBudgetOptions,
-    incrementVersion: boolean
+    incrementVersion: boolean,
+    recordIds: ReadonlyArray<string> | undefined
   ): Result<FormulaUpdateQueryPlan, DomainError> => {
     const update = { table: params.table, fieldIds, selectQuery, incrementVersion };
     if (params.collectChanges) {
-      return updateBuilder.buildWithReturning(update).andThen((returning) =>
-        checkFormulaSqlBudget(
-          returning.compiled.sql,
-          formulaBudget,
-          fieldIds.length > 1 ? undefined : 0
-        ).map(() => ({
-          selectQuery,
-          fieldIds,
-          formulaBudget,
-          compiled: returning.compiled,
-          returning,
-        }))
-      );
+      const compileReturning = (measureCost: boolean) =>
+        updateBuilder
+          .buildWithReturning({
+            ...update,
+            costTarget: measureCost ? { ...params.dirtyFilter, recordIds } : undefined,
+          })
+          .andThen((returning) =>
+            checkFormulaSqlBudget(
+              returning.compiled.sql,
+              formulaBudget,
+              fieldIds.length > 1 ? undefined : 0
+            ).map(() => ({
+              selectQuery,
+              fieldIds,
+              recordIds,
+              formulaBudget,
+              compiled: returning.compiled,
+              returning,
+            }))
+          );
+      const measured = compileReturning(params.measureCost === true);
+      // A statement that fits its formula budget must remain executable even
+      // if the history projection adds more SQL than its remaining headroom.
+      return params.measureCost && measured.isErr() && isFormulaCompileBudgetError(measured.error)
+        ? compileReturning(false)
+        : measured;
     }
     return updateBuilder
       .build({ ...update, returnRecordIds: !incrementVersion })
       .andThen((compiled) =>
-        checkFormulaSqlBudget(
-          compiled.sql,
-          formulaBudget,
-          fieldIds.length > 1 ? undefined : 0
-        ).map(() => ({
-          selectQuery,
-          fieldIds,
-          formulaBudget,
-          compiled,
-        }))
+        checkFormulaSqlBudget(compiled.sql, formulaBudget, fieldIds.length > 1 ? undefined : 0).map(
+          () => ({
+            selectQuery,
+            fieldIds,
+            recordIds,
+            formulaBudget,
+            compiled,
+          })
+        )
       );
   };
 
@@ -178,7 +193,13 @@ export const planFormulaUpdateBatches = (params: {
           dirtyFilter: params.dirtyFilter,
         });
         const compiled = built.andThen((batch) =>
-          compilePlan(batch.selectQuery, fieldIds, budget.value, !params.deferVersion)
+          compilePlan(
+            batch.selectQuery,
+            fieldIds,
+            budget.value,
+            !params.deferVersion,
+            candidate.recordIds
+          )
         );
         if (compiled.isOk()) {
           if (params.maxPlans && plans.length >= params.maxPlans) {
@@ -231,7 +252,13 @@ export const planFormulaUpdateBatches = (params: {
     new Set(plans.map((plan) => plan.fieldIds.map((id) => id.toString()).join(','))).size > 1;
   if (deferVersion && !params.deferVersion) {
     for (const plan of plans) {
-      const compiled = compilePlan(plan.selectQuery, plan.fieldIds, plan.formulaBudget, false);
+      const compiled = compilePlan(
+        plan.selectQuery,
+        plan.fieldIds,
+        plan.formulaBudget,
+        false,
+        plan.recordIds
+      );
       if (compiled.isErr()) {
         // Re-plan at most once with the exact deferred-version wrapper before choosing cuts.
         if (isFormulaCompileBudgetError(compiled.error))

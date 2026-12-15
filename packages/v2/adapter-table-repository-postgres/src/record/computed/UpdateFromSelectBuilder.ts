@@ -10,9 +10,11 @@ import type {
   FieldValueType,
 } from '@teable/v2-core';
 import type {
+  AliasedRawBuilder,
   CompiledQuery,
   Expression,
   ExpressionBuilder,
+  InferResult,
   Kysely,
   RawBuilder,
   SqlBool,
@@ -26,6 +28,7 @@ import type { Result } from 'neverthrow';
 import { isUserCellField } from '../../shared/userAvatarUrl';
 import type { DynamicDB, QB } from '../query-builder';
 import { COMPUTED_TABLE_ALIAS } from '../query-builder/computed';
+import type { IDirtyFilterConfig } from '../query-builder/computed/ComputedTableRecordQueryBuilder';
 
 export type UpdateRecordFilter = (params: {
   db: Kysely<DynamicDB>;
@@ -88,6 +91,8 @@ export type UpdateWithReturningResult = {
   columnToFieldId: Map<string, string>;
   /** Mapping from column name to RETURNING alias for the old value */
   oldColumnAliases: Map<string, string>;
+  /** SQL metadata aliases. Changed flags follow columnToFieldId iteration order. */
+  costColumns?: { count: string; changed: string };
 };
 
 /**
@@ -205,7 +210,10 @@ export class UpdateFromSelectBuilder {
    * This is used for event generation after computed field updates.
    */
   buildWithReturning(
-    params: UpdateFromSelectParams
+    params: UpdateFromSelectParams & {
+      /** The existing-row cohort of a source restricted only by its dirty set and optional slice. */
+      costTarget?: IDirtyFilterConfig;
+    }
   ): Result<UpdateWithReturningResult, DomainError> {
     const tableAlias = params.tableAlias ?? 'u';
     const selectAlias = params.selectAlias ?? 'c';
@@ -231,6 +239,55 @@ export class UpdateFromSelectBuilder {
             columnToFieldId: columnMapping,
             oldColumnAliases: new Map(),
           });
+        }
+
+        if (params.costTarget && !params.recordFilter) {
+          // Count live host IDs in the UPDATE's snapshot before the distinct filter.
+          // The count never consumes or materializes the typed assignment projection.
+          const count = this.buildCostCount(tableName, params.costTarget);
+          const updated = '__computed_cost_updated';
+          const oldTableAlias = '__old';
+          const oldColumnAliases = new Map<string, string>();
+          const costColumns = { count: '__computed_count', changed: '__computed_changed' };
+          while (columnMapping.has(costColumns.count)) costColumns.count += '_';
+          while (columnMapping.has(costColumns.changed)) costColumns.changed += '_';
+          const returningColumns: AliasedRawBuilder<unknown, string>[] = [
+            sql.ref(`${tableAlias}.__id`).as('__id'),
+            sql`${sql.ref(`${tableAlias}.__version`)} - ${sql.lit(incrementVersion ? 1 : 0)}`.as(
+              '__old_version'
+            ),
+          ];
+          const differences: RawBuilder<unknown>[] = [];
+          for (const column of columnMapping.keys()) {
+            const oldAlias = oldValueAliasForColumn(oldColumnAliases.size);
+            oldColumnAliases.set(column, oldAlias);
+            const prior = sql.raw(quoteRef(oldTableAlias, column));
+            const current = sql.raw(quoteRef(tableAlias, column));
+            returningColumns.push(prior.as(oldAlias), current.as(column));
+            differences.push(sql`${prior} is distinct from ${current}`);
+          }
+          returningColumns.push(sql`array[${sql.join(differences)}]`.as(costColumns.changed));
+          const query = this.db
+            .updateTable(`${tableName} as ${tableAlias}`)
+            .from([typedSelectQuery.as(selectAlias), `${tableName} as ${oldTableAlias}`])
+            .set((eb) => projectionPlan.buildSetValues(tableAlias, { incrementVersion })(eb))
+            .whereRef(`${tableAlias}.__id`, '=', `${selectAlias}.__id`)
+            .whereRef(`${oldTableAlias}.__id`, '=', `${selectAlias}.__id`);
+          const returning = (
+            distinctFilter ? query.where((eb) => distinctFilter(eb)) : query
+          ).returning(returningColumns);
+          const result = this.db
+            .with(updated, () => returning)
+            .selectFrom(updated)
+            .selectAll()
+            .select(sql`null::bigint`.as(costColumns.count));
+          const nullColumns = Array.from({ length: returningColumns.length }, () => sql`null`);
+          const compiled = result
+            .unionAll(
+              sql<InferResult<typeof result>[number]>`select ${sql.join(nullColumns)}, (${count})`
+            )
+            .compile();
+          return ok({ compiled, columnToFieldId: columnMapping, oldColumnAliases, costColumns });
         }
 
         let query = this.db
@@ -304,6 +361,25 @@ export class UpdateFromSelectBuilder {
         });
       }
     );
+  }
+
+  private buildCostCount(tableName: string, target: IDirtyFilterConfig) {
+    const {
+      tableId,
+      dirtyTableName = 'tmp_computed_dirty',
+      tableIdColumn = 'table_id',
+      recordIdColumn = 'record_id',
+      recordIds,
+    } = target;
+    const recordIdRef = `d.${recordIdColumn}`;
+    const count = this.db
+      .selectFrom(`${tableName} as t`)
+      .innerJoin(`${dirtyTableName} as d`, recordIdRef, 't.__id')
+      .where(`d.${tableIdColumn}`, '=', tableId)
+      .select(sql`count(*)`.as('count'));
+    return recordIds?.length
+      ? count.where(sql<SqlBool>`${sql.ref(recordIdRef)} = any(${recordIds}::text[])`)
+      : count;
   }
 
   private prepareUpdateProjectionContext(

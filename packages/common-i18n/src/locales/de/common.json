@@ -785,6 +785,37 @@
       "unpaid": "Unbezahlt",
       "paused": "Pausiert",
       "seatLimitExceeded": "Anzahl der Sitzplätze überschritten"
+    },
+    "creditUsageSummary": {
+      "automationAiAction": "KI-Automatisierungsaktion",
+      "aiGeneration": "KI-Generierung",
+      "aiImageGeneration": "KI-Bildgenerierung",
+      "fieldAiGeneration": "Felder KI-Generierung",
+      "aiChat": "KI-Chat",
+      "appGeneration": "App-Builder",
+      "scrape": "Web-Scraping",
+      "apiProxy": "App-KI",
+      "routine": "Routine",
+      "appIntegration": "Drittanbieter-Apps",
+      "publicFileTraffic": "Datenverkehr öffentlicher Dateien",
+      "system": "System",
+      "nameColumn": "Name",
+      "typeColumn": "Typ",
+      "creditsColumn": "Credits",
+      "memberColumn": "Mitglied",
+      "modelColumn": "Modell",
+      "refund": "Erstattung",
+      "refundReason": {
+        "empty_response": "Der Assistent hat nichts Verwertbares zurückgegeben, daher wurden die Credits für diesen Durchlauf erstattet.",
+        "stream_ended_in_error": "Der Durchlauf endete mit einem Fehler, daher wurden die Credits für den fehlgeschlagenen Durchlauf erstattet."
+      },
+      "notRecorded": "Nicht erfasst",
+      "appHosting": "App-Laufzeit",
+      "hostingUsageDay": "Nutzung {{day}}",
+      "timeUtcColumn": "Zeit (UTC)",
+      "transactionTypeColumn": "Buchungsart",
+      "refundReasonColumn": "Erstattungsgrund",
+      "charge": "Abbuchung"
     }
   },
   "admin": {
@@ -1210,7 +1241,7 @@
       "list": {
         "publicOrigin": {
           "title": "PUBLIC_ORIGIN Umgebungsvariable",
-          "description": "Ihre <strong>PUBLIC_ORIGIN</strong> Umgebungsvariablenkonfiguration stimmt nicht mit der aktuellen Zugriffsadresse <underline>https://example.com</underline> überein. Import von xlsx, csv und Anhangfeldfunktionen funktionieren möglicherweise nicht ordnungsgemäß. Es wird empfohlen, sie auf <underline>https://example.com</underline> zu setzen"
+          "description": "Ihre <strong>{{envPublicOrigin}}</strong> Umgebungsvariablenkonfiguration stimmt nicht mit der aktuellen Zugriffsadresse <underline>{{currentPublicOrigin}}</underline> überein. Import von xlsx, csv und Anhangfeldfunktionen funktionieren möglicherweise nicht ordnungsgemäß. Es wird empfohlen, sie auf <underline>{{currentPublicOrigin}}</underline> zu setzen"
         },
         "https": {
           "title": "HTTPS aktivieren",

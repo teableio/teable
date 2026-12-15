@@ -788,6 +788,37 @@
       "unpaid": "Non payé",
       "paused": "En pause",
       "seatLimitExceeded": "Limite de sièges dépassée"
+    },
+    "creditUsageSummary": {
+      "automationAiAction": "Action d'automatisation IA",
+      "aiGeneration": "Génération IA",
+      "aiImageGeneration": "Génération d’images par IA",
+      "fieldAiGeneration": "Génération IA pour les champs",
+      "aiChat": "Chat IA",
+      "appGeneration": "Constructeur d'apps",
+      "scrape": "Extraction web",
+      "apiProxy": "IA de l'app",
+      "routine": "Routine",
+      "appIntegration": "Applications tierces",
+      "publicFileTraffic": "Trafic des fichiers publics",
+      "system": "Système",
+      "nameColumn": "Nom",
+      "typeColumn": "Type",
+      "creditsColumn": "Crédits",
+      "memberColumn": "Membre",
+      "modelColumn": "Modèle",
+      "refund": "Remboursement",
+      "refundReason": {
+        "empty_response": "L’assistant n’a rien renvoyé d’exploitable ; les crédits de ce tour ont donc été remboursés.",
+        "stream_ended_in_error": "L’exécution s’est terminée par une erreur ; les crédits du tour ayant échoué ont donc été remboursés."
+      },
+      "notRecorded": "Non enregistré",
+      "appHosting": "Exécution d'apps",
+      "hostingUsageDay": "Usage du {{day}}",
+      "timeUtcColumn": "Heure (UTC)",
+      "transactionTypeColumn": "Type de transaction",
+      "refundReasonColumn": "Motif du remboursement",
+      "charge": "Débit"
     }
   },
   "admin": {
@@ -1219,7 +1250,7 @@
       "list": {
         "publicOrigin": {
           "title": "Variable d'environnement PUBLIC_ORIGIN",
-          "description": "Votre configuration de variable d'environnement <strong>PUBLIC_ORIGIN</strong> ne correspond pas à l'adresse d'accès actuelle <underline>https://example.com</underline>, les fonctions d'importation xlsx, csv et de champ de pièce jointe peuvent ne pas fonctionner normalement, il est recommandé de la définir sur <underline>https://example.com</underline>"
+          "description": "Votre configuration de variable d'environnement <strong>{{envPublicOrigin}}</strong> ne correspond pas à l'adresse d'accès actuelle <underline>{{currentPublicOrigin}}</underline>, les fonctions d'importation xlsx, csv et de champ de pièce jointe peuvent ne pas fonctionner normalement, il est recommandé de la définir sur <underline>{{currentPublicOrigin}}</underline>"
         },
         "https": {
           "title": "Activer HTTPS",

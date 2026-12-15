@@ -114,6 +114,7 @@ export type SdkErrorI18nKey =
   | 'httpErrors.import.csvParseError'
   | 'httpErrors.import.excelSheetNoColumns'
   | 'httpErrors.import.invalidDotteaStructure'
+  | 'httpErrors.import.selectChoicesMax'
   | 'httpErrors.integrity.linkTargetTableMissing'
   | 'httpErrors.record.fieldValueInvalid'
   | 'httpErrors.record.linkedRecordNotExist'

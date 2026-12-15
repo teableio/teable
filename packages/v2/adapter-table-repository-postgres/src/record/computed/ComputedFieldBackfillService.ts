@@ -1,4 +1,8 @@
-import { pgErrorCode, resolvePostgresDbOrTx } from '@teable/v2-adapter-db-postgres-shared';
+import {
+  getPostgresTransaction,
+  pgErrorCode,
+  resolvePostgresDbOrTx,
+} from '@teable/v2-adapter-db-postgres-shared';
 import {
   Field,
   FieldType,
@@ -10,6 +14,7 @@ import {
   TableId,
   domainError,
   generatePrefixedId,
+  getUnitOfWorkTransaction,
   hasCode,
   type DomainError,
   type FieldId,
@@ -23,6 +28,7 @@ import {
   type Table,
   NoopUnitOfWork,
   type IUnitOfWork,
+  type UnitOfWorkScope,
   v2CoreTokens,
 } from '@teable/v2-core';
 import { inject, injectable } from '@teable/v2-di';
@@ -53,6 +59,15 @@ import { v2RecordRepositoryPostgresTokens } from '../di/tokens';
 import type { DynamicDB } from '../query-builder';
 import { ComputedTableRecordQueryBuilder } from '../query-builder/computed';
 import type { BackfillStage, BackfillStageQueue } from './BackfillStageQueue';
+import {
+  assessFieldComputationRisk,
+  conditionalRiskSourceTableId,
+  isFieldRiskCandidate,
+  estimateFieldRiskRowCount,
+  readFieldRiskIndexCoverage,
+  readFrequentFieldWrites,
+  type FieldComputationRisk,
+} from './ComputedFieldRisk';
 import { isComputedFieldType } from './ComputedUpdatePlanner';
 import type { ComputedUpdatePlanner } from './ComputedUpdatePlanner';
 import { isPersistedAsGeneratedColumn } from './isPersistedAsGeneratedColumn';
@@ -138,6 +153,8 @@ type FieldChunkStatement = { fields: ReadonlyArray<Field>; query: CompiledQuery 
 export type ComputedFieldBackfillBatchResult = ComputedFieldBackfillManyResult & {
   batch?: {
     recordCount: number;
+    /** Rows still present when the batch acquired its locks. */
+    lockedRecordCount?: number;
     lastRecordId?: string;
     hasMore: boolean;
   };
@@ -436,7 +453,7 @@ export class ComputedFieldBackfillService implements IComputedFieldBackfillServi
     if (repairs.isErr()) return err(repairs.error);
 
     // Determine execution mode
-    const shouldAsync = await this.shouldUseAsyncMode(context, input.table);
+    const shouldAsync = await this.shouldUseAsyncMode(context, input.table, [input.field]);
 
     if (shouldAsync) {
       return this.enqueue(context, input);
@@ -509,7 +526,7 @@ export class ComputedFieldBackfillService implements IComputedFieldBackfillServi
     }
 
     // Determine execution mode
-    const shouldAsync = await this.shouldUseAsyncMode(context, input.table);
+    const shouldAsync = await this.shouldUseAsyncMode(context, input.table, computedFields);
 
     if (shouldAsync) {
       const result = await this.deferStage(context, stage, input);
@@ -1074,6 +1091,7 @@ export class ComputedFieldBackfillService implements IComputedFieldBackfillServi
             batchRecordIds = recordIdResults.map((result) => result._unsafeUnwrap());
             batchProgress = {
               recordCount: batchRecordIds.length,
+              lockedRecordCount: 0,
               lastRecordId: batchRecordIds.at(-1)?.toString(),
               hasMore,
             };
@@ -1164,8 +1182,12 @@ export class ComputedFieldBackfillService implements IComputedFieldBackfillServi
         // overwrites is not computed again. It locks its rows last: the steps above read the
         // metadata database, and record writes should not wait for that. A row changed in the
         // meantime keeps the user its own write stored, which wins over the snapshots.
-        if (batchRecordIds) {
-          yield* await this.lockRecordBatch(db, input.table, batchRecordIds);
+        if (batchRecordIds && batchProgress) {
+          batchProgress.lockedRecordCount = yield* await this.lockRecordBatch(
+            db,
+            input.table,
+            batchRecordIds
+          );
           for (const statement of batchStatements) {
             yield* await this.runFieldChunk(db, input.table, statement);
           }
@@ -1185,16 +1207,16 @@ export class ComputedFieldBackfillService implements IComputedFieldBackfillServi
     db: Kysely<DynamicDB>,
     table: Table,
     recordIds: ReadonlyArray<RecordId>
-  ): Promise<Result<void, DomainError>> {
+  ): Promise<Result<number, DomainError>> {
     const tableName = table.dbTableName().andThen((name) => name.value());
     if (tableName.isErr()) return err(tableName.error);
     try {
-      await db.executeQuery(
+      const { rows } = await db.executeQuery<{ locked: number | string | bigint }>(
         buildRecordRowLockQuery(db, tableName.value, {
           recordIds: recordIds.map((recordId) => recordId.toString()),
         })
       );
-      return ok(undefined);
+      return ok(Number(rows[0]!.locked));
     } catch (error) {
       const pgCode = pgErrorCode(error);
       return err(
@@ -1771,10 +1793,84 @@ export class ComputedFieldBackfillService implements IComputedFieldBackfillServi
     return ok(undefined);
   }
 
-  /**
-   * Determine if async mode should be used based on config and table size.
-   */
-  private async shouldUseAsyncMode(context: IExecutionContext, table: Table): Promise<boolean> {
+  async assessComputationRisk(
+    context: IExecutionContext,
+    table: Table,
+    field: Field,
+    sourceTable?: Table
+  ): Promise<FieldComputationRisk | undefined> {
+    return this.assessRisk(context, table, field, sourceTable, async (target) => {
+      const estimate = await this.readRiskRowCount(context, target, false);
+      if (estimate === undefined) throw new Error('Computed field risk evidence unavailable');
+      return estimate ?? undefined;
+    });
+  }
+
+  private async assessRisk(
+    context: IExecutionContext,
+    table: Table,
+    field: Field,
+    sourceTable: Table | undefined,
+    estimateRowCount: (table: Table) => Promise<number | undefined>
+  ): Promise<FieldComputationRisk | undefined> {
+    return assessFieldComputationRisk({
+      table,
+      field,
+      sourceTable,
+      strategy: this.config.mode === 'sync' ? 'standard' : 'bounded',
+      estimateRowCount,
+      readIndexCoverage: (target, columns) =>
+        this.tryRiskRead(context, async (readContext) =>
+          ok(
+            await readFieldRiskIndexCoverage(
+              resolvePostgresDbOrTx(this.db, readContext),
+              target,
+              columns
+            )
+          )
+        ),
+      readFrequentWrites: (target, fieldIds) =>
+        this.tryRiskRead(context, async (readContext) =>
+          ok(
+            await readFrequentFieldWrites(
+              resolvePostgresDbOrTx(this.db, readContext),
+              target,
+              fieldIds
+            )
+          )
+        ),
+    });
+  }
+
+  private async assessBackfillRisk(
+    context: IExecutionContext,
+    table: Table,
+    field: Field,
+    estimateRowCount: (table: Table) => Promise<number | undefined>
+  ) {
+    if (!isFieldRiskCandidate(field.type().toString())) return undefined;
+    const sourceId = conditionalRiskSourceTableId(field);
+    const sourceTable =
+      sourceId && sourceId !== table.id().toString()
+        ? await this.tryRiskRead(
+            context,
+            async (readContext) => {
+              const id = TableId.create(sourceId);
+              if (id.isErr()) return err(id.error);
+              return this.tableRepository.findOne(readContext, TableByIdSpec.create(id.value));
+            },
+            'meta'
+          )
+        : undefined;
+    return this.assessRisk(context, table, field, sourceTable, estimateRowCount);
+  }
+
+  /** Hybrid mode additionally defers expensive per-row calculations below its row threshold. */
+  private async shouldUseAsyncMode(
+    context: IExecutionContext,
+    table: Table,
+    fields: ReadonlyArray<Field> = []
+  ): Promise<boolean> {
     if (this.config.mode === 'sync') {
       return false;
     }
@@ -1783,10 +1879,24 @@ export class ComputedFieldBackfillService implements IComputedFieldBackfillServi
       return true;
     }
 
-    const rowCountEstimate = await this.estimateTableRowCount(context, table);
-    if (rowCountEstimate !== undefined) {
-      return rowCountEstimate > this.config.hybridThreshold;
+    const rowCountEstimate = await this.estimateTableRowCount(context, table, true);
+    if (rowCountEstimate !== undefined && rowCountEstimate > this.config.hybridThreshold)
+      return true;
+    if (fields.length) {
+      const estimates = new Map([[table.id().toString(), Promise.resolve(rowCountEstimate)]]);
+      const estimateRows = (target: Table) => {
+        const id = target.id().toString();
+        const cached = estimates.get(id);
+        if (cached) return cached;
+        const pending = this.estimateTableRowCount(context, target);
+        estimates.set(id, pending);
+        return pending;
+      };
+      for (const field of fields) {
+        if (await this.assessBackfillRisk(context, table, field, estimateRows)) return true;
+      }
     }
+    if (rowCountEstimate !== undefined) return false;
 
     const fallbackToAsync = hasUnitOfWorkTransaction(context);
     this.logger.warn('computed:backfill:row_count_estimate_unavailable', {
@@ -1800,45 +1910,59 @@ export class ComputedFieldBackfillService implements IComputedFieldBackfillServi
 
   private async estimateTableRowCount(
     context: IExecutionContext,
-    table: Table
+    table: Table,
+    unanalyzedTableAsEmpty = false
   ): Promise<number | undefined> {
-    const locationResult = table
-      .dbTableName()
-      .andThen((dbTableName) => dbTableName.split({ defaultSchema: 'public' }));
-    if (locationResult.isErr()) {
-      this.logger.warn('computed:backfill:row_count_estimate_table_name_failed', {
-        tableId: table.id().toString(),
-        error: locationResult.error.message,
-      });
-      return undefined;
+    return (await this.readRiskRowCount(context, table, unanalyzedTableAsEmpty)) ?? undefined;
+  }
+
+  private readRiskRowCount(
+    context: IExecutionContext,
+    table: Table,
+    unanalyzedTableAsEmpty: boolean
+  ): Promise<number | null | undefined> {
+    // Null is a successful read without statistics. The savepoint returns undefined on failure.
+    return this.tryRiskRead(context, async (readContext) => {
+      const estimate = await estimateFieldRiskRowCount(
+        resolvePostgresDbOrTx(this.db, readContext),
+        table,
+        unanalyzedTableAsEmpty
+      );
+      return ok(estimate ?? null);
+    });
+  }
+
+  private async tryRiskRead<T>(
+    context: IExecutionContext,
+    read: (context: IExecutionContext) => Promise<Result<T, DomainError>>,
+    scope: UnitOfWorkScope = 'data'
+  ): Promise<T | undefined> {
+    const safeRead = async (readContext: IExecutionContext): Promise<Result<T, DomainError>> => {
+      try {
+        return await read(readContext);
+      } catch {
+        return err(
+          domainError.infrastructure({ message: 'Computed field risk evidence unavailable' })
+        );
+      }
+    };
+    if (
+      !getPostgresTransaction(context, scope) &&
+      !(scope === 'data' && hasUnitOfWorkTransaction(context))
+    ) {
+      return (await safeRead(context)).unwrapOr(undefined);
     }
 
-    const db = this.resolveDb(context);
-    const { schema, tableName } = locationResult.value;
-
-    try {
-      const result = await sql<{ estimated_row_count: number | string | null }>`
-        SELECT GREATEST(c.reltuples, COALESCE(s.n_live_tup, 0), 0)::float8 AS estimated_row_count
-        FROM pg_class c
-        JOIN pg_namespace n ON n.oid = c.relnamespace
-        LEFT JOIN pg_stat_all_tables s ON s.relid = c.oid
-        WHERE n.nspname = ${schema ?? 'public'}
-          AND c.relname = ${tableName}
-        LIMIT 1
-      `.execute(db);
-
-      const rawEstimate = result.rows[0]?.estimated_row_count;
-      const estimate = rawEstimate == null ? undefined : Number(rawEstimate);
-      return estimate !== undefined && Number.isFinite(estimate) ? Math.ceil(estimate) : undefined;
-    } catch (error) {
-      this.logger.warn('computed:backfill:row_count_estimate_failed', {
-        tableId: table.id().toString(),
-        tableSchema: schema ?? 'public',
-        tableName,
-        error: error instanceof Error ? error.message : String(error),
-      });
-      return undefined;
-    }
+    // The savepoint API targets the data lane. For this metadata-only read,
+    // alias the existing metadata transaction locally so a split database
+    // uses its own savepoint without opening another connection.
+    const meta = scope === 'meta' ? getUnitOfWorkTransaction(context, 'meta') : undefined;
+    const savepointContext =
+      meta && (context.transactions?.data !== meta || context.transactions?.meta !== meta)
+        ? { ...context, transaction: meta, transactions: { data: meta, meta } }
+        : context;
+    const result = await this.unitOfWork.savepoint?.(savepointContext, safeRead);
+    return result?.unwrapOr(undefined);
   }
 
   /**

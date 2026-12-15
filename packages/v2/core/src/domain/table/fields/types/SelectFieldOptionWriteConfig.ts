@@ -19,15 +19,38 @@ export const resolveMaxSelectChoiceNameLength = (domainContext?: IDomainContext)
   domainContext?.config?.tableLimits?.fieldOptions?.maxSelectChoiceNameLength ??
   DEFAULT_TABLE_DATA_SAFETY_LIMITS.fieldOptions.maxSelectChoiceNameLength;
 
+const selectFieldOptionCountExceededCode = 'validation.field.select_options_limit';
+
 export const selectFieldOptionCountExceededError = (maxChoicesPerField: number): DomainError =>
   domainError.validation({
-    code: 'validation.field.select_options_limit',
+    code: selectFieldOptionCountExceededCode,
     message: `Select field options cannot exceed ${maxChoicesPerField} choices`,
     localization: {
       i18nKey: 'httpErrors.limit.selectChoicesMax',
       context: { max: maxChoicesPerField },
     },
   });
+
+/**
+ * Names the field in a choice limit error raised while importing a whole structure,
+ * where nothing else tells which of the imported fields is over the limit. Any other
+ * error is returned as is.
+ */
+export const locateImportedSelectFieldOptionCountError = (
+  error: DomainError,
+  location: { tableName: string; fieldName: string }
+): DomainError => {
+  if (error.code !== selectFieldOptionCountExceededCode) return error;
+  return domainError.validation({
+    code: error.code,
+    message: `Table "${location.tableName}", field "${location.fieldName}": ${error.message}`,
+    details: { ...error.details, ...location },
+    localization: {
+      i18nKey: 'httpErrors.import.selectChoicesMax',
+      context: { ...error.localization?.context, ...location },
+    },
+  });
+};
 
 export const ensureSelectFieldOptionCountWithinLimit = (
   optionCount: number,

@@ -288,12 +288,17 @@ export const appendStageLedgerPartialBatch = async (
   db: Kysely<DynamicDB>,
   scopeId: string,
   stepTableIds: ReadonlyArray<string>,
-  options: { appendFrontier: boolean; frontierSourceTableIds?: ReadonlyArray<string> }
+  options: {
+    appendFrontier: boolean;
+    frontierSourceTableIds?: ReadonlyArray<string>;
+    measureCost?: boolean;
+  }
 ): Promise<
   Result<
     {
       processedByTable: Array<{ tableId: string; recordCount: number }>;
       newFrontierRows: number;
+      newFrontierRowsByTable?: ReadonlyMap<string, number>;
       newExcludedRows: number;
     },
     DomainError
@@ -306,6 +311,7 @@ export const appendStageLedgerPartialBatch = async (
     const stageLedger = resolveTableSql(db, STAGE_LEDGER_TABLE);
     const tableFilter = sql.join(stepTableIds.map((tableId) => sql`${tableId}`));
     let newFrontierRows = 0;
+    const newFrontierRowsByTable = options.measureCost ? new Map<string, number>() : undefined;
     const frontierTableIds = options.frontierSourceTableIds
       ? [...new Set(options.frontierSourceTableIds)].filter((tableId) =>
           stepTableIds.includes(tableId)
@@ -313,8 +319,7 @@ export const appendStageLedgerPartialBatch = async (
       : stepTableIds;
     if (options.appendFrontier && frontierTableIds.length > 0) {
       const frontierTableFilter = sql.join(frontierTableIds.map((tableId) => sql`${tableId}`));
-      const frontier = await db.executeQuery(
-        sql`
+      const insertFrontier = sql`
           insert into ${stageLedger} (scope_id, kind, table_id, record_id, seq)
           select ${scopeId}, 'frontier', d.table_id, d.record_id,
             coalesce((
@@ -329,9 +334,20 @@ export const appendStageLedgerPartialBatch = async (
                 and l.table_id = d.table_id and l.record_id = d.record_id
             )
           on conflict (scope_id, kind, table_id, record_id) do nothing
-        `.compile(db)
-      );
-      newFrontierRows = Number(frontier.numAffectedRows ?? 0);
+        `;
+      if (newFrontierRowsByTable) {
+        const inserted = await sql<{ table_id: string; cnt: number | string }>`
+          with inserted as (${insertFrontier} returning table_id)
+          select table_id, count(*) as cnt from inserted group by table_id
+        `.execute(db);
+        for (const { table_id: tableId, cnt } of inserted.rows) {
+          newFrontierRowsByTable.set(tableId, Number(cnt));
+          newFrontierRows += Number(cnt);
+        }
+      } else {
+        const frontier = await insertFrontier.execute(db);
+        newFrontierRows = Number(frontier.numAffectedRows ?? 0);
+      }
       // Retain only this bounded dirty batch, not the entire remaining queue on
       // every generation. Rows already excluded were not newly appended sources.
       await sql`insert into ${stageLedger}(scope_id,kind,table_id,record_id)
@@ -363,6 +379,7 @@ export const appendStageLedgerPartialBatch = async (
         recordCount: Number(row.cnt),
       })),
       newFrontierRows,
+      ...(newFrontierRowsByTable ? { newFrontierRowsByTable } : {}),
       newExcludedRows: Number(excluded.numAffectedRows ?? 0),
     });
   } catch (error) {

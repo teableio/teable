@@ -454,7 +454,7 @@ export class NotificationService {
           buttonUrl: emailConfig.buttonUrl || this.mailConfig.origin + path,
           buttonText: emailConfig.buttonText
             ? this.getMessage(emailConfig.buttonText, lang)
-            : this.i18n.t('common.email.templates.notify.buttonText'),
+            : this.i18n.t('common.email.templates.notify.buttonText', { lang }),
         };
         const emailOptions = emailConfig.htmlBody
           ? await this.mailSenderService.htmlEmailOptions(mailInfo)

@@ -1,5 +1,5 @@
 import { Readable } from 'node:stream';
-import { finished } from 'node:stream/promises';
+import { pipeline } from 'node:stream/promises';
 import { parserStream } from 'stream-json';
 import { Assembler } from 'stream-json/assembler.js';
 import { ignore } from 'stream-json/filters/ignore.js';
@@ -335,9 +335,10 @@ export class AirtableShareClient {
     stream: Readable,
     ignoreBranches: RegExp
   ): Promise<Record<string, unknown>> {
-    const tokens = stream.pipe(parserStream()).pipe(ignore.asStream({ filter: ignoreBranches }));
+    const tokens = ignore.asStream({ filter: ignoreBranches });
     const assembler = Assembler.connectTo(tokens);
-    await finished(tokens);
+    // not .pipe(): a dropped connection or malformed JSON would leave the import waiting forever
+    await pipeline(stream, parserStream(), tokens);
     return (assembler.current ?? {}) as Record<string, unknown>;
   }
 

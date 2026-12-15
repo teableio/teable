@@ -57,6 +57,7 @@ import { isUserCellField, normalizeStoredUserAvatarUrls } from '../../shared/use
 import { v2RecordRepositoryPostgresTokens } from '../di/tokens';
 import type { DynamicDB, QB } from '../query-builder';
 import { ComputedTableRecordQueryBuilder } from '../query-builder/computed';
+import type { IDirtyFilterConfig } from '../query-builder/computed/ComputedTableRecordQueryBuilder';
 import { type SameTableFieldLevel } from '../query-builder/computed/SameTableBatchQueryBuilder';
 import { TableRecordConditionWhereVisitor } from '../visitors/TableRecordConditionWhereVisitor';
 import type { ComputedActivityFieldError } from './activity/IComputedActivityProjector';
@@ -77,6 +78,7 @@ import {
   stageLedgerHasFrontier,
   seedStageLedgerFrontierHead,
 } from './ComputedStageLedger';
+import type { ComputedFieldCost, ComputedStepCost } from './ComputedStepCost';
 import {
   COMPUTED_UPDATE_LOCK_UNAVAILABLE_CODE,
   type ComputedUpdateLockConfig,
@@ -127,6 +129,7 @@ const JSON_SAME_TABLE_BATCH_CHUNK_SIZE = 25;
 const COMPUTED_UPDATE_FIELD_CHUNK_SIZE = 16;
 const DISTINCT_HOST_KEY_UNCHUNK_MAX_DIRTY_RECORDS = 50_000;
 const DISTINCT_HOST_KEY_UNCHUNK_MAX_KEYS = 5_000;
+const COST_UPDATE_SAVEPOINT = 'computed_cost_update';
 
 const quoteIdentifier = (value: string): string => `"${value.replaceAll('"', '""')}"`;
 
@@ -139,6 +142,7 @@ type ComputedUpdateQueryPlan = {
    */
   lockTarget?: RecordRowLockTarget;
   returning?: FormulaUpdateQueryPlan['returning'];
+  costTarget?: IDirtyFilterConfig;
   formulaBudget?: FormulaCompileBudgetOptions;
   compiled?: CompiledQuery;
 };
@@ -331,6 +335,8 @@ export type ComputedUpdateDirtyBudgetOutcome =
 export type ComputedUpdateResult = {
   /** Change data by step, used for event generation */
   changesByStep: ReadonlyArray<StepChangeData>;
+  /** Actual field work in this transaction only, collected by the outbox worker. */
+  stepCosts?: ReadonlyArray<ComputedStepCost>;
   /** Present only when a dirty budget cut this run short; absent = complete run. */
   dirtyBudget?: ComputedUpdateDirtyBudgetOutcome;
   /**
@@ -421,6 +427,11 @@ type AllTargetReasonCounts = Partial<Record<AllTargetRecordsReason, number>>;
 export type DirtyPropagationStats = {
   plannedAllTargetReasonCounts: AllTargetReasonCounts;
   runtimeAllTargetFallbackReasonCounts: AllTargetReasonCounts;
+  fullScanTableIds?: ReadonlySet<string>;
+  /** Omit costs for these targets unless another branch proved a full scan. */
+  unverifiedScanTableIds?: ReadonlySet<string>;
+  /** A skipped edge leaves an empty dirty set inconclusive for cost history. */
+  skippedPropagation?: boolean;
   /** Present only when maxDirtyRecords stopped propagation early. */
   dirtyBudget?: ComputedUpdateDirtyBudgetOutcome;
 };
@@ -490,8 +501,33 @@ interface StepTraceInfo {
 interface StepExecutionResult {
   traceInfo: StepTraceInfo;
   recordChanges: ReadonlyArray<RecordChangeData>;
+  cost?: ComputedFieldCost[];
   rejectedCells?: ReadonlyArray<ComputedCellLimitRejection>;
 }
+
+const createFieldCost = (
+  fieldId: string,
+  field: Field | undefined,
+  fullScan: boolean,
+  requeued: number | null = null
+): ComputedFieldCost => ({
+  fieldId,
+  computed: 0,
+  changed: 0,
+  requeued,
+  elapsedMs: 0,
+  fullScan,
+  ...(field instanceof FormulaField
+    ? {
+        sourceFieldIds: field
+          .expression()
+          .getReferencedFieldIds()
+          .unwrapOr([])
+          .slice(0, 2)
+          .map((id) => id.toString()),
+      }
+    : {}),
+});
 
 /**
  * Result from executePreparedSteps including optional change data.
@@ -499,6 +535,7 @@ interface StepExecutionResult {
 export type ExecutePreparedStepsResult = {
   traceInfos: ReadonlyArray<StepTraceInfo>;
   changesByStep: ReadonlyArray<StepChangeData>;
+  stepCosts?: ReadonlyArray<ComputedStepCost>;
   rejectedCells?: ReadonlyArray<ComputedCellLimitRejection>;
   fieldErrors?: ReadonlyArray<ComputedActivityFieldError>;
   dirtyBudget?: ComputedUpdateDirtyBudgetOutcome;
@@ -510,6 +547,7 @@ export type PreparedDirtyState = {
   dirtyStats: ReadonlyArray<DirtyRecordStats>;
   totalDirtyRecords: number;
   propagationStats: DirtyPropagationStats;
+  wholeTableScans?: ReadonlySet<string>;
   /** Catalog results belong to this prepared operation and its transaction only. */
   storageColumnCache: Map<string, boolean>;
   valueGatedEdges?: ReadonlyArray<ComputedDependencyEdge>;
@@ -661,6 +699,7 @@ export class ComputedFieldUpdater {
     run?: ComputedUpdateRunContext,
     options?: {
       collectChanges?: boolean;
+      measureCost?: boolean;
       /** Track selected source tables and invalidate evidence for excluded tables. */
       valueFrontier?: { tableIds: ReadonlyArray<string> };
       lockWait?: boolean;
@@ -838,6 +877,7 @@ export class ComputedFieldUpdater {
             preserveConsumedFrontier: options?.preserveConsumedFrontier,
             retireIrrelevantFrontier: options?.retireIrrelevantFrontier,
             deferValueGatedEdges: collectChanges,
+            measureCost: options?.measureCost,
           });
           const dirtyBudget = prepared.propagationStats.dirtyBudget;
           if (dirtyBudget?.status === 'exceeded') {
@@ -915,7 +955,8 @@ export class ComputedFieldUpdater {
               logContext: toRunLogContext(resolvedRun),
             },
             options?.isolateOversizedComputedCells ?? false,
-            options?.maxStatements
+            options?.maxStatements,
+            options?.measureCost
           );
           if (stepsOutcome.isErr()) {
             await rollbackAbortSavepoint();
@@ -971,6 +1012,7 @@ export class ComputedFieldUpdater {
 
           return ok({
             changesByStep: stepsResult.changesByStep,
+            ...(stepsResult.stepCosts?.length ? { stepCosts: stepsResult.stepCosts } : {}),
             ...(dirtyBudget ? { dirtyBudget } : {}),
             ...(stepsResult.rejectedCells?.length
               ? { rejectedCells: stepsResult.rejectedCells }
@@ -1254,6 +1296,7 @@ export class ComputedFieldUpdater {
       retireIrrelevantFrontier?: boolean;
       /** Delay eligible linkTraversal edges until formula RETURNING. */
       deferValueGatedEdges?: boolean;
+      measureCost?: boolean;
     }
   ): Promise<Result<PreparedDirtyState, DomainError>> {
     const db = resolvePostgresDbOrTx(this.db, context) as unknown as Kysely<DynamicDB>;
@@ -1348,6 +1391,7 @@ export class ComputedFieldUpdater {
         ];
         const advancedSeedAllCursors: Record<string, string> = {};
         const wholeTableSeededTables = new Set<string>();
+        const wholeTableScans = options?.measureCost ? new Set<string>() : undefined;
         let seedAllBudgetOutcome: DirtyPropagationStats['dirtyBudget'];
 
         // Seed dirty records - wrap with span. Full-table seeding (explicit seed-all
@@ -1362,6 +1406,7 @@ export class ComputedFieldUpdater {
               wholeTableSeededTables.add(tableKey);
               const cursor = plan.seedAllCursors?.[tableKey];
               if (maxDirtyRecords === undefined) {
+                wholeTableScans?.add(tableKey);
                 if (cursor === undefined) {
                   return seedAllDirtyRecordsForTable(db, table);
                 }
@@ -1389,6 +1434,7 @@ export class ComputedFieldUpdater {
                 return ok(undefined);
               }
               const limit = partialMode ? remaining : remaining + 1;
+              wholeTableScans?.add(tableKey);
               const seededResult = await seedAllDirtyRecordsForTableBounded(
                 db,
                 table,
@@ -1615,6 +1661,7 @@ export class ComputedFieldUpdater {
             ? { dirtyBudgetMode: options.dirtyBudgetMode }
             : {}),
           ...(exclusionScopeId !== undefined ? { exclusionScopeId } : {}),
+          ...(options?.measureCost ? { measureCost: true } : {}),
         };
 
         const MAX_EMPTY_FRONTIER_FAST_FORWARD_ROUNDS = 31;
@@ -1640,6 +1687,7 @@ export class ComputedFieldUpdater {
                     : options?.maxDirtyRecords,
                 dirtyBudgetMode: options?.dirtyBudgetMode,
                 exclusionScopeId,
+                measureCost: options?.measureCost,
               }
             );
             if (propagateResult.isErr()) return propagateResult;
@@ -1738,6 +1786,7 @@ export class ComputedFieldUpdater {
                   maxDirtyRecords: Math.max(1, maxDirtyRecords - seedingConsumed),
                   dirtyBudgetMode: options?.dirtyBudgetMode,
                   exclusionScopeId,
+                  measureCost: options?.measureCost,
                 }
               );
               if (nextPropagateResult.isErr()) return nextPropagateResult;
@@ -1793,6 +1842,7 @@ export class ComputedFieldUpdater {
           dirtyStats,
           totalDirtyRecords,
           propagationStats,
+          ...(wholeTableScans?.size ? { wholeTableScans } : {}),
           storageColumnCache,
           valueGatedEdges,
           ...(Object.keys(valueGatedPropagateOptions).length > 0
@@ -1821,7 +1871,8 @@ export class ComputedFieldUpdater {
     collectChanges: boolean = false,
     lockOptions?: ComputedUpdateLockOptions,
     isolateOversizedComputedCells: boolean = false,
-    maxStatements: number = 0
+    maxStatements: number = 0,
+    measureCost = false
   ): Promise<Result<ExecutePreparedStepsResult, DomainError>> {
     if (steps.length === 0) return ok({ traceInfos: [], changesByStep: [] });
 
@@ -1838,42 +1889,67 @@ export class ComputedFieldUpdater {
     const updateBuilder = new UpdateFromSelectBuilder(prepared.db);
     const stepTraces: StepTraceInfo[] = [];
     const changesByStep: StepChangeData[] = [];
+    const stepCosts: ComputedStepCost[] | undefined = measureCost ? [] : undefined;
+    const fullScanTables = measureCost
+      ? new Set([
+          ...(prepared.wholeTableScans ?? []),
+          ...(prepared.propagationStats.fullScanTableIds ?? []),
+        ])
+      : undefined;
+    let unverifiedScans = prepared.propagationStats.unverifiedScanTableIds;
     const rejectedCells: ComputedCellLimitRejection[] = [];
     const blockedFields = new Map<string, ComputedActivityFieldError>(
       plan.terminalFieldErrors?.map((entry) => [entry.fieldId, entry]) ?? []
     );
     const statementBudget = { max: maxStatements, used: 0 };
-    let fieldTableIds: Map<string, string>;
-    let dependents: Map<string, Set<string>> | undefined;
-    const recordFormulaFailure = (fieldId: FieldId, error: DomainError) => {
-      if (!dependents) {
-        dependents = new Map();
-        fieldTableIds = new Map();
-        const addDependency = (source: string, target: string) => {
-          const targets = dependents!.get(source) ?? new Set<string>();
-          targets.add(target);
-          dependents!.set(source, targets);
-        };
-        for (const table of prepared.tableById.values()) {
-          for (const field of table.getFields()) {
-            fieldTableIds.set(field.id().toString(), table.id().toString());
-            if (!(field instanceof FormulaField)) continue;
-            for (const reference of iterateFormulaSourceReferences(field.expression().toString())) {
-              addDependency(reference, field.id().toString());
-            }
-          }
-        }
-        for (const edge of plan.edges) {
-          for (const fieldId of edge.propagationTargetFieldIds ?? [edge.toFieldId]) {
-            fieldTableIds.set(fieldId.toString(), edge.toTableId.toString());
-          }
-          for (const source of edge.propagationSourceFieldIds ?? [edge.fromFieldId]) {
-            for (const target of edge.propagationTargetFieldIds ?? [edge.toFieldId]) {
-              addDependency(source.toString(), target.toString());
-            }
+    let dependencyGraph:
+      | { fieldTableIds: Map<string, string>; dependents: Map<string, Set<string>> }
+      | undefined;
+    const getDependencyGraph = () => {
+      if (dependencyGraph) return dependencyGraph;
+      const dependents = new Map<string, Set<string>>();
+      const fieldTableIds = new Map<string, string>();
+      const addDependency = (source: string, target: string) => {
+        const targets = dependents.get(source) ?? new Set<string>();
+        targets.add(target);
+        dependents.set(source, targets);
+      };
+      for (const table of prepared.tableById.values()) {
+        for (const field of table.getFields()) {
+          fieldTableIds.set(field.id().toString(), table.id().toString());
+          if (!(field instanceof FormulaField)) continue;
+          for (const reference of iterateFormulaSourceReferences(field.expression().toString())) {
+            addDependency(reference, field.id().toString());
           }
         }
       }
+      for (const edge of plan.edges) {
+        for (const fieldId of edge.propagationTargetFieldIds ?? [edge.toFieldId]) {
+          fieldTableIds.set(fieldId.toString(), edge.toTableId.toString());
+        }
+        for (const source of edge.propagationSourceFieldIds ?? [edge.fromFieldId]) {
+          for (const target of edge.propagationTargetFieldIds ?? [edge.toFieldId]) {
+            addDependency(source.toString(), target.toString());
+          }
+        }
+      }
+      dependencyGraph = { fieldTableIds, dependents };
+      return dependencyGraph;
+    };
+    let unverifiedEmptyFields: Set<string> | undefined;
+    const markUnverifiedEmptyFields = (targets: ReadonlyArray<FieldId>) => {
+      const { dependents } = getDependencyGraph();
+      const unverified = (unverifiedEmptyFields ??= new Set());
+      const pending = targets.map((target) => target.toString());
+      while (pending.length > 0) {
+        const fieldId = pending.pop()!;
+        if (unverified.has(fieldId)) continue;
+        unverified.add(fieldId);
+        for (const dependent of dependents.get(fieldId) ?? []) pending.push(dependent);
+      }
+    };
+    const recordFormulaFailure = (fieldId: FieldId, error: DomainError) => {
+      const { dependents, fieldTableIds } = getDependencyGraph();
       const root = fieldId.toString();
       const ownerContext = {
         ...error.details,
@@ -1909,10 +1985,17 @@ export class ComputedFieldUpdater {
 
     const skippedStorageFieldIds = new Set<string>();
     // Without a transaction, preparation and execution can observe different schemas.
-    const storageColumnCache =
-      'isTransaction' in prepared.db && prepared.db.isTransaction === true
-        ? prepared.storageColumnCache
-        : new Map<string, boolean>();
+    const inTransaction = 'isTransaction' in prepared.db && prepared.db.isTransaction === true;
+    const storageColumnCache = inTransaction
+      ? prepared.storageColumnCache
+      : new Map<string, boolean>();
+    // An empty frontier only proves a no-op after propagation has completed.
+    let measureEmptySteps =
+      measureCost &&
+      collectChanges &&
+      inTransaction &&
+      !prepared.propagationStats.dirtyBudget &&
+      !prepared.propagationStats.skippedPropagation;
 
     // If we collapsed same-table batches into a single step, we still need the original
     // level structure to execute them correctly (CTE chain), and to avoid volatile formula
@@ -1969,7 +2052,10 @@ export class ComputedFieldUpdater {
       const executeLevel = async (): Promise<Result<StepExecutionResult[], DomainError>> => {
         const writableSteps: Array<{ index: number; step: UpdateStep }> = [];
         const storageColumns: QualifiedColumn[] = [];
-        const storageByFieldId = new Map<string, { tableId: string; keys: string[] }>();
+        const storageByFieldId = new Map<
+          string,
+          { tableId: string; keys: string[]; emptyTarget?: Field }
+        >();
         for (const { index, step } of levelSteps) {
           const tableId = step.tableId.toString();
           const table = prepared.tableById.get(tableId);
@@ -1999,26 +2085,40 @@ export class ComputedFieldUpdater {
             if (persistedAsGenerated.isErr()) return err(persistedAsGenerated.error);
             if (persistedAsGenerated.value) continue;
             fieldIds.push(fieldId);
-            if (dirtyCount === 0 || storageByFieldId.has(key)) continue;
+            if (storageByFieldId.has(key)) continue;
+            const emptyTarget = dirtyCount === 0;
+            if (
+              emptyTarget &&
+              (!measureEmptySteps ||
+                unverifiedEmptyFields?.has(key) ||
+                fieldResult.value.hasError().isError())
+            ) {
+              continue;
+            }
             const columnsResult = resolveFieldStorageColumns(table, fieldResult.value);
-            if (columnsResult.isErr()) return err(columnsResult.error);
+            if (columnsResult.isErr()) {
+              if (emptyTarget) continue;
+              return err(columnsResult.error);
+            }
             storageByFieldId.set(key, {
               tableId,
               keys: columnsResult.value.map(qualifiedColumnKey),
+              ...(emptyTarget ? { emptyTarget: fieldResult.value } : {}),
             });
             storageColumns.push(...columnsResult.value);
           }
           writableSteps.push({ index, step: { ...step, fieldIds } });
         }
 
-        // Probe only writes with dirty targets. A later level may acquire targets through
-        // value-gated propagation, so its storage cannot be decided from initial stats.
+        // Probe storage for writes and for verified empty observations. A later level can
+        // acquire dirty targets through value-gated propagation.
         const missingStorageKeys = await loadMissingStorageColumnKeys(
           prepared.db,
           storageColumns,
           storageColumnCache
         );
         for (const [fieldId, storage] of storageByFieldId) {
+          if (storage.emptyTarget) continue;
           const missingColumns = storage.keys.filter((key) => missingStorageKeys.has(key));
           if (missingColumns.length === 0) continue;
           skippedStorageFieldIds.add(fieldId);
@@ -2046,16 +2146,27 @@ export class ComputedFieldUpdater {
             });
           }
 
+          const fieldIds = step.fieldIds.filter(
+            (id) => !blockedFields.has(id.toString()) && !skippedStorageFieldIds.has(id.toString())
+          );
+          const tableId = step.tableId.toString();
+          const dirtyCount = dirtyCounts.get(tableId);
+          const fullScan = fullScanTables?.has(tableId) ?? false;
+          const measureStep = measureCost && (fullScan || !unverifiedScans?.has(tableId));
+          const emptyTargets =
+            measureStep && measureEmptySteps && dirtyCount === 0
+              ? fieldIds.flatMap((id) => {
+                  const storage = storageByFieldId.get(id.toString());
+                  return storage?.emptyTarget &&
+                    storage.keys.every((key) => storageColumnCache.get(key) === true)
+                    ? [storage.emptyTarget]
+                    : [];
+                })
+              : undefined;
           const stepResult = await this.executeStep(
             prepared.db,
             updateBuilder,
-            {
-              ...step,
-              fieldIds: step.fieldIds.filter(
-                (id) =>
-                  !blockedFields.has(id.toString()) && !skippedStorageFieldIds.has(id.toString())
-              ),
-            },
+            { ...step, fieldIds },
             collapsedBatchByStepKey.get(stepKey(step)),
             prepared.tableById,
             context,
@@ -2065,10 +2176,13 @@ export class ComputedFieldUpdater {
             pendingSteps,
             collectChanges,
             isolateOversizedComputedCells,
-            dirtyCounts.get(step.tableId.toString()),
+            dirtyCount,
             blockedFields,
             recordFormulaFailure,
-            statementBudget
+            statementBudget,
+            measureStep,
+            fullScan,
+            emptyTargets
           );
 
           if (stepResult.isErr()) {
@@ -2078,9 +2192,9 @@ export class ComputedFieldUpdater {
           }
 
           if (stepResult.value.rejectedCells?.length) {
-            dirtyCounts.delete(step.tableId.toString());
+            dirtyCounts.delete(tableId);
           } else {
-            dirtyCounts.set(step.tableId.toString(), stepResult.value.traceInfo.dirtyRecordCount);
+            dirtyCounts.set(tableId, stepResult.value.traceInfo.dirtyRecordCount);
           }
           results.push(stepResult.value);
         }
@@ -2101,6 +2215,13 @@ export class ComputedFieldUpdater {
 
       for (const result of levelResults.value) {
         stepTraces.push(result.traceInfo);
+        if (result.cost?.length) {
+          stepCosts?.push({
+            tableId: result.traceInfo.tableId,
+            level: result.traceInfo.level,
+            cost: result.cost,
+          });
+        }
         if (result.recordChanges.length > 0) {
           changesByStep.push({
             tableId: result.traceInfo.tableId,
@@ -2131,6 +2252,15 @@ export class ComputedFieldUpdater {
         });
         if (readyEdges.length > 0) {
           const restrictedReadyEdges = readyEdges.map((edge) => {
+            if (
+              measureEmptySteps &&
+              edge.propagationSourceFieldIds?.some((id) =>
+                skippedStorageFieldIds.has(id.toString())
+              )
+            ) {
+              // A skipped value-gating input leaves its downstream empty frontier unverified.
+              markUnverifiedEmptyFields(edge.propagationTargetFieldIds ?? [edge.toFieldId]);
+            }
             flushedGatedEdgeKeys.add(
               `${edge.fromTableId.toString()}|${edge.fromFieldId.toString()}|${edge.toFieldId.toString()}`
             );
@@ -2176,7 +2306,19 @@ export class ComputedFieldUpdater {
                 dirtyBudget: propagateResult.value.dirtyBudget,
               });
             }
+            if (propagateResult.value.dirtyBudget || propagateResult.value.skippedPropagation) {
+              measureEmptySteps = false;
+            }
             for (const edge of flushEdges) dirtyCounts.delete(edge.toTableId.toString());
+            for (const tableId of propagateResult.value.fullScanTableIds ?? []) {
+              fullScanTables?.add(tableId);
+            }
+            const unverified = propagateResult.value.unverifiedScanTableIds;
+            if (unverified) {
+              unverifiedScans = unverifiedScans
+                ? new Set([...unverifiedScans, ...unverified])
+                : unverified;
+            }
             const lookupSteps = steps.filter((step) =>
               flushEdges.some((edge) => edge.toTableId.equals(step.tableId))
             );
@@ -2194,6 +2336,7 @@ export class ComputedFieldUpdater {
     return ok({
       traceInfos: stepTraces,
       changesByStep,
+      ...(stepCosts?.length ? { stepCosts } : {}),
       ...(rejectedCells.length > 0 ? { rejectedCells } : {}),
       ...(blockedFields.size ? { fieldErrors: [...blockedFields.values()] } : {}),
     });
@@ -2218,7 +2361,10 @@ export class ComputedFieldUpdater {
     knownDirtyCount: number | undefined,
     blockedFields: ReadonlyMap<string, ComputedActivityFieldError>,
     onFormulaFailure: (fieldId: FieldId, error: DomainError) => void,
-    statementBudget: { max: number; used: number }
+    statementBudget: { max: number; used: number },
+    measureCost: boolean,
+    fullScan: boolean,
+    emptyTargets?: ReadonlyArray<Field>
   ): Promise<Result<StepExecutionResult, DomainError>> {
     const table = tableById.get(step.tableId.toString());
     if (!table) {
@@ -2290,7 +2436,12 @@ export class ComputedFieldUpdater {
       return safeTry<StepExecutionResult, DomainError>(
         async function* (this: ComputedFieldUpdater) {
           if (fieldIds.length === 0 || dirtyCount === 0) {
-            // Preserve step completion without building SQL when there is nothing to update.
+            // Verified empty targets have no evaluations and cannot produce follow-up rows.
+            const cost = emptyTargets?.length
+              ? emptyTargets.map((field) =>
+                  createFieldCost(field.id().toString(), field, fullScan, 0)
+                )
+              : undefined;
             return ok({
               traceInfo: {
                 tableId: step.tableId.toString(),
@@ -2303,10 +2454,18 @@ export class ComputedFieldUpdater {
                 dirtyRecordCount: dirtyCount,
               },
               recordChanges: [],
+              ...(cost ? { cost } : {}),
             });
           }
 
           let queryPlans: ComputedUpdateQueryPlan[] | undefined;
+          const dirtyFilter = {
+            tableId: step.tableId.toString(),
+            dirtyTableName: DIRTY_TABLE,
+            tableIdColumn: DIRTY_TABLE_ID_COL,
+            recordIdColumn: DIRTY_RECORD_ID_COL,
+          };
+          const canMeasure = measureCost && 'isTransaction' in db && db.isTransaction === true;
           const shouldChunkFields =
             collectChanges && !collapsedBatch && fieldIds.length > COMPUTED_UPDATE_FIELD_CHUNK_SIZE;
           let deferVersion = shouldChunkFields;
@@ -2379,14 +2538,10 @@ export class ComputedFieldUpdater {
               recordChunks: effectiveChunks,
               typeValidationStrategy: this.typeValidationStrategy,
               config: this.formulaCompileBudget,
-              dirtyFilter: {
-                tableId: step.tableId.toString(),
-                dirtyTableName: DIRTY_TABLE,
-                tableIdColumn: DIRTY_TABLE_ID_COL,
-                recordIdColumn: DIRTY_RECORD_ID_COL,
-              },
+              dirtyFilter,
               isolateFailures: isolateOversizedComputedCells,
               collectChanges,
+              measureCost: canMeasure,
               deferVersion: fieldIds.some((id) => !formulaFieldIds.has(id.toString())),
               maxPlans:
                 statementBudget.max > 0
@@ -2438,16 +2593,13 @@ export class ComputedFieldUpdater {
                 })
                   .from(table)
                   .select(fieldChunk)
-                  .withDirtyFilter({
-                    tableId: step.tableId.toString(),
-                    dirtyTableName: DIRTY_TABLE,
-                  });
+                  .withDirtyFilter(dirtyFilter);
                 yield* await builder.prepare({
                   context,
                   tableRepository: this.tableRepository,
                 });
                 const selectQuery = yield* builder.build();
-                this.warnDanglingFieldReferences(builder, {
+                const hasDanglingReferences = this.warnDanglingFieldReferences(builder, {
                   tableId: step.tableId.toString(),
                   stepLevel: step.level,
                 });
@@ -2455,7 +2607,11 @@ export class ComputedFieldUpdater {
                 for (const column of builder.unchunkedHostKeyColumns()) {
                   hostKeyColumns.add(column);
                 }
-                unchunkedPlans.push({ selectQuery, fieldIds: fieldChunk });
+                unchunkedPlans.push({
+                  selectQuery,
+                  fieldIds: fieldChunk,
+                  costTarget: canMeasure && !hasDanglingReferences ? dirtyFilter : undefined,
+                });
               }
 
               if (canExecuteUnchunked) {
@@ -2499,6 +2655,7 @@ export class ComputedFieldUpdater {
                   .unwrapOr(false)
               );
               for (const recordIds of recordIdChunks) {
+                const target = recordIds ? { ...dirtyFilter, recordIds } : dirtyFilter;
                 for (const [fieldChunkIndex, fieldChunk] of fieldChunks.entries()) {
                   const builder = new ComputedTableRecordQueryBuilder(db, {
                     typeValidationStrategy: this.typeValidationStrategy,
@@ -2508,23 +2665,22 @@ export class ComputedFieldUpdater {
                   })
                     .from(table)
                     .select(fieldChunk)
-                    .withDirtyFilter({
-                      tableId: step.tableId.toString(),
-                      dirtyTableName: DIRTY_TABLE,
-                      ...(recordIds ? { recordIds } : {}),
-                    });
+                    .withDirtyFilter(target);
                   yield* await builder.prepare({
                     context,
                     tableRepository: this.tableRepository,
                   });
                   const selectQuery = yield* builder.build();
-                  this.warnDanglingFieldReferences(builder, {
+                  const hasDanglingReferences = this.warnDanglingFieldReferences(builder, {
                     tableId: step.tableId.toString(),
                     stepLevel: step.level,
                   });
                   queryPlans.push({
                     selectQuery,
                     fieldIds: fieldChunk,
+                    // Normal lateral aggregates and left joins preserve each host row.
+                    // A degraded projection can lose that guarantee.
+                    costTarget: canMeasure && !hasDanglingReferences ? target : undefined,
                     ...(writesLinkCells && fieldChunkIndex === 0
                       ? {
                           lockTarget: recordIds
@@ -2627,48 +2783,100 @@ export class ComputedFieldUpdater {
           // The formula planner checks the exact UPDATE statements before returning them.
           if (collectChanges) {
             const mergedRecordChanges = new Map<string, RecordChangeData>();
+            const costs = measureCost ? new Map<string, ComputedFieldCost>() : undefined;
+            let incompletelyMeasuredFields: Set<string> | undefined;
+            let measurementFailed = false;
 
-            for (let i = 0; i < queryPlans.length; i++) {
-              const { selectQuery, fieldIds: chunkFieldIds, returning, lockTarget } = queryPlans[i];
+            for (const [i, plan] of queryPlans.entries()) {
+              const {
+                selectQuery,
+                fieldIds: chunkFieldIds,
+                returning,
+                lockTarget,
+                costTarget,
+              } = plan;
               if (lockTarget) await lockRows(lockTarget);
-              const compiledResult =
-                returning ??
+              const update = {
+                table,
+                fieldIds: chunkFieldIds,
+                selectQuery,
+                incrementVersion: !deferVersion,
+              };
+              let compiledResult =
+                (measurementFailed && returning?.costColumns ? undefined : returning) ??
                 (yield* updateBuilder.buildWithReturning({
-                  table,
-                  fieldIds: chunkFieldIds,
-                  selectQuery,
-                  incrementVersion: !deferVersion,
+                  ...update,
+                  costTarget: measurementFailed ? undefined : costTarget,
                 }));
-              executedSqls.push({
-                sql: compiledResult.compiled.sql,
-                parameterCount: compiledResult.compiled.parameters.length,
-              });
-
               const chunkSuffix =
                 queryPlans.length > 1 ? `:chunk=${i + 1}/${queryPlans.length}` : '';
-              const sqlLogContext = run
-                ? {
-                    ...toRunLogContext(run),
-                    parameterCount: compiledResult.compiled.parameters.length,
+              const recordUpdate = (compiled: CompiledQuery) => {
+                executedSqls.push({
+                  sql: compiled.sql,
+                  parameterCount: compiled.parameters.length,
+                });
+                this.logger.debug(
+                  `computed:update:table=${tableName}:level=${step.level}${chunkSuffix}:sql:\n${compiled.sql}`,
+                  {
+                    ...(run ? toRunLogContext(run) : {}),
+                    parameterCount: compiled.parameters.length,
                   }
-                : { parameterCount: compiledResult.compiled.parameters.length };
-              this.logger.debug(
-                `computed:update:table=${tableName}:level=${step.level}${chunkSuffix}:sql:\n${compiledResult.compiled.sql}`,
-                sqlLogContext
-              );
-
-              const result = await this.executeComputedQuery(db, compiledResult.compiled, {
-                source: 'computed_update',
-                tableId: step.tableId.toString(),
-                tableName,
-                fieldIds: chunkFieldIds.map((fieldId) => fieldId.toString()),
-                stepLevel: step.level,
-              });
+                );
+                return {
+                  source: 'computed_update',
+                  tableId: dirtyFilter.tableId,
+                  tableName,
+                  fieldIds: chunkFieldIds.map((fieldId) => fieldId.toString()),
+                  stepLevel: step.level,
+                };
+              };
+              let result;
+              let statementElapsedMs = 0;
+              if (compiledResult.costColumns) {
+                await sql.raw(`SAVEPOINT ${COST_UPDATE_SAVEPOINT}`).execute(db);
+                try {
+                  const compiled = compiledResult.compiled;
+                  const queryContext = recordUpdate(compiled);
+                  const startedAt = performance.now();
+                  result = await this.executeComputedQuery(db, compiled, queryContext);
+                  statementElapsedMs = performance.now() - startedAt;
+                } catch (error) {
+                  const code = pgErrorCode(error);
+                  const timedOut =
+                    code === '57014' &&
+                    error instanceof Error &&
+                    /statement timeout/i.test(error.message);
+                  // A measured UPDATE still buffers changed RETURNING rows. Retry an
+                  // aborted resource-limited statement once without the cost projection.
+                  if (code !== '53400' && code !== '53200' && !timedOut) throw error;
+                  await sql.raw(`ROLLBACK TO SAVEPOINT ${COST_UPDATE_SAVEPOINT}`).execute(db);
+                  measurementFailed = true;
+                  this.logger.warn('computed:update:cost_measurement_fallback', {
+                    tableId: dirtyFilter.tableId,
+                    stepLevel: step.level,
+                    code,
+                  });
+                }
+                await sql.raw(`RELEASE SAVEPOINT ${COST_UPDATE_SAVEPOINT}`).execute(db);
+              }
+              if (!result) {
+                if (compiledResult.costColumns) {
+                  compiledResult = yield* updateBuilder.buildWithReturning(update);
+                }
+                const compiled = compiledResult.compiled;
+                result = await this.executeComputedQuery(db, compiled, recordUpdate(compiled));
+              }
               const rows = (result.rows ?? []) as UpdatedRecordRow[];
+              const costColumns = compiledResult.costColumns;
 
               // Build change data from returned rows
               const chunkRecordChanges: RecordChangeData[] = [];
+              let computed: number | undefined;
               for (const row of rows) {
+                if (costColumns && row[costColumns.count] != null) {
+                  computed = Number(row[costColumns.count]);
+                  continue;
+                }
                 const changes: FieldChangeData[] = [];
                 for (const [column, fieldId] of compiledResult.columnToFieldId) {
                   const oldValueAlias = compiledResult.oldColumnAliases.get(column);
@@ -2703,6 +2911,56 @@ export class ComputedFieldUpdater {
                 if (revertResult.isErr()) return err(revertResult.error);
                 stripRejectedFieldChanges(chunkRecordChanges, safetyResult.value);
                 rejectedCells.push(...safetyResult.value);
+              }
+              if (measureCost && computed === undefined && compiledResult.columnToFieldId.size) {
+                incompletelyMeasuredFields ??= new Set();
+                for (const fieldId of compiledResult.columnToFieldId.values()) {
+                  incompletelyMeasuredFields.add(fieldId);
+                }
+              }
+              if (costs && costColumns && computed !== undefined) {
+                // Fields in the same physical UPDATE share its elapsed time.
+                const fieldElapsedMs = statementElapsedMs / compiledResult.columnToFieldId.size;
+                const measured: ComputedFieldCost[] = [];
+                for (const fieldId of compiledResult.columnToFieldId.values()) {
+                  let cost = costs.get(fieldId);
+                  if (!cost) {
+                    const field = table.getField(
+                      (candidate) => candidate.id().toString() === fieldId
+                    );
+                    cost = createFieldCost(
+                      fieldId,
+                      field.isOk() ? field.value : undefined,
+                      fullScan
+                    );
+                    costs.set(fieldId, cost);
+                  }
+                  cost.computed += computed;
+                  cost.elapsedMs += fieldElapsedMs;
+                  measured.push(cost);
+                }
+                const rejected = safetyResult.value.length
+                  ? new Set(
+                      safetyResult.value.map(({ recordId, fieldId }) => `${recordId}|${fieldId}`)
+                    )
+                  : undefined;
+                for (const row of rows) {
+                  if (row[costColumns.count] != null) continue;
+                  const flags = row[costColumns.changed];
+                  if (!Array.isArray(flags) || flags.length !== measured.length) {
+                    for (const field of measured) field.changed = null;
+                    break;
+                  }
+                  for (const [index, field] of measured.entries()) {
+                    if (
+                      field.changed !== null &&
+                      flags[index] === true &&
+                      !rejected?.has(`${row.__id}|${field.fieldId}`)
+                    ) {
+                      field.changed++;
+                    }
+                  }
+                }
               }
               if (deferVersion) {
                 mergeRecordChanges(mergedRecordChanges, chunkRecordChanges);
@@ -2758,9 +3016,14 @@ export class ComputedFieldUpdater {
               }
             }
 
+            if (costs?.size && incompletelyMeasuredFields) {
+              for (const fieldId of incompletelyMeasuredFields) costs.delete(fieldId);
+            }
+            const cost = costs?.size ? [...costs.values()] : undefined;
             return ok({
               traceInfo,
               recordChanges,
+              ...(cost ? { cost } : {}),
               ...(rejectedCells.length > 0 ? { rejectedCells } : {}),
             });
           }
@@ -3051,13 +3314,14 @@ export class ComputedFieldUpdater {
   private warnDanglingFieldReferences(
     builder: ComputedTableRecordQueryBuilder,
     logContext: Record<string, unknown>
-  ): void {
+  ): boolean {
     const dangling = builder.danglingFieldReferences();
-    if (dangling.length === 0) return;
+    if (dangling.length === 0) return false;
     this.logger.warn('computed:update:dangling_field_reference_degraded', {
       ...logContext,
       danglingFieldReferences: dangling,
     });
+    return true;
   }
 
   private async hasBoundedDistinctHostKeys(
@@ -3403,6 +3667,7 @@ export class ComputedFieldUpdater {
       stepTableIds: ReadonlyArray<TableId>;
       appendFrontier: boolean;
       frontierSourceTableIds?: ReadonlyArray<string>;
+      measureCost?: boolean;
       /** Highest consumed frontier seq; null when propagation truncated (no retire). */
       retireFrontierUpToSeq: string | null;
       /** Ledger lifecycle: 'carry-sources' while deferred edge chunks remain. */
@@ -3413,6 +3678,7 @@ export class ComputedFieldUpdater {
       {
         processedByTable: Array<{ tableId: string; recordCount: number }>;
         newFrontierRows: number;
+        newFrontierRowsByTable?: ReadonlyMap<string, number>;
         retiredFrontierRows: number;
       },
       DomainError
@@ -3436,6 +3702,7 @@ export class ComputedFieldUpdater {
       params.stepTableIds.map((tableId) => tableId.toString()),
       {
         appendFrontier: params.appendFrontier,
+        measureCost: params.measureCost,
         ...(params.frontierSourceTableIds
           ? { frontierSourceTableIds: params.frontierSourceTableIds }
           : {}),
@@ -3445,6 +3712,9 @@ export class ComputedFieldUpdater {
     return ok({
       processedByTable: appended.value.processedByTable,
       newFrontierRows: appended.value.newFrontierRows,
+      ...(appended.value.newFrontierRowsByTable
+        ? { newFrontierRowsByTable: appended.value.newFrontierRowsByTable }
+        : {}),
       retiredFrontierRows,
     });
   }
@@ -3933,12 +4203,22 @@ type PropagationSourcePrepare = {
 type BuiltPropagationSelect = {
   query: DirtySelectQuery;
   runtimeAllTargetFallbackReason?: AllTargetRecordsReason;
+  scansAllTargets?: boolean;
+  skipped?: boolean;
   prepare?: PropagationSourcePrepare;
+};
+
+type WholeTablePropagationGate = {
+  key: string;
+  sourceTableId: string;
+  targetTableId: string;
+  sourceRecordIds?: ReadonlyArray<string>;
 };
 
 type PreparedPropagationSelect = {
   query: DirtySelectQuery;
   traceInfos: EdgeTraceInfo[];
+  wholeTableGate?: WholeTablePropagationGate;
   prepare?: PropagationSourcePrepare;
 };
 
@@ -3982,6 +4262,7 @@ type PropagateDirtyOptions = {
   exclusionScopeId?: string;
   /** When present for a source table, restrict that table's dirty scan to these ids. */
   sourceRecordIdsByFromTable?: ReadonlyMap<string, ReadonlyArray<string>>;
+  measureCost?: boolean;
 };
 
 /**
@@ -4285,6 +4566,22 @@ const propagateDirtyRecords = async (
     );
 
     const runtimeAllTargetFallbackReasonCounts: AllTargetReasonCounts = {};
+    const fullScanTableIds = options?.measureCost ? new Set<string>() : undefined;
+    const executedWholeTableGates = fullScanTableIds
+      ? new Map<string, { gate: WholeTablePropagationGate; lastGeneration: number }>()
+      : undefined;
+    const observeWholeTableGate = (
+      gate: WholeTablePropagationGate | undefined,
+      generation: number,
+      hasTargets = false
+    ) => {
+      if (!gate || !fullScanTableIds) return;
+      if (hasTargets) fullScanTableIds.add(gate.targetTableId);
+      else if (!fullScanTableIds.has(gate.targetTableId)) {
+        executedWholeTableGates?.set(gate.key, { gate, lastGeneration: generation });
+      }
+    };
+    let skippedPropagation = false;
 
     const maxDirtyRecords =
       options?.maxDirtyRecords !== undefined && options.maxDirtyRecords > 0
@@ -4337,6 +4634,7 @@ const propagateDirtyRecords = async (
           if (selectResult.isErr()) {
             return err(selectResult.error);
           }
+          if (selectResult.value.skipped && fullScanTableIds) skippedPropagation = true;
 
           if (frontierGeneration === 0 && chunkIndex === 0) {
             incrementAllTargetReasonCount(
@@ -4356,6 +4654,18 @@ const propagateDirtyRecords = async (
           preparedQueries.set(key, {
             query: selectResult.value.query,
             traceInfos: [traceInfo],
+            ...(fullScanTableIds &&
+            (selectResult.value.scansAllTargets ||
+              selectResult.value.runtimeAllTargetFallbackReason)
+              ? {
+                  wholeTableGate: {
+                    key: `${traceInfo.index}:${chunkIndex}`,
+                    sourceTableId: fromTableId,
+                    targetTableId: traceInfo.edge.toTableId.toString(),
+                    sourceRecordIds,
+                  },
+                }
+              : {}),
             ...(selectResult.value.prepare ? { prepare: selectResult.value.prepare } : {}),
           });
         }
@@ -4398,6 +4708,7 @@ const propagateDirtyRecords = async (
             limit,
             options?.exclusionScopeId
           );
+          observeWholeTableGate(preparedSelect.wholeTableGate, frontierGeneration, srcCount > 0);
           generationInserted += srcCount;
           dirtyRecordTotal += srcCount;
           if (srcCount >= limit) {
@@ -4490,6 +4801,11 @@ const propagateDirtyRecords = async (
 
         batchSpan?.setAttribute('batch.sql', compiled.sql);
         const result = await db.executeQuery(compiled);
+        if (fullScanTableIds) {
+          for (const query of selectQueries) {
+            observeWholeTableGate(query.wholeTableGate, frontierGeneration);
+          }
+        }
         return toAffectedRowCount(result.numAffectedRows);
       };
 
@@ -4512,9 +4828,57 @@ const propagateDirtyRecords = async (
         break;
       }
     }
+
+    // A query can contain an all-target branch without opening its source gate.
+    // When inserts do not prove the branch ran, check the exact source frontier.
+    // Each recorded branch ran in every generation up to its last execution.
+    let unverifiedScanTableIds: Set<string> | undefined;
+    if (fullScanTableIds && executedWholeTableGates?.size && dirtyBudget?.status !== 'exceeded') {
+      const checks: RawBuilder<unknown>[] = [];
+      for (const { gate, lastGeneration } of executedWholeTableGates.values()) {
+        if (fullScanTableIds.has(gate.targetTableId)) continue;
+        const source = db
+          .selectFrom(DIRTY_TABLE)
+          .select(sql.lit(1).as('one'))
+          .where(DIRTY_TABLE_ID_COL, '=', gate.sourceTableId)
+          .where(DIRTY_GENERATION_COL, '<=', lastGeneration);
+        const gatedSource = gate.sourceRecordIds
+          ? source.where(
+              sql<SqlBool>`${sql.ref(DIRTY_RECORD_ID_COL)} = any(${gate.sourceRecordIds}::text[])`
+            )
+          : source;
+        checks.push(
+          sql`select ${gate.targetTableId}::text as "tableId" where exists (${gatedSource})`
+        );
+      }
+      if (checks.length > 0) {
+        // Only the optional measurement can be rolled back. The dirty frontier is already built.
+        const inTransaction = 'isTransaction' in db && db.isTransaction === true;
+        if (inTransaction) await sql`SAVEPOINT computed_scan_cost`.execute(db);
+        try {
+          const result = await sql<{ tableId: string }>`
+            /* computed:scan-cost */ ${sql.join(checks, sql` union all `)}
+          `.execute(db);
+          for (const { tableId } of result.rows) fullScanTableIds.add(tableId);
+        } catch (error) {
+          if (!pgErrorCode(error)) throw error;
+          if (inTransaction) await sql`ROLLBACK TO SAVEPOINT computed_scan_cost`.execute(db);
+          unverifiedScanTableIds = new Set();
+          for (const { gate } of executedWholeTableGates.values()) {
+            if (!fullScanTableIds.has(gate.targetTableId)) {
+              unverifiedScanTableIds.add(gate.targetTableId);
+            }
+          }
+        }
+        if (inTransaction) await sql`RELEASE SAVEPOINT computed_scan_cost`.execute(db);
+      }
+    }
     return ok({
       plannedAllTargetReasonCounts,
       runtimeAllTargetFallbackReasonCounts,
+      ...(fullScanTableIds?.size ? { fullScanTableIds } : {}),
+      ...(unverifiedScanTableIds ? { unverifiedScanTableIds } : {}),
+      ...(skippedPropagation ? { skippedPropagation } : {}),
       ...(dirtyBudget ? { dirtyBudget } : {}),
     });
   } catch (error) {
@@ -4709,7 +5073,8 @@ const buildGatedAllTargetSelect = (
 const skippedPropagationSelect = (
   db: Kysely<DynamicDB>,
   edge: ComputedDependencyEdge,
-  distinct: boolean
+  distinct: boolean,
+  unavailable = true
 ): BuiltPropagationSelect => {
   const select = db
     .selectFrom(DIRTY_TABLE)
@@ -4720,6 +5085,7 @@ const skippedPropagationSelect = (
     .where(sql<SqlBool>`false`);
   return {
     query: (distinct ? select.distinct() : select) as unknown as DirtySelectQuery,
+    skipped: unavailable,
   };
 };
 
@@ -4738,7 +5104,7 @@ const buildPropagationSelect = (
 ): Result<BuiltPropagationSelect, DomainError> => {
   return safeTry(function* () {
     if (sourceRecordIds && sourceRecordIds.length === 0) {
-      return ok(skippedPropagationSelect(db, edge, distinct));
+      return ok(skippedPropagationSelect(db, edge, distinct, false));
     }
     const targetTable = tableById.get(edge.toTableId.toString());
     if (!targetTable) {
@@ -4756,7 +5122,7 @@ const buildPropagationSelect = (
         sourceRecordIds
       );
 
-      return ok({ query: select as unknown as DirtySelectQuery });
+      return ok({ query: select as unknown as DirtySelectQuery, scansAllTargets: true });
     }
 
     // conditionalFiltered: Only mark target records as dirty if dirty source records match the filter
@@ -4979,26 +5345,12 @@ const buildPropagationSelect = (
       // Schema updates/undo-redo (or a persisted plan whose linkFieldId
       // drifted onto a lookup/rollup) may leave transient stale edges.
       // Skip them instead of failing the whole computed run.
-      const select = db
-        .selectFrom(DIRTY_TABLE)
-        .select([
-          sql.lit(edge.toTableId.toString()).as(DIRTY_TABLE_ID_COL),
-          sql.ref(DIRTY_RECORD_ID_COL).as(DIRTY_RECORD_ID_COL),
-        ])
-        .where(sql<SqlBool>`false`);
-      return ok({ query: select as unknown as DirtySelectQuery });
+      return ok(skippedPropagationSelect(db, edge, false));
     }
     const linkField = linkFieldResult.value;
 
     if (!linkField.foreignTableId().equals(edge.fromTableId)) {
-      const select = db
-        .selectFrom(DIRTY_TABLE)
-        .select([
-          sql.lit(edge.toTableId.toString()).as(DIRTY_TABLE_ID_COL),
-          sql.ref(DIRTY_RECORD_ID_COL).as(DIRTY_RECORD_ID_COL),
-        ])
-        .where(sql<SqlBool>`false`);
-      return ok({ query: select as unknown as DirtySelectQuery });
+      return ok(skippedPropagationSelect(db, edge, false));
     }
 
     const sourceDbName = yield* sourceTable.dbTableName().andThen((name) => name.value());

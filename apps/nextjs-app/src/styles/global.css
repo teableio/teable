@@ -10,6 +10,18 @@
   --separator-border: hsl(var(--border)) !important;
   --fc-border-color: hsl(var(--border));
   --teable-top-banner-height: 0px;
+  /* Behind `h-screen`, `min-h-screen` and `max-h-screen`; see the Tailwind config of ui-lib. */
+  --teable-screen-height: 100vh;
+}
+
+/*
+ * Not a second declaration after the first: the production build minifies the two into 100dvh alone,
+ * which leaves the browsers that do not know the unit without any height.
+ */
+@supports (height: 100dvh) {
+  :root {
+    --teable-screen-height: 100dvh;
+  }
 }
 
 svg.icon {
@@ -31,12 +43,12 @@ body[data-teable-top-banner='visible'] #portal {
 
 body[data-teable-top-banner='visible'] #portal.h-screen,
 body[data-teable-top-banner='visible'] #portal .h-screen {
-  height: calc(100vh - var(--teable-top-banner-height));
+  height: calc(var(--teable-screen-height) - var(--teable-top-banner-height));
 }
 
 body[data-teable-top-banner='visible'] #portal.min-h-screen,
 body[data-teable-top-banner='visible'] #portal .min-h-screen {
-  min-height: calc(100vh - var(--teable-top-banner-height));
+  min-height: calc(var(--teable-screen-height) - var(--teable-top-banner-height));
 }
 
 .select-field-type [cmdk-list] {

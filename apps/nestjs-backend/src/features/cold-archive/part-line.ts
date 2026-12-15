@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { Readable } from 'node:stream';
 import { createPartDecompressor } from './compression';
-import { iterateNdjsonLines } from './ndjson';
+import { iterateCompressedNdjsonLines } from './ndjson';
 
 export interface IPartFooter {
   t: 'f';
@@ -45,13 +45,13 @@ export async function* decodePartRows<TRow>(
   compressed: Readable
 ): AsyncGenerator<{ row?: TRow; footer?: IPartFooter; rowLine?: string }> {
   const decompressor = createPartDecompressor(key);
-  // a bare zlib error names no part and is undebuggable
+  // a bare zlib or download error names no part and is undebuggable
   decompressor.on('error', (error: Error & { partKey?: string }) => {
     error.partKey = key;
     error.message = `${error.message} (part ${key})`;
   });
   try {
-    for await (const line of iterateNdjsonLines(compressed.pipe(decompressor))) {
+    for await (const line of iterateCompressedNdjsonLines(compressed, decompressor)) {
       const parsed = parsePartLine<TRow>(line);
       if (!parsed) continue;
       if (parsed.header) continue;

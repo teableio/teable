@@ -631,6 +631,80 @@ describe('ImportDotTeaStructureHandler', () => {
     expect(tableCreationService.lastInput).toBeUndefined();
   });
 
+  describe('select choice limit', () => {
+    const importSelectField = async (
+      type: 'singleSelect' | 'multipleSelect',
+      choiceCount: number,
+      maxSelectChoices?: number
+    ) => {
+      const parser = new FakeDotTeaParser(
+        ok({
+          tables: [
+            {
+              name: 'Customers',
+              fields: [
+                { name: 'Name', type: 'singleLineText', isPrimary: true },
+                { name: 'Tier', type, options: { choices: [{ name: 'Gold', color: 'blue' }] } },
+              ],
+            },
+            {
+              name: 'Products',
+              fields: [
+                { name: 'Name', type: 'singleLineText', isPrimary: true },
+                {
+                  name: 'Sku',
+                  type,
+                  options: {
+                    choices: Array.from({ length: choiceCount }, (_, index) => ({
+                      name: `SKU ${index}`,
+                      color: 'blue',
+                    })),
+                  },
+                },
+              ],
+            },
+          ],
+        })
+      );
+      const handler = new ImportDotTeaStructureHandler(
+        parser,
+        new FakeForeignTableLoaderService() as never,
+        new FakeTableRepository(),
+        new FakeTableCreationService() as never,
+        new FakeEventBus(),
+        new FakeUnitOfWork()
+      );
+      const command = ImportDotTeaStructureCommand.createFromBuffer({
+        baseId,
+        dotTeaData: new Uint8Array([1]),
+      })._unsafeUnwrap();
+      const context: IExecutionContext = maxSelectChoices
+        ? { ...createContext(), config: { tableLimits: { fieldOptions: { maxSelectChoices } } } }
+        : createContext();
+      return handler.handle(context, command);
+    };
+
+    it.each(['singleSelect', 'multipleSelect'] as const)(
+      'names the table and the %s field that is over the limit',
+      async (type) => {
+        const error = (await importSelectField(type, 1001))._unsafeUnwrapErr();
+
+        expect(error.code).toBe('validation.field.select_options_limit');
+        expect(error.message).toBe(
+          'Table "Products", field "Sku": Select field options cannot exceed 1000 choices'
+        );
+        expect(error.localization).toEqual({
+          i18nKey: 'httpErrors.import.selectChoicesMax',
+          context: { tableName: 'Products', fieldName: 'Sku', max: 1000 },
+        });
+      }
+    );
+
+    it('imports the same field once the configured limit allows it', async () => {
+      expect((await importSelectField('singleSelect', 1001, 1001)).isOk()).toBe(true);
+    });
+  });
+
   it('authorizes reciprocal fields created by the import through field operation plugins', async () => {
     const sourceTableId = `tbl${'a'.repeat(16)}`;
     const targetTableId = `tbl${'b'.repeat(16)}`;

@@ -797,6 +797,37 @@
       "unpaid": "غير مدفوع",
       "paused": "متوقف مؤقتًا",
       "seatLimitExceeded": "تجاوز حد المقاعد"
+    },
+    "creditUsageSummary": {
+      "automationAiAction": "إجراء ذكاء اصطناعي في الأتمتة",
+      "aiGeneration": "التوليد بالذكاء الاصطناعي",
+      "aiImageGeneration": "توليد الصور بالذكاء الاصطناعي",
+      "fieldAiGeneration": "توليد حقل بالذكاء الاصطناعي",
+      "aiChat": "محادثة الذكاء الاصطناعي",
+      "appGeneration": "منشئ التطبيقات",
+      "scrape": "استخراج بيانات الويب",
+      "apiProxy": "ذكاء اصطناعي للتطبيق",
+      "routine": "روتين",
+      "appIntegration": "تطبيقات الجهات الخارجية",
+      "publicFileTraffic": "حركة بيانات الملفات العامة",
+      "system": "النظام",
+      "nameColumn": "الاسم",
+      "typeColumn": "النوع",
+      "creditsColumn": "الأرصدة",
+      "memberColumn": "العضو",
+      "modelColumn": "النموذج",
+      "refund": "استرداد",
+      "refundReason": {
+        "empty_response": "لم يُرجع المساعد أي نتيجة قابلة للاستخدام، لذا تم استرداد الأرصدة الخاصة بهذه الجولة.",
+        "stream_ended_in_error": "انتهى التشغيل بخطأ، لذا تم استرداد الأرصدة الخاصة بالجولة الفاشلة."
+      },
+      "notRecorded": "غير مسجّل",
+      "appHosting": "تشغيل التطبيقات",
+      "hostingUsageDay": "استخدام {{day}}",
+      "timeUtcColumn": "الوقت (UTC)",
+      "transactionTypeColumn": "نوع المعاملة",
+      "refundReasonColumn": "سبب الاسترداد",
+      "charge": "رسوم"
     }
   },
   "admin": {
@@ -1246,7 +1277,7 @@
       "list": {
         "publicOrigin": {
           "title": "متغير البيئة PUBLIC_ORIGIN",
-          "description": "لا يتطابق إعداد متغير البيئة <strong>{{envPublicOrigin}}</strong> مع عنوان الوصول الحالي <underline>{{currentPublicOrigin}}</underline>، وقد لا تعمل وظائف استيراد xlsx و csv وحقول المرفقات بشكل صحيح، ويُنصح بضبطه على <underline>{{envPublicOrigin}}</underline>"
+          "description": "لا يتطابق إعداد متغير البيئة <strong>{{envPublicOrigin}}</strong> مع عنوان الوصول الحالي <underline>{{currentPublicOrigin}}</underline>، وقد لا تعمل وظائف استيراد xlsx و csv وحقول المرفقات بشكل صحيح، ويُنصح بضبطه على <underline>{{currentPublicOrigin}}</underline>"
         },
         "https": {
           "title": "تفعيل HTTPS",

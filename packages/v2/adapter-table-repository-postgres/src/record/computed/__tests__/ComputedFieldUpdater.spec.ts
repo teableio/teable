@@ -31,6 +31,7 @@ import type {
   ITracer,
   SpanAttributes,
   SpanAttributeValue,
+  FormulaField,
 } from '@teable/v2-core';
 import { Pg16TypeValidationStrategy } from '@teable/v2-formula-sql-pg';
 import type { IPgTypeValidationStrategy } from '@teable/v2-formula-sql-pg';
@@ -2883,6 +2884,203 @@ describe('ComputedFieldUpdater', () => {
       await data.db.destroy();
     }
   });
+
+  it('attributes each statement duration to its own fields', async () => {
+    const { baseId, table, formulaFieldIds } = createWideSameLevelFormulaTable(3);
+    const [firstId, secondId, thirdId] = formulaFieldIds;
+    // The enforced formula runs in a separate statement from the two legacy formulas.
+    const third = table
+      .getField((field) => field.id().equals(thirdId))
+      ._unsafeUnwrap() as FormulaField;
+    third.enableFormulaSafety(1)._unsafeUnwrap();
+    const data = await createPGliteDb();
+    try {
+      const tableName = `"${BASE_ID}"."${table.id().toString()}"`;
+      await data.pglite.exec(`
+        CREATE SCHEMA "${BASE_ID}";
+        CREATE TABLE ${tableName} (
+          __id text PRIMARY KEY, __version integer NOT NULL,
+          col_value double precision, col_formula_0 double precision,
+          col_formula_1 double precision, col_formula_2 double precision
+        );
+        INSERT INTO ${tableName} VALUES ('${RECORD_ID}', 1, 10, NULL, NULL, NULL);
+      `);
+      const plan: ComputedUpdatePlan = {
+        baseId,
+        seedTableId: table.id(),
+        seedRecordIds: [RecordId.create(RECORD_ID)._unsafeUnwrap()],
+        extraSeedRecords: [],
+        steps: [{ tableId: table.id(), fieldIds: formulaFieldIds, level: 0 }],
+        edges: [],
+        estimatedComplexity: 3,
+        changeType: 'update',
+        sameTableBatches: [],
+      };
+      let now = 0;
+      const query = data.pglite.query.bind(data.pglite);
+      const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
+      const executeQuery = vi
+        .spyOn(data.pglite, 'query')
+        .mockImplementation((statement, params, options) => {
+          if (statement.includes('__computed_cost_updated')) {
+            now += statement.includes('"col_formula_2" =') ? 80 : 12;
+          } else {
+            // Give savepoints and version bookkeeping a distinct cost.
+            now += 100;
+          }
+          return query(statement, params, options);
+        });
+      try {
+        const result = await data.db.transaction().execute(async (trx) => {
+          const updater = new ComputedFieldUpdater(
+            createTableRepository([table]),
+            createLogger(),
+            trx,
+            undefined,
+            createTypeValidationStrategy()
+          );
+          return (
+            await updater.execute(
+              plan,
+              {
+                operationAttribution: startOperationAttribution(),
+                actorId: ActorId.create(ACTOR_ID)._unsafeUnwrap(),
+              },
+              undefined,
+              { collectChanges: true, measureCost: true }
+            )
+          )._unsafeUnwrap();
+        });
+
+        expect(
+          Object.fromEntries(
+            (result.stepCosts?.[0]?.cost ?? []).map(({ fieldId, elapsedMs }) => [
+              fieldId,
+              elapsedMs,
+            ])
+          )
+        ).toEqual({
+          [firstId.toString()]: 6,
+          [secondId.toString()]: 6,
+          [thirdId.toString()]: 80,
+        });
+      } finally {
+        executeQuery.mockRestore();
+        clock.mockRestore();
+      }
+    } finally {
+      await data.db.destroy();
+    }
+  });
+
+  it.each([false, true])(
+    'counts live rows across formula slices and commits writeback with measurement failure=%s',
+    async (failMeasurement) => {
+      const { baseId, table, plusOneFieldId, doubleFieldId } = createSameTableFormulaChainTable();
+      const data = await createPGliteDb();
+      const seedRecordIds = createSequentialRecordIds(1001);
+      const firstId = seedRecordIds[0]!;
+      const secondId = seedRecordIds[1]!;
+      const unchangedId = seedRecordIds[1000]!;
+      const tableName = `"${BASE_ID}"."${table.id().toString()}"`;
+      const plan: ComputedUpdatePlan = {
+        baseId,
+        seedTableId: table.id(),
+        seedRecordIds,
+        extraSeedRecords: [],
+        steps: [{ tableId: table.id(), fieldIds: [plusOneFieldId, doubleFieldId], level: 0 }],
+        edges: [],
+        estimatedComplexity: 2,
+        changeType: 'update',
+        sameTableBatches: [],
+      };
+
+      try {
+        await data.pglite.exec(`
+          CREATE SCHEMA "${BASE_ID}";
+          CREATE TABLE ${tableName} (
+            __id text PRIMARY KEY, __version integer NOT NULL,
+            col_value double precision, col_plus_one double precision,
+            col_plus_one_double double precision
+          );
+          INSERT INTO ${tableName} VALUES
+            ('${firstId}', 1, 10, NULL, 22),
+            ('${secondId}', 1, 10, 11, NULL),
+            ('${unchangedId}', 1, 10, 11, 22);
+        `);
+        if (failMeasurement) {
+          await data.pglite.exec(`
+            CREATE FUNCTION reject_measured_update() RETURNS trigger LANGUAGE plpgsql AS $$
+              BEGIN
+                IF strpos(current_query(), '__computed_cost_updated') > 0 THEN
+                  RAISE EXCEPTION 'forced temp file limit' USING ERRCODE = '53400';
+                END IF;
+                RETURN NULL;
+              END;
+            $$;
+            CREATE TRIGGER reject_measured_update AFTER UPDATE ON ${tableName}
+              FOR EACH STATEMENT EXECUTE FUNCTION reject_measured_update();
+          `);
+        }
+
+        const result = await data.db.transaction().execute(async (trx) => {
+          const updater = new ComputedFieldUpdater(
+            createTableRepository([table]),
+            createLogger(),
+            trx,
+            undefined,
+            createTypeValidationStrategy()
+          );
+          return (
+            await updater.execute(
+              plan,
+              {
+                operationAttribution: startOperationAttribution(),
+                actorId: ActorId.create(ACTOR_ID)._unsafeUnwrap(),
+              },
+              undefined,
+              { collectChanges: true, measureCost: true }
+            )
+          )._unsafeUnwrap();
+        });
+
+        if (failMeasurement) {
+          expect(result.stepCosts).toBeUndefined();
+        } else {
+          expect(result.stepCosts?.[0]?.cost).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({
+                fieldId: plusOneFieldId.toString(),
+                computed: 3,
+                changed: 1,
+              }),
+              expect.objectContaining({
+                fieldId: doubleFieldId.toString(),
+                computed: 3,
+                changed: 1,
+              }),
+            ])
+          );
+        }
+        expect(
+          result.changesByStep[0]?.recordChanges.map((change) => change.recordId).sort()
+        ).toEqual([firstId.toString(), secondId.toString()]);
+        expect(
+          (
+            await data.pglite.query(`
+              SELECT __id, __version, col_plus_one, col_plus_one_double FROM ${tableName} ORDER BY __id
+            `)
+          ).rows
+        ).toEqual([
+          { __id: firstId.toString(), __version: 2, col_plus_one: 11, col_plus_one_double: 22 },
+          { __id: secondId.toString(), __version: 2, col_plus_one: 11, col_plus_one_double: 22 },
+          { __id: unchangedId.toString(), __version: 1, col_plus_one: 11, col_plus_one_double: 22 },
+        ]);
+      } finally {
+        await data.db.destroy();
+      }
+    }
+  );
 
   it('counts dirty rows once per table in an execution and recounts on the next execution', async () => {
     const { baseId, table, plusOneFieldId, doubleFieldId } = createSameTableFormulaChainTable();

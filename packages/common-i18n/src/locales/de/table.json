@@ -352,6 +352,23 @@
         "saveFailedAfterFieldSaved": "Feld gespeichert, aber die geplante automatische Aktualisierung konnte nicht aktualisiert werden. Öffnen Sie die Feldeinstellungen erneut, um es noch einmal zu versuchen."
       },
       "confirmFieldChange": "Confirm Field Change",
+      "computationRisk": {
+        "title": "Dieses Feld kann Aktualisierungen verlangsamen",
+        "moreSuggestions": "Weitere Vorschläge ({{value}})",
+        "estimatedRows": "Geschätzte Datensätze in dieser Tabelle: {{rows}}",
+        "assessmentFailed": "Das Berechnungsrisiko konnte nicht geprüft werden. Kehren Sie zu den Feldeinstellungen zurück und speichern Sie erneut, um die Prüfung zu wiederholen.",
+        "adjust": "Zurück zu den Feldeinstellungen",
+        "saveAnyway": "Trotzdem speichern",
+        "reasons": {
+          "largeSelfLookup": "Die Verknüpfung liest Werte aus derselben großen Tabelle. Grenzen Sie den Filter ein oder verwenden Sie eine kleinere Tabelle.",
+          "formulaKey": "Für den Abgleich wird ein Formelfeld verwendet. Verwenden Sie nach Möglichkeit ein gespeichertes Text- oder Zahlenfeld.",
+          "sortedRange": "Das Sortieren vieler Treffer kann langsam sein. Grenzen Sie den Filter ein oder entfernen Sie die Sortierung, wenn die Reihenfolge keine Rolle spielt.",
+          "missingIndex": "Für ein Feld zum Abgleichen oder Sortieren fehlt ein passender Index. Bitten Sie einen Administrator, die Indizes zu prüfen.",
+          "frequentWrites": "Die Quelldaten ändern sich häufig. Verwenden Sie eine Quelle, die sich seltener ändert, oder grenzen Sie den Filter ein.",
+          "deepDependency": "Dieses Feld hängt von einer langen Kette berechneter Felder ab. Verkürzen Sie die Kette oder verwenden Sie ein gespeichertes Feld.",
+          "dependencyCycle": "Die Abhängigkeiten können einen Kreis bilden. Ändern Sie die Referenzen, damit dieses Feld nicht indirekt von sich selbst abhängt."
+        }
+      },
       "areYouSurePerformIt": "Sind Sie sicher, dass Sie das durchführen wollen?",
       "addDescription": "Beschreibung hinzufügen",
       "dbFieldName": "DB Feld Name",
@@ -569,11 +586,11 @@
       },
       "autoFillFieldDialog": {
         "title": "Alle Datensätze aktualisieren",
-        "description": "Alle Datensätze in der aktuellen Ansicht werden aktualisiert, einschließlich aller mit dem Feld generierten verknüpften Datensätze"
+        "description": "Es werden Werte für {{count}} Zeilen in der aktuellen Ansicht generiert. Die Aufgabe läuft im Hintergrund."
       },
       "autoFillConfirm": {
         "title": "Gesamte Spalte generieren?",
-        "description": "Dabei werden {{rowCount}} Zeilen aktualisiert. Dieser Vorgang kann viele KI-Ressourcen verbrauchen.",
+        "description": "Es werden Werte für {{count}} Zeilen in der aktuellen Ansicht generiert. Die Aufgabe läuft im Hintergrund.",
         "emptyOnlyMode": "Nur leere Zellen füllen",
         "emptyOnlyModeDesc": "Nur für leere Zellen generieren, vorhandene Inhalte werden nicht überschrieben",
         "allMode": "Gesamte Spalte generieren",
@@ -1958,7 +1975,7 @@
     },
     "moveToBase": {
       "menu": "Verschieben",
-      "title": "„{{name}}“ in ein anderes Projekt verschieben",
+      "title": "<b>{{name}}</b> in ein anderes Projekt verschieben",
       "confirm": "Verschieben",
       "targetLabel": "Zielprojekt",
       "targetPlaceholder": "Projekt auswählen",
@@ -1995,7 +2012,6 @@
       "closeAndMove": "Sandbox schließen und verschieben",
       "closingAndMoving": "Sandbox wird geschlossen und verschoben…",
       "successTitle": "Verschoben",
-      "successDescription": "„{{name}}“ befindet sich jetzt in {{baseName}}.",
       "successDescription_one": "<b>{{count}}</b> Knoten nach <b>{{baseName}}</b> verschoben",
       "successDescription_other": "<b>{{count}}</b> Knoten nach <b>{{baseName}}</b> verschoben",
       "open": "Öffnen",

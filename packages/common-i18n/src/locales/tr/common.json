@@ -785,6 +785,37 @@
       "unpaid": "Ödenmemiş",
       "paused": "Duraklatıldı",
       "seatLimitExceeded": "Koltuk limiti aşıldı"
+    },
+    "creditUsageSummary": {
+      "automationAiAction": "Otomatik İşlem AI",
+      "aiGeneration": "AI Oluşturma",
+      "aiImageGeneration": "Yapay zeka ile görsel oluşturma",
+      "fieldAiGeneration": "Alan AI Oluşturma",
+      "aiChat": "AI Sohbet",
+      "appGeneration": "Uygulama Oluşturucu",
+      "scrape": "Web kazıma",
+      "apiProxy": "Uygulama AI",
+      "routine": "Rutin",
+      "appIntegration": "Üçüncü taraf uygulamalar",
+      "publicFileTraffic": "Herkese açık dosya trafiği",
+      "system": "Sistem",
+      "nameColumn": "Ad",
+      "typeColumn": "Tür",
+      "creditsColumn": "Krediler",
+      "memberColumn": "Üye",
+      "modelColumn": "Model",
+      "refund": "İade",
+      "refundReason": {
+        "empty_response": "Asistan kullanılabilir bir yanıt döndürmediği için bu tura ait krediler iade edildi.",
+        "stream_ended_in_error": "Çalıştırma hatayla sonuçlandığı için başarısız tura ait krediler iade edildi."
+      },
+      "notRecorded": "Kaydedilmedi",
+      "appHosting": "Uygulama çalıştırma",
+      "hostingUsageDay": "{{day}} kullanımı",
+      "timeUtcColumn": "Zaman (UTC)",
+      "transactionTypeColumn": "İşlem türü",
+      "refundReasonColumn": "İade nedeni",
+      "charge": "Ücret"
     }
   },
   "admin": {
@@ -1210,7 +1241,7 @@
       "list": {
         "publicOrigin": {
           "title": "PUBLIC_ORIGIN ortam değişkeni",
-          "description": "<strong>PUBLIC_ORIGIN</strong> ortam değişkeni yapılandırmanız mevcut erişim adresi <underline>https://example.com</underline> ile eşleşmiyor, xlsx, csv içe aktarma ve ek alanı işlevleri normal çalışmayabilir, <underline>https://example.com</underline> olarak ayarlanması önerilir"
+          "description": "<strong>{{envPublicOrigin}}</strong> ortam değişkeni yapılandırmanız mevcut erişim adresi <underline>{{currentPublicOrigin}}</underline> ile eşleşmiyor, xlsx, csv içe aktarma ve ek alanı işlevleri normal çalışmayabilir, <underline>{{currentPublicOrigin}}</underline> olarak ayarlanması önerilir"
         },
         "https": {
           "title": "HTTPS'yi etkinleştir",

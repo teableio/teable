@@ -1587,7 +1587,8 @@
       "csvNoColumns": "CSV 文件中没有可导入的列",
       "excelSheetNoColumns": "该工作表中没有可导入的列",
       "columnIndexOutOfRange": "第 {{index}} 列超出范围，表头行只有 {{count}} 列。",
-      "invalidDotteaStructure": ".tea 文件结构无效或不受支持，请重新导出该项目后再试。"
+      "invalidDotteaStructure": ".tea 文件结构无效或不受支持，请重新导出该项目后再试。",
+      "selectChoicesMax": "表“{{tableName}}”中的选择字段“{{fieldName}}”选项过多，最多允许 {{max}} 个选项。"
     },
     "invitation": {
       "disallowSpaceInvitation": "系统管理员已关闭空间邀请",

@@ -237,6 +237,46 @@ describe('NotificationService delivery', () => {
     ).resolves.toBe(true);
     expect(prisma.notification.createMany).toHaveBeenCalledTimes(1);
   });
+
+  it("writes a notify mail's default button in the recipient's language", async () => {
+    const prisma = {
+      user: { findMany: vi.fn().mockResolvedValue([]) },
+      notification: {
+        createMany: vi.fn(async ({ data }: { data: unknown[] }) => ({ count: data.length })),
+        groupBy: vi.fn().mockResolvedValue([]),
+      },
+    };
+    const commonEmailOptions = vi.fn(async (info: unknown) => info);
+    const service = createService({
+      prisma,
+      mailSender: { commonEmailOptions, sendMail: vi.fn() },
+      user: {
+        getUsersByIdsOrEmails: vi.fn().mockResolvedValue([
+          {
+            id: 'usrTarget00000001',
+            email: 'target@example.com',
+            lang: 'zh',
+            notifyMeta: { email: true },
+          },
+        ]),
+      },
+      i18n: { t: vi.fn((key: string, options?: { lang?: string }) => `${key}@${options?.lang}`) },
+    });
+    vi.spyOn(
+      service as never as { sendNotifyBySocket: () => Promise<void> },
+      'sendNotifyBySocket'
+    ).mockResolvedValue();
+
+    await service.sendCommonNotify({
+      toUserId: 'usrTarget00000001',
+      message: 'Credits are running low',
+      emailConfig: { title: 'Credits', message: 'Credits are running low' },
+    });
+
+    expect(commonEmailOptions).toHaveBeenCalledWith(
+      expect.objectContaining({ buttonText: 'common.email.templates.notify.buttonText@zh' })
+    );
+  });
 });
 
 describe('NotificationService collaborator notify coalescing', () => {

@@ -30,6 +30,12 @@ import type {
 } from '@teable/openapi';
 import { getViewFilterLinkRecordsVoSchema } from '@teable/openapi';
 import {
+  conditionalRiskSourceTableId,
+  isFieldRiskCandidate,
+  v2RecordRepositoryPostgresTokens,
+  type ComputedFieldBackfillService,
+} from '@teable/v2-adapter-table-repository-postgres';
+import {
   mapDomainErrorToHttpError,
   mapDomainErrorToHttpStatus,
   mapFieldToDto,
@@ -42,6 +48,8 @@ import {
   executeUpdateRecordsEndpoint,
 } from '@teable/v2-contract-http-implementation/handlers';
 import {
+  ConditionalLookupField,
+  type ConditionalRollupField,
   CreateFieldCommand,
   type CreateFieldResult,
   CreateFieldsCommand,
@@ -50,8 +58,10 @@ import {
   DbTableName,
   domainError,
   type DomainError,
-  DryRunFieldConversionQuery,
-  type FieldConversionDryRunResult,
+  type FieldConversionPreparation,
+  type FieldConversionPreparationService,
+  type IForeignTableLoaderService,
+  type ITableRecordAggregationQueryRepository,
   type Field,
   FieldId,
   GetFieldFilterLinkRecordsQuery,
@@ -72,12 +82,18 @@ import {
   type ListTableRecordsResult,
   LOOKUP_DISPLAY_OPTION_KEYS,
   stripLookupFormulaExecutableOptions,
+  parseTableFieldSpec,
+  RecordQueryOperationKind,
+  type RecordQueryPluginRunner,
+  resolveTableFieldInputName,
   TableId,
+  TableRecordAggregation,
   type Table,
   type TableQueryService,
   TeableSpanAttributes,
   v2CoreTokens,
 } from '@teable/v2-core';
+import type { DependencyContainer } from '@teable/v2-di';
 import { instanceToPlain } from 'class-transformer';
 import { ClsService } from 'nestjs-cls';
 import { err, ok, type Result } from 'neverthrow';
@@ -85,6 +101,7 @@ import { IThresholdConfig, ThresholdConfig } from '../../../configs/threshold.co
 import { CustomHttpException, getDefaultCodeByStatus } from '../../../custom.exception';
 import type { IClsStore } from '../../../types/cls';
 import { isNotHiddenField } from '../../../utils/is-not-hidden-field';
+import { PermissionService } from '../../auth/permission.service';
 import { FieldCacheService } from '../../field-cache/field-cache.service';
 import { FieldPeriodicRefreshStateService } from '../../field-periodic-refresh/field-periodic-refresh-state.service';
 import { FieldReferenceAdmissionService } from '../../field-reference-admission/field-reference-admission.service';
@@ -94,6 +111,9 @@ import { V2ExecutionContextFactory } from '../../v2/v2-execution-context.factory
 import { throwV2Error } from '../../v2/v2-http-error';
 
 const internalServerError = 'Internal server error';
+
+type IPlanComputationRiskChecks = Pick<IPlanFieldVo, 'computationRisk' | 'riskAssessmentFailed'>;
+
 // eslint-disable-next-line @typescript-eslint/naming-convention
 type ConvertFieldExecutionOptions = {
   suppressWindowId?: boolean;
@@ -211,13 +231,14 @@ export class FieldOpenApiV2Service {
     @Inject(TableIndexService)
     private readonly tableIndexService?: TableIndexService,
     @Optional()
-    private readonly fieldPeriodicRefreshStateService?: FieldPeriodicRefreshStateService
+    private readonly fieldPeriodicRefreshStateService?: FieldPeriodicRefreshStateService,
+    @Optional()
+    private readonly permissionService?: PermissionService
   ) {}
 
   /**
-   * The plan endpoints (`planFieldCreate` / `planFieldConvert`) run no command,
-   * so no v2 plugin sees them and they keep the check here. The executing paths
-   * (create / update / convert) are covered by
+   * Field plan endpoints run no command, so they check reference admission here.
+   * The executing paths (create / update / convert) are covered by
    * `CrossBaseLinkAccessFieldOperationPlugin`.
    *
    * Every foreign table the field references must be in the same space; one it
@@ -2193,77 +2214,299 @@ export class FieldOpenApiV2Service {
   }
 
   async planFieldCreate(tableId: string, fieldRo: IFieldRo): Promise<IPlanFieldVo> {
-    const v2Field = this.mapLegacyCreateFieldToV2(fieldRo);
-    await this.assertCrossSpaceForV2Field(tableId, v2Field);
-    // v1 create-field plan includes a graph; v2 canary create is a dry header
-    // only (no rewrite until the field exists). Match graph.e2e v2 canary.
-    return {
-      estimateTime: 0,
-      updateCellCount: 0,
-    };
+    return this.withReadOnlyPlanEvidence(() => this.planFieldCreateReadOnly(tableId, fieldRo));
   }
 
-  /**
-   * v2 convert dry run. Runs the field-conversion dry-run query against the v2
-   * domain (no persistence) and adapts the outcome to the v1 plan contract the
-   * field editor consumes: config-only changes (aiConfig, showAs, formatting,
-   * name, ...) report zero rewritten cells so no confirmation dialog appears.
-   */
+  private async planFieldCreateReadOnly(tableId: string, fieldRo: IFieldRo): Promise<IPlanFieldVo> {
+    const v2Field = this.mapLegacyCreateFieldToV2(fieldRo);
+    await this.assertCrossSpaceForV2Field(tableId, v2Field);
+    const plan: IPlanFieldVo = { estimateTime: 0, updateCellCount: 0 };
+    if (typeof v2Field.type !== 'string' || !isFieldRiskCandidate(v2Field.type)) return plan;
+
+    const container = await this.v2ContainerService.getPreviewContainerForTable(tableId);
+    if (!container) return plan;
+    const context = await this.v2ContextFactory.createContext(container);
+    const id = TableId.create(tableId);
+    if (id.isErr()) return plan;
+    const table = await container
+      .resolve<TableQueryService>(v2CoreTokens.tableQueryService)
+      .getById(context, id.value);
+    if (table.isErr()) return plan;
+    const command = CreateFieldCommand.create({
+      tableId,
+      baseId: table.value.baseId().toString(),
+      field: v2Field,
+    });
+    if (command.isErr()) return plan;
+    const refs = command.value.foreignTableReferences(context);
+    if (refs.isErr()) return plan;
+    const foreignRefs = refs.value.filter((ref) => !ref.foreignTableId.equals(id.value));
+    const foreignTables = foreignRefs.length
+      ? await container
+          .resolve<IForeignTableLoaderService>(v2CoreTokens.foreignTableLoaderService)
+          .load(context, { references: foreignRefs })
+      : ok<ReadonlyArray<Table>, DomainError>([]);
+    if (foreignTables.isErr()) return plan;
+    const tables = [table.value, ...foreignTables.value];
+    const field = resolveTableFieldInputName(command.value.field, [], {
+      t: context.$t,
+      hostTable: table.value,
+      foreignTables: tables,
+    }).andThen((resolved) =>
+      parseTableFieldSpec(resolved, {
+        isPrimary: false,
+        executionContext: context,
+        hostTable: table.value,
+        foreignTables: tables,
+      }).andThen((spec) => spec.createField({ baseId: table.value.baseId(), tableId: id.value }))
+    );
+    if (field.isErr()) return plan;
+    const risk = await this.assessPlanComputationRisk(
+      container,
+      context,
+      table.value,
+      field.value,
+      foreignTables.value
+    );
+    return { ...plan, ...risk };
+  }
+
   async planFieldConvert(
     tableId: string,
     fieldId: string,
     updateFieldRo: IConvertFieldRo
   ): Promise<IPlanFieldConvertVo> {
     const container = await this.v2ContainerService.getContainerForTable(tableId);
-    const queryBus = container.resolve<IQueryBus>(v2CoreTokens.queryBus);
     const context = await this.v2ContextFactory.createContext(container);
     const currentField = await this.getFieldFromV2(tableId, fieldId, context);
-
-    const v2Field = {
-      ...this.mapConvertFieldToV2(updateFieldRo, currentField as Record<string, unknown>),
-      updateMode: 'full',
-    };
+    const v2Field = this.mapConvertFieldToV2(
+      updateFieldRo,
+      currentField as Record<string, unknown>
+    );
     await this.assertCrossSpaceForV2Field(
       tableId,
-      v2Field as Record<string, unknown>,
+      v2Field,
       currentField as Record<string, unknown>
     );
 
-    const queryResult = DryRunFieldConversionQuery.create({
-      tableId,
-      fieldId,
-      field: v2Field,
-    });
-    if (queryResult.isErr()) {
-      throwV2Error(
-        mapDomainErrorToHttpError(queryResult.error),
-        mapDomainErrorToHttpStatus(queryResult.error)
-      );
-    }
-
-    const result = await queryBus.execute<DryRunFieldConversionQuery, FieldConversionDryRunResult>(
-      context,
-      queryResult.value
-    );
+    const result = await container
+      .resolve<FieldConversionPreparationService>(v2CoreTokens.fieldConversionPreparationService)
+      .prepare(context, { tableId, fieldId, field: { ...v2Field, updateMode: 'full' } });
     if (result.isErr()) {
       throwV2Error(
         mapDomainErrorToHttpError(result.error),
         mapDomainErrorToHttpStatus(result.error)
       );
     }
-
     const dryRun = result.value;
     if (dryRun.isNoop || (!dryRun.requiresDataRewrite && dryRun.linkSideEffectCount === 0)) {
-      // Nothing would be rewritten or restructured: no conversion plan to confirm.
       return { skip: true };
     }
+
+    const { sameCalculation, risk } = await this.assessConversion(container, context, dryRun);
+    const { computationRisk, riskAssessmentFailed } = risk;
+    // A display-only conditional rollup update still schedules a backfill. Keep
+    // the graph skip when there is no positive risk, and show an advisory if the read failed.
+    if (sameCalculation && !computationRisk) return { skip: true, ...risk };
+    if (riskAssessmentFailed) {
+      return dryRun.linkSideEffectCount > 0
+        ? { ...risk, linkFieldCount: dryRun.linkSideEffectCount }
+        : risk;
+    }
+    // A high-risk conversion already needs confirmation. Use its catalog estimate
+    // rather than scanning the source to count the old field's nonempty cells.
+    const affectedCellCount = !dryRun.requiresDataRewrite
+      ? 0
+      : computationRisk
+        ? (computationRisk.rowCount ?? 0)
+        : await this.countAffectedConversionCells(
+            container.resolve<ITableRecordAggregationQueryRepository>(
+              v2CoreTokens.tableRecordQueryRepository
+            ),
+            context,
+            dryRun.table,
+            dryRun.command.fieldId
+          );
     return {
-      updateCellCount: dryRun.affectedCellCount,
-      estimateTime: Math.floor(
-        dryRun.affectedCellCount / this.thresholdConfig.estimateCalcCelPerMs
-      ),
+      updateCellCount: affectedCellCount,
+      estimateTime: Math.floor(affectedCellCount / this.thresholdConfig.estimateCalcCelPerMs),
       linkFieldCount: dryRun.linkSideEffectCount,
+      ...risk,
     };
+  }
+
+  /** Reuse the authorized preview's detached projection. Never acquire a write route here. */
+  async conversionRiskChecks(
+    container: DependencyContainer,
+    context: IExecutionContext,
+    facts: FieldConversionPreparation
+  ): Promise<IPlanComputationRiskChecks> {
+    if (!facts.requiresDataRewrite) return {};
+    try {
+      const { risk } = await this.assessConversion(container, context, facts);
+      return risk;
+    } catch {
+      // The advisory cannot replace or block an otherwise valid impact preview.
+      return { riskAssessmentFailed: true };
+    }
+  }
+
+  private async assessConversion(
+    container: DependencyContainer,
+    context: IExecutionContext,
+    facts: FieldConversionPreparation
+  ): Promise<{ sameCalculation: boolean; risk: IPlanComputationRiskChecks }> {
+    const projected = facts.projectedTable
+      .getField((field) => field.id().equals(facts.command.fieldId))
+      .unwrapOr(undefined);
+    const sameCalculation =
+      !!projected &&
+      facts.linkSideEffectCount === 0 &&
+      !facts.isTypeConversion &&
+      this.sameConditionalCalculation(facts.previousField, projected);
+    if (
+      !projected ||
+      !facts.requiresDataRewrite ||
+      (sameCalculation && projected instanceof ConditionalLookupField)
+    ) {
+      return { sameCalculation, risk: {} };
+    }
+    const risk = await this.withReadOnlyPlanEvidence(() =>
+      this.assessPlanComputationRisk(
+        container,
+        context,
+        facts.table,
+        projected,
+        facts.foreignTables,
+        facts.projectedTable
+      )
+    );
+    return { sameCalculation, risk };
+  }
+
+  private withReadOnlyPlanEvidence<T>(read: () => Promise<T>): Promise<T> {
+    // Effective policy lookups can also acquire a metadata container.
+    return this.cls.runWith({ ...this.cls.get(), v2PreviewReadOnly: true }, read);
+  }
+
+  private async assessPlanComputationRisk(
+    container: DependencyContainer,
+    context: IExecutionContext,
+    table: Table,
+    field: Field,
+    foreignTables: readonly Table[],
+    projectedTable = table
+  ): Promise<IPlanComputationRiskChecks> {
+    if (!isFieldRiskCandidate(field.type().toString())) return {};
+    const tableId = table.id().toString();
+    const sourceId = conditionalRiskSourceTableId(field);
+    const hasForeignSource = sourceId !== undefined && sourceId !== tableId;
+    const source = hasForeignSource
+      ? foreignTables.find((target) => target.id().toString() === sourceId)
+      : undefined;
+    if (hasForeignSource && !source) return {};
+
+    try {
+      if (!(await this.canReadWholePlanTable(container, context, table))) return {};
+      if (source) {
+        // Even a retained reference needs its own effective record read check.
+        if (!(await this.canReadWholePlanTable(container, context, source))) return {};
+        if (
+          !source.baseId().equals(table.baseId()) &&
+          (await this.v2ContainerService.getPreviewContainerForTable(source.id().toString())) !==
+            container
+        ) {
+          return {};
+        }
+      }
+    } catch {
+      return {};
+    }
+
+    try {
+      const computationRisk = await container
+        .resolve<ComputedFieldBackfillService>(
+          v2RecordRepositoryPostgresTokens.computedFieldBackfillService
+        )
+        .assessComputationRisk(context, projectedTable, field, source);
+      return computationRisk ? { computationRisk } : {};
+    } catch {
+      return { riskAssessmentFailed: true };
+    }
+  }
+
+  private async canReadWholePlanTable(
+    container: DependencyContainer,
+    context: IExecutionContext,
+    table: Table
+  ): Promise<boolean> {
+    if (!this.permissionService) return false;
+    await this.permissionService.validPermissions(
+      table.id().toString(),
+      ['record|read'],
+      this.cls.get('accessTokenId')
+    );
+    const runner = container.resolve<RecordQueryPluginRunner>(v2CoreTokens.recordQueryPluginRunner);
+    const prepared = await runner.prepare({
+      kind: RecordQueryOperationKind.list,
+      executionContext: context,
+      table,
+      payload: {},
+    });
+    if (prepared.isErr() || (await prepared.value.guard()).isErr()) return false;
+    const scope = prepared.value.getScope();
+    if (scope.isErr()) return false;
+    const { recordSpec, skipRecordSpec, fieldMasks, readableFieldIds } = scope.value ?? {};
+    // Catalog estimates, indexes and write history cover the whole table.
+    return (
+      !recordSpec &&
+      !skipRecordSpec &&
+      !fieldMasks?.length &&
+      (readableFieldIds == null ||
+        table.getFields().every((field) => readableFieldIds.has(field.id().toString())))
+    );
+  }
+
+  private sameConditionalCalculation(previous: Field, next: Field): boolean {
+    if (previous instanceof ConditionalLookupField && next instanceof ConditionalLookupField) {
+      return previous.conditionalLookupOptions().equals(next.conditionalLookupOptions());
+    }
+    if (previous.type().toString() === 'conditionalRollup' && next.type().equals(previous.type())) {
+      const before = previous as ConditionalRollupField;
+      const after = next as ConditionalRollupField;
+      return (
+        before.config().equals(after.config()) &&
+        before.expression().equals(after.expression()) &&
+        before.timeZone()?.toString() === after.timeZone()?.toString()
+      );
+    }
+    return false;
+  }
+
+  private async countAffectedConversionCells(
+    repository: ITableRecordAggregationQueryRepository,
+    context: IExecutionContext,
+    table: Table,
+    fieldId: FieldId
+  ): Promise<number> {
+    const aggregation = TableRecordAggregation.create([{ fieldId, statisticFunc: 'filled' }], []);
+    const result = await repository.aggregate(context, table, aggregation);
+    if (result.isErr()) {
+      throwV2Error(
+        mapDomainErrorToHttpError(result.error),
+        mapDomainErrorToHttpStatus(result.error)
+      );
+    }
+    const raw = result.value.find(
+      (value) => value.statisticFunc === 'filled' && value.fieldId.equals(fieldId)
+    )?.value;
+    const count = typeof raw === 'string' && /^\d+$/.test(raw) ? Number(raw) : raw;
+    if (typeof count === 'number' && Number.isSafeInteger(count) && count >= 0) return count;
+    const error = domainError.validation({
+      code: 'field.conversion.aggregation_unavailable',
+      message: 'Filled-cell aggregation evidence is unavailable for this conversion',
+    });
+    return throwV2Error(mapDomainErrorToHttpError(error), mapDomainErrorToHttpStatus(error));
   }
 
   async createFields(
@@ -2926,15 +3169,23 @@ export class FieldOpenApiV2Service {
       const hasShowAs = Object.hasOwn(opts, 'showAs');
       const shouldClearShowAs =
         !hasShowAs && currentField?.type === 'conditionalRollup' && currentField?.options != null;
+      const currentOpts =
+        currentField?.type === 'conditionalRollup'
+          ? (currentField.options as Record<string, unknown> | undefined)
+          : undefined;
+      const fullConfig = opts.foreignTableId != null && opts.lookupFieldId != null;
+      const effective = currentOpts && !fullConfig ? { ...currentOpts, ...opts } : opts;
       const condition: Record<string, unknown> = {
-        ...(opts.filter ? { filter: opts.filter } : {}),
-        ...(opts.sort ? { sort: opts.sort } : {}),
-        ...(opts.limit != null ? { limit: opts.limit } : {}),
+        ...(effective.filter ? { filter: effective.filter } : {}),
+        ...(effective.sort ? { sort: effective.sort } : {}),
+        ...(effective.limit != null ? { limit: effective.limit } : {}),
       };
       const shouldIncludeConfig =
-        opts.foreignTableId != null &&
-        opts.lookupFieldId != null &&
-        Object.keys(condition).length > 0;
+        ['foreignTableId', 'lookupFieldId', 'filter', 'sort', 'limit', 'baseId'].some((key) =>
+          Object.hasOwn(opts, key)
+        ) &&
+        effective.foreignTableId != null &&
+        effective.lookupFieldId != null;
       return {
         ...base,
         type: 'conditionalRollup',
@@ -2949,9 +3200,9 @@ export class FieldOpenApiV2Service {
         ...(shouldIncludeConfig
           ? {
               config: {
-                ...(opts.baseId != null ? { baseId: opts.baseId } : {}),
-                foreignTableId: opts.foreignTableId,
-                lookupFieldId: opts.lookupFieldId,
+                ...(effective.baseId != null ? { baseId: effective.baseId } : {}),
+                foreignTableId: effective.foreignTableId,
+                lookupFieldId: effective.lookupFieldId,
                 condition,
               },
             }

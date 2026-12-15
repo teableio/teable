@@ -2,6 +2,7 @@ import { getQueueToken } from '@nestjs/bullmq';
 import type { OnApplicationBootstrap, OnModuleDestroy } from '@nestjs/common';
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { defaultComputedUpdateOutboxConfig } from '@teable/v2-adapter-table-repository-postgres';
+import type { ComputedCostOverview, ComputedFieldCost } from '@teable/v2-core';
 import { Queue, type Job } from 'bullmq';
 
 import {
@@ -18,6 +19,13 @@ import { DataDbClientManager } from '../../../global/data-db-client-manager.serv
 import { mapWithConcurrency } from '../../../utils/map-with-concurrency';
 import { readComputedAnomalies, readComputedAnomalyMonitorPage } from './computed-anomalies';
 import { ComputedAnomalyNotificationService } from './computed-anomaly-notification.service';
+import {
+  combineComputedCosts,
+  COST_HISTORY_LIMIT,
+  COST_WINDOW_MS,
+  summarizeComputedCosts,
+  type CostAlertCursor,
+} from './computed-cost';
 import {
   COMPUTED_OUTBOX_CLAIM_CONCURRENCY_MAX,
   COMPUTED_OUTBOX_CLAIM_CONCURRENCY_MIN,
@@ -59,6 +67,7 @@ type HealthReason =
 type OutboxCounts = IComputedOutboxMaintenanceSnapshot;
 
 export type ComputedOutboxMonitorSnapshot = {
+  computationCost?: ComputedCostOverview;
   status: HealthStatus;
   reasons: HealthReason[];
   sampledAt: string;
@@ -196,6 +205,11 @@ const BASE_PENDING_CAPACITY_ALERT_REPEAT_MS = 5 * 60_000;
 const LOCK_CONVOY_ALERT_REPEAT_MS = 5 * 60_000;
 const LOCK_CONVOY_IDLE_MS = 90_000;
 const LOCK_CONVOY_MIN_WAITERS = 5;
+const COST_SAMPLE_TIMEOUT_MS = 1_500;
+const COST_ALERT_DEDUPE_TIMEOUT_MS = 500;
+
+const costAlertIdentity = ({ baseId, tableId, fieldId }: CostAlertCursor) =>
+  `${baseId}:${tableId}:${fieldId}`;
 
 const emptyCounts = (): OutboxCounts => ({
   duePending: 0,
@@ -234,6 +248,12 @@ export class ComputedOutboxMonitorService implements OnApplicationBootstrap, OnM
   private backlogAlertActive = false;
   private lastBacklogAlertAt = 0;
   private readonly lockConvoyAlertAt = new Map<string, number>();
+  private lastCostSampleAt = 0;
+  private costSample?: ComputedCostOverview;
+  private costCursor = 0;
+  private costAlertCursor: CostAlertCursor | undefined;
+  private readonly activeCostTargets = new Set<string>();
+  private readonly costAlertAt = new Map<string, number>();
   // T8159 per-base pending capacity alarm. Cursor and suppression state are kept
   // per target so one base (or one target) can neither suppress nor clear another.
   // Alerted identities stay until a successful range proves recovery or the target
@@ -532,6 +552,7 @@ export class ComputedOutboxMonitorService implements OnApplicationBootstrap, OnM
       config: this.configSnapshot(),
       queue,
       outbox,
+      ...(this.costSample && { computationCost: this.costSample }),
       pauses: {
         activeScopeCount: outbox.activePauseScopeCount,
         pausedPending: outbox.pausedPending,
@@ -771,11 +792,19 @@ export class ComputedOutboxMonitorService implements OnApplicationBootstrap, OnM
       this.logger.warn('computed:outbox:monitor_targets_failed', {
         errorType: error instanceof Error ? error.name : 'UnknownError',
       });
+      this.costSample = { windowMs: COST_WINDOW_MS, fields: [], partial: true };
+      this.lastCostSampleAt = 0;
       return { ...this.emptyOutbox(), error: 'Data database targets are unavailable' };
     }
     this.pruneBasePendingCapacityTargets(targets);
 
+    const now = Date.now();
+    const sampleCosts = !this.costSample || now - this.lastCostSampleAt >= 60_000;
     const results = await this.inspectTargets(targets);
+    if (sampleCosts) {
+      const samples = await this.sampleCosts(results);
+      await this.reportCostAlerts(this.updateCostSample(samples, now), now);
+    }
     const byStorage = new Map<
       Storage,
       OutboxCounts & { storage: Storage; targetCount: number; unavailableTargetCount: number }
@@ -828,6 +857,172 @@ export class ComputedOutboxMonitorService implements OnApplicationBootstrap, OnM
         });
         return { target };
       }
+    });
+  }
+
+  private updateCostSample(samples: Array<ComputedCostOverview | undefined>, now: number) {
+    for (const [key, timestamp] of this.costAlertAt) {
+      if (now - timestamp >= COST_WINDOW_MS) this.costAlertAt.delete(key);
+    }
+    const { overview, alertCandidates, nextAlertCursor } = combineComputedCosts(
+      samples,
+      this.costAlertCursor,
+      this.costAlertAt.size ? (field) => this.costAlertAt.has(costAlertIdentity(field)) : undefined
+    );
+    this.costSample = overview;
+    this.costAlertCursor = nextAlertCursor;
+    this.lastCostSampleAt = now;
+    return alertCandidates;
+  }
+
+  private async sampleCosts(
+    results: ReadonlyArray<{ target: IComputedOutboxMaintenanceTarget; snapshot?: OutboxCounts }>
+  ) {
+    // Health probes get the full worker pool first. A timed-out database call keeps
+    // its cost slot until it settles, but never holds a worker or publishes late data.
+    const slots = this.config.monitorConcurrency - this.activeCostTargets.size;
+    const samples = new Array<ComputedCostOverview | undefined>(results.length).fill(undefined);
+    if (!results.length || slots <= 0) return samples;
+
+    const expiresAt = Date.now() + COST_SAMPLE_TIMEOUT_MS;
+    let timer: NodeJS.Timeout | undefined;
+    let expired = false;
+    const deadline = new Promise<undefined>((resolve) => {
+      timer = setTimeout(() => {
+        expired = true;
+        resolve(undefined);
+      }, COST_SAMPLE_TIMEOUT_MS);
+      timer.unref?.();
+    });
+    let remaining = results.length;
+    let retryFirst: number | undefined;
+    const worker = async () => {
+      let first = true;
+      while (remaining > 0 && !expired && Date.now() < expiresAt) {
+        remaining--;
+        const index = this.costCursor % results.length;
+        this.costCursor = (index + 1) % results.length;
+        const { target, snapshot } = results[index];
+        if (!snapshot || this.activeCostTargets.has(target.cacheKey)) continue;
+        samples[index] = await Promise.race([deadline, this.inspectCosts(target, expiresAt)]);
+        // Give a probe cut short by earlier work a full turn. Never retry the first
+        // wave preferentially or a consistently slow target can monopolize a slot.
+        if (!first && (expired || Date.now() >= expiresAt)) retryFirst ??= index;
+        first = false;
+      }
+    };
+    try {
+      await Promise.all(Array.from({ length: Math.min(slots, results.length) }, worker));
+      if (retryFirst !== undefined) this.costCursor = retryFirst;
+      return samples;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private async inspectCosts(target: IComputedOutboxMaintenanceTarget, expiresAt: number) {
+    this.activeCostTargets.add(target.cacheKey);
+    try {
+      const rows = await this.dataDbClientManager.inspectComputedCostHistory(
+        target,
+        COST_WINDOW_MS,
+        COST_HISTORY_LIMIT
+      );
+      return Date.now() < expiresAt ? summarizeComputedCosts(rows) : undefined;
+    } catch (error) {
+      // Older tenant schemas may have no history. Keep the queue probe independent.
+      this.logger.debug('computed:outbox:cost_probe_failed', {
+        storage: target.storage,
+        errorType: error instanceof Error ? error.name : 'UnknownError',
+      });
+      return undefined;
+    } finally {
+      this.activeCostTargets.delete(target.cacheKey);
+    }
+  }
+
+  private async reportCostAlerts(fields: ReadonlyArray<ComputedFieldCost>, now: number) {
+    const queue = this.queue;
+    let timer: NodeJS.Timeout | undefined;
+    let deadline: Promise<void> | undefined;
+    let expired = false;
+    let dedupeUnavailable = false;
+    // A disconnected client can leave commands queued indefinitely. Share one
+    // deadline across the refresh and stop issuing new SETs once it expires.
+    const acquire = queue
+      ? async (identity: string) => {
+          if (expired) return true;
+          const key = `${process.env.BACKEND_QUEUE_PREFIX ?? 'bull'}:${COMPUTED_OUTBOX_WAKEUP_QUEUE}:cost:${identity}`;
+          deadline ??= new Promise<void>((resolve) => {
+            timer = setTimeout(() => {
+              expired = true;
+              resolve();
+            }, COST_ALERT_DEDUPE_TIMEOUT_MS);
+            timer.unref?.();
+          });
+          try {
+            const result = await Promise.race([
+              deadline,
+              queue.client.then((client) =>
+                expired ? undefined : client.set(key, '1', 'EX', COST_WINDOW_MS / 1000, 'NX')
+              ),
+            ]);
+            if (result !== undefined) return result === 'OK';
+          } catch {
+            // Use process-local suppression when Redis cannot confirm the claim.
+          }
+          if (!dedupeUnavailable) {
+            dedupeUnavailable = true;
+            this.logger.debug('computed:outbox:cost_alert_dedupe_unavailable');
+          }
+          return true;
+        }
+      : undefined;
+    try {
+      await mapWithConcurrency(fields, this.config.monitorConcurrency, (field) =>
+        this.reportCostAlert(field, now, acquire)
+      );
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private async reportCostAlert(
+    field: ComputedFieldCost,
+    now: number,
+    acquire?: (identity: string) => Promise<boolean>
+  ) {
+    const identity = costAlertIdentity(field);
+    if (acquire && !(await acquire(identity))) return;
+    this.costAlertAt.set(identity, now);
+    const {
+      baseId,
+      tableId,
+      fieldId,
+      alerts,
+      computed,
+      changed,
+      sourceRows,
+      elapsedMs,
+      requeued,
+      fullScanRuns,
+      maxLatencyMs,
+    } = field;
+    this.logger.warn({
+      event: 'computed:outbox:field_cost',
+      msg: 'computed:outbox:field_cost',
+      baseId,
+      tableId,
+      fieldId,
+      alerts,
+      computed,
+      changed,
+      sourceRows,
+      elapsedMs,
+      requeued,
+      fullScanRuns,
+      maxLatencyMs,
+      windowMs: COST_WINDOW_MS,
     });
   }
 

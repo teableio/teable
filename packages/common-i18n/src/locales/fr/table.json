@@ -357,6 +357,23 @@
         "saveFailedAfterFieldSaved": "Champ enregistré, mais la mise à jour de l'actualisation automatique planifiée a échoué. Rouvrez les paramètres du champ pour réessayer."
       },
       "confirmFieldChange": "Confirm Field Change",
+      "computationRisk": {
+        "title": "Ce champ peut ralentir les mises à jour",
+        "moreSuggestions": "Autres suggestions ({{value}})",
+        "estimatedRows": "Nombre estimé d’enregistrements dans cette table : {{rows}}",
+        "assessmentFailed": "Le risque de calcul n’a pas pu être évalué. Revenez aux paramètres du champ et réessayez de l’enregistrer pour relancer la vérification.",
+        "adjust": "Revenir aux paramètres du champ",
+        "saveAnyway": "Enregistrer quand même",
+        "reasons": {
+          "largeSelfLookup": "Cette recherche utilise la même table, qui est volumineuse. Affinez le filtre ou recherchez les valeurs dans une table plus petite.",
+          "formulaKey": "La correspondance repose sur un champ de formule. Si possible, utilisez un champ de texte ou de nombres dont les valeurs sont stockées.",
+          "sortedRange": "Trier de nombreux résultats peut prendre du temps. Affinez le filtre ou supprimez le tri si l’ordre n’a pas d’importance.",
+          "missingIndex": "Un champ utilisé pour les correspondances ou le tri n’a pas d’index adapté. Demandez à un administrateur de vérifier les index.",
+          "frequentWrites": "Les données sources changent souvent. Utilisez une source qui change moins souvent ou affinez le filtre.",
+          "deepDependency": "Ce champ dépend d’une longue chaîne de champs calculés. Raccourcissez la chaîne ou utilisez un champ dont les valeurs sont stockées.",
+          "dependencyCycle": "Les dépendances peuvent former une boucle. Modifiez les références pour que ce champ ne dépende pas indirectement de lui-même."
+        }
+      },
       "areYouSurePerformIt": "Êtes-vous sûr de vouloir effectuer cette action ?",
       "addDescription": "Ajouter une description",
       "dbFieldName": "Nom du champ physique",
@@ -575,11 +592,11 @@
       },
       "autoFillFieldDialog": {
         "title": "Mettre à jour tous les enregistrements",
-        "description": "Tous les enregistrements dans la vue actuelle seront mis à jour, y compris tous les données générées par le champ"
+        "description": "Des valeurs seront générées pour {{count}} lignes de la vue actuelle. La tâche s'exécute en arrière-plan."
       },
       "autoFillConfirm": {
         "title": "Générer toute la colonne ?",
-        "description": "La génération de la colonne mettra à jour {{rowCount}} lignes. Cette opération peut consommer beaucoup de ressources d'IA.",
+        "description": "Des valeurs seront générées pour {{count}} lignes de la vue actuelle. La tâche s'exécute en arrière-plan.",
         "emptyOnlyMode": "Remplir uniquement les cellules vides",
         "emptyOnlyModeDesc": "Générer uniquement pour les cellules vides ; le contenu existant ne sera pas écrasé",
         "allMode": "Générer toute la colonne",
@@ -1277,8 +1294,8 @@
     "moreLinkText_other": "Afficher toutes les {{count}} enregistrements"
   },
   "menu": {
-    "insertRecordAbove": "Insérer un enregistrement au-dessus",
-    "insertRecordBelow": "Insérer un enregistrement en dessous",
+    "insertRecordAbove": "Insérer <input /> enregistrement(s) au-dessus",
+    "insertRecordBelow": "Insérer <input /> enregistrement(s) en dessous",
     "deleteRecord": "Supprimer l'enregistrement",
     "deleteAllSelectedRecords": "Supprimer tous les enregistrements sélectionnés",
     "copy": "Copier",
@@ -2016,7 +2033,7 @@
     },
     "moveToBase": {
       "menu": "Déplacer",
-      "title": "Déplacer « {{name}} » vers un autre projet",
+      "title": "Déplacer <b>{{name}}</b> vers un autre projet",
       "confirm": "Déplacer",
       "targetLabel": "Projet cible",
       "targetPlaceholder": "Sélectionner un projet",
@@ -2058,7 +2075,6 @@
       "closeAndMove": "Fermer le bac à sable et déplacer",
       "closingAndMoving": "Fermeture du bac à sable et déplacement…",
       "successTitle": "Déplacé",
-      "successDescription": "« {{name}} » se trouve désormais dans {{baseName}}.",
       "successDescription_one": "<b>{{count}}</b> nœud déplacé vers <b>{{baseName}}</b>",
       "successDescription_many": "<b>{{count}}</b> de nœuds déplacés vers <b>{{baseName}}</b>",
       "successDescription_other": "<b>{{count}}</b> nœuds déplacés vers <b>{{baseName}}</b>",

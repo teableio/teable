@@ -15,7 +15,14 @@ import { FieldService } from '../src/features/field/field.service';
 import { ViewService } from '../src/features/view/view.service';
 import { ShareDbService } from '../src/share-db/share-db.service';
 import { getError } from './utils/get-error';
-import { initApp, updateViewColumnMeta, createTable, permanentDeleteTable } from './utils/init-app';
+import {
+  initApp,
+  updateViewColumnMeta,
+  createTable,
+  createView,
+  permanentDeleteTable,
+  updateViewFilter,
+} from './utils/init-app';
 import { TestingLogger } from './utils/testing-logger';
 
 describe('Share (socket-e2e) (e2e)', () => {
@@ -235,6 +242,77 @@ describe('Share (socket-e2e) (e2e)', () => {
           expect(fields[secretField.id]).toBeUndefined();
           expect(fields[nameField.id]).toBe('visible');
         }
+      } finally {
+        await permanentDeleteTable(baseId, table.id);
+      }
+    });
+  });
+
+  describe('Gallery share filtered by a field the cards do not show', () => {
+    it('loads the records the view filter keeps, the way the share page asks for them', async () => {
+      const table = await createTable(baseId, {
+        name: 'gallery share hidden filter field',
+        fields: [
+          { name: 'Name', type: FieldType.SingleLineText },
+          { name: 'Status', type: FieldType.SingleLineText },
+        ],
+        records: [
+          { fields: { Name: 'a', Status: 'show' } },
+          { fields: { Name: 'b', Status: 'hide' } },
+          { fields: { Name: 'c', Status: 'show' } },
+        ],
+      });
+      try {
+        const [nameField, statusField] = table.fields;
+        const gallery = await createView(table.id, { type: ViewType.Gallery, name: 'Gallery' });
+        // Cards show the primary field only; Status is used by the filter alone.
+        await updateViewColumnMeta(table.id, gallery.id, [
+          { fieldId: statusField.id, columnMeta: { visible: false } },
+        ]);
+        const filter = {
+          conjunction: 'and' as const,
+          filterSet: [{ fieldId: statusField.id, operator: 'is' as const, value: 'show' }],
+        };
+        await updateViewFilter(table.id, gallery.id, { filter });
+        const share = await apiEnableShareView({ tableId: table.id, viewId: gallery.id });
+        const shareId = share.data.shareId;
+        const anonymous = axios.create({ baseURL: `http://localhost:${port}/api` });
+
+        const fields = await anonymous.get(`/share/${shareId}/socket/field/doc-ids`);
+        expect(fields.data.ids).toEqual([nameField.id]);
+
+        // GalleryProvider sends the view's own filter and the card fields as the projection.
+        const docIds = await anonymous.post(`/share/${shareId}/socket/record/doc-ids`, {
+          filter,
+          projection: [nameField.id],
+          skip: 0,
+          take: 300,
+        });
+        const shownIds = [table.records[0].id, table.records[2].id];
+        expect([...docIds.data.ids].sort()).toEqual([...shownIds].sort());
+
+        const snapshots = await anonymous.post(`/share/${shareId}/socket/record/snapshot-bulk`, {
+          ids: docIds.data.ids,
+          projection: { [nameField.id]: true },
+        });
+        expect(
+          snapshots.data.map((snapshot: any) => snapshot.data.fields[nameField.id]).sort()
+        ).toEqual(['a', 'c']);
+        for (const snapshot of snapshots.data) {
+          expect(snapshot.data.fields[statusField.id]).toBeUndefined();
+        }
+
+        // The ShareDB query the page subscribes to goes through the same routes.
+        const socketRecords = await getQuery(`${IdPrefix.Record}_${table.id}`, shareId);
+        expect(socketRecords.map((doc) => doc.id).sort()).toEqual([...shownIds].sort());
+
+        // A record the filter leaves out stays out.
+        const hiddenRecord = await getError(() =>
+          anonymous.post(`/share/${shareId}/socket/record/snapshot-bulk`, {
+            ids: [table.records[1].id],
+          })
+        );
+        expect((hiddenRecord as any)?.response?.status).toBe(403);
       } finally {
         await permanentDeleteTable(baseId, table.id);
       }

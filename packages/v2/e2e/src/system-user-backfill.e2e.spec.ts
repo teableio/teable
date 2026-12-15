@@ -234,7 +234,12 @@ describe.each(['split', 'shared'] as const)('[T8450] system-user backfill (%s DB
           recordBatch: { size: 2 },
         })
       )._unsafeUnwrap();
-      expect(first.batch).toEqual({ recordCount: 2, lastRecordId: recordIds[1], hasMore: true });
+      expect(first.batch).toEqual({
+        recordCount: 2,
+        lockedRecordCount: 2,
+        lastRecordId: recordIds[1],
+        hasMore: true,
+      });
       expect(await storedRows()).toEqual([
         ...expectedRows.slice(0, 2),
         ...recordIds.slice(2).map((id) => ({ id, snapshot: null })),
@@ -248,6 +253,7 @@ describe.each(['split', 'shared'] as const)('[T8450] system-user backfill (%s DB
       )._unsafeUnwrap();
       expect(second.batch).toEqual({
         recordCount: 500,
+        lockedRecordCount: 500,
         lastRecordId: recordIds[501],
         hasMore: false,
       });

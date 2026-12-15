@@ -18,7 +18,9 @@ import {
 } from '@teable/core';
 import {
   BaseNodeResourceType,
+  fieldComputationRiskSchema,
   type IBaseNodeTableResourceMeta,
+  type IFieldComputationRisk,
   type IPlanFieldConvertVo,
   getAggregation,
   updateFieldPeriodicRefresh,
@@ -35,7 +37,10 @@ import { ConfirmDialog, Spin } from '@teable/ui-lib/base';
 import { Button } from '@teable/ui-lib/shadcn/ui/button';
 import { Sheet, SheetContent } from '@teable/ui-lib/shadcn/ui/sheet';
 import { toast } from '@teable/ui-lib/shadcn/ui/sonner';
+import { isEqual } from 'lodash';
+import { AlertTriangle } from 'lucide-react';
 import { useTranslation } from 'next-i18next';
+import type { Ref } from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { fromZodError } from 'zod-validation-error';
 import {
@@ -158,20 +163,104 @@ const toCreateFieldRoInput = (field: IFieldEditorRo): IFieldEditorRo => {
   return fieldRo;
 };
 
+const hasGraphImpact = (plan?: IPlanFieldConvertVo) =>
+  (plan?.estimateTime ?? 0) > 1000 || (plan?.linkFieldCount ?? 0) > 0;
+
+const canProceedWithImpact = (
+  unified: boolean,
+  previewReady: boolean,
+  requiresConfirmation: boolean,
+  candidate: string,
+  confirmation?: { key: string; ready: boolean }
+) =>
+  (!unified || previewReady) &&
+  (!requiresConfirmation || (confirmation?.key === candidate && confirmation.ready));
+
+interface IFieldSaveCandidate {
+  fieldRo: IFieldRo;
+  plan?: IPlanFieldConvertVo;
+}
+
+interface IFieldSaveConfirmation extends IFieldSaveCandidate {
+  kind: 'impact' | 'login';
+  autoFillMode?: AiAutoFillMode;
+}
+
+const ComputationRiskWarning = ({ risk }: { risk: IFieldComputationRisk }) => {
+  const { t, i18n } = useTranslation(tableConfig.i18nNamespaces);
+  const mainReason = risk.reasons.includes('dependencyCycle')
+    ? 'dependencyCycle'
+    : risk.reasons.includes('formulaKey')
+      ? 'formulaKey'
+      : risk.reasons[0];
+  const otherReasons = risk.reasons.filter((reason) => reason !== mainReason);
+
+  return (
+    <div className="flex items-start gap-2 text-sm">
+      <AlertTriangle
+        aria-hidden
+        className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400"
+      />
+      <div className="min-w-0 flex-1 space-y-1">
+        <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+          <h3 className="font-medium">{t('table:field.editor.computationRisk.title')}</h3>
+          {risk.rowCount != null && (
+            <span className="text-xs tabular-nums text-muted-foreground">
+              {t('table:field.editor.computationRisk.estimatedRows', {
+                rows: risk.rowCount.toLocaleString(i18n.language),
+              })}
+            </span>
+          )}
+        </div>
+        {mainReason && <p>{t(`table:field.editor.computationRisk.reasons.${mainReason}`)}</p>}
+        {otherReasons.length > 0 && (
+          <details>
+            <summary className="w-fit cursor-pointer py-1 text-xs text-muted-foreground hover:text-foreground">
+              {t('table:field.editor.computationRisk.moreSuggestions', {
+                value: otherReasons.length,
+              })}
+            </summary>
+            <ul className="list-disc space-y-1 ps-4">
+              {otherReasons.map((reason) => (
+                <li key={reason}>{t(`table:field.editor.computationRisk.reasons.${reason}`)}</li>
+              ))}
+            </ul>
+          </details>
+        )}
+      </div>
+    </div>
+  );
+};
+
 export const FieldSetting = (props: IFieldSetting) => {
   const { operator, order } = props;
 
   const view = useView();
   const tableId = useTableId() as string;
+  const editorKey = JSON.stringify([
+    tableId,
+    view?.id,
+    operator,
+    props.field?.id,
+    order,
+    props.visible,
+  ]);
   const rowCount = useRowCount();
   const getDefaultFieldName = useDefaultFieldName();
   const { createField, convertField, planFieldCreate, planFieldConvert, autoFillField } =
     useFieldOperations();
 
-  const [graphVisible, setGraphVisible] = useState<boolean>(false);
-  const [processVisible, setProcessVisible] = useState<boolean>(false);
-  const [loginConvertVisible, setLoginConvertVisible] = useState<boolean>(false);
-  const [plan, setPlan] = useState<IPlanFieldConvertVo>();
+  const [confirmation, setConfirmation] = useState<IFieldSaveConfirmation>();
+  const [processingPlan, setProcessingPlan] = useState<IPlanFieldConvertVo>();
+  const [aiCandidate, setAiCandidate] = useState<IFieldRo>();
+  const draftRevision = useRef(0);
+  const saveInFlight = useRef(false);
+  const [conversionPending, setConversionPending] = useState(false);
+  const saveButton = useRef<HTMLButtonElement>(null);
+  const restoreEditorFocus = useRef(false);
+  const graphVisible = confirmation?.kind === 'impact';
+  const loginConvertVisible = confirmation?.kind === 'login';
+  const { plan, fieldRo } = confirmation ?? {};
   const supportsQueryConfirmation = useFieldImpactConfirmation();
   const requiresQueryConfirmation = supportsQueryConfirmation && operator === FieldOperator.Edit;
   const baseId = useBaseId();
@@ -183,15 +272,26 @@ export const FieldSetting = (props: IFieldSetting) => {
   const [impactReady, setImpactReady] = useState<{ key: string; ready: boolean }>();
   const [impactConfirmationContainer, setImpactConfirmationContainer] =
     useState<HTMLDivElement | null>(null);
-  const [fieldRo, setFieldRo] = useState<IFieldRo>();
-  const [aiConfirmVisible, setAiConfirmVisible] = useState(false);
   const [aiFieldStats, setAiFieldStats] = useState<{
     emptyCount?: number;
     filledCount?: number;
     isLoading: boolean;
   }>({ isLoading: false });
-  const autoFillModeRef = useRef<AiAutoFillMode | null>(null);
   const { t } = useTranslation(tableConfig.i18nNamespaces);
+
+  const clearConfirmation = useCallback(() => {
+    draftRevision.current += 1;
+    setConfirmation(undefined);
+    setAiCandidate(undefined);
+    setImpactReady(undefined);
+  }, []);
+
+  useEffect(() => {
+    clearConfirmation();
+    return () => {
+      draftRevision.current += 1;
+    };
+  }, [clearConfirmation, editorKey]);
 
   const { treeItems } = useBaseNodeContext();
   const loginAppsForField = useMemo(() => {
@@ -218,15 +318,36 @@ export const FieldSetting = (props: IFieldSetting) => {
     },
     Boolean(unifiedConversion && graphVisible && props.field?.id && fieldRo)
   );
+  const hostChecks = unifiedConversion ? preview.data?.hostChecks : undefined;
+  const previewRisk = hostChecks?.computationRisk;
+  const unifiedComputationRisk = useMemo(() => {
+    if (previewRisk === undefined) return undefined;
+    const result = fieldComputationRiskSchema.safeParse(previewRisk);
+    return result.success ? result.data : undefined;
+  }, [previewRisk]);
+  const computationRisk = unifiedConversion ? unifiedComputationRisk : plan?.computationRisk;
+  const riskAssessmentFailed =
+    (unifiedConversion ? hostChecks : plan)?.riskAssessmentFailed === true;
+  const needsExplicitProceed = Boolean(computationRisk || riskAssessmentFailed);
+
+  const dismissImpactReview = () => {
+    restoreEditorFocus.current = needsExplicitProceed;
+    clearConfirmation();
+  };
+
   const impactCandidateKey = JSON.stringify({
     tableId,
     fieldId: props.field?.id,
     fieldRo,
     updatedAt: preview.dataUpdatedAt,
   });
-  const canConfirmImpact =
-    (!unifiedConversion || preview.canConfirm) &&
-    (!requiresQueryConfirmation || (impactReady?.key === impactCandidateKey && impactReady.ready));
+  const canConfirmImpact = canProceedWithImpact(
+    unifiedConversion,
+    preview.canConfirm,
+    requiresQueryConfirmation,
+    impactCandidateKey,
+    impactReady
+  );
   const handleImpactReady = useCallback(
     (ready: boolean) => setImpactReady({ key: impactCandidateKey, ready }),
     [impactCandidateKey]
@@ -248,6 +369,7 @@ export const FieldSetting = (props: IFieldSetting) => {
   const fetchFieldStats = async (fieldId: string) => {
     if (!tableId) return;
 
+    const revision = draftRevision.current;
     setAiFieldStats({ isLoading: true });
     try {
       const query = view?.id ? { viewId: view.id } : {};
@@ -259,6 +381,7 @@ export const FieldSetting = (props: IFieldSetting) => {
         },
       });
 
+      if (revision !== draftRevision.current) return;
       const aggregations = result.data.aggregations;
       if (aggregations && aggregations.length > 0) {
         const parseValue = (value: string | number | null | undefined): number | undefined => {
@@ -284,29 +407,21 @@ export const FieldSetting = (props: IFieldSetting) => {
       }
     } catch (e) {
       console.error('Failed to fetch field stats', e);
-      setAiFieldStats({ isLoading: false });
+      if (revision === draftRevision.current) setAiFieldStats({ isLoading: false });
     }
   };
 
-  const runAutoFillIfNeeded = async (result?: IFieldVo) => {
-    const mode = autoFillModeRef.current;
-    if (!result || !mode || mode === 'saveOnly') {
-      autoFillModeRef.current = null;
-      return;
-    }
+  const runAutoFillIfNeeded = async (result?: IFieldVo, mode?: AiAutoFillMode) => {
+    if (!result || !mode || mode === 'saveOnly') return;
 
     try {
       if (tableId && result.id) {
-        // mode is either 'emptyOnly' or 'all' at this point (saveOnly already returned above)
-        const apiMode = mode as 'emptyOnly' | 'all';
-        const query = view?.id ? { viewId: view.id, mode: apiMode } : { mode: apiMode };
+        const query = view?.id ? { viewId: view.id, mode } : { mode };
         await autoFillField({ tableId, fieldId: result.id, query });
       }
     } catch (e) {
       toast.error(t('table:field.aiConfig.autoFillConfirm.generateFailed'));
       console.error('autoFillField error', e);
-    } finally {
-      autoFillModeRef.current = null;
     }
   };
 
@@ -323,6 +438,7 @@ export const FieldSetting = (props: IFieldSetting) => {
   }, [props.field?.id, props.field?.periodicRefresh?.enabled, props.visible]);
 
   const onCancel = () => {
+    clearConfirmation();
     props.onCancel?.();
   };
 
@@ -383,10 +499,17 @@ export const FieldSetting = (props: IFieldSetting) => {
     );
   };
 
-  const performAction = async (field: IFieldRo) => {
-    setGraphVisible(false);
+  const performAction = async (
+    { fieldRo: field, plan }: IFieldSaveCandidate,
+    autoFillMode?: AiAutoFillMode
+  ) => {
+    if (saveInFlight.current) return;
+    const revision = draftRevision.current;
+    saveInFlight.current = true;
+    setConversionPending(unifiedConversion);
+    setConfirmation(undefined);
     if (plan && (plan.estimateTime || 0) > 1000) {
-      setProcessVisible(true);
+      setProcessingPlan(plan);
     }
     let result: IFieldVo | undefined;
     try {
@@ -424,130 +547,98 @@ export const FieldSetting = (props: IFieldSetting) => {
         await syncPendingPeriodicRefresh(result);
       result = syncedField;
       notifyPerformActionResult(periodicRefreshFailed);
+      await runAutoFillIfNeeded(result, autoFillMode);
+      if (revision === draftRevision.current) {
+        props.onConfirm?.(result);
+      }
     } finally {
-      setProcessVisible(false);
+      saveInFlight.current = false;
+      setConversionPending(false);
+      setProcessingPlan(undefined);
     }
-
-    await runAutoFillIfNeeded(result);
-
-    props.onConfirm?.(result);
   };
 
-  const getPlan = async (fieldRo: IFieldRo) => {
-    if (operator === FieldOperator.Edit) {
-      const fieldId = getEditFieldId();
-      if (!fieldId) {
-        notifyMissingEditField();
-        return;
-      }
-
-      return await planFieldConvert({ tableId, fieldId, fieldRo });
+  const planCurrentDraft = async (fieldRo: IFieldRo) => {
+    const revision = draftRevision.current;
+    const fieldId = getEditFieldId();
+    try {
+      const plan = fieldId
+        ? await planFieldConvert({ tableId, fieldId, fieldRo })
+        : await planFieldCreate({ tableId, fieldRo });
+      return revision === draftRevision.current ? plan : undefined;
+    } catch (error) {
+      if (revision === draftRevision.current) throw error;
+      return undefined;
     }
-    return await planFieldCreate({ tableId, fieldRo });
   };
 
-  // eslint-disable-next-line sonarjs/cognitive-complexity
-  const onConfirm = async (fieldRo?: IFieldRo) => {
-    if (!fieldRo) {
-      return onCancel();
-    }
+  const reviewOrSave = async (fieldRo: IFieldRo, autoFillMode?: AiAutoFillMode) => {
+    const plan = unifiedConversion ? undefined : await planCurrentDraft(fieldRo);
+    if (!unifiedConversion && !plan) return false;
 
-    const hasAiConfig = Boolean(fieldRo.aiConfig?.isAutoFill);
-    const originAiConfig = props.field?.aiConfig;
-    const aiConfigChanged =
-      JSON.stringify(originAiConfig ?? null) !== JSON.stringify(fieldRo.aiConfig ?? null);
-
-    if (
-      hasAiConfig &&
-      (operator === FieldOperator.Add ||
-        operator === FieldOperator.Insert ||
-        (operator === FieldOperator.Edit && aiConfigChanged))
-    ) {
-      setFieldRo(fieldRo);
-      setAiConfirmVisible(true);
-      // Fetch field stats for edit mode (existing field)
-      if (operator === FieldOperator.Edit && props.field?.id) {
-        fetchFieldStats(props.field.id);
-      } else {
-        // For new fields, all cells are empty
-        setAiFieldStats({ emptyCount: rowCount ?? 0, filledCount: 0, isLoading: false });
-      }
-      return;
-    }
-    if (unifiedConversion) {
-      if (!getEditFieldId()) return notifyMissingEditField();
-      setFieldRo(fieldRo);
-      setImpactReady(undefined);
-      setPlan(undefined);
-      setGraphVisible(true);
-      return;
-    }
-
-    const plan = await getPlan(fieldRo);
-    if (!plan) {
-      return;
-    }
-    setFieldRo(fieldRo);
-    setImpactReady(undefined);
-    setPlan(plan);
-    const estimateTime = plan?.estimateTime || 0;
-    const linkFieldCount = plan?.linkFieldCount || 0;
+    const candidate = { fieldRo, plan };
     const isTypeChanging =
       operator === FieldOperator.Edit && props.field?.type && fieldRo.type !== props.field.type;
-    if (estimateTime > 1000 || linkFieldCount > 0 || requiresQueryConfirmation) {
-      setGraphVisible(true);
+    if (
+      unifiedConversion ||
+      plan?.computationRisk ||
+      plan?.riskAssessmentFailed === true ||
+      hasGraphImpact(plan)
+    ) {
+      setImpactReady(undefined);
+      setConfirmation({ ...candidate, kind: 'impact', autoFillMode });
+    } else if (isTypeChanging && loginAppsForField) {
+      setConfirmation({ ...candidate, kind: 'login', autoFillMode });
+    } else {
+      await performAction(candidate, autoFillMode);
+    }
+    return true;
+  };
+
+  const onConfirm = async (fieldRo?: IFieldRo) => {
+    if (saveInFlight.current) return;
+    if (!fieldRo) return onCancel();
+
+    const fieldId = getEditFieldId();
+    if (operator === FieldOperator.Edit && !fieldId) return notifyMissingEditField();
+
+    const needsAutoFillChoice =
+      Boolean(fieldRo.aiConfig?.isAutoFill) &&
+      (operator !== FieldOperator.Edit || !isEqual(props.field?.aiConfig, fieldRo.aiConfig));
+    if (!needsAutoFillChoice) {
+      await reviewOrSave(fieldRo);
       return;
     }
-    if (isTypeChanging && loginAppsForField) {
-      setLoginConvertVisible(true);
-      return;
+
+    setAiCandidate(fieldRo);
+    if (fieldId) {
+      void fetchFieldStats(fieldId);
+    } else {
+      setAiFieldStats({ emptyCount: rowCount ?? 0, filledCount: 0, isLoading: false });
     }
-    await performAction(fieldRo);
   };
 
   const handleConfirmWithAutoFill = async (mode: AiAutoFillMode) => {
-    if (!fieldRo) return false;
-    autoFillModeRef.current = mode;
-    if (unifiedConversion) {
-      if (!getEditFieldId()) {
-        notifyMissingEditField();
-        return false;
-      }
-      setImpactReady(undefined);
-      setPlan(undefined);
-      setGraphVisible(true);
-      return true;
+    if (!aiCandidate) return;
+    const proceeded = await reviewOrSave(aiCandidate, mode);
+    if (proceeded) {
+      setAiCandidate((current) => (current === aiCandidate ? undefined : current));
     }
-
-    const plan = await getPlan(fieldRo);
-    if (!plan) {
-      return false;
-    }
-    setPlan(plan);
-    setImpactReady(undefined);
-    const estimateTime = plan?.estimateTime || 0;
-    const linkFieldCount = plan?.linkFieldCount || 0;
-    const isTypeChanging =
-      operator === FieldOperator.Edit && props.field?.type && fieldRo.type !== props.field.type;
-    if (estimateTime > 1000 || linkFieldCount > 0 || requiresQueryConfirmation) {
-      setGraphVisible(true);
-      return true;
-    }
-    if (isTypeChanging && loginAppsForField) {
-      setLoginConvertVisible(true);
-      return true;
-    }
-    await performAction(fieldRo);
-    return true;
   };
 
   return (
     <>
       <FieldSettingBase
+        key={editorKey}
         {...props}
+        saveButtonRef={saveButton}
+        conversionPending={conversionPending}
         onCancel={onCancel}
         onConfirm={onConfirm}
+        onDraftChange={clearConfirmation}
+        reviewOpen={Boolean(confirmation || aiCandidate)}
         onPeriodicRefreshStateChange={(state) => {
+          clearConfirmation();
           periodicRefreshStateRef.current = state;
         }}
         onPeriodicRefreshOnlySave={handlePeriodicRefreshOnlySave}
@@ -555,12 +646,28 @@ export const FieldSetting = (props: IFieldSetting) => {
       <ConfirmDialog
         title={t('table:field.editor.confirmFieldChange')}
         open={graphVisible}
-        onOpenChange={setGraphVisible}
+        onOpenChange={(open) => !open && dismissImpactReview()}
+        onCloseAutoFocus={(event) => {
+          if (!restoreEditorFocus.current) return;
+          restoreEditorFocus.current = false;
+          event.preventDefault();
+          saveButton.current?.focus();
+        }}
         contentClassName="flex max-h-[80vh] flex-col overflow-hidden"
         confirmDisabled={!canConfirmImpact}
         content={
           <>
-            <div className="min-h-0 flex-1 space-y-3 overflow-y-auto">
+            <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain">
+              {computationRisk && <ComputationRiskWarning risk={computationRisk} />}
+              {riskAssessmentFailed && (
+                <p className="flex items-start gap-2 text-sm">
+                  <AlertTriangle
+                    aria-hidden
+                    className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400"
+                  />
+                  {t('table:field.editor.computationRisk.assessmentFailed')}
+                </p>
+              )}
               {loginAppsForField && fieldRo?.type !== props.field?.type && (
                 <div className="mb-2">
                   <LoginAppWarning
@@ -569,14 +676,9 @@ export const FieldSetting = (props: IFieldSetting) => {
                   />
                 </div>
               )}
-              {!unifiedConversion &&
-                ((plan?.estimateTime || 0) > 1000 || (plan?.linkFieldCount || 0) > 0) && (
-                  <DynamicFieldGraph
-                    tableId={tableId}
-                    fieldId={props.field?.id}
-                    fieldRo={fieldRo}
-                  />
-                )}
+              {!unifiedConversion && hasGraphImpact(plan) && (
+                <DynamicFieldGraph tableId={tableId} fieldId={props.field?.id} fieldRo={fieldRo} />
+              )}
               {unifiedConversion && (
                 <OperationPreviewPanel
                   preview={preview.data}
@@ -606,22 +708,34 @@ export const FieldSetting = (props: IFieldSetting) => {
                   )}
                 </OperationPreviewPanel>
               )}
-              <p className="text-sm">{t('table:field.editor.areYouSurePerformIt')}</p>
+              {!needsExplicitProceed && (
+                <p className="text-sm">{t('table:field.editor.areYouSurePerformIt')}</p>
+              )}
             </div>
             <div ref={setImpactConfirmationContainer} className="shrink-0" />
           </>
         }
-        cancelText={t('common:actions.cancel')}
-        confirmText={t('common:actions.confirm')}
-        onCancel={() => setGraphVisible(false)}
+        cancelText={t(
+          needsExplicitProceed
+            ? 'table:field.editor.computationRisk.adjust'
+            : 'common:actions.cancel'
+        )}
+        confirmText={t(
+          needsExplicitProceed
+            ? 'table:field.editor.computationRisk.saveAnyway'
+            : 'common:actions.confirm'
+        )}
+        onCancel={dismissImpactReview}
         onConfirm={async () => {
-          if (canConfirmImpact) await performAction(fieldRo as IFieldRo);
+          if (confirmation && canConfirmImpact) {
+            await performAction(confirmation, confirmation.autoFillMode);
+          }
         }}
       />
       <ConfirmDialog
         title={t('table:field.editor.confirmFieldChange')}
         open={loginConvertVisible}
-        onOpenChange={setLoginConvertVisible}
+        onOpenChange={(open) => !open && clearConfirmation()}
         content={
           <LoginAppWarning
             message={t('table:field.editor.deleteField.loginEmailFieldConvertWarning')}
@@ -630,14 +744,13 @@ export const FieldSetting = (props: IFieldSetting) => {
         }
         cancelText={t('common:actions.cancel')}
         confirmText={t('common:actions.confirm')}
-        onCancel={() => setLoginConvertVisible(false)}
-        onConfirm={() => {
-          setLoginConvertVisible(false);
-          performAction(fieldRo as IFieldRo);
+        onCancel={clearConfirmation}
+        onConfirm={async () => {
+          if (confirmation) await performAction(confirmation, confirmation.autoFillMode);
         }}
       />
       <AiAutoFillDialog
-        open={aiConfirmVisible}
+        open={Boolean(aiCandidate) && !confirmation}
         title={t('table:field.aiConfig.autoFillConfirm.title')}
         rowCount={rowCount ?? 0}
         emptyCount={aiFieldStats.emptyCount}
@@ -661,20 +774,18 @@ export const FieldSetting = (props: IFieldSetting) => {
           all: t('table:field.aiConfig.autoFillConfirm.generateAll'),
           saveOnly: t('table:field.aiConfig.autoFillConfirm.saveConfigOnly'),
         }}
-        onClose={() => setAiConfirmVisible(false)}
-        onConfirm={async (mode) => {
-          const shouldClose = await handleConfirmWithAutoFill(mode);
-          if (shouldClose) {
-            setAiConfirmVisible(false);
-          }
-        }}
+        onClose={clearConfirmation}
+        onConfirm={handleConfirmWithAutoFill}
       />
       <ConfirmDialog
-        open={processVisible}
-        onOpenChange={setProcessVisible}
+        open={Boolean(processingPlan)}
+        onOpenChange={(open) => !open && setProcessingPlan(undefined)}
         title={t('table:field.editor.calculating')}
         content={
-          <ProgressBar duration={plan?.estimateTime || 0} cellCount={plan?.updateCellCount || 0} />
+          <ProgressBar
+            duration={processingPlan?.estimateTime || 0}
+            cellCount={processingPlan?.updateCellCount || 0}
+          />
         }
       />
     </>
@@ -683,6 +794,10 @@ export const FieldSetting = (props: IFieldSetting) => {
 
 export const FieldSettingBase = (
   props: IFieldSettingBase & {
+    onDraftChange?: () => void;
+    reviewOpen?: boolean;
+    conversionPending?: boolean;
+    saveButtonRef?: Ref<HTMLButtonElement>;
     onPeriodicRefreshStateChange?: (state: { dirty: boolean; enabled: boolean }) => void;
     onPeriodicRefreshOnlySave?: (enabled: boolean) => Promise<void>;
   }
@@ -693,6 +808,10 @@ export const FieldSettingBase = (
     operator,
     onConfirm,
     onCancel,
+    onDraftChange,
+    reviewOpen,
+    conversionPending = false,
+    saveButtonRef,
     onPeriodicRefreshStateChange,
     onPeriodicRefreshOnlySave,
   } = props;
@@ -700,7 +819,8 @@ export const FieldSettingBase = (
   const [field, setField] = useState<IFieldEditorRo>(() => toFieldEditorState(originField));
   const [alertVisible, setAlertVisible] = useState<boolean>(false);
   const [updateCount, setUpdateCount] = useState<number>(0);
-  const [isSaving, setIsSaving] = useState<boolean>(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const isSaving = isSubmitting || conversionPending;
   const initialPeriodicEnabled = Boolean(originField?.periodicRefresh?.enabled);
   const [periodicRefreshEnabled, setPeriodicRefreshEnabled] =
     useState<boolean>(initialPeriodicEnabled);
@@ -712,6 +832,10 @@ export const FieldSettingBase = (
   const isMissingEditField = operator === FieldOperator.Edit && !originField?.id;
 
   useEffect(() => {
+    if (reviewOpen) setAlertVisible(false);
+  }, [reviewOpen]);
+
+  useEffect(() => {
     if (updateCount > 0) {
       return;
     }
@@ -720,23 +844,27 @@ export const FieldSettingBase = (
   }, [originField, updateCount]);
 
   const onOpenChange = (open?: boolean) => {
-    if (open) {
+    if (open || conversionPending) {
       return;
     }
     onCancelInner();
   };
 
-  const onFieldEditorChange = useCallback((nextField: IFieldEditorRo) => {
-    const sanitizedLookupOptions = sanitizeLookupOptions(nextField.lookupOptions);
-    const normalizedField: IFieldEditorRo = {
-      ...nextField,
-      lookupOptions:
-        sanitizedLookupOptions ??
-        (nextField.isConditionalLookup ? nextField.lookupOptions : undefined),
-    };
-    setField(normalizedField);
-    setUpdateCount(1);
-  }, []);
+  const onFieldEditorChange = useCallback(
+    (nextField: IFieldEditorRo) => {
+      const sanitizedLookupOptions = sanitizeLookupOptions(nextField.lookupOptions);
+      const normalizedField: IFieldEditorRo = {
+        ...nextField,
+        lookupOptions:
+          sanitizedLookupOptions ??
+          (nextField.isConditionalLookup ? nextField.lookupOptions : undefined),
+      };
+      onDraftChange?.();
+      setField(normalizedField);
+      setUpdateCount(1);
+    },
+    [onDraftChange]
+  );
 
   const handlePeriodicRefreshEnabledChange = useCallback(
     (enabled: boolean) => {
@@ -756,6 +884,7 @@ export const FieldSettingBase = (
   };
 
   const onSave = async () => {
+    if (isSaving) return;
     if (isMissingEditField) {
       toast.error(t('table:field.editor.fieldUnavailable'));
       return;
@@ -763,11 +892,11 @@ export const FieldSettingBase = (
 
     if (operator === FieldOperator.Edit && !updateCount) {
       if (periodicRefreshDirty && onPeriodicRefreshOnlySave) {
-        setIsSaving(true);
+        setIsSubmitting(true);
         try {
           await onPeriodicRefreshOnlySave(periodicRefreshEnabled);
         } finally {
-          setIsSaving(false);
+          setIsSubmitting(false);
         }
         return;
       }
@@ -804,7 +933,7 @@ export const FieldSettingBase = (
       operator === FieldOperator.Edit ? normalizedField : toCreateFieldRoInput(normalizedField);
     const result = fieldRoSchema.safeParse(fieldRoInput);
     if (result.success) {
-      setIsSaving(true);
+      setIsSubmitting(true);
       try {
         const confirmField: IFieldRo = {
           ...(result.data as IFieldRo),
@@ -812,7 +941,7 @@ export const FieldSettingBase = (
         };
         await onConfirm?.(confirmField);
       } finally {
-        setIsSaving(false);
+        setIsSubmitting(false);
       }
       return;
     }
@@ -842,6 +971,7 @@ export const FieldSettingBase = (
         <SheetContent
           className="w-screen p-0 sm:w-[400px] sm:max-w-[400px]"
           side="right"
+          closeable={!conversionPending}
           onInteractOutside={(event) => {
             const target = event.target as HTMLElement;
             if (target.closest('.toaster')) {
@@ -869,7 +999,14 @@ export const FieldSettingBase = (
               <Button size={'sm'} variant={'ghost'} onClick={onCancel} disabled={isSaving}>
                 {t('common:actions.cancel')}
               </Button>
-              <Button size={'sm'} onClick={onSave} disabled={isSaving || isMissingEditField}>
+              <Button
+                ref={saveButtonRef}
+                size={'sm'}
+                onClick={onSave}
+                disabled={isSaving || isMissingEditField}
+                aria-label={t('common:actions.save')}
+                aria-busy={isSaving}
+              >
                 {isSaving ? <Spin className="size-4" /> : t('common:actions.save')}
               </Button>
             </div>
@@ -877,7 +1014,7 @@ export const FieldSettingBase = (
         </SheetContent>
       </Sheet>
       <ConfirmDialog
-        open={alertVisible}
+        open={alertVisible && !reviewOpen}
         closeable={true}
         onOpenChange={setAlertVisible}
         title={t('table:field.editor.doSaveChanges')}

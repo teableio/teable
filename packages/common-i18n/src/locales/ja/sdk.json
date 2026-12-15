@@ -1583,7 +1583,8 @@
       "csvNoColumns": "CSV ファイルにインポートできる列がありません",
       "excelSheetNoColumns": "このシートにインポートできる列がありません",
       "columnIndexOutOfRange": "{{index}} 列目は範囲外です。ヘッダー行には {{count}} 列しかありません。",
-      "invalidDotteaStructure": ".tea ファイルの構造が無効か、サポートされていません。プロジェクトを再度エクスポートしてから、もう一度お試しください。"
+      "invalidDotteaStructure": ".tea ファイルの構造が無効か、サポートされていません。プロジェクトを再度エクスポートしてから、もう一度お試しください。",
+      "selectChoicesMax": "テーブル「{{tableName}}」の選択フィールド「{{fieldName}}」の選択肢が多すぎます。最大 {{max}} 個です。"
     },
     "invitation": {
       "disallowSpaceInvitation": "現在のインスタンスでは、管理者によるスペース招待が許可されていません",

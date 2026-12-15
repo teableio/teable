@@ -785,6 +785,37 @@
       "unpaid": "Unpaid",
       "paused": "Paused",
       "seatLimitExceeded": "Seat limit exceeded"
+    },
+    "creditUsageSummary": {
+      "automationAiAction": "Automation AI action",
+      "aiGeneration": "AI generation",
+      "aiImageGeneration": "AI image generation",
+      "fieldAiGeneration": "Field AI generation",
+      "aiChat": "AI chat",
+      "appGeneration": "App builder",
+      "scrape": "Web scrape",
+      "apiProxy": "App AI",
+      "routine": "Routine",
+      "appIntegration": "Third-party apps",
+      "publicFileTraffic": "Public file traffic",
+      "system": "System",
+      "nameColumn": "Name",
+      "typeColumn": "Type",
+      "creditsColumn": "Credits",
+      "memberColumn": "Member",
+      "modelColumn": "Model",
+      "refund": "Refund",
+      "refundReason": {
+        "empty_response": "The assistant returned nothing usable, so the credits for this turn were refunded.",
+        "stream_ended_in_error": "The run ended in an error, so the credits for the failed turn were refunded."
+      },
+      "notRecorded": "Not recorded",
+      "appHosting": "App runtime",
+      "hostingUsageDay": "{{day}} usage",
+      "timeUtcColumn": "Time (UTC)",
+      "transactionTypeColumn": "Transaction type",
+      "refundReasonColumn": "Refund reason",
+      "charge": "Charge"
     }
   },
   "admin": {
