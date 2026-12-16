@@ -221,7 +221,6 @@ const referencesMissingHostLinkField = (
 const exportedFieldType = (field: DotTeaFieldInput): string =>
   field.isConditionalLookup ? 'conditionalLookup' : field.isLookup ? 'lookup' : field.type;
 
-
 const lookupUniqueness = (primary: unknown, fallback?: unknown): { isUnique?: boolean } => {
   const isUnique = primary ?? fallback;
   return typeof isUnique === 'boolean' ? { isUnique } : {};
@@ -325,10 +324,16 @@ const normalizeFormulaField = (
 ): NormalizedFieldOptions => {
   const expression =
     typeof normalizedOptions?.expression === 'string' ? normalizedOptions.expression : '';
-  const refs = expression ? (references?.get(expression) ?? extractFieldReferences(expression)) : [];
+  const refs = expression
+    ? (references?.get(expression) ?? extractFieldReferences(expression))
+    : [];
   // Restore the cached value if any dependency disappeared or changed type,
   // including a formula downstream of a broken rollup or another formula.
-  if (refs.some((ref) => !fieldTypesById.has(ref) || fieldTypesById.get(ref) !== hostFieldTypesById.get(ref))) {
+  if (
+    refs.some(
+      (ref) => !fieldTypesById.has(ref) || fieldTypesById.get(ref) !== hostFieldTypesById.get(ref)
+    )
+  ) {
     return { type: 'singleLineText', options: normalizedOptions };
   }
   const formulaOptions = normalizeFormulaOptions(normalizedOptions, '0');
@@ -427,7 +432,12 @@ export const normalizeFieldOptions = (
     );
   }
   if (field.type === 'formula') {
-    return normalizeFormulaField(normalizedOptions, fieldTypesById, hostFieldTypesById, options?.formulaReferences);
+    return normalizeFormulaField(
+      normalizedOptions,
+      fieldTypesById,
+      hostFieldTypesById,
+      options?.formulaReferences
+    );
   }
   return { options: normalizedOptions };
 };
@@ -507,7 +517,11 @@ export const normalizeFields = (
   const settings = { ...options, hostFieldTypesById, formulaReferences };
   const normalized = fields.map((field, index) => {
     let refs: ReadonlyArray<string> = [];
-    if (field.type === 'formula' && !field.isLookup && typeof field.options?.expression === 'string') {
+    if (
+      field.type === 'formula' &&
+      !field.isLookup &&
+      typeof field.options?.expression === 'string'
+    ) {
       const expression = field.options.expression;
       const existing = formulaReferences.get(expression);
       refs = existing ?? extractFieldReferences(expression);

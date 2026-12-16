@@ -1,8 +1,10 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import type { Prisma } from '@teable/db-main-prisma';
 import { SettingKey, TableTrashType, TrashType } from '@teable/openapi';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BaseTrashHandler } from '../base/base.trash-handler';
 import { FolderTrashHandler } from '../base-node/folder/folder.trash-handler';
+import { DashboardService } from '../dashboard/dashboard.service';
 import { DashboardTrashHandler } from '../dashboard/dashboard.trash-handler';
 import { SpaceTrashHandler } from '../space/space.trash-handler';
 import { TableTrashHandler } from '../table/table.trash-handler';
@@ -31,6 +33,9 @@ describe('TrashService audit rows', () => {
   };
   const prismaService = {
     $tx: vi.fn(async (fn: (client: typeof txClient) => Promise<unknown>) => fn(txClient)),
+    $transaction:
+      vi.fn<(fn: (client: Prisma.TransactionClient) => Promise<unknown>) => Promise<unknown>>(),
+    field: { findMany: vi.fn() },
     $queryRawUnsafe: vi.fn().mockResolvedValue([]),
     txClient: vi.fn(() => txClient),
     trash: {
@@ -72,7 +77,16 @@ describe('TrashService audit rows', () => {
     const cls = { get: vi.fn().mockReturnValue(undefined) };
     (service as any).resourceHandlers = new TrashResourceHandlerRegistry([
       new TableTrashHandler(prismaService as never, tableOpenApiV2Service as never),
-      new DashboardTrashHandler(prismaService as never),
+      new DashboardTrashHandler(
+        prismaService as never,
+        new DashboardService(
+          prismaService as never,
+          {} as never,
+          {} as never,
+          {} as never,
+          {} as never
+        )
+      ),
       new FolderTrashHandler(prismaService as never, cls as never, permissionService as never),
       new SpaceTrashHandler(prismaService as never, spaceService as never),
       new BaseTrashHandler(prismaService as never, baseService as never),
@@ -338,7 +352,11 @@ describe('TrashService audit rows', () => {
 
     it('counts the views, fields and records purged from a table trash', async () => {
       const service = createService();
-      vi.spyOn(service as any, 'resetTableTrashItems').mockResolvedValue({
+      // Only this unit fixture substitutes the private reset executor.
+      const executor = service as unknown as {
+        resetTableTrashItems: TrashService['resetTableTrashItems'];
+      };
+      vi.spyOn(executor, 'resetTableTrashItems').mockResolvedValue({
         view: 1,
         field: 2,
         record: 30,
@@ -357,77 +375,306 @@ describe('TrashService audit rows', () => {
       });
     });
 
-    it('returns the purged counts from the table trash reset', async () => {
-      const service = createService();
-      const tableTrash = {
-        findMany: vi.fn().mockResolvedValue([
-          { resourceType: TableTrashType.View, snapshot: JSON.stringify(['viw1']) },
-          {
-            resourceType: TableTrashType.Field,
-            snapshot: JSON.stringify({ fields: [{ id: 'fld1' }, { id: 'fld2' }] }),
-          },
-          { resourceType: TableTrashType.Record, snapshot: JSON.stringify(['rec1', 'rec1']) },
-        ]),
-        deleteMany: vi.fn(),
-      };
-      vi.spyOn(service as any, 'trashDataPrismaForTable').mockResolvedValue({ tableTrash });
-      vi.spyOn(service as any, 'trashDataPrismaTransactionForTable').mockResolvedValue(undefined);
-      (service as any).recordRemovalColdStorageService = { deleteReasonPrefix: vi.fn() };
-      const commentCleanup = { purgeRecordComments: vi.fn() };
-      const attachmentDb = {
-        deleteFrom: vi.fn().mockReturnThis(),
-        where: vi.fn().mockReturnThis(),
-        execute: vi.fn().mockResolvedValue(undefined),
-      };
-      (service as any).v2ContainerService = {
-        getContainerForTable: vi.fn().mockResolvedValue({
-          resolve: vi.fn().mockReturnValue(attachmentDb),
-        }),
-      };
-      (service as any).recordCommentCleanupService = commentCleanup;
-      prismaService.$tx.mockResolvedValueOnce(undefined);
+    const fieldTrashTime = new Date('2026-11-24T08:00:00.000Z');
+    const tombstone = { id: 'fld2', deletedTime: fieldTrashTime, version: 2 };
 
-      await expect((service as any).resetTableTrashItems('tbl1')).resolves.toEqual({
-        view: 1,
-        field: 2,
-        record: 1,
-      });
-      expect((service as any).v2ContainerService.getContainerForTable).toHaveBeenCalledWith('tbl1');
+    afterEach(() => {
+      vi.unstubAllEnvs();
     });
 
-    it('purges ops for a trash larger than the postgres bind parameter limit', async () => {
+    const setupMetadataCleanup = (isMetaFallback = false) => {
+      vi.stubEnv('PRISMA_META_DATABASE_URL', 'postgresql://localhost/metadata?schema=tenant_meta');
       const service = createService();
-      const recordIds = Array.from({ length: 70_000 }, (_, i) => `rec${i}`);
-      const tableTrash = {
-        findMany: vi.fn().mockResolvedValue([
-          { resourceType: TableTrashType.View, snapshot: JSON.stringify(['viw1']) },
-          { resourceType: TableTrashType.Record, snapshot: JSON.stringify(recordIds) },
-        ]),
+      const data = {
+        attachmentsTable: { deleteMany: vi.fn() },
+        $executeRawUnsafe: vi.fn(),
       };
-      vi.spyOn(service as any, 'trashDataPrismaForTable').mockResolvedValue({ tableTrash });
-      vi.spyOn(service as any, 'trashDataPrismaTransactionForTable').mockResolvedValue(undefined);
-      (service as any).recordRemovalColdStorageService = { deleteReasonPrefix: vi.fn() };
-      (service as any).recordCommentCleanupService = { purgeRecordComments: vi.fn() };
-      const tx = {
+      const dataTransaction = vi.fn(async (fn: (client: typeof data) => Promise<unknown>) =>
+        fn(data)
+      );
+      const resetClient = {
+        ...txClient,
+        attachmentsTable: { deleteMany: vi.fn() },
+        field: { findMany: vi.fn().mockResolvedValue([]) },
         view: { deleteMany: vi.fn() },
-        field: { deleteMany: vi.fn() },
+        $queryRaw: vi.fn(async (strings: TemplateStringsArray, _schema: Prisma.Sql) =>
+          strings.join('').includes('RETURNING') ? [{ id: tombstone.id }] : [{ id: 'tbl1' }]
+        ),
         taskReference: { deleteMany: vi.fn() },
         ops: { deleteMany: vi.fn() },
       };
-      prismaService.$tx.mockImplementationOnce(async (fn: (client: any) => Promise<unknown>) =>
-        fn(tx)
+      prismaService.$tx.mockImplementation(
+        async (fn: (client: typeof resetClient) => Promise<unknown>) => fn(resetClient)
+      );
+      (service as any).recordCommentCleanupService = { purgeRecordComments: vi.fn() };
+      (service as any).thresholdConfig = { bigTransactionTimeout: 1000 };
+      Object.assign(service, {
+        trashDataPrismaForTable: vi.fn().mockResolvedValue({ ...data, $tx: dataTransaction }),
+        dataDbClientManager: {
+          getDataDatabaseForTable: vi.fn().mockResolvedValue({ isMetaFallback }),
+        },
+      });
+      return { service, resetClient, data, dataTransaction };
+    };
+
+    const fieldTombstones = new Map([
+      [tombstone.id, { deletedTime: fieldTrashTime.toISOString(), version: tombstone.version }],
+    ]);
+
+    it('returns the purged counts from the table trash reset', async () => {
+      const { service, resetClient, data } = setupMetadataCleanup();
+      resetClient.field.findMany.mockResolvedValue([tombstone]);
+      const receipts = [
+        { outcome: 'clearedView', record_id: 'viw1' },
+        { outcome: 'clearedField', record_id: 'fld2' },
+        { outcome: 'cleared', record_id: 'rec1' },
+      ];
+      const dataPrisma = { $executeRawUnsafe: vi.fn() };
+
+      await expect(
+        service['cleanResetMetadata'](
+          { tableId: 'tbl1', id: 'act1' },
+          receipts,
+          fieldTombstones,
+          dataPrisma
+        )
+      ).resolves.toEqual({ view: 1, field: 1, record: 1 });
+      expect(resetClient.taskReference.deleteMany).toHaveBeenCalledWith({
+        where: { OR: [{ fromFieldId: { in: ['fld2'] } }, { toFieldId: { in: ['fld2'] } }] },
+      });
+      expect(resetClient.attachmentsTable.deleteMany).toHaveBeenCalledExactlyOnceWith({
+        where: { tableId: 'tbl1', fieldId: { in: ['fld2'] } },
+      });
+      expect(data.attachmentsTable.deleteMany).toHaveBeenCalledExactlyOnceWith({
+        where: { tableId: 'tbl1', fieldId: { in: ['fld2'] } },
+      });
+      expect(resetClient.ops.deleteMany).toHaveBeenCalledWith({
+        where: { collection: 'tbl1', docId: { in: ['viw1', 'fld2', 'rec1'] } },
+      });
+      expect((service as any).recordCommentCleanupService.purgeRecordComments).toHaveBeenCalledWith(
+        'tbl1',
+        ['rec1']
+      );
+    });
+
+    it('keeps co-located attachment cleanup in the metadata transaction', async () => {
+      const { service, resetClient, data, dataTransaction } = setupMetadataCleanup(true);
+      resetClient.field.findMany.mockResolvedValue([tombstone]);
+      const dataPrisma = { $executeRawUnsafe: vi.fn() };
+
+      await service['cleanResetMetadata'](
+        { tableId: 'tbl1', id: 'act1' },
+        [{ outcome: 'clearedField', record_id: 'fld2' }],
+        fieldTombstones,
+        dataPrisma
       );
 
-      await (service as any).resetTableTrashItems('tbl1');
+      expect(resetClient.attachmentsTable.deleteMany).toHaveBeenCalledExactlyOnceWith({
+        where: { tableId: 'tbl1', fieldId: { in: ['fld2'] } },
+      });
+      expect(data.attachmentsTable.deleteMany).not.toHaveBeenCalled();
+      expect(dataTransaction).not.toHaveBeenCalled();
+    });
 
-      const batches: string[][] = tx.ops.deleteMany.mock.calls.map(
+    it('skips a live field and removes its receipt from the purge counts', async () => {
+      const { service, resetClient, data } = setupMetadataCleanup();
+      resetClient.field.findMany.mockResolvedValue([
+        { id: 'fld2', deletedTime: null, version: tombstone.version },
+      ]);
+      const dataPrisma = { $executeRawUnsafe: vi.fn() };
+
+      await expect(
+        service['cleanResetMetadata'](
+          { tableId: 'tbl1', id: 'act1' },
+          [{ outcome: 'clearedField', record_id: 'fld2' }],
+          fieldTombstones,
+          dataPrisma
+        )
+      ).resolves.toEqual({ view: 0, field: 0, record: 0 });
+      expect(resetClient.taskReference.deleteMany).not.toHaveBeenCalled();
+      expect(resetClient.attachmentsTable.deleteMany).not.toHaveBeenCalled();
+      expect(data.attachmentsTable.deleteMany).not.toHaveBeenCalled();
+      expect(dataPrisma.$executeRawUnsafe).toHaveBeenCalledWith(
+        expect.stringContaining(`outcome = 'retainedField'`),
+        'tbl1',
+        'act1',
+        ['fld2']
+      );
+    });
+
+    it('retains the observed index while a newer tombstone exists', async () => {
+      const { service, resetClient, data } = setupMetadataCleanup();
+      resetClient.field.findMany.mockResolvedValue([
+        { id: 'fld2', deletedTime: new Date('2026-11-24T09:00:00.000Z'), version: 3 },
+      ]);
+      const dataPrisma = { $executeRawUnsafe: vi.fn() };
+
+      await expect(
+        service['cleanResetMetadata'](
+          { tableId: 'tbl1', id: 'act1' },
+          [{ outcome: 'clearedField', record_id: 'fld2' }],
+          fieldTombstones,
+          dataPrisma
+        )
+      ).resolves.toEqual({ view: 0, field: 0, record: 0 });
+      expect(resetClient.$queryRaw).not.toHaveBeenCalled();
+      expect(resetClient.taskReference.deleteMany).not.toHaveBeenCalled();
+      expect(resetClient.attachmentsTable.deleteMany).not.toHaveBeenCalled();
+      expect(data.attachmentsTable.deleteMany).not.toHaveBeenCalled();
+    });
+
+    it('retries routed attachment cleanup after the metadata row was purged', async () => {
+      const { service, resetClient, data } = setupMetadataCleanup();
+      resetClient.field.findMany.mockResolvedValue([tombstone]);
+      data.attachmentsTable.deleteMany.mockRejectedValueOnce(
+        new Error('data database unavailable')
+      );
+      const dataPrisma = { $executeRawUnsafe: vi.fn() };
+
+      await expect(
+        service['cleanResetMetadata'](
+          { tableId: 'tbl1', id: 'act1' },
+          [{ outcome: 'clearedField', record_id: 'fld2' }],
+          fieldTombstones,
+          dataPrisma
+        )
+      ).rejects.toThrow('data database unavailable');
+      expect(audit.emitAtomic).toHaveBeenCalledExactlyOnceWith({
+        action: 'trash.reset',
+        resourceId: 'tbl1',
+        params: {
+          resourceType: TrashType.Table,
+          tableId: 'tbl1',
+          counts: { view: 0, field: 1, record: 0 },
+        },
+      });
+
+      resetClient.field.findMany.mockResolvedValue([]);
+      await expect(
+        service['cleanResetMetadata'](
+          { tableId: 'tbl1', id: 'act1' },
+          [{ outcome: 'clearedField', record_id: 'fld2' }],
+          fieldTombstones,
+          dataPrisma
+        )
+      ).resolves.toEqual({ view: 0, field: 1, record: 0 });
+      expect(data.attachmentsTable.deleteMany).toHaveBeenLastCalledWith({
+        where: { tableId: 'tbl1', fieldId: { in: ['fld2'] } },
+      });
+    });
+
+    it('purges ops for a trash larger than the postgres bind parameter limit', async () => {
+      const { service, resetClient } = setupMetadataCleanup();
+      const recordIds = Array.from({ length: 70_000 }, (_, i) => `rec${i}`);
+      const receipts = [
+        { outcome: 'clearedView', record_id: 'viw1' },
+        ...recordIds.map((id) => ({ outcome: 'cleared', record_id: id })),
+      ];
+      const dataPrisma = { $executeRawUnsafe: vi.fn() };
+
+      await service['cleanResetMetadata'](
+        { tableId: 'tbl1', id: 'act1' },
+        receipts,
+        new Map(),
+        dataPrisma
+      );
+
+      const batches = resetClient.ops.deleteMany.mock.calls.map(
         ([args]: any[]) => args.where.docId.in
       );
       expect(batches.every((ids) => ids.length <= 32767)).toBe(true);
       expect(new Set(batches.flat())).toEqual(new Set(['viw1', ...recordIds]));
       expect(
-        tx.ops.deleteMany.mock.calls.every(([args]: any[]) => args.where.collection === 'tbl1')
+        resetClient.ops.deleteMany.mock.calls.every(
+          ([args]: any[]) => args.where.collection === 'tbl1'
+        )
       ).toBe(true);
+    });
+
+    const fieldHeadRow = (snapshot: unknown, createdTime = fieldTrashTime) => ({
+      id: 'opr1',
+      snapshot: JSON.stringify(snapshot),
+      createdTime,
+    });
+
+    it('keeps a field redo snapshot while its metadata recovery is pending', async () => {
+      const { service, data, dataTransaction } = setupMetadataCleanup();
+      const observedHeads = [{ id: 'opr1', createdTime: fieldTrashTime.toISOString() }];
+      const dataPrisma = {
+        $queryRawUnsafe: vi.fn().mockResolvedValue([
+          fieldHeadRow({
+            fields: [{ id: 'fld1' }, { id: 'fld2' }],
+            replayOperationId: 'redo-operation',
+          }),
+        ]),
+      };
+      prismaService.field.findMany.mockResolvedValue([
+        { id: 'fld1', deletedTime: null },
+        { id: 'fld2', deletedTime: null },
+      ]);
+
+      await service['cleanupFieldTrashHeads'](
+        { tableId: 'tbl1', id: 'act1' },
+        dataPrisma as never,
+        observedHeads
+      );
+
+      expect(data.$executeRawUnsafe).not.toHaveBeenCalled();
+      expect(dataTransaction).not.toHaveBeenCalled();
+    });
+
+    it('purges a field redo snapshot after its fields are absent', async () => {
+      const { service, data } = setupMetadataCleanup();
+      const observedHeads = [{ id: 'opr1', createdTime: fieldTrashTime.toISOString() }];
+      const dataPrisma = {
+        $queryRawUnsafe: vi.fn().mockResolvedValue([
+          fieldHeadRow({
+            fields: [{ id: 'fld2' }],
+            replayOperationId: 'redo-operation',
+          }),
+        ]),
+      };
+      prismaService.field.findMany.mockResolvedValue([]);
+
+      await service['cleanupFieldTrashHeads'](
+        { tableId: 'tbl1', id: 'act1' },
+        dataPrisma as never,
+        observedHeads
+      );
+
+      expect(data.$executeRawUnsafe).toHaveBeenCalledExactlyOnceWith(
+        expect.stringContaining('DELETE FROM table_trash'),
+        'tbl1',
+        TableTrashType.Field,
+        ['opr1']
+      );
+    });
+
+    it('deletes a historical field snapshot whose live field needs no cleanup', async () => {
+      const { service, data } = setupMetadataCleanup();
+      const observedHeads = [{ id: 'opr1', createdTime: fieldTrashTime.toISOString() }];
+      const dataPrisma = {
+        $queryRawUnsafe: vi
+          .fn()
+          .mockResolvedValue([fieldHeadRow({ fields: [{ id: 'fld1' }, { id: 'fld2' }] })]),
+      };
+      prismaService.field.findMany.mockResolvedValue([
+        { id: 'fld1', deletedTime: null },
+        { id: 'fld2', deletedTime: null },
+      ]);
+
+      await service['cleanupFieldTrashHeads'](
+        { tableId: 'tbl1', id: 'act1' },
+        dataPrisma as never,
+        observedHeads
+      );
+
+      expect(data.$executeRawUnsafe).toHaveBeenCalledExactlyOnceWith(
+        expect.stringContaining('DELETE FROM table_trash'),
+        'tbl1',
+        TableTrashType.Field,
+        ['opr1']
+      );
     });
   });
 });

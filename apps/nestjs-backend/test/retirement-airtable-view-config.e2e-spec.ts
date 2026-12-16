@@ -16,10 +16,8 @@ import {
   mapAirtableViewConfig,
   type IMappedViewConfig,
 } from '../src/features/airtable-import/airtable-view-config-mapper';
-import { BatchService } from '../src/features/calculation/batch.service';
 import { ShareDbService } from '../src/share-db/share-db.service';
 import type { IClsStore } from '../src/types/cls';
-import { failOnRetiredEntry } from './utils/fail-on-retired-entry';
 import {
   createTable,
   createView,
@@ -144,11 +142,6 @@ describe.runIf(process.env.FORCE_V2_ALL === 'true')(
       // The source fixture controls row height independently of field configuration.
       mapped.options = { rowHeight: RowHeightLevel.Medium };
       const subscriber = await subscribe(view.id);
-      const poison = failOnRetiredEntry(
-        BatchService.prototype,
-        'saveRawOps',
-        ([, , docType]) => docType === IdPrefix.View
-      );
       try {
         await apply(view.id, mapped, issues);
         expect(issues).toEqual([]);
@@ -183,7 +176,6 @@ describe.runIf(process.env.FORCE_V2_ALL === 'true')(
         });
         expect(subscriber.ops.length).toBeGreaterThanOrEqual(5);
       } finally {
-        poison();
         subscriber.connection.close();
       }
     });

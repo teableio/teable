@@ -9,6 +9,7 @@ import { DataDbClientManager } from '../../global/data-db-client-manager.service
 import { ProvisionAttemptService } from './provision-attempt.service';
 import {
   decideProvisionReconciliation,
+  resolveProvisionWindows,
   type IProvisionReconciliationCandidate,
   type IProvisionStorageProbe,
   type ProvisionReconciliationDecision,
@@ -17,8 +18,6 @@ import {
 import { provisionReconciliation } from './provision-reconciliation.metrics';
 
 const defaultIntervalMs = 10 * 60_000;
-const defaultStaleMs = 60 * 60_000;
-const defaultLeaseMs = 5 * 60_000;
 const defaultBatchSize = 100;
 const stockAlertSampleSize = 5;
 const stockAlertPageSize = 50;
@@ -65,6 +64,30 @@ const parseNonNegativeInteger = (value: string | undefined, fallback: number) =>
 
 const quoteIdentifier = (identifier: string) => `"${identifier.replace(/"/g, '""')}"`;
 
+const unresolvedDeleteOutcome = {
+  failed: 'alert_unresolved_delete',
+  stalled: 'alert_stalled_delete',
+} as const;
+
+/**
+ * Why a table's latest deletion is reported: `failed` once it is `error`; `stalled` while the
+ * table is still `deleting` behind it, `pending` (no runner claims a deletion) since before
+ * `staleBefore`. Otherwise it is settled or may still be running.
+ */
+const unresolvedDeleteReason = (
+  provisionState: ProvisionState,
+  operation: { status: string; createdTime: Date; lastModifiedTime: Date | null },
+  staleBefore: Date
+): keyof typeof unresolvedDeleteOutcome | undefined => {
+  if (operation.status === 'error') return 'failed';
+  const lastActivity = operation.lastModifiedTime ?? operation.createdTime;
+  return provisionState === ProvisionState.deleting &&
+    operation.status === 'pending' &&
+    lastActivity.getTime() < staleBefore.getTime()
+    ? 'stalled'
+    : undefined;
+};
+
 /**
  * Scheduled detector for v1 provisioning: a `pending` table or base only ever
  * leaves that state from the request that set it. If the process dies between
@@ -87,6 +110,10 @@ const quoteIdentifier = (identifier: string) => `"${identifier.replace(/"/g, '""
  * schema DDL only), unknown owner, an unreadable route and any v2-owned
  * operation are alerted on and left untouched. Stock rows written before this
  * release carry no attempt at all; they are alerted on when sampled.
+ *
+ * Each round also reports a table deletion that failed, or stalled while its
+ * table stays `deleting`, leaving the table unreachable
+ * (alertUnresolvedTableDeletes), likewise without changing it.
  */
 
 @Injectable()
@@ -102,6 +129,8 @@ export class TableProvisionReconciliationService
   /** Attempt generation -> first round it was observed inert (no storage, no writer activity). */
   private readonly inertSeenAt = new Map<string, { at: number; heartbeat: number }>();
   private readonly stockOffset = new Map<ProvisionResourceType, number>();
+  /** Last table id of the previous full page of unresolved deletions; unset starts over. */
+  private unresolvedDeleteCursor?: string;
   private readonly lastAlertAt = new Map<string, number>();
 
   constructor(
@@ -132,10 +161,7 @@ export class TableProvisionReconciliationService
   }
 
   private get staleMs() {
-    return parsePositiveInteger(
-      this.configService.get<string>('TABLE_PROVISION_RECONCILIATION_STALE_MS'),
-      defaultStaleMs
-    );
+    return resolveProvisionWindows((key) => this.configService.get<string>(key)).staleMs;
   }
 
   /**
@@ -144,15 +170,7 @@ export class TableProvisionReconciliationService
    * expired has no live writer to fence against.
    */
   private get leaseMs() {
-    // Never shorter than the 10s renewal interval: a shorter lease would expire
-    // between two successful renewals.
-    return Math.max(
-      60_000,
-      parsePositiveInteger(
-        this.configService.get<string>('TABLE_PROVISION_RECONCILIATION_LEASE_MS'),
-        defaultLeaseMs
-      )
-    );
+    return resolveProvisionWindows((key) => this.configService.get<string>(key)).leaseMs;
   }
 
   private get confirmationMs() {
@@ -414,6 +432,7 @@ export class TableProvisionReconciliationService
     if (this.inertSeenAt.size > 10_000) this.inertSeenAt.clear();
 
     alerted += await this.alertStockRows(staleBefore);
+    alerted += await this.alertUnresolvedTableDeletes(staleBefore);
 
     const summary = {
       scannedTables: tables.length,
@@ -567,6 +586,99 @@ export class TableProvisionReconciliationService
     };
   }
 
+  /** Whether an alert's log line is due: each one repeats at most hourly. */
+  private takeAlertLogSlot(key: string) {
+    const now = Date.now();
+    const last = this.lastAlertAt.get(key);
+    if (last !== undefined && now - last < alertCooldownMs) return false;
+    if (this.lastAlertAt.size > 5000) {
+      for (const [entry, at] of this.lastAlertAt) {
+        if (now - at >= alertCooldownMs) this.lastAlertAt.delete(entry);
+      }
+    }
+    this.lastAlertAt.set(key, now);
+    return true;
+  }
+
+  /**
+   * Reports each table a deletion left out of its user's reach (a duplicate or export of its base
+   * fails on it too), for someone to check by hand. Nothing resumes a `table.delete` operation
+   * (the runner has no handler for it), and nothing here changes it:
+   * - failed: the latest deletion is `error`. Its data may already be gone, so a retry could act
+   *   on a table in an unknown state.
+   * - stalled: the table is still `deleting` behind a deletion its request ended or died without
+   *   settling, past the stale window. A newer one may still be running and is skipped.
+   * The scan starts from unresolved tables, not operations, behind a cursor that rotates across
+   * rounds, so tables recovered since cannot crowd the rest out.
+   */
+  private async alertUnresolvedTableDeletes(staleBefore: Date) {
+    // No table deletedTime filter: a permanent delete from the trash fails or stalls with it set.
+    const tables = await this.prismaService.tableMeta.findMany({
+      where: {
+        provisionState: { in: [ProvisionState.error, ProvisionState.deleting] },
+        base: { deletedTime: null },
+        ...(this.unresolvedDeleteCursor ? { id: { gt: this.unresolvedDeleteCursor } } : {}),
+      },
+      select: { id: true, baseId: true, provisionState: true },
+      orderBy: { id: 'asc' },
+      take: stockAlertScanLimit,
+    });
+    // A full page moves the cursor on; a short one wraps it to the start.
+    this.unresolvedDeleteCursor =
+      tables.length === stockAlertScanLimit ? tables[tables.length - 1].id : undefined;
+    if (!tables.length) return 0;
+
+    const operations = await this.prismaService.schemaOperation.findMany({
+      where: {
+        type: 'table.delete',
+        resourceType: 'table',
+        resourceId: { in: tables.map(({ id }) => id) },
+      },
+      select: {
+        id: true,
+        resourceId: true,
+        status: true,
+        lastError: true,
+        createdTime: true,
+        lastModifiedTime: true,
+      },
+      orderBy: [{ createdTime: 'desc' }, { id: 'desc' }],
+    });
+    // Only each table's latest deletion counts.
+    const latest = new Map<string, (typeof operations)[number]>();
+    for (const operation of operations) {
+      if (!latest.has(operation.resourceId)) latest.set(operation.resourceId, operation);
+    }
+
+    let alerted = 0;
+    for (const table of tables) {
+      const operation = latest.get(table.id);
+      if (!operation) continue;
+      const reason = unresolvedDeleteReason(table.provisionState, operation, staleBefore);
+      if (!reason) continue;
+      alerted += 1;
+      provisionReconciliation.add(1, {
+        resource: 'table',
+        outcome: unresolvedDeleteOutcome[reason],
+      });
+      if (!this.takeAlertLogSlot(`table:${table.id}:unresolved_delete`)) continue;
+      this.logger.warn(
+        JSON.stringify({
+          event: 'table.delete.unresolved',
+          reason,
+          operationId: operation.id,
+          operationStatus: operation.status,
+          tableId: table.id,
+          baseId: table.baseId,
+          provisionState: table.provisionState,
+          operationTime: operation.lastModifiedTime ?? operation.createdTime,
+          lastError: operation.lastError,
+        })
+      );
+    }
+    return alerted;
+  }
+
   private alert(
     candidate: IProvisionReconciliationCandidate,
     decision: ProvisionReconciliationDecision
@@ -577,16 +689,9 @@ export class TableProvisionReconciliationService
 
     // An alerted row stays pending across every round; the
     // metric keeps the rate visible while the log repeats at most hourly.
-    const key = `${candidate.resourceType}:${candidate.resourceId}:${decision}`;
-    const now = Date.now();
-    const last = this.lastAlertAt.get(key);
-    if (last !== undefined && now - last < alertCooldownMs) return true;
-    if (this.lastAlertAt.size > 5000) {
-      for (const [entry, at] of this.lastAlertAt) {
-        if (now - at >= alertCooldownMs) this.lastAlertAt.delete(entry);
-      }
+    if (!this.takeAlertLogSlot(`${candidate.resourceType}:${candidate.resourceId}:${decision}`)) {
+      return true;
     }
-    this.lastAlertAt.set(key, now);
 
     this.logger.warn(
       JSON.stringify({

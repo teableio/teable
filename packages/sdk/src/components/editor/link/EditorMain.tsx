@@ -20,6 +20,7 @@ import {
   useViewId,
 } from '../../../hooks';
 import { useContentDir } from '../../../hooks/use-content-dir';
+import { useIsTouchDevice } from '../../../hooks/use-is-touch-device';
 import { CreateRecordModal } from '../../create-record';
 import { ExpandRecordPanelHostContext, OUTSIDE_PANEL_HOST } from '../../expand-record/PanelContext';
 import { SearchInput } from '../../search';
@@ -62,6 +63,7 @@ const LinkEditorInnerBase: ForwardRefRenderFunction<ILinkEditorMainRef, ILinkEdi
     currentRecordTitle,
   } = props;
 
+  const isTouchDevice = useIsTouchDevice();
   const { searchQuery } = useSearch();
   const rowCount = useRowCount() || 0;
   const baseId = useBaseId();
@@ -253,7 +255,8 @@ const LinkEditorInnerBase: ForwardRefRenderFunction<ILinkEditorMainRef, ILinkEdi
         </div>
       </div>
       <div className="flex items-center justify-between">
-        <SearchInput container={props.container} />
+        {/* Under a finger, focusing the field would raise the keyboard over the records. */}
+        <SearchInput container={props.container} focusOnMount={!isTouchDevice} />
         <div className="ms-4">
           <Tabs
             value={listType === LinkListType.Selected ? 'selected' : 'all'}

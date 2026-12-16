@@ -188,7 +188,8 @@ const inferFieldTypeFromRule = (result: IntegrityResult) => {
     ruleType === 'fk_column' ||
     ruleType === 'order_column' ||
     ruleType === 'field_meta' ||
-    ruleType === 'symmetric_field'
+    ruleType === 'symmetric_field' ||
+    ruleType === 'many_many_shared_junction'
   ) {
     return { type: FieldType.Link };
   }

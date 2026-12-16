@@ -1,10 +1,20 @@
 /* eslint-disable sonarjs/no-duplicate-string */
+import { randomUUID } from 'node:crypto';
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import type { Action } from '@teable/core';
 import { HttpErrorCode } from '@teable/core';
 import type { DataPrismaService } from '@teable/db-data-prisma';
 import type { IRedoVo, IUndoRedoStreamEvent, IUndoVo } from '@teable/openapi';
+import { v2DataDbTokens } from '@teable/v2-adapter-db-postgres-pg';
 import {
+  interruptedUndoResult,
+  runOrderedTrashAction,
+  trashRestoreCounts,
+  trashRelations,
+  TrashTargetChanged,
+} from '@teable/v2-adapter-table-repository-postgres';
+import {
+  ActorId,
   domainError,
   flattenUndoRedoCommands,
   TableId,
@@ -13,6 +23,7 @@ import {
 } from '@teable/v2-core';
 import type {
   DomainError,
+  IUndoRedoStore,
   UndoEntry,
   UndoRedoCommandData,
   UndoRedoReplayMode,
@@ -20,6 +31,7 @@ import type {
   UndoRedoReplayResult,
   UndoRedoStackService as V2UndoRedoStackService,
 } from '@teable/v2-core';
+import { sql, type Kysely } from 'kysely';
 import { ClsService } from 'nestjs-cls';
 import { err, ok } from 'neverthrow';
 import type { Result } from 'neverthrow';
@@ -27,8 +39,13 @@ import { CustomHttpException } from '../../../custom.exception';
 import { DataDbClientManager } from '../../../global/data-db-client-manager.service';
 import type { IClsStore } from '../../../types/cls';
 import { PermissionService } from '../../auth/permission.service';
+import {
+  USER_ORGANIZATION_RESOLVER,
+  type IUserOrganizationResolver,
+} from '../../auth/user-organization-resolver';
 import { RecordRemovalTombstoneService } from '../../record-removal-cold/record-removal-tombstone.service';
 import { SpaceDataDbMigrationGuardService } from '../../space/space-data-db-migration-guard.service';
+import { TrashService } from '../../trash/trash.service';
 import { V2ContainerService } from '../../v2/v2-container.service';
 import { V2ExecutionContextFactory } from '../../v2/v2-execution-context.factory';
 import { getErrorLocalization } from '../../v2/v2-http-error';
@@ -37,6 +54,7 @@ import {
   IUndoRedoPermissionResolver,
   UNDO_REDO_PERMISSION_RESOLVER,
 } from '../undo-redo-permission';
+import { finishReadyUndo } from './finish-ready-undo';
 
 export const X_TEABLE_UNDO_REDO_ENGINE_HEADER = 'x-teable-undo-redo-engine';
 
@@ -44,11 +62,14 @@ export const X_TEABLE_UNDO_REDO_ENGINE_HEADER = 'x-teable-undo-redo-engine';
 // (undo of a delete) or RestoreArchivedRecords (undo of an archive) deletes the
 // matching record_trash rows inside the engine, so these are the ids whose cold
 // copies need suppression.
-const collectV2RestoredRecordIds = (command: UndoRedoCommandData): string[] => {
+const collectV2RestoredRecordIds = (command: UndoRedoCommandData, legacyOnly = false): string[] => {
   const leaves = flattenUndoRedoCommands(command);
   const recordIds = new Set<string>();
   for (const leaf of leaves) {
-    if (leaf.type === 'RestoreRecords' || leaf.type === 'RestoreArchivedRecords') {
+    if (
+      (leaf.type === 'RestoreRecords' && (!legacyOnly || !leaf.payload.deletionOperationId)) ||
+      leaf.type === 'RestoreArchivedRecords'
+    ) {
       leaf.payload.records.forEach((record) => recordIds.add(record.recordId));
     }
   }
@@ -75,11 +96,35 @@ type IUndoRedoMode = 'undo' | 'redo';
 
 type IV2Replay = {
   result: Result<UndoRedoReplayResult | null, DomainError>;
+  interruption?: IUndoVo['interruption'];
+  recordRestore?: IUndoVo['recordRestore'];
   // The host exception raised by the permission gate, carried out of the
   // Result-only engine so the caller can rethrow it (403) instead of
   // reporting a `failed` replay.
   gateError?: unknown;
 };
+
+function undoTerminal(
+  recordRestore: IUndoVo['recordRestore'],
+  interruption?: IUndoVo['interruption']
+): Pick<IUndoVo, 'status' | 'recordRestore' | 'interruption'> & {
+  status: 'fulfilled' | 'partial' | 'unavailable';
+} {
+  if (interruption)
+    return {
+      status: recordRestore?.restored ? 'partial' : 'unavailable',
+      recordRestore,
+      interruption,
+    };
+  if (!recordRestore) return { status: 'fulfilled' };
+  const status =
+    recordRestore.restored === recordRestore.requested
+      ? 'fulfilled'
+      : recordRestore.restored
+        ? 'partial'
+        : 'unavailable';
+  return { status, recordRestore };
+}
 
 class UndoRedoStreamQueue<T> implements AsyncIterable<T> {
   private readonly values: T[] = [];
@@ -133,6 +178,12 @@ class UndoRedoStreamQueue<T> implements AsyncIterable<T> {
 @Injectable()
 export class UndoRedoService {
   logger = new Logger(UndoRedoService.name);
+  @Optional()
+  @Inject(USER_ORGANIZATION_RESOLVER)
+  private readonly userOrganization?: IUserOrganizationResolver;
+  @Optional()
+  @Inject(TrashService)
+  private readonly trashService?: TrashService;
   constructor(
     private readonly v2ContainerService: V2ContainerService,
     private readonly v2ContextFactory: V2ExecutionContextFactory,
@@ -155,7 +206,7 @@ export class UndoRedoService {
   // the response would invite a retry that pops ANOTHER stack entry.
   private async markV2RestoredTombstones(tableId: string, command: UndoRedoCommandData) {
     try {
-      const recordIds = collectV2RestoredRecordIds(command);
+      const recordIds = collectV2RestoredRecordIds(command, true);
       if (recordIds.length === 0) {
         return;
       }
@@ -241,15 +292,18 @@ export class UndoRedoService {
     context.windowId = windowId;
 
     let gateError: unknown;
+    const requiredActions = new Set<Action>();
     const beforeReplay = async (
       entry: UndoEntry,
       replayMode: UndoRedoReplayMode
     ): Promise<Result<void, DomainError>> => {
       try {
+        const actions = getV2UndoRedoRequiredActions(entry, replayMode);
+        for (const action of actions ?? []) requiredActions.add(action);
         await this.assertReplayPermitted(
           tableId,
           replayMode,
-          getV2UndoRedoRequiredActions(entry, replayMode),
+          actions,
           describeV2Entry(entry, replayMode)
         );
         return ok(undefined);
@@ -279,11 +333,214 @@ export class UndoRedoService {
         );
       },
     };
-    const result =
-      mode === 'undo'
-        ? await stackService.applyUndo(replayContext, tableIdResult.value, windowId, options)
-        : await stackService.applyRedo(replayContext, tableIdResult.value, windowId, options);
-    return { result, gateError };
+    if (mode === 'redo') {
+      const result = await stackService.applyRedo(
+        replayContext,
+        tableIdResult.value,
+        windowId,
+        options
+      );
+      return { result, gateError };
+    }
+    const db = container.resolve<Kysely<Record<string, never>>>(v2DataDbTokens.db);
+    try {
+      const store = container.resolve<IUndoRedoStore>(v2CoreTokens.undoRedoStore);
+      const scope = { actorId: context.actorId, tableId: tableIdResult.value, windowId };
+      const observed = store.readHistoryVersion
+        ? await store.readHistoryVersion(scope)
+        : (await store.readRevision?.(scope))?.map((revision) => ({ revision, generation: null }));
+      if (observed?.isErr()) return { result: err(observed.error) };
+      const tokenId = this.cls.get('accessTokenId');
+      const actorId = context.actorId.toString();
+      const fingerprint = tokenId
+        ? await this.permissionService.undoCredentialFingerprint(actorId, tokenId)
+        : null;
+      if (tokenId && !fingerprint)
+        throw new CustomHttpException('Undo credential expired', HttpErrorCode.UNAUTHORIZED);
+      const completed = await runOrderedTrashAction(
+        db,
+        {
+          id: this.cls.get('trashActionId') ?? randomUUID(),
+          tableId,
+          windowId,
+          kind: 'undo',
+          waitSignal: this.cls.get('requestAbortSignal'),
+          actorId: context.actorId.toString(),
+          revision: observed?.isOk() ? observed.value.revision : undefined,
+          generation: observed?.isOk() ? observed.value.generation : undefined,
+          credential: tokenId && fingerprint ? { tokenId, fingerprint } : undefined,
+          schema: container.resolve<{ pg: { schema?: string } }>(v2DataDbTokens.config).pg.schema,
+        },
+        async (fence) => {
+          const relations = trashRelations(fence.schema);
+          const checkpoint = await sql<{
+            revision: number | null;
+            generation: string | null;
+            ready: number | null;
+            reservation: string | null;
+            requested: number | null;
+            credential: { tokenId: string; fingerprint: string } | null;
+          }>`
+            SELECT (result->>'revision')::int AS revision, (result->>'ready')::int AS ready,
+              result->>'generation' AS generation,
+              result->>'reservation' AS reservation,
+              (result->>'requested')::int AS requested, result->'credential' AS credential
+            FROM ${relations.actions} WHERE table_id = ${tableId} AND id = ${fence.id} AND fence = ${fence.token}`.execute(
+            db
+          );
+          const target = checkpoint.rows[0];
+          if (!target) throw new Error('Undo ownership changed');
+          let requested = target.requested ?? 0;
+          const issuer = target.credential;
+          const authorized = async () =>
+            !issuer ||
+            (await this.permissionService.undoCredentialFingerprint(actorId, issuer.tokenId)) ===
+              issuer.fingerprint;
+          if (target.ready != null) {
+            await finishReadyUndo(store, scope, target.revision, target.reservation, target.ready);
+            return {
+              value: { entryCount: target.ready },
+              recordRestore: await trashRestoreCounts(db, fence),
+            };
+          }
+          if (issuer && !(await authorized())) {
+            return interruptedUndoResult(db, fence, requested);
+          }
+          if (issuer && (issuer.tokenId !== tokenId || issuer.fingerprint !== fingerprint)) {
+            throw new Error('Resume undo using the original credential');
+          }
+          const current = await store.readRevision?.(scope);
+          if (current?.isErr()) throw current.error;
+          if (
+            target.revision != null &&
+            target.revision !== (current?.isOk() ? current.value : undefined)
+          ) {
+            if (requested)
+              return interruptedUndoResult(db, fence, requested, 'history_unavailable');
+            throw new TrashTargetChanged('Undo target changed while waiting');
+          }
+          const authorizeWrite = async (): Promise<Result<void, DomainError>> => {
+            if (!(await authorized()))
+              return err(domainError.unauthorized({ message: 'Undo credential expired' }));
+            try {
+              const check = () =>
+                this.assertReplayPermitted(tableId, mode, [...requiredActions], 'undo write');
+              if (this.userOrganization && !this.isShareScopedRequest()) {
+                const organization = await this.userOrganization.getUserOrganization(actorId, true);
+                await this.cls.runWith(
+                  {
+                    ...this.cls.get(),
+                    organization: organization ?? undefined,
+                    dataLoaderCache: undefined,
+                  },
+                  check
+                );
+              } else await check();
+              return ok(undefined);
+            } catch (error) {
+              return err(
+                error instanceof CustomHttpException && [401, 403].includes(error.getStatus())
+                  ? domainError.forbidden({ message: error.message })
+                  : domainError.fromUnknown(error)
+              );
+            }
+          };
+          const result = await stackService.applyUndo(
+            { ...replayContext, recordTrashAction: { ...fence, authorizeWrite } },
+            tableIdResult.value,
+            windowId,
+            {
+              ...options,
+              expectedRevision: target.revision ?? undefined,
+              expectedGeneration: target.generation,
+              beforeRecordReplay: async (count) => {
+                requested = count;
+                const saved =
+                  await sql`UPDATE ${relations.actions} SET result = result || jsonb_build_object('requested', ${count}::int, 'required', ${JSON.stringify([...requiredActions])}::jsonb)
+                  WHERE table_id = ${tableId} AND id = ${fence.id} AND fence = ${fence.token} RETURNING id`.execute(
+                    db
+                  );
+                if (!saved.rows.length) throw new Error('Undo ownership changed before replay');
+              },
+              authorizeEntryWrite: async (entry, replayMode) => {
+                if (!(await authorized()))
+                  return err(
+                    domainError.unauthorized({
+                      message: 'Original undo credential is no longer valid',
+                    })
+                  );
+                return beforeReplay(entry, replayMode);
+              },
+              restoredForRedo: async (command) => {
+                const ids = collectV2RestoredRecordIds(command);
+                const rows = await sql<{
+                  record_id: string;
+                }>`SELECT record_id FROM ${relations.receipts}
+                  WHERE table_id = ${tableId} AND action_id = ${fence.id} AND outcome = 'restored'
+                    AND record_id = ANY(${ids}::text[])`.execute(db);
+                return new Set(rows.rows.map((r) => r.record_id));
+              },
+              beforeCursorCommit: async (count, reservation) => {
+                const update =
+                  await sql`UPDATE ${relations.actions} SET result = result || jsonb_build_object('ready', ${count}::int, 'reservation', ${reservation}::text)
+                  WHERE table_id = ${tableId} AND id = ${fence.id} AND fence = ${fence.token} RETURNING id`.execute(
+                    db
+                  );
+                if (!update.rows.length)
+                  throw new Error('Undo ownership changed before cursor commit');
+              },
+            }
+          );
+          if (result.isErr()) {
+            const permissionDenied =
+              gateError instanceof CustomHttpException
+                ? [401, 403].includes(gateError.getStatus())
+                : !gateError &&
+                  (result.error.tags.includes('unauthorized') ||
+                    result.error.tags.includes('forbidden'));
+            if (requested && permissionDenied) {
+              const interrupted = await interruptedUndoResult(db, fence, requested);
+              if (interrupted.recordRestore.restored > 0) return interrupted;
+            }
+            if (
+              requested &&
+              (result.error.code === 'undo_redo.revision_conflict' ||
+                result.error.code === 'undo_redo.entry_missing')
+            )
+              return interruptedUndoResult(db, fence, requested, 'history_unavailable');
+            if (gateError || result.error.code === 'undo_redo.revision_conflict')
+              throw new TrashTargetChanged(result.error.message);
+            throw result.error;
+          }
+          if (requested && !result.value)
+            return interruptedUndoResult(db, fence, requested, 'history_unavailable');
+          return { value: result.value, recordRestore: await trashRestoreCounts(db, fence) };
+        },
+        undefined,
+        this.trashService
+          ? (revoked) => this.trashService!.finishConsumedResetPages(revoked)
+          : undefined,
+        (actor, previousWindow, revision, reservation, count) =>
+          finishReadyUndo(
+            store,
+            {
+              actorId: ActorId.create(actor)._unsafeUnwrap(),
+              tableId: tableIdResult.value,
+              windowId: previousWindow,
+            },
+            revision,
+            reservation,
+            count
+          )
+      );
+      return {
+        result: ok(completed.value),
+        recordRestore: completed.recordRestore,
+        interruption: 'interruption' in completed ? completed.interruption : undefined,
+      };
+    } catch (error) {
+      return { result: err(domainError.fromUnknown(error)), gateError };
+    }
   }
 
   private async executeV2UndoRedo(
@@ -335,9 +592,7 @@ export class UndoRedoService {
     }
 
     return {
-      body: {
-        status: 'fulfilled',
-      },
+      body: undoTerminal(replay.recordRestore, replay.interruption),
       engine: 'v2',
     };
   }
@@ -351,17 +606,18 @@ export class UndoRedoService {
 
     void (async () => {
       try {
-        const { result: replayResult, gateError } = await this.replayV2(
-          tableId,
-          windowId,
-          mode,
-          (progress) =>
-            queue.push({
-              id: 'progress',
-              mode,
-              engine: 'v2',
-              ...progress,
-            })
+        const {
+          result: replayResult,
+          gateError,
+          recordRestore,
+          interruption,
+        } = await this.replayV2(tableId, windowId, mode, (progress) =>
+          queue.push({
+            id: 'progress',
+            mode,
+            engine: 'v2',
+            ...progress,
+          })
         );
         if (gateError) {
           throw gateError;
@@ -383,7 +639,9 @@ export class UndoRedoService {
           id: 'done',
           mode,
           engine: 'v2',
-          status: replayResult.value ? 'fulfilled' : 'empty',
+          ...(replayResult.value
+            ? undoTerminal(recordRestore, interruption)
+            : { status: 'empty' as const }),
         });
       } catch (error: unknown) {
         const message = error instanceof Error ? error.message : 'An unknown error occurred';

@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/naming-convention */
 /* eslint-disable sonarjs/cognitive-complexity */
+import { randomUUID } from 'node:crypto';
 import { Inject, Injectable, HttpException, HttpStatus, Optional } from '@nestjs/common';
 import { trace } from '@opentelemetry/api';
 import {
@@ -58,6 +59,9 @@ import type {
   IGroupPoint,
 } from '@teable/openapi';
 import { GroupPointType, RangeType } from '@teable/openapi';
+import { v2DataDbTokens } from '@teable/v2-adapter-db-postgres-pg';
+import { orderedDeleteStream } from '@teable/v2-adapter-table-repository-postgres';
+import type { Kysely } from 'kysely';
 import {
   mapDomainErrorToHttpError,
   mapDomainErrorToHttpStatus,
@@ -4632,18 +4636,13 @@ export class RecordOpenApiV2Service {
       );
     }
 
-    const result = await commandBus.execute<DeleteByRangeStreamCommand, DeleteByRangeStreamResult>(
+    return this.executeOrderedDeleteStream(
+      tableId,
+      container,
       context,
+      commandBus,
       commandResult.value
     );
-    if (result.isErr()) {
-      throwV2Error(
-        mapDomainErrorToHttpError(result.error),
-        mapDomainErrorToHttpStatus(result.error)
-      );
-    }
-
-    return this.wrapStreamAndClearPreference(result.value, tableId);
   }
 
   async deleteByIdStream(
@@ -4706,18 +4705,49 @@ export class RecordOpenApiV2Service {
       );
     }
 
-    const result = await commandBus.execute<DeleteByRangeStreamCommand, DeleteByRangeStreamResult>(
+    return this.executeOrderedDeleteStream(
+      tableId,
+      container,
       context,
+      commandBus,
       commandResult.value
     );
-    if (result.isErr()) {
-      throwV2Error(
-        mapDomainErrorToHttpError(result.error),
-        mapDomainErrorToHttpStatus(result.error)
-      );
-    }
+  }
 
-    return this.wrapStreamAndClearPreference(result.value, tableId);
+  private executeOrderedDeleteStream(
+    tableId: string,
+    container: DependencyContainer,
+    context: IExecutionContext,
+    commandBus: ICommandBus,
+    command: DeleteByRangeStreamCommand
+  ) {
+    const db = container.resolve<Kysely<Record<string, never>>>(v2DataDbTokens.db);
+    const id = context.requestId ?? randomUUID();
+    const stream = orderedDeleteStream(
+      db,
+      {
+        id,
+        tableId,
+        kind: 'delete',
+        actorId: context.actorId.toString(),
+        windowId: context.windowId,
+        schema: container.resolve<{ pg: { schema?: string } }>(v2DataDbTokens.config).pg.schema,
+      },
+      async function* (fence) {
+        const result = await commandBus.execute<
+          DeleteByRangeStreamCommand,
+          DeleteByRangeStreamResult
+        >({ ...context, requestId: id, recordTrashAction: fence }, command);
+        if (result.isErr()) {
+          throwV2Error(
+            mapDomainErrorToHttpError(result.error),
+            mapDomainErrorToHttpStatus(result.error)
+          );
+        }
+        yield* result.value;
+      }
+    );
+    return this.wrapStreamAndClearPreference(stream, tableId);
   }
 
   async duplicateByRangeStream(

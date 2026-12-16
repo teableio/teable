@@ -22,6 +22,7 @@ import {
 import {
   compressSql,
   createUniqueIndexStatement,
+  dropConstraintStatement,
   dropIndexStatement,
   quoteIdentifier,
   quoteTableIdentifier,
@@ -217,7 +218,12 @@ export class UniqueIndexRule implements ISchemaRule {
 
   down(ctx: SchemaRuleContext): Result<ReadonlyArray<TableSchemaStatementBuilder>, DomainError> {
     const table = this.getTargetTable(ctx);
-    return ok([dropIndexStatement(table, this.indexName)]);
+    // v1 made a one-to-one link unique with a constraint of the same name, and the constraint
+    // owns that index, so the index can only be dropped once the constraint is gone.
+    return ok([
+      dropConstraintStatement(table, this.indexName),
+      dropIndexStatement(table, this.indexName),
+    ]);
   }
 
   async manualRepair(

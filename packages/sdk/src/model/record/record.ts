@@ -64,8 +64,9 @@ export class Record extends RecordCore {
     return this.normalizeCellValue(fieldId);
   }
 
+  /** Empty for a field the record does not carry: hidden in the view, unreadable or deleted. */
   override getCellValueAsString(fieldId: string) {
-    return this.fieldMap[fieldId].cellValue2String(this.normalizeCellValue(fieldId));
+    return this.fieldMap?.[fieldId]?.cellValue2String(this.normalizeCellValue(fieldId)) ?? '';
   }
 
   static isLocked(permissions: Record['permissions'], fieldId: string) {

@@ -1,8 +1,12 @@
 /* eslint-disable require-yield */
 import { PGlite } from '@electric-sql/pglite';
-import { PostgresUnitOfWorkTransaction } from '@teable/v2-adapter-db-postgres-shared';
+import {
+  PostgresUnitOfWork,
+  PostgresUnitOfWorkTransaction,
+} from '@teable/v2-adapter-db-postgres-shared';
 import {
   ActorId,
+  AndSpec,
   BaseId,
   DbFieldName,
   FieldId,
@@ -18,7 +22,14 @@ import {
   ok,
   startOperationAttribution,
 } from '@teable/v2-core';
-import type { IHasher, ILogger, IRecordOrderCalculator } from '@teable/v2-core';
+import type {
+  IHasher,
+  ILogger,
+  IRecordOrderCalculator,
+  ISpecification,
+  ITableRecordConditionSpecVisitor,
+  TableRecord,
+} from '@teable/v2-core';
 import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
 import type { Dialect, QueryResult } from 'kysely';
 import {
@@ -215,6 +226,12 @@ const createRepository = (db: Kysely<DynamicDB>, table: Table) => {
     createNoopEventBus(),
     hasher
   );
+};
+
+// Meta and data share the one PGlite database.
+const createUnitOfWork = (db: Kysely<DynamicDB>) => {
+  const config = { pg: { connectionString: 'postgresql://local/teable' } };
+  return new PostgresUnitOfWork(db, db, config, config);
 };
 
 const createTableWithStorage = async (
@@ -493,83 +510,240 @@ describe('PostgresTableRecordRepository.updateMany (pglite)', () => {
     ]);
   });
 
-  it('pages a selector update by record id and counts unchanged matches', async () => {
-    const { table, schemaName, tableName, statusFieldId } = await createTableWithStorage(
+  it('reads matching record ids a window at a time in record id order', async () => {
+    // BYODB data databases hand the repository `db.withSchema(internalSchema)`.
+    const internalSchema = 'teable_internal_windows';
+    const { table, schemaName, tableName, amountFieldId } = await createTableWithStorage(
       db,
-      'update-many-pages'
+      'update-many-windows'
     );
-    createdSchemas.push(schemaName);
+    createdSchemas.push(schemaName, internalSchema);
+    await sql`CREATE SCHEMA ${sql.id(internalSchema)}`.execute(db);
     const fullTableName = `${schemaName}.${tableName}`;
-    const ids = ['p1', 'p2', 'p3', 'p4', 'p5'].map((seed) => createId('rec', seed));
-    // p2 already holds the target value: it is matched and locked but not updated.
+    const ids = ['w1', 'w2', 'w3', 'w4', 'w5', 'w6'].map((seed) => createId('rec', seed));
+    // w3 does not match.
     for (const [index, id] of ids.entries()) {
       await sql`
         INSERT INTO ${sql.table(fullTableName)} (
           __id, __created_time, __created_by, __last_modified_time, __last_modified_by,
           __version, col_title, col_amount, col_status
         )
-        VALUES (${id}, NOW(), 'seed', NOW(), 'seed', 1, 'Row', 1, ${index === 1 ? 'Done' : 'Open'})
+        VALUES (${id}, NOW(), 'seed', NOW(), 'seed', 1, 'Row', ${index === 2 ? 2 : 1}, 'Open')
       `.execute(db);
     }
     const filterSpec = buildRecordConditionSpec(table, {
-      fieldId: table.getFields()[1]!.id().toString(),
+      fieldId: amountFieldId,
       operator: 'is',
       value: 1,
     })._unsafeUnwrap();
+    const dataDb = db.withSchema(internalSchema) as unknown as Kysely<DynamicDB>;
+    const repository = createRepository(dataDb, table);
+    const unitOfWork = createUnitOfWork(dataDb);
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: ActorId.create('tester')._unsafeUnwrap(),
+    };
+    // As a filter update reads it: each window in a data transaction of its own.
+    const readWindow = async (afterRecordId?: string) =>
+      (
+        await unitOfWork.withTransaction(
+          context,
+          (transactionContext) =>
+            repository.findMatchingRecordIds(transactionContext, table, filterSpec, {
+              afterRecordId,
+              limit: 2,
+            }),
+          { scope: 'data' }
+        )
+      )._unsafeUnwrap();
+
+    expect(await readWindow()).toEqual({ recordIds: [ids[0], ids[1]], hasMore: true });
+    expect(await readWindow(ids[1])).toEqual({ recordIds: [ids[3], ids[4]], hasMore: true });
+    expect(await readWindow(ids[4])).toEqual({ recordIds: [ids[5]], hasMore: false });
+    // A full window with nothing after it is the last window too.
+    expect(await readWindow(ids[3])).toEqual({ recordIds: [ids[4], ids[5]], hasMore: false });
+    expect(await readWindow(ids[5])).toEqual({ recordIds: [], hasMore: false });
+    // The read takes no row lock.
+    expect(queries.filter((query) => query.includes('for no key update'))).toEqual([]);
+  });
+
+  it('reads a window under the bounded write limits, in the caller data transaction', async () => {
+    const { table, schemaName, tableName, amountFieldId } = await createTableWithStorage(
+      db,
+      'update-many-window-budget'
+    );
+    createdSchemas.push(schemaName);
+    const fullTableName = `${schemaName}.${tableName}`;
+    const insertRow = (executor: Kysely<V1TeableDatabase>, id: string) =>
+      sql`
+        INSERT INTO ${sql.table(fullTableName)} (
+          __id, __created_time, __created_by, __last_modified_time, __last_modified_by,
+          __version, col_title, col_amount, col_status
+        )
+        VALUES (${id}, NOW(), 'seed', NOW(), 'seed', 1, 'Row', 1, 'Open')
+      `.execute(executor);
+    const committedId = createId('rec', 'wb1');
+    const uncommittedId = createId('rec', 'wb2');
+    await insertRow(db, committedId);
+    const filterSpec = buildRecordConditionSpec(table, {
+      fieldId: amountFieldId,
+      operator: 'is',
+      value: 1,
+    })._unsafeUnwrap();
+    const repository = createRepository(db as unknown as Kysely<DynamicDB>, table);
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: ActorId.create('tester')._unsafeUnwrap(),
+    };
+    const readSettings = async (executor: Kysely<V1TeableDatabase>) =>
+      (
+        await sql<{ lock_timeout: string; statement_timeout: string }>`
+          SELECT current_setting('lock_timeout') AS lock_timeout,
+                 current_setting('statement_timeout') AS statement_timeout
+        `.execute(executor)
+      ).rows[0];
+
+    // In a short data transaction of its own, as a filter update reads it, the
+    // limits end with that transaction.
+    const ownQueryStart = queries.length;
+    const own = await createUnitOfWork(db as unknown as Kysely<DynamicDB>).withTransaction(
+      context,
+      (transactionContext) =>
+        repository.findMatchingRecordIds(transactionContext, table, filterSpec, { limit: 10 }),
+      { scope: 'data' }
+    );
+    expect(own._unsafeUnwrap()).toEqual({ recordIds: [committedId], hasMore: false });
+    expect(queries.slice(ownQueryStart).some((query) => query.includes('set_config'))).toBe(true);
+    expect(await readSettings(db)).toEqual({ lock_timeout: '0', statement_timeout: '0' });
+
+    // Inside the caller's transaction it sees that transaction's own rows and
+    // leaves its settings as they were.
+    const outcome = await db.transaction().execute(async (trx) => {
+      await insertRow(trx, uncommittedId);
+      await sql`SELECT set_config('statement_timeout', '2s', true)`.execute(trx);
+      const before = await readSettings(trx);
+      const result = await repository.findMatchingRecordIds(
+        { ...context, transaction: new PostgresUnitOfWorkTransaction(trx, 'data') },
+        table,
+        filterSpec,
+        { limit: 10 }
+      );
+      return { result, before, after: await readSettings(trx) };
+    });
+    expect([...outcome.result._unsafeUnwrap().recordIds].sort()).toEqual(
+      [committedId, uncommittedId].sort()
+    );
+    expect(outcome.after).toEqual(outcome.before);
+  });
+
+  it('refuses to read a window outside a data transaction', async () => {
+    const { table, schemaName, amountFieldId } = await createTableWithStorage(
+      db,
+      'update-many-window-no-tx'
+    );
+    createdSchemas.push(schemaName);
+    const filterSpec = buildRecordConditionSpec(table, {
+      fieldId: amountFieldId,
+      operator: 'is',
+      value: 1,
+    })._unsafeUnwrap();
+    const repository = createRepository(db as unknown as Kysely<DynamicDB>, table);
+    const queryStart = queries.length;
+
+    const result = await repository.findMatchingRecordIds(
+      {
+        operationAttribution: startOperationAttribution(),
+        actorId: ActorId.create('tester')._unsafeUnwrap(),
+      },
+      table,
+      filterSpec,
+      { limit: 10 }
+    );
+
+    // Its limits are transaction-local, so without a transaction it would read unbounded.
+    expect(result._unsafeUnwrapErr().code).toBe('unit_of_work.transaction_required');
+    expect(queries.slice(queryStart)).toEqual([]);
+  });
+
+  it('rejects a window read whose filter builds no condition', async () => {
+    const { table, schemaName } = await createTableWithStorage(db, 'update-many-window-empty');
+    createdSchemas.push(schemaName);
+    const emptySpec: ISpecification<TableRecord, ITableRecordConditionSpecVisitor> = {
+      isSatisfiedBy: () => true,
+      mutate: (record) => ok(record),
+      accept: () => ok(undefined),
+    };
+    const repository = createRepository(db as unknown as Kysely<DynamicDB>, table);
+    const queryStart = queries.length;
+
+    const result = await repository.findMatchingRecordIds(
+      {
+        operationAttribution: startOperationAttribution(),
+        actorId: ActorId.create('tester')._unsafeUnwrap(),
+      },
+      table,
+      emptySpec,
+      { limit: 10 }
+    );
+
+    // Its pages would then be bounded by their ids alone and write every row.
+    expect(result._unsafeUnwrapErr().code).toBe('record.bulk_update.empty_filter');
+    expect(queries.slice(queryStart)).toEqual([]);
+  });
+
+  it('writes a page of ids that still match the filter and counts unchanged matches', async () => {
+    const { table, schemaName, tableName, amountFieldId, statusFieldId } =
+      await createTableWithStorage(db, 'update-many-id-page');
+    createdSchemas.push(schemaName);
+    const fullTableName = `${schemaName}.${tableName}`;
+    const ids = ['p1', 'p2', 'p3', 'p4'].map((seed) => createId('rec', seed));
+    // p2 already holds the target value: matched, but not updated. p3 no longer
+    // matches since its window was read. p4 is not on the page.
+    for (const [index, id] of ids.entries()) {
+      await sql`
+        INSERT INTO ${sql.table(fullTableName)} (
+          __id, __created_time, __created_by, __last_modified_time, __last_modified_by,
+          __version, col_title, col_amount, col_status
+        )
+        VALUES (
+          ${id}, NOW(), 'seed', NOW(), 'seed', 1, 'Row',
+          ${index === 2 ? 2 : 1}, ${index === 1 ? 'Done' : 'Open'}
+        )
+      `.execute(db);
+    }
+    const filterSpec = buildRecordConditionSpec(table, {
+      fieldId: amountFieldId,
+      operator: 'is',
+      value: 1,
+    })._unsafeUnwrap();
+    const pageSpec = new AndSpec(
+      RecordByIdsSpec.create(ids.slice(0, 3).map((id) => RecordId.create(id)._unsafeUnwrap())),
+      filterSpec
+    );
     const mutateSpec = table
       .updateRecord(RecordId.create(ids[0]!)._unsafeUnwrap(), new Map([[statusFieldId, 'Done']]))
       ._unsafeUnwrap().mutateSpec;
     const repository = createRepository(db as unknown as Kysely<DynamicDB>, table);
-    const updatePage = async (afterRecordId?: string) =>
-      (
-        await repository.updateMany(
-          {
-            operationAttribution: startOperationAttribution(),
-            actorId: ActorId.create('tester')._unsafeUnwrap(),
-          },
-          table,
-          filterSpec,
-          mutateSpec,
-          { selectorBatch: { afterRecordId, limit: 2 }, skipComputedUpdates: true }
-        )
-      )._unsafeUnwrap();
 
-    const first = await updatePage();
-    expect(first.matchedCount).toBe(2);
-    expect(first.lastMatchedRecordId).toBe(ids[1]);
-    expect(first.updatedRecordIds.map((id) => id.toString())).toEqual([ids[0]]);
-    expect(first.hasMore).toBe(true);
+    const result = (
+      await repository.updateMany(
+        {
+          operationAttribution: startOperationAttribution(),
+          actorId: ActorId.create('tester')._unsafeUnwrap(),
+        },
+        table,
+        pageSpec,
+        mutateSpec,
+        { skipComputedUpdates: true }
+      )
+    )._unsafeUnwrap();
 
-    const second = await updatePage(first.lastMatchedRecordId);
-    expect(second.matchedCount).toBe(2);
-    expect(second.lastMatchedRecordId).toBe(ids[3]);
-    expect(second.hasMore).toBe(true);
-
-    const third = await updatePage(second.lastMatchedRecordId);
-    expect(third.matchedCount).toBe(1);
-    expect(third.lastMatchedRecordId).toBe(ids[4]);
-    expect(third.hasMore).toBe(false);
-
-    const done = await updatePage(third.lastMatchedRecordId);
-    expect(done.matchedCount).toBe(0);
-    expect(done.lastMatchedRecordId).toBeUndefined();
-    expect(done.hasMore).toBe(false);
-
-    // A full page with nothing after it is the last page too.
-    const fullLast = await updatePage(ids[2]);
-    expect(fullLast.matchedCount).toBe(2);
-    expect(fullLast.hasMore).toBe(false);
-
+    expect(result.matchedCount).toBe(2);
+    expect(result.updatedRecordIds.map((id) => id.toString())).toEqual([ids[0]]);
     const rows = await sql<{ col_status: string }>`
       SELECT col_status FROM ${sql.table(fullTableName)} ORDER BY __id
     `.execute(db);
-    expect(rows.rows.map((row) => row.col_status)).toEqual([
-      'Done',
-      'Done',
-      'Done',
-      'Done',
-      'Done',
-    ]);
+    expect(rows.rows.map((row) => row.col_status)).toEqual(['Done', 'Done', 'Open', 'Open']);
   });
 
   it('restores the transaction lock and statement settings after a bounded update', async () => {

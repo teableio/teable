@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { CustomHttpException } from '../../custom.exception';
 import { BaseTrashHandler } from '../base/base.trash-handler';
 import { FolderTrashHandler } from '../base-node/folder/folder.trash-handler';
+import { DashboardService } from '../dashboard/dashboard.service';
 import { DashboardTrashHandler } from '../dashboard/dashboard.trash-handler';
 import { SpaceTrashHandler } from '../space/space.trash-handler';
 import { TableTrashHandler } from '../table/table.trash-handler';
@@ -27,8 +28,9 @@ describe('TrashService write freeze', () => {
     },
     dashboard: {
       findUnique: vi.fn(),
-      deleteMany: vi.fn(),
+      deleteMany: vi.fn().mockResolvedValue({ count: 1 }),
     },
+    pluginInstall: { deleteMany: vi.fn() },
   };
   const prismaService = {
     $tx: vi.fn(async (fn: (client: typeof txClient) => Promise<unknown>) => fn(txClient)),
@@ -80,7 +82,16 @@ describe('TrashService write freeze', () => {
     (created as unknown as { resourceHandlers: unknown }).resourceHandlers =
       new TrashResourceHandlerRegistry([
         new TableTrashHandler(prismaService as never, tableOpenApiV2Service as never),
-        new DashboardTrashHandler(prismaService as never),
+        new DashboardTrashHandler(
+          prismaService as never,
+          new DashboardService(
+            prismaService as never,
+            {} as never,
+            {} as never,
+            {} as never,
+            {} as never
+          )
+        ),
         new FolderTrashHandler(prismaService as never, { get: vi.fn() } as never, {} as never),
         new SpaceTrashHandler(prismaService as never, spaceService as never),
         new BaseTrashHandler(prismaService as never, baseService as never),

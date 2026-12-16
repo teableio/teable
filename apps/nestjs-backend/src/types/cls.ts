@@ -44,6 +44,7 @@ export interface IClsStore extends ClsStore {
     isAdmin?: boolean | null;
   };
   accessTokenId?: string;
+  trashActionId?: string;
   /** Set by authenticated host/session/job adapters, never from a request payload. */
   recordInitiator?: RecordInitiator;
   actorStorageScope?: IRecordActorStorageScope;

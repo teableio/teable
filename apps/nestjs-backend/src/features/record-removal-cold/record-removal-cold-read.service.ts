@@ -60,12 +60,13 @@ export interface ICollectArchivedRowsInput {
   rowPredicate?: (row: IColdRemovalRow) => boolean;
   // Return active members among bounded candidates, before the page's top-k cutoff.
   filterCandidateIds?: (ids: string[]) => Promise<ReadonlySet<string>>;
+  filterCandidateRows?: (rows: IColdRemovalRow[]) => Promise<IColdRemovalRow[]>;
   // tombstone filter: rows restored/purged AFTER sinking must vanish from
   // cold reads. Receives (recordId, removedTime) so the caller can apply the
   // time-qualified rule (see isTombstonedAt in the tombstone service — a
   // record re-archived after its tombstone sinks legitimate NEWER rows).
   // Absent = "never tombstoned".
-  isTombstoned?: (recordId: string, removedTime: string) => boolean;
+  isTombstoned?: (recordId: string, removedTime: string, operationId?: string) => boolean;
   // row-id dedup across the PG/cold seam: the caller seeds it with the PG
   // page's row ids (the sunk-but-not-yet-deleted overlap window); this call
   // adds every emitted cold row id
@@ -166,7 +167,7 @@ export interface ILookupArchivedRowsInput {
   // same time-qualified tombstone predicate as the page reader: suppressed
   // rows are treated as nonexistent, so an id whose every cold row is
   // tombstoned simply comes back "not found"
-  isTombstoned?: (recordId: string, removedTime: string) => boolean;
+  isTombstoned?: (recordId: string, removedTime: string, operationId?: string) => boolean;
   // overrides the config default (s3ReadTimeoutMs) for the whole call
   deadlineMs?: number;
 }
@@ -326,7 +327,7 @@ export class RecordRemovalColdReadService {
         if ((scanned++ & 1023) === 0) this.assertLookupBudget(deadline);
         const row = item.row;
         if (!row || !missing.has(row.recordId)) continue;
-        if (input.isTombstoned?.(row.recordId, row.removedTime)) continue;
+        if (input.isTombstoned?.(row.recordId, row.removedTime, row.operationId)) continue;
         const best = found.get(row.recordId);
         // keep the max-(removedTime, id) row; day/month part overlap during a
         // compaction transition can surface the same row twice — equal rows
@@ -565,7 +566,7 @@ class ArchiveColdScan {
   // Stopping (return/break by the consumer) closes the underlying stream.
   private async *iteratePart(candidate: IPartCandidate): AsyncGenerator<IColdRemovalRow> {
     const filter = this.input.filterCandidateIds;
-    if (!filter) {
+    if (!filter && !this.input.filterCandidateRows) {
       for await (const row of this.readPart(candidate)) {
         if (this.matchesRow(row)) yield row;
       }
@@ -573,8 +574,12 @@ class ArchiveColdScan {
     }
     const batch: IColdRemovalRow[] = [];
     const flush = async () => {
-      const members = await filter(batch.map((row) => row.recordId));
-      return batch.splice(0).filter((row) => members.has(row.recordId));
+      const rows = batch.splice(0);
+      const members = filter ? await filter(rows.map((row) => row.recordId)) : undefined;
+      const active = members ? rows.filter((row) => members.has(row.recordId)) : rows;
+      return active.length && this.input.filterCandidateRows
+        ? this.input.filterCandidateRows(active)
+        : active;
     };
     for await (const row of this.readPart(candidate)) {
       if (!this.matchesRow(row)) continue;
@@ -655,7 +660,7 @@ class ArchiveColdScan {
     if (key === undefined) return false;
     if (input.boundary && !this.afterBoundary(key, row.id)) return false;
     // tombstoned rows (restored/purged after sinking) vanish from cold reads
-    if (input.isTombstoned?.(row.recordId, row.removedTime)) return false;
+    if (input.isTombstoned?.(row.recordId, row.removedTime, row.operationId)) return false;
     return input.rowPredicate ? input.rowPredicate(row) : true;
   }
 

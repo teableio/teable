@@ -96,8 +96,13 @@ export class BaseTrashHandler implements ITrashResourceHandler {
       // remains excluded from the space and trash listings and cannot be restored.
       await this.prismaService.trash.upsert({
         where: { resourceType_resourceId: { resourceType: TrashType.Base, resourceId: baseId } },
-        create: { resourceType: TrashType.Base, resourceId: baseId, parentId: base.spaceId,
-          deletedBy: base.createdBy, deletedTime: base.deletedTime! },
+        create: {
+          resourceType: TrashType.Base,
+          resourceId: baseId,
+          parentId: base.spaceId,
+          deletedBy: base.createdBy,
+          deletedTime: base.deletedTime!,
+        },
         update: {},
       });
       throw error;

@@ -1198,6 +1198,43 @@ describe('operation preview confirmation', () => {
     expect(row).not.toHaveTextContent(/Affected fields|filter|sort|group|Remove reference/);
   });
 
+  it('names the views that lose filter conditions in a copy, grouped by their table', () => {
+    const viewEffect = (
+      id: string,
+      name: string,
+      table: string
+    ): IOperationPreviewDto['effects'][number] => ({
+      code: 'base.duplicate.view.filter_conditions_removed',
+      kind: 'dependency.change',
+      resource: { visibility: 'authorized', kind: 'view', id, name },
+      relatedResources: [
+        { visibility: 'authorized', kind: 'table', id: `tbl${table}`, name: table },
+      ],
+      measures: { views: { basis: 'exact', value: 1, unit: 'views' } },
+    });
+    render(
+      <OperationPreviewPanel
+        isLoading={false}
+        onRetry={vi.fn()}
+        preview={previewFixture({
+          operation: 'base.duplicate',
+          effects: [
+            viewEffect('viwOpen', 'Open orders', 'Orders'),
+            viewEffect('viwLate', 'Late orders', 'Orders'),
+            viewEffect('viwActive', 'Active customers', 'Customers'),
+          ],
+        })}
+      />
+    );
+    const orders = screen.getByText('Open orders, Late orders').closest('li');
+    expect(orders).toHaveTextContent('In table: Orders');
+    expect(orders).toHaveTextContent('Remove some filter conditions from these views in the copy');
+    // Each view is named, so their count is not repeated.
+    expect(orders).not.toHaveTextContent(/Affected views/);
+    expect(screen.getByText('Active customers').closest('li')).not.toBe(orders);
+    expect(screen.queryByText(/viwOpen|filter_conditions_removed/)).not.toBeInTheDocument();
+  });
+
   it('shows unavailable view counts as unknown rather than omitting their quantity', () => {
     render(
       <OperationPreviewPanel

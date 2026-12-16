@@ -366,7 +366,25 @@
           "missingIndex": "Eşleştirme veya sıralama için kullanılan bir alanın uygun dizini yok. Bir yöneticiden dizinleri incelemesini isteyin.",
           "frequentWrites": "Kaynak veriler sık değişiyor. Daha seyrek değişen bir kaynak kullanın veya filtreyi daraltın.",
           "deepDependency": "Bu alan uzun bir hesaplanan alan zincirine bağlı. Zinciri kısaltın veya değerleri saklanan bir alan kullanın.",
-          "dependencyCycle": "Bağımlılıklar bir döngü oluşturabilir. Bu alanın dolaylı olarak kendisine bağlı olmaması için başvuruları değiştirin."
+          "dependencyCycle": "Bağımlılıklar bir döngü oluşturabilir. Bu alanın dolaylı olarak kendisine bağlı olmaması için başvuruları değiştirin.",
+          "largeBackfill": "Bu değişiklik, çok sayıda mevcut kaydın yeniden hesaplanmasını gerektirir.",
+          "downstreamBackfill": "Bu değişikliği kaydettiğinizde bağımlı alanlar da yeniden hesaplanır. Devam etmeden önce hangi alanların etkileneceğini inceleyin."
+        },
+        "impact": {
+          "medium": "Orta düzeyde etki",
+          "high": "Yüksek etki",
+          "critical": "Kritik etki",
+          "rows": "Yeniden hesaplanacak kayıt sayısı (tahmini): {{rows}}",
+          "tables": "Etkilenen tablo sayısı (bu tablo dahil): {{count}}",
+          "downstream": "Etkilenen bağımlı alan sayısı: {{count}}",
+          "duration": "Bu alanın tahmini yeniden hesaplama süresi: {{min}}–{{max}}",
+          "unknownRows": "Kaç kaydın yeniden hesaplanacağı bilinmiyor.",
+          "unknownScope": "Yeniden hesaplamanın kapsamı tahmin edilemedi.",
+          "unknownDuration": "Bu alanın yeniden hesaplama süresi tahmin edilemedi.",
+          "sync": "Yeniden hesaplama hemen başlar ve düzenleyiciden durdurulamaz.",
+          "background": "Arka planda yeniden hesaplama sürerken bazı değerler güncel olmayabilir veya boş görünebilir. Bekleyen işlemleri duraklatmak veya iptal etmek için bir yöneticiye başvurun.",
+          "blocked": "Yeniden hesaplama hemen başlatılamıyor. Bir yöneticiden arka planda işlemeyi etkinleştirmesini isteyin.",
+          "runBackground": "Arka planda yeniden hesapla"
         }
       },
       "areYouSurePerformIt": "Bunu gerçekleştirmek istediğinizden emin misiniz?",

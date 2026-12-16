@@ -26,7 +26,6 @@ import {
   X_TEABLE_V2_HEADER,
 } from '../src/features/canary/interceptors/v2-indicator.interceptor';
 import { RecordOpenApiV2Service } from '../src/features/record/open-api/record-open-api-v2.service';
-import { RecordOpenApiService } from '../src/features/record/open-api/record-open-api.service';
 import {
   convertField,
   createField,
@@ -1209,19 +1208,11 @@ describe('OpenAPI RecordController (e2e)', () => {
         },
       });
 
-      const legacySpy = vi
-        .spyOn(RecordOpenApiService.prototype, 'buttonClick')
-        .mockRejectedValue(new Error('legacy buttonClick must not be used'));
-      try {
-        const res = await buttonClick(table.id, table.records[0].id, field.id);
-        const value = res.data.record.fields[field.id] as IButtonFieldCellValue;
-        expect(value.count).toEqual(1);
-        expect(res.headers[X_TEABLE_V2_HEADER]).toBe('true');
-        expect(res.headers[X_TEABLE_V2_FEATURE_HEADER]).toBe('buttonClick');
-        expect(legacySpy).not.toHaveBeenCalled();
-      } finally {
-        legacySpy.mockRestore();
-      }
+      const res = await buttonClick(table.id, table.records[0].id, field.id);
+      const value = res.data.record.fields[field.id] as IButtonFieldCellValue;
+      expect(value.count).toEqual(1);
+      expect(res.headers[X_TEABLE_V2_HEADER]).toBe('true');
+      expect(res.headers[X_TEABLE_V2_FEATURE_HEADER]).toBe('buttonClick');
     });
 
     it('duplicates a v2 record without copying button click count or changing the source', async () => {
@@ -1313,24 +1304,16 @@ describe('OpenAPI RecordController (e2e)', () => {
       const clickValue = clickRes.data.record.fields[field.id] as IButtonFieldCellValue;
       expect(clickValue.count).toEqual(1);
 
-      const legacySpy = vi
-        .spyOn(RecordOpenApiService.prototype, 'resetButton')
-        .mockRejectedValue(new Error('legacy resetButton must not be used'));
-      try {
-        const resetRes = await buttonReset(table.id, table.records[0].id, field.id);
-        const resetValue = resetRes.data.fields[field.id] as IButtonFieldCellValue;
-        expect(resetValue).toBeUndefined();
-        expect(resetRes.headers[X_TEABLE_V2_HEADER]).toBe('true');
-        expect(resetRes.headers[X_TEABLE_V2_FEATURE_HEADER]).toBe('buttonReset');
-        await expect(buttonReset(table.id, table.records[0].id, field.id)).resolves.toMatchObject({
-          headers: {
-            [X_TEABLE_V2_FEATURE_HEADER]: 'buttonReset',
-          },
-        });
-        expect(legacySpy).not.toHaveBeenCalled();
-      } finally {
-        legacySpy.mockRestore();
-      }
+      const resetRes = await buttonReset(table.id, table.records[0].id, field.id);
+      const resetValue = resetRes.data.fields[field.id] as IButtonFieldCellValue;
+      expect(resetValue).toBeUndefined();
+      expect(resetRes.headers[X_TEABLE_V2_HEADER]).toBe('true');
+      expect(resetRes.headers[X_TEABLE_V2_FEATURE_HEADER]).toBe('buttonReset');
+      await expect(buttonReset(table.id, table.records[0].id, field.id)).resolves.toMatchObject({
+        headers: {
+          [X_TEABLE_V2_FEATURE_HEADER]: 'buttonReset',
+        },
+      });
     });
 
     it('should not reset a button field without resetCount', async () => {

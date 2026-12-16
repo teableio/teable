@@ -214,6 +214,8 @@ class FakeTableRecordRepository implements ITableRecordRepository {
   updatedBatches: UpdateManyStreamBatchInput[] = [];
   updateManyStreamUpdatedRecordIds?: ReadonlySet<string>;
   updateManyStreamVersions = new Map<string, number>();
+  updateManyStreamConflictCount = 0;
+  updateManyStreamCalls = 0;
 
   constructor(private readonly queryRepository?: FakeTableRecordQueryRepository) {}
 
@@ -267,6 +269,16 @@ class FakeTableRecordRepository implements ITableRecordRepository {
       | Iterable<Result<UpdateManyStreamBatchInput, DomainError>>
       | AsyncIterable<Result<UpdateManyStreamBatchInput, DomainError>>
   ): Promise<Result<UpdateManyStreamResult, DomainError>> {
+    this.updateManyStreamCalls += 1;
+    if (this.updateManyStreamConflictCount > 0) {
+      this.updateManyStreamConflictCount -= 1;
+      return err(
+        domainError.conflict({
+          code: 'view.version_conflict',
+          message: 'View version conflict: viw0000000000000001',
+        })
+      );
+    }
     let totalUpdated = 0;
     const updatedRecords: Array<NonNullable<UpdateManyStreamResult['updatedRecords']>[number]> = [];
     for await (const batch of batches as AsyncIterable<
@@ -693,6 +705,59 @@ describe('FieldUndoRedoReplayService', () => {
     expect(result.isOk()).toBe(true);
     expect(recordRepository.updatedBatches).toHaveLength(1);
     expect(eventBus.publishedMany).toHaveLength(0);
+  });
+
+  it('replays field values again when a concurrent metadata write bumps the view version', async () => {
+    const initial = buildTable(false);
+    const restored = buildTable(true);
+    const tableRepository = new FakeTableRepository([
+      initial.table,
+      restored.table,
+      restored.table,
+      restored.table,
+    ]);
+    const commandBus = new FakeCommandBus();
+    const queryRepository = new FakeTableRecordQueryRepository();
+    queryRepository.rows = [
+      {
+        id: `rec${'v'.repeat(16)}`,
+        fields: { [restored.restoredFieldId.toString()]: null },
+        version: 7,
+        createdByActorType: null,
+        createdByActorId: null,
+        lastModifiedByActorType: null,
+        lastModifiedByActorId: null,
+      },
+    ];
+    const recordRepository = new FakeTableRecordRepository(queryRepository);
+    recordRepository.updateManyStreamConflictCount = 1;
+    const eventBus = new FakeEventBus();
+    const service = new FieldUndoRedoReplayService(
+      tableRepository,
+      commandBus,
+      queryRepository,
+      recordRepository,
+      new EventBusDomainWriteTransaction(new FakeUnitOfWork(), eventBus),
+      asTableUpdateFlow(new FakeTableUpdateFlow())
+    );
+
+    const result = await service.replay(buildContext(), {
+      baseId: initial.table.baseId().toString(),
+      tableId: initial.table.id().toString(),
+      snapshot: {
+        field: {
+          id: restored.restoredFieldId.toString(),
+          name: 'Score',
+          type: 'number',
+        },
+        views: [],
+        records: [{ recordId: `rec${'v'.repeat(16)}`, value: 88 }],
+      },
+    });
+
+    expect(result.isOk()).toBe(true);
+    expect(recordRepository.updateManyStreamCalls).toBe(2);
+    expect(eventBus.publishedMany).toHaveLength(1);
   });
 
   it('repairs a legacy hidden gallery primary while replaying a field snapshot', async () => {

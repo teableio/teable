@@ -34,8 +34,15 @@ export type IRemovalTombstoneMap = Map<string, string>;
 export const isTombstonedAt = (
   tombstones: IRemovalTombstoneMap,
   recordId: string,
-  removedTime: string
+  removedTime: string,
+  deletionOperationId?: string
 ): boolean => {
+  if (deletionOperationId) {
+    const head = deletionOperationId.startsWith('opr')
+      ? deletionOperationId
+      : `opr${deletionOperationId}`;
+    if (tombstones.has(`generation:${head}:${recordId}`)) return true;
+  }
   const tombstonedAt = tombstones.get(recordId);
   return tombstonedAt !== undefined && removedTime <= tombstonedAt;
 };
@@ -87,20 +94,14 @@ export class RecordRemovalTombstoneService {
     });
   }
 
-  // Whole-table load, no pagination: tombstones accumulate one row per
-  // restored/purged record (never from archive/delete creation traffic, and
-  // reset paths wipe the cold prefix instead of marking), so the per-table set
-  // stays bounded by user-driven restore/purge volume — one indexed query per
-  // cold fill is cheaper than plumbing per-row lookups through the reader.
-  // Bulk trash restores can mark tens of thousands of ids at once; if a table's
-  // set ever grows past what one load comfortably holds, compaction-side
-  // cleanup of markers older than every remaining part is the relief valve.
   async loadTombstonedRecordIds(
     dataPrisma: ITombstoneDbClient,
-    tableId: string
+    tableId: string,
+    deletedReceipts?: Pick<PrismaClient, 'recordTrashReceipt'>,
+    recordIds?: string[]
   ): Promise<IRemovalTombstoneMap> {
     const rows = await dataPrisma.recordRemovalTombstone.findMany({
-      where: { tableId },
+      where: { tableId, ...(recordIds && { recordId: { in: recordIds } }) },
       select: { recordId: true, createdTime: true },
     });
     const tombstones: IRemovalTombstoneMap = new Map();
@@ -109,6 +110,20 @@ export class RecordRemovalTombstoneService {
       const existing = tombstones.get(row.recordId);
       if (existing === undefined || existing < createdTime) {
         tombstones.set(row.recordId, createdTime);
+      }
+    }
+    if (deletedReceipts) {
+      const cleared = await deletedReceipts.recordTrashReceipt.findMany({
+        where: {
+          tableId,
+          ...(recordIds && { recordId: { in: recordIds } }),
+          outcome: { in: ['cleared', 'restored'] },
+        },
+        select: { deletionId: true, recordId: true, createdTime: true },
+      });
+      for (const row of cleared) {
+        const bound = row.createdTime.toISOString();
+        tombstones.set(`generation:${row.deletionId}:${row.recordId}`, bound);
       }
     }
     return tombstones;

@@ -4,6 +4,7 @@ import { AttachmentsStorageModule } from '../attachments/attachments-storage.mod
 import { StorageModule } from '../attachments/plugins/storage.module';
 import { CanaryModule } from '../canary';
 import { CollaboratorModule } from '../collaborator/collaborator.module';
+import { DashboardModule } from '../dashboard/dashboard.module';
 import { FieldOpenApiV2Module } from '../field/open-api/field-open-api-v2.module';
 import { FieldReferenceAdmissionModule } from '../field-reference-admission/field-reference-admission.module';
 import { InvitationModule } from '../invitation/invitation.module';
@@ -54,6 +55,7 @@ import { BaseService } from './base.service';
     SpaceDataDbCopyModule,
     SpaceDataDbMigrationGuardModule,
     RecordMutationPolicyModule,
+    DashboardModule,
   ],
   providers: [
     ActorStorageRoutingService,

@@ -56,6 +56,7 @@ import {
 import { resolveDeferredMatches } from '../ComputedConditionalMatch';
 import { collectContinuationFieldIdsFromExecutedSteps } from '../ComputedContinuationFields';
 import type { ComputedFieldBackfillService } from '../ComputedFieldBackfillService';
+import { computedFieldFingerprint } from '../ComputedFieldFingerprint';
 import type {
   ComputedCellLimitRejection,
   ComputedFieldUpdater,
@@ -3184,6 +3185,10 @@ export class ComputedUpdateWorker {
               const elapsedMs = backfillElapsedMs / fieldIds.length;
               // Cursor continuations start after this batch. A new sweep may overlap it.
               const requeued = sameTableNextStage && lockedRecordCount > 0 ? null : 0;
+              const calculationFingerprint =
+                lockedRecordCount > 0 && task.fieldIds.length === 1 && backfilledFields.length === 1
+                  ? computedFieldFingerprint(backfilledFields[0]!)
+                  : undefined;
               cost = fieldIds.map((fieldId) => ({
                 fieldId,
                 computed: lockedRecordCount,
@@ -3191,6 +3196,7 @@ export class ComputedUpdateWorker {
                 requeued,
                 elapsedMs,
                 fullScan: true,
+                ...(calculationFingerprint ? { calculationFingerprint } : {}),
               }));
             }
             backfillHistory = {

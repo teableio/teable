@@ -354,20 +354,33 @@ function isConvertedTextField(raw: DotTeaFieldInput): boolean {
   );
 }
 
+function addTextField(
+  state: DependencyState,
+  id: string,
+  raw: DotTeaFieldInput,
+  onlyFromConvertedFields: boolean
+) {
+  const converted = isConvertedTextField(raw);
+  if (!converted && onlyFromConvertedFields) return;
+  state.text.add(id);
+  if (converted) state.converted.add(id);
+  state.pending.push(id);
+}
+
 function collectEntries(
   tables: readonly DotTeaTableInput[],
   fieldsByTable: NormalizedDotTeaField[][],
-  state: DependencyState
+  state: DependencyState,
+  onlyFromConvertedFields: boolean
 ) {
   for (const [t, table] of tables.entries()) {
     const fields = fieldsByTable[t];
     for (const [index, raw] of table.fields.entries()) {
       if (!raw.id) continue;
       state.entries.set(raw.id, { raw, fields, index });
-      if (fields[index].type !== 'singleLineText') continue;
-      state.text.add(raw.id);
-      if (isConvertedTextField(raw)) state.converted.add(raw.id);
-      state.pending.push(raw.id);
+      if (fields[index].type === 'singleLineText') {
+        addTextField(state, raw.id, raw, onlyFromConvertedFields);
+      }
     }
   }
 }
@@ -520,10 +533,17 @@ function flushPendingSubscribers(state: DependencyState) {
   }
 }
 
-/** Resolve archive dependencies once, draining structural conversions before comparing field operands. */
+/**
+ * Resolve archive dependencies once, draining structural conversions before comparing field operands.
+ *
+ * With `onlyFromConvertedFields`, only fields converted to text start the walk: a text field the
+ * source already had is taken as consistent with the fields computed from it, as in a copy of a
+ * live base, whose other fields already compute as they are.
+ */
 export function normalizeImportedFieldDependencies(
   tables: readonly DotTeaTableInput[],
-  fieldsByTable: NormalizedDotTeaField[][]
+  fieldsByTable: NormalizedDotTeaField[][],
+  { onlyFromConvertedFields = false }: { onlyFromConvertedFields?: boolean } = {}
 ) {
   const state: DependencyState = {
     entries: new Map(),
@@ -542,7 +562,7 @@ export function normalizeImportedFieldDependencies(
     retyped: new Set(),
     effectiveTypes: new Map(),
   };
-  collectEntries(tables, fieldsByTable, state);
+  collectEntries(tables, fieldsByTable, state, onlyFromConvertedFields);
   registerFieldSubscribers(state);
   flushPendingSubscribers(state);
   // A structural conversion may break a cycle in a partially disconnected archive.

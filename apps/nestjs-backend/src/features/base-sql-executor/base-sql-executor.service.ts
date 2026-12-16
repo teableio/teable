@@ -4,7 +4,12 @@ import type { Span } from '@opentelemetry/api';
 import { trace } from '@opentelemetry/api';
 import type { IDsn } from '@teable/core';
 import { DriverClient, HttpErrorCode, parseDsn } from '@teable/core';
-import { PrismaService, getDatabaseUrl } from '@teable/db-main-prisma';
+import {
+  PrismaService,
+  getDatabaseUrl,
+  getPrismaDbErrorCode,
+  getPrismaDbErrorMessage,
+} from '@teable/db-main-prisma';
 import { ActorId, startOperationAttribution } from '@teable/v2-core';
 import {
   TableQueryObservationWindow,
@@ -525,11 +530,9 @@ type SqlObservationCheck = {
 
 const getSqlErrorMessage = (error: unknown): string => {
   if (!error || typeof error !== 'object') return String(error);
-  const typed = error as {
-    readonly meta?: { readonly message?: unknown };
-    readonly message?: unknown;
-  };
-  if (typeof typed.meta?.message === 'string') return typed.meta.message;
+  const dbMessage = getPrismaDbErrorMessage(error);
+  if (dbMessage !== undefined) return dbMessage;
+  const typed = error as { readonly message?: unknown };
   return typeof typed.message === 'string' ? typed.message : String(error);
 };
 
@@ -545,7 +548,6 @@ const hasSqlStateCode = (error: unknown, sqlState: string, seen = new Set<object
     readonly sqlState?: unknown;
     readonly sqlstate?: unknown;
     readonly meta?: {
-      readonly code?: unknown;
       readonly sqlState?: unknown;
       readonly sqlstate?: unknown;
     };
@@ -557,7 +559,7 @@ const hasSqlStateCode = (error: unknown, sqlState: string, seen = new Set<object
       typed.code,
       typed.sqlState,
       typed.sqlstate,
-      typed.meta?.code,
+      getPrismaDbErrorCode(error),
       typed.meta?.sqlState,
       typed.meta?.sqlstate,
     ].some((value) => value === sqlState)

@@ -11,7 +11,7 @@ import { dashboardConfig } from '@/features/i18n/dashboard.config';
 import { useBaseResource } from '../hooks/useBaseResource';
 import type { IBaseResourceDashboard } from '../hooks/useBaseResource';
 import { useInitializationZodI18n } from '../hooks/useInitializationZodI18n';
-import { useSetting } from '../hooks/useSetting';
+import { usePublicSettingQuery } from '../hooks/useSetting';
 import { DashboardHeader } from './DashboardHeader';
 import { DashboardMain } from './DashboardMain';
 import { EmptyDashboard } from './EmptyDashboard';
@@ -28,7 +28,9 @@ export function DashboardPage() {
     queryFn: ({ queryKey }) => getDashboardList(queryKey[1]).then((res) => res.data),
     enabled: !!baseId,
   });
-  const { disallowDashboard } = useSetting();
+  // The setting itself, not useSetting's value: that counts a setting not yet arrived as the switch
+  // on, and the notice says so only once the setting has.
+  const { data: setting } = usePublicSettingQuery();
   useEffect(() => {
     // Skip last visit tracking in template or share mode
     if (isReadOnlyPreview) return;
@@ -56,7 +58,7 @@ export function DashboardPage() {
   return (
     <div className="flex h-full flex-col">
       <DashboardHeader dashboardId={dashboardId} />
-      {disallowDashboard && showDeprecationBanner && (
+      {setting?.disallowDashboard && showDeprecationBanner && (
         <div className="shrink-0 px-4 pt-4">
           <div className="flex flex-col items-start gap-1 rounded-lg border border-black/[0.08] bg-zinc-100 p-4 dark:border-white/[0.08] dark:bg-zinc-800">
             <div className="flex h-5 w-full items-center gap-3">

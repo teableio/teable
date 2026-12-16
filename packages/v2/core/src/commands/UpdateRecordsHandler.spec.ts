@@ -8,6 +8,10 @@ import type { RecordMutationSpecResolverService } from '../application/services/
 import { RecordReorderService } from '../application/services/RecordReorderService';
 import { RecordWriteSideEffectService } from '../application/services/RecordWriteSideEffectService';
 import type { RecordWriteUndoRedoPlanService } from '../application/services/RecordWriteUndoRedoPlanService';
+import {
+  StaticTableDataSafetyLimitPlugin,
+  TableDataSafetyLimitComposer,
+} from '../application/services/TableDataSafetyLimitComposer';
 import { TableQueryService } from '../application/services/TableQueryService';
 import { TableUpdateFlow } from '../application/services/TableUpdateFlow';
 import type {
@@ -18,6 +22,7 @@ import { BaseId } from '../domain/base/BaseId';
 import { ActorId } from '../domain/shared/ActorId';
 import { domainError, type DomainError } from '../domain/shared/DomainError';
 import type { IDomainEvent } from '../domain/shared/DomainEvent';
+import { AndSpec } from '../domain/shared/specification/AndSpec';
 import { flattenAndSpecs } from '../domain/shared/specification/composeAndSpecs';
 import type { ISpecification } from '../domain/shared/specification/ISpecification';
 import { RecordReordered } from '../domain/table/events/RecordReordered';
@@ -59,6 +64,8 @@ import type {
 import type { TableRecordReadModel } from '../ports/TableRecordReadModel';
 import type {
   ITableRecordRepository,
+  MatchingRecordIdWindow,
+  MatchingRecordIdWindowRequest,
   PhysicalTableDuplicateResult,
   RecordMutationResult,
   RecordActorAttribution,
@@ -76,7 +83,12 @@ import {
 } from '../ports/TableSchemaCoordination';
 import type { ITableSchemaRepository } from '../ports/TableSchemaRepository';
 import type { ISpan, ITracer, SpanAttributes } from '../ports/Tracer';
-import type { IUnitOfWork, UnitOfWorkOperation } from '../ports/UnitOfWork';
+import {
+  flattenUndoRedoCommands,
+  type UndoRedoCommandData,
+  type UndoRedoUpdateRecordsCommandData,
+} from '../ports/UndoRedoStore';
+import type { IUnitOfWork, IUnitOfWorkOptions, UnitOfWorkOperation } from '../ports/UnitOfWork';
 import {
   createRecordWritePluginRunner,
   createTrackedRecordWritePlugin,
@@ -355,6 +367,8 @@ class FakeTableRecordRepository implements ITableRecordRepository {
   /** Results returned by successive updateMany calls before falling back to updateManyResult. */
   updateManyResultQueue: UpdateManyResult[] = [];
   readonly updateManyOptions: Array<UpdateOptions | undefined> = [];
+  readonly updateManySpecs: Array<ISpecification<TableRecord, ITableRecordConditionSpecVisitor>> =
+    [];
 
   async updateMany(
     _: IExecutionContext,
@@ -367,7 +381,32 @@ class FakeTableRecordRepository implements ITableRecordRepository {
     this.lastSpec = spec;
     this.lastMutateSpec = mutateSpec;
     this.updateManyOptions.push(options);
+    this.updateManySpecs.push(spec);
     return ok(this.updateManyResultQueue.shift() ?? this.updateManyResult);
+  }
+
+  /** Ids a filter matches, in id order; by default the rows updateMany reports as updated. */
+  matchingRecordIds: ReadonlyArray<string> | undefined;
+  readonly matchingRecordIdWindows: MatchingRecordIdWindowRequest[] = [];
+  readonly matchingRecordIdContexts: IExecutionContext[] = [];
+
+  async findMatchingRecordIds(
+    context: IExecutionContext,
+    __: Table,
+    ___: ISpecification<TableRecord, ITableRecordConditionSpecVisitor>,
+    window: MatchingRecordIdWindowRequest
+  ): Promise<Result<MatchingRecordIdWindow, DomainError>> {
+    this.matchingRecordIdContexts.push(context);
+    this.matchingRecordIdWindows.push(window);
+    const matching =
+      this.matchingRecordIds ??
+      this.updateManyResult.updatedRecordIds.map((recordId) => recordId.toString());
+    const start =
+      window.afterRecordId === undefined ? 0 : matching.indexOf(window.afterRecordId) + 1;
+    return ok({
+      recordIds: matching.slice(start, start + window.limit),
+      hasMore: start + window.limit < matching.length,
+    });
   }
 
   async updateManyStream(
@@ -576,14 +615,17 @@ class FakeEventBus implements IEventBus {
 
 class FakeUnitOfWork implements IUnitOfWork {
   transactions: IExecutionContext[] = [];
+  readonly transactionOptions: Array<IUnitOfWorkOptions | undefined> = [];
 
   async withTransaction<T>(
     context: IExecutionContext,
-    work: UnitOfWorkOperation<T>
+    work: UnitOfWorkOperation<T>,
+    options?: IUnitOfWorkOptions
   ): Promise<Result<T, DomainError>> {
     const transaction: IUnitOfWorkTransaction = { kind: 'unitOfWorkTransaction' };
     const transactionContext = { ...context, transaction };
     this.transactions.push(transactionContext);
+    this.transactionOptions.push(options);
     return work(transactionContext);
   }
 }
@@ -657,6 +699,7 @@ const createHandler = (
     tableSchemaCoordination?: ITableSchemaCoordination;
     orderColumnPreparer?: IRecordOrderColumnPreparer;
     conditionalBatchSize?: number;
+    maxRecordsPerMutation?: number;
   }
 ) => {
   for (const record of options?.queryRepository?.records ?? []) {
@@ -678,10 +721,18 @@ const createHandler = (
     options?.recordChangedValueDecoratorService ?? noopRecordChangedValueDecoratorService,
     createTableUpdateFlow(tableRepository, eventBus, unitOfWork),
     new EventBusDomainWriteTransaction(unitOfWork, eventBus),
+    unitOfWork,
     undoRedoService as unknown as UndoRedoStackService,
     new NoopLogger(),
     undefined,
-    options?.conditionalBatchSize ? { batchSize: options.conditionalBatchSize } : undefined
+    options?.conditionalBatchSize ? { batchSize: options.conditionalBatchSize } : undefined,
+    options?.maxRecordsPerMutation
+      ? new TableDataSafetyLimitComposer([
+          new StaticTableDataSafetyLimitPlugin({
+            recordValues: { maxRecordsPerMutation: options.maxRecordsPerMutation },
+          }),
+        ])
+      : undefined
   );
 
   return new UpdateRecordsHandler(
@@ -864,7 +915,8 @@ describe('UpdateRecordsHandler', () => {
     expect(recordRepository.updateManyCalls).toBe(1);
     expect(recordRepository.lastSpec).toBeDefined();
     expect(recordRepository.lastMutateSpec).toBeDefined();
-    expect(unitOfWork.transactions).toHaveLength(1);
+    // One window read and one page, each in a transaction of its own.
+    expect(unitOfWork.transactions).toHaveLength(2);
     expect(undoRedoService.entries).toHaveLength(1);
 
     const batchEvent = eventBus.published.find(isRecordsBatchUpdatedEvent);
@@ -879,26 +931,44 @@ describe('UpdateRecordsHandler', () => {
     ]);
   });
 
-  it('pages a filter update by the configured batch size until no rows remain', async () => {
+  it('reads the matches of a filter update a window at a time and writes them by id a page at a time', async () => {
     const { table, tableId, textFieldId, numberFieldId } = buildTable();
     const tableRepository = new FakeTableRepository();
     tableRepository.tables.push(table);
     const recordRepository = new FakeTableRecordRepository();
-    const noChange = { totalUpdated: 0, updatedRecordIds: [], updatedRecords: [] };
-    const lastOfFirstPage = `rec${'b'.repeat(16)}`;
-    const lastOfSecondPage = `rec${'d'.repeat(16)}`;
-    // The second page is full, but nothing matches after it: no third page.
-    recordRepository.updateManyResultQueue = [
-      { ...noChange, matchedCount: 2, lastMatchedRecordId: lastOfFirstPage, hasMore: true },
-      { ...noChange, matchedCount: 2, lastMatchedRecordId: lastOfSecondPage, hasMore: false },
-    ];
+    // Two windows: the first 50,000 ids, then the 10,001 after them.
+    const matchingRecordIds = Array.from(
+      { length: 60_001 },
+      (_, index) => `rec${String(index).padStart(16, '0')}`
+    );
+    recordRepository.matchingRecordIds = matchingRecordIds;
+    const pageStarts = [0, 10_000, 20_000, 30_000, 40_000, 50_000, 60_000];
+    // Each page changes its first row, so every page publishes its batch event.
+    recordRepository.updateManyResultQueue = pageStarts.map((pageStart) => {
+      const recordId = RecordId.create(matchingRecordIds[pageStart])._unsafeUnwrap();
+      return {
+        totalUpdated: 1,
+        updatedRecordIds: [recordId],
+        updatedRecords: [
+          {
+            recordId,
+            oldVersion: 1,
+            newVersion: 2,
+            oldFieldValues: { [numberFieldId.toString()]: 1 },
+          },
+        ],
+        matchedCount: Math.min(10_000, matchingRecordIds.length - pageStart),
+      };
+    });
+    const eventBus = new FakeEventBus();
+    const unitOfWork = new FakeUnitOfWork();
     const handler = createHandler(
       tableRepository,
       recordRepository,
-      new FakeEventBus(),
-      new FakeUnitOfWork(),
+      eventBus,
+      unitOfWork,
       new FakeUndoRedoService(),
-      { conditionalBatchSize: 2 }
+      { conditionalBatchSize: 10_000 }
     );
     const command = UpdateRecordsCommand.create({
       tableId: tableId.toString(),
@@ -908,16 +978,257 @@ describe('UpdateRecordsHandler', () => {
 
     const result = await handler.handle(createContext(), command);
 
-    expect(result.isOk()).toBe(true);
+    expect(result._unsafeUnwrap().updatedCount).toBe(pageStarts.length);
+    expect(recordRepository.matchingRecordIdWindows).toEqual([
+      { afterRecordId: undefined, limit: 50_000 },
+      { afterRecordId: matchingRecordIds[49_999], limit: 50_000 },
+    ]);
+    // Each window is read in a data transaction of its own ahead of its pages
+    // (five, then two), and every page is its own transaction: its ids,
+    // rechecked against the filter.
+    const windowTransactions = recordRepository.matchingRecordIdContexts.map((readContext) =>
+      unitOfWork.transactions.indexOf(readContext)
+    );
+    expect(windowTransactions).toEqual([0, 6]);
+    expect(windowTransactions.map((index) => unitOfWork.transactionOptions[index])).toEqual([
+      { scope: 'data' },
+      { scope: 'data' },
+    ]);
+    expect(unitOfWork.transactions).toHaveLength(2 + pageStarts.length);
+    const pageSpecs = recordRepository.updateManySpecs as Array<
+      AndSpec<TableRecord, ITableRecordConditionSpecVisitor>
+    >;
+    const filterSpec = pageSpecs[0]!.rightSpec();
+    expect(filterSpec).not.toBeInstanceOf(RecordByIdsSpec);
     expect(
-      recordRepository.updateManyOptions.map((options) => ({
-        selectorBatch: options?.selectorBatch,
-        boundedWrite: options?.boundedWrite,
+      pageSpecs.map((spec) => {
+        expect(spec).toBeInstanceOf(AndSpec);
+        expect(spec.rightSpec()).toBe(filterSpec);
+        return (spec.leftSpec() as RecordByIdsSpec).recordIds().map(String);
+      })
+    ).toEqual(
+      pageStarts.map((pageStart) => matchingRecordIds.slice(pageStart, pageStart + 10_000))
+    );
+    expect(recordRepository.updateManyOptions.map((options) => options?.boundedWrite)).toEqual(
+      pageStarts.map(() => true)
+    );
+    // The last page of the first window still has pages after it.
+    expect(
+      eventBus.published.filter(isRecordsBatchUpdatedEvent).map((event) => ({
+        chunkIndex: event.orchestration?.chunkIndex,
+        totalChunkCount: event.orchestration?.totalChunkCount,
+        totalRecordCount: event.orchestration?.totalRecordCount,
       }))
     ).toEqual([
-      { selectorBatch: { afterRecordId: undefined, limit: 2 }, boundedWrite: true },
-      { selectorBatch: { afterRecordId: lastOfFirstPage, limit: 2 }, boundedWrite: true },
+      { chunkIndex: 0, totalChunkCount: 2, totalRecordCount: 10_000 },
+      { chunkIndex: 1, totalChunkCount: 3, totalRecordCount: 20_000 },
+      { chunkIndex: 2, totalChunkCount: 4, totalRecordCount: 30_000 },
+      { chunkIndex: 3, totalChunkCount: 5, totalRecordCount: 40_000 },
+      { chunkIndex: 4, totalChunkCount: 6, totalRecordCount: 50_000 },
+      { chunkIndex: 5, totalChunkCount: 7, totalRecordCount: 60_000 },
+      { chunkIndex: 6, totalChunkCount: 7, totalRecordCount: 60_001 },
     ]);
+  });
+
+  it.each(['page write', 'window read'] as const)(
+    'stops a filter update at a failed %s and keeps the pages already committed',
+    async (failingStep) => {
+      const { table, tableId, textFieldId, numberFieldId } = buildTable();
+      const tableRepository = new FakeTableRepository();
+      tableRepository.tables.push(table);
+      const recordRepository = new FakeTableRecordRepository();
+      // Two windows of 10,000-row pages: five pages, then 1 id after them.
+      const matchingRecordIds = Array.from(
+        { length: 50_001 },
+        (_, index) => `rec${String(index).padStart(16, '0')}`
+      );
+      recordRepository.matchingRecordIds = matchingRecordIds;
+      const committedPages = failingStep === 'page write' ? 2 : 5;
+      recordRepository.updateManyResultQueue = Array.from({ length: committedPages }, (_, page) => {
+        const recordId = RecordId.create(matchingRecordIds[page * 10_000])._unsafeUnwrap();
+        return {
+          totalUpdated: 1,
+          updatedRecordIds: [recordId],
+          updatedRecords: [
+            {
+              recordId,
+              oldVersion: 1,
+              newVersion: 2,
+              oldFieldValues: { [numberFieldId.toString()]: 1 },
+            },
+          ],
+          matchedCount: 10_000,
+        };
+      });
+      const timeout = domainError.conflict({
+        code: 'db.lock_timeout',
+        message: 'Timed out waiting for a row lock',
+      });
+      if (failingStep === 'page write') {
+        const updateMany = recordRepository.updateMany.bind(recordRepository);
+        recordRepository.updateMany = async (...args) =>
+          recordRepository.updateManyCalls === committedPages ? err(timeout) : updateMany(...args);
+      } else {
+        const findMatchingRecordIds = recordRepository.findMatchingRecordIds.bind(recordRepository);
+        recordRepository.findMatchingRecordIds = async (...args) =>
+          recordRepository.matchingRecordIdWindows.length === 1
+            ? err(timeout)
+            : findMatchingRecordIds(...args);
+      }
+      const undoRedoService = new FakeUndoRedoService();
+      const handler = createHandler(
+        tableRepository,
+        recordRepository,
+        new FakeEventBus(),
+        new FakeUnitOfWork(),
+        undoRedoService,
+        { conditionalBatchSize: 10_000 }
+      );
+      const command = UpdateRecordsCommand.create({
+        tableId: tableId.toString(),
+        fields: { [numberFieldId.toString()]: 99 },
+        filter: { fieldId: textFieldId.toString(), operator: 'contains', value: 'task' },
+      })._unsafeUnwrap();
+
+      const result = await handler.handle(createContext(), command);
+
+      const error = result._unsafeUnwrapErr();
+      expect(error.code).toBe('db.lock_timeout');
+      expect(error.details).toMatchObject({ updatedCount: committedPages });
+      // The committed pages stay undoable as one step.
+      expect(undoRedoService.entries).toHaveLength(1);
+    }
+  );
+
+  it.each([
+    { case: 'a page', batchSize: 2, maxRecordsPerMutation: undefined },
+    { case: 'the records one write may change', batchSize: 5, maxRecordsPerMutation: 2 },
+  ])(
+    'undoes and redoes a filter update in commands of at most $case',
+    async ({ batchSize, maxRecordsPerMutation }) => {
+      const { table, tableId, textFieldId, numberFieldId } = buildTable();
+      const tableRepository = new FakeTableRepository();
+      tableRepository.tables.push(table);
+      const recordRepository = new FakeTableRecordRepository();
+      const matchingRecordIds = Array.from(
+        { length: 5 },
+        (_, index) => `rec${String(index).padStart(16, '0')}`
+      );
+      recordRepository.matchingRecordIds = matchingRecordIds;
+      const chunk = (ids: ReadonlyArray<string>, size: number) =>
+        Array.from({ length: Math.ceil(ids.length / size) }, (_, index) =>
+          ids.slice(index * size, (index + 1) * size)
+        );
+      const fieldId = numberFieldId.toString();
+      // Each page changes every row it holds.
+      recordRepository.updateManyResultQueue = chunk(matchingRecordIds, batchSize).map(
+        (pageIds) => {
+          const recordIds = pageIds.map((id) => RecordId.create(id)._unsafeUnwrap());
+          return {
+            totalUpdated: recordIds.length,
+            updatedRecordIds: recordIds,
+            updatedRecords: recordIds.map((recordId) => ({
+              recordId,
+              oldVersion: 1,
+              newVersion: 2,
+              oldFieldValues: { [fieldId]: 1 },
+            })),
+            matchedCount: recordIds.length,
+          };
+        }
+      );
+      const undoRedoService = new FakeUndoRedoService();
+      const handler = createHandler(
+        tableRepository,
+        recordRepository,
+        new FakeEventBus(),
+        new FakeUnitOfWork(),
+        undoRedoService,
+        { conditionalBatchSize: batchSize, maxRecordsPerMutation }
+      );
+      const command = UpdateRecordsCommand.create({
+        tableId: tableId.toString(),
+        fields: { [fieldId]: 99 },
+        filter: { fieldId: textFieldId.toString(), operator: 'contains', value: 'task' },
+      })._unsafeUnwrap();
+
+      const result = await handler.handle(createContext(), command);
+
+      expect(result._unsafeUnwrap().updatedCount).toBe(matchingRecordIds.length);
+      expect(undoRedoService.entries).toHaveLength(1);
+      // Each command is replayed as one write, so it holds no more records than a write may.
+      const recordsPerCommand = (undoRedoCommand: UndoRedoCommandData) =>
+        flattenUndoRedoCommands(undoRedoCommand).map((leaf) => {
+          expect(leaf.type).toBe('UpdateRecords');
+          return (leaf as UndoRedoUpdateRecordsCommandData).payload.records;
+        });
+      const commands = chunk(matchingRecordIds, 2);
+      const [entry] = undoRedoService.entries;
+      expect(recordsPerCommand(entry!.undoCommand)).toEqual(
+        commands.map((ids) => ids.map((id) => ({ id, fields: { [fieldId]: 1 } })))
+      );
+      expect(recordsPerCommand(entry!.redoCommand)).toEqual(
+        commands.map((ids) => ids.map((id) => ({ id, fields: { [fieldId]: 99 } })))
+      );
+    }
+  );
+
+  it('undoes and redoes a recordIds update larger than a page in one command', async () => {
+    const { table, tableId, numberFieldId } = buildTable();
+    const tableRepository = new FakeTableRepository();
+    tableRepository.tables.push(table);
+    const recordRepository = new FakeTableRecordRepository();
+    const recordIds = Array.from(
+      { length: 5 },
+      (_, index) => `rec${String(index).padStart(16, '0')}`
+    );
+    const fieldId = numberFieldId.toString();
+    const updatedRecordIds = recordIds.map((id) => RecordId.create(id)._unsafeUnwrap());
+    recordRepository.updateManyResultQueue = [
+      {
+        totalUpdated: updatedRecordIds.length,
+        updatedRecordIds,
+        updatedRecords: updatedRecordIds.map((recordId) => ({
+          recordId,
+          oldVersion: 1,
+          newVersion: 2,
+          oldFieldValues: { [fieldId]: 1 },
+        })),
+        matchedCount: updatedRecordIds.length,
+      },
+    ];
+    const undoRedoService = new FakeUndoRedoService();
+    const handler = createHandler(
+      tableRepository,
+      recordRepository,
+      new FakeEventBus(),
+      new FakeUnitOfWork(),
+      undoRedoService,
+      { conditionalBatchSize: 2 }
+    );
+    const command = UpdateRecordsCommand.create({
+      tableId: tableId.toString(),
+      fields: { [fieldId]: 99 },
+      recordIds,
+    })._unsafeUnwrap();
+
+    const result = await handler.handle(createContext(), command);
+
+    expect(result._unsafeUnwrap().updatedCount).toBe(recordIds.length);
+    expect(undoRedoService.entries).toHaveLength(1);
+    // The update commits in one transaction, so its undo and redo replay as one write each: a
+    // failure partway must not leave some of the records changed.
+    const [entry] = undoRedoService.entries;
+    for (const [undoRedoCommand, value] of [
+      [entry!.undoCommand, 1],
+      [entry!.redoCommand, 99],
+    ] as const) {
+      const leaves = flattenUndoRedoCommands(undoRedoCommand);
+      expect(leaves).toHaveLength(1);
+      expect((leaves[0] as UndoRedoUpdateRecordsCommandData).payload.records).toEqual(
+        recordIds.map((id) => ({ id, fields: { [fieldId]: value } }))
+      );
+    }
   });
 
   it('skips plugins that do not support updateMany', async () => {
@@ -2312,7 +2623,7 @@ describe('UpdateRecordsHandler', () => {
     expect(batchEvent?.updates[0]?.changes[0]?.newValue).toEqual([decoratedAttachment]);
   });
 
-  it('returns early when the filter matches no records', async () => {
+  it('writes one empty page when the filter matches no records', async () => {
     const { table, tableId, textFieldId, singleSelectFieldId } = buildTable();
 
     const tableRepository = new FakeTableRepository();
@@ -2344,10 +2655,42 @@ describe('UpdateRecordsHandler', () => {
     const result = await handler.handle(createContext(), command);
 
     expect(result._unsafeUnwrap().updatedCount).toBe(0);
+    // The page matches no id, so it writes nothing, but the update still ran
+    // its checks in a transaction like any other, after the window read's own.
     expect(recordRepository.updateManyCalls).toBe(1);
+    expect(unitOfWork.transactions).toHaveLength(2);
+    const pageSpec = recordRepository.lastSpec as AndSpec<
+      TableRecord,
+      ITableRecordConditionSpecVisitor
+    >;
+    expect((pageSpec.leftSpec() as RecordByIdsSpec).recordIds()).toEqual([]);
     expect(tableRepository.updated).toHaveLength(0);
     expect(eventBus.published.some(isRecordsBatchUpdatedEvent)).toBe(false);
     expect(undoRedoService.entries).toHaveLength(0);
+  });
+
+  it('checks the values of a filter update even when the filter matches no records', async () => {
+    const { table, tableId, textFieldId, numberFieldId } = buildTable();
+    const tableRepository = new FakeTableRepository();
+    tableRepository.tables.push(table);
+    const recordRepository = new FakeTableRecordRepository();
+    const handler = createHandler(
+      tableRepository,
+      recordRepository,
+      new FakeEventBus(),
+      new FakeUnitOfWork(),
+      new FakeUndoRedoService()
+    );
+    const command = UpdateRecordsCommand.create({
+      tableId: tableId.toString(),
+      fields: { [numberFieldId.toString()]: 'not a number' },
+      filter: { fieldId: textFieldId.toString(), operator: 'is', value: 'missing' },
+    })._unsafeUnwrap();
+
+    const result = await handler.handle(createContext(), command);
+
+    expect(result._unsafeUnwrapErr().code).toBe('validation.field.invalid_value');
+    expect(recordRepository.updateManyCalls).toBe(0);
   });
 });
 

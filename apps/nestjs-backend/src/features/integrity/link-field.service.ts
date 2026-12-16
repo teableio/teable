@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { FieldType, type ILinkFieldOptions } from '@teable/core';
-import { Prisma, PrismaService } from '@teable/db-main-prisma';
+import { PrismaService } from '@teable/db-main-prisma';
 import { IntegrityIssueType, type IIntegrityIssue } from '@teable/openapi';
 import { InjectDbProvider } from '../../db-provider/db.provider';
 import { IDbProvider } from '../../db-provider/db.provider.interface';
@@ -69,18 +69,10 @@ export class LinkFieldIntegrityService {
       return [];
     }
 
+    // Not caught: a missing table or column the caller does not report, such as `__id`, would
+    // otherwise pass as consistent links.
     const query = this.dbProvider.integrityQuery().checkLinks(params);
-    try {
-      return await dataPrisma.$queryRawUnsafe<{ id: string }[]>(query);
-    } catch (error) {
-      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2010') {
-        this.logger.warn(
-          `Skip link integrity check for field "${params.linkDbFieldName}" on table "${params.dbTableName}" due to missing column: ${error.meta?.message || error.message}`
-        );
-        return [];
-      }
-      throw error;
-    }
+    return await dataPrisma.$queryRawUnsafe<{ id: string }[]>(query);
   }
 
   private async fixLinks(params: {

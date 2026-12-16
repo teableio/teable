@@ -5,7 +5,8 @@ import { describe, expect, it } from 'vitest';
 import type { ApplyFieldSnapshotCommand } from '../../commands/ApplyFieldSnapshotCommand';
 import type { ApplyRecordOrdersCommand } from '../../commands/ApplyRecordOrdersCommand';
 import type { ApplyViewSnapshotCommand } from '../../commands/ApplyViewSnapshotCommand';
-import type { DeleteFieldCommand } from '../../commands/DeleteFieldCommand';
+import { DeleteFieldCommand } from '../../commands/DeleteFieldCommand';
+import { DeleteFieldsCommand } from '../../commands/DeleteFieldsCommand';
 import type { DeleteRecordsCommand } from '../../commands/DeleteRecordsCommand';
 import type { DeleteViewCommand } from '../../commands/DeleteViewCommand';
 import type { DisableViewShareCommand } from '../../commands/DisableViewShareCommand';
@@ -538,6 +539,135 @@ describe('UndoRedoStackService', () => {
     const applyFieldSnapshotCommand = bus.lastCommand as ApplyFieldSnapshotCommand;
     expect(applyFieldSnapshotCommand.snapshot.field.id).toBe(fieldId);
   });
+
+  it.each([1, 2])('replays %i snapshot-aware field deletes as one command', async (count) => {
+    class RecordingCheckpointStore extends MemoryUndoRedoStore {
+      readonly checkpoints: number[] = [];
+
+      override async markProgress(scope: UndoScope, token: string, executedLeafIndex: number) {
+        this.checkpoints.push(executedLeafIndex);
+        return super.markProgress(scope, token, executedLeafIndex);
+      }
+    }
+
+    const store = new RecordingCheckpointStore();
+    const bus = new FakeCommandBus();
+    const service = new UndoRedoStackService(store, bus);
+    const context = buildContext();
+    const { tableId } = buildRecordIds();
+    const scope = { baseId: `bse${'f'.repeat(16)}`, tableId: tableId.toString() };
+    const trashId = 'field-trash';
+    const fieldIds = [`fld${'g'.repeat(16)}`, `fld${'h'.repeat(16)}`].slice(0, count);
+    const redoCommand = createUndoRedoCommand(
+      'Batch',
+      fieldIds.map((fieldId) =>
+        createUndoRedoCommand('DeleteField', { ...scope, fieldId, trashId })
+      )
+    );
+    expect(redoCommand.payload.map((leaf) => leaf.version)).toEqual(fieldIds.map(() => 2));
+    (
+      await service.appendEntry(toUndoRedoStackAppendContext(context), tableId, {
+        undoCommand: createUndoRedoCommand('Batch', []),
+        redoCommand,
+      })
+    )._unsafeUnwrap();
+    (await service.applyUndo(toUndoRedoStackReplayContext(context), tableId))._unsafeUnwrap();
+    store.checkpoints.length = 0;
+
+    const result = await service.applyRedo(toUndoRedoStackReplayContext(context), tableId);
+
+    expect(result._unsafeUnwrap()).toEqual({ entryCount: 1 });
+    expect(store.checkpoints).toEqual([count]);
+    expect(bus.commands).toHaveLength(1);
+    expect(bus.lastCommand).toBeInstanceOf(DeleteFieldsCommand);
+    const command = bus.lastCommand as DeleteFieldsCommand;
+    expect(command.fieldIds.map((id) => id.toString())).toEqual(fieldIds);
+    expect(command.trashId).toBe(trashId);
+  });
+
+  it.each([
+    ['single', 'checkpoint'],
+    ['batch', 'checkpoint'],
+    ['single', 'dispatch'],
+    ['batch', 'dispatch'],
+  ] as const)(
+    'retries a committed %s field redo with its original operation ID after a %s failure',
+    async (shape, failure) => {
+      class FailingCheckpointStore extends MemoryUndoRedoStore {
+        failNextCheckpoint = false;
+
+        override async markProgress(scope: UndoScope, token: string, executedLeafIndex: number) {
+          if (this.failNextCheckpoint) {
+            this.failNextCheckpoint = false;
+            return err(domainError.unexpected({ message: 'checkpoint failed' }));
+          }
+          return super.markProgress(scope, token, executedLeafIndex);
+        }
+      }
+
+      const store = new FailingCheckpointStore();
+      const bus = new FakeCommandBus();
+      const service = new UndoRedoStackService(store, bus);
+      const context = buildContext();
+      const replayContext = toUndoRedoStackReplayContext(context);
+      const { tableId } = buildRecordIds();
+      const target = { baseId: `bse${'f'.repeat(16)}`, tableId: tableId.toString() };
+      const trashId = 'field-trash';
+      const first = createUndoRedoCommand('DeleteField', {
+        ...target,
+        fieldId: `fld${'g'.repeat(16)}`,
+        trashId,
+      });
+      const redoCommand =
+        shape === 'single'
+          ? first
+          : createUndoRedoCommand('Batch', [
+              first,
+              createUndoRedoCommand('DeleteField', {
+                ...target,
+                fieldId: `fld${'h'.repeat(16)}`,
+                trashId,
+              }),
+            ]);
+      (
+        await service.appendEntry(toUndoRedoStackAppendContext(context), tableId, {
+          undoCommand: createUndoRedoCommand('Batch', []),
+          redoCommand,
+        })
+      )._unsafeUnwrap();
+      (await service.applyUndo(replayContext, tableId))._unsafeUnwrap();
+
+      let committedOperationId: string | undefined;
+      const failureMessage = failure === 'checkpoint' ? 'checkpoint failed' : 'dispatch failed';
+      bus.beforeExecute = async () => {
+        const operationId = bus.lastContext?.undoRedo?.operationId;
+        if (committedOperationId === undefined) {
+          expect(operationId).toEqual(expect.any(String));
+          committedOperationId = operationId;
+          if (failure === 'dispatch') {
+            bus.failWith = domainError.unexpected({ message: failureMessage });
+          }
+        } else if (operationId !== committedOperationId) {
+          bus.failWith = domainError.notFound({ message: 'Field not found' });
+        }
+      };
+      store.failNextCheckpoint = failure === 'checkpoint';
+      expect((await service.applyRedo(replayContext, tableId))._unsafeUnwrapErr().message).toBe(
+        failureMessage
+      );
+      expect(bus.commands).toHaveLength(1);
+      expect(bus.lastCommand).toBeInstanceOf(
+        shape === 'single' ? DeleteFieldCommand : DeleteFieldsCommand
+      );
+
+      expect((await service.applyRedo(replayContext, tableId))._unsafeUnwrap()).toEqual({
+        entryCount: 1,
+      });
+      expect(bus.commands).toHaveLength(2);
+      expect(bus.lastContext?.undoRedo?.operationId).toBe(committedOperationId);
+      expect((await service.applyRedo(replayContext, tableId))._unsafeUnwrap()).toBeNull();
+    }
+  );
 
   it('executes View snapshot replay and delete through v2 commands', async () => {
     const store = new MemoryUndoRedoStore();
@@ -1944,5 +2074,59 @@ describe('UndoRedoStackService', () => {
       recordIds: [childId],
       fields: [{ [selfLinkFieldId]: { id: parentId, title: 'Parent' } }],
     });
+  });
+
+  it('backfills legacy deletionOperationId on RestoreRecords leaves inside Batch undo entries', async () => {
+    const store = new MemoryUndoRedoStore();
+    const bus = new FakeCommandBus();
+    const service = new UndoRedoStackService(store, bus, { restorePurgeGuard: false });
+    const context = buildContext();
+    const { tableId, recordId } = buildRecordIds();
+    const recordIdTwo = `rec${'b'.repeat(16)}`;
+    const groupId = 'legacy-batch-delete-group';
+
+    const restoreLeafOne = createUndoRedoCommand('RestoreRecords', {
+      tableId: tableId.toString(),
+      records: [{ recordId: recordId.toString(), fields: { fld1: 'one' } }],
+    });
+    const restoreLeafTwo = createUndoRedoCommand('RestoreRecords', {
+      tableId: tableId.toString(),
+      records: [{ recordId: recordIdTwo, fields: { fld1: 'two' } }],
+    });
+    const deleteLeafOne = createUndoRedoCommand('DeleteRecords', {
+      tableId: tableId.toString(),
+      recordIds: [recordId.toString()],
+    });
+    const deleteLeafTwo = createUndoRedoCommand('DeleteRecords', {
+      tableId: tableId.toString(),
+      recordIds: [recordIdTwo],
+    });
+
+    const scope = {
+      actorId: context.actorId,
+      tableId,
+      windowId: context.windowId,
+    };
+    (
+      await store.append(scope, {
+        scope,
+        groupId,
+        groupPosition: 'start',
+        undoCommand: createUndoRedoCommand('Batch', [restoreLeafOne, restoreLeafTwo]),
+        redoCommand: createUndoRedoCommand('Batch', [deleteLeafOne, deleteLeafTwo]),
+        createdAt: new Date().toISOString(),
+      })
+    )._unsafeUnwrap();
+
+    const replayResult = await service.applyUndo(
+      toUndoRedoStackReplayContext(context),
+      tableId,
+      context.windowId
+    );
+
+    expect(replayResult._unsafeUnwrap()).toEqual({ entryCount: 1 });
+    expect(bus.commands).toHaveLength(2);
+    expect((bus.commands[0] as RestoreRecordsCommand).deletionOperationId).toBe(groupId);
+    expect((bus.commands[1] as RestoreRecordsCommand).deletionOperationId).toBe(groupId);
   });
 });

@@ -82,8 +82,6 @@ import {
 } from '../src/features/canary/interceptors/v2-indicator.interceptor';
 import { V2ContainerService } from '../src/features/v2/v2-container.service';
 import { ROW_ORDER_FIELD_PREFIX } from '../src/features/view/constant';
-import { ViewOpenApiService } from '../src/features/view/open-api/view-open-api.service';
-import { ViewService } from '../src/features/view/view.service';
 import { x_20 } from './data-helpers/20x';
 import { VIEW_DEFAULT_SHARE_META } from './data-helpers/caces/view-default-share-meta';
 import { getError } from './utils/get-error';
@@ -127,8 +125,6 @@ describe('OpenAPI ViewController (e2e)', () => {
   const baseId = globalThis.testConfig.baseId;
   let prismaService: PrismaService;
   let dbProvider: IDbProvider;
-  let viewService: ViewService;
-  let viewOpenApiService: ViewOpenApiService;
   let eventEmitterService: EventEmitterService;
   const existRowIndex = async (dbTableName: string, viewId: string) => {
     const columnName = `${ROW_ORDER_FIELD_PREFIX}_${viewId}`;
@@ -144,8 +140,6 @@ describe('OpenAPI ViewController (e2e)', () => {
     app = appCtx.app;
     prismaService = app.get(PrismaService);
     dbProvider = app.get<IDbProvider>(DB_PROVIDER_SYMBOL);
-    viewService = ViewService.prototype;
-    viewOpenApiService = ViewOpenApiService.prototype;
     eventEmitterService = app.get(EventEmitterService);
   });
 
@@ -218,9 +212,6 @@ describe('OpenAPI ViewController (e2e)', () => {
           type,
           ...(options ? { options } : {}),
         });
-        const legacyDeleteSpy = vi
-          .spyOn(viewOpenApiService, 'deleteView')
-          .mockRejectedValue(new Error('legacy ViewOpenApiService must not be used'));
         const operationSpy = vi.spyOn(eventEmitterService, 'emitAsync');
 
         const response = await deleteView(table.id, created.data.id);
@@ -230,7 +221,6 @@ describe('OpenAPI ViewController (e2e)', () => {
         expect(response.headers[X_TEABLE_V2_FEATURE_HEADER]).toBe('deleteView');
         expect(response.headers[X_TEABLE_V2_REASON_HEADER]).toBe('env_force_v2_all');
         expect((await getViews(table.id)).some((view) => view.id === created.data.id)).toBe(false);
-        expect(legacyDeleteSpy).not.toHaveBeenCalled();
         expectNoLegacyViewEvent(operationSpy);
       }
     );
@@ -293,7 +283,6 @@ describe('OpenAPI ViewController (e2e)', () => {
           name: 'Other Table View',
           type: ViewType.Grid,
         });
-        const legacyDeleteSpy = vi.spyOn(viewOpenApiService, 'deleteView');
 
         const error = await getError(() => deleteView(table.id, anotherView.id));
 
@@ -303,7 +292,6 @@ describe('OpenAPI ViewController (e2e)', () => {
           true
         );
         expect((await getViews(table.id)).some((view) => view.id === sourceView.id)).toBe(true);
-        expect(legacyDeleteSpy).not.toHaveBeenCalled();
       } finally {
         await permanentDeleteTable(baseId, anotherTable.id);
       }
@@ -311,7 +299,6 @@ describe('OpenAPI ViewController (e2e)', () => {
 
     it('rejects the last View with the aggregate invariant and leaves it active', async () => {
       const [lastView] = await getViews(table.id);
-      const legacyDeleteSpy = vi.spyOn(viewOpenApiService, 'deleteView');
 
       const error = await getError(() => deleteView(table.id, lastView.id));
 
@@ -320,7 +307,6 @@ describe('OpenAPI ViewController (e2e)', () => {
         domainCode: 'view.cannot_delete_last',
       });
       expect((await getViews(table.id)).map((view) => view.id)).toEqual([lastView.id]);
-      expect(legacyDeleteSpy).not.toHaveBeenCalled();
     });
 
     it('clears an incoming symmetric Link filterByViewId in the same transaction', async () => {
@@ -404,12 +390,6 @@ describe('OpenAPI ViewController (e2e)', () => {
           where: { id: created.id },
           select: { version: true, lastModifiedBy: true, lastModifiedTime: true },
         });
-        const legacyPropertySpy = vi
-          .spyOn(viewOpenApiService, 'setViewProperty')
-          .mockRejectedValue(new Error('legacy ViewOpenApiService must not be used'));
-        const legacyOpsSpy = vi
-          .spyOn(viewService, 'updateViewByOps')
-          .mockRejectedValue(new Error('legacy ViewService must not be used'));
         const eventSpy = vi.spyOn(eventEmitterService, 'emitAsync');
         const nextName = `Renamed ${type}`;
 
@@ -429,8 +409,6 @@ describe('OpenAPI ViewController (e2e)', () => {
         expect(rowAfter.lastModifiedTime?.getTime()).toBeGreaterThanOrEqual(
           rowBefore.lastModifiedTime?.getTime() ?? 0
         );
-        expect(legacyPropertySpy).not.toHaveBeenCalled();
-        expect(legacyOpsSpy).not.toHaveBeenCalled();
         expectNoLegacyViewEvent(eventSpy);
       }
     );
@@ -440,7 +418,6 @@ describe('OpenAPI ViewController (e2e)', () => {
       try {
         const sourceView = (await getViews(table.id))[0]!;
         const anotherView = (await getViews(anotherTable.id))[0]!;
-        const legacyPropertySpy = vi.spyOn(viewOpenApiService, 'setViewProperty');
 
         const error = await getError(() =>
           updateViewName(table.id, anotherView.id, { name: 'Cross aggregate rename' })
@@ -450,7 +427,6 @@ describe('OpenAPI ViewController (e2e)', () => {
         expect(error?.data).toMatchObject({ domainCode: 'view.not_found' });
         expect((await getView(table.id, sourceView.id)).name).toBe(sourceView.name);
         expect((await getView(anotherTable.id, anotherView.id)).name).toBe(anotherView.name);
-        expect(legacyPropertySpy).not.toHaveBeenCalled();
       } finally {
         await permanentDeleteTable(baseId, anotherTable.id);
       }
@@ -521,7 +497,6 @@ describe('OpenAPI ViewController (e2e)', () => {
         where: { id: view.id },
         select: { name: true, version: true },
       });
-      const legacyPropertySpy = vi.spyOn(viewOpenApiService, 'setViewProperty');
       const results = await Promise.allSettled([
         updateViewName(table.id, view.id, { name: 'Concurrent writer A' }),
         updateViewName(table.id, view.id, { name: 'Concurrent writer B' }),
@@ -547,7 +522,6 @@ describe('OpenAPI ViewController (e2e)', () => {
       });
       expect(['Concurrent writer A', 'Concurrent writer B']).toContain(persisted.name);
       expect(persisted.version).toBe(rowBefore.version + 1);
-      expect(legacyPropertySpy).not.toHaveBeenCalled();
     });
   });
 
@@ -611,12 +585,6 @@ describe('OpenAPI ViewController (e2e)', () => {
             lastModifiedTime: true,
           },
         });
-        const legacyPropertySpy = vi
-          .spyOn(viewOpenApiService, 'setViewProperty')
-          .mockRejectedValue(new Error('legacy ViewOpenApiService must not be used'));
-        const legacyOpsSpy = vi
-          .spyOn(viewService, 'updateViewByOps')
-          .mockRejectedValue(new Error('legacy ViewService must not be used'));
         const eventSpy = vi.spyOn(eventEmitterService, 'emitAsync');
         const nextDescription = `After ${type}`;
 
@@ -644,8 +612,6 @@ describe('OpenAPI ViewController (e2e)', () => {
         expect(rowAfter.lastModifiedTime?.getTime()).toBeGreaterThanOrEqual(
           rowBefore.lastModifiedTime?.getTime() ?? 0
         );
-        expect(legacyPropertySpy).not.toHaveBeenCalled();
-        expect(legacyOpsSpy).not.toHaveBeenCalled();
         expectNoLegacyViewEvent(eventSpy);
       }
     );
@@ -663,7 +629,6 @@ describe('OpenAPI ViewController (e2e)', () => {
         await updateViewDescription(anotherTable.id, anotherView.id, {
           description: 'Other description',
         });
-        const legacyPropertySpy = vi.spyOn(viewOpenApiService, 'setViewProperty');
 
         const error = await getError(() =>
           updateViewDescription(table.id, anotherView.id, {
@@ -677,7 +642,6 @@ describe('OpenAPI ViewController (e2e)', () => {
         expect((await getView(anotherTable.id, anotherView.id)).description).toBe(
           'Other description'
         );
-        expect(legacyPropertySpy).not.toHaveBeenCalled();
       } finally {
         await permanentDeleteTable(baseId, anotherTable.id);
       }
@@ -802,12 +766,6 @@ describe('OpenAPI ViewController (e2e)', () => {
             lastModifiedTime: true,
           },
         });
-        const legacyPropertySpy = vi
-          .spyOn(viewOpenApiService, 'setViewProperty')
-          .mockRejectedValue(new Error('legacy ViewOpenApiService must not be used'));
-        const legacyOpsSpy = vi
-          .spyOn(viewService, 'updateViewByOps')
-          .mockRejectedValue(new Error('legacy ViewService must not be used'));
         const eventSpy = vi.spyOn(eventEmitterService, 'emitAsync');
 
         const response = await updateViewLocked(table.id, created.id, { isLocked: true });
@@ -832,8 +790,6 @@ describe('OpenAPI ViewController (e2e)', () => {
         expect(rowAfter.lastModifiedTime?.getTime()).toBeGreaterThanOrEqual(
           rowBefore.lastModifiedTime?.getTime() ?? 0
         );
-        expect(legacyPropertySpy).not.toHaveBeenCalled();
-        expect(legacyOpsSpy).not.toHaveBeenCalled();
         expectNoLegacyViewEvent(eventSpy);
       }
     );
@@ -847,7 +803,6 @@ describe('OpenAPI ViewController (e2e)', () => {
         const anotherView = (await getViews(anotherTable.id))[0]!;
         await updateViewLocked(table.id, sourceView.id, { isLocked: true });
         await updateViewLocked(anotherTable.id, anotherView.id, { isLocked: false });
-        const legacyPropertySpy = vi.spyOn(viewOpenApiService, 'setViewProperty');
 
         const error = await getError(() =>
           updateViewLocked(table.id, anotherView.id, { isLocked: true })
@@ -863,7 +818,6 @@ describe('OpenAPI ViewController (e2e)', () => {
             select: { isLocked: true },
           })
         ).resolves.toEqual({ isLocked: false });
-        expect(legacyPropertySpy).not.toHaveBeenCalled();
       } finally {
         await permanentDeleteTable(baseId, anotherTable.id);
       }
@@ -896,7 +850,6 @@ describe('OpenAPI ViewController (e2e)', () => {
         where: { id: view.id },
         select: { isLocked: true, version: true },
       });
-      const legacyPropertySpy = vi.spyOn(viewOpenApiService, 'setViewProperty');
 
       const error = await getError(() =>
         axios.put(`/table/${table.id}/view/${view.id}/locked`, {
@@ -911,7 +864,6 @@ describe('OpenAPI ViewController (e2e)', () => {
           select: { isLocked: true, version: true },
         })
       ).resolves.toEqual(rowBefore);
-      expect(legacyPropertySpy).not.toHaveBeenCalled();
     });
   });
 
@@ -951,12 +903,6 @@ describe('OpenAPI ViewController (e2e)', () => {
 
     it('routes all before/after and boundary branches through v2 without legacy writes', async () => {
       const { first, second, third } = await createThreeViews();
-      const legacyOrderSpy = vi
-        .spyOn(viewOpenApiService, 'updateViewOrder')
-        .mockRejectedValue(new Error('legacy ViewOpenApiService must not be used'));
-      const legacyOpsSpy = vi
-        .spyOn(viewService, 'updateViewByOps')
-        .mockRejectedValue(new Error('legacy ViewService must not be used'));
       const eventSpy = vi.spyOn(eventEmitterService, 'emitAsync');
       const thirdBefore = await prismaService.view.findUniqueOrThrow({
         where: { id: third.id },
@@ -1012,8 +958,6 @@ describe('OpenAPI ViewController (e2e)', () => {
       });
       expect(thirdAfter.version).toBe(thirdBefore.version + 4);
       expect(thirdAfter.lastModifiedBy).toBe(globalThis.testConfig.userId);
-      expect(legacyOrderSpy).not.toHaveBeenCalled();
-      expect(legacyOpsSpy).not.toHaveBeenCalled();
       expectNoLegacyViewEvent(eventSpy);
     });
 
@@ -1057,7 +1001,6 @@ describe('OpenAPI ViewController (e2e)', () => {
           select: { id: true, order: true, version: true },
           orderBy: { id: 'asc' },
         });
-        const legacyOrderSpy = vi.spyOn(viewOpenApiService, 'updateViewOrder');
 
         const sourceError = await getError(() =>
           updateViewOrder(table.id, foreignView.id, {
@@ -1083,7 +1026,6 @@ describe('OpenAPI ViewController (e2e)', () => {
             orderBy: { id: 'asc' },
           })
         ).resolves.toEqual(before);
-        expect(legacyOrderSpy).not.toHaveBeenCalled();
       } finally {
         await permanentDeleteTable(baseId, anotherTable.id);
       }
@@ -1148,9 +1090,6 @@ describe('OpenAPI ViewController (e2e)', () => {
     it('routes before and after moves through the generic v2 Table contract', async () => {
       const view = (await getViews(table.id))[0]!;
       const [first, second, third] = table.records;
-      const legacyOrderSpy = vi
-        .spyOn(viewOpenApiService, 'updateRecordOrders')
-        .mockRejectedValue(new Error('legacy ViewOpenApiService must not be used'));
 
       const beforeResponse = await updateRecordOrders(table.id, view.id, {
         anchorId: second!.id,
@@ -1186,14 +1125,12 @@ describe('OpenAPI ViewController (e2e)', () => {
           })
         ).data.records.map(({ id }) => id)
       ).toEqual([first!.id, third!.id, second!.id]);
-      expect(legacyOrderSpy).not.toHaveBeenCalled();
     });
 
     it('rejects foreign Views and missing anchors without partial reordering or v1 fallback', async () => {
       const view = (await getViews(table.id))[0]!;
       const [first, second, third] = table.records;
       const anotherTable = await createTable(baseId, { name: 'record_order_other_table' });
-      const legacyOrderSpy = vi.spyOn(viewOpenApiService, 'updateRecordOrders');
 
       try {
         const anotherView = (await getViews(anotherTable.id))[0]!;
@@ -1224,7 +1161,6 @@ describe('OpenAPI ViewController (e2e)', () => {
             ).data.records.map(({ id }) => id)
           ).toEqual([first!.id, second!.id, third!.id]);
         }
-        expect(legacyOrderSpy).not.toHaveBeenCalled();
       } finally {
         await permanentDeleteTable(baseId, anotherTable.id);
       }
@@ -1275,9 +1211,6 @@ describe('OpenAPI ViewController (e2e)', () => {
           })
         );
       }
-      const legacyReadSpy = vi
-        .spyOn(viewService, 'getViews')
-        .mockRejectedValue(new Error('legacy ViewService must not be used'));
 
       const response = await getViewListApi(table.id);
 
@@ -1298,7 +1231,6 @@ describe('OpenAPI ViewController (e2e)', () => {
         ViewType.Plugin,
       ]);
       expect(response.data.every((view) => Boolean(view.createdBy && view.createdTime))).toBe(true);
-      expect(legacyReadSpy).not.toHaveBeenCalled();
     });
 
     it('preserves rich properties while omitting false and empty legacy properties', async () => {
@@ -1443,9 +1375,6 @@ describe('OpenAPI ViewController (e2e)', () => {
           })
         );
       }
-      const legacyReadSpy = vi
-        .spyOn(viewService, 'getViewById')
-        .mockRejectedValue(new Error('legacy ViewService must not be used'));
 
       for (const created of createdViews) {
         const response = await getViewApi(table.id, created.data.id);
@@ -1462,8 +1391,6 @@ describe('OpenAPI ViewController (e2e)', () => {
         expect(response.data.createdBy).toBeTruthy();
         expect(response.data.createdTime).toBeTruthy();
       }
-
-      expect(legacyReadSpy).not.toHaveBeenCalled();
     });
 
     it('returns a v2 domain error when the View does not belong to the Table', async () => {
@@ -1481,10 +1408,6 @@ describe('OpenAPI ViewController (e2e)', () => {
     });
 
     it('creates the response through the v2 query without using the legacy ViewService', async () => {
-      const legacyReadSpy = vi
-        .spyOn(viewService, 'getViewById')
-        .mockRejectedValue(new Error('legacy ViewService must not be used'));
-
       const response = await createViewApi(table.id, {
         name: 'Create response from v2 query',
         type: ViewType.Grid,
@@ -1495,7 +1418,6 @@ describe('OpenAPI ViewController (e2e)', () => {
         name: 'Create response from v2 query',
         type: ViewType.Grid,
       });
-      expect(legacyReadSpy).not.toHaveBeenCalled();
     });
 
     it('returns all persisted optional properties through the direct GET endpoint', async () => {
@@ -2473,9 +2395,6 @@ describe('OpenAPI ViewController (e2e)', () => {
 
       const viewResponse = await createViewApi(table.id, viewRo);
       expect(viewResponse.headers[X_TEABLE_V2_HEADER]).toBe('true');
-      const legacyReadSpy = vi
-        .spyOn(viewService, 'getViewById')
-        .mockRejectedValue(new Error('legacy ViewService must not be used'));
 
       const response = await getViewFilterLinkRecords(table.id, viewResponse.data.id);
       const records = response.data;
@@ -2483,7 +2402,6 @@ describe('OpenAPI ViewController (e2e)', () => {
       expect(response.headers[X_TEABLE_V2_HEADER]).toBe('true');
       expect(response.headers[X_TEABLE_V2_FEATURE_HEADER]).toBe('getViewFilterLinkRecords');
       expect(response.headers[X_TEABLE_V2_REASON_HEADER]).toBe('env_force_v2_all');
-      expect(legacyReadSpy).not.toHaveBeenCalled();
       expect(records).toMatchObject([
         {
           tableId: linkTable1.id,
@@ -2687,12 +2605,6 @@ describe('OpenAPI ViewController (e2e)', () => {
         where: { id: view.id },
         select: { version: true },
       });
-      const legacyColumnMetaSpy = vi
-        .spyOn(viewOpenApiService, 'updateViewColumnMeta')
-        .mockRejectedValue(new Error('legacy ViewOpenApiService must not be used'));
-      const legacyOpsSpy = vi
-        .spyOn(viewService, 'updateViewByOps')
-        .mockRejectedValue(new Error('legacy ViewService must not be used'));
       const eventSpy = vi.spyOn(eventEmitterService, 'emitAsync');
 
       const response = await updateViewColumnMeta(table.id, view.id, [
@@ -2722,8 +2634,6 @@ describe('OpenAPI ViewController (e2e)', () => {
           select: { version: true },
         })
       ).resolves.toEqual({ version: rowBefore.version + 1 });
-      expect(legacyColumnMetaSpy).not.toHaveBeenCalled();
-      expect(legacyOpsSpy).not.toHaveBeenCalled();
       expectNoLegacyViewEvent(eventSpy);
     });
 
@@ -2919,12 +2829,6 @@ describe('OpenAPI ViewController (e2e)', () => {
         where: { id: view.id },
         select: { version: true },
       });
-      const legacyPropertySpy = vi
-        .spyOn(viewOpenApiService, 'setViewProperty')
-        .mockRejectedValue(new Error('legacy ViewOpenApiService must not be used'));
-      const legacyOpsSpy = vi
-        .spyOn(viewService, 'updateViewByOps')
-        .mockRejectedValue(new Error('legacy ViewService must not be used'));
       const eventSpy = vi.spyOn(eventEmitterService, 'emitAsync');
 
       const response = await updateViewFilter(table.id, view.id, { filter });
@@ -2940,8 +2844,6 @@ describe('OpenAPI ViewController (e2e)', () => {
           select: { version: true },
         })
       ).resolves.toEqual({ version: rowBefore.version + 1 });
-      expect(legacyPropertySpy).not.toHaveBeenCalled();
-      expect(legacyOpsSpy).not.toHaveBeenCalled();
       expectNoLegacyViewEvent(eventSpy);
     });
 
@@ -3132,7 +3034,6 @@ describe('OpenAPI ViewController (e2e)', () => {
           where: { id: sourceView.id },
           select: { filter: true, version: true },
         });
-        const legacyPropertySpy = vi.spyOn(viewOpenApiService, 'setViewProperty');
 
         const error = await getError(() =>
           updateViewFilter(table.id, anotherView.id, { filter: null })
@@ -3146,7 +3047,6 @@ describe('OpenAPI ViewController (e2e)', () => {
             select: { filter: true, version: true },
           })
         ).resolves.toEqual(rowBefore);
-        expect(legacyPropertySpy).not.toHaveBeenCalled();
       } finally {
         await permanentDeleteTable(baseId, anotherTable.id);
       }
@@ -3183,12 +3083,6 @@ describe('OpenAPI ViewController (e2e)', () => {
         where: { id: view.id },
         select: { version: true },
       });
-      const legacyPropertySpy = vi
-        .spyOn(viewOpenApiService, 'setViewProperty')
-        .mockRejectedValue(new Error('legacy ViewOpenApiService must not be used'));
-      const legacyOpsSpy = vi
-        .spyOn(viewService, 'updateViewByOps')
-        .mockRejectedValue(new Error('legacy ViewService must not be used'));
       const eventSpy = vi.spyOn(eventEmitterService, 'emitAsync');
 
       const response = await updateViewSort(table.id, view.id, { sort });
@@ -3207,8 +3101,6 @@ describe('OpenAPI ViewController (e2e)', () => {
         sort: JSON.stringify(sort),
         version: rowBefore.version + 1,
       });
-      expect(legacyPropertySpy).not.toHaveBeenCalled();
-      expect(legacyOpsSpy).not.toHaveBeenCalled();
       expectNoLegacyViewEvent(eventSpy);
     });
 
@@ -3259,7 +3151,6 @@ describe('OpenAPI ViewController (e2e)', () => {
         where: { id: view.id },
         select: { sort: true, version: true },
       });
-      const legacyPropertySpy = vi.spyOn(viewOpenApiService, 'setViewProperty');
       const cases = [
         {
           fieldId: `fld${'z'.repeat(16)}`,
@@ -3290,7 +3181,6 @@ describe('OpenAPI ViewController (e2e)', () => {
           select: { sort: true, version: true },
         })
       ).resolves.toEqual(rowBefore);
-      expect(legacyPropertySpy).not.toHaveBeenCalled();
     });
 
     it('rejects a View owned by another Table without crossing the aggregate boundary', async () => {
@@ -3302,7 +3192,6 @@ describe('OpenAPI ViewController (e2e)', () => {
           where: { id: sourceView.id },
           select: { sort: true, version: true },
         });
-        const legacyPropertySpy = vi.spyOn(viewOpenApiService, 'setViewProperty');
 
         const error = await getError(() =>
           updateViewSort(table.id, anotherView.id, { sort: null })
@@ -3316,7 +3205,6 @@ describe('OpenAPI ViewController (e2e)', () => {
             select: { sort: true, version: true },
           })
         ).resolves.toEqual(rowBefore);
-        expect(legacyPropertySpy).not.toHaveBeenCalled();
       } finally {
         await permanentDeleteTable(baseId, anotherTable.id);
       }
@@ -3375,10 +3263,6 @@ describe('OpenAPI ViewController (e2e)', () => {
           { fields: { [primaryFieldId]: 'Beta' } },
         ],
       });
-      const legacyManualSortSpy = vi
-        .spyOn(viewOpenApiService, 'manualSort')
-        .mockRejectedValue(new Error('legacy ViewOpenApiService must not be used'));
-      const legacyViewSortSpy = vi.spyOn(viewService, 'updateViewSort');
       const eventSpy = vi.spyOn(eventEmitterService, 'emitAsync');
 
       const response = await manualSortView(table.id, view.id, {
@@ -3402,14 +3286,11 @@ describe('OpenAPI ViewController (e2e)', () => {
         records[2]!.id,
         records[1]!.id,
       ]);
-      expect(legacyManualSortSpy).not.toHaveBeenCalled();
-      expect(legacyViewSortSpy).not.toHaveBeenCalled();
       expectNoLegacyViewEvent(eventSpy);
     });
 
     it('preserves empty sort and skips an identical View metadata write', async () => {
       const view = (await getViews(table.id))[0]!;
-      const legacyManualSortSpy = vi.spyOn(viewOpenApiService, 'manualSort');
 
       const first = await manualSortView(table.id, view.id, { sortObjs: [] });
       expect(first.headers[X_TEABLE_V2_FEATURE_HEADER]).toBe('manualSortView');
@@ -3431,7 +3312,6 @@ describe('OpenAPI ViewController (e2e)', () => {
           select: { version: true },
         })
       ).resolves.toEqual(afterFirst);
-      expect(legacyManualSortSpy).not.toHaveBeenCalled();
     });
 
     it('rejects invalid fields, types, directions, and aggregate ownership without v1 fallback', async () => {
@@ -3445,7 +3325,6 @@ describe('OpenAPI ViewController (e2e)', () => {
         type: ViewType.Gallery,
       });
       const anotherTable = await createTable(baseId, { name: 'manual_sort_other_table' });
-      const legacyManualSortSpy = vi.spyOn(viewOpenApiService, 'manualSort');
       const rowBefore = await prismaService.view.findUniqueOrThrow({
         where: { id: view.id },
         select: { sort: true, version: true },
@@ -3500,7 +3379,6 @@ describe('OpenAPI ViewController (e2e)', () => {
             select: { sort: true, version: true },
           })
         ).resolves.toEqual(rowBefore);
-        expect(legacyManualSortSpy).not.toHaveBeenCalled();
       } finally {
         await permanentDeleteTable(baseId, anotherTable.id);
       }
@@ -3534,12 +3412,6 @@ describe('OpenAPI ViewController (e2e)', () => {
         where: { id: view.id },
         select: { version: true },
       });
-      const legacyPropertySpy = vi
-        .spyOn(viewOpenApiService, 'setViewProperty')
-        .mockRejectedValue(new Error('legacy ViewOpenApiService must not be used'));
-      const legacyOpsSpy = vi
-        .spyOn(viewService, 'updateViewByOps')
-        .mockRejectedValue(new Error('legacy ViewService must not be used'));
       const eventSpy = vi.spyOn(eventEmitterService, 'emitAsync');
 
       const response = await updateViewGroup(table.id, view.id, { group });
@@ -3558,8 +3430,6 @@ describe('OpenAPI ViewController (e2e)', () => {
         group: JSON.stringify(group),
         version: rowBefore.version + 1,
       });
-      expect(legacyPropertySpy).not.toHaveBeenCalled();
-      expect(legacyOpsSpy).not.toHaveBeenCalled();
       expectNoLegacyViewEvent(eventSpy);
     });
 
@@ -3600,7 +3470,6 @@ describe('OpenAPI ViewController (e2e)', () => {
         where: { id: view.id },
         select: { group: true, version: true },
       });
-      const legacyPropertySpy = vi.spyOn(viewOpenApiService, 'setViewProperty');
       const cases = [
         {
           fieldId: `fld${'z'.repeat(16)}`,
@@ -3624,7 +3493,6 @@ describe('OpenAPI ViewController (e2e)', () => {
           select: { group: true, version: true },
         })
       ).resolves.toEqual(rowBefore);
-      expect(legacyPropertySpy).not.toHaveBeenCalled();
     });
 
     it('persists button grouping without v1 fallback (T7781)', async () => {
@@ -3634,7 +3502,6 @@ describe('OpenAPI ViewController (e2e)', () => {
         type: FieldType.Button,
       });
       const group = [{ fieldId: buttonField.id, order: SortFunc.Asc }];
-      const legacyPropertySpy = vi.spyOn(viewOpenApiService, 'setViewProperty');
       const response = await updateViewGroup(table.id, view.id, { group });
       expect(response.headers[X_TEABLE_V2_FEATURE_HEADER]).toBe('updateViewGroup');
       expect((await getView(table.id, view.id)).group).toEqual(group);
@@ -3644,7 +3511,6 @@ describe('OpenAPI ViewController (e2e)', () => {
           select: { group: true },
         })
       ).resolves.toEqual({ group: JSON.stringify(group) });
-      expect(legacyPropertySpy).not.toHaveBeenCalled();
     });
 
     it('rejects a View owned by another Table without crossing the aggregate boundary', async () => {
@@ -3656,7 +3522,6 @@ describe('OpenAPI ViewController (e2e)', () => {
           where: { id: sourceView.id },
           select: { group: true, version: true },
         });
-        const legacyPropertySpy = vi.spyOn(viewOpenApiService, 'setViewProperty');
 
         const error = await getError(() =>
           updateViewGroup(table.id, anotherView.id, { group: null })
@@ -3670,7 +3535,6 @@ describe('OpenAPI ViewController (e2e)', () => {
             select: { group: true, version: true },
           })
         ).resolves.toEqual(rowBefore);
-        expect(legacyPropertySpy).not.toHaveBeenCalled();
       } finally {
         await permanentDeleteTable(baseId, anotherTable.id);
       }
@@ -3738,12 +3602,6 @@ describe('OpenAPI ViewController (e2e)', () => {
         where: { id: viewId },
         select: { version: true },
       });
-      const legacyOptionsSpy = vi
-        .spyOn(viewOpenApiService, 'patchViewOptions')
-        .mockRejectedValue(new Error('legacy ViewOpenApiService must not be used'));
-      const legacyOpsSpy = vi
-        .spyOn(viewService, 'updateViewByOps')
-        .mockRejectedValue(new Error('legacy ViewService must not be used'));
       const eventSpy = vi.spyOn(eventEmitterService, 'emitAsync');
 
       const response = await updateViewOptions(table.id, viewId, { options });
@@ -3759,8 +3617,6 @@ describe('OpenAPI ViewController (e2e)', () => {
       });
       expect(JSON.parse(persisted.options!)).toMatchObject(options);
       expect(persisted.version).toBe(rowBefore.version + 1);
-      expect(legacyOptionsSpy).not.toHaveBeenCalled();
-      expect(legacyOpsSpy).not.toHaveBeenCalled();
       expectNoLegacyViewEvent(eventSpy);
     });
 
@@ -3795,7 +3651,6 @@ describe('OpenAPI ViewController (e2e)', () => {
       });
       const current = (await getView(table.id, created.data.id)).options as IPluginViewOptions;
       const next = { ...current, pluginLogo: 'https://example.test/next-logo.png' };
-      const legacyOptionsSpy = vi.spyOn(viewOpenApiService, 'patchViewOptions');
 
       const response = await updateViewOptions(table.id, created.data.id, { options: next });
 
@@ -3804,7 +3659,6 @@ describe('OpenAPI ViewController (e2e)', () => {
         pluginId: next.pluginId,
         pluginInstallId: next.pluginInstallId,
       });
-      expect(legacyOptionsSpy).not.toHaveBeenCalled();
 
       const rowBefore = await prismaService.view.findUniqueOrThrow({
         where: { id: created.data.id },
@@ -3861,7 +3715,6 @@ describe('OpenAPI ViewController (e2e)', () => {
         where: { id: view.id },
         select: { options: true, version: true },
       });
-      const legacyOptionsSpy = vi.spyOn(viewOpenApiService, 'patchViewOptions');
 
       const error = await getError(() =>
         updateViewOptions(table.id, view.id, { options: { submitLabel: 'Wrong subtype' } })
@@ -3875,7 +3728,6 @@ describe('OpenAPI ViewController (e2e)', () => {
           select: { options: true, version: true },
         })
       ).resolves.toEqual(rowBefore);
-      expect(legacyOptionsSpy).not.toHaveBeenCalled();
     });
 
     it('rejects a View owned by another Table without crossing the aggregate boundary', async () => {
@@ -3887,7 +3739,6 @@ describe('OpenAPI ViewController (e2e)', () => {
           where: { id: sourceView.id },
           select: { options: true, version: true },
         });
-        const legacyOptionsSpy = vi.spyOn(viewOpenApiService, 'patchViewOptions');
 
         const error = await getError(() =>
           updateViewOptions(table.id, anotherView.id, { options: {} })
@@ -3901,7 +3752,6 @@ describe('OpenAPI ViewController (e2e)', () => {
             select: { options: true, version: true },
           })
         ).resolves.toEqual(rowBefore);
-        expect(legacyOptionsSpy).not.toHaveBeenCalled();
       } finally {
         await permanentDeleteTable(baseId, anotherTable.id);
       }
@@ -3928,12 +3778,6 @@ describe('OpenAPI ViewController (e2e)', () => {
         where: { id: view.id },
         select: { version: true },
       });
-      const legacyShareMetaSpy = vi
-        .spyOn(viewOpenApiService, 'updateShareMeta')
-        .mockRejectedValue(new Error('legacy ViewOpenApiService must not be used'));
-      const legacyOpsSpy = vi
-        .spyOn(viewService, 'updateViewByOps')
-        .mockRejectedValue(new Error('legacy ViewService must not be used'));
       const eventSpy = vi.spyOn(eventEmitterService, 'emitAsync');
       const shareMeta = {
         allowCopy: true,
@@ -3957,8 +3801,6 @@ describe('OpenAPI ViewController (e2e)', () => {
       });
       expect(JSON.parse(persisted.shareMeta!)).toEqual(shareMeta);
       expect(persisted.version).toBe(rowBefore.version + 1);
-      expect(legacyShareMetaSpy).not.toHaveBeenCalled();
-      expect(legacyOpsSpy).not.toHaveBeenCalled();
       expectNoLegacyViewEvent(eventSpy);
     });
 
@@ -3991,7 +3833,6 @@ describe('OpenAPI ViewController (e2e)', () => {
           where: { id: sourceView.id },
           select: { shareMeta: true, version: true },
         });
-        const legacyShareMetaSpy = vi.spyOn(viewOpenApiService, 'updateShareMeta');
 
         const error = await getError(() =>
           updateViewShareMeta(table.id, anotherView.id, { allowCopy: true })
@@ -4005,7 +3846,6 @@ describe('OpenAPI ViewController (e2e)', () => {
             select: { shareMeta: true, version: true },
           })
         ).resolves.toEqual(rowBefore);
-        expect(legacyShareMetaSpy).not.toHaveBeenCalled();
       } finally {
         await permanentDeleteTable(baseId, anotherTable.id);
       }
@@ -4062,12 +3902,6 @@ describe('OpenAPI ViewController (e2e)', () => {
         where: { id: view.id },
         select: { version: true },
       });
-      const legacyRefreshSpy = vi
-        .spyOn(viewOpenApiService, 'refreshShareId')
-        .mockRejectedValue(new Error('legacy ViewOpenApiService must not be used'));
-      const legacyOpsSpy = vi
-        .spyOn(viewService, 'updateViewByOps')
-        .mockRejectedValue(new Error('legacy ViewService must not be used'));
       const eventSpy = vi.spyOn(eventEmitterService, 'emitAsync');
 
       const response = await axios.post<IRefreshShareViewVo>(
@@ -4094,8 +3928,6 @@ describe('OpenAPI ViewController (e2e)', () => {
         shareId: response.data.shareId,
         version: rowBefore.version + 1,
       });
-      expect(legacyRefreshSpy).not.toHaveBeenCalled();
-      expect(legacyOpsSpy).not.toHaveBeenCalled();
       expectNoLegacyViewEvent(eventSpy);
     });
 
@@ -4105,7 +3937,6 @@ describe('OpenAPI ViewController (e2e)', () => {
         where: { id: view.id },
         select: { enableShare: true, shareId: true, version: true },
       });
-      const legacyRefreshSpy = vi.spyOn(viewOpenApiService, 'refreshShareId');
 
       const error = await getError(() => refreshViewShareId(table.id, view.id));
 
@@ -4117,7 +3948,6 @@ describe('OpenAPI ViewController (e2e)', () => {
           select: { enableShare: true, shareId: true, version: true },
         })
       ).resolves.toEqual(rowBefore);
-      expect(legacyRefreshSpy).not.toHaveBeenCalled();
     });
 
     it('rejects a View owned by another Table without crossing the aggregate boundary', async () => {
@@ -4130,7 +3960,6 @@ describe('OpenAPI ViewController (e2e)', () => {
           where: { id: sourceView.id },
           select: { shareId: true, version: true },
         });
-        const legacyRefreshSpy = vi.spyOn(viewOpenApiService, 'refreshShareId');
 
         const error = await getError(() => refreshViewShareId(table.id, anotherView.id));
 
@@ -4142,7 +3971,6 @@ describe('OpenAPI ViewController (e2e)', () => {
             select: { shareId: true, version: true },
           })
         ).resolves.toEqual(rowBefore);
-        expect(legacyRefreshSpy).not.toHaveBeenCalled();
       } finally {
         await permanentDeleteTable(baseId, anotherTable.id);
       }
@@ -4188,12 +4016,6 @@ describe('OpenAPI ViewController (e2e)', () => {
         where: { id: created.data.id },
         select: { version: true },
       });
-      const legacyEnableSpy = vi
-        .spyOn(viewOpenApiService, 'enableShare')
-        .mockRejectedValue(new Error('legacy ViewOpenApiService must not be used'));
-      const legacyOpsSpy = vi
-        .spyOn(viewService, 'updateViewByOps')
-        .mockRejectedValue(new Error('legacy ViewService must not be used'));
       const eventSpy = vi.spyOn(eventEmitterService, 'emitAsync');
 
       const response = await enableShareView({ tableId: table.id, viewId: created.data.id });
@@ -4217,8 +4039,6 @@ describe('OpenAPI ViewController (e2e)', () => {
       await expect(getShareView(response.data.shareId)).resolves.toMatchObject({
         data: { viewId: created.data.id, shareId: response.data.shareId },
       });
-      expect(legacyEnableSpy).not.toHaveBeenCalled();
-      expect(legacyOpsSpy).not.toHaveBeenCalled();
       expectNoLegacyViewEvent(eventSpy);
     });
 
@@ -4228,7 +4048,6 @@ describe('OpenAPI ViewController (e2e)', () => {
         type: ViewType.Grid,
         shareMeta: { allowCopy: false, includeHiddenField: true },
       });
-      const legacyEnableSpy = vi.spyOn(viewOpenApiService, 'enableShare');
 
       await enableShareView({ tableId: table.id, viewId: created.data.id });
       const rowBefore = await prismaService.view.findUniqueOrThrow({
@@ -4251,7 +4070,6 @@ describe('OpenAPI ViewController (e2e)', () => {
         allowCopy: false,
         includeHiddenField: true,
       });
-      expect(legacyEnableSpy).not.toHaveBeenCalled();
     });
 
     it('serializes concurrent enable and refresh mutations by View version', async () => {
@@ -4377,12 +4195,6 @@ describe('OpenAPI ViewController (e2e)', () => {
         where: { id: view.id },
         select: { version: true },
       });
-      const legacyDisableSpy = vi
-        .spyOn(viewOpenApiService, 'disableShare')
-        .mockRejectedValue(new Error('legacy ViewOpenApiService must not be used'));
-      const legacyOpsSpy = vi
-        .spyOn(viewService, 'updateViewByOps')
-        .mockRejectedValue(new Error('legacy ViewService must not be used'));
       const eventSpy = vi.spyOn(eventEmitterService, 'emitAsync');
 
       const response = await disableShareView({ tableId: table.id, viewId: view.id });
@@ -4407,8 +4219,6 @@ describe('OpenAPI ViewController (e2e)', () => {
       const reEnabled = await enableShareView({ tableId: table.id, viewId: view.id });
       expect(reEnabled.data.shareId).not.toBe(oldShareId);
       await expect(getShareView(oldShareId)).rejects.toThrow();
-      expect(legacyDisableSpy).not.toHaveBeenCalled();
-      expect(legacyOpsSpy).not.toHaveBeenCalled();
       expectNoLegacyViewEvent(eventSpy);
     });
 
@@ -4418,7 +4228,6 @@ describe('OpenAPI ViewController (e2e)', () => {
         where: { id: view.id },
         select: { enableShare: true, shareId: true, shareMeta: true, version: true },
       });
-      const legacyDisableSpy = vi.spyOn(viewOpenApiService, 'disableShare');
 
       const error = await getError(() => disableShareView({ tableId: table.id, viewId: view.id }));
 
@@ -4430,7 +4239,6 @@ describe('OpenAPI ViewController (e2e)', () => {
           select: { enableShare: true, shareId: true, shareMeta: true, version: true },
         })
       ).resolves.toEqual(rowBefore);
-      expect(legacyDisableSpy).not.toHaveBeenCalled();
     });
 
     it.each([
@@ -4630,12 +4438,6 @@ describe('OpenAPI ViewController (e2e)', () => {
           }),
         },
       });
-      const legacyDocIdsSpy = vi
-        .spyOn(viewService, 'getDocIdsByQuery')
-        .mockRejectedValue(new Error('legacy View doc IDs must not be used'));
-      const legacySnapshotsSpy = vi
-        .spyOn(viewService, 'getSnapshotBulk')
-        .mockRejectedValue(new Error('legacy View snapshots must not be used'));
 
       const docIdsResponse = await getSocketDocIds();
       const snapshotsResponse = await getSocketSnapshots([second.id, first.id]);
@@ -4659,8 +4461,6 @@ describe('OpenAPI ViewController (e2e)', () => {
         },
       });
       expect(snapshotsResponse.data[1].data.columnMeta).not.toHaveProperty(`fld${'z'.repeat(16)}`);
-      expect(legacyDocIdsSpy).not.toHaveBeenCalled();
-      expect(legacySnapshotsSpy).not.toHaveBeenCalled();
     });
 
     it('projects legacy column metadata entries that are missing order', async () => {
@@ -4764,7 +4564,6 @@ describe('OpenAPI ViewController (e2e)', () => {
       await deleteView(table.id, deleted.id);
       const foreignViewId = anotherTable.views[0].id;
       const existingViewId = table.views[0].id;
-      const legacySnapshotsSpy = vi.spyOn(viewService, 'getSnapshotBulk');
 
       try {
         for (const ids of [
@@ -4777,7 +4576,6 @@ describe('OpenAPI ViewController (e2e)', () => {
           expect(error?.status).toBe(404);
           expect(error?.data).toMatchObject({ domainCode: 'view.not_found' });
         }
-        expect(legacySnapshotsSpy).not.toHaveBeenCalled();
       } finally {
         await permanentDeleteTable(baseId, anotherTable.id);
       }
@@ -4813,12 +4611,6 @@ describe('OpenAPI ViewController (e2e)', () => {
         where: { id: 'plgsheetform' },
         select: { name: true, logo: true },
       });
-      const legacyInstallSpy = vi
-        .spyOn(viewOpenApiService, 'pluginInstall')
-        .mockRejectedValue(new Error('legacy Plugin View install must not be used'));
-      const legacyReadSpy = vi
-        .spyOn(viewOpenApiService, 'getPluginInstall')
-        .mockRejectedValue(new Error('legacy Plugin View read must not be used'));
       const eventSpy = vi.spyOn(eventEmitterService, 'emitAsync');
 
       const installResponse = await installViewPlugin(table.id, {
@@ -4859,8 +4651,6 @@ describe('OpenAPI ViewController (e2e)', () => {
         name: plugin.name,
       });
       expect(readResponse.data.storage).toBeUndefined();
-      expect(legacyInstallSpy).not.toHaveBeenCalled();
-      expect(legacyReadSpy).not.toHaveBeenCalled();
       expectNoLegacyViewEvent(eventSpy);
     });
 
@@ -4879,7 +4669,6 @@ describe('OpenAPI ViewController (e2e)', () => {
 
     it('rejects a missing plugin without creating a View or installation', async () => {
       const viewsBefore = await getViews(table.id);
-      const legacyInstallSpy = vi.spyOn(viewOpenApiService, 'pluginInstall');
 
       const error = await getError(() =>
         installViewPlugin(table.id, {
@@ -4890,7 +4679,6 @@ describe('OpenAPI ViewController (e2e)', () => {
       expect(error?.status).toBe(404);
       expect(error?.data).toMatchObject({ domainCode: 'not_found' });
       await expect(getViews(table.id)).resolves.toHaveLength(viewsBefore.length);
-      expect(legacyInstallSpy).not.toHaveBeenCalled();
     });
 
     it('rejects a plugin that does not support the View position', async () => {
@@ -4919,13 +4707,11 @@ describe('OpenAPI ViewController (e2e)', () => {
 
     it('rejects reading a non-Plugin View without bypassing the Table aggregate', async () => {
       const view = (await getViews(table.id))[0]!;
-      const legacyReadSpy = vi.spyOn(viewOpenApiService, 'getPluginInstall');
 
       const error = await getError(() => getViewInstallPlugin(table.id, view.id));
 
       expect(error?.status).toBe(404);
       expect(error?.data).toMatchObject({ domainCode: 'not_found' });
-      expect(legacyReadSpy).not.toHaveBeenCalled();
     });
 
     it('updates and reads nested plugin storage through v2 Kysely', async () => {
@@ -4935,9 +4721,6 @@ describe('OpenAPI ViewController (e2e)', () => {
           pluginId: 'plgsheetform',
         })
       ).data;
-      const legacyUpdateSpy = vi
-        .spyOn(viewOpenApiService, 'updatePluginStorage')
-        .mockRejectedValue(new Error('legacy Plugin View storage update must not be used'));
       const eventSpy = vi.spyOn(eventEmitterService, 'emitAsync');
       const storage = {
         version: 2,
@@ -4976,7 +4759,6 @@ describe('OpenAPI ViewController (e2e)', () => {
         storage: JSON.stringify(storage),
         lastModifiedBy: globalThis.testConfig.userId,
       });
-      expect(legacyUpdateSpy).not.toHaveBeenCalled();
       expectNoLegacyViewEvent(eventSpy);
     });
 
@@ -5032,8 +4814,6 @@ describe('OpenAPI ViewController (e2e)', () => {
             pluginId: 'plgsheetform',
           })
         ).data;
-        const legacyReadSpy = vi.spyOn(viewOpenApiService, 'getPluginInstall');
-        const legacyUpdateSpy = vi.spyOn(viewOpenApiService, 'updatePluginStorage');
 
         const readError = await getError(() =>
           getViewInstallPlugin(table.id, anotherPlugin.viewId)
@@ -5058,8 +4838,6 @@ describe('OpenAPI ViewController (e2e)', () => {
         expect(
           (await getViewInstallPlugin(anotherTable.id, anotherPlugin.viewId)).data.storage
         ).toBeUndefined();
-        expect(legacyReadSpy).not.toHaveBeenCalled();
-        expect(legacyUpdateSpy).not.toHaveBeenCalled();
       } finally {
         await permanentDeleteTable(baseId, anotherTable.id);
       }
@@ -5214,15 +4992,6 @@ describe('OpenAPI ViewController (e2e)', () => {
         },
       });
 
-      const legacyDuplicateSpy = vi
-        .spyOn(viewOpenApiService, 'duplicateView')
-        .mockRejectedValue(new Error('legacy ViewOpenApiService must not be used'));
-      const legacyCreateSpy = vi
-        .spyOn(viewService, 'createView')
-        .mockRejectedValue(new Error('legacy ViewService.createView must not be used'));
-      const legacyReadSpy = vi
-        .spyOn(viewService, 'getViewById')
-        .mockRejectedValue(new Error('legacy ViewService.getViewById must not be used'));
       const eventSpy = vi.spyOn(eventEmitterService, 'emitAsync');
       const duplicatedViewResponse = await duplicateView(table.id, view.id);
       const duplicatedView = duplicatedViewResponse.data;
@@ -5249,9 +5018,6 @@ describe('OpenAPI ViewController (e2e)', () => {
       expect(duplicatedView.createdTime).toBeTruthy();
       expect(duplicatedRowOrderColumn).toBeUndefined();
       expectDuplicateV2(duplicatedViewResponse);
-      expect(legacyDuplicateSpy).not.toHaveBeenCalled();
-      expect(legacyCreateSpy).not.toHaveBeenCalled();
-      expect(legacyReadSpy).not.toHaveBeenCalled();
       expectNoLegacyViewEvent(eventSpy);
     });
 
@@ -5487,9 +5253,6 @@ describe('OpenAPI ViewController (e2e)', () => {
       const resolvedInstall = (await getViewInstallPlugin(table.id, sheetView.id)).data;
       expect(resolvedInstall.pluginInstallId).toBe(sheetPlugin.pluginInstallId);
 
-      const legacyDuplicateSpy = vi
-        .spyOn(viewOpenApiService, 'duplicateView')
-        .mockRejectedValue(new Error('Plugin duplication must not fall back to v1'));
       const duplicatedResponse = await duplicateView(table.id, sheetView.id);
       const duplicatedView = duplicatedResponse.data;
       const duplicatedInstall = (await getViewInstallPlugin(table.id, duplicatedView.id)).data;
@@ -5504,7 +5267,6 @@ describe('OpenAPI ViewController (e2e)', () => {
       );
       expect(duplicatedInstall.pluginInstallId).not.toBe(sheetPlugin.pluginInstallId);
       expect(duplicatedInstall.storage).toEqual(storage);
-      expect(legacyDuplicateSpy).not.toHaveBeenCalled();
     });
 
     it('owns numeric suffix collision resolution inside the Table aggregate', async () => {

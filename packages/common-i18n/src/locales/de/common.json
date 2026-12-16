@@ -64,9 +64,10 @@
       "linksConvertedDetail": "Convert linked fields to text; links to the deleted table will be lost",
       "copyLinksConverted": "Convert linked fields to text in the copy; original record links will be lost",
       "crossSpaceConvertedDetail": "Convert cross-space links to text in the copy",
-      "linksDisconnectedDetail": "Convert fields depending on unselected tables to text; links and calculations will be lost",
+      "linksDisconnectedDetail": "Fields depending on unselected tables no longer link or calculate in the copy",
       "linksPreservedDetail": "Keep links to the original tables in this space",
       "selfLinksRemapped": "Point self-links to the copied table",
+      "viewFiltersRemovedDetail": "Remove some filter conditions from these views in the copy",
       "dependentFieldsError": "Dependent fields will stop calculating",
       "dependentFieldsUpdatedDetail": "Update dependent fields; final values are not specified",
       "alreadyTrashed": "This table is already in Trash.",
@@ -109,6 +110,7 @@
     "updateSucceed": "Aktualisieren erfolgreich!",
     "deleteSucceed": "Löschen erfolgreich!",
     "resetSucceed": "Papierkorb erfolgreich gelöscht!",
+    "resetInterrupted": "Berechtigungen geändert. Leerung gestoppt. Entfernt: {{records}} Datensätze, {{fields}} Felder, {{views}} Ansichten.",
     "restoreSucceed": "Wiederherstellen erfolgreich!",
     "loading": "Lade...",
     "refreshPage": "Seite aktualisieren",
@@ -1491,6 +1493,8 @@
     "subscribeH1": "Abonnement bestätigen?",
     "subscribeH2": "Sie sind dabei, zukünftige Teable-Werbeaktionen und Produktaktualisierungen zu abonnieren. Möchten Sie wirklich abonnieren?",
     "unsubscribeListTip": "Die folgenden Benutzer im aktuellen Projekt haben sich abgemeldet, Sie können ihnen keine E-Mails mehr senden. Beim Importieren von E-Mails platzieren Sie bitte die E-Mail-Adressen in der ersten Spalte und benennen Sie die Kopfzeile \"email\".",
+    "unsubscribeImported": "Hinzugefügt: {{added}}. Bereits auf der Liste: {{existing}}. Als ungültig übersprungen: {{invalid}}.",
+    "unsubscribeImportPartial": "Der Import wurde vor dem Ende abgebrochen. Adressen, die davor gespeichert wurden, bleiben auf der Liste. Hinzugefügt: {{added}}. Bereits auf der Liste: {{existing}}. Korrigieren Sie die Datei und importieren Sie sie erneut; Adressen, die bereits auf der Liste stehen, werden übersprungen.",
     "templates": {
       "resetPassword": {
         "subject": "Passwort zurücksetzen - {{brandName}}",
@@ -1882,6 +1886,13 @@
           "app": {
             "message": "{{app}}: {{title}}",
             "messageWithBody": "{{app}}: {{title}}<br>{{body}}"
+          },
+          "health": {
+            "title": "{{project}} erfordert Aufmerksamkeit",
+            "urgentTitle": "Dringend: {{project}} erfordert Aufmerksamkeit",
+            "message": "Beim Zustand von {{project}} ist ein Builder gefragt. Öffne es, um zu sehen, worum es geht.",
+            "urgent": "Beim Zustand von {{project}} ist dringend ein Builder gefragt. Öffne es, um zu sehen, worum es geht.",
+            "open": "Projektzustand öffnen"
           },
           "open": "{{app}} öffnen"
         }

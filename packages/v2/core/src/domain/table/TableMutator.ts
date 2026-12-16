@@ -472,7 +472,7 @@ class TableMutateSpecBuilder extends SpecBuilder<Table, ITableSpecVisitor, Table
     return this;
   }
 
-  removeField(fieldId: FieldId): this {
+  removeField(fieldId: FieldId, discardCellReferences = false): this {
     const fieldSpecResult = Field.specs().withFieldId(fieldId).build();
     if (fieldSpecResult.isErr()) {
       this.recordError(fieldSpecResult.error);
@@ -490,7 +490,7 @@ class TableMutateSpecBuilder extends SpecBuilder<Table, ITableSpecVisitor, Table
       return this;
     }
 
-    this.addSpec(TableRemoveFieldSpec.create(field));
+    this.addSpec(TableRemoveFieldSpec.create(field, discardCellReferences));
     const viewSpecResult = TableUpdateViewColumnMetaSpec.fromTableWithFieldId(
       nextTableResult.value,
       fieldId
@@ -837,8 +837,8 @@ export class TableMutator {
     return this;
   }
 
-  removeField(fieldId: FieldId): this {
-    this.builder.removeField(fieldId);
+  removeField(fieldId: FieldId, discardCellReferences = false): this {
+    this.builder.removeField(fieldId, discardCellReferences);
     this.hasUpdates = true;
     return this;
   }

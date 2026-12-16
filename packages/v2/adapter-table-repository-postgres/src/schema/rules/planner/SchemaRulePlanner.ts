@@ -7,6 +7,7 @@ import type { SchemaRuleContext } from '../context/SchemaRuleContext';
 import { createSchemaRuleContext } from '../context/SchemaRuleContext';
 import type { ISchemaRule } from '../core/ISchemaRule';
 import { createFieldSchemaRules } from '../field/FieldSchemaRulesFactory';
+import { getRepointedLinkStorageOverrides } from '../field/LinkManyManySharedJunctionRule';
 import type { TableIdentifier } from '../helpers';
 import { schemaRuleResolver } from '../resolver/SchemaRuleResolver';
 import {
@@ -176,6 +177,14 @@ const createPlanEntry = (params: {
     }
 
     const dependencyClosure = collectDependencyClosure(params.target.ruleId, ruleMap);
+    const sharedJunctionId = `many_many_shared_junction:${params.fieldId}`;
+    if (
+      dependencyClosure.has(`junction_table:${params.fieldId}`) &&
+      ruleMap.has(sharedJunctionId)
+    ) {
+      // This prerequisite is only for repair, so it is not a DDL rule dependency.
+      collectDependencyClosure(sharedJunctionId, ruleMap, dependencyClosure);
+    }
     selectedRules = orderedRules.filter((rule) => dependencyClosure.has(rule.id));
   }
 
@@ -271,11 +280,13 @@ export class SchemaRulePlanner {
       const fieldId = field.id().toString();
       const fieldName = field.name().toString();
 
+      const linkStorageOverrides = getRepointedLinkStorageOverrides(this.params.sessionCache);
       const rulesResult = createFieldSchemaRules(field, {
         schema: tableLocation.schema,
         tableName: tableLocation.tableName,
         tableId: table.id().toString(),
         tableLocationsById,
+        linkStorageOverrides,
       });
 
       if (rulesResult.isErr()) {

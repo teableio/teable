@@ -1,15 +1,16 @@
-import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
 import type { Table } from '@teable/v2-core';
+import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
 import type { Kysely, Transaction } from 'kysely';
 
 import { executeTableSchemaStatements } from '../../../shared/db';
+import type { SchemaRuleContext } from '../context/SchemaRuleContext';
 import type {
   ISchemaRule,
   SchemaRuleManualRepairValues,
   TableSchemaStatementBuilder,
 } from '../core';
-import type { SchemaRuleContext } from '../context/SchemaRuleContext';
 import { getRuleRepairHint } from '../core/RuleRepairMetadata';
+import { getRepointedLinkStorageOverrides } from '../field/LinkManyManySharedJunctionRule';
 import {
   createSchemaRulePlanner,
   getSchemaRulePlanningStageDescription,
@@ -31,6 +32,7 @@ export interface SchemaRepairerParams extends SchemaRulePlannerParams {}
 
 export interface SchemaRepairOptions {
   readonly dryRun?: boolean;
+  /** Values for the rule named in repairRule. */
   readonly manualRepairValues?: SchemaRuleManualRepairValues;
   readonly targetStatuses?: ReadonlyArray<'warn' | 'error'>;
 }
@@ -139,11 +141,94 @@ export class SchemaRepairer {
         continue;
       }
 
-      const { fieldId, fieldName, ctx, selectedRules, ruleDepths } = planEntry;
-      const selectedRuleIds = new Set(selectedRules.map((rule) => rule.id));
-      const repairedRules = new Map<string, boolean>();
+      // If an earlier rule in this same repairTable pass (e.g., self-link convergence)
+      // repointed this field's junction storage, re-plan this field so its JunctionTable*
+      // rules inspect/repair the converged junction instead of recreating the dropped one.
+      const repointedOverrides = getRepointedLinkStorageOverrides(this.params.sessionCache);
+      const activePlanEntry = repointedOverrides?.has(planEntry.fieldId)
+        ? (planner.planTable(table, {
+            fieldId: planEntry.fieldId,
+            ruleId: target.ruleId,
+          })[0] ?? planEntry)
+        : planEntry;
+      if (activePlanEntry.type === 'error') {
+        yield errorResult(
+          pendingResult(
+            activePlanEntry.fieldId,
+            activePlanEntry.fieldName,
+            activePlanEntry.stage,
+            getSchemaRulePlanningStageDescription(activePlanEntry.stage),
+            true,
+            [],
+            0
+          ),
+          activePlanEntry.message
+        );
+        continue;
+      }
 
-      for (const rule of selectedRules) {
+      const { fieldId, fieldName } = activePlanEntry;
+      const sharedRuleId = `many_many_shared_junction:${fieldId}`;
+      const junctionRuleId = `junction_table:${fieldId}`;
+      const sharedRule = activePlanEntry.selectedRules.find((rule) => rule.id === sharedRuleId);
+      const sharedJunctionPrerequisites = sharedRule
+        ? new Set([...sharedRule.dependencies, sharedRuleId])
+        : undefined;
+      const orderFieldRulesForRepair = (rules: ReadonlyArray<ISchemaRule>): ISchemaRule[] => {
+        if (!sharedJunctionPrerequisites || !rules.some((rule) => rule.id === junctionRuleId)) {
+          return [...rules];
+        }
+        return [
+          ...rules.filter((rule) => sharedJunctionPrerequisites.has(rule.id)),
+          ...rules.filter((rule) => !sharedJunctionPrerequisites.has(rule.id)),
+        ];
+      };
+
+      let currentCtx = activePlanEntry.ctx;
+      let currentRuleDepths = activePlanEntry.ruleDepths;
+      const ruleQueue = orderFieldRulesForRepair(activePlanEntry.selectedRules);
+      const selectedRuleIds = new Set(ruleQueue.map((rule) => rule.id));
+      const repairedRules = new Map<string, boolean>();
+      const processedRuleIds = new Set<string>();
+      let hadRepointOverride = Boolean(
+        getRepointedLinkStorageOverrides(this.params.sessionCache)?.has(fieldId)
+      );
+
+      const maybeReplanAfterRepoint = (ruleId: string) => {
+        if (
+          ruleId !== sharedRuleId ||
+          hadRepointOverride ||
+          !getRepointedLinkStorageOverrides(this.params.sessionCache)?.has(fieldId)
+        ) {
+          return;
+        }
+        hadRepointOverride = true;
+        const replanned = planner.planTable(table, {
+          fieldId,
+          ruleId: target.ruleId,
+        })[0];
+        if (replanned?.type !== 'plan') {
+          return;
+        }
+        currentCtx = replanned.ctx;
+        currentRuleDepths = replanned.ruleDepths;
+        const nextRules = orderFieldRulesForRepair(replanned.selectedRules).filter(
+          (r) => !processedRuleIds.has(r.id)
+        );
+        ruleQueue.length = 0;
+        ruleQueue.push(...nextRules);
+        for (const nextRule of nextRules) {
+          selectedRuleIds.add(nextRule.id);
+        }
+      };
+
+      while (ruleQueue.length > 0) {
+        const rule = ruleQueue.shift()!;
+        if (processedRuleIds.has(rule.id)) {
+          continue;
+        }
+        processedRuleIds.add(rule.id);
+
         const pending = pendingResult(
           fieldId,
           fieldName,
@@ -151,8 +236,16 @@ export class SchemaRepairer {
           rule.description,
           rule.required,
           rule.dependencies,
-          ruleDepths.get(rule.id) ?? 0
+          currentRuleDepths.get(rule.id) ?? 0
         );
+
+        if (rule.id === junctionRuleId && sharedRule && repairedRules.get(sharedRuleId) !== true) {
+          yield skippedResult(pending, 'Skipped: requires shared junction resolution first', {
+            missing: [sharedRuleId],
+          });
+          repairedRules.set(rule.id, false);
+          continue;
+        }
 
         const dependenciesSatisfied = rule.dependencies.every((depId) => {
           if (!selectedRuleIds.has(depId)) {
@@ -177,14 +270,23 @@ export class SchemaRepairer {
 
         try {
           const currentStatus: 'warn' | 'error' = rule.required ? 'error' : 'warn';
+          const statusSelected =
+            !options?.targetStatuses?.length || options.targetStatuses.includes(currentStatus);
+          const isSharedJunctionPrerequisite = sharedJunctionPrerequisites?.has(rule.id);
+          // A warning-only run must still check the junction prerequisites before repairing an
+          // optional index, unique constraint, or foreign key.
+          const checkRegardlessOfStatus =
+            sharedRule &&
+            selectedRuleIds.has(junctionRuleId) &&
+            (isSharedJunctionPrerequisite || rule.id === junctionRuleId);
 
-          if (options?.targetStatuses?.length && !options.targetStatuses.includes(currentStatus)) {
+          if (!statusSelected && !checkRegardlessOfStatus) {
             yield skippedResult(pending, 'Skipped: status not selected for repair');
             repairedRules.set(rule.id, false);
             continue;
           }
 
-          const validationCtx = getRuleValidationCtx(ctx, rule);
+          const validationCtx = getRuleValidationCtx(currentCtx, rule);
           const validationResult = await rule.isValid(validationCtx);
           if (validationResult.isErr()) {
             yield domainErrorResult(pending, validationResult.error);
@@ -194,7 +296,9 @@ export class SchemaRepairer {
 
           const validation = validationResult.value;
           if (validation.valid) {
-            yield successResult(pending, 'Schema already valid', 'unchanged');
+            yield statusSelected
+              ? successResult(pending, 'Schema already valid', 'unchanged')
+              : skippedResult(pending, 'Skipped: status not selected for repair');
             repairedRules.set(rule.id, true);
             continue;
           }
@@ -205,6 +309,12 @@ export class SchemaRepairer {
             extra: validation.extra,
             extraItems: validation.extraItems,
           };
+          if (!statusSelected) {
+            yield skippedResult(pending, 'Skipped: status not selected for repair', details);
+            repairedRules.set(rule.id, false);
+            continue;
+          }
+
           const repairResult = getRuleRepairHint(rule, validationCtx, validation);
           const repair = repairResult.isOk() ? repairResult.value : undefined;
           const shouldUseManualRepair =
@@ -212,7 +322,9 @@ export class SchemaRepairer {
             Boolean(repair?.mode === 'manual' && repair.manualRepairSchema);
 
           if (shouldUseManualRepair) {
-            if (!options?.manualRepairValues) {
+            const manualRepairValues =
+              target.ruleId === rule.id ? options?.manualRepairValues : undefined;
+            if (!manualRepairValues) {
               yield {
                 ...warnResult(pending, 'Rule requires manual repair', 'manual', details),
                 repair,
@@ -230,13 +342,9 @@ export class SchemaRepairer {
               continue;
             }
 
-            const manualRepairResult = await rule.manualRepair(
-              validationCtx,
-              options.manualRepairValues,
-              {
-                dryRun: options.dryRun,
-              }
-            );
+            const manualRepairResult = await rule.manualRepair(validationCtx, manualRepairValues, {
+              dryRun: options?.dryRun,
+            });
 
             if (manualRepairResult.isErr()) {
               yield {
@@ -248,11 +356,22 @@ export class SchemaRepairer {
             }
 
             if (options?.dryRun) {
+              const statements = manualRepairResult.value?.statements;
               yield {
-                ...successResult(pending, 'Dry run: manual repair ready', 'repaired', details),
+                ...successResult(
+                  pending,
+                  statements?.length
+                    ? `Dry run: ${statements.length} statements ready`
+                    : 'Dry run: manual repair ready',
+                  'repaired',
+                  {
+                    ...details,
+                    ...(statements ? { statementCount: statements.length, statements } : {}),
+                  }
+                ),
                 repair,
               };
-              repairedRules.set(rule.id, true);
+              repairedRules.set(rule.id, rule.id !== sharedRuleId);
               continue;
             }
 
@@ -285,15 +404,105 @@ export class SchemaRepairer {
               repair,
             };
             repairedRules.set(rule.id, true);
+            maybeReplanAfterRepoint(rule.id);
             continue;
           }
 
-          if (repair && !repair.available && repair.mode === 'auto') {
+          if (repair && !repair.available) {
             yield {
               ...skippedResult(pending, 'Skipped: repair unavailable', details),
               repair,
             };
             repairedRules.set(rule.id, false);
+            continue;
+          }
+
+          // A targeted physical repair may inspect sharing, but convergence can drop a
+          // junction table and needs its own repair request (or a field/table repair).
+          if (isSharedJunctionPrerequisite && target.ruleId != null && rule.id !== target.ruleId) {
+            yield {
+              ...skippedResult(pending, 'Skipped: repair this prerequisite separately', details),
+              repair,
+            };
+            repairedRules.set(rule.id, false);
+            continue;
+          }
+
+          if (rule.autoRepair) {
+            const autoRepairResult = await rule.autoRepair(validationCtx, {
+              dryRun: options?.dryRun,
+            });
+            if (autoRepairResult.isErr()) {
+              yield {
+                ...domainErrorResult(pending, autoRepairResult.error, details),
+                repair,
+              };
+              repairedRules.set(rule.id, false);
+              continue;
+            }
+
+            const autoStatements = autoRepairResult.value?.statements;
+            if (options?.dryRun) {
+              yield {
+                ...successResult(
+                  pending,
+                  autoStatements?.length
+                    ? `Dry run: ${autoStatements.length} statements ready`
+                    : 'Dry run: auto repair ready',
+                  'repaired',
+                  {
+                    ...details,
+                    ...(autoStatements
+                      ? {
+                          statementCount: autoStatements.length,
+                          statements: autoStatements,
+                        }
+                      : {}),
+                  }
+                ),
+                repair,
+              };
+              // Previewing convergence has not made the old physical rule targets safe.
+              repairedRules.set(rule.id, rule.id !== sharedRuleId);
+              continue;
+            }
+
+            const revalidationResult = await rule.isValid(validationCtx);
+            if (revalidationResult.isErr()) {
+              yield {
+                ...domainErrorResult(pending, revalidationResult.error, {
+                  ...details,
+                  ...(autoStatements ? { statementCount: autoStatements.length } : {}),
+                }),
+                repair,
+              };
+              repairedRules.set(rule.id, false);
+              continue;
+            }
+
+            if (!revalidationResult.value.valid) {
+              yield {
+                ...errorResult(pending, 'Repair executed but schema is still invalid', {
+                  missing: revalidationResult.value.missing,
+                  missingItems: revalidationResult.value.missingItems,
+                  extra: revalidationResult.value.extra,
+                  extraItems: revalidationResult.value.extraItems,
+                  ...(autoStatements ? { statementCount: autoStatements.length } : {}),
+                }),
+                repair,
+              };
+              repairedRules.set(rule.id, false);
+              continue;
+            }
+
+            yield {
+              ...successResult(pending, 'Schema repaired successfully', 'repaired', {
+                ...(autoStatements ? { statementCount: autoStatements.length } : {}),
+              }),
+              repair,
+            };
+            repairedRules.set(rule.id, true);
+            maybeReplanAfterRepoint(rule.id);
             continue;
           }
 
@@ -318,7 +527,11 @@ export class SchemaRepairer {
           }
 
           if (options?.dryRun) {
-            const compiledStatements = compileRepairStatements(ctx.db, ctx.metaDb, statements);
+            const compiledStatements = compileRepairStatements(
+              currentCtx.db,
+              currentCtx.metaDb,
+              statements
+            );
             yield {
               ...successResult(
                 pending,
@@ -336,7 +549,7 @@ export class SchemaRepairer {
             continue;
           }
 
-          await executeScopedRepairStatements(ctx.db, ctx.metaDb, statements);
+          await executeScopedRepairStatements(currentCtx.db, currentCtx.metaDb, statements);
 
           const revalidationResult = await rule.isValid(validationCtx);
           if (revalidationResult.isErr()) {

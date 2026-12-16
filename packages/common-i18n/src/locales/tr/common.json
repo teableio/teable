@@ -64,9 +64,10 @@
       "linksConvertedDetail": "Convert linked fields to text; links to the deleted table will be lost",
       "copyLinksConverted": "Convert linked fields to text in the copy; original record links will be lost",
       "crossSpaceConvertedDetail": "Convert cross-space links to text in the copy",
-      "linksDisconnectedDetail": "Convert fields depending on unselected tables to text; links and calculations will be lost",
+      "linksDisconnectedDetail": "Fields depending on unselected tables no longer link or calculate in the copy",
       "linksPreservedDetail": "Keep links to the original tables in this space",
       "selfLinksRemapped": "Point self-links to the copied table",
+      "viewFiltersRemovedDetail": "Remove some filter conditions from these views in the copy",
       "dependentFieldsError": "Dependent fields will stop calculating",
       "dependentFieldsUpdatedDetail": "Update dependent fields; final values are not specified",
       "alreadyTrashed": "This table is already in Trash.",
@@ -109,6 +110,7 @@
     "updateSucceed": "Başarıyla Güncellendi!",
     "deleteSucceed": "Başarıyla Silindi!",
     "resetSucceed": "Çöp Kutusu Başarıyla Boşaltıldı!",
+    "resetInterrupted": "İzinler değişti. Boşaltma durduruldu. Silinen kayıt: {{records}}, alan: {{fields}}, görünüm: {{views}}.",
     "restoreSucceed": "Başarıyla Geri Yüklendi!",
     "loading": "Yükleniyor...",
     "refreshPage": "Sayfayı Yenile",
@@ -1491,6 +1493,8 @@
     "subscribeH1": "Aboneliği onaylıyor musunuz?",
     "subscribeH2": "Gelecekteki Teable promosyonları ve ürün güncellemelerine abone olmak üzeresiniz. Abone olmak istediğinizden emin misiniz?",
     "unsubscribeListTip": "Mevcut projedeki aşağıdaki kullanıcılar abonelikten çıkmıştır, artık onlara e-posta gönderemeyeceksiniz. E-postaları içe aktarırken, lütfen e-posta adreslerini ilk sütuna yerleştirin ve başlığı \"email\" olarak adlandırın.",
+    "unsubscribeImported": "Eklenen: {{added}}. Zaten listede: {{existing}}. Geçersiz olduğu için atlanan: {{invalid}}.",
+    "unsubscribeImportPartial": "İçe aktarma tamamlanmadan durdu. Durmadan önce kaydedilen adresler listede kalır. Eklenen: {{added}}. Zaten listede: {{existing}}. Dosyayı düzeltip yeniden içe aktarın; zaten listede olan adresler atlanır.",
     "templates": {
       "resetPassword": {
         "subject": "Şifreyi Sıfırla - {{brandName}}",
@@ -1882,6 +1886,13 @@
           "app": {
             "message": "{{app}}: {{title}}",
             "messageWithBody": "{{app}}: {{title}}<br>{{body}}"
+          },
+          "health": {
+            "title": "{{project}} ilgi bekliyor",
+            "urgentTitle": "Acil: {{project}} ilgi bekliyor",
+            "message": "{{project}} sağlığıyla ilgili bir konu bir geliştiricinin ilgisini bekliyor. Ne olduğunu görmek için açın.",
+            "urgent": "{{project}} sağlığıyla ilgili acil bir konu bir geliştiricinin ilgisini bekliyor. Ne olduğunu görmek için açın.",
+            "open": "Proje sağlığını aç"
           },
           "open": "{{app}} uygulamasını aç"
         }

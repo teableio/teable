@@ -28,7 +28,10 @@ import { TableName } from '../domain/table/TableName';
 import type { TableSortKey } from '../domain/table/TableSortKey';
 import type { IEventBus } from '../ports/EventBus';
 import type { IExecutionContext, IUnitOfWorkTransaction } from '../ports/ExecutionContext';
-import { startOperationAttribution } from '../ports/ExecutionContext';
+import {
+  scheduleExecutionContextBackgroundTask,
+  startOperationAttribution,
+} from '../ports/ExecutionContext';
 import { EventBusDomainWriteTransaction } from '../ports/memory/EventBusDomainWriteTransaction';
 import { RecordWriteOperationKind } from '../ports/RecordWritePlugin';
 import type { IFindOptions } from '../ports/RepositoryQuery';
@@ -49,6 +52,7 @@ import type {
 } from '../ports/TableRecordRepository';
 import type { ITableRepository } from '../ports/TableRepository';
 import { NoopTableSchemaCoordination } from '../ports/TableSchemaCoordination';
+import type { ISpan, ITracer, SpanAttributes } from '../ports/Tracer';
 import type { IUnitOfWork, UnitOfWorkOperation } from '../ports/UnitOfWork';
 import { DeleteRecordsCommand } from './DeleteRecordsCommand';
 import { DeleteRecordsHandler } from './DeleteRecordsHandler';
@@ -669,7 +673,10 @@ describe('DeleteRecordsHandler batched conditional delete', () => {
     lastModifiedByActorId: null,
   }));
 
-  const setup = (yieldResults: Array<Result<boolean, DomainError>>) => {
+  const setup = (
+    yieldResults: Array<Result<boolean, DomainError>>,
+    eventBus: IEventBus = new FakeEventBus()
+  ) => {
     const { table, tableId, textFieldId } = buildTable();
     const tableRepository = new FakeTableRepository();
     tableRepository.tables.push(table);
@@ -714,7 +721,7 @@ describe('DeleteRecordsHandler batched conditional delete', () => {
     const runner = createRecordWritePluginRunner();
     const domainWriteTransaction = new EventBusDomainWriteTransaction(
       new FakeUnitOfWork(),
-      new FakeEventBus()
+      eventBus
     );
     const handler = new DeleteRecordsHandler(
       tableQueryService,
@@ -767,4 +774,73 @@ describe('DeleteRecordsHandler batched conditional delete', () => {
     expect(error.details).toMatchObject({ deletedCount: 2 });
     expect(deleteTables).toHaveLength(2);
   });
+
+  it('traces each batch transaction apart from the trash writes it defers', async () => {
+    const tracer = new SpanStackTracer();
+    const deferredTaskSpanStacks: string[][] = [];
+    // Stands in for the RecordsDeleted handler that schedules the trash projection.
+    const eventBus: IEventBus = {
+      publish: async () => ok(undefined),
+      publishMany: async (context) => {
+        scheduleExecutionContextBackgroundTask(context, () => {
+          deferredTaskSpanStacks.push([...tracer.activeSpanNames]);
+        });
+        return ok(undefined);
+      },
+    };
+    const { handler, command } = setup([], eventBus);
+
+    const result = await handler.handle({ ...createContext(), tracer }, command);
+
+    expect(result._unsafeUnwrap().deletedRecordIds).toHaveLength(3);
+    const batchSpans = tracer.spans.filter(
+      (span) => span.name === 'teable.RecordBulkDeleteService.deleteBatch'
+    );
+    expect(batchSpans.map((span) => span.attributes)).toEqual(
+      [0, 1, 2].map((batchIndex) =>
+        expect.objectContaining({
+          'teable.batch_index': batchIndex,
+          'teable.chunk_record_count': 1,
+          'teable.total_record_count': 3,
+        })
+      )
+    );
+    expect(deferredTaskSpanStacks).toHaveLength(3);
+    for (const stack of deferredTaskSpanStacks) {
+      expect(stack).toContain('teable.RecordBulkDeleteService.drainBatchBackgroundTasks');
+      expect(stack).not.toContain('teable.RecordBulkDeleteService.deleteBatch');
+    }
+  });
 });
+
+/** Tracks which spans are open while work runs; the flow under test is sequential. */
+class SpanStackTracer implements ITracer {
+  readonly spans: Array<{ name: string; attributes?: SpanAttributes }> = [];
+  readonly activeSpanNames: string[] = [];
+  private readonly spanNames = new WeakMap<ISpan, string>();
+
+  startSpan(name: string, attributes?: SpanAttributes): ISpan {
+    this.spans.push({ name, attributes });
+    const span: ISpan = {
+      setAttribute: () => undefined,
+      setAttributes: () => undefined,
+      recordError: () => undefined,
+      end: () => undefined,
+    };
+    this.spanNames.set(span, name);
+    return span;
+  }
+
+  async withSpan<T>(span: ISpan, callback: () => Promise<T>): Promise<T> {
+    this.activeSpanNames.push(this.spanNames.get(span) ?? 'unknown');
+    try {
+      return await callback();
+    } finally {
+      this.activeSpanNames.pop();
+    }
+  }
+
+  getActiveSpan(): ISpan | undefined {
+    return undefined;
+  }
+}

@@ -7,6 +7,7 @@ import { errorRequestHandler } from '../../../context/app/queryClient';
 import type { ISelectOption } from '../../cell-value';
 import type { ICellEditor, IEditorRef } from '../type';
 import { OptionList } from './components';
+import { searchOptions } from './searchOptions';
 
 export type ISelectValue<T extends boolean> = T extends true ? string[] : string;
 
@@ -57,11 +58,10 @@ const SelectEditorMainBase: ForwardRefRenderFunction<
     },
   }));
 
-  const filteredOptions = useMemo(() => {
-    if (!searchValue) return options;
-
-    return options.filter((v) => v.label.toLowerCase().includes(searchValue.toLowerCase()));
-  }, [options, searchValue]);
+  const filteredOptions = useMemo(
+    () => searchOptions(options, searchValue),
+    [options, searchValue]
+  );
 
   const onSelect = (val: string) => {
     setSearchValue('');
@@ -122,7 +122,14 @@ const SelectEditorMainBase: ForwardRefRenderFunction<
           }
         }}
       />
-      <OptionList options={filteredOptions} onSelect={onSelect} checkIsActive={checkIsActive} />
+      {/* Keyed by the search so each one starts at the top: in a list still scrolled down, Enter
+          would pick an option near the old position instead of the closest match */}
+      <OptionList
+        key={searchValue}
+        options={filteredOptions}
+        onSelect={onSelect}
+        checkIsActive={checkIsActive}
+      />
       {searchValue &&
         !filteredOptions.some((v) => v.label === searchValue) &&
         onOptionAdd &&

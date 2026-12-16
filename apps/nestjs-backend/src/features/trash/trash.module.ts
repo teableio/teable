@@ -4,6 +4,7 @@ import { AttachmentsTableModule } from '../attachments/attachments-table.module'
 import { BaseModule } from '../base/base.module';
 import { CanaryModule } from '../canary/canary.module';
 import { RecordCommentCleanupModule } from '../comment/record-comment-cleanup.module';
+import { DashboardModule } from '../dashboard/dashboard.module';
 import { RecordRestoreModule } from '../record/open-api/record-restore.module';
 import { RecordRemovalColdCoreModule } from '../record-removal-cold/record-removal-cold.module';
 import { ShortLinkModule } from '../short-link/short-link.module';
@@ -42,6 +43,7 @@ import { V2TableTrashService } from './v2-table-trash.service';
     V2Module,
     ViewOpenApiV2Module,
     TableLifecycleModule,
+    DashboardModule,
   ],
   controllers: [TrashController],
   providers: [

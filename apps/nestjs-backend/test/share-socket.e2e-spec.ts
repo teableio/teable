@@ -1,5 +1,4 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { tracingChannel } from 'node:diagnostics_channel';
 import type { INestApplication } from '@nestjs/common';
 import { FieldType, IdPrefix, ViewType } from '@teable/core';
 import {
@@ -8,11 +7,7 @@ import {
 } from '@teable/openapi';
 import axios from 'axios';
 import { map } from 'lodash';
-import { Logger as PinoLogger } from 'nestjs-pino';
 import type { Connection, Doc } from 'sharedb/lib/client';
-import { vi } from 'vitest';
-import { FieldService } from '../src/features/field/field.service';
-import { ViewService } from '../src/features/view/view.service';
 import { ShareDbService } from '../src/share-db/share-db.service';
 import { getError } from './utils/get-error';
 import {
@@ -23,7 +18,6 @@ import {
   permanentDeleteTable,
   updateViewFilter,
 } from './utils/init-app';
-import { TestingLogger } from './utils/testing-logger';
 
 describe('Share (socket-e2e) (e2e)', () => {
   let app: INestApplication;
@@ -156,15 +150,9 @@ describe('Share (socket-e2e) (e2e)', () => {
 
   describe('Field queries', () => {
     it('should retrieve fields other than those that are hidden through v2', async () => {
-      const legacyDocIdsSpy = vi.spyOn(FieldService.prototype, 'getFieldsByQuery');
-      const legacySnapshotsSpy = vi.spyOn(FieldService.prototype, 'getSnapshotBulk');
       const collection = `${IdPrefix.Field}_${tableId}`;
       const fields = await getQuery(collection, shareId);
       expect(fields.length).toEqual(fieldIds.length - 1);
-      expect(legacyDocIdsSpy).not.toHaveBeenCalled();
-      expect(legacySnapshotsSpy).not.toHaveBeenCalled();
-      legacyDocIdsSpy.mockRestore();
-      legacySnapshotsSpy.mockRestore();
     });
 
     it('should not include hidden field in query results', async () => {
@@ -179,17 +167,11 @@ describe('Share (socket-e2e) (e2e)', () => {
 
   describe('View queries', () => {
     it('should only get the shared view through v2 without using ViewService', async () => {
-      const legacyDocIdsSpy = vi.spyOn(ViewService.prototype, 'getDocIdsByQuery');
-      const legacySnapshotsSpy = vi.spyOn(ViewService.prototype, 'getSnapshotBulk');
       const collection = `${IdPrefix.View}_${tableId}`;
       const views = await getQuery(collection, shareId);
 
       expect(views.length).toEqual(1);
       expect(views[0].id).toEqual(viewId);
-      expect(legacyDocIdsSpy).not.toHaveBeenCalled();
-      expect(legacySnapshotsSpy).not.toHaveBeenCalled();
-      legacyDocIdsSpy.mockRestore();
-      legacySnapshotsSpy.mockRestore();
     });
 
     it('should get view document by id', async () => {

@@ -60,6 +60,10 @@
     "nothingToUndo": "אין פעולה לביטול",
     "nothingToRedo": "אין פעולה לביצוע חוזר",
     "undoSucceed": "הפעולה בוטלה",
+    "recordsRestored": "שוחזרו {{restored}} מתוך {{requested}} רשומות.",
+    "recordsPermanentlyCleared": "נמחקו לצמיתות: {{count}}.",
+    "recordsAlreadyPresent": "כבר קיימות: {{count}}.",
+    "recordsUnavailable": "לא זמינות מסיבה לא ידועה: {{count}}.",
     "redoSucceed": "הפעולה בוצעה מחדש",
     "undoing": "בביטול פעולה...",
     "redoing": "בביצוע חוזר..."
@@ -1642,7 +1646,8 @@
     "mail": {
       "failedToSendEmail": "שליחת האימייל נכשלה",
       "recipientRequired": "אחד מהשדות \"to\" או \"bcc\" חייב להכיל כתובות אימייל חוקיות של נמענים",
-      "allUnsubscribed": "כל הנמענים ביטלו את המינוי. יש לבדוק את רשימת המבטלים."
+      "allUnsubscribed": "כל הנמענים ביטלו את המינוי. יש לבדוק את רשימת המבטלים.",
+      "unsubscribeImportNoEmailColumn": "אין בקובץ עמודה בשם \"email\". יש להוסיף שורת כותרת בשם זה ולייבא שוב."
     },
     "user": {
       "disallowSignUp": "מנהל המערכת חסם הרשמה במופע הנוכחי",

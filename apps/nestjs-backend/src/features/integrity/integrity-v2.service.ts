@@ -13,13 +13,18 @@ import type {
 } from '@teable/openapi';
 import { v2DataDbTokens, v2MetaDbTokens } from '@teable/v2-adapter-db-postgres-pg';
 import {
+  CHECK_EDGE_DIFF_CACHE_KEY,
   checkTableMetaWithTables,
+  completeManyManyBackfill,
   createMetaRepairer,
   createSchemaChecker,
   createSchemaRepairer,
   getMetaIssueDetails,
   getMetaRepairHint,
   getMetaRuleId,
+  getRepairedManyManyFieldIds,
+  getRepairedManyManyTableIds,
+  getRepointedLinkStorageOverrides,
   isMetaRuleId,
   metaRuleDescription,
   PostgresSchemaIntrospector,
@@ -37,7 +42,9 @@ import {
   TableId,
   v2CoreTokens,
   type Field,
+  type FieldId,
   type IBaseRepository,
+  type IComputedFieldBackfillService,
   type IExecutionContext,
   type ITracer,
   type ITableRepository,
@@ -103,6 +110,7 @@ export class IntegrityV2Service {
       metaDb,
       introspector: new PostgresSchemaIntrospector(db),
       schema,
+      sessionCache: new Map<string, unknown>([[CHECK_EDGE_DIFF_CACHE_KEY, new Map()]]),
     });
 
     return this.streamTableChecks(table, tables, checker, statuses);
@@ -112,17 +120,32 @@ export class IntegrityV2Service {
     tableId: string,
     repairRo: IV2SchemaIntegrityRepairRo
   ): Promise<AsyncGenerator<IV2SchemaIntegrityRepairResult, void, unknown>> {
-    const { table, tables, db, metaDb, schema, context } = await this.resolveSchemaTarget(tableId, {
-      includeBaseTables: true,
-    });
+    const { container, table, tables, db, metaDb, schema, context } =
+      await this.resolveSchemaTarget(tableId, {
+        includeBaseTables: true,
+      });
 
+    const sessionCache = new Map<string, unknown>();
     const repairer = createSchemaRepairer({
       db,
       metaDb,
       introspector: new PostgresSchemaIntrospector(db),
       schema,
+      sessionCache,
     });
     const metaRepairer = createMetaRepairer({ db: metaDb });
+
+    const runPostRepairBackfill = async () => {
+      if (repairRo.dryRun) {
+        return;
+      }
+      await this.backfillRepairedManyManyTables({
+        container,
+        context,
+        baseId: table.baseId(),
+        sessionCache,
+      });
+    };
 
     if (repairRo.fieldId && isMetaRuleId(repairRo.ruleId)) {
       return this.decorateRepairStream(
@@ -153,7 +176,8 @@ export class IntegrityV2Service {
           tracer: context.tracer,
           scope: 'table',
           targetId: tableId,
-        }
+        },
+        runPostRepairBackfill
       );
     }
 
@@ -175,7 +199,8 @@ export class IntegrityV2Service {
           tracer: context.tracer,
           scope: 'table',
           targetId: tableId,
-        }
+        },
+        runPostRepairBackfill
       );
     }
 
@@ -196,7 +221,8 @@ export class IntegrityV2Service {
         tracer: context.tracer,
         scope: 'table',
         targetId: tableId,
-      }
+      },
+      runPostRepairBackfill
     );
   }
 
@@ -216,6 +242,7 @@ export class IntegrityV2Service {
       metaDb,
       introspector: new PostgresSchemaIntrospector(db),
       schema,
+      sessionCache: new Map<string, unknown>([[CHECK_EDGE_DIFF_CACHE_KEY, new Map()]]),
     });
 
     return this.streamBaseChecks(tables, metaTables, checker, statuses, preflightIssues);
@@ -225,13 +252,15 @@ export class IntegrityV2Service {
     baseId: string,
     repairRo: IV2BaseSchemaIntegrityRepairRo
   ): Promise<AsyncGenerator<IV2SchemaIntegrityRepairResult, void, unknown>> {
-    const { tables, metaTables, db, metaDb, schema, context } =
+    const { container, tables, metaTables, db, metaDb, schema, context } =
       await this.resolveBaseTarget(baseId);
+    const sessionCache = new Map<string, unknown>();
     const repairer = createSchemaRepairer({
       db,
       metaDb,
       introspector: new PostgresSchemaIntrospector(db),
       schema,
+      sessionCache,
     });
     const metaRepairer = createMetaRepairer({ db: metaDb });
 
@@ -239,6 +268,9 @@ export class IntegrityV2Service {
       tracer: context.tracer,
       scope: 'base',
       targetId: baseId,
+      container,
+      context,
+      sessionCache,
     });
   }
 
@@ -286,6 +318,7 @@ export class IntegrityV2Service {
     }
 
     return {
+      container,
       table,
       tables,
       db,
@@ -349,6 +382,7 @@ export class IntegrityV2Service {
     );
 
     return {
+      container,
       tables,
       metaTables,
       db,
@@ -705,17 +739,43 @@ export class IntegrityV2Service {
       tracer?: ITracer;
       scope: IRepairTelemetryScope;
       targetId: string;
+      container?: Awaited<ReturnType<V2ContainerService['getContainerForBase']>>;
+      context?: IExecutionContext;
+      sessionCache?: Map<string, unknown>;
     }
   ): AsyncGenerator<IV2SchemaIntegrityRepairResult, void, unknown> {
+    let activeMetaTables = metaTables;
+
     for (const table of tables) {
+      let currentTable = table;
+      const repointedOverrides = getRepointedLinkStorageOverrides(telemetry.sessionCache);
+      const hasRepointedField = Boolean(
+        repointedOverrides &&
+        repointedOverrides.size > 0 &&
+        table.getFields().some((field) => repointedOverrides.has(field.id().toString()))
+      );
+      if (hasRepointedField && telemetry.container && telemetry.context) {
+        // An earlier table in this base repair pass converged a split manyMany junction.
+        // Reload this table (and metaTables) from the repository so its JunctionTable* rules
+        // inspect the converged canonical junction instead of recreating the dropped table.
+        const reloaded = await this.reloadTableAndMetaTables(
+          telemetry.container,
+          telemetry.context,
+          table,
+          activeMetaTables
+        );
+        currentTable = reloaded.table;
+        activeMetaTables = reloaded.metaTables;
+      }
+
       yield* this.decorateRepairStream(
-        table,
+        currentTable,
         this.combineRepairStreams(
-          repairer.repairTable(table, {
+          repairer.repairTable(currentTable, {
             dryRun: repairRo.dryRun,
             targetStatuses: repairRo.targetStatuses,
           }),
-          metaRepairer.repairTable(table, metaTables, {
+          metaRepairer.repairTable(currentTable, activeMetaTables, {
             dryRun: repairRo.dryRun,
             targetStatuses: repairRo.targetStatuses,
           })
@@ -723,6 +783,45 @@ export class IntegrityV2Service {
         repairRo.statuses,
         telemetry
       );
+    }
+
+    if (
+      !repairRo.dryRun &&
+      tables[0] &&
+      telemetry.container &&
+      telemetry.context &&
+      telemetry.sessionCache
+    ) {
+      try {
+        await this.backfillRepairedManyManyTables({
+          container: telemetry.container,
+          context: telemetry.context,
+          baseId: tables[0].baseId(),
+          sessionCache: telemetry.sessionCache,
+        });
+      } catch (error) {
+        const message =
+          error instanceof Error
+            ? error.message
+            : 'Failed to backfill repaired many-to-many link values';
+        await this.captureRepairFailure(tables[0], undefined, error, telemetry, 'stream_exception');
+        yield {
+          id: this.createScopedResultId(tables[0], 'many_many_shared_junction:backfill'),
+          baseId: tables[0].baseId().toString(),
+          tableId: tables[0].id().toString(),
+          tableName: tables[0].name().toString(),
+          fieldId: '__system__',
+          fieldName: 'Computed Backfill',
+          ruleId: 'many_many_shared_junction:backfill',
+          ruleDescription: 'Backfill converged many-to-many link and dependent computed fields',
+          status: 'error',
+          message,
+          required: true,
+          timestamp: Date.now(),
+          dependencies: [],
+          depth: 0,
+        };
+      }
     }
   }
 
@@ -750,7 +849,8 @@ export class IntegrityV2Service {
       tracer?: ITracer;
       scope: IRepairTelemetryScope;
       targetId: string;
-    }
+    },
+    onStreamCompleted?: () => Promise<void>
   ): AsyncGenerator<IV2SchemaIntegrityRepairResult, void, unknown> {
     const statusFilter = this.createStatusFilterSet(statuses);
     try {
@@ -772,12 +872,145 @@ export class IntegrityV2Service {
 
         yield serialized;
       }
+
+      if (onStreamCompleted) {
+        await onStreamCompleted();
+      }
     } catch (error) {
       if (telemetry) {
         await this.captureRepairFailure(table, undefined, error, telemetry, 'stream_exception');
       }
       throw error;
     }
+  }
+
+  private async reloadTableAndMetaTables(
+    container: Awaited<ReturnType<V2ContainerService['getContainerForBase']>>,
+    context: IExecutionContext,
+    table: Table,
+    metaTables: ReadonlyArray<Table>
+  ): Promise<{ table: Table; metaTables: ReadonlyArray<Table> }> {
+    const tableRepository = container.resolve<ITableRepository>(v2CoreTokens.tableRepository);
+    const refreshedResult = await tableRepository.findOne(
+      context,
+      TableByIdSpec.create(table.id()),
+      { state: schemaIntegrityTableState }
+    );
+    if (refreshedResult.isErr()) {
+      return { table, metaTables };
+    }
+    const refreshedTable = refreshedResult.value;
+    const updatedMetaTables = metaTables.map((candidate) =>
+      candidate.id().equals(refreshedTable.id()) ? refreshedTable : candidate
+    );
+    return {
+      table: refreshedTable,
+      metaTables: updatedMetaTables,
+    };
+  }
+
+  private async backfillRepairedManyManyTables(params: {
+    container: Awaited<ReturnType<V2ContainerService['getContainerForBase']>>;
+    context: IExecutionContext;
+    baseId: BaseId;
+    sessionCache: Map<string, unknown>;
+  }): Promise<void> {
+    const repairedTableIds = getRepairedManyManyTableIds(params.sessionCache);
+    if (!repairedTableIds || repairedTableIds.size === 0) {
+      return;
+    }
+
+    const tableRepository = params.container.resolve<ITableRepository>(
+      v2CoreTokens.tableRepository
+    );
+    const allTablesResult = await tableRepository.find(
+      params.context,
+      TableByBaseIdSpec.create(params.baseId),
+      { state: schemaIntegrityTableState }
+    );
+    if (allTablesResult.isErr()) {
+      throw new Error(
+        `Failed to load base tables for post-repair backfill: ${allTablesResult.error.message}`
+      );
+    }
+
+    const tablesToBackfill = this.collectTablesAffectedByRepairedLinks(
+      allTablesResult.value,
+      repairedTableIds
+    );
+    const seedFieldIds = this.collectRepairedSeedFieldIds(
+      tablesToBackfill,
+      getRepairedManyManyFieldIds(params.sessionCache)
+    );
+    if (!seedFieldIds.length) {
+      throw new Error('No repaired link fields found for computed backfill');
+    }
+
+    const backfill = params.container.resolve<IComputedFieldBackfillService>(
+      v2CoreTokens.computedFieldBackfillService
+    );
+    const backfillResult = await backfill.executeSyncTables(params.context, {
+      tables: tablesToBackfill,
+      includeOneManyTwoWay: true,
+      serializeWithWriters: true,
+      lockTimeoutMs: 5000,
+      seedFieldIds,
+    });
+    if (backfillResult.isErr()) {
+      throw new Error(
+        `Post-repair computed backfill failed for base ${params.baseId.toString()}: ${backfillResult.error.message}`
+      );
+    }
+    await completeManyManyBackfill(
+      params.container.resolve<ISchemaIntegrityDb>(v2MetaDbTokens.db),
+      params.sessionCache,
+      seedFieldIds
+    );
+  }
+
+  private collectRepairedSeedFieldIds(
+    tables: ReadonlyArray<Table>,
+    repairedFieldIds?: ReadonlySet<string>
+  ): FieldId[] {
+    if (!repairedFieldIds || repairedFieldIds.size === 0) {
+      return [];
+    }
+    const seedFieldIds: FieldId[] = [];
+    for (const tbl of tables) {
+      for (const field of tbl.getFields()) {
+        if (repairedFieldIds.has(field.id().toString())) {
+          seedFieldIds.push(field.id());
+        }
+      }
+    }
+    return seedFieldIds;
+  }
+
+  private collectTablesAffectedByRepairedLinks(
+    baseTables: ReadonlyArray<Table>,
+    seedTableIds: ReadonlySet<string>
+  ): ReadonlyArray<Table> {
+    const affectedIds = new Set<string>(seedTableIds);
+    let expanded = true;
+    while (expanded) {
+      expanded = false;
+      for (const table of baseTables) {
+        const tableId = table.id().toString();
+        if (affectedIds.has(tableId)) {
+          continue;
+        }
+        const referencesAffected = table.getFields().some((field) => {
+          const foreignTableId = this.getFieldForeignTableId(field);
+          return foreignTableId != null && affectedIds.has(foreignTableId);
+        });
+        if (referencesAffected) {
+          affectedIds.add(tableId);
+          expanded = true;
+        }
+      }
+    }
+
+    return baseTables.filter((table) => affectedIds.has(table.id().toString()));
   }
 
   private async *combineRepairStreams(

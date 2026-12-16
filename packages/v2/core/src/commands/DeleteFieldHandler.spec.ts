@@ -79,6 +79,12 @@ class RecordingTableSchemaCoordination implements ITableSchemaCoordination {
 class FakeFieldDeleteSnapshotSink {
   calls: FieldDeleteSnapshotSinkInput[] = [];
   completions = 0;
+  completedReplayId?: string;
+
+  async hasCompletedReplay(context: IExecutionContext) {
+    const operationId = context.undoRedo?.operationId;
+    return ok(operationId !== undefined && operationId === this.completedReplayId);
+  }
 
   async prepare(_: IExecutionContext, input: FieldDeleteSnapshotSinkInput) {
     this.calls.push(input);
@@ -268,6 +274,7 @@ class FakeTableRepository implements ITableRepository {
 
 class FakeTableSchemaRepository implements ITableSchemaRepository {
   updated: Table[] = [];
+  metadataUpdated: Table[] = [];
   async ensureActorColumns(_: IExecutionContext, __: Table): Promise<Result<void, DomainError>> {
     return ok(undefined);
   }
@@ -289,6 +296,11 @@ class FakeTableSchemaRepository implements ITableSchemaRepository {
     __: ISpecification<Table, ITableSpecVisitor>
   ): Promise<Result<Table, DomainError>> {
     this.updated.push(table);
+    return ok(table);
+  }
+
+  async updateMetadataAfterDataCommit(_: IExecutionContext, table: Table) {
+    this.metadataUpdated.push(table);
     return ok(table);
   }
 
@@ -677,6 +689,61 @@ describe('DeleteFieldHandler', () => {
 
     expect(result.isOk()).toBe(true);
     expect(fieldDeleteSnapshotSink.calls).toHaveLength(0);
+  });
+
+  it('finishes single-field metadata when the same redo already committed its snapshot', async () => {
+    const { table, baseId, tableId, primaryFieldId, secondaryFieldId } = buildTable();
+    const tableRepository = new FakeTableRepository();
+    tableRepository.tables.push(table);
+    const schemaRepository = new FakeTableSchemaRepository();
+    const snapshotService = new FakeFieldUndoRedoSnapshotService();
+    const sink = new FakeFieldDeleteSnapshotSink();
+    sink.completedReplayId = 'redo-operation';
+    const handler = new DeleteFieldHandler(
+      tableRepository,
+      new TableUpdateFlow(
+        tableRepository,
+        schemaRepository,
+        new FakeEventBus(),
+        new FakeUnitOfWork()
+      ),
+      new FakeFieldDeletionSideEffectService() as unknown as FieldDeletionSideEffectService,
+      new FieldDeletionPreparationService(
+        tableRepository,
+        new FakeForeignTableLoaderService() as unknown as ForeignTableLoaderService,
+        { prepare: FieldDeletionSideEffectService.prepare },
+        new DefaultTableMapper()
+      ),
+      createFieldOperationPluginRunner(),
+      noopUndoRedoService,
+      snapshotService as unknown as FieldUndoRedoSnapshotService,
+      sink
+    );
+    const command = DeleteFieldCommand.create(
+      {
+        baseId: baseId.toString(),
+        tableId: tableId.toString(),
+        fieldId: secondaryFieldId.toString(),
+      },
+      { replayTrashId: 'field-trash' }
+    )._unsafeUnwrap();
+
+    const result = await handler.handle(
+      { ...createContext(), undoRedo: { mode: 'redo', operationId: 'redo-operation' } },
+      command
+    );
+
+    expect(
+      result
+        ._unsafeUnwrap()
+        .table.getFields()
+        .map((field) => field.id())
+    ).toEqual([primaryFieldId]);
+    expect(schemaRepository.metadataUpdated).toHaveLength(1);
+    expect(schemaRepository.updated).toHaveLength(0);
+    expect(snapshotService.captured).toHaveLength(0);
+    expect(sink.calls).toHaveLength(0);
+    expect(sink.completions).toBe(0);
   });
 
   it('captures related undo snapshots from explicit field deletion reactions', async () => {

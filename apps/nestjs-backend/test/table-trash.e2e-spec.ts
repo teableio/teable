@@ -7,16 +7,16 @@ import {
   FieldType,
   Relationship,
   ViewType,
+  generateOperationId,
   generateRecordTrashId,
 } from '@teable/core';
 import { PrismaService } from '@teable/db-main-prisma';
-import { RECORD_TRASH_MEMBER_SNAPSHOT } from '@teable/v2-adapter-table-repository-postgres';
 import type {
   IGetTrashItemRecordsQuery,
+  ITableFullVo,
   ITableTrashItemVo,
   ITrashItemRecordVo,
 } from '@teable/openapi';
-import type { ITableFullVo } from '@teable/openapi';
 import {
   axios,
   RangeType,
@@ -26,6 +26,7 @@ import {
   deleteRecords,
   deleteSelection,
   deleteView,
+  getSetting,
   getTrashItemRecords,
   getTrashItems,
   resetTrashItems,
@@ -37,19 +38,22 @@ import {
   updateSetting,
   urlBuilder,
 } from '@teable/openapi';
+import { RECORD_TRASH_MEMBER_SNAPSHOT } from '@teable/v2-adapter-table-repository-postgres';
 import { vi } from 'vitest';
 import { EventEmitterService } from '../src/event-emitter/event-emitter.service';
 import { Events } from '../src/event-emitter/events';
-import { RecordOpenApiService } from '../src/features/record/open-api/record-open-api.service';
+import { V2FieldTrashRepository } from '../src/features/trash/v2-table-trash.service';
 import { createNewUserAxios } from './utils/axios-instance/new-user';
 import { createAwaitWithEvent } from './utils/event-promise';
 import { getError } from './utils/get-error';
 import {
   initApp,
   createTable,
+  permanentDeleteBase,
   permanentDeleteTable,
   getViews,
   getFields,
+  getRecord,
   getRecords,
   createField,
   createBase,
@@ -180,7 +184,6 @@ describe('Trash (e2e)', () => {
   let app: INestApplication;
   let prisma: PrismaService;
   let eventEmitterService: EventEmitterService;
-  let recordOpenApiService: RecordOpenApiService;
   let cookie: string;
 
   const baseId = globalThis.testConfig.baseId;
@@ -197,7 +200,6 @@ describe('Trash (e2e)', () => {
     cookie = appCtx.cookie;
     prisma = app.get(PrismaService);
     eventEmitterService = app.get(EventEmitterService);
-    recordOpenApiService = RecordOpenApiService.prototype;
 
     awaitWithViewEvent = createAwaitWithEvent(eventEmitterService, Events.OPERATION_VIEW_DELETE);
     awaitWithFieldEvent = createAwaitWithEvent(eventEmitterService, Events.OPERATION_FIELDS_DELETE);
@@ -244,6 +246,24 @@ describe('Trash (e2e)', () => {
 
       expect(result.data.trashItems.length).toBe(1);
       expect((result.data.trashItems[0] as ITableTrashItemVo).resourceIds).toEqual(deletedFieldIds);
+    });
+
+    it('continues listing older field deletions after a restore between pages', async () => {
+      await createField(tableId, { type: FieldType.SingleLineText });
+      const fields = (await getFields(tableId)).filter((field) => !field.isPrimary);
+      for (const field of fields) {
+        await awaitWithFieldDeleteSync(() => deleteFields(tableId, [field.id]));
+      }
+      const listed = await waitForTableTrashItems(tableId, 3);
+      const [first, second, third] = listed.data.trashItems;
+      expect(listed.data.trashItems).toHaveLength(3);
+      const query = { resourceId: tableId, resourceType: TrashType.Table, pageSize: 1 } as const;
+      const page = (await getTrashItems(query)).data;
+      expect(page.trashItems.map(({ id }) => id)).toEqual([first!.id]);
+      await restoreTrash(second!.id, tableId);
+      expect(page.nextCursor).toBeTruthy();
+      const next = (await getTrashItems({ ...query, cursor: page.nextCursor! })).data;
+      expect(next.trashItems.map(({ id }) => id)).toEqual([third!.id]);
     });
 
     it('should retrieve table trash items when records are deleted', async () => {
@@ -872,6 +892,182 @@ describe('Trash (e2e)', () => {
     });
   });
 
+  describe('Restoring rollup field trash', () => {
+    const prepareLegacyRollupTrash = async (
+      tableId: string,
+      trashId: string,
+      mode: 'direct' | 'stream' | 'v1'
+    ) => {
+      const where = { id: trashId };
+      const row = await prisma.tableTrash.findUniqueOrThrow({ where });
+      const snapshot = JSON.parse(row.snapshot) as {
+        fields: Array<{
+          config?: unknown;
+          cellValueType?: string;
+          isMultipleCellValue?: boolean;
+          lookupOptions?: unknown;
+          options: Record<string, unknown>;
+        }>;
+      };
+      for (const field of snapshot.fields) {
+        delete field.config;
+        if (mode === 'v1') {
+          field.cellValueType = 'number';
+          delete field.isMultipleCellValue;
+        } else {
+          // Before #4886 v2 kept the expression but dropped both forms of the source config.
+          delete field.lookupOptions;
+          for (const key of [
+            'foreignTableId',
+            'lookupFieldId',
+            'filter',
+            'sort',
+            'limit',
+            'baseId',
+          ]) {
+            delete field.options[key];
+          }
+        }
+      }
+      const data = { snapshot: JSON.stringify(snapshot) };
+      if (mode === 'direct') {
+        // Both entries come from a data DB whose clock trails the application clock.
+        const createdTime = new Date(row.createdTime.getTime() - 60_000);
+        await prisma.tableTrash.update({ where, data: { ...data, createdTime } });
+        const stale = { id: generateOperationId() };
+        await prisma.tableTrash.create({
+          data: { ...row, ...data, ...stale, createdTime: new Date(createdTime.getTime() - 1000) },
+        });
+        expect((await getError(() => restoreTrash(stale.id, tableId)))?.status).toBe(400);
+        expect(await prisma.tableTrash.findUnique({ where: stale })).toMatchObject(data);
+        await prisma.tableTrash.delete({ where: stale });
+      } else {
+        await prisma.tableTrash.update({ where, data });
+      }
+    };
+
+    it.each([false, true])(
+      'T8956 Y7102 restores pre-upgrade rollups through direct and streaming APIs (canary=%s)',
+      async (canary) => {
+        const spaceId = globalThis.testConfig.spaceId;
+        const previous = (await getSetting()).data.canaryConfig;
+        const base = await createBase({ spaceId, name: 'Rollup restore' });
+        const setCanary = (enabled: boolean) =>
+          updateSetting({
+            [SettingKey.CANARY_CONFIG]: { enabled, spaceIds: enabled ? [spaceId] : [] },
+          });
+        try {
+          const hostTable = await createTable(base.id, {
+            name: 'Rollup host',
+            fields: [{ name: 'Label', type: FieldType.SingleLineText }],
+            records: [{ fields: { Label: 'host' } }],
+          });
+          const {
+            id: tableId,
+            records: [host],
+          } = hostTable;
+          const items = await createTable(base.id, {
+            name: 'Rollup source',
+            fields: [
+              { name: 'Label', type: FieldType.SingleLineText },
+              { name: 'Amount', type: FieldType.Number },
+            ],
+            records: [10, 20, 30].map((amount) => ({
+              fields: { Label: String(amount), Amount: amount },
+            })),
+          });
+          // Exercise both decisions on a legacy base, even when CI forces v2 globally.
+          await prisma.base.update({ where: { id: base.id }, data: { v2Enabled: false } });
+          vi.stubEnv('FORCE_V2_ALL', 'false');
+          vi.stubEnv('ENABLE_CANARY_FEATURE', 'true');
+          await setCanary(true);
+          const link = await createField(tableId, {
+            type: FieldType.Link,
+            options: { relationship: Relationship.ManyMany, foreignTableId: items.id },
+          });
+          await updateRecords(tableId, {
+            fieldKeyType: FieldKeyType.Id,
+            records: [{ id: host.id, fields: { [link.id]: [{ id: items.records[0].id }] } }],
+          });
+          const target = { foreignTableId: items.id, lookupFieldId: items.fields[1].id };
+          const lookupOptions = { ...target, linkFieldId: link.id };
+          const expression = 'sum({values})';
+          const rollup = await createField(tableId, {
+            type: FieldType.Rollup,
+            lookupOptions,
+            options: { expression },
+          });
+          const conditionalOptions = {
+            ...target,
+            expression,
+            filter: {
+              conjunction: 'and' as const,
+              filterSet: [
+                { fieldId: target.lookupFieldId, operator: 'isGreater' as const, value: 15 },
+              ],
+            },
+          };
+          const conditional = await createField(tableId, {
+            type: FieldType.ConditionalRollup,
+            options: conditionalOptions,
+          });
+          const ids = [rollup.id, conditional.id];
+          for (const mode of ['direct', 'stream', 'fresh', 'v1'] as const) {
+            const deleted = await deleteFields(tableId, ids);
+            expect(deleted.headers['x-teable-v2']).toBe('true');
+            const trashId = (await waitForTableTrashItems(tableId)).data.trashItems[0].id;
+            const where = { id: trashId };
+            if (mode !== 'fresh') await prepareLegacyRollupTrash(tableId, trashId, mode);
+            if (!canary) await setCanary(false);
+            if (mode === 'stream') {
+              const response = await fetch(
+                axios.getUri({
+                  url: urlBuilder('/trash/restore-field/{trashId}/stream', { trashId }),
+                  params: { tableId },
+                }),
+                { method: 'POST', headers: { Accept: 'text/event-stream', Cookie: cookie } }
+              );
+              expect(response.status).toBe(201);
+              const events = await readRestoreTrashStream(response);
+              expect(events.some((event) => event.id === 'error')).toBe(false);
+              expect(events.at(-1)).toMatchObject({ id: 'done' });
+            } else {
+              const restored = await restoreTrash(trashId, tableId);
+              expect(restored.status).toBe(201);
+              expect(restored.headers['x-teable-v2']).toBe(String(canary));
+            }
+            if (!canary) await setCanary(true);
+            const fields = await getFields(tableId);
+            expect(fields.find((field) => field.id === rollup.id)).toMatchObject({
+              type: FieldType.Rollup,
+              lookupOptions,
+            });
+            expect(fields.find((field) => field.id === conditional.id)).toMatchObject({
+              type: FieldType.ConditionalRollup,
+              options: conditionalOptions,
+            });
+            // The final restore event can precede the asynchronous computed backfill.
+            await vi.waitFor(
+              async () => {
+                const record = await getRecord(tableId, host.id);
+                expect(record.fields).toMatchObject({ [rollup.id]: 10, [conditional.id]: 50 });
+              },
+              { timeout: 10_000, interval: 200 }
+            );
+            expect(await prisma.tableTrash.findUnique({ where })).toBeNull();
+          }
+        } finally {
+          vi.unstubAllEnvs();
+          await updateSetting({
+            [SettingKey.CANARY_CONFIG]: previous ?? { enabled: false, spaceIds: [] },
+          });
+          await permanentDeleteBase(base.id);
+        }
+      },
+      60_000
+    );
+  });
+
   describe('Restoring table trash items', () => {
     let tableId: string;
 
@@ -940,6 +1136,115 @@ describe('Trash (e2e)', () => {
 
       expect(restored.status).toEqual(201);
       expect(restored.data).toEqual({ restored: [] });
+      expect(
+        await prisma.tableTrash.findUnique({ where: { id: result.data.trashItems[0].id } })
+      ).toBeNull();
+    });
+
+    it('Y6140 preserves a replacement field trash row and resumes its historical checkpoint without overwriting edits', async () => {
+      const field = await createField(tableId, {
+        name: 'Checkpoint',
+        type: FieldType.SingleLineText,
+      });
+      const created = await createRecords(tableId, {
+        fieldKeyType: FieldKeyType.Id,
+        records: [{ fields: {} }, { fields: {} }],
+      });
+      const [first, second] = created.data.records;
+      await deleteFields(tableId, [field.id]);
+      const [{ id: trashId }] = (await waitForTableTrashItems(tableId)).data.trashItems;
+      const stored = await prisma.tableTrash.findUniqueOrThrow({ where: { id: trashId } });
+      const originalRead = V2FieldTrashRepository.prototype.getFieldTrash;
+      const read = vi
+        .spyOn(V2FieldTrashRepository.prototype, 'getFieldTrash')
+        .mockImplementationOnce(async function (this: V2FieldTrashRepository, ...args) {
+          const result = await originalRead.apply(this, args);
+          await prisma.tableTrash.update({
+            where: { id: trashId },
+            data: { snapshot: stored.snapshot },
+          });
+          return result;
+        });
+      try {
+        expect((await restoreTrash(trashId, tableId)).status).toBe(201);
+        expect(await prisma.tableTrash.findUnique({ where: { id: trashId } })).toEqual(stored);
+      } finally {
+        read.mockRestore();
+      }
+      const checkpoint = await prisma.field.findUniqueOrThrow({
+        where: { id: field.id },
+        select: { id: true, createdTime: true, lastModifiedTime: true },
+      });
+      await prisma.tableTrash.update({
+        where: { id: trashId },
+        data: {
+          snapshot: JSON.stringify({
+            ...JSON.parse(stored.snapshot),
+            restoreAttemptFields: [checkpoint],
+            records: [first, second].map(({ id }) => ({ id, fields: { [field.id]: 'saved' } })),
+          }),
+        },
+      });
+      const edit = (value: string | null) =>
+        updateRecords(tableId, {
+          fieldKeyType: FieldKeyType.Id,
+          records: [{ id: second.id, fields: { [field.id]: value } }],
+        });
+      await edit('user edit');
+      expect((await getError(() => restoreTrash(trashId, tableId)))?.status).toBe(409);
+      const readValues = async () => {
+        const { records } = await getRecords(tableId, { fieldKeyType: FieldKeyType.Id });
+        return [first, second].map(
+          ({ id }) => records.find((row) => row.id === id)?.fields[field.id] ?? null
+        );
+      };
+      expect(await readValues()).toEqual([null, 'user edit']);
+      await edit(null);
+      expect((await restoreTrash(trashId, tableId)).status).toBe(201);
+      expect(await readValues()).toEqual(['saved', 'saved']);
+      expect(await prisma.tableTrash.findUnique({ where: { id: trashId } })).toBeNull();
+    });
+
+    it('T8719 restores only the deleted field and its values from mixed historical trash', async () => {
+      const fields = await getFields(tableId);
+      const live = fields.find((field) => field.type === FieldType.Number)!;
+      const deleted = fields.find((field) => field.type === FieldType.Checkbox)!;
+      const created = await createRecords(tableId, {
+        fieldKeyType: FieldKeyType.Id,
+        records: [{ fields: { [live.id]: 42, [deleted.id]: true } }],
+      });
+      const recordId = created.data.records[0]!.id;
+      await awaitWithFieldDeleteSync(() => deleteFields(tableId, [deleted.id]));
+      const [entry] = (await waitForTableTrashItems(tableId)).data.trashItems;
+      const stored = await prisma.tableTrash.findUniqueOrThrow({ where: { id: entry!.id } });
+      const snapshot = JSON.parse(stored.snapshot) as {
+        fields: unknown[];
+        records: { id: string; fields: Record<string, unknown> }[];
+      };
+      snapshot.fields.unshift(live);
+      snapshot.records.find(({ id }) => id === recordId)!.fields[live.id] = 1;
+      await prisma.tableTrash.update({
+        where: { id: stored.id },
+        data: { snapshot: JSON.stringify(snapshot) },
+      });
+      const visible = await getTrashItems({
+        resourceId: tableId,
+        resourceType: ResourceType.Table,
+      });
+      expect(visible.data.trashItems).toEqual([
+        expect.objectContaining({
+          id: stored.id,
+          resourceIds: [deleted.id],
+          totalResourceCount: 1,
+        }),
+      ]);
+
+      expect((await restoreTrash(stored.id, tableId)).status).toBe(201);
+      const records = await getRecords(tableId, { fieldKeyType: FieldKeyType.Id });
+      expect(records.records.find(({ id }) => id === recordId)?.fields).toMatchObject({
+        [live.id]: 42,
+        [deleted.id]: true,
+      });
     });
 
     it('restores the 500th field through the direct and streaming endpoints', async () => {
@@ -1163,7 +1468,6 @@ describe('Trash (e2e)', () => {
         },
       });
 
-      const legacyRestoreSpy = vi.spyOn(recordOpenApiService, 'multipleCreateRecords');
       try {
         const title = `restore-v2-record-trash-${Date.now()}`;
         const createRes = await createRecords(tableId, {
@@ -1192,7 +1496,6 @@ describe('Trash (e2e)', () => {
         expect(restored.status).toEqual(201);
         expect(restored.headers['x-teable-v2']).toBe('true');
         expect(restored.headers['x-teable-v2-feature']).toBe('createRecord');
-        expect(legacyRestoreSpy).not.toHaveBeenCalled();
 
         const recordsAfterRestore = await getRecords(tableId, {
           fieldKeyType: FieldKeyType.Id,
@@ -1215,7 +1518,6 @@ describe('Trash (e2e)', () => {
             spaceIds: [],
           },
         });
-        legacyRestoreSpy.mockRestore();
       }
     });
 
@@ -1257,6 +1559,9 @@ describe('Trash (e2e)', () => {
         expect(restored.status).toEqual(201);
         expect(restored.headers['x-teable-v2']).toBe('true');
         expect(restored.headers['x-teable-v2-feature']).toBe('createField');
+        expect(
+          await prisma.tableTrash.findUnique({ where: { id: fieldTrashItem!.id } })
+        ).toBeNull();
 
         const recordsAfterRestore = await getRecords(tableId, {
           fieldKeyType: FieldKeyType.Id,
@@ -1283,7 +1588,6 @@ describe('Trash (e2e)', () => {
         },
       });
 
-      const legacyRecordUpdateSpy = vi.spyOn(recordOpenApiService, 'updateRecords');
       try {
         const field = await createField(tableId, {
           name: `restore-v2-stream-${Date.now()}`,
@@ -1341,7 +1645,6 @@ describe('Trash (e2e)', () => {
         expect(doneEvent).not.toHaveProperty('resourceType');
         expect(response.headers.get('x-teable-v2')).toBe('true');
         expect(response.headers.get('x-teable-v2-feature')).toBe('createField');
-        expect(legacyRecordUpdateSpy).not.toHaveBeenCalled();
 
         const recordsAfterRestore = await getRecords(tableId, {
           fieldKeyType: FieldKeyType.Id,
@@ -1359,7 +1662,6 @@ describe('Trash (e2e)', () => {
             spaceIds: [],
           },
         });
-        legacyRecordUpdateSpy.mockRestore();
       }
     });
 

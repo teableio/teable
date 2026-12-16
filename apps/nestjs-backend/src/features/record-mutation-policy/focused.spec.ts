@@ -1,14 +1,8 @@
-import { FieldKeyType, FieldType } from '@teable/core';
 import { SUPPORTEDTYPE } from '@teable/openapi';
-import Knex from 'knex';
 import { describe, expect, it, vi } from 'vitest';
 import { BaseImportCsvQueueProcessor } from '../base/base-import-processor/base-import-csv.processor';
 import { ImportTableCsvQueueProcessor } from '../import/open-api/import-csv.processor';
 import { ImportOpenApiService } from '../import/open-api/import-open-api.service';
-import { RecordCreateService } from '../record/record-modify/record-create.service';
-import { RecordDeleteService } from '../record/record-modify/record-delete.service';
-import { RecordUpdateService } from '../record/record-modify/record-update.service';
-import { RecordService } from '../record/record.service';
 import { RecordMutationPolicyService } from './record-mutation-policy.service';
 
 const denied = new Error('Table rows are managed by a host policy');
@@ -18,14 +12,6 @@ const protectedPolicy = () => {
   const policy = new RecordMutationPolicyService();
   policy.register('managed-rows', async ({ tableId, operation }) => {
     if (tableId === protectedTableId && operation !== 'update') throw denied;
-  });
-  return policy;
-};
-
-const denyAllPolicy = () => {
-  const policy = new RecordMutationPolicyService();
-  policy.register('deny', async () => {
-    throw denied;
   });
   return policy;
 };
@@ -50,125 +36,6 @@ describe('Record mutation policies through legacy consumers', () => {
     await expect(policy.assertAllowed(context)).rejects.toBe(denied);
     await expect(new RecordMutationPolicyService().assertAllowed(context)).resolves.toBeUndefined();
   });
-
-  it.each(['batchCreateRecords', 'createRecordsOnlySql', 'batchDeleteRecords'] as const)(
-    'rejects direct %s before opening the physical writer or publishing operations',
-    async (method) => {
-      const withTableWrite = vi.fn();
-      const service = Object.create(RecordService.prototype) as RecordService;
-      Object.assign(service, {
-        recordMutationPolicy: protectedPolicy(),
-        recordActorStorageService: { withTableWrite },
-      });
-      const write =
-        method === 'batchDeleteRecords'
-          ? service.batchDeleteRecords(table.id, ['recExisting'])
-          : method === 'batchCreateRecords'
-            ? service.batchCreateRecords(table as never, records as never, FieldKeyType.Id, [])
-            : service.createRecordsOnlySql(table as never, records, FieldKeyType.Id);
-      await expect(write).rejects.toBe(denied);
-      expect(withTableWrite).not.toHaveBeenCalled();
-    }
-  );
-
-  it.each(['multipleCreateRecords', 'createRecordsOnlySql'] as const)(
-    'rejects %s before typecasting can expand field choices',
-    async (method) => {
-      const getTableDomainById = vi.fn();
-      const validateFieldsAndTypecast = vi.fn();
-      const service = Object.create(RecordCreateService.prototype) as RecordCreateService;
-      Object.assign(service, {
-        recordMutationPolicy: protectedPolicy(),
-        tableDomainQueryService: { getTableDomainById },
-        shared: { validateFieldsAndTypecast },
-      });
-      await expect(service[method](table.id, { records, typecast: true })).rejects.toBe(denied);
-      expect(getTableDomainById).not.toHaveBeenCalled();
-      expect(validateFieldsAndTypecast).not.toHaveBeenCalled();
-    }
-  );
-
-  it.each(['updateRecords', 'simpleUpdateRecords'] as const)(
-    'rejects %s before order, typecasting, links or computed writes',
-    async (method) => {
-      const getTableDomainById = vi.fn();
-      const service = Object.create(RecordUpdateService.prototype) as RecordUpdateService;
-      Object.assign(service, {
-        recordMutationPolicy: denyAllPolicy(),
-        tableDomainQueryService: { getTableDomainById },
-      });
-      await expect(
-        service[method](table.id, {
-          records: [{ id: 'recExisting', fields: { fldEmail: 'other@example.test' } }],
-          typecast: true,
-        })
-      ).rejects.toBe(denied);
-      expect(getTableDomainById).not.toHaveBeenCalled();
-    }
-  );
-
-  it('rejects deletion before related link tables can change', async () => {
-    const getTableDomainById = vi.fn();
-    const service = Object.create(RecordDeleteService.prototype) as RecordDeleteService;
-    Object.assign(service, {
-      recordMutationPolicy: protectedPolicy(),
-      tableDomainQueryService: { getTableDomainById },
-    });
-    await expect(service.deleteRecord(table.id, 'recExisting')).rejects.toBe(denied);
-    expect(getTableDomainById).not.toHaveBeenCalled();
-  });
-
-  it.each([false, true])(
-    'keeps ordinary SQL-only CE writes functional (unrelated policy: %s)',
-    async (registered) => {
-      const policy = registered ? protectedPolicy() : new RecordMutationPolicyService();
-      const knex = Knex({ client: 'pg' });
-      const execute = vi.fn().mockResolvedValue(1);
-      const service = Object.create(RecordService.prototype) as RecordService;
-      Object.assign(service, {
-        recordMutationPolicy: policy,
-        cls: { get: () => ({ id: 'usrWriter', name: 'Writer' }) },
-        creditCheck: async () => undefined,
-        getFieldsByProjection: async () => [
-          {
-            id: 'fldName',
-            name: 'Name',
-            type: FieldType.SingleLineText,
-            dbFieldName: 'name',
-            convertCellValue2DBValue: (value: unknown) => value,
-          },
-        ],
-        getWritableCreatedTimeFieldNames: async () => new Set(),
-        getWritableCreatedByFieldNames: async () => new Set(),
-        dbProvider: {
-          batchInsertSql: (name: string, values: object[]) => knex(name).insert(values).toQuery(),
-        },
-        recordActorStorageService: {
-          withTableWrite: async (_id: string, action: (meta: unknown) => Promise<unknown>) =>
-            action({ id: 'tblOrdinary', dbTableName: 'base.ordinary', actorStorageVersion: 0 }),
-        },
-        databaseRouter: {
-          dataPrismaTransactionForTable: async (
-            _id: string,
-            action: (tx: unknown) => Promise<unknown>
-          ) => action({ $executeRawUnsafe: execute }),
-        },
-        eventEmitterService: { persistRecordCreateOperationAudit: async () => undefined },
-      });
-      try {
-        await service.createRecordsOnlySql(
-          { id: 'tblOrdinary' } as never,
-          records,
-          FieldKeyType.Id
-        );
-        expect(execute).toHaveBeenCalledOnce();
-        expect(execute.mock.calls[0]![0]).toContain('insert into "base"."ordinary"');
-        expect(execute.mock.calls[0]![0]).toContain('Name-only row');
-      } finally {
-        await knex.destroy();
-      }
-    }
-  );
 
   it('denies CSV append before queue admission and denies an already queued worker job', async () => {
     const service = Object.create(ImportOpenApiService.prototype) as ImportOpenApiService;

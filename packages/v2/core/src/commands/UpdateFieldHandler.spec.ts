@@ -30,18 +30,19 @@ import { TABLE_FIELD_LIMIT_ERROR_CODE } from '../domain/table/TableFieldLimit';
 import { TableId } from '../domain/table/TableId';
 import { TableName } from '../domain/table/TableName';
 import type { TableSortKey } from '../domain/table/TableSortKey';
+import type { IComputedFieldBackfillService } from '../ports/ComputedFieldBackfillService';
 import type { IEventBus } from '../ports/EventBus';
 import type { IExecutionContext, IUnitOfWorkTransaction } from '../ports/ExecutionContext';
 import { startOperationAttribution } from '../ports/ExecutionContext';
 import { FieldOperationKind } from '../ports/FieldOperationPlugin';
 import { DefaultTableMapper } from '../ports/mappers/defaults/DefaultTableMapper';
 import type { IFindOptions } from '../ports/RepositoryQuery';
+import type { ITableRepository, TableUpdatePersistResult } from '../ports/TableRepository';
 import {
   createTableSchemaCoordinationLease,
   type ITableSchemaCoordination,
   type TableSchemaCoordinationMode,
 } from '../ports/TableSchemaCoordination';
-import type { ITableRepository, TableUpdatePersistResult } from '../ports/TableRepository';
 import type { ITableSchemaRepository } from '../ports/TableSchemaRepository';
 import type { IUnitOfWork, UnitOfWorkOperation } from '../ports/UnitOfWork';
 import {
@@ -650,6 +651,82 @@ describe('UpdateFieldHandler', () => {
 
     expect(result.isErr()).toBe(true);
     expect(result._unsafeUnwrapErr().code).toBe('validation.limit.formula_max_length');
+  });
+
+  it.each([
+    { name: 'rejects a computed rewrite before snapshots or writes', denied: false },
+    { name: 'checks field permissions before computed rewrite admission', denied: true },
+  ])('$name', async ({ denied }) => {
+    const { table, tableId } = buildTable();
+    const targetField = createGeneratedField('Secondary');
+    const targetTable = table
+      .update((mutator) => mutator.addField(targetField))
+      ._unsafeUnwrap().table;
+    const tableRepository = new FakeTableRepository();
+    tableRepository.tables.push(targetTable);
+
+    const forbidden = domainError.forbidden({ message: 'Field update forbidden' });
+    const blocked = domainError.validation({
+      code: 'validation.computed_backfill_requires_background',
+      message: 'Computed backfill requires background execution',
+    });
+    const assertCanBackfill = vi.fn<IComputedFieldBackfillService['assertCanBackfill']>(async () =>
+      err(blocked)
+    );
+    const capture = vi.fn(noopFieldUndoRedoSnapshotService.capture);
+    const schemaRepository = new FakeTableSchemaRepository();
+    const schemaUpdate = vi.spyOn(schemaRepository, 'update');
+    const eventBus = new FakeEventBus();
+    const handler = new UpdateFieldHandler(
+      new FieldConversionPreparationService(tableRepository, tableMapper, {
+        async load() {
+          return ok([]);
+        },
+      }),
+      new TableUpdateFlow(tableRepository, schemaRepository, eventBus, new FakeUnitOfWork()),
+      createNoopFieldUpdateSideEffectService(),
+      createFieldOperationPluginRunner(
+        denied
+          ? [
+              {
+                name: 'deny-field-update',
+                supports: (kind) => kind === FieldOperationKind.update,
+                guard: () => err(forbidden),
+              },
+            ]
+          : []
+      ),
+      noopUndoRedoService,
+      { capture } as unknown as FieldUndoRedoSnapshotService,
+      undefined,
+      { assertCanBackfill }
+    );
+
+    const result = await handler.handle(
+      createContext(),
+      UpdateFieldCommand.create({
+        tableId: tableId.toString(),
+        fieldId: targetField.id().toString(),
+        field: { type: 'formula', options: { expression: '1 + 1' } },
+      })._unsafeUnwrap()
+    );
+
+    expect(result._unsafeUnwrapErr()).toEqual(denied ? forbidden : blocked);
+    expect(capture).not.toHaveBeenCalled();
+    expect(tableRepository.updated).toEqual([]);
+    expect(schemaUpdate).not.toHaveBeenCalled();
+    expect(eventBus.published).toEqual([]);
+    if (denied) {
+      expect(assertCanBackfill).not.toHaveBeenCalled();
+    } else {
+      expect(assertCanBackfill).toHaveBeenCalledOnce();
+      const { table: projectedTable, field } = assertCanBackfill.mock.calls[0]![1];
+      expect(field.type().toString()).toBe('formula');
+      const projectedField = projectedTable
+        .getField((candidate) => candidate.id().equals(targetField.id()))
+        ._unsafeUnwrap();
+      expect(projectedField).toBe(field);
+    }
   });
 
   it('does not publish record update events after type conversion', async () => {

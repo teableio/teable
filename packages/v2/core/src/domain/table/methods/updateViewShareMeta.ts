@@ -7,6 +7,7 @@ import type { View } from '../views/View';
 import type { ViewId } from '../views/ViewId';
 import {
   newViewSharePasswordSchema,
+  VIEW_SHARE_PASSWORD_RECORD_PREFIX,
   ViewProperties,
   type ViewShareMetaValue,
 } from '../views/ViewProperties';
@@ -36,17 +37,23 @@ export function updateViewShareMeta(
 
     // The whole metadata is sent on every change, so the password in it is mostly the current one.
     const password = nextShareMeta?.password;
-    if (
-      password !== undefined &&
-      password !== previousShareMeta?.password &&
-      !newViewSharePasswordSchema.safeParse(password).success
-    ) {
-      return err(
-        domainError.validation({
-          code: 'view.share_password_too_short',
-          message: 'A new share password must be at least 6 characters',
-        })
-      );
+    if (password !== undefined && password !== previousShareMeta?.password) {
+      if (!newViewSharePasswordSchema.safeParse(password).success) {
+        return err(
+          domainError.validation({
+            code: 'view.share_password_too_short',
+            message: 'A new share password must be at least 6 characters',
+          })
+        );
+      }
+      if (password.startsWith(VIEW_SHARE_PASSWORD_RECORD_PREFIX)) {
+        return err(
+          domainError.validation({
+            code: 'view.share_password_reserved',
+            message: `A share password cannot start with "${VIEW_SHARE_PASSWORD_RECORD_PREFIX}"`,
+          })
+        );
+      }
     }
 
     const updateResult = yield* table.update((mutator) =>

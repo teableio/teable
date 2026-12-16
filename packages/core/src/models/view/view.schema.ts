@@ -16,8 +16,19 @@ import { sortSchema } from './sort';
 /** A share password in use. Those set before the minimum went up stay valid. */
 export const sharePasswordSchema = z.string().min(3);
 
+/**
+ * Starts a share password stored as a hash rather than as the plain text. A new password may not
+ * start with it, so that a stored one that does is not taken for the other form.
+ */
+export const SHARE_PASSWORD_RECORD_PREFIX = 'hashed-share-password:';
+
 /** A share password being set. */
-export const newSharePasswordSchema = z.string().min(6);
+export const newSharePasswordSchema = z
+  .string()
+  .min(6)
+  .regex(new RegExp(`^(?!${SHARE_PASSWORD_RECORD_PREFIX})`), {
+    message: `A share password cannot start with "${SHARE_PASSWORD_RECORD_PREFIX}"`,
+  });
 
 export const shareViewMetaSubmitSchema = z.object({
   requireLogin: z.boolean().optional(),

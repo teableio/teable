@@ -15,7 +15,11 @@ import {
 import { v2RecordRepositoryPostgresTokens } from '@teable/v2-adapter-table-repository-postgres';
 import type * as V2ContractHttp from '@teable/v2-contract-http';
 import {
+  ActorId,
   DefaultTableMapper,
+  FieldConversionPreparationService,
+  ListFieldsResult,
+  startOperationAttribution,
   tableProvisionPendingError,
   UpdateFieldCommand,
   v2CoreTokens,
@@ -3484,6 +3488,489 @@ describe('FieldOpenApiV2Service create plan without a current read-only route', 
   });
 });
 
+describe('FieldOpenApiV2Service computation impact scope', () => {
+  const tableId = `tbl${'a'.repeat(16)}`;
+  const remoteTableId = `tbl${'b'.repeat(16)}`;
+  const nestedTableId = `tbl${'c'.repeat(16)}`;
+  const root = `fld${'r'.repeat(16)}`;
+  const sibling = `fld${'s'.repeat(16)}`;
+  const remote = `fld${'t'.repeat(16)}`;
+  const nested = `fld${'u'.repeat(16)}`;
+  const deleted = `fld${'v'.repeat(16)}`;
+  const parallel = `fld${'w'.repeat(16)}`;
+  const formatting = { type: 'decimal' as const, precision: 2 };
+  const context = {
+    actorId: ActorId.create('system')._unsafeUnwrap(),
+    operationAttribution: startOperationAttribution(),
+    transaction: {} as never,
+  };
+  const risk = {
+    reasons: ['largeBackfill'],
+    rowCount: 10_000,
+    strategy: 'bounded',
+    impact: { level: 'medium', execution: 'background', recalculationRows: 10_000 },
+  };
+  const scopedRisk = {
+    ...risk,
+    impact: { ...risk.impact, affectedTables: 3, downstreamFields: 3 },
+  };
+  const downstreamRisk = {
+    reasons: ['largeBackfill'],
+    rowCount: 120_000,
+    strategy: 'standard',
+    impact: { level: 'critical', execution: 'blocked', recalculationRows: 120_000 },
+  };
+
+  const fixture = (failure?: string) => {
+    const cls = new ClsService<IClsStore>(new AsyncLocalStorage());
+    const mapper = new DefaultTableMapper();
+    const conditionalStageIds =
+      failure === 'stage cutoff' || failure === 'restricted cutoff'
+        ? Array.from({ length: 17 }, (_, index) => `fld${String(index).padStart(16, '0')}`)
+        : [];
+    const makeTable = (suffix: string, fields: string[]) => {
+      const titleId = `fld${suffix.repeat(16)}`;
+      return mapper
+        .toDomain({
+          id: `tbl${suffix.repeat(16)}`,
+          baseId: `bse${suffix.repeat(16)}`,
+          name: `Table ${suffix}`,
+          dbTableName: `base.${suffix}`,
+          primaryFieldId: titleId,
+          fields: [
+            { id: titleId, name: 'Title', type: 'singleLineText', dbFieldName: 'title' },
+            ...fields.map((id) => ({
+              id,
+              name: id,
+              type: 'formula' as const,
+              dbFieldName: id,
+              cellValueType: 'number' as const,
+              isMultipleCellValue: false,
+              options: { expression: '1', formatting },
+            })),
+            ...(suffix === 'c'
+              ? conditionalStageIds.map((id) => ({
+                  id,
+                  name: id,
+                  type: 'conditionalRollup' as const,
+                  dbFieldName: id,
+                  cellValueType: 'number' as const,
+                  isMultipleCellValue: false,
+                  options: { expression: 'countall({values})' },
+                  config: {
+                    foreignTableId: nestedTableId,
+                    lookupFieldId: titleId,
+                    condition: {
+                      filter: {
+                        conjunction: 'and' as const,
+                        filterSet: [
+                          { fieldId: titleId, operator: 'isNotEmpty' as const, value: null },
+                        ],
+                      },
+                    },
+                  },
+                }))
+              : []),
+          ],
+          views: [{ id: `viw${suffix.repeat(16)}`, name: 'Grid', type: 'grid', columnMeta: {} }],
+        } satisfies ITablePersistenceDTO)
+        ._unsafeUnwrap();
+    };
+    const host = makeTable('a', [root, sibling]);
+    const wideStage =
+      failure === 'wide stage' || failure === 'wide blocked stage' || failure === 'width only';
+    const checkStageDepth = wideStage || failure === 'separate levels';
+    const tables = new Map([
+      [tableId, host],
+      [remoteTableId, makeTable('b', [remote])],
+      [nestedTableId, makeTable('c', checkStageDepth ? [nested, parallel] : [nested])],
+    ]);
+    const edges = [
+      { fromFieldId: root, toFieldId: sibling },
+      { fromFieldId: root, toFieldId: remote },
+      { fromFieldId: root, toFieldId: deleted },
+      { fromFieldId: sibling, toFieldId: remote },
+      ...(failure === 'deleted path' ? [] : [{ fromFieldId: remote, toFieldId: nested }]),
+      ...(!checkStageDepth ? [{ fromFieldId: nested, toFieldId: root }] : []),
+      ...conditionalStageIds.map((id) => ({ fromFieldId: nested, toFieldId: id })),
+    ];
+    if (checkStageDepth) {
+      edges.push({ fromFieldId: remote, toFieldId: parallel });
+      if (!wideStage) edges.push({ fromFieldId: nested, toFieldId: parallel });
+    }
+    const fieldRows = [
+      { id: sibling, tableId, deletedTime: null, base: 'a' },
+      { id: remote, tableId: remoteTableId, deletedTime: null, base: 'b' },
+      { id: nested, tableId: nestedTableId, deletedTime: null, base: 'c' },
+      { id: deleted, tableId, deletedTime: new Date(0), base: 'a' },
+      ...(checkStageDepth
+        ? [{ id: parallel, tableId: nestedTableId, deletedTime: null, base: 'c' }]
+        : []),
+      ...conditionalStageIds.map((id) => ({
+        id,
+        tableId: nestedTableId,
+        deletedTime: null,
+        base: 'c',
+      })),
+    ].map(({ base, ...field }) => ({
+      ...field,
+      table: { baseId: `bse${base.repeat(16)}`, deletedTime: null },
+    }));
+    const splitRoute = failure === 'split route';
+    const smallHost =
+      splitRoute ||
+      [
+        'small host',
+        'hidden downstream',
+        'hidden sibling',
+        'hidden path',
+        'deleted path',
+        'restricted cutoff',
+        'restricted read failure',
+        'legacy budget',
+      ].includes(failure ?? '');
+    const criticalDownstream =
+      smallHost ||
+      ['critical downstream', 'partial stage evidence', 'wide blocked stage'].includes(
+        failure ?? ''
+      );
+    if (failure === 'hidden sibling') edges.push({ fromFieldId: root, toFieldId: nested });
+    if (failure === 'missing metadata') fieldRows.pop();
+    if (failure === 'fanout cutoff') {
+      for (let i = 0; i < 513; i++) {
+        const id = `fld${String(i).padStart(16, '0')}`;
+        edges.push({ fromFieldId: root, toFieldId: id });
+        fieldRows.push({
+          id,
+          tableId,
+          deletedTime: new Date(0),
+          table: { baseId: host.baseId().toString(), deletedTime: null },
+        });
+      }
+    }
+    const prisma = {
+      reference: {
+        findMany: async ({
+          where,
+          take,
+        }: {
+          where: { fromFieldId: { in: string[] } };
+          take: number;
+        }) =>
+          edges.filter((edge) => where.fromFieldId.in.includes(edge.fromFieldId)).slice(0, take),
+      },
+      field: {
+        findMany: async ({ where, take }: { where: { id?: { in: string[] } }; take?: number }) => {
+          const ids = where.id?.in;
+          if (ids) return fieldRows.filter((field) => ids.includes(field.id));
+          if (failure === 'deleted path') {
+            return [
+              { id: nested, type: 'link', options: JSON.stringify({ lookupFieldId: deleted }) },
+            ];
+          }
+          if (failure !== 'legacy budget') return [];
+          return Array.from({ length: Math.min(take ?? 513, 513) }, (_, index) => ({
+            id: `fld${String(index).padStart(16, '0')}`,
+            type: 'link',
+            options: JSON.stringify({ lookupFieldId: `fld${'z'.repeat(16)}` }),
+          }));
+        },
+      },
+    };
+    const conversion = new FieldConversionPreparationService(
+      { findOne: async () => ok(host) } as never,
+      mapper,
+      { load: async () => ok([]) } as never
+    );
+    const recordQuery = {
+      prepare: async ({ table }: { table: Table }) =>
+        ok({
+          guard: async () => ok(undefined),
+          getScope: () =>
+            ok(
+              table.id().toString() === nestedTableId && failure === 'field masking'
+                ? { fieldMasks: [{}] }
+                : undefined
+            ),
+        }),
+    };
+    const makeContainer = (isSeparateRoute = false) => ({
+      resolve(token: symbol): unknown {
+        switch (token) {
+          case v2CoreTokens.tableQueryService:
+            return {
+              getById: async (readContext: IExecutionContext, id: { toString(): string }) => {
+                if (id.toString() === nestedTableId && splitRoute) {
+                  if (!isSeparateRoute || readContext.transaction) {
+                    throw new Error('Dependent table read must use its own preview route');
+                  }
+                }
+                return ok(tables.get(id.toString())!);
+              },
+            };
+          case v2CoreTokens.queryBus:
+            return {
+              execute: async () =>
+                ok(ListFieldsResult.create(host.getFields(), host.primaryFieldId())),
+            };
+          case v2CoreTokens.recordQueryPluginRunner:
+            return recordQuery;
+          case v2CoreTokens.fieldConversionPreparationService:
+            return conversion;
+          case v2RecordRepositoryPostgresTokens.computedFieldBackfillService:
+            return {
+              isCriticalBackfillBlocked: async (_context: IExecutionContext, table: Table) => {
+                if (failure === 'restricted read failure') throw new Error('Catalog unavailable');
+                return (
+                  table.id().toString() === nestedTableId &&
+                  (failure === 'hidden path' || failure === 'deleted path')
+                );
+              },
+              assessComputationRisk: async (
+                readContext: IExecutionContext,
+                table: Table,
+                _field: unknown,
+                _source?: unknown,
+                options?: { estimateDuration?: boolean }
+              ) => {
+                const id = table.id().toString();
+                if (id === nestedTableId && splitRoute) {
+                  if (!isSeparateRoute || readContext.transaction || options?.estimateDuration) {
+                    throw new Error('Dependent assessment must use its own route without timing');
+                  }
+                }
+                if (id === remoteTableId && failure === 'partial stage evidence') {
+                  throw new Error('Dependent catalog read failed');
+                }
+                if (id !== tableId) {
+                  return id === nestedTableId && criticalDownstream ? downstreamRisk : undefined;
+                }
+                if (smallHost || failure === 'width only') return undefined;
+                if (failure === 'stage cutoff' || checkStageDepth) {
+                  return { ...risk, impact: { ...risk.impact, execution: 'sync' } };
+                }
+                return options?.estimateDuration
+                  ? { ...risk, impact: { ...risk.impact, durationMs: { min: 5, max: 15 } } }
+                  : risk;
+              },
+            };
+          default:
+            throw new Error(`Unexpected token ${String(token)}`);
+        }
+      },
+    });
+    const container = makeContainer();
+    const separateRoute = makeContainer(true);
+    const service = new FieldOpenApiV2Service(
+      {
+        getPreviewContainerForTable: async (id: string) => {
+          if (id !== nestedTableId) return container;
+          if (failure === 'missing route') return null;
+          return splitRoute ? separateRoute : container;
+        },
+      } as never,
+      { createContext: async () => context } as never,
+      {} as never,
+      cls,
+      createFieldReferenceAdmissionService() as never,
+      { txClient: () => prisma } as never,
+      {} as never,
+      undefined,
+      undefined,
+      {
+        validPermissions: async (id: string) => {
+          if (
+            (id === nestedTableId &&
+              (failure === 'record access denied' ||
+                failure === 'hidden downstream' ||
+                failure === 'restricted cutoff' ||
+                failure === 'restricted read failure')) ||
+            (id === remoteTableId && (failure === 'hidden sibling' || failure === 'hidden path'))
+          ) {
+            throw new HttpException('Forbidden', HttpStatus.FORBIDDEN);
+          }
+        },
+      } as never
+    );
+    const convert = async (options: Record<string, unknown> = { expression: '2' }) =>
+      cls.run(async () => {
+        const result = await conversion.prepare(context, {
+          tableId,
+          fieldId: root,
+          field: { type: 'formula', options },
+        });
+        return service.conversionRiskChecks(container as never, context, result._unsafeUnwrap());
+      });
+    return { cls, service, convert };
+  };
+
+  it('counts only the host for a new field, even if its proposed ID has persisted edges', async () => {
+    const { cls, service } = fixture();
+    const plan = await cls.run(() =>
+      service.planFieldCreate(tableId, {
+        id: root,
+        name: 'New formula',
+        type: FieldType.Formula,
+        options: { expression: '1' },
+      })
+    );
+    expect(plan.computationRisk?.impact).toEqual({
+      ...risk.impact,
+      affectedTables: 1,
+      downstreamFields: 0,
+    });
+  });
+
+  it('counts live downstream references transitively across tables and excludes the draft and deleted fields', async () => {
+    const { convert } = fixture();
+    await expect(convert()).resolves.toEqual({ computationRisk: scopedRisk });
+  });
+
+  it.each([
+    'missing metadata',
+    'missing route',
+    'record access denied',
+    'field masking',
+    'fanout cutoff',
+  ])('withholds aggregate scope when there is %s', async (failure) => {
+    await expect(fixture(failure).convert()).resolves.toEqual({
+      computationRisk: risk,
+      riskAssessmentFailed: true,
+    });
+  });
+
+  it.each(['small host', 'split route'])(
+    'reports critical downstream work without presenting its rows as the host estimate (%s)',
+    async (scenario) => {
+      const result = await fixture(scenario).convert();
+      expect(result).toMatchObject({
+        computationRisk: {
+          reasons: ['downstreamBackfill'],
+          impact: {
+            level: 'critical',
+            execution: 'blocked',
+            affectedTables: 3,
+            downstreamFields: 3,
+          },
+        },
+      });
+      expect(result.computationRisk).not.toHaveProperty('rowCount');
+      expect(result.computationRisk?.impact).not.toHaveProperty('recalculationRows');
+      expect(result.computationRisk?.impact).not.toHaveProperty('durationMs');
+    }
+  );
+
+  it.each(['hidden sibling', 'legacy budget'])(
+    'preserves blocking evidence from an accessible persisted dependency despite %s',
+    async (scenario) => {
+      await expect(fixture(scenario).convert()).resolves.toEqual({
+        riskAssessmentFailed: true,
+        computationRisk: {
+          reasons: ['downstreamBackfill'],
+          strategy: 'standard',
+          impact: { level: 'critical', execution: 'blocked' },
+        },
+      });
+    }
+  );
+
+  it.each([
+    ['wide stage', 'background'],
+    ['wide blocked stage', 'blocked'],
+    ['separate levels', 'sync'],
+  ])('shows the planned transaction execution for %s', async (scenario, execution) => {
+    const result = await fixture(scenario).convert();
+    expect(result.computationRisk?.impact).toMatchObject({ execution, downstreamFields: 4 });
+    expect(result.computationRisk?.impact?.recalculationRows).toEqual(risk.rowCount);
+  });
+
+  it('warns when batch width alone will queue the downstream stage', async () => {
+    await expect(fixture('width only').convert()).resolves.toEqual({
+      computationRisk: {
+        reasons: ['downstreamBackfill'],
+        strategy: 'bounded',
+        impact: {
+          level: 'medium',
+          execution: 'background',
+          affectedTables: 3,
+          downstreamFields: 4,
+        },
+      },
+    });
+  });
+
+  it('does not disclose a hidden high-risk dependent when host evidence is low', async () => {
+    await expect(fixture('hidden downstream').convert()).resolves.toEqual({});
+  });
+
+  it('ignores legacy edges reached only through a deleted field', async () => {
+    await expect(fixture('deleted path').convert()).resolves.toEqual({});
+  });
+
+  it('keeps only the block decision for a critical stage reached through a hidden table', async () => {
+    await expect(fixture('hidden path').convert()).resolves.toEqual({
+      riskAssessmentFailed: true,
+      computationRisk: {
+        reasons: ['downstreamBackfill'],
+        strategy: 'standard',
+        impact: { level: 'critical', execution: 'blocked' },
+      },
+    });
+  });
+
+  it.each(['restricted cutoff', 'restricted read failure'])(
+    'requests confirmation without claiming a critical block on %s',
+    async (failure) => {
+      await expect(fixture(failure).convert()).resolves.toEqual({ riskAssessmentFailed: true });
+    }
+  );
+
+  it('preserves host row estimates when a downstream stage determines execution', async () => {
+    await expect(fixture('critical downstream').convert()).resolves.toEqual({
+      computationRisk: {
+        ...scopedRisk,
+        reasons: [...scopedRisk.reasons, 'downstreamBackfill'],
+        impact: { ...scopedRisk.impact, level: 'critical', execution: 'blocked' },
+      },
+    });
+  });
+
+  it('marks scope incomplete when conditional assessment reaches its budget', async () => {
+    await expect(fixture('stage cutoff').convert()).resolves.toEqual({
+      riskAssessmentFailed: true,
+      computationRisk: { ...risk, impact: { ...risk.impact, execution: 'sync' } },
+    });
+  });
+
+  it('keeps confirmed blocking evidence after another authorized stage cannot be assessed', async () => {
+    await expect(fixture('partial stage evidence').convert()).resolves.toEqual({
+      riskAssessmentFailed: true,
+      computationRisk: {
+        ...risk,
+        reasons: [...risk.reasons, 'downstreamBackfill'],
+        impact: { ...risk.impact, level: 'critical', execution: 'blocked' },
+      },
+    });
+  });
+
+  it('skips a size-only warning for a formula formatting change', async () => {
+    const { convert } = fixture();
+    await expect(convert({ formatting: { ...formatting, precision: 3 } })).resolves.toEqual({});
+  });
+
+  it('reports the same scope for the legacy plan and leaves unmeasured cell counts absent', async () => {
+    const { cls, service } = fixture();
+    await expect(
+      cls.run(() =>
+        service.planFieldConvert(tableId, root, {
+          type: FieldType.Formula,
+          options: { expression: '2' },
+        })
+      )
+    ).resolves.toEqual({ computationRisk: scopedRisk, linkFieldCount: 0 });
+  });
+});
+
 describe('FieldOpenApiV2Service plan computation risk evidence', () => {
   const tableId = `tbl${'a'.repeat(16)}`;
   const titleId = `fld${'a'.repeat(16)}`;
@@ -3591,7 +4078,12 @@ describe('FieldOpenApiV2Service plan computation risk evidence', () => {
       {} as never,
       cls,
       createFieldReferenceAdmissionService() as never,
-      {} as never,
+      {
+        txClient: () => ({
+          reference: { findMany: async () => [] },
+          field: { findMany: async () => [] },
+        }),
+      } as never,
       { estimateCalcCelPerMs: 1 } as never,
       undefined,
       undefined,
@@ -3607,6 +4099,37 @@ describe('FieldOpenApiV2Service plan computation risk evidence', () => {
     );
     return { aggregate, assessComputationRisk, cls, container, context, facts, service };
   };
+
+  it('keeps timing for the unchanged host calculation through both conversion previews', async () => {
+    const { assessComputationRisk, cls, container, context, facts, service } = fixture({
+      displayOnly: true,
+    });
+    const durationMs = { min: 5, max: 15 };
+    assessComputationRisk.mockImplementation(
+      async (_context, _table, _field, _source, options) => ({
+        reasons: ['largeBackfill'],
+        rowCount: 10_000,
+        strategy: 'standard',
+        impact: {
+          level: 'medium',
+          execution: 'sync',
+          recalculationRows: 10_000,
+          ...(options?.estimateDuration ? { durationMs } : {}),
+        },
+      })
+    );
+    await cls.run(async () => {
+      const create = await service.planFieldCreate(tableId, fieldRo);
+      const legacy = await service.planFieldConvert(tableId, fieldId, {
+        ...fieldRo,
+        name: 'New Result',
+      });
+      const unified = await service.conversionRiskChecks(container, context, facts);
+      expect(create.computationRisk?.impact).not.toHaveProperty('durationMs');
+      expect(legacy.computationRisk?.impact?.durationMs).toEqual(durationMs);
+      expect(unified.computationRisk?.impact?.durationMs).toEqual(durationMs);
+    });
+  });
 
   it('returns the unavailable advisory for create after a failed catalog read', async () => {
     const { cls, service } = fixture();

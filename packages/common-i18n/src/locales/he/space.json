@@ -78,6 +78,7 @@
     "exportSlowTip": "נפח הנתונים גדול. הייצוא עשוי להימשך זמן מה.",
     "exportBusy": "כבר מתבצע ייצוא. יש לנסות שוב בעוד זמן קצר.",
     "exportNavigationWarning": "עזיבת הדף או רענונו מבטלים את הייצוא, אלא אם לשונית אחרת עדיין עוקבת אחר אותו ייצוא. סגירת תיבת הדו־שיח הזו אינה מבטלת אותו.",
+    "exportSecretsWarning": "הקובץ עשוי להכיל סיסמאות ומפתחות API שהוזנו באוטומציות. אין להעביר אותו לאחרים.",
     "exportReadyDescription": "יש להוריד את קובץ ה-.tea, {{importHint}}",
     "moveBaseSuccessTitle": "הפרויקט הועבר",
     "moveBaseSuccessDescription": "{{baseName}} הועבר אל {{spaceName}}",

@@ -227,31 +227,27 @@ export interface UpdateManyResult {
     /** Persisted values normalized by storage, such as SQL-filled link titles. */
     changedFields?: ReadonlyMap<string, unknown>;
   }>;
-  /**
-   * Rows matched by the selector, including rows whose values were already equal.
-   * Set when `UpdateOptions.selectorBatch` is given.
-   */
+  /** Rows matched by the selector, including rows whose values were already equal. */
   readonly matchedCount?: number;
-  /**
-   * Greatest matched record id in storage order: the cursor for the next selector
-   * batch. Set when `UpdateOptions.selectorBatch` is given and a row matched.
-   */
-  readonly lastMatchedRecordId?: string;
-  /**
-   * Whether rows after `lastMatchedRecordId` still match the selector, checked in
-   * the same transaction. Set when `UpdateOptions.selectorBatch` is given.
-   */
-  readonly hasMore?: boolean;
 }
 
 /**
- * One keyset page of a selector update.
+ * Where a window of matching record ids starts and how many ids it may hold.
  */
-export interface SelectorUpdateBatch {
+export interface MatchingRecordIdWindowRequest {
   /** Exclusive lower bound on the record id, in storage record id order. */
   readonly afterRecordId?: string;
-  /** Maximum number of rows matched (and locked) by this page. */
+  /** Most ids the window returns. */
   readonly limit: number;
+}
+
+/**
+ * Ids of rows that matched a condition when read, in storage record id order.
+ */
+export interface MatchingRecordIdWindow {
+  readonly recordIds: ReadonlyArray<string>;
+  /** Whether rows after the last returned id matched as well. */
+  readonly hasMore: boolean;
 }
 
 /**
@@ -460,6 +456,7 @@ export interface InsertOptions {
    * the same transaction after the records are restored.
    */
   cleanupTrashRecordIds?: ReadonlyArray<string>;
+  deletionOperationId?: string;
 
   /** IDs rejected by the delete-undo purge guard whose stale indexes must be removed. */
   discardedTrashIndexRecordIds?: ReadonlyArray<string>;
@@ -528,12 +525,6 @@ export interface UpdateOptions {
    * Foreign tables referenced by missing-title link payloads.
    */
   fillLinkTitleForeignTables?: ReadonlyMap<string, Table>;
-
-  /**
-   * Selector updates only: limit the statement to one keyset page ordered by
-   * record id. The result reports `matchedCount` and `lastMatchedRecordId`.
-   */
-  selectorBatch?: SelectorUpdateBatch;
 
   /**
    * Bounded write: the selector statement fails with `db.lock_timeout` or
@@ -767,8 +758,17 @@ export interface ITableRecordRepository {
     context: IExecutionContext,
     table: Table,
     recordIds: ReadonlyArray<string>,
-    reason: IRecordRemovalReason
+    reason: IRecordRemovalReason,
+    deletionOperationId?: string
   ): Promise<Result<ReadonlySet<string>, DomainError>>;
+
+  recordDeleteUndoOutcome?(
+    context: IExecutionContext,
+    table: Table,
+    deletionId: string | undefined,
+    recordIds: ReadonlyArray<string>,
+    outcome: 'restored' | 'alreadyPresent' | 'missing'
+  ): Promise<Result<void, DomainError>>;
 
   /**
    * Optional: of the given record ids, return those that already exist in the
@@ -780,6 +780,20 @@ export interface ITableRecordRepository {
     table: Table,
     recordIds: ReadonlyArray<string>
   ): Promise<Result<ReadonlySet<string>, DomainError>>;
+
+  /**
+   * Optional: the next window of ids of rows matching `spec`, read without locking
+   * them and evaluated like the `spec` of `updateMany`. A filter update reads its
+   * matches in windows and then writes them by id, so one scan serves a whole
+   * window instead of one scan per written page. Runs in the caller's data
+   * transaction.
+   */
+  findMatchingRecordIds?(
+    context: IExecutionContext,
+    table: Table,
+    spec: ISpecification<TableRecord, ITableRecordConditionSpecVisitor>,
+    window: MatchingRecordIdWindowRequest
+  ): Promise<Result<MatchingRecordIdWindow, DomainError>>;
 
   /**
    * Optional: second-phase link restore for self-referential link fields after

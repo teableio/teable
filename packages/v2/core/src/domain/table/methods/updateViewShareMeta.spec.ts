@@ -81,6 +81,24 @@ describe('Table.updateViewShareMeta', () => {
     }
   });
 
+  it('refuses a new password in the form of a hashed one and keeps one the View has', () => {
+    const table = buildTable();
+    const viewId = table.views()[0]!.id();
+    const reserved = 'hashed-share-password:typed by hand';
+
+    expect(table.updateViewShareMeta(viewId, { password: reserved })._unsafeUnwrapErr().code).toBe(
+      'view.share_password_reserved'
+    );
+
+    // Set before the prefix was reserved: the View keeps it while other settings change.
+    const withReserved = table
+      .update((mutator) => mutator.updateViewShareMeta(viewId, { password: reserved }))
+      ._unsafeUnwrap().table;
+    expect(
+      withReserved.updateViewShareMeta(viewId, { password: reserved, allowCopy: true }).isOk()
+    ).toBe(true);
+  });
+
   it('rejects invalid metadata and a View outside the Table aggregate', () => {
     const table = buildTable();
     const viewId = table.views()[0]!.id();

@@ -36,6 +36,7 @@ vi.mock('@teable/db-main-prisma', () => ({
 import type { IDeleteRecordsPayload } from '../../event-emitter/events/delete-records-payload';
 import { V2RecordTrashService } from './v2-record-trash.service';
 import {
+  V2FieldTrashRepository,
   V2RecordsDeletedAttachmentProjection,
   V2RecordsDeletedTableTrashProjection,
   V2TableRestoredProjection,
@@ -132,6 +133,40 @@ const createV2ContainerService = () => {
     },
   };
 };
+
+describe('V2FieldTrashRepository', () => {
+  const legacySnapshot = { fields: [{ id: 'fldLegacyField' }] };
+
+  it.each([JSON.stringify(legacySnapshot), legacySnapshot])(
+    'reads the generation, snapshot and fields from a historical snapshot without records',
+    async (snapshot) => {
+      const { db, selectQuery } = createV2ContainerService();
+      selectQuery.executeTakeFirst.mockResolvedValueOnce({
+        id: 'oprLegacyFieldTrash',
+        table_id: 'tblLegacyTable',
+        resource_type: ResourceType.Field,
+        snapshot,
+        generation: '1234/(0,3)',
+      });
+      const repository = new V2FieldTrashRepository(db as never, db as never);
+
+      const result = await repository.getFieldTrash(
+        { actorId: ActorId.create('usrTestActor')._unsafeUnwrap() },
+        'tblLegacyTable',
+        'oprLegacyFieldTrash'
+      );
+
+      expect(result._unsafeUnwrap()).toEqual({
+        trashId: 'oprLegacyFieldTrash',
+        tableId: 'tblLegacyTable',
+        snapshot: typeof snapshot === 'string' ? snapshot : JSON.stringify(snapshot),
+        generation: '1234/(0,3)',
+        fields: legacySnapshot.fields,
+        records: [],
+      });
+    }
+  );
+});
 
 describe('V2TableTrashedProjection', () => {
   it('writes a table trash entry for soft-deleted tables', async () => {

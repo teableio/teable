@@ -4,7 +4,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import * as Sentry from '@sentry/nestjs';
 import type { IFieldVo, ILocalization } from '@teable/core';
 import { getRandomString, omitAttachmentPublic } from '@teable/core';
-import { UploadType } from '@teable/openapi';
+import { BaseNodeResourceType, UploadType } from '@teable/openapi';
 import type { ExportBaseProgressCallback, IExportBaseVo } from '@teable/openapi';
 import { v2DataDbTokens, v2MetaDbTokens } from '@teable/v2-adapter-db-postgres-pg';
 import { iterateAttachmentTableRefs } from '@teable/v2-adapter-table-repository-postgres';
@@ -22,7 +22,7 @@ import {
 import type { DependencyContainer } from '@teable/v2-di';
 import archiver from 'archiver';
 import type { Kysely } from 'kysely';
-import { sql } from 'kysely';
+import { CompiledQuery, sql } from 'kysely';
 import { ClsService } from 'nestjs-cls';
 import { IStorageConfig, StorageConfig } from '../../configs/storage';
 import { EventEmitterService } from '../../event-emitter/event-emitter.service';
@@ -36,6 +36,7 @@ import { isServableObjectKey } from '../attachments/backend-only';
 import StorageAdapter from '../attachments/plugins/adapter';
 import { InjectStorageAdapter } from '../attachments/plugins/storage';
 import { NotificationService } from '../notification/notification.service';
+import { resolveProvisionWindows } from '../table-provision/provision-reconciliation-decision';
 import { V2ContainerService } from '../v2/v2-container.service';
 import { V2ExecutionContextFactory } from '../v2/v2-execution-context.factory';
 import { BaseExportCoordinator } from './base-export-coordinator';
@@ -45,6 +46,12 @@ import {
   createBaseExportCsvStream,
   isBaseExportCancelled,
 } from './base-export-stream';
+import { exportViewShareMeta } from './base-export-view-share';
+import {
+  existingTablesSql,
+  findUntransferableTableIds,
+  liveOwnedTablesSql,
+} from './base-transfer-tables';
 import { EXCLUDE_SYSTEM_FIELDS } from './constant';
 import { EXPORT_ZIP_OPTIONS, guardExportArchive } from './export-archive-guard';
 import { exportBaseObjectPath } from './export-cleanup/export-base-path';
@@ -65,6 +72,7 @@ type TableRow = {
   icon: string | null;
   db_table_name: string;
   order: number;
+  provision_state: string;
 };
 
 type FieldRow = {
@@ -104,7 +112,6 @@ type ViewRow = {
   column_meta: string | null;
   enable_share: boolean | null;
   share_meta: string | null;
-  share_id: string | null;
   is_locked: boolean | null;
   order: number;
 };
@@ -352,15 +359,49 @@ export class BaseExportV2Service {
     onProgress?: ExportBaseProgressCallback
   ) {
     signal.throwIfAborted();
-    const tables = await this.getTables(metaDb, base.id);
+    const candidateTables = await this.getTables(metaDb, base.id);
     signal.throwIfAborted();
-    const fields = await this.getFields(metaDb, base.id);
+    const omittedTableIds = await findUntransferableTableIds(
+      candidateTables.map((table) => ({
+        id: table.id,
+        provisionState: table.provision_state,
+        dbTableName: table.db_table_name,
+      })),
+      (tableIds) => this.findLiveOwnedTables(metaDb, tableIds),
+      (quotedNames) => this.findExistingTables(dataDb, quotedNames)
+    );
+    if (omittedTableIds.size) {
+      this.logger.warn(
+        JSON.stringify({
+          event: 'base.export.untransferable_tables_skipped',
+          baseId: base.id,
+          tables: candidateTables
+            .filter(({ id }) => omittedTableIds.has(id))
+            .map(({ id, provision_state }) => ({ id, provisionState: provision_state })),
+        })
+      );
+    }
+    const tables = candidateTables.filter(({ id }) => !omittedTableIds.has(id));
     signal.throwIfAborted();
-    const views = await this.getViews(metaDb, base.id);
+    const fields = (await this.getFields(metaDb, base.id)).filter(
+      ({ table_id }) => !omittedTableIds.has(table_id)
+    );
+    signal.throwIfAborted();
+    const views = (await this.getViews(metaDb, base.id)).filter(
+      ({ table_id }) => !omittedTableIds.has(table_id)
+    );
     signal.throwIfAborted();
     onProgress?.('exporting_structure');
     const { structure, appendExtraFiles } = await this.prepareArchive(
-      await this.generateBaseStructConfig(metaDb, base, tables, fields, views, signal),
+      await this.generateBaseStructConfig(
+        metaDb,
+        base,
+        tables,
+        fields,
+        views,
+        omittedTableIds,
+        signal
+      ),
       base.id,
       signal
     );
@@ -384,6 +425,7 @@ export class BaseExportV2Service {
         'tables',
         tables,
         fields,
+        omittedTableIds,
         archive,
         signal,
         onProgress
@@ -424,13 +466,34 @@ export class BaseExportV2Service {
 
   private async getTables(db: ExportDb, baseId: string): Promise<TableRow[]> {
     const result = await sql<TableRow>`
-      select "id", "name", "description", "icon", "db_table_name", "order"
+      select "id", "name", "description", "icon", "db_table_name", "order", "provision_state"
       from "table_meta"
       where "base_id" = ${baseId}
         and "deleted_time" is null
       order by "order" asc
     `.execute(db);
     return [...result.rows];
+  }
+
+  private async findLiveOwnedTables(
+    db: ExportDb,
+    tableIds: string[]
+  ): Promise<ReadonlySet<string>> {
+    const { staleMs } = resolveProvisionWindows((key) => process.env[key]);
+    const result = await db.executeQuery<{ id: string }>(
+      CompiledQuery.raw(liveOwnedTablesSql, [tableIds, staleMs])
+    );
+    return new Set(result.rows.map(({ id }) => id));
+  }
+
+  private async findExistingTables(
+    db: ExportDb,
+    quotedNames: string[]
+  ): Promise<ReadonlySet<string>> {
+    const result = await db.executeQuery<{ name: string }>(
+      CompiledQuery.raw(existingTablesSql, [quotedNames])
+    );
+    return new Set(result.rows.map(({ name }) => name));
   }
 
   private async getFields(db: ExportDb, baseId: string): Promise<FieldRow[]> {
@@ -465,12 +528,16 @@ export class BaseExportV2Service {
     tables: TableRow[],
     fields: FieldRow[],
     views: ViewRow[],
+    omittedTableIds: ReadonlySet<string>,
     signal: AbortSignal
   ) {
     signal.throwIfAborted();
     const folders = await this.generateFolderConfig(db, base.id);
     signal.throwIfAborted();
-    const nodes = await this.generateNodeConfig(db, base.id);
+    const nodes = (await this.generateNodeConfig(db, base.id)).filter(
+      ({ resourceType, resourceId }) =>
+        resourceType !== BaseNodeResourceType.Table || !omittedTableIds.has(resourceId)
+    );
     signal.throwIfAborted();
     const plugins = await this.generatePluginConfig(db, base.id, tables, signal);
     signal.throwIfAborted();
@@ -487,7 +554,10 @@ export class BaseExportV2Service {
         description: table.description ?? undefined,
         icon: table.icon ?? undefined,
         dbTableName: table.db_table_name.split('.').pop(),
-        fields: this.generateFieldConfig(fields.filter((field) => field.table_id === table.id)),
+        fields: this.generateFieldConfig(
+          fields.filter((field) => field.table_id === table.id),
+          omittedTableIds
+        ),
         views: this.generateViewConfig(views.filter((view) => view.table_id === table.id)),
       })),
       folders,
@@ -521,9 +591,10 @@ export class BaseExportV2Service {
     };
   }
 
-  private generateFieldConfig(fields: FieldRow[]) {
+  private generateFieldConfig(fields: FieldRow[], omittedTableIds: ReadonlySet<string>) {
     return normalizeDotTeaExportFieldsForSelfContainedBase(
-      fields.map((field) => this.toDotTeaExportField(field))
+      fields.map((field) => this.toDotTeaExportField(field)),
+      { omittedTableIds }
     ).map(omitAttachmentPublic);
   }
 
@@ -555,8 +626,7 @@ export class BaseExportV2Service {
       options: parseJson(view.options),
       columnMeta: parseJsonOrNull(view.column_meta),
       enableShare: view.enable_share ?? undefined,
-      shareMeta: parseJson(view.share_meta),
-      shareId: view.share_id ?? undefined,
+      shareMeta: exportViewShareMeta(view.share_meta) ?? undefined,
       isLocked: view.is_locked ?? undefined,
       order: index,
     }));
@@ -700,7 +770,7 @@ export class BaseExportV2Service {
       options: parseJsonOrNull(view.options),
       filter: parseJsonOrNull(view.filter),
       group: parseJsonOrNull(view.group),
-      shareMeta: parseJsonOrNull(view.share_meta),
+      shareMeta: exportViewShareMeta(view.share_meta),
       pluginInstall: this.mapPluginInstall(
         installs.find((install) => install.position_id === view.id)!
       ),
@@ -750,6 +820,7 @@ export class BaseExportV2Service {
     filePath: string,
     tables: TableRow[],
     fields: FieldRow[],
+    omittedTableIds: ReadonlySet<string>,
     archive: archiver.Archiver,
     signal: AbortSignal,
     onProgress?: ExportBaseProgressCallback
@@ -757,7 +828,8 @@ export class BaseExportV2Service {
     const queryBus = this.getQueryBus(container);
     const context = await this.v2ContextFactory.createContext(container);
     const degradedFieldIds = getDegradedDotTeaExportFieldIds(
-      fields.map((field) => this.toDotTeaExportField(field))
+      fields.map((field) => this.toDotTeaExportField(field)),
+      { omittedTableIds }
     );
 
     for (const [index, table] of tables.entries()) {

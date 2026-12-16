@@ -1,6 +1,13 @@
 import type { INestApplication } from '@nestjs/common';
 import type { IFieldRo, ILinkFieldOptions, ILookupOptionsRo } from '@teable/core';
-import { FieldKeyType, FieldType, getRandomString, Relationship, Role } from '@teable/core';
+import {
+  FieldKeyType,
+  FieldType,
+  getRandomString,
+  Relationship,
+  Role,
+  ViewType,
+} from '@teable/core';
 import type {
   IBaseNodeVo,
   IBaseShareByNodeIdVo,
@@ -35,6 +42,7 @@ import {
   deletePluginPanel,
   deleteSpace,
   emailBaseInvitation,
+  enableShareView,
   EXPORT_BASE,
   GET_BASE_NODE,
   GET_BASE_NODE_LIST,
@@ -56,7 +64,9 @@ import {
   getTableList,
   getUserCollaborators,
   getBaseLevelShare,
+  getViewList,
   installPlugin,
+  installViewPlugin,
   LIST_BASE_SHARE,
   listBaseShare,
   listPluginPanels,
@@ -68,6 +78,7 @@ import {
   submitPlugin,
   UPDATE_RECORD,
   updateBaseShare,
+  updateViewShareMeta,
   urlBuilder,
 } from '@teable/openapi';
 import type { AxiosInstance } from 'axios';
@@ -603,6 +614,42 @@ describe('BaseShareController (e2e)', () => {
       const tableList = await getTableList(copiedBaseId);
       const records = await getRecords(tableList.data[0].id);
       expect(records.records.length).toBeGreaterThan(0);
+    });
+
+    it('should not hand the share password of a plugin view over with the copy', async () => {
+      const source = await createBase({
+        name: 'shared-plugin-view-source',
+        spaceId: globalThis.testConfig.spaceId,
+      });
+      const sourceBaseId = source.data.id;
+      try {
+        const table = await createTable(sourceBaseId, { name: 'plugin-view-table' });
+        const { viewId } = (
+          await installViewPlugin(table.id, { name: 'sheet', pluginId: 'plgsheetform' })
+        ).data;
+        await enableShareView({ tableId: table.id, viewId });
+        await updateViewShareMeta(table.id, viewId, {
+          includeRecords: true,
+          password: 'plugin-view-pass',
+        });
+        const share = await createBaseShare(sourceBaseId, {});
+        await updateBaseShare(sourceBaseId, share.data.shareId, { allowSave: true });
+
+        const copyRes = await copyBaseShare(share.data.shareId, {
+          spaceId: targetSpaceId,
+          name: 'copied-plugin-view',
+          withRecords: false,
+        });
+        copiedBaseId = copyRes.data.id;
+
+        const [copiedTable] = (await getTableList(copiedBaseId)).data;
+        const copiedViews = (await getViewList(copiedTable.id)).data;
+        const copiedPluginView = copiedViews.find(({ type }) => type === ViewType.Plugin);
+        expect(copiedPluginView?.shareMeta).toEqual({ includeRecords: true });
+        expect(copiedPluginView?.enableShare).toBeFalsy();
+      } finally {
+        await permanentDeleteBase(sourceBaseId);
+      }
     });
 
     it('should copy base share without records', async () => {

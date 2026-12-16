@@ -78,6 +78,7 @@ import StorageAdapter from '../attachments/plugins/adapter';
 import { InjectStorageAdapter } from '../attachments/plugins/storage';
 import { AuditScope } from '../audit/audit-scope';
 import { Audit } from '../audit/audit.decorator';
+import { DashboardService } from '../dashboard/dashboard.service';
 import { NotificationService } from '../notification/notification.service';
 import { RecordMutationPolicyService } from '../record-mutation-policy/record-mutation-policy.service';
 import { SpaceDataDbMigrationGuardService } from '../space/space-data-db-migration-guard.service';
@@ -169,6 +170,8 @@ export class BaseImportV2Service {
   private readonly logger = new Logger(BaseImportV2Service.name);
 
   @Inject(ModuleRef) private readonly moduleRef!: ModuleRef;
+
+  @Inject(DashboardService) private readonly dashboardService!: DashboardService;
 
   constructor(
     private readonly prismaService: PrismaService,
@@ -1068,7 +1071,7 @@ export class BaseImportV2Service {
     fieldIdMap: Record<string, string>,
     viewIdMap: Record<string, string>
   ) {
-    const { dashboardIdMap } = await this.createDashboard(
+    const { dashboardIdMap } = await this.dashboardService.importDashboards(
       baseId,
       plugins[PluginPosition.Dashboard] ?? [],
       tableIdMap,
@@ -3042,68 +3045,6 @@ export class BaseImportV2Service {
     }
 
     await prisma.baseNode.create({ data: node });
-  }
-
-  async createDashboard(
-    baseId: string,
-    plugins: IBaseJson['plugins'][PluginPosition.Dashboard],
-    tableMap: Record<string, string>,
-    fieldMap: Record<string, string>
-  ) {
-    const dashboardMap: Record<string, string> = {};
-    const pluginInstallMap: Record<string, string> = {};
-    const userId = this.cls.get('user.id');
-    const prisma = this.prismaService.txClient();
-    const pluginInstalls = plugins.flatMap(({ pluginInstall }) => pluginInstall);
-
-    for (const plugin of plugins) {
-      const { id, name } = plugin;
-      const newDashBoardId = generateDashboardId();
-      await prisma.dashboard.create({
-        data: {
-          id: newDashBoardId,
-          baseId,
-          name,
-          createdBy: userId,
-        },
-      });
-      dashboardMap[id] = newDashBoardId;
-    }
-
-    for (const pluginInstall of pluginInstalls) {
-      const { id, pluginId, positionId, position, name, storage } = pluginInstall;
-      const newPluginInstallId = generatePluginInstallId();
-      const newStorage = replaceStringByMap(storage, { tableMap, fieldMap });
-      await prisma.pluginInstall.create({
-        data: {
-          id: newPluginInstallId,
-          createdBy: userId,
-          baseId,
-          pluginId,
-          name,
-          positionId: dashboardMap[positionId],
-          position,
-          storage: newStorage,
-        },
-      });
-      pluginInstallMap[id] = newPluginInstallId;
-    }
-
-    // replace pluginId in layout with new pluginInstallId
-    for (const plugin of plugins) {
-      const { id, layout } = plugin;
-      const newLayout = replaceStringByMap(layout, { pluginInstallMap });
-      await prisma.dashboard.update({
-        where: { id: dashboardMap[id] },
-        data: {
-          layout: newLayout,
-        },
-      });
-    }
-
-    return {
-      dashboardIdMap: dashboardMap,
-    };
   }
 
   async createPanel(

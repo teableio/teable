@@ -60,6 +60,10 @@
     "nothingToUndo": "Nothing to undo",
     "nothingToRedo": "Nothing to redo",
     "undoSucceed": "Undo successful",
+    "recordsRestored": "Restored {{restored}} of {{requested}} records.",
+    "recordsPermanentlyCleared": "Permanently cleared: {{count}}.",
+    "recordsAlreadyPresent": "Already present: {{count}}.",
+    "recordsUnavailable": "Unavailable for an unknown reason: {{count}}.",
     "redoSucceed": "Redo successful",
     "undoing": "Undoing…",
     "redoing": "Redoing…"
@@ -1643,7 +1647,8 @@
     "mail": {
       "failedToSendEmail": "Failed to send email",
       "recipientRequired": "Either \"to\" or \"bcc\" must contain valid recipient emails",
-      "allUnsubscribed": "All recipients have unsubscribed. Check the unsubscribe list."
+      "allUnsubscribed": "All recipients have unsubscribed. Check the unsubscribe list.",
+      "unsubscribeImportNoEmailColumn": "The file has no column named \"email\". Add a header row with that name and import again."
     },
     "user": {
       "disallowSignUp": "A system admin has turned off sign-up on this instance",

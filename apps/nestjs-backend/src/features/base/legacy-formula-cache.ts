@@ -45,21 +45,42 @@ function changedOnlyWithClock(field: IFieldJson, saved: string, actual: unknown)
   if (!(actual instanceof Date)) return false;
   const options = field.options as { expression?: string; timeZone?: string };
   // Match the formula lexer's greedy block comment and line comment tokens.
-  const expression = (options?.expression ?? '').replace(/\/\*[\s\S]*\*\/|\/\/[^\r\n]*/g, ' ').trim();
+  const expression = (options?.expression ?? '')
+    .replace(/\/\*[\s\S]*\*\/|\/\/[^\r\n]*/g, ' ')
+    .trim();
   const call = /^((?:\(\s*)*)(NOW|TODAY)\s*\(\s*\)((?:\s*\))*)$/i.exec(expression);
-  if (!call || call[1].replace(/\s/g, '').length !== call[3].replace(/\s/g, '').length) return false;
+  if (!call || call[1].replace(/\s/g, '').length !== call[3].replace(/\s/g, '').length)
+    return false;
   const old = new Date(saved);
   const created = new Date(field.createdTime);
-  if (!Number.isFinite(created.getTime()) || !Number.isFinite(old.getTime()) || old > actual ||
-      old.toISOString() !== saved) return false;
-  if (call[2].toUpperCase() === 'NOW') return old.getTime() >= created.getTime() - FIELD_CREATION_CLOCK_SKEW_MS;
+  if (
+    !Number.isFinite(created.getTime()) ||
+    !Number.isFinite(old.getTime()) ||
+    old > actual ||
+    old.toISOString() !== saved
+  )
+    return false;
+  if (call[2].toUpperCase() === 'NOW')
+    return old.getTime() >= created.getTime() - FIELD_CREATION_CLOCK_SKEW_MS;
   const localTime = new Intl.DateTimeFormat('en-GB', {
-    timeZone: options.timeZone || 'UTC', hourCycle: 'h23', hour: '2-digit', minute: '2-digit', second: '2-digit',
+    timeZone: options.timeZone || 'UTC',
+    hourCycle: 'h23',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
   });
-  const localDay = new Intl.DateTimeFormat('en-CA', { timeZone: options.timeZone || 'UTC',
-    year: 'numeric', month: '2-digit', day: '2-digit' });
-  return localDay.format(old) >= localDay.format(created) &&
-    [old, actual].every((date) => date.getUTCMilliseconds() === 0 && localTime.format(date) === '00:00:00');
+  const localDay = new Intl.DateTimeFormat('en-CA', {
+    timeZone: options.timeZone || 'UTC',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  });
+  return (
+    localDay.format(old) >= localDay.format(created) &&
+    [old, actual].every(
+      (date) => date.getUTCMilliseconds() === 0 && localTime.format(date) === '00:00:00'
+    )
+  );
 }
 
 type DestinationColumn = { id: string; dbFieldName: string; dbFieldType: string; type: string };
@@ -97,7 +118,10 @@ export async function checkLegacyFormulaCsv(
         if (!Object.hasOwn(row, field.dbFieldName)) continue;
         const saved = row[field.dbFieldName];
         const actual = restored[column.dbFieldName];
-        if (!sameCell(saved, actual, column.dbFieldType) && !changedOnlyWithClock(field, saved, actual)) {
+        if (
+          !sameCell(saved, actual, column.dbFieldType) &&
+          !changedOnlyWithClock(field, saved, actual)
+        ) {
           conflicts.add(`${table.name}.${field.name}`);
           pending.delete(item);
         }
@@ -108,7 +132,9 @@ export async function checkLegacyFormulaCsv(
   for await (const row of rows) {
     if (!pending.size) continue;
     if (!row.__id && [...pending].some(({ field }) => Object.hasOwn(row, field.dbFieldName))) {
-      throw new Error(`Cannot verify archived formula results without a record ID in ${table.name}`);
+      throw new Error(
+        `Cannot verify archived formula results without a record ID in ${table.name}`
+      );
     }
     batch.push(row);
     if (batch.length === 100) await compare();

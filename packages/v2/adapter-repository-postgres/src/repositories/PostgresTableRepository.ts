@@ -735,6 +735,88 @@ export class PostgresTableRepository implements core.ITableRepository {
     return ok([...tables]);
   }
 
+  async tryLockSchemaUpdates(
+    context: core.IExecutionContext,
+    lock: core.SchemaUpdateLock
+  ): Promise<Result<void, DomainError>> {
+    const meta = getPostgresTransaction<V1TeableDatabase>(context, 'meta');
+    if (!meta)
+      return err(domainError.invariant({ message: 'Schema locks require a metadata transaction' }));
+    const hostId = lock.kind === 'conversion' ? lock.host.id() : lock.tableId;
+    const ids = [hostId.toString()];
+    if (lock.kind === 'conversion' && !lock.reciprocal.id().equals(hostId)) {
+      ids.push(lock.reciprocal.id().toString());
+    }
+    try {
+      // Never wait for a second table while the caller may hold data locks in
+      // another database. SKIP LOCKED also leaves the transaction usable.
+      const { rows } = await sql`
+        SELECT id FROM table_meta WHERE id = ANY(${ids}::text[])
+        ORDER BY id FOR NO KEY UPDATE SKIP LOCKED
+      `.execute(meta);
+      if (rows.length !== ids.length) {
+        return err(
+          domainError.conflict({
+            code: 'schema_coordination.busy',
+            message: 'A related table is busy. Retry the field change.',
+          })
+        );
+      }
+      if (lock.kind === 'conversion') {
+        // Take a fresh snapshot *after* the lock statement. A reciprocal conversion
+        // can commit a new field on our host while we are preparing the command.
+        const current = await meta
+          .selectFrom('field')
+          .select(['id', 'version'])
+          .where('table_id', 'in', ids)
+          .where('deleted_time', 'is', null)
+          // Active findOne omits pending fields on the host. Foreign table find includes them.
+          .where((eb) =>
+            eb.or([
+              eb('table_id', '!=', hostId.toString()),
+              eb('is_pending', 'is', null),
+              eb('is_pending', '=', false),
+            ])
+          )
+          .execute();
+        const versions = new Map(current.map((row) => [row.id, Number(row.version)]));
+        const roots = ids.length === 1 ? [lock.host] : [lock.host, lock.reciprocal];
+        let preparedCount = 0;
+        for (const table of roots) {
+          for (const field of table.getFields()) {
+            const version = field.version();
+            if (version.isErr()) return err(version.error);
+            if (versions.get(field.id().toString()) !== version.value.toNumber()) {
+              return err(
+                domainError.conflict({
+                  code: 'schema_coordination.busy',
+                  message: 'A field changed during conversion. Retry the field change.',
+                })
+              );
+            }
+            preparedCount++;
+          }
+        }
+        if (preparedCount !== current.length) {
+          return err(
+            domainError.conflict({
+              code: 'schema_coordination.busy',
+              message: 'A field was added during conversion. Retry the field change.',
+            })
+          );
+        }
+      }
+      return ok(undefined);
+    } catch (error) {
+      return err(
+        domainError.infrastructure({
+          message: 'Failed to reserve table metadata for a schema change',
+          cause: error instanceof Error ? error : undefined,
+        })
+      );
+    }
+  }
+
   @core.TraceSpan()
   async findOne(
     context: core.IExecutionContext,

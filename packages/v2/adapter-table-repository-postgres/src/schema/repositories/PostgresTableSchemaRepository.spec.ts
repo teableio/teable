@@ -1078,7 +1078,7 @@ describe('PostgresTableSchemaRepository', () => {
     expect(discardCalls).toEqual([{ baseId: baseId.toString(), seedTableId: tableId.toString() }]);
   });
 
-  it('discards pending field-backfill work for removed fields', async () => {
+  it('keeps metadata-only removal separate from physical deletion and backfill cancellation', async () => {
     // Field removal reads table locations and marks the search vector pending,
     // and this suite does not otherwise create table_meta.
     await db.schema
@@ -1142,8 +1142,45 @@ describe('PostgresTableSchemaRepository', () => {
     );
 
     (await repository.insert(context, table))._unsafeUnwrap();
+    const dbTableName = table
+      .dbTableName()
+      .andThen((name) => name.value())
+      ._unsafeUnwrap();
+    await sql`
+      insert into table_meta (id, base_id, db_table_name)
+      values (${tableId.toString()}, ${baseId.toString()}, ${dbTableName})
+    `.execute(db);
 
     const update = table.update((mutator) => mutator.removeField(removedFieldId))._unsafeUnwrap();
+    // The recovery path may update metadata, but it must not touch a data column
+    // that now exists under the same name or cancel backfills a second time.
+    (
+      await repository.updateMetadataAfterDataCommit(context, update.table, update.mutateSpec)
+    )._unsafeUnwrap();
+    const removedField = table
+      .getField((field) => field.id().equals(removedFieldId))
+      ._unsafeUnwrap();
+    const removedColumn = removedField
+      .dbFieldName()
+      .andThen((name) => name.value())
+      ._unsafeUnwrap();
+    const column = (
+      await sql<{ column_name: string }>`
+      select column_name from information_schema.columns
+      where table_schema = ${baseId.toString()} and table_name = ${tableId.toString()}
+        and column_name = ${removedColumn}
+    `.execute(db)
+    ).rows;
+    expect(column).toEqual([{ column_name: removedColumn }]);
+    expect(fieldDiscardCalls).toEqual([]);
+    expect(
+      (
+        await sql<{ version: number }>`
+      select version from table_meta where id = ${tableId.toString()}
+    `.execute(db)
+      ).rows
+    ).toEqual([{ version: 2 }]);
+
     const result = await repository.update(context, update.table, update.mutateSpec);
     expect(result.isErr() ? result.error : undefined).toBeUndefined();
 

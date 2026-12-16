@@ -8,7 +8,6 @@ import {
   type IFieldRo,
   FieldAIActionType,
   FieldKeyType,
-  getRandomString,
 } from '@teable/core';
 import { PrismaService } from '@teable/db-main-prisma';
 import type { ITableFullVo } from '@teable/openapi';
@@ -21,13 +20,7 @@ import {
   updateRecord,
 } from '@teable/openapi';
 import { operationPreviewOkResponseSchema } from '@teable/v2-contract-http';
-import {
-  createField,
-  createTable,
-  deleteTable,
-  permanentDeleteTable,
-  initApp,
-} from './utils/init-app';
+import { createField, createTable, permanentDeleteTable, initApp } from './utils/init-app';
 
 describe('OpenAPI Graph (e2e)', () => {
   let app: INestApplication;
@@ -231,6 +224,139 @@ describe('OpenAPI Graph (e2e)', () => {
     }
   };
 
+  const seedRowsForPlan = async (table: ITableFullVo, rows: number) => {
+    const physical = table.dbTableName
+      .split('.')
+      .map((part) => `"${part.replaceAll('"', '""')}"`)
+      .join('.');
+    await prisma.$executeRawUnsafe(
+      `INSERT INTO ${physical} ("__id", "__auto_number", "__version", "__created_time", "__created_by")
+       SELECT 'rec' || lpad(i::text, 16, '0'), i, 1, now(), 'system'
+       FROM generate_series(1000, $1::integer) i`,
+      999 + rows
+    );
+    await prisma.$executeRawUnsafe(`ANALYZE ${physical}`);
+  };
+
+  const previewFieldConversion = async (tableId: string, fieldId: string, field: IFieldRo) => {
+    const preview = await axios.post('/v2/operations/preview', {
+      operation: 'field.convert',
+      input: { inputFormat: 'field-openapi', baseId, tableId, fieldId, field },
+      options: { detail: 'full' },
+    });
+    return operationPreviewOkResponseSchema.parse(preview.data).data;
+  };
+
+  it('shows a medium backfill for an otherwise ordinary formula on a large table', async () => {
+    await withForceV2All(async () => {
+      const formulaRo: IFieldRo = {
+        type: FieldType.Formula,
+        options: { expression: `{${table1.fields[0].id}}` },
+      };
+      const existing = await createField(table1.id, { type: FieldType.SingleLineText });
+      await updateRecord(table1.id, table1.records[0].id, {
+        fieldKeyType: FieldKeyType.Id,
+        record: { fields: { [existing.id]: 'A value to replace' } },
+      });
+      const smallConvert = (await planFieldConvert(table1.id, existing.id, formulaRo)).data;
+      expect(smallConvert).toEqual({
+        updateCellCount: 1,
+        estimateTime: expect.any(Number),
+        linkFieldCount: 0,
+      });
+      const smallPreview = await previewFieldConversion(table1.id, existing.id, formulaRo);
+      expect(smallPreview.hostChecks?.computationRisk).toBeUndefined();
+
+      await seedRowsForPlan(table1, 10_100);
+      const { data: create } = await planFieldCreate(table1.id, formulaRo);
+      const { data: convert } = await planFieldConvert(table1.id, existing.id, formulaRo);
+      const { hostChecks, effects } = await previewFieldConversion(
+        table1.id,
+        existing.id,
+        formulaRo
+      );
+      for (const value of [
+        create.computationRisk,
+        convert.computationRisk,
+        hostChecks?.computationRisk,
+      ]) {
+        const risk = fieldComputationRiskSchema.parse(value);
+        expect(risk.reasons).toEqual(['largeBackfill']);
+        expect(risk.rowCount).toBeGreaterThanOrEqual(10_000);
+        expect(risk.impact).toMatchObject({
+          level: 'medium',
+          execution: 'sync',
+          recalculationRows: risk.rowCount,
+          affectedTables: 1,
+          downstreamFields: 0,
+        });
+        expect(risk.impact).not.toHaveProperty('durationMs');
+      }
+      expect(create).toMatchObject({ updateCellCount: 0, estimateTime: 0 });
+      expect(convert).not.toHaveProperty('updateCellCount');
+      expect(convert).not.toHaveProperty('estimateTime');
+      // The EE host also runs this suite and deliberately omits filled-cell evidence.
+      const affectedCells = hostChecks?.appQueries
+        ? expect.objectContaining({ basis: 'unknown', unit: 'cells' })
+        : { basis: 'exact', value: 1, unit: 'cells' };
+      expect(effects).toContainEqual(
+        expect.objectContaining({ kind: 'record.rewrite', measures: { affectedCells } })
+      );
+    });
+  });
+
+  it('finds a large lookup table when an edited formula only appears in its filter', async () => {
+    await withForceV2All(async () => {
+      const root = await createField(table1.id, {
+        name: 'Lookup filter key',
+        type: FieldType.Formula,
+        options: { expression: '"before"' },
+      });
+      const link = await createField(table2.id, {
+        type: FieldType.Link,
+        options: { relationship: Relationship.ManyOne, foreignTableId: table1.id, isOneWay: true },
+      });
+      const lookup = await createField(table2.id, {
+        type: FieldType.SingleLineText,
+        isLookup: true,
+        lookupOptions: {
+          foreignTableId: table1.id,
+          linkFieldId: link.id,
+          lookupFieldId: table1.fields[0].id,
+          filter: {
+            conjunction: 'and',
+            filterSet: [{ fieldId: root.id, operator: 'isNotEmpty', value: null }],
+          },
+        },
+      });
+      // Legacy stored filters may lack a reverse reference row.
+      await prisma.reference.deleteMany({ where: { fromFieldId: root.id, toFieldId: lookup.id } });
+      await seedRowsForPlan(table2, 10_100);
+      const update: IFieldRo = {
+        type: FieldType.Formula,
+        options: { expression: '"after"' },
+      };
+      const { data: created } = await planFieldCreate(table1.id, update);
+      expect(created.computationRisk).toBeUndefined();
+      const { data: legacy } = await planFieldConvert(table1.id, root.id, update);
+      const { hostChecks } = await previewFieldConversion(table1.id, root.id, update);
+      for (const result of [legacy, hostChecks]) {
+        const risk = fieldComputationRiskSchema.parse(result?.computationRisk);
+        expect(risk.reasons).toEqual(['downstreamBackfill']);
+        expect(risk.impact).toMatchObject({
+          level: 'medium',
+          execution: 'sync',
+          affectedTables: 2,
+          downstreamFields: 1,
+        });
+        expect(risk).not.toHaveProperty('rowCount');
+        expect(risk.impact).not.toHaveProperty('recalculationRows');
+        expect(risk.impact).not.toHaveProperty('durationMs');
+        expect(result).not.toHaveProperty('riskAssessmentFailed');
+      }
+    });
+  });
+
   it('warns about a new correlated formula key only after the table is large', async () => {
     await withForceV2All(async () => {
       const label = table1.fields[0];
@@ -271,6 +397,16 @@ describe('OpenAPI Graph (e2e)', () => {
         },
       };
       const existing = await createField(table1.id, simpleLookup);
+      const downstream = await createField(table1.id, {
+        name: 'Matches as text',
+        type: FieldType.Formula,
+        options: { expression: `ARRAYJOIN({${existing.id}}, ", ")` },
+      });
+      await createField(table1.id, {
+        name: 'Match label',
+        type: FieldType.Formula,
+        options: { expression: `{${downstream.id}} & "!"` },
+      });
       const rollupOptions = {
         expression: 'countall({values})' as const,
         foreignTableId: table1.id,
@@ -290,25 +426,24 @@ describe('OpenAPI Graph (e2e)', () => {
       });
       expect((await planFieldCreate(table1.id, lookup)).data.computationRisk).toBeUndefined();
 
-      const physical = table1.dbTableName
-        .split('.')
-        .map((part) => `"${part.replaceAll('"', '""')}"`)
-        .join('.');
-      await prisma.$executeRawUnsafe(`
-        INSERT INTO ${physical} ("__id", "__auto_number", "__version", "__created_time", "__created_by")
-        SELECT 'rec' || lpad(i::text, 16, '0'), i, 1, now(), 'system'
-        FROM generate_series(1000, 2099) i
-      `);
-      await prisma.$executeRawUnsafe(`ANALYZE ${physical}`);
+      await seedRowsForPlan(table1, 1200);
       const plan = (await planFieldCreate(table1.id, lookup)).data;
-      // PostgreSQL can refresh its live tuple estimate between independent plan requests.
-      const expectLargeTableRisk = (risk: typeof plan.computationRisk) => {
-        expect(risk?.rowCount).toBeGreaterThanOrEqual(1100);
-        expect(risk?.reasons).toEqual(expect.arrayContaining(['largeSelfLookup', 'formulaKey']));
-        expect(risk?.strategy).toMatch(/^(bounded|standard)$/);
-        return { reasons: risk!.reasons, strategy: risk!.strategy };
+      // Compare shared classifications independently of scope and live tuple estimates.
+      const expectLargeTableRisk = (value: unknown, downstreamFields: number) => {
+        const risk = fieldComputationRiskSchema.parse(value);
+        expect(risk.rowCount).toBeGreaterThanOrEqual(1100);
+        expect(risk.reasons).toEqual(expect.arrayContaining(['largeSelfLookup', 'formulaKey']));
+        expect(risk.strategy).toMatch(/^(bounded|standard)$/);
+        expect(risk.impact).toMatchObject({
+          level: 'high',
+          execution: 'sync',
+          recalculationRows: risk.rowCount,
+          affectedTables: 1,
+          downstreamFields,
+        });
+        return { reasons: risk.reasons, strategy: risk.strategy };
       };
-      const lookupRisk = expectLargeTableRisk(plan.computationRisk);
+      const lookupRisk = expectLargeTableRisk(plan.computationRisk, 0);
       const partial = (
         await planFieldConvert(table1.id, rollup.id, {
           type: FieldType.ConditionalRollup,
@@ -318,7 +453,7 @@ describe('OpenAPI Graph (e2e)', () => {
           },
         })
       ).data;
-      const rollupRisk = expectLargeTableRisk(partial.computationRisk);
+      const rollupRisk = expectLargeTableRisk(partial.computationRisk, 0);
       for (const options of [
         { formatting: { type: 'decimal', precision: 3 } },
         {
@@ -334,7 +469,7 @@ describe('OpenAPI Graph (e2e)', () => {
           type: FieldType.ConditionalRollup,
           options: { ...riskyRollupOptions, ...options },
         });
-        expect(expectLargeTableRisk(risky.data.computationRisk)).toEqual(rollupRisk);
+        expect(expectLargeTableRisk(risky.data.computationRisk, 0)).toEqual(rollupRisk);
         const safe = await planFieldConvert(table1.id, rollup.id, {
           type: FieldType.ConditionalRollup,
           options: { ...rollupOptions, ...options },
@@ -343,21 +478,11 @@ describe('OpenAPI Graph (e2e)', () => {
       }
       expect((await planFieldCreate(table1.id, simpleLookup)).data.computationRisk).toBeUndefined();
       const converted = await planFieldConvert(table1.id, existing.id, lookup);
-      expect(expectLargeTableRisk(converted.data.computationRisk)).toEqual(lookupRisk);
-      const preview = await axios.post('/v2/operations/preview', {
-        operation: 'field.convert',
-        input: {
-          inputFormat: 'field-openapi',
-          baseId,
-          tableId: table1.id,
-          fieldId: existing.id,
-          field: lookup,
-        },
-        options: { detail: 'full' },
-      });
-      const { hostChecks, effects } = operationPreviewOkResponseSchema.parse(preview.data).data;
-      const risk = fieldComputationRiskSchema.parse(hostChecks?.computationRisk);
-      expect(expectLargeTableRisk(risk)).toEqual(lookupRisk);
+      expect(expectLargeTableRisk(converted.data.computationRisk, 2)).toEqual(lookupRisk);
+      expect(converted.data).not.toHaveProperty('updateCellCount');
+      expect(converted.data).not.toHaveProperty('estimateTime');
+      const { hostChecks, effects } = await previewFieldConversion(table1.id, existing.id, lookup);
+      expect(expectLargeTableRisk(hostChecks?.computationRisk, 2)).toEqual(lookupRisk);
       expect(effects).toContainEqual(expect.objectContaining({ kind: 'record.rewrite' }));
       expect(
         (
@@ -433,6 +558,7 @@ describe('OpenAPI Graph (e2e)', () => {
       expect(plan.skip).toBeUndefined();
       expect(plan.updateCellCount).toEqual(1);
       expect(plan.linkFieldCount).toEqual(0);
+      expect(plan.computationRisk).toBeUndefined();
     });
   });
 });

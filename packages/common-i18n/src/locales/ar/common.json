@@ -64,9 +64,10 @@
       "linksConvertedDetail": "Convert linked fields to text; links to the deleted table will be lost",
       "copyLinksConverted": "Convert linked fields to text in the copy; original record links will be lost",
       "crossSpaceConvertedDetail": "Convert cross-space links to text in the copy",
-      "linksDisconnectedDetail": "Convert fields depending on unselected tables to text; links and calculations will be lost",
+      "linksDisconnectedDetail": "Fields depending on unselected tables no longer link or calculate in the copy",
       "linksPreservedDetail": "Keep links to the original tables in this space",
       "selfLinksRemapped": "Point self-links to the copied table",
+      "viewFiltersRemovedDetail": "Remove some filter conditions from these views in the copy",
       "dependentFieldsError": "Dependent fields will stop calculating",
       "dependentFieldsUpdatedDetail": "Update dependent fields; final values are not specified",
       "alreadyTrashed": "This table is already in Trash.",
@@ -109,6 +110,7 @@
     "updateSucceed": "تم التحديث بنجاح!",
     "deleteSucceed": "تم الحذف بنجاح!",
     "resetSucceed": "تم إفراغ سلة المحذوفات بنجاح!",
+    "resetInterrupted": "تغيّرت الأذونات وتوقف إفراغ السلة. تم حذف {{records}} سجل و{{fields}} حقل و{{views}} عرض.",
     "restoreSucceed": "تمت الاستعادة بنجاح!",
     "loading": "جارٍ التحميل...",
     "refreshPage": "تحديث الصفحة",
@@ -1535,6 +1537,8 @@
     "subscribeH1": "تأكيد الاشتراك؟",
     "subscribeH2": "أنت على وشك الاشتراك في عروض Teable وتحديثات المنتج المستقبلية. هل أنت متأكد من الاشتراك؟",
     "unsubscribeListTip": "ألغى المستخدمون التالون في المشروع الحالي اشتراكهم، ولن تتمكن من مراسلتهم بعد الآن. وعند استيراد عناوين البريد، يرجى وضعها في العمود الأول وتسمية رأس العمود \"email\".",
+    "unsubscribeImported": "تمت الإضافة: {{added}}. موجود بالفعل في القائمة: {{existing}}. تم تخطيه لأنه غير صالح: {{invalid}}.",
+    "unsubscribeImportPartial": "توقف الاستيراد قبل اكتماله. تبقى العناوين التي حُفظت قبل التوقف في القائمة. تمت الإضافة: {{added}}. موجود بالفعل في القائمة: {{existing}}. صحّح الملف ثم أعد استيراده؛ سيتم تخطي العناوين الموجودة بالفعل في القائمة.",
     "templates": {
       "resetPassword": {
         "subject": "إعادة تعيين كلمة المرور - {{brandName}}",
@@ -1926,6 +1930,13 @@
           "app": {
             "message": "{{app}}: {{title}}",
             "messageWithBody": "{{app}}: {{title}}<br>{{body}}"
+          },
+          "health": {
+            "title": "{{project}} يحتاج إلى انتباه",
+            "urgentTitle": "عاجل: {{project}} يحتاج إلى انتباه",
+            "message": "هناك أمر يخص سلامة {{project}} يحتاج إلى أحد البناة. افتحه لمعرفة التفاصيل.",
+            "urgent": "هناك أمر عاجل يخص سلامة {{project}} يحتاج إلى أحد البناة. افتحه لمعرفة التفاصيل.",
+            "open": "فتح سلامة المشروع"
           },
           "open": "فتح {{app}}"
         }

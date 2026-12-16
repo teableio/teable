@@ -194,6 +194,17 @@ const buildResourceEffects = (facts: DuplicateBaseV2PreviewFacts): PreviewEffect
       measures: { fields: exact(count, 'fields') },
     });
   }
+  for (const view of facts.viewsWithRemovedFilterConditions) {
+    effects.push({
+      code: 'base.duplicate.view.filter_conditions_removed',
+      kind: 'dependency.change',
+      resource: { visibility: 'authorized', kind: 'view', id: view.viewId, name: view.viewName },
+      relatedResources: [
+        { visibility: 'authorized', kind: 'table', id: view.tableId, name: view.tableName },
+      ],
+      measures: { views: exact(1, 'views') },
+    });
+  }
 
   return effects;
 };

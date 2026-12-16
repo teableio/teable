@@ -165,6 +165,8 @@ const getColumnIconTooltip = (type: RegionType, icon: string | undefined, primar
   return null;
 };
 
+const NO_CELL_ERRORS: ICellError[] = [];
+
 export const GridViewBaseInner: React.FC<IGridViewBaseInnerProps> = (
   props: IGridViewBaseInnerProps
   // eslint-disable-next-line sonarjs/cognitive-complexity
@@ -271,7 +273,10 @@ export const GridViewBaseInner: React.FC<IGridViewBaseInnerProps> = (
   const { undo, redo } = useUndoRedo();
   const [expandRecord, setExpandRecord] = useState<{ tableId: string; recordId: string }>();
   const [newRecords, setNewRecords] = useState<ICreateRecordsRo['records']>();
-  const [cellErrors, setCellErrors] = useState<ICellError[]>([]);
+  // Kept by record and field: a row or column index changes as records load, sort or move.
+  const [aiCellErrors, setAiCellErrors] = useState<
+    Array<{ recordId: string; fieldId: string; errorMsg: string }>
+  >([]);
 
   const { fieldAIEnable: billingFieldAIEnable = false } = usage?.limit ?? {};
   const fieldAIEnable = billingFieldAIEnable && aiFieldEnabled;
@@ -1586,29 +1591,14 @@ export const GridViewBaseInner: React.FC<IGridViewBaseInnerProps> = (
     gridRef.current?.setColumnLoadings([...loadingColumnIndexs, ...publicFileLoadings]);
   }, [tableId, fields, taskStatusFieldMap, publicFileProgress]);
 
-  // Helper to clear cell error by recordId and fieldId
-  const clearCellError = useCallback(
-    (recordId: string, fieldId: string) => {
-      const recordId2IndexMap: { [id: string]: number } = {};
-      Object.entries(recordMap).forEach(([index, record]) => {
-        if (record == null) return;
-        recordId2IndexMap[record.id] = index as unknown as number;
-      });
-
-      const fieldId2IndexMap: { [id: string]: number } = {};
-      fields.forEach(({ id }, index) => (fieldId2IndexMap[id] = index));
-
-      const fieldIndex = fieldId2IndexMap[fieldId];
-      const recordIndex = recordId2IndexMap[recordId];
-
-      if (fieldIndex === undefined || recordIndex === undefined) return;
-
-      setCellErrors((current) =>
-        current.filter((e) => !(e.cellItem[0] === fieldIndex && e.cellItem[1] === recordIndex))
-      );
-    },
-    [fields, recordMap]
-  );
+  const clearCellError = useCallback((recordId: string, fieldId: string) => {
+    // Every cell that starts generating lands here; most have no error to clear.
+    setAiCellErrors((current) =>
+      current.some((e) => e.recordId === recordId && e.fieldId === fieldId)
+        ? current.filter((e) => !(e.recordId === recordId && e.fieldId === fieldId))
+        : current
+    );
+  }, []);
 
   // Handle taskProcessing events - clear any existing error for this cell
   const handleTaskProcessing = useCallback(
@@ -1625,36 +1615,31 @@ export const GridViewBaseInner: React.FC<IGridViewBaseInnerProps> = (
     (_actionKey: string, payload?: { recordId: string; fieldId: string; errorMsg: string }) => {
       if (!payload) return;
       const { recordId, fieldId, errorMsg } = payload;
+      setAiCellErrors((prev) => [
+        ...prev.filter((e) => !(e.recordId === recordId && e.fieldId === fieldId)),
+        { recordId, fieldId, errorMsg },
+      ]);
+    },
+    []
+  );
 
-      // Build index maps (same as loading state)
-      const recordId2IndexMap: { [id: string]: number } = {};
-      Object.entries(recordMap).forEach(([index, record]) => {
-        if (record == null) return;
-        recordId2IndexMap[record.id] = index as unknown as number;
-      });
-
-      const fieldId2IndexMap: { [id: string]: number } = {};
-      fields.forEach(({ id }, index) => (fieldId2IndexMap[id] = index));
-
-      const fieldIndex = fieldId2IndexMap[fieldId];
-      const recordIndex = recordId2IndexMap[recordId];
-
-      // Skip if field or record not found in current view
-      if (fieldIndex === undefined || recordIndex === undefined) {
-        return;
-      }
-
-      setCellErrors((prev) => {
-        // Check if error already exists for this cell
-        const existingIndex = prev.findIndex(
-          (e) => e.cellItem[0] === fieldIndex && e.cellItem[1] === recordIndex
-        );
-
-        const canRetry = isAiActionWritableField(fields[fieldIndex]);
-        const newError: ICellError = {
+  // Placed at the cell's current row and column; a cell not in the view shows nothing.
+  const cellErrors = useMemo<ICellError[]>(() => {
+    if (!aiCellErrors.length) return NO_CELL_ERRORS;
+    const recordIndexById = new Map<string, number>();
+    Object.entries(recordMap).forEach(([index, record]) => {
+      if (record != null) recordIndexById.set(record.id, Number(index));
+    });
+    const fieldIndexById = new Map(fields.map(({ id }, index) => [id, index]));
+    return aiCellErrors.flatMap(({ recordId, fieldId, errorMsg }) => {
+      const recordIndex = recordIndexById.get(recordId);
+      const fieldIndex = fieldIndexById.get(fieldId);
+      if (recordIndex === undefined || fieldIndex === undefined) return [];
+      return [
+        {
           cellItem: [fieldIndex, recordIndex],
           errorMsg,
-          onRetry: canRetry
+          onRetry: isAiActionWritableField(fields[fieldIndex])
             ? () => {
                 // Clear error and trigger retry
                 clearCellError(recordId, fieldId);
@@ -1664,19 +1649,10 @@ export const GridViewBaseInner: React.FC<IGridViewBaseInnerProps> = (
           onDismiss: () => {
             clearCellError(recordId, fieldId);
           },
-        };
-
-        if (existingIndex >= 0) {
-          const updated = [...prev];
-          updated[existingIndex] = newError;
-          return updated;
-        }
-
-        return [...prev, newError];
-      });
-    },
-    [fields, recordMap, tableId, clearCellError]
-  );
+        },
+      ];
+    });
+  }, [aiCellErrors, recordMap, fields, tableId, clearCellError]);
 
   useTableListener(tableId, ['taskFailed'], handleTaskFailed);
   useTableListener(tableId, ['taskProcessing'], handleTaskProcessing);

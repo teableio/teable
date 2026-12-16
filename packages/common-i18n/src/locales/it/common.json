@@ -64,9 +64,10 @@
       "linksConvertedDetail": "Convert linked fields to text; links to the deleted table will be lost",
       "copyLinksConverted": "Convert linked fields to text in the copy; original record links will be lost",
       "crossSpaceConvertedDetail": "Convert cross-space links to text in the copy",
-      "linksDisconnectedDetail": "Convert fields depending on unselected tables to text; links and calculations will be lost",
+      "linksDisconnectedDetail": "Fields depending on unselected tables no longer link or calculate in the copy",
       "linksPreservedDetail": "Keep links to the original tables in this space",
       "selfLinksRemapped": "Point self-links to the copied table",
+      "viewFiltersRemovedDetail": "Remove some filter conditions from these views in the copy",
       "dependentFieldsError": "Dependent fields will stop calculating",
       "dependentFieldsUpdatedDetail": "Update dependent fields; final values are not specified",
       "alreadyTrashed": "This table is already in Trash.",
@@ -109,6 +110,7 @@
     "updateSucceed": "Aggiornamento riuscito!",
     "deleteSucceed": "Eliminazione riuscita!",
     "resetSucceed": "Cestino svuotato con successo!",
+    "resetInterrupted": "Permessi modificati. Svuotamento interrotto. Rimossi {{records}} record, {{fields}} campi e {{views}} viste.",
     "restoreSucceed": "Ripristino riuscito!",
     "loading": "Caricamento...",
     "refreshPage": "Ricarica pagina",
@@ -1502,6 +1504,8 @@
     "subscribeH1": "Confermare l'iscrizione?",
     "subscribeH2": "Stai per iscriverti alle future promozioni e aggiornamenti dei prodotti Teable. Sei sicuro di volerti iscrivere?",
     "unsubscribeListTip": "I seguenti utenti nel progetto corrente si sono disiscritti, non potrai più inviare loro e-mail. Durante l'importazione delle e-mail, posizionare gli indirizzi e-mail nella prima colonna e nominare l'intestazione \"email\".",
+    "unsubscribeImported": "Aggiunti: {{added}}. Già nell'elenco: {{existing}}. Ignorati perché non validi: {{invalid}}.",
+    "unsubscribeImportPartial": "L'importazione si è interrotta prima della fine. Gli indirizzi salvati prima dell'interruzione restano nell'elenco. Aggiunti: {{added}}. Già nell'elenco: {{existing}}. Correggi il file e importalo di nuovo; gli indirizzi già nell'elenco vengono ignorati.",
     "templates": {
       "resetPassword": {
         "subject": "Reimposta password - {{brandName}}",
@@ -1893,6 +1897,13 @@
           "app": {
             "message": "{{app}}: {{title}}",
             "messageWithBody": "{{app}}: {{title}}<br>{{body}}"
+          },
+          "health": {
+            "title": "{{project}} richiede attenzione",
+            "urgentTitle": "Urgente: {{project}} richiede attenzione",
+            "message": "Qualcosa sullo stato di {{project}} richiede un builder. Aprilo per vedere di cosa si tratta.",
+            "urgent": "Qualcosa di urgente sullo stato di {{project}} richiede un builder. Aprilo per vedere di cosa si tratta.",
+            "open": "Apri lo stato del progetto"
           },
           "open": "Apri {{app}}"
         }

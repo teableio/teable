@@ -210,6 +210,8 @@ class CsvChunkParser {
   private readonly parser: Papa.Parser;
   private endedAtRecordBoundary = false;
   private sourceRowNumber = 0;
+  /** Characters of decoded text before `buffer`. */
+  private consumedLength = 0;
 
   constructor(
     delimiter: string,
@@ -236,24 +238,11 @@ class CsvChunkParser {
     const firstError = parsed.errors.find(
       (error) => finished || error.row === undefined || error.row < parsed.data.length
     );
-    if (firstError) {
-      throw domainError.validation({
-        message: `CSV parse error at row ${firstError.row}: ${firstError.message}`,
-        code: 'csv.parse_error',
-        details: { errors: parsed.errors },
-        // Papa leaves `row` unset for file-level errors; without it the copy
-        // has nothing to interpolate, so the English message is shown instead.
-        ...(firstError.row !== undefined && {
-          localization: {
-            i18nKey: 'httpErrors.import.csvParseError',
-            context: { row: firstError.row, detail: firstError.message },
-          },
-        }),
-      });
-    }
+    if (firstError) throw this.parseError(firstError, parsed.errors);
     const consumed = parsed.meta.cursor;
     this.endedAtRecordBoundary = consumed > 0 && consumed === this.buffer.length;
     this.buffer = this.buffer.slice(consumed);
+    this.consumedLength += consumed;
     const rows: Array<string[] | undefined> = parsed.data;
     for (let index = 0; index < rows.length; index++) {
       const row = rows[index]!;
@@ -264,6 +253,39 @@ class CsvChunkParser {
         yield row;
       }
     }
+  }
+
+  /**
+   * Papa counts an error's `row` (from 0) and `index` from the start of one
+   * `parse` call, which begins at the first record not consumed yet; both are
+   * moved to the whole source here. `row` is the 1-based record as `onRow`
+   * numbers it: the header and blank records count, and a record whose quoted
+   * fields hold line breaks is one row. That is the row a spreadsheet shows; a
+   * text editor's line number differs once an earlier record holds a line break.
+   */
+  private parseError(firstError: Papa.ParseError, errors: ReadonlyArray<Papa.ParseError>) {
+    const toSource = (error: Papa.ParseError) => ({
+      ...error,
+      row: error.row === undefined ? undefined : this.sourceRowNumber + error.row + 1,
+      index: error.index === undefined ? undefined : this.consumedLength + error.index,
+    });
+    const first = toSource(firstError);
+    return domainError.validation({
+      message:
+        first.row === undefined
+          ? `CSV parse error: ${first.message}`
+          : `CSV parse error at row ${first.row}: ${first.message}`,
+      code: 'csv.parse_error',
+      details: { errors: errors.map(toSource) },
+      // Papa leaves `row` unset for file-level errors; without it the copy
+      // has nothing to interpolate, so the English message is shown instead.
+      ...(first.row !== undefined && {
+        localization: {
+          i18nKey: 'httpErrors.import.csvParseError',
+          context: { row: first.row, detail: first.message },
+        },
+      }),
+    });
   }
 
   private isEmpty(row: string[]): boolean {

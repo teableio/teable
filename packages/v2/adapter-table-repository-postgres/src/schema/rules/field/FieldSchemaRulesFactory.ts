@@ -40,6 +40,10 @@ import { GeneratedColumnMetaRule } from './GeneratedColumnMetaRule';
 import { GeneratedColumnRule } from './GeneratedColumnRule';
 import { IndexRule } from './IndexRule';
 import { JunctionTableExistsRule, type JunctionTableConfig } from './JunctionTableRule';
+import {
+  LinkManyManySharedJunctionRule,
+  type RepointedLinkStorageOverride,
+} from './LinkManyManySharedJunctionRule';
 import { LinkSymmetricFieldRule } from './LinkSymmetricFieldRule';
 import { LinkValueColumnRule } from './LinkValueColumnRule';
 import { NotNullConstraintRule } from './NotNullConstraintRule';
@@ -62,6 +66,8 @@ export interface FieldSchemaRulesContext {
   tableLocationsById?: ReadonlyMap<string, TableIdentifier>;
   /** Whether the target physical tables are newly-created and empty. */
   optimizeForEmptyTables?: boolean;
+  /** Session-scoped overrides for link fields whose junction storage was repointed mid-run. */
+  linkStorageOverrides?: ReadonlyMap<string, RepointedLinkStorageOverride>;
 }
 
 /**
@@ -252,7 +258,20 @@ export class FieldSchemaRulesVisitor extends AbstractFieldVisitor<ReadonlyArray<
         ReferenceRule.single(field, field.lookupFieldId().toString(), { fieldType: 'link' })
       );
 
-      const fkHostTableResult = field.fkHostTableName().split({ defaultSchema: ctx.schema });
+      const storageOverride = ctx.linkStorageOverrides?.get(field.id().toString());
+      const fkHostTableResult = storageOverride
+        ? (() => {
+            const sep = storageOverride.fkHostTableName.indexOf('.');
+            return ok(
+              sep < 0
+                ? { schema: ctx.schema, tableName: storageOverride.fkHostTableName }
+                : {
+                    schema: storageOverride.fkHostTableName.slice(0, sep),
+                    tableName: storageOverride.fkHostTableName.slice(sep + 1),
+                  }
+            );
+          })()
+        : field.fkHostTableName().split({ defaultSchema: ctx.schema });
       const fkHostTable = yield* fkHostTableResult;
       const foreignTableId = field.foreignTableId().toString();
       const baseId = field.baseId();
@@ -268,8 +287,9 @@ export class FieldSchemaRulesVisitor extends AbstractFieldVisitor<ReadonlyArray<
 
       if (relationship === 'manyMany' || (relationship === 'oneMany' && isOneWay)) {
         // ManyMany or OneWay OneMany: create junction table
-        const selfKeyName = yield* field.selfKeyNameString();
-        const foreignKeyName = yield* field.foreignKeyNameString();
+        const selfKeyName = storageOverride?.selfKeyName ?? (yield* field.selfKeyNameString());
+        const foreignKeyName =
+          storageOverride?.foreignKeyName ?? (yield* field.foreignKeyNameString());
         const hasOrderColumn = field.hasOrderColumn();
         const orderColumnName = hasOrderColumn ? yield* field.orderColumnName() : undefined;
 
@@ -367,6 +387,11 @@ export class FieldSchemaRulesVisitor extends AbstractFieldVisitor<ReadonlyArray<
       const symmetricRule = LinkSymmetricFieldRule.forField(field);
       if (symmetricRule) {
         rules.push(symmetricRule);
+      }
+
+      const sharedJunctionRule = LinkManyManySharedJunctionRule.forField(field);
+      if (sharedJunctionRule) {
+        rules.push(sharedJunctionRule);
       }
 
       return ok(rules);

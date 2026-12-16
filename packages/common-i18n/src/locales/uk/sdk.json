@@ -60,6 +60,10 @@
     "nothingToUndo": "Немає нічого для скасування",
     "nothingToRedo": "Нема чого повторювати",
     "undoSucceed": "Скасувати успішно",
+    "recordsRestored": "Відновлено записів: {{restored}} із {{requested}}.",
+    "recordsPermanentlyCleared": "Видалено назавжди: {{count}}.",
+    "recordsAlreadyPresent": "Уже наявні: {{count}}.",
+    "recordsUnavailable": "Недоступні з невідомої причини: {{count}}.",
     "redoSucceed": "Повторити успішно",
     "undoing": "скасування...",
     "redoing": "перероблення..."
@@ -1646,7 +1650,8 @@
     "mail": {
       "failedToSendEmail": "Не вдалось надіслати електронний лист",
       "recipientRequired": "Поле \"to\" або \"bcc\" має містити хоча б одну дійсну адресу електронної пошти",
-      "allUnsubscribed": "Усі одержувачі відписалися. Перевірте список відписок."
+      "allUnsubscribed": "Усі одержувачі відписалися. Перевірте список відписок.",
+      "unsubscribeImportNoEmailColumn": "У файлі немає стовпця з назвою \"email\". Додайте рядок заголовка з цією назвою та повторіть імпорт."
     },
     "user": {
       "disallowSignUp": "Поточний екземпляр забороняє реєстрацію адміністратором",

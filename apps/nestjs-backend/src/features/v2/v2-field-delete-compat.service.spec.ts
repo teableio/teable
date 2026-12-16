@@ -1,20 +1,9 @@
+import { v2DataDbTokens, v2MetaDbTokens } from '@teable/v2-adapter-db-postgres-pg';
+import { createV2PostgresPgliteDb } from '@teable/v2-adapter-db-postgres-pglite';
 import { v2CoreTokens } from '@teable/v2-core';
+import { sql } from 'kysely';
 import { ok } from 'neverthrow';
 import { describe, expect, it, vi } from 'vitest';
-
-const mockV2Tokens = vi.hoisted(() => ({
-  v2DataDbTokens: {
-    db: Symbol('v2.data.db'),
-  },
-  v2MetaDbTokens: {
-    db: Symbol('v2.meta.db'),
-  },
-}));
-
-vi.mock('@teable/v2-adapter-db-postgres-pg', () => ({
-  v2DataDbTokens: mockV2Tokens.v2DataDbTokens,
-  v2MetaDbTokens: mockV2Tokens.v2MetaDbTokens,
-}));
 
 vi.mock('./v2-container.service', () => ({
   V2ContainerService: class V2ContainerService {},
@@ -58,7 +47,7 @@ const createReferenceDb = (references: ReadonlyArray<ReferenceRowInput> = []) =>
 const createV2ContainerService = (db: unknown, tableMapper: unknown) => ({
   getContainerForTable: vi.fn().mockResolvedValue({
     resolve: vi.fn((token: symbol) => {
-      if (token === mockV2Tokens.v2DataDbTokens.db) {
+      if (token === v2DataDbTokens.db) {
         return db;
       }
 
@@ -80,10 +69,10 @@ const createRegistrationContainer = (input: {
     if (token === v2CoreTokens.tableMapper) {
       return input.tableMapper;
     }
-    if (token === mockV2Tokens.v2MetaDbTokens.db) {
+    if (token === v2MetaDbTokens.db) {
       return input.metaDb;
     }
-    if (token === mockV2Tokens.v2DataDbTokens.db) {
+    if (token === v2DataDbTokens.db) {
       return input.dataDb;
     }
     throw new Error(`Unexpected token ${String(token)}`);
@@ -248,8 +237,8 @@ describe('V2FieldDeleteCompatService', () => {
 
     service.registerProjections(container as never);
 
-    expect(container.resolve).toHaveBeenCalledWith(mockV2Tokens.v2MetaDbTokens.db);
-    expect(container.resolve).not.toHaveBeenCalledWith(mockV2Tokens.v2DataDbTokens.db);
+    expect(container.resolve).toHaveBeenCalledWith(v2MetaDbTokens.db);
+    expect(container.resolve).not.toHaveBeenCalledWith(v2DataDbTokens.db);
     expect(container.registerInstance).toHaveBeenCalledWith(
       v2CoreTokens.fieldDeleteSnapshotSink,
       expect.any(V2FieldDeleteSnapshotSink)
@@ -328,6 +317,73 @@ describe('V2FieldDeleteCompatCompletion', () => {
     });
     expect(query.execute).toHaveBeenCalledTimes(1);
   });
+
+  it('keeps the committed values and timestamp when the same replay tries to write empty values', async () => {
+    const db = await createV2PostgresPgliteDb({ pg: { connectionString: 'memory://' } });
+    try {
+      await sql`
+        create table table_trash (
+          id text primary key,
+          table_id text not null,
+          created_by text not null,
+          created_time timestamptz not null default now(),
+          resource_type text not null,
+          snapshot text not null
+        )
+      `.execute(db);
+      const tableId = 'tblCompatTable0001';
+      const trashId = 'opCompatDelete000001';
+      const fieldId = 'fldCompatA00000001';
+      const container = createV2ContainerService(db, createTableMapper());
+      const sink = new V2FieldDeleteSnapshotSink(
+        createReferenceDb().db as never,
+        container as never
+      );
+      const context = { undoRedo: { mode: 'redo', operationId: 'same-replay' } };
+      const snapshotItem = createSnapshotItem(fieldId);
+      const complete = (table: string, replayOperationId: string, includeRecords: boolean) =>
+        db.transaction().execute((trx) =>
+          new V2FieldDeleteCompatCompletion(container as never, {
+            tableId: table,
+            userId: 'usrCompatWriter00001',
+            operationId: trashId,
+            replayOperationId,
+            snapshots: includeRecords
+              ? [snapshotItem]
+              : [{ ...snapshotItem, snapshot: { ...snapshotItem.snapshot, records: [] } }],
+            referencesByFieldId: new Map(),
+          }).complete({
+            transactions: { data: { kind: 'unitOfWorkTransaction', scope: 'data', db: trx } },
+          } as never)
+        );
+      const snapshotQuery = sql<{ snapshot: string; created_time: Date }>`
+        select snapshot, created_time from table_trash where id = ${trashId}
+      `;
+
+      (await complete(tableId, 'previous-replay', false))._unsafeUnwrap();
+      expect(
+        (await sink.hasCompletedReplay(context as never, tableId, trashId))._unsafeUnwrap()
+      ).toBe(false);
+      (await complete(tableId, 'same-replay', true))._unsafeUnwrap();
+      const [committed] = (await snapshotQuery.execute(db)).rows;
+      expect(committed).toBeDefined();
+      expect(JSON.parse(committed!.snapshot)).toMatchObject({
+        replayOperationId: 'same-replay',
+        records: [{ id: 'recCompat000000001', fields: { [fieldId]: `${fieldId}:value` } }],
+      });
+
+      expect(
+        (await sink.hasCompletedReplay(context as never, tableId, trashId))._unsafeUnwrap()
+      ).toBe(true);
+      (await complete(tableId, 'same-replay', false))._unsafeUnwrap();
+      expect(
+        (await complete('tblUnrelated000001', 'same-replay', false))._unsafeUnwrapErr().message
+      ).toBe('Field trash replay id is already in use');
+      expect((await snapshotQuery.execute(db)).rows).toEqual([committed]);
+    } finally {
+      await db.destroy();
+    }
+  }, 30_000);
 
   it('reuses the table DTO while building legacy payloads for bulk field deletes', async () => {
     const { db, query } = createInsertDb();

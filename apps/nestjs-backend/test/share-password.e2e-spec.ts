@@ -8,6 +8,7 @@ import {
   createView,
   deleteBaseShare,
   enableShareView,
+  GET_BASE_SHARE,
   getView,
   SHARE_VIEW_AUTH,
   SHARE_VIEW_GET,
@@ -16,6 +17,8 @@ import {
   urlBuilder,
 } from '@teable/openapi';
 import type { ITableFullVo } from '@teable/openapi';
+import { TeableJwtService } from '../src/features/auth/jwt/teable-jwt.service';
+import { encodeSharePasswordRecord, hashSharePassword } from '../src/utils/share-password-hash';
 import { createAnonymousUserAxios } from './utils/axios-instance/anonymous-user';
 import { getError } from './utils/get-error';
 import { createTable, initApp, permanentDeleteTable } from './utils/init-app';
@@ -145,6 +148,120 @@ describe('share passwords (e2e)', () => {
       headers: { cookie, 'X-Forwarded-For': '203.0.113.30' },
     });
     expect(view.status).toBe(200);
+  });
+
+  // Hashed while a visitor is inside: that visitor goes on, and the next one types the same password.
+  describe('stored as a hash', () => {
+    const visitor = '203.0.113.60';
+    const hashedFor = (shareId: string) =>
+      encodeSharePasswordRecord(PASSWORD, [
+        hashSharePassword(app.get(TeableJwtService), shareId, PASSWORD),
+      ]);
+    const open = (route: string, shareId: string, entered: { headers: object }) => {
+      const setCookie = (entered.headers as { 'set-cookie'?: string[] })['set-cookie'] ?? [];
+      return anonymous.get(urlBuilder(route, { shareId }), {
+        headers: { cookie: setCookie.map((c) => c.split(';')[0]).join('; ') },
+        validateStatus: () => true,
+      });
+    };
+
+    it('opens a shared view, whose other settings can still be changed', async () => {
+      const shared = await createView(table.id, { name: 'hashed', type: ViewType.Grid });
+      const viewId = shared.data.id;
+      const { shareId } = (await enableShareView({ tableId: table.id, viewId })).data;
+      await updateViewShareMeta(table.id, viewId, { includeRecords: true, password: PASSWORD });
+      const before = await enter(SHARE_VIEW_AUTH, shareId, PASSWORD, visitor);
+
+      const password = await hashedFor(shareId);
+      await app.get(PrismaService).view.update({
+        where: { id: viewId },
+        data: { shareMeta: JSON.stringify({ includeRecords: true, password }) },
+      });
+
+      expect((await open(SHARE_VIEW_GET, shareId, before)).status).toBe(200);
+      const after = await enter(SHARE_VIEW_AUTH, shareId, PASSWORD, visitor);
+      expect(after.status).toBe(200);
+      expect((await open(SHARE_VIEW_GET, shareId, after)).status).toBe(200);
+      expect((await enter(SHARE_VIEW_AUTH, shareId, 'guess', visitor)).status).toBe(400);
+      expect((await enter(SHARE_VIEW_AUTH, shareId, password, visitor)).status).toBe(400);
+
+      const { shareMeta } = (await getView(table.id, viewId)).data;
+      await updateViewShareMeta(table.id, viewId, { ...shareMeta, allowCopy: true });
+      expect((await getView(table.id, viewId)).data.shareMeta).toMatchObject({
+        password,
+        allowCopy: true,
+      });
+
+      await updateViewShareMeta(table.id, viewId, { ...shareMeta, password: 'another-password' });
+      expect((await open(SHARE_VIEW_GET, shareId, before)).status).toBe(401);
+    });
+
+    it('opens a shared project', async () => {
+      const before = await enter(BASE_SHARE_AUTH, baseShareId, PASSWORD, visitor);
+      const password = await hashedFor(baseShareId);
+      await app
+        .get(PrismaService)
+        .baseShare.updateMany({ where: { shareId: baseShareId }, data: { password } });
+
+      expect((await open(GET_BASE_SHARE, baseShareId, before)).status).toBe(200);
+      const after = await enter(BASE_SHARE_AUTH, baseShareId, PASSWORD, visitor);
+      expect(after.status).toBe(200);
+      expect((await open(GET_BASE_SHARE, baseShareId, after)).status).toBe(200);
+      expect((await enter(BASE_SHARE_AUTH, baseShareId, 'guess', visitor)).status).toBe(400);
+
+      await updateBaseShare(baseId, baseShareId, { password: PASSWORD });
+    });
+
+    // Typed before the prefix was reserved: no version follows it, so it is still plain text.
+    it('leaves a plain-text password that starts with the prefix as it is', async () => {
+      const typed = 'hashed-share-password:typed by hand';
+      const shared = await createView(table.id, { name: 'prefixed', type: ViewType.Grid });
+      const viewId = shared.data.id;
+      const { shareId } = (await enableShareView({ tableId: table.id, viewId })).data;
+      const prisma = app.get(PrismaService);
+      await prisma.view.update({
+        where: { id: viewId },
+        data: { shareMeta: JSON.stringify({ includeRecords: true, password: typed }) },
+      });
+      await prisma.baseShare.updateMany({
+        where: { shareId: baseShareId },
+        data: { password: typed },
+      });
+
+      for (const [auth, get, id] of [
+        [SHARE_VIEW_AUTH, SHARE_VIEW_GET, shareId],
+        [BASE_SHARE_AUTH, GET_BASE_SHARE, baseShareId],
+      ]) {
+        const entered = await enter(auth, id, typed, visitor);
+        expect(entered.status).toBe(200);
+        expect((await open(get, id, entered)).status).toBe(200);
+      }
+
+      const { shareMeta } = (await getView(table.id, viewId)).data;
+      await updateViewShareMeta(table.id, viewId, { ...shareMeta, allowCopy: true });
+      expect((await getView(table.id, viewId)).data.shareMeta).toMatchObject({ password: typed });
+      await updateBaseShare(baseId, baseShareId, { password: PASSWORD });
+    });
+
+    it('refuses a new password that starts with the prefix', async () => {
+      const typed = 'hashed-share-password:typed by hand';
+      const refused = async (call: () => unknown) =>
+        expect(await getError(call)).toMatchObject({
+          status: 400,
+          code: HttpErrorCode.VALIDATION_ERROR,
+        });
+
+      await refused(() => updateViewShareMeta(table.id, table.defaultViewId!, { password: typed }));
+      await refused(() => updateBaseShare(baseId, baseShareId, { password: typed }));
+      await refused(() =>
+        createView(table.id, {
+          name: 'prefixed',
+          type: ViewType.Grid,
+          shareMeta: { password: typed },
+        })
+      );
+      expect((await enter(BASE_SHARE_AUTH, baseShareId, PASSWORD, visitor)).status).toBe(200);
+    });
   });
 
   // The minimum used to be three. What was set then goes on working until it is replaced.

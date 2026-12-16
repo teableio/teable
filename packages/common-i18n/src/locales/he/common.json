@@ -64,9 +64,10 @@
       "linksConvertedDetail": "Convert linked fields to text; links to the deleted table will be lost",
       "copyLinksConverted": "Convert linked fields to text in the copy; original record links will be lost",
       "crossSpaceConvertedDetail": "Convert cross-space links to text in the copy",
-      "linksDisconnectedDetail": "Convert fields depending on unselected tables to text; links and calculations will be lost",
+      "linksDisconnectedDetail": "Fields depending on unselected tables no longer link or calculate in the copy",
       "linksPreservedDetail": "Keep links to the original tables in this space",
       "selfLinksRemapped": "Point self-links to the copied table",
+      "viewFiltersRemovedDetail": "Remove some filter conditions from these views in the copy",
       "dependentFieldsError": "Dependent fields will stop calculating",
       "dependentFieldsUpdatedDetail": "Update dependent fields; final values are not specified",
       "alreadyTrashed": "This table is already in Trash.",
@@ -109,6 +110,7 @@
     "updateSucceed": "העדכון הצליח!",
     "deleteSucceed": "המחיקה הצליחה!",
     "resetSucceed": "ריקון האשפה הצליח!",
+    "resetInterrupted": "ההרשאות השתנו והריקון הופסק. נמחקו {{records}} רשומות, {{fields}} שדות ו־{{views}} תצוגות.",
     "restoreSucceed": "השחזור הצליח!",
     "loading": "בטעינה...",
     "refreshPage": "רענון הדף",
@@ -1502,6 +1504,8 @@
     "subscribeH1": "לאשר את ההרשמה לדיוור?",
     "subscribeH2": "ההרשמה תאפשר קבלת מבצעים ועדכוני מוצר של Teable בעתיד. לאשר את ההרשמה?",
     "unsubscribeListTip": "המשתמשים הבאים בפרויקט הנוכחי הוסרו מהדיוור, ולא ניתן עוד לשלוח אליהם אימיילים. בעת ייבוא כתובות, יש למקם את כתובות האימייל בעמודה הראשונה ולקרוא לכותרת \"email\".",
+    "unsubscribeImported": "נוספו: {{added}}. כבר ברשימה: {{existing}}. דולגו כי אינן תקינות: {{invalid}}.",
+    "unsubscribeImportPartial": "הייבוא נעצר לפני שהסתיים. הכתובות שנשמרו לפני העצירה נשארות ברשימה. נוספו: {{added}}. כבר ברשימה: {{existing}}. יש לתקן את הקובץ ולייבא אותו שוב; כתובות שכבר נמצאות ברשימה ידולגו.",
     "templates": {
       "resetPassword": {
         "subject": "איפוס סיסמה - {{brandName}}",
@@ -1893,6 +1897,13 @@
           "app": {
             "message": "{{app}}: {{title}}",
             "messageWithBody": "{{app}}: {{title}}<br>{{body}}"
+          },
+          "health": {
+            "title": "{{project}} דורש תשומת לב",
+            "urgentTitle": "דחוף: {{project}} דורש תשומת לב",
+            "message": "משהו בתקינות של {{project}} דורש בונה. פתחו כדי לראות במה מדובר.",
+            "urgent": "משהו דחוף בתקינות של {{project}} דורש בונה. פתחו כדי לראות במה מדובר.",
+            "open": "פתיחת תקינות הפרויקט"
           },
           "open": "פתיחת {{app}}"
         }

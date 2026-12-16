@@ -79,11 +79,17 @@ describe('v2 import boundary', () => {
       const backend = resolve(packagesRoot, '../apps/nestjs-backend/src/app.module.ts');
       const enterprise = resolve(packagesRoot, '../../enterprise/backend-ee/src/app.module.ts');
       const relativeBackend = relative(fixtureDir, backend).split('\\').join('/');
+      const snapshotAdapter = resolve(
+        packagesRoot,
+        '../apps/nestjs-backend/src/share-db/share-db.adapter.ts'
+      );
       const blocked = [
         "import { A } from '@teable/core';",
         "import type { B } from '@teable/core/models';",
         "export * from '@teable/backend';",
         "export type { C } from '@teable/backend-ee/configs';",
+        "export type { ShareDbAdapter } from '@teable/backend/share-db/share-db.adapter';",
+        "const ee = import('@teable/backend-ee/features/override');",
         "const d = import('@teable/openapi');",
         "const r = require('@teable/db-main-prisma');",
         "type T = import('@teable/core').Foo;",
@@ -94,6 +100,7 @@ describe('v2 import boundary', () => {
         `export * from ${JSON.stringify(enterprise)};`,
         `export * from ${JSON.stringify(relativeBackend)};`,
         `export * from ${JSON.stringify(pathToFileURL(backend).href)};`,
+        `type Snapshot = import(${JSON.stringify(snapshotAdapter)}).ShareDbAdapter;`,
       ];
       const badFile = join(fixtureDir, 'blocked.ts');
       writeFileSync(badFile, `${blocked.join('\n')}\n`);

@@ -19,17 +19,21 @@ import {
   toUndoRedoStackAppendContext,
   UndoRedoStackService,
 } from '../application/services/UndoRedoStackService';
-import type { DomainError } from '../domain/shared/DomainError';
+import { domainError, type DomainError } from '../domain/shared/DomainError';
 import type { IDomainEvent } from '../domain/shared/DomainEvent';
 import type { ISpecification } from '../domain/shared/specification/ISpecification';
 import { DbFieldName } from '../domain/table/fields/DbFieldName';
 import type { Field } from '../domain/table/fields/Field';
 import type { FieldId } from '../domain/table/fields/FieldId';
+import { ConditionalLookupField } from '../domain/table/fields/types/ConditionalLookupField';
 import { ConditionalRollupField } from '../domain/table/fields/types/ConditionalRollupField';
+import { LinkField } from '../domain/table/fields/types/LinkField';
 import type { ITableSpecVisitor } from '../domain/table/specs/ITableSpecVisitor';
 import { TableUpdateFieldHasErrorSpec } from '../domain/table/specs/TableUpdateFieldHasErrorSpec';
 import { TableUpdateFieldTypeSpec } from '../domain/table/specs/TableUpdateFieldTypeSpec';
 import type { Table } from '../domain/table/Table';
+import type { IComputedFieldBackfillService } from '../ports/ComputedFieldBackfillService';
+import { NoopComputedFieldBackfillService } from '../ports/defaults/NoopComputedFieldBackfillService';
 import * as ExecutionContextPort from '../ports/ExecutionContext';
 import { FieldOperationKind, FieldOperationTargetKind } from '../ports/FieldOperationPlugin';
 import {
@@ -71,7 +75,12 @@ export class UpdateFieldHandler implements ICommandHandler<UpdateFieldCommand, U
     @inject(v2CoreTokens.fieldUndoRedoSnapshotService)
     private readonly fieldUndoRedoSnapshotService: FieldUndoRedoSnapshotService,
     @inject(v2CoreTokens.tableSchemaCoordination)
-    private readonly tableSchemaCoordination: ITableSchemaCoordination = new NoopTableSchemaCoordination()
+    private readonly tableSchemaCoordination: ITableSchemaCoordination = new NoopTableSchemaCoordination(),
+    @inject(v2CoreTokens.computedFieldBackfillService)
+    private readonly computedFieldBackfillService: Pick<
+      IComputedFieldBackfillService,
+      'assertCanBackfill'
+    > = new NoopComputedFieldBackfillService()
   ) {}
 
   private isValuePreservingConversion(
@@ -238,15 +247,6 @@ export class UpdateFieldHandler implements ICommandHandler<UpdateFieldCommand, U
         return ok(UpdateFieldResult.create(table, []));
       }
 
-      const oldFieldSnapshot = isCompoundConversion
-        ? undefined
-        : yield* await handler.fieldUndoRedoSnapshotService.capture(
-            context,
-            table,
-            command.fieldId,
-            { includeRecords: includeSnapshotRecords }
-          );
-
       const basePluginContext = {
         kind: FieldOperationKind.update,
         executionContext: context,
@@ -279,9 +279,72 @@ export class UpdateFieldHandler implements ICommandHandler<UpdateFieldCommand, U
       yield* await pluginExecution.guard();
       yield* await sideEffectPluginExecution.guard();
 
+      if (preparation.requiresDataRewrite) {
+        const projectedTable = preparation.projectedTable;
+        const projectedField = yield* projectedTable.getField((field) =>
+          field.id().equals(command.fieldId)
+        );
+        // A same-shape conditional lookup rebuild can update display settings without
+        // recomputing cells. Replay that clears a stored error still needs a backfill.
+        const isConditionalLookupDisplayUpdate =
+          !hasTypeConversion &&
+          previousField instanceof ConditionalLookupField &&
+          projectedField instanceof ConditionalLookupField &&
+          previousField
+            .conditionalLookupOptions()
+            .equals(projectedField.conditionalLookupOptions()) &&
+          !(
+            ExecutionContextPort.isUndoRedoReplay(context) &&
+            previousField.hasError().isError() &&
+            !projectedField.hasError().isError()
+          );
+        if (
+          projectedField.computed().toBoolean() &&
+          !projectedField.hasError().isError() &&
+          !isConditionalLookupDisplayUpdate &&
+          !updateSpecs.some(
+            (spec) =>
+              spec instanceof TableUpdateFieldHasErrorSpec &&
+              spec.fieldId().equals(command.fieldId) &&
+              spec.isSettingError()
+          )
+        ) {
+          yield* await handler.computedFieldBackfillService.assertCanBackfill(context, {
+            table: projectedTable,
+            field: projectedField,
+          });
+        }
+      }
+
+      const oldFieldSnapshot = isCompoundConversion
+        ? undefined
+        : yield* await handler.fieldUndoRedoSnapshotService.capture(
+            context,
+            table,
+            command.fieldId,
+            { includeRecords: includeSnapshotRecords }
+          );
+
       const relatedViewQueryChanges: Array<
         FieldUpdateSideEffectResult['viewQueryChanges'][number]
       > = [];
+      const projectedField = yield* preparation.projectedTable.getField((field) =>
+        field.id().equals(command.fieldId)
+      );
+      let reciprocalTable: Table | undefined;
+      if (
+        !(previousField instanceof LinkField) &&
+        projectedField instanceof LinkField &&
+        !projectedField.isOneWay()
+      ) {
+        const target = projectedField.foreignTableId();
+        reciprocalTable = table.id().equals(target)
+          ? table
+          : foreignTables.find((candidate) => candidate.id().equals(target));
+        if (!reciprocalTable) {
+          return err(domainError.invariant({ message: 'Missing prepared reciprocal table' }));
+        }
+      }
       // 6. Execute update flow with the already-loaded table
       const updateResult = yield* await handler.tableUpdateFlow.execute(
         context,
@@ -294,6 +357,7 @@ export class UpdateFieldHandler implements ICommandHandler<UpdateFieldCommand, U
           // The next field in the batch reloads this table before the outer
           // transaction commits, after this field's metadata and DDL are done.
           finalizeWithinTransaction: isCompoundConversion,
+          reciprocalTable,
           hooks: {
             prepare: async (transactionContext, updatedTable) =>
               safeTry<ReadonlyArray<IDomainEvent>, DomainError>(async function* () {

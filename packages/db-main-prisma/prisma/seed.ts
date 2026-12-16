@@ -4,6 +4,7 @@ import { parseArgs } from 'node:util';
 import type { parseDsnOrThrow } from '@httpx/dsn-parser';
 import { parseDsn as parse } from '@httpx/dsn-parser';
 import { PrismaClient } from '@prisma/client';
+import { createPrismaPgAdapterFromUrl } from '../src/prisma-pg-adapter';
 import { SpaceSeeds } from '../src/seeds/e2e/space-seeds';
 import { UserSeeds } from '../src/seeds/e2e/user-seeds';
 import { installUndoCaptureGlobals } from './installUndoCaptureGlobals';
@@ -45,7 +46,7 @@ async function main() {
   console.log('🌱     Database Url: ', databaseUrl);
   console.log('🌱  Database Driver: ', driver);
 
-  prisma = new PrismaClient();
+  prisma = new PrismaClient({ adapter: createPrismaPgAdapterFromUrl(databaseUrl) });
 
   if (e2e) {
     await installUndoCaptureGlobals(prisma, driver);

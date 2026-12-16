@@ -681,14 +681,36 @@ export class JunctionTableUniqueConstraintRule implements ISchemaRule {
       );
       const exists = yield* constraintResult;
 
-      if (!exists) {
-        return ok({
-          valid: false,
-          missing: [`unique constraint "${self.constraintName}" on junction table`],
-        });
+      if (exists) {
+        return ok({ valid: true });
       }
 
-      return ok({ valid: true });
+      // Shared two-way many-to-many junctions only create one canonical UNIQUE constraint
+      // (ordered by the owning side's self/foreign keys). Accept an equivalent reversed
+      // 2-column UNIQUE constraint so the paired side validates cleanly.
+      const constraintsResult = await ctx.introspector.getConstraints(
+        self.junctionTable.schema,
+        self.junctionTable.tableName
+      );
+      const constraints = yield* constraintsResult;
+      const hasEquivalentUnique = constraints.some(
+        (constraint) =>
+          constraint.constraintType === 'UNIQUE' &&
+          constraint.columnNames.length === 2 &&
+          ((constraint.columnNames[0] === self.selfKeyName &&
+            constraint.columnNames[1] === self.foreignKeyName) ||
+            (constraint.columnNames[0] === self.foreignKeyName &&
+              constraint.columnNames[1] === self.selfKeyName))
+      );
+
+      if (hasEquivalentUnique) {
+        return ok({ valid: true });
+      }
+
+      return ok({
+        valid: false,
+        missing: [`unique constraint "${self.constraintName}" on junction table`],
+      });
     });
   }
 
@@ -743,18 +765,32 @@ export class JunctionTableIndexRule implements ISchemaRule {
     return safeTry<SchemaRuleValidationResult, DomainError>(async function* () {
       const indexResult = await ctx.introspector.indexExists(
         self.junctionTable.schema,
-        self.indexName
+        self.indexName,
+        self.junctionTable.tableName
       );
       const exists = yield* indexResult;
 
-      if (!exists) {
-        return ok({
-          valid: false,
-          missing: [`index "${self.indexName}" on junction table`],
-        });
+      if (exists) {
+        return ok({ valid: true });
       }
 
-      return ok({ valid: true });
+      const indexesResult = await ctx.introspector.getIndexes(
+        self.junctionTable.schema,
+        self.junctionTable.tableName
+      );
+      const tableIndexes = yield* indexesResult;
+      const hasEquivalentColumnIndex = tableIndexes.some(
+        (index) => index.columnNames.length === 1 && index.columnNames[0] === self.columnName
+      );
+
+      if (hasEquivalentColumnIndex) {
+        return ok({ valid: true });
+      }
+
+      return ok({
+        valid: false,
+        missing: [`index "${self.indexName}" on junction table`],
+      });
     });
   }
 

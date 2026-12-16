@@ -20,6 +20,50 @@ interface ITx {
 
 type ITxStoreKey = 'tx' | 'dataTx';
 
+/**
+ * The model methods that write; reads skip the extension and pay nothing for it. Prisma 6.2.1 and
+ * 7.10.1 have these nine; check the list when upgrading Prisma, as a new write method would not
+ * reach the hooks.
+ */
+export const modelWriteOperations = [
+  'create',
+  'createMany',
+  'createManyAndReturn',
+  'update',
+  'updateMany',
+  'updateManyAndReturn',
+  'upsert',
+  'delete',
+  'deleteMany',
+] as const;
+
+export type IModelWriteOperation = (typeof modelWriteOperations)[number];
+
+/** A top-level model write about to run on the service or on one of its transaction clients. */
+export interface IModelWriteEvent {
+  model: Prisma.ModelName;
+  /** The model method that wrote (`update`, `createMany`, ...). */
+  operation: IModelWriteOperation;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  args: any;
+  /**
+   * A `$tx` transaction of this service is open in the current CLS context. The write itself may
+   * not be part of it: a write through the root client while `$tx` is open is marked too, so work
+   * deferred to the commit is dropped if that transaction rolls back. Inside `$tx`, write through
+   * the transaction client or `txClient()`.
+   */
+  inTransaction: boolean;
+}
+
+/** Runs after the write succeeds. */
+export type IAfterModelWrite = () => Promise<void> | void;
+
+/**
+ * Runs before the write; read `args` here, and return what to do once the write succeeds. A hook
+ * that throws stops the write, as a `$use` middleware did when it threw before calling `next`.
+ */
+export type IModelWriteHook = (event: IModelWriteEvent) => IAfterModelWrite | void;
+
 function proxyClient(tx: Prisma.TransactionClient) {
   return new Proxy(tx, {
     get(target, p) {
@@ -48,6 +92,8 @@ class NamedPrismaService
   private readonly logger: Logger;
 
   private afterTxCb?: () => void;
+
+  private readonly modelWriteHooks = new Map<string, IModelWriteHook[]>();
 
   // Default transaction options from environment variables
   // Prisma's built-in defaults: timeout=5000ms, maxWait=2000ms
@@ -94,6 +140,83 @@ class NamedPrismaService
     console.log(
       `[${target} PrismaService] Transaction defaults: timeout=${this.defaultTxTimeout}ms, maxWait=${this.defaultTxMaxWait}ms (from env: PRISMA_TRANSACTION_TIMEOUT=${process.env.PRISMA_TRANSACTION_TIMEOUT}, PRISMA_TRANSACTION_MAX_WAIT=${process.env.PRISMA_TRANSACTION_MAX_WAIT})`
     );
+
+    // The extended client returned below has no `$on`, so subscribe here.
+    if (process.env.NODE_ENV !== 'production') {
+      this.$on('query', async (e) => {
+        this.logger.debug({
+          Query: e.query,
+          Params: e.params,
+          Duration: `${e.duration} ms`,
+        });
+      });
+    }
+
+    // Prisma 6.14 removed `$use` middleware; a query extension replaces it. `$extends` returns a
+    // new client instead of changing this one, so the service hands that client back as itself:
+    // injection, `txClient()` and the transactions `$tx` opens all run through the extension.
+    // Class methods and fields still resolve through it, but `instanceof` no longer holds.
+    // Listing the keys of a transaction client opened on an extended client throws unless
+    // patches/@prisma__client@7.10.1.patch is applied.
+    return this.withModelWriteHooks();
+  }
+
+  private withModelWriteHooks(): this {
+    const hooks = this.modelWriteHooks;
+    const cls = this.cls;
+    const txClientKey = `${this.txStoreKey}.client` as const;
+    const runWriteHooks = async ({
+      model,
+      operation,
+      args,
+      query,
+    }: {
+      model: Prisma.ModelName;
+      operation: IModelWriteOperation;
+      args: IModelWriteEvent['args'];
+      query: (args: IModelWriteEvent['args']) => Promise<unknown>;
+    }) => {
+      const modelHooks = hooks.get(model);
+      if (!modelHooks?.length) return query(args);
+      const event: IModelWriteEvent = {
+        model,
+        operation,
+        args,
+        inTransaction: cls.isActive() && Boolean(cls.get(txClientKey)),
+      };
+      // Every hook reads the args before the write, so a bad argument fails before anything is
+      // written; the work they return runs only after the write succeeds.
+      const afterWrite = modelHooks.map((hook) => hook(event));
+      const result = await query(args);
+      for (const after of afterWrite) await after?.();
+      return result;
+    };
+    // Prisma looks query callbacks up by operation, so registering only the writes leaves every
+    // read on the fast path, without the argument copy an extension costs.
+    return this.$extends({
+      name: 'teable-model-write-hooks',
+      query: {
+        $allModels: Object.fromEntries(modelWriteOperations.map((op) => [op, runWriteHooks])),
+      },
+    }) as unknown as this;
+  }
+
+  /**
+   * Runs `hook` before each top-level write on `model`, made through this service, `txClient()` or
+   * a `$tx` transaction client, and what it returns after the write succeeds. A failed write skips
+   * that part, and the caller sees either part's own failure. Nested writes
+   * (`space.create({ data: { collaborators: ... } })`) do not trigger it, as they did not trigger
+   * `$use`.
+   */
+  onModelWrite(model: Prisma.ModelName, hook: IModelWriteHook): void {
+    const modelHooks = this.modelWriteHooks.get(model) ?? [];
+    modelHooks.push(hook);
+    this.modelWriteHooks.set(model, modelHooks);
+  }
+
+  /** Subscribes to query events; the service is an extended client, which has no `$on`. */
+  onQueryEvent(listener: (event: Prisma.QueryEvent) => void): void {
+    super.$on('query', listener);
   }
 
   /** Compare the registry-owned pool itself, including its connection role and options. */
@@ -214,17 +337,6 @@ class NamedPrismaService
 
   async onModuleInit() {
     await this.$connect();
-
-    if (process.env.NODE_ENV === 'production') return;
-
-    this.$on('query', async (e) => {
-      this.logger.debug({
-        // Query: e.query.trim().replace(/\s+/g, ' ').replace(/\( /g, '(').replace(/ \)/g, ')'),
-        Query: e.query,
-        Params: e.params,
-        Duration: `${e.duration} ms`,
-      });
-    });
   }
 
   async onModuleDestroy() {

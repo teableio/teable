@@ -10,7 +10,13 @@ export const BlockParagraphElement = (props: IBlockParagraphElementProps) => {
   const { children, className } = props;
   const contentDir = useContentDir();
   return (
-    <div dir={contentDir} className={cn('max-w-full whitespace-pre-wrap break-all', className)}>
+    <div
+      dir={contentDir}
+      className={cn(
+        'max-w-full whitespace-pre-wrap break-words [overflow-wrap:anywhere]',
+        className
+      )}
+    >
       {children}
     </div>
   );

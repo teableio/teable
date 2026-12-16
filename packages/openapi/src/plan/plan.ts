@@ -55,11 +55,25 @@ export const fieldComputationRiskSchema = z.object({
         'frequentWrites',
         'deepDependency',
         'dependencyCycle',
+        'largeBackfill',
+        'downstreamBackfill',
       ])
     )
     .min(1),
   rowCount: z.number().int().nonnegative().optional(),
   strategy: z.enum(['bounded', 'standard']),
+  impact: z
+    .object({
+      level: z.enum(['medium', 'high', 'critical']),
+      execution: z.enum(['sync', 'background', 'blocked']),
+      recalculationRows: z.number().int().nonnegative().optional(),
+      affectedTables: z.number().int().nonnegative().optional(),
+      downstreamFields: z.number().int().nonnegative().optional(),
+      durationMs: z
+        .object({ min: z.number().nonnegative(), max: z.number().nonnegative() })
+        .optional(),
+    })
+    .optional(),
 });
 
 export type IFieldComputationRisk = z.infer<typeof fieldComputationRiskSchema>;

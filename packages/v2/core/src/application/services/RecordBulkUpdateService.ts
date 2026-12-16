@@ -5,6 +5,8 @@ import type { Result } from 'neverthrow';
 import { domainError, type DomainError } from '../../domain/shared/DomainError';
 import type { IDomainEvent } from '../../domain/shared/DomainEvent';
 import { generateUuid } from '../../domain/shared/IdGenerator';
+import { AndSpec } from '../../domain/shared/specification/AndSpec';
+import { resolveTableDataSafetyLimits } from '../../domain/shared/TableDataSafetyLimits';
 import type {
   RecordFieldChangeDTO,
   RecordUpdateDTO,
@@ -33,6 +35,8 @@ import { RecordId } from '../../domain/table/records/RecordId';
 import type { RecordInsertOrder } from '../../domain/table/records/RecordInsertOrder';
 import { materializeRecordSpec } from '../../domain/table/records/RecordSpecMaterializer';
 import { RecordUpdateResult } from '../../domain/table/records/RecordUpdateResult';
+import type { ITableRecordConditionSpecVisitor } from '../../domain/table/records/specs/ITableRecordConditionSpecVisitor';
+import { RecordByIdsSpec } from '../../domain/table/records/specs/RecordByIdsSpec';
 import type { ICellValueSpec } from '../../domain/table/records/specs/values/ICellValueSpecVisitor';
 import { TableRecord } from '../../domain/table/records/TableRecord';
 import type { Table } from '../../domain/table/Table';
@@ -74,6 +78,7 @@ import {
   createUndoRedoCommand,
   type UndoRedoCommandLeafData,
 } from '../../ports/UndoRedoStore';
+import type { IUnitOfWork } from '../../ports/UnitOfWork';
 import { type RecordFilterNode } from '../../queries/RecordFilterDto';
 import {
   loadBulkRecordExplicitScope,
@@ -109,6 +114,10 @@ import {
   RecordWriteUndoRedoPlanService,
   type RecordWriteUndoRedoPlan,
 } from './RecordWriteUndoRedoPlanService';
+import {
+  createDefaultTableDataSafetyLimitComposer,
+  type TableDataSafetyLimitComposer,
+} from './TableDataSafetyLimitComposer';
 import { TableUpdateFlow } from './TableUpdateFlow';
 import { toUndoRedoStackAppendContext, UndoRedoStackService } from './UndoRedoStackService';
 
@@ -252,14 +261,21 @@ const toBulkUpdateWrite = <T extends BulkUpdateWriteResult>(
     tables: [table],
   });
 
-/** Which keyset page of a filter update to write. */
+/**
+ * Most matching record ids a filter update holds at once. One scan of the table
+ * reads a window; its ids are then written a page at a time.
+ */
+const MATCHED_RECORD_ID_WINDOW_SIZE = 50_000;
+
+/** Which page of a filter update to write. */
 type SelectorPagePosition = {
   /** One id for every page of the same update. */
   readonly operationId: string;
   readonly index: number;
-  /** Rows per page: the conditional write batch size. */
-  readonly pageSize: number;
-  readonly afterRecordId?: string;
+  /** Ids that matched when their window was read; the page rechecks the filter. */
+  readonly recordIds: ReadonlyArray<string>;
+  /** Whether ids matched after this page when its window was read. */
+  readonly hasMore: boolean;
   /** Rows matched by the earlier pages of the same update. */
   readonly matchedBefore: number;
 };
@@ -268,8 +284,6 @@ type SelectorPagePosition = {
 type SelectorPageFacts = {
   /** Rows matched by this page, including rows that already held the value. */
   readonly matchedCount: number;
-  /** Cursor for the next page. */
-  readonly lastMatchedRecordId?: string;
   readonly hasMore: boolean;
 };
 
@@ -366,6 +380,29 @@ const buildUpdateRecordsUndoRedoCommand = (
       ),
     })),
   });
+
+/**
+ * Undo or redo commands for `updates`, at most `recordsPerCommand` records each. Each
+ * command replays as its own write, bounded by the per-mutation record limit.
+ */
+const buildUpdateRecordsUndoRedoCommands = (
+  tableId: string,
+  updates: ReadonlyArray<RecordUpdateDTO>,
+  valueSelector: (change: RecordFieldChangeDTO) => unknown,
+  recordsPerCommand: number
+): UndoRedoCommandLeafData[] => {
+  const commands: UndoRedoCommandLeafData[] = [];
+  for (let offset = 0; offset < updates.length; offset += recordsPerCommand) {
+    commands.push(
+      buildUpdateRecordsUndoRedoCommand(
+        tableId,
+        updates.slice(offset, offset + recordsPerCommand),
+        valueSelector
+      )
+    );
+  }
+  return commands;
+};
 
 const summarizeExplicitUpdates = (
   updates: ReadonlyArray<Pick<ExplicitResolvedUpdate, 'fieldValues'>>
@@ -608,6 +645,8 @@ export class RecordBulkUpdateService {
     private readonly tableUpdateFlow: TableUpdateFlow,
     @inject(v2CoreTokens.domainWriteTransaction)
     private readonly domainWriteTransaction: IDomainWriteTransaction,
+    @inject(v2CoreTokens.unitOfWork)
+    private readonly unitOfWork: IUnitOfWork,
     @inject(v2CoreTokens.undoRedoService)
     private readonly undoRedoStackService: UndoRedoStackService,
     @inject(v2CoreTokens.logger)
@@ -615,7 +654,9 @@ export class RecordBulkUpdateService {
     @inject(v2CoreTokens.foreignTableLoaderService)
     private readonly foreignTableLoaderService: IForeignTableLoaderService = new NullForeignTableLoaderService(),
     @inject(v2CoreTokens.conditionalRecordWriteConfig)
-    private readonly conditionalRecordWriteConfig: IConditionalRecordWriteConfig = defaultConditionalRecordWriteConfig
+    private readonly conditionalRecordWriteConfig: IConditionalRecordWriteConfig = defaultConditionalRecordWriteConfig,
+    @inject(v2CoreTokens.tableDataSafetyLimitComposer)
+    private readonly tableDataSafetyLimitComposer: TableDataSafetyLimitComposer = createDefaultTableDataSafetyLimitComposer()
   ) {}
 
   async update(
@@ -647,34 +688,41 @@ export class RecordBulkUpdateService {
     }
 
     return safeTry<IRecordBulkUpdateResult, DomainError>(async function* () {
+      // A payload that cannot be recorded must not be built. Transaction-bound
+      // callers still receive their commands from updateWithinTransaction.
+      const shouldRecordUndo = Boolean(context.windowId) && !isUndoRedoReplay(context);
+      // A filter update commits page by page and can change more rows than one write may, so it
+      // is undone and redone in commands of at most a page and at most the records one write may
+      // change. The limit is read before any page commits. Explicit records and a recordIds
+      // selector commit in one transaction, so their undo and redo stay one command too.
+      const recordsPerCommand =
+        shouldRecordUndo && !input.records && input.filter !== undefined
+          ? Math.min(
+              service.conditionalRecordWriteConfig.batchSize,
+              yield* await service.resolveMaxRecordsPerMutation(context)
+            )
+          : Number.POSITIVE_INFINITY;
       const executionResult = input.records
         ? yield* await service.executeExplicitRecordUpdates(context, input, input.records)
         : yield* await service.executeSelectorBulkUpdate(context, input);
 
-      // A payload that cannot be recorded must not be built. Transaction-bound
-      // callers still receive their commands from updateWithinTransaction.
-      const shouldRecordUndo = Boolean(context.windowId) && !isUndoRedoReplay(context);
       const tableIdText = input.table.id().toString();
-      const updateUndoCommands: UndoRedoCommandLeafData[] =
-        shouldRecordUndo && executionResult.eventData.length > 0
-          ? [
-              buildUpdateRecordsUndoRedoCommand(
-                tableIdText,
-                executionResult.eventData,
-                (change) => change.oldValue
-              ),
-            ]
-          : [];
-      const updateRedoCommands: UndoRedoCommandLeafData[] =
-        shouldRecordUndo && executionResult.eventData.length > 0
-          ? [
-              buildUpdateRecordsUndoRedoCommand(
-                tableIdText,
-                executionResult.eventData,
-                (change) => change.newValue
-              ),
-            ]
-          : [];
+      const updateUndoCommands = shouldRecordUndo
+        ? buildUpdateRecordsUndoRedoCommands(
+            tableIdText,
+            executionResult.eventData,
+            (change) => change.oldValue,
+            recordsPerCommand
+          )
+        : [];
+      const updateRedoCommands = shouldRecordUndo
+        ? buildUpdateRecordsUndoRedoCommands(
+            tableIdText,
+            executionResult.eventData,
+            (change) => change.newValue,
+            recordsPerCommand
+          )
+        : [];
 
       if (
         shouldRecordUndo &&
@@ -717,6 +765,16 @@ export class RecordBulkUpdateService {
           : {}),
       });
     });
+  }
+
+  /** Records one write may change in this context, as the record limit plugin enforces it. */
+  private async resolveMaxRecordsPerMutation(
+    context: IExecutionContext
+  ): Promise<Result<number, DomainError>> {
+    const config = await this.tableDataSafetyLimitComposer.compose(context);
+    return config.map(
+      (value) => resolveTableDataSafetyLimits(value).recordValues.maxRecordsPerMutation
+    );
   }
 
   /**
@@ -847,50 +905,103 @@ export class RecordBulkUpdateService {
       );
       const filterSpec = selectorPreparation.scopedSpec;
 
-      // A filter update commits one keyset page of matched rows per transaction, so
-      // its row locks are held for one page only. A failure stops the update; pages
-      // already committed stay committed. An explicit recordIds selector keeps one
-      // transaction.
-      const isConditional = input.filter !== undefined;
-      const pageSize = service.conditionalRecordWriteConfig.batchSize;
-      const operationId = context.requestId ?? generateUuid();
-      const pages: CommittedSelectorPage[] = [];
-      let partialFailure: DomainError | undefined;
-      let table = input.table;
-      let afterRecordId: string | undefined;
-      let matchedBefore = 0;
-      for (let index = 0; ; index += 1) {
-        const pageResult = await service.updateSelectorPage(context, input, {
-          table,
+      // An explicit recordIds selector keeps one transaction.
+      if (input.filter === undefined) {
+        const page = yield* await service.updateSelectorPage(context, input, {
+          table: input.table,
           filterSpec,
           resolvedFieldValues,
           pluginExecution,
-          position: isConditional
-            ? { operationId, index, pageSize, afterRecordId, matchedBefore }
-            : undefined,
+          position: undefined,
         });
-        if (pageResult.isErr()) {
-          if (pages.length === 0) return err(pageResult.error);
-          partialFailure = domainError.withDetails(pageResult.error, {
-            updatedCount: pages.reduce((total, page) => total + page.value.updatedCount, 0),
-          });
-          break;
-        }
-        const page = pageResult.value.value;
-        pages.push(pageResult.value);
-        if (!isConditional || !page.hasMore) break;
-        table = page.tableAfterPage;
-        afterRecordId = page.lastMatchedRecordId;
-        matchedBefore += page.matchedCount;
+        return ok(mergeCommittedSelectorPages([page], pluginExecution, undefined));
       }
 
+      // A filter update reads the ids of its matches a window at a time, each
+      // window in a short data transaction of its own and without locking the
+      // rows, then commits them one page per transaction. A page looks its
+      // rows up by id and rechecks the filter under the row lock, so its lock hold
+      // stays small however large the table is, and a row changed to no longer
+      // match since its window was read stays. A row that starts to match after
+      // its window was read is left as it is. A failure stops the update; pages
+      // already committed stay committed.
+      const repository = service.tableRecordRepository;
+      if (!repository.findMatchingRecordIds) {
+        return err(
+          domainError.notImplemented({
+            code: 'record.bulk_update.matching_ids_not_supported',
+            message: 'The record repository cannot read the ids a filter update matches',
+          })
+        );
+      }
+      const pageSize = service.conditionalRecordWriteConfig.batchSize;
+      // Whole pages per window, so only the update's last page can be short.
+      const windowSize = Math.ceil(MATCHED_RECORD_ID_WINDOW_SIZE / pageSize) * pageSize;
+      const operationId = context.requestId ?? generateUuid();
+      const pages: CommittedSelectorPage[] = [];
+      let failure: DomainError | undefined;
+      let table = input.table;
+      let afterRecordId: string | undefined;
+      let matchedBefore = 0;
+      let index = 0;
+      windows: for (;;) {
+        const matching = await service.unitOfWork.withTransaction(
+          context,
+          (transactionContext) =>
+            repository.findMatchingRecordIds!(transactionContext, table, filterSpec, {
+              afterRecordId,
+              limit: windowSize,
+            }),
+          { scope: 'data' }
+        );
+        if (matching.isErr()) {
+          failure = matching.error;
+          break;
+        }
+        const { recordIds, hasMore } = matching.value;
+        // An update that matches nothing still writes one empty page, as any
+        // update does, so its values are checked and its write plugins run.
+        for (let offset = 0; offset < recordIds.length || pages.length === 0; offset += pageSize) {
+          const pageResult = await service.updateSelectorPage(context, input, {
+            table,
+            filterSpec,
+            resolvedFieldValues,
+            pluginExecution,
+            position: {
+              operationId,
+              index,
+              recordIds: recordIds.slice(offset, offset + pageSize),
+              hasMore: offset + pageSize < recordIds.length || hasMore,
+              matchedBefore,
+            },
+          });
+          if (pageResult.isErr()) {
+            failure = pageResult.error;
+            break windows;
+          }
+          const page = pageResult.value.value;
+          pages.push(pageResult.value);
+          table = page.tableAfterPage;
+          matchedBefore += page.matchedCount;
+          index += 1;
+        }
+        if (!hasMore) break;
+        afterRecordId = recordIds.at(-1);
+      }
+
+      if (failure && pages.length === 0) return err(failure);
+      const partialFailure =
+        failure &&
+        domainError.withDetails(failure, {
+          updatedCount: pages.reduce((total, page) => total + page.value.updatedCount, 0),
+        });
       return ok(mergeCommittedSelectorPages(pages, pluginExecution, partialFailure));
     });
   }
 
   /**
-   * Writes one selector update page in its own transaction: the next keyset page
-   * of a filter update, or every matched row when there is no position.
+   * Writes one selector update page in its own transaction: the page's ids that
+   * still match the filter, or every matched row when there is no position.
    */
   private async updateSelectorPage(
     context: IExecutionContext,
@@ -907,6 +1018,18 @@ export class RecordBulkUpdateService {
     const { table, filterSpec, resolvedFieldValues, pluginExecution, position } = page;
 
     return safeTry<CommittedSelectorPage, DomainError>(async function* () {
+      let pageSpec = filterSpec;
+      if (position) {
+        // Ids read back from storage, legacy formats included.
+        const recordIds: RecordId[] = [];
+        for (const recordId of position.recordIds) {
+          recordIds.push(yield* RecordId.forLookup(recordId));
+        }
+        pageSpec = new AndSpec<TableRecord, ITableRecordConditionSpecVisitor>(
+          RecordByIdsSpec.create(recordIds),
+          filterSpec
+        );
+      }
       const committed = yield* await service.domainWriteTransaction.execute(
         context,
         async (transactionContext) =>
@@ -955,28 +1078,19 @@ export class RecordBulkUpdateService {
             const mutationResult = yield* await service.tableRecordRepository.updateMany(
               transactionContext,
               preparedWrite.tableForWrite,
-              filterSpec,
+              pageSpec,
               mutateSpec,
               {
                 deferComputedUpdates: input.deferComputedUpdates,
                 enqueueDeferredComputedUpdates: input.enqueueDeferredComputedUpdates,
                 ...(input.typecast ? { fillLinkTitles: true } : {}),
                 ...(fillLinkTitleForeignTables.size > 0 ? { fillLinkTitleForeignTables } : {}),
-                ...(position
-                  ? {
-                      selectorBatch: {
-                        afterRecordId: position.afterRecordId,
-                        limit: position.pageSize,
-                      },
-                      boundedWrite: true,
-                    }
-                  : {}),
+                ...(position ? { boundedWrite: true } : {}),
               }
             );
             const pageInfo: SelectorPageFacts = {
               matchedCount: mutationResult.matchedCount ?? 0,
-              lastMatchedRecordId: mutationResult.lastMatchedRecordId,
-              hasMore: mutationResult.hasMore ?? false,
+              hasMore: position?.hasMore ?? false,
             };
             const orchestration = position
               ? toSelectorPageOrchestration(position, pageInfo)

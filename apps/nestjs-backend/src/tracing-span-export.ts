@@ -65,14 +65,10 @@ export const hashTraceId = (traceId: string): number => {
 export const getTraceDecision = (traceId: string, exportRatio: number): boolean =>
   hashTraceId(traceId) < exportRatio * 10000;
 
-// Prisma emits ~11 spans per query. Keep only the spine
-// (operation -> engine:query -> db_query) so the surviving db_query is never
-// orphaned (renders as a "Missing Span"); drop the rest.
-const PRISMA_SPINE_SPANS = new Set([
-  'prisma:client:operation',
-  'prisma:engine:query',
-  'prisma:engine:db_query',
-]);
+// Prisma emits several spans per query (serialize, connect, compile, ...). Keep only
+// the spine (operation -> db_query) so the surviving db_query is never orphaned
+// (renders as a "Missing Span"); drop the rest.
+const PRISMA_SPINE_SPANS = new Set(['prisma:client:operation', 'prisma:client:db_query']);
 
 export const isDroppedPrismaSpan = (span: ReadableSpan): boolean =>
   span.name.startsWith('prisma:') && !PRISMA_SPINE_SPANS.has(span.name);

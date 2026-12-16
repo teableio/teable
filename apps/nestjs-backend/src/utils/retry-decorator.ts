@@ -1,5 +1,6 @@
 import { Logger } from '@nestjs/common';
 import { getRandomFloat, HttpErrorCode } from '@teable/core';
+import { getPrismaDbErrorCode } from '@teable/db-main-prisma';
 import { thresholdConfig } from '../configs/threshold.config';
 import { CustomHttpException } from '../custom.exception';
 
@@ -40,9 +41,10 @@ function createRetryDecorator(config: IRetryConfig) {
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
           } catch (error: any) {
             const { errorCodes, errorMessage, errorCode } = config;
+            const dbErrorCode = getPrismaDbErrorCode(error);
             if (
               errorCodes.includes(error.code) ||
-              (error.meta?.code && errorCodes.includes(error.meta.code as string))
+              (dbErrorCode !== undefined && errorCodes.includes(dbErrorCode))
             ) {
               if (retries === maxRetries) {
                 logger.error(`${errorMessage} after ${retries} retries`, error.stack);

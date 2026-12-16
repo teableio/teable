@@ -234,7 +234,7 @@ describe('database health metrics and span processor', () => {
   it('ignores prisma spans so a statement is never counted twice', async () => {
     processor.onEnd(
       span({
-        name: 'prisma:engine:db_query',
+        name: 'prisma:client:db_query',
         attributes: {
           'db.system.name': 'postgresql',
           'db.namespace': 'app',

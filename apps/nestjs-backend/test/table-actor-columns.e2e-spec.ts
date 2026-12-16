@@ -1,6 +1,12 @@
 import type { INestApplication } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { FieldKeyType, FieldType } from '@teable/core';
+import {
+  FieldKeyType,
+  FieldType,
+  generateRecordId,
+  type IRecord,
+  type ISnapshotBase,
+} from '@teable/core';
 import { PrismaService } from '@teable/db-main-prisma';
 import { axios, tableActorColumnsVoSchema, type ITableFullVo } from '@teable/openapi';
 import { v2DataDbTokens } from '@teable/v2-adapter-db-postgres-shared';
@@ -33,6 +39,7 @@ import { createNewUserAxios } from './utils/axios-instance/new-user';
 import {
   createRecords,
   createTable,
+  getRecord,
   getRecords,
   initApp,
   permanentDeleteTable,
@@ -49,6 +56,9 @@ const actorColumns = [
 describe('Table actor enable API (real PostgreSQL)', () => {
   let app: INestApplication;
   let table: ITableFullVo;
+  let historicalRecordId: string;
+  const historicalTitle = 'before enable';
+  const historicalVersion = 7;
   const runnerPrototype = V2SchemaOperationRunnerService.prototype as unknown as {
     drainRunnableOperations(): Promise<void>;
     claimRunnableOperation(runner: SchemaOperationRunnerService, now: Date): Promise<unknown>;
@@ -87,16 +97,25 @@ describe('Table actor enable API (real PostgreSQL)', () => {
     table = await createTable(baseId, {
       name: 'Actor opt-in legacy fixture',
       fields: [{ name: 'Title', type: FieldType.SingleLineText }],
+      records: [],
     });
     const prisma = app.get(PrismaService);
     await prisma.tableMeta.update({ where: { id: table.id }, data: { actorStorageVersion: 0 } });
     const container = await app.get(V2ContainerService).getContainerForBase(baseId);
     const data = container.resolve<Kysely<V1TeableDatabase>>(v2DataDbTokens.db);
+    const physical = sql.table(table.dbTableName);
     for (const name of actorColumns) {
-      await sql`ALTER TABLE ${sql.table(table.dbTableName)} DROP COLUMN IF EXISTS ${sql.id(name)} CASCADE`.execute(
+      await sql`ALTER TABLE ${physical} DROP COLUMN IF EXISTS ${sql.id(name)} CASCADE`.execute(
         data
       );
     }
+    // Seed the pre-actor table directly so both the API and the enable worker start with old data.
+    historicalRecordId = generateRecordId();
+    const title = sql.id(table.fields[0].dbFieldName);
+    await sql`INSERT INTO ${physical} (__id, __created_by, __version, ${title})
+      VALUES (${historicalRecordId}, ${globalThis.testConfig.userId}, ${historicalVersion}, ${historicalTitle})`.execute(
+      data
+    );
   });
   afterEach(async () => {
     await permanentDeleteTable(baseId, table.id);
@@ -151,20 +170,50 @@ describe('Table actor enable API (real PostgreSQL)', () => {
 
   it('keeps disabled native CRUD and null actor output, then enqueues HTTP200 without hiding the table', async () => {
     const title = table.fields[0].id;
-    const created = await createRecords(table.id, {
-      records: [{ fields: { [title]: 'before enable' } }],
-    });
-    const record = created.records[0];
-    await updateRecord(table.id, record.id, {
-      fieldKeyType: FieldKeyType.Id,
-      record: { fields: { [title]: 'still native' } },
-    });
-    const records = await getRecords(table.id);
-    expect(records.records.find((item) => item.id === record.id)).toMatchObject({
+    const recordId = historicalRecordId;
+    const actorFields = {
       createdByActorType: null,
       createdByActorId: null,
       lastModifiedByActorType: null,
       lastModifiedByActorId: null,
+    };
+    const before = {
+      id: recordId,
+      createdBy: globalThis.testConfig.userId,
+      fields: { [title]: historicalTitle },
+      ...actorFields,
+    };
+    const snapshotUrl = `/table/${table.id}/record/socket/snapshot-bulk`;
+    const snapshotRequest = { ids: [recordId], projection: { [title]: true } };
+
+    expect(await getRecord(table.id, recordId)).toMatchObject(before);
+    const beforeSnapshot = await axios.post<ISnapshotBase<IRecord>[]>(snapshotUrl, snapshotRequest);
+    expect(beforeSnapshot.data).toMatchObject([
+      { id: recordId, v: historicalVersion, type: 'json0', data: before },
+    ]);
+
+    const after = { ...before, fields: { [title]: 'still native' } };
+    expect(
+      await updateRecord(table.id, recordId, {
+        fieldKeyType: FieldKeyType.Id,
+        record: { fields: after.fields },
+      })
+    ).toMatchObject(after);
+    const records = await getRecords(table.id, { fieldKeyType: FieldKeyType.Id });
+    expect(records.records.find((item) => item.id === recordId)).toMatchObject(after);
+    const afterSnapshot = await axios.post<ISnapshotBase<IRecord>[]>(snapshotUrl, snapshotRequest);
+    expect(afterSnapshot.data).toMatchObject([
+      { id: recordId, v: historicalVersion + 1, type: 'json0', data: after },
+    ]);
+
+    const fields = { [title]: 'created while disabled' };
+    const {
+      records: [created],
+    } = await createRecords(table.id, { records: [{ fields }] });
+    expect(await getRecord(table.id, created.id)).toMatchObject({
+      id: created.id,
+      fields,
+      ...actorFields,
     });
     const disabled = await axios.get(statusPath());
     expect(tableActorColumnsVoSchema.parse(disabled.data)).toMatchObject({
@@ -183,7 +232,8 @@ describe('Table actor enable API (real PostgreSQL)', () => {
       actorStorageVersion: 0,
       provisionState: 'ready',
     });
-    expect((await getRecords(table.id)).records.some((item) => item.id === record.id)).toBe(true);
+    const pending = await getRecords(table.id, { fieldKeyType: FieldKeyType.Id });
+    expect(pending.records.find((item) => item.id === recordId)).toMatchObject(after);
   });
 
   it('reuses one actual persisted operation for concurrent pending and running duplicates', async () => {

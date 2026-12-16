@@ -72,6 +72,12 @@ export interface ITableSchemaRepository {
     table: Table,
     mutateSpec: ISpecification<Table, ITableSpecVisitor>
   ): Promise<Result<Table, DomainError>>;
+  /** Reapply metadata statements after the data transaction for the same update committed. */
+  updateMetadataAfterDataCommit?(
+    context: IExecutionContext,
+    table: Table,
+    mutateSpec: ISpecification<Table, ITableSpecVisitor>
+  ): Promise<Result<Table, DomainError>>;
   /**
    * Create `__row_<viewId>` columns, backfill them, and build their indexes
    * on the non-transactional handle. Callers must invoke this before opening

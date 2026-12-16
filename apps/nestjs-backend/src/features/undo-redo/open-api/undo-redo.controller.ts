@@ -42,8 +42,10 @@ export class UndoRedoController {
   async undo(
     @Headers(windowIdHeader) windowId: string,
     @Param('tableId') tableId: string,
-    @Res({ passthrough: true }) res: Response
+    @Res({ passthrough: true }) res: Response,
+    @Headers('idempotency-key') actionId?: string
   ): Promise<IUndoVo> {
+    this.cls.set('trashActionId', actionId);
     const result = await this.undoRedoService.undo(tableId, windowId);
     this.applyUndoRedoEngineAttribution(result.engine, result.body.status);
     res.setHeader(X_TEABLE_UNDO_REDO_ENGINE_HEADER, result.engine);
@@ -70,8 +72,10 @@ export class UndoRedoController {
   async undoStream(
     @Headers(windowIdHeader) windowId: string,
     @Param('tableId') tableId: string,
-    @Res() response: Response
+    @Res() response: Response,
+    @Headers('idempotency-key') actionId?: string
   ): Promise<void> {
+    this.cls.set('trashActionId', actionId);
     await this.streamUndoRedoResponse(response, undoMode, () =>
       this.undoRedoService.undoStream(tableId, windowId)
     );

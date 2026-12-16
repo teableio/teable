@@ -27,7 +27,7 @@ export class DeleteFieldsCommand extends TableUpdateCommand {
     super(baseId, tableId);
   }
 
-  static create(raw: unknown): Result<DeleteFieldsCommand, DomainError> {
+  static create(raw: unknown, replayTrashId?: string): Result<DeleteFieldsCommand, DomainError> {
     const parsed = deleteFieldsInputSchema.safeParse(raw);
     if (!parsed.success) {
       return err(
@@ -38,16 +38,12 @@ export class DeleteFieldsCommand extends TableUpdateCommand {
       );
     }
 
+    const trashId = replayTrashId ?? parsed.data.trashId;
+
     return BaseId.create(parsed.data.baseId).andThen((baseId) =>
       TableId.create(parsed.data.tableId).andThen((tableId) =>
         createFieldIds(parsed.data.fieldIds).map(
-          (fieldIds) =>
-            new DeleteFieldsCommand(
-              baseId,
-              tableId,
-              dedupeFieldIds(fieldIds),
-              parsed.data.trashId
-            )
+          (fieldIds) => new DeleteFieldsCommand(baseId, tableId, dedupeFieldIds(fieldIds), trashId)
         )
       )
     );

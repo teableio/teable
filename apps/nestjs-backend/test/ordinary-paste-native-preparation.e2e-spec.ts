@@ -22,7 +22,6 @@ import {
 import { DEFAULT_TABLE_DATA_SAFETY_LIMITS } from '@teable/v2-core';
 import { thresholdConfig } from '../src/configs/threshold.config';
 import * as fieldFactory from '../src/features/field/model/factory';
-import { disableLegacyFieldAdmission } from './utils/disable-legacy-field-admission';
 import {
   createField,
   createTable,
@@ -38,17 +37,14 @@ describe('ordinary native paste preparation retirement (real HTTP)', () => {
   let app: INestApplication;
   let cookie: string;
   const baseId = globalThis.testConfig.baseId;
-  let restoreLegacyAdmission: (() => void) | undefined;
 
   beforeAll(async () => {
     const context = await initApp();
     app = context.app;
     cookie = context.cookie;
-    restoreLegacyAdmission = disableLegacyFieldAdmission();
   });
 
   afterAll(async () => {
-    restoreLegacyAdmission?.();
     await app.close();
   });
 
@@ -89,7 +85,9 @@ describe('ordinary native paste preparation retirement (real HTTP)', () => {
     const previousLimit = config.maxPasteCells;
     try {
       const content = Array.from({ length: rows }, (_, i) =>
-        Array<string>(columns).fill(String(i + 1)).join('\t')
+        Array<string>(columns)
+          .fill(String(i + 1))
+          .join('\t')
       ).join('\n');
       const url = urlBuilder(PASTE_URL, { tableId: table.id });
       const body: IPasteRo = {

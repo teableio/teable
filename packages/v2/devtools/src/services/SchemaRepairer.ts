@@ -1,10 +1,14 @@
-import type { SchemaRepairResult } from '@teable/v2-adapter-table-repository-postgres';
+import type {
+  SchemaRepairResult,
+  SchemaRuleManualRepairValues,
+} from '@teable/v2-adapter-table-repository-postgres';
 import type { Effect } from 'effect';
 import { Context } from 'effect';
 import type { CliError } from '../errors';
 
 export interface SchemaRepairOptions {
   readonly dryRun?: boolean;
+  readonly manualRepairValues?: SchemaRuleManualRepairValues;
 }
 
 export interface SchemaRepairSummary {

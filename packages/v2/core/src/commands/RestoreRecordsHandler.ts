@@ -129,10 +129,41 @@ export class RestoreRecordsHandler implements ICommandHandler<
         context,
         table,
         records.map((record) => record.recordId),
-        command.requireTrashRowReason
+        command.requireTrashRowReason,
+        command.deletionOperationId
       );
       if (surviving.isErr()) {
         return err(surviving.error);
+      }
+      if (
+        context.recordTrashAction &&
+        command.requireTrashRowReason === RECORD_REMOVAL_REASON.Deleted &&
+        surviving.value.size < records.length
+      ) {
+        const missing = records
+          .filter((record) => !surviving.value.has(record.recordId))
+          .map((record) => record.recordId);
+        const existing = await this.tableRecordRepository.listExistingRecordIds?.(
+          context,
+          table,
+          missing
+        );
+        if (existing?.isErr()) return err(existing.error);
+        const present = existing?.isOk() ? existing.value : new Set<string>();
+        for (const [outcome, ids] of [
+          ['alreadyPresent', missing.filter((id) => present.has(id))],
+          ['missing', missing.filter((id) => !present.has(id))],
+        ] as const) {
+          if (!ids.length) continue;
+          const receipt = await this.tableRecordRepository.recordDeleteUndoOutcome?.(
+            context,
+            table,
+            command.deletionOperationId,
+            ids,
+            outcome
+          );
+          if (receipt?.isErr()) return err(receipt.error);
+        }
       }
       records = records.filter((record) => surviving.value.has(record.recordId));
       if (records.length === 0) {
@@ -175,6 +206,20 @@ export class RestoreRecordsHandler implements ICommandHandler<
             true
           );
         }
+      }
+      if (
+        context.recordTrashAction &&
+        command.requireTrashRowReason === RECORD_REMOVAL_REASON.Deleted &&
+        existing.value.size
+      ) {
+        const receipt = await this.tableRecordRepository.recordDeleteUndoOutcome?.(
+          context,
+          table,
+          command.deletionOperationId,
+          [...existing.value],
+          'alreadyPresent'
+        );
+        if (receipt?.isErr()) return err(receipt.error);
       }
       records = records.filter((record) => !existing.value.has(record.recordId));
       if (records.length === 0) {
@@ -261,6 +306,7 @@ export class RestoreRecordsHandler implements ICommandHandler<
             builtRecords.value,
             {
               restoreRecordsById,
+              deletionOperationId: command.deletionOperationId,
               ...(cleanupTrashRecordIds.length > 0 ? { cleanupTrashRecordIds } : {}),
               ...(discardedTrashIndexRecordIds ? { discardedTrashIndexRecordIds } : {}),
               ...(command.cleanupAttachmentRefs
@@ -300,6 +346,20 @@ export class RestoreRecordsHandler implements ICommandHandler<
               phase1Batch,
               insertResult.value.computedChangesByRecord
             );
+          }
+
+          if (
+            transactionContext.recordTrashAction &&
+            command.requireTrashRowReason === RECORD_REMOVAL_REASON.Deleted
+          ) {
+            const receipt = await tableRecordRepository.recordDeleteUndoOutcome?.(
+              transactionContext,
+              table,
+              command.deletionOperationId,
+              batch.map((record) => record.recordId),
+              'restored'
+            );
+            if (receipt?.isErr()) return err(receipt.error);
           }
 
           return ok(

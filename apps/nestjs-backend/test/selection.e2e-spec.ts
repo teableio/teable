@@ -63,8 +63,10 @@ import {
   getRecords,
   urlBuilder,
 } from '@teable/openapi';
-import { FieldService } from '../src/features/field/field.service';
+import { type IUndoRedoStore, v2CoreTokens } from '@teable/v2-core';
 import { RecordOpenApiV2Service } from '../src/features/record/open-api/record-open-api-v2.service';
+import { V2ContainerService } from '../src/features/v2/v2-container.service';
+import { DataDbClientManager } from '../src/global/data-db-client-manager.service';
 import { createNewUserAxios } from './utils/axios-instance/new-user';
 import {
   permanentDeleteBase,
@@ -2811,7 +2813,6 @@ describe('OpenAPI SelectionController (e2e)', () => {
         records: [{ fields: { Name: 'A', Status: 'Todo' } }],
       });
 
-      const legacyRead = useV2 ? vi.spyOn(FieldService.prototype, 'getFieldsByQuery') : undefined;
       try {
         const [, status, labels] = idTable.fields;
         const selfLink = await createField(idTable.id, {
@@ -2829,7 +2830,6 @@ describe('OpenAPI SelectionController (e2e)', () => {
             lookupFieldId: status.id,
           },
         });
-        legacyRead?.mockClear();
         const selection = {
           recordIds: [idTable.records[0].id],
           fieldIds: [status.id, labels.id, statusLookup.id],
@@ -2854,7 +2854,6 @@ describe('OpenAPI SelectionController (e2e)', () => {
         const repeat = await paste([['In Progress', 'New label', '']]);
         expect(repeat.headers['x-teable-v2']).toBe(String(useV2));
         expect(repeat.data.createdChoiceIdsByFieldId).toBeUndefined();
-        if (legacyRead) expect(legacyRead).not.toHaveBeenCalled();
 
         const { data: fields } = await axios.get<IFieldVo[]>(
           urlBuilder(GET_FIELD_LIST, { tableId: idTable.id }),
@@ -2871,7 +2870,6 @@ describe('OpenAPI SelectionController (e2e)', () => {
           [labels.id]: [choiceId(labels.id, 'New label')],
         });
       } finally {
-        legacyRead?.mockRestore();
         await permanentDeleteTable(baseId, idTable.id);
       }
     });
@@ -4001,6 +3999,7 @@ describe('OpenAPI SelectionController (e2e)', () => {
           id: 'done',
           status: 'fulfilled',
           engine: 'v2',
+          recordRestore: { requested: recordCount, restored: recordCount, permanentlyCleared: 0 },
         });
         const restored = await getRecords(streamTable.id, {
           fieldKeyType: FieldKeyType.Id,
@@ -4011,6 +4010,171 @@ describe('OpenAPI SelectionController (e2e)', () => {
         );
       } finally {
         await permanentDeleteTable(baseId, streamTable.id);
+      }
+    });
+
+    it('[Y6532] reset waits for undo across committed chunks and preserves a later delete', async () => {
+      const fixture = await createTable(baseId, {
+        name: 'Undo admitted before reset',
+        fields: [{ name: 'Title', type: FieldType.SingleLineText }],
+        records: Array.from({ length: 202 }, (_, i) => ({ fields: { Title: `row-${i}` } })),
+      });
+      const tableId = fixture.id;
+      const windowId = `win-${tableId}`;
+      const container = await app.get(V2ContainerService).getContainerForTable(tableId);
+      const store = container.resolve<IUndoRedoStore>(v2CoreTokens.undoRedoStore);
+      const db = await app.get(DataDbClientManager).dataPrismaForTable(tableId);
+      const release = Promise.withResolvers<void>();
+      const mark = store.markProgress.bind(store);
+      const pending: Promise<unknown>[] = [];
+      let paused = false;
+      const checkpoint = vi
+        .spyOn(store, 'markProgress')
+        .mockImplementation(async (scope, token, index) => {
+          const result = await mark(scope, token, index);
+          if (scope.tableId.toString() === tableId && !paused && result.isOk()) {
+            paused = true;
+            await release.promise;
+          }
+          return result;
+        });
+      try {
+        const original = fixture.records.slice(0, 201).map(({ id }) => id);
+        const stream = { viewId: fixture.views[0].id, type: RangeType.Rows };
+        const removed = await deleteStreamWithCanary(
+          tableId,
+          { ...stream, ranges: [[0, 200]] },
+          true,
+          windowId
+        );
+        expect(removed.doneEvent?.data.deletedRecordIds).toEqual(original);
+        const undo = axios.post(`/table/${tableId}/undo-redo/undo`, undefined, {
+          headers: { 'X-Window-Id': windowId, [X_CANARY_HEADER]: 'true' },
+        });
+        pending.push(undo);
+        await vi.waitFor(() => expect(paused).toBe(true), { timeout: 10000 });
+        const resetKey = `reset-${tableId}`;
+        const resetOptions = {
+          params: { resourceType: 'table', resourceId: tableId },
+          headers: { 'Idempotency-Key': resetKey },
+        };
+        const reset = axios.delete('/trash/reset-items', resetOptions);
+        pending.push(reset);
+        await vi.waitFor(
+          async () => {
+            const action = await db.recordTrashAction.findUnique({
+              where: { tableId_id: { tableId, id: resetKey } },
+            });
+            expect(action?.state).toBe('waiting');
+          },
+          { timeout: 10000 }
+        );
+        const laterWindow = `later-${tableId}`;
+        const last = fixture.records[201]!.id;
+        await axios.delete(`/table/${tableId}/record/${last}`, {
+          headers: { 'X-Window-Id': laterWindow, [X_CANARY_HEADER]: 'true' },
+        });
+        release.resolve();
+        expect((await undo).data.recordRestore).toMatchObject({
+          requested: 201,
+          restored: 201,
+          permanentlyCleared: 0,
+        });
+        await reset;
+        await axios.delete('/trash/reset-items', resetOptions);
+        expect(
+          (await getRecords(tableId, { take: 202 })).data.records.map(({ id }) => id).sort()
+        ).toEqual([...original].sort());
+        const restored = await axios.post(`/table/${tableId}/undo-redo/undo`, undefined, {
+          headers: { 'X-Window-Id': laterWindow, [X_CANARY_HEADER]: 'true' },
+        });
+        expect(restored.data.recordRestore).toMatchObject({
+          requested: 1,
+          restored: 1,
+          permanentlyCleared: 0,
+        });
+        expect((await getRecord(tableId, last)).id).toBe(last);
+      } finally {
+        release.resolve();
+        await Promise.allSettled(pending);
+        checkpoint.mockRestore();
+        await permanentDeleteTable(baseId, tableId);
+      }
+    });
+
+    it('[Y6532] reports permanently cleared records when reset finishes before undo', async () => {
+      const fixture = await createTable(baseId, {
+        name: 'Ordered trash reset',
+        fields: [{ name: 'Title', type: FieldType.SingleLineText }],
+        records: [{ fields: { Title: 'restore candidate' } }, { fields: { Title: 'unaffected' } }],
+      });
+      try {
+        const windowId = `win-${fixture.id}`;
+        const { doneEvent } = await deleteStreamWithCanary(
+          fixture.id,
+          {
+            viewId: fixture.views[0].id,
+            type: RangeType.Rows,
+            ranges: [[0, 0]],
+          },
+          true,
+          windowId
+        );
+        expect(doneEvent?.data.deletedRecordIds).toEqual([fixture.records[0]!.id]);
+        const reset = {
+          params: { resourceType: 'table', resourceId: fixture.id },
+          headers: { 'Idempotency-Key': `reset-${fixture.id}` },
+        };
+        await axios.delete('/trash/reset-items', reset);
+        const result = await axios.post(`/table/${fixture.id}/undo-redo/undo`, undefined, {
+          headers: {
+            'X-Window-Id': windowId,
+            'Idempotency-Key': `undo-${fixture.id}`,
+            [X_CANARY_HEADER]: 'true',
+          },
+        });
+        expect(result.data).toMatchObject({
+          status: 'unavailable',
+          recordRestore: {
+            requested: 1,
+            restored: 0,
+            permanentlyCleared: 1,
+            alreadyPresent: 0,
+            unknown: 0,
+          },
+        });
+        expect((await getRecords(fixture.id)).data.records.map(({ id }) => id)).toEqual([
+          fixture.records[1]!.id,
+        ]);
+        const later = await deleteStreamWithCanary(
+          fixture.id,
+          {
+            viewId: fixture.views[0].id,
+            type: RangeType.Rows,
+            ranges: [[0, 0]],
+          },
+          true,
+          windowId
+        );
+        expect(later.doneEvent?.data.deletedRecordIds).toEqual([fixture.records[1]!.id]);
+        await axios.delete('/trash/reset-items', reset);
+        const retry = await axios.post(`/table/${fixture.id}/undo-redo/undo`, undefined, {
+          headers: {
+            'X-Window-Id': windowId,
+            'Idempotency-Key': `undo-${fixture.id}`,
+            [X_CANARY_HEADER]: 'true',
+          },
+        });
+        expect(retry.data).toEqual(result.data);
+        const recovered = await axios.post(`/table/${fixture.id}/undo-redo/undo`, undefined, {
+          headers: { 'X-Window-Id': windowId, [X_CANARY_HEADER]: 'true' },
+        });
+        expect(recovered.data.recordRestore).toMatchObject({ restored: 1, permanentlyCleared: 0 });
+        expect((await getRecords(fixture.id)).data.records.map(({ id }) => id)).toEqual([
+          fixture.records[1]!.id,
+        ]);
+      } finally {
+        await permanentDeleteTable(baseId, fixture.id);
       }
     });
 

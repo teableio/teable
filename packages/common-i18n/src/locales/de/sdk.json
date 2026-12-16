@@ -60,6 +60,10 @@
     "nothingToUndo": "Nichts zum rückgängig machen",
     "nothingToRedo": "Nichts zum Wiederholen",
     "undoSucceed": "Rückgängig machen erfolgreich",
+    "recordsRestored": "{{restored}} von {{requested}} Datensätzen wiederhergestellt.",
+    "recordsPermanentlyCleared": "Endgültig gelöscht: {{count}}.",
+    "recordsAlreadyPresent": "Bereits vorhanden: {{count}}.",
+    "recordsUnavailable": "Aus unbekanntem Grund nicht verfügbar: {{count}}.",
     "redoSucceed": "Wiederholen erfolgreich",
     "undoing": "Mache rückgängig...",
     "redoing": "Wiederhole..."
@@ -1638,7 +1642,8 @@
     "mail": {
       "failedToSendEmail": "E-Mail senden fehlgeschlagen",
       "recipientRequired": "\"to\" oder \"bcc\" muss mindestens eine gültige Empfänger-E-Mail-Adresse enthalten",
-      "allUnsubscribed": "Alle Empfänger haben sich abgemeldet. Prüfen Sie die Abmeldeliste."
+      "allUnsubscribed": "Alle Empfänger haben sich abgemeldet. Prüfen Sie die Abmeldeliste.",
+      "unsubscribeImportNoEmailColumn": "Die Datei enthält keine Spalte namens \"email\". Fügen Sie eine Kopfzeile mit diesem Namen hinzu und importieren Sie erneut."
     },
     "user": {
       "disallowSignUp": "Die aktuelle Instanz erlaubt keine Anmeldungen durch den Administrator",

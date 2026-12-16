@@ -81,4 +81,5 @@ overrides:
   '@nestjs/platform-express>multer': 2.5.0
 
 patchedDependencies:
+  '@prisma/client@7.10.1': patches/@prisma__client@7.10.1.patch
   unzipper@0.12.5: patches/unzipper@0.12.5.patch

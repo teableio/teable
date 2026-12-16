@@ -60,6 +60,10 @@
     "nothingToUndo": "Niente da annullare",
     "nothingToRedo": "Niente da ripetere",
     "undoSucceed": "Annullamento riuscito",
+    "recordsRestored": "Ripristinati {{restored}} record su {{requested}}.",
+    "recordsPermanentlyCleared": "Eliminati definitivamente: {{count}}.",
+    "recordsAlreadyPresent": "Già presenti: {{count}}.",
+    "recordsUnavailable": "Non disponibili per un motivo sconosciuto: {{count}}.",
     "redoSucceed": "Ripetizione riuscita",
     "undoing": "annullamento in corso...",
     "redoing": "ripetizione in corso..."
@@ -1642,7 +1646,8 @@
     "mail": {
       "failedToSendEmail": "Invio email fallito",
       "recipientRequired": "\"to\" o \"bcc\" deve contenere almeno un indirizzo e-mail valido",
-      "allUnsubscribed": "Tutti i destinatari si sono disiscritti. Controlla l'elenco delle disiscrizioni."
+      "allUnsubscribed": "Tutti i destinatari si sono disiscritti. Controlla l'elenco delle disiscrizioni.",
+      "unsubscribeImportNoEmailColumn": "Il file non contiene una colonna denominata \"email\". Aggiungi una riga di intestazione con questo nome e importa di nuovo."
     },
     "user": {
       "disallowSignUp": "L'istanza attuale non consente la registrazione da parte dell'amministratore",

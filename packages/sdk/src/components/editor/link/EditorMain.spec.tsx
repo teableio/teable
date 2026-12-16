@@ -9,12 +9,14 @@ import { describe, expect, it, vi } from 'vitest';
 import type * as Context from '../../../context';
 import type * as I18n from '../../../context/app/i18n';
 import type * as Hooks from '../../../hooks';
+import { InteractionMode, useInteractionModeStore } from '../../../store';
 import { LinkEditorMain } from './EditorMain';
 
 const captured = vi.hoisted(() => ({
   queries: [] as (IGetRecordsRo | undefined)[],
   permissionBaseIds: [] as (string | undefined)[],
   createRecord: undefined as ((recordId: string) => void) | undefined,
+  searchFocusOnMount: undefined as boolean | undefined,
 }));
 
 vi.mock('@teable/openapi', async (importOriginal) => {
@@ -66,7 +68,10 @@ vi.mock('../../../context/app/i18n', async (importOriginal) => {
 });
 
 vi.mock('../../search', () => ({
-  SearchInput: () => null,
+  SearchInput: ({ focusOnMount }: { focusOnMount?: boolean }) => {
+    captured.searchFocusOnMount = focusOnMount;
+    return null;
+  },
 }));
 
 vi.mock('../../create-record', () => ({
@@ -98,6 +103,24 @@ const options = {
 } as ILinkFieldOptions;
 
 describe('LinkEditorMain', () => {
+  it.each([
+    { mode: InteractionMode.Mouse, focusOnMount: true },
+    { mode: InteractionMode.Touch, focusOnMount: false },
+  ])(
+    'opens on the search box only where that raises no keyboard: $mode',
+    ({ mode, focusOnMount }) => {
+      act(() => useInteractionModeStore.setState({ interactionMode: mode }));
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <LinkEditorMain fieldId="fldLink" recordId="recHost" options={options} isEditing />
+        </QueryClientProvider>
+      );
+
+      expect(captured.searchFocusOnMount).toBe(focusOnMount);
+      act(() => useInteractionModeStore.setState({ interactionMode: InteractionMode.System }));
+    }
+  );
+
   it('restores filterLinkCellCandidate when switching back to the all list (T6679)', () => {
     render(
       <QueryClientProvider client={new QueryClient()}>

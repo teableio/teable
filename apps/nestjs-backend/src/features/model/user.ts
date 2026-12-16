@@ -15,18 +15,20 @@ export class UserModel {
     private readonly performanceCacheService: PerformanceCacheService,
     private readonly cls: ClsService<IClsStore>
   ) {
-    this.prismaService.$use(async (params, next) => {
+    // Read the keys before the write, clear them after it. Bulk writes name their users with
+    // `id: { in: [...] }`; as for collaborators, `in: undefined` fails before anything is written.
+    this.prismaService.onModelWrite('User', (event) => {
       const clearCacheKeys: (keyof IPerformanceCacheStore)[] = [];
-      if (
-        params.model === 'User' &&
-        (params.action.includes('update') || params.action.includes('delete'))
-      ) {
-        const whereId = params.args?.where?.id;
-        whereId && clearCacheKeys.push(generateUserCacheKey(whereId));
+      if (event.operation.includes('update') || event.operation.includes('delete')) {
+        const whereId = event.args?.where?.id;
+        if (typeof whereId === 'string') {
+          clearCacheKeys.push(generateUserCacheKey(whereId));
+        } else if (typeof whereId === 'object' && whereId !== null && 'in' in whereId) {
+          const userIds = whereId.in as string[];
+          clearCacheKeys.push(...userIds.map(generateUserCacheKey));
+        }
       }
-      const result = await next(params);
-      await clearCache(params, clearCacheKeys, this.performanceCacheService, this.cls);
-      return result;
+      return () => clearCache(event, clearCacheKeys, this.performanceCacheService, this.cls);
     });
   }
 

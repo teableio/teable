@@ -81,6 +81,17 @@ export interface SchemaRuleManualRepairOptions {
   readonly dryRun?: boolean;
 }
 
+export interface SchemaRuleAutoRepairOptions {
+  readonly dryRun?: boolean;
+}
+
+export interface SchemaRuleAutoRepairResult {
+  readonly statements?: ReadonlyArray<{
+    readonly sql: string;
+    readonly parameters: ReadonlyArray<unknown>;
+  }>;
+}
+
 /**
  * Result of validating a schema rule against the current database state.
  */
@@ -162,13 +173,23 @@ export interface ISchemaRule {
 
   /**
    * Executes a rule-specific manual repair path when auto repair is not sufficient.
-   * Backend services should only orchestrate/dispatch into this hook.
+   * Can return the SQL statements prepared for a dry run.
    */
   manualRepair?(
     ctx: SchemaRuleContext,
     values: SchemaRuleManualRepairValues | undefined,
     options?: SchemaRuleManualRepairOptions
-  ): Promise<Result<void, DomainError>>;
+  ): Promise<Result<SchemaRuleAutoRepairResult | void, DomainError>>;
+
+  /**
+   * Executes a rule-specific async auto-repair path (for repairs that span both
+   * data and meta planes or require runtime inspection before emitting changes).
+   * When defined and `repair.mode === 'auto'`, SchemaRepairer calls this instead of `up()`.
+   */
+  autoRepair?(
+    ctx: SchemaRuleContext,
+    options?: SchemaRuleAutoRepairOptions
+  ): Promise<Result<SchemaRuleAutoRepairResult | void, DomainError>>;
 
   /**
    * Validates whether the current database state satisfies this rule.

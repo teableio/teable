@@ -58,7 +58,10 @@ export const OverflowTooltip = (props: IOverflowTooltipProps) => {
     <div
       ref={contentRef}
       dir={contentDir}
-      className={cn('overflow-hidden whitespace-pre-wrap break-all line-clamp-6', className)}
+      className={cn(
+        'overflow-hidden whitespace-pre-wrap break-words line-clamp-6 [overflow-wrap:anywhere]',
+        className
+      )}
       onClick={(e) => {
         if (onClick) {
           e.stopPropagation();
@@ -106,7 +109,9 @@ export const OverflowTooltip = (props: IOverflowTooltipProps) => {
           </div>
         </TooltipTrigger>
         <TooltipPortal>
-          <TooltipContent className={cn('max-w-60 break-all', tooltipClassName)}>
+          <TooltipContent
+            className={cn('max-w-60 break-words [overflow-wrap:anywhere]', tooltipClassName)}
+          >
             <p dir={contentDir}>{text}</p>
           </TooltipContent>
         </TooltipPortal>

@@ -8,7 +8,12 @@ import {
   type IFieldVo,
 } from '@teable/core';
 import { ResourceType } from '@teable/openapi';
-import { v2DataDbTokens, v2MetaDbTokens } from '@teable/v2-adapter-db-postgres-pg';
+import {
+  getPostgresTransaction,
+  resolvePostgresDbOrTx,
+  v2DataDbTokens,
+  v2MetaDbTokens,
+} from '@teable/v2-adapter-db-postgres-pg';
 import { domainError, ok, v2CoreTokens } from '@teable/v2-core';
 import type {
   DomainError,
@@ -25,7 +30,7 @@ import type {
 } from '@teable/v2-core';
 import type { DependencyContainer } from '@teable/v2-di';
 import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
-import type { Kysely } from 'kysely';
+import { sql, type Generated, type Kysely } from 'kysely';
 import { err } from 'neverthrow';
 import { V2ContainerService } from './v2-container.service';
 import { V2ProjectionRegistrar, type IV2ProjectionRegistrar } from './v2-projection-registrar';
@@ -38,6 +43,7 @@ type IV2FieldDeleteCompatDb = V1TeableDatabase & {
     resource_type: string;
     snapshot: string;
     created_by: string;
+    created_time: Generated<Date>;
   };
 };
 /* eslint-enable @typescript-eslint/naming-convention */
@@ -342,6 +348,25 @@ const getReferencesByFieldId = (
   return referencesByFieldId;
 };
 
+const replayOperationIdExpression = sql<string>`cast(table_trash.snapshot as jsonb) ->> 'replayOperationId'`;
+
+const hasReplaySnapshot = async (
+  db: Kysely<IV2FieldDeleteCompatDb>,
+  tableId: string,
+  trashId: string,
+  replayOperationId: string
+): Promise<boolean> => {
+  const row = await db
+    .selectFrom('table_trash')
+    .select('id')
+    .where('id', '=', trashId)
+    .where('table_id', '=', tableId)
+    .where('resource_type', '=', ResourceType.Field)
+    .where(replayOperationIdExpression, '=', replayOperationId)
+    .executeTakeFirst();
+  return row !== undefined;
+};
+
 type ILegacyTrashSnapshot = {
   payload: ILegacyDeleteFieldsPayloadSnapshot;
   replayOperationId?: string;
@@ -408,9 +433,15 @@ export class V2FieldDeleteCompatCompletion implements IFieldDeleteSnapshotSinkCo
     return this.input.operationId;
   }
 
-  async complete(_context: IExecutionContext): Promise<Result<void, DomainError>> {
+  async complete(context: IExecutionContext): Promise<Result<void, DomainError>> {
+    const transaction = getPostgresTransaction<IV2FieldDeleteCompatDb>(context, 'data');
+    if (this.input.replayOperationId && !transaction) {
+      return err(
+        domainError.invariant({ message: 'Field trash replay requires a data transaction' })
+      );
+    }
     const container = await this.v2ContainerService.getContainerForTable(this.input.tableId);
-    const db = container.resolve<Kysely<IV2FieldDeleteCompatDb>>(v2DataDbTokens.db);
+    const db = transaction ?? container.resolve<Kysely<IV2FieldDeleteCompatDb>>(v2DataDbTokens.db);
     const tableMapper = container.resolve<ITableMapper>(v2CoreTokens.tableMapper);
     const legacyPayloadResult = legacyPayloadFromSnapshots(
       tableMapper,
@@ -446,7 +477,8 @@ export class V2FieldDeleteCompatCompletion implements IFieldDeleteSnapshotSinkCo
       .executeTakeFirst();
     const existingSnapshot = parseLegacyTrashSnapshot(existing?.snapshot);
     // Merge across the leaves of one batch redo, including a retry that took a new
-    // reservation id; a row written by an original delete is replaced instead.
+    // reservation id; a row written by an original delete is replaced instead. The
+    // callers hold the exclusive table lease, so this read-then-write is serialized.
     const payloadToWrite =
       existingSnapshot?.replayOperationId != null
         ? mergeLegacyPayload(existingSnapshot.payload, legacyPayload)
@@ -462,6 +494,14 @@ export class V2FieldDeleteCompatCompletion implements IFieldDeleteSnapshotSinkCo
         .where('resource_type', '=', ResourceType.Field)
         .execute();
     } else {
+      const idTaken = await db
+        .selectFrom('table_trash')
+        .select('id')
+        .where('id', '=', operationId)
+        .executeTakeFirst();
+      if (idTaken) {
+        return err(domainError.conflict({ message: 'Field trash replay id is already in use' }));
+      }
       await db
         .insertInto('table_trash')
         .values({
@@ -484,6 +524,23 @@ export class V2FieldDeleteSnapshotSink implements IFieldDeleteSnapshotSink {
     private readonly v2ContainerService: V2ContainerService
   ) {}
 
+  async hasCompletedReplay(
+    context: IExecutionContext,
+    tableId: string,
+    trashId: string
+  ): Promise<Result<boolean, DomainError>> {
+    const operationId = context.undoRedo?.operationId;
+    if (!operationId) return ok(false);
+
+    const container = await this.v2ContainerService.getContainerForTable(tableId);
+    const db = resolvePostgresDbOrTx(
+      container.resolve<Kysely<IV2FieldDeleteCompatDb>>(v2DataDbTokens.db),
+      context,
+      'data'
+    );
+    return ok(await hasReplaySnapshot(db, tableId, trashId, operationId));
+  }
+
   async prepare(
     context: IExecutionContext,
     input: FieldDeleteSnapshotSinkInput
@@ -494,7 +551,7 @@ export class V2FieldDeleteSnapshotSink implements IFieldDeleteSnapshotSink {
       );
     }
 
-    const references = await this.metaDb
+    const references = await resolvePostgresDbOrTx(this.metaDb, context, 'meta')
       .selectFrom('reference')
       .select(['from_field_id', 'to_field_id'])
       .where('from_field_id', 'in', [...input.fieldIds])

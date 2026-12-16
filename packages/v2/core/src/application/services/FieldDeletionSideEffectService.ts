@@ -82,7 +82,8 @@ export class FieldDeletionSideEffectService {
   async execute(
     context: ExecutionContextPort.IExecutionContext,
     input: FieldDeletionSideEffectServiceInput,
-    preparation?: FieldDeletionSideEffectPreparation
+    preparation?: FieldDeletionSideEffectPreparation,
+    metadataOnly = false
   ): Promise<Result<FieldDeletionSideEffectServiceResult, DomainError>> {
     const service = this; // NOSONAR typescript:S7740 -- generator functions cannot be arrow functions, so `this` must be captured
     const result = await safeTry<FieldDeletionSideEffectServiceResult, DomainError>(
@@ -117,7 +118,7 @@ export class FieldDeletionSideEffectService {
                 .andThen((updated) =>
                   completeFieldSideEffectUpdate(updated, sideEffect.mutateSpec)
                 ),
-            { publishEvents: false }
+            { publishEvents: false, metadataOnly }
           );
           foreignTableState.set(updateResult.table.id().toString(), updateResult.table);
           events.push(...updateResult.events);

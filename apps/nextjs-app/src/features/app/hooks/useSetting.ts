@@ -25,7 +25,9 @@ export const useSetting = () => {
     disallowSignUp,
     disallowSpaceCreation: !user.isAdmin && (isLoading || disallowSpaceCreation),
     disallowSpaceInvitation: !user.isAdmin && (isLoading || disallowSpaceInvitation),
-    disallowDashboard,
+    // Off only once the setting has arrived: while it loads, or after its request failed,
+    // dashboards count as disallowed. A setting without the switch, from an older server, allows them.
+    disallowDashboard: !setting || disallowDashboard,
     appGenerationEnabled,
     createdTime,
     enableCreditReward,

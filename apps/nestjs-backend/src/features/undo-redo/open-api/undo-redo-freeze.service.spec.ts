@@ -1,10 +1,21 @@
 import { HttpErrorCode } from '@teable/core';
 import { createUndoRedoCommand, ok } from '@teable/v2-core';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  createUndoAdmissionFixture,
+  type UndoAdmissionFixture,
+} from '../../../../test/utils/undo-admission-fixture';
 import { CustomHttpException } from '../../../custom.exception';
 import { UndoRedoService } from './undo-redo.service';
 
 describe('UndoRedoService write freeze', () => {
+  let admission: UndoAdmissionFixture;
+  beforeAll(async () => {
+    admission = await createUndoAdmissionFixture();
+  });
+  afterAll(async () => {
+    await admission?.close();
+  });
   const freezeError = new CustomHttpException(
     'Space data database migration is in progress',
     HttpErrorCode.CONFLICT,
@@ -31,6 +42,7 @@ describe('UndoRedoService write freeze', () => {
   };
   const permissionService = {
     validPermissions: vi.fn(),
+    undoCredentialFingerprint: vi.fn().mockResolvedValue('fixture-signature'),
   };
 
   const service = () =>
@@ -44,8 +56,9 @@ describe('UndoRedoService write freeze', () => {
       migrationGuard as never
     );
 
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.clearAllMocks();
+    await admission.clear();
     migrationGuard.assertTableWritable.mockRejectedValue(freezeError);
   });
 
@@ -93,10 +106,8 @@ describe('UndoRedoService write freeze', () => {
     });
 
     migrationGuard.assertTableWritable.mockResolvedValue(undefined);
-    v2ContainerService.getContainerForTable.mockResolvedValue({
-      resolve: () => v2StackService,
-    });
-    v2ContextFactory.createContext.mockResolvedValue({});
+    v2ContainerService.getContainerForTable.mockResolvedValue(admission.container(v2StackService));
+    v2ContextFactory.createContext.mockResolvedValue({ actorId: 'usrxxx' });
     v2StackService.applyUndo.mockResolvedValue(
       ok({
         scope: {},

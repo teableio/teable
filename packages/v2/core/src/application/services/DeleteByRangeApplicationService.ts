@@ -285,7 +285,14 @@ export class DeleteByRangeApplicationService {
         'teable.record_count': plan.recordIds.length,
         'teable.delete_mode': 'direct',
       },
-      () => this.finalizeDeletePlan(context, plan, persistResult.value, pluginExecutionResult.value)
+      () =>
+        this.finalizeDeletePlan(
+          context,
+          plan,
+          persistResult.value,
+          operationId,
+          pluginExecutionResult.value
+        )
     );
   }
 
@@ -1476,6 +1483,7 @@ export class DeleteByRangeApplicationService {
     context: IExecutionContext,
     plan: PreparedDeletePlan,
     persist: DeletePersistOutcome,
+    deletionOperationId: string,
     pluginExecution?: RecordWritePluginExecution
   ): Promise<Result<DeleteByRangeResult, DomainError>> {
     const { recordSnapshots, events } = persist;
@@ -1483,7 +1491,9 @@ export class DeleteByRangeApplicationService {
       context,
       plan.table,
       recordSnapshots,
-      recordSnapshots.map((snapshot) => snapshot.id)
+      recordSnapshots.map((snapshot) => snapshot.id),
+      undefined,
+      deletionOperationId
     );
     if (undoRedoResult.isErr()) {
       return err(undoRedoResult.error);

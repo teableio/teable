@@ -1,9 +1,11 @@
 /* eslint-disable sonarjs/no-duplicate-string */
+import { randomUUID } from 'node:crypto';
 import { Inject, Injectable, Logger, Optional, ServiceUnavailableException } from '@nestjs/common';
 import type { Action, FieldType, IFieldVo, IRecord } from '@teable/core';
 import { HttpErrorCode, IdPrefix, Role } from '@teable/core';
 import type { DataPrismaService } from '@teable/db-data-prisma';
-import { PrismaService } from '@teable/db-main-prisma';
+import { getMetaDatabaseUrl } from '@teable/db-data-prisma';
+import { Prisma, PrismaService } from '@teable/db-main-prisma';
 import type {
   IDeleteTrashQuery,
   IGetTrashItemRecordsQuery,
@@ -26,12 +28,16 @@ import {
   TableTrashType,
   TrashType,
 } from '@teable/openapi';
-import { v2DataDbTokens, v2MetaDbTokens } from '@teable/v2-adapter-db-postgres-pg';
+import { v2DataDbTokens } from '@teable/v2-adapter-db-postgres-pg';
 import {
-  deleteAttachmentTableRefsByFieldIds,
+  runOrderedTrashAction,
+  fenceTrashBatch,
   RECORD_TRASH_MEMBER_SNAPSHOT,
+  TrashAuthorizationLost,
+  type TrashActionFence,
 } from '@teable/v2-adapter-table-repository-postgres';
 import {
+  ActorId,
   DELETED_RECORD_TRASH_MARKER_SNAPSHOT,
   RECORD_REMOVAL_REASON,
   RestoreFieldStreamCommand,
@@ -40,6 +46,7 @@ import {
   v2CoreTokens,
 } from '@teable/v2-core';
 import type {
+  IUndoRedoStore,
   ICommandBus,
   RestoreFieldStreamResult,
   RestoreRecordInput,
@@ -48,6 +55,7 @@ import type {
   TableQueryService,
 } from '@teable/v2-core';
 import { Knex } from 'knex';
+import type { Kysely } from 'kysely';
 import { chunk, keyBy } from 'lodash';
 import { InjectModel } from 'nest-knexjs';
 import { ClsService } from 'nestjs-cls';
@@ -67,6 +75,10 @@ import { baseDisplayName } from '../../utils/base-name';
 import { getPublicFullStorageUrl } from '../attachments/plugins/utils';
 import { AuditScope } from '../audit/audit-scope';
 import { PermissionService } from '../auth/permission.service';
+import {
+  type IUserOrganizationResolver,
+  USER_ORGANIZATION_RESOLVER,
+} from '../auth/user-organization-resolver';
 import { PROJECT_NODE_LOCK_TTL_SECONDS, projectNodeLockName } from '../base-node/project-node-lock';
 import { CanaryService, type IV2Decision } from '../canary/canary.service';
 import { RecordCommentCleanupService } from '../comment/record-comment-cleanup.service';
@@ -102,6 +114,11 @@ import { SpaceDataDbMigrationGuardService } from '../space/space-data-db-migrati
 import { SpaceService } from '../space/space.service';
 import type { TrustedRetentionCapability } from '../table-lifecycle/trusted-retention-context.service';
 import { TrustedRetentionContextService } from '../table-lifecycle/trusted-retention-context.service';
+import { finishReadyUndo } from '../undo-redo/open-api/finish-ready-undo';
+import {
+  type IUndoRedoPermissionResolver,
+  UNDO_REDO_PERMISSION_RESOLVER,
+} from '../undo-redo/undo-redo-permission';
 import { UserService } from '../user/user.service';
 import { V2ContainerService } from '../v2/v2-container.service';
 import { V2ExecutionContextFactory } from '../v2/v2-execution-context.factory';
@@ -142,9 +159,8 @@ const TRASH_RESET_ACTION = 'trash.reset';
 const TRASH_HOT_SCAN_BATCH = 1000;
 const TRASH_HOT_MAX_SCANNED = 5000;
 
-// rth1: hot-zone cursor of the trash-item records walk — exclusive (created_time, id)
-// resume point in the PG zone. Once a page is served (even partially) from cold parts the
-// cursor becomes the cold reader's self-describing `rms1:` form and skips PG entirely.
+// Exclusive (created_time, id) resume point for table trash and hot trash-item records.
+// Record pages that reach cold storage switch to the cold reader's `rms1:` cursor.
 const TRASH_HOT_CURSOR_PREFIX = 'rth1:';
 
 const encodeTrashHotCursor = (k: Date, id: string): string =>
@@ -281,11 +297,13 @@ type IRecordTrashDelegate = {
   deleteMany<TArgs>(args: TArgs): Promise<unknown>;
 };
 
-type ITrashDataPrisma = {
+type ITrashDataPrisma = Pick<DataPrismaService, '$queryRaw' | '$executeRaw'> & {
   tableTrash: ITableTrashDelegate;
   recordTrash: IRecordTrashDelegate;
+  attachmentsTable: Pick<DataPrismaService['attachmentsTable'], 'deleteMany'>;
   recordTrashMember: DataPrismaService['recordTrashMember'];
   $executeRawUnsafe(query: string, ...values: unknown[]): Promise<number>;
+  $queryRawUnsafe<T>(query: string, ...values: unknown[]): Promise<T>;
 };
 
 export type IGetTrashItemsOptions = {
@@ -321,6 +339,12 @@ const nodeDescriptorOf = (type: string) => {
 export class TrashService {
   private readonly logger = new Logger(TrashService.name);
   @Inject(AuditScope) protected readonly audit!: AuditScope;
+  @Optional()
+  @Inject(USER_ORGANIZATION_RESOLVER)
+  private readonly userOrganization?: IUserOrganizationResolver;
+  @Optional()
+  @Inject(UNDO_REDO_PERMISSION_RESOLVER)
+  private readonly replayPermission?: IUndoRedoPermissionResolver;
   @Optional()
   @Inject(TrashResourceHandlerRegistry)
   protected readonly resourceHandlers?: TrashResourceHandlerRegistry;
@@ -881,7 +905,7 @@ export class TrashService {
           await Promise.all(
             chunk(resourceIds, IN_CHUNK).map((ids) =>
               this.prismaService.field.findMany({
-                where: { id: { in: ids }, deletedTime: { not: null } },
+                where: { tableId, id: { in: ids }, deletedTime: { not: null } },
                 select: {
                   id: true,
                   name: true,
@@ -1076,10 +1100,19 @@ export class TrashService {
     const createdTimeLte = deletedTimeEnd ? new Date(deletedTimeEnd) : undefined;
 
     const dataPrisma = this.getTrashDataPrismaExecutor(await this.trashDataPrismaForTable(tableId));
+    const position = cursor ? decodeTrashHotCursor(cursor) : undefined;
     const list = await dataPrisma.tableTrash.findMany({
       where: {
         tableId,
         resourceType: resourceTypes?.length ? { in: resourceTypes } : { not: 'deleteLinkRecovery' },
+        ...(position
+          ? {
+              OR: [
+                { createdTime: { lt: position.k } },
+                { createdTime: position.k, id: { lt: position.id } },
+              ],
+            }
+          : {}),
         ...(deletedBy?.length ? { createdBy: { in: deletedBy } } : {}),
         ...(createdTimeGte || createdTimeLte
           ? {
@@ -1098,15 +1131,14 @@ export class TrashService {
         createdTime: true,
       },
       take: pageSize + 1,
-      cursor: cursor ? { id: cursor } : undefined,
-      orderBy: {
-        createdTime: 'desc',
-      },
+      cursor: cursor && !position ? { id: cursor } : undefined,
+      orderBy: [{ createdTime: 'desc' }, { id: 'desc' }],
     });
 
     if (list.length > pageSize) {
-      const nextItem = list.pop();
-      nextCursor = nextItem?.id;
+      list.pop();
+      const last = list[list.length - 1]!;
+      nextCursor = encodeTrashHotCursor(last.createdTime, last.id);
     }
 
     const deletedResourceMap: Record<
@@ -1118,40 +1150,78 @@ export class TrashService {
       [TableTrashType.Record]: [],
     };
     const deletedBySet: Set<string> = new Set();
-    const trashItems = await Promise.all(
-      list.map(async (item) => {
-        const { id, snapshot, createdBy, createdTime } = item;
-        const parsedSnapshot = JSON.parse(snapshot);
-        const resourceType = item.resourceType as TableTrashType;
+    const fieldIds = new Set<string>();
+    const parsedItems = list.map((item) => {
+      const parsedSnapshot = JSON.parse(item.snapshot);
+      const resourceType = item.resourceType as TableTrashType;
+      const resourceIds: string[] =
+        resourceType === TableTrashType.Field
+          ? (parsedSnapshot.fields as IFieldVo[]).map(({ id }) => id)
+          : parsedSnapshot;
+      if (resourceType === TableTrashType.Field) {
+        for (const id of resourceIds) fieldIds.add(id);
+      }
+      return { item, resourceType, resourceIds };
+    });
+    // Resolve membership before truncating a legacy batch. Only visible fields need full metadata.
+    const tombstones = new Set<string>();
+    for (const ids of chunk([...fieldIds], IN_CHUNK)) {
+      const fields = await this.prismaService.field.findMany({
+        where: { tableId, id: { in: ids }, deletedTime: { not: null } },
+        select: { id: true },
+      });
+      for (const { id } of fields) tombstones.add(id);
+    }
+    const trashItems = (
+      await Promise.all(
+        parsedItems.map(async ({ item, resourceType, resourceIds }) => {
+          const { id, snapshot, createdBy, createdTime } = item;
 
-        const resourceIds: string[] =
-          resourceType === TableTrashType.Field
-            ? (parsedSnapshot.fields as IFieldVo[]).map(({ id }) => id)
-            : parsedSnapshot;
-        const memberBacked =
-          resourceType === TableTrashType.Record && snapshot === RECORD_TRASH_MEMBER_SNAPSHOT;
-        const [previewResourceIds, totalResourceCount] = memberBacked
-          ? await Promise.all([
-              this.projectRecordMemberPreview(dataPrisma, tableId, id),
-              dataPrisma.recordTrashMember.count({ where: { operationId: id } }),
-            ])
-          : ([
-              resourceIds.slice(0, TABLE_TRASH_RESOURCE_PREVIEW_LIMIT),
-              resourceIds.length,
-            ] as const);
-        deletedResourceMap[resourceType].push(...previewResourceIds);
-        deletedBySet.add(createdBy);
+          if (resourceType === TableTrashType.Field) {
+            const ids = resourceIds.filter((fieldId) => tombstones.has(fieldId));
+            if (!ids.length) return [];
+            deletedBySet.add(createdBy);
+            const previewIds = ids.slice(0, TABLE_TRASH_RESOURCE_PREVIEW_LIMIT);
+            deletedResourceMap[resourceType].push(...previewIds);
+            return [
+              {
+                id,
+                resourceType,
+                deletedTime: createdTime.toISOString(),
+                deletedBy: createdBy,
+                resourceIds: previewIds,
+                totalResourceCount: ids.length,
+              },
+            ];
+          }
 
-        return {
-          id,
-          resourceType: resourceType,
-          deletedTime: createdTime.toISOString(),
-          deletedBy: createdBy,
-          resourceIds: previewResourceIds,
-          totalResourceCount,
-        };
-      })
-    );
+          deletedBySet.add(createdBy);
+          const memberBacked =
+            resourceType === TableTrashType.Record && snapshot === RECORD_TRASH_MEMBER_SNAPSHOT;
+          const [previewResourceIds, totalResourceCount] = memberBacked
+            ? await Promise.all([
+                this.projectRecordMemberPreview(dataPrisma, tableId, id),
+                dataPrisma.recordTrashMember.count({ where: { operationId: id } }),
+              ])
+            : ([
+                resourceIds.slice(0, TABLE_TRASH_RESOURCE_PREVIEW_LIMIT),
+                resourceIds.length,
+              ] as const);
+          deletedResourceMap[resourceType].push(...previewResourceIds);
+
+          return [
+            {
+              id,
+              resourceType,
+              deletedTime: createdTime.toISOString(),
+              deletedBy: createdBy,
+              resourceIds: previewResourceIds,
+              totalResourceCount,
+            },
+          ];
+        })
+      )
+    ).flat();
 
     const resourceMap: IResourceMapVo = {};
 
@@ -1494,10 +1564,6 @@ export class TrashService {
         return { coldRows: [], nextCursor: encodeRemovalColdCursor(boundary) };
       }
       const tombstoneClient = await this.trashTombstoneClientForTable(tableId);
-      const tombstones = await this.recordRemovalTombstoneService.loadTombstonedRecordIds(
-        tombstoneClient,
-        tableId
-      );
       const cold = await this.recordRemovalColdReadService.collectArchivedRows({
         tableId,
         reason: RECORD_REMOVAL_REASON.Deleted,
@@ -1519,7 +1585,17 @@ export class TrashService {
           ? (row) => legacyIds.has(row.recordId)
           : (row) => row.operationId === trashId,
         filterCandidateIds: candidateMembers,
-        isTombstoned: (recordId, removedTime) => isTombstonedAt(tombstones, recordId, removedTime),
+        filterCandidateRows: async (rows) => {
+          const marks = await this.recordRemovalTombstoneService.loadTombstonedRecordIds(
+            tombstoneClient,
+            tableId,
+            tombstoneClient,
+            rows.map((row) => row.recordId)
+          );
+          return rows.filter(
+            (row) => !isTombstonedAt(marks, row.recordId, row.removedTime, row.operationId)
+          );
+        },
         seenIds,
       });
       return { coldRows: cold.rows, nextCursor: cold.nextCursor };
@@ -1550,13 +1626,15 @@ export class TrashService {
     const client = await this.trashTombstoneClientForTable(tableId);
     const tombstones = await this.recordRemovalTombstoneService.loadTombstonedRecordIds(
       client,
-      tableId
+      tableId,
+      client,
+      recordIds
     );
     const found = await this.recordRemovalColdReadService.lookupArchivedRowsByRecordIds({
       tableId,
       reason: RECORD_REMOVAL_REASON.Deleted,
       recordIds,
-      isTombstoned: (recordId, removedTime) => isTombstonedAt(tombstones, recordId, removedTime),
+      isTombstoned: (id, time, operation) => isTombstonedAt(tombstones, id, time, operation),
     });
     const itemTimeIso = itemCreatedTime.toISOString();
     return [...found.values()].filter(
@@ -2122,7 +2200,11 @@ export class TrashService {
         },
       });
     }
-    if (event.code === 'conflict' || event.code?.startsWith('conflict.')) {
+    if (
+      event.code === 'conflict' ||
+      event.code?.startsWith('conflict.') ||
+      event.code?.startsWith('schema_coordination.')
+    ) {
       return new CustomHttpException(event.message, HttpErrorCode.CONFLICT, {
         localization: {
           i18nKey: 'httpErrors.baseNode.projectBusy',
@@ -3057,7 +3139,7 @@ export class TrashService {
 
     // One `trash.reset` row with what was purged; the rows the purge writes on its own (a table's or
     // a routine's permanent delete) join its operation.
-    await this.audit.withOperation({ rootAction: TRASH_RESET_ACTION, resourceId }, async () => {
+    return this.audit.withOperation({ rootAction: TRASH_RESET_ACTION, resourceId }, async () => {
       if (resourceType === TrashType.Base) {
         let counts: Record<string, number> | undefined;
         await this.withProjectLock(resourceId, async () => {
@@ -3077,6 +3159,7 @@ export class TrashService {
       if (resourceType === TrashType.Table) {
         const counts = await this.resetTableTrashItems(resourceId);
         await this.auditTrashReset(resourceId, { resourceType, tableId: resourceId }, counts);
+        return counts;
       }
     });
   }
@@ -3123,109 +3206,718 @@ export class TrashService {
       true
     );
 
-    const dataPrisma = this.getTrashDataPrismaExecutor(await this.trashDataPrismaForTable(tableId));
-    const deletedList = await dataPrisma.tableTrash.findMany({
-      where: { tableId, resourceType: { not: 'deleteLinkRecovery' } },
-      select: { id: true, resourceType: true, snapshot: true },
-    });
-    let deletedViewIds: string[] = [];
-    let deletedFieldIds: string[] = [];
-    let deletedRecordIds: string[] = [];
-
-    for (const { id, resourceType, snapshot } of deletedList) {
-      const parsedSnapshot = JSON.parse(snapshot);
-
-      if (resourceType === TableTrashType.View) {
-        deletedViewIds.push(...parsedSnapshot);
+    const container = await this.v2ContainerService.getContainerForTable(tableId);
+    const db = container.resolve<Kysely<Record<string, never>>>(v2DataDbTokens.db);
+    const id = this.cls.get('trashActionId') ?? randomUUID();
+    const resetActor = this.cls.get('user.id');
+    const issued = accessTokenId
+      ? await this.permissionService.undoCredentialFingerprint(resetActor, accessTokenId)
+      : null;
+    if (accessTokenId && !issued)
+      throw new CustomHttpException('Reset authorization expired', HttpErrorCode.UNAUTHORIZED);
+    const authorizeReset = async () => {
+      if (
+        accessTokenId &&
+        (await this.permissionService.undoCredentialFingerprint(resetActor, accessTokenId)) !==
+          issued
+      )
+        throw new TrashAuthorizationLost('Reset authorization expired');
+      try {
+        const organization = await this.userOrganization?.getUserOrganization(resetActor, true);
+        await this.cls.runWith(
+          {
+            ...this.cls.get(),
+            organization: organization ?? undefined,
+            dataLoaderCache: undefined,
+          },
+          async () => {
+            await this.permissionService.validPermissions(
+              tableId,
+              ['table|trash_reset'],
+              accessTokenId,
+              true
+            );
+            const actions = await this.replayPermission?.resolveTableActions(tableId);
+            if (actions && !actions.includes('table|trash_reset'))
+              throw new TrashAuthorizationLost('Reset permission revoked');
+          }
+        );
+      } catch (error) {
+        if (error instanceof CustomHttpException && [401, 403].includes(error.getStatus()))
+          throw new TrashAuthorizationLost('Reset permission revoked');
+        throw error;
       }
+    };
+    try {
+      return await runOrderedTrashAction(
+        db,
+        {
+          tableId,
+          id,
+          actorId: this.cls.get('user.id'),
+          kind: 'reset',
+          waitSignal: this.cls.get('requestAbortSignal'),
+          credential:
+            accessTokenId && issued ? { tokenId: accessTokenId, fingerprint: issued } : undefined,
+          schema: container.resolve<{ pg: { schema?: string } }>(v2DataDbTokens.config).pg.schema,
+        },
+        async (action) => {
+          await this.clearAdmittedTableTrash(action, authorizeReset);
+          return db.transaction().execute(async (tx) => {
+            await fenceTrashBatch(tx, action);
+            return this.finishConsumedResetPages(action);
+          });
+        },
+        async (actorId, tokenId, required) => {
+          const fingerprint = tokenId
+            ? await this.permissionService.undoCredentialFingerprint(actorId, tokenId)
+            : true;
+          if (!fingerprint) return null;
+          const user = await this.prismaService.user.findFirst({
+            where: { id: actorId, deletedTime: null, deactivatedTime: null },
+            select: { id: true, name: true, email: true, isAdmin: true },
+          });
+          if (!user) return null;
+          const organization = await this.userOrganization?.getUserOrganization(actorId, true);
+          // Isolate the read-only permission lookup from the reset caller and all its CLS caches.
+          return this.cls.runWith(
+            { user, accessTokenId: tokenId ?? undefined, organization } as IClsStore,
+            async () => {
+              try {
+                const allowed =
+                  (await this.replayPermission?.resolveTableActions(tableId)) ??
+                  (await this.permissionService.getPermissions(tableId, tokenId ?? undefined));
+                return required.every((action) => allowed.some((a) => a === action))
+                  ? fingerprint
+                  : null;
+              } catch (error) {
+                if (error instanceof CustomHttpException && [401, 403].includes(error.getStatus()))
+                  return null;
+                throw error;
+              }
+            }
+          );
+        },
+        (revoked) => this.finishConsumedResetPages(revoked),
+        async (actor, windowId, revision, reservation, entryCount) => {
+          const scope = {
+            actorId: ActorId.create(actor)._unsafeUnwrap(),
+            tableId: TableId.create(tableId)._unsafeUnwrap(),
+            windowId,
+          };
+          await finishReadyUndo(
+            container.resolve<IUndoRedoStore>(v2CoreTokens.undoRedoStore),
+            scope,
+            revision,
+            reservation,
+            entryCount
+          );
+        }
+      );
+    } catch (error) {
+      if (error instanceof TrashAuthorizationLost)
+        throw new CustomHttpException(error.message, HttpErrorCode.RESTRICTED_RESOURCE);
+      throw error;
+    }
+  }
 
-      if (resourceType === TableTrashType.Field) {
-        deletedFieldIds.push(...(parsedSnapshot.fields as IFieldVo[]).map(({ id }) => id));
-      }
-
-      if (resourceType === TableTrashType.Record) {
-        for (const recordId of await this.recordTrashIds(dataPrisma, id, snapshot))
-          deletedRecordIds.push(recordId);
+  private parseStoredFieldTombstones(
+    value: unknown
+  ): Map<string, { deletedTime: string; version: number }> {
+    const tombstones = new Map<string, { deletedTime: string; version: number }>();
+    if (!Array.isArray(value)) return tombstones;
+    for (const row of value) {
+      if (!row || typeof row !== 'object') continue;
+      const { id, deletedTime, version } = row as {
+        id?: unknown;
+        deletedTime?: unknown;
+        version?: unknown;
+      };
+      if (
+        typeof id === 'string' &&
+        typeof deletedTime === 'string' &&
+        typeof version === 'number'
+      ) {
+        tombstones.set(id, { deletedTime, version });
       }
     }
+    return tombstones;
+  }
 
-    deletedViewIds = [...new Set(deletedViewIds)];
-    deletedFieldIds = [...new Set(deletedFieldIds)];
-    deletedRecordIds = [...new Set(deletedRecordIds)];
+  private async captureResetFieldTombstones(
+    tableId: string,
+    actionId: string
+  ): Promise<Map<string, { deletedTime: string; version: number }>> {
+    const dataPrisma = this.getTrashDataPrismaExecutor(await this.trashDataPrismaForTable(tableId));
+    const [stored] = await dataPrisma.$queryRawUnsafe<Array<{ fieldTombstones: unknown }>>(
+      `SELECT result->'fieldTombstones' AS "fieldTombstones" FROM record_trash_action
+       WHERE table_id = $1 AND id = $2`,
+      tableId,
+      actionId
+    );
+    if (Array.isArray(stored?.fieldTombstones)) {
+      return this.parseStoredFieldTombstones(stored.fieldTombstones);
+    }
+    const rows = await this.prismaService.field.findMany({
+      where: { tableId, deletedTime: { not: null } },
+      select: { id: true, deletedTime: true, version: true },
+    });
+    const tombstones = rows.map(({ id, deletedTime, version }) => ({
+      id,
+      deletedTime: deletedTime!.toISOString(),
+      version,
+    }));
+    await dataPrisma.$executeRawUnsafe(
+      `UPDATE record_trash_action
+       SET result = coalesce(result, '{}'::jsonb) ||
+         jsonb_build_object('fieldTombstones', $3::jsonb)
+       WHERE table_id = $1 AND id = $2`,
+      tableId,
+      actionId,
+      JSON.stringify(tombstones)
+    );
+    return new Map(
+      tombstones.map(({ id, deletedTime, version }) => [id, { deletedTime, version }])
+    );
+  }
 
-    await this.prismaService.$tx(async (prisma) => {
-      await prisma.view.deleteMany({
-        where: { id: { in: deletedViewIds } },
+  private async clearAdmittedTableTrash(
+    action: TrashActionFence,
+    authorizeReset: () => Promise<void>
+  ) {
+    const { tableId } = action;
+    // Observe field tombstones before consuming any field trash snapshot so a newer
+    // deletion cannot be purged under an older generation.
+    const fieldTombstones = await this.captureResetFieldTombstones(tableId, action.id);
+    // Start with a short transaction. Grow subsequent pages of a large generation while
+    // retaining a bounded write and a fresh authorization check before each commit.
+    let pageSize = 500;
+    let more = true;
+    while (more) {
+      more = await this.trashDataPrismaTransactionForTable(tableId, async (prisma) => {
+        const owner = await prisma.$queryRawUnsafe<Array<{ id: string }>>(
+          `SELECT id FROM record_trash_action WHERE table_id = $1 AND id = $2
+         AND fence = $3 AND state = 'running' FOR UPDATE`,
+          tableId,
+          action.id,
+          action.token
+        );
+        if (!owner.length) throw new Error('Reset ownership changed');
+        await prisma.$executeRawUnsafe(
+          'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
+          recordTrashResetLockKey(tableId)
+        );
+        const [target] = await prisma.$queryRawUnsafe<Array<{ deletionId: string }>>(
+          `SELECT deletion_id AS "deletionId" FROM record_trash_receipt WHERE table_id = $1 AND action_id = $2
+           AND outcome = 'resetTarget' ORDER BY deletion_id LIMIT 1 FOR UPDATE`,
+          tableId,
+          action.id
+        );
+        if (!target) {
+          await authorizeReset();
+          // A legacy marker may acquire an operation id after admission. Its physical id
+          // is immutable, so only the already-captured row and its now-known head qualify.
+          const changed = await prisma.$executeRawUnsafe(
+            `WITH page AS MATERIALIZED (
+               SELECT record_id FROM record_trash_receipt WHERE table_id = $1 AND action_id = $2
+                 AND outcome = 'legacySnapshot' AND deletion_id = '' ORDER BY record_id LIMIT 500
+             ), removed AS (
+               DELETE FROM record_trash s USING page p WHERE s.id = p.record_id AND s.table_id = $1
+                 AND s.reason = 'deleted' RETURNING s.operation_id, s.record_id
+             ), admitted AS (
+               INSERT INTO record_trash_receipt(table_id, action_id, deletion_id, record_id, outcome)
+               SELECT $1, $2, CASE WHEN left(operation_id,3) = 'opr' THEN operation_id ELSE 'opr' || operation_id END,
+                 '', 'resetTarget' FROM removed WHERE operation_id IS NOT NULL ON CONFLICT DO NOTHING
+             ) UPDATE record_trash_receipt SET outcome = 'legacySnapshotConsumed' WHERE table_id = $1
+               AND action_id = $2 AND deletion_id = '' AND record_id IN (SELECT record_id FROM page)`,
+            tableId,
+            action.id
+          );
+          return changed > 0;
+        }
+        const id = target.deletionId;
+        const [head] = await prisma.$queryRawUnsafe<
+          Array<{
+            resourceType: string;
+            snapshot: string;
+            members: boolean;
+            createdTime: Date | string;
+          }>
+        >(
+          `SELECT resource_type AS "resourceType", snapshot = $3 AS members,
+             CASE WHEN resource_type <> $4 THEN snapshot ELSE '' END AS snapshot,
+             created_time AS "createdTime"
+           FROM table_trash
+           WHERE id = $1 AND table_id = $2 AND resource_type <> 'deleteLinkRecovery' FOR UPDATE`,
+          id,
+          tableId,
+          RECORD_TRASH_MEMBER_SNAPSHOT,
+          TableTrashType.Record
+        );
+        // A projection can hold the advisory or head lock through a permission change.
+        await authorizeReset();
+        const remaining = await this.consumeResetPage(
+          prisma,
+          action,
+          id,
+          head,
+          pageSize,
+          fieldTombstones
+        );
+        if (!remaining) {
+          if (head?.resourceType === TableTrashType.Field) {
+            // Field snapshots are removed only after metadata cleanup proves they are not
+            // needed for a retained generation or a pending redo recovery.
+            await prisma.$executeRawUnsafe(
+              `UPDATE record_trash_action
+               SET result = coalesce(result, '{}'::jsonb) ||
+                 jsonb_build_object('fieldHeads',
+                   coalesce(result->'fieldHeads', '[]'::jsonb) || $3::jsonb)
+               WHERE table_id = $1 AND id = $2`,
+              tableId,
+              action.id,
+              JSON.stringify([{ id, createdTime: new Date(head.createdTime).toISOString() }])
+            );
+          } else if (head) {
+            await prisma.tableTrash.deleteMany({
+              where: { id, tableId, resourceType: { not: 'deleteLinkRecovery' } },
+            });
+          }
+          await prisma.$executeRawUnsafe(
+            `UPDATE record_trash_receipt SET outcome = 'resetTargetConsumed' WHERE table_id = $1
+             AND action_id = $2 AND deletion_id = $3 AND record_id = ''`,
+            tableId,
+            action.id,
+            id
+          );
+        }
+        return true;
       });
+      pageSize = IN_CHUNK;
+    }
+  }
 
-      await prisma.field.deleteMany({
-        where: { id: { in: deletedFieldIds } },
+  private async consumeResetPage(
+    prisma: ITrashDataPrisma,
+    action: TrashActionFence,
+    id: string,
+    head:
+      | {
+          resourceType: string;
+          snapshot: string;
+          members: boolean;
+          createdTime: Date | string;
+        }
+      | undefined,
+    pageSize: number,
+    fieldTombstones: ReadonlyMap<string, { deletedTime: string; version: number }>
+  ): Promise<boolean> {
+    if (!head || head.resourceType === TableTrashType.Record) {
+      const source = !head ? 'markers' : head.members ? 'members' : 'json';
+      return this.consumeRecordResetPage(prisma, action, id, source, pageSize);
+    }
+    const snapshot = JSON.parse(head.snapshot);
+    if (head.resourceType === TableTrashType.Field) {
+      const fieldIds = (snapshot.fields as IFieldVo[])
+        .map((field) => field.id)
+        .filter((fieldId) => fieldTombstones.has(fieldId));
+      for (const ids of chunk(fieldIds, IN_CHUNK)) {
+        await prisma.$executeRawUnsafe(
+          `INSERT INTO record_trash_receipt(table_id, action_id, deletion_id, record_id, outcome)
+           SELECT $1, $2, $3, member, 'clearedField' FROM unnest($4::text[]) member
+           ON CONFLICT DO NOTHING`,
+          action.tableId,
+          action.id,
+          id,
+          ids
+        );
+      }
+      return false;
+    }
+    const entries = snapshot as string[];
+    const page = entries.slice(0, pageSize);
+    if (entries.length > pageSize) {
+      const rest = entries.slice(pageSize);
+      await prisma.$executeRawUnsafe(
+        'UPDATE table_trash SET snapshot = $2 WHERE id = $1',
+        id,
+        JSON.stringify(rest)
+      );
+    }
+    if (page.length) {
+      await prisma.$executeRawUnsafe(
+        `INSERT INTO record_trash_receipt(table_id, action_id, deletion_id, record_id, outcome)
+         SELECT $1, $2, $3, member, 'clearedView' FROM unnest($4::text[]) member ON CONFLICT DO NOTHING`,
+        action.tableId,
+        action.id,
+        id,
+        page
+      );
+    }
+    return entries.length > pageSize;
+  }
+
+  private async consumeRecordResetPage(
+    prisma: ITrashDataPrisma,
+    action: TrashActionFence,
+    deletionId: string,
+    source: 'members' | 'json' | 'markers',
+    pageSize: number
+  ): Promise<boolean> {
+    // The caller holds the fence and head locks. Select physical tuples once, then feed
+    // only the rows actually removed to both the receipt writer and marker cleanup.
+    const pages = {
+      members: `page AS (
+        DELETE FROM record_trash_member WHERE ctid = ANY(ARRAY(
+          SELECT ctid FROM record_trash_member WHERE operation_id = $3 AND table_id = $1
+          ORDER BY record_id LIMIT $5
+        )) RETURNING record_id
+      )`,
+      // Older writers could commit attributed markers before projecting a head.
+      markers: `page AS (
+        DELETE FROM record_trash WHERE ctid = ANY(ARRAY(
+          SELECT ctid FROM record_trash WHERE table_id = $1 AND reason = 'deleted'
+            AND operation_id IN ($3, $4) ORDER BY id LIMIT $5
+        )) RETURNING record_id
+      )`,
+      // Keep the unconsumed suffix restorable if permission is lost between pages.
+      json: `ids AS MATERIALIZED (
+        SELECT ARRAY(SELECT json_array_elements_text(snapshot::json)) AS items
+        FROM table_trash WHERE table_id = $1 AND id = $3
+      ), tail AS (
+        UPDATE table_trash SET snapshot = array_to_json(ids.items[($5::int + 1):])::text
+        FROM ids WHERE table_id = $1 AND id = $3 AND cardinality(ids.items) > $5
+      ), page AS MATERIALIZED (
+        SELECT unnest(items[1:$5::int]) AS record_id FROM ids
+      )`,
+    };
+    // Keep the (table_id, record_id) probe parameterized by each page row. OFFSET 0
+    // prevents flattening and pushing the reason predicate into the probe: on fresh
+    // deletions stale statistics can otherwise favor a table-wide partial index scan.
+    const removeMarkers = `removed AS (
+      DELETE FROM record_trash WHERE ctid = ANY(ARRAY(
+        SELECT marker.ctid FROM page p
+        CROSS JOIN LATERAL (
+          SELECT t.ctid, t.reason, t.operation_id FROM record_trash t
+          WHERE t.table_id = $1 AND t.record_id = p.record_id OFFSET 0
+        ) marker
+        WHERE marker.reason = 'deleted' AND marker.operation_id IN ($3, $4)
+      ))
+    ),`;
+    const more =
+      source === 'json'
+        ? '(SELECT cardinality(items) > $5 FROM ids)'
+        : '(SELECT count(*) = $5 FROM page)';
+    const [result] = await prisma.$queryRawUnsafe<Array<{ remaining: boolean }>>(
+      `WITH ${pages[source]}, ${source === 'markers' ? '' : removeMarkers}
+       written AS (
+         INSERT INTO record_trash_receipt(table_id, action_id, deletion_id, record_id, outcome)
+         SELECT $1, $2, $3, record_id, 'cleared' FROM page ORDER BY record_id ON CONFLICT DO NOTHING
+       ) SELECT ${more} AS remaining`,
+      action.tableId,
+      action.id,
+      deletionId,
+      deletionId.startsWith('opr') ? deletionId.slice(3) : deletionId,
+      pageSize
+    );
+    return result.remaining;
+  }
+
+  async finishConsumedResetPages(action: Pick<TrashActionFence, 'tableId' | 'id'>) {
+    const { tableId } = action;
+    const dataPrisma = this.getTrashDataPrismaExecutor(await this.trashDataPrismaForTable(tableId));
+    const [actionState] = await dataPrisma.$queryRawUnsafe<
+      Array<{ fieldTombstones: unknown; fieldHeads: unknown }>
+    >(
+      `SELECT result->'fieldTombstones' AS "fieldTombstones",
+         result->'fieldHeads' AS "fieldHeads"
+       FROM record_trash_action WHERE table_id = $1 AND id = $2`,
+      tableId,
+      action.id
+    );
+    const fieldTombstones = this.parseStoredFieldTombstones(actionState?.fieldTombstones);
+    const observedFieldHeads = Array.isArray(actionState?.fieldHeads)
+      ? (actionState.fieldHeads as unknown[]).flatMap((entry) => {
+          if (!entry || typeof entry !== 'object') return [];
+          const { id, createdTime } = entry as { id?: unknown; createdTime?: unknown };
+          return typeof id === 'string' && typeof createdTime === 'string'
+            ? [{ id, createdTime }]
+            : [];
+        })
+      : [];
+    // Once the fenced pages have committed, count each record once across generations.
+    // Keep IDs in the data DB unless the metadata DB actually has cleanup work.
+    const [recordsOnly] = await dataPrisma.$queryRawUnsafe<Array<{ total: number }>>(
+      `SELECT count(DISTINCT record_id)::int AS total FROM record_trash_receipt
+       WHERE table_id = $1 AND action_id = $2 AND record_id > ''
+         AND outcome IN ('cleared', 'clearedField', 'clearedView')
+       HAVING bool_and(outcome = 'cleared')`,
+      tableId,
+      action.id
+    );
+    if (recordsOnly) {
+      const [metadata] = await this.prismaService.txClient().$queryRaw<{ present: boolean }[]>`
+        SELECT EXISTS (SELECT 1 FROM ops WHERE collection = ${tableId})
+            OR EXISTS (SELECT 1 FROM comment WHERE table_id = ${tableId})
+            OR EXISTS (SELECT 1 FROM comment_subscription WHERE table_id = ${tableId}) AS present`;
+      if (!metadata.present) {
+        await this.cleanupFieldTrashHeads(action, dataPrisma, observedFieldHeads);
+        return { view: 0, field: 0, record: recordsOnly.total };
+      }
+    }
+    const counts = { view: 0, field: 0, record: 0 };
+    let cursor = '';
+    for (;;) {
+      const consumed = await dataPrisma.$queryRawUnsafe<
+        Array<{ record_id: string; outcome: string }>
+      >(
+        `SELECT DISTINCT ON (record_id) record_id, outcome FROM record_trash_receipt
+         WHERE table_id = $1 AND action_id = $2 AND record_id > $3
+           AND outcome IN ('cleared', 'clearedField', 'clearedView') ORDER BY record_id LIMIT $4`,
+        tableId,
+        action.id,
+        cursor,
+        IN_CHUNK
+      );
+      if (!consumed.length) break;
+      cursor = consumed[consumed.length - 1]!.record_id;
+      const page = await this.cleanResetMetadata(action, consumed, fieldTombstones, dataPrisma);
+      counts.view += page.view;
+      counts.field += page.field;
+      counts.record += page.record;
+    }
+    await this.cleanupFieldTrashHeads(action, dataPrisma, observedFieldHeads);
+    return counts;
+  }
+
+  private async cleanupFieldTrashHeads(
+    action: Pick<TrashActionFence, 'tableId' | 'id'>,
+    dataPrisma: ITrashDataPrisma,
+    observedHeads: ReadonlyArray<{ id: string; createdTime: string }>
+  ) {
+    if (!observedHeads.length) return;
+    const { tableId } = action;
+    const expectedById = new Map(observedHeads.map(({ id, createdTime }) => [id, createdTime]));
+    const heads: Array<{
+      id: string;
+      fieldIds: string[];
+      replayOperationId?: string;
+    }> = [];
+    for (const ids of chunk([...expectedById.keys()], IN_CHUNK)) {
+      const rows = await dataPrisma.$queryRawUnsafe<
+        Array<{ id: string; snapshot: string; createdTime: Date | string }>
+      >(
+        `SELECT id, snapshot, created_time AS "createdTime" FROM table_trash
+         WHERE table_id = $1 AND resource_type = $2 AND id = ANY($3::text[])`,
+        tableId,
+        TableTrashType.Field,
+        ids
+      );
+      for (const row of rows) {
+        if (new Date(row.createdTime).toISOString() !== expectedById.get(row.id)) continue;
+        const parsed = JSON.parse(row.snapshot) as {
+          fields?: Array<{ id?: string }>;
+          replayOperationId?: unknown;
+        };
+        const fieldIds = (parsed.fields ?? []).flatMap((field) =>
+          typeof field?.id === 'string' ? [field.id] : []
+        );
+        heads.push({
+          id: row.id,
+          fieldIds,
+          ...(typeof parsed.replayOperationId === 'string'
+            ? { replayOperationId: parsed.replayOperationId }
+            : {}),
+        });
+      }
+    }
+    if (!heads.length) return;
+    const candidateFieldIds = new Set<string>();
+    for (const { fieldIds } of heads) {
+      for (const id of fieldIds) candidateFieldIds.add(id);
+    }
+    const missing = new Set(candidateFieldIds);
+    const remaining = new Set<string>();
+    for (const ids of chunk([...candidateFieldIds], IN_CHUNK)) {
+      const fields = await this.prismaService.field.findMany({
+        where: { tableId, id: { in: ids } },
+        select: { id: true, deletedTime: true },
       });
+      for (const { id, deletedTime } of fields) {
+        missing.delete(id);
+        if (deletedTime !== null) remaining.add(id);
+      }
+    }
+    if (missing.size) {
+      const { isMetaFallback } = await this.dataDbClientManager.getDataDatabaseForTable(tableId);
+      if (!isMetaFallback) {
+        for (const ids of chunk([...missing], IN_CHUNK)) {
+          await this.trashDataPrismaTransactionForTable(tableId, async (prisma) => {
+            await prisma.attachmentsTable.deleteMany({
+              where: { tableId, fieldId: { in: ids } },
+            });
+          });
+        }
+      }
+    }
+    const deletable = heads
+      .filter(({ fieldIds, replayOperationId }) => {
+        if (fieldIds.some((id) => remaining.has(id))) return false;
+        // A redo that committed its data phase but rolled back metadata leaves live fields.
+        // Keep that snapshot until the retry consumes it: it is the only copy of the values.
+        // An absent field is missing, not live, so a later reset may still purge the row.
+        return !(replayOperationId && fieldIds.some((id) => !missing.has(id)));
+      })
+      .map(({ id }) => id);
+    if (!deletable.length) return;
+    await this.trashDataPrismaTransactionForTable(tableId, async (prisma) => {
+      for (const ids of chunk(deletable, IN_CHUNK)) {
+        await prisma.$executeRawUnsafe(
+          `DELETE FROM table_trash
+           WHERE table_id = $1 AND resource_type = $2 AND id = ANY($3::text[])`,
+          tableId,
+          TableTrashType.Field,
+          ids
+        );
+      }
+    });
+  }
 
-      await prisma.taskReference.deleteMany({
-        where: {
-          OR: [{ fromFieldId: { in: deletedFieldIds } }, { toFieldId: { in: deletedFieldIds } }],
-        },
-      });
-
-      const opDocIds = [...deletedViewIds, ...deletedFieldIds, ...deletedRecordIds];
+  private async cleanResetMetadata(
+    action: Pick<TrashActionFence, 'tableId' | 'id'>,
+    consumed: Array<{ record_id: string; outcome: string }>,
+    fieldTombstones: ReadonlyMap<string, { deletedTime: string; version: number }>,
+    dataPrisma: ITrashDataPrisma
+  ) {
+    const { tableId } = action;
+    // The data transaction can have committed before a metadata or attachment cleanup failed.
+    // Replay those idempotent operations from its receipts, even after the heads are gone.
+    const ids = (kind: string) =>
+      consumed.filter((r) => r.outcome === kind).map((r) => r.record_id);
+    const deletedViewIds = ids('clearedView');
+    const deletedFieldIds = ids('clearedField');
+    const deletedRecordIds = ids('cleared');
+    const txOptions = { timeout: this.thresholdConfig.bigTransactionTimeout };
+    const outcome = await this.prismaService.$tx(async (prisma) => {
+      if (deletedViewIds.length) {
+        await prisma.view.deleteMany({ where: { id: { in: deletedViewIds } } });
+      }
+      const purgedFieldIds: string[] = [];
+      const alreadyMissingFieldIds: string[] = [];
+      const retainedFieldIds: string[] = [];
+      if (deletedFieldIds.length) {
+        const schema = new URL(getMetaDatabaseUrl()).searchParams.get('schema') || 'public';
+        const metaSchema = Prisma.raw(`"${schema.replaceAll('"', '""')}"`);
+        const currentById = new Map<
+          string,
+          { id: string; deletedTime: Date | null; version: number }
+        >();
+        for (const batch of chunk(deletedFieldIds, IN_CHUNK)) {
+          const rows = await prisma.field.findMany({
+            where: { tableId, id: { in: batch } },
+            select: { id: true, deletedTime: true, version: true },
+          });
+          for (const row of rows) currentById.set(row.id, row);
+        }
+        const deletableTombstones: Array<{
+          id: string;
+          deletedTime: string;
+          version: number;
+        }> = [];
+        for (const fieldId of deletedFieldIds) {
+          const observed = fieldTombstones.get(fieldId);
+          const current = currentById.get(fieldId);
+          if (!current) {
+            alreadyMissingFieldIds.push(fieldId);
+            continue;
+          }
+          if (
+            !observed ||
+            current.deletedTime == null ||
+            current.deletedTime.toISOString() !== observed.deletedTime ||
+            current.version !== observed.version
+          ) {
+            retainedFieldIds.push(fieldId);
+            continue;
+          }
+          deletableTombstones.push({ id: fieldId, ...observed });
+        }
+        for (const batch of chunk(deletableTombstones, IN_CHUNK)) {
+          const generations = batch.map(
+            ({ id, deletedTime, version }) =>
+              Prisma.sql`(${id}::text, ${deletedTime}::timestamp, ${version}::int)`
+          );
+          const purged = await prisma.$queryRaw<{ id: string }[]>`
+              DELETE FROM ${metaSchema}."field" AS field
+              USING (VALUES ${Prisma.join(generations)}) AS observed(id, deleted_time, version)
+              WHERE field.table_id = ${tableId} AND field.id = observed.id
+                AND field.deleted_time = observed.deleted_time AND field.version = observed.version
+              RETURNING field.id`;
+          purgedFieldIds.push(...purged.map(({ id }) => id));
+        }
+        const purgedSet = new Set(purgedFieldIds);
+        for (const { id } of deletableTombstones) {
+          if (!purgedSet.has(id)) retainedFieldIds.push(id);
+        }
+        if (purgedFieldIds.length) {
+          await prisma.taskReference.deleteMany({
+            where: {
+              OR: [{ fromFieldId: { in: purgedFieldIds } }, { toFieldId: { in: purgedFieldIds } }],
+            },
+          });
+          // Legacy attachment refs live on the metadata route and share this commit.
+          await prisma.attachmentsTable.deleteMany({
+            where: { tableId, fieldId: { in: purgedFieldIds } },
+          });
+        }
+      }
+      const cleanedFieldIds = [...purgedFieldIds, ...alreadyMissingFieldIds];
+      const opDocIds = [...deletedViewIds, ...cleanedFieldIds, ...deletedRecordIds];
       for (const docIds of chunk(opDocIds, IN_CHUNK)) {
         await prisma.ops.deleteMany({
           where: { collection: tableId, docId: { in: docIds } },
         });
       }
-    });
-
-    if (deletedFieldIds.length > 0) {
-      const container = await this.v2ContainerService.getContainerForTable(tableId);
-      await deleteAttachmentTableRefsByFieldIds(
-        container.resolve(v2DataDbTokens.db) as never,
-        container.resolve(v2MetaDbTokens.db) as never,
-        tableId,
-        deletedFieldIds
-      );
+      return { purgedFieldIds, alreadyMissingFieldIds, retainedFieldIds };
+    }, txOptions);
+    if (outcome.retainedFieldIds.length) {
+      for (const ids of chunk(outcome.retainedFieldIds, IN_CHUNK)) {
+        await dataPrisma.$executeRawUnsafe(
+          `UPDATE record_trash_receipt SET outcome = 'retainedField'
+           WHERE table_id = $1 AND action_id = $2 AND outcome = 'clearedField'
+             AND record_id = ANY($3::text[])`,
+          tableId,
+          action.id,
+          ids
+        );
+      }
     }
-
-    await this.trashDataPrismaTransactionForTable(tableId, async (prisma) => {
-      await prisma.$executeRawUnsafe(
-        'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
-        recordTrashResetLockKey(tableId)
-      );
-      // Lock and delete the same rows in id order, matching undo cleanup.
-      await prisma.$executeRawUnsafe(
-        `WITH locked AS (
-           SELECT id FROM table_trash WHERE table_id = $1 AND resource_type <> 'deleteLinkRecovery' ORDER BY id FOR UPDATE
-         )
-         DELETE FROM table_trash USING locked WHERE table_trash.id = locked.id`,
-        tableId
-      );
-      // Read again after the index locks: a projection that held one of those
-      // locks may have just committed its snapshots. Keep snapshots whose index
-      // was created concurrently and therefore survived this reset.
-      await prisma.$executeRawUnsafe(
-        `DELETE FROM record_trash AS snapshot
-         WHERE snapshot.table_id = $1 AND snapshot.reason = $2
-           AND NOT EXISTS (
-             SELECT 1 FROM table_trash AS item
-             WHERE item.id = snapshot.operation_id AND item.table_id = snapshot.table_id
-               AND item.resource_type = $3
-           )`,
-        tableId,
-        RECORD_REMOVAL_REASON.Deleted,
-        TableTrashType.Record
-      );
-    });
-
-    // The deleted/ cold subtree mirrors the PG rows just removed — wipe it too so
-    // sunk copies cannot resurface in merged reads. Same rule as archive reset: a
-    // full prefix wipe needs no tombstones, and running after the PG deletes
-    // leaves a retryable state if the wipe fails. The archived/ subtree is
-    // untouched.
-    await this.recordRemovalColdStorageService.deleteReasonPrefix(
-      tableId,
-      RECORD_REMOVAL_REASON.Deleted
-    );
-
+    if (deletedFieldIds.length) {
+      const cleanupFieldIds = [...outcome.purgedFieldIds, ...outcome.alreadyMissingFieldIds];
+      if (cleanupFieldIds.length) {
+        const { isMetaFallback } = await this.dataDbClientManager.getDataDatabaseForTable(tableId);
+        if (!isMetaFallback) {
+          try {
+            for (const ids of chunk(cleanupFieldIds, IN_CHUNK)) {
+              await this.trashDataPrismaTransactionForTable(tableId, async (dataTx) => {
+                await dataTx.attachmentsTable.deleteMany({
+                  where: { tableId, fieldId: { in: ids } },
+                });
+              });
+            }
+          } catch (error) {
+            if (outcome.purgedFieldIds.length) {
+              await this.auditTrashReset(
+                tableId,
+                { resourceType: TrashType.Table, tableId },
+                { view: 0, field: outcome.purgedFieldIds.length, record: 0 }
+              );
+            }
+            throw error;
+          }
+        }
+      }
+    }
     // Comments were kept while the records sat in the recycle bin so a restore brings
     // them back. The purge runs last: a failure before the trash rows are deleted must
     // leave restorable records with their threads intact, and a failure here only
@@ -3233,7 +3925,7 @@ export class TrashService {
     await this.recordCommentCleanupService.purgeRecordComments(tableId, deletedRecordIds);
     return {
       view: deletedViewIds.length,
-      field: deletedFieldIds.length,
+      field: outcome.purgedFieldIds.length + outcome.alreadyMissingFieldIds.length,
       record: deletedRecordIds.length,
     };
   }

@@ -33,6 +33,7 @@ type UndoRedoState = {
   cursor: number;
   revision: number;
   reservation?: StoredReservation;
+  redoRetryOperationId?: string;
 };
 
 const DEFAULT_LEASE_MS = 15_000;
@@ -107,6 +108,7 @@ export class MemoryUndoRedoStore implements IUndoRedoStore {
       );
     }
     state.reservation = undefined;
+    delete state.redoRetryOperationId;
     if (state.cursor < state.entries.length) {
       state.entries = state.entries.slice(0, state.cursor);
     }
@@ -148,6 +150,32 @@ export class MemoryUndoRedoStore implements IUndoRedoStore {
     return ok(state.entries.slice(offset, end));
   }
 
+  async readRevision(scope: UndoScope) {
+    return ok(this.getState(scope).revision);
+  }
+
+  async finishReadyUndo(
+    scope: UndoScope,
+    revision: number | null,
+    token: string | null,
+    entryCount: number
+  ) {
+    const state = this.getState(scope);
+    const pending = state.reservation;
+    if (
+      pending?.mode === 'undo' &&
+      pending.entryCount === entryCount &&
+      (token != null
+        ? pending.token === token
+        : pending.executionStatus === 'succeeded' && state.revision === revision)
+    ) {
+      state.cursor = pending.cursorAfterCommit;
+      state.reservation = undefined;
+      state.revision += 1;
+    }
+    return ok(undefined);
+  }
+
   async peek(
     scope: UndoScope,
     mode: UndoRedoReplayMode
@@ -178,9 +206,18 @@ export class MemoryUndoRedoStore implements IUndoRedoStore {
 
   async reserve(
     scope: UndoScope,
-    mode: UndoRedoReplayMode
+    mode: UndoRedoReplayMode,
+    expectedRevision?: number
   ): Promise<Result<UndoRedoReservation | null, DomainError>> {
     const state = this.getState(scope);
+    if (expectedRevision !== undefined && expectedRevision !== state.revision) {
+      return err(
+        domainError.conflict({
+          code: 'undo_redo.revision_conflict',
+          message: 'Undo target changed while waiting',
+        })
+      );
+    }
     if (state.reservation?.executionStatus === 'succeeded') {
       if (state.reservation.mode === mode) {
         return ok(this.toPublicReservation(state.reservation));
@@ -227,7 +264,7 @@ export class MemoryUndoRedoStore implements IUndoRedoStore {
       mode,
       group.endIndex,
       group.endIndex - state.cursor,
-      takeover.operationId,
+      takeover.operationId ?? state.redoRetryOperationId,
       takeover.executedLeafIndex
     );
     return ok(this.toPublicReservation(state.reservation));
@@ -241,11 +278,21 @@ export class MemoryUndoRedoStore implements IUndoRedoStore {
     return this.accessReservedEntry(scope, token, entryIndex);
   }
 
-  async replaceReservedInverse(scope: UndoScope, token: string, entryIndex: number, inverse: UndoRedoCommandData) {
+  async replaceReservedInverse(
+    scope: UndoScope,
+    token: string,
+    entryIndex: number,
+    inverse: UndoRedoCommandData
+  ) {
     return this.accessReservedEntry(scope, token, entryIndex, inverse).map(() => undefined);
   }
 
-  private accessReservedEntry(scope: UndoScope, token: string, entryIndex: number, inverse?: UndoRedoCommandData): Result<UndoEntry, DomainError> {
+  private accessReservedEntry(
+    scope: UndoScope,
+    token: string,
+    entryIndex: number,
+    inverse?: UndoRedoCommandData
+  ): Result<UndoEntry, DomainError> {
     const state = this.getState(scope);
     const reservation = state.reservation;
     if (
@@ -264,7 +311,10 @@ export class MemoryUndoRedoStore implements IUndoRedoStore {
     const entry = state.entries[index];
     if (!entry) return err(reservationConflict('Undo/redo reserved entry is missing'));
     if (inverse) {
-      const next = { ...entry, [reservation.mode === 'undo' ? 'redoCommand' : 'undoCommand']: inverse };
+      const next = {
+        ...entry,
+        [reservation.mode === 'undo' ? 'redoCommand' : 'undoCommand']: inverse,
+      };
       if (this.groupStarts.has(entry)) this.groupStarts.add(next);
       state.entries[index] = next;
       return ok(next);
@@ -284,7 +334,11 @@ export class MemoryUndoRedoStore implements IUndoRedoStore {
     state.reservation = { ...state.reservation, leaseUntil: this.now() + this.leaseMs };
     return ok(undefined);
   }
-  async markSucceeded(scope: UndoScope, token: string): Promise<Result<void, DomainError>> {
+  async markSucceeded(
+    scope: UndoScope,
+    token: string,
+    checkpoint?: () => Promise<void>
+  ): Promise<Result<void, DomainError>> {
     const state = this.getState(scope);
     if (
       !state.reservation ||
@@ -294,6 +348,7 @@ export class MemoryUndoRedoStore implements IUndoRedoStore {
       return err(reservationConflict('Undo/redo reservation token does not match'));
     }
     state.reservation = { ...state.reservation, executionStatus: 'succeeded' };
+    await checkpoint?.();
     return ok(undefined);
   }
 
@@ -329,11 +384,16 @@ export class MemoryUndoRedoStore implements IUndoRedoStore {
     }
     state.cursor = state.reservation.cursorAfterCommit;
     state.reservation = undefined;
+    delete state.redoRetryOperationId;
     state.revision += 1;
     return ok(undefined);
   }
 
-  async abort(scope: UndoScope, token: string): Promise<Result<void, DomainError>> {
+  async abort(
+    scope: UndoScope,
+    token: string,
+    keepRedoOperationId = false
+  ): Promise<Result<void, DomainError>> {
     const state = this.getState(scope);
     if (!state.reservation) {
       return ok(undefined);
@@ -347,6 +407,9 @@ export class MemoryUndoRedoStore implements IUndoRedoStore {
     if (state.reservation.executedLeafIndex > 0) {
       state.reservation = { ...state.reservation, inFlight: false };
       return ok(undefined);
+    }
+    if (keepRedoOperationId && state.reservation.mode === 'redo') {
+      state.redoRetryOperationId = state.reservation.operationId;
     }
     state.reservation = undefined;
     return ok(undefined);
@@ -386,6 +449,7 @@ export class MemoryUndoRedoStore implements IUndoRedoStore {
     }
     state.cursor = state.reservation.cursorAfterCommit;
     state.reservation = undefined;
+    delete state.redoRetryOperationId;
     state.revision += 1;
   }
 

@@ -14,7 +14,14 @@ import {
   Role,
 } from '@teable/core';
 import { PrismaService } from '@teable/db-main-prisma';
-import type { IBaseJson, IImportBaseVo, INotifyVo, ITableFullVo } from '@teable/openapi';
+import type {
+  IBaseJson,
+  IImportBaseVo,
+  INotifyVo,
+  ITableFullVo,
+  IV2SchemaIntegrityCheckResult,
+  IV2SchemaIntegrityRepairResult,
+} from '@teable/openapi';
 import { emailSpaceInvitation, exportBase, getFields, getTableList } from '@teable/openapi';
 import { resolvePostgresDbOrTx, v2DataDbTokens } from '@teable/v2-adapter-db-postgres-pg';
 import { type ITableRecordRepository, v2CoreTokens } from '@teable/v2-core';
@@ -32,17 +39,22 @@ import { Events } from '../src/event-emitter/events';
 import { AttachmentsService } from '../src/features/attachments/attachments.service';
 import { BaseImportComputedService } from '../src/features/base/base-import-computed.service';
 import { BaseImportCsvQueueProcessor } from '../src/features/base/base-import-processor/base-import-csv.processor';
+import { IntegrityV2Service } from '../src/features/integrity/integrity-v2.service';
 import { V2ContainerService } from '../src/features/v2/v2-container.service';
 import { DataDbClientManager } from '../src/global/data-db-client-manager.service';
+import type { IClsStore } from '../src/types/cls';
 import { createNewUserAxios } from './utils/axios-instance/new-user';
 import { createAwaitWithEventWithResult } from './utils/event-promise';
 import {
   createBase,
   createField,
+  createSpace,
   createTable,
   getRecords,
   initApp,
   permanentDeleteBase,
+  permanentDeleteSpace,
+  runWithTestUser,
   updateRecordByApi,
 } from './utils/init-app';
 
@@ -214,7 +226,10 @@ describe('public .tea relationship integrity (e2e)', () => {
     const bytes = await readFile(join(__dirname, '../static/test/y6527-historical.tea'));
     const email = 'y6527-viewer@example.com';
     const viewer = await createNewUserAxios({ email, password: 'observer1234' });
-    await emailSpaceInvitation({ spaceId, emailSpaceInvitationRo: { emails: [email], role: Role.Viewer } });
+    await emailSpaceInvitation({
+      spaceId,
+      emailSpaceInvitationRo: { emails: [email], role: Role.Viewer },
+    });
     const visibleIds = async () => {
       const list = await viewer.get<{ id: string }[]>(`/space/${spaceId}/base`);
       return list.data.map(({ id }) => id).sort();
@@ -231,35 +246,48 @@ describe('public .tea relationship integrity (e2e)', () => {
   it('keeps decimal precision on a legacy formula whose restored result is numeric', async () => {
     const source = await newBase('Legacy formatted numeric control', 'v2');
     const table = await createTable(source.id, {
-      name: 'Main', fields: [{ name: 'Score', type: FieldType.SingleLineText }],
+      name: 'Main',
+      fields: [{ name: 'Score', type: FieldType.SingleLineText }],
       records: [{ fields: { Score: '12' } }],
     });
     const score = named(table.fields, 'Score');
     const formatting = { type: 'decimal', precision: 3 } as const;
-    await createField(table.id, { name: 'Length', type: FieldType.Formula,
-      options: { expression: `LEN({${score.id}})`, formatting } });
+    await createField(table.id, {
+      name: 'Length',
+      type: FieldType.Formula,
+      options: { expression: `LEN({${score.id}})`, formatting },
+    });
     const archive = await exportFixture(source.id);
     delete archive.structure.hasFieldProvenance;
     const imported = await importFixture(archive);
     const id = imported.tableIdMap[table.id];
     expect(named((await getFields(id)).data, 'Length')).toMatchObject({
-      type: FieldType.Formula, cellValueType: 'number', options: { formatting },
+      type: FieldType.Formula,
+      cellValueType: 'number',
+      options: { formatting },
     });
-    expect((await getRecords(id, { fieldKeyType: FieldKeyType.Name })).records[0].fields.Length).toBe(2);
+    expect(
+      (await getRecords(id, { fieldKeyType: FieldKeyType.Name })).records[0].fields.Length
+    ).toBe(2);
   });
 
   it('Y6520 accepts the unmodified NOW cache of a field added to a populated table', async () => {
     const source = await newBase('Clock export', 'v2');
     const table = await createTable(source.id, {
-      name: 'Scores', fields: [{ name: 'Name', type: FieldType.SingleLineText }],
+      name: 'Scores',
+      fields: [{ name: 'Name', type: FieldType.SingleLineText }],
       records: [{ fields: { Name: 'Existing row' } }],
     });
     const clock = await createField(table.id, {
-      name: 'ClockNow', type: FieldType.Formula, options: { expression: 'NOW()' },
+      name: 'ClockNow',
+      type: FieldType.Formula,
+      options: { expression: 'NOW()' },
     });
     const archive = await exportFixture(source.id);
     delete archive.structure.hasFieldProvenance;
-    const saved = readCsv(archive, named(archive.structure.tables, 'Scores')).rows[0][clock.dbFieldName];
+    const saved = readCsv(archive, named(archive.structure.tables, 'Scores')).rows[0][
+      clock.dbFieldName
+    ];
     expect(Number.isFinite(Date.parse(saved))).toBe(true);
     const imported = await importFixture(archive);
     const id = imported.tableIdMap[table.id];
@@ -277,39 +305,74 @@ describe('public .tea relationship integrity (e2e)', () => {
     });
     const score = named(table.fields, 'Score');
     const label = await createField(table.id, {
-      name: 'Label', type: FieldType.Formula, options: { expression: `({${score.id}}+1)&"!"` },
+      name: 'Label',
+      type: FieldType.Formula,
+      options: { expression: `({${score.id}}+1)&"!"` },
     });
     const auto = await createField(table.id, {
-      name: 'Numbered', type: FieldType.Formula, options: { expression: `{${score.id}} & AUTO_NUMBER()` },
+      name: 'Numbered',
+      type: FieldType.Formula,
+      options: { expression: `{${score.id}} & AUTO_NUMBER()` },
     });
     const clock = await createField(table.id, {
-      name: 'Clock', type: FieldType.Formula, options: { expression: '/* one */ text /* two */ ( (NOW()) )' },
+      name: 'Clock',
+      type: FieldType.Formula,
+      options: { expression: '/* one */ text /* two */ ( (NOW()) )' },
     });
     const never = await createField(table.id, {
-      name: 'Never', type: FieldType.Formula, options: { expression: '1 = 2' },
+      name: 'Never',
+      type: FieldType.Formula,
+      options: { expression: '1 = 2' },
     });
     const calendar = await createField(table.id, {
-      name: 'Calendar', type: FieldType.Formula, options: { expression: 'DATETIME_PARSE("2025-03-02")', timeZone: 'UTC' },
+      name: 'Calendar',
+      type: FieldType.Formula,
+      options: { expression: 'DATETIME_PARSE("2025-03-02")', timeZone: 'UTC' },
     });
     const mixed = await createField(table.id, {
-      name: 'Mixed', type: FieldType.Formula,
+      name: 'Mixed',
+      type: FieldType.Formula,
       options: { expression: `IF(YEAR(NOW()) > 2000, {${score.id}}, "old")` },
     });
     const owner = await createField(table.id, { name: 'Owner', type: FieldType.User });
     const assigned = await createField(table.id, {
-      name: 'Assigned', type: FieldType.Formula, options: { expression: `IF({${owner.id}}, "yes", "no")` },
+      name: 'Assigned',
+      type: FieldType.Formula,
+      options: { expression: `IF({${owner.id}}, "yes", "no")` },
     });
     const sources = await createTable(source.id, {
-      name: 'Numbers', fields: [{ name: 'Points', type: FieldType.Number }], records: [{ fields: { Points: 5 } }],
+      name: 'Numbers',
+      fields: [{ name: 'Points', type: FieldType.Number }],
+      records: [{ fields: { Points: 5 } }],
     });
-    const link = await createField(table.id, { name: 'Link', type: FieldType.Link,
-      options: { foreignTableId: sources.id, relationship: Relationship.ManyOne } });
+    const link = await createField(table.id, {
+      name: 'Link',
+      type: FieldType.Link,
+      options: { foreignTableId: sources.id, relationship: Relationship.ManyOne },
+    });
     await updateRecordByApi(table.id, table.records[0].id, link.id, { id: sources.records[0].id });
-    const lookup = await createField(table.id, { name: 'Points', type: FieldType.Number, isLookup: true,
-      lookupOptions: { foreignTableId: sources.id, lookupFieldId: sources.fields[0].id, linkFieldId: link.id } });
-    const projected = await createField(table.id, { name: 'Projected', type: FieldType.Formula,
-      options: { expression: `IF({${score.id}} = "5", ({${lookup.id}} + 1) & "!", "")` } });
-    await expect.poll(async () => (await getRecords(table.id, { fieldKeyType: FieldKeyType.Name })).records[0].fields.Projected).toBe('6!');
+    const lookup = await createField(table.id, {
+      name: 'Points',
+      type: FieldType.Number,
+      isLookup: true,
+      lookupOptions: {
+        foreignTableId: sources.id,
+        lookupFieldId: sources.fields[0].id,
+        linkFieldId: link.id,
+      },
+    });
+    const projected = await createField(table.id, {
+      name: 'Projected',
+      type: FieldType.Formula,
+      options: { expression: `IF({${score.id}} = "5", ({${lookup.id}} + 1) & "!", "")` },
+    });
+    await expect
+      .poll(
+        async () =>
+          (await getRecords(table.id, { fieldKeyType: FieldKeyType.Name })).records[0].fields
+            .Projected
+      )
+      .toBe('6!');
     const fixture = await exportFixture(source.id);
     fixture.structure.name = `Legacy import ${source.id}`;
     delete fixture.structure.hasFieldProvenance;
@@ -331,13 +394,18 @@ describe('public .tea relationship integrity (e2e)', () => {
     writeCsv(fixture, archived, csv);
     const email = `legacy-observer-${source.id.toLowerCase()}@example.com`;
     const observer = await createNewUserAxios({ email, password: 'observer1234' });
-    await emailSpaceInvitation({ spaceId, emailSpaceInvitationRo: { emails: [email], role: Role.Viewer } });
+    await emailSpaceInvitation({
+      spaceId,
+      emailSpaceInvitationRo: { emails: [email], role: Role.Viewer },
+    });
     const computed = app.get(BaseImportComputedService);
     const recompute = computed.recomputeForTables.bind(computed);
     const statuses: number[] = [];
     const hook = vi.spyOn(computed, 'recomputeForTables').mockImplementationOnce(async (ids) => {
       await recompute(ids);
-      const { baseId } = await app.get(PrismaService).tableMeta.findUniqueOrThrow({ where: { id: ids[0] }, select: { baseId: true } });
+      const { baseId } = await app
+        .get(PrismaService)
+        .tableMeta.findUniqueOrThrow({ where: { id: ids[0] }, select: { baseId: true } });
       const list = await observer.get<{ id: string }[]>(`/space/${spaceId}/base`);
       expect(list.data.some((base) => base.id === baseId)).toBe(false);
       statuses.push((await observer.get(`/base/${baseId}`, { validateStatus: () => true })).status);
@@ -353,7 +421,9 @@ describe('public .tea relationship integrity (e2e)', () => {
     expect(failure.message).toContain('Scores.Clock');
     expect(failure.message).toContain('Scores.Calendar');
     expect(failure.message).not.toMatch(/Scores\.(Never|Numbered|Projected)/);
-    expect(await app.get(PrismaService).base.count({ where: { spaceId, name: fixture.structure.name } })).toBe(0);
+    expect(
+      await app.get(PrismaService).base.count({ where: { spaceId, name: fixture.structure.name } })
+    ).toBe(0);
 
     csv.rows[0][label.dbFieldName] = '51!';
     csv.rows[0][mixed.dbFieldName] = '5';
@@ -365,13 +435,16 @@ describe('public .tea relationship integrity (e2e)', () => {
     expect((await observer.get(`/base/${imported.base.id}`)).status).toBe(200);
     const tableId = imported.tableIdMap[table.id];
     expect(named((await getFields(tableId)).data, 'Label').type).toBe(FieldType.Formula);
-    const read = async () => (await getRecords(tableId, { fieldKeyType: FieldKeyType.Name })).records[0];
+    const read = async () =>
+      (await getRecords(tableId, { fieldKeyType: FieldKeyType.Name })).records[0];
     const row = await read();
     expect(row.fields.Label).toBe('51!');
     expect(row.fields.Numbered).toBe('51');
     expect(row.fields.Projected).toBe('6!');
     expect(row.fields.Assigned).toBe('no');
-    expect(Date.parse(String(row.fields.Clock))).toBeGreaterThan(Date.parse('2020-01-01T00:00:00Z'));
+    expect(Date.parse(String(row.fields.Clock))).toBeGreaterThan(
+      Date.parse('2020-01-01T00:00:00Z')
+    );
     await updateRecordByApi(tableId, row.id, imported.fieldIdMap[score.id], '7');
     await expect.poll(async () => (await read()).fields.Label).toBe('71!');
   }, 90_000);
@@ -719,19 +792,37 @@ describe('public .tea relationship integrity (e2e)', () => {
     const project = await newBase('Archive results', 'v2');
     const referenceProject = external ? await newBase('Archive scores', 'v2') : project;
     const ref = await createTable(referenceProject.id, {
-      name: 'Ref', fields: [{ name: 'Name', type: FieldType.SingleLineText }, { name: 'Points', type: FieldType.Number }],
+      name: 'Ref',
+      fields: [
+        { name: 'Name', type: FieldType.SingleLineText },
+        { name: 'Points', type: FieldType.Number },
+      ],
       records: points.map((n) => ({ fields: { Name: String(n), Points: n } })),
     });
     const main = await createTable(project.id, {
-      name: 'Main', fields: [{ name: 'Name', type: FieldType.SingleLineText }],
+      name: 'Main',
+      fields: [{ name: 'Name', type: FieldType.SingleLineText }],
       records: points.map((n) => ({ fields: { Name: String(n) } })),
     });
-    const link = await createField(main.id, { name: 'Reference', type: FieldType.Link, options: {
-      foreignTableId: ref.id, relationship: Relationship.ManyOne, isOneWay: true,
-      ...(external ? { baseId: referenceProject.id } : {}),
-    } });
-    const score = await createField(main.id, { name: 'Score', type: FieldType.Number, isLookup: true,
-      lookupOptions: { foreignTableId: ref.id, linkFieldId: link.id, lookupFieldId: named(ref.fields, 'Points').id },
+    const link = await createField(main.id, {
+      name: 'Reference',
+      type: FieldType.Link,
+      options: {
+        foreignTableId: ref.id,
+        relationship: Relationship.ManyOne,
+        isOneWay: true,
+        ...(external ? { baseId: referenceProject.id } : {}),
+      },
+    });
+    const score = await createField(main.id, {
+      name: 'Score',
+      type: FieldType.Number,
+      isLookup: true,
+      lookupOptions: {
+        foreignTableId: ref.id,
+        linkFieldId: link.id,
+        lookupFieldId: named(ref.fields, 'Points').id,
+      },
     });
     for (const [index, row] of main.records.entries()) {
       await updateRecordByApi(main.id, row.id, link.id, { id: ref.records[index].id });
@@ -739,74 +830,148 @@ describe('public .tea relationship integrity (e2e)', () => {
     return { project, ref, main, score };
   };
 
-  it.each(['cross-project export', 'removed Ref'])('Y7248 preserves cross-table aggregate caches after %s', async (layout) => {
-    const external = layout === 'cross-project export';
-    const { project, ref, main, score } = await createLookupArchiveSource([5, 19], external);
-    const next = await createField(main.id, { name: 'Next', type: FieldType.Formula, options: { expression: `{${score.id}} + 1` } });
-    const summary = await createTable(project.id, { name: 'Summary', fields: [{ name: 'Name', type: FieldType.SingleLineText }], records: [{ fields: { Name: 'All' } }] });
-    const related = await createField(summary.id, { name: 'Rows', type: FieldType.Link, options: {
-      foreignTableId: main.id, relationship: Relationship.ManyMany,
-    } });
-    await updateRecordByApi(summary.id, summary.records[0].id, related.id, main.records.map(({ id }) => ({ id })));
-    for (const [name, target, fn] of [['SumScore', score.id, 'sum'], ['AvgScore', score.id, 'average'], ['SumNext', next.id, 'sum']]) {
-      await createField(summary.id, { name, type: FieldType.Rollup, options: { expression: `${fn}({values})` },
-        lookupOptions: { foreignTableId: main.id, linkFieldId: related.id, lookupFieldId: target },
+  it.each(['cross-project export', 'removed Ref'])(
+    'Y7248 preserves cross-table aggregate caches after %s',
+    async (layout) => {
+      const external = layout === 'cross-project export';
+      const { project, ref, main, score } = await createLookupArchiveSource([5, 19], external);
+      const next = await createField(main.id, {
+        name: 'Next',
+        type: FieldType.Formula,
+        options: { expression: `{${score.id}} + 1` },
       });
-    }
-    await createField(summary.id, { name: 'ConditionalSum', type: FieldType.ConditionalRollup, options: {
-      foreignTableId: main.id, lookupFieldId: score.id, expression: 'sum({values})',
-      filter: { conjunction: 'and', filterSet: [{ fieldId: named(main.fields, 'Name').id, operator: 'isNotEmpty', value: null }] },
-    } });
-    const readSummary = async (id: string) => (await getRecords(id, { fieldKeyType: FieldKeyType.Name })).records[0].fields;
-    await expect.poll(() => readSummary(summary.id)).toMatchObject({ SumScore: 24, AvgScore: 12, SumNext: 26, ConditionalSum: 24 });
-    let file: ArchiveFixture | Buffer = await exportBytes(project.id);
-    if (!external) {
-      file = await unpackFixture(file);
-      file.structure.tables = file.structure.tables.filter((table) => table.id !== ref.id);
-      file.structure.nodes = file.structure.nodes.filter((node) => node.resourceId !== ref.id);
-      file.entries.delete(`tables/${ref.id}.csv`);
-    }
-    const imported = await importFixture(file);
-    const destination = imported.tableIdMap[summary.id];
-    const fields = (await getFields(destination)).data;
-    for (const name of ['SumScore', 'AvgScore', 'SumNext', 'ConditionalSum']) {
-      expect(named(fields, name).type).toBe(FieldType.SingleLineText);
-    }
-    expect(await readSummary(destination)).toMatchObject({ SumScore: '24', AvgScore: '12', SumNext: '26', ConditionalSum: '24' });
-  }, 120_000);
+      const summary = await createTable(project.id, {
+        name: 'Summary',
+        fields: [{ name: 'Name', type: FieldType.SingleLineText }],
+        records: [{ fields: { Name: 'All' } }],
+      });
+      const related = await createField(summary.id, {
+        name: 'Rows',
+        type: FieldType.Link,
+        options: {
+          foreignTableId: main.id,
+          relationship: Relationship.ManyMany,
+        },
+      });
+      await updateRecordByApi(
+        summary.id,
+        summary.records[0].id,
+        related.id,
+        main.records.map(({ id }) => ({ id }))
+      );
+      for (const [name, target, fn] of [
+        ['SumScore', score.id, 'sum'],
+        ['AvgScore', score.id, 'average'],
+        ['SumNext', next.id, 'sum'],
+      ]) {
+        await createField(summary.id, {
+          name,
+          type: FieldType.Rollup,
+          options: { expression: `${fn}({values})` },
+          lookupOptions: {
+            foreignTableId: main.id,
+            linkFieldId: related.id,
+            lookupFieldId: target,
+          },
+        });
+      }
+      await createField(summary.id, {
+        name: 'ConditionalSum',
+        type: FieldType.ConditionalRollup,
+        options: {
+          foreignTableId: main.id,
+          lookupFieldId: score.id,
+          expression: 'sum({values})',
+          filter: {
+            conjunction: 'and',
+            filterSet: [
+              { fieldId: named(main.fields, 'Name').id, operator: 'isNotEmpty', value: null },
+            ],
+          },
+        },
+      });
+      const readSummary = async (id: string) =>
+        (await getRecords(id, { fieldKeyType: FieldKeyType.Name })).records[0].fields;
+      await expect
+        .poll(() => readSummary(summary.id))
+        .toMatchObject({ SumScore: 24, AvgScore: 12, SumNext: 26, ConditionalSum: 24 });
+      let file: ArchiveFixture | Buffer = await exportBytes(project.id);
+      if (!external) {
+        file = await unpackFixture(file);
+        file.structure.tables = file.structure.tables.filter((table) => table.id !== ref.id);
+        file.structure.nodes = file.structure.nodes.filter((node) => node.resourceId !== ref.id);
+        file.entries.delete(`tables/${ref.id}.csv`);
+      }
+      const imported = await importFixture(file);
+      const destination = imported.tableIdMap[summary.id];
+      const fields = (await getFields(destination)).data;
+      for (const name of ['SumScore', 'AvgScore', 'SumNext', 'ConditionalSum']) {
+        expect(named(fields, name).type).toBe(FieldType.SingleLineText);
+      }
+      expect(await readSummary(destination)).toMatchObject({
+        SumScore: '24',
+        AvgScore: '12',
+        SumNext: '26',
+        ConditionalSum: '24',
+      });
+    },
+    120_000
+  );
 
-  it.each([false, true])('Y7249 reports both legacy decimal formula conflicts (reversed: %s)', async (reversed) => {
-    const { project, main, score } = await createLookupArchiveSource([5.5, 19.5], true);
-    const formatting = { type: 'decimal', precision: 2 } as const;
-    const f1 = await createField(main.id, { name: 'F1', type: FieldType.Formula, options: { expression: `{${score.id}} + 1.5`, formatting } });
-    const f2 = await createField(main.id, { name: 'F2', type: FieldType.Formula, options: { expression: `{${f1.id}} + 2.5`, formatting } });
-    const archive = await exportFixture(project.id);
-    archive.structure.name = `Legacy decimals ${project.id}`;
-    delete archive.structure.hasFieldProvenance;
-    const table = named(archive.structure.tables, 'Main');
-    for (const field of table.fields) delete field.exportedAsText;
-    if (reversed) table.fields.reverse();
-    const cached = readCsv(archive, table).rows;
-    expect(cached.map((row) => [row[f1.dbFieldName], row[f2.dbFieldName]])).toEqual([['7', '9.5'], ['21', '23.5']]);
-    const prisma = app.get(PrismaService);
-    const backfill = app.get(BaseImportComputedService);
-    const recompute = backfill.recomputeForTables.bind(backfill);
-    let stagedBaseId: string | undefined;
-    const observer = vi.spyOn(backfill, 'recomputeForTables').mockImplementationOnce(async (ids) => {
-      const staged = await prisma.tableMeta.findUniqueOrThrow({ where: { id: ids[0] }, select: { baseId: true } });
-      stagedBaseId = staged.baseId;
-      return recompute(ids);
-    });
-    const response = await postArchive(archive).finally(() => observer.mockRestore());
-    expect(response.status).toBe(400);
-    const failure = await response.json();
-    expect(failure.message).toContain('Main.F1');
-    expect(failure.message).toContain('Main.F2');
-    expect(stagedBaseId).toBeDefined();
-    expect(await prisma.base.count({ where: { id: stagedBaseId } })).toBe(0);
-    expect(await prisma.tableMeta.count({ where: { baseId: stagedBaseId } })).toBe(0);
-    expect(await prisma.$queryRaw`SELECT 1 FROM information_schema.tables WHERE table_schema = ${stagedBaseId}`).toEqual([]);
-  }, 120_000);
+  it.each([false, true])(
+    'Y7249 reports both legacy decimal formula conflicts (reversed: %s)',
+    async (reversed) => {
+      const { project, main, score } = await createLookupArchiveSource([5.5, 19.5], true);
+      const formatting = { type: 'decimal', precision: 2 } as const;
+      const f1 = await createField(main.id, {
+        name: 'F1',
+        type: FieldType.Formula,
+        options: { expression: `{${score.id}} + 1.5`, formatting },
+      });
+      const f2 = await createField(main.id, {
+        name: 'F2',
+        type: FieldType.Formula,
+        options: { expression: `{${f1.id}} + 2.5`, formatting },
+      });
+      const archive = await exportFixture(project.id);
+      archive.structure.name = `Legacy decimals ${project.id}`;
+      delete archive.structure.hasFieldProvenance;
+      const table = named(archive.structure.tables, 'Main');
+      for (const field of table.fields) delete field.exportedAsText;
+      if (reversed) table.fields.reverse();
+      const cached = readCsv(archive, table).rows;
+      expect(cached.map((row) => [row[f1.dbFieldName], row[f2.dbFieldName]])).toEqual([
+        ['7', '9.5'],
+        ['21', '23.5'],
+      ]);
+      const prisma = app.get(PrismaService);
+      const backfill = app.get(BaseImportComputedService);
+      const recompute = backfill.recomputeForTables.bind(backfill);
+      let stagedBaseId: string | undefined;
+      const observer = vi
+        .spyOn(backfill, 'recomputeForTables')
+        .mockImplementationOnce(async (ids) => {
+          const staged = await prisma.tableMeta.findUniqueOrThrow({
+            where: { id: ids[0] },
+            select: { baseId: true },
+          });
+          stagedBaseId = staged.baseId;
+          return recompute(ids);
+        });
+      const response = await postArchive(archive).finally(() => observer.mockRestore());
+      expect(response.status).toBe(400);
+      const failure = await response.json();
+      expect(failure.message).toContain('Main.F1');
+      expect(failure.message).toContain('Main.F2');
+      expect(stagedBaseId).toBeDefined();
+      expect(await prisma.base.count({ where: { id: stagedBaseId } })).toBe(0);
+      expect(await prisma.tableMeta.count({ where: { baseId: stagedBaseId } })).toBe(0);
+      expect(
+        await prisma.$queryRaw`SELECT 1 FROM information_schema.tables WHERE table_schema = ${stagedBaseId}`
+      ).toEqual([]);
+    },
+    120_000
+  );
 
   it.each([
     ['lookup', false],
@@ -869,7 +1034,9 @@ describe('public .tea relationship integrity (e2e)', () => {
                 lookupFieldId: f1.id,
                 filter: {
                   conjunction: 'and',
-                  filterSet: [{ fieldId: named(main.fields, 'Name').id, operator: 'is', value: '19.5' }],
+                  filterSet: [
+                    { fieldId: named(main.fields, 'Name').id, operator: 'is', value: '19.5' },
+                  ],
                 },
               },
             });
@@ -888,7 +1055,10 @@ describe('public .tea relationship integrity (e2e)', () => {
       if (reversed) archive.structure.tables.reverse();
       const mainTable = named(archive.structure.tables, 'Main');
       const summaryTable = named(archive.structure.tables, 'Summary');
-      expect(readCsv(archive, mainTable).rows.map((row) => row[f1.dbFieldName])).toEqual(['7', '21']);
+      expect(readCsv(archive, mainTable).rows.map((row) => row[f1.dbFieldName])).toEqual([
+        '7',
+        '21',
+      ]);
       expect(readCsv(archive, summaryTable).rows.map((row) => row[f2.dbFieldName])).toEqual(
         bridgeType === 'lookup' ? ['9.5', '23.5'] : ['23.5']
       );
@@ -897,14 +1067,16 @@ describe('public .tea relationship integrity (e2e)', () => {
       const backfill = app.get(BaseImportComputedService);
       const recompute = backfill.recomputeForTables.bind(backfill);
       let stagedBaseId: string | undefined;
-      const observer = vi.spyOn(backfill, 'recomputeForTables').mockImplementationOnce(async (ids) => {
-        const staged = await prisma.tableMeta.findUniqueOrThrow({
-          where: { id: ids[0] },
-          select: { baseId: true },
+      const observer = vi
+        .spyOn(backfill, 'recomputeForTables')
+        .mockImplementationOnce(async (ids) => {
+          const staged = await prisma.tableMeta.findUniqueOrThrow({
+            where: { id: ids[0] },
+            select: { baseId: true },
+          });
+          stagedBaseId = staged.baseId;
+          return recompute(ids);
         });
-        stagedBaseId = staged.baseId;
-        return recompute(ids);
-      });
       const response = await postArchive(archive).finally(() => observer.mockRestore());
       expect(response.status).toBe(400);
       const failure = await response.json();
@@ -981,7 +1153,9 @@ describe('public .tea relationship integrity (e2e)', () => {
                 formatting,
                 filter: {
                   conjunction: 'and',
-                  filterSet: [{ fieldId: named(main.fields, 'Name').id, operator: 'is', value: '19.5' }],
+                  filterSet: [
+                    { fieldId: named(main.fields, 'Name').id, operator: 'is', value: '19.5' },
+                  ],
                 },
               },
             });
@@ -1003,14 +1177,16 @@ describe('public .tea relationship integrity (e2e)', () => {
       const backfill = app.get(BaseImportComputedService);
       const recompute = backfill.recomputeForTables.bind(backfill);
       let stagedBaseId: string | undefined;
-      const observer = vi.spyOn(backfill, 'recomputeForTables').mockImplementationOnce(async (ids) => {
-        const staged = await prisma.tableMeta.findUniqueOrThrow({
-          where: { id: ids[0] },
-          select: { baseId: true },
+      const observer = vi
+        .spyOn(backfill, 'recomputeForTables')
+        .mockImplementationOnce(async (ids) => {
+          const staged = await prisma.tableMeta.findUniqueOrThrow({
+            where: { id: ids[0] },
+            select: { baseId: true },
+          });
+          stagedBaseId = staged.baseId;
+          return recompute(ids);
         });
-        stagedBaseId = staged.baseId;
-        return recompute(ids);
-      });
       const response = await postArchive(archive).finally(() => observer.mockRestore());
       expect(response.status).toBe(400);
       const failure = await response.json();
@@ -1045,7 +1221,9 @@ describe('public .tea relationship integrity (e2e)', () => {
       options: { foreignTableId: main.id, relationship: Relationship.ManyOne, isOneWay: true },
     });
     for (const [index, row] of bridgeTable.records.entries()) {
-      await updateRecordByApi(bridgeTable.id, row.id, bridgeLink.id, { id: main.records[index].id });
+      await updateRecordByApi(bridgeTable.id, row.id, bridgeLink.id, {
+        id: main.records[index].id,
+      });
     }
     const lookupF1 = await createField(bridgeTable.id, {
       name: 'LookupF1',
@@ -1096,14 +1274,16 @@ describe('public .tea relationship integrity (e2e)', () => {
     const backfill = app.get(BaseImportComputedService);
     const recompute = backfill.recomputeForTables.bind(backfill);
     let stagedBaseId: string | undefined;
-    const observer = vi.spyOn(backfill, 'recomputeForTables').mockImplementationOnce(async (ids) => {
-      const staged = await prisma.tableMeta.findUniqueOrThrow({
-        where: { id: ids[0] },
-        select: { baseId: true },
+    const observer = vi
+      .spyOn(backfill, 'recomputeForTables')
+      .mockImplementationOnce(async (ids) => {
+        const staged = await prisma.tableMeta.findUniqueOrThrow({
+          where: { id: ids[0] },
+          select: { baseId: true },
+        });
+        stagedBaseId = staged.baseId;
+        return recompute(ids);
       });
-      stagedBaseId = staged.baseId;
-      return recompute(ids);
-    });
     const response = await postArchive(archive).finally(() => observer.mockRestore());
     expect(response.status).toBe(400);
     const failure = await response.json();
@@ -1166,14 +1346,16 @@ describe('public .tea relationship integrity (e2e)', () => {
     const backfill = app.get(BaseImportComputedService);
     const recompute = backfill.recomputeForTables.bind(backfill);
     let stagedBaseId: string | undefined;
-    const observer = vi.spyOn(backfill, 'recomputeForTables').mockImplementationOnce(async (ids) => {
-      const staged = await prisma.tableMeta.findUniqueOrThrow({
-        where: { id: ids[0] },
-        select: { baseId: true },
+    const observer = vi
+      .spyOn(backfill, 'recomputeForTables')
+      .mockImplementationOnce(async (ids) => {
+        const staged = await prisma.tableMeta.findUniqueOrThrow({
+          where: { id: ids[0] },
+          select: { baseId: true },
+        });
+        stagedBaseId = staged.baseId;
+        return recompute(ids);
       });
-      stagedBaseId = staged.baseId;
-      return recompute(ids);
-    });
     const conflictResponse = await postArchive(archive).finally(() => observer.mockRestore());
     expect(conflictResponse.status).toBe(400);
     const failure = await conflictResponse.json();
@@ -1208,14 +1390,23 @@ describe('public .tea relationship integrity (e2e)', () => {
     const link = await createField(main.id, {
       name: 'DateLink',
       type: FieldType.Link,
-      options: { baseId: external.id, foreignTableId: ref.id, relationship: Relationship.ManyOne, isOneWay: true },
+      options: {
+        baseId: external.id,
+        foreignTableId: ref.id,
+        relationship: Relationship.ManyOne,
+        isOneWay: true,
+      },
     });
     await updateRecordByApi(main.id, main.records[0].id, link.id, { id: ref.records[0].id });
     const flatDate = await createField(main.id, {
       name: 'When',
       type: FieldType.Date,
       isLookup: true,
-      lookupOptions: { foreignTableId: ref.id, linkFieldId: link.id, lookupFieldId: named(ref.fields, 'Date').id },
+      lookupOptions: {
+        foreignTableId: ref.id,
+        linkFieldId: link.id,
+        lookupFieldId: named(ref.fields, 'Date').id,
+      },
     });
     const summary = await createTable(project.id, {
       name: 'Summary',
@@ -1264,7 +1455,8 @@ describe('public .tea relationship integrity (e2e)', () => {
   it('compares final operand types for field equality on imported conditional lookups and counts', async () => {
     const { project, main, score } = await createLookupArchiveSource([5, 19], true);
     const summary = await createTable(project.id, {
-      name: 'Summary', fields: [
+      name: 'Summary',
+      fields: [
         { name: 'Name', type: FieldType.SingleLineText },
         { name: 'Key', type: FieldType.Number },
         { name: 'Fixed', type: FieldType.Number },
@@ -1273,32 +1465,53 @@ describe('public .tea relationship integrity (e2e)', () => {
     });
     const key = named(summary.fields, 'Key');
     const rhs = await createField(summary.id, {
-      name: 'Formula key', type: FieldType.Formula, options: { expression: `{${key.id}}` },
+      name: 'Formula key',
+      type: FieldType.Formula,
+      options: { expression: `{${key.id}}` },
     });
     const createComparisons = async (label: string, rhsId: string) => {
       const source = {
         foreignTableId: main.id,
         lookupFieldId: named(main.fields, 'Name').id,
-        filter: { conjunction: 'and' as const, filterSet: [{
-          fieldId: score.id, operator: 'is' as const, value: { type: 'field' as const, fieldId: rhsId },
-        }] },
+        filter: {
+          conjunction: 'and' as const,
+          filterSet: [
+            {
+              fieldId: score.id,
+              operator: 'is' as const,
+              value: { type: 'field' as const, fieldId: rhsId },
+            },
+          ],
+        },
       };
       await createField(summary.id, {
-        name: `${label} names`, type: FieldType.SingleLineText, isLookup: true, isConditionalLookup: true,
+        name: `${label} names`,
+        type: FieldType.SingleLineText,
+        isLookup: true,
+        isConditionalLookup: true,
         lookupOptions: source,
       });
       return createField(summary.id, {
-        name: `${label} count`, type: FieldType.ConditionalRollup,
+        name: `${label} count`,
+        type: FieldType.ConditionalRollup,
         options: { ...source, expression: 'countall({values})' },
       });
     };
     await createComparisons('Live', rhs.id);
     const cachedCount = await createComparisons('Cached', named(summary.fields, 'Fixed').id);
     await createComparisons('Chained', cachedCount.id);
-    const readRow = async (id: string) => (await getRecords(id, { fieldKeyType: FieldKeyType.Name })).records[0];
-    await expect.poll(() => readRow(summary.id)).toMatchObject({ fields: {
-      'Live names': ['5'], 'Live count': 1, 'Cached names': ['5'], 'Cached count': 1,
-    } });
+    const readRow = async (id: string) =>
+      (await getRecords(id, { fieldKeyType: FieldKeyType.Name })).records[0];
+    await expect
+      .poll(() => readRow(summary.id))
+      .toMatchObject({
+        fields: {
+          'Live names': ['5'],
+          'Live count': 1,
+          'Cached names': ['5'],
+          'Cached count': 1,
+        },
+      });
     const archive = await exportFixture(project.id);
     delete archive.structure.hasFieldProvenance;
     for (const table of archive.structure.tables) {
@@ -1308,14 +1521,20 @@ describe('public .tea relationship integrity (e2e)', () => {
     // numeric result type on its referencing formula. Keep the CSV bytes intact.
     const archivedSummary = named(archive.structure.tables, 'Summary');
     Object.assign(named(archivedSummary.fields, 'Key'), {
-      type: FieldType.SingleLineText, dbFieldType: 'TEXT', cellValueType: 'string', options: {},
+      type: FieldType.SingleLineText,
+      dbFieldType: 'TEXT',
+      cellValueType: 'string',
+      options: {},
     });
     const [saved] = readCsv(archive, archivedSummary).rows;
     expect([saved[key.dbFieldName], saved[rhs.dbFieldName]]).toEqual(['5', '5']);
     const imported = await importFixture(archive);
     const id = imported.tableIdMap[summary.id];
     const fields = (await getFields(id)).data;
-    expect(named(fields, 'Formula key')).toMatchObject({ type: FieldType.Formula, cellValueType: 'string' });
+    expect(named(fields, 'Formula key')).toMatchObject({
+      type: FieldType.Formula,
+      cellValueType: 'string',
+    });
     expect(named(fields, 'Live names').isConditionalLookup).toBe(true);
     expect(named(fields, 'Live count').type).toBe(FieldType.ConditionalRollup);
     expect(named(fields, 'Cached names').isLookup).toBeFalsy();
@@ -1329,204 +1548,310 @@ describe('public .tea relationship integrity (e2e)', () => {
     const first = mainRows.find((r) => r.fields.Name === '5')!;
     const second = mainRows.find((r) => r.fields.Name === '19')!;
     // Flattened numeric lookups use their display format; equality is now textual.
-    expect([first.fields.Score, second.fields.Score, importedRow.fields['Formula key']]).toEqual(['5.00', '19.00', '5']);
+    expect([first.fields.Score, second.fields.Score, importedRow.fields['Formula key']]).toEqual([
+      '5.00',
+      '19.00',
+      '5',
+    ]);
     expect(importedRow.fields['Live names'] ?? []).toEqual([]);
     expect(importedRow.fields).toMatchObject({
-      'Live count': 0, 'Chained count': 0, 'Cached names': '["5"]', 'Cached count': '1',
+      'Live count': 0,
+      'Chained count': 0,
+      'Cached names': '["5"]',
+      'Cached count': '1',
     });
-    for (const [text, label] of [['5.00', '5'], ['19.00', '19']]) {
+    for (const [text, label] of [
+      ['5.00', '5'],
+      ['19.00', '19'],
+    ]) {
       await updateRecordByApi(id, importedRow.id, imported.fieldIdMap[key.id], text);
-      await expect.poll(() => readRow(id)).toMatchObject({ fields: {
-        'Formula key': text, 'Live names': [label], 'Live count': 1, 'Cached names': '["5"]', 'Cached count': '1',
-      } });
+      await expect
+        .poll(() => readRow(id))
+        .toMatchObject({
+          fields: {
+            'Formula key': text,
+            'Live names': [label],
+            'Live count': 1,
+            'Cached names': '["5"]',
+            'Cached count': '1',
+          },
+        });
     }
     await updateRecordByApi(id, importedRow.id, imported.fieldIdMap[key.id], '42');
-    await expect.poll(() => readRow(id)).toMatchObject({ fields: { 'Live count': 0, 'Cached count': '1' } });
+    await expect
+      .poll(() => readRow(id))
+      .toMatchObject({ fields: { 'Live count': 0, 'Cached count': '1' } });
     await updateRecordByApi(importedMain, first.id, imported.fieldIdMap[score.id], '1');
-    await expect.poll(() => readRow(id)).toMatchObject({ fields: { 'Chained names': ['5'], 'Chained count': 1 } });
+    await expect
+      .poll(() => readRow(id))
+      .toMatchObject({ fields: { 'Chained names': ['5'], 'Chained count': 1 } });
   }, 120_000);
 
-  it.each(['v1', 'v2'] as const)('Y6519 restores cross-project formula values from an unmodified %s export', async (engine) => {
-    const remote = await newBase('External scores', engine);
-    const local = await newBase('Displayed results', engine);
-    const scores = await createTable(remote.id, {
-      name: 'External',
-      fields: [{ name: 'Name', type: FieldType.SingleLineText }, { name: 'Points', type: FieldType.Number }],
-      records: [5, 19].map((points) => ({ fields: { Name: String(points), Points: points } })),
-    });
-    const table = await createTable(local.id, {
-      name: 'Results',
-      fields: [{ name: 'Name', type: FieldType.SingleLineText }, { name: 'Native', type: FieldType.SingleLineText }],
-      records: ['5', '19'].map((text) => ({ fields: { Name: text, Native: text } })),
-    });
-    const link = await createField(table.id, {
-      name: 'External score', type: FieldType.Link,
-      options: { baseId: remote.id, foreignTableId: scores.id, relationship: Relationship.ManyOne, isOneWay: true },
-    });
-    const lookup = await createField(table.id, {
-      name: 'Score', type: FieldType.Number, isLookup: true,
-      lookupOptions: { linkFieldId: link.id, foreignTableId: scores.id, lookupFieldId: named(scores.fields, 'Points').id },
-    });
-    for (const [i, row] of table.records.entries()) {
-      await updateRecordByApi(table.id, row.id, link.id, { id: scores.records[i].id });
-    }
-    for (const [name, fieldId] of [['Display', lookup.id], ['Control', named(table.fields, 'Native').id]]) {
-      await createField(table.id, {
-        name, type: FieldType.Formula, options: { expression: `({${fieldId}} + 1) & "!"` },
+  it.each(['v1', 'v2'] as const)(
+    'Y6519 restores cross-project formula values from an unmodified %s export',
+    async (engine) => {
+      const remote = await newBase('External scores', engine);
+      const local = await newBase('Displayed results', engine);
+      const scores = await createTable(remote.id, {
+        name: 'External',
+        fields: [
+          { name: 'Name', type: FieldType.SingleLineText },
+          { name: 'Points', type: FieldType.Number },
+        ],
+        records: [5, 19].map((points) => ({ fields: { Name: String(points), Points: points } })),
       });
-    }
-    const readDisplay = async (id: string) => {
-      const { records } = await getRecords(id, { fieldKeyType: FieldKeyType.Name });
-      return Object.fromEntries(records.map(({ fields }) => [fields.Name, [fields.Display, fields.Control]]));
-    };
-    const expected = { '5': ['6!', '51!'], '19': ['20!', '191!'] };
-    await expect.poll(() => readDisplay(table.id)).toEqual(expected);
-    const bytes = await exportBytes(local.id);
-    const archive = await unpackFixture(bytes);
-    const archived = named(archive.structure.tables, 'Results');
-    const nameColumn = named(archived.fields, 'Name').dbFieldName;
-    const displayColumn = named(archived.fields, 'Display').dbFieldName;
-    const controlColumn = named(archived.fields, 'Control').dbFieldName;
-    const { rows } = readCsv(archive, archived);
-    expect(Object.fromEntries(rows.map((row) => [row[nameColumn], [row[displayColumn], row[controlColumn]]]))).toEqual(expected);
-    const imported = await importFixture(bytes);
-    const destination = imported.tableIdMap[table.id];
-    const fields = (await getFields(destination)).data;
-    expect(named(fields, 'Display').type).toBe(FieldType.SingleLineText);
-    expect(named(fields, 'Control').type).toBe(FieldType.Formula);
-    await expect.poll(() => readDisplay(destination)).toEqual(expected);
-    const { records } = await getRecords(destination, { fieldKeyType: FieldKeyType.Name });
-    const five = records.find((row) => row.fields.Name === '5')!;
-    await updateRecordByApi(destination, five.id, named(fields, 'Native').id, '7');
-    await expect.poll(() => readDisplay(destination)).toEqual({ '5': ['6!', '71!'], '19': ['20!', '191!'] });
-  }, 120_000);
+      const table = await createTable(local.id, {
+        name: 'Results',
+        fields: [
+          { name: 'Name', type: FieldType.SingleLineText },
+          { name: 'Native', type: FieldType.SingleLineText },
+        ],
+        records: ['5', '19'].map((text) => ({ fields: { Name: text, Native: text } })),
+      });
+      const link = await createField(table.id, {
+        name: 'External score',
+        type: FieldType.Link,
+        options: {
+          baseId: remote.id,
+          foreignTableId: scores.id,
+          relationship: Relationship.ManyOne,
+          isOneWay: true,
+        },
+      });
+      const lookup = await createField(table.id, {
+        name: 'Score',
+        type: FieldType.Number,
+        isLookup: true,
+        lookupOptions: {
+          linkFieldId: link.id,
+          foreignTableId: scores.id,
+          lookupFieldId: named(scores.fields, 'Points').id,
+        },
+      });
+      for (const [i, row] of table.records.entries()) {
+        await updateRecordByApi(table.id, row.id, link.id, { id: scores.records[i].id });
+      }
+      for (const [name, fieldId] of [
+        ['Display', lookup.id],
+        ['Control', named(table.fields, 'Native').id],
+      ]) {
+        await createField(table.id, {
+          name,
+          type: FieldType.Formula,
+          options: { expression: `({${fieldId}} + 1) & "!"` },
+        });
+      }
+      const readDisplay = async (id: string) => {
+        const { records } = await getRecords(id, { fieldKeyType: FieldKeyType.Name });
+        return Object.fromEntries(
+          records.map(({ fields }) => [fields.Name, [fields.Display, fields.Control]])
+        );
+      };
+      const expected = { '5': ['6!', '51!'], '19': ['20!', '191!'] };
+      await expect.poll(() => readDisplay(table.id)).toEqual(expected);
+      const bytes = await exportBytes(local.id);
+      const archive = await unpackFixture(bytes);
+      const archived = named(archive.structure.tables, 'Results');
+      const nameColumn = named(archived.fields, 'Name').dbFieldName;
+      const displayColumn = named(archived.fields, 'Display').dbFieldName;
+      const controlColumn = named(archived.fields, 'Control').dbFieldName;
+      const { rows } = readCsv(archive, archived);
+      expect(
+        Object.fromEntries(
+          rows.map((row) => [row[nameColumn], [row[displayColumn], row[controlColumn]]])
+        )
+      ).toEqual(expected);
+      const imported = await importFixture(bytes);
+      const destination = imported.tableIdMap[table.id];
+      const fields = (await getFields(destination)).data;
+      expect(named(fields, 'Display').type).toBe(FieldType.SingleLineText);
+      expect(named(fields, 'Control').type).toBe(FieldType.Formula);
+      await expect.poll(() => readDisplay(destination)).toEqual(expected);
+      const { records } = await getRecords(destination, { fieldKeyType: FieldKeyType.Name });
+      const five = records.find((row) => row.fields.Name === '5')!;
+      await updateRecordByApi(destination, five.id, named(fields, 'Native').id, '7');
+      await expect
+        .poll(() => readDisplay(destination))
+        .toEqual({ '5': ['6!', '71!'], '19': ['20!', '191!'] });
+    },
+    120_000
+  );
 
-  it.each(['v1', 'v2'] as const)('preserves numeric lookup formula results from a %s archive on V2 import', async (sourceEngine) => {
-    const source = await newBase('Lookup formula source', sourceEngine);
-    const scores = await createTable(source.id, {
-      name: 'Scores',
-      fields: [
-        { name: 'Name', type: FieldType.SingleLineText },
-        { name: 'Points', type: FieldType.Number },
-      ],
-      records: [5, 19].map((Points) => ({ fields: { Name: String(Points), Points } })),
-    });
-    const totals = await createTable(source.id, {
-      name: 'Totals',
-      fields: [{ name: 'Name', type: FieldType.SingleLineText }],
-      records: ['First', 'Second'].map((Name) => ({ fields: { Name } })),
-    });
-    const link = await createField(totals.id, {
-      name: 'Source', type: FieldType.Link,
-      options: { foreignTableId: scores.id, relationship: Relationship.ManyOne },
-    });
-    for (const [i, row] of totals.records.entries()) {
-      await updateRecordByApi(totals.id, row.id, link.id, { id: scores.records[i].id });
-    }
-    const lookup = await createField(totals.id, {
-      name: 'Score', type: FieldType.Number, isLookup: true,
-      lookupOptions: { foreignTableId: scores.id, lookupFieldId: named(scores.fields, 'Points').id, linkFieldId: link.id },
-    });
-    const primaryId = named(totals.fields, 'Name').id;
-    await createField(totals.id, {
-      name: 'Literal', type: FieldType.Formula,
-      options: { expression: `CONCATENATE("{${lookup.id}}", {${primaryId}})` },
-    });
-    const next = await createField(totals.id, {
-      name: 'Next', type: FieldType.Formula, options: { expression: `{${lookup.id}} + 1` },
-    });
-    const chained = await createField(totals.id, {
-      name: 'Chained', type: FieldType.Formula, options: { expression: `{${next.id}} + 3` },
-    });
-    const summary = await createTable(source.id, {
-      name: 'Summary', fields: [{ name: 'Name', type: FieldType.SingleLineText }],
-      records: [{ fields: { Name: 'All' } }],
-    });
-    const count = await createField(summary.id, {
-      name: 'Large', type: FieldType.ConditionalRollup,
-      options: {
-        foreignTableId: totals.id, lookupFieldId: named(totals.fields, 'Name').id,
-        expression: 'countall({values})',
-        filter: { conjunction: 'and', filterSet: [{ fieldId: next.id, operator: 'isGreater', value: 10 }] },
-      },
-    });
-    const plus = await createField(summary.id, {
-      name: 'Large plus one', type: FieldType.Formula, options: { expression: `{${count.id}} + 1` },
-    });
-    const resultTable = await createTable(source.id, {
-      name: 'Result', fields: [{ name: 'Name', type: FieldType.SingleLineText }],
-      records: [{ fields: { Name: 'Result' } }],
-    });
-    await createField(resultTable.id, {
-      name: 'Matches', type: FieldType.ConditionalRollup,
-      options: {
-        foreignTableId: summary.id, lookupFieldId: named(summary.fields, 'Name').id,
-        expression: 'countall({values})',
-        filter: { conjunction: 'and', filterSet: [{ fieldId: plus.id, operator: 'isGreater', value: 1 }] },
-      },
-    });
-    const readNext = async (tableId: string) => {
-      const { records } = await getRecords(tableId, { fieldKeyType: FieldKeyType.Name });
-      return Object.fromEntries(records.map(({ fields }) => [fields.Name, fields.Next]));
-    };
-    const expected = { First: 6, Second: 20 };
-    await expect.poll(() => readNext(totals.id)).toEqual(expected);
-    const fixture = await exportFixture(source.id);
-    const archivedSummary = named(fixture.structure.tables, summary.name);
-    // A primary formula need not be the first field in an exported table.
-    const archivedName = named(archivedSummary.fields, 'Name');
-    archivedSummary.fields = [archivedName, ...archivedSummary.fields.filter((field) => field !== archivedName)];
-    expect(archivedSummary.fields.findIndex((field) => field.id === plus.id)).toBeGreaterThan(0);
-    for (const field of archivedSummary.fields) {
-      field.isPrimary = field.id === plus.id;
-    }
-    const archiveRows = readCsv(fixture, named(fixture.structure.tables, totals.name)).rows;
-    expect(archiveRows.map((row) => row[chained.dbFieldName])).toEqual(['9', '23']);
-    const intact = await importFixture(fixture);
-    const intactId = intact.tableIdMap[totals.id];
-    expect(named((await getFields(intactId)).data, 'Next').type).toBe(FieldType.Formula);
-    await expect.poll(() => readNext(intactId)).toEqual(expected);
-    const intactSummaryId = intact.tableIdMap[summary.id];
-    const intactSummary = (await getFields(intactSummaryId)).data;
-    expect(named(intactSummary, 'Large plus one')).toMatchObject({
-      id: intact.fieldIdMap[plus.id], type: FieldType.Formula, isPrimary: true,
-    });
-    expect(named(intactSummary, 'Name').isPrimary).toBeFalsy();
-    const intactSummaryRows = await getRecords(intactSummaryId, { fieldKeyType: FieldKeyType.Name });
-    expect(intactSummaryRows.records).toMatchObject([{ fields: { Name: 'All', 'Large plus one': 2 } }]);
-    const intactRows = await getRecords(intactId, { fieldKeyType: FieldKeyType.Name });
-    for (const row of intactRows.records) {
-      expect(row.fields.Literal).toBe(`{${lookup.id}}${row.fields.Name}`);
-    }
+  it.each(['v1', 'v2'] as const)(
+    'preserves numeric lookup formula results from a %s archive on V2 import',
+    async (sourceEngine) => {
+      const source = await newBase('Lookup formula source', sourceEngine);
+      const scores = await createTable(source.id, {
+        name: 'Scores',
+        fields: [
+          { name: 'Name', type: FieldType.SingleLineText },
+          { name: 'Points', type: FieldType.Number },
+        ],
+        records: [5, 19].map((Points) => ({ fields: { Name: String(Points), Points } })),
+      });
+      const totals = await createTable(source.id, {
+        name: 'Totals',
+        fields: [{ name: 'Name', type: FieldType.SingleLineText }],
+        records: ['First', 'Second'].map((Name) => ({ fields: { Name } })),
+      });
+      const link = await createField(totals.id, {
+        name: 'Source',
+        type: FieldType.Link,
+        options: { foreignTableId: scores.id, relationship: Relationship.ManyOne },
+      });
+      for (const [i, row] of totals.records.entries()) {
+        await updateRecordByApi(totals.id, row.id, link.id, { id: scores.records[i].id });
+      }
+      const lookup = await createField(totals.id, {
+        name: 'Score',
+        type: FieldType.Number,
+        isLookup: true,
+        lookupOptions: {
+          foreignTableId: scores.id,
+          lookupFieldId: named(scores.fields, 'Points').id,
+          linkFieldId: link.id,
+        },
+      });
+      const primaryId = named(totals.fields, 'Name').id;
+      await createField(totals.id, {
+        name: 'Literal',
+        type: FieldType.Formula,
+        options: { expression: `CONCATENATE("{${lookup.id}}", {${primaryId}})` },
+      });
+      const next = await createField(totals.id, {
+        name: 'Next',
+        type: FieldType.Formula,
+        options: { expression: `{${lookup.id}} + 1` },
+      });
+      const chained = await createField(totals.id, {
+        name: 'Chained',
+        type: FieldType.Formula,
+        options: { expression: `{${next.id}} + 3` },
+      });
+      const summary = await createTable(source.id, {
+        name: 'Summary',
+        fields: [{ name: 'Name', type: FieldType.SingleLineText }],
+        records: [{ fields: { Name: 'All' } }],
+      });
+      const count = await createField(summary.id, {
+        name: 'Large',
+        type: FieldType.ConditionalRollup,
+        options: {
+          foreignTableId: totals.id,
+          lookupFieldId: named(totals.fields, 'Name').id,
+          expression: 'countall({values})',
+          filter: {
+            conjunction: 'and',
+            filterSet: [{ fieldId: next.id, operator: 'isGreater', value: 10 }],
+          },
+        },
+      });
+      const plus = await createField(summary.id, {
+        name: 'Large plus one',
+        type: FieldType.Formula,
+        options: { expression: `{${count.id}} + 1` },
+      });
+      const resultTable = await createTable(source.id, {
+        name: 'Result',
+        fields: [{ name: 'Name', type: FieldType.SingleLineText }],
+        records: [{ fields: { Name: 'Result' } }],
+      });
+      await createField(resultTable.id, {
+        name: 'Matches',
+        type: FieldType.ConditionalRollup,
+        options: {
+          foreignTableId: summary.id,
+          lookupFieldId: named(summary.fields, 'Name').id,
+          expression: 'countall({values})',
+          filter: {
+            conjunction: 'and',
+            filterSet: [{ fieldId: plus.id, operator: 'isGreater', value: 1 }],
+          },
+        },
+      });
+      const readNext = async (tableId: string) => {
+        const { records } = await getRecords(tableId, { fieldKeyType: FieldKeyType.Name });
+        return Object.fromEntries(records.map(({ fields }) => [fields.Name, fields.Next]));
+      };
+      const expected = { First: 6, Second: 20 };
+      await expect.poll(() => readNext(totals.id)).toEqual(expected);
+      const fixture = await exportFixture(source.id);
+      const archivedSummary = named(fixture.structure.tables, summary.name);
+      // A primary formula need not be the first field in an exported table.
+      const archivedName = named(archivedSummary.fields, 'Name');
+      archivedSummary.fields = [
+        archivedName,
+        ...archivedSummary.fields.filter((field) => field !== archivedName),
+      ];
+      expect(archivedSummary.fields.findIndex((field) => field.id === plus.id)).toBeGreaterThan(0);
+      for (const field of archivedSummary.fields) {
+        field.isPrimary = field.id === plus.id;
+      }
+      const archiveRows = readCsv(fixture, named(fixture.structure.tables, totals.name)).rows;
+      expect(archiveRows.map((row) => row[chained.dbFieldName])).toEqual(['9', '23']);
+      const intact = await importFixture(fixture);
+      const intactId = intact.tableIdMap[totals.id];
+      expect(named((await getFields(intactId)).data, 'Next').type).toBe(FieldType.Formula);
+      await expect.poll(() => readNext(intactId)).toEqual(expected);
+      const intactSummaryId = intact.tableIdMap[summary.id];
+      const intactSummary = (await getFields(intactSummaryId)).data;
+      expect(named(intactSummary, 'Large plus one')).toMatchObject({
+        id: intact.fieldIdMap[plus.id],
+        type: FieldType.Formula,
+        isPrimary: true,
+      });
+      expect(named(intactSummary, 'Name').isPrimary).toBeFalsy();
+      const intactSummaryRows = await getRecords(intactSummaryId, {
+        fieldKeyType: FieldKeyType.Name,
+      });
+      expect(intactSummaryRows.records).toMatchObject([
+        { fields: { Name: 'All', 'Large plus one': 2 } },
+      ]);
+      const intactRows = await getRecords(intactId, { fieldKeyType: FieldKeyType.Name });
+      for (const row of intactRows.records) {
+        expect(row.fields.Literal).toBe(`{${lookup.id}}${row.fields.Name}`);
+      }
 
-    fixture.structure.tables = fixture.structure.tables.filter((table) => table.id !== scores.id);
-    fixture.structure.nodes = fixture.structure.nodes.filter((node) => node.resourceId !== scores.id);
-    fixture.entries.delete(`tables/${scores.id}.csv`);
-    const disconnected = await importFixture(fixture);
-    const tableId = disconnected.tableIdMap[totals.id];
-    const fields = (await getFields(tableId)).data;
-    expect(named(fields, 'Score').type).toBe(FieldType.SingleLineText);
-    expect(named(fields, 'Next').type).toBe(FieldType.SingleLineText);
-    expect(named(fields, 'Chained').type).toBe(FieldType.SingleLineText);
-    const restoredRows = await getRecords(tableId, { fieldKeyType: FieldKeyType.Name });
-    expect(named(fields, 'Literal').type).toBe(FieldType.Formula);
-    for (const row of restoredRows.records) {
-      expect(row.fields.Literal).toBe(`{${lookup.id}}${row.fields.Name}`);
-    }
-    expect(restoredRows.records.map(({ fields }) => fields.Chained)).toEqual(['9', '23']);
-    expect(await readNext(tableId)).toEqual({ First: '6', Second: '20' });
-    const summaryId = disconnected.tableIdMap[summary.id];
-    const restoredSummary = (await getFields(summaryId)).data;
-    expect(named(restoredSummary, 'Large plus one')).toMatchObject({
-      id: disconnected.fieldIdMap[plus.id], type: FieldType.SingleLineText, isPrimary: true,
-    });
-    expect(named(restoredSummary, 'Name').isPrimary).toBeFalsy();
-    const resultId = disconnected.tableIdMap[resultTable.id];
-    const summaryRows = await getRecords(summaryId, { fieldKeyType: FieldKeyType.Name });
-    expect(summaryRows.records).toMatchObject([{ fields: { Name: 'All', Large: '1', 'Large plus one': '2' } }]);
-    expect(named((await getFields(resultId)).data, 'Matches').type).toBe(FieldType.SingleLineText);
-    expect((await getRecords(resultId, { fieldKeyType: FieldKeyType.Name })).records[0].fields.Matches).toBe('1');
-  }, 120_000);
+      fixture.structure.tables = fixture.structure.tables.filter((table) => table.id !== scores.id);
+      fixture.structure.nodes = fixture.structure.nodes.filter(
+        (node) => node.resourceId !== scores.id
+      );
+      fixture.entries.delete(`tables/${scores.id}.csv`);
+      const disconnected = await importFixture(fixture);
+      const tableId = disconnected.tableIdMap[totals.id];
+      const fields = (await getFields(tableId)).data;
+      expect(named(fields, 'Score').type).toBe(FieldType.SingleLineText);
+      expect(named(fields, 'Next').type).toBe(FieldType.SingleLineText);
+      expect(named(fields, 'Chained').type).toBe(FieldType.SingleLineText);
+      const restoredRows = await getRecords(tableId, { fieldKeyType: FieldKeyType.Name });
+      expect(named(fields, 'Literal').type).toBe(FieldType.Formula);
+      for (const row of restoredRows.records) {
+        expect(row.fields.Literal).toBe(`{${lookup.id}}${row.fields.Name}`);
+      }
+      expect(restoredRows.records.map(({ fields }) => fields.Chained)).toEqual(['9', '23']);
+      expect(await readNext(tableId)).toEqual({ First: '6', Second: '20' });
+      const summaryId = disconnected.tableIdMap[summary.id];
+      const restoredSummary = (await getFields(summaryId)).data;
+      expect(named(restoredSummary, 'Large plus one')).toMatchObject({
+        id: disconnected.fieldIdMap[plus.id],
+        type: FieldType.SingleLineText,
+        isPrimary: true,
+      });
+      expect(named(restoredSummary, 'Name').isPrimary).toBeFalsy();
+      const resultId = disconnected.tableIdMap[resultTable.id];
+      const summaryRows = await getRecords(summaryId, { fieldKeyType: FieldKeyType.Name });
+      expect(summaryRows.records).toMatchObject([
+        { fields: { Name: 'All', Large: '1', 'Large plus one': '2' } },
+      ]);
+      expect(named((await getFields(resultId)).data, 'Matches').type).toBe(
+        FieldType.SingleLineText
+      );
+      expect(
+        (await getRecords(resultId, { fieldKeyType: FieldKeyType.Name })).records[0].fields.Matches
+      ).toBe('1');
+    },
+    120_000
+  );
   it('counts every V2 table-only manyMany source cell in either table order while retaining V1 edges and rollups', async () => {
     const source = await newBase('V2 relationship source', 'v2');
     const targets = await createTable(source.id, {
@@ -2692,4 +3017,764 @@ describe('public .tea relationship integrity (e2e)', () => {
       notifications.map(({ messageI18n }) => JSON.parse(messageI18n ?? '{}').i18nKey)
     ).not.toContain('notification.baseImport.failed');
   }, 60_000);
+
+  describe('T8959 legacy split manyMany junction repair', () => {
+    const parseSseEvents = async <T extends { ruleId?: string; status?: string }>(
+      response: Response
+    ): Promise<T[]> => {
+      expect(response.ok, `SSE HTTP ${response.status}`).toBe(true);
+      const body = await response.text();
+      return body
+        .split('\n\n')
+        .map((chunk) => chunk.trim())
+        .filter((chunk) => chunk.startsWith('data: '))
+        .map((chunk) => JSON.parse(chunk.slice('data: '.length)) as T)
+        .filter(
+          (event) =>
+            event.ruleId !== 'connection' &&
+            event.ruleId !== 'completion' &&
+            event.status !== 'pending' &&
+            event.status !== 'running'
+        );
+    };
+
+    const withV2 = async <T>(fn: () => Promise<T>): Promise<T> => {
+      process.env.FORCE_V2_ALL = 'true';
+      try {
+        return await fn();
+      } finally {
+        process.env.FORCE_V2_ALL = 'false';
+      }
+    };
+
+    const drainBaseOutbox = async (baseId: string) => {
+      const prisma = app.get(PrismaService);
+      await expect
+        .poll(
+          () =>
+            prisma.computedUpdateOutbox.count({
+              where: { baseId, status: { in: ['pending', 'processing'] } },
+            }),
+          { timeout: 30_000, message: `Computed outbox did not drain for base ${baseId}` }
+        )
+        .toBe(0);
+    };
+
+    const splitManyManyPair = async (params: {
+      baseId: string;
+      mainTableDbName: string;
+      refTableDbName: string;
+      mainFieldId: string;
+      refFieldId: string;
+    }) => {
+      const prisma = app.get(PrismaService);
+      const manager = app.get(DataDbClientManager);
+      const compiler = await manager.dataKnexForBase(params.baseId);
+      const dataPrisma = await manager.dataPrismaForBase(params.baseId);
+
+      const refRow = await prisma.field.findUniqueOrThrow({ where: { id: params.refFieldId } });
+      const refOpts = JSON.parse(refRow.options as string) as ILinkFieldOptions;
+      const keepJunction = refOpts.fkHostTableName;
+      const candMainFirst = `${params.baseId}.junction_${params.mainFieldId}_${params.refFieldId}`;
+      const candRefFirst = `${params.baseId}.junction_${params.refFieldId}_${params.mainFieldId}`;
+      const splitJunction = keepJunction === candMainFirst ? candRefFirst : candMainFirst;
+      const [schema, splitName] = splitJunction.split('.');
+      const refSelf = `__fk_${params.mainFieldId}`;
+      const refForeign = `__fk_${params.refFieldId}`;
+      const splitUnique = `uniq_sp_${params.refFieldId}_${params.mainFieldId}`;
+
+      await dataPrisma.$executeRawUnsafe(
+        compiler
+          .raw(
+            `CREATE TABLE ??.?? (
+            __id SERIAL PRIMARY KEY,
+            ?? text,
+            ?? text,
+            __order double precision,
+            CONSTRAINT ?? UNIQUE (??, ??)
+          )`,
+            [schema, splitName, refSelf, refForeign, splitUnique, refSelf, refForeign]
+          )
+          .toQuery()
+      );
+      await dataPrisma.$executeRawUnsafe(
+        compiler
+          .raw(
+            `ALTER TABLE ??.??
+           ADD CONSTRAINT ?? FOREIGN KEY (??) REFERENCES ?? (__id) ON DELETE CASCADE,
+           ADD CONSTRAINT ?? FOREIGN KEY (??) REFERENCES ?? (__id) ON DELETE CASCADE`,
+            [
+              schema,
+              splitName,
+              `fk_sp1_${params.refFieldId}`,
+              refSelf,
+              params.refTableDbName,
+              `fk_sp2_${params.mainFieldId}`,
+              refForeign,
+              params.mainTableDbName,
+            ]
+          )
+          .toQuery()
+      );
+
+      const [, keepName] = keepJunction.split('.');
+      await dataPrisma.$executeRawUnsafe(
+        compiler
+          .raw(`INSERT INTO ??.?? (??, ??, __order) SELECT ??, ??, __order FROM ??.??`, [
+            schema,
+            splitName,
+            refSelf,
+            refForeign,
+            refSelf,
+            refForeign,
+            schema,
+            keepName,
+          ])
+          .toQuery()
+      );
+
+      await prisma.field.update({
+        where: { id: params.refFieldId },
+        data: {
+          options: JSON.stringify({
+            ...refOpts,
+            fkHostTableName: splitJunction,
+            selfKeyName: refSelf,
+            foreignKeyName: refForeign,
+          }),
+        },
+      });
+
+      const canonicalJunction =
+        params.mainFieldId < params.refFieldId ? keepJunction : splitJunction;
+      const redundantJunction = canonicalJunction === keepJunction ? splitJunction : keepJunction;
+
+      return { canonicalJunction, redundantJunction, keepJunction, splitJunction, splitUnique };
+    };
+
+    const relationExists = async (baseId: string, qualifiedName: string): Promise<boolean> => {
+      const dataPrisma = await app.get(DataDbClientManager).dataPrismaForBase(baseId);
+      const [schema, tableName] = qualifiedName.split('.');
+      const rows = await dataPrisma.$queryRawUnsafe<{ present: boolean }[]>(
+        `SELECT to_regclass(format('%I.%I', $1::text, $2::text)) IS NOT NULL AS present`,
+        schema,
+        tableName
+      );
+      return rows[0]?.present === true;
+    };
+
+    it('auto-converges undiverged split manyMany junctions, drops redundant table, and restores forward/reverse sync (Y6653)', async () => {
+      const base = await newBase('T8959 undiverged split manyMany', 'v2');
+      await withV2(async () => {
+        const refTable = await createTable(base.id, {
+          name: 'Ref',
+          fields: [{ name: 'Name', type: FieldType.SingleLineText }],
+          records: [{ fields: { Name: 'Ref 1' } }, { fields: { Name: 'Ref 2' } }],
+        });
+        const mainTable = await createTable(base.id, {
+          name: 'Main',
+          fields: [{ name: 'Name', type: FieldType.SingleLineText }],
+          records: [{ fields: { Name: 'Main 1' } }],
+        });
+
+        const related = await createField(mainTable.id, {
+          name: 'Related',
+          type: FieldType.Link,
+          options: {
+            foreignTableId: refTable.id,
+            relationship: Relationship.ManyMany,
+          },
+        });
+        const relatedOpts = related.options as ILinkFieldOptions;
+        const leavesId = relatedOpts.symmetricFieldId!;
+        const mainNameField = named(mainTable.fields, 'Name');
+
+        const mainNamesLookup = await createField(refTable.id, {
+          name: 'MainNames',
+          type: FieldType.SingleLineText,
+          isLookup: true,
+          lookupOptions: {
+            foreignTableId: mainTable.id,
+            linkFieldId: leavesId,
+            lookupFieldId: mainNameField.id,
+          },
+        });
+        const mainCountRollup = await createField(refTable.id, {
+          name: 'MainCount',
+          type: FieldType.Rollup,
+          options: { expression: 'counta({values})' },
+          lookupOptions: {
+            foreignTableId: mainTable.id,
+            linkFieldId: leavesId,
+            lookupFieldId: mainNameField.id,
+          },
+        });
+
+        await updateRecordByApi(mainTable.id, mainTable.records[0].id, related.id, [
+          { id: refTable.records[0].id },
+        ]);
+        await drainBaseOutbox(base.id);
+
+        const { canonicalJunction, redundantJunction } = await splitManyManyPair({
+          baseId: base.id,
+          mainTableDbName: mainTable.dbTableName,
+          refTableDbName: refTable.dbTableName,
+          mainFieldId: related.id,
+          refFieldId: leavesId,
+        });
+
+        // 1. Check detects auto-repairable split junction on both sides.
+        const initialChecks = await parseSseEvents<IV2SchemaIntegrityCheckResult>(
+          await fetch(
+            `${appUrl}/api/v2/integrity/base/${base.id}/check-stream?statuses=error&statuses=warn`,
+            { headers: { cookie, 'x-canary': 'true' } }
+          )
+        );
+        const splitChecks = initialChecks.filter((item) =>
+          item.ruleId.startsWith('many_many_shared_junction:')
+        );
+        expect(splitChecks.length).toBeGreaterThanOrEqual(1);
+        expect(splitChecks[0]).toMatchObject({
+          status: 'error',
+          repair: { available: true, mode: 'auto' },
+        });
+        expect(splitChecks[0]?.details?.missingItems?.[0]?.code).toBe(
+          'many_many_split_junction_identical'
+        );
+
+        // 2. Dry-run leaves both junction tables untouched.
+        await parseSseEvents<IV2SchemaIntegrityRepairResult>(
+          await fetch(`${appUrl}/api/v2/integrity/base/${base.id}/repair-stream`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', cookie, 'x-canary': 'true' },
+            body: JSON.stringify({ dryRun: true, targetStatuses: ['error'] }),
+          })
+        );
+        expect(await relationExists(base.id, redundantJunction)).toBe(true);
+        expect(await relationExists(base.id, canonicalJunction)).toBe(true);
+
+        // 3. Apply auto-repair across base; redundant table is dropped and integrity check is clean.
+        const repairEvents = await parseSseEvents<IV2SchemaIntegrityRepairResult>(
+          await fetch(`${appUrl}/api/v2/integrity/base/${base.id}/repair-stream`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', cookie, 'x-canary': 'true' },
+            body: JSON.stringify({ targetStatuses: ['error'] }),
+          })
+        );
+        expect(repairEvents.some((e) => e.status === 'error')).toBe(false);
+        expect(await relationExists(base.id, canonicalJunction)).toBe(true);
+        expect(await relationExists(base.id, redundantJunction)).toBe(false);
+
+        const postChecks = await parseSseEvents<IV2SchemaIntegrityCheckResult>(
+          await fetch(
+            `${appUrl}/api/v2/integrity/base/${base.id}/check-stream?statuses=error&statuses=warn`,
+            { headers: { cookie, 'x-canary': 'true' } }
+          )
+        );
+        expect(postChecks).toEqual([]);
+
+        // 4. Rebind Main.Related -> Ref 2; Ref.Leaves + Lookup/Rollup must stay synchronized.
+        await updateRecordByApi(mainTable.id, mainTable.records[0].id, related.id, [
+          { id: refTable.records[1].id },
+        ]);
+        await drainBaseOutbox(base.id);
+
+        const refRecords = (await getRecords(refTable.id, { fieldKeyType: FieldKeyType.Id }))
+          .records;
+        const ref1 = refRecords.find((r) => r.id === refTable.records[0].id)!;
+        const ref2 = refRecords.find((r) => r.id === refTable.records[1].id)!;
+        expect(ref1.fields[leavesId] ?? []).toEqual([]);
+        expect(ref1.fields[mainNamesLookup.id] ?? []).toEqual([]);
+        expect(ref1.fields[mainCountRollup.id] ?? 0).toBe(0);
+        expect(ref2.fields[leavesId]).toEqual([{ id: mainTable.records[0].id, title: 'Main 1' }]);
+        expect(ref2.fields[mainNamesLookup.id]).toEqual(['Main 1']);
+        expect(ref2.fields[mainCountRollup.id]).toBe(1);
+
+        // 5. Unlink from the reverse side and verify that Main.Related loses the same edge.
+        const readRelated = async () => {
+          const { records } = await getRecords(mainTable.id, { fieldKeyType: FieldKeyType.Id });
+          return records[0].fields[related.id] ?? [];
+        };
+        expect(await readRelated()).toEqual([{ id: ref2.id, title: 'Ref 2' }]);
+        await updateRecordByApi(refTable.id, ref2.id, leavesId, null);
+        await drainBaseOutbox(base.id);
+        expect(await readRelated()).toEqual([]);
+      });
+    }, 60_000);
+
+    const repairDivergedPair = async (interrupt: boolean) => {
+      const base = await newBase('T8959 diverged split manyMany', 'v2');
+      await withV2(async () => {
+        const refTable = await createTable(base.id, {
+          name: 'Ref',
+          fields: [{ name: 'Name', type: FieldType.SingleLineText }],
+          records: [{ fields: { Name: 'Ref 1' } }, { fields: { Name: 'Ref 2' } }],
+        });
+        const mainTable = await createTable(base.id, {
+          name: 'Main',
+          fields: [{ name: 'Name', type: FieldType.SingleLineText }],
+          records: [{ fields: { Name: 'Main 1' } }],
+        });
+
+        const related = await createField(mainTable.id, {
+          name: 'Related',
+          type: FieldType.Link,
+          options: {
+            foreignTableId: refTable.id,
+            relationship: Relationship.ManyMany,
+          },
+        });
+        const leavesId = (related.options as ILinkFieldOptions).symmetricFieldId!;
+        const mainNameField = named(mainTable.fields, 'Name');
+        const mainNamesLookup = await createField(refTable.id, {
+          name: 'MainNames',
+          type: FieldType.SingleLineText,
+          isLookup: true,
+          lookupOptions: {
+            foreignTableId: mainTable.id,
+            linkFieldId: leavesId,
+            lookupFieldId: mainNameField.id,
+          },
+        });
+        const mainCountRollup = await createField(refTable.id, {
+          name: 'MainCount',
+          type: FieldType.Rollup,
+          options: { expression: 'counta({values})' },
+          lookupOptions: {
+            foreignTableId: mainTable.id,
+            linkFieldId: leavesId,
+            lookupFieldId: mainNameField.id,
+          },
+        });
+
+        await updateRecordByApi(mainTable.id, mainTable.records[0].id, related.id, [
+          { id: refTable.records[0].id },
+        ]);
+        await drainBaseOutbox(base.id);
+
+        const { keepJunction, splitJunction } = await splitManyManyPair({
+          baseId: base.id,
+          mainTableDbName: mainTable.dbTableName,
+          refTableDbName: refTable.dbTableName,
+          mainFieldId: related.id,
+          refFieldId: leavesId,
+        });
+
+        // Reproducing Y6653: edit Main.Related after upgrade while junctions are split.
+        await updateRecordByApi(mainTable.id, mainTable.records[0].id, related.id, [
+          { id: refTable.records[1].id },
+        ]);
+        await drainBaseOutbox(base.id);
+
+        // Diverged: Ref 1 still shows stale Main 1, Ref 2 is empty.
+        const divergedRefs = (await getRecords(refTable.id, { fieldKeyType: FieldKeyType.Id }))
+          .records;
+        expect(divergedRefs.find((r) => r.id === refTable.records[0].id)!.fields[leavesId]).toEqual(
+          [{ id: mainTable.records[0].id, title: 'Main 1' }]
+        );
+        expect(
+          divergedRefs.find((r) => r.id === refTable.records[1].id)!.fields[leavesId] ?? []
+        ).toEqual([]);
+
+        // Integrity check reports diverged manual repair; auto base repair refuses to drop data.
+        const checks = await parseSseEvents<IV2SchemaIntegrityCheckResult>(
+          await fetch(
+            `${appUrl}/api/v2/integrity/base/${base.id}/check-stream?statuses=error&statuses=warn`,
+            { headers: { cookie, 'x-canary': 'true' } }
+          )
+        );
+        const divergedCheck = checks.find(
+          (item) => item.ruleId === `many_many_shared_junction:${related.id}`
+        );
+        expect(divergedCheck).toMatchObject({
+          status: 'error',
+          repair: { available: true, mode: 'manual' },
+        });
+        expect(divergedCheck?.details?.missingItems?.[0]?.code).toBe(
+          'many_many_split_junction_diverged'
+        );
+
+        const autoRepairs = await parseSseEvents<IV2SchemaIntegrityRepairResult>(
+          await fetch(`${appUrl}/api/v2/integrity/base/${base.id}/repair-stream`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', cookie, 'x-canary': 'true' },
+            body: JSON.stringify({ targetStatuses: ['error'] }),
+          })
+        );
+        const autoRuleResult = autoRepairs.find(
+          (r) => r.ruleId === `many_many_shared_junction:${related.id}`
+        );
+        expect(autoRuleResult?.outcome).toBe('manual');
+        expect(await relationExists(base.id, keepJunction)).toBe(true);
+        expect(await relationExists(base.id, splitJunction)).toBe(true);
+
+        const repair = {
+          fieldId: related.id,
+          ruleId: `many_many_shared_junction:${related.id}`,
+          manualRepairValues: { resolution: 'keep_current' },
+        };
+        if (interrupt) {
+          // Stop consuming at the same boundary as an SSE disconnect, after the physical
+          // switch commits and before the stream's backfill callback can run.
+          await runWithTestUser(app.get<ClsService<IClsStore>>(ClsService), async () => {
+            const stream = await app
+              .get(IntegrityV2Service)
+              .createRepairStream(mainTable.id, repair);
+            for await (const event of stream) {
+              if (event.ruleId === repair.ruleId && event.outcome === 'repaired') break;
+            }
+          });
+          expect(await relationExists(base.id, splitJunction)).toBe(false);
+          const pending = await parseSseEvents<IV2SchemaIntegrityCheckResult>(
+            await fetch(`${appUrl}/api/v2/integrity/base/${base.id}/check-stream?statuses=error`, {
+              headers: { cookie, 'x-canary': 'true' },
+            })
+          );
+          expect(pending.find((item) => item.ruleId === repair.ruleId)).toMatchObject({
+            status: 'error',
+            details: { missingItems: [{ code: 'many_many_backfill_pending' }] },
+            repair: { available: true, mode: 'auto' },
+          });
+        }
+        const manualRepairs = await parseSseEvents<IV2SchemaIntegrityRepairResult>(
+          await fetch(`${appUrl}/api/v2/integrity/table/${mainTable.id}/repair-stream`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', cookie, 'x-canary': 'true' },
+            body: JSON.stringify(
+              interrupt ? { fieldId: related.id, ruleId: repair.ruleId } : repair
+            ),
+          })
+        );
+        expect(manualRepairs.filter((event) => event.status === 'error')).toEqual([]);
+        expect(
+          manualRepairs.find((r) => r.ruleId === `many_many_shared_junction:${related.id}`)
+        ).toMatchObject({ status: 'success', outcome: 'repaired' });
+        expect(await relationExists(base.id, keepJunction)).toBe(true);
+        expect(await relationExists(base.id, splitJunction)).toBe(false);
+
+        // Immediately after manual repair (via post-repair backfill), Ref.Leaves and Rollup match Main.Related.
+        const convergedRefs = (await getRecords(refTable.id, { fieldKeyType: FieldKeyType.Id }))
+          .records;
+        expect(
+          convergedRefs.find((r) => r.id === refTable.records[0].id)!.fields[mainNamesLookup.id] ??
+            []
+        ).toEqual([]);
+        expect(
+          convergedRefs.find((r) => r.id === refTable.records[1].id)!.fields[mainNamesLookup.id]
+        ).toEqual(['Main 1']);
+        const remaining = await parseSseEvents<IV2SchemaIntegrityCheckResult>(
+          await fetch(`${appUrl}/api/v2/integrity/base/${base.id}/check-stream?statuses=error`, {
+            headers: { cookie, 'x-canary': 'true' },
+          })
+        );
+        expect(
+          remaining.filter((item) => item.ruleId.startsWith('many_many_shared_junction:'))
+        ).toEqual([]);
+        expect(
+          convergedRefs.find((r) => r.id === refTable.records[0].id)!.fields[leavesId] ?? []
+        ).toEqual([]);
+        expect(
+          convergedRefs.find((r) => r.id === refTable.records[0].id)!.fields[mainCountRollup.id] ??
+            0
+        ).toBe(0);
+        expect(
+          convergedRefs.find((r) => r.id === refTable.records[1].id)!.fields[leavesId]
+        ).toEqual([{ id: mainTable.records[0].id, title: 'Main 1' }]);
+        expect(
+          convergedRefs.find((r) => r.id === refTable.records[1].id)!.fields[mainCountRollup.id]
+        ).toBe(1);
+
+        // Further edits after repair stay synchronized in both directions.
+        await updateRecordByApi(mainTable.id, mainTable.records[0].id, related.id, [
+          { id: refTable.records[0].id },
+        ]);
+        await drainBaseOutbox(base.id);
+        const afterEditRefs = (await getRecords(refTable.id, { fieldKeyType: FieldKeyType.Id }))
+          .records;
+        expect(
+          afterEditRefs.find((r) => r.id === refTable.records[0].id)!.fields[leavesId]
+        ).toEqual([{ id: mainTable.records[0].id, title: 'Main 1' }]);
+        expect(
+          afterEditRefs.find((r) => r.id === refTable.records[1].id)!.fields[leavesId] ?? []
+        ).toEqual([]);
+      });
+    };
+
+    it(
+      'requires manual strategy for diverged split junctions and backfills caches/dependents immediately after manual repair',
+      () => repairDivergedPair(false),
+      60_000
+    );
+
+    it(
+      'resumes interrupted backfill from a new request and clears the integrity error only after convergence',
+      () => repairDivergedPair(true),
+      60_000
+    );
+
+    const byodbUrl = process.env.BYODB_E2E_DATA_DATABASE_URL;
+    const metaUrl =
+      process.env.PRISMA_META_DATABASE_URL ??
+      process.env.PRISMA_DATABASE_URL ??
+      process.env.DATABASE_URL;
+    const databaseId = (url: string) => {
+      const { host, pathname } = new URL(url);
+      return host + pathname;
+    };
+    const separate = byodbUrl && metaUrl && databaseId(byodbUrl) !== databaseId(metaUrl);
+    for (const layout of ['default', 'byodb'] as const) {
+      describe.skipIf(layout === 'byodb' && !separate)(
+        `duplicate surviving pairs (${layout})`,
+        () => {
+          let targetSpaceId = spaceId;
+          const internalSchema = `split_pair_${Date.now().toString(36)}`;
+          beforeAll(async () => {
+            if (layout === 'byodb') {
+              const space = await createSpace({
+                name: 'Split junction recovery',
+                dataDb: {
+                  mode: 'byodb',
+                  url: byodbUrl!,
+                  targetMode: 'initialize-empty',
+                  internalSchema,
+                },
+              });
+              targetSpaceId = space.id;
+            }
+          }, 60_000);
+          afterAll(async () => {
+            if (targetSpaceId === spaceId) return;
+            await permanentDeleteSpace(targetSpaceId);
+            const client = new Client({ connectionString: byodbUrl });
+            await client.connect();
+            try {
+              await client.query(`DROP SCHEMA IF EXISTS "${internalSchema}" CASCADE`);
+            } finally {
+              await client.end();
+            }
+          });
+
+          it.each(['auto', 'union'])(
+            'blocks %s until duplicates are resolved, then backfills distinct links',
+            async (strategy) => {
+              await withV2(async () => {
+                const base = await createBase({
+                  name: `T8959 ${strategy}`,
+                  spaceId: targetSpaceId,
+                });
+                baseIds.add(base.id);
+                const ref = await createTable(base.id, {
+                  name: 'Ref',
+                  fields: [{ name: 'Name', type: FieldType.SingleLineText }],
+                  records: [{ fields: { Name: 'Ref 1' } }, { fields: { Name: 'Ref 2' } }],
+                });
+                const main = await createTable(base.id, {
+                  name: 'Main',
+                  fields: [{ name: 'Name', type: FieldType.SingleLineText }],
+                  records: [{ fields: { Name: 'Main 1' } }],
+                });
+                const link = await createField(main.id, {
+                  name: 'Related',
+                  type: FieldType.Link,
+                  options: { foreignTableId: ref.id, relationship: Relationship.ManyMany },
+                });
+                const other = (link.options as ILinkFieldOptions).symmetricFieldId!;
+                const lookupOptions = {
+                  foreignTableId: ref.id,
+                  linkFieldId: link.id,
+                  lookupFieldId: named(ref.fields, 'Name').id,
+                };
+                const names = await createField(main.id, {
+                  name: 'Names',
+                  type: FieldType.SingleLineText,
+                  isLookup: true,
+                  lookupOptions,
+                });
+                const count = await createField(main.id, {
+                  name: 'Count',
+                  type: FieldType.Rollup,
+                  options: { expression: 'counta({values})' },
+                  lookupOptions,
+                });
+                const twice = await createField(main.id, {
+                  name: 'Twice',
+                  type: FieldType.Formula,
+                  options: { expression: `{${count.id}} * 2` },
+                });
+                await updateRecordByApi(main.id, main.records[0].id, link.id, [
+                  { id: ref.records[0].id },
+                ]);
+                await drainBaseOutbox(base.id);
+                // Split off the smaller field so the survivor always has exactly the
+                // fixture's pair constraint, regardless of native junction indexes.
+                const mainSurvives = link.id < other;
+                const {
+                  canonicalJunction: kept,
+                  redundantJunction: dropped,
+                  splitUnique,
+                } = await splitManyManyPair({
+                  baseId: base.id,
+                  mainTableDbName: mainSurvives ? ref.dbTableName : main.dbTableName,
+                  refTableDbName: mainSurvives ? main.dbTableName : ref.dbTableName,
+                  mainFieldId: mainSurvives ? other : link.id,
+                  refFieldId: mainSurvives ? link.id : other,
+                });
+                const manager = app.get(DataDbClientManager);
+                const data = await manager.dataPrismaForBase(base.id);
+                const knex = await manager.dataKnexForBase(base.id);
+                const execute = (statement: string, args: string[]) =>
+                  data.$executeRawUnsafe(knex.raw(statement, args).toQuery());
+                const keys = [`__fk_${other}`, `__fk_${link.id}`];
+                await execute('ALTER TABLE ?? DROP CONSTRAINT ??', [kept, splitUnique]);
+                await execute('UPDATE ?? SET __order = 1', [kept]);
+                await execute('INSERT INTO ?? (??, ??, __order) SELECT ??, ??, 8 FROM ??', [
+                  kept,
+                  ...keys,
+                  ...keys,
+                  kept,
+                ]);
+                if (strategy === 'union') {
+                  await execute('UPDATE ?? SET ?? = ?, __order = 2', [
+                    dropped,
+                    keys[1],
+                    ref.records[1].id,
+                  ]);
+                }
+                const ruleId = `many_many_shared_junction:${link.id}`;
+                const repair = async () => {
+                  const events = await parseSseEvents<IV2SchemaIntegrityRepairResult>(
+                    await fetch(`${appUrl}/api/v2/integrity/table/${main.id}/repair-stream`, {
+                      method: 'POST',
+                      headers: { 'content-type': 'application/json', cookie, 'x-canary': 'true' },
+                      body: JSON.stringify({
+                        fieldId: link.id,
+                        ruleId,
+                        manualRepairValues:
+                          strategy === 'union' ? { resolution: 'union' } : undefined,
+                      }),
+                    })
+                  );
+                  return events.find((event) => event.ruleId === ruleId);
+                };
+                const pairsSql = knex
+                  .raw('SELECT ?? AS target, __order FROM ?? ORDER BY __order', [keys[1], kept])
+                  .toQuery();
+                expect(await repair()).toMatchObject({ status: 'error' });
+                expect(await relationExists(base.id, dropped)).toBe(true);
+                expect(await data.$queryRawUnsafe(pairsSql)).toEqual([
+                  { target: ref.records[0].id, __order: 1 },
+                  { target: ref.records[0].id, __order: 8 },
+                ]);
+
+                // The operator keeps the first occurrence and restores pair uniqueness before retrying.
+                await execute('DELETE FROM ?? WHERE __order = 8', [kept]);
+                await execute('ALTER TABLE ?? ADD CONSTRAINT ?? UNIQUE (??, ??)', [
+                  kept,
+                  splitUnique,
+                  ...keys,
+                ]);
+                expect(await repair()).toMatchObject({ status: 'success', outcome: 'repaired' });
+                expect(await relationExists(base.id, dropped)).toBe(false);
+                const expected = ref.records.slice(0, strategy === 'union' ? 2 : 1);
+                expect(await data.$queryRawUnsafe(pairsSql)).toEqual(
+                  expected.map(({ id }, i) => ({ target: id, __order: i + 1 }))
+                );
+                const { records } = await getRecords(main.id, { fieldKeyType: FieldKeyType.Id });
+                expect(records[0].fields[link.id]).toEqual(
+                  expected.map(({ id }, i) => ({ id, title: `Ref ${i + 1}` }))
+                );
+                expect(records[0].fields[names.id]).toEqual(expected.map((_, i) => `Ref ${i + 1}`));
+                expect(records[0].fields[count.id]).toBe(expected.length);
+                expect(records[0].fields[twice.id]).toBe(expected.length * 2);
+                const checks = await parseSseEvents<IV2SchemaIntegrityCheckResult>(
+                  await fetch(
+                    `${appUrl}/api/v2/integrity/base/${base.id}/check-stream?statuses=error&statuses=warn`,
+                    { headers: { cookie, 'x-canary': 'true' } }
+                  )
+                );
+                expect(checks).toEqual([]);
+              });
+            },
+            60_000
+          );
+        }
+      );
+    }
+
+    it('merges both edge sets cleanly when manual repair uses union strategy', async () => {
+      const base = await newBase('T8959 diverged union manyMany', 'v2');
+      await withV2(async () => {
+        const refTable = await createTable(base.id, {
+          name: 'Ref',
+          fields: [{ name: 'Name', type: FieldType.SingleLineText }],
+          records: [{ fields: { Name: 'Ref 1' } }, { fields: { Name: 'Ref 2' } }],
+        });
+        const mainTable = await createTable(base.id, {
+          name: 'Main',
+          fields: [{ name: 'Name', type: FieldType.SingleLineText }],
+          records: [{ fields: { Name: 'Main 1' } }],
+        });
+
+        const related = await createField(mainTable.id, {
+          name: 'Related',
+          type: FieldType.Link,
+          options: {
+            foreignTableId: refTable.id,
+            relationship: Relationship.ManyMany,
+          },
+        });
+        const leavesId = (related.options as ILinkFieldOptions).symmetricFieldId!;
+
+        await updateRecordByApi(mainTable.id, mainTable.records[0].id, related.id, [
+          { id: refTable.records[0].id },
+        ]);
+        await drainBaseOutbox(base.id);
+
+        const { canonicalJunction, redundantJunction } = await splitManyManyPair({
+          baseId: base.id,
+          mainTableDbName: mainTable.dbTableName,
+          refTableDbName: refTable.dbTableName,
+          mainFieldId: related.id,
+          refFieldId: leavesId,
+        });
+
+        // Edit forward side to Ref 2 only; symmetric junction still holds Ref 1.
+        await updateRecordByApi(mainTable.id, mainTable.records[0].id, related.id, [
+          { id: refTable.records[1].id },
+        ]);
+        await drainBaseOutbox(base.id);
+
+        const unionRepairs = await parseSseEvents<IV2SchemaIntegrityRepairResult>(
+          await fetch(`${appUrl}/api/v2/integrity/table/${mainTable.id}/repair-stream`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', cookie, 'x-canary': 'true' },
+            body: JSON.stringify({
+              fieldId: related.id,
+              ruleId: `many_many_shared_junction:${related.id}`,
+              manualRepairValues: { resolution: 'union' },
+            }),
+          })
+        );
+        expect(
+          unionRepairs.find((r) => r.ruleId === `many_many_shared_junction:${related.id}`)
+        ).toMatchObject({ status: 'success', outcome: 'repaired' });
+        expect(await relationExists(base.id, canonicalJunction)).toBe(true);
+        expect(await relationExists(base.id, redundantJunction)).toBe(false);
+
+        const mainRecords = (await getRecords(mainTable.id, { fieldKeyType: FieldKeyType.Id }))
+          .records;
+        expect(
+          (mainRecords[0].fields[related.id] as Array<{ id: string }>).map((x) => x.id).sort()
+        ).toEqual([refTable.records[0].id, refTable.records[1].id].sort());
+        const refRecords = (await getRecords(refTable.id, { fieldKeyType: FieldKeyType.Id }))
+          .records;
+        expect(refRecords.find((r) => r.id === refTable.records[0].id)!.fields[leavesId]).toEqual([
+          { id: mainTable.records[0].id, title: 'Main 1' },
+        ]);
+        expect(refRecords.find((r) => r.id === refTable.records[1].id)!.fields[leavesId]).toEqual([
+          { id: mainTable.records[0].id, title: 'Main 1' },
+        ]);
+      });
+    }, 60_000);
+  });
 });

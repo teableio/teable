@@ -52,7 +52,7 @@ export class SharePasswordAttemptsService {
   async attempt(
     kind: ISharePasswordKind,
     shareId: string,
-    matches: () => boolean
+    matches: () => boolean | Promise<boolean>
   ): Promise<boolean> {
     const visitorKey =
       `share:password-attempts:${kind}:${shareId}:${visitorOf(this.cls.get('origin')?.ip)}` as const;
@@ -67,7 +67,7 @@ export class SharePasswordAttemptsService {
         localization: { i18nKey: 'httpErrors.tooManyRequests' },
       });
     }
-    if (matches()) {
+    if (await matches()) {
       await this.cacheService.del(visitorKey);
       return true;
     }

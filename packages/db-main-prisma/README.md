@@ -12,11 +12,12 @@ Basic demo of a shared package using [prisma](<(https://prisma.io)>) to handle d
 
 ## Transaction completion
 
-The PostgreSQL adapter is shared by metadata and data Prisma clients. With Prisma
-6.2.1, an unmapped PostgreSQL error from `COMMIT` can produce a response that the
-client mistakes for success. The checked-out connection proxy keeps these errors
-on Prisma's registered JavaScript-error path, retaining the driver error as
-`cause` and its SQLSTATE as top-level `code`, without top-level `severity`.
+The PostgreSQL adapter is shared by metadata and data Prisma clients. Prisma 6.2.1
+could mistake an unmapped PostgreSQL error from `COMMIT` for success; Prisma 7.10.1
+rejects with a `DriverAdapterError` whose message is only the error kind and which
+has no SQLSTATE. The checked-out connection proxy keeps these errors on Prisma's
+JavaScript-error path, retaining the driver error as `cause` and its SQLSTATE as
+top-level `code`, without top-level `severity`.
 Enclosing operations can retry `40P01` / `40001` conflicts or `23505` unique
 violations under their existing policies. The proxy does not retry `COMMIT`,
 change ordinary query error mapping, or alter connection release. `$tx` rejects

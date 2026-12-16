@@ -55,7 +55,7 @@ try {
   const rootDir = process.env.ROOT_DIR || '/app';
   const appsPath = `${rootDir}/apps`;
   const packagesPath = `${rootDir}/packages`;
-  
+
   // Remove specific directories and node modules
   await $`rm -fr ${packagesPath}/eslint-config-bases`;
   console.log('Cleared specific directories and node modules.');
@@ -72,6 +72,8 @@ try {
       'pnpm-lock.yaml',
       '.env',
       'ecosystem.config.js',
+      // Prisma 7 reads the database url for runtime migrations from it.
+      'prisma.config.ts',
     ],
     dirsToDeleteEntirely: ['src'],
     // Packages that should keep their src directory

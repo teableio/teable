@@ -34,10 +34,13 @@ export function SearchInput({
   className,
   container,
   globalOnly,
+  focusOnMount,
 }: {
   className?: string;
   container?: HTMLElement;
   globalOnly?: boolean;
+  /** Focus the input once, when the search box first appears. */
+  focusOnMount?: boolean;
 }) {
   const { maxSearchFieldCount = DEFAULT_MAX_SEARCH_FIELD_COUNT } = useContext(AppContext) ?? {};
   const fields = useFields();
@@ -46,6 +49,7 @@ export function SearchInput({
   const filterFields = fields.filter((f) => f.type !== FieldType.Button);
   const [inputValue, setInputValue] = useState(value);
   const [isFocused, setIsFocused] = useState(false);
+  const [isComposing, setIsComposing] = useState(false);
   const [inputKey, setInputKey] = useState(0);
   const [selectorOpen, setSelectorOpen] = useState(false);
   const [filterText, setFilterText] = useState('');
@@ -58,12 +62,20 @@ export function SearchInput({
     setHideNotMatchRow(true);
   }, [setHideNotMatchRow]);
 
+  // Not React's `autoFocus`: the input remounts on blur and would take the focus back.
+  useEffect(() => {
+    if (focusOnMount) ref.current?.focus({ preventScroll: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const [, cancel] = useDebounce(
     () => {
+      // An IME puts the keystrokes in the input before the text they stand for.
+      if (isComposing) return;
       setValue(inputValue);
     },
     500,
-    [inputValue]
+    [inputValue, isComposing]
   );
 
   const resetSearch = useCallback(() => {
@@ -311,9 +323,18 @@ export function SearchInput({
         onChange={(e) => {
           setInputValue(e.target.value);
         }}
+        onCompositionStart={() => setIsComposing(true)}
+        onCompositionEnd={() => setIsComposing(false)}
         onBlur={() => {
           setIsFocused(false);
-          setInputKey((k) => k + 1);
+          // A new input has no undo history, so undoing elsewhere cannot roll this one back. Wait
+          // for the focus to land: a dialog takes it when the focused element is removed.
+          setTimeout(() => {
+            // Only the window lost focus, and it gives it back to this input on return.
+            if (document.activeElement === ref.current) return;
+            setIsComposing(false);
+            setInputKey((k) => k + 1);
+          });
         }}
         onFocus={() => {
           setIsFocused(true);

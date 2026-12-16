@@ -60,6 +60,10 @@
     "nothingToUndo": "Geri alınacak bir şey yok",
     "nothingToRedo": "Yinelenecek bir şey yok",
     "undoSucceed": "Geri alma başarılı",
+    "recordsRestored": "{{requested}} kaydın {{restored}} tanesi geri yüklendi.",
+    "recordsPermanentlyCleared": "Kalıcı olarak silinen: {{count}}.",
+    "recordsAlreadyPresent": "Zaten mevcut: {{count}}.",
+    "recordsUnavailable": "Bilinmeyen bir nedenle kullanılamayan: {{count}}.",
     "redoSucceed": "Yineleme başarılı",
     "undoing": "geri alınıyor...",
     "redoing": "yineleniyor..."
@@ -1638,7 +1642,8 @@
     "mail": {
       "failedToSendEmail": "E-posta gönderimi başarısız",
       "recipientRequired": "\"to\" veya \"bcc\" alanlarından en az biri geçerli alıcı e-postaları içermelidir",
-      "allUnsubscribed": "Tüm alıcılar abonelikten çıkmış. Abonelikten çıkma listesini kontrol edin."
+      "allUnsubscribed": "Tüm alıcılar abonelikten çıkmış. Abonelikten çıkma listesini kontrol edin.",
+      "unsubscribeImportNoEmailColumn": "Dosyada \"email\" adlı bir sütun yok. Bu adı taşıyan bir başlık satırı ekleyip yeniden içe aktarın."
     },
     "user": {
       "disallowSignUp": "Mevcut örnek, yönetici tarafından kayıt olmaya izin vermiyor",

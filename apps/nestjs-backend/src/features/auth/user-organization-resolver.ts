@@ -5,5 +5,5 @@ import type { IClsStore } from '../../types/cls';
 export const USER_ORGANIZATION_RESOLVER = 'USER_ORGANIZATION_RESOLVER';
 
 export interface IUserOrganizationResolver {
-  getUserOrganization(userId: string): Promise<IClsStore['organization'] | null>;
+  getUserOrganization(userId: string, fresh?: boolean): Promise<IClsStore['organization'] | null>;
 }

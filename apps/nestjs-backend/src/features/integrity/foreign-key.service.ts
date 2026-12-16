@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { FieldType, type ILinkFieldOptions } from '@teable/core';
-import { Prisma, PrismaService } from '@teable/db-main-prisma';
+import { PrismaService } from '@teable/db-main-prisma';
 import { IntegrityIssueType, type IIntegrityIssue } from '@teable/openapi';
 import { Knex } from 'knex';
 import { InjectModel } from 'nest-knexjs';
@@ -91,30 +91,24 @@ export class ForeignKeyIntegrityService {
       .first()
       .toQuery();
 
-    try {
-      const invalidRefs = await this.databaseRouter.queryDataPrismaForTable<{ count: bigint }[]>(
-        routingTableId,
-        invalidQuery,
-        { useTransaction: true }
-      );
-      const refCount = Number(invalidRefs[0]?.count || 0);
+    // Not caught: the caller reports a missing key host table or key column before this runs, but
+    // not a missing target table or `__id` column, which skipping the query would pass as no issue.
+    const invalidRefs = await this.databaseRouter.queryDataPrismaForTable<{ count: bigint }[]>(
+      routingTableId,
+      invalidQuery,
+      { useTransaction: true }
+    );
+    const refCount = Number(invalidRefs[0]?.count || 0);
 
-      if (refCount > 0) {
-        const message = isSelfReference
-          ? `Found ${refCount} invalid self references in table ${referencedTableName}`
-          : `Found ${refCount} invalid foreign references to table ${referencedTableName}`;
-        issues.push({
-          type: IntegrityIssueType.MissingRecordReference,
-          fieldId: field.id,
-          message: `${message} (Field Name: ${field.name}, Field ID: ${field.id})`,
-        });
-      }
-    } catch (error) {
-      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2010') {
-        console.error('error ignored:', error);
-      } else {
-        throw error;
-      }
+    if (refCount > 0) {
+      const message = isSelfReference
+        ? `Found ${refCount} invalid self references in table ${referencedTableName}`
+        : `Found ${refCount} invalid foreign references to table ${referencedTableName}`;
+      issues.push({
+        type: IntegrityIssueType.MissingRecordReference,
+        fieldId: field.id,
+        message: `${message} (Field Name: ${field.name}, Field ID: ${field.id})`,
+      });
     }
 
     return issues;

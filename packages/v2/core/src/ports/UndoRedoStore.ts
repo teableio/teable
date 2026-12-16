@@ -67,6 +67,8 @@ export type UndoRedoRestoreRecord = {
 
 export type UndoRedoRestoreRecordsPayload = {
   readonly tableId: string;
+  /** Identifies the removal whose members this history entry may restore. */
+  readonly deletionOperationId?: string;
   readonly records: ReadonlyArray<UndoRedoRestoreRecord>;
 };
 
@@ -433,9 +435,7 @@ export const createUndoRedoCommand = <TType extends UndoRedoCommandType>(
     // A worker without the trash-aware replay must reject these leaves before
     // touching fields; entries without a trash id keep the version it knows.
     version:
-      (type === 'ApplyFieldSnapshot' ||
-        type === 'DeleteField' ||
-        type === 'DeleteFields') &&
+      (type === 'ApplyFieldSnapshot' || type === 'DeleteField' || type === 'DeleteFields') &&
       typeof payloadTrashId !== 'string'
         ? 1
         : undoRedoCommandVersions[type],
@@ -549,6 +549,17 @@ export interface IUndoRedoStore {
     scope: UndoScope,
     options?: UndoRedoListOptions
   ): Promise<Result<ReadonlyArray<UndoEntry>, DomainError>>;
+  readRevision?(scope: UndoScope): Promise<Result<number, DomainError>>;
+  readHistoryVersion?(
+    scope: UndoScope
+  ): Promise<Result<{ revision: number; generation: string | null }, DomainError>>;
+  /** Reconcile a durable completion with its remaining undo reservation under the scope lock. */
+  finishReadyUndo?(
+    scope: UndoScope,
+    revision: number | null,
+    token: string | null,
+    entryCount: number
+  ): Promise<Result<void, DomainError>>;
   /**
    * Read when the interaction the next undo or redo would consume completed,
    * without reserving it or moving the cursor. Skips expired groups exactly as
@@ -560,7 +571,9 @@ export interface IUndoRedoStore {
   ): Promise<Result<UndoRedoStackTop | null, DomainError>>;
   reserve(
     scope: UndoScope,
-    mode: UndoRedoReplayMode
+    mode: UndoRedoReplayMode,
+    expectedRevision?: number,
+    expectedGeneration?: string | null
   ): Promise<Result<UndoRedoReservation | null, DomainError>>;
   /**
    * Read one entry in replay order (undo newest first, redo oldest first).
@@ -577,7 +590,11 @@ export interface IUndoRedoStore {
     entryIndex: number,
     inverse: UndoRedoCommandData
   ): Promise<Result<void, DomainError>>;
-  markSucceeded(scope: UndoScope, token: string): Promise<Result<void, DomainError>>;
+  markSucceeded(
+    scope: UndoScope,
+    token: string,
+    checkpoint?: () => Promise<void>
+  ): Promise<Result<void, DomainError>>;
   /**
    * Checkpoint the matching reservation's progress and extend its lease to the store's
    * current time plus its lease duration in the same reservation update.
@@ -590,5 +607,13 @@ export interface IUndoRedoStore {
   ): Promise<Result<void, DomainError>>;
   renew(scope: UndoScope, token: string): Promise<Result<void, DomainError>>;
   commit(scope: UndoScope, token: string): Promise<Result<void, DomainError>>;
-  abort(scope: UndoScope, token: string): Promise<Result<void, DomainError>>;
+  /**
+   * Release the reservation. If a trash-backed field redo may have committed before its first
+   * checkpoint, keep its operation ID available for retry while the cursor and history stay put.
+   */
+  abort(
+    scope: UndoScope,
+    token: string,
+    keepRedoOperationId?: boolean
+  ): Promise<Result<void, DomainError>>;
 }

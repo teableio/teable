@@ -78,6 +78,7 @@
     "exportSlowTip": "Veri hacmi büyük. Dışa aktarma biraz zaman alabilir.",
     "exportBusy": "Bir dışa aktarma işlemi zaten devam ediyor. Birazdan tekrar deneyin.",
     "exportNavigationWarning": "Başka bir sekme aynı dışa aktarmayı izlemeye devam etmiyorsa bu sayfadan ayrılmak veya sayfayı yenilemek dışa aktarmayı iptal eder. Bu iletişim kutusunu kapatmak işlemi iptal etmez.",
+    "exportSecretsWarning": "Dosya, otomasyonlara girilmiş parolalar ve API anahtarları içerebilir. Dosyayı başkalarına iletmeyin.",
     "exportReadyDescription": "Lütfen .tea dosyasını indirin, {{importHint}}",
     "moveBaseSuccessTitle": "Taşıma başarılı",
     "moveBaseSuccessDescription": "{{baseName}} başarıyla {{spaceName}} alanına taşındı",

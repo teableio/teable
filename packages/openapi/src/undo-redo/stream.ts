@@ -5,7 +5,12 @@ import { registerRoute, urlBuilder } from '../utils';
 import { streamSSE } from '../utils/sse';
 import { z } from '../zod';
 import { redoVoSchema, type IRedoVo } from './redo';
-import { undoVoSchema, type IUndoVo } from './undo';
+import {
+  recordRestoreCountsSchema,
+  undoDoneStatusSchema,
+  undoVoSchema,
+  type IUndoVo,
+} from './undo';
 
 export const undoRedoStreamProgressEventSchema = z.object({
   id: z.literal('progress'),
@@ -21,7 +26,9 @@ export const undoRedoStreamProgressEventSchema = z.object({
 export const undoRedoStreamDoneEventSchema = z.object({
   id: z.literal('done'),
   mode: z.enum(['undo', 'redo']),
-  status: z.enum(['fulfilled', 'empty']),
+  status: undoDoneStatusSchema,
+  recordRestore: recordRestoreCountsSchema.optional(),
+  interruption: undoVoSchema.shape.interruption,
   engine: z.enum(['v1', 'v2']),
 });
 
@@ -157,9 +164,7 @@ const streamUndoRedo = async <TData extends IUndoVo | IRedoVo>(
   }
 
   return {
-    data: schema.parse({
-      status: resolvedDoneEvent.status,
-    }) as TData,
+    data: schema.parse(resolvedDoneEvent) as TData,
     done: resolvedDoneEvent,
     errors,
   };

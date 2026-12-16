@@ -20,7 +20,6 @@ import {
   BaseNodeResourceType,
   fieldComputationRiskSchema,
   type IBaseNodeTableResourceMeta,
-  type IFieldComputationRisk,
   type IPlanFieldConvertVo,
   getAggregation,
   updateFieldPeriodicRefresh,
@@ -35,6 +34,13 @@ import {
 } from '@teable/sdk/hooks';
 import { ConfirmDialog, Spin } from '@teable/ui-lib/base';
 import { Button } from '@teable/ui-lib/shadcn/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@teable/ui-lib/shadcn/ui/dialog';
 import { Sheet, SheetContent } from '@teable/ui-lib/shadcn/ui/sheet';
 import { toast } from '@teable/ui-lib/shadcn/ui/sonner';
 import { isEqual } from 'lodash';
@@ -54,6 +60,7 @@ import { useBaseNodeContext } from '../../blocks/base/base-node/hooks/useBaseNod
 import { DynamicFieldGraph } from '../../blocks/graph/DynamicFieldGraph';
 import { ProgressBar } from '../../blocks/graph/ProgressBar';
 import { LoginAppWarning } from '../../components/LoginAppWarning';
+import { ComputationRiskWarning } from './ComputationImpact';
 import type { AiAutoFillMode } from './dialog/AiAutoFillDialog';
 import { AiAutoFillDialog } from './dialog/AiAutoFillDialog';
 import { DynamicFieldEditor } from './DynamicFieldEditor';
@@ -166,6 +173,15 @@ const toCreateFieldRoInput = (field: IFieldEditorRo): IFieldEditorRo => {
 const hasGraphImpact = (plan?: IPlanFieldConvertVo) =>
   (plan?.estimateTime ?? 0) > 1000 || (plan?.linkFieldCount ?? 0) > 0;
 
+const getImpactConfirmLabelKey = (runsInBackground: boolean, needsExplicitProceed: boolean) => {
+  if (runsInBackground) {
+    return 'table:field.editor.computationRisk.impact.runBackground';
+  }
+  return needsExplicitProceed
+    ? 'table:field.editor.computationRisk.saveAnyway'
+    : 'common:actions.confirm';
+};
+
 const canProceedWithImpact = (
   unified: boolean,
   previewReady: boolean,
@@ -185,52 +201,6 @@ interface IFieldSaveConfirmation extends IFieldSaveCandidate {
   kind: 'impact' | 'login';
   autoFillMode?: AiAutoFillMode;
 }
-
-const ComputationRiskWarning = ({ risk }: { risk: IFieldComputationRisk }) => {
-  const { t, i18n } = useTranslation(tableConfig.i18nNamespaces);
-  const mainReason = risk.reasons.includes('dependencyCycle')
-    ? 'dependencyCycle'
-    : risk.reasons.includes('formulaKey')
-      ? 'formulaKey'
-      : risk.reasons[0];
-  const otherReasons = risk.reasons.filter((reason) => reason !== mainReason);
-
-  return (
-    <div className="flex items-start gap-2 text-sm">
-      <AlertTriangle
-        aria-hidden
-        className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400"
-      />
-      <div className="min-w-0 flex-1 space-y-1">
-        <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-          <h3 className="font-medium">{t('table:field.editor.computationRisk.title')}</h3>
-          {risk.rowCount != null && (
-            <span className="text-xs tabular-nums text-muted-foreground">
-              {t('table:field.editor.computationRisk.estimatedRows', {
-                rows: risk.rowCount.toLocaleString(i18n.language),
-              })}
-            </span>
-          )}
-        </div>
-        {mainReason && <p>{t(`table:field.editor.computationRisk.reasons.${mainReason}`)}</p>}
-        {otherReasons.length > 0 && (
-          <details>
-            <summary className="w-fit cursor-pointer py-1 text-xs text-muted-foreground hover:text-foreground">
-              {t('table:field.editor.computationRisk.moreSuggestions', {
-                value: otherReasons.length,
-              })}
-            </summary>
-            <ul className="list-disc space-y-1 ps-4">
-              {otherReasons.map((reason) => (
-                <li key={reason}>{t(`table:field.editor.computationRisk.reasons.${reason}`)}</li>
-              ))}
-            </ul>
-          </details>
-        )}
-      </div>
-    </div>
-  );
-};
 
 export const FieldSetting = (props: IFieldSetting) => {
   const { operator, order } = props;
@@ -257,6 +227,7 @@ export const FieldSetting = (props: IFieldSetting) => {
   const saveInFlight = useRef(false);
   const [conversionPending, setConversionPending] = useState(false);
   const saveButton = useRef<HTMLButtonElement>(null);
+  const impactDialog = useRef<HTMLDivElement>(null);
   const restoreEditorFocus = useRef(false);
   const graphVisible = confirmation?.kind === 'impact';
   const loginConvertVisible = confirmation?.kind === 'login';
@@ -326,12 +297,18 @@ export const FieldSetting = (props: IFieldSetting) => {
     return result.success ? result.data : undefined;
   }, [previewRisk]);
   const computationRisk = unifiedConversion ? unifiedComputationRisk : plan?.computationRisk;
+  const execution = computationRisk?.impact?.execution;
+  const isBlocked = execution === 'blocked';
   const riskAssessmentFailed =
     (unifiedConversion ? hostChecks : plan)?.riskAssessmentFailed === true;
   const needsExplicitProceed = Boolean(computationRisk || riskAssessmentFailed);
+  const reviewTitle = t('table:field.editor.confirmFieldChange');
+  const impactAction = t(
+    getImpactConfirmLabelKey(execution === 'background', needsExplicitProceed)
+  );
 
   const dismissImpactReview = () => {
-    restoreEditorFocus.current = needsExplicitProceed;
+    restoreEditorFocus.current = true;
     clearConfirmation();
   };
 
@@ -341,13 +318,15 @@ export const FieldSetting = (props: IFieldSetting) => {
     fieldRo,
     updatedAt: preview.dataUpdatedAt,
   });
-  const canConfirmImpact = canProceedWithImpact(
-    unifiedConversion,
-    preview.canConfirm,
-    requiresQueryConfirmation,
-    impactCandidateKey,
-    impactReady
-  );
+  const canConfirmImpact =
+    !isBlocked &&
+    canProceedWithImpact(
+      unifiedConversion,
+      preview.canConfirm,
+      requiresQueryConfirmation,
+      impactCandidateKey,
+      impactReady
+    );
   const handleImpactReady = useCallback(
     (ready: boolean) => setImpactReady({ key: impactCandidateKey, ready }),
     [impactCandidateKey]
@@ -643,97 +622,133 @@ export const FieldSetting = (props: IFieldSetting) => {
         }}
         onPeriodicRefreshOnlySave={handlePeriodicRefreshOnlySave}
       />
-      <ConfirmDialog
-        title={t('table:field.editor.confirmFieldChange')}
-        open={graphVisible}
-        onOpenChange={(open) => !open && dismissImpactReview()}
-        onCloseAutoFocus={(event) => {
-          if (!restoreEditorFocus.current) return;
-          restoreEditorFocus.current = false;
-          event.preventDefault();
-          saveButton.current?.focus();
-        }}
-        contentClassName="flex max-h-[80vh] flex-col overflow-hidden"
-        confirmDisabled={!canConfirmImpact}
-        content={
-          <>
-            <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain">
-              {computationRisk && <ComputationRiskWarning risk={computationRisk} />}
-              {riskAssessmentFailed && (
-                <p className="flex items-start gap-2 text-sm">
-                  <AlertTriangle
-                    aria-hidden
-                    className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400"
+      <Dialog open={graphVisible} onOpenChange={(open) => !open && dismissImpactReview()}>
+        <DialogContent
+          ref={impactDialog}
+          tabIndex={-1}
+          className="flex max-h-[80dvh] flex-col overflow-hidden p-4 text-start sm:p-6"
+          aria-describedby={undefined}
+          onPointerDownOutside={(event) => event.preventDefault()}
+          onInteractOutside={(event) => event.preventDefault()}
+          onMouseDown={(event) => event.stopPropagation()}
+          onClick={(event) => event.stopPropagation()}
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
+            impactDialog.current?.focus({ preventScroll: true });
+          }}
+          onCloseAutoFocus={(event) => {
+            if (!restoreEditorFocus.current) return;
+            restoreEditorFocus.current = false;
+            event.preventDefault();
+            saveButton.current?.focus();
+          }}
+        >
+          <DialogHeader className="shrink-0 pe-7 text-start">
+            <DialogTitle>{reviewTitle}</DialogTitle>
+          </DialogHeader>
+          {/* The details scroll independently of acknowledgement and actions. */}
+          <section
+            aria-label={reviewTitle}
+            // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
+            tabIndex={0}
+            className="min-h-0 min-w-0 space-y-3 overflow-y-auto overscroll-contain rounded p-0.5 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+          >
+            {computationRisk && (
+              <ComputationRiskWarning
+                risk={computationRisk}
+                scopeIncomplete={riskAssessmentFailed}
+              />
+            )}
+            {riskAssessmentFailed && !computationRisk?.impact && (
+              <p className="flex items-start gap-2 text-sm">
+                <AlertTriangle
+                  aria-hidden
+                  className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400"
+                />
+                {t('table:field.editor.computationRisk.assessmentFailed')}
+              </p>
+            )}
+            {loginAppsForField && fieldRo?.type !== props.field?.type && (
+              <div className="mb-2">
+                <LoginAppWarning
+                  message={t('table:field.editor.deleteField.loginEmailFieldConvertWarning')}
+                  apps={loginAppsForField}
+                />
+              </div>
+            )}
+            {!unifiedConversion && hasGraphImpact(plan) && (
+              <DynamicFieldGraph tableId={tableId} fieldId={props.field?.id} fieldRo={fieldRo} />
+            )}
+            {unifiedConversion && (
+              <OperationPreviewPanel
+                preview={preview.data}
+                error={preview.error}
+                isLoading={preview.isPending || preview.isFetching}
+                onRetry={() => preview.refetch()}
+                targetFieldName={props.field?.name}
+              >
+                {props.field?.id && fieldRo && (
+                  <FieldDeleteImpact
+                    key={impactCandidateKey}
+                    open={graphVisible}
+                    tableId={tableId}
+                    fieldIds={[props.field.id]}
+                    fieldNames={{ [props.field.id]: props.field.name }}
+                    fieldRo={fieldRo}
+                    confirmationContainer={impactConfirmationContainer}
+                    preview={{
+                      data: preview.data,
+                      pending: preview.isPending || preview.isFetching,
+                      error: preview.error,
+                      refetch: preview.refetch,
+                      updatedAt: preview.dataUpdatedAt,
+                    }}
+                    onReadyChange={handleImpactReady}
                   />
-                  {t('table:field.editor.computationRisk.assessmentFailed')}
-                </p>
+                )}
+              </OperationPreviewPanel>
+            )}
+            {!needsExplicitProceed && (
+              <p className="text-sm">{t('table:field.editor.areYouSurePerformIt')}</p>
+            )}
+          </section>
+          <div
+            ref={setImpactConfirmationContainer}
+            className="shrink-0 [overflow-wrap:anywhere] empty:hidden"
+          />
+          <DialogFooter className="shrink-0 flex-col gap-2 sm:flex-wrap sm:space-x-0">
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="h-auto min-h-8 whitespace-normal [overflow-wrap:anywhere]"
+              onClick={dismissImpactReview}
+            >
+              {t(
+                needsExplicitProceed
+                  ? 'table:field.editor.computationRisk.adjust'
+                  : 'common:actions.cancel'
               )}
-              {loginAppsForField && fieldRo?.type !== props.field?.type && (
-                <div className="mb-2">
-                  <LoginAppWarning
-                    message={t('table:field.editor.deleteField.loginEmailFieldConvertWarning')}
-                    apps={loginAppsForField}
-                  />
-                </div>
-              )}
-              {!unifiedConversion && hasGraphImpact(plan) && (
-                <DynamicFieldGraph tableId={tableId} fieldId={props.field?.id} fieldRo={fieldRo} />
-              )}
-              {unifiedConversion && (
-                <OperationPreviewPanel
-                  preview={preview.data}
-                  error={preview.error}
-                  isLoading={preview.isPending || preview.isFetching}
-                  onRetry={() => preview.refetch()}
-                  targetFieldName={props.field?.name}
-                >
-                  {props.field?.id && fieldRo && (
-                    <FieldDeleteImpact
-                      key={impactCandidateKey}
-                      open={graphVisible}
-                      tableId={tableId}
-                      fieldIds={[props.field.id]}
-                      fieldNames={{ [props.field.id]: props.field.name }}
-                      fieldRo={fieldRo}
-                      confirmationContainer={impactConfirmationContainer}
-                      preview={{
-                        data: preview.data,
-                        pending: preview.isPending || preview.isFetching,
-                        error: preview.error,
-                        refetch: preview.refetch,
-                        updatedAt: preview.dataUpdatedAt,
-                      }}
-                      onReadyChange={handleImpactReady}
-                    />
-                  )}
-                </OperationPreviewPanel>
-              )}
-              {!needsExplicitProceed && (
-                <p className="text-sm">{t('table:field.editor.areYouSurePerformIt')}</p>
-              )}
-            </div>
-            <div ref={setImpactConfirmationContainer} className="shrink-0" />
-          </>
-        }
-        cancelText={t(
-          needsExplicitProceed
-            ? 'table:field.editor.computationRisk.adjust'
-            : 'common:actions.cancel'
-        )}
-        confirmText={t(
-          needsExplicitProceed
-            ? 'table:field.editor.computationRisk.saveAnyway'
-            : 'common:actions.confirm'
-        )}
-        onCancel={dismissImpactReview}
-        onConfirm={async () => {
-          if (confirmation && canConfirmImpact) {
-            await performAction(confirmation, confirmation.autoFillMode);
-          }
-        }}
-      />
+            </Button>
+            {!isBlocked && (
+              <Button
+                type="button"
+                size="sm"
+                className="h-auto min-h-8 whitespace-normal [overflow-wrap:anywhere]"
+                disabled={!canConfirmImpact}
+                onClick={async () => {
+                  if (confirmation?.kind !== 'impact' || !canConfirmImpact) return;
+                  await performAction(confirmation, confirmation.autoFillMode);
+                }}
+              >
+                {impactAction}
+              </Button>
+            )}
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       <ConfirmDialog
-        title={t('table:field.editor.confirmFieldChange')}
+        title={reviewTitle}
         open={loginConvertVisible}
         onOpenChange={(open) => !open && clearConfirmation()}
         content={
@@ -884,7 +899,7 @@ export const FieldSettingBase = (
   };
 
   const onSave = async () => {
-    if (isSaving) return;
+    if (isSaving || reviewOpen) return;
     if (isMissingEditField) {
       toast.error(t('table:field.editor.fieldUnavailable'));
       return;

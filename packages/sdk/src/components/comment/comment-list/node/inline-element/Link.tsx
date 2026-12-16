@@ -13,7 +13,10 @@ export const InlineLinkElement = (props: InlineLinkElementProps) => {
       href={href}
       target="_blank"
       rel="noreferrer"
-      className={cn('cursor-pointer text-wrap break-all text-blue-500 underline', className)}
+      className={cn(
+        'cursor-pointer text-wrap break-words text-blue-500 [overflow-wrap:anywhere] underline',
+        className
+      )}
     >
       {title}
     </a>

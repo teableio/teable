@@ -5,6 +5,8 @@ export {
 } from './SchemaStatementAccessPolicy';
 export type {
   ISchemaRule,
+  SchemaRuleAutoRepairOptions,
+  SchemaRuleAutoRepairResult,
   SchemaRuleManualRepairOptions,
   SchemaRuleManualRepairValues,
   SchemaRuleRepairHint,

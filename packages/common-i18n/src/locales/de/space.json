@@ -78,6 +78,7 @@
     "exportSlowTip": "Die Datenmenge ist groß. Der Export kann eine Weile dauern.",
     "exportBusy": "Ein Export läuft bereits. Versuchen Sie es in Kürze erneut.",
     "exportNavigationWarning": "Wenn Sie diese Seite verlassen oder neu laden, wird der Export abgebrochen, sofern kein anderer Tab denselben Export weiterverfolgt. Das Schließen dieses Dialogs bricht ihn nicht ab.",
+    "exportSecretsWarning": "Die Datei kann Passwörter und API-Schlüssel enthalten, die in Automatisierungen eingegeben wurden. Geben Sie sie nicht an andere weiter.",
     "exportReadyDescription": "Bitte laden Sie die .tea-Datei herunter, {{importHint}}",
     "moveBaseSuccessTitle": "Verschiebung erfolgreich",
     "moveBaseSuccessDescription": "{{baseName}} wurde erfolgreich nach {{spaceName}} verschoben",

@@ -88,10 +88,7 @@ export class BaseImportComputedService {
       const result = await unitOfWork.withTransaction(
         context,
         async (transactionContext) => {
-          await lockBackfillTables(
-            resolvePostgresDbOrTx(dataDb, transactionContext),
-            tables
-          );
+          await lockBackfillTables(resolvePostgresDbOrTx(dataDb, transactionContext), tables);
           return backfill.executeSyncTables(transactionContext, {
             tables,
             includeOneManyTwoWay: true,

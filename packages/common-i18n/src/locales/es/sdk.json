@@ -60,6 +60,10 @@
     "nothingToUndo": "Nada para deshacer",
     "nothingToRedo": "Nada para rehacer",
     "undoSucceed": "Deshacer exitoso",
+    "recordsRestored": "Se restauraron {{restored}} de {{requested}} registros.",
+    "recordsPermanentlyCleared": "Eliminados permanentemente: {{count}}.",
+    "recordsAlreadyPresent": "Ya presentes: {{count}}.",
+    "recordsUnavailable": "No disponibles por un motivo desconocido: {{count}}.",
     "redoSucceed": "Rehacer exitoso",
     "undoing": "deshaciendo...",
     "redoing": "rehaciendo..."
@@ -1642,7 +1646,8 @@
     "mail": {
       "failedToSendEmail": "Error al enviar el correo electrónico",
       "recipientRequired": "\"to\" o \"bcc\" debe contener al menos un correo de destinatario válido",
-      "allUnsubscribed": "Todos los destinatarios se han dado de baja. Revisa la lista de bajas."
+      "allUnsubscribed": "Todos los destinatarios se han dado de baja. Revisa la lista de bajas.",
+      "unsubscribeImportNoEmailColumn": "El archivo no tiene ninguna columna llamada \"email\". Añade una fila de encabezado con ese nombre y vuelve a importarlo."
     },
     "user": {
       "disallowSignUp": "La instancia actual no permite el registro por parte del administrador",

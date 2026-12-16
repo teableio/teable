@@ -57,6 +57,7 @@ import { ViewVersion } from '../../domain/table/views/ViewVersion';
 import { NoopLogger } from '../../ports/defaults/NoopLogger';
 import * as EventBusPort from '../../ports/EventBus';
 import {
+  activateUnitOfWorkScope,
   failBatchResultIfActive,
   getBatchRollbackError,
   getUnitOfWorkTransaction,
@@ -70,7 +71,11 @@ import * as TableRepositoryPort from '../../ports/TableRepository';
 import * as TableSchemaRepositoryPort from '../../ports/TableSchemaRepository';
 import { v2CoreTokens } from '../../ports/tokens';
 import * as UnitOfWorkPort from '../../ports/UnitOfWork';
-import { dispatchSameTxEvents, publishEventsWithBatchDeferral } from './dispatchSameTxEvents';
+import {
+  dispatchSameTxEvents,
+  hasSameTxTargets,
+  publishEventsWithBatchDeferral,
+} from './dispatchSameTxEvents';
 import { NoopSameTxProjectionDispatcher } from './SameTxProjectionDispatcher';
 import {
   beginTableSchemaOperation,
@@ -88,7 +93,8 @@ type TableUpdateMutate = (table: Table) => Result<TableUpdateResult, DomainError
 type TableUpdateFlowHook = (
   context: IExecutionContext,
   table: Table,
-  mutateSpec: ISpecification<Table, ITableSpecVisitor>
+  mutateSpec: ISpecification<Table, ITableSpecVisitor>,
+  metadataOnly?: boolean
 ) => Promise<Result<TableUpdateFlowHookResult | ReadonlyArray<IDomainEvent>, DomainError>>;
 
 type TableUpdateFlowHookResult = {
@@ -110,10 +116,16 @@ type TableUpdateFlowOptions = {
   // Defers mutation events, not the provision-ready completion notification.
   publishEvents?: boolean;
   hooks?: TableUpdateFlowHooks;
+  /** The prepare hook creates a reciprocal field before the host conversion. */
+  reciprocalTable?: Table;
   /** Complete provision state before returning instead of using a parent transaction callback. */
   finalizeWithinTransaction?: boolean;
   /** Admission runs before mutation and any row-order/schema side effects. */
   beforeMutate?: (table: Table) => Promise<Result<void, DomainError>>;
+  /** A durable marker for this update, rechecked on each metadata transaction attempt. */
+  hasCommittedDataPhase?: (context: IExecutionContext) => Promise<Result<boolean, DomainError>>;
+  /** Inherit the committed data phase of the enclosing update. */
+  metadataOnly?: boolean;
 };
 
 type TableUpdateFlowHooks = {
@@ -240,8 +252,10 @@ export class TableUpdateFlow {
         viewVersionRollbackLog.length = 0;
       };
 
-      const transactionResult = await handler.unitOfWork.withTransaction(
+      const transactionResult = await handler.withUpdateTransaction(
         context,
+        table,
+        options?.reciprocalTable,
         async (metaTransactionContext) => {
           restoreBumpedViewVersions();
           if (transactionContextRef) {
@@ -269,12 +283,18 @@ export class TableUpdateFlow {
 
           return safeTry<void, DomainError>(async function* () {
             enterTableUpdateTransactionScope(metaTransactionContext);
+            const metadataOnly =
+              options?.metadataOnly === true ||
+              (options?.hasCommittedDataPhase
+                ? yield* await options.hasCommittedDataPhase(metaTransactionContext)
+                : false);
 
             if (options?.hooks?.prepare) {
               const prepareHookResult = yield* await options.hooks.prepare(
                 metaTransactionContext,
                 attemptTable,
-                mutateSpec
+                mutateSpec,
+                metadataOnly
               );
               const normalizedResult = normalizeHookResult(prepareHookResult);
               attemptHostEvents.push(...normalizedResult.events);
@@ -309,55 +329,86 @@ export class TableUpdateFlow {
               viewVersionRollbackLog
             );
             tableMetadataPersisted = true;
-            const dataPhaseResult = yield* await handler.unitOfWork.withTransaction(
-              metaTransactionContext,
-              async (dataTransactionContext) => {
-                transactionContextRef = dataTransactionContext;
-                return safeTry<void, DomainError>(async function* () {
-                  attemptTable = yield* await handler.tableSchemaRepository.update(
-                    dataTransactionContext,
+            const persistSchemaAndHooks = async (transactionContext: IExecutionContext) => {
+              transactionContextRef = transactionContext;
+              return safeTry<void, DomainError>(async function* () {
+                const schemaRepository = handler.tableSchemaRepository;
+                if (metadataOnly) {
+                  if (!schemaRepository.updateMetadataAfterDataCommit) {
+                    return err(
+                      domainError.invariant({ message: 'Schema metadata recovery is unsupported' })
+                    );
+                  }
+                  attemptTable = yield* await schemaRepository.updateMetadataAfterDataCommit(
+                    transactionContext,
                     attemptTable,
                     mutateSpec
                   );
-                  recordLatestTableInTransactionScope(dataTransactionContext, attemptTable);
-                  attemptPostPersistEvents.push(...attemptTable.pullDomainEvents());
-
-                  attemptNormalizedOwnEvents = handler.attachPersistedEventVersions(
-                    attemptHostEvents,
-                    attemptPersistResult
+                } else {
+                  attemptTable = yield* await schemaRepository.update(
+                    transactionContext,
+                    attemptTable,
+                    mutateSpec
                   );
+                }
+                recordLatestTableInTransactionScope(transactionContext, attemptTable);
+                attemptPostPersistEvents.push(...attemptTable.pullDomainEvents());
+
+                attemptNormalizedOwnEvents = handler.attachPersistedEventVersions(
+                  attemptHostEvents,
+                  attemptPersistResult
+                );
+                const schemaEvents = [...attemptNormalizedOwnEvents, ...attemptPostPersistEvents];
+                if (!metadataOnly) {
                   yield* await dispatchSameTxEvents(
-                    dataTransactionContext,
+                    transactionContext,
                     handler.sameTxProjectionDispatcher,
-                    [...attemptNormalizedOwnEvents, ...attemptPostPersistEvents],
+                    schemaEvents,
                     { tables: [attemptTable], previousTables: [table] }
                   );
+                } else if (hasSameTxTargets(handler.sameTxProjectionDispatcher, schemaEvents)) {
+                  return err(
+                    domainError.invariant({
+                      message:
+                        'Cannot recover schema metadata with unscoped transactional projections',
+                    })
+                  );
+                }
 
-                  if (options?.hooks?.afterPersist) {
-                    const afterPersistHookResult = yield* await options.hooks.afterPersist(
-                      dataTransactionContext,
-                      attemptTable,
-                      mutateSpec
-                    );
-                    const normalizedResult = normalizeHookResult(afterPersistHookResult);
-                    attemptAfterPersistHookEvents.push(...normalizedResult.events);
-                    attemptTable = normalizedResult.table ?? attemptTable;
-                    recordLatestTableInTransactionScope(dataTransactionContext, attemptTable);
-                  }
+                if (options?.hooks?.afterPersist) {
+                  const afterPersistHookResult = yield* await options.hooks.afterPersist(
+                    transactionContext,
+                    attemptTable,
+                    mutateSpec,
+                    metadataOnly
+                  );
+                  const normalizedResult = normalizeHookResult(afterPersistHookResult);
+                  attemptAfterPersistHookEvents.push(...normalizedResult.events);
+                  attemptTable = normalizedResult.table ?? attemptTable;
+                  recordLatestTableInTransactionScope(transactionContext, attemptTable);
+                }
 
-                  yield* await flushTableUpdateTransactionScope(dataTransactionContext);
-                  return ok(undefined);
-                });
-              },
-              { scope: 'data' }
-            );
+                yield* await flushTableUpdateTransactionScope(transactionContext);
+                return ok(undefined);
+              });
+            };
+            if (metadataOnly) {
+              yield* await persistSchemaAndHooks(metaTransactionContext);
+            } else {
+              // A data after-commit callback can fail after the marker is durable.
+              // Retry from the metadata boundary so nested metadata writes start fresh.
+              yield* await handler.unitOfWork.withTransaction(
+                metaTransactionContext,
+                persistSchemaAndHooks,
+                { scope: 'data', ...(options?.hasCommittedDataPhase ? { retry: false } : {}) }
+              );
+            }
             latestTable = attemptTable;
             events = [...attemptNormalizedOwnEvents, ...attemptAfterPersistHookEvents];
             postPersistEvents = attemptPostPersistEvents;
-            return ok(dataPhaseResult);
+            return ok(undefined);
           });
-        },
-        { scope: 'meta' }
+        }
       );
       if (transactionResult.isErr()) {
         restoreBumpedViewVersions();
@@ -490,7 +541,11 @@ export class TableUpdateFlow {
         );
       }
 
+      const parentDataTransaction = getUnitOfWorkTransaction(context, 'data');
       rollbackTransaction?.afterRollback?.(async () => {
+        // A nested reciprocal change that rolled back in both databases left
+        // no independently committed schema to repair.
+        if (metaTransaction && parentDataTransaction?.rolledBack) return;
         const rollbackContext = withoutTransaction(context);
         const operationResult = requiresPhysicalSchemaRepair
           ? await failRecoverableTableSchemaOperation(
@@ -560,6 +615,43 @@ export class TableUpdateFlow {
       return ok({ table: latestTable, events: normalizedEvents, postPersistEvents });
     });
     return failBatchResultIfActive(context, flowResult);
+  }
+
+  private withUpdateTransaction(
+    context: IExecutionContext,
+    table: Table,
+    reciprocalTable: Table | undefined,
+    work: UnitOfWorkPort.UnitOfWorkOperation<void>
+  ) {
+    if (!reciprocalTable || this.unitOfWork.usesSinglePhysicalDatabase?.() !== false) {
+      return this.unitOfWork.withTransaction(context, work, { scope: 'meta' });
+    }
+    // A reciprocal column created during prepare must share the host's data
+    // transaction. Replaying just the data phase would repeat metadata writes.
+    return this.unitOfWork.withTransaction(
+      context,
+      async (meta) => {
+        // Reciprocal DDL can touch the host's FK before its own metadata is
+        // persisted. A concurrent conversion may name that host as its target.
+        if (!this.tableRepository.tryLockSchemaUpdates) {
+          return err(
+            domainError.invariant({ message: 'Split schema updates require metadata locking' })
+          );
+        }
+        const locked = await this.tableRepository.tryLockSchemaUpdates(meta, {
+          kind: 'conversion',
+          host: table,
+          reciprocal: reciprocalTable,
+        });
+        if (locked.isErr()) return err(locked.error);
+        return this.unitOfWork.withTransaction(
+          meta,
+          (data) => work(activateUnitOfWorkScope(data, 'meta')),
+          { scope: 'data', retry: false }
+        );
+      },
+      { scope: 'meta' }
+    );
   }
 
   private async publishReadyEvents(

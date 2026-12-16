@@ -34,8 +34,12 @@ import { TableName } from '../domain/table/TableName';
 import type { TableSortKey } from '../domain/table/TableSortKey';
 import { ViewName } from '../domain/table/views/ViewName';
 import type { IEventBus } from '../ports/EventBus';
-import type { IExecutionContext, IUnitOfWorkTransaction } from '../ports/ExecutionContext';
-import { startOperationAttribution } from '../ports/ExecutionContext';
+import {
+  bindUnitOfWorkTransaction,
+  startOperationAttribution,
+  type IExecutionContext,
+  type IUnitOfWorkTransaction,
+} from '../ports/ExecutionContext';
 import type { FieldDeleteSnapshotSinkInput } from '../ports/FieldDeleteSnapshotSink';
 import { FieldOperationKind } from '../ports/FieldOperationPlugin';
 import { DefaultTableMapper } from '../ports/mappers/defaults/DefaultTableMapper';
@@ -49,7 +53,7 @@ import {
 } from '../ports/TableSchemaCoordination';
 import type { ITableSchemaRepository } from '../ports/TableSchemaRepository';
 import { flattenUndoRedoCommands, type UndoRedoCommandData } from '../ports/UndoRedoStore';
-import type { IUnitOfWork, UnitOfWorkOperation } from '../ports/UnitOfWork';
+import type { IUnitOfWork, IUnitOfWorkOptions, UnitOfWorkOperation } from '../ports/UnitOfWork';
 import { DeleteFieldsCommand } from './DeleteFieldsCommand';
 import { DeleteFieldsHandler } from './DeleteFieldsHandler';
 import {
@@ -351,6 +355,8 @@ class FakeTableRepository implements ITableRepository {
 
 class FakeTableSchemaRepository implements ITableSchemaRepository {
   updated: Table[] = [];
+  updateContexts: IExecutionContext[] = [];
+  readonly metadataRecoveryContexts: IExecutionContext[] = [];
   async ensureActorColumns(_: IExecutionContext, __: Table): Promise<Result<void, DomainError>> {
     return ok(undefined);
   }
@@ -367,11 +373,17 @@ class FakeTableSchemaRepository implements ITableSchemaRepository {
   }
 
   async update(
-    _: IExecutionContext,
+    context: IExecutionContext,
     table: Table,
     __: ISpecification<Table, ITableSpecVisitor>
   ): Promise<Result<Table, DomainError>> {
     this.updated.push(table);
+    this.updateContexts.push(context);
+    return ok(table);
+  }
+
+  async updateMetadataAfterDataCommit(context: IExecutionContext, table: Table) {
+    this.metadataRecoveryContexts.push(context);
     return ok(table);
   }
 
@@ -395,16 +407,38 @@ class FakeEventBus implements IEventBus {
 }
 
 class FakeUnitOfWork implements IUnitOfWork {
-  transactions: IExecutionContext[] = [];
-
   async withTransaction<T>(
     context: IExecutionContext,
     work: UnitOfWorkOperation<T>
   ): Promise<Result<T, DomainError>> {
     const transaction: IUnitOfWorkTransaction = { kind: 'unitOfWorkTransaction' };
     const transactionContext = { ...context, transaction };
-    this.transactions.push(transactionContext);
     return work(transactionContext);
+  }
+}
+
+class SplitDeleteUnitOfWork implements IUnitOfWork {
+  private interruptDataCommitCallback = true;
+
+  constructor(private readonly tableRepository: FakeTableRepository) {}
+
+  async withTransaction<T>(
+    context: IExecutionContext,
+    work: UnitOfWorkOperation<T>,
+    options?: IUnitOfWorkOptions
+  ): Promise<Result<T, DomainError>> {
+    const scope = options?.scope ?? 'data';
+    if (context.transactions?.[scope]) return work(context);
+    const initialMetadata = this.tableRepository.tables;
+    const bound = bindUnitOfWorkTransaction(context, { kind: 'unitOfWorkTransaction', scope });
+    const result = await work(bound);
+    if (scope === 'meta' && result.isErr()) this.tableRepository.tables = initialMetadata;
+    if (scope === 'data' && result.isOk() && this.interruptDataCommitCallback) {
+      this.interruptDataCommitCallback = false;
+      expect(options?.retry).toBe(false);
+      return err(domainError.infrastructure({ message: 'data after-commit callback interrupted' }));
+    }
+    return result;
   }
 }
 
@@ -441,6 +475,7 @@ class FakeForeignTableLoaderService {
 class FakeFieldUndoRedoSnapshotService {
   captured: Array<{ tableId: TableId; fieldId: FieldId; includeRecords?: boolean }> = [];
   captureManyCalls: Array<{ tableId: TableId; fieldIds: ReadonlyArray<FieldId> }> = [];
+  records: Array<{ recordId: string; value: number }> = [];
 
   async capture(
     _: IExecutionContext,
@@ -473,6 +508,7 @@ class FakeFieldUndoRedoSnapshotService {
           type: 'singleLineText',
         },
         views: [],
+        records: this.records,
       }))
     );
   }
@@ -493,24 +529,43 @@ class FakeUndoRedoService {
 class FakeFieldDeleteSnapshotSink {
   calls: FieldDeleteSnapshotSinkInput[] = [];
   completions = 0;
+  readonly completionContexts: IExecutionContext[] = [];
+  readonly completedOperations = new Map<string, FieldDeleteSnapshotSinkInput>();
+  failCompletion = false;
+
+  async hasCompletedReplay(context: IExecutionContext, tableId: string, trashId: string) {
+    return ok(
+      this.completedOperations.has(`${tableId}:${trashId}:${context.undoRedo?.operationId}`)
+    );
+  }
 
   async prepare(_: IExecutionContext, input: FieldDeleteSnapshotSinkInput) {
     this.calls.push(input);
     return ok({
-      complete: () => {
+      trashId: input.trashId ?? 'field-trash',
+      complete: async (context: IExecutionContext) => {
         this.completions += 1;
-        return Promise.resolve(ok(undefined));
+        this.completionContexts.push(context);
+        if (this.failCompletion)
+          return err(domainError.unexpected({ message: 'trash write failed' }));
+        const operationId = context.undoRedo?.operationId;
+        if (input.trashId && operationId) {
+          this.completedOperations.set(`${input.tableId}:${input.trashId}:${operationId}`, input);
+        }
+        return ok(undefined);
       },
     });
   }
 }
 
-const createHarness = (table: Table) => {
+const createHarness = (table: Table, splitTransactions = false) => {
   const tableRepository = new FakeTableRepository();
   tableRepository.tables.push(table);
   const schemaRepository = new FakeTableSchemaRepository();
   const eventBus = new FakeEventBus();
-  const unitOfWork = new FakeUnitOfWork();
+  const unitOfWork = splitTransactions
+    ? new SplitDeleteUnitOfWork(tableRepository)
+    : new FakeUnitOfWork();
   const tableUpdateFlow = new TableUpdateFlow(
     tableRepository,
     schemaRepository,
@@ -528,7 +583,6 @@ const createHarness = (table: Table) => {
     tableRepository,
     schemaRepository,
     eventBus,
-    unitOfWork,
     tableUpdateFlow,
     sideEffectService,
     foreignTableLoader,
@@ -598,6 +652,9 @@ describe('DeleteFieldsHandler', () => {
       harness.fieldDeleteSnapshotSink.calls[0]?.snapshots.map((item) => item.snapshot.field.id)
     ).toEqual([targetFieldA.toString(), targetFieldB.toString()]);
     expect(harness.fieldDeleteSnapshotSink.completions).toBe(1);
+    expect(harness.fieldDeleteSnapshotSink.completionContexts[0]).toBe(
+      harness.schemaRepository.updateContexts[0]
+    );
 
     expect(fieldIdsFromDeleteContexts(calls.prepare)).toEqual([
       targetFieldA.toString(),
@@ -629,6 +686,10 @@ describe('DeleteFieldsHandler', () => {
     expect(snapshotFieldIds(undoLeaves)).toEqual([
       targetFieldA.toString(),
       targetFieldB.toString(),
+    ]);
+    expect(undoLeaves.map((leaf) => leaf.payload)).toEqual([
+      expect.not.objectContaining({ trashId: 'field-trash' }),
+      expect.objectContaining({ trashId: 'field-trash' }),
     ]);
 
     const redoLeaves = flattenUndoRedoCommands(entry!.entry.redoCommand);
@@ -922,6 +983,130 @@ describe('DeleteFieldsHandler', () => {
     expect(harness.snapshotService.captureManyCalls).toHaveLength(0);
     expect(harness.fieldDeleteSnapshotSink.calls).toHaveLength(0);
     expect(harness.undoRedoService.entries).toHaveLength(0);
+  });
+
+  it('requires this redo operation’s snapshot before accepting missing targets', async () => {
+    const baseId = createBaseId('i');
+    const tableId = createTableId('i');
+    const fieldId = createFieldId('j');
+    const missingFieldId = createFieldId('k');
+    const harness = createHarness(buildTable(baseId, tableId, [fieldId]));
+    const handler = new DeleteFieldsHandler(
+      harness.tableRepository,
+      harness.tableUpdateFlow,
+      harness.sideEffectService as unknown as FieldDeletionSideEffectService,
+      new FieldDeletionPreparationService(
+        harness.tableRepository,
+        harness.foreignTableLoader as unknown as ForeignTableLoaderService,
+        { prepare: FieldDeletionSideEffectService.prepare },
+        new DefaultTableMapper()
+      ),
+      createFieldOperationPluginRunner(),
+      harness.snapshotService as unknown as FieldUndoRedoSnapshotService,
+      harness.undoRedoService as unknown as UndoRedoStackService,
+      harness.fieldDeleteSnapshotSink
+    );
+    const context: IExecutionContext = {
+      ...createContext(),
+      undoRedo: { mode: 'redo', operationId: 'redo-operation' },
+    };
+    const scope = { baseId: baseId.toString(), tableId: tableId.toString() };
+    const command = (fieldIds: string[]) =>
+      DeleteFieldsCommand.create({ ...scope, fieldIds }, 'field-trash')._unsafeUnwrap();
+    const result = await handler.handle(
+      context,
+      command([fieldId.toString(), missingFieldId.toString()])
+    );
+    expect(result._unsafeUnwrapErr().message).toBe('Field not found');
+    expect(harness.tableRepository.updated).toHaveLength(0);
+    expect(harness.fieldDeleteSnapshotSink.calls).toHaveLength(0);
+
+    const redo = command([fieldId.toString()]);
+    harness.fieldDeleteSnapshotSink.failCompletion = true;
+    const failed = await handler.handle(context, redo);
+    expect(failed._unsafeUnwrapErr().message).toBe('trash write failed');
+    expect(harness.fieldDeleteSnapshotSink.completionContexts[0]).toBe(
+      harness.schemaRepository.updateContexts[0]
+    );
+    expect(harness.eventBus.published).toHaveLength(0);
+    expect(harness.undoRedoService.entries).toHaveLength(0);
+
+    // This repository double exposes its attempted update even when the transaction fails.
+    const missing = await handler.handle(context, redo);
+    expect(missing._unsafeUnwrapErr().message).toBe('Field not found');
+    harness.tableRepository.tables = [buildTable(baseId, tableId, [fieldId])];
+    harness.fieldDeleteSnapshotSink.failCompletion = false;
+    (await handler.handle(context, redo))._unsafeUnwrap();
+
+    const sameOperation = await handler.handle(context, redo);
+    expect(sameOperation._unsafeUnwrap().events).toEqual([]);
+    const anotherOperation = await handler.handle(
+      { ...context, undoRedo: { mode: 'redo', operationId: 'other-operation' } },
+      redo
+    );
+    expect(anotherOperation._unsafeUnwrapErr().message).toBe('Field not found');
+    expect(harness.fieldDeleteSnapshotSink.completions).toBe(2);
+  });
+
+  it('keeps committed field values when a BYODB data callback interrupts the metadata transaction', async () => {
+    const baseId = createBaseId('v');
+    const tableId = createTableId('v');
+    const fieldIds = [createFieldId('w'), createFieldId('x')];
+    const initialTable = buildTable(baseId, tableId, fieldIds);
+    const harness = createHarness(initialTable, true);
+    const handler = new DeleteFieldsHandler(
+      harness.tableRepository,
+      harness.tableUpdateFlow,
+      harness.sideEffectService as unknown as FieldDeletionSideEffectService,
+      new FieldDeletionPreparationService(
+        harness.tableRepository,
+        harness.foreignTableLoader as unknown as ForeignTableLoaderService,
+        { prepare: FieldDeletionSideEffectService.prepare },
+        new DefaultTableMapper()
+      ),
+      createFieldOperationPluginRunner(),
+      harness.snapshotService as unknown as FieldUndoRedoSnapshotService,
+      harness.undoRedoService as unknown as UndoRedoStackService,
+      harness.fieldDeleteSnapshotSink
+    );
+    const context: IExecutionContext = {
+      ...createContext(),
+      undoRedo: { mode: 'redo', operationId: 'retry-redo' },
+    };
+    const command = DeleteFieldsCommand.create(
+      { baseId: baseId.toString(), tableId: tableId.toString(), fieldIds: fieldIds.map(String) },
+      'field-trash'
+    )._unsafeUnwrap();
+    const records = [{ recordId: 'recRecovered0000001', value: 42 }];
+    harness.snapshotService.records = records;
+
+    const failed = await handler.handle(context, command);
+    expect(failed._unsafeUnwrapErr().message).toBe('data after-commit callback interrupted');
+    expect(harness.tableRepository.tables).toEqual([initialTable]);
+    expect(harness.schemaRepository.updated).toHaveLength(1);
+    expect(harness.eventBus.published).toHaveLength(0);
+    const storedSnapshot = () =>
+      harness.fieldDeleteSnapshotSink.completedOperations.get(`${tableId}:field-trash:retry-redo`);
+    expect(storedSnapshot()?.snapshots.map(({ snapshot }) => snapshot.records)).toEqual([
+      records,
+      records,
+    ]);
+
+    // The physical columns are gone; recapturing now would return no values.
+    harness.snapshotService.records = [];
+    const retried = (await handler.handle(context, command))._unsafeUnwrap();
+    expect(retried.table.getFields().map((field) => field.id())).toEqual([createFieldId('p')]);
+    expect(harness.schemaRepository.updated).toHaveLength(1);
+    expect(harness.schemaRepository.metadataRecoveryContexts).toHaveLength(1);
+    expect(
+      harness.schemaRepository.metadataRecoveryContexts[0]?.transactions?.data
+    ).toBeUndefined();
+    expect(harness.snapshotService.captureManyCalls).toHaveLength(1);
+    expect(harness.fieldDeleteSnapshotSink.completions).toBe(1);
+    expect(storedSnapshot()?.snapshots.map(({ snapshot }) => snapshot.records)).toEqual([
+      records,
+      records,
+    ]);
   });
 
   it('does not prepare delete snapshots during undo/redo replay', async () => {

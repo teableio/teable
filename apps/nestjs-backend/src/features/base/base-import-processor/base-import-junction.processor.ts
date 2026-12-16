@@ -102,15 +102,8 @@ export class BaseImportJunctionCsvQueueProcessor extends WorkerHost {
 
     this.processedJobs.add(jobId);
 
-    const {
-      path,
-      baseId,
-      userId,
-      tableIdMap,
-      fieldIdMap,
-      structure,
-      ignoredJunctionArchiveNames,
-    } = job.data;
+    const { path, baseId, userId, tableIdMap, fieldIdMap, structure, ignoredJunctionArchiveNames } =
+      job.data;
 
     try {
       await this.prismaService.base.findUniqueOrThrow({

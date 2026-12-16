@@ -78,6 +78,7 @@
     "exportSlowTip": "数据量较大，导出可能需要较长时间。",
     "exportBusy": "已有导出正在进行，请稍后重试。",
     "exportNavigationWarning": "离开或刷新此页面会取消导出，除非其他标签页仍在跟进同一个导出任务。关闭此对话框不会取消导出。",
+    "exportSecretsWarning": "文件可能包含自动化里填写的密码和 API Key，请勿转发给他人。",
     "exportReadyDescription": "请下载 .tea 文件，{{importHint}}",
     "moveBaseSuccessTitle": "移动成功",
     "moveBaseSuccessDescription": "{{baseName}}已成功移动到{{spaceName}}",

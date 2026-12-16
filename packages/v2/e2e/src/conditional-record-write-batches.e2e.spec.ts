@@ -6,6 +6,8 @@
  * pages already committed stay committed and the error reports their count.
  */
 import {
+  domainError,
+  err,
   FieldOperationKind,
   isRecordsBatchUpdatedEvent,
   ok,
@@ -18,7 +20,7 @@ import { CompiledQuery, sql } from 'kysely';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { getSharedTestContext, type SharedTestContext } from './shared/globalTestContext';
-import { executeUndo } from './undo-redo/shared/undoRedoE2eTestKit';
+import { executeRedo, executeUndo } from './undo-redo/shared/undoRedoE2eTestKit';
 
 const SELECTOR_UPDATE_BATCH_SIZE = 1_000;
 const DELETE_CHUNK_SIZE = 1_000;
@@ -284,6 +286,64 @@ describe.skipIf(isPgliteConnection())(
       expect(ctx.testContainer.connectionString).toMatch(/^postgres(?:ql)?:\/\//);
     }, 120_000);
 
+    /**
+     * A table with a one-way self link that every row leaves empty, and a filter on that
+     * link with 65,000 values. The filter fits in a statement, but binding each id of a
+     * batch as its own parameter on top of it exceeds PostgreSQL's 65,535 parameters.
+     */
+    const createLargeLinkFilter = async (name: string) => {
+      const target = await createStatusTable(ctx, name);
+      await ctx.createField({
+        baseId: ctx.baseId,
+        tableId: target.table.id,
+        field: {
+          type: 'link',
+          name: 'Parent',
+          options: {
+            relationship: 'manyOne',
+            foreignTableId: target.table.id,
+            lookupFieldId: target.titleId,
+            isOneWay: true,
+          },
+        },
+      });
+      const table = await ctx.getTableById(target.table.id);
+      const parentId = table.fields.find(({ name }) => name === 'Parent')!.id;
+      const value = Array.from(
+        { length: 65_000 },
+        (_, index) => `rec${String(index).padStart(16, '0')}`
+      );
+      return { target, filter: { fieldId: parentId, operator: 'isNoneOf' as const, value } };
+    };
+
+    it('keeps a filter update with a large link filter within the PostgreSQL bind limit', async () => {
+      const { target, filter } = await createLargeLinkFilter('Large link filter update');
+      await seedRows(ctx, target, SELECTOR_UPDATE_BATCH_SIZE, 'Open');
+
+      const result = await ctx.updateRecords({
+        tableId: target.table.id,
+        fields: { [target.statusId]: 'Done' },
+        filter,
+      });
+      expect(result.updatedCount).toBe(SELECTOR_UPDATE_BATCH_SIZE);
+      expect(await countByStatus(ctx, target, 'Done')).toBe(SELECTOR_UPDATE_BATCH_SIZE);
+    });
+
+    it('keeps a batched filter delete with a large link filter within the PostgreSQL bind limit', async () => {
+      const { target, filter } = await createLargeLinkFilter('Large link filter delete');
+      // One row more than a batch, so the delete commits in batches.
+      await seedRows(ctx, target, DELETE_CHUNK_SIZE + 1, 'Open');
+
+      const response = await postJson(`${ctx.baseUrl}/tables/deleteRecords`, 'DELETE', {
+        tableId: target.table.id,
+        filter,
+      });
+      expect(response.status).toBe(200);
+      const body = (await response.json()) as { data: { deletedCount: number } };
+      expect(body.data.deletedCount).toBe(DELETE_CHUNK_SIZE + 1);
+      expect(await countByStatus(ctx, target, 'Open')).toBe(0);
+    });
+
     it('stops a conditional update at a locked page and reports the committed count', async () => {
       const target = await createStatusTable(ctx, 'Conditional Update Lock Budget');
       await seedRows(ctx, target, SELECTOR_UPDATE_BATCH_SIZE + 500, 'Open');
@@ -369,6 +429,70 @@ describe.skipIf(isPgliteConnection())(
       expect(body.error.code).toBe('db.lock_timeout');
       expect(await countByStatus(ctx, parent, 'remove')).toBe(1);
     });
+
+    // More rows than one write may change (20,000 by default): all of them, or the pages
+    // committed before the second window read failed.
+    it.each([
+      { matched: 20_001, failSecondWindow: false, committed: 20_001 },
+      { matched: 50_031, failSecondWindow: true, committed: 50_000 },
+    ])(
+      'undoes and redoes $committed rows of a filter update as one step (second window fails: $failSecondWindow)',
+      async ({ matched, failSecondWindow, committed }) => {
+        const target = await createStatusTable(ctx, 'Large conditional update undo');
+        const db = ctx.testContainer.db;
+        await sql`
+          INSERT INTO ${sql.table(target.dbTableName)}
+            ("__id", "__created_by", "__version", ${sql.id(target.statusColumn)})
+          SELECT 'rec' || lpad(n::text, 16, '0'), 'system', 1, 'Open'
+          FROM generate_series(1, ${matched}::int) AS n
+        `.execute(db);
+
+        const repo = ctx.testContainer.container.resolve<ITableRecordRepository>(
+          v2CoreTokens.tableRecordRepository
+        );
+        const readWindow = repo.findMatchingRecordIds!.bind(repo);
+        const hook = vi
+          .spyOn(repo, 'findMatchingRecordIds')
+          .mockImplementation(async (context, table, spec, window) => {
+            if (failSecondWindow && window.afterRecordId) {
+              return err(
+                domainError.infrastructure({
+                  code: 'test.window_failed',
+                  message: 'Second window failed',
+                })
+              );
+            }
+            return readWindow(context, table, spec, window);
+          });
+        try {
+          const response = await postJson(`${ctx.baseUrl}/tables/updateRecords`, 'POST', {
+            tableId: target.table.id,
+            fields: { [target.statusId]: 'Done' },
+            filter: statusFilter(target, 'Open'),
+          });
+          const body = (await response.json()) as {
+            data?: { updatedCount: number };
+            error?: { code: string; details?: { updatedCount: number } };
+          };
+          if (failSecondWindow) {
+            expect(response.ok).toBe(false);
+            expect(body.error?.code).toBe('test.window_failed');
+            expect(body.error?.details?.updatedCount).toBe(committed);
+          } else {
+            expect(response.ok).toBe(true);
+            expect(body.data?.updatedCount).toBe(committed);
+          }
+        } finally {
+          hook.mockRestore();
+        }
+        expect(await countByStatus(ctx, target, 'Done')).toBe(committed);
+        await executeUndo(ctx, target.table.id);
+        expect(await countByStatus(ctx, target, 'Open')).toBe(matched);
+        await executeRedo(ctx, target.table.id);
+        expect(await countByStatus(ctx, target, 'Done')).toBe(committed);
+      },
+      120_000
+    );
 
     it('keeps a row changed to no longer match while the chunked delete runs', async () => {
       const target = await createStatusTable(ctx, 'Conditional Delete Recheck');

@@ -1650,7 +1650,9 @@ export class TableRecordConditionWhereVisitor
     if (ids.length === 0) {
       return this.addCondition(sql`1 = 0`);
     }
-    return this.addCondition(sql`${sql.ref(column)} in (${sql.join(ids)})`);
+    // One array parameter however many ids, so ids joined with a filter's own parameters stay
+    // within PostgreSQL's 65,535 parameters per statement.
+    return this.addCondition(sql`${sql.ref(column)} = any(${sql.val(ids)}::text[])`);
   }
 
   visitIncomingLinkSelected(

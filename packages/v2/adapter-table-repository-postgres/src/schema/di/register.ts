@@ -11,6 +11,13 @@ import { PostgresTableStorageRepository } from '../repositories/PostgresTableSto
 import { v2PostgresDdlTokens } from './tokens';
 
 class NoopComputedFieldBackfillService {
+  async assertCanBackfill() {
+    return ok(undefined);
+  }
+
+  async executeSyncTables() {
+    return ok(undefined);
+  }
   async backfill() {
     return ok(undefined);
   }

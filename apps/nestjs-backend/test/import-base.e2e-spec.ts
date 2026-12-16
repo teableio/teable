@@ -60,6 +60,8 @@ import {
   IMPORT_BASE_STREAM,
   createSpace,
   addSpaceCollaborator,
+  enableShareView,
+  updateViewShareMeta,
   PrincipalType,
   permanentDeleteSpace,
   getV2SchemaIntegrityDecision,
@@ -76,7 +78,6 @@ import { Events } from '../src/event-emitter/events';
 import { AttachmentsService } from '../src/features/attachments/attachments.service';
 import { replaceStringByMap } from '../src/features/base/utils';
 import { IntegrityV2Service } from '../src/features/integrity/integrity-v2.service';
-import { PersistedComputedBackfillService } from '../src/features/record/computed/services/persisted-computed-backfill.service';
 import type { IClsStore } from '../src/types/cls';
 import { x_20 } from './data-helpers/20x';
 import { x_20_link, x_20_link_from_lookups } from './data-helpers/20x-link';
@@ -1806,31 +1807,19 @@ describe('OpenAPI BaseController for base import (e2e)', () => {
         }
       );
 
-      const backfillSpy = vi.spyOn(
-        PersistedComputedBackfillService.prototype,
-        'recomputeForTables'
+      const { progressEvents, doneEvent, errorEvent } = await importBaseViaSseStream(
+        appUrl,
+        cookie,
+        canarySpaceId,
+        notify as unknown as INotifyVo
       );
 
-      try {
-        const { progressEvents, doneEvent, errorEvent } = await importBaseViaSseStream(
-          appUrl,
-          cookie,
-          canarySpaceId,
-          notify as unknown as INotifyVo
-        );
+      expect(errorEvent).toBeNull();
+      expect(doneEvent).not.toBeNull();
+      importedCanaryStreamBaseId = doneEvent!.data.base.id;
 
-        expect(errorEvent).toBeNull();
-        expect(doneEvent).not.toBeNull();
-        importedCanaryStreamBaseId = doneEvent!.data.base.id;
-
-        expect(progressEvents.map((event) => event.phase)).not.toContain('computed_backfill');
-        expect(progressEvents.map((event) => event.phase)).not.toContain(
-          'computed_backfill_failed'
-        );
-        expect(backfillSpy).not.toHaveBeenCalled();
-      } finally {
-        backfillSpy.mockRestore();
-      }
+      expect(progressEvents.map((event) => event.phase)).not.toContain('computed_backfill');
+      expect(progressEvents.map((event) => event.phase)).not.toContain('computed_backfill_failed');
     });
 
     it('imports table views, dashboards, panels and plugin views through canary SSE', async () => {
@@ -2619,6 +2608,50 @@ describe('OpenAPI BaseController for base import (e2e)', () => {
       const foreignDbFieldNames = foreignLinkFields.map((f) => f.dbFieldName);
       const uniqueDbFieldNames = new Set(foreignDbFieldNames);
       expect(uniqueDbFieldNames.size).toBe(3);
+    });
+  });
+
+  describe('export a base with shared views', () => {
+    let sharedSourceBaseId: string | undefined;
+
+    afterAll(async () => {
+      if (sharedSourceBaseId) await permanentDeleteBase(sharedSourceBaseId);
+    });
+
+    it('leaves the share links and passwords out of the file', async () => {
+      const password = 'export-share-pass';
+      sharedSourceBaseId = (await createBase({ name: 'shared_views_source', spaceId })).data.id;
+      const table = await createTable(sharedSourceBaseId, { name: 'Shared' });
+      const pluginView = (
+        await installViewPlugin(table.id, { name: 'sheet', pluginId: 'plgsheetform' })
+      ).data;
+      const shareIds: string[] = [];
+      for (const viewId of [table.defaultViewId!, pluginView.viewId]) {
+        shareIds.push((await enableShareView({ tableId: table.id, viewId })).data.shareId);
+        await updateViewShareMeta(table.id, viewId, { includeRecords: true, password });
+      }
+
+      const awaitExport = createAwaitWithEventWithResult<{ previewUrl: string }>(
+        app.get(EventEmitterService),
+        Events.BASE_EXPORT_COMPLETE
+      );
+      const { previewUrl } = await awaitExport(async () => {
+        await exportBase(sharedSourceBaseId!);
+      });
+      const exported = await fetch(appUrl + previewUrl);
+      const zip = await unzipper.Open.buffer(Buffer.from(await exported.arrayBuffer()));
+      const content = (
+        await zip.files.find(({ path }) => path === 'structure.json')!.buffer()
+      ).toString('utf8');
+
+      expect(content).not.toContain(password);
+      for (const shareId of shareIds) expect(content).not.toContain(shareId);
+      const structure = JSON.parse(content) as IBaseJson;
+      const view = structure.tables[0].views.find(({ id }) => id === table.defaultViewId);
+      expect(view?.shareMeta).toEqual({ includeRecords: true });
+      expect(structure.plugins.view.map(({ shareMeta }) => shareMeta)).toEqual([
+        { includeRecords: true },
+      ]);
     });
   });
 

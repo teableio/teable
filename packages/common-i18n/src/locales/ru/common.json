@@ -64,9 +64,10 @@
       "linksConvertedDetail": "Convert linked fields to text; links to the deleted table will be lost",
       "copyLinksConverted": "Convert linked fields to text in the copy; original record links will be lost",
       "crossSpaceConvertedDetail": "Convert cross-space links to text in the copy",
-      "linksDisconnectedDetail": "Convert fields depending on unselected tables to text; links and calculations will be lost",
+      "linksDisconnectedDetail": "Fields depending on unselected tables no longer link or calculate in the copy",
       "linksPreservedDetail": "Keep links to the original tables in this space",
       "selfLinksRemapped": "Point self-links to the copied table",
+      "viewFiltersRemovedDetail": "Remove some filter conditions from these views in the copy",
       "dependentFieldsError": "Dependent fields will stop calculating",
       "dependentFieldsUpdatedDetail": "Update dependent fields; final values are not specified",
       "alreadyTrashed": "This table is already in Trash.",
@@ -109,6 +110,7 @@
     "updateSucceed": "Обновление успешно!",
     "deleteSucceed": "Удаление успешно!",
     "resetSucceed": "Очистка корзины успешно!",
+    "resetInterrupted": "Права изменились. Очистка остановлена. Удалено записей: {{records}}, полей: {{fields}}, представлений: {{views}}.",
     "restoreSucceed": "Восстановление успешно!",
     "loading": "Загрузка...",
     "refreshPage": "Обновить страницу",
@@ -1513,6 +1515,8 @@
     "subscribeH1": "Подтвердить подписку?",
     "subscribeH2": "Вы собираетесь подписаться на будущие рекламные акции и обновления продуктов Teable. Вы уверены, что хотите подписаться?",
     "unsubscribeListTip": "Следующие пользователи текущего проекта отписались, вы больше не сможете отправлять им электронные письма. При импорте электронных писем, пожалуйста, поместите адреса электронной почты в первый столбец и назовите заголовок \"email\".",
+    "unsubscribeImported": "Добавлено: {{added}}. Уже в списке: {{existing}}. Пропущено как недействительные: {{invalid}}.",
+    "unsubscribeImportPartial": "Импорт остановлен до завершения. Адреса, сохранённые до остановки, остаются в списке. Добавлено: {{added}}. Уже в списке: {{existing}}. Исправьте файл и повторите импорт; адреса, которые уже есть в списке, будут пропущены.",
     "templates": {
       "resetPassword": {
         "subject": "Сброс пароля - {{brandName}}",
@@ -1904,6 +1908,13 @@
           "app": {
             "message": "{{app}}: {{title}}",
             "messageWithBody": "{{app}}: {{title}}<br>{{body}}"
+          },
+          "health": {
+            "title": "{{project}} требует внимания",
+            "urgentTitle": "Срочно: {{project}} требует внимания",
+            "message": "В состоянии {{project}} есть вопрос для разработчика. Откройте, чтобы узнать подробности.",
+            "urgent": "В состоянии {{project}} есть срочный вопрос для разработчика. Откройте, чтобы узнать подробности.",
+            "open": "Открыть состояние проекта"
           },
           "open": "Открыть {{app}}"
         }

@@ -3,6 +3,7 @@ import type { Field } from '@prisma/client';
 import { PrismaClient } from '@prisma/client';
 import type { IRatingFieldOptions, ISelectFieldOptions } from '@teable/core';
 import { parseDsn, Colors, FieldType, generateRecordId } from '@teable/core';
+import { createPrismaPgAdapterFromUrl } from '@teable/db-main-prisma';
 import * as dotenv from 'dotenv-flow';
 import Knex from 'knex';
 import { chunk, flatten, groupBy } from 'lodash';
@@ -89,7 +90,7 @@ export async function seeding(tableId: string, mockDataNum: number) {
   console.log('database-url: ', databaseUrl);
   const { driver } = parseDsn(databaseUrl);
   console.log('driver: ', driver);
-  const prisma = new PrismaClient();
+  const prisma = new PrismaClient({ adapter: createPrismaPgAdapterFromUrl(databaseUrl) });
 
   console.log(`Start seeding ...`);
 

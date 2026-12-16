@@ -1,4 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { generateOperationId, HttpError } from '@teable/core';
 import { Clean } from '@teable/icons';
 import { resetTrashItems, TrashType } from '@teable/openapi';
 import { ReactQueryKeys } from '@teable/sdk/config';
@@ -27,11 +28,29 @@ export const TableTrashDialog = (props: ITableTrashDialogProps) => {
 
   const hasResetPermission = permission?.['table|trash_reset'];
 
-  const { mutateAsync: mutateResetTrash } = useMutation({
-    mutationFn: () => resetTrashItems({ resourceType: TrashType.Table, resourceId: tableId }),
-    onSuccess: () => {
+  const { mutate: mutateResetTrash } = useMutation({
+    mutationFn: (actionId: string) =>
+      resetTrashItems({ resourceType: TrashType.Table, resourceId: tableId }, actionId),
+    retry: (attempt, error) => attempt === 0 && error instanceof HttpError && error.status === 0,
+    onSuccess: ({ data }) => {
       queryClient.invalidateQueries({ queryKey: ReactQueryKeys.getTrashItems(tableId) });
-      toast.success(t('actions.resetSucceed'));
+      const description =
+        data &&
+        t('table:computeActivity.records', {
+          count: data.record,
+          formattedCount: data.record.toLocaleString(),
+        });
+      if (data?.reason === 'authorization_lost') {
+        toast.warning(
+          t('actions.resetInterrupted', {
+            records: data.record,
+            fields: data.field,
+            views: data.view,
+          })
+        );
+        return;
+      }
+      toast.success(t('actions.resetSucceed'), { description });
     },
   });
 
@@ -65,7 +84,7 @@ export const TableTrashDialog = (props: ITableTrashDialogProps) => {
         onCancel={() => setConfirmVisible(false)}
         onConfirm={() => {
           setConfirmVisible(false);
-          mutateResetTrash();
+          mutateResetTrash(generateOperationId());
         }}
       />
     </Fragment>

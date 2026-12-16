@@ -2,6 +2,7 @@ import type { Result } from 'neverthrow';
 
 import type { DomainError } from '../domain/shared/DomainError';
 import type { Field } from '../domain/table/fields/Field';
+import type { FieldId } from '../domain/table/fields/FieldId';
 import type { Table } from '../domain/table/Table';
 import type { IExecutionContext } from './ExecutionContext';
 
@@ -11,6 +12,12 @@ export type ComputedFieldBackfillManyResult = {
 };
 
 export interface IComputedFieldBackfillService {
+  /** Check whether a projected computed rewrite can proceed under the current backfill policy. */
+  assertCanBackfill(
+    context: IExecutionContext,
+    input: { table: Table; field: Field }
+  ): Promise<Result<void, DomainError>>;
+
   /**
    * Complete stored computed values for tables in the same base, in dependency order.
    *
@@ -27,6 +34,8 @@ export interface IComputedFieldBackfillService {
       skipDistinctFilter?: boolean;
       includeOneManyTwoWay?: boolean;
       serializeWithWriters?: boolean;
+      lockTimeoutMs?: number;
+      seedFieldIds?: ReadonlyArray<FieldId>;
     }
   ): Promise<Result<void, DomainError>>;
 }

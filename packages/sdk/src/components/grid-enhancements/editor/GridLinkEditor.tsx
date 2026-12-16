@@ -1,6 +1,6 @@
 /* eslint-disable jsx-a11y/no-noninteractive-element-interactions */
 import type { ILinkCellValue } from '@teable/core';
-import type { FC } from 'react';
+import type { FC, KeyboardEvent } from 'react';
 import { useMemo, useRef, useState } from 'react';
 import { useTranslation } from '../../../context/app/i18n';
 import { type LinkField } from '../../../model';
@@ -80,6 +80,15 @@ export const GridLinkEditor: FC<IEditorProps & IWrapperEditorProps> = (props) =>
     setExpandRecordId(undefined);
   };
 
+  // The grid never sees these keys, so Escape has to close the popup from here. One pressed in a
+  // dialog or menu opened from the popup, or during an IME composition, belongs to that instead.
+  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    if (e.key !== 'Escape' || e.defaultPrevented || e.nativeEvent.isComposing) return;
+    if (!e.currentTarget.contains(e.target as Node)) return;
+    setEditing?.(false);
+  };
+
   if (!isEditing) {
     return null;
   }
@@ -100,7 +109,7 @@ export const GridLinkEditor: FC<IEditorProps & IWrapperEditorProps> = (props) =>
       }}
       className="absolute flex flex-col gap-2 rounded-md border bg-popover p-4 shadow-md"
       onMouseDown={(e) => e.stopPropagation()}
-      onKeyDown={(e) => e.stopPropagation()}
+      onKeyDown={onKeyDown}
     >
       <LinkEditorMain
         ref={linkEditorMainRef}

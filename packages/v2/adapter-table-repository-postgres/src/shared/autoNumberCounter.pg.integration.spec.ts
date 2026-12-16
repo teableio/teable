@@ -278,7 +278,9 @@ describe('autoNumberCounter native PostgreSQL concurrency & pool safety (T8850)'
         notifyHolderLocked = resolve;
       });
       const holderDone = adminDb.transaction().execute(async (holderTrx) => {
-        const pidRes = await sql<{ pid: number }>`SELECT pg_backend_pid() AS pid`.execute(holderTrx);
+        const pidRes = await sql<{ pid: number }>`SELECT pg_backend_pid() AS pid`.execute(
+          holderTrx
+        );
         await sql`
           SELECT "last_value"
           FROM ${counterTableRef}

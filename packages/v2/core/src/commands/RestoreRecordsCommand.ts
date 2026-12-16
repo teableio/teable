@@ -72,6 +72,7 @@ export interface IRestoreRecordsCommandOptions {
    * HTTP contract — internal callers only.
    */
   requireTrashRowReason?: IRecordRemovalReason;
+  deletionOperationId?: string;
   /** Server-owned snapshots only; never read from command JSON or archive files. */
   trustedCreatedActorsByRecordId?: ReadonlyMap<string, IExecutionContext['initiator'] | null>;
   /**
@@ -111,7 +112,8 @@ export class RestoreRecordsCommand {
     readonly deferSelfReferentialLinks?: IDeferredSelfReferentialLinkRecord[],
     readonly onTableSelfLinkFieldsResolved?: (selfLinkFieldIds: ReadonlySet<string>) => void,
     readonly selfReferentialLinksOnly?: boolean,
-    readonly cleanupTrashRecordIds?: ReadonlyArray<string>
+    readonly cleanupTrashRecordIds?: ReadonlyArray<string>,
+    readonly deletionOperationId?: string
   ) {}
 
   static create(
@@ -139,7 +141,8 @@ export class RestoreRecordsCommand {
           options?.deferSelfReferentialLinks,
           options?.onTableSelfLinkFieldsResolved,
           options?.selfReferentialLinksOnly,
-          options?.cleanupTrashRecordIds
+          options?.cleanupTrashRecordIds,
+          options?.deletionOperationId
         )
     );
   }

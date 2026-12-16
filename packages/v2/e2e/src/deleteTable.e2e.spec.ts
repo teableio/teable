@@ -503,6 +503,71 @@ describe('v2 http deleteTable (e2e)', () => {
     expect(await physicalTableExists(ctx, permanentTable.id)).toBe(false);
   });
 
+  it('permanently deletes a table whose one-way many-many link to another table owns a junction', async () => {
+    let foreignTableId: string | undefined;
+    let ownerTableId: string | undefined;
+
+    try {
+      const foreignTable = await ctx.createTable({
+        baseId: ctx.baseId,
+        name: nextName('Owned Junction Foreign'),
+        fields: [{ type: 'singleLineText', name: 'Name', isPrimary: true }],
+      });
+      foreignTableId = foreignTable.id;
+      const foreignPrimaryFieldId = foreignTable.fields.find((field) => field.isPrimary)?.id;
+      if (!foreignPrimaryFieldId) {
+        throw new Error('Missing owned junction foreign primary field');
+      }
+
+      const ownerTable = await ctx.createTable({
+        baseId: ctx.baseId,
+        name: nextName('Owned Junction Owner'),
+        fields: [{ type: 'singleLineText', name: 'Name', isPrimary: true }],
+      });
+      ownerTableId = ownerTable.id;
+      const withLink = await ctx.createField({
+        baseId: ctx.baseId,
+        tableId: ownerTable.id,
+        field: {
+          type: 'link',
+          name: 'One Way Many Many',
+          options: {
+            relationship: 'manyMany',
+            foreignTableId: foreignTable.id,
+            lookupFieldId: foreignPrimaryFieldId,
+            isOneWay: true,
+          },
+        },
+      });
+      const linkFieldId = withLink.fields.find((field) => field.name === 'One Way Many Many')?.id;
+      if (!linkFieldId) {
+        throw new Error('Missing owned junction link field');
+      }
+
+      const storage = await sql<{ fk_host: string }>`
+        SELECT options::jsonb->>'fkHostTableName' AS "fk_host"
+        FROM "field"
+        WHERE "id" = ${linkFieldId}
+      `.execute(ctx.testContainer.db);
+      const junctionTableName = storage.rows.at(0)?.fk_host.split('.')[1];
+      if (!junctionTableName) {
+        throw new Error('Missing owned junction table name');
+      }
+      // The junction keys rows by the owner's id, so the owner cannot be dropped while it stands.
+      expect(await physicalTableExists(ctx, junctionTableName)).toBe(true);
+
+      await ctx.deleteTable(ownerTable.id, { mode: 'permanent' });
+      ownerTableId = undefined;
+
+      expect(await physicalTableExists(ctx, ownerTable.id)).toBe(false);
+      expect(await physicalTableExists(ctx, junctionTableName)).toBe(false);
+      expect(await physicalTableExists(ctx, foreignTable.id)).toBe(true);
+    } finally {
+      await safeDeleteTable(ownerTableId);
+      await safeDeleteTable(foreignTableId);
+    }
+  });
+
   it('repairs link cleanup rolled back by a failed permanent delete', async () => {
     let targetTableId: string | undefined;
     let hostTableId: string | undefined;

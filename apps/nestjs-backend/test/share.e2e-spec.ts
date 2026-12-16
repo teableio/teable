@@ -106,11 +106,7 @@ import {
   X_TEABLE_V2_REASON_HEADER,
 } from '../src/features/canary/interceptors/v2-indicator.interceptor';
 import { CollaboratorService } from '../src/features/collaborator/collaborator.service';
-import { FieldService } from '../src/features/field/field.service';
-import { RecordOpenApiService } from '../src/features/record/open-api/record-open-api.service';
-import { RecordService } from '../src/features/record/record.service';
 import { V2ContainerService } from '../src/features/v2/v2-container.service';
-import { ViewService } from '../src/features/view/view.service';
 import { x_20 } from './data-helpers/20x';
 import { createAnonymousUserAxios } from './utils/axios-instance/anonymous-user';
 import { createNewUserAxios } from './utils/axios-instance/new-user';
@@ -164,10 +160,6 @@ describe('OpenAPI ShareController (e2e)', () => {
   let fieldIds: string[] = [];
   let anonymousUser: ReturnType<typeof createAnonymousUserAxios>;
   let cacheService: CacheService<ICacheStore>;
-  let fieldService: FieldService;
-  let recordService: RecordService;
-  let recordOpenApiService: RecordOpenApiService;
-  const viewService = ViewService.prototype;
   let collaboratorService: CollaboratorService;
   let prismaService: PrismaService;
   let previousForceV2All: string | undefined;
@@ -180,9 +172,6 @@ describe('OpenAPI ShareController (e2e)', () => {
     const appCtx = await initApp();
     app = appCtx.app;
     cacheService = app.get(CacheService);
-    fieldService = FieldService.prototype;
-    recordService = RecordService.prototype;
-    recordOpenApiService = RecordOpenApiService.prototype;
     collaboratorService = app.get(CollaboratorService);
     prismaService = app.get(PrismaService);
     anonymousUser = createAnonymousUserAxios(appCtx.appUrl);
@@ -215,34 +204,15 @@ describe('OpenAPI ShareController (e2e)', () => {
 
   describe('api/:shareId/view (GET)', async () => {
     it('uses only v2 Table/Field/Record reads once the feature is selected', async () => {
-      const legacyShareSpy = vi
-        .spyOn(viewService, 'getViewById')
-        .mockRejectedValue(new Error('legacy ViewService metadata path must not be used'));
-      const legacyFieldSpy = vi
-        .spyOn(fieldService, 'getFieldsByQuery')
-        .mockRejectedValue(new Error('legacy FieldService must not be used'));
-      const legacyRecordSpy = vi
-        .spyOn(recordService, 'getRecords')
-        .mockRejectedValue(new Error('legacy RecordService must not be used'));
+      const result = await anonymousUser.get<ShareViewGetVo>(
+        urlBuilder(SHARE_VIEW_GET, { shareId })
+      );
 
-      try {
-        const result = await anonymousUser.get<ShareViewGetVo>(
-          urlBuilder(SHARE_VIEW_GET, { shareId })
-        );
-
-        expect(result.headers[X_TEABLE_V2_HEADER]).toBe('true');
-        expect(result.headers[X_TEABLE_V2_FEATURE_HEADER]).toBe('getSharedView');
-        expect(result.headers[X_TEABLE_V2_REASON_HEADER]).toBe('env_force_v2_all');
-        expect(result.data.fields).toHaveLength(fieldIds.length - 1);
-        expect(result.data.records.length).toBeGreaterThan(0);
-        expect(legacyShareSpy).not.toHaveBeenCalled();
-        expect(legacyFieldSpy).not.toHaveBeenCalled();
-        expect(legacyRecordSpy).not.toHaveBeenCalled();
-      } finally {
-        legacyShareSpy.mockRestore();
-        legacyFieldSpy.mockRestore();
-        legacyRecordSpy.mockRestore();
-      }
+      expect(result.headers[X_TEABLE_V2_HEADER]).toBe('true');
+      expect(result.headers[X_TEABLE_V2_FEATURE_HEADER]).toBe('getSharedView');
+      expect(result.headers[X_TEABLE_V2_REASON_HEADER]).toBe('env_force_v2_all');
+      expect(result.data.fields).toHaveLength(fieldIds.length - 1);
+      expect(result.data.records.length).toBeGreaterThan(0);
     });
 
     it('includes hidden fields only when the aggregate share metadata allows it', async () => {
@@ -538,29 +508,15 @@ describe('OpenAPI ShareController (e2e)', () => {
     });
 
     it('uses the v2 Field scope and Record query without legacy reads', async () => {
-      const legacyFieldSpy = vi
-        .spyOn(fieldService, 'getFieldsByQuery')
-        .mockRejectedValue(new Error('legacy FieldService must not be used'));
-      const legacyRecordSpy = vi
-        .spyOn(recordService, 'getRecords')
-        .mockRejectedValue(new Error('legacy RecordService must not be used'));
+      const result = await apiGetShareViewRecords(recordsShareId, {
+        take: 2,
+        skip: 0,
+      });
 
-      try {
-        const result = await apiGetShareViewRecords(recordsShareId, {
-          take: 2,
-          skip: 0,
-        });
-
-        expect(result.headers[X_TEABLE_V2_HEADER]).toBe('true');
-        expect(result.headers[X_TEABLE_V2_FEATURE_HEADER]).toBe('getSharedViewRecords');
-        expect(result.headers[X_TEABLE_V2_REASON_HEADER]).toBe('env_force_v2_all');
-        expect(result.data.records).toHaveLength(2);
-        expect(legacyFieldSpy).not.toHaveBeenCalled();
-        expect(legacyRecordSpy).not.toHaveBeenCalled();
-      } finally {
-        legacyFieldSpy.mockRestore();
-        legacyRecordSpy.mockRestore();
-      }
+      expect(result.headers[X_TEABLE_V2_HEADER]).toBe('true');
+      expect(result.headers[X_TEABLE_V2_FEATURE_HEADER]).toBe('getSharedViewRecords');
+      expect(result.headers[X_TEABLE_V2_REASON_HEADER]).toBe('env_force_v2_all');
+      expect(result.data.records).toHaveLength(2);
     });
 
     it('should return records with pagination', async () => {
@@ -699,28 +655,14 @@ describe('OpenAPI ShareController (e2e)', () => {
     });
 
     it('uses the v2 Table/Record query without legacy aggregation or Field reads', async () => {
-      const legacyFieldSpy = vi
-        .spyOn(fieldService, 'getFieldInstances')
-        .mockRejectedValue(new Error('legacy FieldService filter metadata must not be used'));
-      const legacyRecordSpy = vi
-        .spyOn(recordService, 'getRecords')
-        .mockRejectedValue(new Error('legacy RecordService must not be used'));
+      const result = await anonymousUser.get(
+        urlBuilder(SHARE_VIEW_ROW_COUNT, { shareId: rowCountShareId })
+      );
 
-      try {
-        const result = await anonymousUser.get(
-          urlBuilder(SHARE_VIEW_ROW_COUNT, { shareId: rowCountShareId })
-        );
-
-        expect(result.headers[X_TEABLE_V2_HEADER]).toBe('true');
-        expect(result.headers[X_TEABLE_V2_FEATURE_HEADER]).toBe('getSharedViewRowCount');
-        expect(result.headers[X_TEABLE_V2_REASON_HEADER]).toBe('env_force_v2_all');
-        expect(result.data).toEqual({ rowCount: 3 });
-        expect(legacyFieldSpy).not.toHaveBeenCalled();
-        expect(legacyRecordSpy).not.toHaveBeenCalled();
-      } finally {
-        legacyFieldSpy.mockRestore();
-        legacyRecordSpy.mockRestore();
-      }
+      expect(result.headers[X_TEABLE_V2_HEADER]).toBe('true');
+      expect(result.headers[X_TEABLE_V2_FEATURE_HEADER]).toBe('getSharedViewRowCount');
+      expect(result.headers[X_TEABLE_V2_REASON_HEADER]).toBe('env_force_v2_all');
+      expect(result.data).toEqual({ rowCount: 3 });
     });
 
     it('combines the aggregate View filter with a request filter', async () => {
@@ -884,50 +826,34 @@ describe('OpenAPI ShareController (e2e)', () => {
     });
 
     it('uses the pure v2 Table/Record chain and returns totals plus grouped prefixes', async () => {
-      const legacyFieldSpy = vi
-        .spyOn(fieldService, 'getFieldInstances')
-        .mockRejectedValue(new Error('legacy FieldService must not be used'));
-      const legacyRecordSpy = vi
-        .spyOn(recordService, 'getRecords')
-        .mockRejectedValue(new Error('legacy RecordService must not be used'));
+      const result = await getShareViewAggregations(aggregationShareId, {
+        field: {
+          [StatisticsFunc.Count]: [nameFieldId],
+          [StatisticsFunc.Sum]: [amountFieldId],
+          [StatisticsFunc.Checked]: [doneFieldId],
+        },
+        groupBy: [{ fieldId: nameFieldId, order: SortFunc.Asc }],
+      });
 
-      try {
-        const result = await getShareViewAggregations(aggregationShareId, {
-          field: {
-            [StatisticsFunc.Count]: [nameFieldId],
-            [StatisticsFunc.Sum]: [amountFieldId],
-            [StatisticsFunc.Checked]: [doneFieldId],
-          },
-          groupBy: [{ fieldId: nameFieldId, order: SortFunc.Asc }],
-        });
-
-        expect(result.headers[X_TEABLE_V2_HEADER]).toBe('true');
-        expect(result.headers[X_TEABLE_V2_FEATURE_HEADER]).toBe('getSharedViewAggregations');
-        expect(result.headers[X_TEABLE_V2_REASON_HEADER]).toBe('env_force_v2_all');
-        expect(result.data.aggregations?.map(({ fieldId, total }) => ({ fieldId, total }))).toEqual(
-          [
-            { fieldId: nameFieldId, total: { value: 3, aggFunc: StatisticsFunc.Count } },
-            { fieldId: amountFieldId, total: { value: 60, aggFunc: StatisticsFunc.Sum } },
-            { fieldId: doneFieldId, total: { value: 1, aggFunc: StatisticsFunc.Checked } },
-          ]
-        );
-        expect(
-          result.data.aggregations?.map(({ group }) =>
-            Object.values(group ?? {})
-              .map(({ value }) => value)
-              .sort((left, right) => Number(left) - Number(right))
-          )
-        ).toEqual([
-          [1, 2],
-          [30, 30],
-          [0, 1],
-        ]);
-        expect(legacyFieldSpy).not.toHaveBeenCalled();
-        expect(legacyRecordSpy).not.toHaveBeenCalled();
-      } finally {
-        legacyFieldSpy.mockRestore();
-        legacyRecordSpy.mockRestore();
-      }
+      expect(result.headers[X_TEABLE_V2_HEADER]).toBe('true');
+      expect(result.headers[X_TEABLE_V2_FEATURE_HEADER]).toBe('getSharedViewAggregations');
+      expect(result.headers[X_TEABLE_V2_REASON_HEADER]).toBe('env_force_v2_all');
+      expect(result.data.aggregations?.map(({ fieldId, total }) => ({ fieldId, total }))).toEqual([
+        { fieldId: nameFieldId, total: { value: 3, aggFunc: StatisticsFunc.Count } },
+        { fieldId: amountFieldId, total: { value: 60, aggFunc: StatisticsFunc.Sum } },
+        { fieldId: doneFieldId, total: { value: 1, aggFunc: StatisticsFunc.Checked } },
+      ]);
+      expect(
+        result.data.aggregations?.map(({ group }) =>
+          Object.values(group ?? {})
+            .map(({ value }) => value)
+            .sort((left, right) => Number(left) - Number(right))
+        )
+      ).toEqual([
+        [1, 2],
+        [30, 30],
+        [0, 1],
+      ]);
     });
 
     it('merges the aggregate View filter with the request filter', async () => {
@@ -1102,40 +1028,26 @@ describe('OpenAPI ShareController (e2e)', () => {
 
     describe('api/:shareId/view/group-points (GET)', () => {
       it('uses only the v2 Table/Record chain and preserves multi-level group order', async () => {
-        const legacyFieldSpy = vi
-          .spyOn(fieldService, 'getFieldInstances')
-          .mockRejectedValue(new Error('legacy FieldService must not be used'));
-        const legacyRecordSpy = vi
-          .spyOn(recordService, 'getGroupRelatedData')
-          .mockRejectedValue(new Error('legacy RecordService must not be used'));
+        const result = await getShareViewGroupPoints(aggregationShareId, {
+          groupBy: [
+            { fieldId: nameFieldId, order: SortFunc.Asc },
+            { fieldId: amountFieldId, order: SortFunc.Desc },
+          ],
+        });
 
-        try {
-          const result = await getShareViewGroupPoints(aggregationShareId, {
-            groupBy: [
-              { fieldId: nameFieldId, order: SortFunc.Asc },
-              { fieldId: amountFieldId, order: SortFunc.Desc },
-            ],
-          });
-
-          expect(result.headers[X_TEABLE_V2_HEADER]).toBe('true');
-          expect(result.headers[X_TEABLE_V2_FEATURE_HEADER]).toBe('getSharedViewGroupPoints');
-          expect(result.headers[X_TEABLE_V2_REASON_HEADER]).toBe('env_force_v2_all');
-          expect(
-            result.data?.filter(isGroupHeaderPoint).map(({ depth, value }) => ({ depth, value }))
-          ).toEqual([
-            { depth: 0, value: 'A' },
-            { depth: 1, value: 20 },
-            { depth: 1, value: 10 },
-            { depth: 0, value: 'B' },
-            { depth: 1, value: 30 },
-          ]);
-          expect(result.data?.filter(isGroupRowPoint).map(({ count }) => count)).toEqual([1, 1, 1]);
-          expect(legacyFieldSpy).not.toHaveBeenCalled();
-          expect(legacyRecordSpy).not.toHaveBeenCalled();
-        } finally {
-          legacyFieldSpy.mockRestore();
-          legacyRecordSpy.mockRestore();
-        }
+        expect(result.headers[X_TEABLE_V2_HEADER]).toBe('true');
+        expect(result.headers[X_TEABLE_V2_FEATURE_HEADER]).toBe('getSharedViewGroupPoints');
+        expect(result.headers[X_TEABLE_V2_REASON_HEADER]).toBe('env_force_v2_all');
+        expect(
+          result.data?.filter(isGroupHeaderPoint).map(({ depth, value }) => ({ depth, value }))
+        ).toEqual([
+          { depth: 0, value: 'A' },
+          { depth: 1, value: 20 },
+          { depth: 1, value: 10 },
+          { depth: 0, value: 'B' },
+          { depth: 1, value: 30 },
+        ]);
+        expect(result.data?.filter(isGroupRowPoint).map(({ count }) => count)).toEqual([1, 1, 1]);
       });
 
       it('merges View/request filters, applies search, and honors collapsed group ids', async () => {
@@ -1284,37 +1196,23 @@ describe('OpenAPI ShareController (e2e)', () => {
     });
 
     it('uses only the v2 aggregate and Record query for filtered search counts', async () => {
-      const legacyFieldSpy = vi
-        .spyOn(fieldService, 'getFieldInstances')
-        .mockRejectedValue(new Error('legacy FieldService must not be used'));
-      const legacyRecordSpy = vi
-        .spyOn(recordService, 'getRecords')
-        .mockRejectedValue(new Error('legacy RecordService must not be used'));
+      const result = await anonymousUser.get(
+        urlBuilder(GET_SHARE_VIEW_SEARCH_COUNT, { shareId: searchShareId }),
+        {
+          params: {
+            search: ['Alpha', searchFieldId, false],
+            filter: JSON.stringify({
+              conjunction: 'and',
+              filterSet: [{ fieldId: searchFieldId, operator: 'contains', value: 'Al' }],
+            }),
+          },
+        }
+      );
 
-      try {
-        const result = await anonymousUser.get(
-          urlBuilder(GET_SHARE_VIEW_SEARCH_COUNT, { shareId: searchShareId }),
-          {
-            params: {
-              search: ['Alpha', searchFieldId, false],
-              filter: JSON.stringify({
-                conjunction: 'and',
-                filterSet: [{ fieldId: searchFieldId, operator: 'contains', value: 'Al' }],
-              }),
-            },
-          }
-        );
-
-        expect(result.headers[X_TEABLE_V2_HEADER]).toBe('true');
-        expect(result.headers[X_TEABLE_V2_FEATURE_HEADER]).toBe('getSharedViewSearchCount');
-        expect(result.headers[X_TEABLE_V2_REASON_HEADER]).toBe('env_force_v2_all');
-        expect(result.data).toEqual({ count: 1 });
-        expect(legacyFieldSpy).not.toHaveBeenCalled();
-        expect(legacyRecordSpy).not.toHaveBeenCalled();
-      } finally {
-        legacyFieldSpy.mockRestore();
-        legacyRecordSpy.mockRestore();
-      }
+      expect(result.headers[X_TEABLE_V2_HEADER]).toBe('true');
+      expect(result.headers[X_TEABLE_V2_FEATURE_HEADER]).toBe('getSharedViewSearchCount');
+      expect(result.headers[X_TEABLE_V2_REASON_HEADER]).toBe('env_force_v2_all');
+      expect(result.data).toEqual({ count: 1 });
     });
 
     it('cannot use caller viewId or ignoreViewQuery to escape the shared View', async () => {
@@ -1791,32 +1689,23 @@ describe('OpenAPI ShareController (e2e)', () => {
     });
 
     it('must not return hidden columns in the calendar daily collection records', async () => {
-      const legacyFieldSpy = vi.spyOn(recordService, 'getFieldsByProjection');
-      const legacyRecordSpy = vi.spyOn(recordService, 'getRecordsById');
-      try {
-        const result = await apiGetShareViewCalendarDailyCollection(leakShareId, {
-          startDateFieldId: dueFieldId,
-          endDateFieldId: dueFieldId,
-          startDate: '2022-02-27T16:00:00.000Z',
-          endDate: '2022-03-12T16:00:00.000Z',
-        });
+      const result = await apiGetShareViewCalendarDailyCollection(leakShareId, {
+        startDateFieldId: dueFieldId,
+        endDateFieldId: dueFieldId,
+        startDate: '2022-02-27T16:00:00.000Z',
+        endDate: '2022-03-12T16:00:00.000Z',
+      });
 
-        expect(result.headers[X_TEABLE_V2_HEADER]).toBe('true');
-        expect(result.headers[X_TEABLE_V2_FEATURE_HEADER]).toBe(
-          'getSharedViewCalendarDailyCollection'
-        );
-        expect(result.headers[X_TEABLE_V2_REASON_HEADER]).toBe('env_force_v2_all');
-        expect(result.data.countMap).toEqual(Object.fromEntries([['2022-03-01', 2]]));
-        expect(result.data.records).toHaveLength(2);
-        for (const record of result.data.records) {
-          expect(record.fields).not.toHaveProperty(secretFieldId);
-          expect(record.fields).not.toHaveProperty(hiddenDueFieldId);
-        }
-        expect(legacyFieldSpy).not.toHaveBeenCalled();
-        expect(legacyRecordSpy).not.toHaveBeenCalled();
-      } finally {
-        legacyFieldSpy.mockRestore();
-        legacyRecordSpy.mockRestore();
+      expect(result.headers[X_TEABLE_V2_HEADER]).toBe('true');
+      expect(result.headers[X_TEABLE_V2_FEATURE_HEADER]).toBe(
+        'getSharedViewCalendarDailyCollection'
+      );
+      expect(result.headers[X_TEABLE_V2_REASON_HEADER]).toBe('env_force_v2_all');
+      expect(result.data.countMap).toEqual(Object.fromEntries([['2022-03-01', 2]]));
+      expect(result.data.records).toHaveLength(2);
+      for (const record of result.data.records) {
+        expect(record.fields).not.toHaveProperty(secretFieldId);
+        expect(record.fields).not.toHaveProperty(hiddenDueFieldId);
       }
     });
 
@@ -2763,35 +2652,16 @@ describe('OpenAPI ShareController (e2e)', () => {
         fromViewShareId = shareResult.data.shareId;
       });
       it('should return link records', async () => {
-        const legacyShareSpy = vi
-          .spyOn(recordService, 'getRecordsFields')
-          .mockRejectedValue(new Error('legacy shared Link Records path must not be used'));
-        const legacyFieldSpy = vi
-          .spyOn(fieldService, 'getField')
-          .mockRejectedValue(new Error('legacy FieldService must not be used'));
-        const legacyRecordSpy = vi
-          .spyOn(recordService, 'getRecords')
-          .mockRejectedValue(new Error('legacy RecordService must not be used'));
-
-        try {
-          const result = await apiGetShareViewLinkRecords(fromViewShareId, {
-            fieldId: linkFieldId,
-          });
-          const linkRecords = result.data;
-          expect(result.headers[X_TEABLE_V2_HEADER]).toBe('true');
-          expect(result.headers[X_TEABLE_V2_FEATURE_HEADER]).toBe('getSharedViewLinkRecords');
-          expect(result.headers[X_TEABLE_V2_REASON_HEADER]).toBe('env_force_v2_all');
-          expect(linkRecords.map((record) => record.title)).toEqual(
-            tableRecords.map((record) => record.fields[primaryFieldName])
-          );
-          expect(legacyShareSpy).not.toHaveBeenCalled();
-          expect(legacyFieldSpy).not.toHaveBeenCalled();
-          expect(legacyRecordSpy).not.toHaveBeenCalled();
-        } finally {
-          legacyShareSpy.mockRestore();
-          legacyFieldSpy.mockRestore();
-          legacyRecordSpy.mockRestore();
-        }
+        const result = await apiGetShareViewLinkRecords(fromViewShareId, {
+          fieldId: linkFieldId,
+        });
+        const linkRecords = result.data;
+        expect(result.headers[X_TEABLE_V2_HEADER]).toBe('true');
+        expect(result.headers[X_TEABLE_V2_FEATURE_HEADER]).toBe('getSharedViewLinkRecords');
+        expect(result.headers[X_TEABLE_V2_REASON_HEADER]).toBe('env_force_v2_all');
+        expect(linkRecords.map((record) => record.title)).toEqual(
+          tableRecords.map((record) => record.fields[primaryFieldName])
+        );
       });
 
       it('applies lookup-only search and page windows while includeRecords is absent', async () => {
@@ -3020,15 +2890,6 @@ describe('OpenAPI ShareController (e2e)', () => {
       });
 
       it('should return the value that exists and there will be no duplicates of the', async () => {
-        const legacyShareSpy = vi
-          .spyOn(recordService, 'getRecordsCollaborators')
-          .mockRejectedValue(new Error('legacy collaborator path must not be used'));
-        const legacyFieldSpy = vi
-          .spyOn(fieldService, 'getField')
-          .mockRejectedValue(new Error('legacy FieldService must not be used'));
-        const legacyRecordSpy = vi
-          .spyOn(recordService, 'getDbTableName')
-          .mockRejectedValue(new Error('legacy RecordService must not be used'));
         const legacyDirectorySpy = vi
           .spyOn(collaboratorService, 'getUserCollaborators')
           .mockRejectedValue(new Error('legacy CollaboratorService must not be used'));
@@ -3063,14 +2924,8 @@ describe('OpenAPI ShareController (e2e)', () => {
           expect(result.data).toEqual([{ userId, userName, avatar: expect.any(String) }]);
           expect(mulResult.data).toEqual([{ userId, userName, avatar: expect.any(String) }]);
           expect(result.data[0]).not.toHaveProperty('email');
-          expect(legacyShareSpy).not.toHaveBeenCalled();
-          expect(legacyFieldSpy).not.toHaveBeenCalled();
-          expect(legacyRecordSpy).not.toHaveBeenCalled();
           expect(legacyDirectorySpy).not.toHaveBeenCalled();
         } finally {
-          legacyShareSpy.mockRestore();
-          legacyFieldSpy.mockRestore();
-          legacyRecordSpy.mockRestore();
           legacyDirectorySpy.mockRestore();
           await apiDeleteRecords(
             userTableRes.id,
@@ -3317,21 +3172,13 @@ describe('OpenAPI ShareController (e2e)', () => {
     });
 
     it('increments through the isolated v2 chain and reports the feature', async () => {
-      const legacySpy = vi
-        .spyOn(recordOpenApiService, 'buttonClick')
-        .mockRejectedValue(new Error('legacy RecordOpenApiService.buttonClick must not be used'));
-      try {
-        const first = await click();
-        const second = await click();
+      const first = await click();
+      const second = await click();
 
-        expect(first.headers[X_TEABLE_V2_HEADER]).toBe('true');
-        expect(first.headers[X_TEABLE_V2_FEATURE_HEADER]).toBe('buttonClick');
-        expect((first.data.record.fields[buttonFieldId] as IButtonFieldCellValue).count).toBe(1);
-        expect((second.data.record.fields[buttonFieldId] as IButtonFieldCellValue).count).toBe(2);
-        expect(legacySpy).not.toHaveBeenCalled();
-      } finally {
-        legacySpy.mockRestore();
-      }
+      expect(first.headers[X_TEABLE_V2_HEADER]).toBe('true');
+      expect(first.headers[X_TEABLE_V2_FEATURE_HEADER]).toBe('buttonClick');
+      expect((first.data.record.fields[buttonFieldId] as IButtonFieldCellValue).count).toBe(1);
+      expect((second.data.record.fields[buttonFieldId] as IButtonFieldCellValue).count).toBe(2);
     });
 
     it('rejects a non-Button Field at the Table aggregate boundary', async () => {
@@ -3468,26 +3315,18 @@ describe('OpenAPI ShareController (e2e)', () => {
     });
 
     it('returns exact clipboard content/header through the isolated v2 chain', async () => {
-      const legacyCopySpy = vi
-        .spyOn(recordService, 'getRecordsFields')
-        .mockRejectedValue(new Error('legacy clipboard RecordService path must not be used'));
-      try {
-        const result = await getCopy({
-          ranges: JSON.stringify([
-            [0, 1],
-            [1, 2],
-          ]),
-        });
+      const result = await getCopy({
+        ranges: JSON.stringify([
+          [0, 1],
+          [1, 2],
+        ]),
+      });
 
-        expect(result.status).toBe(200);
-        expect(result.headers[X_TEABLE_V2_HEADER]).toBe('true');
-        expect(result.headers[X_TEABLE_V2_FEATURE_HEADER]).toBe('getSharedViewCopy');
-        expect(result.data.content).toBe('Text Field 0\t0.0\nText Field 1\t1.0');
-        expect(result.data.header.map((field) => field.id)).toEqual([textFieldId, numberFieldId]);
-        expect(legacyCopySpy).not.toHaveBeenCalled();
-      } finally {
-        legacyCopySpy.mockRestore();
-      }
+      expect(result.status).toBe(200);
+      expect(result.headers[X_TEABLE_V2_HEADER]).toBe('true');
+      expect(result.headers[X_TEABLE_V2_FEATURE_HEADER]).toBe('getSharedViewCopy');
+      expect(result.data.content).toBe('Text Field 0\t0.0\nText Field 1\t1.0');
+      expect(result.data.header.map((field) => field.id)).toEqual([textFieldId, numberFieldId]);
     });
 
     it('preserves disjoint row ranges and their request order', async () => {

@@ -126,10 +126,13 @@ describe('TableTrashDirectory', () => {
     const presence = subscriber.getPresence(channel);
     const flushes: unknown[] = [];
     const cache = { del: vi.fn().mockResolvedValue(undefined) };
-    const directory = new TableTrashDirectory(cache as never, {
-      shareDbAdapter: { closed: false },
-      connect: () => backend.connect(),
-    } as never);
+    const directory = new TableTrashDirectory(
+      cache as never,
+      {
+        shareDbAdapter: { closed: false },
+        connect: () => backend.connect(),
+      } as never
+    );
     const context = {
       eventId: 'trash-event',
       leaseSignal: AbortSignal.timeout(4000),
@@ -146,7 +149,9 @@ describe('TableTrashDirectory', () => {
         next(rejectBroadcast ? new Error('injected broadcast failure') : undefined);
       });
 
-      await expect(directory.handle(context, message)).rejects.toThrow('injected broadcast failure');
+      await expect(directory.handle(context, message)).rejects.toThrow(
+        'injected broadcast failure'
+      );
       expect(flushes).toEqual([]);
       rejectBroadcast = false;
       const replay = await directory.handle(context, message);

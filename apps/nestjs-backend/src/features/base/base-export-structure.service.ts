@@ -12,7 +12,9 @@ import type { BaseNodeResourceType, IBaseJson } from '@teable/openapi';
 import { groupBy, omit, pick } from 'lodash';
 import { baseDisplayName } from '../../utils/base-name';
 import { resolveBuildVersion } from '../../utils/build-version';
+import { exportViewShareMeta } from './base-export-view-share';
 import { isCrossSpaceReferenceAllowed } from './cross-space-detection.util';
+import { toDuplicateSnapshotType } from './duplicate-snapshot-field';
 
 @Injectable()
 export class BaseExportStructureService {
@@ -46,6 +48,30 @@ export class BaseExportStructureService {
     'cellValueType',
     'isMultipleCellValue',
   ];
+
+  /**
+   * A lookup or rollup the copy stops computing, kept as the snapshot of its values: a single
+   * number or date stays a field of its kind, so the views that filter on it keep working, and any
+   * other value becomes text.
+   */
+  private static toSnapshotField<
+    T extends { id: string; order: number; dbFieldType: string; cellValueType: string },
+  >(field: T, createdTime: string) {
+    const snapshot = toDuplicateSnapshotType(field);
+    return {
+      ...omit(pick(field, BaseExportStructureService.EXPORT_FIELD_COLUMNS), [
+        'options',
+        'lookupOptions',
+        'isLookup',
+        'isConditionalLookup',
+        'isMultipleCellValue',
+      ]),
+      ...snapshot,
+      ...(snapshot.type === FieldType.SingleLineText ? { exportedAsText: true } : {}),
+      createdTime,
+      order: field.order,
+    };
+  }
 
   async generateBaseStructConfig({
     baseRaw,
@@ -318,6 +344,8 @@ export class BaseExportStructureService {
           exportedAsText: true,
           createdTime: createdTimeMap[field.id],
           order: field.order,
+          dbFieldType: 'TEXT',
+          cellValueType: 'string',
         };
 
         return omit(res, [
@@ -341,25 +369,7 @@ export class BaseExportStructureService {
         }
         return disconnectedLinkFields.map(({ id }) => id).includes(lookupOptions.linkFieldId);
       })
-      .map((field) => {
-        const res = {
-          ...pick(field, BaseExportStructureService.EXPORT_FIELD_COLUMNS),
-          type: FieldType.SingleLineText,
-          exportedAsText: true,
-          createdTime: createdTimeMap[field.id],
-          order: field.order,
-          dbFieldType: 'TEXT',
-          cellValueType: 'string',
-        };
-
-        return omit(res, [
-          'options',
-          'lookupOptions',
-          'isLookup',
-          'isConditionalLookup',
-          'isMultipleCellValue',
-        ]);
-      });
+      .map((field) => BaseExportStructureService.toSnapshotField(field, createdTimeMap[field.id]));
 
     const alreadyHandledIds = new Set([
       ...disconnectedLinkFields.map(({ id }) => id),
@@ -395,25 +405,7 @@ export class BaseExportStructureService {
 
         return false;
       })
-      .map((field) => {
-        const res = {
-          ...pick(field, BaseExportStructureService.EXPORT_FIELD_COLUMNS),
-          type: FieldType.SingleLineText,
-          exportedAsText: true,
-          createdTime: createdTimeMap[field.id],
-          order: field.order,
-          dbFieldType: 'TEXT',
-          cellValueType: 'string',
-        };
-
-        return omit(res, [
-          'options',
-          'lookupOptions',
-          'isLookup',
-          'isConditionalLookup',
-          'isMultipleCellValue',
-        ]);
-      });
+      .map((field) => BaseExportStructureService.toSnapshotField(field, createdTimeMap[field.id]));
 
     return [
       ...disconnectedLinkFields,
@@ -509,6 +501,8 @@ export class BaseExportStructureService {
           type: degrade ? FieldType.SingleLineText : field.type,
           createdTime: createdTimeMap[field.id],
           order: field.order,
+          dbFieldType: degrade ? 'TEXT' : field.dbFieldType,
+          cellValueType: degrade ? 'string' : field.cellValueType,
         };
 
         return degrade ? { ...omit(res, omitDegradedKeys), exportedAsText: true } : res;
@@ -545,16 +539,13 @@ export class BaseExportStructureService {
           degrade = !allowCrossBase;
         }
 
-        const res = {
-          ...pick(field, BaseExportStructureService.EXPORT_FIELD_COLUMNS),
-          type: degrade ? FieldType.SingleLineText : field.type,
-          createdTime: createdTimeMap[field.id],
-          order: field.order,
-          dbFieldType: degrade ? 'TEXT' : field.dbFieldType,
-          cellValueType: degrade ? 'string' : field.cellValueType,
-        };
-
-        return degrade ? { ...omit(res, omitDegradedKeys), exportedAsText: true } : res;
+        return degrade
+          ? BaseExportStructureService.toSnapshotField(field, createdTimeMap[field.id])
+          : {
+              ...pick(field, BaseExportStructureService.EXPORT_FIELD_COLUMNS),
+              createdTime: createdTimeMap[field.id],
+              order: field.order,
+            };
       });
 
     const alreadyHandledIds = new Set([
@@ -592,16 +583,13 @@ export class BaseExportStructureService {
             : (field.options as IConditionalRollupFieldOptions | undefined)?.baseId;
         const degrade = shouldDegradeByBaseId(conditionalBaseId);
 
-        const res = {
-          ...pick(field, BaseExportStructureService.EXPORT_FIELD_COLUMNS),
-          type: degrade ? FieldType.SingleLineText : field.type,
-          createdTime: createdTimeMap[field.id],
-          order: field.order,
-          dbFieldType: degrade ? 'TEXT' : field.dbFieldType,
-          cellValueType: degrade ? 'string' : field.cellValueType,
-        };
-
-        return degrade ? { ...omit(res, omitDegradedKeys), exportedAsText: true } : res;
+        return degrade
+          ? BaseExportStructureService.toSnapshotField(field, createdTimeMap[field.id])
+          : {
+              ...pick(field, BaseExportStructureService.EXPORT_FIELD_COLUMNS),
+              createdTime: createdTimeMap[field.id],
+              order: field.order,
+            };
       });
 
     return [
@@ -773,7 +761,7 @@ export class BaseExportStructureService {
         options: viewRaw.options ? JSON.parse(viewRaw.options) : null,
         filter: viewRaw.filter ? JSON.parse(viewRaw.filter) : null,
         group: viewRaw.group ? JSON.parse(viewRaw.group) : null,
-        shareMeta: viewRaw.shareMeta ? JSON.parse(viewRaw.shareMeta) : null,
+        shareMeta: exportViewShareMeta(viewRaw.shareMeta),
         pluginInstall: {
           ...pick(pluginInstall, ['id', 'pluginId', 'baseId', 'name', 'positionId', 'position']),
           storage: pluginInstall.storage ? JSON.parse(pluginInstall.storage) : null,

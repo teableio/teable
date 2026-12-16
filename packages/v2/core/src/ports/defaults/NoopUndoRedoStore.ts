@@ -83,7 +83,11 @@ export class NoopUndoRedoStore implements IUndoRedoStore {
     return ok(undefined);
   }
 
-  async abort(_scope: UndoScope, _token: string): Promise<Result<void, DomainError>> {
+  async abort(
+    _scope: UndoScope,
+    _token: string,
+    _keepRedoOperationId?: boolean
+  ): Promise<Result<void, DomainError>> {
     return ok(undefined);
   }
 }

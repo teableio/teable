@@ -150,7 +150,10 @@ export class DuplicateBaseHandler implements ICommandHandler<
     @inject(v2CoreTokens.unitOfWork)
     private readonly unitOfWork: UnitOfWorkPort.IUnitOfWork,
     @inject(v2CoreTokens.computedFieldBackfillService)
-    private readonly computedFieldBackfillService: IComputedFieldBackfillService,
+    private readonly computedFieldBackfillService: Pick<
+      IComputedFieldBackfillService,
+      'executeSyncTables'
+    >,
     @inject(v2CoreTokens.tableMapper)
     private readonly tableMapper: ITableMapper = new DefaultTableMapper(),
     @inject(v2CoreTokens.recordWritePluginRunner)

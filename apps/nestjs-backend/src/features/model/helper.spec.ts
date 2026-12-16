@@ -1,4 +1,3 @@
-import type { Prisma } from '@teable/db-main-prisma';
 import type { ClsService } from 'nestjs-cls';
 import type { PerformanceCacheService } from '../../performance-cache';
 import type { IClsStore } from '../../types/cls';
@@ -14,7 +13,7 @@ describe('clearCache', () => {
     };
 
     await clearCache(
-      { runInTransaction: false } as Prisma.MiddlewareParams,
+      { inTransaction: false },
       ['instance:setting:v3'],
       { del } as unknown as PerformanceCacheService,
       cls as unknown as ClsService<IClsStore>
@@ -36,7 +35,7 @@ describe('clearCache', () => {
     };
 
     await clearCache(
-      { runInTransaction: true } as Prisma.MiddlewareParams,
+      { inTransaction: true },
       ['instance:setting:v3'],
       { del } as unknown as PerformanceCacheService,
       cls as unknown as ClsService<IClsStore>

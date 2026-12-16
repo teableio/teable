@@ -35,8 +35,8 @@ The requirement worklist lives in Teable, not in this file:
 | What                                      | Where                                                                                        |
 | ----------------------------------------- | -------------------------------------------------------------------------------------------- |
 | Requirement list (§2–§8, 115 items)       | https://app.teable.ai/artifact/art44REDA6fQWlJYtHR                                           |
-| Review worklist (one row per requirement) | https://app.teable.ai/base/bserJ2pmgiLHFHfXNwE/table/tblhjrcP0ZgLtKdbkIz/viwojUW1RQBOVPu3X4S |
-| Test case table (all rows)                | https://app.teable.ai/base/bserJ2pmgiLHFHfXNwE/table/tblhjrcP0ZgLtKdbkIz                     |
+| Review worklist (one row per requirement) | https://web--pm.teable.site/ (filter cases by FIELD-REQ-20261012) |
+| Test case table (all rows)                | https://app.teable.ai/projects/bseaBVFG1Y2GhoMg1B1                     |
 
 ### Two id schemes, and how they line up
 
@@ -92,18 +92,12 @@ pnpm traceability:refresh   # rewrite requirement-case-ids.json from Teable
 pnpm traceability:check     # fail if the snapshot is stale
 ```
 
-Both need the `teable` CLI authenticated against the endpoint the worklist lives
-on, so they are maintainer steps rather than CI steps. The refresh also refuses
-to write when the worklist itself is inconsistent — a row missing its
-`本地编号`, a duplicate id, or a `用例ID` that the row's own `备注` does not
-record. The query it runs:
+Both use `teable-next` with a personal login and project query access.
+The refresh refuses incomplete responses and inconsistent case IDs.
 
 ```sql
-SELECT "__id" AS rid, "Dan_Xing_Wen_Ben" AS yid, "Yong_Li_Xu_Hao" AS seq,
-       "Yong_Li_Biao_Ti" AS title, "Bei_Zhu" AS note
-FROM "bserJ2pmgiLHFHfXNwE"."tblhjrcP0ZgLtKdbkIz"
-WHERE "Bei_Zhu" LIKE '%FIELD-REQ-20261012%'
-ORDER BY "Yong_Li_Xu_Hao"
+SELECT id AS rid, caseCode AS yid, CAST(substr(caseCode, 2) AS INTEGER) AS seq, title, notes AS note
+FROM cases WHERE notes LIKE '%FIELD-REQ-20261012%' ORDER BY seq
 ```
 
 Each row of the worklist is one requirement, carrying the review conclusion the

@@ -2,6 +2,9 @@ import * as Sentry from '@sentry/nestjs';
 import { v2MetaDbTokens } from '@teable/v2-adapter-db-postgres-pg';
 import {
   createMetaRepairer,
+  REPAIRED_MANY_MANY_FIELD_IDS_CACHE_KEY,
+  REPAIRED_MANY_MANY_TABLE_IDS_CACHE_KEY,
+  REPOINTED_LINK_STORAGE_CACHE_KEY,
   type MetaValidationIssue,
   type SchemaRepairResult,
 } from '@teable/v2-adapter-table-repository-postgres';
@@ -711,5 +714,335 @@ describe('IntegrityV2Service repair telemetry', () => {
       [integrityTargetIdAttribute]: 'baseIntegrity0001',
     });
     expect(tracer.spans[0]?.errors).toContain(repairStreamCrashedMessage);
+  });
+
+  it('backfills affected tables and transitive dependents after non-dryRun manyMany repair', async () => {
+    const baseId = createBaseId('m');
+    const mainTableId = createTableId('a');
+    const refTableId = createTableId('b');
+    const downTableId = createTableId('c');
+    const mainTitleId = createFieldId('1');
+    const refTitleId = createFieldId('2');
+    const downTitleId = createFieldId('3');
+    const downLinkId = createFieldId('4');
+
+    const mainBuilder = Table.builder()
+      .withBaseId(baseId)
+      .withId(mainTableId)
+      .withName(TableName.create('Main')._unsafeUnwrap());
+    mainBuilder
+      .field()
+      .singleLineText()
+      .withId(mainTitleId)
+      .withName(FieldName.create('Main Title')._unsafeUnwrap())
+      .primary()
+      .done();
+    mainBuilder.view().defaultGrid().done();
+    const mainTable = mainBuilder.build()._unsafeUnwrap();
+
+    const refBuilder = Table.builder()
+      .withBaseId(baseId)
+      .withId(refTableId)
+      .withName(TableName.create('Ref')._unsafeUnwrap());
+    refBuilder
+      .field()
+      .singleLineText()
+      .withId(refTitleId)
+      .withName(FieldName.create('Ref Title')._unsafeUnwrap())
+      .primary()
+      .done();
+    refBuilder.view().defaultGrid().done();
+    const refTable = refBuilder.build()._unsafeUnwrap();
+
+    const downLinkConfig = LinkFieldConfig.create({
+      relationship: 'manyOne',
+      foreignTableId: refTableId.toString(),
+      lookupFieldId: refTitleId.toString(),
+      isOneWay: true,
+    })._unsafeUnwrap();
+    const downBuilder = Table.builder()
+      .withBaseId(baseId)
+      .withId(downTableId)
+      .withName(TableName.create('Downstream')._unsafeUnwrap());
+    downBuilder
+      .field()
+      .singleLineText()
+      .withId(downTitleId)
+      .withName(FieldName.create('Down Title')._unsafeUnwrap())
+      .primary()
+      .done();
+    downBuilder
+      .field()
+      .link()
+      .withId(downLinkId)
+      .withName(FieldName.create('RefLink')._unsafeUnwrap())
+      .withConfig(downLinkConfig)
+      .done();
+    downBuilder.view().defaultGrid().done();
+    const downTable = downBuilder.build()._unsafeUnwrap();
+
+    const executeSyncTables = vi.fn().mockResolvedValue(ok(undefined));
+    const tableRepository = {
+      find: vi.fn().mockResolvedValue(ok([mainTable, refTable, downTable])),
+      findOne: vi.fn().mockResolvedValue(ok(refTable)),
+    };
+    const container = {
+      resolve: vi.fn((token) => {
+        if (token === v2CoreTokens.tableRepository) return tableRepository;
+        if (token === v2CoreTokens.computedFieldBackfillService) return { executeSyncTables };
+        return {};
+      }),
+    };
+    const service = new IntegrityV2Service(
+      { getContainerForBase: vi.fn().mockResolvedValue(container) } as never,
+      { createContext: vi.fn().mockResolvedValue({}) } as never
+    );
+
+    const repairedSeedFieldId = createFieldId('9');
+    const sessionCache = new Map<string, unknown>([
+      [
+        REPAIRED_MANY_MANY_TABLE_IDS_CACHE_KEY,
+        new Set([mainTableId.toString(), refTableId.toString()]),
+      ],
+      [
+        REPAIRED_MANY_MANY_FIELD_IDS_CACHE_KEY,
+        new Set([repairedSeedFieldId.toString(), downLinkId.toString()]),
+      ],
+      [
+        REPOINTED_LINK_STORAGE_CACHE_KEY,
+        new Map([
+          [
+            repairedSeedFieldId.toString(),
+            {
+              fkHostTableName: `${baseId.toString()}.junction_x_y`,
+              selfKeyName: '__fk_y',
+              foreignKeyName: '__fk_x',
+            },
+          ],
+        ]),
+      ],
+    ]);
+
+    await service['backfillRepairedManyManyTables']({
+      container: container as never,
+      context: {} as never,
+      baseId,
+      sessionCache,
+    });
+
+    expect(executeSyncTables).toHaveBeenCalledTimes(1);
+    const backfillArgs = executeSyncTables.mock.calls[0]?.[1];
+    expect(backfillArgs.includeOneManyTwoWay).toBe(true);
+    expect(backfillArgs.serializeWithWriters).toBe(true);
+    expect(backfillArgs.lockTimeoutMs).toBe(5000);
+    expect(backfillArgs.seedFieldIds.map((f: FieldId) => f.toString())).toEqual([
+      downLinkId.toString(),
+    ]);
+    expect(backfillArgs.tables.map((t: Table) => t.id().toString())).toEqual([
+      mainTableId.toString(),
+      refTableId.toString(),
+      downTableId.toString(),
+    ]);
+  });
+
+  it('reloads only repointed paired tables in streamBaseRepairs even across intervening tables', async () => {
+    const baseId = createBaseId('r');
+    const firstTableId = createTableId('f');
+    const middleTableId = createTableId('m');
+    const pairedTableId = createTableId('s');
+    const firstTitleId = createFieldId('a');
+    const middleTitleId = createFieldId('b');
+    const pairedTitleId = createFieldId('c');
+    const pairedLinkFieldId = createFieldId('z');
+
+    const buildTable = (
+      tableId: TableId,
+      titleId: FieldId,
+      name: string,
+      extraLinkFieldId?: FieldId
+    ) => {
+      const builder = Table.builder()
+        .withBaseId(baseId)
+        .withId(tableId)
+        .withName(TableName.create(name)._unsafeUnwrap());
+      builder
+        .field()
+        .singleLineText()
+        .withId(titleId)
+        .withName(FieldName.create('Title')._unsafeUnwrap())
+        .primary()
+        .done();
+      if (extraLinkFieldId) {
+        builder
+          .field()
+          .link()
+          .withId(extraLinkFieldId)
+          .withName(FieldName.create('Leaves')._unsafeUnwrap())
+          .withConfig(
+            LinkFieldConfig.create({
+              relationship: 'manyMany',
+              foreignTableId: firstTableId.toString(),
+              lookupFieldId: firstTitleId.toString(),
+              isOneWay: false,
+            })._unsafeUnwrap()
+          )
+          .done();
+      }
+      builder.view().defaultGrid().done();
+      return builder.build()._unsafeUnwrap();
+    };
+
+    const alphaTable = buildTable(firstTableId, firstTitleId, 'Alpha');
+    const betaTable = buildTable(middleTableId, middleTitleId, 'Beta');
+    const staleGammaTable = buildTable(pairedTableId, pairedTitleId, 'Gamma', pairedLinkFieldId);
+    const freshGammaTable = buildTable(
+      pairedTableId,
+      pairedTitleId,
+      'GammaReloaded',
+      pairedLinkFieldId
+    );
+
+    const sessionCache = new Map<string, unknown>();
+    const repairer = {
+      repairTable: vi.fn((table: Table) =>
+        (async function* () {
+          if (table.id().equals(firstTableId)) {
+            sessionCache.set(
+              REPOINTED_LINK_STORAGE_CACHE_KEY,
+              new Map([
+                [
+                  pairedLinkFieldId.toString(),
+                  {
+                    fkHostTableName: `${baseId.toString()}.junction_a_b`,
+                    selfKeyName: '__fk_a',
+                    foreignKeyName: '__fk_b',
+                  },
+                ],
+              ])
+            );
+          }
+          yield {
+            id: `${table.id().toString()}:ok`,
+            fieldId: table.primaryFieldId().toString(),
+            fieldName: 'Title',
+            ruleId: 'column:ok',
+            ruleDescription: 'ok',
+            status: 'success' as const,
+            outcome: 'unchanged' as const,
+            message: 'Schema already valid',
+            required: true,
+            timestamp: Date.now(),
+            dependencies: [],
+            depth: 0,
+          };
+        })()
+      ),
+    };
+    const metaRepairer = {
+      repairTable: vi.fn(async function* () {}),
+    };
+    const tableRepository = {
+      findOne: vi.fn().mockResolvedValue(ok(freshGammaTable)),
+    };
+    const container = {
+      resolve: vi.fn((token) => {
+        if (token === v2CoreTokens.tableRepository) return tableRepository;
+        return {};
+      }),
+    };
+    const service = new IntegrityV2Service({} as never, {} as never);
+
+    const results = await collect(
+      service['streamBaseRepairs'](
+        [alphaTable, betaTable, staleGammaTable],
+        [alphaTable, betaTable, staleGammaTable],
+        repairer as never,
+        metaRepairer as never,
+        {},
+        {
+          scope: 'base',
+          targetId: baseId.toString(),
+          container: container as never,
+          context: {} as never,
+          sessionCache,
+        }
+      )
+    );
+
+    expect(tableRepository.findOne).toHaveBeenCalledTimes(1);
+    expect(repairer.repairTable).toHaveBeenNthCalledWith(2, betaTable, {
+      dryRun: undefined,
+      targetStatuses: undefined,
+    });
+    expect(repairer.repairTable).toHaveBeenNthCalledWith(3, freshGammaTable, {
+      dryRun: undefined,
+      targetStatuses: undefined,
+    });
+    expect(results.some((r) => r.tableName === 'GammaReloaded')).toBe(true);
+  });
+
+  it('skips backfill when no manyMany link was repaired or during dryRun', async () => {
+    const baseId = createBaseId('n');
+    const tableId = createTableId('n');
+    const titleId = createFieldId('n');
+    const builder = Table.builder()
+      .withBaseId(baseId)
+      .withId(tableId)
+      .withName(TableName.create('DryRunTable')._unsafeUnwrap());
+    builder
+      .field()
+      .singleLineText()
+      .withId(titleId)
+      .withName(FieldName.create('Title')._unsafeUnwrap())
+      .primary()
+      .done();
+    builder.view().defaultGrid().done();
+    const table = builder.build()._unsafeUnwrap();
+
+    const executeSyncTables = vi.fn();
+    const tableRepository = {
+      find: vi.fn().mockResolvedValue(ok([table])),
+    };
+    const container = {
+      resolve: vi.fn((token) => {
+        if (token === v2CoreTokens.tableRepository) return tableRepository;
+        if (token === v2CoreTokens.computedFieldBackfillService) return { executeSyncTables };
+        return {};
+      }),
+    };
+    const service = new IntegrityV2Service({} as never, {} as never);
+
+    await service['backfillRepairedManyManyTables']({
+      container: container as never,
+      context: {} as never,
+      baseId,
+      sessionCache: new Map(),
+    });
+
+    expect(container.resolve).not.toHaveBeenCalled();
+    expect(executeSyncTables).not.toHaveBeenCalled();
+
+    const dryRunSessionCache = new Map<string, unknown>([
+      [REPAIRED_MANY_MANY_TABLE_IDS_CACHE_KEY, new Set([tableId.toString()])],
+    ]);
+    await collect(
+      service['streamBaseRepairs'](
+        [table],
+        [table],
+        { repairTable: vi.fn(async function* () {}) } as never,
+        { repairTable: vi.fn(async function* () {}) } as never,
+        { dryRun: true },
+        {
+          scope: 'base',
+          targetId: baseId.toString(),
+          container: container as never,
+          context: {} as never,
+          sessionCache: dryRunSessionCache,
+        }
+      )
+    );
+
+    expect(tableRepository.find).not.toHaveBeenCalled();
+    expect(executeSyncTables).not.toHaveBeenCalled();
   });
 });

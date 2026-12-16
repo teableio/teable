@@ -19,6 +19,7 @@ import {
   SortFunc,
   ViewType,
 } from '@teable/core';
+import { PrismaService } from '@teable/db-main-prisma';
 import {
   axios,
   buttonClick,
@@ -94,7 +95,6 @@ import { Events } from '../src/event-emitter/events';
 import { CanaryService } from '../src/features/canary/canary.service';
 import { X_TEABLE_V2_HEADER } from '../src/features/canary/interceptors/v2-indicator.interceptor';
 import { SymmetricFieldTargetSchemaCapabilityProvider } from '../src/features/field-reference-admission/symmetric-field-target-schema-capability.service';
-import { RecordService } from '../src/features/record/record.service';
 import {
   buildLegacyRedoKey,
   buildUndoRedoEnginePreferenceKey,
@@ -232,10 +232,8 @@ describe('Undo Redo (e2e)', () => {
         (await getRecords(tableId, { viewId })).data.records.map((r) => r.id);
       const original = await orderedIds();
       const order = { viewId, anchorId: original[0], position: 'after' };
-      const indexes = vi.spyOn(RecordService.prototype, 'getRecordIndexes');
       const emitted = vi.spyOn(eventEmitterService, 'emitAsync');
       onTestFinished(() => {
-        indexes.mockRestore();
         emitted.mockRestore();
       });
 
@@ -275,7 +273,6 @@ describe('Undo Redo (e2e)', () => {
       expect(await orderedIds()).toEqual(afterCreate);
       expect(await replay(OPERATION_REDO)).toBe('fulfilled');
       expect(await orderedIds()).toEqual(afterDuplicate);
-      expect(indexes).not.toHaveBeenCalled();
     }
   );
 
@@ -969,14 +966,14 @@ describe('Undo Redo (e2e)', () => {
   it('should undo / redo delete field', async () => {
     // update and move 0 to 2
     const fieldId = table.fields[1].id;
-    await awaitWithEvent(() =>
-      updateRecord(table.id, table.records[0].id, {
-        fieldKeyType: FieldKeyType.Id,
-        record: { fields: { [table.fields[1].id]: 666 } },
-      })
-    );
+    // Record update and field create/delete run through the v2 handlers
+    // regardless of the feature flag and emit no v1 OPERATION_PUSH event.
+    await updateRecord(table.id, table.records[0].id, {
+      fieldKeyType: FieldKeyType.Id,
+      record: { fields: { [table.fields[1].id]: 666 } },
+    });
 
-    await awaitWithEvent(() => deleteField(table.id, fieldId));
+    await deleteField(table.id, fieldId);
 
     const fields = (
       await getFields(table.id, {
@@ -1154,26 +1151,29 @@ describe('Undo Redo (e2e)', () => {
 
   it('should undo / redo delete multiple fields', async () => {
     const fieldId = table.fields[1].id;
-    await awaitWithEvent(() =>
-      updateRecord(table.id, table.records[0].id, {
-        fieldKeyType: FieldKeyType.Id,
-        record: { fields: { [table.fields[1].id]: 666 } },
-      })
-    );
+    // Record update and field create/delete run through the v2 handlers
+    // regardless of the feature flag and emit no v1 OPERATION_PUSH event.
+    await updateRecord(table.id, table.records[0].id, {
+      fieldKeyType: FieldKeyType.Id,
+      record: { fields: { [table.fields[1].id]: 666 } },
+    });
 
     const formulaField = (
-      await awaitWithEvent(() =>
-        createField(table.id, {
-          type: FieldType.Formula,
-          options: {
-            expression: `{${table.fields[1].id}}`,
-          },
-        })
-      )
+      await createField(table.id, {
+        type: FieldType.Formula,
+        options: {
+          expression: `{${table.fields[1].id}}`,
+        },
+      })
     ).data;
 
     // delete 1 3
-    await awaitWithEvent(() => deleteFields(table.id, [fieldId, formulaField.id]));
+    await deleteFields(table.id, [fieldId, formulaField.id]);
+    const [originalBatch] = (await waitForTableTrashCount(table.id, 1)).data.trashItems;
+    expect(originalBatch).toMatchObject({
+      resourceIds: expect.arrayContaining([fieldId, formulaField.id]),
+    });
+    const prisma = app.get(PrismaService);
 
     const fields = (
       await getFields(table.id, {
@@ -1185,6 +1185,10 @@ describe('Undo Redo (e2e)', () => {
 
     const result = await undo(table.id);
     expect(result.data.status).toEqual('fulfilled');
+    await expect(
+      prisma.tableTrash.findUnique({ where: { id: originalBatch!.id } })
+    ).resolves.toBeNull();
+    expect((await waitForTableTrashCount(table.id, 0)).data.trashItems).toHaveLength(0);
 
     // get back 1 3
     const fieldsAfterUndo = (
@@ -1206,7 +1210,13 @@ describe('Undo Redo (e2e)', () => {
 
     expect(recordsAfterUndo.records[0].fields[fieldId]).toEqual(666);
 
-    await redo(table.id);
+    expect((await redo(table.id)).data.status).toBe('fulfilled');
+    const trashAfterRedo = (await waitForTableTrashCount(table.id, 1)).data.trashItems;
+    expect(trashAfterRedo).toHaveLength(1);
+    expect(trashAfterRedo[0]).toMatchObject({
+      resourceIds: expect.arrayContaining([fieldId, formulaField.id]),
+    });
+    await expect(prisma.tableTrash.count({ where: { tableId: table.id } })).resolves.toBe(1);
 
     const fieldsAfterRedo = (
       await getFields(table.id, {
@@ -1264,23 +1274,21 @@ describe('Undo Redo (e2e)', () => {
   it('should undo / redo delete field with outgoing references', async () => {
     // update and move 0 to 2
     const fieldId = table.fields[1].id;
-    await awaitWithEvent(() =>
-      updateRecord(table.id, table.records[0].id, {
-        fieldKeyType: FieldKeyType.Id,
-        record: { fields: { [table.fields[1].id]: 666 } },
-      })
-    );
+    // Record update and field create/delete run through the v2 handlers
+    // regardless of the feature flag and emit no v1 OPERATION_PUSH event.
+    await updateRecord(table.id, table.records[0].id, {
+      fieldKeyType: FieldKeyType.Id,
+      record: { fields: { [table.fields[1].id]: 666 } },
+    });
 
-    const formulaField = await awaitWithEvent(() =>
-      createField(table.id, {
-        type: FieldType.Formula,
-        options: {
-          expression: `{${table.fields[1].id}}`,
-        },
-      })
-    );
+    const formulaField = await createField(table.id, {
+      type: FieldType.Formula,
+      options: {
+        expression: `{${table.fields[1].id}}`,
+      },
+    });
 
-    await awaitWithEvent(() => deleteField(table.id, fieldId));
+    await deleteField(table.id, fieldId);
 
     const fields = (
       await getFields(table.id, {
