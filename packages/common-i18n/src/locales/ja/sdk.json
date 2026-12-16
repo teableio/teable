@@ -60,6 +60,10 @@
     "nothingToUndo": "Nothing to undo",
     "nothingToRedo": "Nothing to redo",
     "undoSucceed": "Undo succeed",
+    "recordsRestored": "{{requested}} 件中 {{restored}} 件を復元しました。",
+    "recordsPermanentlyCleared": "完全に削除済み: {{count}} 件。",
+    "recordsAlreadyPresent": "既に存在: {{count}} 件。",
+    "recordsUnavailable": "理由不明で復元不可: {{count}} 件。",
     "redoSucceed": "Redo succeed",
     "undoing": "undoing...",
     "redoing": "redoing..."
@@ -1634,7 +1638,8 @@
     "mail": {
       "failedToSendEmail": "メール送信に失敗しました",
       "recipientRequired": "\"to\" または \"bcc\" のいずれかに、有効な宛先メールアドレスを指定してください",
-      "allUnsubscribed": "すべての宛先が配信停止済みです。配信停止リストを確認してください。"
+      "allUnsubscribed": "すべての宛先が配信停止済みです。配信停止リストを確認してください。",
+      "unsubscribeImportNoEmailColumn": "ファイルに「email」という名前の列がありません。ヘッダー行を追加して、もう一度インポートしてください。"
     },
     "user": {
       "disallowSignUp": "現在のインスタンスでは、管理者によるサインアップが許可されていません",

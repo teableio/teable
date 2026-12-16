@@ -69,9 +69,10 @@
       "linksConvertedDetail": "关联字段转为文本，不再关联被删除数据表",
       "copyLinksConverted": "副本中的关联字段转为文本，不再关联原记录",
       "crossSpaceConvertedDetail": "副本中的跨空间关联转为文本",
-      "linksDisconnectedDetail": "依赖未选中数据表的字段转为文本，不再关联或计算",
+      "linksDisconnectedDetail": "依赖未选中数据表的字段不再关联或计算",
       "linksPreservedDetail": "保留指向此空间内原数据表的关联",
       "selfLinksRemapped": "自身关联改为指向副本",
+      "viewFiltersRemovedDetail": "副本中这些视图去掉部分筛选条件",
       "dependentFieldsError": "依赖字段将无法继续计算",
       "dependentFieldsUpdatedDetail": "更新依赖字段，变化后的值尚未确定",
       "alreadyTrashed": "此数据表已在回收站中。",
@@ -109,6 +110,7 @@
     "updateSucceed": "更新成功！",
     "deleteSucceed": "删除成功！",
     "resetSucceed": "回收站已清空",
+    "resetInterrupted": "权限已变更，清空已停止。已清除 {{records}} 条记录、{{fields}} 个字段、{{views}} 个视图。",
     "restoreSucceed": "恢复成功！",
     "loading": "加载中…",
     "refreshPage": "刷新页面",
@@ -1480,6 +1482,8 @@
     "subscribeH1": "确认订阅",
     "subscribeH2": "你即将订阅 Teable 未来的促销和产品更新信息。你确定要订阅吗？",
     "unsubscribeListTip": "当前项目的以下用户已取消订阅，你将无法再向他们发送电子邮件。导入电子邮件时，请将电子邮件地址放在第一列，并将标题命名为 email。",
+    "unsubscribeImported": "新增 {{added}} 个，已在列表中 {{existing}} 个，跳过无效的 {{invalid}} 行",
+    "unsubscribeImportPartial": "导入中途停止。停止前已保存的地址会保留在列表中：新增 {{added}} 个，已在列表中 {{existing}} 个。请修正文件后重新导入，已在列表中的地址会跳过。",
     "templates": {
       "resetPassword": {
         "subject": "重置密码 - {{brandName}}",
@@ -1871,6 +1875,13 @@
           "app": {
             "message": "{{app}}：{{title}}",
             "messageWithBody": "{{app}}：{{title}}<br>{{body}}"
+          },
+          "health": {
+            "title": "{{project}} 需要处理",
+            "urgentTitle": "紧急：{{project}} 需要处理",
+            "message": "{{project}} 的健康状况有事项需要搭建者处理，打开查看详情。",
+            "urgent": "{{project}} 的健康状况有紧急事项需要搭建者处理，打开查看详情。",
+            "open": "打开项目健康"
           },
           "open": "打开 {{app}}"
         }

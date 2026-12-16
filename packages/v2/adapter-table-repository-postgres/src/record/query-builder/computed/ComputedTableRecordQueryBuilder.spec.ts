@@ -210,7 +210,7 @@ describe('ComputedTableRecordQueryBuilder', () => {
       );
 
       expect(sql).toContain(
-        'where (("t"."__id" in ($1)) or ("t"."__id" in ($2))) and "t"."__auto_number" > $3'
+        'where (("t"."__id" = any($1::text[])) or ("t"."__id" = any($2::text[]))) and "t"."__auto_number" > $3'
       );
     });
   });
@@ -2703,7 +2703,7 @@ describe('ComputedTableRecordQueryBuilder', () => {
       expect(sql).not.toContain('join lateral');
       expect(sql).toContain('group by "h"."__id"');
       expect(sql).toContain('"h"."__id" = ANY(');
-      expect(sql).toContain('"t"."__id" in (');
+      expect(sql).toContain('where ("t"."__id" = any($3::text[]))');
       expect(parameters).toContainEqual(batchRecordIds.map((recordId) => recordId.toString()));
     });
 

@@ -52,6 +52,7 @@ const facts = (
     partialSelectionDisconnected: 3,
     unclassifiedExternal: 0,
   },
+  viewsWithRemovedFilterConditions: [],
   ...overrides,
 });
 
@@ -190,6 +191,45 @@ describe('BaseDuplicatePreviewPlanner', () => {
     expect(JSON.stringify(plan)).not.toContain('private_schema.private_table');
   });
 
+  it('names each view whose filter loses conditions in the copy, with its table', async () => {
+    const harness = createPlanner(
+      facts({
+        viewsWithRemovedFilterConditions: [
+          { tableId: 'tblOrders', tableName: 'Orders', viewId: 'viwOpen', viewName: 'Open' },
+          { tableId: 'tblOrders', tableName: 'Orders', viewId: 'viwLate', viewName: 'Late' },
+        ],
+      })
+    );
+    const input = parseBaseDuplicatePreviewInput(duplicateRo)._unsafeUnwrap();
+
+    const plan = (await harness.planner.preview(context, input, options))._unsafeUnwrap();
+
+    const orders = {
+      visibility: 'authorized',
+      kind: 'table',
+      id: 'tblOrders',
+      name: 'Orders',
+    } as const;
+    expect(
+      plan.effects.filter(({ code }) => code === 'base.duplicate.view.filter_conditions_removed')
+    ).toEqual([
+      {
+        code: 'base.duplicate.view.filter_conditions_removed',
+        kind: 'dependency.change',
+        resource: { visibility: 'authorized', kind: 'view', id: 'viwOpen', name: 'Open' },
+        relatedResources: [orders],
+        measures: { views: { basis: 'exact', value: 1, unit: 'views' } },
+      },
+      {
+        code: 'base.duplicate.view.filter_conditions_removed',
+        kind: 'dependency.change',
+        resource: { visibility: 'authorized', kind: 'view', id: 'viwLate', name: 'Late' },
+        relatedResources: [orders],
+        measures: { views: { basis: 'exact', value: 1, unit: 'views' } },
+      },
+    ]);
+  });
+
   it('uses unknown row evidence instead of inventing zero and makes no copy-mode promise', async () => {
     const harness = createPlanner(
       facts({ records: { basis: 'unknown', reason: 'source-row-count-unavailable' } })
@@ -308,7 +348,10 @@ describe('BaseDuplicateV2Service prepareDuplicateBaseV2', () => {
     getV2InternalLinkRelationTableMap: (...args: unknown[]) => Promise<unknown>;
     getV2BulkCopySourceLinkFields: (...args: unknown[]) => Promise<unknown>;
     normalizeDuplicateStructureForV2: (structure: unknown) => unknown;
-    createNativeTableSnapshots: (...args: unknown[]) => Promise<ReadonlyMap<string, unknown>>;
+    createNativeTableSnapshots: (...args: unknown[]) => Promise<{
+      snapshots: ReadonlyMap<string, unknown>;
+      viewsWithRemovedFilterConditions: unknown[];
+    }>;
     createDuplicateBaseSource: (...args: unknown[]) => unknown;
     summarizeProjectedFieldConversions: (
       fields: ReadonlyArray<unknown>,
@@ -374,7 +417,12 @@ describe('BaseDuplicateV2Service prepareDuplicateBaseV2', () => {
     vi.spyOn(internals, 'getV2InternalLinkRelationTableMap').mockResolvedValue({});
     vi.spyOn(internals, 'getV2BulkCopySourceLinkFields').mockResolvedValue([]);
     vi.spyOn(internals, 'normalizeDuplicateStructureForV2').mockReturnValue(structure);
-    vi.spyOn(internals, 'createNativeTableSnapshots').mockResolvedValue(new Map());
+    vi.spyOn(internals, 'createNativeTableSnapshots').mockResolvedValue({
+      snapshots: new Map(),
+      viewsWithRemovedFilterConditions: [
+        { tableId: 'tblB', tableName: 'B', viewId: 'viwB', viewName: 'Open' },
+      ],
+    });
     vi.spyOn(internals, 'createDuplicateBaseSource').mockReturnValue({ records: vi.fn() });
     return { service, dataDbClientManager, execute };
   };
@@ -524,6 +572,9 @@ describe('BaseDuplicateV2Service prepareDuplicateBaseV2', () => {
       partialSelectionDisconnected: 2,
       unclassifiedExternal: 0,
     });
+    expect(preparation.preview.viewsWithRemovedFilterConditions).toEqual([
+      { tableId: 'tblB', tableName: 'B', viewId: 'viwB', viewName: 'Open' },
+    ]);
     expect(harness.execute).not.toHaveBeenCalled();
   });
 });

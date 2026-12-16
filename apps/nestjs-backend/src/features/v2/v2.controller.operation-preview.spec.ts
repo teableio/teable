@@ -672,7 +672,7 @@ describe('V2Controller operation preview', () => {
     const fixture = createController(baseDuplicatePreview);
     const request = {
       operation: 'base.duplicate' as const,
-      input: { sourceBaseId: 'bseSource', spaceId: 'spcTarget', withRecords: true },
+      input: { fromBaseId: 'bseSource', spaceId: 'spcTarget', withRecords: true },
     };
 
     const result = await fixture.controller.operationPreview().callable()(request);

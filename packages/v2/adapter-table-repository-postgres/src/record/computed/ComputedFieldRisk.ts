@@ -20,17 +20,30 @@ export type ComputationRiskReason =
   | 'missingIndex'
   | 'frequentWrites'
   | 'deepDependency'
-  | 'dependencyCycle';
+  | 'dependencyCycle'
+  | 'largeBackfill';
+
+type ComputationRiskLevel = 'medium' | 'high' | 'critical';
 
 export type FieldComputationRisk = {
   reasons: ComputationRiskReason[];
   rowCount?: number;
   strategy: 'bounded' | 'standard';
+  impact?: {
+    level: ComputationRiskLevel;
+    execution: 'sync' | 'background' | 'blocked';
+    recalculationRows?: number;
+    affectedTables?: number;
+    downstreamFields?: number;
+    durationMs?: { min: number; max: number };
+  };
 };
 
-const LARGE_CONDITIONAL_TABLE_ROWS = 1000;
+export const LARGE_CONDITIONAL_TABLE_ROWS = 1000;
 const BUSY_CONDITIONAL_TABLE_ROWS = 250;
 const LARGE_SELF_MATCH_ROWS = 100_000;
+const LARGE_BACKFILL_ROWS = 10_000;
+export const CRITICAL_BACKFILL_ROWS = 100_000;
 const RECENT_HISTORY_LIMIT = 128;
 const FREQUENT_WRITE_RUNS = 10;
 const DEEP_DEPENDENCY_EDGES = 6;
@@ -45,6 +58,12 @@ const RANGE_OPERATORS = [
   'isOnOrBefore',
   'isOnOrAfter',
 ];
+
+export function computationRiskLevel(risk: FieldComputationRisk): ComputationRiskLevel {
+  if ((risk.rowCount ?? 0) >= CRITICAL_BACKFILL_ROWS || risk.reasons.includes('dependencyCycle'))
+    return 'critical';
+  return risk.reasons.length === 1 && risk.reasons[0] === 'largeBackfill' ? 'medium' : 'high';
+}
 
 export const isFieldRiskCandidate = (type: string): boolean =>
   ['formula', 'lookup', 'rollup', 'conditionalLookup', 'conditionalRollup'].includes(type);
@@ -260,11 +279,10 @@ export const readFieldRiskIndexCoverage = async (
   return index.ambiguous ? undefined : false;
 };
 
-/** Catalog reads are independent of table size. No data-plane records are inspected. */
+/** Catalog reads are independent of table size. */
 export const estimateFieldRiskRowCount = async (
   db: Kysely<V1TeableDatabase>,
-  table: Table,
-  unanalyzedTableAsEmpty: boolean
+  table: Table
 ): Promise<number | undefined> => {
   const location = table.dbTableName().andThen((name) => name.split({ defaultSchema: 'public' }));
   if (location.isErr()) return undefined;
@@ -281,13 +299,26 @@ export const estimateFieldRiskRowCount = async (
   const row = rows[0];
   if (!row) return undefined;
   const rawEstimate = row.estimated_row_count;
-  // Keep the hybrid size rule for a freshly provisioned table. Public estimates
-  // and high-risk decisions do not infer large size from missing statistics.
-  if (rawEstimate == null && unanalyzedTableAsEmpty) return 0;
   const estimate = rawEstimate == null ? undefined : Math.ceil(Number(rawEstimate));
   return estimate !== undefined && Number.isSafeInteger(estimate) && estimate >= 0
     ? estimate
     : undefined;
+};
+
+/** A count equal to the limit is a lower bound. Newly loaded rows can be absent from catalog estimates. */
+export const countFieldRiskRowsUpTo = async (
+  db: Kysely<V1TeableDatabase>,
+  table: Table,
+  limit: number
+): Promise<number | undefined> => {
+  const location = table.dbTableName().andThen((name) => name.split({ defaultSchema: 'public' }));
+  if (location.isErr()) return undefined;
+  const { schema, tableName } = location.value;
+  const { rows } = await sql<{ row_count: number }>`
+    SELECT count(*)::int AS row_count
+    FROM (SELECT 1 FROM ${sql.id(schema ?? 'public', tableName)} LIMIT ${limit}) AS bounded_rows
+  `.execute(db);
+  return rows[0]?.row_count;
 };
 
 /** Positive evidence only. History omits writes that never entered the computed queue. */
@@ -322,12 +353,17 @@ export const assessFieldComputationRisk = async (input: {
   field: Field;
   sourceTable?: Table;
   strategy: FieldComputationRisk['strategy'];
+  hybridRowLimit?: number;
+  criticalOnly?: boolean;
   estimateRowCount: (table: Table) => Promise<number | undefined>;
   readIndexCoverage: (
     table: Table,
     equalityColumns: readonly string[]
   ) => Promise<boolean | undefined>;
-  readFrequentWrites: (table: Table, fieldIds: ReadonlySet<string>) => Promise<boolean | undefined>;
+  readFrequentWrites?: (
+    table: Table,
+    fieldIds: ReadonlySet<string>
+  ) => Promise<boolean | undefined>;
 }): Promise<FieldComputationRisk | undefined> => {
   const { table, field, strategy, estimateRowCount, readIndexCoverage, readFrequentWrites } = input;
   if (!isFieldRiskCandidate(field.type().toString()) || !field.computed().toBoolean()) return;
@@ -348,22 +384,27 @@ export const assessFieldComputationRisk = async (input: {
       graph.set(id, { field: item, tableId: source.id().toString() });
   }
   const { cycle, deep } = assessDependencyChain(field, graph, tableId);
+  if (input.criticalOnly && cycle) return { reasons: ['dependencyCycle'], strategy };
+  const rowCount = await estimateRowCount(table);
+  if (input.criticalOnly) {
+    if ((rowCount ?? 0) >= CRITICAL_BACKFILL_ROWS)
+      return { reasons: ['largeBackfill'], strategy, rowCount };
+    return undefined;
+  }
   const shape =
+    (rowCount ?? 0) >= BUSY_CONDITIONAL_TABLE_ROWS &&
     conditional &&
     source?.id().toString() === conditional.tableId &&
     sourceFields.has(conditional.fieldId)
       ? conditionShape(conditional.condition, hostFields, sourceFields, self)
       : undefined;
 
-  if (!shape?.correlated && !cycle && !deep) return;
-  const rowCount = await estimateRowCount(table);
   const reasons: ComputationRiskReason[] = [];
-  if (shape?.correlated && source && (rowCount ?? 0) >= BUSY_CONDITIONAL_TABLE_ROWS) {
+  if (shape?.correlated && source) {
     if (conditional) shape.sourceFieldIds.add(conditional.fieldId);
-    const sourceCount = self ? rowCount : await estimateRowCount(source);
     const large =
       (rowCount ?? 0) >= LARGE_CONDITIONAL_TABLE_ROWS &&
-      (sourceCount ?? 0) >= LARGE_CONDITIONAL_TABLE_ROWS;
+      (self || ((await estimateRowCount(source)) ?? 0) >= LARGE_CONDITIONAL_TABLE_ROWS);
     const coverage = shape.equalityColumns.length
       ? await readIndexCoverage(source, shape.equalityColumns)
       : undefined;
@@ -371,6 +412,7 @@ export const assessFieldComputationRisk = async (input: {
     const costlyMatch = shape.formulaKey || shape.sortedRange || missingIndex;
     const veryLargeSelfMatch = self && (rowCount ?? 0) >= LARGE_SELF_MATCH_ROWS;
     const busy =
+      readFrequentWrites !== undefined &&
       (costlyMatch || large) &&
       (self
         ? await readFrequentWrites(
@@ -390,6 +432,11 @@ export const assessFieldComputationRisk = async (input: {
   if (deep && !cycle && (rowCount ?? 0) >= LARGE_CONDITIONAL_TABLE_ROWS)
     reasons.push('deepDependency');
   if (cycle) reasons.push('dependencyCycle');
+  const largeBackfillRows = Math.min(
+    input.hybridRowLimit ?? LARGE_BACKFILL_ROWS,
+    LARGE_BACKFILL_ROWS
+  );
+  if (!reasons.length && (rowCount ?? 0) >= largeBackfillRows) reasons.push('largeBackfill');
   return reasons.length > 0
     ? { reasons, strategy, ...(rowCount === undefined ? {} : { rowCount }) }
     : undefined;

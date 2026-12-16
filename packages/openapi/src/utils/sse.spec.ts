@@ -70,6 +70,14 @@ describe('buildSSERequestHeaders', () => {
     });
   });
 
+  it('[Y6571] sends one window id when fetch headers override axios defaults', () => {
+    axios.defaults.headers.common = { 'X-Window-Id': 'old-window' };
+    const overrides = new Headers({ 'X-Window-Id': 'edit-window', 'Idempotency-Key': 'undo' });
+    const sent = new Headers(buildSSERequestHeaders('POST', overrides));
+    expect(sent.get('x-window-id')).toBe('edit-window');
+    expect(sent.get('idempotency-key')).toBe('undo');
+  });
+
   it('merges method-specific patch defaults when a non-get SSE request is used', () => {
     axios.defaults.headers.common = {
       Authorization: authorizationHeader,

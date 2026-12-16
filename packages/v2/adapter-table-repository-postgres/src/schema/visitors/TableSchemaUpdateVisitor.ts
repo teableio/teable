@@ -108,7 +108,9 @@ import type { Kysely, QueryExecutorProvider } from 'kysely';
 import { sql } from 'kysely';
 import { err, ok, safeTry } from 'neverthrow';
 import type { Result } from 'neverthrow';
+import { insertCopiedAttachmentRefs } from '../../record/attachments/attachmentTableMutations';
 import { isPersistedAsGeneratedColumn } from '../../record/computed';
+import type { DynamicDB } from '../../record/query-builder';
 import { PostgresSchemaIntrospector } from '../rules/context/PostgresSchemaIntrospector';
 import { createSchemaRuleContext } from '../rules/context/SchemaRuleContext';
 import type { TableSchemaStatementBuilder } from '../rules/core';
@@ -117,7 +119,7 @@ import { createFieldSchemaRules } from '../rules/field/FieldSchemaRulesFactory';
 import { ForeignKeyRule } from '../rules/field/ForeignKeyRule';
 import { GeneratedColumnRule } from '../rules/field/GeneratedColumnRule';
 import { ReferenceRule } from '../rules/field/ReferenceRule';
-import type { TableIdentifier } from '../rules/helpers';
+import { dataStatement, type TableIdentifier } from '../rules/helpers';
 import {
   generateFieldConversionStatements,
   type FieldConversionParams,
@@ -1045,6 +1047,16 @@ export class TableSchemaUpdateVisitor
         visitor.dropManagedSearchVectorColumnsStatement(removedFieldId),
         ...(yield* spec.field().accept(fieldVisitor)),
       ];
+      if (spec.discardCellReferences && spec.field().type().equals(FieldType.attachment())) {
+        const db = visitor.params.db as unknown as Kysely<DynamicDB>;
+        statements.push(
+          dataStatement(
+            db.deleteFrom('attachments_table')
+              .where('table_id', '=', visitor.params.tableId)
+              .where('field_id', '=', removedFieldId)
+          )
+        );
+      }
       yield* addCond(statements);
       return ok(statements);
     });
@@ -1133,6 +1145,19 @@ export class TableSchemaUpdateVisitor
           })
         );
 
+        if (newField.type().equals(FieldType.attachment())) {
+          const { context, db, schema, tableName, tableId } = visitor.params;
+          if (!context) return err(domainError.invariant({ message: 'Missing field copy context' }));
+          const target = schema ? sql.id(schema, tableName) : sql.id(tableName);
+          const refs = insertCopiedAttachmentRefs(
+            db as unknown as Kysely<DynamicDB>,
+            target,
+            [{ column: targetDbFieldName, fieldId: newField.id().toString() }],
+            tableId,
+            context.actorId.toString()
+          ).compile();
+          valueDuplicationStatements.push({ scope: 'data', compile: () => refs });
+        }
         const allStatements = [...schemaStatements, ...valueDuplicationStatements];
         yield* addCond(allStatements);
         return ok(allStatements);
@@ -2271,6 +2296,45 @@ $teable_unique$`
         },
       ];
     };
+    // A oneOne link's key column is unique and a manyOne link's is not. A change between them
+    // that keeps the key in the same column switches that uniqueness, v1's unique constraint of
+    // the index's name included.
+    const buildFkUniquenessStatements = (): Result<TableSchemaStatementBuilder[], DomainError> => {
+      const previousRelationship = spec.previousRelationship().toString();
+      const nextRelationship = spec.nextRelationship().toString();
+      if ((previousRelationship === 'oneOne') === (nextRelationship === 'oneOne')) {
+        return ok([]);
+      }
+      const previousConfig = spec.previousConfig();
+      const nextConfig = spec.computedNextConfig() ?? spec.nextConfig();
+      if (!previousConfig.hasDbConfig() || !nextConfig.hasDbConfig()) {
+        return ok([]);
+      }
+      return safeTry<TableSchemaStatementBuilder[], DomainError>(function* () {
+        const fkHostTableName = normalizeCurrentTableHostName(
+          yield* previousConfig.fkHostTableNameString()
+        );
+        const oldSelfKeyName = yield* previousConfig.selfKeyNameString();
+        const oldForeignKeyName = yield* previousConfig.foreignKeyNameString();
+        const fkColumnName = oldSelfKeyName === '__id' ? oldForeignKeyName : oldSelfKeyName;
+        const newSelfKeyName = yield* nextConfig.selfKeyNameString();
+        const newForeignKeyName = yield* nextConfig.foreignKeyNameString();
+        const newFkColumnName = newSelfKeyName === '__id' ? newForeignKeyName : newSelfKeyName;
+        const keepsColumn =
+          normalizeCurrentTableHostName(yield* nextConfig.fkHostTableNameString()) ===
+            fkHostTableName && newFkColumnName === fkColumnName;
+        return ok(
+          keepsColumn
+            ? buildFkIndexExclusivityStatements({
+                fkHostTableName,
+                fkColumnName,
+                previousRelationship,
+                nextRelationship,
+              })
+            : []
+        );
+      });
+    };
     const parseTableIdentifier = (dbTableName: string): TableIdentifier => {
       const [schemaName, ...rest] = dbTableName.split('.');
       if (rest.length === 0) {
@@ -2390,9 +2454,13 @@ $teable_unique$`
         });
       }
 
-      // No junction layout changes needed
-      const statements: ReadonlyArray<TableSchemaStatementBuilder> = [];
-      return this.addCond(statements).map(() => statements);
+      // No junction layout changes needed. Between oneOne and manyOne both keep the key in the
+      // host table's column.
+      return safeTry<ReadonlyArray<TableSchemaStatementBuilder>, DomainError>(function* () {
+        const statements = yield* buildFkUniquenessStatements();
+        yield* addCond(statements);
+        return ok(statements);
+      });
     }
 
     // TwoWay FK host-switch conversion (manyOne/oneOne ↔ oneMany twoWay).
@@ -2838,9 +2906,13 @@ $v2_link_trim$;`;
         const oldFkHostTableName = yield* previousConfig.fkHostTableNameString();
         const newFkHostTableName = yield* nextConfig.fkHostTableNameString();
 
-        // If the junction table name hasn't changed, only value shape rewrite is needed
+        // The same host table: a junction kept its name, or the key stays in its FK column, as
+        // between oneOne and manyOne. Only the key's uniqueness and the value shape can change.
         if (oldFkHostTableName === newFkHostTableName) {
-          const statements = [...buildLinkValueShapeRewriteStatements()];
+          const statements = [
+            ...(yield* buildFkUniquenessStatements()),
+            ...buildLinkValueShapeRewriteStatements(),
+          ];
           yield* addCond(statements);
           return ok(statements);
         }

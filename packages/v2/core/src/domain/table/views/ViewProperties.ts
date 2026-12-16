@@ -10,6 +10,13 @@ import { ValueObject } from '../../shared/ValueObject';
  */
 export const newViewSharePasswordSchema = z.string().min(6);
 
+/**
+ * Starts a share password stored as a hash rather than as the plain text (`@teable/core`'s
+ * `SHARE_PASSWORD_RECORD_PREFIX`). A new password may not start with it, so that a stored one that
+ * does is not taken for the other form.
+ */
+export const VIEW_SHARE_PASSWORD_RECORD_PREFIX = 'hashed-share-password:';
+
 const viewShareMetaSchema = z
   .object({
     allowCopy: z.boolean().optional(),

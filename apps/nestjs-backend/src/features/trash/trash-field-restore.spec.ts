@@ -131,6 +131,7 @@ describe('TrashService field trash restoration (v2)', () => {
   it.each([
     ['restore_field_stream.trash_not_found', HttpErrorCode.NOT_FOUND],
     ['conflict', HttpErrorCode.CONFLICT],
+    ['schema_coordination.busy', HttpErrorCode.CONFLICT],
     ['conflict.restore_field_stream.trash_generation_changed', HttpErrorCode.CONFLICT],
     ['restore_field_stream.invalid_field_create_input', HttpErrorCode.VALIDATION_ERROR],
     ['validation.field.required_existing_values', HttpErrorCode.VALIDATION_ERROR],

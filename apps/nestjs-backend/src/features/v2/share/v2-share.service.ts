@@ -262,12 +262,12 @@ export class V2ShareService {
   bind(req: Request, res: Response): IShareHostBindings {
     return {
       authenticate: async ({ shareId, password }) => {
-        const info = await this.current(shareId);
-        if (!(await this.auth.authShareView(shareId, password, this.cls.get('user.id'))))
-          throw new UnauthorizedException();
-        // The token hashes the current password and the share ID; a password change or
+        await this.current(shareId);
+        const pwHash = await this.auth.authShareView(shareId, password, this.cls.get('user.id'));
+        if (!pwHash) throw new UnauthorizedException();
+        // The token is bound to the password just checked and the share ID; a password change or
         // share revocation invalidates it on the next request, including form submissions.
-        const token = await this.auth.authToken(shareId, info.shareMeta?.password ?? password);
+        const token = await this.auth.issueToken(shareId, pwHash);
         res.cookie(shareId, token, {
           httpOnly: true,
           secure: req.secure,

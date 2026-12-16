@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
+import type { DomainError } from '@teable/v2-core';
 import Papa from 'papaparse';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as replayFactory from './createCsvReplayStore';
@@ -67,8 +68,15 @@ describe('PapaparseCsvParser', () => {
         );
         expect(rows.map((row) => Object.values(row))).toEqual(
           hasHeader
-            ? [['Alice', 'first\nsecond'], ['Bob', 'last']]
-            : [['Name', 'Note'], ['Alice', 'first\nsecond'], ['Bob', 'last']]
+            ? [
+                ['Alice', 'first\nsecond'],
+                ['Bob', 'last'],
+              ]
+            : [
+                ['Name', 'Note'],
+                ['Alice', 'first\nsecond'],
+                ['Bob', 'last'],
+              ]
         );
         expect(parsed.getSourceRowNumber?.({ ...rows[0] })).toBeUndefined();
       }
@@ -460,7 +468,68 @@ describe('PapaparseCsvParser', () => {
     expect(result._unsafeUnwrapErr().code).toBe('csv.parse_error');
     expect(result._unsafeUnwrapErr().localization).toEqual({
       i18nKey: 'httpErrors.import.csvParseError',
-      context: { row: expect.any(Number), detail: expect.any(String) },
+      context: { row: 2, detail: 'Quoted field unterminated' },
+    });
+  });
+
+  describe('reports the 1-based source record of a malformed one', () => {
+    const rows = (count: number, newline: string) =>
+      Array.from({ length: count }, (_, index) => `u${index}@example.com,${'n'.repeat(96)}`).join(
+        newline
+      );
+    // A record whose first field opens a quote that closes mid-field, then on the next line.
+    const malformed = 'u,"bad"x\r\nu,"ok"';
+
+    it.each([
+      {
+        name: 'the last line of a small file',
+        csv: 'email\nann@example.com\n"bob@example.com',
+        row: 3,
+      },
+      {
+        name: 'the end of a CRLF file read in many chunks',
+        csv: `email,notes\r\n${rows(15_000, '\r\n')}\r\nu1@example.com,dup\r\n"broken`,
+        row: 15_003,
+      },
+      {
+        name: 'a chunk in the middle of a file',
+        csv: `email,notes\r\n${rows(15_000, '\r\n')}\r\n${malformed}\r\n${rows(15_000, '\r\n')}`,
+        row: 15_002,
+      },
+      {
+        name: 'a file with blank records before it',
+        csv: 'email\n\nann@example.com\n\n"bob@example.com',
+        row: 5,
+      },
+      {
+        // The file's fourth line: a record with a quoted line break is one row.
+        name: 'a file whose earlier record holds a quoted line break',
+        csv: 'email,note\r\nann@example.com,"one\r\ntwo"\r\n"bob@example.com',
+        row: 3,
+      },
+    ])('in $name', async ({ csv, row }) => {
+      const error = await (async () => {
+        try {
+          for await (const _row of parseCsvRows(
+            { type: 'string', data: csv },
+            { skipEmptyLines: 'greedy' }
+          )) {
+            // Read to the malformed record.
+          }
+        } catch (failure) {
+          return failure as DomainError;
+        }
+        throw new Error('The file parsed without an error');
+      })();
+      expect(error).toMatchObject({
+        code: 'csv.parse_error',
+        message: expect.stringMatching(new RegExp(`^CSV parse error at row ${row}: `)),
+        localization: { i18nKey: 'httpErrors.import.csvParseError', context: { row } },
+      });
+      // The details point into the source as well: `index` is the malformed field's offset.
+      const [first] = error.details?.errors as Array<{ row: number; index: number }>;
+      expect(first.row).toBe(row);
+      expect(csv.slice(first.index)).toMatch(/^(bob@example\.com|broken|bad)/);
     });
   });
 
@@ -498,7 +567,10 @@ describe('PapaparseCsvParser', () => {
         expect(row).toEqual({ Name: name, Age: '30' });
         consumed++;
       }
-    }).rejects.toMatchObject({ code: 'csv.parse_error' });
+    }).rejects.toMatchObject({
+      code: 'csv.parse_error',
+      localization: { context: { row: 202 } },
+    });
     expect(consumed).toBe(200);
     expect(closed).toBe(true);
   });

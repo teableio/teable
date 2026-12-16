@@ -86,29 +86,54 @@ export class V2TableBaseNodeProjection implements IEventHandler<TableTreeEvent> 
 
 @SameTxProjectionHandler(TableTrashed, { id: 'table.trash.journal' })
 export class TableTrashJournal {
-  constructor(private readonly catalog: IDurableSubscriptionCatalog, private readonly journal: ITransactionalProjectionMessageJournal) {}
+  constructor(
+    private readonly catalog: IDurableSubscriptionCatalog,
+    private readonly journal: ITransactionalProjectionMessageJournal
+  ) {}
 
-  async handle(context: IExecutionContext, event: TableTrashed): Promise<Result<void, DomainError>> {
+  async handle(
+    context: IExecutionContext,
+    event: TableTrashed
+  ): Promise<Result<void, DomainError>> {
     const eventId = context.sameTxProjection?.eventId;
-    if (!eventId) return err(domainError.invariant({ message: 'Missing table deletion event identity' }));
+    if (!eventId)
+      return err(domainError.invariant({ message: 'Missing table deletion event identity' }));
     const snapshot = this.catalog.snapshot(context);
     if (snapshot.isErr()) return err(snapshot.error);
     const routing = snapshot.value.resolve(event);
     if (routing.isErr()) return err(routing.error);
     const payload = tableTrashedProjectionCodec.encode(event);
     if (payload.isErr()) return err(payload.error);
-    return (await this.journal.append(context, [{
-      eventId, producerEventName: event.name.toString(), messageName: tableTrashedProjectionCodec.messageName,
-      schemaVersion: 1, payload: payload.value, route: tableTrashedProjectionCodec.route(event),
-      context: { actorId: context.actorId.toString(), initiator: context.initiator, operationAttribution: context.operationAttribution },
-      occurredAt: event.occurredAt.toDate(), batchId: eventId, batchOrdinal: 0,
-      catalogGeneration: snapshot.value.generation, requiredConsumers: routing.value.durableTargets,
-      mode: routing.value.durableMode,
-    }])).map(() => undefined);
+    return (
+      await this.journal.append(context, [
+        {
+          eventId,
+          producerEventName: event.name.toString(),
+          messageName: tableTrashedProjectionCodec.messageName,
+          schemaVersion: 1,
+          payload: payload.value,
+          route: tableTrashedProjectionCodec.route(event),
+          context: {
+            actorId: context.actorId.toString(),
+            initiator: context.initiator,
+            operationAttribution: context.operationAttribution,
+          },
+          occurredAt: event.occurredAt.toDate(),
+          batchId: eventId,
+          batchOrdinal: 0,
+          catalogGeneration: snapshot.value.generation,
+          requiredConsumers: routing.value.durableTargets,
+          mode: routing.value.durableMode,
+        },
+      ])
+    ).map(() => undefined);
   }
 }
 
-@DurableProjectionHandler(TableTrashed, 'table.trashed.v1', { id: 'table.trash.directory', idempotency: 'convergent' })
+@DurableProjectionHandler(TableTrashed, 'table.trashed.v1', {
+  id: 'table.trash.directory',
+  idempotency: 'convergent',
+})
 export class TableTrashDirectory {
   constructor(
     private readonly cache: PerformanceCacheService,
@@ -119,7 +144,10 @@ export class TableTrashDirectory {
     const { baseId } = tableTrashedMessage.parse(message);
     await this.cache.del(generateBaseNodeListCacheKey(baseId), { throwOnError: true });
     await this.flushDirectory(baseId, context.leaseSignal);
-    return ok({ kind: 'applied', effectReceipt: { kind: 'convergent', identity: context.eventId } } as const);
+    return ok({
+      kind: 'applied',
+      effectReceipt: { kind: 'convergent', identity: context.eventId },
+    } as const);
   }
 
   // The request's immediate flush can be lost after commit. Repeating a flush only
@@ -162,9 +190,13 @@ export class V2BaseNodeCompatService implements IV2ProjectionRegistrar {
 
   registerProjections(container: DependencyContainer): void {
     this.logger.log('Registering V2 base-node compatibility projections');
-    container.registerInstance(TableTrashJournal, new TableTrashJournal(
-      container.resolve(v2CoreTokens.durableSubscriptionCatalog), container.resolve(v2CoreTokens.projectionMessageJournal)
-    ));
+    container.registerInstance(
+      TableTrashJournal,
+      new TableTrashJournal(
+        container.resolve(v2CoreTokens.durableSubscriptionCatalog),
+        container.resolve(v2CoreTokens.projectionMessageJournal)
+      )
+    );
     container.registerInstance(
       TableTrashDirectory,
       new TableTrashDirectory(this.performanceCacheService, this.shareDbService)

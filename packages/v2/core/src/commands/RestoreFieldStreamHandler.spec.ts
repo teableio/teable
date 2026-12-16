@@ -1,6 +1,6 @@
 import { err, ok } from 'neverthrow';
 import type { Result } from 'neverthrow';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { FieldCreationSideEffectService } from '../application/services/FieldCreationSideEffectService';
 import { FieldUndoRedoSnapshotService } from '../application/services/FieldUndoRedoSnapshotService';
@@ -31,6 +31,7 @@ import { TableId } from '../domain/table/TableId';
 import { TableName } from '../domain/table/TableName';
 import type { TableSortKey } from '../domain/table/TableSortKey';
 import type { ICommandBus } from '../ports/CommandBus';
+import type { IDomainWriteTransaction } from '../ports/DomainWriteTransaction';
 import type { IEventBus } from '../ports/EventBus';
 import type { IExecutionContext, IUnitOfWorkTransaction } from '../ports/ExecutionContext';
 import { startOperationAttribution } from '../ports/ExecutionContext';
@@ -39,12 +40,17 @@ import {
   FieldOperationTargetKind,
   type IFieldOperationPlugin,
 } from '../ports/FieldOperationPlugin';
-import type { FieldTrashSnapshot, IFieldTrashRepository } from '../ports/FieldTrashRepository';
+import type {
+  FieldTrashIdentity,
+  FieldTrashSnapshot,
+  IFieldTrashRepository,
+} from '../ports/FieldTrashRepository';
 import { DefaultTableMapper } from '../ports/mappers/defaults/DefaultTableMapper';
 import type { IFindOptions } from '../ports/RepositoryQuery';
 import type { ITableRecordQueryRepository } from '../ports/TableRecordQueryRepository';
 import type { ITableRecordRepository } from '../ports/TableRecordRepository';
 import type { ITableRepository } from '../ports/TableRepository';
+import type { ITableSchemaCoordination } from '../ports/TableSchemaCoordination';
 import type { ITableSchemaRepository } from '../ports/TableSchemaRepository';
 import type { IUnitOfWork, UnitOfWorkOperation } from '../ports/UnitOfWork';
 import { CreateFieldsCommand } from './CreateFieldsCommand';
@@ -61,6 +67,7 @@ import {
   RestoreFieldStreamApplicationService,
   type RestoreFieldStreamEvent,
 } from './RestoreFieldStreamHandler';
+import { UpdateRecordsCommand } from './UpdateRecordsCommand';
 
 describe('toRestoreFieldCreateInput', () => {
   it('normalizes legacy link field trash snapshots for CreateFieldsCommand', () => {
@@ -566,6 +573,10 @@ class InlineUnitOfWork implements IUnitOfWork {
   }
 }
 
+const inlineBatch: Pick<IDomainWriteTransaction, 'withBatchTransaction'> = {
+  withBatchTransaction: (context, work) => work(context),
+};
+
 describe('RestoreFieldStreamApplicationService', () => {
   const createContext = (): IExecutionContext => ({
     operationAttribution: startOperationAttribution(),
@@ -791,6 +802,7 @@ describe('RestoreFieldStreamApplicationService', () => {
       trashId: 'oprRestore0000001',
       tableId: tableAId,
       generation,
+      snapshot: 'stored snapshot',
       fields: [
         {
           id: restoredNoteId,
@@ -821,7 +833,11 @@ describe('RestoreFieldStreamApplicationService', () => {
 
     const fieldTrashRepository: IFieldTrashRepository = {
       getFieldTrash: async () => ok(trashSnapshot),
-      deleteFieldTrash: async (_ctx, tid, trashId, expectedGeneration) => {
+      deleteFieldTrash: async () => ok(undefined),
+      deleteFieldTrashIfCurrent: async (
+        _ctx,
+        { tableId: tid, trashId, generation: expectedGeneration }
+      ) => {
         deletedTrashCalls.push({ tableId: tid, trashId, expectedGeneration });
         return ok(undefined);
       },
@@ -894,7 +910,8 @@ describe('RestoreFieldStreamApplicationService', () => {
       new InlineUnitOfWork(),
       tableRepo,
       tableUpdateFlow,
-      foreignTableLoaderService
+      foreignTableLoaderService,
+      inlineBatch
     );
 
     const command = RestoreFieldStreamCommand.create({
@@ -1084,6 +1101,7 @@ describe('RestoreFieldStreamApplicationService', () => {
       trashId: 'oprRestoreComp001',
       tableId: hostTableId,
       generation: 'gen-comp',
+      snapshot: 'stored snapshot',
       fields: [
         // Backwards-compat lookup snapshot with isLookup omitted
         {
@@ -1144,6 +1162,7 @@ describe('RestoreFieldStreamApplicationService', () => {
       } as unknown as ICommandBus,
       {
         getFieldTrash: async () => ok(trashSnapshot),
+        deleteFieldTrashIfCurrent: async () => ok(undefined),
         deleteFieldTrash: async () => ok(undefined),
       },
       {
@@ -1155,7 +1174,8 @@ describe('RestoreFieldStreamApplicationService', () => {
       new InlineUnitOfWork(),
       tableRepo,
       tableUpdateFlow,
-      foreignTableLoaderService
+      foreignTableLoaderService,
+      inlineBatch
     );
 
     const events = await collectEvents(
@@ -1255,10 +1275,12 @@ describe('RestoreFieldStreamApplicationService', () => {
               trashId: 'oprConstraint0001',
               tableId,
               generation: 'gen-1',
+              snapshot: 'stored snapshot',
               fields: params.trashFields,
               records: params.trashRecords,
             }),
-          deleteFieldTrash: async () => {
+          deleteFieldTrash: async () => ok(undefined),
+          deleteFieldTrashIfCurrent: async () => {
             deletedTrash = true;
             return ok(undefined);
           },
@@ -1276,7 +1298,8 @@ describe('RestoreFieldStreamApplicationService', () => {
         new InlineUnitOfWork(),
         tableRepo,
         tableUpdateFlow,
-        foreignTableLoaderService
+        foreignTableLoaderService,
+        inlineBatch
       );
 
       const events = await collectEvents(
@@ -1339,168 +1362,213 @@ describe('RestoreFieldStreamApplicationService', () => {
     expect(uniqueResult.deletedTrash).toBe(false);
   });
 
-  it('compensates host and reciprocal link fields and publishes deletions after a deferred constraint fails', async () => {
-    const baseId = `bse${'g'.repeat(16)}`;
-    const tableId = `tbl${'g'.repeat(16)}`;
-    const primaryId = `fld${'1'.repeat(16)}`;
-    const notNullFieldId = `fld${'2'.repeat(16)}`;
-    const rec1Id = `rec${'1'.repeat(16)}`;
-    const foreignId = `tbl${'f'.repeat(16)}`;
-    const linkId = `fld${'3'.repeat(16)}`;
-    const symmetricId = `fld${'4'.repeat(16)}`;
-    const foreignPrimaryId = `fld${'5'.repeat(16)}`;
+  it.each([
+    ['value write', 'restore.write_failed'],
+    ['deferred constraint', 'validation.field.required_existing_values'],
+    ['dependent reference restore', 'restore.reference_read_failed'],
+  ])(
+    'compensates host and reciprocal link fields after a failed %s',
+    async (failure, expectedCode) => {
+      const baseId = `bse${'g'.repeat(16)}`;
+      const tableId = `tbl${'g'.repeat(16)}`;
+      const primaryId = `fld${'1'.repeat(16)}`;
+      const notNullFieldId = `fld${'2'.repeat(16)}`;
+      const rec1Id = `rec${'1'.repeat(16)}`;
+      const foreignId = `tbl${'f'.repeat(16)}`;
+      const linkId = `fld${'3'.repeat(16)}`;
+      const symmetricId = `fld${'4'.repeat(16)}`;
+      const foreignPrimaryId = `fld${'5'.repeat(16)}`;
 
-    const tableRepo = new InMemoryTableRepo();
-    const builder = Table.builder()
-      .withId(TableId.create(tableId)._unsafeUnwrap())
-      .withBaseId(BaseId.create(baseId)._unsafeUnwrap())
-      .withName(TableName.create('Race')._unsafeUnwrap());
-    builder
-      .field()
-      .singleLineText()
-      .withId(FieldId.create(primaryId)._unsafeUnwrap())
-      .withName(FieldName.create('Name')._unsafeUnwrap())
-      .primary()
-      .done();
-    builder.view().defaultGrid().done();
-    tableRepo.tables.push(builder.build()._unsafeUnwrap());
-    const foreign = Table.builder()
-      .withId(TableId.create(foreignId)._unsafeUnwrap())
-      .withBaseId(BaseId.create(baseId)._unsafeUnwrap())
-      .withName(TableName.create('Foreign')._unsafeUnwrap());
-    foreign
-      .field()
-      .singleLineText()
-      .withId(FieldId.create(foreignPrimaryId)._unsafeUnwrap())
-      .withName(FieldName.create('Title')._unsafeUnwrap())
-      .primary()
-      .done();
-    foreign.view().defaultGrid().done();
-    tableRepo.tables.push(foreign.build()._unsafeUnwrap());
+      const tableRepo = new InMemoryTableRepo();
+      const builder = Table.builder()
+        .withId(TableId.create(tableId)._unsafeUnwrap())
+        .withBaseId(BaseId.create(baseId)._unsafeUnwrap())
+        .withName(TableName.create('Race')._unsafeUnwrap());
+      builder
+        .field()
+        .singleLineText()
+        .withId(FieldId.create(primaryId)._unsafeUnwrap())
+        .withName(FieldName.create('Name')._unsafeUnwrap())
+        .primary()
+        .done();
+      builder.view().defaultGrid().done();
+      tableRepo.tables.push(builder.build()._unsafeUnwrap());
+      const foreign = Table.builder()
+        .withId(TableId.create(foreignId)._unsafeUnwrap())
+        .withBaseId(BaseId.create(baseId)._unsafeUnwrap())
+        .withName(TableName.create('Foreign')._unsafeUnwrap());
+      foreign
+        .field()
+        .singleLineText()
+        .withId(FieldId.create(foreignPrimaryId)._unsafeUnwrap())
+        .withName(FieldName.create('Title')._unsafeUnwrap())
+        .primary()
+        .done();
+      foreign.view().defaultGrid().done();
+      tableRepo.tables.push(foreign.build()._unsafeUnwrap());
 
-    const failingOnConstraintSchemaRepo: ITableSchemaRepository = {
-      ensureActorColumns: async () => ok(undefined),
-      insert: async () => ok(undefined),
-      insertMany: async () => ok(undefined),
-      update: async (_ctx, table) => {
-        const required = table.getField((field) => field.id().toString() === notNullFieldId);
-        if (required.isOk() && required.value.notNull().toBoolean()) {
+      const failingOnConstraintSchemaRepo: ITableSchemaRepository = {
+        ensureActorColumns: async () => ok(undefined),
+        insert: async () => ok(undefined),
+        insertMany: async () => ok(undefined),
+        update: async (_ctx, table) => {
+          const required = table.getField((field) => field.id().toString() === notNullFieldId);
+          if (
+            failure === 'deferred constraint' &&
+            required.isOk() &&
+            required.value.notNull().toBoolean()
+          ) {
+            return err(
+              domainError.validation({
+                code: 'validation.field.required_existing_values',
+                message: 'Concurrent empty row added',
+              })
+            );
+          }
+          return ok(table);
+        },
+        delete: async () => ok(undefined),
+      };
+
+      const published: IDomainEvent[] = [];
+      const tableUpdateFlow = new TableUpdateFlow(
+        tableRepo,
+        failingOnConstraintSchemaRepo,
+        {
+          publish: async () => ok(undefined),
+          publishMany: async (_ctx, events) => {
+            published.push(...events);
+            return ok(undefined);
+          },
+        },
+        new InlineUnitOfWork()
+      );
+      const foreignTableLoaderService = new ForeignTableLoaderService(tableRepo);
+      const createFieldsHandler = new CreateFieldsHandler(
+        tableUpdateFlow,
+        new FieldCreationSideEffectService(tableUpdateFlow),
+        foreignTableLoaderService,
+        { appendEntry: async () => ok(undefined) } as unknown as UndoRedoStackService,
+        new FieldUndoRedoSnapshotService(
+          new DefaultTableMapper(),
+          {} as unknown as ITableRecordQueryRepository
+        ),
+        createFieldOperationPluginRunner()
+      );
+      let deletedTrash = false;
+      // Only the dependent-reference scan uses this repository. The real field creation,
+      // deferred constraints and compensation continue using the same in-memory tables.
+      const referenceRepo = new InMemoryTableRepo();
+      referenceRepo.tables = tableRepo.tables;
+      let generation = 'gen-race';
+      if (failure === 'dependent reference restore') {
+        vi.spyOn(referenceRepo, 'find').mockImplementationOnce(async () => {
+          generation = 'replacement';
           return err(
-            domainError.validation({
-              code: 'validation.field.required_existing_values',
-              message: 'Concurrent empty row added',
-            })
+            domainError.infrastructure({ code: expectedCode, message: 'Reference scan failed' })
           );
-        }
-        return ok(table);
-      },
-      delete: async () => ok(undefined),
-    };
-
-    const published: IDomainEvent[] = [];
-    const tableUpdateFlow = new TableUpdateFlow(
-      tableRepo,
-      failingOnConstraintSchemaRepo,
-      {
-        publish: async () => ok(undefined),
-        publishMany: async (_ctx, events) => {
-          published.push(...events);
-          return ok(undefined);
-        },
-      },
-      new InlineUnitOfWork()
-    );
-    const foreignTableLoaderService = new ForeignTableLoaderService(tableRepo);
-    const createFieldsHandler = new CreateFieldsHandler(
-      tableUpdateFlow,
-      new FieldCreationSideEffectService(tableUpdateFlow),
-      foreignTableLoaderService,
-      { appendEntry: async () => ok(undefined) } as unknown as UndoRedoStackService,
-      new FieldUndoRedoSnapshotService(
-        new DefaultTableMapper(),
-        {} as unknown as ITableRecordQueryRepository
-      ),
-      createFieldOperationPluginRunner()
-    );
-    let deletedTrash = false;
-    const service = new RestoreFieldStreamApplicationService(
-      new TableQueryService(tableRepo),
-      {
-        execute: async (ctx: IExecutionContext, cmd: unknown) =>
-          cmd instanceof CreateFieldsCommand
-            ? createFieldsHandler.handle(ctx, cmd)
-            : err(domainError.unexpected({ message: 'Unexpected command' })),
-      } as unknown as ICommandBus,
-      {
-        getFieldTrash: async () =>
-          ok({
-            trashId: 'oprRace0000000001',
-            tableId,
-            generation: 'gen-race',
-            fields: [
-              {
-                id: linkId,
-                type: 'link',
-                name: 'Related',
-                options: {
-                  relationship: 'manyOne',
-                  foreignTableId: foreignId,
-                  lookupFieldId: foreignPrimaryId,
-                  symmetricFieldId: symmetricId,
+        });
+      }
+      const service = new RestoreFieldStreamApplicationService(
+        new TableQueryService(tableRepo),
+        {
+          execute: async (ctx: IExecutionContext, cmd: unknown) =>
+            cmd instanceof CreateFieldsCommand
+              ? createFieldsHandler.handle(ctx, cmd)
+              : err(domainError.unexpected({ message: 'Unexpected command' })),
+        } as unknown as ICommandBus,
+        {
+          getFieldTrash: async () =>
+            ok({
+              trashId: 'oprRace0000000001',
+              tableId,
+              generation,
+              snapshot: 'stored snapshot',
+              fields: [
+                {
+                  id: linkId,
+                  type: 'link',
+                  name: 'Related',
+                  options: {
+                    relationship: 'manyOne',
+                    foreignTableId: foreignId,
+                    lookupFieldId: foreignPrimaryId,
+                    symmetricFieldId: symmetricId,
+                  },
                 },
-              },
-              {
-                id: notNullFieldId,
-                name: 'Required Col',
-                type: 'singleLineText',
-                dbFieldName: 'req_col',
-                notNull: true,
-              },
-            ],
-            records: [{ id: rec1Id, fields: { [notNullFieldId]: 'ok' } }],
-          }),
-        deleteFieldTrash: async () => {
-          deletedTrash = true;
-          return ok(undefined);
+                {
+                  id: notNullFieldId,
+                  name: 'Required Col',
+                  type: 'singleLineText',
+                  dbFieldName: 'req_col',
+                  notNull: true,
+                },
+              ],
+              records: [{ id: rec1Id, fields: { [notNullFieldId]: 'ok' } }],
+            }),
+          deleteFieldTrash: async () => ok(undefined),
+          deleteFieldTrashIfCurrent: async (_context, identity) => {
+            deletedTrash = identity.generation === generation;
+            return ok(undefined);
+          },
         },
-      },
-      {
-        find: async () => ok({ records: [{ id: rec1Id, fields: {}, version: 1 }], total: 1 }),
-      } as unknown as ITableRecordQueryRepository,
-      {
-        updateManyStream: async () => ok({ totalUpdated: 1, updatedRecords: [] }),
-      } as unknown as ITableRecordRepository,
-      new InlineUnitOfWork(),
-      tableRepo,
-      tableUpdateFlow,
-      foreignTableLoaderService
-    );
+        {
+          find: async () => ok({ records: [{ id: rec1Id, fields: {}, version: 1 }], total: 1 }),
+        } as unknown as ITableRecordQueryRepository,
+        {
+          updateManyStream: async () =>
+            failure === 'value write'
+              ? err(
+                  domainError.unexpected({
+                    code: 'restore.write_failed',
+                    message: 'Value write failed',
+                  })
+                )
+              : ok({ totalUpdated: 1, updatedRecords: [] }),
+        } as unknown as ITableRecordRepository,
+        new InlineUnitOfWork(),
+        referenceRepo,
+        tableUpdateFlow,
+        foreignTableLoaderService,
+        inlineBatch
+      );
 
-    const events = await collectEvents(
-      service.createStream(
-        createContext(),
-        RestoreFieldStreamCommand.create({ tableId, trashId: 'oprRace0000000001' })._unsafeUnwrap()
-      )
-    );
+      const restore = () =>
+        collectEvents(
+          service.createStream(
+            createContext(),
+            RestoreFieldStreamCommand.create({
+              tableId,
+              trashId: 'oprRace0000000001',
+            })._unsafeUnwrap()
+          )
+        );
+      const events = await restore();
 
-    expect(events.at(-1)).toMatchObject({
-      id: 'error',
-      code: 'validation.field.required_existing_values',
-    });
-    expect(tableRepo.tables[0]!.getFields().map((field) => field.id().toString())).toEqual([
-      primaryId,
-    ]);
-    expect(tableRepo.tables[1]!.getFields().map((field) => field.id().toString())).toEqual([
-      foreignPrimaryId,
-    ]);
-    expect(
-      published
-        .filter((event) => event instanceof FieldDeleted)
-        .map((event) => event.fieldId.toString())
-        .sort()
-    ).toEqual([notNullFieldId, linkId, symmetricId].sort());
-    expect(deletedTrash).toBe(false);
-  });
+      expect(events.at(-1)).toMatchObject({
+        id: 'error',
+        code: expectedCode,
+      });
+      expect(tableRepo.tables[0]!.getFields().map((field) => field.id().toString())).toEqual([
+        primaryId,
+      ]);
+      expect(tableRepo.tables[1]!.getFields().map((field) => field.id().toString())).toEqual([
+        foreignPrimaryId,
+      ]);
+      expect(
+        published
+          .filter((event) => event instanceof FieldDeleted)
+          .map((event) => event.fieldId.toString())
+          .sort()
+      ).toEqual([notNullFieldId, linkId, symmetricId].sort());
+      expect(deletedTrash).toBe(false);
+      if (failure === 'dependent reference restore') {
+        expect(generation).toBe('replacement');
+        expect((await restore()).at(-1)).toMatchObject({ id: 'done' });
+        expect(deletedTrash).toBe(true);
+      }
+    }
+  );
 
   it('blocks field restore when direct authority matrix plugin denies field creation', async () => {
     const baseId = `bse${'h'.repeat(16)}`;
@@ -1571,10 +1639,12 @@ describe('RestoreFieldStreamApplicationService', () => {
             trashId: 'oprAuthz000000001',
             tableId,
             generation: 'gen-authz',
+            snapshot: 'stored snapshot',
             fields: [{ id: fieldId, name: 'Blocked', type: 'singleLineText' }],
             records: [],
           }),
-        deleteFieldTrash: async () => {
+        deleteFieldTrash: async () => ok(undefined),
+        deleteFieldTrashIfCurrent: async () => {
           deletedTrash = true;
           return ok(undefined);
         },
@@ -1588,7 +1658,8 @@ describe('RestoreFieldStreamApplicationService', () => {
       new InlineUnitOfWork(),
       tableRepo,
       tableUpdateFlow,
-      foreignTableLoaderService
+      foreignTableLoaderService,
+      inlineBatch
     );
 
     const events = await collectEvents(
@@ -1604,5 +1675,365 @@ describe('RestoreFieldStreamApplicationService', () => {
     });
     expect(tableRepo.tables[0]!.getField((f) => f.id().toString() === fieldId).isErr()).toBe(true);
     expect(deletedTrash).toBe(false);
+  });
+});
+
+describe('RestoreFieldStreamApplicationService trash snapshot fence', () => {
+  const baseId = BaseId.create(`bse${'r'.repeat(16)}`)._unsafeUnwrap();
+  const tableId = TableId.create(`tbl${'r'.repeat(16)}`)._unsafeUnwrap();
+  const restoredFieldId = `fld${'r'.repeat(16)}`;
+  const trashId = 'optrhRestoreRace01';
+  const recordId = `rec${'r'.repeat(16)}`;
+  const restoredFieldSnapshot = {
+    id: restoredFieldId,
+    name: 'Restored',
+    type: 'singleLineText',
+    dbFieldName: 'fld_restored',
+  };
+  const readSnapshot = JSON.stringify({
+    fields: [restoredFieldSnapshot],
+    records: [],
+  });
+  const redoSnapshot = JSON.stringify({
+    fields: [restoredFieldSnapshot],
+    records: [],
+    replayOperationId: 'opredoRestoreRace01',
+  });
+
+  const createContext = (): IExecutionContext => ({
+    actorId: ActorId.create('system')._unsafeUnwrap(),
+  });
+
+  const buildTableWithFields = (fieldIds: ReadonlyArray<string>): Table => {
+    const builder = Table.builder()
+      .withId(tableId)
+      .withBaseId(baseId)
+      .withName(TableName.create('Restore Field')._unsafeUnwrap());
+    builder
+      .field()
+      .singleLineText()
+      .withName(FieldName.create('Title')._unsafeUnwrap())
+      .primary()
+      .done();
+    for (const [index, fieldId] of fieldIds.entries()) {
+      builder
+        .field()
+        .singleLineText()
+        .withId(FieldId.create(fieldId)._unsafeUnwrap())
+        .withName(
+          FieldName.create(
+            fieldId === restoredFieldId ? 'Restored' : `Field ${index}`
+          )._unsafeUnwrap()
+        )
+        .done();
+    }
+    builder.view().defaultGrid().done();
+    return builder.build()._unsafeUnwrap();
+  };
+
+  const createHarness = (input: {
+    records?: ReadonlyArray<{ id: string; fields: Record<string, unknown> }>;
+    replaceGenerationOnFieldWrite?: string;
+    replaceSnapshotOnRead?: { readIndex: number; snapshot: string };
+    consumeOnRead?: number;
+    acquireError?: DomainError;
+    resumeFields?: FieldTrashSnapshot['resumeFields'];
+    storedFields?: Record<string, unknown>;
+    liveFieldIds?: ReadonlyArray<string>;
+    trashFields?: ReadonlyArray<unknown>;
+  }) => {
+    let reads = 0;
+    const order: string[] = [];
+    const state = {
+      exists: true,
+      generation: 'g1',
+      snapshot: readSnapshot,
+    };
+    const consumed: FieldTrashIdentity[] = [];
+    const fieldTrashRepository = {
+      getFieldTrash: vi.fn(async () => {
+        const readIndex = reads;
+        reads += 1;
+        if (input.replaceSnapshotOnRead?.readIndex === readIndex) {
+          state.snapshot = input.replaceSnapshotOnRead.snapshot;
+        }
+        if (input.consumeOnRead === readIndex) {
+          state.exists = false;
+        }
+        if (!state.exists) {
+          return err(
+            domainError.notFound({
+              message: 'The field trash was consumed',
+              code: 'restore_field_stream.trash_not_found',
+            })
+          );
+        }
+        return ok<FieldTrashSnapshot, DomainError>({
+          trashId,
+          tableId: tableId.toString(),
+          snapshot: state.snapshot,
+          resumeFields: input.resumeFields,
+          generation: state.generation,
+          fields: input.trashFields ?? [restoredFieldSnapshot],
+          records: input.records ?? [],
+        });
+      }),
+      deleteFieldTrashIfCurrent: vi.fn(
+        async (_context: IExecutionContext, identity: FieldTrashIdentity) => {
+          order.push('consume');
+          consumed.push(identity);
+          if (state.exists && state.generation === identity.generation) {
+            state.exists = false;
+          }
+          return ok(undefined);
+        }
+      ),
+      deleteFieldTrash: vi.fn(async () => ok(undefined)),
+    } as unknown as IFieldTrashRepository;
+
+    const commandBus = {
+      execute: vi.fn(async (_context: IExecutionContext, _command: unknown) => {
+        if (_command instanceof UpdateRecordsCommand) {
+          order.push('resume');
+          return ok({ updatedCount: 1 });
+        }
+        order.push('fieldWrite');
+        if (input.replaceGenerationOnFieldWrite) {
+          state.generation = input.replaceGenerationOnFieldWrite;
+        }
+        return ok({
+          table: buildTableWithFields([
+            ...new Set([...(input.liveFieldIds ?? []), restoredFieldId]),
+          ]),
+          fields: [],
+          events: [],
+        });
+      }),
+    };
+    const tableRecordQueryRepository = {
+      find: vi.fn(async () =>
+        ok({ records: [{ id: recordId, fields: input.storedFields ?? {} }] })
+      ),
+    };
+    const tableRecordRepository = {
+      updateManyStream: vi.fn(
+        async (
+          _context: IExecutionContext,
+          _table: Table,
+          _batches: unknown,
+          options?: { onBatchUpdated?: (progress: unknown) => void }
+        ) => {
+          options?.onBatchUpdated?.({ batchIndex: 0, updatedCount: 1, totalUpdated: 1 });
+          return ok({ totalUpdated: 1, updatedRecords: [] });
+        }
+      ),
+    };
+    const unitOfWork = {
+      withTransaction: vi.fn(
+        async (
+          context: IExecutionContext,
+          work: (context: IExecutionContext) => Promise<unknown>
+        ) => work(context)
+      ),
+    };
+
+    const release = vi.fn(async () => {
+      order.push('release');
+    });
+    const coordination = {
+      acquire: vi.fn(async (_context: IExecutionContext, tableIds: ReadonlyArray<string>) => {
+        if (input.acquireError) {
+          return err(input.acquireError);
+        }
+        order.push('acquire');
+        return ok({
+          mode: 'exclusive' as const,
+          tableIds: [...tableIds],
+          release,
+        });
+      }),
+    } as unknown as ITableSchemaCoordination;
+
+    const service = new RestoreFieldStreamApplicationService(
+      {
+        getById: vi.fn(async () => ok(buildTableWithFields(input.liveFieldIds ?? []))),
+      } as unknown as TableQueryService,
+      commandBus as unknown as ICommandBus,
+      fieldTrashRepository,
+      tableRecordQueryRepository as unknown as ITableRecordQueryRepository,
+      tableRecordRepository as unknown as ITableRecordRepository,
+      unitOfWork as unknown as IUnitOfWork,
+      new InMemoryTableRepo(),
+      {} as TableUpdateFlow,
+      {} as ForeignTableLoaderService,
+      inlineBatch,
+      coordination
+    );
+
+    return {
+      service,
+      commandBus,
+      coordination,
+      fieldTrashRepository,
+      order,
+      release,
+      consumed,
+      state,
+      reads: () => reads,
+    };
+  };
+
+  const collect = async (stream: AsyncIterable<RestoreFieldStreamEvent>) => {
+    const events: RestoreFieldStreamEvent[] = [];
+    for await (const event of stream) {
+      events.push(event);
+    }
+    return events;
+  };
+
+  const createCommand = () =>
+    RestoreFieldStreamCommand.create({
+      tableId: tableId.toString(),
+      trashId,
+    })._unsafeUnwrap();
+
+  it('T8719 keeps a same-payload replacement trash row after a v2 field restore', async () => {
+    const harness = createHarness({
+      records: [{ id: recordId, fields: { [restoredFieldId]: 'restored value' } }],
+      replaceGenerationOnFieldWrite: 'g2',
+    });
+
+    const events = await collect(harness.service.createStream(createContext(), createCommand()));
+
+    expect(events.at(-1)).toMatchObject({ id: 'done', totalCount: 1, updatedCount: 1 });
+    expect(harness.consumed).toEqual([{ trashId, tableId: tableId.toString(), generation: 'g1' }]);
+    expect(harness.state.exists).toBe(true);
+    expect(harness.state.generation).toBe('g2');
+    expect(harness.order).toEqual(['acquire', 'fieldWrite', 'consume', 'release']);
+  });
+
+  it('T8719 rejects a v2 field restore whose trash snapshot changed before the field write', async () => {
+    const harness = createHarness({
+      replaceSnapshotOnRead: { readIndex: 1, snapshot: redoSnapshot },
+    });
+
+    const events = await collect(harness.service.createStream(createContext(), createCommand()));
+
+    expect(events.find((event) => event.id === 'error')).toMatchObject({
+      id: 'error',
+      phase: 'preparing',
+      code: 'conflict.restore_field_stream.trash_snapshot_changed',
+    });
+    expect(harness.commandBus.execute).not.toHaveBeenCalled();
+    expect(harness.consumed).toEqual([]);
+    expect(harness.order).toEqual(['acquire', 'release']);
+  });
+
+  it('T8719 rejects a v2 field restore whose trash row was consumed before the field write', async () => {
+    const harness = createHarness({ consumeOnRead: 1 });
+
+    const events = await collect(harness.service.createStream(createContext(), createCommand()));
+
+    expect(events.find((event) => event.id === 'error')).toMatchObject({
+      id: 'error',
+      phase: 'preparing',
+      code: 'restore_field_stream.trash_not_found',
+    });
+    expect(harness.commandBus.execute).not.toHaveBeenCalled();
+    expect(harness.consumed).toEqual([]);
+    expect(harness.order).toEqual(['acquire', 'release']);
+  });
+
+  it('T8719 consumes the v2 trash row only when it still has the generation the restore read', async () => {
+    const harness = createHarness({
+      records: [{ id: recordId, fields: { [restoredFieldId]: 'restored value' } }],
+    });
+
+    const events = await collect(harness.service.createStream(createContext(), createCommand()));
+
+    expect(events.at(-1)).toMatchObject({ id: 'done' });
+    expect(harness.reads()).toBe(2);
+    expect(harness.consumed).toEqual([{ trashId, tableId: tableId.toString(), generation: 'g1' }]);
+    expect(harness.state.exists).toBe(false);
+    expect(harness.order).toEqual(['acquire', 'fieldWrite', 'consume', 'release']);
+  });
+
+  it('T8719 restores only the fields a partial undo left missing', async () => {
+    const liveFieldId = `fld${'a'.repeat(16)}`;
+    const liveFieldSnapshot = {
+      id: liveFieldId,
+      name: 'Live',
+      type: 'singleLineText',
+      dbFieldName: 'fld_live',
+    };
+    const harness = createHarness({
+      liveFieldIds: [liveFieldId],
+      trashFields: [liveFieldSnapshot, restoredFieldSnapshot],
+    });
+
+    const events = await collect(harness.service.createStream(createContext(), createCommand()));
+
+    expect(events.at(-1)).toMatchObject({ id: 'done' });
+    const fieldCreateCommand = harness.commandBus.execute.mock.calls[0]?.[1] as {
+      fields: ReadonlyArray<{ id?: string }>;
+    };
+    expect(fieldCreateCommand.fields.map((field) => field.id)).toEqual([restoredFieldId]);
+    expect(harness.consumed).toEqual([{ trashId, tableId: tableId.toString(), generation: 'g1' }]);
+    expect(harness.order).toEqual(['acquire', 'fieldWrite', 'consume', 'release']);
+  });
+
+  it.each([
+    ['pending', null, 'saved', false, true, true],
+    ['equal', 'saved', 'saved', false, true, false],
+    ['edited', 'user edit', 'saved', false, false, false],
+    ['cleared', null, 'saved', true, false, false],
+    ['date', new Date('2026-01-01T00:00:00Z'), '2026-01-01T00:00:00.000Z', false, true, false],
+    ['user', { id: 'usr1', title: 'new' }, { id: 'usr1', title: 'old' }, false, true, false],
+  ] as const)(
+    'T8719 resumes a historical checkpoint with a %s cell',
+    async (kind, current, saved, filled, success, writes) => {
+      const harness = createHarness({
+        liveFieldIds: [restoredFieldId],
+        records: [{ id: recordId, fields: { [restoredFieldId]: saved } }],
+        storedFields: { [restoredFieldId]: current },
+        resumeFields: new Map([
+          [restoredFieldId, { type: kind, filledRecordIds: new Set(filled ? [recordId] : []) }],
+        ]),
+      });
+      const events = await collect(harness.service.createStream(createContext(), createCommand()));
+      expect(events.at(-1)).toMatchObject(
+        success
+          ? { id: 'done' }
+          : { id: 'error', message: expect.stringContaining('newer cell edits') }
+      );
+      expect(harness.order).toEqual([
+        'acquire',
+        ...(writes ? ['resume'] : []),
+        ...(success ? ['consume'] : []),
+        'release',
+      ]);
+      expect(harness.state.exists).toBe(!success);
+    }
+  );
+
+  it('T8719 performs no v2 field write when the table lease is busy', async () => {
+    const harness = createHarness({
+      acquireError: domainError.conflict({
+        message: 'Table schema coordination is busy',
+        code: 'schema_coordination.busy',
+      }),
+    });
+
+    const events = await collect(harness.service.createStream(createContext(), createCommand()));
+
+    expect(events.find((event) => event.id === 'error')).toMatchObject({
+      id: 'error',
+      phase: 'preparing',
+      code: 'schema_coordination.busy',
+    });
+    expect(harness.fieldTrashRepository.getFieldTrash).not.toHaveBeenCalled();
+    expect(harness.commandBus.execute).not.toHaveBeenCalled();
+    expect(harness.consumed).toEqual([]);
+    expect(harness.release).not.toHaveBeenCalled();
   });
 });

@@ -30,7 +30,8 @@ import {
   syncAutoNumberCounterValue,
   type AllocatedAutoNumberResult,
 } from '../../shared/autoNumberCounter';
-import { resolvePostgresDbOrTx } from '../../shared/db';
+import { getPostgresTransaction, resolvePostgresDbOrTx } from '../../shared/db';
+import { fenceTrashBatch, trashRelations } from '../recordTrashOrdering';
 import { ensureRowOrderColumns } from '../../shared/ensureRowOrderColumnOnline';
 import {
   describeError,
@@ -56,7 +57,10 @@ import {
   readRecordActors,
   readStoredActor,
 } from '../actorColumns';
-import { buildAttachmentTableBatchReplaceQueries } from '../attachments/attachmentTableMutations';
+import {
+  buildAttachmentTableBatchReplaceQueries,
+  insertCopiedAttachmentRefs,
+} from '../attachments/attachmentTableMutations';
 import type {
   ComputedBeforeImageRecord,
   ComputedFieldUpdater,
@@ -317,19 +321,22 @@ const cleanupRestoredRecordTrash = async (
   db: Kysely<DynamicDB> | Transaction<DynamicDB>,
   tableId: string,
   restoredRecordIds: ReadonlyArray<string>,
-  discardedTrashIndexRecordIds: ReadonlyArray<string> = []
+  discardedTrashIndexRecordIds: ReadonlyArray<string> = [],
+  deletionId?: string
 ): Promise<void> => {
   if (restoredRecordIds.length === 0 && discardedTrashIndexRecordIds.length === 0) {
     return;
   }
 
+  const headId = deletionId && (deletionId.startsWith('opr') ? deletionId : `opr${deletionId}`);
   const removedIndexIds = new Set([...restoredRecordIds, ...discardedTrashIndexRecordIds]);
   const trashChunkSize = 5_000;
 
   const indexes = db
     .selectFrom('table_trash')
     .where('table_id', '=', tableId)
-    .where('resource_type', '=', RECORD_TRASH_RESOURCE_TYPE);
+    .where('resource_type', '=', RECORD_TRASH_RESOURCE_TYPE)
+    .$if(Boolean(headId), (query) => query.where('id', '=', headId!));
   const removedIds = [...removedIndexIds];
   // On pre-migration BYODB databases the operation headers contain JSON arrays
   // and record_trash_member does not exist. A member-backed header is the
@@ -348,6 +355,7 @@ const cleanupRestoredRecordTrash = async (
       .distinct()
       .select('operation_id')
       .where('table_id', '=', tableId)
+      .$if(Boolean(headId), (query) => query.where('operation_id', '=', headId!))
       .where(sql<boolean>`record_id = ANY(${removedIds}::text[])`)
       .execute();
     for (const row of memberHeads) candidates.push(String(row.operation_id));
@@ -369,6 +377,7 @@ const cleanupRestoredRecordTrash = async (
     await db
       .deleteFrom('record_trash')
       .where('table_id', '=', tableId)
+      .$if(Boolean(headId), (query) => query.where('operation_id', 'in', [headId!, deletionId!]))
       .where('record_id', 'in', chunk)
       .execute();
   }
@@ -2239,7 +2248,8 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
               db,
               table.id().toString(),
               options.cleanupTrashRecordIds ?? [],
-              options.discardedTrashIndexRecordIds
+              options.discardedTrashIndexRecordIds,
+              options.deletionOperationId
             );
           }
           return ok({
@@ -2273,6 +2283,7 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
         const atomicInsertRecords = options?.atomicInsertRecords;
         const isAtomicInsert = Boolean(atomicInsertRecords);
         const db = resolvePostgresDbOrTx(this.db, context) as unknown as Kysely<DynamicDB>;
+        if (context.recordTrashAction) await fenceTrashBatch(db, context.recordTrashAction);
         const selfLinkFields = table
           .getFields()
           .filter(
@@ -2881,6 +2892,24 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
     if (result.rows.length > 0) {
       await syncAutoNumberCounterValue(db, db, plan.targetTableName, result.rows.length);
       await syncAutoNumberSequence(db, plan.targetTableName);
+
+      const attachments: Array<{ column: string; fieldId: string }> = [];
+      for (const field of targetTable.getFields()) {
+        if (!field.type().equals(core.FieldType.attachment())) continue;
+        const column = field.dbFieldName().andThen((name) => name.value());
+        if (column.isErr()) return err(column.error);
+        if (!activeTargetColumns.has(column.value)) continue;
+        attachments.push({ column: column.value, fieldId: field.id().toString() });
+      }
+      if (attachments.length) {
+        await insertCopiedAttachmentRefs(
+          db,
+          targetRef,
+          attachments,
+          targetTable.id().toString(),
+          context.actorId.toString()
+        ).execute();
+      }
     }
 
     const junctionCopies = plan.junctionCopies ?? [];
@@ -3691,19 +3720,11 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
             ...actorReturningSelections(table, tableName),
           ];
 
-          // A selector batch matches one keyset page: the rows after the cursor, in
-          // record id order, up to the page size.
-          const afterRecordId = options?.selectorBatch?.afterRecordId;
-          const pageSize = options?.selectorBatch?.limit;
           const matchedQuery = db
             .selectFrom(tableName)
             .select(matchedSelects)
             .where(whereExpression)
-            .$if(afterRecordId !== undefined, (qb) =>
-              qb.where(RECORD_ID_COLUMN, '>', afterRecordId as string)
-            )
             .orderBy(RECORD_ID_COLUMN)
-            .$if(pageSize !== undefined, (qb) => qb.limit(pageSize as number))
             .forNoKeyUpdate();
           let updateQuery = db
             .updateTable(tableName)
@@ -3733,8 +3754,7 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
             db,
             options?.boundedWrite ? this.boundedRecordWriteConfig : undefined
           );
-          // Every matched row comes back once, as updated or as a no-op, in record id
-          // order (the database's own collation), so the last row is the page cursor.
+          // Every matched row comes back once, as updated or as a no-op.
           const result = await sql<Record<string, unknown>>`
             WITH matched AS MATERIALIZED (${matchedQuery}),
             updated AS (${updateQuery.returning(returningSelects)})
@@ -3742,24 +3762,7 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
             UNION ALL
             SELECT ${sql.join(noopSelects)}, FALSE AS mutation_applied FROM matched
             WHERE NOT EXISTS (SELECT 1 FROM updated WHERE updated.record_id = matched.matched_id)
-            ORDER BY record_id
           `.execute(db);
-          const lastMatchedRecordId = result.rows.at(-1)?.record_id as string | undefined;
-          // A short page is the last one; after a full page, look for one more match.
-          const hasMore =
-            pageSize !== undefined &&
-            lastMatchedRecordId !== undefined &&
-            result.rows.length >= pageSize
-              ? (
-                  await db
-                    .selectFrom(tableName)
-                    .select(sql<number>`1`.as('one'))
-                    .where(whereExpression)
-                    .where(RECORD_ID_COLUMN, '>', lastMatchedRecordId)
-                    .limit(1)
-                    .execute()
-                ).length > 0
-              : false;
           await restoreWriteBudget();
           const rows = result.rows;
           const recordActorsByRecord = new Map<string, core.RecordActorAttribution>();
@@ -3881,13 +3884,7 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
             totalUpdated: updatedRecordIds.length,
             updatedRecordIds,
             updatedRecords,
-            ...(options?.selectorBatch
-              ? {
-                  matchedCount: rows.length,
-                  lastMatchedRecordId,
-                  hasMore,
-                }
-              : {}),
+            matchedCount: rows.length,
           });
         } catch (error) {
           const timeoutError = toRecordWriteTimeoutError(error);
@@ -4864,6 +4861,14 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
           : `opr${input.operationId}`
         : generatePrefixedId('opr', 16);
       const createdTime = new Date(input.createdTime);
+      if (context.recordTrashAction) {
+        await fenceTrashBatch(db, context.recordTrashAction);
+      } else {
+        // A single-transaction deletion becomes visible atomically with its head.
+        await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`trash-admission:${tableId}`}, 0))`.execute(
+          db
+        );
+      }
 
       const memberHead = input.operationId && writeRecordTrashMembers();
       const inserted = await db
@@ -4906,6 +4911,47 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
     }
   }
 
+  async recordDeleteUndoOutcome(
+    context: core.IExecutionContext,
+    table: core.Table,
+    deletionId: string | undefined,
+    recordIds: ReadonlyArray<string>,
+    outcome: 'restored' | 'alreadyPresent' | 'missing'
+  ): Promise<Result<void, DomainError>> {
+    const action = context.recordTrashAction;
+    if (!action || !recordIds.length) return ok(undefined);
+    const tableId = table.id().toString();
+    if (tableId !== action.tableId)
+      return err(core.domainError.conflict({ message: 'Trash action table changed' }));
+    const headId =
+      !deletionId || deletionId.startsWith('opr') ? (deletionId ?? '') : `opr${deletionId}`;
+    try {
+      const db = resolvePostgresDbOrTx(this.db, context) as unknown as Kysely<DynamicDB>;
+      const relations = trashRelations(action.schema);
+      const result = await sql<{ owned: boolean }>`WITH owned AS (
+        SELECT id FROM ${relations.actions}
+        WHERE table_id = ${tableId} AND id = ${action.id} AND fence = ${action.token} AND state = 'running'
+        FOR UPDATE
+      ), recorded AS (
+        INSERT INTO ${relations.receipts}(table_id, action_id, deletion_id, record_id, outcome)
+        SELECT ${tableId}, owned.id, ${headId}, candidate.id,
+          CASE WHEN ${outcome} = 'restored' THEN 'restored'
+               WHEN EXISTS (SELECT 1 FROM ${relations.receipts} AS prior
+                 WHERE prior.table_id = ${tableId} AND prior.deletion_id = ${headId}
+                   AND prior.record_id = candidate.id AND prior.outcome = 'cleared') THEN 'permanentlyCleared'
+               WHEN ${outcome} = 'alreadyPresent' THEN 'alreadyPresent'
+               ELSE 'unknown' END
+        FROM owned CROSS JOIN unnest(${recordIds}::text[]) AS candidate(id)
+        ON CONFLICT DO NOTHING
+      ) SELECT EXISTS (SELECT 1 FROM owned) AS owned`.execute(db);
+      return result.rows[0]?.owned
+        ? ok(undefined)
+        : err(core.domainError.conflict({ message: 'Trash action ownership changed' }));
+    } catch (error) {
+      return err(wrapDatabaseError(error, 'insert', { tableName: 'record_trash_receipt' }));
+    }
+  }
+
   // Of the given ids, the ones that still hold a record_trash row with the given
   // reason — the undo-replay purge guard (see the port doc). Chunked to stay under
   // the bind-parameter limit on bulk-operation-sized id lists.
@@ -4913,7 +4959,8 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
     context: core.IExecutionContext,
     table: core.Table,
     recordIds: ReadonlyArray<string>,
-    reason: core.IRecordRemovalReason
+    reason: core.IRecordRemovalReason,
+    deletionOperationId?: string
   ): Promise<Result<ReadonlySet<string>, DomainError>> {
     const existing = new Set<string>();
     if (recordIds.length === 0) {
@@ -4921,8 +4968,17 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
     }
 
     try {
+      if (
+        context.recordTrashAction &&
+        reason === RECORD_REMOVAL_REASON.Deleted &&
+        !deletionOperationId
+      )
+        return ok(existing);
       const db = resolvePostgresDbOrTx(this.db, context) as unknown as Kysely<DynamicDB>;
       const tableId = table.id().toString();
+      const headId = deletionOperationId?.startsWith('opr')
+        ? deletionOperationId
+        : deletionOperationId && `opr${deletionOperationId}`;
       const projectedOperations = new Set<string>();
       const CHUNK = 5000;
       for (let index = 0; index < recordIds.length; index += CHUNK) {
@@ -4932,6 +4988,20 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
           .distinct()
           .where('table_id', '=', tableId)
           .where('reason', '=', reason)
+          .$if(Boolean(headId), (query) =>
+            query.where((eb) =>
+              eb.or([
+                eb('operation_id', 'in', [headId!, deletionOperationId!]),
+                sql<boolean>`record_trash.operation_id IS NULL AND EXISTS (
+                SELECT 1 FROM ${trashRelations(context.recordTrashAction?.schema).heads} AS head
+                WHERE head.id = ${headId} AND head.table_id = record_trash.table_id
+                  AND head.resource_type = ${RECORD_TRASH_RESOURCE_TYPE}
+                  AND jsonb_typeof(head.snapshot::jsonb) = 'array'
+                  AND head.snapshot::jsonb ? record_trash.record_id
+              )`,
+              ])
+            )
+          )
           .where('record_id', 'in', recordIds.slice(index, index + CHUNK))
           .execute();
         for (const row of rows) {
@@ -4952,12 +5022,14 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
         .select(['id', 'snapshot'])
         .where('table_id', '=', tableId)
         .where('resource_type', '=', RECORD_TRASH_RESOURCE_TYPE)
+        .$if(Boolean(headId), (query) => query.where('id', '=', headId!))
         .execute();
       if (tableTrashItems.some((item) => item.snapshot === RECORD_TRASH_MEMBER_SNAPSHOT)) {
         const members = await db
           .selectFrom('record_trash_member')
           .select('record_id')
           .where('table_id', '=', tableId)
+          .$if(Boolean(headId), (query) => query.where('operation_id', '=', headId!))
           .where(sql<boolean>`record_id = ANY(${recordIds}::text[])`)
           .execute();
         for (const row of members) existing.add(String(row.record_id));
@@ -5019,6 +5091,69 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
     } catch (error) {
       return err(wrapDatabaseError(error, 'query', { tableName: tableName.value }));
     }
+  }
+
+  // One window of a filter update's matches in record id order, read without row
+  // locks. The extra row only tells whether more ids match after the window. The
+  // read serves a bounded write and runs under its limits, which are
+  // transaction-local, so it runs in the caller's data transaction and fails
+  // without one.
+  async findMatchingRecordIds(
+    context: core.IExecutionContext,
+    table: core.Table,
+    spec: core.ISpecification<core.TableRecord, core.ITableRecordConditionSpecVisitor>,
+    window: core.MatchingRecordIdWindowRequest
+  ): Promise<Result<core.MatchingRecordIdWindow, DomainError>> {
+    return safeTry<core.MatchingRecordIdWindow, DomainError>(
+      async function* (this: PostgresTableRecordRepository) {
+        const dbTableName = yield* table.dbTableName();
+        const tableName = yield* dbTableName.value();
+        const whereExpression = yield* buildRecordWhereClause(spec);
+        if (!whereExpression) {
+          return err(
+            core.domainError.validation({
+              code: 'record.bulk_update.empty_filter',
+              message: 'Bulk update filter cannot be empty',
+            })
+          );
+        }
+        const transaction = getPostgresTransaction<DynamicDB>(context);
+        if (!transaction) {
+          return err(
+            core.domainError.infrastructure({
+              code: 'unit_of_work.transaction_required',
+              message: 'findMatchingRecordIds requires an active data transaction',
+            })
+          );
+        }
+        const { afterRecordId, limit } = window;
+        try {
+          const restoreWriteBudget = await applyRecordWriteBudget(
+            transaction,
+            this.boundedRecordWriteConfig
+          );
+          const rows = await transaction
+            .selectFrom(tableName)
+            .select(RECORD_ID_COLUMN)
+            .where(whereExpression)
+            .$if(afterRecordId !== undefined, (qb) =>
+              qb.where(RECORD_ID_COLUMN, '>', afterRecordId as string)
+            )
+            .orderBy(RECORD_ID_COLUMN)
+            .limit(limit + 1)
+            .execute();
+          await restoreWriteBudget();
+          return ok({
+            recordIds: rows.slice(0, limit).map((row) => String(row[RECORD_ID_COLUMN])),
+            hasMore: rows.length > limit,
+          });
+        } catch (error) {
+          const timeoutError = toRecordWriteTimeoutError(error);
+          if (timeoutError) return err(timeoutError);
+          return err(wrapDatabaseError(error, 'query', { tableName }));
+        }
+      }.bind(this)
+    );
   }
 
   async deleteMany(
@@ -6467,19 +6602,26 @@ const isMissingRelationError = (error: unknown): boolean => {
     message?: string;
     cause?: unknown;
     originalError?: unknown;
-    meta?: { code?: string; message?: string };
+    meta?: {
+      code?: string;
+      message?: string;
+      // Prisma 7 keeps the database's code and message here; Prisma 6 put them on `meta`.
+      driverAdapterError?: { cause?: { originalCode?: string; originalMessage?: string } };
+    };
   };
+  const dbCause = candidate.meta?.driverAdapterError?.cause;
+  const dbCode = dbCause?.originalCode ?? candidate.meta?.code;
 
   if (
     candidate.code === '42P01' ||
     candidate.code === '42703' ||
-    candidate.meta?.code === '42P01' ||
-    candidate.meta?.code === '42703'
+    dbCode === '42P01' ||
+    dbCode === '42703'
   ) {
     return true;
   }
 
-  const message = candidate.meta?.message ?? candidate.message;
+  const message = dbCause?.originalMessage ?? candidate.meta?.message ?? candidate.message;
   if (
     typeof message === 'string' &&
     message.includes('does not exist') &&

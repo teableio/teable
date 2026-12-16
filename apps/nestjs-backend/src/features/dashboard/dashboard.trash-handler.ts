@@ -5,6 +5,7 @@ import type {
   ITrashResourceHandler,
   ITrashResourceItem,
 } from '../trash/resource/trash-resource-handler';
+import { DashboardService } from './dashboard.service';
 
 @Injectable()
 export class DashboardTrashHandler implements ITrashResourceHandler {
@@ -15,7 +16,10 @@ export class DashboardTrashHandler implements ITrashResourceHandler {
     permanentDelete: 'dashboard.permanent-delete',
   };
 
-  constructor(private readonly prismaService: PrismaService) {}
+  constructor(
+    private readonly prismaService: PrismaService,
+    private readonly dashboardService: DashboardService
+  ) {}
 
   async listTrashed(baseId: string) {
     return this.prismaService.dashboard.findMany({
@@ -57,20 +61,10 @@ export class DashboardTrashHandler implements ITrashResourceHandler {
   }
 
   async restore(_baseId: string, resourceId: string) {
-    await this.prismaService.txClient().dashboard.update({
-      where: { id: resourceId },
-      data: { deletedTime: null },
-    });
+    await this.dashboardService.restoreDashboard(resourceId);
   }
 
-  /** Purges dashboards with their trash entries, as a table purge takes its own. */
   async purge(_baseId: string, resourceIds: string[]) {
-    if (!resourceIds.length) return;
-    await this.prismaService.$tx(async (prisma) => {
-      await prisma.dashboard.deleteMany({ where: { id: { in: resourceIds } } });
-      await prisma.trash.deleteMany({
-        where: { resourceType: TrashType.Dashboard, resourceId: { in: resourceIds } },
-      });
-    });
+    await this.dashboardService.permanentDeleteDashboards({ ids: resourceIds });
   }
 }

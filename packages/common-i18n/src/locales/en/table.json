@@ -366,7 +366,25 @@
           "missingIndex": "Matching or sorting lacks a suitable index. Ask an admin to check indexes.",
           "frequentWrites": "The source changes often. Narrow the filter to reduce recalculations.",
           "deepDependency": "This field depends on several calculations. Store intermediate results in a regular field.",
-          "dependencyCycle": "Check for a loop where this field indirectly refers to itself."
+          "dependencyCycle": "Check for a loop where this field indirectly refers to itself.",
+          "largeBackfill": "This change recalculates the field across many existing records.",
+          "downstreamBackfill": "Saving this change also recalculates dependent fields. Review their scope before continuing."
+        },
+        "impact": {
+          "medium": "Medium impact",
+          "high": "High impact",
+          "critical": "Critical impact",
+          "rows": "Estimated record count for recalculation: {{rows}}",
+          "tables": "Affected tables (including this table): {{count}}",
+          "downstream": "Affected dependent fields: {{count}}",
+          "duration": "Estimated recalculation time for this field: {{min}} to {{max}}",
+          "unknownRows": "Couldn’t estimate the number of records to recalculate.",
+          "unknownScope": "The full recalculation scope is unknown.",
+          "unknownDuration": "No recalculation time estimate is available for this field.",
+          "sync": "Recalculation runs during saving. You can’t stop it from the field editor.",
+          "background": "Recalculation runs in the background after saving. Results may be out of date or blank until it finishes. Ask an admin to pause or cancel remaining work.",
+          "blocked": "This change can’t be saved with immediate recalculation. Ask an admin to enable background processing.",
+          "runBackground": "Save and recalculate in the background"
         }
       },
       "areYouSurePerformIt": "Are you sure you want to perform it?",

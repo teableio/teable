@@ -148,6 +148,15 @@ export interface IExecutionContext {
   batchTransaction?: IDomainBatchTransactionScope;
   tracer?: ITracer;
   requestId?: string;
+  /** Ownership of the ordered trash action, issued by the table's data database. */
+  recordTrashAction?: Readonly<{
+    tableId: string;
+    id: string;
+    token: string;
+    sequence: string;
+    schema?: string;
+    authorizeWrite?: () => Promise<Result<void, DomainError>>;
+  }>;
   windowId?: string;
   scheduleBackgroundTask?: ExecutionContextBackgroundTaskScheduler;
   undoRedo?: { mode: 'undo' | 'redo' | 'normal'; operationId?: string };

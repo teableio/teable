@@ -3,7 +3,7 @@ import { HttpErrorCode } from '@teable/core';
 import { describe, expect, it, vi } from 'vitest';
 import type { IAuthConfig } from '../../configs/auth.config';
 import { CustomHttpException } from '../../custom.exception';
-import { hashSharePassword } from '../../utils/share-password-hash';
+import { encodeSharePasswordRecord, hashSharePassword } from '../../utils/share-password-hash';
 import { TeableJwtService } from '../auth/jwt/teable-jwt.service';
 import { ShareAuthService } from './share-auth.service';
 
@@ -30,7 +30,7 @@ const createFixture = (shareInfo?: {
     cls as never,
     sharedViewAccessV2Service as never,
     audit as never,
-    { attempt: (_kind: string, _id: string, matches: () => boolean) => matches() } as never
+    { attempt: (_kind: string, _id: string, matches: () => Promise<boolean>) => matches() } as never
   );
   return { service, sharedViewAccessV2Service, audit, jwtService };
 };
@@ -66,7 +66,31 @@ describe('ShareAuthService v2 View access', () => {
       shareMeta: { password: 'secret' },
     });
 
-    await expect(fixture.service.authShareView('shrShared', 'secret')).resolves.toBe('shrShared');
+    await expect(fixture.service.authShareView('shrShared', 'secret')).resolves.toBe(
+      hashSharePassword(fixture.jwtService, 'shrShared', 'secret')
+    );
+    await expect(fixture.service.authShareView('shrShared', 'wrong')).resolves.toBeNull();
+  });
+
+  it.each([
+    ['plain text', async () => 'secret'],
+    ['hashed', () => encodeSharePasswordRecord('secret', ['a'.repeat(64)])],
+  ])('unlocks a share whose password is stored %s, for later visits too', async (_form, store) => {
+    const stored = await store();
+    const fixture = createFixture({
+      shareId: 'shrShared',
+      tableId: 'tblShared',
+      shareMeta: { password: stored },
+    });
+
+    const pwHash = await fixture.service.authShareView('shrShared', 'secret');
+    const token = await fixture.service.issueToken('shrShared', pwHash!);
+
+    const payload = await fixture.service.validateJwtToken(token);
+    expect(payload).toMatchObject({ shareId: 'shrShared', pwHash });
+    await expect(
+      fixture.service.authShareViewByHash(payload.shareId, payload.pwHash)
+    ).resolves.toBe('shrShared');
     await expect(fixture.service.authShareView('shrShared', 'wrong')).resolves.toBeNull();
   });
 

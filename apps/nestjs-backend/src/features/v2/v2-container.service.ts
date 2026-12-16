@@ -6,7 +6,7 @@ import type { InstanceWrapper } from '@nestjs/core/injector/instance-wrapper';
 import { COMPUTE_ACTIVITY_CHANGED, getActionTriggerChannel } from '@teable/core';
 import type { IPgPoolLease } from '@teable/db-main-prisma';
 import { PgPoolRegistry } from '@teable/db-main-prisma';
-import { v2MetaDbTokens } from '@teable/v2-adapter-db-postgres-pg';
+import { v2DataDbTokens, v2MetaDbTokens } from '@teable/v2-adapter-db-postgres-pg';
 import {
   ShareDbBackendPresencePublisher,
   ShareDbPubSubPublisher,
@@ -19,6 +19,7 @@ import {
   IDomainEventWakeupPublisher,
   noopComputedOutboxWakeupPublisher,
   noopDomainEventWakeupPublisher,
+  trashRelations,
   v2RecordRepositoryPostgresTokens,
   type ComputedUpdateOutboxConfig,
 } from '@teable/v2-adapter-table-repository-postgres';
@@ -60,6 +61,7 @@ import {
   type TableQueryOpsRunnerHandle,
 } from '@teable/v2-table-query-ops';
 import { createSsrfSafeFetch, setSafeFetch } from '@teable/v2-utils';
+import { sql, type Kysely } from 'kysely';
 import { ClsService } from 'nestjs-cls';
 import { PinoLogger } from 'nestjs-pino';
 import { CacheService } from '../../cache/cache.service';
@@ -722,6 +724,16 @@ export class V2ContainerService implements OnApplicationBootstrap, OnModuleDestr
           keyPrefix: 'v2:undo-redo',
           ttlMs: this.thresholdConfig.undoExpirationTime * 1000,
           maxEntries: this.thresholdConfig.maxUndoStackSize,
+          isUndoCheckpointReady: async (scope, token) => {
+            const { actions } = trashRelations(dataSchema);
+            const db = container.resolve<Kysely<Record<string, never>>>(v2DataDbTokens.db);
+            const result =
+              await sql`SELECT 1 FROM ${actions} WHERE table_id = ${scope.tableId.toString()}
+              AND actor_id = ${scope.actorId.toString()} AND window_id = ${scope.windowId} AND kind = 'undo'
+              AND state IN ('waiting', 'running') AND result->>'ready' IS NOT NULL
+              AND result->>'reservation' = ${token} LIMIT 1`.execute(db);
+            return result.rows.length > 0;
+          },
         })
       );
       const importFetch = createSsrfSafeFetch();

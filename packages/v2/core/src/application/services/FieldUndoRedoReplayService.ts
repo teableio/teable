@@ -220,6 +220,21 @@ export class FieldUndoRedoReplayService {
     context: ExecutionContextPort.IExecutionContext,
     params: FieldUndoRedoReplayParams
   ): Promise<Result<Table, DomainError>> {
+    const first = await this.replayOnce(context, params);
+    if (first.isOk() || first.error.code !== 'view.version_conflict') {
+      return first;
+    }
+    // A concurrent metadata write, such as a trash restore creating a sibling field
+    // while this field is already live, can bump a view version between the replay's
+    // metadata load and its write. Reload the metadata and replay the snapshot once;
+    // a second conflict stays terminal.
+    return this.replayOnce(context, params);
+  }
+
+  private async replayOnce(
+    context: ExecutionContextPort.IExecutionContext,
+    params: FieldUndoRedoReplayParams
+  ): Promise<Result<Table, DomainError>> {
     const service = this; // NOSONAR typescript:S7740 -- generator functions cannot be arrow functions, so `this` must be captured
     return safeTry<Table, DomainError>(async function* () {
       const requiresGuardedReplay =

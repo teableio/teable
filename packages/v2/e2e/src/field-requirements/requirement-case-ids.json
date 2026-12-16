@@ -2,8 +2,8 @@
   "$comment": "Snapshot of the Teable requirement worklist. The Teable row is authoritative; regenerate with `node scripts/refresh-requirement-case-ids.mjs`.",
   "batch": "FIELD-REQ-20261012",
   "artifact": "https://app.teable.ai/artifact/art44REDA6fQWlJYtHR",
-  "tableView": "https://app.teable.ai/base/bserJ2pmgiLHFHfXNwE/table/tblhjrcP0ZgLtKdbkIz/viwojUW1RQBOVPu3X4S",
-  "table": "tblhjrcP0ZgLtKdbkIz",
+  "tableView": "https://app.teable.ai/projects/bseaBVFG1Y2GhoMg1B1",
+  "table": "cases",
   "pr": "https://github.com/teableio/teable-ee/pull/3841",
   "cases": {
     "F01": {

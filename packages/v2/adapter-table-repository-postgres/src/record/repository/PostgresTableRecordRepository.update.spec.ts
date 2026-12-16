@@ -597,8 +597,7 @@ describe('PostgresTableRecordRepository.updateOne', () => {
     const statements = toSnapshot(driver.queries);
     expect(statements).toHaveLength(2);
     expect(statements[0]!.parameters).toEqual([
-      'recaaaaaaaaaaaaaaaa',
-      'recbbbbbbbbbbbbbbbb',
+      ['recaaaaaaaaaaaaaaaa', 'recbbbbbbbbbbbbbbbb'],
       '2025-01-01T00:00:00.000Z',
       'usr_test',
       'inactive',

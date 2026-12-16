@@ -779,6 +779,9 @@ export const BaseActionTrigger: React.FC<React.PropsWithChildren<IBaseActionTrig
                   <p className="text-amber-600 dark:text-amber-500">
                     {t('space:tip.exportNavigationWarning')}
                   </p>
+                  <p className="text-amber-600 dark:text-amber-500">
+                    {t('space:tip.exportSecretsWarning')}
+                  </p>
                   <div className="flex items-center gap-2 rounded-md border bg-muted px-3 py-2.5 text-sm text-muted-foreground">
                     <Info className="size-4 shrink-0" />
                     <span>Tips: {t('space:tip.exportTips3')}</span>

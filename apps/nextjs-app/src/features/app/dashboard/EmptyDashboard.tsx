@@ -5,13 +5,15 @@ import { Button } from '@teable/ui-lib/shadcn';
 import Image from 'next/image';
 import { useTranslation } from 'next-i18next';
 import { dashboardConfig } from '@/features/i18n/dashboard.config';
+import { useSetting } from '../hooks/useSetting';
 import { CreateDashboardDialog } from './components/CreateDashboardDialog';
 
 export const EmptyDashboard = () => {
   const { t } = useTranslation(dashboardConfig.i18nNamespaces);
 
   const basePermissions = useBasePermission();
-  const canManage = basePermissions?.['base|update'];
+  const { disallowDashboard } = useSetting();
+  const canCreate = Boolean(basePermissions?.['base|update'] && !disallowDashboard);
   const { resolvedTheme } = useTheme();
   const isDark = resolvedTheme === 'dark';
 
@@ -33,7 +35,7 @@ export const EmptyDashboard = () => {
         <p className="mb-6 max-w-md text-sm text-muted-foreground">
           {t('dashboard:empty.description')}
         </p>
-        {canManage && (
+        {canCreate && (
           <CreateDashboardDialog>
             <Button size="lg" className="px-8">
               <Plus className="size-4 shrink-0" /> {t('dashboard:empty.create')}

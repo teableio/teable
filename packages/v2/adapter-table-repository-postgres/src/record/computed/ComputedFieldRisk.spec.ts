@@ -20,6 +20,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { createPGliteDb } from '../../schema/visitors/__tests__/helpers/createPGliteDb';
 import {
   assessFieldComputationRisk,
+  computationRiskLevel,
+  countFieldRiskRowsUpTo,
+  estimateFieldRiskRowCount,
   readFieldRiskIndexCoverage,
   readFrequentFieldWrites,
 } from './ComputedFieldRisk';
@@ -90,9 +93,28 @@ describe('computed field risk', () => {
     });
   });
 
-  it('keeps an indexed ordinary lookup quiet but flags a very large self match and a sorted range', async () => {
+  it('reports structural lookup risk when write history is unavailable', async () => {
+    const risk = await assessFieldComputationRisk({
+      table,
+      field: makeLookup(true),
+      strategy: 'standard',
+      estimateRowCount: async () => 100_000,
+      readIndexCoverage: async () => undefined,
+    });
+    expect(risk).toEqual({
+      reasons: ['largeSelfLookup', 'formulaKey'],
+      rowCount: 100_000,
+      strategy: 'standard',
+    });
+    expect(risk && computationRiskLevel(risk)).toBe('critical');
+  });
+
+  it('keeps a small indexed lookup quiet and preserves self-match and sorted-range warnings', async () => {
     await expect(assess(table, makeLookup(false), 1_100, true)).resolves.toBeUndefined();
     await expect(assess(table, makeLookup(false), 1_100, undefined)).resolves.toBeUndefined();
+    await expect(assess(table, makeLookup(false), 10_000, true)).resolves.toMatchObject({
+      reasons: ['largeBackfill'],
+    });
     await expect(assess(table, makeLookup(false), 1_100, false)).resolves.toMatchObject({
       reasons: ['largeSelfLookup', 'missingIndex'],
     });
@@ -164,11 +186,12 @@ describe('computed field risk', () => {
         name: name(id.toString()),
         expression: FormulaExpression.create(`{${dependency}}`)._unsafeUnwrap(),
       })._unsafeUnwrap();
-    const cycle = formula(label.id(), key.id());
-    await expect(assess(table, cycle)).resolves.toEqual({
+    const cycle = await assess(table, formula(label.id(), key.id()));
+    expect(cycle).toEqual({
       reasons: ['dependencyCycle'],
       strategy: 'bounded',
     });
+    expect(cycle && computationRiskLevel(cycle)).toBe('critical');
     const chain: Field[] = [label];
     for (const suffix of ['d', 'e', 'f', 'g', 'h', 'i']) {
       chain.push(formula(fieldId(suffix), chain.at(-1)!.id()));
@@ -180,23 +203,67 @@ describe('computed field risk', () => {
     });
   });
 
-  it('does not probe catalog or activity for an ordinary formula', async () => {
-    const estimateRowCount = vi.fn();
-    const readIndexCoverage = vi.fn();
-    const readFrequentWrites = vi.fn();
-    await expect(
-      assessFieldComputationRisk({
-        table,
-        field: key,
-        estimateRowCount,
-        readIndexCoverage,
-        readFrequentWrites,
-        strategy: 'bounded',
-      })
-    ).resolves.toBeUndefined();
-    expect(estimateRowCount).not.toHaveBeenCalled();
-    expect(readIndexCoverage).not.toHaveBeenCalled();
-    expect(readFrequentWrites).not.toHaveBeenCalled();
+  it.each([undefined, 0, 9_999])(
+    'keeps an ordinary formula quiet with %s estimated rows and skips index and activity reads',
+    async (rowCount) => {
+      const readIndexCoverage = vi.fn();
+      const readFrequentWrites = vi.fn();
+      await expect(
+        assessFieldComputationRisk({
+          table,
+          field: key,
+          estimateRowCount: async () => rowCount,
+          readIndexCoverage,
+          readFrequentWrites,
+          strategy: 'bounded',
+        })
+      ).resolves.toBeUndefined();
+      expect(readIndexCoverage).not.toHaveBeenCalled();
+      expect(readFrequentWrites).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    [10_000, 'medium'],
+    [99_999, 'medium'],
+    [100_000, 'critical'],
+  ] as const)(
+    'classifies an ordinary formula with %s estimated rows as %s',
+    async (rowCount, level) => {
+      const risk = await assess(table, key, rowCount);
+      expect(risk).toEqual({ reasons: ['largeBackfill'], rowCount, strategy: 'bounded' });
+      expect(risk && computationRiskLevel(risk)).toBe(level);
+    }
+  );
+
+  it.each([
+    [1_200, 'high'],
+    [10_000, 'high'],
+    [99_999, 'high'],
+    [100_000, 'critical'],
+  ] as const)(
+    'classifies a formula key self-lookup with %s estimated rows as %s',
+    async (rowCount, level) => {
+      const risk = await assess(table, makeLookup(true), rowCount);
+      expect(risk?.reasons).toEqual(['largeSelfLookup', 'formulaKey']);
+      expect(risk && computationRiskLevel(risk)).toBe(level);
+    }
+  );
+
+  it('reads at most the cutoff from an unanalyzed or stale-empty table', async () => {
+    const { db, pglite } = await createPGliteDb();
+    try {
+      await pglite.exec('CREATE TABLE risk_fixture (id int)');
+      await expect(estimateFieldRiskRowCount(db, table)).resolves.toBeUndefined();
+      await expect(countFieldRiskRowsUpTo(db, table, 2)).resolves.toBe(0);
+      await pglite.exec('ANALYZE risk_fixture');
+      await expect(estimateFieldRiskRowCount(db, table)).resolves.toBe(0);
+      await pglite.exec('INSERT INTO risk_fixture SELECT generate_series(1, 3)');
+      await expect(countFieldRiskRowsUpTo(db, table, 2)).resolves.toBe(2);
+      await expect(countFieldRiskRowsUpTo(db, table, 4)).resolves.toBe(3);
+    } finally {
+      await db.destroy();
+    }
   });
 
   it('checks both write and completion times in the Node wall clock across session zones', async () => {

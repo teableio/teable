@@ -9,12 +9,15 @@ import type { ITableSpecVisitor } from './ITableSpecVisitor';
 export class TableRemoveFieldSpec<
   V extends ITableSpecVisitor = ITableSpecVisitor,
 > extends MutateOnlySpec<Table, V> {
-  private constructor(private readonly fieldValue: Field) {
+  private constructor(
+    private readonly fieldValue: Field,
+    readonly discardCellReferences: boolean
+  ) {
     super();
   }
 
-  static create(field: Field): TableRemoveFieldSpec {
-    return new TableRemoveFieldSpec(field);
+  static create(field: Field, discardCellReferences = false): TableRemoveFieldSpec {
+    return new TableRemoveFieldSpec(field, discardCellReferences);
   }
 
   field(): Field {

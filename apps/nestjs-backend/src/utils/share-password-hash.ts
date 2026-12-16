@@ -1,9 +1,11 @@
-import { createHash, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
+import { SHARE_PASSWORD_RECORD_PREFIX } from '@teable/core';
 import type { TeableJwtService } from '../features/auth/jwt/teable-jwt.service';
 
 type IShareHmac = Pick<TeableJwtService, 'hmac' | 'matchesHmac'>;
 
 const SHARE_PASSWORD_HMAC_PURPOSE = 'share-password';
+const LEGACY_COOKIE_HMAC_PURPOSE = 'share-password-legacy-cookie';
 
 const hashInput = (shareId: string, password: string) => `${shareId}:${password}`;
 
@@ -37,15 +39,166 @@ const sameHash = (expected: string, given: string) => {
 };
 
 /**
- * Whether a token's hash matches the password: keyed by any listed JWT secret,
- * so a planned secret rotation keeps tokens valid, or in the legacy unkeyed form.
+ * A share password is stored as the plain text or, hashed, as a record:
+ *
+ *   hashed-share-password:v1:<log2 N>,<r>,<p>:<salt>:<key>:<cookie hash>[,<cookie hash>...]
+ *
+ * `key` is the scrypt key of the whole password under `salt` (base64url, 16 and 32 bytes). It checks
+ * a typed password and depends on no instance secret, so it outlives a rotation. It cannot check a
+ * cookie, whose hash is of another kind: the hashes a cookie may carry are listed after it, the
+ * first being the one new cookies get. A password hashed after visitors unlocked the share lists the
+ * hashes their cookies already carry, so they are not asked again. The unkeyed one among those is
+ * listed as an HMAC, being easy to brute-force as it is.
+ *
+ * A record starts with the prefix and a version (`v1:`). A stored value that starts with the prefix
+ * alone was typed by someone before the prefix was reserved (`newSharePasswordSchema` refuses it
+ * since), so it stays plain text. A record that does not parse in full, or of a version this one
+ * cannot read, matches nothing.
+ *
+ * Nothing writes a record yet. The versions of a rolling upgrade run side by side on one database,
+ * so every running version has to read it before the first one writes it.
+ */
+const RECORD_VERSION = /^v\d+:/;
+const V1_RECORD =
+  /^v1:(\d{2}),(\d{1,2}),(\d):([\w-]{22}):([\w-]{43}):([\da-f]{64}(?:,[\da-f]{64})*)$/;
+const COOKIE_HASH = /^[\da-f]{64}$/;
+const KEY_BYTES = 32;
+const SALT_BYTES = 16;
+/** The scrypt cost new records get: 32 MiB and tens of milliseconds a check. */
+const SCRYPT_COST = { log2N: 15, r: 8, p: 1 };
+/** The most memory a stored record may ask a check for. */
+const SCRYPT_MAX_MEMORY = 128 * 1024 * 1024;
+
+type IScryptCost = typeof SCRYPT_COST;
+
+type IStoredSharePassword =
+  | { readonly form: 'plain' }
+  | {
+      readonly form: 'hashed';
+      readonly cost: IScryptCost;
+      readonly salt: Buffer;
+      readonly key: Buffer;
+      readonly cookieHashes: readonly string[];
+    }
+  | { readonly form: 'unreadable' };
+
+const scryptMemory = ({ log2N, r }: IScryptCost) => 128 * 2 ** log2N * r;
+
+const scryptKey = (password: string, salt: Buffer, cost: IScryptCost) =>
+  new Promise<Buffer>((resolve, reject) => {
+    const { log2N, r, p } = cost;
+    const options = { N: 2 ** log2N, r, p, maxmem: 2 * scryptMemory(cost) };
+    scrypt(password, salt, KEY_BYTES, options, (error, key) =>
+      error ? reject(error) : resolve(key)
+    );
+  });
+
+const parseStoredSharePassword = (stored: string): IStoredSharePassword => {
+  const body = stored.startsWith(SHARE_PASSWORD_RECORD_PREFIX)
+    ? stored.slice(SHARE_PASSWORD_RECORD_PREFIX.length)
+    : undefined;
+  if (body === undefined || !RECORD_VERSION.test(body)) return { form: 'plain' };
+  const match = V1_RECORD.exec(body);
+  if (!match) return { form: 'unreadable' };
+  const [, log2N, r, p, salt, key, cookieHashes] = match;
+  const cost = { log2N: Number(log2N), r: Number(r), p: Number(p) };
+  if (
+    cost.log2N < 14 ||
+    cost.r < 1 ||
+    cost.p < 1 ||
+    cost.p > 4 ||
+    scryptMemory(cost) > SCRYPT_MAX_MEMORY
+  ) {
+    return { form: 'unreadable' };
+  }
+  return {
+    form: 'hashed',
+    cost,
+    salt: Buffer.from(salt, 'base64url'),
+    key: Buffer.from(key, 'base64url'),
+    cookieHashes: cookieHashes.split(','),
+  };
+};
+
+/**
+ * The record of a password, for the version that writes them. `cookieHashes` are the hashes the
+ * cookies of visitors who typed it may carry (see above), the one new cookies are to get first.
+ */
+export const encodeSharePasswordRecord = async (
+  password: string,
+  cookieHashes: readonly string[]
+): Promise<string> => {
+  if (!cookieHashes.length || !cookieHashes.every((hash) => COOKIE_HASH.test(hash))) {
+    throw new Error('A share password record needs the cookie hashes, as lowercase hex SHA-256');
+  }
+  const salt = randomBytes(SALT_BYTES);
+  const key = await scryptKey(password, salt, SCRYPT_COST);
+  const { log2N, r, p } = SCRYPT_COST;
+  const record = `${SHARE_PASSWORD_RECORD_PREFIX}v1:${log2N},${r},${p}:${salt.toString('base64url')}:${key.toString('base64url')}:${cookieHashes.join(',')}`;
+  if (parseStoredSharePassword(record).form !== 'hashed') {
+    throw new Error('Wrote a share password record that does not read back');
+  }
+  return record;
+};
+
+/** Whether a visitor typed the stored password. */
+export const verifySharePassword = async (stored: string, typed: unknown): Promise<boolean> => {
+  if (typeof typed !== 'string') return false;
+  const parsed = parseStoredSharePassword(stored);
+  switch (parsed.form) {
+    case 'plain':
+      return typed === stored;
+    case 'hashed':
+      return timingSafeEqual(await scryptKey(typed, parsed.salt, parsed.cost), parsed.key);
+    case 'unreadable':
+      return false;
+  }
+};
+
+/**
+ * The hash the cookie of a visitor who typed the stored password carries. Asked only once
+ * `verifySharePassword` accepted the password, which it never does for an unreadable record.
+ */
+export const sharePasswordCookieHash = (
+  jwtService: IShareHmac,
+  shareId: string,
+  stored: string
+): string => {
+  const parsed = parseStoredSharePassword(stored);
+  switch (parsed.form) {
+    case 'plain':
+      return hashSharePassword(jwtService, shareId, stored);
+    case 'hashed':
+      return parsed.cookieHashes[0];
+    case 'unreadable':
+      throw new Error('An unreadable share password record has no cookie hash');
+  }
+};
+
+/**
+ * Whether a token's hash matches the stored password. Under a plain-text one: keyed by any listed
+ * JWT secret, so a planned secret rotation keeps tokens valid, or in the legacy unkeyed form.
  */
 export const sharePasswordHashMatches = (
   jwtService: IShareHmac,
   shareId: string,
-  password: string,
+  stored: string,
   pwHash: unknown
-): boolean =>
-  typeof pwHash === 'string' &&
-  (jwtService.matchesHmac(SHARE_PASSWORD_HMAC_PURPOSE, hashInput(shareId, password), pwHash) ||
-    sameHash(legacySharePasswordHash(shareId, password), pwHash));
+): boolean => {
+  if (typeof pwHash !== 'string') return false;
+  const parsed = parseStoredSharePassword(stored);
+  switch (parsed.form) {
+    case 'plain':
+      return (
+        jwtService.matchesHmac(SHARE_PASSWORD_HMAC_PURPOSE, hashInput(shareId, stored), pwHash) ||
+        sameHash(legacySharePasswordHash(shareId, stored), pwHash)
+      );
+    case 'hashed':
+      return parsed.cookieHashes.some(
+        (hash) =>
+          sameHash(hash, pwHash) || jwtService.matchesHmac(LEGACY_COOKIE_HMAC_PURPOSE, pwHash, hash)
+      );
+    case 'unreadable':
+      return false;
+  }
+};

@@ -2,7 +2,7 @@
 import type { INestApplication } from '@nestjs/common';
 import type { IFieldRo, ILookupOptionsRo } from '@teable/core';
 import { DriverClient, FieldType, Relationship } from '@teable/core';
-import { Prisma, PrismaService } from '@teable/db-main-prisma';
+import { getPrismaDbErrorCode, Prisma, PrismaService } from '@teable/db-main-prisma';
 import type { ITableFullVo } from '@teable/openapi';
 import { retryOnDeadlock } from '../src/utils/retry-decorator';
 import {
@@ -136,7 +136,7 @@ describe.skipIf(globalThis.testConfig.driver !== DriverClient.Pg)('DeadLock', ()
         });
     });
     expect(result).toBeInstanceOf(Prisma.PrismaClientKnownRequestError);
-    expect((result as Prisma.PrismaClientKnownRequestError).meta?.code).toBe('40P01');
+    expect(getPrismaDbErrorCode(result)).toBe('40P01');
   });
 
   it('should retry when dead lock', async () => {

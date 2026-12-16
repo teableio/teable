@@ -1,12 +1,10 @@
 generator client {
   provider = "prisma-client-js"
   output   = "../src/generated/client"
-  previewFeatures = ["driverAdapters"]
 }
 
 datasource db {
   provider = "postgresql"
-  url      = env("PRISMA_DATABASE_URL")
 }
 
 model ComputedUpdateOutbox {
@@ -306,6 +304,38 @@ model RecordTrashMember {
   @@id([operationId, recordId])
   @@index([tableId, recordId])
   @@map("record_trash_member")
+}
+
+model RecordTrashAction {
+  tableId     String    @map("table_id")
+  id          String
+  sequence    BigInt    @default(autoincrement())
+  kind        String
+  actorId     String    @map("actor_id")
+  windowId    String?   @map("window_id")
+  state       String
+  fence       String?
+  leaseUntil  DateTime? @map("lease_until")
+  finishedAt  DateTime? @map("finished_at")
+  result      Json?
+
+  @@id([tableId, id])
+  @@index([tableId, state, sequence])
+  @@map("record_trash_action")
+}
+
+model RecordTrashReceipt {
+  tableId           String   @map("table_id")
+  actionId          String   @map("action_id")
+  deletionId        String   @map("deletion_id")
+  recordId          String   @map("record_id")
+  outcome           String
+  createdTime       DateTime @default(now()) @map("created_time")
+
+  // Preserve the client selector. The pending-only index lives in the SQL migration.
+  @@id([tableId, actionId, recordId, deletionId], name: "tableId_actionId_deletionId_recordId")
+  @@index([recordId], type: Hash)
+  @@map("record_trash_receipt")
 }
 
 model RecordTrash {

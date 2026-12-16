@@ -252,6 +252,7 @@ export class ComputedFieldCascadeAfterSchemaUpdate {
             const backfillResult = yield* await service.backfillService.backfillMany(context, {
               table: foreignTable,
               fields: filterDeferredFields(symmetricFields),
+              lockForSync: !foreignTable.id().equals(table.id()),
               skipDistinctFilter: hasDbStorageTypeChange,
               includeOneManyTwoWay: true,
               queue,
@@ -279,6 +280,7 @@ export class ComputedFieldCascadeAfterSchemaUpdate {
         const backfillResult = yield* await service.backfillService.backfillMany(context, {
           table: targetTable,
           fields,
+          lockForSync: !targetTable.id().equals(table.id()),
           skipDistinctFilter: hasDbStorageTypeChange,
           includeOneManyTwoWay: true,
           queue,

@@ -78,6 +78,7 @@
     "exportSlowTip": "El volumen de datos es grande. La exportación puede tardar un rato.",
     "exportBusy": "Ya hay una exportación en curso. Vuelva a intentarlo en breve.",
     "exportNavigationWarning": "Salir de esta página o actualizarla cancela la exportación, a menos que otra pestaña siga la misma exportación. Cerrar este diálogo no la cancela.",
+    "exportSecretsWarning": "El archivo puede contener contraseñas y claves de API introducidas en automatizaciones. No lo reenvíes a otras personas.",
     "exportReadyDescription": "Por favor descargue el archivo .tea, {{importHint}}",
     "moveBaseSuccessTitle": "Movimiento exitoso",
     "moveBaseSuccessDescription": "{{baseName}} ha sido movido exitosamente a {{spaceName}}",

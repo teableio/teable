@@ -361,7 +361,25 @@
           "missingIndex": "匹配或排序缺少合适的索引，请联系管理员检查。",
           "frequentWrites": "来源数据更新频繁，建议缩小筛选范围。",
           "deepDependency": "此字段依赖多层计算，建议把中间结果存为普通字段。",
-          "dependencyCycle": "字段可能循环引用，请检查它是否间接引用了自身。"
+          "dependencyCycle": "字段可能循环引用，请检查它是否间接引用了自身。",
+          "largeBackfill": "此次变更需要重新计算大量现有记录中的此字段。",
+          "downstreamBackfill": "保存此变更也会重算依赖此字段的其他字段。继续前请确认影响范围。"
+        },
+        "impact": {
+          "medium": "影响程度：中等",
+          "high": "影响程度：高",
+          "critical": "影响程度：严重",
+          "rows": "预计需重算的记录数：{{rows}}",
+          "tables": "受影响的表数（含本表）：{{count}}",
+          "downstream": "受影响的依赖字段数：{{count}}",
+          "duration": "此字段预计重算耗时：{{min}} 至 {{max}}",
+          "unknownRows": "暂无法估算需重算的记录数。",
+          "unknownScope": "暂无法确定完整的重算范围。",
+          "unknownDuration": "暂无法估算此字段的重算耗时。",
+          "sync": "保存时会同步重算，无法在字段设置中停止重算。",
+          "background": "保存后会在后台重算。完成前，计算结果可能显示旧值或为空。可联系管理员暂停或取消剩余任务。",
+          "blocked": "此变更无法在保存时立即重算。请联系管理员启用后台处理后再保存。",
+          "runBackground": "保存并在后台重算"
         }
       },
       "areYouSurePerformIt": "确定要执行此操作吗？",

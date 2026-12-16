@@ -64,9 +64,10 @@
       "linksConvertedDetail": "Convert linked fields to text; links to the deleted table will be lost",
       "copyLinksConverted": "Convert linked fields to text in the copy; original record links will be lost",
       "crossSpaceConvertedDetail": "Convert cross-space links to text in the copy",
-      "linksDisconnectedDetail": "Convert fields depending on unselected tables to text; links and calculations will be lost",
+      "linksDisconnectedDetail": "Fields depending on unselected tables no longer link or calculate in the copy",
       "linksPreservedDetail": "Keep links to the original tables in this space",
       "selfLinksRemapped": "Point self-links to the copied table",
+      "viewFiltersRemovedDetail": "Remove some filter conditions from these views in the copy",
       "dependentFieldsError": "Dependent fields will stop calculating",
       "dependentFieldsUpdatedDetail": "Update dependent fields; final values are not specified",
       "alreadyTrashed": "This table is already in Trash.",
@@ -109,6 +110,7 @@
     "updateSucceed": "アップデート成功！",
     "deleteSucceed": "削除成功！",
     "resetSucceed": "リセット成功！",
+    "resetInterrupted": "権限の変更により、ごみ箱の消去を停止しました。削除済み：レコード {{records}} 件、フィールド {{fields}} 件、ビュー {{views}} 件。",
     "restoreSucceed": "復元成功！",
     "loading": "読込中...",
     "refreshPage": "ページの更新",
@@ -1480,6 +1482,8 @@
     "subscribeH1": "登録を確認しますか？",
     "subscribeH2": "今後のTeable のプロモーションや製品アップデート情報の配信を登録しようとしています。登録してもよろしいですか？",
     "unsubscribeListTip": "現在のプロジェクトの以下のユーザーが購読を解除しました。これらのユーザーにはメールを送信できなくなります。メールをインポートする際は、メールアドレスを最初の列に配置し、ヘッダーに「email」という名前を付けてください。",
+    "unsubscribeImported": "追加：{{added}} 件、リストに登録済み：{{existing}} 件、無効なためスキップ：{{invalid}} 件",
+    "unsubscribeImportPartial": "インポートが途中で停止しました。停止前に保存されたアドレスはリストに残ります。追加：{{added}} 件、リストに登録済み：{{existing}} 件。ファイルを修正して、もう一度インポートしてください。リストに登録済みのアドレスはスキップされます。",
     "templates": {
       "resetPassword": {
         "subject": "パスワードをリセット - {{brandName}}",
@@ -1871,6 +1875,13 @@
           "app": {
             "message": "{{app}}：{{title}}",
             "messageWithBody": "{{app}}：{{title}}<br>{{body}}"
+          },
+          "health": {
+            "title": "{{project}} に対応が必要です",
+            "urgentTitle": "緊急：{{project}} に対応が必要です",
+            "message": "{{project}} の健全性について、ビルダーの対応が必要な項目があります。開いて内容を確認してください。",
+            "urgent": "{{project}} の健全性について、ビルダーの緊急対応が必要な項目があります。開いて内容を確認してください。",
+            "open": "プロジェクトの健全性を開く"
           },
           "open": "{{app}} を開く"
         }

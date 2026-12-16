@@ -13,11 +13,13 @@ import {
   createAxios,
   createBase,
   createSpace,
+  DELETE_FIELD,
   deleteField as deleteFieldApi,
   exportBase,
   getRecord,
   getSignature,
   getTrashItems,
+  OPERATION_UNDO,
   notify,
   resetTrashItems,
   updateRecord,
@@ -114,6 +116,101 @@ describe('OpenAPI AttachmentController (e2e)', () => {
       } else {
         process.env.FORCE_V2_ALL = previousForceV2All;
       }
+    });
+
+    it('T8719 preserves a restored attachment field and its references during trash reset', async () => {
+      const prisma = app.get(PrismaService);
+      const field = await createField(table.id, { type: FieldType.Attachment });
+      const recordId = table.records[0]!.id;
+      const upload = await uploadAttachment(
+        table.id,
+        recordId,
+        field.id,
+        fs.createReadStream(filePath)
+      );
+      const attachment = (upload.data.fields[field.id] as IAttachmentCellValue)[0]!;
+      const headers = { 'X-Window-Id': `win${getRandomString(8)}` };
+      const deleted = await defaultAxios.delete(
+        urlBuilder(DELETE_FIELD, { tableId: table.id, fieldId: field.id }),
+        { headers }
+      );
+      expect(deleted.headers['x-teable-v2']).toBe('true');
+      const trash = await getTrashItems({ resourceId: table.id, resourceType: TrashType.Table });
+      const entry = trash.data.trashItems.find(
+        (item) => item.resourceType === TableTrashType.Field && item.resourceIds.includes(field.id)
+      );
+      expect(entry).toBeDefined();
+      const priorSnapshot = await prisma.tableTrash.findUniqueOrThrow({ where: { id: entry!.id } });
+
+      const restored = await defaultAxios.post(
+        urlBuilder(OPERATION_UNDO, { tableId: table.id }),
+        undefined,
+        { headers }
+      );
+      expect(restored.data.status).toBe('fulfilled');
+      await expect(prisma.tableTrash.findUnique({ where: { id: entry!.id } })).resolves.toBeNull();
+      const afterUndo = await getTrashItems({
+        resourceId: table.id,
+        resourceType: TrashType.Table,
+      });
+      expect(afterUndo.data.trashItems.map((item) => item.id)).not.toContain(entry!.id);
+      const refFilter = { tableId: table.id, fieldId: field.id, recordId, token: attachment.token };
+      const refs = await prisma.attachmentsTable.findMany({
+        where: refFilter,
+        orderBy: { id: 'asc' },
+      });
+      expect(refs.length).toBeGreaterThan(0);
+
+      // Older undo entries could leave this snapshot behind even after the field was restored.
+      await prisma.tableTrash.create({ data: priorSnapshot });
+      const historical = await getTrashItems({
+        resourceId: table.id,
+        resourceType: TrashType.Table,
+      });
+      expect(historical.data.trashItems.map((item) => item.id)).not.toContain(priorSnapshot.id);
+      const dependent = await createField(table.id, {
+        type: FieldType.Formula,
+        options: { expression: `IF({${field.id}}, 1, 0)` },
+      });
+      const edge = { fromFieldId: field.id, toFieldId: dependent.id };
+      const dependency = await prisma.reference.findFirstOrThrow({ where: edge });
+      const historyFilter = { collection: table.id, docId: field.id };
+      const history =
+        (await prisma.ops.findFirst({ where: historyFilter })) ??
+        (await prisma.ops.create({
+          data: {
+            ...historyFilter,
+            docType: 'field',
+            version: 0,
+            operation: JSON.stringify({ create: { type: 'json0', data: field } }),
+            createdBy: priorSnapshot.createdBy,
+          },
+        }));
+      const tombstone = await createField(table.id, { type: FieldType.SingleLineText });
+      await defaultAxios.delete(
+        urlBuilder(DELETE_FIELD, { tableId: table.id, fieldId: tombstone.id })
+      );
+      const mixed = JSON.parse(priorSnapshot.snapshot);
+      mixed.fields.push(tombstone);
+      await prisma.tableTrash.update({
+        where: { id: priorSnapshot.id },
+        data: { snapshot: JSON.stringify(mixed) },
+      });
+
+      await resetTrashItems({ resourceType: ResourceType.Table, resourceId: table.id });
+      await expect(
+        prisma.tableTrash.findUnique({ where: { id: priorSnapshot.id } })
+      ).resolves.toBeNull();
+      await expect(prisma.field.findUnique({ where: { id: tombstone.id } })).resolves.toBeNull();
+      await expect(prisma.reference.findFirst({ where: edge })).resolves.toEqual(dependency);
+      await expect(prisma.ops.findUnique({ where: { id: history.id } })).resolves.toEqual(history);
+      const record = await getRecord(table.id, recordId, { fieldKeyType: FieldKeyType.Id });
+      expect(record.data.fields[field.id]).toEqual([
+        expect.objectContaining({ token: attachment.token }),
+      ]);
+      await expect(
+        prisma.attachmentsTable.findMany({ where: refFilter, orderBy: { id: 'asc' } })
+      ).resolves.toEqual(refs);
     });
 
     it('rejects computed attachment writes before type validation without changing stored cells', async () => {

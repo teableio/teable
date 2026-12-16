@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
-import type { FieldKeyType, IFieldVo, IViewVo } from '@teable/core';
+import type { FieldKeyType, IFieldVo, IViewVo, ViewType } from '@teable/core';
 import { HttpErrorCode, isAnonymous } from '@teable/core';
+import type { View } from '@teable/db-main-prisma';
 import { PrismaService } from '@teable/db-main-prisma';
 import type {
   ICreateRecordsRo,
@@ -15,7 +16,6 @@ import { ClsService } from 'nestjs-cls';
 import { CustomHttpException } from '../../custom.exception';
 import type { IClsStore } from '../../types/cls';
 import { isNotHiddenField } from '../../utils/is-not-hidden-field';
-import { createViewVoByRaw } from '../view/model/factory';
 import { RecordOpenApiV2Service } from './open-api/record-open-api-v2.service';
 
 type IShareViewScope = {
@@ -55,6 +55,30 @@ type ISelectionIdScopeRo = ISelectionScopeQuery & {
     fieldIds?: string[];
   };
 };
+
+const parseRawJson = (value: string | null) => JSON.parse(value as string) || undefined;
+
+function createViewVoByRaw(viewRaw: View): IViewVo {
+  return {
+    id: viewRaw.id,
+    name: viewRaw.name,
+    type: viewRaw.type as ViewType,
+    description: viewRaw.description || undefined,
+    options: parseRawJson(viewRaw.options),
+    filter: parseRawJson(viewRaw.filter),
+    sort: parseRawJson(viewRaw.sort),
+    group: parseRawJson(viewRaw.group),
+    shareId: viewRaw.shareId || undefined,
+    shareMeta: parseRawJson(viewRaw.shareMeta),
+    enableShare: viewRaw.enableShare || undefined,
+    createdBy: viewRaw.createdBy,
+    lastModifiedBy: viewRaw.lastModifiedBy || undefined,
+    createdTime: viewRaw.createdTime.toISOString(),
+    lastModifiedTime: viewRaw.lastModifiedTime ? viewRaw.lastModifiedTime.toISOString() : undefined,
+    columnMeta: parseRawJson(viewRaw.columnMeta),
+    isLocked: viewRaw.isLocked || undefined,
+  };
+}
 
 @Injectable()
 export class ShareViewScopeService {

@@ -18,8 +18,13 @@ export interface ITableRouteAudit {
   invalid: string[];
 }
 
-const isDecision = (value: string): value is TableRouteDecision =>
-  value === 'v2' || value === 'v2-only' || value === 'host' || /^v1:[A-Z][A-Z0-9_-]*$/.test(value);
+export const isTableRouteDecision = (key: string, value: string): value is TableRouteDecision =>
+  value === 'v2' ||
+  value === 'v2-only' ||
+  value === 'host' ||
+  (value === 'v1:T8416' &&
+    (key === 'GET /api/integrity/base/:baseId/link-check' ||
+      key === 'POST /api/integrity/base/:baseId/link-fix'));
 
 const flagEnabled = (name: string): boolean => resolveBoolean(process.env[name], false);
 
@@ -41,15 +46,12 @@ export const auditTableRoutes = (
   const routes = collectRegisteredRoutes(app);
   const missing = [...routes.values()]
     .filter((route) => isTableRoute(route) && !(route.key in TABLE_ROUTE_LEDGER))
-    .map(
-      (route) =>
-        `  '${route.key}': 'v1:T8416', // ${route.controllers.join(' | ') || 'unresolved declaration'}`
-    );
+    .map((route) => `${route.key} // ${route.controllers.join(' | ') || 'unresolved declaration'}`);
   const stale = Object.keys(TABLE_ROUTE_LEDGER).filter(
     (key) => applicable(key, edition) && !routes.has(key)
   );
   const invalid = Object.entries(TABLE_ROUTE_LEDGER)
-    .filter(([, decision]) => !isDecision(decision))
+    .filter(([key, decision]) => !isTableRouteDecision(key, decision))
     .map(([key, decision]) => `${key}: ${decision}`);
   return { missing, stale, invalid };
 };

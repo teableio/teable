@@ -68,6 +68,7 @@ import { buildBaseNodeDefaultUrl } from '../base-node/base-node-url.helper';
 import { CanaryService } from '../canary';
 import type { IV2Decision } from '../canary';
 import { CollaboratorService } from '../collaborator/collaborator.service';
+import { DashboardService } from '../dashboard/dashboard.service';
 import { firstPublishHistory } from '../model/template';
 import { invalidateSearchIndexesForDataDbRouting } from '../space/search-index-routing-invalidation';
 import { SpaceDataDbMigrationGuardService } from '../space/space-data-db-migration-guard.service';
@@ -132,6 +133,9 @@ export class BaseService {
 
   @Inject(PerformanceCacheService)
   private readonly performanceCacheService!: PerformanceCacheService;
+
+  @Inject(DashboardService)
+  private readonly dashboardService!: DashboardService;
 
   constructor(
     private readonly prismaService: PrismaService,
@@ -1254,6 +1258,9 @@ export class BaseService {
         resourceType: ResourceType.Base,
       },
     });
+
+    // Its dashboards, trashed ones included: once the base is gone nothing else purges them.
+    await this.dashboardService.permanentDeleteDashboards({ baseId });
 
     await this.cleanRelativeNodesData(baseId);
   }

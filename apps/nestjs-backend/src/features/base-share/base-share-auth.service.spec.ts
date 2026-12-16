@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { HttpErrorCode } from '@teable/core';
 import { describe, expect, it, vi } from 'vitest';
 import type { IAuthConfig } from '../../configs/auth.config';
-import { hashSharePassword } from '../../utils/share-password-hash';
+import { encodeSharePasswordRecord, hashSharePassword } from '../../utils/share-password-hash';
 import { TeableJwtService } from '../auth/jwt/teable-jwt.service';
 import { BaseShareAuthService } from './base-share-auth.service';
 
@@ -29,7 +29,7 @@ const createFixture = (
     jwtService,
     cls as never,
     audit as never,
-    { attempt: (_kind: string, _id: string, matches: () => boolean) => matches() } as never
+    { attempt: (_kind: string, _id: string, matches: () => Promise<boolean>) => matches() } as never
   );
   const rows = () => audit.emitAtomic.mock.calls.map(([row]) => row);
   return { service, audit, rows, jwtService };
@@ -56,7 +56,7 @@ describe('BaseShareAuthService password audit', () => {
     const fixture = createFixture({ password: 'secret', enabled: true, baseId: 'bseShared' });
 
     await expect(fixture.service.authBaseShare('shrBase', 'secret', 'usrVisitor')).resolves.toBe(
-      'shrBase'
+      hashSharePassword(fixture.jwtService, 'shrBase', 'secret')
     );
 
     expect(fixture.rows()).toEqual([
@@ -121,5 +121,23 @@ describe('BaseShareAuthService password audit', () => {
       null
     );
     await expect(byHash('whatever')).resolves.toBe(null);
+  });
+
+  it.each([
+    ['plain text', async () => 'secret'],
+    ['hashed', () => encodeSharePasswordRecord('secret', ['a'.repeat(64)])],
+  ])('unlocks a share whose password is stored %s, for later visits too', async (_form, store) => {
+    const stored = await store();
+    const fixture = createFixture({ password: stored, enabled: true, baseId: 'bseShared' });
+
+    const pwHash = await fixture.service.authBaseShare('shrBase', 'secret');
+    const token = await fixture.service.issueToken('shrBase', pwHash!);
+
+    const payload = await fixture.service.validateJwtToken(token);
+    expect(payload).toMatchObject({ shareId: 'shrBase', pwHash });
+    await expect(
+      fixture.service.authBaseShareByHash(payload.shareId, payload.pwHash)
+    ).resolves.toBe('shrBase');
+    await expect(fixture.service.authBaseShare('shrBase', 'wrong')).resolves.toBeNull();
   });
 });

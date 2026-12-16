@@ -24,6 +24,11 @@ Two-way `oneMany` reads its configured foreign FK host into a new one-way juncti
 FK host into a new local FK. Every path preserves order when both fields carry an order column
 and leaves the source relationship untouched.
 
+Copying an attachment field with values and physically duplicating a table both index the
+new cells in `attachments_table` within the data transaction. Each valid attachment item
+gets its own reference under the target table and field, even if the source index is incomplete.
+Replay that discards a field without retaining a trash entry also discards its cell references.
+
 The Nest regressions `test/field-duplicate-v2-reverse-one-many.e2e-spec.ts` and
 `test/field-duplicate-v2-link-matrix.e2e-spec.ts` exercise the public duplicate route. The matrix
 covers all six storage shapes across ten direction/configuration combinations, including both

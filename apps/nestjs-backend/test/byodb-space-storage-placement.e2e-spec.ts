@@ -15,11 +15,17 @@ import {
   generateRecordTrashId,
 } from '@teable/core';
 import { PrismaService } from '@teable/db-main-prisma';
-import { RECORD_TRASH_MEMBER_SNAPSHOT } from '@teable/v2-adapter-table-repository-postgres';
 import {
   analyzeFile as apiAnalyzeFile,
   axios,
+  createAccessToken,
+  deleteAccessToken,
+  createAxios,
+  emailSpaceInvitation,
+  type CreateAccessTokenVo,
   createRecords as apiCreateRecords,
+  duplicateField,
+  duplicateTable,
   ensureUndoRedoWindowIdHeader,
   exportBase,
   getAggregation,
@@ -62,16 +68,21 @@ import {
   type ITableTrashItemVo,
   TrashType,
 } from '@teable/openapi';
+import { RECORD_TRASH_MEMBER_SNAPSHOT } from '@teable/v2-adapter-table-repository-postgres';
+import { ActorId, TableId, type IUndoRedoStore, v2CoreTokens } from '@teable/v2-core';
 import Knex from 'knex';
 import type { Knex as KnexType } from 'knex';
 import type { ClsStore } from 'nestjs-cls';
 import { ClsService } from 'nestjs-cls';
 import * as unzipper from 'unzipper';
+import { vi } from 'vitest';
+import { CacheService } from '../src/cache/cache.service';
 import type { IBaseConfig } from '../src/configs/base.config';
 import { baseConfig } from '../src/configs/base.config';
 import { EventEmitterService } from '../src/event-emitter/event-emitter.service';
 import { Events } from '../src/event-emitter/events';
 import StorageAdapter from '../src/features/attachments/plugins/adapter';
+import { PermissionService } from '../src/features/auth/permission.service';
 import { BaseSqlExecutorService } from '../src/features/base-sql-executor/base-sql-executor.service';
 import {
   X_TEABLE_V2_HEADER,
@@ -88,11 +99,15 @@ import {
 import { encryptDataDbUrl } from '../src/features/space/data-db-url-secret';
 import { SpaceDataDbMigrationWorkerService } from '../src/features/space/space-data-db-migration-worker.service';
 import { SpaceDataDbMigrationService } from '../src/features/space/space-data-db-migration.service';
+import { recordTrashResetLockKey } from '../src/features/trash/record-trash-row';
 import { V2RecordTrashService } from '../src/features/trash/v2-record-trash.service';
+import { V2FieldTrashRepository } from '../src/features/trash/v2-table-trash.service';
 import { RecordTitleReader } from '../src/features/v2/record-title-reader';
+import { V2ContainerService } from '../src/features/v2/v2-container.service';
 import { DataDbClientManager } from '../src/global/data-db-client-manager.service';
 import { DatabaseRouter } from '../src/global/database-router.service';
 import type { IClsStore } from '../src/types/cls';
+import { createNewUserAxios } from './utils/axios-instance/new-user';
 import { createAwaitWithEventWithResult } from './utils/event-promise';
 import { verifyFieldlessRestore } from './utils/fieldless-restore';
 import { verifyFieldlessPurge, verifyTrashedBaseReference } from './utils/fieldless-table-trash';
@@ -1165,7 +1180,12 @@ describeByodbStorage('BYODB space storage placement (e2e)', () => {
         { filename: 'export-me.txt' }
       );
       expect(uploaded.status).toBe(201);
-      const token = (uploaded.data.fields[attachmentFieldId] as Array<{ token: string }>)[0]?.token;
+      const { id: attachmentId, token } = (
+        uploaded.data.fields[attachmentFieldId] as Array<{
+          id: string;
+          token: string;
+        }>
+      )[0]!;
       expect(token).toBeTruthy();
 
       await expect(
@@ -1190,6 +1210,49 @@ describeByodbStorage('BYODB space storage placement (e2e)', () => {
           [table.id, recordId]
         )
       ).resolves.toBe(0);
+
+      const expected = [{ record_id: recordId, attachment_id: attachmentId, token }];
+      const assertPlacement = async (targetTable: string, field: string, present: boolean) => {
+        for (const [client, schema, rows] of [
+          [dataDb, attachmentInternalSchema, present ? expected : []],
+          [metaDb, 'public', []],
+        ] as const) {
+          await expect(
+            client
+              .withSchema(schema)
+              .from('attachments_table')
+              .select('record_id', 'attachment_id', 'token')
+              .where({ table_id: targetTable, field_id: field })
+          ).resolves.toEqual(rows);
+        }
+      };
+      const previousCanaryHeader = axios.defaults.headers.common[X_CANARY_HEADER];
+      axios.defaults.headers.common[X_CANARY_HEADER] = 'true';
+      try {
+        const fieldCopy = await duplicateField(table.id, attachmentFieldId, { name: 'Files copy' });
+        expect(fieldCopy.headers[X_TEABLE_V2_HEADER]).toBe('true');
+        await assertPlacement(table.id, fieldCopy.data.id, true);
+        expect((await undo(table.id)).data.status).toBe('fulfilled');
+        await assertPlacement(table.id, fieldCopy.data.id, false);
+        expect((await redo(table.id)).data.status).toBe('fulfilled');
+        await assertPlacement(table.id, fieldCopy.data.id, true);
+        const tableCopy = await duplicateTable(base.id, table.id, {
+          name: 'T8710 attachment copies',
+          includeRecords: true,
+        });
+        expect(tableCopy.headers[X_TEABLE_V2_HEADER]).toBe('true');
+        for (const [targetTableId, targetFieldId] of [
+          [table.id, fieldCopy.data.id],
+          [tableCopy.data.id, tableCopy.data.fieldMap[attachmentFieldId]],
+          [tableCopy.data.id, tableCopy.data.fieldMap[fieldCopy.data.id]],
+        ]) {
+          await assertPlacement(targetTableId, targetFieldId, true);
+        }
+      } finally {
+        if (previousCanaryHeader === undefined)
+          delete axios.defaults.headers.common[X_CANARY_HEADER];
+        else axios.defaults.headers.common[X_CANARY_HEADER] = previousCanaryHeader;
+      }
 
       const exportBuffer = await downloadExportedBaseZip(base.id);
       const zip = await unzipper.Open.buffer(exportBuffer);
@@ -2429,6 +2492,124 @@ describeByodbStorage('BYODB space storage placement (e2e)', () => {
     }
   }, 180_000);
 
+  it('Y6140 keeps a replacement field trash generation after V2 restore in a BYODB schema and resumes its checkpoint', async () => {
+    const schema = `byodb_field_trash_${Date.now().toString(36)}`;
+    const previousEnableCanaryFeature = process.env.ENABLE_CANARY_FEATURE;
+    process.env.ENABLE_CANARY_FEATURE = 'true';
+    let restoreSpaceId: string | undefined;
+    let restoreBaseId: string | undefined;
+    let restoreTableId: string | undefined;
+    const originalRead = V2FieldTrashRepository.prototype.getFieldTrash;
+    const read = vi.spyOn(V2FieldTrashRepository.prototype, 'getFieldTrash');
+
+    try {
+      const space = await createSpace({
+        name: 'BYODB field trash generation',
+        dataDb: {
+          mode: 'byodb',
+          url: byodbDataDatabaseUrl!,
+          targetMode: 'initialize-empty',
+          internalSchema: schema,
+        },
+      });
+      restoreSpaceId = space.id;
+      await updateSetting({
+        [SettingKey.CANARY_CONFIG]: { enabled: true, spaceIds: [space.id] },
+      });
+      const base = await createBase({ spaceId: space.id, name: 'BYODB field trash test' });
+      restoreBaseId = base.id;
+      const table = await createTable(base.id, {
+        name: 'Field trash test',
+        fields: [{ name: 'Name', type: FieldType.SingleLineText, isPrimary: true }],
+      });
+      restoreTableId = table.id;
+      const field = await createField(table.id, { name: 'Notes', type: FieldType.SingleLineText });
+      await deleteField(table.id, field.id);
+      const trashRows = () =>
+        dataDb<{ id: string; snapshot: string }>('table_trash').withSchema(schema);
+      const stored = await trashRows()
+        .where('table_id', table.id)
+        .where('resource_type', ResourceType.Field)
+        .first();
+      const trashId = stored!.id;
+
+      read.mockImplementationOnce(async function (this: V2FieldTrashRepository, ...args) {
+        const result = await originalRead.apply(this, args);
+        // Match the redo upsert's row replacement while keeping the timestamp and payload exact.
+        const changed = await trashRows()
+          .where({ id: trashId })
+          .update({ snapshot: dataDb.ref('snapshot') });
+        expect(changed).toBe(1);
+        return result;
+      });
+
+      const restored = await restoreTrash(trashId, table.id);
+      expect(restored.status).toBe(201);
+      expect(restored.headers[X_TEABLE_V2_HEADER]).toBe('true');
+      // The plan reads the row once and the restore validates that same snapshot
+      // before writing; the replacement keeps the payload, so the restore runs.
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(await trashRows().where({ id: trashId }).first()).toEqual(stored);
+      expect((await getFields(table.id)).data).toEqual(
+        expect.arrayContaining([expect.objectContaining({ id: field.id })])
+      );
+      const {
+        records: [pending, edited],
+      } = await createRecords(table.id, {
+        fieldKeyType: FieldKeyType.Id,
+        records: [{ fields: {} }, { fields: {} }],
+      });
+      const checkpoint = await metaDb('field')
+        .where({ id: field.id })
+        .select('id', 'created_time as createdTime', 'last_modified_time as lastModifiedTime')
+        .first();
+      await trashRows()
+        .where({ id: trashId })
+        .update({
+          snapshot: JSON.stringify({
+            ...JSON.parse(stored!.snapshot),
+            restoreAttemptFields: [checkpoint],
+            records: [pending, edited].map(({ id }) => ({ id, fields: { [field.id]: 'saved' } })),
+          }),
+        });
+      const edit = (value: string | null) =>
+        updateRecord(table.id, edited.id, {
+          fieldKeyType: FieldKeyType.Id,
+          record: { fields: { [field.id]: value } },
+        });
+      await edit('new value');
+      await expectRequestStatus(() => restoreTrash(trashId, table.id), 409);
+      expect((await getRecord(table.id, pending.id)).fields[field.id] ?? null).toBeNull();
+      expect((await getRecord(table.id, edited.id)).fields[field.id]).toBe('new value');
+      await edit(null);
+      expect((await restoreTrash(trashId, table.id)).status).toBe(201);
+      expect((await getRecord(table.id, pending.id)).fields[field.id]).toBe('saved');
+      expect((await getRecord(table.id, edited.id)).fields[field.id]).toBe('saved');
+      expect(await trashRows().where({ id: trashId }).first()).toBeUndefined();
+    } finally {
+      read.mockRestore();
+      await updateSetting({
+        [SettingKey.CANARY_CONFIG]: { enabled: false, spaceIds: [] },
+      }).catch(() => undefined);
+      if (previousEnableCanaryFeature === undefined) {
+        delete process.env.ENABLE_CANARY_FEATURE;
+      } else {
+        process.env.ENABLE_CANARY_FEATURE = previousEnableCanaryFeature;
+      }
+      if (restoreBaseId && restoreTableId) {
+        await permanentDeleteTable(restoreBaseId, restoreTableId).catch(() => undefined);
+      }
+      if (restoreBaseId) {
+        await permanentDeleteBase(restoreBaseId).catch(() => undefined);
+      }
+      if (restoreSpaceId) {
+        await permanentDeleteSpace(restoreSpaceId).catch(() => undefined);
+      }
+      await safeDropSchema(dataDb, restoreBaseId);
+      await safeDropSchema(dataDb, schema);
+    }
+  });
+
   it.each([
     ['default', false],
     ['default', true],
@@ -2516,7 +2697,18 @@ describeByodbStorage('BYODB space storage placement (e2e)', () => {
             .filter((line) => line.startsWith('data: {'))
             .map((line) => JSON.parse(line.slice(6)))
             .at(-1);
-          expect(done).toMatchObject({ id: 'done', status: 'fulfilled', engine: 'v2' });
+          expect(done).toMatchObject({
+            id: 'done',
+            engine: 'v2',
+            status: resetBeforeUndo ? 'unavailable' : 'fulfilled',
+            recordRestore: {
+              requested: 2,
+              restored: resetBeforeUndo ? 0 : 2,
+              permanentlyCleared: resetBeforeUndo ? 2 : 0,
+              alreadyPresent: 0,
+              unknown: 0,
+            },
+          });
           const readRows = async () =>
             (await getRecords(table.id, { fieldKeyType: FieldKeyType.Name })).records
               .map((row) => [row.id, row.fields.Name])
@@ -2556,6 +2748,1281 @@ describeByodbStorage('BYODB space storage placement (e2e)', () => {
         else process.env.ENABLE_CANARY_FEATURE = savedCanary;
         if (savedMembers === undefined) delete process.env.TEABLE_RECORD_TRASH_MEMBER_WRITES;
         else process.env.TEABLE_RECORD_TRASH_MEMBER_WRITES = savedMembers;
+        await updateSetting({ [SettingKey.CANARY_CONFIG]: { enabled: false, spaceIds: [] } });
+        await permanentDeleteSpace(space.id);
+        if (placement === 'byodb') await safeDropSchema(storage, schema);
+      }
+    }
+  );
+
+  // Run [Y6574] on develop with Y6574_CAPTURE_DEVELOP=true, then point
+  // Y6574_DEVELOP_LOG at its output on the same runner, databases and rollout.
+  // Regular split CI retains the four measurements without mixing runner baselines.
+  it.each([
+    ['default', 'members'],
+    ['default', 'json'],
+    ['byodb', 'members'],
+    ['byodb', 'json'],
+  ] as const)(
+    '[Y6574] %s %s times a 20,000-record permanent reset and replays the same receipt',
+    async (placement, format) => {
+      const schema = placement === 'byodb' ? `byodb_y6574_${Date.now().toString(36)}` : 'public';
+      const storage = placement === 'byodb' ? dataDb : defaultDataDb;
+      const space = await createSpace({
+        name: 'Y6574 large reset',
+        ...(placement === 'byodb'
+          ? {
+              dataDb: {
+                mode: 'byodb',
+                url: byodbDataDatabaseUrl!,
+                targetMode: 'initialize-empty',
+                internalSchema: schema,
+              },
+            }
+          : {}),
+      });
+      const savedCanary = process.env.ENABLE_CANARY_FEATURE;
+      const savedMembers = process.env.TEABLE_RECORD_TRASH_MEMBER_WRITES;
+      process.env.ENABLE_CANARY_FEATURE = 'true';
+      process.env.TEABLE_RECORD_TRASH_MEMBER_WRITES = String(format === 'members');
+      try {
+        await updateSetting({
+          [SettingKey.CANARY_CONFIG]: { enabled: true, spaceIds: [space.id] },
+        });
+        const base = await createBase({ spaceId: space.id, name: 'Y6574 reset timing' });
+        const table = await createTable(base.id, {
+          name: 'Reset all',
+          fields: [
+            { name: 'Title', type: FieldType.SingleLineText, isPrimary: true },
+            { name: 'Num', type: FieldType.Number },
+          ],
+          records: [],
+        });
+        const physical = parseDbTableName(table.dbTableName);
+        await storage.raw(
+          `INSERT INTO ??.?? (??, ??, __id, __created_by, __version)
+           SELECT 'row-' || i, i, 'rec' || lpad(i::text, 16, '0'), ?, 1
+           FROM generate_series(0, 19999) AS i`,
+          [
+            physical.schemaName,
+            physical.tableName,
+            table.fields[0].dbFieldName!,
+            table.fields[1].dbFieldName!,
+            userId,
+          ]
+        );
+        const headers = { 'X-Window-Id': `win-${table.id}`, [X_CANARY_HEADER]: 'true' };
+        const deletion = await axios.get<string>(`/table/${table.id}/selection/delete-stream`, {
+          params: { viewId: table.views[0].id, type: 'rows', ranges: '[[0,19999]]' },
+          headers,
+          responseType: 'text',
+        });
+        const last = deletion.data
+          .split('\n')
+          .filter((line) => line.startsWith('data: {'))
+          .at(-1)!;
+        expect(JSON.parse(last.slice(6)).data.deletedCount).toBe(20_000);
+        const rows = (relation: string) =>
+          storage.withSchema(schema).table(relation).where({ table_id: table.id });
+        const heads = await rows('table_trash').select('id', 'snapshot');
+        expect(heads).toHaveLength(1);
+        const [head] = heads;
+        expect(head.snapshot === RECORD_TRASH_MEMBER_SNAPSHOT).toBe(format === 'members');
+        const markers = () => rows('record_trash').where({ reason: 'deleted' });
+        await expect(
+          waitForCount(async () => Number((await markers().count({ n: '*' }))[0].n), 20_000)
+        ).resolves.toBe(20_000);
+        const [members] = await rows('record_trash_member').count({ n: '*' });
+        expect(Number(members.n)).toBe(format === 'members' ? 20_000 : 0);
+        const key = `reset-${table.id}`;
+        const reset = () =>
+          axios.delete('/trash/reset-items', {
+            params: { resourceType: 'table', resourceId: table.id },
+            headers: { ...headers, 'Idempotency-Key': key },
+          });
+        const start = performance.now();
+        const cleared = await reset();
+        const elapsedMs = performance.now() - start;
+        const sample = {
+          placement,
+          format,
+          forceV2: process.env.FORCE_V2_ALL,
+          records: 20_000,
+          elapsedMs,
+        };
+        for (const relation of ['table_trash', 'record_trash_member', 'record_trash']) {
+          expect(await rows(relation).first('table_id')).toBeUndefined();
+        }
+        const captureDevelop = process.env.Y6574_CAPTURE_DEVELOP === 'true';
+        // Only pre-ordering revisions lack a response body and replay support.
+        if (captureDevelop && cleared.data === '') {
+          process.stdout.write(`Y6574_DEVELOP ${JSON.stringify(sample)}\n`);
+          return;
+        }
+        expect(cleared.data.record).toBe(20_000);
+        expect((await reset()).data).toEqual(cleared.data);
+        const receipts = await rows('record_trash_receipt')
+          .where({ action_id: key, deletion_id: head.id, outcome: 'cleared' })
+          .orderBy('record_id')
+          .pluck('record_id');
+        expect(receipts).toEqual(
+          Array.from({ length: 20_000 }, (_, i) => `rec${String(i).padStart(16, '0')}`)
+        );
+        if (captureDevelop) {
+          process.stdout.write(`Y6574_DEVELOP ${JSON.stringify(sample)}\n`);
+          return;
+        }
+        process.stdout.write(`Y6574_RESET ${JSON.stringify(sample)}\n`);
+        const baselineLog = process.env.Y6574_DEVELOP_LOG;
+        if (baselineLog) {
+          const times = Array.from(
+            fs.readFileSync(baselineLog, 'utf8').matchAll(/Y6574_DEVELOP (\{[^\n]*\})/g),
+            (match) => JSON.parse(match[1]) as typeof sample
+          ).filter(
+            (row) =>
+              row.placement === placement &&
+              row.format === format &&
+              row.forceV2 === sample.forceV2 &&
+              row.records === sample.records
+          );
+          expect(times, 'Expected one matching develop timing').toHaveLength(1);
+          const baseline = times[0].elapsedMs;
+          expect(baseline).toBeGreaterThan(0);
+          process.stdout.write(
+            `Y6574_PAIR ${JSON.stringify({ ...sample, baseline, ratio: elapsedMs / baseline })}\n`
+          );
+          expect(elapsedMs, `${placement}/${format} vs develop ${baseline} ms`).toBeLessThan(
+            Math.max(baseline * 2, baseline + 100)
+          );
+        }
+      } finally {
+        if (savedCanary === undefined) delete process.env.ENABLE_CANARY_FEATURE;
+        else process.env.ENABLE_CANARY_FEATURE = savedCanary;
+        if (savedMembers === undefined) delete process.env.TEABLE_RECORD_TRASH_MEMBER_WRITES;
+        else process.env.TEABLE_RECORD_TRASH_MEMBER_WRITES = savedMembers;
+        await updateSetting({ [SettingKey.CANARY_CONFIG]: { enabled: false, spaceIds: [] } });
+        await permanentDeleteSpace(space.id);
+        if (placement === 'byodb') await safeDropSchema(storage, schema);
+      }
+    },
+    240_000
+  );
+
+  it.each(['default', 'byodb'] as const)(
+    '[Y6532] %s orders undo and reset for 5,000 of 20,000 records',
+    async (placement) => {
+      const schema = placement === 'byodb' ? `byodb_y6532_${Date.now().toString(36)}` : 'public';
+      const storage = placement === 'byodb' ? dataDb : defaultDataDb;
+      const space = await createSpace({
+        name: 'Y6532 large selection',
+        ...(placement === 'byodb'
+          ? {
+              dataDb: {
+                mode: 'byodb',
+                url: byodbDataDatabaseUrl!,
+                targetMode: 'initialize-empty',
+                internalSchema: schema,
+              },
+            }
+          : {}),
+      });
+      const savedCanary = process.env.ENABLE_CANARY_FEATURE;
+      process.env.ENABLE_CANARY_FEATURE = 'true';
+      try {
+        await updateSetting({
+          [SettingKey.CANARY_CONFIG]: { enabled: true, spaceIds: [space.id] },
+        });
+        const base = await createBase({ spaceId: space.id, name: 'Y6532 admission order' });
+        for (const resetFirst of [false, true]) {
+          const table = await createTable(base.id, {
+            name: resetFirst ? 'Reset first' : 'Undo first',
+            fields: [{ name: 'Title', type: FieldType.SingleLineText, isPrimary: true }],
+            records: [{ fields: { Title: '0' } }],
+          });
+          const physical = parseDbTableName(table.dbTableName);
+          const title = table.fields[0].dbFieldName!;
+          await storage.raw(
+            `INSERT INTO ??.?? (??, __id, __created_by, __version)
+             SELECT i::text, 'rec' || lpad(i::text, 16, '0'), ?, 1 FROM generate_series(1, 19999) AS i`,
+            [physical.schemaName, physical.tableName, title, userId]
+          );
+          const readRows = () =>
+            storage
+              .withSchema(physical.schemaName)
+              .table(physical.tableName)
+              .select('__id', title)
+              .orderBy('__auto_number');
+          const original = await readRows();
+          expect(original).toHaveLength(20_000);
+          const headers = { 'X-Window-Id': `win-${table.id}`, [X_CANARY_HEADER]: 'true' };
+          const terminal = (text: string) =>
+            JSON.parse(
+              text
+                .split('\n')
+                .filter((line) => line.startsWith('data: {'))
+                .at(-1)!
+                .slice(6)
+            );
+          const projector = app.get(V2RecordTrashService);
+          const persist = projector.persistDeletedRecords.bind(projector);
+          const projected = new Set<string>();
+          const projection = vi
+            .spyOn(projector, 'persistDeletedRecords')
+            .mockImplementation(async (...args) => {
+              await persist(...args);
+              if (args[0].tableId === table.id) {
+                for (const row of args[0].records) projected.add(row.id);
+              }
+            });
+          try {
+            const deletion = await axios.get<string>(`/table/${table.id}/selection/delete-stream`, {
+              params: { viewId: table.views[0].id, type: 'rows', ranges: '[[0,4999]]' },
+              headers,
+              responseType: 'text',
+            });
+            expect(terminal(deletion.data).data.deletedRecordIds).toEqual(
+              original.slice(0, 5000).map((row) => row.__id)
+            );
+            const undoKey = `undo-${table.id}`;
+            const undo = () =>
+              axios.post<string>(`/table/${table.id}/undo-redo/undo-stream`, undefined, {
+                headers: { ...headers, 'Idempotency-Key': undoKey },
+                responseType: 'text',
+              });
+            const resetKey = `reset-${table.id}`;
+            const reset = () =>
+              axios.delete('/trash/reset-items', {
+                params: { resourceType: 'table', resourceId: table.id },
+                headers: { 'Idempotency-Key': resetKey, 'X-Window-Id': `reset-window-${table.id}` },
+              });
+            const container = await app.get(V2ContainerService).getContainerForTable(table.id);
+            const store = container.resolve<IUndoRedoStore>(v2CoreTokens.undoRedoStore);
+            const resume = Promise.withResolvers<void>();
+            const progress = store.markProgress.bind(store);
+            let paused = false;
+            const barrier = vi
+              .spyOn(store, 'markProgress')
+              .mockImplementation(async (scope, token, index) => {
+                const committed = await progress(scope, token, index);
+                if (
+                  !resetFirst &&
+                  !paused &&
+                  scope.tableId.toString() === table.id &&
+                  committed.isOk()
+                ) {
+                  paused = true;
+                  await resume.promise;
+                }
+                return committed;
+              });
+            const waitForAction = (db: KnexType, id: string, state: 'running' | 'waiting') =>
+              vi.waitFor(
+                async () => {
+                  const action = await db
+                    .withSchema(schema)
+                    .table('record_trash_action')
+                    .where({ table_id: table.id, id })
+                    .first('state');
+                  expect(action?.state).toBe(state);
+                },
+                { timeout: 30_000 }
+              );
+            const pending: Promise<unknown>[] = [];
+            try {
+              let undoResponse: string;
+              if (resetFirst) {
+                // Operation history alone requires metadata cleanup, even without comments.
+                const ops = app.get(PrismaService).ops;
+                await ops.createMany({
+                  data: [original[0], original[5000]].map((row) => ({
+                    collection: table.id,
+                    docId: row.__id,
+                    docType: 'record',
+                    version: 1,
+                    operation: '{}',
+                    createdBy: userId,
+                  })),
+                });
+                const requests = await storage.transaction(async (guard) => {
+                  await guard.raw('SELECT pg_advisory_xact_lock(hashtextextended(?, 0))', [
+                    recordTrashResetLockKey(table.id),
+                  ]);
+                  const clearing = reset();
+                  pending.push(clearing);
+                  await waitForAction(guard, resetKey, 'running');
+                  const queued = undo();
+                  pending.push(queued);
+                  await waitForAction(guard, undoKey, 'waiting');
+                  return { clearing, queued };
+                });
+                expect((await requests.clearing).data.record).toBe(5000);
+                undoResponse = (await requests.queued).data;
+                expect(
+                  await ops.findMany({ where: { collection: table.id }, select: { docId: true } })
+                ).toEqual([{ docId: original[5000].__id }]);
+                const clearedIds = await storage
+                  .withSchema(schema)
+                  .table('record_trash_receipt')
+                  .where({ table_id: table.id, action_id: resetKey, outcome: 'cleared' })
+                  .pluck('record_id');
+                expect(clearedIds.sort()).toEqual(
+                  original
+                    .slice(0, 5000)
+                    .map((row) => row.__id)
+                    .sort()
+                );
+                expect(clearedIds).toHaveLength(5000);
+              } else {
+                const replay = undo();
+                pending.push(replay);
+                await vi.waitFor(() => expect(paused).toBe(true), { timeout: 30_000 });
+                const queued = reset();
+                pending.push(queued);
+                await waitForAction(storage, resetKey, 'waiting');
+                resume.resolve();
+                undoResponse = (await replay).data;
+                expect((await queued).data.record).toBe(0);
+              }
+              const done = terminal(undoResponse);
+              expect(done).toMatchObject({
+                id: 'done',
+                engine: 'v2',
+                status: resetFirst ? 'unavailable' : 'fulfilled',
+                recordRestore: {
+                  requested: 5000,
+                  restored: resetFirst ? 0 : 5000,
+                  permanentlyCleared: resetFirst ? 5000 : 0,
+                  alreadyPresent: 0,
+                  unknown: 0,
+                },
+              });
+              expect((await reset()).data.record).toBe(done.recordRestore.permanentlyCleared);
+              expect(terminal((await undo()).data)).toEqual(done);
+              await vi.waitFor(() => expect(projected.size).toBe(5000), { timeout: 30_000 });
+              for (const relation of ['table_trash', 'record_trash_member', 'record_trash']) {
+                const remaining = await storage
+                  .withSchema(schema)
+                  .table(relation)
+                  .where({ table_id: table.id })
+                  .first('table_id');
+                expect(remaining).toBeUndefined();
+              }
+              expect(await readRows()).toEqual(resetFirst ? original.slice(5000) : original);
+            } finally {
+              resume.resolve();
+              await Promise.allSettled(pending);
+              barrier.mockRestore();
+            }
+          } finally {
+            projection.mockRestore();
+          }
+          if (!resetFirst) {
+            const deleteAll = () =>
+              axios.get<string>(`/table/${table.id}/selection/delete-stream`, {
+                params: { viewId: table.views[0].id, type: 'rows', ranges: '[[0,19999]]' },
+                headers,
+                responseType: 'text',
+              });
+            expect(terminal((await deleteAll()).data).data.deletedCount).toBe(20_000);
+            const restored = await axios.post(`/table/${table.id}/undo-redo/undo`, undefined, {
+              headers,
+            });
+            expect(restored.data.recordRestore.restored).toBe(20_000);
+            expect(terminal((await deleteAll()).data).data.deletedCount).toBe(20_000);
+            const start = performance.now();
+            const cleared = await axios.delete('/trash/reset-items', {
+              params: { resourceType: 'table', resourceId: table.id },
+            });
+            const elapsedMs = performance.now() - start;
+            expect(cleared.data.record).toBe(20_000);
+            process.stdout.write(`Y6574_AFTER_UNDO ${JSON.stringify({ placement, elapsedMs })}\n`);
+          }
+        }
+      } finally {
+        if (savedCanary === undefined) delete process.env.ENABLE_CANARY_FEATURE;
+        else process.env.ENABLE_CANARY_FEATURE = savedCanary;
+        await updateSetting({ [SettingKey.CANARY_CONFIG]: { enabled: false, spaceIds: [] } });
+        await permanentDeleteSpace(space.id);
+        if (placement === 'byodb') await safeDropSchema(storage, schema);
+      }
+    },
+    240_000
+  );
+
+  it.each(['default', 'byodb'] as const)(
+    '[T8719] %s table reset preserves a restored field and its values over a stale snapshot',
+    async (placement) => {
+      const schema = placement === 'byodb' ? `byodb_t8719_${Date.now().toString(36)}` : 'public';
+      const storage = placement === 'byodb' ? dataDb : defaultDataDb;
+      const space = await createSpace({
+        name: 'T8719 restored field reset',
+        ...(placement === 'byodb'
+          ? {
+              dataDb: {
+                mode: 'byodb',
+                url: byodbDataDatabaseUrl!,
+                targetMode: 'initialize-empty',
+                internalSchema: schema,
+              },
+            }
+          : {}),
+      });
+      const savedCanary = process.env.ENABLE_CANARY_FEATURE;
+      process.env.ENABLE_CANARY_FEATURE = 'true';
+      try {
+        await updateSetting({
+          [SettingKey.CANARY_CONFIG]: { enabled: true, spaceIds: [space.id] },
+        });
+        const base = await createBase({ spaceId: space.id, name: 'T8719 field trash reset' });
+        const table = await createTable(base.id, {
+          name: 'Restored field reset',
+          fields: [
+            { name: 'Name', type: FieldType.SingleLineText, isPrimary: true },
+            { name: 'Score', type: FieldType.Number },
+          ],
+          records: [0, 1, 2].map((score, index) => ({
+            fields: { Name: `row-${index}`, Score: score },
+          })),
+        });
+        const score = table.fields.find(({ type }) => type === FieldType.Number)!;
+        const trashRows = () =>
+          storage
+            .withSchema(schema)
+            .table('table_trash')
+            .where({ table_id: table.id, resource_type: ResourceType.Field });
+        const values = async () =>
+          (await getRecords(table.id, { fieldKeyType: FieldKeyType.Id })).records
+            .map((record) => record.fields[score.id])
+            .sort();
+        const resetKey = `t8719-reset-${table.id}`;
+        const reset = () =>
+          axios.delete('/trash/reset-items', {
+            params: { resourceType: ResourceType.Table, resourceId: table.id },
+            headers: { 'Idempotency-Key': resetKey, 'X-Window-Id': `reset-${table.id}` },
+          });
+
+        await deleteField(table.id, score.id);
+        const stored = await trashRows().first();
+        expect(stored).toBeTruthy();
+        expect((await restoreTrash(stored!.id, table.id)).status).toBe(201);
+        await storage.withSchema(schema).table('table_trash').where({ id: stored!.id }).delete();
+        // Simulate a stale pre-upgrade snapshot left behind after the field was restored.
+        await storage.withSchema(schema).table('table_trash').insert(stored!);
+        expect(await values()).toEqual([0, 1, 2]);
+
+        const cleared = await reset();
+        expect(cleared.data.field).toBe(0);
+        await expect(trashRows().where({ id: stored!.id }).first()).resolves.toBeUndefined();
+        expect((await getFields(table.id)).data).toEqual(
+          expect.arrayContaining([expect.objectContaining({ id: score.id })])
+        );
+        expect(await values()).toEqual([0, 1, 2]);
+
+        // A newer deletion of the restored field must survive replaying the old reset.
+        await deleteField(table.id, score.id);
+        const newer = await trashRows().first();
+        expect(newer).toBeTruthy();
+        const replay = await reset();
+        expect(replay.data).toEqual(cleared.data);
+        await expect(trashRows().where({ id: newer!.id }).first()).resolves.toBeDefined();
+        expect((await restoreTrash(newer!.id, table.id)).status).toBe(201);
+        expect(await values()).toEqual([0, 1, 2]);
+      } finally {
+        if (savedCanary === undefined) delete process.env.ENABLE_CANARY_FEATURE;
+        else process.env.ENABLE_CANARY_FEATURE = savedCanary;
+        await updateSetting({ [SettingKey.CANARY_CONFIG]: { enabled: false, spaceIds: [] } });
+        await permanentDeleteSpace(space.id);
+        if (placement === 'byodb') await safeDropSchema(dataDb, schema);
+      }
+    }
+  );
+
+  it.each(['default', 'byodb'] as const)(
+    '[Y6572/Y6573] %s retires abandoned requests and restores an upgrade-era deletion',
+    async (placement) => {
+      const schema =
+        placement === 'byodb' ? `byodb_legacy_undo_${Date.now().toString(36)}` : 'public';
+      const storage = placement === 'byodb' ? dataDb : defaultDataDb;
+      const space = await createSpace({
+        name: 'Interrupted and pre-upgrade undo',
+        ...(placement === 'byodb'
+          ? {
+              dataDb: {
+                mode: 'byodb',
+                url: byodbDataDatabaseUrl!,
+                targetMode: 'initialize-empty',
+                internalSchema: schema,
+              },
+            }
+          : {}),
+      });
+      const savedCanary = process.env.ENABLE_CANARY_FEATURE;
+      process.env.ENABLE_CANARY_FEATURE = 'true';
+      try {
+        await updateSetting({
+          [SettingKey.CANARY_CONFIG]: { enabled: true, spaceIds: [space.id] },
+        });
+        const base = await createBase({ spaceId: space.id, name: 'Recovery' });
+        const table = await createTable(base.id, {
+          name: 'Legacy delete',
+          fields: [{ name: 'Name', type: FieldType.SingleLineText }],
+          records: Array.from({ length: 201 }, (_, i) => ({ fields: { Name: `original-${i}` } })),
+        });
+        const tableId = table.id;
+        const headers = { 'X-Window-Id': `legacy-${tableId}`, [X_CANARY_HEADER]: 'true' };
+        const ids = table.records.map(({ id }) => id);
+        await axios.patch(
+          `/table/${tableId}/selection/delete-by-id-stream`,
+          { viewId: table.views[0].id, selection: { recordIds: ids } },
+          { headers }
+        );
+        const actions = () => storage.withSchema(schema).table('record_trash_action');
+        const scope = {
+          table_id: tableId,
+          actor_id: userId,
+          window_id: 'lost-window',
+          lease_until: new Date(0),
+        };
+        await actions().insert([
+          {
+            ...scope,
+            id: 'lost-owner',
+            sequence: -2,
+            kind: 'undo',
+            state: 'running',
+            fence: 'lost-fence',
+            result: { requested: 3 },
+          },
+          {
+            ...scope,
+            id: 'abandoned-reset',
+            sequence: -1,
+            kind: 'reset',
+            state: 'waiting',
+            fence: null,
+            result: {},
+          },
+        ]);
+        await storage.withSchema(schema).table('record_trash_receipt').insert({
+          table_id: tableId,
+          action_id: 'lost-owner',
+          deletion_id: 'previous-generation',
+          record_id: 'previous-record',
+          outcome: 'restored',
+        });
+        const container = await app.get(V2ContainerService).getContainerForTable(tableId);
+        const store = container.resolve<IUndoRedoStore>(v2CoreTokens.undoRedoStore);
+        const readEntry = store.readReservedEntry.bind(store);
+        const legacy = vi.spyOn(store, 'readReservedEntry').mockImplementation(async (...args) =>
+          (await readEntry(...args)).map((entry) => {
+            if (entry.undoCommand.type !== 'RestoreRecords') return entry;
+            const payload = { ...entry.undoCommand.payload };
+            delete payload.deletionOperationId;
+            return { ...entry, undoCommand: { ...entry.undoCommand, payload } };
+          })
+        );
+        try {
+          const replay = await axios.post(`/table/${tableId}/undo-redo/undo`, undefined, {
+            headers,
+            timeout: 15_000,
+          });
+          expect(replay.data).toMatchObject({
+            status: 'fulfilled',
+            recordRestore: { requested: 201, restored: 201 },
+          });
+          expect(
+            (await getRecords(tableId, { take: 201 })).records.map(({ id }) => id).sort()
+          ).toEqual([...ids].sort());
+          expect(
+            await actions().where({ table_id: tableId, id: 'lost-owner' }).first('state', 'result')
+          ).toMatchObject({
+            state: 'finished',
+            result: { interruption: 'worker_lost', recordRestore: { restored: 1, unprocessed: 2 } },
+          });
+          expect(
+            await actions().where({ table_id: tableId, id: 'abandoned-reset' }).pluck('state')
+          ).toEqual(['failed']);
+        } finally {
+          legacy.mockRestore();
+        }
+      } finally {
+        if (savedCanary === undefined) delete process.env.ENABLE_CANARY_FEATURE;
+        else process.env.ENABLE_CANARY_FEATURE = savedCanary;
+        await updateSetting({ [SettingKey.CANARY_CONFIG]: { enabled: false, spaceIds: [] } });
+        await permanentDeleteSpace(space.id);
+        if (placement === 'byodb') await safeDropSchema(storage, schema);
+      }
+    },
+    60_000
+  );
+
+  it.each(['default', 'byodb'] as const)(
+    '[Y6532/e980] %s reset retires a revoked partial undo at its own cutoff',
+    async (placement) => {
+      const schema = placement === 'byodb' ? `byodb_e980_${Date.now().toString(36)}` : 'public';
+      const storage = placement === 'byodb' ? dataDb : defaultDataDb;
+      const space = await createSpace({
+        name: 'Interrupted undo',
+        ...(placement === 'byodb'
+          ? {
+              dataDb: {
+                mode: 'byodb',
+                url: byodbDataDatabaseUrl!,
+                targetMode: 'initialize-empty',
+                internalSchema: schema,
+              },
+            }
+          : {}),
+      });
+      const savedCanary = process.env.ENABLE_CANARY_FEATURE;
+      process.env.ENABLE_CANARY_FEATURE = 'true';
+      try {
+        await updateSetting({
+          [SettingKey.CANARY_CONFIG]: { enabled: true, spaceIds: [space.id] },
+        });
+        const base = await createBase({ spaceId: space.id, name: 'Undo cutoff' });
+        const email = `e980-${placement}-${base.id.toLowerCase()}@example.test`;
+        const issuer = await createNewUserAxios({ email, password: 'Synthetic-e980-7' });
+        await emailSpaceInvitation({
+          spaceId: space.id,
+          emailSpaceInvitationRo: { emails: [email], role: 'editor' },
+        });
+        const tokenClient = createAxios();
+        tokenClient.defaults.baseURL = axios.defaults.baseURL;
+        const table = await createTable(base.id, {
+          name: 'Rows',
+          fields: [{ name: 'Name', type: FieldType.SingleLineText, isPrimary: true }],
+          records: Array.from({ length: 202 }, (_, i) => ({ fields: { Name: `row-${i}` } })),
+        });
+        const token = (
+          await issuer.post<CreateAccessTokenVo>('/access-token', {
+            name: 'Restore only',
+            baseIds: [base.id],
+            scopes: ['table|read', 'record|read', 'record|create'],
+            expiredTime: new Date(Date.now() + 86400000).toISOString(),
+          })
+        ).data;
+        try {
+          const ids = table.records.map((r) => r.id);
+          const headers = { 'X-Window-Id': `undo-${table.id}`, [X_CANARY_HEADER]: 'true' };
+          const path = `/table/${table.id}`;
+          await issuer.patch(
+            `${path}/selection/delete-by-id-stream`,
+            { viewId: table.views[0].id, selection: { recordIds: ids.slice(0, 201) } },
+            { headers }
+          );
+          const container = await app.get(V2ContainerService).getContainerForTable(table.id);
+          const store = container.resolve<IUndoRedoStore>(v2CoreTokens.undoRedoStore);
+          const mark = store.markProgress.bind(store);
+          const checkpoint = vi
+            .spyOn(store, 'markProgress')
+            .mockImplementation(async (scope, lease, index) => {
+              const result = await mark(scope, lease, index);
+              if (scope.tableId.toString() === table.id && result.isOk())
+                throw new Error('Simulated worker loss after committed batch');
+              return result;
+            });
+          const undoKey = `undo-key-${table.id}`;
+          const resetKey = `reset-key-${table.id}`;
+          const resetParams = {
+            params: { resourceType: 'table', resourceId: table.id },
+            headers: { 'Idempotency-Key': resetKey },
+          };
+          const undoHeaders = { ...headers, 'Idempotency-Key': undoKey };
+          try {
+            const first = await tokenClient.post(`${path}/undo-redo/undo`, undefined, {
+              headers: { ...undoHeaders, Cookie: '', Authorization: `Bearer ${token.token}` },
+            });
+            expect(first.data.status).toBe('failed');
+          } finally {
+            checkpoint.mockRestore();
+          }
+          const receipts = () =>
+            storage
+              .withSchema(schema)
+              .table('record_trash_receipt')
+              .where({ table_id: table.id, action_id: undoKey, outcome: 'restored' });
+          const restoredIds: string[] = await receipts().pluck('record_id');
+          expect(restoredIds.length).toBeGreaterThan(0);
+          expect(restoredIds.length).toBeLessThan(201);
+          const denied = await tokenClient.delete('/trash/reset-items', {
+            ...resetParams,
+            headers: { ...resetParams.headers, Cookie: '', Authorization: `Bearer ${token.token}` },
+            validateStatus: () => true,
+          });
+          expect(denied.status).toBe(403);
+          const queuedToken = (
+            await createAccessToken({
+              name: 'Queued reset',
+              baseIds: [base.id],
+              scopes: ['table|read', 'table|trash_reset'],
+              expiredTime: new Date(Date.now() + 86400000).toISOString(),
+            })
+          ).data;
+          const deniedKey = `queued-${table.id}`;
+          const rejectedReset = tokenClient.delete('/trash/reset-items', {
+            params: resetParams.params,
+            headers: { 'Idempotency-Key': deniedKey, Authorization: `Bearer ${queuedToken.token}` },
+            validateStatus: () => true,
+          });
+          await vi.waitFor(
+            async () =>
+              expect(
+                await storage
+                  .withSchema(schema)
+                  .table('record_trash_action')
+                  .where({ table_id: table.id, id: deniedKey })
+                  .pluck('state')
+              ).toEqual(['waiting']),
+            { timeout: 5000 }
+          );
+          const changedCredential = await axios.delete('/trash/reset-items', {
+            params: resetParams.params,
+            headers: { 'Idempotency-Key': deniedKey },
+            validateStatus: () => true,
+          });
+          expect(changedCredential.status).toBe(403);
+          const reset = axios.delete('/trash/reset-items', resetParams);
+          const laterHeaders = { ...headers, 'X-Window-Id': `later-${table.id}` };
+          try {
+            await vi.waitFor(
+              async () =>
+                expect(
+                  await storage
+                    .withSchema(schema)
+                    .table('record_trash_action')
+                    .where({ table_id: table.id, id: resetKey })
+                    .pluck('state')
+                ).toEqual(['waiting']),
+              { timeout: 5000 }
+            );
+            await deleteAccessToken(queuedToken.id);
+            await axios.delete(`${path}/record/${ids[201]}`, { headers: laterHeaders });
+          } finally {
+            await app.get(PrismaService).accessToken.update({
+              where: { id: token.id },
+              data:
+                placement === 'default'
+                  ? { expiredTime: new Date(0) }
+                  : { scopes: JSON.stringify(['table|read', 'record|read']) },
+            });
+          }
+          expect((await rejectedReset).status).toBe(403);
+          const rejected = await storage
+            .withSchema(schema)
+            .table('record_trash_action')
+            .where({ table_id: table.id, id: deniedKey })
+            .first('state', 'result');
+          expect(rejected).toMatchObject({
+            state: 'failed',
+            result: { reason: 'authorization_lost' },
+          });
+          expect(
+            await storage
+              .withSchema(schema)
+              .table('record_trash_receipt')
+              .where({ table_id: table.id, action_id: deniedKey, outcome: 'cleared' })
+              .pluck('record_id')
+          ).toEqual([]);
+          const cleared = (await reset).data;
+          expect(cleared.record).toBe(201 - restoredIds.length);
+          expect((await axios.delete('/trash/reset-items', resetParams)).data).toEqual(cleared);
+          const partial = (
+            await issuer.post(`${path}/undo-redo/undo`, undefined, { headers: undoHeaders })
+          ).data;
+          expect(partial).toMatchObject({
+            status: 'partial',
+            interruption: 'authorization_lost',
+            recordRestore: {
+              requested: 201,
+              restored: restoredIds.length,
+              unprocessed: 201 - restoredIds.length,
+              permanentlyCleared: 0,
+            },
+          });
+          expect(
+            (await issuer.post(`${path}/undo-redo/undo`, undefined, { headers: undoHeaders })).data
+          ).toEqual(partial);
+          process.stdout.write(
+            `E980_RECEIPT ${JSON.stringify({ placement, restored: restoredIds.length, remaining: 201 - restoredIds.length, cleared: cleared.record, interrupted: partial.interruption, refusedReset: rejected.state, laterRestored: ids[201] })}\n`
+          );
+          expect(
+            (await getRecords(table.id, { take: 202 })).records.map((r) => r.id).sort()
+          ).toEqual([...restoredIds].sort());
+          expect(
+            (await axios.post(`${path}/undo-redo/undo`, undefined, { headers: laterHeaders })).data
+              .recordRestore.restored
+          ).toBe(1);
+          expect(
+            (await getRecords(table.id, { take: 202 })).records.map((r) => r.id).sort()
+          ).toEqual([...restoredIds, ids[201]].sort());
+        } finally {
+          await issuer.delete(`/access-token/${token.id}`);
+        }
+        const pageTable = await createTable(base.id, {
+          name: 'Partial reset receipts',
+          fields: [{ name: 'Name', type: FieldType.SingleLineText, isPrimary: true }],
+          records: Array.from({ length: 501 }, (_, index) => ({
+            fields: { Name: `page-${index}` },
+          })),
+        });
+        const pageId = pageTable.id;
+        const pageWindow = `page-${pageId}`;
+        const pageHeaders = { 'X-Window-Id': pageWindow, [X_CANARY_HEADER]: 'true' };
+        const meta = app.get(PrismaService);
+        const metadata = pageTable.records.map(({ id: recordId }) => ({
+          tableId: pageId,
+          recordId,
+          createdBy: userId,
+        }));
+        await meta.comment.createMany({
+          data: metadata.map((row) => ({ ...row, content: row.recordId })),
+        });
+        await meta.commentSubscription.createMany({ data: metadata });
+        await axios.patch(
+          `/table/${pageId}/selection/delete-by-id-stream`,
+          {
+            viewId: pageTable.views[0].id,
+            selection: { recordIds: pageTable.records.map((row) => row.id) },
+          },
+          { headers: pageHeaders }
+        );
+        const pageMarkers = () =>
+          storage
+            .withSchema(schema)
+            .table('record_trash')
+            .where({ table_id: pageId, reason: 'deleted' });
+        await expect(
+          waitForCount(async () => Number((await pageMarkers().count({ n: '*' }))[0].n), 501)
+        ).resolves.toBe(501);
+        // A projection can hold the head after the reset has been admitted. Revoke
+        // the grant while PostgreSQL is blocking the reset, not before its request.
+        const blockedToken = (
+          await createAccessToken({
+            name: 'Reset waiting for the head',
+            baseIds: [base.id],
+            scopes: ['table|read', 'table|trash_reset'],
+            expiredTime: new Date(Date.now() + 86400000).toISOString(),
+          })
+        ).data;
+        const blockedKey = `blocked-${pageId}`;
+        const { request, waiters } = await storage.transaction(async (guard) => {
+          await guard.raw('SELECT pg_advisory_xact_lock(hashtextextended(?, 0))', [
+            recordTrashResetLockKey(pageId),
+          ]);
+          const request = tokenClient.delete('/trash/reset-items', {
+            params: { resourceType: 'table', resourceId: pageId },
+            headers: {
+              'Idempotency-Key': blockedKey,
+              Authorization: `Bearer ${blockedToken.token}`,
+            },
+            validateStatus: () => true,
+          });
+          const waiters = await waitForAtLeast(async () => {
+            const [row] = await rawRows<{ count: number }>(
+              guard,
+              `SELECT count(*)::int AS count FROM pg_locks
+               WHERE locktype = 'advisory' AND NOT granted AND objsubid = 1
+                 AND (classid::bigint << 32 | objid::bigint) = hashtextextended(?, 0)`,
+              [recordTrashResetLockKey(pageId)]
+            );
+            return row.count;
+          }, 1);
+          await meta.accessToken.update({
+            where: { id: blockedToken.id },
+            data: { expiredTime: new Date(0) },
+          });
+          return { request, waiters };
+        });
+        expect((await request).status).toBe(403);
+        expect(waiters).toBe(1);
+        expect(
+          await storage
+            .withSchema(schema)
+            .table('record_trash_receipt')
+            .where({ table_id: pageId, action_id: blockedKey, outcome: 'cleared' })
+            .first('record_id')
+        ).toBeUndefined();
+        expect(Number((await pageMarkers().count({ n: '*' }))[0].n)).toBe(501);
+        expect(await meta.comment.count({ where: { tableId: pageId } })).toBe(501);
+        expect(await meta.commentSubscription.count({ where: { tableId: pageId } })).toBe(501);
+        await deleteAccessToken(blockedToken.id);
+        const resetToken = (
+          await createAccessToken({
+            name: 'Page reset',
+            baseIds: [base.id],
+            scopes: ['table|read', 'table|trash_reset'],
+            expiredTime: new Date(Date.now() + 86400000).toISOString(),
+          })
+        ).data;
+        const pageKey = `page-key-${pageId}`;
+        const pageParams = { resourceType: 'table', resourceId: pageId };
+        const permission = app.get(PermissionService);
+        const fingerprint = permission.undoCredentialFingerprint.bind(permission);
+        const pageReceipts = () =>
+          storage
+            .withSchema(schema)
+            .table('record_trash_receipt')
+            .where({ table_id: pageId, action_id: pageKey, outcome: 'cleared' });
+        const expiry = vi
+          .spyOn(permission, 'undoCredentialFingerprint')
+          .mockImplementation(async (actor, tid) => {
+            if (
+              tid === resetToken.id &&
+              Number((await pageReceipts().count({ n: '*' }))[0].n) >= 500
+            ) {
+              await app
+                .get(PrismaService)
+                .accessToken.update({ where: { id: tid }, data: { expiredTime: new Date(0) } });
+            }
+            return fingerprint(actor, tid);
+          });
+        try {
+          const partialReset = (
+            await tokenClient.delete('/trash/reset-items', {
+              params: pageParams,
+              headers: { 'Idempotency-Key': pageKey, Authorization: `Bearer ${resetToken.token}` },
+            })
+          ).data;
+          expect(partialReset).toMatchObject({ record: 500, reason: 'authorization_lost' });
+          const replay = await axios.delete('/trash/reset-items', {
+            params: pageParams,
+            headers: { 'Idempotency-Key': pageKey },
+          });
+          expect(replay.data).toEqual(partialReset);
+          const clearedIds = new Set(await pageReceipts().pluck('record_id'));
+          const survivors = pageTable.records.filter((row) => !clearedIds.has(row.id));
+          expect(survivors).toHaveLength(1);
+          expect(await pageMarkers().pluck('record_id')).toEqual([survivors[0].id]);
+          expect(
+            await meta.comment.findMany({
+              where: { tableId: pageId },
+              select: { recordId: true, content: true },
+            })
+          ).toEqual([{ recordId: survivors[0].id, content: survivors[0].id }]);
+          expect(
+            await meta.commentSubscription.findMany({
+              where: { tableId: pageId },
+              select: { recordId: true },
+            })
+          ).toEqual([{ recordId: survivors[0].id }]);
+          const recovered = await axios.post(`/table/${pageId}/undo-redo/undo`, undefined, {
+            headers: pageHeaders,
+          });
+          expect(recovered.data.recordRestore).toMatchObject({
+            requested: 501,
+            restored: 1,
+            permanentlyCleared: 500,
+          });
+          expect((await getRecords(pageId, { take: 501 })).records.map((r) => r.id)).toEqual([
+            survivors[0].id,
+          ]);
+          const readyId = survivors[0].id;
+          const readyHeaders = { ...pageHeaders, 'Idempotency-Key': `ready-${pageId}` };
+          await axios.delete(`/table/${pageId}/record/${readyId}`, { headers: pageHeaders });
+          const readyToken = (
+            await createAccessToken({
+              name: 'Ready undo',
+              baseIds: [base.id],
+              scopes: ['table|read', 'record|create'],
+              expiredTime: new Date(Date.now() + 86400000).toISOString(),
+            })
+          ).data;
+          const readyContainer = await app.get(V2ContainerService).getContainerForTable(pageId);
+          const readyStore = readyContainer.resolve<IUndoRedoStore>(v2CoreTokens.undoRedoStore);
+          const commitCursor = readyStore.commit.bind(readyStore);
+          const afterCursor = vi
+            .spyOn(readyStore, 'commit')
+            .mockImplementation(async (scope, reservation) => {
+              const committed = await commitCursor(scope, reservation);
+              if (scope.tableId.toString() === pageId && committed.isOk())
+                throw new Error('Interrupted after cursor commit');
+              return committed;
+            });
+          try {
+            const stalled = await tokenClient.post(`/table/${pageId}/undo-redo/undo`, undefined, {
+              headers: { ...readyHeaders, Authorization: `Bearer ${readyToken.token}` },
+            });
+            expect(stalled.data.status).toBe('failed');
+          } finally {
+            afterCursor.mockRestore();
+            await deleteAccessToken(readyToken.id);
+          }
+          const terminal = (
+            await axios.post(`/table/${pageId}/undo-redo/undo`, undefined, {
+              headers: readyHeaders,
+            })
+          ).data;
+          expect(terminal).toMatchObject({
+            status: 'fulfilled',
+            recordRestore: { requested: 1, restored: 1 },
+          });
+          expect(terminal.interruption).toBeUndefined();
+          expect(
+            (
+              await axios.post(`/table/${pageId}/undo-redo/undo`, undefined, {
+                headers: readyHeaders,
+              })
+            ).data
+          ).toEqual(terminal);
+          expect((await getRecords(pageId, { take: 501 })).records.map((r) => r.id)).toEqual([
+            readyId,
+          ]);
+          const earlier = (await createRecords(pageId, { records: [{ fields: {} }] })).records[0]
+            .id;
+          await axios.delete(`/table/${pageId}/record/${earlier}`, { headers: pageHeaders });
+          await axios.delete(`/table/${pageId}/record/${readyId}`, { headers: pageHeaders });
+          const beforeHeaders = { ...pageHeaders, 'Idempotency-Key': `before-${pageId}` };
+          const beforeCursor = vi.spyOn(readyStore, 'commit').mockImplementationOnce(async () => {
+            throw new Error('Interrupted before cursor commit');
+          });
+          try {
+            expect(
+              (
+                await axios.post(`/table/${pageId}/undo-redo/undo`, undefined, {
+                  headers: beforeHeaders,
+                })
+              ).data.status
+            ).toBe('failed');
+          } finally {
+            beforeCursor.mockRestore();
+          }
+          const resume = () =>
+            axios.post(`/table/${pageId}/undo-redo/undo`, undefined, { headers: beforeHeaders });
+          const resumed = (await resume()).data;
+          expect(resumed).toMatchObject({
+            status: 'fulfilled',
+            recordRestore: { requested: 1, restored: 1 },
+          });
+          expect((await resume()).data).toEqual(resumed);
+          expect((await getRecords(pageId, { take: 501 })).records.map((r) => r.id)).toEqual([
+            readyId,
+          ]);
+          await axios.post(`/table/${pageId}/undo-redo/undo`, undefined, { headers: pageHeaders });
+          expect((await getRecords(pageId, { take: 501 })).records.map((r) => r.id).sort()).toEqual(
+            [earlier, readyId].sort()
+          );
+          const batch = await createRecords(pageId, {
+            records: Array.from({ length: 201 }, () => ({ fields: {} })),
+          });
+          await axios.patch(
+            `/table/${pageId}/selection/delete-by-id-stream`,
+            {
+              viewId: pageTable.views[0].id,
+              selection: { recordIds: batch.records.map((r) => r.id) },
+            },
+            { headers: pageHeaders }
+          );
+          const batchToken = (
+            await createAccessToken({
+              name: 'Partial undo',
+              baseIds: [base.id],
+              scopes: ['table|read', 'record|create'],
+              expiredTime: new Date(Date.now() + 86400000).toISOString(),
+            })
+          ).data;
+          const markProgress = readyStore.markProgress.bind(readyStore);
+          const revoke = vi
+            .spyOn(readyStore, 'markProgress')
+            .mockImplementation(async (scope, lease, index) => {
+              const result = await markProgress(scope, lease, index);
+              if (scope.tableId.toString() === pageId && result.isOk()) {
+                await meta.accessToken.update({
+                  where: { id: batchToken.id },
+                  data: { expiredTime: new Date(0) },
+                });
+              }
+              return result;
+            });
+          const partialKey = `live-partial-${pageId}`;
+          const partialHeaders = { ...pageHeaders, 'Idempotency-Key': partialKey };
+          try {
+            const first = (
+              await tokenClient.post(`/table/${pageId}/undo-redo/undo`, undefined, {
+                headers: { ...partialHeaders, Authorization: `Bearer ${batchToken.token}` },
+              })
+            ).data;
+            const persisted = await storage
+              .withSchema(schema)
+              .table('record_trash_action')
+              .where({ table_id: pageId, id: partialKey })
+              .first('state', 'result');
+            expect(first).toMatchObject({
+              status: 'partial',
+              interruption: 'authorization_lost',
+              recordRestore: { requested: 201 },
+            });
+            expect(first.recordRestore.restored).toBeGreaterThan(0);
+            expect(first.recordRestore.unprocessed).toBe(201 - first.recordRestore.restored);
+            expect(first.recordRestore.unprocessed).toBeGreaterThan(0);
+            expect(persisted).toMatchObject({
+              state: 'finished',
+              result: { interruption: first.interruption, recordRestore: first.recordRestore },
+            });
+            expect(
+              (
+                await axios.post(`/table/${pageId}/undo-redo/undo`, undefined, {
+                  headers: partialHeaders,
+                })
+              ).data
+            ).toEqual(first);
+          } finally {
+            revoke.mockRestore();
+            await deleteAccessToken(batchToken.id);
+          }
+          for (const fault of [
+            'expired-history',
+            'missing-entry',
+            'replacement-history',
+            'legacy-permission',
+          ] as const) {
+            const rows = await createRecords(pageId, {
+              records: Array.from({ length: 201 }, () => ({ fields: {} })),
+            });
+            const ids = rows.records.map((r) => r.id);
+            const windowId = `${fault}-${pageId}`;
+            const faultHeaders = { ...pageHeaders, 'X-Window-Id': windowId };
+            const key = `undo-${windowId}`;
+            const retryHeaders = { ...faultHeaders, 'Idempotency-Key': key };
+            await issuer.patch(
+              `/table/${pageId}/selection/delete-by-id-stream`,
+              { viewId: pageTable.views[0].id, selection: { recordIds: ids } },
+              { headers: faultHeaders }
+            );
+            const crash = vi
+              .spyOn(readyStore, 'markProgress')
+              .mockImplementationOnce(async (scope, lease, index) => {
+                (await markProgress(scope, lease, index))._unsafeUnwrap();
+                throw new Error('Worker stopped after committed records');
+              });
+            try {
+              expect(
+                (
+                  await issuer.post(`/table/${pageId}/undo-redo/undo`, undefined, {
+                    headers: retryHeaders,
+                  })
+                ).data.status
+              ).toBe('failed');
+            } finally {
+              crash.mockRestore();
+            }
+            const action = () =>
+              storage
+                .withSchema(schema)
+                .table('record_trash_action')
+                .where({ table_id: pageId, id: key });
+            const committed: string[] = await storage
+              .withSchema(schema)
+              .table('record_trash_receipt')
+              .where({ table_id: pageId, action_id: key, outcome: 'restored' })
+              .pluck('record_id');
+            expect(committed.length).toBeGreaterThan(0);
+            expect(committed.length).toBeLessThan(ids.length);
+            const savedAction = await action().first('actor_id', 'result');
+            const cacheKey = `v2:undo-redo:${savedAction.actor_id}:${pageId}:${windowId}`;
+            const cache = app.get(CacheService).getKeyv();
+            let replacementIds: string[] | undefined;
+            if (fault === 'missing-entry') {
+              // The reservation and its revision survive the loss of the first entry payload.
+              expect(await cache.delete(`${cacheKey}:entry:1`)).toBe(true);
+              const retained = await readyStore.readHistoryVersion!({
+                actorId: ActorId.create(savedAction.actor_id)._unsafeUnwrap(),
+                tableId: TableId.create(pageId)._unsafeUnwrap(),
+                windowId,
+              });
+              expect(retained._unsafeUnwrap()).toEqual({
+                revision: savedAction.result.revision,
+                generation: savedAction.result.generation,
+              });
+            } else if (fault === 'expired-history' || fault === 'replacement-history') {
+              expect(await cache.delete(cacheKey)).toBe(true);
+              if (fault === 'replacement-history') {
+                const fresh = await createRecords(pageId, {
+                  records: Array.from({ length: ids.length }, () => ({ fields: {} })),
+                });
+                const newIds = fresh.records.map((r) => r.id);
+                replacementIds = newIds;
+                await issuer.patch(
+                  `/table/${pageId}/selection/delete-by-id-stream`,
+                  { viewId: pageTable.views[0].id, selection: { recordIds: newIds } },
+                  { headers: faultHeaders }
+                );
+                const current = await readyStore.readHistoryVersion!({
+                  actorId: ActorId.create(savedAction.actor_id)._unsafeUnwrap(),
+                  tableId: TableId.create(pageId)._unsafeUnwrap(),
+                  windowId,
+                });
+                expect(current._unsafeUnwrap().revision).toBe(savedAction.result.revision);
+                expect(current._unsafeUnwrap().generation).not.toBe(savedAction.result.generation);
+              }
+            } else {
+              await action().update({ result: storage.raw("result - 'required'") });
+              const grant = { resourceId: space.id, principalId: savedAction.actor_id };
+              expect(
+                (await meta.collaborator.updateMany({ where: grant, data: { roleName: 'viewer' } }))
+                  .count
+              ).toBe(1);
+              try {
+                await axios.delete('/trash/reset-items', {
+                  params: pageParams,
+                  headers: { 'Idempotency-Key': `clear-${windowId}` },
+                  timeout: 10_000,
+                });
+                expect((await action().first('state')).state).toBe('finished');
+              } finally {
+                await meta.collaborator.updateMany({ where: grant, data: { roleName: 'editor' } });
+              }
+            }
+            const retry = async () =>
+              (
+                await issuer.post(`/table/${pageId}/undo-redo/undo`, undefined, {
+                  headers: retryHeaders,
+                })
+              ).data;
+            const receipt = await retry();
+            expect(receipt).toMatchObject({
+              status: 'partial',
+              interruption:
+                fault === 'legacy-permission' ? 'authorization_lost' : 'history_unavailable',
+              recordRestore: {
+                requested: ids.length,
+                restored: committed.length,
+                unprocessed: ids.length - committed.length,
+              },
+            });
+            expect(await retry()).toEqual(receipt);
+            const rowIds = new Set(ids);
+            expect(
+              (await getRecords(pageId, { take: 1000 })).records
+                .map((r) => r.id)
+                .filter((id) => rowIds.has(id))
+                .sort()
+            ).toEqual(committed.sort());
+            if (replacementIds) {
+              const wanted = new Set(replacementIds);
+              const live = async () =>
+                (await getRecords(pageId, { take: 1000 })).records
+                  .map((r) => r.id)
+                  .filter((id) => wanted.has(id))
+                  .sort();
+              expect(await live()).toEqual([]);
+              const freshUndo = await issuer.post(`/table/${pageId}/undo-redo/undo`, undefined, {
+                headers: { ...faultHeaders, 'Idempotency-Key': `fresh-${windowId}` },
+              });
+              expect(freshUndo.data.recordRestore).toMatchObject({
+                requested: ids.length,
+                restored: ids.length,
+              });
+              expect(await live()).toEqual([...replacementIds].sort());
+            }
+          }
+        } finally {
+          expiry.mockRestore();
+          await deleteAccessToken(resetToken.id);
+        }
+      } finally {
+        if (savedCanary === undefined) delete process.env.ENABLE_CANARY_FEATURE;
+        else process.env.ENABLE_CANARY_FEATURE = savedCanary;
         await updateSetting({ [SettingKey.CANARY_CONFIG]: { enabled: false, spaceIds: [] } });
         await permanentDeleteSpace(space.id);
         if (placement === 'byodb') await safeDropSchema(storage, schema);

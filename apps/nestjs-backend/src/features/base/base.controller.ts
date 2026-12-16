@@ -549,7 +549,7 @@ export class BaseController {
     }
   }
 
-  @Permissions('base|read')
+  @Permissions('base|update')
   @Get(':baseId/export')
   async exportBase(
     @Param('baseId') baseId: string,
@@ -574,7 +574,7 @@ export class BaseController {
     }
   }
 
-  @Permissions('base|read')
+  @Permissions('base|update')
   @Get(':baseId/export-stream')
   async exportBaseStream(
     @Param('baseId') baseId: string,

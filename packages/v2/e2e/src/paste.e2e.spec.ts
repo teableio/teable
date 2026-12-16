@@ -1961,11 +1961,11 @@ describe('[B10] v2 http paste (e2e)', () => {
       );
 
       expect(linkQuery).toBeTruthy();
-      expect(linkQuery?.context?.parameters).toEqual(expect.arrayContaining([linkRecords[0].id]));
+      // The record ids are bound as one text array parameter.
+      expect(linkQuery?.context?.parameters).toEqual(expect.arrayContaining([[linkRecords[0].id]]));
       const normalizedSql = linkQuery!.message.toLowerCase();
       expect(normalizedSql).toContain('where');
-      expect(normalizedSql).toContain('__id');
-      expect(normalizedSql).toContain(' in ');
+      expect(normalizedSql).toMatch(/"__id" = any\(\$\d+::text\[\]\)/);
     });
   });
 

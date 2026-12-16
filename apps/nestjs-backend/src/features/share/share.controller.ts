@@ -104,8 +104,7 @@ export class ShareController {
   @Post('/:shareId/view/auth')
   async auth(@Request() req: any, @Res({ passthrough: true }) res: Response) {
     const shareId = req.shareId;
-    const password = req.password;
-    const token = await this.shareAuthService.authToken(shareId, password);
+    const token = await this.shareAuthService.issueToken(shareId, req.pwHash);
     res.cookie(shareId, token, {
       httpOnly: true,
       maxAge: 1000 * 60 * 60 * 24 * 7,

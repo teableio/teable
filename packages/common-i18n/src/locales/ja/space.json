@@ -78,6 +78,7 @@
     "exportSlowTip": "データ量が多いため、エクスポートに時間がかかる場合があります。",
     "exportBusy": "エクスポートがすでに進行中です。しばらくしてから再試行してください。",
     "exportNavigationWarning": "このページを離れるか再読み込みすると、別のタブで同じエクスポートを引き続き表示していない限り、エクスポートがキャンセルされます。このダイアログを閉じてもキャンセルされません。",
+    "exportSecretsWarning": "ファイルには、オートメーションに入力されたパスワードや API キーが含まれている場合があります。他の人に転送しないでください。",
     "exportReadyDescription": ".tea ファイルをダウンロードしてください。{{importHint}}",
     "moveBaseSuccessTitle": "移動成功",
     "moveBaseSuccessDescription": "{{baseName}}は{{spaceName}}に正常に移動されました",

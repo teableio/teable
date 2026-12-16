@@ -1,39 +1,7 @@
 import { PrismaPg } from '@prisma/adapter-pg';
-import type { Pool, PoolClient, QueryResult } from 'pg';
-
-const prismaTextCompatibleTypeOids = new Set([
-  19, // name: PostgreSQL catalog and information_schema identifiers
-]);
-const postgresTextTypeOid = 25;
-
-/**
- * Prisma 6.2's pg adapter takes `timestamptz` / `timetz` as the session's wall clock: it binds a
- * DateTime without a UTC offset and cuts the offset off the text PostgreSQL returns. It only cuts
- * at a `+`, so a session time zone west of UTC (`2026-12-10 21:00:00-05`) keeps its offset and the
- * query engine rejects the value (P2010) — every read of such a column, the database clock
- * included, fails. Cut the offset for either sign, so those sessions read the way the others do.
- */
-const prismaSessionClockTypeOids = new Set([
-  1184, // timestamptz
-  1266, // timetz
-]);
-/** A trailing UTC offset as PostgreSQL prints it: `-05`, `+05:30`, `-07:52:58`. */
-const utcOffsetSuffix = /[+-]\d{2}(?::\d{2}){0,2}$/;
-
-const cutUtcOffsets = (result: QueryResult): void => {
-  const columns = result.fields.flatMap((field, index) =>
-    prismaSessionClockTypeOids.has(field.dataTypeID) ? [index] : []
-  );
-  if (!columns.length) return;
-  // The adapter asks pg for array rows; a result in another shape is not its own.
-  for (const row of result.rows as unknown[]) {
-    if (!Array.isArray(row)) continue;
-    for (const column of columns) {
-      const value: unknown = row[column];
-      if (typeof value === 'string') row[column] = value.replace(utcOffsetSuffix, '');
-    }
-  }
-};
+import { Pool } from 'pg';
+import type { PoolClient, PoolConfig } from 'pg';
+import { toPgConnectionString } from './pg-pool-registry';
 
 /** pg Client/pool emit these only while acquiring a connection, before SQL is sent. */
 const withPgConnectTimeoutRetry = async <T>(operation: () => Promise<T>): Promise<T> => {
@@ -51,25 +19,41 @@ const withPgConnectTimeoutRetry = async <T>(operation: () => Promise<T>): Promis
   }
 };
 
-const normalizeQueryResult = <T extends QueryResult | QueryResult[]>(result: T): T => {
-  if (Array.isArray(result)) {
-    return result.map((item) => normalizeQueryResult(item)) as T;
+/**
+ * PostgreSQL prints `timestamptz` / `timetz` in the session time zone, and a zone that kept local
+ * mean time then has seconds in its offset: `1879-12-31 19:03:58-04:56:02` in America/New_York,
+ * `+08:05:43` in Asia/Shanghai. Prisma 7's adapter reads the session wall clock by replacing an
+ * offset of hours and minutes only, so such a value would read back as an Invalid Date (`null` in
+ * JSON), where this wrapper used to cut any offset under Prisma 6.2.1. Dropping the seconds of the
+ * offset before the adapter's parser runs keeps reading it as the session wall clock.
+ */
+const sessionClockTypeOids = new Set([
+  1184, // timestamptz
+  1185, // timestamptz[]
+  1266, // timetz
+]);
+/** The seconds of a trailing UTC offset; in an array, of each element's. */
+const utcOffsetSeconds = /([+-]\d{2}:\d{2}):\d{2}(?=[",}]|$)/g;
+
+type IPgTypeParser = (oid: number, format?: string) => unknown;
+
+const readOffsetsWithSeconds = (args: unknown[]): unknown[] => {
+  const [config, ...rest] = args;
+  if (!config || typeof config !== 'object' || Object.getPrototypeOf(config) !== Object.prototype) {
+    return args;
   }
-
-  cutUtcOffsets(result);
-
-  if (!result.fields.some((field) => prismaTextCompatibleTypeOids.has(field.dataTypeID))) {
-    return result;
-  }
-
-  return {
-    ...result,
-    fields: result.fields.map((field) =>
-      prismaTextCompatibleTypeOids.has(field.dataTypeID)
-        ? { ...field, dataTypeID: postgresTextTypeOid }
-        : field
-    ),
-  } as T;
+  const types = (config as { types?: { getTypeParser?: IPgTypeParser } }).types;
+  const getTypeParser = types?.getTypeParser;
+  if (typeof getTypeParser !== 'function') return args;
+  const withoutOffsetSeconds: IPgTypeParser = (oid, format) => {
+    const parse = getTypeParser.call(types, oid, format);
+    if (format !== 'text' || !sessionClockTypeOids.has(oid) || typeof parse !== 'function') {
+      return parse;
+    }
+    return (text: string) =>
+      (parse as (text: string) => unknown)(text.replace(utcOffsetSeconds, '$1'));
+  };
+  return [{ ...config, types: { ...types, getTypeParser: withoutOffsetSeconds } }, ...rest];
 };
 
 const wrapQueryable = <T extends Pool | PoolClient>(queryable: T): T =>
@@ -78,8 +62,7 @@ const wrapQueryable = <T extends Pool | PoolClient>(queryable: T): T =>
       if (property === 'query') {
         return async (...args: unknown[]) => {
           try {
-            const result = await Reflect.apply(target.query, target, args);
-            return normalizeQueryResult(result);
+            return await Reflect.apply(target.query, target, readOffsetsWithSeconds(args));
           } catch (cause) {
             const query = args[0] as string | { text?: string } | undefined;
             if (
@@ -90,9 +73,11 @@ const wrapQueryable = <T extends Pool | PoolClient>(queryable: T): T =>
               'severity' in cause &&
               typeof cause.severity === 'string'
             ) {
-              // Keep SQLSTATE visible to callers, but omit severity so Prisma
-              // keeps this on its registered JS-error path rather than treating
-              // an unknown PostgreSQL COMMIT response as success.
+              // Without severity the adapter leaves the error as it is, and Prisma rejects the
+              // transaction with it: PostgreSQL's message and the SQLSTATE in `code`, which the
+              // deadlock / serialization retry reads. Given the driver error, Prisma 7 rejects
+              // with its DriverAdapterError instead, whose message is only the kind
+              // (`TransactionWriteConflict`) and which has no `code`.
               throw Object.assign(new Error(cause.message, { cause }), { code: cause.code });
             }
             throw cause;
@@ -106,24 +91,25 @@ const wrapQueryable = <T extends Pool | PoolClient>(queryable: T): T =>
   });
 
 /**
- * Prisma 6.2's pg adapter rejects PostgreSQL's textual `name` OID before its
- * configured type parser runs, and leaves a UTC offset west of UTC on the
- * values it reads. Keep the process-owned pool untouched for Knex/Kysely while
- * normalizing results only on Prisma's view.
+ * Prisma's view of the process-owned pool, which Knex/Kysely keep using untouched: it retries a
+ * connect timeout once, reads offsets with seconds and keeps a failed COMMIT on Prisma's error
+ * path.
  */
-export const createPrismaPgAdapter = (pool: Pool, schema?: string): PrismaPg => {
+export const createPrismaPgAdapter = (
+  pool: Pool,
+  schema?: string,
+  { closePoolOnDisconnect = false }: { closePoolOnDisconnect?: boolean } = {}
+): PrismaPg => {
   const prismaPool = new Proxy(pool, {
     get(target, property, receiver) {
       if (property === 'connect') {
         return async () => wrapQueryable(await withPgConnectTimeoutRetry(() => target.connect()));
       }
       if (property === 'query') {
-        return async (...args: unknown[]) => {
-          const result = await withPgConnectTimeoutRetry(
-            () => Reflect.apply(target.query, target, args) as Promise<QueryResult | QueryResult[]>
+        return async (...args: unknown[]) =>
+          withPgConnectTimeoutRetry(() =>
+            Reflect.apply(target.query, target, readOffsetsWithSeconds(args))
           );
-          return normalizeQueryResult(result);
-        };
       }
 
       const value = Reflect.get(target, property, receiver) as unknown;
@@ -131,7 +117,54 @@ export const createPrismaPgAdapter = (pool: Pool, schema?: string): PrismaPg => 
     },
   });
 
-  return new PrismaPg(prismaPool, schema ? { schema } : undefined);
+  return new PrismaPg(prismaPool, {
+    ...(schema ? { schema } : {}),
+    ...(closePoolOnDisconnect ? { disposeExternalPool: true } : {}),
+  });
 };
 
-export const normalizePrismaPgQueryResult = normalizeQueryResult;
+const setSearchPath = `SELECT pg_catalog.set_config('search_path', $1, false)`;
+
+/** pg-pool (3.14 here) awaits this before it hands a new connection out; @types/pg lacks it. */
+type IPoolConfigWithConnectHook = PoolConfig & {
+  onConnect?: (client: PoolClient) => Promise<void>;
+};
+
+/**
+ * An adapter for a script or test that runs without the app's pools (seed, fixtures).
+ *
+ * The schema the URL names with `?schema=`, `public` included, qualifies the generated queries
+ * and, as Prisma 6 set it, is the whole `search_path` of every connection: raw SQL that names a
+ * table bare reaches that schema only, and fails when the schema does not exist. Prisma 7 and pg
+ * ignore the parameter. The app's pools put the schema ahead of the path instead
+ * (`PgPoolRegistry`).
+ *
+ * The path is set before the pool hands a new connection out. When setting it fails, the pool
+ * drops the connection and the script's statement fails with that error, rather than running on
+ * the path the role or the database sets.
+ *
+ * Each connect opens a pool of its own, which `$disconnect()` closes; a client queried again
+ * after `$disconnect()` gets a new pool set up the same way, where the adapter would rebuild a
+ * bare one from the options of the closed pool.
+ */
+export const createPrismaPgAdapterFromUrl = (
+  databaseUrl: string
+): Pick<PrismaPg, 'provider' | 'adapterName' | 'connect'> => {
+  const schema = new URL(databaseUrl).searchParams.get('schema') || undefined;
+  const config: IPoolConfigWithConnectHook = {
+    connectionString: toPgConnectionString(databaseUrl),
+  };
+  if (schema) {
+    const quotedSchema = `"${schema.replaceAll('"', '""')}"`;
+    config.onConnect = async (client) => {
+      await client.query(setSearchPath, [quotedSchema]);
+    };
+  }
+  const openAdapter = () =>
+    createPrismaPgAdapter(new Pool(config), schema, { closePoolOnDisconnect: true });
+  return {
+    provider: 'postgres',
+    adapterName: '@prisma/adapter-pg',
+    connect: () => openAdapter().connect(),
+  };
+};

@@ -20,6 +20,8 @@ import type {
   InsertManyStreamOptions,
   InsertManyStreamResult,
   InsertOptions,
+  MatchingRecordIdWindow,
+  MatchingRecordIdWindowRequest,
   PhysicalTableDuplicatePlan,
   PhysicalTableDuplicateResult,
   RecordMutationResult,
@@ -103,6 +105,15 @@ export class NoopTableRecordRepository implements ITableRecordRepository {
     _mutateSpec: ICellValueSpec
   ): Promise<Result<UpdateManyResult, DomainError>> {
     return ok({ totalUpdated: 0, updatedRecordIds: [], updatedRecords: [] });
+  }
+
+  async findMatchingRecordIds(
+    _context: IExecutionContext,
+    _table: Table,
+    _spec: ISpecification<TableRecord, ITableRecordConditionSpecVisitor>,
+    _window: MatchingRecordIdWindowRequest
+  ): Promise<Result<MatchingRecordIdWindow, DomainError>> {
+    return ok({ recordIds: [], hasMore: false });
   }
 
   async updateManyStream(

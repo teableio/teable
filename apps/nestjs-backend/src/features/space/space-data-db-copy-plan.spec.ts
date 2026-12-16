@@ -508,6 +508,8 @@ describe('space data DB copy plan', () => {
       'record_history',
       'table_trash',
       'record_trash_member',
+      'record_trash_action',
+      'record_trash_receipt',
       'record_trash',
       'attachments_table',
       'computed_update_outbox',
@@ -668,6 +670,8 @@ describe('space data DB copy plan', () => {
       'record_history',
       'table_trash',
       'record_trash_member',
+      'record_trash_action',
+      'record_trash_receipt',
       'record_trash',
       'attachments_table',
       'computed_update_outbox',
@@ -686,9 +690,8 @@ describe('space data DB copy plan', () => {
     ]);
     expect(plans[0].sql).toContain('FROM "sdmjxxx_fdw_0"."record_history"');
     expect(plans[0].sql).toContain('DELETE FROM "teable_meta_target"."record_history"');
-    expect(plans.find((plan) => plan.table === 'computed_update_outbox')?.sql).toContain(
-      'FROM "sdmjxxx_fdw_5"."computed_update_outbox"'
-    );
+    const outbox = plans.find((plan) => plan.table === 'computed_update_outbox');
+    expect(outbox?.sql).toMatch(/FROM "sdmjxxx_fdw_\d+"\."computed_update_outbox"/);
     const outboxSeedFdw = plans.find((plan) => plan.table === 'computed_update_outbox_seed');
     expect(outboxSeedFdw?.sql).toContain(
       'DELETE FROM "teable_meta_target"."computed_update_outbox_seed" WHERE "table_id" = ANY'

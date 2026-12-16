@@ -4,8 +4,13 @@ import { Transform, type Readable } from 'node:stream';
 import { getUniqName, FieldType, HttpErrorCode } from '@teable/core';
 import type { IValidateTypes, IAnalyzeVo } from '@teable/openapi';
 import { SUPPORTEDTYPE, importTypeMap } from '@teable/openapi';
-import { csvEncodingSampleSize, detectCsvEncoding } from '@teable/v2-adapter-csv-parser-papaparse';
-import type { IImportParseResult, IImportSource } from '@teable/v2-core';
+import {
+  csvEncodingSampleSize,
+  detectCsvEncoding,
+  parseCsvRows,
+} from '@teable/v2-adapter-csv-parser-papaparse';
+import { mapDomainErrorToHttpStatus } from '@teable/v2-contract-http';
+import { isDomainError, type IImportParseResult, type IImportSource } from '@teable/v2-core';
 import { ExcelImportAdapter, prepareExcelImportSource } from '@teable/v2-import';
 import { toString, intersection } from 'lodash';
 import sizeof from 'object-sizeof';
@@ -15,6 +20,7 @@ import type { ZodType } from 'zod';
 import { CustomHttpException } from '../../../custom.exception';
 import { exceptionParse } from '../../../utils/exception-parse';
 import { safeFetch } from '../../../utils/ssrf-http';
+import { throwV2Error } from '../../v2/v2-http-error';
 import { toLineDelimitedStream } from './delimiter-stream';
 import { resolveImportSourceUrl } from './import-source-url';
 
@@ -458,23 +464,17 @@ export class CsvImporter extends Importer {
     }
   }
 
-  async getRawContent({ limit = CsvImporter.CHECK_LINES }: { limit?: number } = {}) {
+  /** Every row of the file, the header included, parsed as they are consumed. */
+  async *rows(): AsyncGenerator<ReadonlyArray<unknown>> {
     const { stream } = await this.getFile();
-    return new Promise<IParseResult>((resolve, reject) => {
-      Papa.parse(stream, {
-        download: false,
-        dynamicTyping: false,
-        preview: limit,
-        complete: (result) => {
-          resolve({
-            [CsvImporter.DEFAULT_SHEETKEY]: result.data,
-          } as IParseResult);
-        },
-        error: (err) => {
-          reject(err);
-        },
-      });
-    }).finally(() => stream.destroy());
+    try {
+      yield* parseCsvRows({ type: 'stream', data: stream }, { skipEmptyLines: 'greedy' });
+    } catch (error) {
+      if (isDomainError(error)) throwV2Error(error, mapDomainErrorToHttpStatus(error));
+      throw error;
+    } finally {
+      stream.destroy();
+    }
   }
 }
 

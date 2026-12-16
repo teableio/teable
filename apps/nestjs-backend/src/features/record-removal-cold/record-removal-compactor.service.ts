@@ -10,7 +10,12 @@ import { expireColdMonths, readColdExpiryDryRun } from '../cold-archive/retentio
 import type { ListedColdPart } from '../cold-archive/storage-ops';
 import { ExternalRowSorter, SortMemoryBudget } from './external-sort';
 import { truncateRemovalRow } from './part-codec';
-import type { ColdRemovalReason, IParsedPartKey, ITableColdStats } from './part-codec';
+import type {
+  ColdRemovalReason,
+  IColdRemovalRow,
+  IParsedPartKey,
+  ITableColdStats,
+} from './part-codec';
 import { PartWriter } from './part-writer';
 import { RecordRemovalColdStorageService } from './record-removal-cold-storage.service';
 import { recordRemovalColdConfig } from './record-removal-cold.config';
@@ -123,7 +128,6 @@ export class RecordRemovalCompactorService {
       return { ...base, durationMs: Date.now() - startedAt, skippedReason: plan.skippedReason };
     }
 
-    const tombstones = await this.loadTombstones(tableId);
     const { inputs, startSeq } = plan;
     const writer = new PartWriter({
       store: this.coldStorage.partStore,
@@ -138,7 +142,7 @@ export class RecordRemovalCompactorService {
     const { rows, tombstonedRows } = await this.mergeInputs(
       inputs,
       writer,
-      tombstones,
+      (ids) => this.loadTombstones(tableId, reason, ids),
       new SortMemoryBudget(config.sortMemoryBudgetBytes),
       config.sortMergeFanIn,
       config.truncateFieldUnits,
@@ -199,10 +203,19 @@ export class RecordRemovalCompactorService {
   // optimization — readers filter them regardless — so an unreachable tenant
   // db (or a table hard-deleted with cold data left behind) must not fail the
   // month merge; the next compaction retries the drop.
-  private async loadTombstones(tableId: string): Promise<IRemovalTombstoneMap> {
+  private async loadTombstones(
+    tableId: string,
+    reason: ColdRemovalReason,
+    ids: string[]
+  ): Promise<IRemovalTombstoneMap> {
     try {
       const dataPrisma = await this.dataDbClientManager.dataPrismaForTable(tableId);
-      return await this.tombstoneService.loadTombstonedRecordIds(dataPrisma, tableId);
+      return await this.tombstoneService.loadTombstonedRecordIds(
+        dataPrisma,
+        tableId,
+        reason === 'deleted' ? dataPrisma : undefined,
+        ids
+      );
     } catch (error) {
       this.logger.warn(
         `tombstone load failed for ${tableId}; compacting without the drop: ${error instanceof Error ? error.message : error}`
@@ -215,7 +228,7 @@ export class RecordRemovalCompactorService {
   private async mergeInputs(
     inputs: IParsedPartKey[],
     writer: PartWriter,
-    tombstones: IRemovalTombstoneMap,
+    loadTombstones: (ids: string[]) => Promise<IRemovalTombstoneMap>,
     sortBudget: SortMemoryBudget,
     mergeFanIn: number,
     truncateFieldUnits: number,
@@ -225,24 +238,31 @@ export class RecordRemovalCompactorService {
     // month can still out-weigh the 50k row cap — the byte budget bounds it
     const sorter = new ExternalRowSorter(undefined, sortBudget, mergeFanIn);
     let tombstonedRows = 0;
+    const batch: IColdRemovalRow[] = [];
+    const flush = async () => {
+      const tombstones = await loadTombstones(batch.map((row) => row.recordId));
+      for (const row of batch) {
+        if (isTombstonedAt(tombstones, row.recordId, row.removedTime, row.operationId)) {
+          tombstonedRows++;
+        } else {
+          await sorter.add(
+            truncateFieldUnits || truncateRowUnits
+              ? truncateRemovalRow(row, truncateFieldUnits, truncateRowUnits)
+              : row
+          );
+        }
+      }
+      batch.length = 0;
+    };
     try {
       for (const input of inputs) {
         for await (const item of this.coldStorage.iterateRows(input.key)) {
           if (!item.row) continue;
-          // physical tombstone drop: restored/purged rows never reach the
-          // rewritten parts, so stats/bloom rebuild without them for free
-          if (isTombstonedAt(tombstones, item.row.recordId, item.row.removedTime)) {
-            tombstonedRows += 1;
-            continue;
-          }
-          // heal legacy oversized snapshots as month parts are rewritten
-          await sorter.add(
-            truncateFieldUnits || truncateRowUnits
-              ? truncateRemovalRow(item.row, truncateFieldUnits, truncateRowUnits)
-              : item.row
-          );
+          batch.push(item.row);
+          if (batch.length >= 128) await flush();
         }
       }
+      if (batch.length) await flush();
       let rows = 0;
       await sorter.drainTo(async (row) => {
         await writer.add(row);

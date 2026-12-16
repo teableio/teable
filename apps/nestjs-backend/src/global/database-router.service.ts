@@ -1,6 +1,11 @@
 import { Injectable } from '@nestjs/common';
 import { DataPrismaService } from '@teable/db-data-prisma';
-import { getDatabaseUrl, MetaPrismaService } from '@teable/db-main-prisma';
+import {
+  getDatabaseUrl,
+  getPrismaDbErrorCode,
+  getPrismaDbErrorMessage,
+  MetaPrismaService,
+} from '@teable/db-main-prisma';
 import { Knex } from 'knex';
 import { InjectModel } from 'nest-knexjs';
 import { ClsService } from 'nestjs-cls';
@@ -36,13 +41,9 @@ type IDataPrismaScopedClient = IDataPrismaQueryExecutor & {
 };
 
 const isCachedPlanResultTypeError = (error: unknown): boolean => {
-  const err = error as {
-    code?: unknown;
-    meta?: { code?: unknown; message?: unknown };
-    message?: unknown;
-  };
-  const pgCode = typeof err.meta?.code === 'string' ? err.meta.code : undefined;
-  const messageParts = [err.message, err.meta?.message].filter(
+  const err = error as { code?: unknown; message?: unknown };
+  const pgCode = getPrismaDbErrorCode(error);
+  const messageParts = [err.message, getPrismaDbErrorMessage(error)].filter(
     (part): part is string => typeof part === 'string'
   );
 
@@ -152,7 +153,9 @@ export class DatabaseRouter {
     return prisma.txClient?.() ?? prisma;
   }
 
-  async dataPrismaExecutorForSpaceTransactionRead(spaceId: string): Promise<IDataPrismaQueryExecutor> {
+  async dataPrismaExecutorForSpaceTransactionRead(
+    spaceId: string
+  ): Promise<IDataPrismaQueryExecutor> {
     const prisma = await this.dataDbClientManager.dataPrismaForSpaceTransactionRead(spaceId);
     return prisma.txClient();
   }

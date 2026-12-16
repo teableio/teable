@@ -1,4 +1,4 @@
-import { Controller, Delete, Get, Param, Post, Query, Res } from '@nestjs/common';
+import { Controller, Delete, Get, Headers, Param, Post, Query, Res } from '@nestjs/common';
 import { IdPrefix } from '@teable/core';
 import type {
   IDeleteTrashQuery,
@@ -97,8 +97,10 @@ export class TrashController {
   @Delete('reset-items')
   @TokenAccess()
   async resetTrashItems(
-    @Query(new ZodValidationPipe(resetTrashItemsRoSchema)) query: IResetTrashItemsRo
-  ): Promise<void> {
+    @Query(new ZodValidationPipe(resetTrashItemsRoSchema)) query: IResetTrashItemsRo,
+    @Headers('idempotency-key') actionId?: string
+  ) {
+    this.cls.set('trashActionId', actionId);
     return await this.trashService.resetTrashItems(query);
   }
 

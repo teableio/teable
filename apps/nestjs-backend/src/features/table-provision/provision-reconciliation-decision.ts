@@ -1,5 +1,30 @@
 export type ProvisionResourceType = 'table' | 'base';
 
+const defaultStaleMs = 60 * 60_000;
+const defaultLeaseMs = 5 * 60_000;
+// Writers renew their lease every ten seconds; a shorter lease would expire
+// between two successful renewals.
+const minLeaseMs = 60_000;
+
+const parsePositiveInteger = (value: string | undefined, fallback: number) => {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : fallback;
+};
+
+/**
+ * How long a pending resource may go untouched before it counts as stale, and
+ * how long a writer's heartbeat lease stays valid. The reconciler and base
+ * transfers (which leave out tables nobody is still provisioning) read the
+ * same settings.
+ */
+export const resolveProvisionWindows = (read: (key: string) => string | undefined) => ({
+  staleMs: parsePositiveInteger(read('TABLE_PROVISION_RECONCILIATION_STALE_MS'), defaultStaleMs),
+  leaseMs: Math.max(
+    minLeaseMs,
+    parsePositiveInteger(read('TABLE_PROVISION_RECONCILIATION_LEASE_MS'), defaultLeaseMs)
+  ),
+});
+
 /**
  * One resource that is still `pending` past the staleness cutoff.
  *

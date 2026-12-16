@@ -58,6 +58,34 @@ interface IRecordHistoryContentProps extends IRecordHistoryProps {
 const SUPPORTED_COPY_FIELD_TYPES = [FieldType.SingleLineText, FieldType.LongText];
 const RECORD_HISTORY_TIME_FORMAT = 'YYYY/MM/DD HH:mm';
 
+const getSecondaryInitiator = (
+  row: Pick<IRecordHistoryItemVo, 'createdBy' | 'actorType' | 'actorId'>,
+  actorMap: NonNullable<IRecordHistoryVo['actorMap']>,
+  t: ReturnType<typeof useTranslation>['t']
+): { label: string; title: string } | null => {
+  const { createdBy, actorType, actorId } = row;
+  if (!actorType || !actorId) return null;
+  if (actorType === 'user' && actorId === createdBy) return null;
+
+  const actor = actorMap[`${actorType}:${actorId}`] ?? null;
+  const actorLabel = t('expandRecord.recordHistory.actor') || 'Initiator';
+  const actorTypeLabel = t(`expandRecord.recordHistory.actorTypes.${actorType}`) || actorType;
+  const fallbackIdentity = `${actorTypeLabel} · ${actorId}`;
+  const actorName = actor?.name?.trim();
+
+  if (actorName) {
+    return {
+      label: `${actorLabel}: ${actorName}`,
+      title: `${actorLabel}: ${actorName} (${fallbackIdentity})`,
+    };
+  }
+
+  return {
+    label: `${actorLabel}: ${fallbackIdentity}`,
+    title: `${actorLabel}: ${fallbackIdentity}`,
+  };
+};
+
 const stringifyCellValue = (value: unknown): string => {
   if (value == null) return '';
   if (typeof value === 'string') return value;
@@ -135,7 +163,7 @@ const CellValueWithTooltip = (props: {
   const content = (
     <div ref={contentRef} className="line-clamp-6 min-h-6 py-0.5">
       {isTextField ? (
-        <div className="w-full whitespace-pre-wrap break-all text-[13px] leading-5">
+        <div className="w-full whitespace-pre-wrap break-words text-[13px] leading-5 [overflow-wrap:anywhere]">
           {tooltipText}
         </div>
       ) : (
@@ -536,64 +564,32 @@ const RecordHistoryContent = (props: IRecordHistoryContentProps) => {
         },
       },
       {
-        id: 'actor',
-        header: t('expandRecord.recordHistory.actor', { defaultValue: 'Initiator' }),
-        size: 168,
-        minSize: 168,
-        cell: ({ row }) => {
-          const { actorType, actorId } = row.original;
-          if (!actorType || !actorId) {
-            return (
-              <div className="flex min-h-6 items-center text-[13px] leading-5 text-muted-foreground">
-                {t('expandRecord.recordHistory.actorUnknown', { defaultValue: 'Unknown' })}
-              </div>
-            );
-          }
-          const actor = actorMap[`${actorType}:${actorId}`] ?? null;
-          const actorTypeLabel = t(`expandRecord.recordHistory.actorTypes.${actorType}`);
-          return (
-            <div className="flex min-h-6 min-w-0 items-center gap-2">
-              {actor ? (
-                <UserAvatar
-                  name={actor.name}
-                  avatar={actor.avatar ?? undefined}
-                  className="size-6 shrink-0 border"
-                />
-              ) : null}
-              <div className="min-w-0">
-                <div className="truncate text-[13px] leading-5">
-                  {actor?.name ??
-                    t('expandRecord.recordHistory.actorUnknown', { defaultValue: 'Unknown' })}
-                </div>
-                <div
-                  className="truncate text-xs text-muted-foreground"
-                  title={`${actorTypeLabel} · ${actorId}`}
-                >
-                  {actorTypeLabel} · {actorId}
-                </div>
-              </div>
-            </div>
-          );
-        },
-      },
-      {
         accessorKey: 'createdBy',
         header: t('expandRecord.recordHistory.createdBy'),
-        size: 144,
-        minSize: 144,
+        size: 180,
+        minSize: 180,
         cell: ({ row }) => {
           const createdBy = row.getValue<string>('createdBy');
           const user = userMap[createdBy];
+          const initiator = getSecondaryInitiator(row.original, actorMap, t);
+          const initiatorNode = initiator ? (
+            <div
+              className="w-full truncate text-xs leading-4 text-muted-foreground"
+              title={initiator.title}
+            >
+              {initiator.label}
+            </div>
+          ) : null;
 
           // Keep the technical executor visible even when the platform user cannot be
           // resolved; a missing lookup must not erase the history row's evidence.
           if (!user) {
             return (
-              <div
-                className="flex min-h-6 min-w-0 items-center truncate text-[13px] leading-5"
-                title={createdBy}
-              >
-                {createdBy}
+              <div className="flex min-h-6 w-full min-w-0 flex-col justify-center gap-0.5">
+                <div className="w-full truncate text-[13px] leading-5" title={createdBy}>
+                  {createdBy}
+                </div>
+                {initiatorNode}
               </div>
             );
           }
@@ -622,15 +618,18 @@ const RecordHistoryContent = (props: IRecordHistoryContentProps) => {
           ) as ReactNode;
 
           return (
-            <div className="flex min-h-6 w-full min-w-0 items-center">
-              <CollaboratorWithHoverCard id={id} name={name} avatar={hoverAvatar} email={email}>
-                <span className="inline-flex h-6 w-full min-w-0 items-center gap-2 align-top">
-                  {avatarNode}
-                  <span className="min-w-0 flex-1 truncate leading-5" title={name}>
-                    {name}
+            <div className="flex min-h-6 w-full min-w-0 flex-col justify-center gap-0.5">
+              <div className="flex min-h-6 w-full min-w-0 items-center">
+                <CollaboratorWithHoverCard id={id} name={name} avatar={hoverAvatar} email={email}>
+                  <span className="inline-flex h-6 w-full min-w-0 items-center gap-2 align-top">
+                    {avatarNode}
+                    <span className="min-w-0 flex-1 truncate leading-5" title={name}>
+                      {name}
+                    </span>
                   </span>
-                </span>
-              </CollaboratorWithHoverCard>
+                </CollaboratorWithHoverCard>
+              </div>
+              {initiatorNode}
             </div>
           );
         },

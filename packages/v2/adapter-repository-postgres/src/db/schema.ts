@@ -339,6 +339,54 @@ export const ensureV1MetaSchema = async (db: Kysely<V1TeableDatabase>): Promise<
     .execute();
 
   await db.schema
+    .createTable('record_trash_action')
+    .ifNotExists()
+    .addColumn('table_id', 'text', (col) => col.notNull())
+    .addColumn('id', 'text', (col) => col.notNull())
+    .addColumn('sequence', 'bigserial', (col) => col.notNull())
+    .addColumn('kind', 'text', (col) => col.notNull())
+    .addColumn('actor_id', 'text', (col) => col.notNull())
+    .addColumn('window_id', 'text')
+    .addColumn('state', 'text', (col) => col.notNull())
+    .addColumn('fence', 'text')
+    .addColumn('lease_until', 'timestamp')
+    .addColumn('finished_at', 'timestamp')
+    .addColumn('result', 'jsonb')
+    .addPrimaryKeyConstraint('record_trash_action_pkey', ['table_id', 'id'])
+    .execute();
+  await db.schema
+    .createIndex('record_trash_action_table_id_state_sequence_idx')
+    .ifNotExists()
+    .on('record_trash_action')
+    .columns(['table_id', 'state', 'sequence'])
+    .execute();
+  await db.schema
+    .createTable('record_trash_receipt')
+    .ifNotExists()
+    .addColumn('table_id', 'text', (col) => col.notNull())
+    .addColumn('action_id', 'text', (col) => col.notNull())
+    .addColumn('deletion_id', 'text', (col) => col.notNull())
+    .addColumn('record_id', 'text', (col) => col.notNull())
+    .addColumn('outcome', 'text', (col) => col.notNull())
+    .addColumn('created_time', 'timestamp', (col) => col.notNull().defaultTo(sql`now()`))
+    .addPrimaryKeyConstraint('record_trash_receipt_pkey', [
+      'table_id',
+      'action_id',
+      'record_id',
+      'deletion_id',
+    ])
+    .execute();
+  await sql`
+    CREATE INDEX IF NOT EXISTS record_trash_receipt_record_id_idx
+      ON record_trash_receipt USING hash (record_id)
+  `.execute(db);
+  await sql`
+    CREATE INDEX IF NOT EXISTS record_trash_receipt_pending_idx
+      ON record_trash_receipt (table_id, action_id, outcome, deletion_id, record_id)
+      WHERE outcome IN ('resetTarget', 'legacySnapshot')
+  `.execute(db);
+
+  await db.schema
     .createTable('record_trash')
     .ifNotExists()
     .addColumn('id', 'text', (col) => col.primaryKey())
@@ -916,6 +964,13 @@ export const ensureV1MetaSchema = async (db: Kysely<V1TeableDatabase>): Promise<
     .ifNotExists()
     .on('attachments_table')
     .column('token')
+    .execute();
+
+  await db.schema
+    .createIndex('attachments_table_table_id_field_id_idx')
+    .ifNotExists()
+    .on('attachments_table')
+    .columns(['table_id', 'field_id'])
     .execute();
 
   await db.schema

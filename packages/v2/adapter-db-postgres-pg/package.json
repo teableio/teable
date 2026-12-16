@@ -36,7 +36,7 @@
     "@teable/v2-di": "workspace:*",
     "kysely": "0.28.17",
     "neverthrow": "8.2.0",
-    "pg": "8.11.5"
+    "pg": "8.18.0"
   },
   "devDependencies": {
     "@teable/eslint-config-bases": "workspace:^",

@@ -17,7 +17,14 @@ export const tableTrashedProjectionCodec: IProjectionMessageCodec<
   encode: (event) => ok({ baseId: event.baseId.toString(), tableId: event.tableId.toString() }),
   decode: (payload) => {
     const parsed = tableTrashedMessage.safeParse(payload);
-    return parsed.success ? ok(parsed.data) : err(domainError.validation({ message: 'Invalid table trash receipt' }));
+    return parsed.success
+      ? ok(parsed.data)
+      : err(domainError.validation({ message: 'Invalid table trash receipt' }));
   },
-  route: (event) => ({ transactionScope: 'meta', baseId: event.baseId.toString(), tableId: event.tableId.toString(), streamKey: event.tableId.toString() }),
+  route: (event) => ({
+    transactionScope: 'meta',
+    baseId: event.baseId.toString(),
+    tableId: event.tableId.toString(),
+    streamKey: event.tableId.toString(),
+  }),
 };

@@ -4,7 +4,11 @@ import { PrismaService } from '@teable/db-main-prisma';
 import { ClsService } from 'nestjs-cls';
 import { CustomHttpException } from '../../custom.exception';
 import type { IClsStore } from '../../types/cls';
-import { hashSharePassword, sharePasswordHashMatches } from '../../utils/share-password-hash';
+import {
+  sharePasswordCookieHash,
+  sharePasswordHashMatches,
+  verifySharePassword,
+} from '../../utils/share-password-hash';
 import { AuditScope } from '../audit/audit-scope';
 import { TeableJwtService } from '../auth/jwt/teable-jwt.service';
 import { SharePasswordAttemptsService } from '../share/share-password-attempts.service';
@@ -74,6 +78,8 @@ export class BaseShareAuthService {
    * ones as `share.base.auth-failed` so a guessing run stays visible; `actorId` is the visitor's
    * own session user when they are signed in, else the row goes to 'anonymous'. Past the limit on
    * guesses it throws without comparing, and without a row.
+   *
+   * Returns the hash the visitor's token is to carry (`issueToken`), or null.
    */
   async authBaseShare(shareId: string, pass: string, actorId?: string): Promise<string | null> {
     const share = await this.getSharePassword(shareId);
@@ -82,7 +88,8 @@ export class BaseShareAuthService {
     }
     const userId = actorId ?? this.cls.get('user.id') ?? 'anonymous';
     const params = { shareId, baseId: share.baseId };
-    if (!(await this.passwordAttempts.attempt('base', shareId, () => pass === share.password))) {
+    const matches = () => verifySharePassword(share.password, pass);
+    if (!(await this.passwordAttempts.attempt('base', shareId, matches))) {
       await this.audit.emitAtomic({
         action: 'share.base.auth-failed',
         resourceId: shareId,
@@ -97,7 +104,7 @@ export class BaseShareAuthService {
       userId,
       params,
     });
-    return shareId;
+    return sharePasswordCookieHash(this.jwtService, shareId, share.password);
   }
 
   /** Cookie counterpart of authBaseShare: compares the hash the cookie carries. */
@@ -109,11 +116,8 @@ export class BaseShareAuthService {
       : null;
   }
 
-  async authToken(shareId: string, password: string) {
-    const payload: IJwtBaseShareInfo = {
-      shareId,
-      pwHash: hashSharePassword(this.jwtService, shareId, password),
-    };
+  async issueToken(shareId: string, pwHash: string) {
+    const payload: IJwtBaseShareInfo = { shareId, pwHash };
     // Same lifetime the BaseShareModule JwtModule registration used to apply.
     return await this.jwtService.signAsync(payload, { expiresIn: '7d' });
   }

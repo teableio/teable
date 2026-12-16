@@ -268,7 +268,8 @@ export class PostgresTableSchemaRepository implements ITableSchemaRepository {
     context: IExecutionContext,
     db: Kysely<V1TeableDatabase> | Transaction<V1TeableDatabase>,
     statements: ReadonlyArray<TableSchemaStatementBuilder>,
-    trace?: SchemaStatementTraceOptions
+    trace?: SchemaStatementTraceOptions,
+    metadataOnly = false
   ): Promise<void> {
     let currentScope: 'data' | 'meta' | undefined;
     let batch: TableSchemaStatementBuilder[] = [];
@@ -287,6 +288,7 @@ export class PostgresTableSchemaRepository implements ITableSchemaRepository {
 
     for (const statement of statements) {
       const statementScope = statement.scope;
+      if (metadataOnly && statementScope === 'data') continue;
       if (currentScope && currentScope !== statementScope) {
         await flush();
       }
@@ -960,6 +962,23 @@ export class PostgresTableSchemaRepository implements ITableSchemaRepository {
     table: Table,
     mutateSpec: ISpecification<Table, ITableSpecVisitor>
   ): Promise<Result<Table, DomainError>> {
+    return this.updateSchema(context, table, mutateSpec, false);
+  }
+
+  async updateMetadataAfterDataCommit(
+    context: IExecutionContext,
+    table: Table,
+    mutateSpec: ISpecification<Table, ITableSpecVisitor>
+  ): Promise<Result<Table, DomainError>> {
+    return this.updateSchema(context, table, mutateSpec, true);
+  }
+
+  private async updateSchema(
+    context: IExecutionContext,
+    table: Table,
+    mutateSpec: ISpecification<Table, ITableSpecVisitor>,
+    metadataOnly: boolean
+  ): Promise<Result<Table, DomainError>> {
     const repository = this; // NOSONAR typescript:S7740 -- generator functions cannot be arrow functions, so `this` must be captured
     return await safeTry<Table, DomainError>(async function* () {
       yield* ensureDbFieldNames(table.getFields());
@@ -994,16 +1013,22 @@ export class PostgresTableSchemaRepository implements ITableSchemaRepository {
       const statements = yield* visitor.where();
       if (statements.length > 0) {
         try {
-          await repository.executeScopedTableSchemaStatements(context, db, statements, {
-            tracer: context.tracer,
-            attributes: {
-              [TeableSpanAttributes.TABLE_ID]: table.id().toString(),
-              'teable.base_id': table.baseId().toString(),
-              'teable.table_name': tableName,
-              'teable.schema': schema ?? 'public',
-              'teable.schema.statement.source': 'table_schema_update',
+          await repository.executeScopedTableSchemaStatements(
+            context,
+            db,
+            statements,
+            {
+              tracer: context.tracer,
+              attributes: {
+                [TeableSpanAttributes.TABLE_ID]: table.id().toString(),
+                'teable.base_id': table.baseId().toString(),
+                'teable.table_name': tableName,
+                'teable.schema': schema ?? 'public',
+                'teable.schema.statement.source': 'table_schema_update',
+              },
             },
-          });
+            metadataOnly
+          );
         } catch (error) {
           if (error instanceof Error) {
             const attachedDomainError = (error as Error & { domainError?: unknown }).domainError;
@@ -1052,6 +1077,15 @@ export class PostgresTableSchemaRepository implements ITableSchemaRepository {
       }
 
       const valueChanges = yield* repository.collectFieldValueChanges(context, mutateSpec);
+      if (metadataOnly) {
+        const nextTable = yield* await repository.refreshInMemoryTableAfterUpdate(
+          context,
+          table,
+          valueChanges.valueChangedFieldIds
+        );
+        yield* await repository.recordPostPersistActionTriggers(context, nextTable, valueChanges);
+        return ok(nextTable);
+      }
       const selfBackfillFieldIds = await repository.filterReplayConditionalLookupBackfills(
         context,
         table,

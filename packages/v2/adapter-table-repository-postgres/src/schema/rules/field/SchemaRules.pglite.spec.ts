@@ -62,8 +62,8 @@ import type { SchemaRepairResult } from '../repairer/SchemaRepairResult';
 import { SYSTEM_RULE_FIELD_ID, SYSTEM_TABLE_EXISTS_RULE_ID } from '../table/SystemTableRules';
 import { ColumnExistsRule } from './ColumnExistsRule';
 import { ColumnUniqueConstraintRule } from './ColumnUniqueConstraintRule';
-import { FieldMetaRule } from './FieldMetaRule';
 import { ConditionalMatchIndexRule } from './ConditionalMatchIndexRule';
+import { FieldMetaRule } from './FieldMetaRule';
 import { createFieldSchemaRules } from './FieldSchemaRulesFactory';
 import { FkColumnRule } from './FkColumnRule';
 import { ForeignKeyRule } from './ForeignKeyRule';
@@ -77,6 +77,10 @@ import {
   JunctionTableIndexRule,
   JunctionTableUniqueConstraintRule,
 } from './JunctionTableRule';
+import {
+  completeManyManyBackfill,
+  LinkManyManySharedJunctionRule,
+} from './LinkManyManySharedJunctionRule';
 import { LinkSymmetricFieldRule } from './LinkSymmetricFieldRule';
 import { LinkValueColumnRule } from './LinkValueColumnRule';
 import { NotNullConstraintRule } from './NotNullConstraintRule';
@@ -1443,6 +1447,31 @@ describe('Schema Rules Unit Tests with PGlite', () => {
       }
       expect((await rule.isValid(ctx))._unsafeUnwrap().valid).toBe(false);
     });
+
+    it('down() drops the unique constraint a link changed from one-to-one kept from v1', async () => {
+      await createTestTable(TABLE_NAME, ['name_col TEXT']);
+      await sql
+        .raw(
+          `ALTER TABLE ${TEST_SCHEMA}.${TABLE_NAME}
+           ADD CONSTRAINT index_name_col UNIQUE (name_col)`
+        )
+        .execute(db);
+
+      const field = createRealField('idx006', 'Name', 'name_col')._unsafeUnwrap();
+      const fkColumnRule = FkColumnRule.forField(field, 'name_col', 'other_table');
+      const rule = IndexRule.forFkColumn(field, 'name_col', fkColumnRule);
+      const ctx = createContext(TABLE_NAME, field);
+
+      for (const stmt of rule.down(ctx)._unsafeUnwrap()) {
+        await db.executeQuery(stmt.compile(db));
+      }
+
+      await expect(constraintExists(TABLE_NAME, 'index_name_col')).resolves.toBe(false);
+      expect((await rule.isValid(ctx))._unsafeUnwrap()).toEqual({
+        valid: false,
+        missing: ['index index_name_col'],
+      });
+    });
   });
 
   describe('ConditionalMatchIndexRule', () => {
@@ -1847,6 +1876,35 @@ describe('Schema Rules Unit Tests with PGlite', () => {
         await db.executeQuery(stmt.compile(db));
       }
       expect((await rule.isValid(ctx))._unsafeUnwrap().valid).toBe(false);
+    });
+
+    it('down() drops the unique constraint v1 created in place of the index', async () => {
+      await createTestTable(TABLE_NAME, ['email_col TEXT']);
+      await sql
+        .raw(
+          `ALTER TABLE ${TEST_SCHEMA}.${TABLE_NAME} ADD CONSTRAINT index_email_col UNIQUE (email_col)`
+        )
+        .execute(db);
+
+      const field = createRealField('uidx006', 'Email', 'email_col')._unsafeUnwrap();
+      const fkColumnRule = FkColumnRule.forField(field, 'email_col', 'other_table');
+      const rule = UniqueIndexRule.forFkColumn(field, 'email_col', fkColumnRule);
+      const ctx = createContext(TABLE_NAME, field);
+
+      expect((await rule.isValid(ctx))._unsafeUnwrap().valid).toBe(true);
+
+      for (const stmt of rule.down(ctx)._unsafeUnwrap()) {
+        await db.executeQuery(stmt.compile(db));
+      }
+
+      expect((await rule.isValid(ctx))._unsafeUnwrap().valid).toBe(false);
+      const constraints = await sql<{ count: number }>`
+        SELECT COUNT(*)::int AS count
+        FROM pg_constraint
+        WHERE conrelid = ${`${TEST_SCHEMA}.${TABLE_NAME}`}::regclass
+          AND conname = 'index_email_col'
+      `.execute(db);
+      expect(constraints.rows[0]?.count).toBe(0);
     });
   });
 
@@ -6810,6 +6868,1470 @@ describe('Schema Rules Unit Tests with PGlite', () => {
       expect(rules.find((rule) => rule instanceof ForeignKeyRule)).toBeUndefined();
       expect(rules.find((rule) => rule instanceof FkColumnRule)).toBeUndefined();
       expect(rules.find((rule) => rule instanceof UniqueIndexRule)).toBeUndefined();
+    });
+  });
+
+  describe('LinkManyManySharedJunctionRule', () => {
+    const createFullSystemTable = async (tableName: string, extraColumns: string[] = []) => {
+      await createExplicitTestTable(tableName, [
+        '__id TEXT NOT NULL UNIQUE',
+        '__auto_number SERIAL PRIMARY KEY',
+        '__created_time TIMESTAMPTZ NOT NULL DEFAULT NOW()',
+        '__last_modified_time TIMESTAMPTZ',
+        '__created_by TEXT NOT NULL',
+        '__last_modified_by TEXT',
+        '__version INTEGER NOT NULL',
+        ...extraColumns,
+      ]);
+    };
+
+    const seedSplitManyManyFixture = async (params: {
+      suffix: string;
+      mainTableName: string;
+      refTableName: string;
+      selfLink?: boolean;
+      createMainJunction?: boolean;
+      createRefJunction?: boolean;
+      mainPairs?: ReadonlyArray<readonly [string, string, number?]>;
+      refPairs?: ReadonlyArray<readonly [string, string, number?]>;
+    }) => {
+      const mainTableId = createValidTableId(`mm_main_${params.suffix}`);
+      const refTableId = params.selfLink
+        ? mainTableId
+        : createValidTableId(`mm_ref_${params.suffix}`);
+      const mainFieldId = createValidFieldId(`mm_a_${params.suffix}`);
+      const refFieldId = createValidFieldId(`mm_b_${params.suffix}`);
+      const mainPrimaryId = createValidFieldId(`mm_pk1_${params.suffix}`);
+      const refPrimaryId = createValidFieldId(`mm_pk2_${params.suffix}`);
+      const mainJunction = `junction_${mainFieldId}_${refFieldId}`;
+      const refJunction = `junction_${refFieldId}_${mainFieldId}`;
+
+      await createFullSystemTable(params.mainTableName, [
+        'title TEXT',
+        'col_main_link JSONB',
+        ...(params.selfLink ? ['col_ref_link JSONB'] : []),
+      ]);
+      if (!params.selfLink) {
+        await createFullSystemTable(params.refTableName, ['title TEXT', 'col_ref_link JSONB']);
+      }
+
+      await sql`
+        INSERT INTO table_meta (id, base_id, db_table_name, version)
+        VALUES (${mainTableId}, ${TEST_SCHEMA}, ${`${TEST_SCHEMA}.${params.mainTableName}`}, 1)
+      `.execute(db);
+      if (!params.selfLink) {
+        await sql`
+          INSERT INTO table_meta (id, base_id, db_table_name, version)
+          VALUES (${refTableId}, ${TEST_SCHEMA}, ${`${TEST_SCHEMA}.${params.refTableName}`}, 1)
+        `.execute(db);
+      }
+
+      const mainOptions = {
+        relationship: 'manyMany',
+        foreignTableId: refTableId,
+        lookupFieldId: refPrimaryId,
+        symmetricFieldId: refFieldId,
+        fkHostTableName: `${TEST_SCHEMA}.${mainJunction}`,
+        selfKeyName: `__fk_${refFieldId}`,
+        foreignKeyName: `__fk_${mainFieldId}`,
+      };
+      const refOptions = {
+        relationship: 'manyMany',
+        foreignTableId: mainTableId,
+        lookupFieldId: mainPrimaryId,
+        symmetricFieldId: mainFieldId,
+        fkHostTableName: `${TEST_SCHEMA}.${refJunction}`,
+        selfKeyName: `__fk_${mainFieldId}`,
+        foreignKeyName: `__fk_${refFieldId}`,
+      };
+
+      await sql`
+        INSERT INTO field (id, name, type, options, table_id, db_field_name, db_field_type, is_computed, meta)
+        VALUES
+          (${mainPrimaryId}, 'Title', 'singleLineText', '{}', ${mainTableId}, 'title', 'TEXT', false, '{}'),
+          (${mainFieldId}, 'Related', 'link', ${JSON.stringify(mainOptions)}, ${mainTableId}, 'col_main_link', 'JSONB', false, '{"hasOrderColumn":true}'),
+          (${refFieldId}, 'Leaves', 'link', ${JSON.stringify(refOptions)}, ${refTableId}, 'col_ref_link', 'JSONB', true, '{"hasOrderColumn":true}')
+      `.execute(db);
+      if (!params.selfLink) {
+        await sql`
+          INSERT INTO field (id, name, type, options, table_id, db_field_name, db_field_type, is_computed, meta)
+          VALUES (${refPrimaryId}, 'Title', 'singleLineText', '{}', ${refTableId}, 'title', 'TEXT', false, '{}')
+        `.execute(db);
+      }
+
+      if (params.createMainJunction !== false) {
+        await sql
+          .raw(
+            `CREATE TABLE ${TEST_SCHEMA}.${mainJunction} (
+              __id SERIAL PRIMARY KEY,
+              __fk_${refFieldId} TEXT,
+              __fk_${mainFieldId} TEXT,
+              __order DOUBLE PRECISION,
+              CONSTRAINT uniq___fk_${refFieldId}___fk_${mainFieldId} UNIQUE (__fk_${refFieldId}, __fk_${mainFieldId})
+            )`
+          )
+          .execute(db);
+        await sql
+          .raw(
+            `CREATE INDEX index___fk_${refFieldId} ON ${TEST_SCHEMA}.${mainJunction}(__fk_${refFieldId})`
+          )
+          .execute(db);
+        await sql
+          .raw(
+            `CREATE INDEX index___fk_${mainFieldId} ON ${TEST_SCHEMA}.${mainJunction}(__fk_${mainFieldId})`
+          )
+          .execute(db);
+        await sql
+          .raw(
+            `ALTER TABLE ${TEST_SCHEMA}.${mainJunction}
+             ADD CONSTRAINT fk___fk_${refFieldId} FOREIGN KEY (__fk_${refFieldId}) REFERENCES ${TEST_SCHEMA}.${params.mainTableName}(__id) ON DELETE CASCADE,
+             ADD CONSTRAINT fk___fk_${mainFieldId} FOREIGN KEY (__fk_${mainFieldId}) REFERENCES ${TEST_SCHEMA}.${params.refTableName}(__id) ON DELETE CASCADE`
+          )
+          .execute(db);
+        for (const [mainRec, refRec, ord = 1] of params.mainPairs ?? []) {
+          await sql
+            .raw(
+              `INSERT INTO ${TEST_SCHEMA}.${mainJunction} (__fk_${refFieldId}, __fk_${mainFieldId}, __order)
+               VALUES ('${mainRec}', '${refRec}', ${ord})`
+            )
+            .execute(db);
+        }
+      }
+
+      if (params.createRefJunction !== false) {
+        await sql
+          .raw(
+            `CREATE TABLE ${TEST_SCHEMA}.${refJunction} (
+              __id SERIAL PRIMARY KEY,
+              __fk_${mainFieldId} TEXT,
+              __fk_${refFieldId} TEXT,
+              __order DOUBLE PRECISION,
+              CONSTRAINT uniq___fk_${mainFieldId}___fk_${refFieldId} UNIQUE (__fk_${mainFieldId}, __fk_${refFieldId})
+            )`
+          )
+          .execute(db);
+        await sql
+          .raw(
+            `CREATE INDEX IF NOT EXISTS index___fk_${mainFieldId} ON ${TEST_SCHEMA}.${refJunction}(__fk_${mainFieldId})`
+          )
+          .execute(db);
+        await sql
+          .raw(
+            `CREATE INDEX IF NOT EXISTS index___fk_${refFieldId} ON ${TEST_SCHEMA}.${refJunction}(__fk_${refFieldId})`
+          )
+          .execute(db);
+        await sql
+          .raw(
+            `ALTER TABLE ${TEST_SCHEMA}.${refJunction}
+             ADD CONSTRAINT fk___fk_${mainFieldId} FOREIGN KEY (__fk_${mainFieldId}) REFERENCES ${TEST_SCHEMA}.${params.refTableName}(__id) ON DELETE CASCADE,
+             ADD CONSTRAINT fk___fk_${refFieldId} FOREIGN KEY (__fk_${refFieldId}) REFERENCES ${TEST_SCHEMA}.${params.mainTableName}(__id) ON DELETE CASCADE`
+          )
+          .execute(db);
+        for (const [refRec, mainRec, ord = 1] of params.refPairs ?? []) {
+          await sql
+            .raw(
+              `INSERT INTO ${TEST_SCHEMA}.${refJunction} (__fk_${mainFieldId}, __fk_${refFieldId}, __order)
+               VALUES ('${refRec}', '${mainRec}', ${ord})`
+            )
+            .execute(db);
+        }
+      }
+
+      const mainField = createRealLinkField({
+        id: `mm_a_${params.suffix}`,
+        name: 'Related',
+        dbFieldName: 'col_main_link',
+        relationship: 'manyMany',
+        foreignTableId: refTableId,
+        fkHostTableName: `${TEST_SCHEMA}.${mainJunction}`,
+        selfKeyName: `__fk_${refFieldId}`,
+        foreignKeyName: `__fk_${mainFieldId}`,
+        hasOrderColumn: true,
+        symmetricFieldId: refFieldId,
+      })._unsafeUnwrap();
+      const refField = createRealLinkField({
+        id: `mm_b_${params.suffix}`,
+        name: 'Leaves',
+        dbFieldName: 'col_ref_link',
+        relationship: 'manyMany',
+        foreignTableId: mainTableId,
+        fkHostTableName: `${TEST_SCHEMA}.${refJunction}`,
+        selfKeyName: `__fk_${mainFieldId}`,
+        foreignKeyName: `__fk_${refFieldId}`,
+        hasOrderColumn: true,
+        symmetricFieldId: mainFieldId,
+      })._unsafeUnwrap();
+
+      await sql`
+        INSERT INTO reference (id, to_field_id, from_field_id)
+        VALUES
+          (${`ref_a_${params.suffix}`}, ${mainFieldId}, ${(mainField as LinkField).lookupFieldId().toString()}),
+          (${`ref_b_${params.suffix}`}, ${refFieldId}, ${(refField as LinkField).lookupFieldId().toString()})
+      `.execute(db);
+
+      return {
+        mainTableId,
+        refTableId,
+        mainFieldId,
+        refFieldId,
+        mainPrimaryId,
+        refPrimaryId,
+        mainJunction,
+        refJunction,
+        mainField,
+        refField,
+        cleanupFieldRows: async () => {
+          await sql`DELETE FROM field WHERE id IN (${mainFieldId}, ${refFieldId}, ${mainPrimaryId}, ${refPrimaryId})`.execute(
+            db
+          );
+          await sql`DELETE FROM reference WHERE to_field_id IN (${mainFieldId}, ${refFieldId})`.execute(
+            db
+          );
+        },
+      };
+    };
+
+    const seedRecords = async (tableName: string, ids: ReadonlyArray<string>) => {
+      for (const id of ids) {
+        await sql`
+          INSERT INTO ${sql.table(`${TEST_SCHEMA}.${tableName}`)} (__id, __created_by, __version, title)
+          VALUES (${id}, 'usrTest', 1, ${id})
+        `.execute(db);
+      }
+    };
+
+    it('accepts reversed unique constraint order on a shared junction table', async () => {
+      const sourceTable = 'test_jct_rev_src';
+      const targetTable = 'test_jct_rev_dst';
+      const junctionTable = 'junction_shared_rev_test';
+      await createTestTable(sourceTable);
+      await createTestTable(targetTable);
+      await sql
+        .raw(
+          `CREATE TABLE ${TEST_SCHEMA}.${junctionTable} (
+            __id SERIAL PRIMARY KEY,
+            __fk_a TEXT,
+            __fk_b TEXT,
+            CONSTRAINT uniq___fk_b___fk_a UNIQUE (__fk_b, __fk_a)
+          )`
+        )
+        .execute(db);
+
+      const linkField = createMockLinkField('jctrev01', 'Reversed Link');
+      const junctionRule = new JunctionTableExistsRule(linkField, {
+        junctionTable: { schema: TEST_SCHEMA, tableName: junctionTable },
+        selfKeyName: '__fk_a',
+        foreignKeyName: '__fk_b',
+        sourceTable: { schema: TEST_SCHEMA, tableName: sourceTable },
+        foreignTable: { schema: TEST_SCHEMA, tableName: targetTable },
+      });
+      const uniqueRule = new JunctionTableUniqueConstraintRule(
+        linkField,
+        { schema: TEST_SCHEMA, tableName: junctionTable },
+        '__fk_a',
+        '__fk_b',
+        junctionRule
+      );
+
+      const field = createRealField('jctrev01', 'Reversed Link', 'col_link')._unsafeUnwrap();
+      const validation = await uniqueRule.isValid(createContext(sourceTable, field));
+      expect(validation.isOk()).toBe(true);
+      expect(validation._unsafeUnwrap().valid).toBe(true);
+    });
+
+    it('returns empty up() and down() statements so normal table/field DDL never emits convergence SQL', () => {
+      const field = createRealLinkField({
+        id: 'mmupdown01',
+        name: 'Links',
+        dbFieldName: 'col_links',
+        relationship: 'manyMany',
+        foreignTableId: createValidTableId('mmupdown_target'),
+        fkHostTableName: `${TEST_SCHEMA}.junction_a_b`,
+        selfKeyName: '__fk_b',
+        foreignKeyName: '__fk_a',
+        symmetricFieldId: createValidFieldId('mmupdown02'),
+      })._unsafeUnwrap() as LinkField;
+
+      const rule = LinkManyManySharedJunctionRule.forField(field)!;
+      expect(rule).toBeDefined();
+      const ctx = createContext('mm_updown_src', field);
+      expect(rule.up(ctx)._unsafeUnwrap()).toEqual([]);
+      expect(rule.down(ctx)._unsafeUnwrap()).toEqual([]);
+    });
+
+    it('detects undiverged split junctions, respects dryRun, converges to canonical junction, and leaves both tables valid', async () => {
+      const fixture = await seedSplitManyManyFixture({
+        suffix: 'ident01',
+        mainTableName: 'mm_ident_main',
+        refTableName: 'mm_ident_ref',
+      });
+      try {
+        await seedRecords('mm_ident_main', ['recMain1', 'recMain2']);
+        await seedRecords('mm_ident_ref', ['recRef1', 'recRef2']);
+        await sql
+          .raw(
+            `INSERT INTO ${TEST_SCHEMA}.${fixture.mainJunction} (__fk_${fixture.refFieldId}, __fk_${fixture.mainFieldId}, __order)
+             VALUES ('recMain1', 'recRef1', 1), ('recMain2', 'recRef2', 1)`
+          )
+          .execute(db);
+        await sql
+          .raw(
+            `INSERT INTO ${TEST_SCHEMA}.${fixture.refJunction} (__fk_${fixture.mainFieldId}, __fk_${fixture.refFieldId}, __order)
+             VALUES ('recRef1', 'recMain1', 1), ('recRef2', 'recMain2', 1)`
+          )
+          .execute(db);
+
+        const mainPrimary = createRealField('mm_pk1_ident01', 'Title', 'title')._unsafeUnwrap();
+        const refPrimary = createRealField('mm_pk2_ident01', 'Title', 'title')._unsafeUnwrap();
+        const mainTable = createTableAggregateWithId(
+          fixture.mainTableId,
+          'mm_ident_main',
+          [mainPrimary, fixture.mainField],
+          mainPrimary.id()
+        );
+
+        const checker = createSchemaChecker({ db, metaDb: db, introspector, schema: TEST_SCHEMA });
+        const checkResults = await collectFinalResults(
+          checker.checkField(mainTable, fixture.mainFieldId)
+        );
+        const sharedRuleId = `many_many_shared_junction:${fixture.mainFieldId}`;
+        const sharedCheck = checkResults.find((r) => r.ruleId === sharedRuleId);
+        expect(sharedCheck?.status).toBe('error');
+        expect(sharedCheck?.details?.missingItems?.[0]?.code).toBe(
+          'many_many_split_junction_identical'
+        );
+        expect(sharedCheck?.repair).toMatchObject({ available: true, mode: 'auto' });
+
+        const sessionCache = new Map<string, unknown>();
+        const repairer = createSchemaRepairer({
+          db,
+          metaDb: db,
+          introspector,
+          schema: TEST_SCHEMA,
+          sessionCache,
+        });
+
+        const dryResults = await collectFinalRepairResults(
+          repairer.repairRule(mainTable, fixture.mainFieldId, sharedRuleId, { dryRun: true })
+        );
+        expect(dryResults.find((r) => r.ruleId === sharedRuleId)).toMatchObject({
+          status: 'success',
+          outcome: 'repaired',
+        });
+        expect(
+          (await introspector.tableExists(TEST_SCHEMA, fixture.refJunction))._unsafeUnwrap()
+        ).toBe(true);
+
+        const repairResults = await collectFinalRepairResults(
+          repairer.repairRule(mainTable, fixture.mainFieldId, sharedRuleId)
+        );
+        expect(repairResults.find((r) => r.ruleId === sharedRuleId)).toMatchObject({
+          status: 'success',
+          outcome: 'repaired',
+        });
+
+        const canonicalJunction =
+          fixture.mainFieldId < fixture.refFieldId ? fixture.mainJunction : fixture.refJunction;
+        const droppedJunction =
+          fixture.mainFieldId < fixture.refFieldId ? fixture.refJunction : fixture.mainJunction;
+        expect(
+          (await introspector.tableExists(TEST_SCHEMA, canonicalJunction))._unsafeUnwrap()
+        ).toBe(true);
+        expect((await introspector.tableExists(TEST_SCHEMA, droppedJunction))._unsafeUnwrap()).toBe(
+          false
+        );
+
+        const updatedRows = await db
+          .selectFrom('field')
+          .select(['id', 'options'])
+          .where('id', 'in', [fixture.mainFieldId, fixture.refFieldId])
+          .execute();
+        const optsById = new Map(updatedRows.map((r) => [r.id, JSON.parse(r.options as string)]));
+        expect(optsById.get(fixture.mainFieldId).fkHostTableName).toBe(
+          `${TEST_SCHEMA}.${canonicalJunction}`
+        );
+        expect(optsById.get(fixture.refFieldId).fkHostTableName).toBe(
+          `${TEST_SCHEMA}.${canonicalJunction}`
+        );
+        expect(optsById.get(fixture.refFieldId).selfKeyName).toBe(
+          optsById.get(fixture.mainFieldId).foreignKeyName
+        );
+
+        // Re-hydrate the repointed ref field and verify all rules (including reversed unique constraint) pass.
+        const convergedRefField = createRealLinkField({
+          id: `mm_b_ident01`,
+          name: 'Leaves',
+          dbFieldName: 'col_ref_link',
+          relationship: 'manyMany',
+          foreignTableId: fixture.mainTableId,
+          fkHostTableName: optsById.get(fixture.refFieldId).fkHostTableName,
+          selfKeyName: optsById.get(fixture.refFieldId).selfKeyName,
+          foreignKeyName: optsById.get(fixture.refFieldId).foreignKeyName,
+          hasOrderColumn: true,
+          symmetricFieldId: fixture.mainFieldId,
+        })._unsafeUnwrap();
+        const refTable = createTableAggregateWithId(
+          fixture.refTableId,
+          'mm_ident_ref',
+          [refPrimary, convergedRefField],
+          refPrimary.id()
+        );
+        const incomplete = await collectFinalResults(
+          checker.checkField(refTable, fixture.refFieldId)
+        );
+        expect(
+          incomplete.find((r) => r.ruleId === `many_many_shared_junction:${fixture.refFieldId}`)
+        ).toMatchObject({
+          status: 'error',
+          details: { missingItems: [{ code: 'many_many_backfill_pending' }] },
+        });
+        await completeManyManyBackfill(db, sessionCache, [
+          fixture.mainField.id(),
+          fixture.refField.id(),
+        ]);
+        const refChecks = await collectFinalResults(
+          checker.checkField(refTable, fixture.refFieldId)
+        );
+        expect(refChecks.filter((r) => r.status === 'error' || r.status === 'warn')).toEqual([]);
+      } finally {
+        await fixture.cleanupFieldRows();
+      }
+    });
+
+    it('rejects autoRepair when split junctions diverge concurrently before lock acquisition', async () => {
+      const fixture = await seedSplitManyManyFixture({
+        suffix: 'race01',
+        mainTableName: 'mm_race_main',
+        refTableName: 'mm_race_ref',
+      });
+      try {
+        await seedRecords('mm_race_main', ['recRaceM1']);
+        await seedRecords('mm_race_ref', ['recRaceR1', 'recRaceR2']);
+        await sql
+          .raw(
+            `INSERT INTO ${TEST_SCHEMA}.${fixture.mainJunction} (__fk_${fixture.refFieldId}, __fk_${fixture.mainFieldId}, __order)
+             VALUES ('recRaceM1', 'recRaceR1', 1)`
+          )
+          .execute(db);
+        await sql
+          .raw(
+            `INSERT INTO ${TEST_SCHEMA}.${fixture.refJunction} (__fk_${fixture.mainFieldId}, __fk_${fixture.refFieldId}, __order)
+             VALUES ('recRaceR1', 'recRaceM1', 1)`
+          )
+          .execute(db);
+
+        const rule = LinkManyManySharedJunctionRule.forField(fixture.mainField as LinkField)!;
+        const ctx = createContext('mm_race_main', fixture.mainField);
+        const validation = (await rule.isValid(ctx))._unsafeUnwrap();
+        expect(validation.missingItems?.[0]?.code).toBe('many_many_split_junction_identical');
+
+        // Confirm inspectPair passes before lock acquisition, then inject a concurrent edit
+        // right as db.transaction() starts so the in-lock diff check catches it.
+        let injectedConcurrentEdit = false;
+        const dbWithConcurrentWriter = new Proxy(db, {
+          get(target, prop) {
+            if (prop === 'transaction') {
+              return () => ({
+                execute: async <T>(fn: (trx: typeof db) => Promise<T>): Promise<T> => {
+                  if (!injectedConcurrentEdit) {
+                    injectedConcurrentEdit = true;
+                    await sql
+                      .raw(
+                        `INSERT INTO ${TEST_SCHEMA}.${fixture.mainJunction} (__fk_${fixture.refFieldId}, __fk_${fixture.mainFieldId}, __order)
+                         VALUES ('recRaceM1', 'recRaceR2', 2)`
+                      )
+                      .execute(db);
+                  }
+                  return db.transaction().execute(fn);
+                },
+              });
+            }
+            const value = Reflect.get(target, prop, target);
+            return typeof value === 'function' ? value.bind(target) : value;
+          },
+        });
+        const raceCtx = {
+          ...ctx,
+          db: dbWithConcurrentWriter,
+        };
+
+        const repairResult = await rule.autoRepair(raceCtx);
+        expect(injectedConcurrentEdit).toBe(true);
+        expect(repairResult.isErr()).toBe(true);
+        if (repairResult.isErr()) {
+          expect(repairResult.error.message).toContain('diverged concurrently');
+        }
+        expect(
+          (await introspector.tableExists(TEST_SCHEMA, fixture.mainJunction))._unsafeUnwrap()
+        ).toBe(true);
+        expect(
+          (await introspector.tableExists(TEST_SCHEMA, fixture.refJunction))._unsafeUnwrap()
+        ).toBe(true);
+      } finally {
+        await fixture.cleanupFieldRows();
+      }
+    });
+
+    const readJunctionRows = async (tableName: string) =>
+      (
+        await sql`SELECT * FROM ${sql.table(`${TEST_SCHEMA}.${tableName}`)} ORDER BY __id`.execute(
+          db
+        )
+      ).rows;
+
+    const readSplitLinkOptions = (fixture: { mainFieldId: string; refFieldId: string }) =>
+      db
+        .selectFrom('field')
+        .select(['id', 'options'])
+        .where('id', 'in', [fixture.mainFieldId, fixture.refFieldId])
+        .orderBy('id')
+        .execute();
+
+    it('reports a missing key on an existing split junction and refuses manual union without dropping either table', async () => {
+      const fixture = await seedSplitManyManyFixture({
+        suffix: 'badkey1',
+        mainTableName: 'mm_badkey_main',
+        refTableName: 'mm_badkey_ref',
+      });
+      try {
+        await sql`
+          ALTER TABLE ${sql.table(`${TEST_SCHEMA}.${fixture.refJunction}`)}
+          DROP COLUMN ${sql.id(`__fk_${fixture.mainFieldId}`)}
+        `.execute(db);
+
+        const rule = LinkManyManySharedJunctionRule.forField(fixture.mainField as LinkField)!;
+        const ctx = createContext('mm_badkey_main', fixture.mainField);
+        const validation = (await rule.isValid(ctx))._unsafeUnwrap();
+        expect(validation.valid).toBe(false);
+        expect(validation.missingItems?.[0]?.code).toBe('many_many_split_junction_missing_columns');
+        expect(rule.getRepairHint(ctx, validation)._unsafeUnwrap()).toMatchObject({
+          available: false,
+        });
+
+        const originalOptions = await readSplitLinkOptions(fixture);
+        const result = await rule.manualRepair(ctx, { resolution: 'union' });
+        expect(result.isErr()).toBe(true);
+        expect(
+          (await introspector.tableExists(TEST_SCHEMA, fixture.mainJunction))._unsafeUnwrap()
+        ).toBe(true);
+        expect(
+          (await introspector.tableExists(TEST_SCHEMA, fixture.refJunction))._unsafeUnwrap()
+        ).toBe(true);
+        expect(await readSplitLinkOptions(fixture)).toEqual(originalOptions);
+      } finally {
+        await fixture.cleanupFieldRows();
+      }
+    });
+
+    it.each(['auto', 'union', 'keep_current', 'keep_symmetric'] as const)(
+      'preserves both junctions when %s would keep duplicate pairs',
+      async (strategy) => {
+        const fixture = await seedSplitManyManyFixture({
+          suffix: 'dupkeep',
+          mainTableName: 'mm_dup_main',
+          refTableName: 'mm_dup_ref',
+        });
+        try {
+          await seedRecords('mm_dup_main', ['m']);
+          await seedRecords('mm_dup_ref', ['r1', 'r2']);
+          const main = sql.table(`${TEST_SCHEMA}.${fixture.mainJunction}`);
+          const ref = sql.table(`${TEST_SCHEMA}.${fixture.refJunction}`);
+          const src = sql.id(`__fk_${fixture.refFieldId}`);
+          const dst = sql.id(`__fk_${fixture.mainFieldId}`);
+          const unique = sql.id(`uniq___fk_${fixture.refFieldId}___fk_${fixture.mainFieldId}`);
+          await sql`ALTER TABLE ${main} DROP CONSTRAINT ${unique}`.execute(db);
+          await sql`INSERT INTO ${main} (${src}, ${dst}, __order) VALUES ('m', 'r1', 1), ('m', 'r1', 8)`.execute(
+            db
+          );
+          await sql`INSERT INTO ${ref} (${src}, ${dst}, __order) VALUES ('m', ${strategy === 'auto' ? 'r1' : 'r2'}, 2)`.execute(
+            db
+          );
+          const original = await readSplitLinkOptions(fixture);
+          const field = strategy === 'keep_symmetric' ? fixture.refField : fixture.mainField;
+          const rule = LinkManyManySharedJunctionRule.forField(field as LinkField)!;
+          const ctx = createContext(
+            strategy === 'keep_symmetric' ? 'mm_dup_ref' : 'mm_dup_main',
+            field
+          );
+          const result =
+            strategy === 'auto'
+              ? await rule.autoRepair(ctx)
+              : await rule.manualRepair(ctx, { resolution: strategy });
+          expect(result._unsafeUnwrapErr().message).toContain('duplicate pairs');
+          expect(await readSplitLinkOptions(fixture)).toEqual(original);
+          expect(await readJunctionRows(fixture.mainJunction)).toHaveLength(2);
+          expect(await readJunctionRows(fixture.refJunction)).toHaveLength(1);
+        } finally {
+          await fixture.cleanupFieldRows();
+        }
+      }
+    );
+
+    it('requires manual repair when equal edge sets produce differently ordered link lists', async () => {
+      const fixture = await seedSplitManyManyFixture({
+        suffix: 'orddiff1',
+        mainTableName: 'mm_orddiff_main',
+        refTableName: 'mm_orddiff_ref',
+      });
+      try {
+        await seedRecords('mm_orddiff_main', ['recMain1']);
+        await seedRecords('mm_orddiff_ref', ['recRef1', 'recRef2']);
+        const mainKey = sql.id(`__fk_${fixture.refFieldId}`);
+        const refKey = sql.id(`__fk_${fixture.mainFieldId}`);
+        // Both lists tie on __order, so junction row IDs break the tie in opposite directions.
+        await sql`
+          INSERT INTO ${sql.table(`${TEST_SCHEMA}.${fixture.mainJunction}`)} (__id, ${mainKey}, ${refKey}, __order)
+          VALUES (1, 'recMain1', 'recRef1', 1), (2, 'recMain1', 'recRef2', 1)
+        `.execute(db);
+        await sql`
+          INSERT INTO ${sql.table(`${TEST_SCHEMA}.${fixture.refJunction}`)} (__id, ${refKey}, ${mainKey}, __order)
+          VALUES (1, 'recRef2', 'recMain1', 1), (2, 'recRef1', 'recMain1', 1)
+        `.execute(db);
+
+        const rule = LinkManyManySharedJunctionRule.forField(fixture.mainField as LinkField)!;
+        const ctx = createContext('mm_orddiff_main', fixture.mainField);
+        const validation = (await rule.isValid(ctx))._unsafeUnwrap();
+        expect(validation.valid).toBe(false);
+        expect(validation.missingItems?.[0]?.code).toBe('many_many_split_junction_order_mismatch');
+        expect(rule.getRepairHint(ctx, validation)._unsafeUnwrap()).toMatchObject({
+          available: true,
+          mode: 'manual',
+        });
+
+        const result = await rule.autoRepair(ctx);
+        expect(result.isErr()).toBe(true);
+        expect(
+          (await introspector.tableExists(TEST_SCHEMA, fixture.mainJunction))._unsafeUnwrap()
+        ).toBe(true);
+        expect(
+          (await introspector.tableExists(TEST_SCHEMA, fixture.refJunction))._unsafeUnwrap()
+        ).toBe(true);
+      } finally {
+        await fixture.cleanupFieldRows();
+      }
+    });
+
+    it('uses insertion order for legacy unordered links and ranks only the first copy of a pair', async () => {
+      const fixture = await seedSplitManyManyFixture({
+        suffix: 'oldorder',
+        mainTableName: 'mm_old_main',
+        refTableName: 'mm_old_ref',
+      });
+      try {
+        await seedRecords('mm_old_main', ['m']);
+        await seedRecords('mm_old_ref', ['r1', 'r2']);
+        const main = sql.table(`${TEST_SCHEMA}.${fixture.mainJunction}`);
+        const ref = sql.table(`${TEST_SCHEMA}.${fixture.refJunction}`);
+        const src = sql.id(`__fk_${fixture.refFieldId}`);
+        const dst = sql.id(`__fk_${fixture.mainFieldId}`);
+        await sql`UPDATE field SET meta = NULL WHERE id IN (${fixture.mainFieldId}, ${fixture.refFieldId})`.execute(
+          db
+        );
+        await sql`INSERT INTO ${main} (${src}, ${dst}, __order) VALUES ('m', 'r1', 1), ('m', 'r2', 2)`.execute(
+          db
+        );
+        await sql`INSERT INTO ${ref} (${src}, ${dst}, __order) VALUES ('m', 'r2', 2), ('m', 'r1', 1)`.execute(
+          db
+        );
+        const rule = LinkManyManySharedJunctionRule.forField(fixture.mainField as LinkField)!;
+        const ctx = createContext('mm_old_main', fixture.mainField);
+        expect((await rule.isValid(ctx))._unsafeUnwrap().missingItems?.[0]?.code).toBe(
+          'many_many_split_junction_order_mismatch'
+        );
+        await sql`TRUNCATE ${ref}`.execute(db);
+        await sql`ALTER TABLE ${ref} DROP CONSTRAINT ${sql.id(`uniq___fk_${fixture.mainFieldId}___fk_${fixture.refFieldId}`)}`.execute(
+          db
+        );
+        await sql`INSERT INTO ${ref} (${src}, ${dst}, __order) VALUES ('m', 'r1', 1), ('m', 'r2', 2), ('m', 'r1', 3)`.execute(
+          db
+        );
+        expect((await rule.isValid(ctx))._unsafeUnwrap().missingItems?.[0]?.code).toBe(
+          'many_many_split_junction_identical'
+        );
+        await sql`ALTER TABLE ${main} DROP COLUMN __order`.execute(db);
+        (await rule.autoRepair(ctx))._unsafeUnwrap({ withStackTrace: true });
+        const saved = await db
+          .selectFrom('field')
+          .select('meta')
+          .where('id', '=', fixture.refFieldId)
+          .executeTakeFirstOrThrow();
+        expect(JSON.parse(saved.meta as string)).toMatchObject({
+          hasOrderColumn: false,
+          pendingManyManyBackfill: expect.any(String),
+        });
+      } finally {
+        await fixture.cleanupFieldRows();
+      }
+    });
+
+    it('skips targeted junction table repair when that side of a split junction is absent', async () => {
+      const fixture = await seedSplitManyManyFixture({
+        suffix: 'target1',
+        mainTableName: 'mm_target_main',
+        refTableName: 'mm_target_ref',
+        createMainJunction: false,
+      });
+      try {
+        await seedRecords('mm_target_main', ['recMain1']);
+        await seedRecords('mm_target_ref', ['recRef1']);
+        await sql`
+          INSERT INTO ${sql.table(`${TEST_SCHEMA}.${fixture.refJunction}`)}
+            (${sql.id(`__fk_${fixture.mainFieldId}`)}, ${sql.id(`__fk_${fixture.refFieldId}`)}, __order)
+          VALUES ('recRef1', 'recMain1', 1)
+        `.execute(db);
+        const originalRows = await readJunctionRows(fixture.refJunction);
+        const originalOptions = await readSplitLinkOptions(fixture);
+
+        const primary = createRealField('mm_pk1_target1', 'Title', 'title')._unsafeUnwrap();
+        const table = createTableAggregateWithId(
+          fixture.mainTableId,
+          'mm_target_main',
+          [primary, fixture.mainField],
+          primary.id()
+        );
+        const repairer = createSchemaRepairer({
+          db,
+          metaDb: db,
+          introspector,
+          schema: TEST_SCHEMA,
+        });
+        const junctionRuleId = `junction_table:${fixture.mainFieldId}`;
+        const results = await collectFinalRepairResults(
+          repairer.repairRule(table, fixture.mainFieldId, junctionRuleId)
+        );
+        expect(results.find((result) => result.ruleId === junctionRuleId)).toMatchObject({
+          status: 'skipped',
+          outcome: 'skipped',
+        });
+        expect(
+          (await introspector.tableExists(TEST_SCHEMA, fixture.mainJunction))._unsafeUnwrap()
+        ).toBe(false);
+        expect(await readJunctionRows(fixture.refJunction)).toEqual(originalRows);
+        expect(await readSplitLinkOptions(fixture)).toEqual(originalOptions);
+      } finally {
+        await fixture.cleanupFieldRows();
+      }
+    });
+
+    it('reports the planned union insert in a manual dry run without changing either junction or its metadata', async () => {
+      const fixture = await seedSplitManyManyFixture({
+        suffix: 'dryunion',
+        mainTableName: 'mm_dryunion_main',
+        refTableName: 'mm_dryunion_ref',
+      });
+      try {
+        await seedRecords('mm_dryunion_main', ['recMain1']);
+        await seedRecords('mm_dryunion_ref', ['recRef1', 'recRef2']);
+        const mainKey = sql.id(`__fk_${fixture.refFieldId}`);
+        const refKey = sql.id(`__fk_${fixture.mainFieldId}`);
+        await sql`
+          INSERT INTO ${sql.table(`${TEST_SCHEMA}.${fixture.mainJunction}`)} (${mainKey}, ${refKey}, __order)
+          VALUES ('recMain1', 'recRef1', 1)
+        `.execute(db);
+        await sql`
+          INSERT INTO ${sql.table(`${TEST_SCHEMA}.${fixture.refJunction}`)} (${refKey}, ${mainKey}, __order)
+          VALUES ('recRef2', 'recMain1', 2)
+        `.execute(db);
+        const originalMainRows = await readJunctionRows(fixture.mainJunction);
+        const originalRefRows = await readJunctionRows(fixture.refJunction);
+        const originalOptions = await readSplitLinkOptions(fixture);
+
+        const primary = createRealField('mm_pk1_dryunion', 'Title', 'title')._unsafeUnwrap();
+        const table = createTableAggregateWithId(
+          fixture.mainTableId,
+          'mm_dryunion_main',
+          [primary, fixture.mainField],
+          primary.id()
+        );
+        const repairer = createSchemaRepairer({
+          db,
+          metaDb: db,
+          introspector,
+          schema: TEST_SCHEMA,
+        });
+        const sharedRuleId = `many_many_shared_junction:${fixture.mainFieldId}`;
+        const results = await collectFinalRepairResults(
+          repairer.repairRule(table, fixture.mainFieldId, sharedRuleId, {
+            dryRun: true,
+            manualRepairValues: { resolution: 'union' },
+          })
+        );
+        const result = results.find((item) => item.ruleId === sharedRuleId);
+        expect(result).toMatchObject({ status: 'success', outcome: 'repaired' });
+        expect(result?.details?.statements).toContainEqual(
+          expect.objectContaining({
+            sql: expect.stringContaining(`INSERT INTO "${TEST_SCHEMA}"."${fixture.mainJunction}"`),
+          })
+        );
+        expect(await readJunctionRows(fixture.mainJunction)).toEqual(originalMainRows);
+        expect(await readJunctionRows(fixture.refJunction)).toEqual(originalRefRows);
+        expect(await readSplitLinkOptions(fixture)).toEqual(originalOptions);
+      } finally {
+        await fixture.cleanupFieldRows();
+      }
+    });
+
+    it('requires manual strategy on diverged junctions and supports union, keep_current, and keep_symmetric', async () => {
+      const fUnion = await seedSplitManyManyFixture({
+        suffix: 'divu01',
+        mainTableName: 'mm_divu_main',
+        refTableName: 'mm_divu_ref',
+      });
+      try {
+        await seedRecords('mm_divu_main', ['recU_M1', 'recU_M2']);
+        await seedRecords('mm_divu_ref', ['recU_R1', 'recU_R2']);
+        await sql
+          .raw(
+            `INSERT INTO ${TEST_SCHEMA}.${fUnion.mainJunction} (__fk_${fUnion.refFieldId}, __fk_${fUnion.mainFieldId}, __order)
+             VALUES ('recU_M1', 'recU_R1', 1)`
+          )
+          .execute(db);
+        await sql
+          .raw(
+            `INSERT INTO ${TEST_SCHEMA}.${fUnion.refJunction} (__fk_${fUnion.mainFieldId}, __fk_${fUnion.refFieldId}, __order)
+             VALUES ('recU_R2', 'recU_M2', 1)`
+          )
+          .execute(db);
+
+        const mainPrimary = createRealField('mm_pk1_divu01', 'Title', 'title')._unsafeUnwrap();
+        const mainTable = createTableAggregateWithId(
+          fUnion.mainTableId,
+          'mm_divu_main',
+          [mainPrimary, fUnion.mainField],
+          mainPrimary.id()
+        );
+        const sharedRuleId = `many_many_shared_junction:${fUnion.mainFieldId}`;
+        const repairer = createSchemaRepairer({
+          db,
+          metaDb: db,
+          introspector,
+          schema: TEST_SCHEMA,
+        });
+
+        // Without manualRepairValues, repairer returns manual status and touches nothing.
+        const autoAttempt = await collectFinalRepairResults(
+          repairer.repairRule(mainTable, fUnion.mainFieldId, sharedRuleId)
+        );
+        expect(autoAttempt.find((r) => r.ruleId === sharedRuleId)).toMatchObject({
+          status: 'warn',
+          outcome: 'manual',
+          repair: { available: true, mode: 'manual' },
+        });
+        expect(
+          (await introspector.tableExists(TEST_SCHEMA, fUnion.refJunction))._unsafeUnwrap()
+        ).toBe(true);
+
+        const unionRepair = await collectFinalRepairResults(
+          repairer.repairRule(mainTable, fUnion.mainFieldId, sharedRuleId, {
+            manualRepairValues: { resolution: 'union' },
+          })
+        );
+        expect(unionRepair.find((r) => r.ruleId === sharedRuleId)).toMatchObject({
+          status: 'success',
+          outcome: 'repaired',
+        });
+        const keepJunction =
+          fUnion.mainFieldId < fUnion.refFieldId ? fUnion.mainJunction : fUnion.refJunction;
+        const dropJunction =
+          fUnion.mainFieldId < fUnion.refFieldId ? fUnion.refJunction : fUnion.mainJunction;
+        expect((await introspector.tableExists(TEST_SCHEMA, dropJunction))._unsafeUnwrap()).toBe(
+          false
+        );
+        const merged = await sql
+          .raw(
+            `SELECT __fk_${fUnion.refFieldId} AS m, __fk_${fUnion.mainFieldId} AS r FROM ${TEST_SCHEMA}.${keepJunction} ORDER BY 1, 2`
+          )
+          .execute(db);
+        expect(merged.rows).toEqual([
+          { m: 'recU_M1', r: 'recU_R1' },
+          { m: 'recU_M2', r: 'recU_R2' },
+        ]);
+      } finally {
+        await fUnion.cleanupFieldRows();
+      }
+
+      const fKeepSym = await seedSplitManyManyFixture({
+        suffix: 'divk01',
+        mainTableName: 'mm_divk_main',
+        refTableName: 'mm_divk_ref',
+      });
+      try {
+        await seedRecords('mm_divk_main', ['recK_M1', 'recK_M2']);
+        await seedRecords('mm_divk_ref', ['recK_R1', 'recK_R2']);
+        await sql
+          .raw(
+            `INSERT INTO ${TEST_SCHEMA}.${fKeepSym.mainJunction} (__fk_${fKeepSym.refFieldId}, __fk_${fKeepSym.mainFieldId}, __order)
+             VALUES ('recK_M1', 'recK_R1', 1)`
+          )
+          .execute(db);
+        await sql
+          .raw(
+            `INSERT INTO ${TEST_SCHEMA}.${fKeepSym.refJunction} (__fk_${fKeepSym.mainFieldId}, __fk_${fKeepSym.refFieldId}, __order)
+             VALUES ('recK_R2', 'recK_M2', 1)`
+          )
+          .execute(db);
+
+        const mainPrimary = createRealField('mm_pk1_divk01', 'Title', 'title')._unsafeUnwrap();
+        const mainTable = createTableAggregateWithId(
+          fKeepSym.mainTableId,
+          'mm_divk_main',
+          [mainPrimary, fKeepSym.mainField],
+          mainPrimary.id()
+        );
+        const sharedRuleId = `many_many_shared_junction:${fKeepSym.mainFieldId}`;
+        const repairer = createSchemaRepairer({
+          db,
+          metaDb: db,
+          introspector,
+          schema: TEST_SCHEMA,
+        });
+
+        const symRepair = await collectFinalRepairResults(
+          repairer.repairRule(mainTable, fKeepSym.mainFieldId, sharedRuleId, {
+            manualRepairValues: { resolution: 'keep_symmetric' },
+          })
+        );
+        expect(symRepair.find((r) => r.ruleId === sharedRuleId)).toMatchObject({
+          status: 'success',
+          outcome: 'repaired',
+        });
+        expect(
+          (await introspector.tableExists(TEST_SCHEMA, fKeepSym.mainJunction))._unsafeUnwrap()
+        ).toBe(false);
+        expect(
+          (await introspector.tableExists(TEST_SCHEMA, fKeepSym.refJunction))._unsafeUnwrap()
+        ).toBe(true);
+        const keptRows = await sql
+          .raw(
+            `SELECT __fk_${fKeepSym.refFieldId} AS m, __fk_${fKeepSym.mainFieldId} AS r FROM ${TEST_SCHEMA}.${fKeepSym.refJunction}`
+          )
+          .execute(db);
+        expect(keptRows.rows).toEqual([{ m: 'recK_M2', r: 'recK_R2' }]);
+      } finally {
+        await fKeepSym.cleanupFieldRows();
+      }
+
+      const fKeepCur = await seedSplitManyManyFixture({
+        suffix: 'divc01',
+        mainTableName: 'mm_divc_main',
+        refTableName: 'mm_divc_ref',
+      });
+      try {
+        await seedRecords('mm_divc_main', ['recC_M1', 'recC_M2']);
+        await seedRecords('mm_divc_ref', ['recC_R1', 'recC_R2']);
+        await sql
+          .raw(
+            `INSERT INTO ${TEST_SCHEMA}.${fKeepCur.mainJunction} (__fk_${fKeepCur.refFieldId}, __fk_${fKeepCur.mainFieldId}, __order)
+             VALUES ('recC_M1', 'recC_R1', 1)`
+          )
+          .execute(db);
+        await sql
+          .raw(
+            `INSERT INTO ${TEST_SCHEMA}.${fKeepCur.refJunction} (__fk_${fKeepCur.mainFieldId}, __fk_${fKeepCur.refFieldId}, __order)
+             VALUES ('recC_R2', 'recC_M2', 1)`
+          )
+          .execute(db);
+
+        const mainPrimary = createRealField('mm_pk1_divc01', 'Title', 'title')._unsafeUnwrap();
+        const mainTable = createTableAggregateWithId(
+          fKeepCur.mainTableId,
+          'mm_divc_main',
+          [mainPrimary, fKeepCur.mainField],
+          mainPrimary.id()
+        );
+        const sharedRuleId = `many_many_shared_junction:${fKeepCur.mainFieldId}`;
+        const repairer = createSchemaRepairer({
+          db,
+          metaDb: db,
+          introspector,
+          schema: TEST_SCHEMA,
+        });
+
+        const curRepair = await collectFinalRepairResults(
+          repairer.repairRule(mainTable, fKeepCur.mainFieldId, sharedRuleId, {
+            manualRepairValues: { resolution: 'keep_current' },
+          })
+        );
+        expect(curRepair.find((r) => r.ruleId === sharedRuleId)).toMatchObject({
+          status: 'success',
+          outcome: 'repaired',
+        });
+        expect(
+          (await introspector.tableExists(TEST_SCHEMA, fKeepCur.mainJunction))._unsafeUnwrap()
+        ).toBe(true);
+        expect(
+          (await introspector.tableExists(TEST_SCHEMA, fKeepCur.refJunction))._unsafeUnwrap()
+        ).toBe(false);
+        const keptRows = await sql
+          .raw(
+            `SELECT __fk_${fKeepCur.refFieldId} AS m, __fk_${fKeepCur.mainFieldId} AS r FROM ${TEST_SCHEMA}.${fKeepCur.mainJunction}`
+          )
+          .execute(db);
+        expect(keptRows.rows).toEqual([{ m: 'recC_M1', r: 'recC_R1' }]);
+      } finally {
+        await fKeepCur.cleanupFieldRows();
+      }
+    });
+
+    it('repairs a self-link manyMany table cleanly without recreating the dropped junction', async () => {
+      const fixture = await seedSplitManyManyFixture({
+        suffix: 'self01',
+        mainTableName: 'mm_self_tbl',
+        refTableName: 'mm_self_tbl',
+        selfLink: true,
+      });
+      try {
+        await seedRecords('mm_self_tbl', ['recS1', 'recS2']);
+        await sql
+          .raw(
+            `INSERT INTO ${TEST_SCHEMA}.${fixture.mainJunction} (__fk_${fixture.refFieldId}, __fk_${fixture.mainFieldId}, __order)
+             VALUES ('recS1', 'recS2', 1)`
+          )
+          .execute(db);
+        await sql
+          .raw(
+            `INSERT INTO ${TEST_SCHEMA}.${fixture.refJunction} (__fk_${fixture.mainFieldId}, __fk_${fixture.refFieldId}, __order)
+             VALUES ('recS2', 'recS1', 1)`
+          )
+          .execute(db);
+
+        const primary = createRealField('mm_pk1_self01', 'Title', 'title')._unsafeUnwrap();
+        const selfTable = createTableAggregateWithId(
+          fixture.mainTableId,
+          'mm_self_tbl',
+          [primary, fixture.mainField, fixture.refField],
+          primary.id()
+        );
+        const sessionCache = new Map<string, unknown>();
+        const repairer = createSchemaRepairer({
+          db,
+          metaDb: db,
+          introspector,
+          schema: TEST_SCHEMA,
+          sessionCache,
+        });
+
+        const results = await collectFinalRepairResults(repairer.repairTable(selfTable));
+        expect(results.filter((r) => r.status === 'error')).toEqual([]);
+
+        const keepJunction =
+          fixture.mainFieldId < fixture.refFieldId ? fixture.mainJunction : fixture.refJunction;
+        const dropJunction =
+          fixture.mainFieldId < fixture.refFieldId ? fixture.refJunction : fixture.mainJunction;
+        expect((await introspector.tableExists(TEST_SCHEMA, keepJunction))._unsafeUnwrap()).toBe(
+          true
+        );
+        expect((await introspector.tableExists(TEST_SCHEMA, dropJunction))._unsafeUnwrap()).toBe(
+          false
+        );
+      } finally {
+        await fixture.cleanupFieldRows();
+      }
+    });
+
+    it('supports split metaDb and dataDb planes (BYODB)', async () => {
+      const fixture = await seedSplitManyManyFixture({
+        suffix: 'byodb1',
+        mainTableName: 'mm_byodb_main',
+        refTableName: 'mm_byodb_ref',
+      });
+      // Move metadata tables into a separate Kysely PGlite instance to verify zero cross-plane leaks.
+      const metaPglite = new PGlite();
+      await metaPglite.waitReady;
+      const metaOnlyDb = new Kysely<V1TeableDatabase>({
+        dialect: new KyselyPGliteDialect(metaPglite),
+      });
+      try {
+        await sql`CREATE TABLE field (
+          id TEXT PRIMARY KEY,
+          name TEXT,
+          type TEXT,
+          options TEXT,
+          table_id TEXT,
+          deleted_time TIMESTAMPTZ,
+          is_lookup BOOLEAN,
+          meta TEXT
+        )`.execute(metaOnlyDb);
+        await sql`CREATE TABLE table_meta (
+          id TEXT PRIMARY KEY,
+          base_id TEXT,
+          db_table_name TEXT,
+          deleted_time TIMESTAMPTZ
+        )`.execute(metaOnlyDb);
+
+        const fieldRows = await db
+          .selectFrom('field')
+          .select(['id', 'name', 'type', 'options', 'table_id', 'is_lookup', 'meta'])
+          .where('id', 'in', [fixture.mainFieldId, fixture.refFieldId])
+          .execute();
+        for (const row of fieldRows) {
+          await sql`
+            INSERT INTO field (id, name, type, options, table_id, is_lookup, meta)
+            VALUES (${row.id}, ${row.name}, ${row.type}, ${row.options}, ${row.table_id}, ${row.is_lookup}, ${row.meta})
+          `.execute(metaOnlyDb);
+        }
+        await sql`
+          INSERT INTO table_meta (id, base_id, db_table_name)
+          VALUES
+            (${fixture.mainTableId}, ${TEST_SCHEMA}, ${`${TEST_SCHEMA}.mm_byodb_main`}),
+            (${fixture.refTableId}, ${TEST_SCHEMA}, ${`${TEST_SCHEMA}.mm_byodb_ref`})
+        `.execute(metaOnlyDb);
+
+        // Remove the metadata rows from dataDb (`db`) so any accidental cross-plane read fails.
+        await db
+          .deleteFrom('field')
+          .where('id', 'in', [fixture.mainFieldId, fixture.refFieldId])
+          .execute();
+        await db
+          .deleteFrom('table_meta')
+          .where('id', 'in', [fixture.mainTableId, fixture.refTableId])
+          .execute();
+
+        await seedRecords('mm_byodb_main', ['recB_M1']);
+        await seedRecords('mm_byodb_ref', ['recB_R1']);
+        await sql
+          .raw(
+            `INSERT INTO ${TEST_SCHEMA}.${fixture.mainJunction} (__fk_${fixture.refFieldId}, __fk_${fixture.mainFieldId}, __order)
+             VALUES ('recB_M1', 'recB_R1', 1)`
+          )
+          .execute(db);
+        await sql
+          .raw(
+            `INSERT INTO ${TEST_SCHEMA}.${fixture.refJunction} (__fk_${fixture.mainFieldId}, __fk_${fixture.refFieldId}, __order)
+             VALUES ('recB_R1', 'recB_M1', 1)`
+          )
+          .execute(db);
+
+        // Commit a deletion on the kept side between durable preparation and cutover.
+        // The old late-union replay resurrected this edge instead of reporting a conflict.
+        await seedRecords('mm_byodb_ref', ['recB_R2']);
+        await sql`
+          INSERT INTO ${sql.table(`${TEST_SCHEMA}.${fixture.refJunction}`)}
+            (${sql.id(`__fk_${fixture.mainFieldId}`)}, ${sql.id(`__fk_${fixture.refFieldId}`)}, __order)
+          VALUES ('recB_R2', 'recB_M1', 2)
+        `.execute(db);
+        const rule = LinkManyManySharedJunctionRule.forField(fixture.mainField as LinkField)!;
+        const ctx = { ...createContext('mm_byodb_main', fixture.mainField), metaDb: metaOnlyDb };
+        const main = sql.table(`${TEST_SCHEMA}.${fixture.mainJunction}`);
+        const src = sql.id(`__fk_${fixture.refFieldId}`);
+        const dst = sql.id(`__fk_${fixture.mainFieldId}`);
+        const unique = sql.id(`uniq___fk_${fixture.refFieldId}___fk_${fixture.mainFieldId}`);
+        await sql`ALTER TABLE ${main} DROP CONSTRAINT ${unique}`.execute(db);
+        const duplicate = sql`INSERT INTO ${main} (${src}, ${dst}, __order) VALUES ('recB_M1', 'recB_R1', 8)`;
+        await duplicate.execute(db);
+        const blocked = await rule.manualRepair(ctx, { resolution: 'union' });
+        expect(blocked._unsafeUnwrapErr().message).toContain('duplicate pairs');
+        // Preparation must not have durably added R2.
+        expect(await readJunctionRows(fixture.mainJunction)).toHaveLength(2);
+        await sql`DELETE FROM ${main} WHERE __order = 8`.execute(db);
+
+        let deleted = false;
+        let injectDuplicate = true;
+        const withConcurrentWrite = new Proxy(db, {
+          get(target, prop) {
+            if (prop === 'transaction') {
+              return () => ({
+                execute: async <T>(fn: (trx: typeof db) => Promise<T>) => {
+                  const result = await db.transaction().execute(fn);
+                  if (injectDuplicate) {
+                    await duplicate.execute(db);
+                  } else if (!deleted) {
+                    const removed = await sql`
+                      DELETE FROM ${sql.table(`${TEST_SCHEMA}.${fixture.mainJunction}`)}
+                      WHERE ${sql.id(`__fk_${fixture.mainFieldId}`)} = 'recB_R2' RETURNING __id
+                    `.execute(db);
+                    deleted = removed.rows.length === 1;
+                  }
+                  return result;
+                },
+              });
+            }
+            const value = Reflect.get(target, prop, target);
+            return typeof value === 'function' ? value.bind(target) : value;
+          },
+        });
+        const concurrentCtx = { ...ctx, db: withConcurrentWrite };
+        const lateDuplicate = await rule.manualRepair(concurrentCtx, { resolution: 'union' });
+        expect(lateDuplicate._unsafeUnwrapErr().message).toContain('duplicate pairs');
+        expect(await readJunctionRows(fixture.mainJunction)).toHaveLength(3);
+        expect(await readJunctionRows(fixture.refJunction)).toHaveLength(2);
+        await sql`DELETE FROM ${main} WHERE __order = 8 OR ${dst} = 'recB_R2'`.execute(db);
+        await sql`ALTER TABLE ${main} ADD CONSTRAINT ${unique} UNIQUE (${src}, ${dst})`.execute(db);
+        injectDuplicate = false;
+        const conflict = await rule.manualRepair(concurrentCtx, { resolution: 'union' });
+        expect(deleted).toBe(true);
+        expect(conflict.isErr()).toBe(true);
+        expect(await readJunctionRows(fixture.mainJunction)).toHaveLength(1);
+        expect(await readJunctionRows(fixture.refJunction)).toHaveLength(2);
+        const stillSplit = await metaOnlyDb
+          .selectFrom('field')
+          .select('options')
+          .where('id', '=', fixture.refFieldId)
+          .executeTakeFirstOrThrow();
+        expect(JSON.parse(stillSplit.options as string).fkHostTableName).toBe(
+          `${TEST_SCHEMA}.${fixture.refJunction}`
+        );
+        // Resolve the divergence and retry automatic repair from a fresh session.
+        await sql`
+          DELETE FROM ${sql.table(`${TEST_SCHEMA}.${fixture.refJunction}`)}
+          WHERE ${sql.id(`__fk_${fixture.mainFieldId}`)} = 'recB_R2'
+        `.execute(db);
+
+        const mainPrimary = createRealField('mm_pk1_byodb1', 'Title', 'title')._unsafeUnwrap();
+        const mainTable = createTableAggregateWithId(
+          fixture.mainTableId,
+          'mm_byodb_main',
+          [mainPrimary, fixture.mainField],
+          mainPrimary.id()
+        );
+        const repairer = createSchemaRepairer({
+          db,
+          metaDb: metaOnlyDb,
+          introspector,
+          schema: TEST_SCHEMA,
+        });
+        const sharedRuleId = `many_many_shared_junction:${fixture.mainFieldId}`;
+        const repairResults = await collectFinalRepairResults(
+          repairer.repairRule(mainTable, fixture.mainFieldId, sharedRuleId)
+        );
+        expect(repairResults.find((r) => r.ruleId === sharedRuleId)).toMatchObject({
+          status: 'success',
+          outcome: 'repaired',
+        });
+
+        const updatedMeta = await metaOnlyDb
+          .selectFrom('field')
+          .select(['id', 'options'])
+          .where('id', '=', fixture.refFieldId)
+          .executeTakeFirstOrThrow();
+        const keepJunction =
+          fixture.mainFieldId < fixture.refFieldId ? fixture.mainJunction : fixture.refJunction;
+        expect(JSON.parse(updatedMeta.options as string).fkHostTableName).toBe(
+          `${TEST_SCHEMA}.${keepJunction}`
+        );
+      } finally {
+        await metaOnlyDb.destroy();
+        await fixture.cleanupFieldRows();
+      }
+    });
+
+    it('recreates directional indexes on the kept junction when the dropped table previously owned those schema-scoped index names', async () => {
+      const fixture = await seedSplitManyManyFixture({
+        suffix: 'idxown1',
+        mainTableName: 'mm_idxown_main',
+        refTableName: 'mm_idxown_ref',
+        createMainJunction: false,
+        createRefJunction: false,
+      });
+      try {
+        const keepJunction =
+          fixture.mainFieldId < fixture.refFieldId ? fixture.mainJunction : fixture.refJunction;
+        const dropJunction =
+          fixture.mainFieldId < fixture.refFieldId ? fixture.refJunction : fixture.mainJunction;
+        const keepSelf =
+          fixture.mainFieldId < fixture.refFieldId
+            ? `__fk_${fixture.refFieldId}`
+            : `__fk_${fixture.mainFieldId}`;
+        const keepForeign =
+          fixture.mainFieldId < fixture.refFieldId
+            ? `__fk_${fixture.mainFieldId}`
+            : `__fk_${fixture.refFieldId}`;
+
+        // Create dropJunction FIRST with schema-scoped index names, and create keepJunction WITHOUT indexes.
+        await sql
+          .raw(
+            `CREATE TABLE ${TEST_SCHEMA}.${dropJunction} (
+              __id SERIAL PRIMARY KEY,
+              ${keepForeign} TEXT,
+              ${keepSelf} TEXT,
+              __order DOUBLE PRECISION,
+              CONSTRAINT uniq_${keepForeign}_${keepSelf} UNIQUE (${keepForeign}, ${keepSelf})
+            )`
+          )
+          .execute(db);
+        await sql
+          .raw(`CREATE INDEX index_${keepSelf} ON ${TEST_SCHEMA}.${dropJunction}(${keepSelf})`)
+          .execute(db);
+        await sql
+          .raw(
+            `CREATE INDEX index_${keepForeign} ON ${TEST_SCHEMA}.${dropJunction}(${keepForeign})`
+          )
+          .execute(db);
+
+        await sql
+          .raw(
+            `CREATE TABLE ${TEST_SCHEMA}.${keepJunction} (
+              __id SERIAL PRIMARY KEY,
+              ${keepSelf} TEXT,
+              ${keepForeign} TEXT,
+              __order DOUBLE PRECISION,
+              CONSTRAINT uniq_${keepSelf}_${keepForeign} UNIQUE (${keepSelf}, ${keepForeign})
+            )`
+          )
+          .execute(db);
+
+        const mainPrimary = createRealField('mm_pk1_idxown1', 'Title', 'title')._unsafeUnwrap();
+        const mainTable = createTableAggregateWithId(
+          fixture.mainTableId,
+          'mm_idxown_main',
+          [mainPrimary, fixture.mainField],
+          mainPrimary.id()
+        );
+        const repairer = createSchemaRepairer({
+          db,
+          metaDb: db,
+          introspector,
+          schema: TEST_SCHEMA,
+        });
+        const sharedRuleId = `many_many_shared_junction:${fixture.mainFieldId}`;
+        const repairResults = await collectFinalRepairResults(
+          repairer.repairRule(mainTable, fixture.mainFieldId, sharedRuleId)
+        );
+        expect(repairResults.find((r) => r.ruleId === sharedRuleId)).toMatchObject({
+          status: 'success',
+          outcome: 'repaired',
+        });
+
+        expect((await introspector.tableExists(TEST_SCHEMA, dropJunction))._unsafeUnwrap()).toBe(
+          false
+        );
+        expect(
+          (await introspector.getIndex(TEST_SCHEMA, `index_${keepSelf}`))._unsafeUnwrap()
+        ).toMatchObject({ columnNames: [keepSelf], isUnique: false });
+        expect(
+          (await introspector.getIndex(TEST_SCHEMA, `index_${keepForeign}`))._unsafeUnwrap()
+        ).toMatchObject({ columnNames: [keepForeign], isUnique: false });
+      } finally {
+        await fixture.cleanupFieldRows();
+      }
+    });
+
+    it('skips unrepairable shared junction states instead of failing, and prevents JunctionTableExistsRule from recreating a missing split table before manual resolution', async () => {
+      const fBothMissing = await seedSplitManyManyFixture({
+        suffix: 'miss2a',
+        mainTableName: 'mm_miss2_main',
+        refTableName: 'mm_miss2_ref',
+        createMainJunction: false,
+        createRefJunction: false,
+      });
+      try {
+        const mainPrimary = createRealField('mm_pk1_miss2a', 'Title', 'title')._unsafeUnwrap();
+        const mainTable = createTableAggregateWithId(
+          fBothMissing.mainTableId,
+          'mm_miss2_main',
+          [mainPrimary, fBothMissing.mainField],
+          mainPrimary.id()
+        );
+        const repairer = createSchemaRepairer({
+          db,
+          metaDb: db,
+          introspector,
+          schema: TEST_SCHEMA,
+        });
+        const sharedRuleId = `many_many_shared_junction:${fBothMissing.mainFieldId}`;
+        const results = await collectFinalRepairResults(
+          repairer.repairRule(mainTable, fBothMissing.mainFieldId, sharedRuleId)
+        );
+        expect(results.find((r) => r.ruleId === sharedRuleId)).toMatchObject({
+          status: 'skipped',
+          outcome: 'skipped',
+        });
+      } finally {
+        await fBothMissing.cleanupFieldRows();
+      }
+
+      const fMissingOne = await seedSplitManyManyFixture({
+        suffix: 'miss1a',
+        mainTableName: 'mm_miss1_main',
+        refTableName: 'mm_miss1_ref',
+        createMainJunction: false,
+        createRefJunction: true,
+      });
+      try {
+        const mainPrimary = createRealField('mm_pk1_miss1a', 'Title', 'title')._unsafeUnwrap();
+        const mainTable = createTableAggregateWithId(
+          fMissingOne.mainTableId,
+          'mm_miss1_main',
+          [mainPrimary, fMissingOne.mainField],
+          mainPrimary.id()
+        );
+        const repairer = createSchemaRepairer({
+          db,
+          metaDb: db,
+          introspector,
+          schema: TEST_SCHEMA,
+        });
+        const results = await collectFinalRepairResults(
+          repairer.repairTable(mainTable, { targetStatuses: ['error'] })
+        );
+        const sharedRuleId = `many_many_shared_junction:${fMissingOne.mainFieldId}`;
+        const junctionRuleId = `junction_table:${fMissingOne.mainFieldId}`;
+
+        expect(results.find((r) => r.ruleId === sharedRuleId)).toMatchObject({
+          status: 'warn',
+          outcome: 'manual',
+          repair: { available: true, mode: 'manual' },
+        });
+        expect(results.find((r) => r.ruleId === junctionRuleId)).toMatchObject({
+          status: 'skipped',
+          outcome: 'skipped',
+        });
+        expect(
+          (await introspector.tableExists(TEST_SCHEMA, fMissingOne.mainJunction))._unsafeUnwrap()
+        ).toBe(false);
+        expect(
+          (await introspector.tableExists(TEST_SCHEMA, fMissingOne.refJunction))._unsafeUnwrap()
+        ).toBe(true);
+      } finally {
+        await fMissingOne.cleanupFieldRows();
+      }
+    });
+
+    it('rolls back metadata and junction changes atomically in single-DB mode if DROP TABLE RESTRICT fails', async () => {
+      const fixture = await seedSplitManyManyFixture({
+        suffix: 'rback1',
+        mainTableName: 'mm_rback_main',
+        refTableName: 'mm_rback_ref',
+      });
+      const dropJunction =
+        fixture.mainFieldId < fixture.refFieldId ? fixture.refJunction : fixture.mainJunction;
+      const dropFieldId =
+        fixture.mainFieldId < fixture.refFieldId ? fixture.refFieldId : fixture.mainFieldId;
+      const depViewName = 'v_block_rback1';
+
+      try {
+        // Create a dependent view referencing dropJunction so DROP TABLE ... RESTRICT fails.
+        await sql
+          .raw(
+            `CREATE VIEW ${TEST_SCHEMA}.${depViewName} AS SELECT __id FROM ${TEST_SCHEMA}.${dropJunction}`
+          )
+          .execute(db);
+
+        const rule = LinkManyManySharedJunctionRule.forField(fixture.mainField as LinkField)!;
+        const ctx = createContext('mm_rback_main', fixture.mainField);
+        const failedRepair = await rule.autoRepair(ctx);
+        expect(failedRepair.isErr()).toBe(true);
+
+        // Single-DB transaction rolled back field.options update too, so state remains split & retryable.
+        const fieldRow = await db
+          .selectFrom('field')
+          .select(['options'])
+          .where('id', '=', dropFieldId)
+          .executeTakeFirstOrThrow();
+        expect(JSON.parse(fieldRow.options as string).fkHostTableName).toBe(
+          `${TEST_SCHEMA}.${dropJunction}`
+        );
+
+        await sql.raw(`DROP VIEW IF EXISTS ${TEST_SCHEMA}.${depViewName}`).execute(db);
+        const retried = await rule.autoRepair(ctx);
+        expect(retried.isOk()).toBe(true);
+        expect((await introspector.tableExists(TEST_SCHEMA, dropJunction))._unsafeUnwrap()).toBe(
+          false
+        );
+      } finally {
+        await sql.raw(`DROP VIEW IF EXISTS ${TEST_SCHEMA}.${depViewName}`).execute(db);
+        await fixture.cleanupFieldRows();
+      }
     });
   });
 });

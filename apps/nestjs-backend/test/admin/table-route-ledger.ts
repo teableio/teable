@@ -5,13 +5,13 @@
  * - v2       a real v2 execution path exists; a legacy alternative may remain.
  * - v2-only  no legacy engine alternative; disabled v2 may fail closed.
  * - host     retained host responsibility, not “no legacy dependencies”.
- * - v1:T8416 the scoped table-core operation lacks a reachable v2 implementation.
+ * - v1:T8416 temporary classification for the two existing integrity compatibility URLs.
  *
  * Decisions are source-backed, not inferred from @UseV2Feature: some v2 paths dispatch manually,
  * and some decorated handlers still execute legacy code. Routes are compared with the installed
  * Express 5 router, so shadowed controller declarations cannot satisfy the ledger.
  */
-export type TableRouteDecision = 'v2' | 'v2-only' | 'host' | `v1:${string}`;
+export type TableRouteDecision = 'v2' | 'v2-only' | 'host' | 'v1:T8416';
 
 export const TABLE_ROUTE_CONTROLLERS: Record<string, true> = {
   AggregationController: true,

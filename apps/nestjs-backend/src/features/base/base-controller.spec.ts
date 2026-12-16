@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import { PERMISSIONS_KEY } from '../auth/decorators/permissions.decorator';
 import {
   ALWAYS_USE_V2_KEY,
   USE_V2_FEATURE_KEY,
@@ -49,6 +50,16 @@ describe('BaseController', () => {
     );
     expect(res.end).toHaveBeenCalledOnce();
   });
+
+  // The file holds every table and the settings of the project, share settings included.
+  it.each(['exportBase', 'exportBaseStream'] as const)(
+    'lets only a project manager %s',
+    (method) => {
+      expect(Reflect.getMetadata(PERMISSIONS_KEY, BaseController.prototype[method])).toEqual([
+        'base|update',
+      ]);
+    }
+  );
 
   it('requires full project scope before starting an export', async () => {
     const baseService = { getBaseById: vi.fn() };

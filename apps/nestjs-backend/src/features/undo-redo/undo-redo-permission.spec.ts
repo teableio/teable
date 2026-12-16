@@ -40,8 +40,14 @@ describe('getV2UndoRedoRequiredActions', () => {
     expect(getV2UndoRedoRequiredActions(entry, 'redo')).toEqual(['field|create']);
   });
 
-  it('maps a field deletion: undo recreates the field from its snapshot', () => {
-    const entry = { undoCommand: fieldSnapshot, redoCommand: deleteField };
+  it.each([
+    deleteField,
+    createUndoRedoCommand('DeleteField', { ...deleteField.payload, trashId: 'trash' }),
+    createUndoRedoCommand('Batch', [
+      createUndoRedoCommand('DeleteField', { ...deleteField.payload, trashId: 'trash' }),
+    ]),
+  ])('maps a field deletion to create on undo and delete on redo', (deletion) => {
+    const entry = { undoCommand: fieldSnapshot, redoCommand: deletion };
     expect(getV2UndoRedoRequiredActions(entry, 'undo')).toEqual(['field|create']);
     expect(getV2UndoRedoRequiredActions(entry, 'redo')).toEqual(['field|delete']);
   });
@@ -68,6 +74,15 @@ describe('getV2UndoRedoRequiredActions', () => {
       baseId: 'bsexxxxxxxxxxxxxxxx',
       tableId,
       fieldId: 'fldyyyyyyyyyyyyyyyy',
+    });
+    const entry = { undoCommand: fieldSnapshot, redoCommand: otherDelete };
+    expect(getV2UndoRedoRequiredActions(entry, 'undo')).toEqual(['field|update']);
+  });
+
+  it('requires update when the opposite delete targets another table', () => {
+    const otherDelete = createUndoRedoCommand('DeleteField', {
+      ...deleteField.payload,
+      tableId: 'tblyyyyyyyyyyyyyyyy',
     });
     const entry = { undoCommand: fieldSnapshot, redoCommand: otherDelete };
     expect(getV2UndoRedoRequiredActions(entry, 'undo')).toEqual(['field|update']);

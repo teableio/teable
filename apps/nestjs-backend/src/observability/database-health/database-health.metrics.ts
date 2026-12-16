@@ -34,7 +34,7 @@ import { databaseClientPoolAttributes } from './database-pool-identity';
  *
  * 2. Double-count rule for `prisma:*`. Prisma runs through the same process-owned pg pool,
  *    so instrumentation-pg already reports each statement as `pg.query:*`, and Prisma
- *    reports the same work again as `prisma:engine:db_query` / `prisma:client:operation`.
+ *    reports the same work again as `prisma:client:db_query` / `prisma:client:operation`.
  *    The span processor therefore skips every `prisma:*` span *before* it looks at
  *    `db.system`, so a statement is counted once and one SQL statement cannot inflate both
  *    the counter and the histogram.

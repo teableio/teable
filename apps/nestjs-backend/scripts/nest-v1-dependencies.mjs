@@ -21,51 +21,202 @@ const engineDirectories = [
   'db-provider/',
 ];
 
-// These are retained host infrastructure, not an alternate table engine.
-const hostFiles = new Set([
-  'features/table/table-index.service.ts',
-  'features/table/table-move.module.ts',
-  'features/table/table-move.service.ts',
-  'features/table/table-snapshot-read.module.ts',
-  'features/table/table-snapshot-read.service.ts',
-  'features/table/table-duplicate-policy.service.ts',
-  'features/table/table-permission.service.ts',
-  'features/table/open-api/table-duplicate-preview-registrar.service.ts',
-  'features/table/open-api/table-metadata-order.service.ts',
-  'features/table/open-api/table-mutation-cache.module.ts',
-  'features/table/open-api/table-open-api.controller.ts',
-  'features/field/open-api/field-open-api.controller.ts',
+// These exact sources remain in the former engine directories for host or V2 compatibility.
+// A new source here needs review even when it has no Nest suffix or is named like a V2 adapter.
+const retainedCommunitySources = new Set([
+  'db-provider/aggregation-query/aggregation-function.abstract.ts',
+  'db-provider/aggregation-query/aggregation-function.interface.ts',
+  'db-provider/aggregation-query/aggregation-query.abstract.ts',
+  'db-provider/aggregation-query/aggregation-query.interface.ts',
+  'db-provider/aggregation-query/postgres/aggregation-function.postgres.ts',
+  'db-provider/aggregation-query/postgres/aggregation-query.postgres.ts',
+  'db-provider/aggregation-query/postgres/multiple-value/multiple-value-aggregation.adapter.ts',
+  'db-provider/aggregation-query/postgres/single-value/single-value-aggregation.adapter.ts',
+  'db-provider/base-query/abstract.ts',
+  'db-provider/base-query/base-query.postgres.ts',
+  'db-provider/create-database-column-query/create-database-column-field-visitor.interface.ts',
+  'db-provider/create-database-column-query/create-database-column-field-visitor.postgres.ts',
+  'db-provider/db.provider.interface.ts',
+  'db-provider/db.provider.ts',
+  'db-provider/drop-database-column-query/drop-database-column-field-visitor.interface.ts',
+  'db-provider/drop-database-column-query/drop-database-column-field-visitor.postgres.ts',
+  'db-provider/duplicate-table/abstract.ts',
+  'db-provider/duplicate-table/duplicate-attachment-table-query.abstract.ts',
+  'db-provider/duplicate-table/duplicate-attachment-table-query.postgres.ts',
+  'db-provider/duplicate-table/duplicate-query.postgres.ts',
+  'db-provider/filter-query/cell-value-filter.abstract.ts',
+  'db-provider/filter-query/cell-value-filter.interface.ts',
+  'db-provider/filter-query/filter-query.abstract.ts',
+  'db-provider/filter-query/filter-query.interface.ts',
+  'db-provider/filter-query/postgres/cell-value-filter/cell-value-filter.postgres.ts',
+  'db-provider/filter-query/postgres/cell-value-filter/index.ts',
+  'db-provider/filter-query/postgres/cell-value-filter/multiple-value/multiple-boolean-cell-value-filter.adapter.ts',
+  'db-provider/filter-query/postgres/cell-value-filter/multiple-value/multiple-datetime-cell-value-filter.adapter.ts',
+  'db-provider/filter-query/postgres/cell-value-filter/multiple-value/multiple-json-cell-value-filter.adapter.ts',
+  'db-provider/filter-query/postgres/cell-value-filter/multiple-value/multiple-number-cell-value-filter.adapter.ts',
+  'db-provider/filter-query/postgres/cell-value-filter/multiple-value/multiple-string-cell-value-filter.adapter.ts',
+  'db-provider/filter-query/postgres/cell-value-filter/single-value/boolean-cell-value-filter.adapter.ts',
+  'db-provider/filter-query/postgres/cell-value-filter/single-value/datetime-cell-value-filter.adapter.ts',
+  'db-provider/filter-query/postgres/cell-value-filter/single-value/json-cell-value-filter.adapter.ts',
+  'db-provider/filter-query/postgres/cell-value-filter/single-value/number-cell-value-filter.adapter.ts',
+  'db-provider/filter-query/postgres/cell-value-filter/single-value/string-cell-value-filter.adapter.ts',
+  'db-provider/filter-query/postgres/filter-query.postgres.ts',
+  'db-provider/group-query/format-string.ts',
+  'db-provider/group-query/group-query.abstract.ts',
+  'db-provider/group-query/group-query.interface.ts',
+  'db-provider/group-query/group-query.postgres.ts',
+  'db-provider/integrity-query/abstract.ts',
+  'db-provider/integrity-query/integrity-query.postgres.ts',
+  'db-provider/postgres-fk-delete-action.ts',
+  'db-provider/postgres.provider.ts',
+  'db-provider/search-query/abstract.ts',
+  'db-provider/search-query/date-search-range.util.ts',
+  'db-provider/search-query/search-query.postgres.ts',
+  'db-provider/search-query/types.ts',
+  'db-provider/select-query/postgres/select-query.postgres.ts',
+  'db-provider/select-query/select-query.abstract.ts',
+  'db-provider/sort-query/function/sort-function.abstract.ts',
+  'db-provider/sort-query/function/sort-function.interface.ts',
+  'db-provider/sort-query/postgres/multiple-value/multiple-datetime-sort.adapter.ts',
+  'db-provider/sort-query/postgres/multiple-value/multiple-json-sort.adapter.ts',
+  'db-provider/sort-query/postgres/multiple-value/multiple-number-sort.adapter.ts',
+  'db-provider/sort-query/postgres/single-value/date-sort.adapter.ts',
+  'db-provider/sort-query/postgres/single-value/json-sort.adapter.ts',
+  'db-provider/sort-query/postgres/single-value/string-sort.adapter.ts',
+  'db-provider/sort-query/postgres/sort-query.function.ts',
+  'db-provider/sort-query/postgres/sort-query.postgres.ts',
+  'db-provider/sort-query/sort-query.abstract.ts',
+  'db-provider/sort-query/sort-query.interface.ts',
+  'db-provider/utils/datetime-format.util.ts',
+  'db-provider/utils/default-datetime-parse-pattern.ts',
+  'db-provider/utils/formula-param-metadata.util.ts',
+  'db-provider/utils/formula-sql-helpers.util.ts',
+  'features/aggregation/open-api/aggregation-open-api-controller-v2.module.ts',
+  'features/aggregation/open-api/aggregation-open-api-v2.module.ts',
+  'features/aggregation/open-api/aggregation-open-api-v2.service.ts',
+  'features/aggregation/open-api/aggregation-open-api.controller.ts',
+  'features/aggregation/open-api/aggregation-v2-result.mapper.ts',
+  'features/aggregation/open-api/provision-ready-cache.ts',
+  'features/field/constant.ts',
+  'features/field/model/factory.ts',
+  'features/field/model/field-base.ts',
+  'features/field/model/field-dto/attachment-field.dto.ts',
+  'features/field/model/field-dto/auto-number-field.dto.ts',
+  'features/field/model/field-dto/button-field.dto.ts',
+  'features/field/model/field-dto/checkbox-field.dto.ts',
+  'features/field/model/field-dto/conditional-rollup-field.dto.ts',
+  'features/field/model/field-dto/created-by-field.dto.ts',
+  'features/field/model/field-dto/created-time-field.dto.ts',
+  'features/field/model/field-dto/date-field.dto.ts',
+  'features/field/model/field-dto/formula-field.dto.ts',
+  'features/field/model/field-dto/last-modified-by-field.dto.ts',
+  'features/field/model/field-dto/last-modified-time-field.dto.ts',
+  'features/field/model/field-dto/link-field.dto.ts',
+  'features/field/model/field-dto/long-text-field.dto.ts',
+  'features/field/model/field-dto/multiple-select-field.dto.ts',
+  'features/field/model/field-dto/number-field.dto.ts',
+  'features/field/model/field-dto/rating-field.dto.ts',
+  'features/field/model/field-dto/rollup-field.dto.ts',
+  'features/field/model/field-dto/single-line-text-field.dto.ts',
+  'features/field/model/field-dto/single-select-field.dto.ts',
+  'features/field/model/field-dto/user-field.dto.ts',
+  'features/field/model/read-stored-field.ts',
+  'features/field/open-api/field-convert-preview-registrar-v2.service.ts',
   'features/field/open-api/field-dependency-read.service.ts',
+  'features/field/open-api/field-open-api-controller-v2.module.ts',
+  'features/field/open-api/field-open-api-v2.module.ts',
+  'features/field/open-api/field-open-api-v2.service.ts',
+  'features/field/open-api/field-open-api.controller.ts',
+  'features/field/util.ts',
+  'features/record/cross-base-link-access.field-operation.plugin.ts',
+  'features/record/cross-base-link-access.plugin-registrar.ts',
+  'features/record/cross-base-link-access.plugin-support.ts',
+  'features/record/cross-base-link-access.record-write.plugin.ts',
+  'features/record/cross-base-link-access.service.ts',
+  'features/record/cross-base-link-access.table-operation.plugin.ts',
+  'features/record/link-title-record-create-permission.plugin.ts',
+  'features/record/open-api/access-token-take-limit.pipe.ts',
+  'features/record/open-api/field-key.pipe.ts',
+  'features/record/open-api/link-cell-value.util.ts',
+  'features/record/open-api/record-filter-v2.mapper.ts',
   'features/record/open-api/record-history-read.module.ts',
   'features/record/open-api/record-history-read.service.ts',
+  'features/record/open-api/record-open-api-controller-v2.module.ts',
+  'features/record/open-api/record-open-api-v2.module.ts',
+  'features/record/open-api/record-open-api-v2.service.ts',
   'features/record/open-api/record-open-api.controller.ts',
   'features/record/open-api/record-paste-preview-registrar.service.ts',
-  'features/record/open-api/record-restore.module.ts',
   'features/record/open-api/record-restore-native.service.ts',
-  'features/record/user-name.listener.service.ts',
-  'features/view/open-api/view-open-api.controller.ts',
-  'features/record/cross-base-link-access.service.ts',
+  'features/record/open-api/record-restore.module.ts',
+  'features/record/open-api/tql.pipe.ts',
+  'features/record/open-api/upsert-permissions.ts',
+  'features/record/query-builder/field-formatting-visitor.ts',
+  'features/record/query-builder/field-select.type.ts',
+  'features/record/query-builder/providers/pg-record-query-dialect.ts',
+  'features/record/query-builder/sql-conversion.visitor.ts',
   'features/record/record-permission.service.ts',
   'features/record/share-view-scope.service.ts',
-  'features/record/cross-base-link-access.field-operation.plugin.ts',
-  'features/record/cross-base-link-access.record-write.plugin.ts',
-  'features/record/cross-base-link-access.plugin-registrar.ts',
-  'features/record/link-title-record-create-permission.plugin.ts',
   'features/record/symmetric-field-permission.field-operation.plugin.ts',
-  'features/selection/selection.controller.ts',
+  'features/record/user-name.listener.service.ts',
   'features/selection/raw-copy-content.ts',
-  'features/aggregation/open-api/aggregation-open-api.controller.ts',
-  'features/aggregation/open-api/provision-ready-cache.ts',
+  'features/selection/selection-controller-v2.module.ts',
+  'features/selection/selection.controller.ts',
+  'features/table/constant.ts',
+  'features/table/guard/table-base-scope.guard.ts',
   'features/table/open-api/table-audit.constants.ts',
+  'features/table/open-api/table-duplicate-preview-registrar.service.ts',
+  'features/table/open-api/table-metadata-order.service.ts',
   'features/table/open-api/table-mutation-cache-invalidator.ts',
+  'features/table/open-api/table-mutation-cache.module.ts',
+  'features/table/open-api/table-open-api-controller-v2.module.ts',
+  'features/table/open-api/table-open-api-v2.mapper.ts',
+  'features/table/open-api/table-open-api-v2.module.ts',
+  'features/table/open-api/table-open-api-v2.service.ts',
+  'features/table/open-api/table-open-api.controller.ts',
+  'features/table/open-api/table.pipe.helper.ts',
+  'features/table/open-api/table.pipe.ts',
+  'features/table/open-api/v2-table-mutation-cache-invalidator.service.ts',
+  'features/table/table-duplicate-policy.service.ts',
+  'features/table/table-move.module.ts',
+  'features/table/table-move.service.ts',
+  'features/table/table-permission.service.ts',
+  'features/table/table-snapshot-read.module.ts',
+  'features/table/table-snapshot-read.service.ts',
+  'features/table/table.node-handler.ts',
+  'features/table/table.trash-handler.ts',
+  'features/undo-redo/open-api/finish-ready-undo.ts',
   'features/undo-redo/open-api/undo-redo-engine-preference.ts',
+  'features/undo-redo/open-api/undo-redo-v2.module.ts',
   'features/undo-redo/open-api/undo-redo.controller.ts',
   'features/undo-redo/open-api/undo-redo.service.ts',
   'features/undo-redo/undo-redo-permission.ts',
-  'db-provider/db.provider.interface.ts',
-  'db-provider/db.provider.ts',
-  'db-provider/db-provider.module.ts',
-  'db-provider/postgres.provider.ts',
+  'features/view/constant.ts',
+  'features/view/open-api/view-open-api-controller-v2.module.ts',
+  'features/view/open-api/view-open-api-v2.module.ts',
+  'features/view/open-api/view-open-api-v2.service.ts',
+  'features/view/open-api/view-open-api.controller.ts',
+  'features/view/view-share-config.ts',
+]);
+const retainedEnterpriseSources = new Set([
+  'features/community/record/constant.ts',
+  'features/community/record/record-permission.service.ts',
+]);
+// The retained SQL adapters share these types. Other exports from these files stay guarded.
+const sharedHostContractTypes = new Map([
+  [
+    `${backendRoots[0]}/features/record/query-builder/record-query-builder.interface.ts`,
+    new Set([
+      'IRecordQueryAggregateContext',
+      'IRecordQueryFilterContext',
+      'IRecordQueryGroupContext',
+      'IRecordQuerySortContext',
+      'IRecordSelectionMap',
+    ]),
+  ],
+  [
+    `${backendRoots[0]}/features/record/query-builder/record-query-dialect.interface.ts`,
+    new Set(['IRecordQueryDialectProvider']),
+  ],
 ]);
 const injectionHelpers = new Set([
   'IRecordQueryBuilder',
@@ -78,28 +229,62 @@ const injectionHelpers = new Set([
   'RECORD_QUERY_DIALECT_SYMBOL',
   'RecordQueryDialectProvider',
 ]);
-const mixedImplementations = new Set();
 const portable = (path) => path.replaceAll('\\', '/');
+const typeScriptSource = /\.[cm]?tsx?$/;
+const runtimeSource = /\.[cm]?[jt]sx?$/;
 
-function backendPath(path) {
-  for (const root of backendRoots) {
-    if (path.startsWith(`${root}/`)) return path.slice(root.length + 1);
-  }
-}
+// Deleted implementation locations stay retired even if added to a retained inventory.
+const retiredEngineLocations = [
+  /^features\/(?:calculation|graph|reference|table-domain)\//,
+  /^features\/field\/(?:field-calculate|field-duplicate)\//,
+  /^features\/record\/(?:computed|record-modify)\//,
+  /^features\/undo-redo\/(?:operations|stack)\//,
+  /^features\/view\/model\//,
+  /^features\/(aggregation|field|record|table|view)\/\1\.(?:module|service)$/,
+  /^features\/(aggregation|field|record|table|view)\/open-api\/\1-open-api\.(?:module|service)$/,
+  /^features\/aggregation\/(?:index|aggregation\.service\.(?:interface|provider|symbol))$/,
+  /^features\/field\/(?:fields-utils|restore-field-record-values)$/,
+  /^features\/record\/(?:record-query\.service|paste-link-cell-value|select-paste-cell-value|type|typecast\.validate)$/,
+  /^features\/view\/(?:utils\/derive-frozen-fields|view-data-safety-limit\.service)$/,
+  /^features\/record\/open-api\/(?:record-restore(?:-v1-compatibility)?\.service|record-undo-redo-service)$/,
+  /^features\/record\/query-builder\/(?:index|field-(?:cte|select)-visitor|record-query-builder\.(?:manager|module|provider|service|symbol|util))$/,
+  /^features\/base\/base-import\.service$/,
+  /^features\/(?:selection\/selection|table\/table-duplicate)\.service$/,
+  /^db-provider\/(?:(?:create-database-column-query|drop-database-column-query|select-query)\/index|search-query\/get-offset)$/,
+  /^tracing\/decorators\/v1-engine$/,
+];
 
 function isV2(path) {
   const parts = path.split('/');
   return parts.includes('v2') || /(?:^|[-.])v2(?:[-.]|$)/.test(parts.at(-1));
 }
 
-function isEngine(path) {
-  const local = backendPath(path);
-  return (
-    local !== undefined &&
-    !isV2(path) &&
-    !hostFiles.has(local) &&
-    engineDirectories.some((prefix) => local.startsWith(prefix))
-  );
+function classifyEngineSource(path) {
+  for (const root of backendRoots) {
+    if (!path.startsWith(`${root}/`)) continue;
+    const local = path.slice(root.length + 1);
+    const engineLocal = local.replace(/^features\/(?:community|override)\//, 'features/');
+    const stem = engineLocal.replace(runtimeSource, '');
+    if (retiredEngineLocations.some((pattern) => pattern.test(stem))) return 'retired';
+    if (!engineDirectories.some((prefix) => engineLocal.startsWith(prefix))) return;
+    if (sharedHostContractTypes.has(path)) return 'legacy-contract';
+
+    const retained =
+      root === backendRoots[0] ? retainedCommunitySources : retainedEnterpriseSources;
+    if (retained.has(local)) return;
+    return 'retired';
+  }
+}
+
+function assertEngineRemoved(root, files) {
+  const restored = [];
+  for (const file of files) {
+    const path = portable(relative(root, file));
+    if (classifyEngineSource(path) === 'retired') restored.push(path);
+  }
+  if (restored.length) {
+    throw new Error(restored.map((path) => `RETIRED v1 engine source: ${path}`).join('\n'));
+  }
 }
 
 function productionFiles(root) {
@@ -113,8 +298,8 @@ function productionFiles(root) {
         const path = resolve(dir, entry.name);
         if (entry.isDirectory()) walk(path);
         else if (
-          /\.(?:ts|tsx|mts|cts)$/.test(entry.name) &&
-          !/\.(?:spec|test|d)\.[cm]?tsx?$/.test(entry.name)
+          runtimeSource.test(entry.name) &&
+          !/\.(?:spec|test|d)\.[cm]?[jt]sx?$/.test(entry.name)
         ) {
           result.push(path);
         }
@@ -128,8 +313,13 @@ function productionFiles(root) {
 
 /** Build a bounded symbol graph: never load Nest, Prisma, v2 packages or node_modules. */
 export function collectDependencies(root) {
-  root = resolve(root);
-  const files = productionFiles(root);
+  return collectDependencyEdges(resolve(root));
+}
+
+function collectDependencyEdges(root, { assertRemoved = false } = {}) {
+  const productionSources = productionFiles(root);
+  if (assertRemoved) assertEngineRemoved(root, productionSources);
+  const files = productionSources.filter((file) => typeScriptSource.test(file));
   const sourceSet = new Set(files);
   const options = {
     noResolve: true,
@@ -194,15 +384,16 @@ export function collectDependencies(root) {
         ts.isClassDeclaration(declaration) && declaration.name
           ? declaration.name.text
           : symbol.getName();
-      if (
-        isEngine(target) ||
-        (mixedImplementations.has(backendPath(target)) && ts.isClassDeclaration(declaration))
-      ) {
-        result.push({
-          target,
-          symbol: name,
-          service: /(?:Service|Module)$/.test(name) || injectionHelpers.has(name),
-        });
+      const classification = classifyEngineSource(target);
+      if (classification === 'legacy-contract') {
+        const sharedType =
+          sharedHostContractTypes.get(target).has(name) &&
+          (ts.isInterfaceDeclaration(declaration) || ts.isTypeAliasDeclaration(declaration));
+        if (sharedType) continue;
+      }
+      if (classification) {
+        const service = /(?:Service|Module)$/.test(name) || injectionHelpers.has(name);
+        result.push({ target, symbol: name, service });
       } else if (ts.isClassDeclaration(declaration)) {
         // EE wrappers retain their v1 identity through inheritance.
         for (const clause of declaration.heritageClauses ?? []) {
@@ -225,14 +416,15 @@ export function collectDependencies(root) {
 
   function record(source, symbol, kind, owner = '') {
     const declarations = targets(symbol);
+    if (!declarations.length) return;
+    const scope = isV2(source)
+      ? 'v2-host'
+      : classifyEngineSource(source) !== 'retired'
+        ? 'external-consumer'
+        : undefined;
+    if (!scope) return;
     for (const target of declarations) {
       if (source === target.target) continue;
-      const scope = isV2(source)
-        ? 'v2-host'
-        : !isEngine(source) && target.service
-          ? 'external-consumer'
-          : undefined;
-      if (!scope) continue;
       const edge = { scope, source, target: target.target, symbol: target.symbol, kind, owner };
       dependencyMap.set(JSON.stringify(edge), edge);
     }
@@ -456,42 +648,21 @@ export function collectDependencies(root) {
   );
 }
 
-export function compareDependencies(actual, baseline) {
-  const keys = ['scope', 'source', 'target', 'symbol', 'kind', 'owner'];
-  if (!Array.isArray(baseline)) throw new Error('Dependency baseline must be an array');
-  const expected = new Map();
-  for (const edge of baseline) {
-    if (
-      !edge ||
-      Object.keys(edge).sort().join() !== [...keys].sort().join() ||
-      keys.some((key) => typeof edge[key] !== 'string')
-    ) {
-      throw new Error('Invalid dependency baseline entry');
-    }
-    const key = JSON.stringify(Object.fromEntries(keys.map((name) => [name, edge[name]])));
-    if (expected.has(key)) throw new Error(`Duplicate baseline entry: ${key}`);
-    expected.set(key, edge);
-  }
-  const observed = new Map(actual.map((edge) => [JSON.stringify(edge), edge]));
-  return {
-    added: [...observed].filter(([key]) => !expected.has(key)).map(([, edge]) => edge),
-    removed: [...expected].filter(([key]) => !observed.has(key)).map(([, edge]) => edge),
-  };
-}
-
 export function checkDependencies(root) {
-  const actual = collectDependencies(root);
+  root = resolve(root);
   const baseline = JSON.parse(readFileSync(resolve(root, baselineFile), 'utf8'));
-  const delta = compareDependencies(actual, baseline);
-  if (delta.added.length || delta.removed.length) {
-    const format = (edge) =>
-      `${edge.scope}: ${edge.source} -> ${edge.target}#${edge.symbol} (${edge.kind}${edge.owner ? `:${edge.owner}` : ''})`;
+  if (!Array.isArray(baseline) || baseline.length > 0) {
+    throw new Error('The retired v1 dependency baseline must stay empty.');
+  }
+  const actual = collectDependencyEdges(root, { assertRemoved: true });
+  if (actual.length) {
     throw new Error(
-      [
-        ...delta.added.map((edge) => `NEW v1 dependency: ${format(edge)}`),
-        ...delta.removed.map((edge) => `STALE baseline (remove this entry): ${format(edge)}`),
-        'Do not grow the baseline. Migrate new consumers to v2; remove baseline entries with their dependencies.',
-      ].join('\n')
+      actual
+        .map(
+          ({ scope, source, target, symbol, kind, owner }) =>
+            `NEW v1 dependency: ${scope}: ${source} -> ${target}#${symbol} (${kind}${owner ? `:${owner}` : ''})`
+        )
+        .join('\n')
     );
   }
   return actual;
@@ -509,7 +680,7 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     console.log(
       report
         ? JSON.stringify(edges, null, 2)
-        : `Nest v1 dependency baseline matched: ${edges.length} edges.`
+        : 'Nest v1 engine remains retired: no restored sources or dependencies.'
     );
   } catch (error) {
     console.error(error.message);

@@ -180,7 +180,10 @@ export class DeleteRecordsHandler implements ICommandHandler<
       }
 
       let deleteReportedNotFound = false;
-      const operationId = context.requestId ?? generateUuid();
+      const replayId = context.undoRedo?.operationId;
+      const operationId = replayId
+        ? `${replayId}:${table.id().toString()}`
+        : (context.requestId ?? generateUuid());
 
       const committed =
         yield* await handler.domainWriteTransaction.execute<TableRecordRepositoryPort.DeleteManyResult>(
@@ -320,6 +323,7 @@ export class DeleteRecordsHandler implements ICommandHandler<
           toUndoRedoStackAppendContext(context),
           {
             tableId: table.id(),
+            deletionOperationId: operationId,
             deletedRecords: stackRecords,
           }
         );

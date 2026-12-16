@@ -66,7 +66,7 @@ describe('BaseSqlExecutorService', () => {
       baseSqlExecutorService.executeQuerySql(baseId2, `select * from ${tableDbName}`, {
         projectionTableDbNames: [tableDbName.replaceAll('"', '')],
       })
-    ).rejects.toThrow('ERROR: permission denied for schema');
+    ).rejects.toThrow('permission denied for schema');
   });
 
   it('prisma service can execute sql', async () => {

@@ -34,6 +34,7 @@ import type { ITableRecordQueryRepository } from '../../ports/TableRecordQueryRe
 import type { DeleteManyResult, ITableRecordRepository } from '../../ports/TableRecordRepository';
 import type { ITableSchemaCoordination } from '../../ports/TableSchemaCoordination';
 import { v2CoreTokens } from '../../ports/tokens';
+import type { SpanAttributes } from '../../ports/Tracer';
 import { TraceSpan } from '../../ports/TraceSpan';
 import type { UndoEntryGroupInput } from '../../ports/UndoRedoStore';
 import type { RecordFilter } from '../../queries/RecordFilterDto';
@@ -260,23 +261,44 @@ export class RecordBulkDeleteService {
           backgroundTasks.push(task);
         },
       };
-      const persisted = await this.deleteBatchInTransaction(
-        batchContext,
-        { table, recordIds: batch.recordIds, recordSnapshots: batch.recordSnapshots },
-        pluginExecution.value,
-        operationId,
+      // Per-batch spans keep each transaction's lock window and the post-commit
+      // trash writes apart in a trace; without them every batch's SQL is flat.
+      const persisted = await this.runInSpan(
+        context,
+        'teable.RecordBulkDeleteService.deleteBatch',
         {
-          operationId,
-          groupId: operationId,
-          totalRecordCount: totalCount,
-          totalChunkCount,
-          chunkIndex: batchIndex,
-          scope: 'chunk',
+          'teable.batch_index': batchIndex,
+          'teable.chunk_record_count': batch.recordIds.length,
+          'teable.total_record_count': totalCount,
+          'teable.table_id': table.id().toString(),
         },
-        selfLinkPatch,
-        { recheckSpec, boundedWrite: true }
+        () =>
+          this.deleteBatchInTransaction(
+            batchContext,
+            { table, recordIds: batch.recordIds, recordSnapshots: batch.recordSnapshots },
+            pluginExecution.value,
+            operationId,
+            {
+              operationId,
+              groupId: operationId,
+              totalRecordCount: totalCount,
+              totalChunkCount,
+              chunkIndex: batchIndex,
+              scope: 'chunk',
+            },
+            selfLinkPatch,
+            { recheckSpec, boundedWrite: true }
+          )
       );
-      await drainBackgroundTasks(backgroundTasks);
+      await this.runInSpan(
+        context,
+        'teable.RecordBulkDeleteService.drainBatchBackgroundTasks',
+        {
+          'teable.batch_index': batchIndex,
+          'teable.background_task_count': backgroundTasks.length,
+        },
+        () => drainBackgroundTasks(backgroundTasks)
+      );
       if (persisted.isErr()) return stop(persisted.error);
 
       const { recordSnapshots } = persisted.value;
@@ -615,7 +637,8 @@ export class RecordBulkDeleteService {
     table: Table,
     recordSnapshots: ReadonlyArray<IDeletedRecordSnapshot>,
     deletedRecordIds: ReadonlyArray<string>,
-    group?: { groupId: string; attempted: boolean }
+    group?: { groupId: string; attempted: boolean },
+    deletionOperationId = group?.groupId
   ): Promise<Result<void, DomainError>> {
     if (!recordSnapshots.length) {
       return ok(undefined);
@@ -627,6 +650,7 @@ export class RecordBulkDeleteService {
 
     return this.undoRedoStackService.appendRecordDelete(toUndoRedoStackAppendContext(context), {
       tableId: table.id(),
+      ...(deletionOperationId ? { deletionOperationId } : {}),
       deletedRecords: recordSnapshots.map((snapshot) => ({
         recordId: snapshot.id,
         fields: snapshot.fields,
@@ -735,5 +759,32 @@ export class RecordBulkDeleteService {
       return ok(fallbackSnapshots);
     }
     return err(storedSnapshotsResult.error);
+  }
+
+  private async runInSpan<T>(
+    context: IExecutionContext,
+    name: `teable.${string}`,
+    attributes: SpanAttributes,
+    callback: () => Promise<T>
+  ): Promise<T> {
+    const tracer = context.tracer;
+    const span = tracer?.startSpan(name, {
+      'teable.version': 'v2',
+      'teable.component': 'service',
+      'teable.operation': name.replace(/^teable\./, ''),
+      ...attributes,
+    });
+
+    if (!tracer || !span) {
+      return callback();
+    }
+
+    return tracer.withSpan(span, async () => {
+      try {
+        return await callback();
+      } finally {
+        span.end();
+      }
+    });
   }
 }

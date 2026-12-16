@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { getRandomString, HttpErrorCode } from '@teable/core';
-import { Prisma, PrismaService } from '@teable/db-main-prisma';
+import { getPrismaUniqueConstraintTarget, Prisma, PrismaService } from '@teable/db-main-prisma';
 import type { ICreateShortLinkRo, IShortLinkVo } from '@teable/openapi';
 import { ShortLinkType } from '@teable/openapi';
 import { ClsService } from 'nestjs-cls';
@@ -124,7 +124,8 @@ export class ShortLinkService {
         if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== 'P2002') {
           throw error;
         }
-        const target = (error.meta?.target as string[] | undefined)?.join(',');
+        // The fields, or the index name (`short_link_code_key`) when that is all PostgreSQL gives.
+        const target = getPrismaUniqueConstraintTarget(error)?.join(',');
         if (target?.includes('code')) {
           // code collision, generate a new one
           this.logger.warn(`Short link code collision, retrying (${retry + 1})`);

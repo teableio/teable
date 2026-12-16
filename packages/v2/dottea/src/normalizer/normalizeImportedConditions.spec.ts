@@ -1036,3 +1036,89 @@ it('degrades conditional lookup and rollup using date object literals on flatten
   expect(fieldsB[0].type).toBe('singleLineText');
   expect(fieldsB[1].type).toBe('singleLineText');
 });
+
+it('starts only from fields converted to text when asked to', () => {
+  const build = () => {
+    const rawA: DotTeaFieldInput[] = [
+      { id: 'fldA_name', name: 'Name', type: 'singleLineText', cellValueType: 'string' },
+      {
+        id: 'fldA_flat',
+        name: 'Flat',
+        type: 'singleLineText',
+        exportedAsText: true,
+        cellValueType: 'string',
+      },
+      { id: 'fldA_next', name: 'Next', type: 'formula', cellValueType: 'number' },
+    ];
+    const fieldsA: NormalizedDotTeaField[] = [
+      { id: 'fldA_name', name: 'Name', type: 'singleLineText' },
+      { id: 'fldA_flat', name: 'Flat', type: 'singleLineText' },
+      {
+        id: 'fldA_next',
+        name: 'Next',
+        type: 'formula',
+        cellValueType: 'number',
+        options: { expression: '{fldA_flat} + 1' },
+      },
+    ];
+    const rollup = (id: string, predicate: Record<string, unknown>): NormalizedDotTeaField => ({
+      id,
+      name: id,
+      type: 'conditionalRollup',
+      cellValueType: 'number',
+      options: { expression: 'countall({values})' },
+      config: {
+        foreignTableId: 'tblA',
+        lookupFieldId: 'fldA_name',
+        condition: { filter: { conjunction: 'and', filterSet: [predicate] } },
+      },
+    });
+    const rawB: DotTeaFieldInput[] = [
+      { id: 'fldB_count', name: 'Count', type: 'number', cellValueType: 'number' },
+      ...['fldB_literal', 'fldB_reference', 'fldB_flat'].map((id) => ({
+        id,
+        name: id,
+        type: 'conditionalRollup',
+        cellValueType: 'number',
+      })),
+    ];
+    const fieldsB: NormalizedDotTeaField[] = [
+      { id: 'fldB_count', name: 'Count', type: 'number' },
+      // v2 accepts both conditions on the text field the source already had.
+      rollup('fldB_literal', { fieldId: 'fldA_name', operator: 'is', value: 5 }),
+      rollup('fldB_reference', {
+        fieldId: 'fldA_name',
+        operator: 'is',
+        value: { type: 'field', fieldId: 'fldB_count' },
+      }),
+      rollup('fldB_flat', { fieldId: 'fldA_flat', operator: 'is', value: 5 }),
+    ];
+    const tables: DotTeaTableInput[] = [
+      { id: 'tblA', name: 'TableA', fields: rawA },
+      { id: 'tblB', name: 'TableB', fields: rawB },
+    ];
+    return { tables, fieldsByTable: [fieldsA, fieldsB] };
+  };
+  const types = (fieldsByTable: NormalizedDotTeaField[][]) =>
+    Object.fromEntries(fieldsByTable.flat().map(({ id, type }) => [id, type]));
+
+  const imported = build();
+  normalizeImportedFieldDependencies(imported.tables, imported.fieldsByTable);
+  expect(types(imported.fieldsByTable)).toMatchObject({
+    fldA_next: 'singleLineText',
+    fldB_literal: 'singleLineText',
+    fldB_reference: 'singleLineText',
+    fldB_flat: 'singleLineText',
+  });
+
+  const copied = build();
+  normalizeImportedFieldDependencies(copied.tables, copied.fieldsByTable, {
+    onlyFromConvertedFields: true,
+  });
+  expect(types(copied.fieldsByTable)).toMatchObject({
+    fldA_next: 'singleLineText',
+    fldB_literal: 'conditionalRollup',
+    fldB_reference: 'conditionalRollup',
+    fldB_flat: 'singleLineText',
+  });
+});

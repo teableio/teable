@@ -90,7 +90,8 @@ export class SymmetricFieldPermissionFieldOperationPlugin implements IFieldOpera
     const sourceBaseId = context.target.sourceTable.baseId().toString();
     const targetBaseId = context.table.baseId().toString();
     const changesViewScope =
-      context.target.sourceOperation === 'deleteView' || context.target.sourceOperation === 'restoreView';
+      context.target.sourceOperation === 'deleteView' ||
+      context.target.sourceOperation === 'restoreView';
     if (sourceBaseId === targetBaseId && !changesViewScope) {
       return ok(undefined);
     }

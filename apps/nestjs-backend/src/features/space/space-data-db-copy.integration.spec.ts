@@ -238,6 +238,12 @@ const createSharedTables = async (client: Client, schema: string) => {
       "record_id" text, "table_id" text, "created_time" timestamp, PRIMARY KEY ("operation_id", "record_id")
     )
   `);
+  await client.query(`CREATE TABLE "${schema}".record_trash_action (
+    table_id text, id text, sequence bigint, kind text, actor_id text, window_id text, state text,
+    fence text, lease_until timestamp, finished_at timestamp, result jsonb, PRIMARY KEY(table_id,id))`);
+  await client.query(`CREATE TABLE "${schema}".record_trash_receipt (
+    table_id text, action_id text, deletion_id text, record_id text, outcome text, created_time timestamp,
+    PRIMARY KEY(table_id,action_id,deletion_id,record_id))`);
   await client.query(`
     CREATE TABLE "${schema}"."record_trash" (
       "id" text PRIMARY KEY,
@@ -608,6 +614,18 @@ const seedSourceData = async (client: Client) => {
   await client.query(
     `INSERT INTO "public"."record_trash_member"(operation_id, record_id, table_id, created_time)
       VALUES ('tt1','rec1',$1,now()), ('tt1','rec2',$1,now()), ('tt2','rec9','tblother',now())`,
+    [tableId]
+  );
+  await client.query(
+    `INSERT INTO public.record_trash_action(table_id,id,sequence,kind,actor_id,state,result)
+    VALUES ($1,'reset-before-move',42,'reset','actor','finished','{"record":1}'),
+      ('tblother','reset-outside',43,'reset','actor','finished','{"record":9}')`,
+    [tableId]
+  );
+  await client.query(
+    `INSERT INTO public.record_trash_receipt VALUES
+    ($1,'reset-before-move','old-generation','rec1','cleared',now()),
+    ('tblother','reset-outside','other-generation','rec9','cleared',now())`,
     [tableId]
   );
   await client.query(
@@ -1531,6 +1549,19 @@ describeWithPostgres('SpaceDataDbCopyService integration', () => {
             table_id: tableId,
           }))
         );
+        const receipts =
+          await target.query(`SELECT a.sequence::int, a.result, r.deletion_id, r.record_id, r.outcome
+          FROM "${targetSchema}".record_trash_action a JOIN "${targetSchema}".record_trash_receipt r
+          ON r.table_id = a.table_id AND r.action_id = a.id`);
+        expect(receipts.rows).toEqual([
+          {
+            sequence: 42,
+            result: { record: 1 },
+            deletion_id: 'old-generation',
+            record_id: 'rec1',
+            outcome: 'cleared',
+          },
+        ]);
         await expect(
           queryCount(
             target,

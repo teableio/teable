@@ -17,6 +17,7 @@ export { FormulaSourceBudgetCommandBusMiddleware } from './schema/admission/Form
 export { PostgresTableRecordRepository, PostgresTableRecordQueryRepository } from './record';
 export * from './record/computed';
 export * from './record/recordTrashMembers';
+export * from './record/recordTrashOrdering';
 export * from './record/query-builder';
 export * from './record/visitors';
 export { PostgresDataQueryExecutor } from './record/data-query/PostgresDataQueryExecutor';

@@ -267,25 +267,30 @@ const InfiniteScrollerBase: ForwardRefRenderFunction<ScrollerRef, ScrollerProps>
     [scrollEnable, isHovered, scrollHandler, coordInstance]
   );
 
-  const onTouchStart = useCallback((e: TouchEvent) => {
-    if (scrollerRef.current) {
-      scrollerRef.current.doTouchStart(e.changedTouches, e.timeStamp);
-    }
-  }, []);
-
-  const onTouchMove = useCallback((e: TouchEvent) => {
-    e.preventDefault();
-    if (scrollerRef.current) {
-      scrollerRef.current.doTouchMove(e.changedTouches, e.timeStamp);
-    }
-  }, []);
-
   const syncScroller = useCallback(() => {
     if (horizontalScrollRef.current && verticalScrollRef.current) {
       scrollerRef.current?.scrollTo(
         horizontalScrollRef.current.scrollLeft,
         verticalScrollRef.current.scrollTop
       );
+    }
+  }, []);
+
+  const onTouchStart = useCallback(
+    (e: TouchEvent) => {
+      if (scrollerRef.current) {
+        // The scroller has not seen the grid move without a finger, as it does to a search match
+        syncScroller();
+        scrollerRef.current.doTouchStart(e.changedTouches, e.timeStamp);
+      }
+    },
+    [syncScroller]
+  );
+
+  const onTouchMove = useCallback((e: TouchEvent) => {
+    e.preventDefault();
+    if (scrollerRef.current) {
+      scrollerRef.current.doTouchMove(e.changedTouches, e.timeStamp);
     }
   }, []);
 
@@ -352,9 +357,16 @@ const InfiniteScrollerBase: ForwardRefRenderFunction<ScrollerRef, ScrollerProps>
   useEffect(() => {
     if (scrollerRef.current) {
       scrollTo({});
-      scrollerRef.current.setDimensions(containerWidth, containerHeight, scrollWidth, scrollHeight);
+      // The size of the scrollbars below, not of the whole grid: with any other it stops short of
+      // their end and pulls the grid back as soon as it is synced there
+      scrollerRef.current.setDimensions(
+        containerWidth - left,
+        containerHeight - top,
+        scrollWidth,
+        scrollHeight
+      );
     }
-  }, [containerHeight, containerWidth, scrollWidth, scrollHeight]);
+  }, [containerHeight, containerWidth, left, top, scrollWidth, scrollHeight]);
 
   const placeholderElements: ReactNode[] = useMemo(() => {
     let h = 0;

@@ -371,7 +371,25 @@
           "missingIndex": "Un champ utilisé pour les correspondances ou le tri n’a pas d’index adapté. Demandez à un administrateur de vérifier les index.",
           "frequentWrites": "Les données sources changent souvent. Utilisez une source qui change moins souvent ou affinez le filtre.",
           "deepDependency": "Ce champ dépend d’une longue chaîne de champs calculés. Raccourcissez la chaîne ou utilisez un champ dont les valeurs sont stockées.",
-          "dependencyCycle": "Les dépendances peuvent former une boucle. Modifiez les références pour que ce champ ne dépende pas indirectement de lui-même."
+          "dependencyCycle": "Les dépendances peuvent former une boucle. Modifiez les références pour que ce champ ne dépende pas indirectement de lui-même.",
+          "largeBackfill": "Cette modification nécessite de recalculer un grand nombre d’enregistrements existants.",
+          "downstreamBackfill": "L’enregistrement de cette modification recalcule aussi les champs dépendants. Vérifiez quels champs sont concernés avant de continuer."
+        },
+        "impact": {
+          "medium": "Impact modéré",
+          "high": "Impact élevé",
+          "critical": "Impact critique",
+          "rows": "Nombre estimé d’enregistrements à recalculer : {{rows}}",
+          "tables": "Nombre de tables concernées, table actuelle comprise : {{count}}",
+          "downstream": "Nombre de champs dépendants concernés : {{count}}",
+          "duration": "Durée estimée du recalcul de ce champ : de {{min}} à {{max}}",
+          "unknownRows": "Le nombre d’enregistrements à recalculer est inconnu.",
+          "unknownScope": "L’étendue du recalcul n’a pas pu être estimée.",
+          "unknownDuration": "La durée du recalcul de ce champ n’a pas pu être estimée.",
+          "sync": "Le recalcul démarre immédiatement et ne peut pas être interrompu depuis l’éditeur.",
+          "background": "Pendant le recalcul en arrière-plan, des valeurs peuvent être obsolètes ou vides. Demandez à un administrateur de mettre en pause ou d’annuler les tâches restantes.",
+          "blocked": "Le recalcul immédiat est bloqué. Demandez à un administrateur d’activer le traitement en arrière-plan.",
+          "runBackground": "Recalculer en arrière-plan"
         }
       },
       "areYouSurePerformIt": "Êtes-vous sûr de vouloir effectuer cette action ?",

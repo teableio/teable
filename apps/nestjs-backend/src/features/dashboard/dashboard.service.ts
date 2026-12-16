@@ -7,7 +7,7 @@ import {
   HttpErrorCode,
 } from '@teable/core';
 import { PrismaService } from '@teable/db-main-prisma';
-import { BaseNodeResourceType, PluginPosition } from '@teable/openapi';
+import { BaseNodeResourceType, PluginPosition, TrashType } from '@teable/openapi';
 import type {
   IBaseJson,
   ICreateDashboardRo,
@@ -26,7 +26,7 @@ import { CustomHttpException } from '../../custom.exception';
 import type { IClsStore } from '../../types/cls';
 import { AuditScope } from '../audit/audit-scope';
 import { PermissionService } from '../auth/permission.service';
-import { BaseImportV2Service } from '../base/base-import-v2.service';
+import { replaceStringByMap } from '../base/utils';
 import { CollaboratorService } from '../collaborator/collaborator.service';
 import { installablePluginWhere } from '../plugin/utils';
 
@@ -36,7 +36,6 @@ export class DashboardService {
     private readonly prismaService: PrismaService,
     private readonly cls: ClsService<IClsStore>,
     private readonly collaboratorService: CollaboratorService,
-    private readonly baseImportService: BaseImportV2Service,
     private readonly audit: AuditScope,
     private readonly permissionService: PermissionService
   ) {}
@@ -216,12 +215,15 @@ export class DashboardService {
     };
   }
 
-  /** Moves the dashboard to the trash; `permanent` deletes it for good, from the trash too. */
+  /**
+   * Moves the dashboard to the trash; `permanent` deletes it for good, from the trash too, with
+   * its widgets and trash entry.
+   */
   async deleteDashboard(baseId: string, id: string, permanent?: boolean) {
     const prisma = this.prismaService.txClient();
     const where = { baseId, id };
     const { count } = permanent
-      ? await prisma.dashboard.deleteMany({ where })
+      ? { count: await this.permanentDeleteDashboards({ baseId, ids: [id] }) }
       : await prisma.dashboard.updateMany({
           where: { ...where, deletedTime: null },
           data: { deletedTime: new Date(), lastModifiedBy: this.cls.get('user.id') },
@@ -233,6 +235,43 @@ export class DashboardService {
         },
       });
     }
+  }
+
+  /**
+   * Deletes dashboards for good, with their widgets and trash entries: those name a dashboard by id
+   * without a foreign key, so nothing reaches them once it is gone. Given a base, only what is
+   * still in it goes, so a dashboard moved to another base meanwhile stays there; given a base
+   * alone, all of its dashboards go, trashed ones included. Returns how many dashboards it deleted.
+   */
+  async permanentDeleteDashboards(
+    scope: { baseId: string; ids?: string[] } | { baseId?: never; ids: string[] }
+  ): Promise<number> {
+    const { baseId } = scope;
+    return this.prismaService.$tx(async (prisma) => {
+      const ids =
+        scope.ids ??
+        (await prisma.dashboard.findMany({ where: { baseId }, select: { id: true } })).map(
+          ({ id }) => id
+        );
+      if (!ids.length) return 0;
+      // The dashboards first: a widget being added to one then either lands before the widgets go,
+      // or fails on its deleted dashboard and is rolled back.
+      const { count } = await prisma.dashboard.deleteMany({ where: { id: { in: ids }, baseId } });
+      await prisma.pluginInstall.deleteMany({
+        where: { position: PluginPosition.Dashboard, positionId: { in: ids }, baseId },
+      });
+      await prisma.trash.deleteMany({
+        where: { resourceType: TrashType.Dashboard, resourceId: { in: ids }, parentId: baseId },
+      });
+      return count;
+    });
+  }
+
+  async restoreDashboard(id: string) {
+    await this.prismaService.txClient().dashboard.update({
+      where: { id },
+      data: { deletedTime: null },
+    });
   }
 
   /**
@@ -381,6 +420,10 @@ export class DashboardService {
 
   async removePlugin(baseId: string, dashboardId: string, pluginInstallId: string) {
     const removed = await this.prismaService.$tx(async () => {
+      // The dashboard before its widget, the order a permanent delete and a move lock them in:
+      // the other way round, removing a widget deadlocks with either.
+      await this.prismaService.txClient()
+        .$queryRaw`SELECT id FROM dashboard WHERE id = ${dashboardId} AND base_id = ${baseId} FOR UPDATE`;
       const pluginInstall = await this.prismaService
         .txClient()
         .pluginInstall.delete({
@@ -528,67 +571,73 @@ export class DashboardService {
     duplicateDashboardRo: IDuplicateDashboardRo
   ) {
     const { name } = duplicateDashboardRo;
-    const dashboard = (await this.prismaService.txClient().dashboard.findFirstOrThrow({
-      where: {
-        deletedTime: null,
-        baseId,
-        id: dashboardId,
-      },
-      select: {
-        id: true,
-        name: true,
-        layout: true,
-      },
-    })) as IBaseJson['plugins'][PluginPosition.Dashboard][number];
-
-    const installedPlugins = await this.prismaService.txClient().pluginInstall.findMany({
-      where: {
-        baseId,
-        positionId: dashboardId,
-        position: PluginPosition.Dashboard,
-      },
-      select: {
-        id: true,
-        name: true,
-        pluginId: true,
-        storage: true,
-        position: true,
-        positionId: true,
-      },
-    });
-
-    dashboard.pluginInstall = installedPlugins.map((plugin) => ({
-      ...plugin,
-      position: PluginPosition.Dashboard,
-      storage: plugin.storage ? JSON.parse(plugin.storage) : {},
-    }));
-
-    dashboard.layout = dashboard.layout ? JSON.parse(dashboard.layout) : undefined;
-
-    const dashboardList = await this.prismaService.txClient().dashboard.findMany({
-      where: {
-        deletedTime: null,
-        baseId,
-      },
-      select: {
-        name: true,
-      },
-    });
-
-    const newName = getUniqName(
-      name ?? dashboard.name,
-      dashboardList.map((item) => item.name)
-    );
-
-    dashboard.name = newName;
-
     return this.prismaService.$tx(async () => {
-      const { dashboardIdMap } = await this.baseImportService.createDashboard(
-        baseId,
-        [dashboard],
-        {},
-        {}
+      // Held until the copy is written: a permanent delete of the source waits for the copy, or,
+      // done first, leaves no dashboard to copy rather than one without its widgets.
+      await this.prismaService.txClient()
+        .$queryRaw`SELECT id FROM dashboard WHERE id = ${dashboardId} AND base_id = ${baseId} FOR SHARE`;
+      const dashboard = (await this.prismaService.txClient().dashboard.findFirst({
+        where: {
+          deletedTime: null,
+          baseId,
+          id: dashboardId,
+        },
+        select: {
+          id: true,
+          name: true,
+          layout: true,
+        },
+      })) as IBaseJson['plugins'][PluginPosition.Dashboard][number] | null;
+      if (!dashboard) {
+        throw new CustomHttpException('Dashboard not found', HttpErrorCode.NOT_FOUND, {
+          localization: {
+            i18nKey: 'httpErrors.dashboard.notFound',
+          },
+        });
+      }
+
+      const installedPlugins = await this.prismaService.txClient().pluginInstall.findMany({
+        where: {
+          baseId,
+          positionId: dashboardId,
+          position: PluginPosition.Dashboard,
+        },
+        select: {
+          id: true,
+          name: true,
+          pluginId: true,
+          storage: true,
+          position: true,
+          positionId: true,
+        },
+      });
+
+      dashboard.pluginInstall = installedPlugins.map((plugin) => ({
+        ...plugin,
+        position: PluginPosition.Dashboard,
+        storage: plugin.storage ? JSON.parse(plugin.storage) : {},
+      }));
+
+      dashboard.layout = dashboard.layout ? JSON.parse(dashboard.layout) : undefined;
+
+      const dashboardList = await this.prismaService.txClient().dashboard.findMany({
+        where: {
+          deletedTime: null,
+          baseId,
+        },
+        select: {
+          name: true,
+        },
+      });
+
+      const newName = getUniqName(
+        name ?? dashboard.name,
+        dashboardList.map((item) => item.name)
       );
+
+      dashboard.name = newName;
+
+      const { dashboardIdMap } = await this.importDashboards(baseId, [dashboard], {}, {});
 
       const newDashboardId = dashboardIdMap[dashboardId];
 
@@ -597,6 +646,68 @@ export class DashboardService {
         name: newName,
       };
     });
+  }
+
+  async importDashboards(
+    baseId: string,
+    plugins: IBaseJson['plugins'][PluginPosition.Dashboard],
+    tableMap: Record<string, string>,
+    fieldMap: Record<string, string>
+  ) {
+    const dashboardMap: Record<string, string> = {};
+    const pluginInstallMap: Record<string, string> = {};
+    const userId = this.cls.get('user.id');
+    const prisma = this.prismaService.txClient();
+    const pluginInstalls = plugins.flatMap(({ pluginInstall }) => pluginInstall);
+
+    for (const plugin of plugins) {
+      const { id, name } = plugin;
+      const newDashBoardId = generateDashboardId();
+      await prisma.dashboard.create({
+        data: {
+          id: newDashBoardId,
+          baseId,
+          name,
+          createdBy: userId,
+        },
+      });
+      dashboardMap[id] = newDashBoardId;
+    }
+
+    for (const pluginInstall of pluginInstalls) {
+      const { id, pluginId, positionId, position, name, storage } = pluginInstall;
+      const newPluginInstallId = generatePluginInstallId();
+      const newStorage = replaceStringByMap(storage, { tableMap, fieldMap });
+      await prisma.pluginInstall.create({
+        data: {
+          id: newPluginInstallId,
+          createdBy: userId,
+          baseId,
+          pluginId,
+          name,
+          positionId: dashboardMap[positionId],
+          position,
+          storage: newStorage,
+        },
+      });
+      pluginInstallMap[id] = newPluginInstallId;
+    }
+
+    // replace pluginId in layout with new pluginInstallId
+    for (const plugin of plugins) {
+      const { id, layout } = plugin;
+      const newLayout = replaceStringByMap(layout, { pluginInstallMap });
+      await prisma.dashboard.update({
+        where: { id: dashboardMap[id] },
+        data: {
+          layout: newLayout,
+        },
+      });
+    }
+
+    return {
+      dashboardIdMap: dashboardMap,
+    };
   }
 
   async duplicateDashboardInstalledPlugin(

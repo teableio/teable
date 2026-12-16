@@ -14,12 +14,17 @@ import { usePresenceConnection } from './use-presence-connection';
 
 // Resolve field variables in template string
 // e.g., "Hello {fldXXX}" => "Hello World" (where fldXXX field value is "World")
+// Braces around anything else are the author's own text and stay as typed.
 const resolveFieldVariables = (template: string, record?: IRecord): string => {
   if (!template || !record) return template;
-  return template.replace(/\{([^{}]+)\}/g, (match, fieldId) => {
-    return record.getCellValueAsString(fieldId);
-  });
+  return template.replace(/\{(fld[a-zA-Z0-9]+)\}/g, (_match, fieldId: string) =>
+    record.getCellValueAsString(fieldId)
+  );
 };
+
+// Text left blank once missing fields resolve to nothing, spaces included, shows the default.
+const orDefault = (text: string, fallback: string) => (text.trim() ? text : fallback);
+
 export interface IButtonClickStatus {
   runId: string;
   recordId: string;
@@ -188,17 +193,17 @@ export const useButtonClickStatus = (tableId: string, shareId?: string) => {
     }) => {
       if (ro.confirm) {
         const { title, description, confirmText } = ro.confirm;
-        const resolvedTitle =
-          resolveFieldVariables(title ?? '', ro.record) || t('field.button.confirm.title');
-        const resolvedDescription =
-          resolveFieldVariables(description ?? '', ro.record) ||
-          t('field.button.confirm.description');
-
         const confirmed = await confirm({
-          title: resolvedTitle,
-          description: resolvedDescription,
+          title: orDefault(
+            resolveFieldVariables(title ?? '', ro.record),
+            t('field.button.confirm.title')
+          ),
+          description: orDefault(
+            resolveFieldVariables(description ?? '', ro.record),
+            t('field.button.confirm.description')
+          ),
           cancelText: t('common.cancel'),
-          confirmText: confirmText || t('common.confirm'),
+          confirmText: orDefault(confirmText ?? '', t('common.confirm')),
         });
         if (!confirmed) return;
       }

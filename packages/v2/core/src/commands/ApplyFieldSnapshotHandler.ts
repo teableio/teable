@@ -7,6 +7,11 @@ import type { DomainError } from '../domain/shared/DomainError';
 import type { Table } from '../domain/table/Table';
 import * as ExecutionContextPort from '../ports/ExecutionContext';
 import type { IFieldTrashRepository } from '../ports/FieldTrashRepository';
+import {
+  NoopTableSchemaCoordination,
+  withTableSchemaCoordination,
+  type ITableSchemaCoordination,
+} from '../ports/TableSchemaCoordination';
 import { v2CoreTokens } from '../ports/tokens';
 import { TeableSpanAttributes } from '../ports/Tracer';
 import { TraceSpan } from '../ports/TraceSpan';
@@ -31,7 +36,9 @@ export class ApplyFieldSnapshotHandler implements ICommandHandler<
     @inject(v2CoreTokens.fieldUndoRedoReplayService)
     private readonly fieldUndoRedoReplayService: FieldUndoRedoReplayService,
     @inject(v2CoreTokens.fieldTrashRepository)
-    private readonly fieldTrashRepository: IFieldTrashRepository
+    private readonly fieldTrashRepository: IFieldTrashRepository,
+    @inject(v2CoreTokens.tableSchemaCoordination)
+    private readonly tableSchemaCoordination: ITableSchemaCoordination = new NoopTableSchemaCoordination()
   ) {}
 
   @TraceSpan({
@@ -42,6 +49,26 @@ export class ApplyFieldSnapshotHandler implements ICommandHandler<
     }),
   })
   async handle(
+    context: ExecutionContextPort.IExecutionContext,
+    command: ApplyFieldSnapshotCommand
+  ): Promise<Result<ApplyFieldSnapshotResult, DomainError>> {
+    // Only the leaf that consumes a trash row competes with a restore's
+    // validate/write/consume span. Every leaf's field write takes its own
+    // coordination; a value replay that cannot reach a record left by the
+    // snapshot fails on its own, independent of the trash row.
+    if (!command.trashId) {
+      return this.replayFieldSnapshot(context, command);
+    }
+    return withTableSchemaCoordination(
+      context,
+      this.tableSchemaCoordination,
+      [command.tableId.toString()],
+      'exclusive',
+      (coordinatedContext) => this.replayFieldSnapshot(coordinatedContext, command)
+    );
+  }
+
+  private async replayFieldSnapshot(
     context: ExecutionContextPort.IExecutionContext,
     command: ApplyFieldSnapshotCommand
   ): Promise<Result<ApplyFieldSnapshotResult, DomainError>> {

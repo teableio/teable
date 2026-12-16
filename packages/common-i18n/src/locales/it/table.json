@@ -371,7 +371,25 @@
           "missingIndex": "Manca un indice adatto per un campo usato per la corrispondenza o l’ordinamento. Chiedi a un amministratore di controllare gli indici.",
           "frequentWrites": "I dati di origine cambiano spesso. Usa un’origine che cambia meno frequentemente o restringi il filtro.",
           "deepDependency": "Questo campo dipende da una lunga catena di campi calcolati. Accorcia la catena o usa un campo con valori memorizzati.",
-          "dependencyCycle": "Le dipendenze potrebbero formare un ciclo. Modifica i riferimenti affinché il campo non dipenda indirettamente da sé stesso."
+          "dependencyCycle": "Le dipendenze potrebbero formare un ciclo. Modifica i riferimenti affinché il campo non dipenda indirettamente da sé stesso.",
+          "largeBackfill": "Questa modifica richiede di ricalcolare molti record esistenti.",
+          "downstreamBackfill": "Salvando questa modifica verranno ricalcolati anche i campi dipendenti. Prima di proseguire, verifica quali campi sono interessati."
+        },
+        "impact": {
+          "medium": "Impatto medio",
+          "high": "Impatto elevato",
+          "critical": "Impatto critico",
+          "rows": "Numero stimato di record da ricalcolare: {{rows}}",
+          "tables": "Numero di tabelle interessate, inclusa quella corrente: {{count}}",
+          "downstream": "Numero di campi dipendenti interessati: {{count}}",
+          "duration": "Durata stimata del ricalcolo di questo campo: da {{min}} a {{max}}",
+          "unknownRows": "Non si sa quanti record verranno ricalcolati.",
+          "unknownScope": "Non è stato possibile stimare l’estensione del ricalcolo.",
+          "unknownDuration": "Non è stato possibile stimare la durata del ricalcolo di questo campo.",
+          "sync": "Il ricalcolo parte subito e non può essere interrotto dall’editor.",
+          "background": "Durante il ricalcolo in background, alcuni valori potrebbero risultare obsoleti o vuoti. Chiedi a un amministratore di mettere in pausa o annullare le operazioni rimanenti.",
+          "blocked": "Il ricalcolo immediato è bloccato. Chiedi a un amministratore di abilitare l’elaborazione in background.",
+          "runBackground": "Ricalcola in background"
         }
       },
       "areYouSurePerformIt": "Sei sicuro di voler eseguire questa operazione?",

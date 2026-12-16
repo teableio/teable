@@ -419,6 +419,23 @@ class FakeUnitOfWork implements IUnitOfWork {
   }
 }
 
+/** Commits a data transaction and then fails the metadata transaction around it, as split databases can. */
+class MetaCommitFailingUnitOfWork extends FakeUnitOfWork {
+  override async withTransaction<T>(
+    context: IExecutionContext,
+    work: UnitOfWorkOperation<T>,
+    options?: IUnitOfWorkOptions
+  ): Promise<Result<T, DomainError>> {
+    const opened = this.transactions.length;
+    const result = await super.withTransaction(context, work, options);
+    const wrapsData = this.transactions
+      .slice(opened + 1)
+      .some(({ transaction }) => transaction?.scope === 'data');
+    if (options?.scope !== 'meta' || !wrapsData || result.isErr()) return result;
+    return err(domainError.infrastructure({ message: 'metadata commit failed' }));
+  }
+}
+
 const createHandler = (
   repository: FakeTableRepository,
   schemaRepository: FakeTableSchemaRepository,
@@ -1336,5 +1353,47 @@ describe('DeleteTableHandler', () => {
     const publishResult = await handler.handle(createContext(), commandResult._unsafeUnwrap());
     expect(publishResult._unsafeUnwrapErr().message).toBe('publish failed');
     expect(repo.provisionStateChanges.map(({ state }) => state)).toEqual(['deleting', 'ready']);
+  });
+
+  it('leaves a table in error, not ready, when its metadata fails after its data was deleted', async () => {
+    const table = buildTable('m');
+    const tableId = table.id().toString();
+    const repo = new FakeTableRepository();
+    repo.tables.push(table);
+    const setState = vi.spyOn(repo, 'setProvisionState');
+    const schemaRepo = new FakeTableSchemaRepository();
+    const handler = createHandler(
+      repo,
+      schemaRepo,
+      new FakeTableDeletionSideEffectService(),
+      new FakeEventBus(),
+      new FakeLogger(),
+      new MetaCommitFailingUnitOfWork()
+    );
+    const command = DeleteTableCommand.create({
+      baseId: table.baseId().toString(),
+      tableId,
+      mode: 'permanent',
+    })._unsafeUnwrap();
+
+    const result = await handler.handle(createContext(), command);
+
+    expect(result._unsafeUnwrapErr().message).toBe('metadata commit failed');
+    // The data is already gone: the table is not handed back as ready, and the deletion is not
+    // run again. Its failed operation is what the provision reconciler reports.
+    expect(schemaRepo.deleteModes).toEqual(['permanent']);
+    expect(repo.provisionStateChanges).toEqual([
+      { tableId, state: 'deleting' },
+      { tableId, state: 'error' },
+    ]);
+    expect(setState).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.anything(),
+      'error',
+      expect.objectContaining({
+        operationType: 'table.delete',
+        lastError: 'metadata commit failed',
+      })
+    );
   });
 });

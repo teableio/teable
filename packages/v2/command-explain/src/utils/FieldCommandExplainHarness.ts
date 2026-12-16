@@ -249,6 +249,7 @@ export class CaptureTableSchemaRepository implements ITableSchemaRepository {
         tableName,
         tableId: table.id().toString(),
         table,
+        context,
         typeValidationStrategy,
       });
 

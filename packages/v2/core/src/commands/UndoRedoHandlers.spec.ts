@@ -1,6 +1,6 @@
-import { ok } from 'neverthrow';
+import { err, ok } from 'neverthrow';
 import type { Result } from 'neverthrow';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import type { FieldUndoRedoReplayService } from '../application/services/FieldUndoRedoReplayService';
 import type {
@@ -10,7 +10,7 @@ import type {
 } from '../application/services/UndoRedoStackService';
 import { BaseId } from '../domain/base/BaseId';
 import { ActorId } from '../domain/shared/ActorId';
-import type { DomainError } from '../domain/shared/DomainError';
+import { domainError, type DomainError } from '../domain/shared/DomainError';
 import { FieldName } from '../domain/table/fields/FieldName';
 import type { Table } from '../domain/table/Table';
 import { Table as TableAggregate } from '../domain/table/Table';
@@ -19,6 +19,7 @@ import { TableName } from '../domain/table/TableName';
 import type { IExecutionContext } from '../ports/ExecutionContext';
 import { startOperationAttribution } from '../ports/ExecutionContext';
 import type { IFieldTrashRepository } from '../ports/FieldTrashRepository';
+import type { ITableSchemaCoordination } from '../ports/TableSchemaCoordination';
 import { createUndoRedoCommand, isSupportedUndoRedoCommandVersion } from '../ports/UndoRedoStore';
 import { ApplyFieldSnapshotCommand } from './ApplyFieldSnapshotCommand';
 import { ApplyFieldSnapshotHandler } from './ApplyFieldSnapshotHandler';
@@ -81,14 +82,20 @@ class FakeFieldUndoRedoReplayService {
     params: { baseId: string; tableId: string; snapshot: ApplyFieldSnapshotCommand['snapshot'] };
   }> = [];
 
-  constructor(private readonly table: Table) {}
+  onReplay?: () => void;
+
+  constructor(
+    private readonly table: Table,
+    private readonly failure?: DomainError
+  ) {}
 
   async replay(
     context: IExecutionContext,
     params: { baseId: string; tableId: string; snapshot: ApplyFieldSnapshotCommand['snapshot'] }
   ): Promise<Result<Table, DomainError>> {
     this.calls.push({ context, params });
-    return ok(this.table);
+    this.onReplay?.();
+    return this.failure ? err(this.failure) : ok(this.table);
   }
 }
 
@@ -307,5 +314,162 @@ describe('undo/redo commands and handlers', () => {
 
     expect(invalidSnapshot.isErr()).toBe(true);
     expect(invalidSnapshot._unsafeUnwrapErr().message).toContain('Invalid');
+  });
+
+  it('consumes the trash row only after a successful field snapshot replay', async () => {
+    const context = buildContext();
+    const table = buildTable();
+    const baseId = table.baseId().toString();
+    const tableId = table.id().toString();
+    const snapshot = {
+      field: {
+        id: table.getFields()[0]!.id().toString(),
+        name: 'Title',
+        type: 'singleLineText' as const,
+      },
+      views: [],
+    };
+    const order: string[] = [];
+    const deleteFieldTrash = vi.fn(async () => {
+      order.push('consume');
+      return ok(undefined);
+    });
+    const trashRepository = {
+      getFieldTrash: vi.fn(),
+      deleteFieldTrashIfCurrent: vi.fn(),
+      deleteFieldTrash,
+    } as unknown as IFieldTrashRepository;
+    const replayService = new FakeFieldUndoRedoReplayService(table);
+    replayService.onReplay = () => order.push('replay');
+    const handler = new ApplyFieldSnapshotHandler(
+      replayService as unknown as FieldUndoRedoReplayService,
+      trashRepository
+    );
+    const command = ApplyFieldSnapshotCommand.create({
+      baseId,
+      tableId,
+      snapshot,
+      trashId: 'optrhRestore01',
+    })._unsafeUnwrap();
+
+    const result = await handler.handle(context, command);
+
+    expect(result.isOk()).toBe(true);
+    expect(order).toEqual(['replay', 'consume']);
+    expect(deleteFieldTrash).toHaveBeenCalledTimes(1);
+    // The lease wrapper passes a scoped copy of the context; match what the
+    // repository reads instead of the absent symbol.
+    expect(deleteFieldTrash).toHaveBeenCalledWith(
+      expect.objectContaining({
+        actorId: context.actorId,
+        requestId: context.requestId,
+        windowId: context.windowId,
+      }),
+      tableId,
+      'optrhRestore01'
+    );
+  });
+
+  it('does not consume the trash row when the field snapshot replay fails', async () => {
+    const context = buildContext();
+    const table = buildTable();
+    const baseId = table.baseId().toString();
+    const tableId = table.id().toString();
+    const snapshot = {
+      field: {
+        id: table.getFields()[0]!.id().toString(),
+        name: 'Title',
+        type: 'singleLineText' as const,
+      },
+      views: [],
+    };
+    const deleteFieldTrash = vi.fn(async () => ok(undefined));
+    const trashRepository = {
+      getFieldTrash: vi.fn(),
+      deleteFieldTrashIfCurrent: vi.fn(),
+      deleteFieldTrash,
+    } as unknown as IFieldTrashRepository;
+    const handler = new ApplyFieldSnapshotHandler(
+      new FakeFieldUndoRedoReplayService(
+        table,
+        domainError.conflict({ message: 'Field changed during replay' })
+      ) as unknown as FieldUndoRedoReplayService,
+      trashRepository
+    );
+    const command = ApplyFieldSnapshotCommand.create({
+      baseId,
+      tableId,
+      snapshot,
+      trashId: 'optrhRestore01',
+    })._unsafeUnwrap();
+
+    const result = await handler.handle(context, command);
+
+    expect(result.isErr()).toBe(true);
+    expect(deleteFieldTrash).not.toHaveBeenCalled();
+  });
+
+  it('takes the table lease only for a leaf that consumes a trash row', async () => {
+    const context = buildContext();
+    const table = buildTable();
+    const baseId = table.baseId().toString();
+    const tableId = table.id().toString();
+    const snapshot = {
+      field: {
+        id: table.getFields()[0]!.id().toString(),
+        name: 'Title',
+        type: 'singleLineText' as const,
+      },
+      views: [],
+    };
+    const order: string[] = [];
+    const release = vi.fn(async () => {
+      order.push('release');
+    });
+    const coordination = {
+      acquire: vi.fn(async (_context: IExecutionContext, tableIds: ReadonlyArray<string>) => {
+        order.push('acquire');
+        return ok({
+          mode: 'exclusive' as const,
+          tableIds: [...tableIds],
+          release,
+        });
+      }),
+    } as unknown as ITableSchemaCoordination;
+    const replayService = new FakeFieldUndoRedoReplayService(table);
+    replayService.onReplay = () => order.push('replay');
+    const trashRepository = {
+      getFieldTrash: vi.fn(),
+      deleteFieldTrashIfCurrent: vi.fn(),
+      deleteFieldTrash: vi.fn(async () => {
+        order.push('consume');
+        return ok(undefined);
+      }),
+    } as unknown as IFieldTrashRepository;
+    const handler = new ApplyFieldSnapshotHandler(
+      replayService as unknown as FieldUndoRedoReplayService,
+      trashRepository,
+      coordination
+    );
+
+    const schemaOnly = await handler.handle(
+      context,
+      ApplyFieldSnapshotCommand.create({ baseId, tableId, snapshot })._unsafeUnwrap()
+    );
+    expect(schemaOnly.isOk()).toBe(true);
+    expect(coordination.acquire).not.toHaveBeenCalled();
+
+    order.length = 0;
+    const consuming = await handler.handle(
+      context,
+      ApplyFieldSnapshotCommand.create({
+        baseId,
+        tableId,
+        snapshot,
+        trashId: 'optrhRestore01',
+      })._unsafeUnwrap()
+    );
+    expect(consuming.isOk()).toBe(true);
+    expect(order).toEqual(['acquire', 'replay', 'consume', 'release']);
   });
 });

@@ -39,21 +39,10 @@ export class SettingModel {
     private readonly performanceCacheService: PerformanceCacheService,
     private readonly cls: ClsService<IClsStore>
   ) {
-    this.prismaService.$use(async (params, next) => {
-      const clearCacheKeys: (keyof IPerformanceCacheStore)[] = [];
-      if (
-        params.model === 'Setting' &&
-        (params.action.includes('update') ||
-          params.action.includes('delete') ||
-          params.action.includes('upsert') ||
-          params.action.includes('create'))
-      ) {
-        clearCacheKeys.push(generateSettingCacheKey());
-      }
-
-      const result = await next(params);
-      await clearCache(params, clearCacheKeys, this.performanceCacheService, this.cls);
-      return result;
+    // Every write changes the one cached blob of all settings.
+    this.prismaService.onModelWrite('Setting', (event) => {
+      const clearCacheKeys: (keyof IPerformanceCacheStore)[] = [generateSettingCacheKey()];
+      return () => clearCache(event, clearCacheKeys, this.performanceCacheService, this.cls);
     });
   }
 

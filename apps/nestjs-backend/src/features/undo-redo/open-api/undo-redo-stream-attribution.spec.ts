@@ -8,7 +8,11 @@ import {
 import { createUndoRedoCommand, ok, TableId } from '@teable/v2-core';
 import type { UndoEntry } from '@teable/v2-core';
 import type { Response } from 'express';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  createUndoAdmissionFixture,
+  type UndoAdmissionFixture,
+} from '../../../../test/utils/undo-admission-fixture';
 import { TEABLE_REQUEST_ATTRIBUTION } from '../../canary/v2-attribution';
 import { UndoRedoController } from './undo-redo.controller';
 import { UndoRedoService, X_TEABLE_UNDO_REDO_ENGINE_HEADER } from './undo-redo.service';
@@ -28,6 +32,16 @@ const deferred = <T>() => {
 // Exercise the real service's v2 replay wrapper and the real controller's
 // SSE writer. Only persistence and replay payload execution are replaced.
 describe('undo/redo stream selected replay-stack attribution', () => {
+  let admission: UndoAdmissionFixture;
+  beforeAll(async () => {
+    admission = await createUndoAdmissionFixture();
+  });
+  beforeEach(async () => {
+    await admission.clear();
+  });
+  afterAll(async () => {
+    await admission?.close();
+  });
   let exporter: InMemorySpanExporter;
   let provider: BasicTracerProvider;
   let manager: AsyncLocalStorageContextManager;
@@ -117,9 +131,9 @@ describe('undo/redo stream selected replay-stack attribution', () => {
     );
     const service = new UndoRedoService(
       {
-        getContainerForTable: vi.fn().mockResolvedValue({
-          resolve: () => ({ applyUndo: v2Replay, applyRedo: v2Replay }),
-        }),
+        getContainerForTable: vi.fn(async () =>
+          admission.container({ applyUndo: v2Replay, applyRedo: v2Replay })
+        ),
       } as never,
       { createContext: vi.fn().mockResolvedValue({ actorId: 'actor' }) } as never,
       cls as never,

@@ -15,15 +15,13 @@ export class CollaboratorModel {
     protected readonly performanceCacheService: PerformanceCacheService,
     private readonly cls: ClsService<IClsStore>
   ) {
-    this.prismaService.$use(async (params, next) => {
+    // Read the keys before the write, so that args the cache keys cannot be read from (such as
+    // `resourceId: { in: undefined }`, which Prisma ignores) fail before anything is written.
+    this.prismaService.onModelWrite('Collaborator', (event) => {
       const clearCacheKeys: (keyof IPerformanceCacheStore)[] = [];
-      if (
-        params.model === 'Collaborator' &&
-        (params.action.includes('update') ||
-          params.action.includes('delete') ||
-          params.action === 'upsert')
-      ) {
-        const resourceId = params.args?.where?.resourceId;
+      const { operation, args } = event;
+      if (operation.includes('update') || operation.includes('delete') || operation === 'upsert') {
+        const resourceId = args?.where?.resourceId;
         if (typeof resourceId === 'string') {
           clearCacheKeys.push(generateCollaboratorCacheKey(resourceId));
         } else if (typeof resourceId === 'object' && 'in' in resourceId) {
@@ -31,14 +29,14 @@ export class CollaboratorModel {
           clearCacheKeys.push(...resourceIds.map(generateCollaboratorCacheKey));
         }
         const compositeResourceId =
-          params.args?.where?.resourceType_resourceId_principalId_principalType?.resourceId;
+          args?.where?.resourceType_resourceId_principalId_principalType?.resourceId;
         if (compositeResourceId) {
           clearCacheKeys.push(generateCollaboratorCacheKey(compositeResourceId));
         }
       }
 
-      if (params.model === 'Collaborator' && params.action.includes('create')) {
-        const createData = params.args?.data;
+      if (operation.includes('create')) {
+        const createData = args?.data;
         if (Array.isArray(createData)) {
           clearCacheKeys.push(
             ...createData.map(({ resourceId }) => generateCollaboratorCacheKey(resourceId))
@@ -47,9 +45,7 @@ export class CollaboratorModel {
           clearCacheKeys.push(generateCollaboratorCacheKey(createData.resourceId));
         }
       }
-      const result = await next(params);
-      await clearCache(params, clearCacheKeys, this.performanceCacheService, this.cls);
-      return result;
+      return () => clearCache(event, clearCacheKeys, this.performanceCacheService, this.cls);
     });
   }
 

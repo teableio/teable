@@ -819,7 +819,9 @@ describe('AutoNumber durable counter allocation (db, T8850)', () => {
       const dbTableName = table.dbTableName()._unsafeUnwrap().value()._unsafeUnwrap();
       const counterKey = normalizeAutoNumberCounterKey(dbTableName);
       const titleField = table.getFields().find((f) => f.name().toString() === 'Name')!;
-      const autoNumberField = table.getFields().find((f) => f.id().toString() === autoNumberFieldId)!;
+      const autoNumberField = table
+        .getFields()
+        .find((f) => f.id().toString() === autoNumberFieldId)!;
       const titleCol = titleField.dbFieldName()._unsafeUnwrap().value()._unsafeUnwrap();
       const autoCol = autoNumberField.dbFieldName()._unsafeUnwrap().value()._unsafeUnwrap();
       const qualified = toQualifiedIdentifierLiteral(dbTableName);
@@ -842,7 +844,9 @@ describe('AutoNumber durable counter allocation (db, T8850)', () => {
         notifyHolderLocked = resolve;
       });
       const holderDone = db.transaction().execute(async (holderTrx) => {
-        const pidRes = await sql<{ pid: number }>`SELECT pg_backend_pid() AS pid`.execute(holderTrx);
+        const pidRes = await sql<{ pid: number }>`SELECT pg_backend_pid() AS pid`.execute(
+          holderTrx
+        );
         await sql`
           SELECT "last_value"
           FROM "__auto_number_counter"
@@ -968,7 +972,9 @@ describe('AutoNumber durable counter allocation (db, T8850)', () => {
       const tableId = table.id().toString();
       const dbTableName = table.dbTableName()._unsafeUnwrap().value()._unsafeUnwrap();
       const titleField = table.getFields().find((f) => f.name().toString() === 'Name')!;
-      const autoNumberField = table.getFields().find((f) => f.id().toString() === autoNumberFieldId)!;
+      const autoNumberField = table
+        .getFields()
+        .find((f) => f.id().toString() === autoNumberFieldId)!;
       const titleCol = titleField.dbFieldName()._unsafeUnwrap().value()._unsafeUnwrap();
       const autoCol = autoNumberField.dbFieldName()._unsafeUnwrap().value()._unsafeUnwrap();
       const qualified = toQualifiedIdentifierLiteral(dbTableName);
@@ -992,7 +998,9 @@ describe('AutoNumber durable counter allocation (db, T8850)', () => {
         notifyLegacyInserted = resolve;
       });
       const legacyDone = db.transaction().execute(async (legacyTrx) => {
-        const pidRes = await sql<{ pid: number }>`SELECT pg_backend_pid() AS pid`.execute(legacyTrx);
+        const pidRes = await sql<{ pid: number }>`SELECT pg_backend_pid() AS pid`.execute(
+          legacyTrx
+        );
         const inserted = await sql<{ auto_number: number }>`
           INSERT INTO ${sql.raw(qualified)} ("__id", "__created_by", "__version", ${sql.id(titleCol)})
           VALUES ('recLegacyFlight01', 'system', 1, 'Legacy In-Flight 2')
@@ -1080,7 +1088,9 @@ describe('AutoNumber durable counter allocation (db, T8850)', () => {
       const dbTableName = table.dbTableName()._unsafeUnwrap().value()._unsafeUnwrap();
       const counterKey = normalizeAutoNumberCounterKey(dbTableName);
       const titleField = table.getFields().find((f) => f.name().toString() === 'Name')!;
-      const autoNumberField = table.getFields().find((f) => f.id().toString() === autoNumberFieldId)!;
+      const autoNumberField = table
+        .getFields()
+        .find((f) => f.id().toString() === autoNumberFieldId)!;
       const titleCol = titleField.dbFieldName()._unsafeUnwrap().value()._unsafeUnwrap();
       const autoCol = autoNumberField.dbFieldName()._unsafeUnwrap().value()._unsafeUnwrap();
       const qualified = toQualifiedIdentifierLiteral(dbTableName);
@@ -1103,7 +1113,9 @@ describe('AutoNumber durable counter allocation (db, T8850)', () => {
         notifyLegacyInserted = resolve;
       });
       const legacyDone = db.transaction().execute(async (legacyTrx) => {
-        const pidRes = await sql<{ pid: number }>`SELECT pg_backend_pid() AS pid`.execute(legacyTrx);
+        const pidRes = await sql<{ pid: number }>`SELECT pg_backend_pid() AS pid`.execute(
+          legacyTrx
+        );
         const inserted = await sql<{ auto_number: number }>`
           INSERT INTO ${sql.raw(qualified)} ("__id", "__created_by", "__version", ${sql.id(titleCol)})
           VALUES ('recBatchFlight001', 'system', 1, 'Legacy In-Flight 2')

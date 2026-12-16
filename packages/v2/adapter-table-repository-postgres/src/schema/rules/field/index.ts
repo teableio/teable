@@ -21,6 +21,18 @@ export {
   JunctionTableUniqueConstraintRule,
   type JunctionTableConfig,
 } from './JunctionTableRule';
+export {
+  CHECK_EDGE_DIFF_CACHE_KEY,
+  completeManyManyBackfill,
+  getRepairedManyManyFieldIds,
+  getRepairedManyManyTableIds,
+  getRepointedLinkStorageOverrides,
+  LinkManyManySharedJunctionRule,
+  REPAIRED_MANY_MANY_FIELD_IDS_CACHE_KEY,
+  REPAIRED_MANY_MANY_TABLE_IDS_CACHE_KEY,
+  REPOINTED_LINK_STORAGE_CACHE_KEY,
+  type RepointedLinkStorageOverride,
+} from './LinkManyManySharedJunctionRule';
 export { LinkSymmetricFieldRule } from './LinkSymmetricFieldRule';
 export { LinkValueColumnRule } from './LinkValueColumnRule';
 export { OrderColumnRule } from './OrderColumnRule';

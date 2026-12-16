@@ -7,8 +7,23 @@ import { z } from '../zod';
 
 export const OPERATION_UNDO = '/table/{tableId}/undo-redo/undo';
 
+const recordCount = z.number().int().nonnegative();
+
+export const recordRestoreCountsSchema = z.object({
+  requested: recordCount,
+  restored: recordCount,
+  permanentlyCleared: recordCount,
+  alreadyPresent: recordCount,
+  unknown: recordCount,
+  unprocessed: recordCount.optional(),
+});
+
+export const undoDoneStatusSchema = z.enum(['fulfilled', 'partial', 'unavailable', 'empty']);
+
 export const undoVoSchema = z.object({
-  status: z.enum(['fulfilled', 'failed', 'empty']),
+  status: z.union([undoDoneStatusSchema, z.literal('failed')]),
+  recordRestore: recordRestoreCountsSchema.optional(),
+  interruption: z.enum(['authorization_lost', 'history_unavailable', 'worker_lost']).optional(),
   errorMessage: z.string().optional(),
   errorCode: z.string().optional(),
   // Translation of `errorMessage` in the frontend `sdk` namespace, when the failure carries one.

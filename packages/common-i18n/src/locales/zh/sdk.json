@@ -60,6 +60,10 @@
     "nothingToUndo": "无可撤销操作",
     "nothingToRedo": "无可重做操作",
     "undoSucceed": "撤销成功",
+    "recordsRestored": "已恢复 {{restored}}/{{requested}} 行。",
+    "recordsPermanentlyCleared": "已永久清空 {{count}} 行。",
+    "recordsAlreadyPresent": "已有 {{count}} 行在表中。",
+    "recordsUnavailable": "有 {{count}} 行无法恢复，原因未知。",
     "redoSucceed": "重做成功",
     "undoing": "撤销中…",
     "redoing": "重做中…"
@@ -1638,7 +1642,8 @@
     "mail": {
       "failedToSendEmail": "发送邮件失败",
       "recipientRequired": "收件人或密送中至少需要一个有效邮箱",
-      "allUnsubscribed": "所有收件人均已退订，请检查退订列表"
+      "allUnsubscribed": "所有收件人均已退订，请检查退订列表",
+      "unsubscribeImportNoEmailColumn": "文件中没有名为 email 的列，请添加标题行后重新导入"
     },
     "user": {
       "disallowSignUp": "系统管理员已关闭当前实例的用户注册",

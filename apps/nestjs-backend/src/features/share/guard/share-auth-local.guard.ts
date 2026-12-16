@@ -12,21 +12,21 @@ export class ShareAuthLocalGuard implements CanActivate {
     const req = context.switchToHttp().getRequest();
     const shareId = req.params.shareId;
     const password = req.body?.password;
-    const authShareId = await this.shareAuthService.authShareView(
+    const pwHash = await this.shareAuthService.authShareView(
       shareId,
       password,
       // A public route: the session user, when there is one, is only on the raw session.
       req.session?.passport?.user?.id
     );
-    req.shareId = authShareId;
-    req.password = password;
-    if (!authShareId) {
+    if (!pwHash) {
       throw new CustomHttpException('Incorrect password.', HttpErrorCode.VALIDATION_ERROR, {
         localization: {
           i18nKey: 'httpErrors.share.incorrectPassword',
         },
       });
     }
+    req.shareId = shareId;
+    req.pwHash = pwHash;
     return true;
   }
 }

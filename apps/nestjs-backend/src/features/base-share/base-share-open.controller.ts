@@ -65,12 +65,11 @@ export class BaseShareOpenController {
   @UseGuards(BaseShareAuthLocalGuard)
   @Post('/:shareId/base/auth')
   async auth(
-    @Request() req: Express.Request & { shareId: string; password: string },
+    @Request() req: Express.Request & { shareId: string; pwHash: string },
     @Res({ passthrough: true }) res: Response
   ): Promise<IBaseShareAuthVo> {
     const shareId = req.shareId;
-    const password = req.password;
-    const token = await this.baseShareAuthService.authToken(shareId, password);
+    const token = await this.baseShareAuthService.issueToken(shareId, req.pwHash);
     res.cookie(shareId, token, {
       httpOnly: true,
       secure: process.env.NODE_ENV === 'production',

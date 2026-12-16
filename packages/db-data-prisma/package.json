@@ -33,7 +33,7 @@
     "prisma-migrate-reset": "dotenv-flow -p ../../apps/nextjs-app -- node ./scripts/run-prisma-command.mjs migrate reset --schema ./prisma/schema.prisma",
     "prisma-migrate-status": "dotenv-flow -p ../../apps/nextjs-app -- node ./scripts/run-prisma-command.mjs migrate status --schema ./prisma/schema.prisma",
     "prisma-db-push": "dotenv-flow -p ../../apps/nextjs-app -- node ./scripts/run-prisma-command.mjs db push --schema ./prisma/schema.prisma",
-    "prisma-studio": "dotenv-flow -p ../../apps/nextjs-app -- node ./scripts/run-prisma-command.mjs studio --schema ./prisma/schema.prisma",
+    "prisma-studio": "dotenv-flow -p ../../apps/nextjs-app -- node ./scripts/run-prisma-command.mjs studio",
     "test": "run-s test-unit",
     "test-unit": "echo \"No unit tests yet\"",
     "test-e2e": "echo \"No e2e tests yet\"",
@@ -44,17 +44,18 @@
     "nestjs-cls": "^6.0.0"
   },
   "dependencies": {
-    "@prisma/adapter-pg": "6.2.1",
-    "@prisma/client": "6.2.1",
+    "@prisma/adapter-pg": "7.10.1",
+    "@prisma/client": "7.10.1",
+    "@prisma/client-runtime-utils": "7.10.1",
     "@teable/db-main-prisma": "workspace:^",
     "nanoid": "6.0.2",
-    "pg": "8.11.5",
-    "prisma": "6.2.1"
+    "pg": "8.18.0",
+    "prisma": "7.10.1"
   },
   "devDependencies": {
     "@teable/eslint-config-bases": "workspace:^",
     "@types/node": "24.19.2",
-    "@types/pg": "8.15.5",
+    "@types/pg": "8.16.0",
     "cross-env": "7.0.3",
     "dotenv-flow-cli": "1.1.1",
     "npm-run-all2": "6.1.2",

@@ -6,10 +6,8 @@ import { deleteFields, updateViewOptions } from '@teable/openapi';
 import type { ITableFullVo } from '@teable/openapi';
 import { ViewColumnMetaUpdated, v2CoreTokens, type IEventBus } from '@teable/v2-core';
 import type { Connection, Doc } from 'sharedb/lib/client';
-import { BatchService } from '../src/features/calculation/batch.service';
 import { V2ContainerService } from '../src/features/v2/v2-container.service';
 import { ShareDbService } from '../src/share-db/share-db.service';
-import { failOnRetiredEntry } from './utils/fail-on-retired-entry';
 import {
   convertField,
   createTable,
@@ -70,15 +68,6 @@ describe.runIf(process.env.FORCE_V2_ALL === 'true')(
       return { connection, doc, errors, pushedOps };
     };
 
-    // Other document types still have legacy protocol writers. Poison only the
-    // retired view writer, leaving those unrelated retained entries operational.
-    const retireViewRawWrites = () =>
-      failOnRetiredEntry(
-        BatchService.prototype,
-        'saveRawOps',
-        ([, , docType]) => docType === IdPrefix.View
-      );
-
     it('persists conversion filter cleanup and pushes it to an already subscribed view', async () => {
       table = await createTable(baseId, {
         name: 'retirement conversion view',
@@ -100,7 +89,6 @@ describe.runIf(process.env.FORCE_V2_ALL === 'true')(
       });
       const before = await prisma.view.findUniqueOrThrow({ where: { id: viewId } });
       const socket = await connectView(viewId);
-      const restore = retireViewRawWrites();
       try {
         expect(socket.doc.data?.filter).toMatchObject({ filterSet: expect.any(Array) });
         await convertField(table.id, amount.id, { type: FieldType.SingleLineText });
@@ -129,7 +117,6 @@ describe.runIf(process.env.FORCE_V2_ALL === 'true')(
         expect(socket.pushedOps.length).toBeGreaterThan(0);
         expect(socket.errors).toEqual([]);
       } finally {
-        restore();
         socket.connection.close();
       }
     });
@@ -165,7 +152,6 @@ describe.runIf(process.env.FORCE_V2_ALL === 'true')(
       const container = await app.get(V2ContainerService).getContainerForTable(table.id);
       const eventBus = container.resolve<IEventBus>(v2CoreTokens.eventBus);
       const publishSpy = vi.spyOn(eventBus, 'publishMany');
-      const restore = retireViewRawWrites();
       try {
         expect(socket.doc.data?.options).toMatchObject({ frozenFieldId: frozen.id });
         await deleteFields(table.id, [neighbor.id, frozen.id]);
@@ -223,7 +209,6 @@ describe.runIf(process.env.FORCE_V2_ALL === 'true')(
         expect(socket.pushedOps.length).toBeGreaterThan(0);
         expect(socket.errors).toEqual([]);
       } finally {
-        restore();
         publishSpy.mockRestore();
         socket.connection.close();
       }

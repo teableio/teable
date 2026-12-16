@@ -28,10 +28,6 @@ vi.mock('@teable/v2-contract-http-implementation/handlers', () => ({
   executeRestoreTableEndpoint,
 }));
 
-vi.mock('../../record/record.service', () => ({
-  RecordService: class RecordService {},
-}));
-
 vi.mock('../../v2/v2-container.service', () => ({
   V2ContainerService: class V2ContainerService {},
 }));

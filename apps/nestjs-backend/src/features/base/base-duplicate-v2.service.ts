@@ -4,6 +4,7 @@ import { FieldType } from '@teable/core';
 import { PrismaService, ProvisionState } from '@teable/db-main-prisma';
 import {
   BaseDuplicateMode,
+  BaseNodeResourceType,
   isCopyToExistingBaseMode,
   type IBaseJson,
   type ICreateBaseVo,
@@ -40,7 +41,7 @@ import {
   type NormalizedDotTeaField,
   type NormalizedDotTeaStructure,
 } from '@teable/v2-core';
-import { normalizeFields } from '@teable/v2-dottea';
+import { normalizeFields, normalizeImportedFieldDependencies } from '@teable/v2-dottea';
 import { Knex } from 'knex';
 import type { Kysely } from 'kysely';
 import { groupBy, omit } from 'lodash';
@@ -56,6 +57,7 @@ import type { IClsStore } from '../../types/cls';
 import { baseDisplayName } from '../../utils/base-name';
 import { AuditScope } from '../audit/audit-scope';
 import { ProvisionAttemptService } from '../table-provision/provision-attempt.service';
+import { resolveProvisionWindows } from '../table-provision/provision-reconciliation-decision';
 import { withStagedTemplateSnapshot } from '../template/template-snapshot.helper';
 import { V2ContainerService } from '../v2/v2-container.service';
 import { V2ExecutionContextFactory } from '../v2/v2-execution-context.factory';
@@ -64,10 +66,28 @@ import { BaseExportStructureService } from './base-export-structure.service';
 import type { BaseImportProgressCallback, IBaseHostIdMaps } from './base-import-contract';
 import { BaseImportV2Service } from './base-import-v2.service';
 import {
+  existingTablesSql,
+  findUntransferableTableIds,
+  liveOwnedTablesSql,
+  quoteDbTableName,
+} from './base-transfer-tables';
+import {
   collectCrossSpaceAffectedFieldIds,
   extractForeignTableId,
   isCrossSpaceReferenceAllowed,
 } from './cross-space-detection.util';
+import {
+  columnHoldsSnapshotType,
+  columnTypesSql,
+  DUPLICATE_SNAPSHOT_FIELD_TYPES,
+  DUPLICATE_TEXT_SNAPSHOT,
+  toDuplicateSnapshotType,
+} from './duplicate-snapshot-field';
+import {
+  copiedFieldConditions,
+  rewriteCopiedViewFilter,
+  type CopiedFieldConditions,
+} from './duplicate-view-filter';
 import { adaptStructureTimeZone, mergeLinkFieldTableMaps, replaceTimeZoneDeep } from './utils';
 import type { ILinkFieldTableInfo, ILinkFieldTableMap } from './utils';
 
@@ -120,6 +140,10 @@ type DuplicateStructureConfigResult = {
     readonly external: number;
     readonly partialSelection: number;
   };
+  /** Source tables left out because no reader can load them (see findUntransferableTableIds). */
+  untransferableTableIds: string[];
+  /** Fields the copy keeps as text if it stops computing them (see findTextSnapshotFieldIds). */
+  textSnapshotFieldIds: ReadonlySet<string>;
 };
 
 export type DuplicateBaseV2RowCountEvidence =
@@ -158,6 +182,15 @@ export type DuplicateBaseV2PreviewFacts = {
     readonly partialSelectionDisconnected: number;
     readonly unclassifiedExternal: number;
   };
+  /** Views whose filter loses conditions on fields the copy stops computing. */
+  readonly viewsWithRemovedFilterConditions: ReadonlyArray<DuplicateViewReference>;
+};
+
+export type DuplicateViewReference = {
+  readonly tableId: string;
+  readonly tableName: string;
+  readonly viewId: string;
+  readonly viewName: string;
 };
 
 type DuplicateBaseV2ExecutionPreparation = {
@@ -332,9 +365,10 @@ const collectConvertedFieldIds = (
 
   for (const field of fieldRaws) {
     const projected = projectedFieldsById.get(field.id);
-    if (!projected || projected.type !== FieldType.SingleLineText) continue;
+    if (!projected) continue;
 
-    const convertedType = field.type !== FieldType.SingleLineText;
+    // A field the copy stops computing keeps its values as text, a number or a date.
+    const convertedType = projected.type !== field.type;
     const removedLookupSemantics =
       Boolean(field.isLookup || field.isConditionalLookup) &&
       !projected.isLookup &&
@@ -486,13 +520,16 @@ export class BaseDuplicateV2Service {
       structure: rawStructure,
       sourceDbTableNameByTableId,
       fieldConversions,
+      untransferableTableIds,
+      textSnapshotFieldIds,
     } = await this.buildDuplicateStructureConfig(
       fromBaseId,
       name,
       allowCrossBase,
       nodes,
       duplicateMode,
-      spaceId
+      spaceId,
+      options.readOnly !== false
     );
     const structure = timeZone ? adaptStructureTimeZone(rawStructure, timeZone) : rawStructure;
     const sourceTableIdMap = Object.fromEntries(
@@ -509,7 +546,8 @@ export class BaseDuplicateV2Service {
       sourceTableIdMap,
       fromBaseId,
       nodes,
-      skipParentNodes
+      skipParentNodes,
+      untransferableTableIds
     );
     const mergedLinkFieldTableMap = mergeLinkFieldTableMaps(
       crossBaseLinkFieldTableMap,
@@ -517,12 +555,12 @@ export class BaseDuplicateV2Service {
     );
     const internalLinkRelationTableMap =
       await this.getV2InternalLinkRelationTableMap(sourceTableIdMap);
-    const normalizedStructure = this.normalizeDuplicateStructureForV2(structure);
-    const tableSnapshots = await this.createNativeTableSnapshots(
-      fromBaseId,
-      normalizedStructure,
-      timeZone,
-      {
+    const normalizedStructure = this.normalizeDuplicateStructureForV2(
+      structure,
+      textSnapshotFieldIds
+    );
+    const { snapshots: tableSnapshots, viewsWithRemovedFilterConditions } =
+      await this.createNativeTableSnapshots(fromBaseId, normalizedStructure, timeZone, {
         readOnly: options.readOnly !== false,
         // Existing target schemas may already contain the source physical names.
         keepDbTableNames: !duplicateBaseRo.baseId,
@@ -533,8 +571,7 @@ export class BaseDuplicateV2Service {
               (field.options as IDateFieldOptions | undefined)?.formatting?.timeZone === ''
           )
         ),
-      }
-    );
+      });
     const sourceLinkFields = withRecords
       ? await this.getV2BulkCopySourceLinkFields({
           fromBaseId,
@@ -542,6 +579,7 @@ export class BaseDuplicateV2Service {
           allowCrossBase,
           nodes,
           skipParentNodes,
+          untransferableTableIds,
         })
       : [];
     const source = this.createDuplicateBaseSource(
@@ -578,6 +616,7 @@ export class BaseDuplicateV2Service {
           fieldConversions.external,
           fieldConversions.partialSelection
         ),
+        viewsWithRemovedFilterConditions,
       },
       execution: {
         structure,
@@ -731,6 +770,10 @@ export class BaseDuplicateV2Service {
         { includeRowCount: false, readOnly: false }
       );
       const { structure, source } = preparation.execution;
+      this.logViewsWithRemovedFilterConditions(
+        duplicateBaseRo.fromBaseId,
+        preparation.preview.viewsWithRemovedFilterConditions
+      );
       if (duplicateMode === BaseDuplicateMode.CreateTemplate) {
         await prisma.space.findFirstOrThrow({
           where: { id: spaceId, isTemplate: true, deletedTime: null },
@@ -1046,7 +1089,8 @@ export class BaseDuplicateV2Service {
     allowCrossBase?: boolean,
     nodes?: string[],
     duplicateMode: BaseDuplicateMode = BaseDuplicateMode.Normal,
-    destSpaceId?: string
+    destSpaceId?: string,
+    readOnly = false
   ): Promise<DuplicateStructureConfigResult> {
     const prisma = this.prismaService.txClient();
     const baseRaw = await prisma.base.findUniqueOrThrow({
@@ -1067,11 +1111,11 @@ export class BaseDuplicateV2Service {
       includedWorkflowIds,
       includedAppIds,
       includedRoutineIds,
-      excludedTableIds,
+      excludedTableIds: excludedNodeTableIds,
     } = await this.collectNodesAndResourceIds(fromBaseId, nodes, skipParentNodes);
     const rootNodeIds = skipParentNodes ? [...(nodes || [])] : undefined;
 
-    const tableRaws = await prisma.tableMeta.findMany({
+    const candidateTables = await prisma.tableMeta.findMany({
       where: {
         baseId: fromBaseId,
         deletedTime: null,
@@ -1081,6 +1125,27 @@ export class BaseDuplicateV2Service {
         order: 'asc',
       },
     });
+    const untransferable = await findUntransferableTableIds(
+      candidateTables,
+      (tableIds) => this.findLiveOwnedTables(tableIds),
+      (quotedNames) => this.findExistingSourceTables(fromBaseId, quotedNames, readOnly)
+    );
+    if (untransferable.size) {
+      this.logger.warn(
+        JSON.stringify({
+          event: 'base.duplicate.untransferable_tables_skipped',
+          baseId: fromBaseId,
+          tables: candidateTables
+            .filter(({ id }) => untransferable.has(id))
+            .map(({ id, provisionState }) => ({ id, provisionState })),
+        })
+      );
+    }
+    const tableRaws = candidateTables.filter(({ id }) => !untransferable.has(id));
+    // Relations into a left-out table degrade as for a table the selection leaves out.
+    const excludedTableIds = untransferable.size
+      ? [...(excludedNodeTableIds ?? []), ...untransferable]
+      : excludedNodeTableIds;
     const tableIds = tableRaws.map(({ id }) => id);
     const fieldRaws = await this.baseExportService.findFieldsByTableIds(tableIds);
     const viewRaws = await this.baseExportService.findViewsByTableIds(tableIds);
@@ -1102,7 +1167,35 @@ export class BaseDuplicateV2Service {
       destSpaceId,
       includeWorkflowRuntimeState: false,
     };
-    const structure = await this.baseExportService.generateBaseStructConfig(structureInput);
+    const generated = await this.baseExportService.generateBaseStructConfig(structureInput);
+    const transferable = untransferable.size
+      ? {
+          ...generated,
+          nodes: generated.nodes.filter(
+            ({ resourceType, resourceId }) =>
+              resourceType !== BaseNodeResourceType.Table || !untransferable.has(resourceId)
+          ),
+        }
+      : generated;
+    // Only a field this copy stops computing keeps its values, so without one no column is read.
+    const convertedFieldIds = collectConvertedFieldIds(fieldRaws, transferable);
+    const textSnapshotFieldIds = convertedFieldIds.size
+      ? await this.findTextSnapshotFieldIds(fromBaseId, tableRaws, fieldRaws, readOnly)
+      : new Set<string>();
+    const structure = textSnapshotFieldIds.size
+      ? {
+          ...transferable,
+          tables: transferable.tables.map((table) => ({
+            ...table,
+            // Shaped as the export shapes a field it keeps as text, which has no options.
+            fields: table.fields.map((field) =>
+              field.id && convertedFieldIds.has(field.id) && textSnapshotFieldIds.has(field.id)
+                ? { ...omit(field, ['options']), ...DUPLICATE_TEXT_SNAPSHOT, exportedAsText: true }
+                : field
+            ) as DuplicateStructureConfig['tables'][number]['fields'],
+          })),
+        }
+      : transferable;
 
     return {
       structure,
@@ -1116,7 +1209,96 @@ export class BaseDuplicateV2Service {
         structure,
         excludedTableIds
       ),
+      untransferableTableIds: [...untransferable],
+      textSnapshotFieldIds,
     };
+  }
+
+  /**
+   * The fields of the source whose settings give a single number or date that a copy keeps as
+   * text if it stops computing them, because their column holds another type (see
+   * columnHoldsSnapshotType). Only formulas, lookups and rollups can stop computing in a copy.
+   */
+  private async findTextSnapshotFieldIds(
+    baseId: string,
+    tableRaws: ReadonlyArray<{ id: string; dbTableName: string | null }>,
+    fieldRaws: ReadonlyArray<{
+      id: string;
+      tableId: string;
+      type: string;
+      dbFieldName: string;
+      dbFieldType: string;
+      cellValueType: string;
+      isLookup: boolean | null;
+      isConditionalLookup: boolean | null;
+    }>,
+    readOnly: boolean
+  ): Promise<ReadonlySet<string>> {
+    const quotedNameByTableId = new Map(
+      tableRaws.map(({ id, dbTableName }) => [id, quoteDbTableName(dbTableName)])
+    );
+    const candidates = fieldRaws.flatMap((field) => {
+      const computed =
+        field.isLookup ||
+        field.isConditionalLookup ||
+        field.type === FieldType.Formula ||
+        field.type === FieldType.Rollup ||
+        field.type === FieldType.ConditionalRollup;
+      const { type } = toDuplicateSnapshotType(field);
+      const quotedName = quotedNameByTableId.get(field.tableId);
+      return computed && type !== FieldType.SingleLineText && quotedName
+        ? [{ id: field.id, type, quotedName, columnName: field.dbFieldName }]
+        : [];
+    });
+    if (!candidates.length) return new Set();
+
+    const rows = await (
+      await this.sourceDataExecutor(baseId, readOnly)
+    ).$queryRawUnsafe<Array<{ tableName: string; columnName: string; type: string }>>(
+      columnTypesSql,
+      candidates.map(({ quotedName }) => quotedName),
+      candidates.map(({ columnName }) => columnName)
+    );
+    const columnKey = (tableName: string, columnName: string) =>
+      JSON.stringify([tableName, columnName]);
+    const columnTypes = new Map(
+      rows.map(({ tableName, columnName, type }) => [columnKey(tableName, columnName), type])
+    );
+    return new Set(
+      candidates.flatMap(({ id, type, quotedName, columnName }) => {
+        const columnType = columnTypes.get(columnKey(quotedName, columnName));
+        return columnType !== undefined && !columnHoldsSnapshotType(type, columnType) ? [id] : [];
+      })
+    );
+  }
+
+  private async findLiveOwnedTables(tableIds: string[]): Promise<ReadonlySet<string>> {
+    const { staleMs } = resolveProvisionWindows((key) => process.env[key]);
+    const rows = await this.prismaService
+      .txClient()
+      .$queryRawUnsafe<Array<{ id: string }>>(liveOwnedTablesSql, tableIds, staleMs);
+    return new Set(rows.map(({ id }) => id));
+  }
+
+  private async sourceDataExecutor(baseId: string, readOnly: boolean) {
+    const scopedClient = readOnly
+      ? await this.dataDbClientManager.dataPrismaForBasePreviewReadOnly(baseId)
+      : await this.dataDbClientManager.dataPrismaForBase(baseId);
+    if (!scopedClient) {
+      throw new Error('Native duplicate source route is unavailable for read-only preview');
+    }
+    return this.getDataPrismaExecutor(scopedClient as IDataPrismaScopedClient);
+  }
+
+  private async findExistingSourceTables(
+    baseId: string,
+    quotedNames: string[],
+    readOnly: boolean
+  ): Promise<ReadonlySet<string>> {
+    const rows = await (
+      await this.sourceDataExecutor(baseId, readOnly)
+    ).$queryRawUnsafe<Array<{ name: string }>>(existingTablesSql, quotedNames);
+    return new Set(rows.map(({ name }) => name));
   }
 
   private summarizeProjectedFieldConversions(
@@ -1243,7 +1425,8 @@ export class BaseDuplicateV2Service {
   }
 
   private normalizeDuplicateStructureForV2(
-    structure: DuplicateStructureConfig
+    structure: DuplicateStructureConfig,
+    textSnapshotFieldIds: ReadonlySet<string>
   ): DuplicateV2StructureConfig {
     const availableTableIds = new Set(
       structure.tables.flatMap((table) => (table.id ? [table.id] : []))
@@ -1273,16 +1456,45 @@ export class BaseDuplicateV2Service {
       )
     );
 
+    const tables = structure.tables.map((table) => ({
+      ...table,
+      fields: table.fields as ReadonlyArray<DotTeaFieldInput>,
+    }));
+    const fieldsByTable = tables.map((table) => [
+      ...normalizeFields(table.fields, { availableTableIds, fieldIdsByTableId }),
+    ]);
+    const typesBeforeDependencies = fieldsByTable.map((fields) => fields.map(({ type }) => type));
+    // As an import does: a formula, lookup or rollup computed from a field that became text keeps
+    // its values as text too, rather than computing them again from the text. Only fields this copy
+    // turned into text count; the source's other fields already compute as they are.
+    normalizeImportedFieldDependencies(tables, fieldsByTable, { onlyFromConvertedFields: true });
+
     return {
       ...structure,
-      tables: structure.tables.map((table) => {
+      tables: structure.tables.map((table, tableIndex) => {
         return {
           ...table,
-          fields: normalizeFields(table.fields as ReadonlyArray<DotTeaFieldInput>, {
-            availableTableIds,
-            fieldIdsByTableId,
-          }).map((normalized, index) => {
+          fields: fieldsByTable[tableIndex]!.map((normalized, index) => {
             const field = table.fields[index]!;
+            if (
+              normalized.type === FieldType.SingleLineText &&
+              typesBeforeDependencies[tableIndex]![index] !== FieldType.SingleLineText
+            ) {
+              // Shaped as the export shapes a field it disconnects, so its values copy as they are.
+              return {
+                ...omit(field, [
+                  'options',
+                  'lookupOptions',
+                  'isLookup',
+                  'isConditionalLookup',
+                  'isMultipleCellValue',
+                ]),
+                ...normalized,
+                ...(field.id && textSnapshotFieldIds.has(field.id)
+                  ? DUPLICATE_TEXT_SNAPSHOT
+                  : toDuplicateSnapshotType(field)),
+              };
+            }
             const normalizedField = { ...field, ...normalized };
 
             if (
@@ -1300,6 +1512,20 @@ export class BaseDuplicateV2Service {
         };
       }),
     };
+  }
+
+  private logViewsWithRemovedFilterConditions(
+    fromBaseId: string,
+    views: ReadonlyArray<DuplicateViewReference>
+  ) {
+    if (!views.length) return;
+    this.logger.log(
+      JSON.stringify({
+        event: 'base.duplicate.view_filter_conditions_removed',
+        fromBaseId,
+        viewIds: views.map(({ viewId }) => viewId),
+      })
+    );
   }
 
   private nativeFieldType(field: ITableFieldPersistenceDTO): string {
@@ -1345,7 +1571,7 @@ export class BaseDuplicateV2Service {
     if (this.nativeFieldType(portableSourceField) === transformedField.type) {
       return portableSourceField;
     }
-    if (transformedField.type !== FieldType.SingleLineText) {
+    if (!DUPLICATE_SNAPSHOT_FIELD_TYPES.has(transformedField.type)) {
       throw new Error(
         `Unsupported native duplicate field transformation: ${sourceField.id} (${this.nativeFieldType(sourceField)} -> ${transformedField.type})`
       );
@@ -1361,12 +1587,12 @@ export class BaseDuplicateV2Service {
       dbFieldName: sourceField.dbFieldName,
       notNull: sourceField.notNull,
       unique: sourceField.unique,
-      type: FieldType.SingleLineText,
+      type: transformedField.type,
       dbFieldType: transformedField.dbFieldType ?? 'TEXT',
       isComputed: false,
       hasError: false,
       ...(transformedField.options ? { options: transformedField.options } : {}),
-    };
+    } as ITableFieldPersistenceDTO;
   }
 
   private async createNativeTableSnapshots(
@@ -1378,10 +1604,13 @@ export class BaseDuplicateV2Service {
       readonly keepDbTableNames?: boolean;
       readonly normalizeBlankDateTimeZones?: boolean;
     } = {}
-  ): Promise<ReadonlyMap<string, ITablePersistenceDTO>> {
+  ): Promise<{
+    readonly snapshots: ReadonlyMap<string, ITablePersistenceDTO>;
+    readonly viewsWithRemovedFilterConditions: DuplicateViewReference[];
+  }> {
     const { readOnly = false, keepDbTableNames = false } = options;
     const firstTable = structure.tables[0];
-    if (!firstTable) return new Map();
+    if (!firstTable) return { snapshots: new Map(), viewsWithRemovedFilterConditions: [] };
     if (!firstTable.id) {
       throw new Error('Native duplicate source table is missing an id');
     }
@@ -1456,38 +1685,60 @@ export class BaseDuplicateV2Service {
       }
     }
     const snapshots = new Map<string, ITablePersistenceDTO>();
+    const viewsWithRemovedFilterConditions: DuplicateViewReference[] = [];
     for (const tableConfig of structure.tables) {
       if (!tableConfig.id) {
         throw new Error('Native duplicate source table is missing an id');
       }
-      const sourceSnapshot = sourceSnapshots.get(tableConfig.id);
+      const tableId = tableConfig.id;
+      const sourceSnapshot = sourceSnapshots.get(tableId);
       if (!sourceSnapshot) {
-        throw new Error(`Native duplicate source table is missing: ${tableConfig.id}`);
+        throw new Error(`Native duplicate source table is missing: ${tableId}`);
       }
       const transformedFields = new Map(
         tableConfig.fields.flatMap((field) => (field.id ? [[field.id, field] as const] : []))
       );
+      const copiedFieldConditionsById = new Map<string, CopiedFieldConditions>();
       const fields = sourceSnapshot.fields.map((sourceField) => {
         const transformedField = transformedFields.get(sourceField.id);
         if (!transformedField) {
           throw new Error(`Native duplicate field is missing from structure: ${sourceField.id}`);
         }
-        return this.applyDuplicateFieldTransformation(
+        const field = this.applyDuplicateFieldTransformation(
           sourceField,
           transformedField,
           sourceBaseId,
           sourceTableIdByDbTableName
         );
+        if (this.nativeFieldType(field) !== this.nativeFieldType(sourceField)) {
+          copiedFieldConditionsById.set(sourceField.id, copiedFieldConditions(sourceField, field));
+        }
+        return field;
       });
-      snapshots.set(tableConfig.id, {
+      // A plugin view's filter is restored by the host from the structure, as it was.
+      const views = sourceSnapshot.views.map((view) => {
+        if (!copiedFieldConditionsById.size || view.type === 'plugin') return view;
+        const copied = rewriteCopiedViewFilter(view, copiedFieldConditionsById);
+        if (copied.removedConditions) {
+          viewsWithRemovedFilterConditions.push({
+            tableId,
+            tableName: sourceSnapshot.name,
+            viewId: view.id,
+            viewName: view.name,
+          });
+        }
+        return copied.view;
+      });
+      snapshots.set(tableId, {
         ...sourceSnapshot,
         // Without a name the copy is named after its new table id.
         dbTableName: keepDbTableNames ? sourceSnapshot.dbTableName : undefined,
         fields,
+        views,
       });
     }
 
-    return snapshots;
+    return { snapshots, viewsWithRemovedFilterConditions };
   }
 
   private shouldSkipDuplicateRecordColumn(columnName: string) {
@@ -1910,15 +2161,15 @@ export class BaseDuplicateV2Service {
     tableIdMap: Record<string, string>,
     fromBaseId: string,
     nodes?: string[],
-    skipParentNodes: boolean = false
+    skipParentNodes: boolean = false,
+    untransferableTableIds: ReadonlyArray<string> = []
   ): Promise<ILinkFieldTableMap> {
-    const { excludedTableIds } = await this.collectNodesAndResourceIds(
-      fromBaseId,
-      nodes,
-      skipParentNodes
-    );
+    const { excludedTableIds: excludedNodeTableIds } = nodes?.length
+      ? await this.collectNodesAndResourceIds(fromBaseId, nodes, skipParentNodes)
+      : { excludedTableIds: undefined };
+    const excludedTableIds = [...(excludedNodeTableIds ?? []), ...untransferableTableIds];
 
-    if (!nodes?.length || !excludedTableIds?.length) {
+    if (!excludedTableIds.length) {
       return {};
     }
 
@@ -1935,14 +2186,23 @@ export class BaseDuplicateV2Service {
     allowCrossBase: boolean;
     nodes?: string[];
     skipParentNodes: boolean;
+    untransferableTableIds?: ReadonlyArray<string>;
   }): Promise<BulkCopySourceLinkField[]> {
-    const { fromBaseId, sourceTableIds, allowCrossBase, nodes, skipParentNodes } = params;
+    const {
+      fromBaseId,
+      sourceTableIds,
+      allowCrossBase,
+      nodes,
+      skipParentNodes,
+      untransferableTableIds = [],
+    } = params;
     if (!sourceTableIds.length) {
       return [];
     }
-    const { excludedTableIds } = nodes?.length
+    const { excludedTableIds: excludedNodeTableIds } = nodes?.length
       ? await this.collectNodesAndResourceIds(fromBaseId, nodes, skipParentNodes)
       : { excludedTableIds: undefined };
+    const excludedTableIds = [...(excludedNodeTableIds ?? []), ...untransferableTableIds];
 
     const prisma = this.prismaService.txClient();
     const linkFieldRaws = await prisma.field.findMany({
@@ -1966,11 +2226,7 @@ export class BaseDuplicateV2Service {
           field.options !== undefined
       )
       .filter((field) => allowCrossBase || !field.options.baseId)
-      .filter(
-        (field) =>
-          !excludedTableIds?.length ||
-          !excludedTableIds.includes(field.options.foreignTableId ?? '')
-      )
+      .filter((field) => !excludedTableIds.includes(field.options.foreignTableId ?? ''))
       .filter(
         (field) =>
           !!field.options.fkHostTableName &&

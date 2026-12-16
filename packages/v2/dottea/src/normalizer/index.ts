@@ -4,3 +4,4 @@ export {
   normalizeFields,
   extractFieldReferences,
 } from './DotTeaFieldNormalizer';
+export { normalizeImportedFieldDependencies } from './normalizeImportedConditions';

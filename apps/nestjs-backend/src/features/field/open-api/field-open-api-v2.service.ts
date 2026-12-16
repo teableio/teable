@@ -1,6 +1,6 @@
 /* eslint-disable sonarjs/no-duplicate-string */
 /* eslint-disable sonarjs/cognitive-complexity */
-import { Inject, Injectable, HttpException, HttpStatus, Optional } from '@nestjs/common';
+import { Inject, Injectable, HttpException, HttpStatus, Logger, Optional } from '@nestjs/common';
 import {
   checkFieldNotNullValidationEnabled,
   checkFieldUniqueValidationEnabled,
@@ -13,6 +13,7 @@ import {
   getDbFieldType,
   getFieldOptionKeys,
   HttpErrorCode,
+  isFieldReferenceValue,
   type IConvertFieldRo,
   type IFieldRo,
   type IFieldVo,
@@ -24,16 +25,17 @@ import {
 import { PrismaService } from '@teable/db-main-prisma';
 import type {
   IDuplicateFieldRo,
+  IFieldComputationRisk,
   IGetViewFilterLinkRecordsVo,
   IPlanFieldConvertVo,
   IPlanFieldVo,
 } from '@teable/openapi';
 import { getViewFilterLinkRecordsVoSchema } from '@teable/openapi';
 import {
+  ComputedFieldBackfillService,
   conditionalRiskSourceTableId,
   isFieldRiskCandidate,
   v2RecordRepositoryPostgresTokens,
-  type ComputedFieldBackfillService,
 } from '@teable/v2-adapter-table-repository-postgres';
 import {
   mapDomainErrorToHttpError,
@@ -63,7 +65,10 @@ import {
   type IForeignTableLoaderService,
   type ITableRecordAggregationQueryRepository,
   type Field,
+  FieldCondition,
   FieldId,
+  FieldValueTypeVisitor,
+  FormulaField,
   GetFieldFilterLinkRecordsQuery,
   GetFieldSnapshotsQuery,
   type GetFieldSnapshotsResult,
@@ -80,23 +85,28 @@ import {
   type ListFieldsResult,
   ListTableRecordsQuery,
   type ListTableRecordsResult,
+  LookupField,
   LOOKUP_DISPLAY_OPTION_KEYS,
   stripLookupFormulaExecutableOptions,
   parseTableFieldSpec,
   RecordQueryOperationKind,
   type RecordQueryPluginRunner,
   resolveTableFieldInputName,
+  RollupField,
   TableId,
   TableRecordAggregation,
   type Table,
   type TableQueryService,
   TeableSpanAttributes,
   v2CoreTokens,
+  withoutTransaction,
 } from '@teable/v2-core';
 import type { DependencyContainer } from '@teable/v2-di';
 import { instanceToPlain } from 'class-transformer';
 import { ClsService } from 'nestjs-cls';
 import { err, ok, type Result } from 'neverthrow';
+import { CacheService } from '../../../cache/cache.service';
+import type { ICacheStore } from '../../../cache/types';
 import { IThresholdConfig, ThresholdConfig } from '../../../configs/threshold.config';
 import { CustomHttpException, getDefaultCodeByStatus } from '../../../custom.exception';
 import type { IClsStore } from '../../../types/cls';
@@ -106,13 +116,29 @@ import { FieldCacheService } from '../../field-cache/field-cache.service';
 import { FieldPeriodicRefreshStateService } from '../../field-periodic-refresh/field-periodic-refresh-state.service';
 import { FieldReferenceAdmissionService } from '../../field-reference-admission/field-reference-admission.service';
 import { TableIndexService } from '../../table-index/table-index.service';
+import {
+  buildLegacyRedoKey,
+  buildUndoRedoEnginePreferenceKey,
+} from '../../undo-redo/open-api/undo-redo-engine-preference';
 import { V2ContainerService } from '../../v2/v2-container.service';
 import { V2ExecutionContextFactory } from '../../v2/v2-execution-context.factory';
 import { throwV2Error } from '../../v2/v2-http-error';
 
 const internalServerError = 'Internal server error';
+const MAX_PLAN_IMPACT_EDGES = 512;
+const MAX_PLAN_IMPACT_DEPTH = 16;
+const MAX_PLAN_IMPACT_TABLES = 32;
+const MAX_PLAN_CONDITIONAL_STAGES = 16;
+const PLAN_IMPACT_LEVELS = ['medium', 'high', 'critical'] as const;
+const PLAN_IMPACT_EXECUTIONS = ['sync', 'background', 'blocked'] as const;
 
 type IPlanComputationRiskChecks = Pick<IPlanFieldVo, 'computationRisk' | 'riskAssessmentFailed'>;
+type IPlanRiskTable = {
+  table: Table;
+  container: DependencyContainer;
+  context: IExecutionContext;
+  readable: boolean;
+};
 
 // eslint-disable-next-line @typescript-eslint/naming-convention
 type ConvertFieldExecutionOptions = {
@@ -233,8 +259,39 @@ export class FieldOpenApiV2Service {
     @Optional()
     private readonly fieldPeriodicRefreshStateService?: FieldPeriodicRefreshStateService,
     @Optional()
-    private readonly permissionService?: PermissionService
+    private readonly permissionService?: PermissionService,
+    @Optional()
+    private readonly cacheService?: CacheService<ICacheStore>
   ) {}
+
+  private readonly logger = new Logger(FieldOpenApiV2Service.name);
+
+  /**
+   * A v2 field write is a new operation, so it branches history even when the
+   * window last replayed a v1 entry. The v1 engine cleared its redo stack when
+   * it pushed; the v2 handler does not touch that stack, so clear the engine
+   * preference and the legacy redo branch here. History cleanup must not turn a
+   * committed write into an HTTP failure: a stale redo branch is recoverable.
+   */
+  private async clearUndoRedoBranch(tableId: string): Promise<void> {
+    try {
+      const userId = this.cls.get('user.id');
+      const windowId = this.cls.get('windowId');
+      if (!userId || !windowId || !this.cacheService) {
+        return;
+      }
+      await Promise.all([
+        this.cacheService.del(buildUndoRedoEnginePreferenceKey(userId, tableId, windowId)),
+        this.cacheService.del(buildLegacyRedoKey(userId, tableId, windowId)),
+      ]);
+    } catch (error) {
+      this.logger.warn(
+        `undo/redo branch cleanup failed after a field write on ${tableId}: ${
+          error instanceof Error ? error.message : String(error)
+        }`
+      );
+    }
+  }
 
   /**
    * Field plan endpoints run no command, so they check reference admission here.
@@ -678,9 +735,11 @@ export class FieldOpenApiV2Service {
     tableId: string,
     viewId?: string,
     context?: IExecutionContext,
-    fieldIds?: ReadonlyArray<string>
+    fieldIds?: ReadonlyArray<string>,
+    previewContainer?: DependencyContainer
   ): Promise<{ result: ListFieldsResult; context: IExecutionContext }> {
-    const container = await this.v2ContainerService.getContainerForTable(tableId);
+    const container =
+      previewContainer ?? (await this.v2ContainerService.getContainerForTable(tableId));
     const queryBus = container.resolve<IQueryBus>(v2CoreTokens.queryBus);
     const queryContext = context ?? (await this.v2ContextFactory.createContext(container));
     const queryResult = ListFieldsQuery.create({
@@ -2185,6 +2244,7 @@ export class FieldOpenApiV2Service {
     }
 
     this.invalidateFieldLoader(this.collectFieldInvalidateTableIds(tableId, [v2Field]));
+    await this.clearUndoRedoBranch(tableId);
 
     if (typeof v2Field.id === 'string') {
       const createdFieldId = v2Field.id;
@@ -2276,9 +2336,38 @@ export class FieldOpenApiV2Service {
     fieldId: string,
     updateFieldRo: IConvertFieldRo
   ): Promise<IPlanFieldConvertVo> {
-    const container = await this.v2ContainerService.getContainerForTable(tableId);
+    return this.withReadOnlyPlanEvidence(() =>
+      this.planFieldConvertReadOnly(tableId, fieldId, updateFieldRo)
+    );
+  }
+
+  private async planFieldConvertReadOnly(
+    tableId: string,
+    fieldId: string,
+    updateFieldRo: IConvertFieldRo
+  ): Promise<IPlanFieldConvertVo> {
+    const getPreviewContainer = async (id: string) => {
+      const container = await this.v2ContainerService.getPreviewContainerForTable(id);
+      if (container) return container;
+      throw new HttpException(
+        'A current read-only route is unavailable for this field plan',
+        HttpStatus.SERVICE_UNAVAILABLE
+      );
+    };
+    const container = await getPreviewContainer(tableId);
     const context = await this.v2ContextFactory.createContext(container);
-    const currentField = await this.getFieldFromV2(tableId, fieldId, context);
+    const loadLookupFields: ILookupFieldLoader = async (id, sourceFieldId) => {
+      const route = id === tableId ? container : await getPreviewContainer(id);
+      const { result } = await this.listDomainFields(
+        id,
+        undefined,
+        route === container ? context : withoutTransaction(context),
+        [sourceFieldId],
+        route
+      );
+      return this.mapDomainFieldDtos(result);
+    };
+    const currentField = await this.getFieldFromV2(tableId, fieldId, context, loadLookupFields);
     const v2Field = this.mapConvertFieldToV2(
       updateFieldRo,
       currentField as Record<string, unknown>
@@ -2308,30 +2397,27 @@ export class FieldOpenApiV2Service {
     // A display-only conditional rollup update still schedules a backfill. Keep
     // the graph skip when there is no positive risk, and show an advisory if the read failed.
     if (sameCalculation && !computationRisk) return { skip: true, ...risk };
-    if (riskAssessmentFailed) {
-      return dryRun.linkSideEffectCount > 0
+    // The advisory's row estimate cannot establish the filled-cell count or
+    // the legacy time estimate based on it.
+    if (computationRisk || riskAssessmentFailed) {
+      return computationRisk || dryRun.linkSideEffectCount > 0
         ? { ...risk, linkFieldCount: dryRun.linkSideEffectCount }
         : risk;
     }
-    // A high-risk conversion already needs confirmation. Use its catalog estimate
-    // rather than scanning the source to count the old field's nonempty cells.
-    const affectedCellCount = !dryRun.requiresDataRewrite
-      ? 0
-      : computationRisk
-        ? (computationRisk.rowCount ?? 0)
-        : await this.countAffectedConversionCells(
-            container.resolve<ITableRecordAggregationQueryRepository>(
-              v2CoreTokens.tableRecordQueryRepository
-            ),
-            context,
-            dryRun.table,
-            dryRun.command.fieldId
-          );
+    const affectedCellCount = dryRun.requiresDataRewrite
+      ? await this.countAffectedConversionCells(
+          container.resolve<ITableRecordAggregationQueryRepository>(
+            v2CoreTokens.tableRecordQueryRepository
+          ),
+          context,
+          dryRun.table,
+          dryRun.command.fieldId
+        )
+      : 0;
     return {
       updateCellCount: affectedCellCount,
       estimateTime: Math.floor(affectedCellCount / this.thresholdConfig.estimateCalcCelPerMs),
       linkFieldCount: dryRun.linkSideEffectCount,
-      ...risk,
     };
   }
 
@@ -2378,7 +2464,7 @@ export class FieldOpenApiV2Service {
         facts.table,
         projected,
         facts.foreignTables,
-        facts.projectedTable
+        facts
       )
     );
     return { sameCalculation, risk };
@@ -2395,57 +2481,533 @@ export class FieldOpenApiV2Service {
     table: Table,
     field: Field,
     foreignTables: readonly Table[],
-    projectedTable = table
+    conversion?: Pick<
+      FieldConversionPreparation,
+      'previousField' | 'projectedTable' | 'isTypeConversion'
+    >
   ): Promise<IPlanComputationRiskChecks> {
-    if (!isFieldRiskCandidate(field.type().toString())) return {};
-    const tableId = table.id().toString();
-    const sourceId = conditionalRiskSourceTableId(field);
-    const hasForeignSource = sourceId !== undefined && sourceId !== tableId;
-    const source = hasForeignSource
-      ? foreignTables.find((target) => target.id().toString() === sourceId)
-      : undefined;
-    if (hasForeignSource && !source) return {};
-
     try {
-      if (!(await this.canReadWholePlanTable(container, context, table))) return {};
-      if (source) {
-        // Even a retained reference needs its own effective record read check.
-        if (!(await this.canReadWholePlanTable(container, context, source))) return {};
-        if (
-          !source.baseId().equals(table.baseId()) &&
-          (await this.v2ContainerService.getPreviewContainerForTable(source.id().toString())) !==
-            container
-        ) {
-          return {};
-        }
-      }
+      if (!(await this.canReadPlanTable(table.id().toString()))) return {};
+      if (!(await this.hasWholePlanTableScope(container, context, table))) return {};
     } catch {
       return {};
     }
 
-    try {
-      const computationRisk = await container
-        .resolve<ComputedFieldBackfillService>(
+    const rootId = field.id().toString();
+    const scope = conversion
+      ? await this.readPlanDownstreamFields(table, rootId).catch(() => undefined)
+      : undefined;
+    const host = {
+      table: conversion?.projectedTable ?? table,
+      container,
+      context,
+      readable: true,
+    };
+    const hostId = table.id().toString();
+    const loaded = new Map<string, Promise<IPlanRiskTable | undefined>>([
+      [hostId, Promise.resolve(host)],
+    ]);
+    const admitted = new Map(foreignTables.map((target) => [target.id().toString(), target]));
+    let scopeDenied = false;
+    let scopeUnavailable = false;
+    const loadTarget = async (id: string): Promise<IPlanRiskTable | undefined> => {
+      const targetId = TableId.create(id);
+      if (targetId.isErr()) {
+        scopeUnavailable = true;
+        return undefined;
+      }
+      const permitted = await this.canReadPlanTable(id);
+      // Only persisted dependents need an admission check beyond the caller's read scope.
+      if (!permitted && !scope?.downstream.has(id)) {
+        scopeDenied = true;
+        return undefined;
+      }
+      const route = await this.v2ContainerService.getPreviewContainerForTable(id);
+      if (!route) {
+        scopeUnavailable = true;
+        return undefined;
+      }
+      const targetContext = route === container ? context : withoutTransaction(context);
+      const target =
+        (route === container ? admitted.get(id) : undefined) ??
+        (
+          await route
+            .resolve<TableQueryService>(v2CoreTokens.tableQueryService)
+            .getById(targetContext, targetId.value)
+        ).unwrapOr(undefined);
+      if (!target) {
+        scopeUnavailable = true;
+        return undefined;
+      }
+      const readable =
+        permitted && (await this.hasWholePlanTableScope(route, targetContext, target));
+      scopeDenied ||= !readable;
+      return {
+        table: target,
+        container: route,
+        context: targetContext,
+        readable,
+      };
+    };
+    const load = async (id: string): Promise<IPlanRiskTable | undefined> => {
+      const cached = loaded.get(id);
+      if (cached) return cached;
+      if (loaded.size === MAX_PLAN_IMPACT_TABLES) {
+        scopeUnavailable = true;
+        return undefined;
+      }
+      const pending = loadTarget(id).catch(() => {
+        scopeUnavailable = true;
+        return undefined;
+      });
+      loaded.set(id, pending);
+      return pending;
+    };
+    const resolveSource = async (stage: IPlanRiskTable, stageField: Field) => {
+      const sourceId = conditionalRiskSourceTableId(stageField);
+      if (!sourceId || sourceId === stage.table.id().toString()) return undefined;
+      // A restricted stage cannot spend the table budget on additional source schemas.
+      const target = stage.readable ? await load(sourceId) : await loaded.get(sourceId);
+      if (!target?.readable) return null;
+      if (target.container !== stage.container) {
+        scopeUnavailable = true;
+        return null;
+      }
+      return target.table;
+    };
+
+    const source = await resolveSource(host, field);
+    const estimates = new Map<
+      DependencyContainer,
+      Map<string, Promise<number | null | undefined>>
+    >();
+    const estimatesFor = (route: DependencyContainer) => {
+      let cache = estimates.get(route);
+      if (!cache) {
+        cache = new Map();
+        estimates.set(route, cache);
+      }
+      return cache;
+    };
+
+    // With a restricted source, assess the host alone and skip calculation timing.
+    let rootRisk: IFieldComputationRisk | undefined;
+    let rootAssessmentFailed = source === null;
+    if (isFieldRiskCandidate(field.type().toString())) {
+      try {
+        rootRisk = await container
+          .resolve<ComputedFieldBackfillService>(
+            v2RecordRepositoryPostgresTokens.computedFieldBackfillService
+          )
+          .assessComputationRisk(context, host.table, field, source ?? undefined, {
+            estimateDuration:
+              source !== null &&
+              !!conversion &&
+              !conversion.isTypeConversion &&
+              this.canReusePlanTiming(conversion.previousField, field),
+            rowEstimates: estimatesFor(container),
+          });
+      } catch {
+        rootAssessmentFailed = true;
+      }
+    }
+    const rootOnly = rootRisk ? { computationRisk: rootRisk } : {};
+    const incomplete = { ...rootOnly, riskAssessmentFailed: true };
+    if (!conversion) {
+      if (rootAssessmentFailed) return incomplete;
+      if (!rootRisk?.impact) return rootOnly;
+      return {
+        computationRisk: {
+          ...rootRisk,
+          impact: { ...rootRisk.impact, affectedTables: 1, downstreamFields: 0 },
+        },
+      };
+    }
+
+    if (!scope) return incomplete;
+    scopeUnavailable ||= scope.incomplete;
+    const stages = new Map<
+      string,
+      { target: IPlanRiskTable; dependent: Field; sourceTable?: Table }
+    >();
+    const authorizedIds = new Set([rootId]);
+    let downstreamFields = 0;
+    for (const [tableId, fieldIds] of scope.downstream) {
+      if (!fieldIds.size) continue;
+      const target = await load(tableId);
+      if (!target) continue;
+      const dependents = target.table.getFields((item) => fieldIds.has(item.id().toString()));
+      if (dependents.length !== fieldIds.size) scopeUnavailable = true;
+      if (target.readable) downstreamFields += dependents.length;
+      for (const dependent of dependents) {
+        const id = dependent.id().toString();
+        if (isFieldRiskCandidate(dependent.type().toString())) {
+          const sourceTable = await resolveSource(target, dependent);
+          stages.set(id, {
+            target,
+            dependent,
+            sourceTable: sourceTable ?? undefined,
+          });
+          if (sourceTable === null) continue;
+        }
+        if (target.readable) authorizedIds.add(id);
+      }
+    }
+
+    // A stage reachable only through an unavailable field cannot establish user-visible evidence.
+    const reachable = new Set([rootId]);
+    const queue = [rootId];
+    for (const sourceId of queue) {
+      for (const targetId of scope.outgoing.get(sourceId) ?? []) {
+        if (!authorizedIds.has(targetId) || reachable.has(targetId)) continue;
+        reachable.add(targetId);
+        queue.push(targetId);
+      }
+    }
+
+    let level = rootRisk?.impact?.level;
+    let execution = rootRisk?.impact?.execution;
+    let strategy = rootRisk?.strategy;
+    let downstreamEscalated = false;
+    let assessmentFailed = rootAssessmentFailed || scopeUnavailable;
+    let remainingConditionalStages = MAX_PLAN_CONDITIONAL_STAGES;
+    for (const [id, { target, dependent, sourceTable }] of stages) {
+      if (level === 'critical' && execution === 'blocked') break;
+      if (conditionalRiskSourceTableId(dependent) && remainingConditionalStages-- <= 0) {
+        assessmentFailed = true;
+        continue;
+      }
+      let downstreamRisk: IFieldComputationRisk | undefined;
+      try {
+        const backfill = target.container.resolve<ComputedFieldBackfillService>(
           v2RecordRepositoryPostgresTokens.computedFieldBackfillService
-        )
-        .assessComputationRisk(context, projectedTable, field, source);
-      return computationRisk ? { computationRisk } : {};
-    } catch {
-      return { riskAssessmentFailed: true };
+        );
+        const rowEstimates = estimatesFor(target.container);
+        if (!reachable.has(id)) {
+          // Only the admission decision may cross a restricted path. Never merge its evidence.
+          const blocked = await backfill.isCriticalBackfillBlocked(
+            target.context,
+            target.table,
+            dependent,
+            sourceTable,
+            rowEstimates
+          );
+          if (blocked) {
+            level = 'critical';
+            execution = 'blocked';
+            strategy = 'standard';
+            downstreamEscalated = !rootRisk;
+            break;
+          }
+          continue;
+        }
+        downstreamRisk = await backfill.assessComputationRisk(
+          target.context,
+          target.table,
+          dependent,
+          sourceTable,
+          { estimateDuration: false, rowEstimates }
+        );
+      } catch {
+        assessmentFailed = true;
+        continue;
+      }
+      if (!downstreamRisk?.impact) continue;
+      const { impact } = downstreamRisk;
+      if (!level || PLAN_IMPACT_LEVELS.indexOf(impact.level) > PLAN_IMPACT_LEVELS.indexOf(level)) {
+        level = impact.level;
+        downstreamEscalated = true;
+      }
+      if (
+        !execution ||
+        PLAN_IMPACT_EXECUTIONS.indexOf(impact.execution) > PLAN_IMPACT_EXECUTIONS.indexOf(execution)
+      ) {
+        execution = impact.execution;
+        if (!rootRisk) strategy = downstreamRisk.strategy;
+        downstreamEscalated = true;
+      }
+    }
+    if (
+      execution !== 'blocked' &&
+      execution !== 'background' &&
+      !scopeDenied &&
+      !assessmentFailed &&
+      this.hasWidePlanStage(rootId, scope.outgoing, stages, reachable)
+    ) {
+      downstreamEscalated = true;
+      execution = 'background';
+      level ??= 'medium';
+      strategy ??= 'bounded';
+    }
+    if (!level || !execution || !strategy) return assessmentFailed ? incomplete : rootOnly;
+    const scopeIncomplete = assessmentFailed || scopeDenied;
+    return {
+      ...(scopeIncomplete ? { riskAssessmentFailed: true } : {}),
+      computationRisk: {
+        ...rootRisk,
+        strategy,
+        reasons: downstreamEscalated
+          ? [...(rootRisk?.reasons ?? []), 'downstreamBackfill']
+          : (rootRisk?.reasons ?? []),
+        impact: {
+          ...rootRisk?.impact,
+          level,
+          execution,
+          ...(scopeIncomplete ? {} : { affectedTables: scope.downstream.size, downstreamFields }),
+        },
+      },
+    };
+  }
+
+  private hasWidePlanStage(
+    rootId: string,
+    outgoing: ReadonlyMap<string, ReadonlySet<string>>,
+    stages: ReadonlyMap<string, { target: IPlanRiskTable }>,
+    reachable: ReadonlySet<string>
+  ): boolean {
+    if (stages.size < 2) return false;
+    const indegree = new Map([[rootId, 0]]);
+    for (const [sourceId, targets] of outgoing) {
+      if (!reachable.has(sourceId)) continue;
+      for (const id of targets) {
+        if (reachable.has(id)) indegree.set(id, (indegree.get(id) ?? 0) + 1);
+      }
+    }
+    const levels = new Map<string, number>();
+    const queue = [...indegree].filter(([, count]) => count === 0).map(([id]) => id);
+    const stageWidths = new Map<string, number>();
+    for (const id of queue) {
+      const level = levels.get(id) ?? 0;
+      const stage = stages.get(id);
+      if (stage) {
+        const key = `${stage.target.table.id().toString()}|${level}`;
+        const width = (stageWidths.get(key) ?? 0) + 1;
+        // The conversion itself runs in a transaction, even when its preview does not.
+        if (ComputedFieldBackfillService.shouldDeferWideBackfill(width, true)) return true;
+        stageWidths.set(key, width);
+      }
+      for (const target of outgoing.get(id) ?? []) {
+        if (!reachable.has(target)) continue;
+        const remaining = indegree.get(target)! - 1;
+        indegree.set(target, remaining);
+        levels.set(target, Math.max(level + 1, levels.get(target) ?? 0));
+        if (!remaining) queue.push(target);
+      }
+    }
+    return false;
+  }
+
+  private async readPlanDownstreamFields(host: Table, rootFieldId: string) {
+    const downstream = new Map<string, Set<string>>([[host.id().toString(), new Set()]]);
+    const outgoing = new Map<string, Set<string>>();
+    const seen = new Set([rootFieldId]);
+    const prisma = this.prismaService.txClient();
+    const hostBaseId = host.baseId().toString();
+    const bases = new Set([hostBaseId]);
+    const newBases = [hostBaseId];
+    const legacy = new Map<string, Set<string>>();
+    let remainingMetadata = MAX_PLAN_IMPACT_EDGES;
+    let remainingLegacyEdges = MAX_PLAN_IMPACT_EDGES;
+    let remainingEdges = MAX_PLAN_IMPACT_EDGES;
+    let incomplete = false;
+    let frontier = [rootFieldId];
+
+    for (let depth = 0; frontier.length; depth++) {
+      if (depth === MAX_PLAN_IMPACT_DEPTH) {
+        incomplete = true;
+        break;
+      }
+      const targets = new Set<string>();
+      const addEdge = (sourceId: string, targetId: string) => {
+        let dependents = outgoing.get(sourceId);
+        if (!dependents) {
+          dependents = new Set();
+          outgoing.set(sourceId, dependents);
+        }
+        dependents.add(targetId);
+        if (!seen.has(targetId)) targets.add(targetId);
+      };
+      const edges = await prisma.reference
+        .findMany({
+          where: { fromFieldId: { in: frontier } },
+          select: { fromFieldId: true, toFieldId: true },
+          take: remainingEdges + 1,
+        })
+        .catch(() => undefined);
+      if (!edges) {
+        incomplete = true;
+      } else {
+        if (edges.length > remainingEdges) {
+          incomplete = true;
+          edges.pop();
+        }
+        remainingEdges -= edges.length;
+        for (const { fromFieldId, toFieldId } of edges) addEdge(fromFieldId, toFieldId);
+      }
+
+      // Supplement the persisted graph with legacy lookup/filter dependencies. Exhausting this
+      // budget limits only the supplement, so persisted references can still establish risk.
+      if (newBases.length && remainingMetadata > 0 && remainingLegacyEdges >= 0) {
+        const metadata = await prisma.field
+          .findMany({
+            where: {
+              deletedTime: null,
+              table: { baseId: { in: newBases }, deletedTime: null },
+              OR: [
+                {
+                  type: { in: ['link', 'conditionalLookup', 'conditionalRollup'] },
+                  options: { not: null },
+                },
+                { isLookup: true, lookupOptions: { not: null } },
+                { isConditionalLookup: true, lookupOptions: { not: null } },
+                { type: 'rollup', lookupOptions: { not: null } },
+              ],
+            },
+            select: {
+              id: true,
+              type: true,
+              isLookup: true,
+              isConditionalLookup: true,
+              options: true,
+              lookupOptions: true,
+            },
+            take: remainingMetadata + 1,
+          })
+          .catch(() => undefined);
+        newBases.length = 0;
+        if (!metadata) {
+          remainingMetadata = 0;
+          incomplete = true;
+        } else if (metadata.length > remainingMetadata) {
+          incomplete = true;
+          metadata.pop();
+        }
+        remainingMetadata -= metadata?.length ?? 0;
+        for (const entry of metadata ?? []) {
+          const raw =
+            entry.isLookup || entry.isConditionalLookup || entry.type === 'rollup'
+              ? entry.lookupOptions
+              : entry.options;
+          if (!raw) continue;
+          let config: Record<string, unknown> | undefined;
+          try {
+            config = asPlainRecord(JSON.parse(raw));
+          } catch {
+            incomplete = true;
+            continue;
+          }
+          if (!config) {
+            incomplete = true;
+            continue;
+          }
+          const isLink = entry.type === 'link' && !entry.isLookup && !entry.isConditionalLookup;
+          const refs = new Set([
+            config.lookupFieldId,
+            isLink ? config.symmetricFieldId : config.linkFieldId,
+          ]);
+          if (!isLink) {
+            const condition = asPlainRecord(config.condition);
+            const parsed = FieldCondition.create({
+              filter: config.filter ?? condition?.filter,
+              sort: config.sort ?? condition?.sort ?? undefined,
+            });
+            if (parsed.isErr()) {
+              incomplete = true;
+              continue;
+            }
+            refs.add(parsed.value.sort()?.fieldId().toString());
+            for (const id of parsed.value.referencedFieldIds()) refs.add(id.toString());
+            for (const { value } of parsed.value.filterItems()) {
+              if (!Array.isArray(value)) continue;
+              for (const operand of value) {
+                if (isFieldReferenceValue(operand)) refs.add(operand.fieldId);
+              }
+            }
+          }
+          for (const id of refs) {
+            if (typeof id !== 'string') continue;
+            if (remainingLegacyEdges-- <= 0) {
+              incomplete = true;
+              break;
+            }
+            const dependents = legacy.get(id) ?? new Set<string>();
+            dependents.add(entry.id);
+            legacy.set(id, dependents);
+            if (seen.has(id)) addEdge(id, entry.id);
+          }
+          if (remainingLegacyEdges < 0) break;
+        }
+      } else if (newBases.length) {
+        newBases.length = 0;
+        incomplete = true;
+      }
+      for (const id of frontier) {
+        for (const target of legacy.get(id) ?? []) addEdge(id, target);
+      }
+      if (!targets.size) break;
+
+      const fields = await prisma.field
+        .findMany({
+          where: { id: { in: [...targets] } },
+          select: {
+            id: true,
+            tableId: true,
+            deletedTime: true,
+            table: { select: { baseId: true, deletedTime: true } },
+          },
+          orderBy: { id: 'asc' },
+        })
+        .catch(() => undefined);
+      if (!fields) {
+        incomplete = true;
+        break;
+      }
+      if (fields.length !== targets.size) incomplete = true;
+      frontier = [];
+      for (const field of fields) {
+        if (field.deletedTime || field.table.deletedTime) continue;
+        const fieldIds = downstream.get(field.tableId);
+        if (fieldIds) {
+          fieldIds.add(field.id);
+        } else {
+          if (downstream.size === MAX_PLAN_IMPACT_TABLES) {
+            incomplete = true;
+            continue;
+          }
+          downstream.set(field.tableId, new Set([field.id]));
+        }
+        if (!bases.has(field.table.baseId)) {
+          bases.add(field.table.baseId);
+          newBases.push(field.table.baseId);
+        }
+        // Only live fields can connect a later base's legacy references to this rewrite.
+        seen.add(field.id);
+        frontier.push(field.id);
+      }
+    }
+    return { downstream, outgoing, incomplete };
+  }
+
+  private async canReadPlanTable(tableId: string): Promise<boolean> {
+    if (!this.permissionService) return false;
+    try {
+      await this.permissionService.validPermissions(
+        tableId,
+        ['field|read', 'record|read'],
+        this.cls.get('accessTokenId')
+      );
+      return true;
+    } catch (error) {
+      if (error instanceof HttpException && error.getStatus() < 500) return false;
+      throw error;
     }
   }
 
-  private async canReadWholePlanTable(
+  private async hasWholePlanTableScope(
     container: DependencyContainer,
     context: IExecutionContext,
     table: Table
   ): Promise<boolean> {
-    if (!this.permissionService) return false;
-    await this.permissionService.validPermissions(
-      table.id().toString(),
-      ['record|read'],
-      this.cls.get('accessTokenId')
-    );
     const runner = container.resolve<RecordQueryPluginRunner>(v2CoreTokens.recordQueryPluginRunner);
     const prepared = await runner.prepare({
       kind: RecordQueryOperationKind.list,
@@ -2465,6 +3027,48 @@ export class FieldOpenApiV2Service {
       (readableFieldIds == null ||
         table.getFields().every((field) => readableFieldIds.has(field.id().toString())))
     );
+  }
+
+  // Timing samples belong to the stored calculation and result shape.
+  private canReusePlanTiming(previous: Field, next: Field): boolean {
+    if (!this.hasSamePlanComputation(previous, next)) return false;
+    const visitor = new FieldValueTypeVisitor();
+    const previousValue = previous.accept(visitor);
+    const nextValue = next.accept(visitor);
+    return (
+      previousValue.isOk() &&
+      nextValue.isOk() &&
+      previousValue.value.cellValueType.equals(nextValue.value.cellValueType) &&
+      previousValue.value.isMultipleCellValue.equals(nextValue.value.isMultipleCellValue)
+    );
+  }
+
+  private hasSamePlanComputation(previous: Field, next: Field): boolean {
+    if (previous instanceof FormulaField && next instanceof FormulaField) {
+      return (
+        previous.expression().equals(next.expression()) &&
+        previous.timeZone()?.toString() === next.timeZone()?.toString()
+      );
+    }
+    if (previous instanceof LookupField && next instanceof LookupField) {
+      const innerType = previous.innerFieldType().unwrapOr(undefined);
+      return (
+        !!innerType &&
+        previous.lookupOptions().equals(next.lookupOptions()) &&
+        next
+          .innerFieldType()
+          .map((type) => type.equals(innerType))
+          .unwrapOr(false)
+      );
+    }
+    if (previous instanceof RollupField && next instanceof RollupField) {
+      return (
+        previous.config().equals(next.config()) &&
+        previous.expression().equals(next.expression()) &&
+        previous.timeZone()?.toString() === next.timeZone()?.toString()
+      );
+    }
+    return this.sameConditionalCalculation(previous, next);
   }
 
   private sameConditionalCalculation(previous: Field, next: Field): boolean {
@@ -2585,6 +3189,7 @@ export class FieldOpenApiV2Service {
         preparedFields.map((field) => field.v2Field)
       )
     );
+    await this.clearUndoRedoBranch(tableId);
 
     return await Promise.all(
       preparedFields.map(async ({ v2Field, hasAiConfig, nextAiConfig }) => {
@@ -2814,6 +3419,7 @@ export class FieldOpenApiV2Service {
 
     if (result.status === 200 && result.body.ok) {
       this.invalidateFieldLoader([tableId]);
+      await this.clearUndoRedoBranch(tableId);
       return;
     }
 
@@ -2872,6 +3478,7 @@ export class FieldOpenApiV2Service {
     }
 
     this.invalidateFieldLoader([tableId]);
+    await this.clearUndoRedoBranch(tableId);
   }
 
   async updateField(tableId: string, fieldId: string, updateFieldRo: IUpdateFieldRo) {

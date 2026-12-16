@@ -1,12 +1,12 @@
 import type { Result } from 'neverthrow';
 
 import type { BaseId } from '../domain/base/BaseId';
-import type { FieldlessTrashTarget } from '../domain/table/FieldlessTrashTarget';
-import type { TableId } from '../domain/table/TableId';
 import type { DomainError } from '../domain/shared/DomainError';
 import type { ISpecification } from '../domain/shared/specification/ISpecification';
+import type { FieldlessTrashTarget } from '../domain/table/FieldlessTrashTarget';
 import type { ITableSpecVisitor } from '../domain/table/specs/ITableSpecVisitor';
 import type { Table } from '../domain/table/Table';
+import type { TableId } from '../domain/table/TableId';
 import type { TableSortKey } from '../domain/table/TableSortKey';
 import type { IExecutionContext } from './ExecutionContext';
 import type { IFindOptions } from './RepositoryQuery';
@@ -95,6 +95,10 @@ export type InterruptedTableDeletion = {
   deletionId: string | null;
 };
 
+export type SchemaUpdateLock =
+  | { kind: 'backfill'; tableId: TableId }
+  | { kind: 'conversion'; host: Table; reciprocal: Table };
+
 export interface ITableRepository {
   findFieldlessTrashTarget?(
     context: IExecutionContext,
@@ -152,6 +156,11 @@ export interface ITableRepository {
     context: IExecutionContext,
     table: Table,
     viewIds: ReadonlyArray<string>
+  ): Promise<Result<void, DomainError>>;
+  /** Reserve roots before data locks. Prepared conversions must also validate their field snapshots. */
+  tryLockSchemaUpdates?(
+    context: IExecutionContext,
+    lock: SchemaUpdateLock
   ): Promise<Result<void, DomainError>>;
   restore(
     context: IExecutionContext,

@@ -178,7 +178,9 @@ describe('[R11] v2 delete table with lookup of link (e2e)', () => {
           return setState(context, table, state, operation);
         });
         try {
-          await expect(ctx.deleteTable(far.id, { mode: 'soft' })).rejects.toThrow('receipt interrupted');
+          await expect(ctx.deleteTable(far.id, { mode: 'soft' })).rejects.toThrow(
+            'receipt interrupted'
+          );
         } finally {
           fault.mockRestore();
         }

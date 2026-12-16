@@ -1678,8 +1678,8 @@ describe('PostgresTableRecordQueryRepository projection (pglite)', () => {
     expect(new Set(result._unsafeUnwrap().records.map((record) => record.id))).toEqual(
       new Set([prefixedId, unprefixedId])
     );
-    const membershipQuery = driver.queries.find(({ sql }) => sql.includes('"t"."__id" in ('));
-    expect(membershipQuery?.parameters).toEqual(expect.arrayContaining(selectedRecordIds));
+    const membershipQuery = driver.queries.find(({ sql }) => sql.includes('"t"."__id" = any('));
+    expect(membershipQuery?.parameters).toContainEqual(selectedRecordIds);
     expect(membershipQuery?.sql).not.toContain(prefixedId);
     expect(RecordId.create(prefixedId).isErr()).toBe(true);
   });
@@ -1721,10 +1721,11 @@ describe('PostgresTableRecordQueryRepository projection (pglite)', () => {
       orderedIds.map((recordId) => recordId.toString())
     );
     expect(driver.queries).toHaveLength(1);
-    expect(driver.queries[0].sql).toContain('order by array_position($');
+    expect(driver.queries[0].sql).toContain('"t"."__id" = any($1::text[])');
+    expect(driver.queries[0].sql).toContain('order by array_position($2::text[], "t"."__id")');
     expect(driver.queries[0].sql).not.toContain('order by "t"."__auto_number"');
     expect(driver.queries[0].parameters).toEqual([
-      ...orderedIds.map((recordId) => recordId.toString()),
+      orderedIds.map((recordId) => recordId.toString()),
       orderedIds.map((recordId) => recordId.toString()),
     ]);
   });

@@ -183,6 +183,20 @@ export class PermissionService {
     return this.getAccessToken(accessTokenId);
   }
 
+  /** Read-only proof for retiring a stopped undo. A database error is not a revocation. */
+  async undoCredentialFingerprint(actorId: string, tokenId: string) {
+    const token = await this.prismaService.accessToken.findFirst({
+      where: { id: tokenId, userId: actorId, expiredTime: { gt: new Date() } },
+      select: { sign: true },
+    });
+    if (!token) return null;
+    const user = await this.prismaService.user.findFirst({
+      where: { id: actorId, deletedTime: null, deactivatedTime: null },
+      select: { id: true },
+    });
+    return user ? fingerprintQueuedCredentialSign(token.sign) : null;
+  }
+
   private async requireLiveCredential(userId: string, accessTokenId: string, sign?: string) {
     const [user, token] = await Promise.all([
       this.prismaService.user.findFirst({
@@ -305,8 +319,11 @@ export class PermissionService {
   ): Promise<{ spaceId: string }> {
     const cachedBase = await getBaseCached(this.cls, this.prismaService, baseId);
     const base =
-      cachedBase && (!cachedBase.deletedTime || (includeInactiveResource && cachedBase.provisionState !== 'pending'))
-        ? cachedBase : null;
+      cachedBase &&
+      (!cachedBase.deletedTime ||
+        (includeInactiveResource && cachedBase.provisionState !== 'pending'))
+        ? cachedBase
+        : null;
     const spaceId = base?.spaceId;
     if (!spaceId) {
       throw new CustomHttpException('Project not found', HttpErrorCode.NOT_FOUND, {

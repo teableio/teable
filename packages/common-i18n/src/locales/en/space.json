@@ -78,6 +78,7 @@
     "exportSlowTip": "The data volume is large. Export may take a while.",
     "exportBusy": "An export is already in progress. Try again shortly.",
     "exportNavigationWarning": "Leaving or refreshing this page cancels the export unless another tab is still following the same export. Dismissing this dialog does not cancel it.",
+    "exportSecretsWarning": "The file may contain passwords and API keys entered in automations. Do not forward it to others.",
     "exportReadyDescription": "Please download the .tea file, {{importHint}}",
     "moveBaseSuccessTitle": "Project moved",
     "moveBaseSuccessDescription": "{{baseName}} has been moved to {{spaceName}}",

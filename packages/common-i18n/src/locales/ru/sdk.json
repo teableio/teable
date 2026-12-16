@@ -60,6 +60,10 @@
     "nothingToUndo": "Нечего отменять",
     "nothingToRedo": "Нечего повторять",
     "undoSucceed": "Отмена выполнена",
+    "recordsRestored": "Восстановлено записей: {{restored}} из {{requested}}.",
+    "recordsPermanentlyCleared": "Удалено безвозвратно: {{count}}.",
+    "recordsAlreadyPresent": "Уже присутствует: {{count}}.",
+    "recordsUnavailable": "Недоступно по неизвестной причине: {{count}}.",
     "redoSucceed": "Повтор выполнен",
     "undoing": "Отменяем...",
     "redoing": "Повторяем..."
@@ -1646,7 +1650,8 @@
     "mail": {
       "failedToSendEmail": "Не удалось отправить электронное письмо",
       "recipientRequired": "В поле \"to\" или \"bcc\" должен быть хотя бы один допустимый адрес электронной почты",
-      "allUnsubscribed": "Все получатели отписались. Проверьте список отписавшихся."
+      "allUnsubscribed": "Все получатели отписались. Проверьте список отписавшихся.",
+      "unsubscribeImportNoEmailColumn": "В файле нет столбца с названием \"email\". Добавьте строку заголовка с этим названием и повторите импорт."
     },
     "user": {
       "disallowSignUp": "Текущий экземпляр запрещает регистрацию администратором",

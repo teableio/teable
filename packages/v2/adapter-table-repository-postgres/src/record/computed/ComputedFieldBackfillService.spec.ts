@@ -16,7 +16,9 @@ import {
   createFormulaField,
   createSingleLineTextField,
   domainError,
+  recordLatestTableInTransactionScope,
   startOperationAttribution,
+  tableProvisionPendingError,
   type Field,
   type IExecutionContext,
   type IUnitOfWork,
@@ -39,6 +41,8 @@ import {
   type ComputedFieldBackfillBatchResult,
   type FieldBackfillConfig,
 } from './ComputedFieldBackfillService';
+import * as ComputedFieldRisk from './ComputedFieldRisk';
+import * as FieldDurationEstimate from './FieldDurationEstimate';
 
 const BASE_ID = `bse${'a'.repeat(16)}`;
 const HOST_TABLE_ID = `tbl${'b'.repeat(16)}`;
@@ -59,6 +63,10 @@ const createTestTable = (
     id: () => id,
     baseId: () => baseId,
     getFields: () => fields,
+    getField: (predicate: (field: Field) => boolean) => {
+      const field = fields.find(predicate);
+      return field ? ok(field) : err(domainError.notFound({ message: 'Field not found' }));
+    },
     dbTableName: () =>
       ok({
         split: () => ok({ schema: BASE_ID, tableName: HOST_TABLE_ID }),
@@ -149,11 +157,21 @@ const createSymmetricOneOneLinkField = () => {
   };
 };
 
+const mockRowEstimate = (
+  service: ComputedFieldBackfillService,
+  estimate: number | null | undefined
+) => {
+  const probe = service as unknown as {
+    readRiskRowCount: () => Promise<number | null | undefined>;
+  };
+  vi.spyOn(probe, 'readRiskRowCount').mockResolvedValue(estimate);
+};
+
 const createService = (
   config: FieldBackfillConfig = { mode: 'sync', hybridThreshold: 5000 },
   options?: { db: PGliteTestDb['db']; metaDb: PGliteTestDb['db']; unitOfWork: IUnitOfWork }
-) =>
-  new ComputedFieldBackfillService(
+) => {
+  const service = new ComputedFieldBackfillService(
     {
       findOne: vi.fn().mockResolvedValue(
         ok({
@@ -174,6 +192,7 @@ const createService = (
     options?.db ?? ({} as never),
     {
       enqueueFieldBackfill: vi.fn(async () => ok({ taskId: 'cuo_test', merged: false })),
+      findOutstandingFieldBackfillTask: vi.fn(async () => ok(null)),
     } as never,
     {} as never,
     config,
@@ -183,6 +202,10 @@ const createService = (
     undefined,
     options?.unitOfWork
   );
+  // Execution-only fixtures do not have a data plane to size.
+  if (!options) mockRowEstimate(service, 1);
+  return service;
+};
 
 const createConditionalRiskFixture = (sourceId: string) => {
   const labelId = FieldId.create(`fld${'l'.repeat(16)}`)._unsafeUnwrap();
@@ -619,11 +642,11 @@ describe('ComputedFieldBackfillService collectBackfillFields', () => {
     );
   });
 
-  it('enqueues multi-field transaction backfills instead of building one wide sync query', async () => {
+  it('preserves bounded transaction batching when forced sync sees high risk', async () => {
     const service = createService();
-    const table = createTestTable();
-    const fieldA = createComputedField(`fld${'g'.repeat(16)}`);
+    const { table, field: fieldA } = createConditionalRiskFixture(HOST_TABLE_ID);
     const fieldB = createComputedField(`fld${'h'.repeat(16)}`);
+    mockRowEstimate(service, 1200);
     const executeSyncMany = vi.spyOn(service, 'executeSyncMany');
 
     const result = await service.backfillMany(
@@ -636,26 +659,24 @@ describe('ComputedFieldBackfillService collectBackfillFields', () => {
       }
     );
 
-    expect(result.isOk()).toBe(true);
+    expect(result._unsafeUnwrap()).toEqual({ fields: [fieldA, fieldB] });
     expect(executeSyncMany).not.toHaveBeenCalled();
-    expect((service as any).logger.info).toHaveBeenCalledWith(
-      'computed:backfillMany:transaction_enqueue',
+    expect(service['outbox'].enqueueFieldBackfill).toHaveBeenCalledWith(
       expect.objectContaining({
         tableId: HOST_TABLE_ID,
-        fieldIds: [`fld${'g'.repeat(16)}`, `fld${'h'.repeat(16)}`],
-      })
+        fieldIds: [FIELD_ID, fieldB.id().toString()],
+      }),
+      expect.anything()
     );
-    expect((service as any).outbox.enqueueFieldBackfill).toHaveBeenCalledTimes(1);
   });
 
   it('keeps hybrid field backfill synchronous for small tables', async () => {
     const service = createService({ mode: 'hybrid', hybridThreshold: 5000 });
     const table = createTestTable();
     const field = createComputedField();
-    const estimateTableRowCount = vi.spyOn(service as any, 'estimateTableRowCount');
     const executeSyncMany = vi.spyOn(service, 'executeSyncMany');
 
-    estimateTableRowCount.mockResolvedValueOnce(10);
+    mockRowEstimate(service, 10);
     executeSyncMany.mockResolvedValueOnce(ok({ fields: [field] }));
 
     const result = await service.backfillMany({} as IExecutionContext, {
@@ -672,10 +693,9 @@ describe('ComputedFieldBackfillService collectBackfillFields', () => {
     const service = createService({ mode: 'hybrid', hybridThreshold: 5000 });
     const table = createTestTable();
     const field = createComputedField();
-    const estimateTableRowCount = vi.spyOn(service as any, 'estimateTableRowCount');
     const executeSyncMany = vi.spyOn(service, 'executeSyncMany');
 
-    estimateTableRowCount.mockResolvedValueOnce(5001);
+    mockRowEstimate(service, 5001);
 
     const result = await service.backfillMany({} as IExecutionContext, {
       table,
@@ -687,39 +707,221 @@ describe('ComputedFieldBackfillService collectBackfillFields', () => {
     expect((service as any).outbox.enqueueFieldBackfill).toHaveBeenCalledTimes(1);
   });
 
-  it.each(['hybrid', 'sync'] as const)(
-    'uses the shared structural risk for %s without overriding explicit sync',
-    async (mode) => {
-      const service = createService({ mode, hybridThreshold: 5000 });
+  it.each([
+    { mode: 'hybrid', rows: 1200, level: 'high', execution: 'background' },
+    { mode: 'sync', rows: 1200, level: 'high', execution: 'sync' },
+    { mode: 'async', rows: 100_000, level: 'critical', execution: 'background' },
+    { mode: 'hybrid', rows: 100_000, level: 'critical', execution: 'background' },
+    { mode: 'sync', rows: 100_000, level: 'critical', execution: 'blocked' },
+  ] as const)(
+    'reports and applies $execution for $level risk in $mode mode',
+    async ({ mode, rows, level, execution }) => {
+      const service = createService({ mode, hybridThreshold: 200_000 });
       const { table, field } = createConditionalRiskFixture(HOST_TABLE_ID);
-      const estimate = vi
-        .spyOn(
-          service as unknown as {
-            estimateTableRowCount: () => Promise<number | undefined>;
-          },
-          'estimateTableRowCount'
-        )
-        .mockResolvedValue(1500);
+      mockRowEstimate(service, rows);
       const sync = vi.spyOn(service, 'executeSyncMany').mockResolvedValue(ok({ fields: [field] }));
-      const result = await service.backfillMany({} as IExecutionContext, {
-        table,
-        fields: [field],
+      const context = {} as IExecutionContext;
+
+      await expect(service.assessComputationRisk(context, table, field)).resolves.toMatchObject({
+        strategy: mode === 'sync' ? 'standard' : 'bounded',
+        impact: { level, execution, recalculationRows: rows },
       });
-      expect(result.isOk()).toBe(true);
-      if (mode === 'hybrid') {
-        expect(estimate).toHaveBeenCalledTimes(1);
-        expect(sync).not.toHaveBeenCalled();
-        expect(service['outbox'].enqueueFieldBackfill).toHaveBeenCalledWith(
-          expect.objectContaining({ tableId: HOST_TABLE_ID, fieldIds: [FIELD_ID] }),
-          expect.anything()
+      const result = await service.backfillMany(context, { table, fields: [field] });
+      const enqueue = service['outbox'].enqueueFieldBackfill;
+      const admission = await service.assertCanBackfill(context, { table, field });
+      const restricted = await service.isCriticalBackfillBlocked(
+        context,
+        table,
+        field,
+        undefined,
+        new Map()
+      );
+      expect(restricted).toBe(execution === 'blocked');
+      if (execution === 'blocked') {
+        expect(admission._unsafeUnwrapErr().code).toBe(
+          'validation.computed_backfill_requires_background'
         );
+        expect(result._unsafeUnwrapErr().code).toBe(
+          'validation.computed_backfill_requires_background'
+        );
+        expect(sync).not.toHaveBeenCalled();
+        expect(enqueue).not.toHaveBeenCalled();
       } else {
-        expect(estimate).not.toHaveBeenCalled();
-        expect(service['outbox'].enqueueFieldBackfill).not.toHaveBeenCalled();
-        expect(sync).toHaveBeenCalledTimes(1);
+        expect(admission.isOk()).toBe(true);
+        expect(result._unsafeUnwrap()).toEqual({ fields: [field] });
+        if (execution === 'background') {
+          expect(sync).not.toHaveBeenCalled();
+          expect(enqueue).toHaveBeenCalledWith(
+            expect.objectContaining({ tableId: HOST_TABLE_ID, fieldIds: [FIELD_ID] }),
+            context
+          );
+        } else {
+          expect(sync).toHaveBeenCalledTimes(1);
+          expect(enqueue).not.toHaveBeenCalled();
+        }
       }
     }
   );
+
+  it.each([
+    { threshold: 9999, execution: 'background' },
+    { threshold: 10_000, execution: 'sync' },
+  ])(
+    'uses the configured hybrid threshold for medium impact ($execution)',
+    async ({ threshold, execution }) => {
+      const service = createService({ mode: 'hybrid', hybridThreshold: threshold });
+      const table = createTestTable();
+      const field = createComputedField();
+      const context = {} as IExecutionContext;
+      mockRowEstimate(service, 10_000);
+      const sync = vi.spyOn(service, 'executeSync').mockResolvedValue(ok(undefined));
+
+      await expect(service.assessComputationRisk(context, table, field)).resolves.toMatchObject({
+        reasons: ['largeBackfill'],
+        impact: { level: 'medium', execution, recalculationRows: 10_000 },
+      });
+      (await service.backfill(context, { table, field }))._unsafeUnwrap();
+      expect(sync).toHaveBeenCalledTimes(execution === 'sync' ? 1 : 0);
+      expect(service['outbox'].enqueueFieldBackfill).toHaveBeenCalledTimes(
+        execution === 'background' ? 1 : 0
+      );
+    }
+  );
+
+  it('uses frequent writes to defer hybrid saves and fetches duration only for preview', async () => {
+    const service = createService({ mode: 'hybrid', hybridThreshold: 5000 });
+    const { table, field } = createConditionalRiskFixture(HOST_TABLE_ID);
+    mockRowEstimate(service, 500);
+    const history = vi.spyOn(ComputedFieldRisk, 'readFrequentFieldWrites').mockResolvedValue(true);
+    const duration = vi
+      .spyOn(FieldDurationEstimate, 'readFieldDuration')
+      .mockResolvedValue({ min: 100, max: 300 });
+    const context = {} as IExecutionContext;
+    try {
+      const preview = await service.assessComputationRisk(context, table, field);
+      expect(preview?.impact).not.toHaveProperty('durationMs');
+      expect(duration).not.toHaveBeenCalled();
+
+      const eligiblePreview = await service.assessComputationRisk(
+        context,
+        table,
+        field,
+        undefined,
+        {
+          estimateDuration: true,
+        }
+      );
+      expect(eligiblePreview).toMatchObject({
+        reasons: expect.arrayContaining(['frequentWrites']),
+        impact: { level: 'high', execution: 'background', durationMs: { min: 100, max: 300 } },
+      });
+      duration.mockClear();
+
+      (await service.backfill(context, { table, field }))._unsafeUnwrap();
+      expect(service['outbox'].enqueueFieldBackfill).toHaveBeenCalledWith(
+        expect.objectContaining({ tableId: HOST_TABLE_ID, fieldIds: [FIELD_ID] }),
+        context
+      );
+      expect(duration).not.toHaveBeenCalled();
+    } finally {
+      history.mockRestore();
+      duration.mockRestore();
+    }
+  });
+
+  it.each([
+    { entry: 'single', rows: null },
+    { entry: 'wide batch', rows: null },
+    { entry: 'queued batch', rows: null },
+    { entry: 'single', rows: 100_000 },
+  ] as const)(
+    'rejects a dependency cycle with $rows estimated rows before $entry backfill',
+    async ({ entry, rows }) => {
+      const service = createService();
+      const fieldId = FieldId.create(FIELD_ID)._unsafeUnwrap();
+      const sourceId = FieldId.create(`fld${'s'.repeat(16)}`)._unsafeUnwrap();
+      const source = createFormulaField({
+        id: sourceId,
+        name: FieldName.create('Source')._unsafeUnwrap(),
+        expression: FormulaExpression.create(`{${fieldId}}`)._unsafeUnwrap(),
+      })._unsafeUnwrap();
+      const field = createFormulaField({
+        id: fieldId,
+        name: FieldName.create('Result')._unsafeUnwrap(),
+        expression: FormulaExpression.create(`{${sourceId}}`)._unsafeUnwrap(),
+      })._unsafeUnwrap();
+      const table = createTestTable(HOST_TABLE_ID, BASE_ID, [source, field]);
+      const other = createComputedField(`fld${'g'.repeat(16)}`);
+      const queue = entry === 'queued batch' ? new BackfillStageQueue([]) : undefined;
+      queue?.add({ table, fields: [other] });
+      mockRowEstimate(service, rows);
+      vi.mocked(service['outbox'].findOutstandingFieldBackfillTask).mockResolvedValue(
+        ok({ runIds: ['source_run'], taskIds: ['source_task'] })
+      );
+      const sync = vi.spyOn(service, 'executeSync').mockResolvedValue(ok(undefined));
+      const syncMany = vi
+        .spyOn(service, 'executeSyncMany')
+        .mockResolvedValue(ok({ fields: [other, field] }));
+      const context = {
+        transaction: { kind: 'unitOfWorkTransaction' },
+        undoRedo: { mode: 'undo' },
+      } as IExecutionContext;
+
+      const preview = await service.assessComputationRisk(context, table, field);
+      expect(preview?.impact).toMatchObject({ level: 'critical', execution: 'blocked' });
+      const admission = await service.assertCanBackfill(context, { table, field });
+      expect(admission._unsafeUnwrapErr()).toMatchObject({
+        message: expect.stringContaining('Circular dependency detected in fields'),
+        localization: { i18nKey: 'httpErrors.field.cycleDetectedCreateFieldGeneric' },
+      });
+
+      const result =
+        entry === 'single'
+          ? await service.backfill(context, { table, field })
+          : await service.backfillMany(context, { table, fields: [other, field], queue });
+
+      expect(result._unsafeUnwrapErr().code).toBe(
+        'validation.computed_backfill_requires_background'
+      );
+      expect(service['outbox'].findOutstandingFieldBackfillTask).not.toHaveBeenCalled();
+      expect(sync).not.toHaveBeenCalled();
+      expect(syncMany).not.toHaveBeenCalled();
+      expect(service['outbox'].enqueueFieldBackfill).not.toHaveBeenCalled();
+      if (queue) expect(queue.chains).toEqual([[{ table, fields: [other] }]]);
+    }
+  );
+
+  it('rolls back a field save when forced sync requires background recalculation', async () => {
+    const { db } = await createPGliteDb();
+    try {
+      const config = { pg: { connectionString: 'postgresql://localhost/data' } };
+      const unitOfWork = new PostgresUnitOfWork(db, db, config, config);
+      const service = createService(undefined, { db, metaDb: db, unitOfWork });
+      const { table, field } = createConditionalRiskFixture(HOST_TABLE_ID);
+      mockRowEstimate(service, 100_000);
+      await sql`create table saved_fields (id text primary key)`.execute(db);
+      const result = await unitOfWork.withTransaction(
+        {
+          actorId: ActorId.create(`usr${'a'.repeat(16)}`)._unsafeUnwrap(),
+          operationAttribution: startOperationAttribution(),
+        },
+        async (context) => {
+          await sql`insert into saved_fields values (${FIELD_ID})`.execute(
+            resolvePostgresDbOrTx(db, context)
+          );
+          return service.backfillMany(context, { table, fields: [field] });
+        }
+      );
+
+      expect(result._unsafeUnwrapErr().code).toBe(
+        'validation.computed_backfill_requires_background'
+      );
+      expect((await sql`select id from saved_fields`.execute(db)).rows).toEqual([]);
+      expect(service['outbox'].enqueueFieldBackfill).not.toHaveBeenCalled();
+    } finally {
+      await db.destroy();
+    }
+  });
 
   it.each([
     { layout: 'split', lookup: 'fails' },
@@ -748,11 +950,8 @@ describe('ComputedFieldBackfillService collectBackfillFields', () => {
           { db, metaDb, unitOfWork }
         );
         const { table, sourceTable, field } = createConditionalRiskFixture(FOREIGN_TABLE_ID);
-        // Supply catalog estimates so the fixture only needs to store metadata.
-        vi.spyOn(
-          service as unknown as { estimateTableRowCount: () => Promise<number | undefined> },
-          'estimateTableRowCount'
-        ).mockResolvedValue(1500);
+        // With readable metadata this small table can backfill inline.
+        mockRowEstimate(service, 100);
         const sync = vi
           .spyOn(service, 'executeSyncMany')
           .mockResolvedValue(ok({ fields: [field] }));
@@ -803,14 +1002,14 @@ describe('ComputedFieldBackfillService collectBackfillFields', () => {
         const data = await sql`select field_id from saved_data`.execute(db);
         expect(data.rows).toEqual([{ field_id: FIELD_ID }]);
         if (lookup === 'fails') {
-          expect(sync).toHaveBeenCalledTimes(1);
-          expect(enqueue).not.toHaveBeenCalled();
-        } else {
           expect(sync).not.toHaveBeenCalled();
           expect(enqueue).toHaveBeenCalledWith(
             expect.objectContaining({ tableId: HOST_TABLE_ID, fieldIds: [FIELD_ID] }),
             expect.anything()
           );
+        } else {
+          expect(sync).toHaveBeenCalledTimes(1);
+          expect(enqueue).not.toHaveBeenCalled();
         }
       } finally {
         await Promise.all(db === metaDb ? [metaDb.destroy()] : [db.destroy(), metaDb.destroy()]);
@@ -818,56 +1017,91 @@ describe('ComputedFieldBackfillService collectBackfillFields', () => {
     }
   );
 
-  it('enqueues hybrid transaction backfill when table row estimate is unavailable', async () => {
-    const service = createService({ mode: 'hybrid', hybridThreshold: 5000 });
-    const table = createTestTable();
-    const field = createComputedField();
-    const estimateTableRowCount = vi.spyOn(service as any, 'estimateTableRowCount');
-    const executeSyncMany = vi.spyOn(service, 'executeSyncMany');
+  it.each([
+    { rows: 1, source: 'owned', execution: 'sync' },
+    { rows: 100_000, source: 'owned', execution: 'blocked' },
+    { rows: undefined, source: 'owned', execution: 'blocked' },
+    { rows: 1, source: 'unrelated', execution: 'blocked' },
+    { rows: 1, source: 'unavailable', execution: 'blocked' },
+  ] as const)(
+    'uses $execution backfill with $rows host rows and an $source foreign source',
+    async ({ rows, source, execution }) => {
+      const service = createService();
+      const { table, field } = createConditionalRiskFixture(FOREIGN_TABLE_ID);
+      const pendingSource = createTestTable(FOREIGN_TABLE_ID);
+      vi.mocked(service['tableRepository'].findOne).mockImplementation(
+        async (_context, _spec, options) => {
+          if (source === 'unavailable') {
+            return err(domainError.infrastructure({ message: 'Foreign metadata unavailable' }));
+          }
+          return options?.state === 'activeWithPending'
+            ? ok(pendingSource)
+            : err(tableProvisionPendingError());
+        }
+      );
+      const context = { transaction: { kind: 'unitOfWorkTransaction' } } as IExecutionContext;
+      if (source === 'owned') recordLatestTableInTransactionScope(context, pendingSource);
+      mockRowEstimate(service, rows);
+      const sync = vi.spyOn(service, 'executeSyncMany').mockResolvedValue(ok({ fields: [field] }));
+      const result = await service.backfillMany(context, { table, fields: [field] });
 
-    estimateTableRowCount.mockResolvedValueOnce(undefined);
-
-    const result = await service.backfillMany(
-      {
-        transaction: { kind: 'unitOfWorkTransaction' },
-      } as IExecutionContext,
-      {
-        table,
-        fields: [field],
+      if (execution === 'sync') {
+        expect(result._unsafeUnwrap()).toEqual({ fields: [field] });
+        expect(sync).toHaveBeenCalledTimes(1);
+      } else {
+        expect(result._unsafeUnwrapErr().code).toBe(
+          'validation.computed_backfill_requires_background'
+        );
+        expect(sync).not.toHaveBeenCalled();
       }
-    );
+      expect(service['outbox'].enqueueFieldBackfill).not.toHaveBeenCalled();
+    }
+  );
 
-    expect(result.isOk()).toBe(true);
-    expect(executeSyncMany).not.toHaveBeenCalled();
-    expect((service as any).logger.warn).toHaveBeenCalledWith(
-      'computed:backfill:row_count_estimate_unavailable',
-      expect.objectContaining({
-        tableId: HOST_TABLE_ID,
-        mode: 'hybrid',
-        fallback: 'async',
-        inTransaction: true,
-      })
-    );
-    expect((service as any).outbox.enqueueFieldBackfill).toHaveBeenCalledTimes(1);
-  });
+  it.each([false, true])(
+    'enqueues hybrid backfill when table row evidence fails (transaction: %s)',
+    async (inTransaction) => {
+      const service = createService({ mode: 'hybrid', hybridThreshold: 5000 });
+      const table = createTestTable();
+      const field = createComputedField();
+      const executeSyncMany = vi.spyOn(service, 'executeSyncMany');
+      mockRowEstimate(service, undefined);
+      const context = (
+        inTransaction ? { transaction: { kind: 'unitOfWorkTransaction' } } : {}
+      ) as IExecutionContext;
+      const result = await service.backfillMany(context, { table, fields: [field] });
+
+      expect(result.isOk()).toBe(true);
+      expect(executeSyncMany).not.toHaveBeenCalled();
+      expect(service['outbox'].enqueueFieldBackfill).toHaveBeenCalledTimes(1);
+    }
+  );
 });
 
 describe('ComputedFieldBackfillService row evidence', () => {
-  it.each(['unanalyzed', 'failed'] as const)(
-    'preserves writeback when preview catalog evidence is %s',
-    async (evidence) => {
+  it.each([
+    { mode: 'hybrid', evidence: 'empty', execution: 'sync' },
+    { mode: 'sync', evidence: 'empty', execution: 'sync' },
+    { mode: 'hybrid', evidence: 'unanalyzed', execution: 'background' },
+    { mode: 'sync', evidence: 'stale-empty', execution: 'blocked' },
+    { mode: 'hybrid', evidence: 'catalog failure', execution: 'background' },
+    { mode: 'sync', evidence: 'capped probe failure', execution: 'blocked' },
+  ] as const)(
+    'uses $execution writeback in $mode mode when row evidence is $evidence',
+    async ({ mode, evidence, execution }) => {
       const { db } = await createPGliteDb();
       try {
         const connection = { pg: { connectionString: 'postgresql://localhost/test' } };
         const unitOfWork = new PostgresUnitOfWork(db, db, connection, connection);
         const service = createService(
-          { mode: 'hybrid', hybridThreshold: 5000 },
+          { mode, hybridThreshold: 5000 },
           { db, metaDb: db, unitOfWork }
         );
-        const { table, field } = createConditionalRiskFixture(HOST_TABLE_ID);
+        const table = createTestTable();
+        const field = createComputedField();
         const physicalTable = sql.table(`${BASE_ID}.${HOST_TABLE_ID}`);
         await sql`create schema ${sql.id(BASE_ID)}`.execute(db);
-        await sql`create table ${physicalTable} (id text primary key)`.execute(db);
+        await sql`create table ${physicalTable} (id text)`.execute(db);
         vi.spyOn(service, 'executeSyncMany').mockResolvedValue(ok({ fields: [field] }));
 
         const executionContext = {
@@ -876,10 +1110,23 @@ describe('ComputedFieldBackfillService row evidence', () => {
         };
         const saved = await unitOfWork.withTransaction(executionContext, async (context) => {
           const tx = resolvePostgresDbOrTx(db, context, 'data');
-          if (evidence === 'failed') {
-            // Simulate a catalog SQL error without changing the physical table under test.
-            await sql`create temp table pg_stat_all_tables (relid oid)`.execute(tx);
-            await sql`set local search_path to pg_temp, pg_catalog, public`.execute(tx);
+          if (evidence === 'stale-empty') await sql`analyze ${physicalTable}`.execute(tx);
+          if (evidence === 'unanalyzed' || evidence === 'stale-empty') {
+            const rows = mode === 'sync' ? 100_001 : 5_001;
+            await sql`
+              insert into ${physicalTable} select i::text from generate_series(1, ${rows}) i
+            `.execute(tx);
+            const level = mode === 'sync' ? 'critical' : 'medium';
+            const preview = await service.assessComputationRisk(context, table, field);
+            expect(preview?.impact).toMatchObject({ level, execution });
+            if (mode === 'sync') expect(preview?.impact).not.toHaveProperty('recalculationRows');
+          } else if (evidence === 'catalog failure' || evidence === 'capped probe failure') {
+            if (evidence === 'catalog failure') {
+              await sql`create temp table pg_stat_all_tables (relid oid)`.execute(tx);
+              await sql`set local search_path to pg_temp, pg_catalog, public`.execute(tx);
+            } else {
+              await sql`alter table ${physicalTable} rename to moved_records`.execute(tx);
+            }
             await expect(service.assessComputationRisk(context, table, field)).rejects.toThrow(
               'Computed field risk evidence unavailable'
             );
@@ -888,19 +1135,35 @@ describe('ComputedFieldBackfillService row evidence', () => {
               service.assessComputationRisk(context, table, field)
             ).resolves.toBeUndefined();
           }
+          const admission = await service.assertCanBackfill(context, { table, field });
           const backfill = await service.backfillMany(context, { table, fields: [field] });
-          if (backfill.isErr()) return backfill;
+          if (execution === 'blocked') {
+            expect(admission._unsafeUnwrapErr().code).toBe(
+              'validation.computed_backfill_requires_background'
+            );
+            expect(backfill._unsafeUnwrapErr().code).toBe(
+              'validation.computed_backfill_requires_background'
+            );
+          } else {
+            expect(admission.isOk()).toBe(true);
+            expect(backfill._unsafeUnwrap()).toEqual({ fields: [field] });
+          }
+          if (evidence === 'capped probe failure') {
+            await sql`
+              alter table ${sql.id(BASE_ID, 'moved_records')} rename to ${sql.id(HOST_TABLE_ID)}
+            `.execute(tx);
+          }
           await sql`insert into ${physicalTable} values (${FIELD_ID})`.execute(tx);
-          return backfill;
+          return ok(undefined);
         });
 
-        expect(saved._unsafeUnwrap({ withStackTrace: true })).toEqual({ fields: [field] });
-        expect((await sql`select id from ${physicalTable}`.execute(db)).rows).toEqual([
-          { id: FIELD_ID },
-        ]);
-        expect(service.executeSyncMany).toHaveBeenCalledTimes(evidence === 'unanalyzed' ? 1 : 0);
+        expect(saved.isOk()).toBe(true);
+        expect(
+          (await sql`select id from ${physicalTable} where id = ${FIELD_ID}`.execute(db)).rows
+        ).toEqual([{ id: FIELD_ID }]);
+        expect(service.executeSyncMany).toHaveBeenCalledTimes(execution === 'sync' ? 1 : 0);
         expect(service['outbox'].enqueueFieldBackfill).toHaveBeenCalledTimes(
-          evidence === 'failed' ? 1 : 0
+          execution === 'background' ? 1 : 0
         );
       } finally {
         await db.destroy();
@@ -1050,7 +1313,7 @@ describe('ComputedFieldBackfillService with a stage queue', () => {
 
   it('queues large tables too', async () => {
     const service = createService({ mode: 'hybrid', hybridThreshold: 5000 });
-    vi.spyOn(service as any, 'estimateTableRowCount').mockResolvedValue(5001);
+    mockRowEstimate(service, 5001);
     const queue = createQueue();
 
     await service.backfillMany(transaction, { table: source, fields: [first!], queue });

@@ -174,8 +174,16 @@ describe('span predicates', () => {
   });
 
   it('keeps the prisma spine and drops the rest', () => {
-    expect(isDroppedPrismaSpan(makeSpan({ name: 'prisma:client:serialize' }))).toBe(true);
-    expect(isDroppedPrismaSpan(makeSpan({ name: 'prisma:engine:db_query' }))).toBe(false);
+    // The spans Prisma 7 emits for a query.
+    for (const name of [
+      'prisma:client:serialize',
+      'prisma:client:connect',
+      'prisma:client:compile',
+    ]) {
+      expect(isDroppedPrismaSpan(makeSpan({ name }))).toBe(true);
+    }
+    expect(isDroppedPrismaSpan(makeSpan({ name: 'prisma:client:operation' }))).toBe(false);
+    expect(isDroppedPrismaSpan(makeSpan({ name: 'prisma:client:db_query' }))).toBe(false);
     expect(isDroppedPrismaSpan(makeSpan({ name: 'pg.query' }))).toBe(false);
   });
 
@@ -321,10 +329,10 @@ describe('createSmartSpanProcessor', () => {
       attributes: { 'http.request.method': 'GET', [ATTR_HTTP_RESPONSE_STATUS_CODE]: 200 },
     });
     startSpan(processor, root);
-    runSpan(processor, makeSpan({ name: 'prisma:engine:db_query' }));
+    runSpan(processor, makeSpan({ name: 'prisma:client:db_query' }));
     processor.onEnd(root);
     await processor.forceFlush();
-    expect(names(batchExporter)).toEqual(['prisma:engine:db_query']);
+    expect(names(batchExporter)).toEqual(['prisma:client:db_query']);
     expect(names(priorityExporter)).toEqual(['slow-http']);
   });
 
@@ -499,9 +507,9 @@ describe('createSmartSpanProcessor', () => {
     const { processor, batchExporter } = createProcessor();
     // sampled trace: non-spine prisma dropped, spine kept
     runSpan(processor, makeSpan({ traceId: SAMPLED_TRACE_ID, name: 'prisma:client:serialize' }));
-    runSpan(processor, makeSpan({ traceId: SAMPLED_TRACE_ID, name: 'prisma:engine:db_query' }));
+    runSpan(processor, makeSpan({ traceId: SAMPLED_TRACE_ID, name: 'prisma:client:db_query' }));
     await processor.forceFlush();
-    expect(names(batchExporter)).toEqual(['prisma:engine:db_query']);
+    expect(names(batchExporter)).toEqual(['prisma:client:db_query']);
 
     // unsampled trace: non-spine prisma is never buffered, so promotion does not flush it
     const { processor: p2, batchExporter: b2 } = createProcessor();

@@ -342,6 +342,10 @@ const normalizePoolConfig = (
   };
 };
 
+/** The URL without the parameters only Prisma reads (`schema`, `connection_limit`, ...), for pg. */
+export const toPgConnectionString = (connectionString: string): string =>
+  normalizePoolConfig(connectionString, {}).connectionString;
+
 const quoteIdentifier = (name: string): string => `"${name.replaceAll('"', '""')}"`;
 
 const prependSearchPath = `SELECT pg_catalog.set_config(

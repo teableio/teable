@@ -1,22 +1,19 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import {
-  checkDependencies,
-  collectDependencies,
-  compareDependencies,
-} from './nest-v1-dependencies.mjs';
+import { checkDependencies, collectDependencies } from './nest-v1-dependencies.mjs';
 
 const script = fileURLToPath(new URL('./nest-v1-dependencies.mjs', import.meta.url));
+const baseline = 'community/apps/nestjs-backend/scripts/nest-v1-dependencies.baseline.json';
 const ce = 'community/apps/nestjs-backend/src';
 const ee = 'enterprise/backend-ee/src';
 const service = `${ce}/features/record/record.service.ts`;
 
-function fixture(t) {
+function fixture(t, { legacySources = true } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'nest-v1-baseline-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const write = (file, content) => {
@@ -38,8 +35,10 @@ function fixture(t) {
       })
     );
   }
-  write(service, 'export class RecordService { read() {} }');
-  write(`${ce}/features/field/field.service.ts`, 'export class FieldService {}');
+  if (legacySources) {
+    write(service, 'export class RecordService { read() {} }');
+    write(`${ce}/features/field/field.service.ts`, 'export class FieldService {}');
+  }
   write(`${ce}/features/auth/permission.service.ts`, 'export class PermissionService {}');
   return { root, write };
 }
@@ -132,7 +131,7 @@ test('detects namespace, token/property injection and provider registration sepa
   );
 });
 
-test('a factory inject list adds a provider edge even when its import is already baselined', (t) => {
+test('a factory inject list adds a provider edge alongside its import', (t) => {
   const f = fixture(t);
   const consumer = `${ce}/features/task/factory.ts`;
   const imported = "import { RecordService } from '../record/record.service';";
@@ -142,10 +141,10 @@ test('a factory inject list adds a provider edge even when its import is already
     consumer,
     `${imported}\nexport const factory = { provide: 'worker', inject: [RecordService], useFactory: (records) => records };`
   );
-  assert.deepEqual(compareDependencies(collectDependencies(f.root), baseline), {
-    added: [edge(consumer, 'provider', 'factory:inject')],
-    removed: [],
-  });
+  assert.deepEqual(
+    byKey(collectDependencies(f.root)),
+    byKey([...baseline, edge(consumer, 'provider', 'factory:inject')])
+  );
 });
 
 test('two Module decorators in the same file have distinct provider owners', (t) => {
@@ -156,10 +155,10 @@ test('two Module decorators in the same file have distinct provider owners', (t)
   f.write(consumer, first);
   const baseline = collectDependencies(f.root);
   f.write(consumer, `${first}\n@Module({ providers: [RecordService] }) export class Second {}`);
-  assert.deepEqual(compareDependencies(collectDependencies(f.root), baseline), {
-    added: [edge(consumer, 'provider', 'Second:providers')],
-    removed: [],
-  });
+  assert.deepEqual(
+    byKey(collectDependencies(f.root)),
+    byKey([...baseline, edge(consumer, 'provider', 'Second:providers')])
+  );
 });
 
 test('CommonJS destructuring retains constructor injection identity', (t) => {
@@ -173,10 +172,10 @@ test('CommonJS destructuring retains constructor injection identity', (t) => {
     consumer,
     `${imported}\nexport class Consumer { constructor(@Inject(Legacy) records) {} }`
   );
-  assert.deepEqual(compareDependencies(collectDependencies(f.root), baseline), {
-    added: [edge(consumer, 'injection', 'Consumer')],
-    removed: [],
-  });
+  assert.deepEqual(
+    byKey(collectDependencies(f.root)),
+    byKey([...baseline, edge(consumer, 'injection', 'Consumer')])
+  );
 });
 
 test('an object-rest binding is not a named CommonJS export', (t) => {
@@ -205,10 +204,10 @@ test('shorthand metadata follows its initializer and retains the module owner', 
   f.write(consumer, first);
   const baseline = collectDependencies(f.root);
   f.write(consumer, `${first}\n@Module({ providers }) export class ConsumerModule {}`);
-  assert.deepEqual(compareDependencies(collectDependencies(f.root), baseline), {
-    added: [edge(consumer, 'provider', 'ConsumerModule:providers')],
-    removed: [],
-  });
+  assert.deepEqual(
+    byKey(collectDependencies(f.root)),
+    byKey([...baseline, edge(consumer, 'provider', 'ConsumerModule:providers')])
+  );
 });
 
 test('CommonJS namespace injection resolves the accessed service, not the module container', (t) => {
@@ -221,15 +220,15 @@ test('CommonJS namespace injection resolves the accessed service, not the module
     consumer,
     `${imported}\nexport class Consumer { constructor(@Inject(Legacy.RecordService) records) {} }`
   );
-  assert.deepEqual(compareDependencies(collectDependencies(f.root), baseline), {
-    added: [edge(consumer, 'injection', 'Consumer')],
-    removed: [],
-  });
+  assert.deepEqual(
+    byKey(collectDependencies(f.root)),
+    byKey([...baseline, edge(consumer, 'injection', 'Consumer')])
+  );
 });
 
 test('retains legacy identity through EE subclass wrappers without class-name guessing', (t) => {
   const f = fixture(t);
-  const wrapper = `${ee}/features/community/record/record.service.ts`;
+  const wrapper = `${ee}/features/override/engine-wrapper.ts`;
   f.write(
     wrapper,
     "import { RecordService as Base } from '@teable/backend/features/record/record.service'; export class EnterpriseRecords extends Base {}"
@@ -237,7 +236,7 @@ test('retains legacy identity through EE subclass wrappers without class-name gu
   const consumer = `${ee}/features/task/consumer.ts`;
   f.write(
     consumer,
-    "import { EnterpriseRecords as R } from '../community/record/record.service'; export class Consumer { constructor(records: R) {} }"
+    "import { EnterpriseRecords as R } from '../override/engine-wrapper'; export class Consumer { constructor(records: R) {} }"
   );
   const expected = edge(consumer, 'injection', 'Consumer', wrapper, 'EnterpriseRecords');
   assert.ok(
@@ -247,12 +246,15 @@ test('retains legacy identity through EE subclass wrappers without class-name gu
 
 test('allows local same-named symbols, host services, v2 adapters and legacy internal wiring', (t) => {
   const f = fixture(t);
-  f.write(`${ce}/features/table/table-index.service.ts`, 'export class TableIndexService {}');
+  f.write(`${ce}/features/table/table-move.service.ts`, 'export class TableMoveService {}');
   f.write(
     `${ce}/features/record/cross-base-link-access.service.ts`,
     'export class CrossBaseLinkAccessService {}'
   );
-  f.write(`${ce}/features/record/record-v2.service.ts`, 'export class RecordV2Service {}');
+  f.write(
+    `${ce}/features/record/open-api/record-open-api-v2.service.ts`,
+    'export class RecordOpenApiV2Service {}'
+  );
   f.write(
     `${ce}/features/record/internal.ts`,
     "import { FieldService } from '../field/field.service'; export class Worker { constructor(field: FieldService) {} }"
@@ -260,12 +262,12 @@ test('allows local same-named symbols, host services, v2 adapters and legacy int
   f.write(
     `${ce}/features/v2/host.ts`,
     `
-    import { TableIndexService } from '../table/table-index.service';
+    import { TableMoveService } from '../table/table-move.service';
     import { CrossBaseLinkAccessService } from '../record/cross-base-link-access.service';
     import { PermissionService } from '../auth/permission.service';
-    import { RecordV2Service } from '../record/record-v2.service';
+    import { RecordOpenApiV2Service } from '../record/open-api/record-open-api-v2.service';
     class RecordService {}
-    export class Consumer { constructor(a: RecordService, b: PermissionService, c: TableIndexService, d: CrossBaseLinkAccessService, e: RecordV2Service) {} }
+    export class Consumer { constructor(a: RecordService, b: PermissionService, c: TableMoveService, d: CrossBaseLinkAccessService, e: RecordOpenApiV2Service) {} }
     const message = "import { RecordService } from '../record/record.service'";
   `
   );
@@ -334,40 +336,181 @@ test('tracks query-builder interface and custom injection decorator identities',
   );
 });
 
-test('the CLI rejects added edges and stale entries, then accepts a shrinking baseline', (t) => {
-  const f = fixture(t);
-  const consumer = `${ce}/features/task/consumer.ts`;
-  f.write(consumer, "import { RecordService } from '../record/record.service';");
-  const baseline = collectDependencies(f.root);
-  const save = (edges) =>
-    f.write(
-      'community/apps/nestjs-backend/scripts/nest-v1-dependencies.baseline.json',
-      JSON.stringify(edges)
-    );
+test('the CLI rejects a dependency even if its exact edge was manually added to the baseline', (t) => {
+  const f = fixture(t, { legacySources: false });
+  const consumer = `${ee}/features/v2/consumer.ts`;
+  const retainedInterface = `${ce}/features/record/query-builder/record-query-builder.interface.ts`;
+  f.write(
+    retainedInterface,
+    'export interface IRecordQueryBuilder {} export interface IRecordQueryFilterContext {}'
+  );
+  f.write(
+    `${ce}/db-provider/postgres.provider.ts`,
+    "import type { IRecordQueryFilterContext } from '../features/record/query-builder/record-query-builder.interface';\n" +
+      'export class PostgresProvider { filter(context: IRecordQueryFilterContext) { return context; } }'
+  );
   const cli = () => spawnSync(process.execPath, [script, '--root', f.root], { encoding: 'utf8' });
-  save(baseline);
+
+  f.write(baseline, '[]');
   assert.equal(cli().status, 0);
 
   f.write(
     consumer,
-    "import { RecordService } from '../record/record.service'; export class Consumer { constructor(records: RecordService) {} }"
+    "import type { IRecordQueryBuilder } from '@teable/backend/features/record/query-builder/record-query-builder.interface';"
   );
   let result = cli();
   assert.equal(result.status, 1);
-  assert.match(
-    result.stderr,
-    /NEW v1 dependency:.*consumer.ts.*RecordService \(injection:Consumer\)/
-  );
+  assert.match(result.stderr, /NEW v1 dependency:.*consumer.ts.*IRecordQueryBuilder/);
 
-  f.write(consumer, 'export class Consumer {}');
+  f.write(baseline, JSON.stringify(collectDependencies(f.root)));
   result = cli();
   assert.equal(result.status, 1);
-  assert.match(result.stderr, /STALE baseline.*consumer.ts.*RecordService/);
-  save([]);
-  assert.equal(cli().status, 0);
+  assert.match(result.stderr, /retired v1 dependency baseline must stay empty/);
 });
 
-test('formatting and local import aliases do not churn stable baseline identities', (t) => {
+test('rejects a V2 host import of legacy query-builder options', (t) => {
+  const f = fixture(t, { legacySources: false });
+  const consumer = `${ee}/features/v2/consumer.ts`;
+  const contract = `${ce}/features/record/query-builder/record-query-builder.interface.ts`;
+  f.write(baseline, '[]');
+  f.write(contract, 'export interface ICreateRecordQueryBuilderOptions { tableId: string }');
+  f.write(
+    consumer,
+    "import type { ICreateRecordQueryBuilderOptions as Options } from '@teable/backend/features/record/query-builder/record-query-builder.interface';\n" +
+      'export function build(options: Options) { return options.tableId; }'
+  );
+  assert.throws(() => checkDependencies(f.root), {
+    message: `NEW v1 dependency: v2-host: ${consumer} -> ${contract}#ICreateRecordQueryBuilderOptions (import)`,
+  });
+});
+
+test('rejects orphaned engine implementations in both backend roots with an empty dependency graph', (t) => {
+  const f = fixture(t, { legacySources: false });
+  const retiredFiles = [
+    `${ce}/features/calculation/link.service.ts`,
+    `${ee}/features/community/base/base-import.service.ts`,
+    `${ee}/features/community/record/record.service.ts`,
+    `${ee}/features/field/field-calculate/restored.mjs`,
+    `${ce}/features/record/compatibility-engine.service.ts`,
+    `${ee}/features/community/record/compatibility-v2.ts`,
+    `${ce}/features/view/model/factory.ts`,
+  ];
+  f.write(baseline, '[]');
+  for (const file of retiredFiles) f.write(file, 'export class Restored {}');
+
+  assert.deepEqual(collectDependencies(f.root), []);
+  assert.throws(
+    () => checkDependencies(f.root),
+    (error) => {
+      for (const file of retiredFiles) {
+        assert.ok(error.message.includes(`RETIRED v1 engine source: ${file}`));
+      }
+      return true;
+    }
+  );
+});
+
+test('rejects a restored deleted path even after it is added to the retained inventory', (t) => {
+  const f = fixture(t, { legacySources: false });
+  const deletedPaths = [
+    'db-provider/search-query/get-offset.ts',
+    'features/view/model/factory.ts',
+  ];
+  const permitted = 'db-provider/search-query/host-compatibility.ts';
+  const amendedGuard = 'nest-v1-dependencies.mjs';
+  const injectedEntries = [...deletedPaths, permitted]
+    .map((path) => JSON.stringify(path))
+    .join(',\n');
+  // Exercise a proposed inventory change without making it configurable in the real CLI.
+  f.write(
+    amendedGuard,
+    readFileSync(script, 'utf8')
+      .replace("from 'typescript';", `from ${JSON.stringify(import.meta.resolve('typescript'))};`)
+      .replace(
+        'const retainedCommunitySources = new Set([',
+        `const retainedCommunitySources = new Set([\n${injectedEntries},`
+      )
+  );
+  const cli = () =>
+    spawnSync(process.execPath, [resolve(f.root, amendedGuard), '--root', f.root], {
+      encoding: 'utf8',
+    });
+  f.write(baseline, '[]');
+  f.write(`${ce}/${permitted}`, 'export function hostCompatibility() {}');
+  const control = cli();
+  assert.equal(control.status, 0, control.stderr);
+
+  for (const deleted of deletedPaths) {
+    f.write(`${ce}/${deleted}`, 'export function restored() {}');
+  }
+  const restored = cli();
+  assert.equal(restored.status, 1);
+  assert.equal(
+    restored.stderr.trim(),
+    deletedPaths.map((deleted) => `RETIRED v1 engine source: ${ce}/${deleted}`).join('\n')
+  );
+});
+
+test('allows the base-node dependency graph used by the retained move service', (t) => {
+  const f = fixture(t, { legacySources: false });
+  f.write(baseline, '[]');
+  f.write(
+    `${ce}/features/base-node/base-dependency-graph.service.ts`,
+    'export class BaseDependencyGraphService { neighbours() { return []; } }'
+  );
+  f.write(
+    `${ce}/features/base-node/base-node-move.service.ts`,
+    "import { BaseDependencyGraphService } from './base-dependency-graph.service';\n" +
+      'export class BaseNodeMoveService { constructor(readonly graph: BaseDependencyGraphService) {} }'
+  );
+  assert.deepEqual(checkDependencies(f.root), []);
+});
+
+test('rejects a renamed v1 query helper imported by the retained Postgres provider', (t) => {
+  const f = fixture(t, { legacySources: false });
+  const provider = `${ce}/db-provider/postgres.provider.ts`;
+  const helper = `${ce}/db-provider/search-query/get-offset-compat.ts`;
+  f.write(baseline, '[]');
+  f.write(helper, 'export function getOffset(take: number, page: number) { return take * page; }');
+  f.write(
+    provider,
+    "import { getOffset } from './search-query/get-offset-compat';\n" +
+      'export class PostgresProvider { search(take: number, page: number) { return getOffset(take, page); } }'
+  );
+  assert.deepEqual(collectDependencies(f.root), [
+    edge(provider, 'import', '', helper, 'getOffset'),
+  ]);
+  assert.throws(() => checkDependencies(f.root), {
+    message: `RETIRED v1 engine source: ${helper}`,
+  });
+});
+
+test('rejects a renamed v1 executor reached through a retained record controller helper', (t) => {
+  const f = fixture(t, { legacySources: false });
+  const controller = `${ce}/features/record/open-api/record-open-api.controller.ts`;
+  const bridge = `${ce}/features/record/open-api/link-cell-value.util.ts`;
+  const executor = `${ce}/features/record/legacy-executor.ts`;
+  f.write(baseline, '[]');
+  f.write(executor, 'export function executeLegacyQuery(query: () => unknown) { return query(); }');
+  f.write(bridge, "export { executeLegacyQuery as readLinkCell } from '../legacy-executor';");
+  f.write(
+    controller,
+    "import { readLinkCell } from './link-cell-value.util';\n" +
+      'export class RecordOpenApiController { read(query: () => unknown) { return readLinkCell(query); } }'
+  );
+  assert.deepEqual(
+    byKey(collectDependencies(f.root)),
+    byKey([
+      edge(controller, 'import', '', executor, 'executeLegacyQuery'),
+      edge(bridge, 'export', '', executor, 'executeLegacyQuery'),
+    ])
+  );
+  assert.throws(() => checkDependencies(f.root), {
+    message: `RETIRED v1 engine source: ${executor}`,
+  });
+});
+
+test('formatting and local import aliases do not change dependency identities', (t) => {
   const f = fixture(t);
   const consumer = `${ce}/features/task/consumer.ts`;
   f.write(
@@ -379,25 +522,18 @@ test('formatting and local import aliases do not churn stable baseline identitie
     consumer,
     "\n// header\nimport { RecordService as New } from '../record/record.service';\n\nexport class Consumer {\n constructor(other: New) {}\n}\n"
   );
-  assert.deepEqual(compareDependencies(collectDependencies(f.root), baseline), {
-    added: [],
-    removed: [],
-  });
+  assert.deepEqual(collectDependencies(f.root), baseline);
 });
 
-test('fails closed on missing roots, invalid TypeScript, malformed or duplicate baselines', (t) => {
+test('fails closed on missing roots and invalid TypeScript', (t) => {
   const f = fixture(t);
-  const item = edge(`${ce}/features/task/consumer.ts`);
-  assert.throws(() => compareDependencies([], {}), /must be an array/);
-  assert.throws(() => compareDependencies([], [{ source: 'missing fields' }]), /Invalid/);
-  assert.throws(() => compareDependencies([], [item, item]), /Duplicate/);
   f.write(`${ce}/features/v2/broken.ts`, 'export class {');
   assert.throws(() => collectDependencies(f.root), /expected|Unexpected/);
   rmSync(join(f.root, ee), { recursive: true });
   assert.throws(() => collectDependencies(f.root), /ENOENT/);
 });
 
-test('real Nest source dependencies exactly match the reviewed baseline', () => {
+test('real Nest sources contain no restored v1 engine or dependencies', () => {
   const root = resolve(dirname(script), '../../../..');
   checkDependencies(root);
 });

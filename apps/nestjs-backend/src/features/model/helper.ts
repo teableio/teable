@@ -1,4 +1,4 @@
-import type { Prisma } from '@teable/db-main-prisma';
+import type { IModelWriteEvent } from '@teable/db-main-prisma';
 import type { ClsService } from 'nestjs-cls';
 import type { IPerformanceCacheStore, PerformanceCacheService } from '../../performance-cache';
 import type { IClsStore } from '../../types/cls';
@@ -13,7 +13,7 @@ export const queueClearCacheKeys = (
 };
 
 export const clearCache = async (
-  params: Prisma.MiddlewareParams,
+  { inTransaction }: Pick<IModelWriteEvent, 'inTransaction'>,
   clearCacheKeys: (keyof IPerformanceCacheStore)[],
   performanceCacheService: PerformanceCacheService,
   cls: ClsService<IClsStore>
@@ -22,11 +22,11 @@ export const clearCache = async (
     return;
   }
 
-  // Always defer invalidation until after the write. Deleting before `next()`
+  // Always defer invalidation until after the write. Deleting before it lands
   // opens a window where a concurrent reader can refill Redis with the old
   // row; for long-TTL keys (e.g. instance settings) that stale blob then
   // survives until expiry.
-  if (params.runInTransaction && cls.isActive()) {
+  if (inTransaction && cls.isActive()) {
     queueClearCacheKeys(cls, clearCacheKeys);
     return;
   }

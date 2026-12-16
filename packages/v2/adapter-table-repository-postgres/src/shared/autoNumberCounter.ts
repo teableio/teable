@@ -76,8 +76,7 @@ export const normalizeAutoNumberCounterKey = (tableName: string): string => {
   return schemaName ? `${schemaName}.${plainTableName}` : `public.${plainTableName}`;
 };
 
-const toPhysicalTableRef = (tableName: string) =>
-  sql.raw(toQualifiedIdentifierLiteral(tableName));
+const toPhysicalTableRef = (tableName: string) => sql.raw(toQualifiedIdentifierLiteral(tableName));
 
 const resolveCounterTableName = (db: Kysely<DynamicDB>): string =>
   resolveTableName(db, AUTO_NUMBER_COUNTER_TABLE);
@@ -252,9 +251,7 @@ export const advanceUnderlyingSequenceFloor = async (
   const stepCount = row?.step_count == null ? 0 : Number(row.step_count);
   const usedNonAtomicSetval = isTruthySqlFlag(row?.used_setval);
   const expectedSteps =
-    previousLastValue !== null &&
-    previousLastValue < floorValue &&
-    !usedNonAtomicSetval
+    previousLastValue !== null && previousLastValue < floorValue && !usedNonAtomicSetval
       ? floorValue - previousLastValue
       : 0;
   const concurrentNextvalObserved =

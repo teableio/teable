@@ -60,6 +60,10 @@
     "nothingToUndo": "لا يوجد ما يمكن التراجع عنه",
     "nothingToRedo": "لا يوجد ما يمكن إعادته",
     "undoSucceed": "تم التراجع بنجاح",
+    "recordsRestored": "تمت استعادة {{restored}} من {{requested}} سجلًا.",
+    "recordsPermanentlyCleared": "السجلات المحذوفة نهائيًا: {{count}}.",
+    "recordsAlreadyPresent": "السجلات الموجودة بالفعل: {{count}}.",
+    "recordsUnavailable": "سجلات غير متاحة لسبب غير معروف: {{count}}.",
     "redoSucceed": "تمت الإعادة بنجاح",
     "undoing": "جارٍ التراجع...",
     "redoing": "جارٍ الإعادة..."
@@ -1657,7 +1661,8 @@
     "mail": {
       "failedToSendEmail": "فشل إرسال البريد الإلكتروني",
       "recipientRequired": "يجب أن يحتوي الحقل \"to\" أو \"bcc\" على عنوان بريد إلكتروني صالح واحد على الأقل",
-      "allUnsubscribed": "ألغى جميع المستلمين اشتراكهم. تحقق من قائمة إلغاء الاشتراك."
+      "allUnsubscribed": "ألغى جميع المستلمين اشتراكهم. تحقق من قائمة إلغاء الاشتراك.",
+      "unsubscribeImportNoEmailColumn": "لا يحتوي الملف على عمود باسم \"email\". أضف صف عناوين بهذا الاسم ثم أعد الاستيراد."
     },
     "user": {
       "disallowSignUp": "عطّل المسؤول التسجيل في هذه النسخة",

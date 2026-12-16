@@ -22,6 +22,7 @@ const consequenceMessages = {
   'base.duplicate.link.option_disabled_converted': 'copyLinksConverted',
   'base.duplicate.link.partial_selection_disconnected': 'linksDisconnectedDetail',
   'base.duplicate.link.same_space_preserved': 'linksPreservedDetail',
+  'base.duplicate.view.filter_conditions_removed': 'viewFiltersRemovedDetail',
 } as const;
 
 const blockerMessages = {

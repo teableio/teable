@@ -366,7 +366,25 @@
           "missingIndex": "Für ein Feld zum Abgleichen oder Sortieren fehlt ein passender Index. Bitten Sie einen Administrator, die Indizes zu prüfen.",
           "frequentWrites": "Die Quelldaten ändern sich häufig. Verwenden Sie eine Quelle, die sich seltener ändert, oder grenzen Sie den Filter ein.",
           "deepDependency": "Dieses Feld hängt von einer langen Kette berechneter Felder ab. Verkürzen Sie die Kette oder verwenden Sie ein gespeichertes Feld.",
-          "dependencyCycle": "Die Abhängigkeiten können einen Kreis bilden. Ändern Sie die Referenzen, damit dieses Feld nicht indirekt von sich selbst abhängt."
+          "dependencyCycle": "Die Abhängigkeiten können einen Kreis bilden. Ändern Sie die Referenzen, damit dieses Feld nicht indirekt von sich selbst abhängt.",
+          "largeBackfill": "Diese Änderung berechnet das Feld für viele vorhandene Datensätze neu.",
+          "downstreamBackfill": "Beim Speichern dieser Änderung werden auch abhängige Felder neu berechnet. Prüfen Sie vor dem Fortfahren den Umfang der Neuberechnung."
+        },
+        "impact": {
+          "medium": "Mittlere Auswirkungen",
+          "high": "Hohe Auswirkungen",
+          "critical": "Kritische Auswirkungen",
+          "rows": "Geschätzte Anzahl der neu zu berechnenden Datensätze: {{rows}}",
+          "tables": "Betroffene Tabellen (einschließlich dieser Tabelle): {{count}}",
+          "downstream": "Betroffene abhängige Felder: {{count}}",
+          "duration": "Geschätzte Dauer der Neuberechnung für dieses Feld: {{min}} bis {{max}}",
+          "unknownRows": "Die Anzahl der neu zu berechnenden Datensätze lässt sich nicht schätzen.",
+          "unknownScope": "Der vollständige Umfang der Neuberechnung ist unbekannt.",
+          "unknownDuration": "Für dieses Feld liegt keine Zeitschätzung zur Neuberechnung vor.",
+          "sync": "Die Neuberechnung läuft beim Speichern. Sie lässt sich in den Feldeinstellungen nicht stoppen.",
+          "background": "Die Neuberechnung läuft nach dem Speichern im Hintergrund. Bis zum Abschluss können Ergebnisse veraltet sein oder fehlen. Bitten Sie einen Administrator, ausstehende Berechnungen zu pausieren oder abzubrechen.",
+          "blocked": "Diese Änderung lässt sich nicht mit sofortiger Neuberechnung speichern. Bitten Sie einen Administrator, die Hintergrundverarbeitung zu aktivieren.",
+          "runBackground": "Speichern und im Hintergrund neu berechnen"
         }
       },
       "areYouSurePerformIt": "Sind Sie sicher, dass Sie das durchführen wollen?",

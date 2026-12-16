@@ -3,6 +3,7 @@ import { err, ok, safeTry } from 'neverthrow';
 import type { Result } from 'neverthrow';
 
 import { ForeignTableLoaderService } from '../application/services/ForeignTableLoaderService';
+import { areRecordFieldValuesEqual } from '../application/services/RecordFieldValueEquality';
 import { TableQueryService } from '../application/services/TableQueryService';
 import { TableUpdateFlow } from '../application/services/TableUpdateFlow';
 import { domainError, isDomainError, type DomainError } from '../domain/shared/DomainError';
@@ -33,12 +34,18 @@ import { TableUpdateFieldHasErrorSpec } from '../domain/table/specs/TableUpdateF
 import { Table as TableAggregate } from '../domain/table/Table';
 import type { Table } from '../domain/table/Table';
 import type { ICommandBus } from '../ports/CommandBus';
+import type { IDomainWriteTransaction } from '../ports/DomainWriteTransaction';
 import * as ExecutionContextPort from '../ports/ExecutionContext';
 import * as FieldTrashRepositoryPort from '../ports/FieldTrashRepository';
 import { AsyncIterableQueue } from '../ports/memory/AsyncIterableQueue';
 import * as TableRecordQueryRepositoryPort from '../ports/TableRecordQueryRepository';
 import * as TableRecordRepositoryPort from '../ports/TableRecordRepository';
 import * as TableRepositoryPort from '../ports/TableRepository';
+import {
+  NoopTableSchemaCoordination,
+  withTableSchemaCoordination,
+  type ITableSchemaCoordination,
+} from '../ports/TableSchemaCoordination';
 import { v2CoreTokens } from '../ports/tokens';
 import { TraceSpan } from '../ports/TraceSpan';
 import * as UnitOfWorkPort from '../ports/UnitOfWork';
@@ -54,6 +61,8 @@ import {
   type DeferredFieldConstraint,
 } from './RestoreFieldSnapshotInput';
 import { RestoreFieldStreamCommand } from './RestoreFieldStreamCommand';
+import { UpdateRecordsCommand } from './UpdateRecordsCommand';
+import type { UpdateRecordsResult } from './UpdateRecordsHandler';
 
 export interface RestoreFieldStreamProgressEvent {
   id: 'progress';
@@ -106,6 +115,23 @@ type RestoredFieldsOutcome = {
   readonly snapshotReferenceFieldIds: ReadonlyArray<string>;
 };
 
+const normalizeRestoredCell = (value: unknown, fieldType: string | undefined): unknown => {
+  if (value == null) return value;
+  if (fieldType === 'date') {
+    const time = value instanceof Date ? value.getTime() : Date.parse(String(value));
+    return Number.isNaN(time) ? value : time;
+  }
+  if (fieldType === 'user') {
+    if (Array.isArray(value)) {
+      return value.map((entry) =>
+        entry && typeof entry === 'object' && 'id' in entry ? entry.id : entry
+      );
+    }
+    if (typeof value === 'object' && 'id' in value) return value.id;
+  }
+  return value;
+};
+
 @injectable()
 export class RestoreFieldStreamApplicationService {
   constructor(
@@ -126,7 +152,11 @@ export class RestoreFieldStreamApplicationService {
     @inject(v2CoreTokens.tableUpdateFlow)
     private readonly tableUpdateFlow: TableUpdateFlow,
     @inject(v2CoreTokens.foreignTableLoaderService)
-    private readonly foreignTableLoaderService: ForeignTableLoaderService
+    private readonly foreignTableLoaderService: ForeignTableLoaderService,
+    @inject(v2CoreTokens.domainWriteTransaction)
+    private readonly domainWriteTransaction: Pick<IDomainWriteTransaction, 'withBatchTransaction'>,
+    @inject(v2CoreTokens.tableSchemaCoordination)
+    private readonly tableSchemaCoordination: ITableSchemaCoordination = new NoopTableSchemaCoordination()
   ) {}
 
   createStream(
@@ -148,169 +178,24 @@ export class RestoreFieldStreamApplicationService {
     queue.push(this.createProgressEvent('preparing', 0, 0, 0, -1));
 
     try {
-      const restorePlanResult = await this.prepareRestorePlan(context, command);
-      if (restorePlanResult.isErr()) {
-        queue.push(this.createErrorEvent(restorePlanResult.error, 'preparing', -1, 0, 0, 0));
-        return;
-      }
-
-      const plan = restorePlanResult.value;
-      queue.push(this.createProgressEvent('preparing', plan.totalCount, 0, 0, -1));
-
-      // A redo can recreate this trash row under the same id while the stream waits;
-      // write only from the generation this stream read.
-      const currentTrashResult = await this.fieldTrashRepository.getFieldTrash(
+      // One exclusive table lease spans validation, the field and value writes,
+      // and the generation-scoped consume. Redo (DeleteFields) and undo replay
+      // (ApplyFieldSnapshot) take the same lease, so a row replacement cannot
+      // land between the checks and the writes. Acquisition failure performs
+      // no write.
+      const coordinated = await withTableSchemaCoordination(
         context,
-        command.tableId.toString(),
-        command.trashId
-      );
-      if (currentTrashResult.isErr()) {
-        queue.push(
-          this.createErrorEvent(currentTrashResult.error, 'preparing', -1, plan.totalCount, 0, 0)
-        );
-        return;
-      }
-      if (currentTrashResult.value.generation !== plan.trash.generation) {
-        queue.push(
-          this.createErrorEvent(
-            domainError.conflict({
-              message: 'The field trash entry changed while restoring',
-              code: 'conflict.restore_field_stream.trash_generation_changed',
-            }),
-            'preparing',
-            -1,
-            plan.totalCount,
-            0,
-            0
-          )
-        );
-        return;
-      }
-
-      const constraintPrecheckResult = await this.preValidateFieldConstraints(
-        context,
-        plan.table,
-        plan.trash.fields,
-        plan.records
-      );
-      if (constraintPrecheckResult.isErr()) {
-        queue.push(
-          this.createErrorEvent(
-            constraintPrecheckResult.error,
-            'preparing',
-            -1,
-            plan.totalCount,
-            0,
-            0
-          )
-        );
-        return;
-      }
-
-      const restoredOutcomeResult = await this.restoreFields(
-        context,
-        command,
-        plan.trash,
-        plan.records.length > 0
-      );
-      if (restoredOutcomeResult.isErr()) {
-        queue.push(
-          this.createErrorEvent(restoredOutcomeResult.error, 'preparing', -1, plan.totalCount, 0, 0)
-        );
-        return;
-      }
-
-      const restoredOutcome = restoredOutcomeResult.value;
-      const restoreResult = await this.restoreRecordValues(
-        context,
-        command,
-        restoredOutcome.table,
-        plan.records,
-        queue
-      );
-      if (restoreResult.isErr()) {
-        const rollback = await this.rollbackRestoredFields(context, restoredOutcome.createdFields);
-        queue.push(
-          this.createErrorEvent(
-            rollback.isErr() ? rollback.error : restoreResult.error.error,
-            'restoring',
-            restoreResult.error.batchIndex,
-            plan.totalCount,
-            restoreResult.error.processedCount,
-            restoreResult.error.updatedCount
-          )
-        );
-        return;
-      }
-
-      let latestTable = restoredOutcome.table;
-      if (restoredOutcome.deferredConstraints.length > 0) {
-        const constraintsResult = await this.applyDeferredConstraints(
-          context,
-          command,
-          restoredOutcome.deferredConstraints
-        );
-        if (constraintsResult.isErr()) {
-          const rollback = await this.rollbackRestoredFields(
-            context,
-            restoredOutcome.createdFields
-          );
-          queue.push(
-            this.createErrorEvent(
-              rollback.isErr() ? rollback.error : constraintsResult.error,
-              'finalizing',
-              -1,
-              plan.totalCount,
-              restoreResult.value.updatedCount,
-              restoreResult.value.updatedCount
-            )
-          );
-          return;
+        this.tableSchemaCoordination,
+        [command.tableId.toString()],
+        'exclusive',
+        async (coordinatedContext) => {
+          await this.restoreUnderLease(coordinatedContext, command, queue);
+          return ok(undefined);
         }
-        latestTable = constraintsResult.value;
-      }
-
-      const referenceRestoreResult = await this.restoreDependentReferences(
-        context,
-        latestTable,
-        restoredOutcome.restoredFieldIds,
-        restoredOutcome.snapshotReferenceFieldIds
       );
-      if (referenceRestoreResult.isErr()) {
-        queue.push(
-          this.createErrorEvent(
-            referenceRestoreResult.error,
-            'finalizing',
-            -1,
-            plan.totalCount,
-            restoreResult.value.updatedCount,
-            restoreResult.value.updatedCount
-          )
-        );
-        return;
+      if (coordinated.isErr()) {
+        queue.push(this.createErrorEvent(coordinated.error, 'preparing', -1, 0, 0, 0));
       }
-
-      const deleteResult = await this.fieldTrashRepository.deleteFieldTrash(
-        context,
-        command.tableId.toString(),
-        command.trashId,
-        plan.trash.generation
-      );
-      if (deleteResult.isErr()) {
-        queue.push(
-          this.createErrorEvent(
-            deleteResult.error,
-            'finalizing',
-            -1,
-            plan.totalCount,
-            restoreResult.value.updatedCount,
-            restoreResult.value.updatedCount
-          )
-        );
-        return;
-      }
-
-      queue.push(this.createDoneEvent(plan.totalCount, restoreResult.value.updatedCount));
     } catch (error) {
       const domainErr = isDomainError(error)
         ? error
@@ -321,6 +206,213 @@ export class RestoreFieldStreamApplicationService {
     }
   }
 
+  private async restoreUnderLease(
+    context: ExecutionContextPort.IExecutionContext,
+    command: RestoreFieldStreamCommand,
+    queue: AsyncIterableQueue<RestoreFieldStreamEvent>
+  ): Promise<void> {
+    const restorePlanResult = await this.prepareRestorePlan(context, command);
+    if (restorePlanResult.isErr()) {
+      queue.push(this.createErrorEvent(restorePlanResult.error, 'preparing', -1, 0, 0, 0));
+      return;
+    }
+
+    const plan = restorePlanResult.value;
+    queue.push(this.createProgressEvent('preparing', plan.totalCount, 0, 0, -1));
+
+    // A redo can recreate this trash row under the same id while the stream waits;
+    // write only from the payload this stream read.
+    const currentTrashResult = await this.fieldTrashRepository.getFieldTrash(
+      context,
+      command.tableId.toString(),
+      command.trashId
+    );
+    if (currentTrashResult.isErr()) {
+      queue.push(
+        this.createErrorEvent(currentTrashResult.error, 'preparing', -1, plan.totalCount, 0, 0)
+      );
+      return;
+    }
+    if (currentTrashResult.value.snapshot !== plan.trash.snapshot) {
+      queue.push(
+        this.createErrorEvent(
+          domainError.conflict({
+            message: 'The field trash entry changed while restoring',
+            code: 'conflict.restore_field_stream.trash_snapshot_changed',
+          }),
+          'preparing',
+          -1,
+          plan.totalCount,
+          0,
+          0
+        )
+      );
+      return;
+    }
+
+    const constraintPrecheckResult = await this.preValidateFieldConstraints(
+      context,
+      plan.table,
+      plan.fields,
+      plan.records
+    );
+    if (constraintPrecheckResult.isErr()) {
+      queue.push(
+        this.createErrorEvent(
+          constraintPrecheckResult.error,
+          'preparing',
+          -1,
+          plan.totalCount,
+          0,
+          0
+        )
+      );
+      return;
+    }
+
+    const restoredOutcomeResult = await this.restoreFields(
+      context,
+      plan.table,
+      plan.fields,
+      plan.records.length > 0
+    );
+    if (restoredOutcomeResult.isErr()) {
+      queue.push(
+        this.createErrorEvent(restoredOutcomeResult.error, 'preparing', -1, plan.totalCount, 0, 0)
+      );
+      return;
+    }
+
+    const restoredOutcome = restoredOutcomeResult.value;
+    const restoreResult = await this.restoreRecordValues(
+      context,
+      command,
+      restoredOutcome.table,
+      plan.records,
+      queue
+    );
+    if (restoreResult.isErr()) {
+      const rollback = await this.rollbackRestoredFields(context, restoredOutcome.createdFields);
+      queue.push(
+        this.createErrorEvent(
+          rollback.isErr() ? rollback.error : restoreResult.error.error,
+          'restoring',
+          restoreResult.error.batchIndex,
+          plan.totalCount,
+          restoreResult.error.processedCount,
+          restoreResult.error.updatedCount
+        )
+      );
+      return;
+    }
+
+    let latestTable = restoredOutcome.table;
+    if (restoredOutcome.deferredConstraints.length > 0) {
+      const constraintsResult = await this.applyDeferredConstraints(
+        context,
+        command,
+        restoredOutcome.deferredConstraints
+      );
+      if (constraintsResult.isErr()) {
+        const rollback = await this.rollbackRestoredFields(context, restoredOutcome.createdFields);
+        queue.push(
+          this.createErrorEvent(
+            rollback.isErr() ? rollback.error : constraintsResult.error,
+            'finalizing',
+            -1,
+            plan.totalCount,
+            restoreResult.value.updatedCount,
+            restoreResult.value.updatedCount
+          )
+        );
+        return;
+      }
+      latestTable = constraintsResult.value;
+    }
+
+    const referenceRestoreResult = await this.restoreDependentReferences(
+      context,
+      latestTable,
+      restoredOutcome.restoredFieldIds,
+      restoredOutcome.snapshotReferenceFieldIds
+    );
+    if (referenceRestoreResult.isErr()) {
+      const rollback = await this.rollbackRestoredFields(context, restoredOutcome.createdFields);
+      queue.push(
+        this.createErrorEvent(
+          rollback.isErr() ? rollback.error : referenceRestoreResult.error,
+          'finalizing',
+          -1,
+          plan.totalCount,
+          restoreResult.value.updatedCount,
+          restoreResult.value.updatedCount
+        )
+      );
+      return;
+    }
+
+    const identity = {
+      tableId: plan.trash.tableId,
+      trashId: plan.trash.trashId,
+      generation: plan.trash.generation,
+    };
+    const deleteResult = plan.resumeRecords.length
+      ? await this.domainWriteTransaction.withBatchTransaction(
+          context,
+          async (tx) => {
+            // Complete old cells through the ordinary authorized write path. Commit all
+            // resumed batches with the consume so a failed retry leaves no partial progress.
+            const locked = await this.prepareResumeRecords(tx, plan.table, plan.trash, true);
+            if (locked.isErr()) return err(locked.error);
+            for (let i = 0; i < locked.value.length; i += command.batchSize) {
+              const batch = locked.value.slice(i, i + command.batchSize);
+              const update = UpdateRecordsCommand.create({
+                tableId: identity.tableId,
+                records: batch,
+                fieldKeyType: 'id',
+              });
+              if (update.isErr()) return err(update.error);
+              const result = await this.commandBus.execute<
+                UpdateRecordsCommand,
+                UpdateRecordsResult
+              >(tx, update.value);
+              if (result.isErr()) return err(result.error);
+              if (result.value.updatedCount !== batch.length) {
+                return err(
+                  domainError.conflict({
+                    message: 'The restore could not complete all checkpoint records',
+                  })
+                );
+              }
+            }
+            return this.fieldTrashRepository.deleteFieldTrashIfCurrent(tx, identity);
+          },
+          { scope: 'data' }
+        )
+      : await this.fieldTrashRepository.deleteFieldTrashIfCurrent(context, identity);
+    if (deleteResult.isErr()) {
+      const rollback = await this.rollbackRestoredFields(context, restoredOutcome.createdFields);
+      queue.push(
+        this.createErrorEvent(
+          rollback.isErr() ? rollback.error : deleteResult.error,
+          'finalizing',
+          -1,
+          plan.totalCount,
+          restoreResult.value.updatedCount,
+          restoreResult.value.updatedCount
+        )
+      );
+      return;
+    }
+
+    queue.push(
+      this.createDoneEvent(
+        plan.totalCount,
+        restoreResult.value.updatedCount + plan.resumeRecords.length
+      )
+    );
+  }
+
   private async prepareRestorePlan(
     context: ExecutionContextPort.IExecutionContext,
     command: RestoreFieldStreamCommand
@@ -329,6 +421,8 @@ export class RestoreFieldStreamApplicationService {
       {
         table: Table;
         trash: FieldTrashRepositoryPort.FieldTrashSnapshot;
+        fields: ReadonlyArray<unknown>;
+        resumeRecords: ReadonlyArray<FieldTrashRepositoryPort.FieldTrashRecordSnapshot>;
         records: ReadonlyArray<FieldTrashRepositoryPort.FieldTrashRecordSnapshot>;
         totalCount: number;
       },
@@ -343,38 +437,130 @@ export class RestoreFieldStreamApplicationService {
         command.tableId.toString(),
         command.trashId
       );
-      const compactedRecords = service.compactFieldRestoreRecords(trash.records);
+      const liveIds = new Set(table.getFields().map((field) => field.id().toString()));
+      const fields = trash.fields.filter(
+        (field) =>
+          !field || typeof field !== 'object' || !('id' in field) || !liveIds.has(String(field.id))
+      );
+      if (!fields.length && !trash.resumeFields?.size) {
+        return err(
+          domainError.conflict({ message: 'All fields in this trash entry already exist' })
+        );
+      }
+      const missingIds = new Set(
+        fields.flatMap((field) =>
+          field && typeof field === 'object' && 'id' in field ? [String(field.id)] : []
+        )
+      );
+      const compactedRecords = service.compactFieldRestoreRecords(trash.records, missingIds);
+      const resumeRecords = yield* await service.prepareResumeRecords(context, table, trash);
       const records = yield* await service.filterExistingRecords(context, table, compactedRecords);
-      return ok({ table, trash, records, totalCount: records.length });
+      return ok({
+        table,
+        trash,
+        fields,
+        records,
+        resumeRecords,
+        totalCount: records.length + resumeRecords.length,
+      });
     });
+  }
+
+  private async prepareResumeRecords(
+    context: ExecutionContextPort.IExecutionContext,
+    table: Table,
+    trash: FieldTrashRepositoryPort.FieldTrashSnapshot,
+    lockForUpdate = false
+  ): Promise<Result<FieldTrashRepositoryPort.FieldTrashRecordSnapshot[], DomainError>> {
+    const pending: FieldTrashRepositoryPort.FieldTrashRecordSnapshot[] = [];
+    if (!trash.resumeFields?.size) return ok(pending);
+    const candidates = this.compactFieldRestoreRecords(
+      trash.records,
+      new Set(trash.resumeFields.keys())
+    );
+    for (let i = 0; i < candidates.length; i += EXISTING_RECORD_QUERY_CHUNK_SIZE) {
+      const chunk = candidates.slice(i, i + EXISTING_RECORD_QUERY_CHUNK_SIZE);
+      const ids: RecordId[] = [];
+      for (const record of chunk) {
+        const id = RecordId.create(record.id);
+        if (id.isErr()) return err(id.error);
+        ids.push(id.value);
+      }
+      const found = await this.tableRecordQueryRepository.find(
+        context,
+        table,
+        RecordByIdsSpec.create(ids),
+        {
+          mode: 'stored',
+          includeTotal: false,
+          lockForUpdate,
+          pagination: OffsetPagination.create(
+            PageLimit.create(ids.length)._unsafeUnwrap(),
+            PageOffset.zero()
+          ),
+        }
+      );
+      if (found.isErr()) return err(found.error);
+      const stored = new Map(found.value.records.map((record) => [record.id, record.fields]));
+      for (const record of chunk) {
+        const current = stored.get(record.id);
+        if (!current) continue;
+        const fields: Record<string, unknown> = {};
+        for (const [id, value] of Object.entries(record.fields ?? {})) {
+          const checkpoint = trash.resumeFields.get(id)!;
+          const cell = current[id];
+          if (
+            areRecordFieldValuesEqual(
+              normalizeRestoredCell(cell, checkpoint.type),
+              normalizeRestoredCell(value, checkpoint.type)
+            )
+          )
+            continue;
+          if (checkpoint.filledRecordIds.has(record.id) || !this.isEmptyRestoreValue(cell)) {
+            return err(
+              domainError.conflict({
+                message:
+                  'The table trash entry has newer cell edits; restore stopped without overwriting them',
+              })
+            );
+          }
+          fields[id] = value;
+        }
+        if (Object.keys(fields).length) pending.push({ id: record.id, fields });
+      }
+    }
+    return ok(pending);
   }
 
   private async restoreFields(
     context: ExecutionContextPort.IExecutionContext,
-    command: RestoreFieldStreamCommand,
-    trash: FieldTrashRepositoryPort.FieldTrashSnapshot,
+    table: Table,
+    rawFields: ReadonlyArray<unknown>,
     deferConstraints: boolean
   ): Promise<Result<RestoredFieldsOutcome, DomainError>> {
-    const table = await this.tableQueryService.getById(context, command.tableId);
-    if (table.isErr()) {
-      return err(table.error);
+    if (!rawFields.length) {
+      return ok({
+        table,
+        createdFields: [],
+        restoredFieldIds: [],
+        deferredConstraints: [],
+        snapshotReferenceFieldIds: [],
+      });
     }
 
-    const fieldsResult = this.normalizeRestoreFields(trash.fields, deferConstraints);
+    const fieldsResult = this.normalizeRestoreFields(rawFields, deferConstraints);
     if (fieldsResult.isErr()) {
       return err(fieldsResult.error);
     }
 
-    const restoreColumnMeta = extractRestoreFieldColumnMeta(trash.fields);
-    const deferredConstraints = deferConstraints
-      ? extractDeferredFieldConstraints(trash.fields)
-      : [];
-    const snapshotReferenceFieldIds = extractRestoreFieldReferences(trash.fields);
+    const restoreColumnMeta = extractRestoreFieldColumnMeta(rawFields);
+    const deferredConstraints = deferConstraints ? extractDeferredFieldConstraints(rawFields) : [];
+    const snapshotReferenceFieldIds = extractRestoreFieldReferences(rawFields);
 
     const createCommandResult = CreateFieldsCommand.create(
       {
-        baseId: table.value.baseId().toString(),
-        tableId: command.tableId.toString(),
+        baseId: table.baseId().toString(),
+        tableId: table.id().toString(),
         fields: fieldsResult.value,
       },
       restoreColumnMeta ? { restoreColumnMeta } : undefined
@@ -521,6 +707,7 @@ export class RestoreFieldStreamApplicationService {
     createdFields: ReadonlyArray<FieldCreated>
   ): Promise<Result<void, DomainError>> {
     // A reused symmetric field has no creation event and must survive compensation.
+    if (!createdFields.length) return ok(undefined);
     const byTable = new Map<string, FieldCreated[]>();
     for (const event of createdFields) {
       const key = event.tableId.toString();
@@ -969,11 +1156,14 @@ export class RestoreFieldStreamApplicationService {
   }
 
   private compactFieldRestoreRecords(
-    records: ReadonlyArray<FieldTrashRepositoryPort.FieldTrashRecordSnapshot>
+    records: ReadonlyArray<FieldTrashRepositoryPort.FieldTrashRecordSnapshot>,
+    restoredIds: ReadonlySet<string | undefined>
   ): ReadonlyArray<FieldTrashRepositoryPort.FieldTrashRecordSnapshot> {
     return records.flatMap((record) => {
       const fields = Object.fromEntries(
-        Object.entries(record.fields ?? {}).filter(([, value]) => !this.isEmptyRestoreValue(value))
+        Object.entries(record.fields ?? {}).filter(
+          ([id, value]) => restoredIds.has(id) && !this.isEmptyRestoreValue(value)
+        )
       );
       return Object.keys(fields).length ? [{ id: record.id, fields }] : [];
     });

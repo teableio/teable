@@ -32,7 +32,6 @@ import { AuthService } from '../src/features/auth/auth.service';
 import { JwtAuthInternalType } from '../src/features/auth/strategies/types';
 import type { IClsStore } from '../src/types/cls';
 import { createNewUserAxios } from './utils/axios-instance/new-user';
-import { disableLegacyFieldAdmission } from './utils/disable-legacy-field-admission';
 import { getError } from './utils/get-error';
 import {
   createBase,
@@ -85,7 +84,6 @@ describe('Cross-base link access on v2 write entry points (e2e)', () => {
   let creatorUser: AxiosInstance;
   let creatorId: string;
   let previousForceV2All: string | undefined;
-  let restoreLegacyAdmission: (() => void) | undefined;
 
   beforeAll(async () => {
     previousForceV2All = process.env.FORCE_V2_ALL;
@@ -226,11 +224,9 @@ describe('Cross-base link access on v2 write entry points (e2e)', () => {
       baseId,
       emailBaseInvitationRo: { emails: [creatorMe.data.email], role: Role.Creator },
     });
-    restoreLegacyAdmission = disableLegacyFieldAdmission();
   });
 
   afterAll(async () => {
-    restoreLegacyAdmission?.();
     for (const tableId of [table?.id, duplicateTable?.id, siblingTable?.id]) {
       if (tableId) {
         await permanentDeleteTable(baseId, tableId).catch(() => undefined);

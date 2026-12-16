@@ -25,7 +25,8 @@ export class DeleteFieldCommand extends TableUpdateCommand {
     readonly trashId: string | undefined,
     private readonly skipUndoRedoValue = false,
     private readonly skipTargetSnapshotValue = false,
-    private readonly skipDeleteSnapshotSinkValue = false
+    private readonly skipDeleteSnapshotSinkValue = false,
+    readonly replayTrashId?: string
   ) {
     super(baseId, tableId);
   }
@@ -36,6 +37,7 @@ export class DeleteFieldCommand extends TableUpdateCommand {
       skipUndoRedo?: boolean;
       skipTargetSnapshot?: boolean;
       skipDeleteSnapshotSink?: boolean;
+      replayTrashId?: string;
     }
   ): Result<DeleteFieldCommand, DomainError> {
     const parsed = deleteFieldInputSchema.safeParse(raw);
@@ -65,7 +67,8 @@ export class DeleteFieldCommand extends TableUpdateCommand {
               parsed.data.trashId,
               options?.skipUndoRedo === true,
               options?.skipTargetSnapshot === true,
-              options?.skipDeleteSnapshotSink === true
+              options?.skipDeleteSnapshotSink === true,
+              options?.replayTrashId
             )
         )
       )

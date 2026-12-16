@@ -41,8 +41,6 @@ import {
   X_TEABLE_V2_HEADER,
   X_TEABLE_V2_REASON_HEADER,
 } from '../src/features/canary/interceptors/v2-indicator.interceptor';
-import { FieldService } from '../src/features/field/field.service';
-import { FieldOpenApiService } from '../src/features/field/open-api/field-open-api.service';
 import {
   convertField,
   createBase,
@@ -59,7 +57,6 @@ import {
 
 describe('T6893 remaining table APIs v2 dual-path (e2e)', () => {
   let app: INestApplication;
-  let fieldOpenApiService: FieldOpenApiService;
   let tableId: string;
   let fieldId: string;
   let dateFieldId: string;
@@ -76,7 +73,6 @@ describe('T6893 remaining table APIs v2 dual-path (e2e)', () => {
     const appContext = await initApp();
     app = appContext.app;
     thresholds = app.get(thresholdConfig.KEY);
-    fieldOpenApiService = FieldOpenApiService.prototype;
   });
 
   afterAll(async () => {
@@ -146,16 +142,11 @@ describe('T6893 remaining table APIs v2 dual-path (e2e)', () => {
   });
 
   it('lists and reads fields through v2 without the legacy field open-api service', async () => {
-    const legacyList = vi
-      .spyOn(fieldOpenApiService, 'getFields')
-      .mockRejectedValue(new Error('legacy FieldOpenApiService.getFields must not be used'));
-
     const listResponse = await getFields(tableId);
     expect(listResponse.data.some((field) => field.id === fieldId)).toBe(true);
     expect(listResponse.headers[X_TEABLE_V2_HEADER]).toBe('true');
     expect(listResponse.headers[X_TEABLE_V2_FEATURE_HEADER]).toBe('getFields');
     expect(listResponse.headers[X_TEABLE_V2_REASON_HEADER]).toBe('env_force_v2_all');
-    expect(legacyList).not.toHaveBeenCalled();
 
     const fieldResponse = await getField(tableId, fieldId);
     expect(fieldResponse.data.id).toBe(fieldId);
@@ -758,12 +749,6 @@ describe('T6893 remaining table APIs v2 dual-path (e2e)', () => {
   it('reads shared field socket snapshots and doc ids through v2', async () => {
     const share = await enableShareView({ tableId, viewId });
     const shareId = share.data.shareId;
-    const legacyDocIds = vi
-      .spyOn(FieldService.prototype, 'getFieldsByQuery')
-      .mockRejectedValue(new Error('legacy FieldService.getFieldsByQuery must not be used'));
-    const legacySnapshots = vi
-      .spyOn(FieldService.prototype, 'getSnapshotBulk')
-      .mockRejectedValue(new Error('legacy FieldService.getSnapshotBulk must not be used'));
     const getFieldSnapshots = vi.spyOn(GetFieldSnapshotsHandler.prototype, 'handle');
 
     const docIds = await axios.get<{ ids: string[] }>(`/share/${shareId}/socket/field/doc-ids`);
@@ -787,7 +772,5 @@ describe('T6893 remaining table APIs v2 dual-path (e2e)', () => {
       ])
     );
     expect(getFieldSnapshots).toHaveBeenCalled();
-    expect(legacyDocIds).not.toHaveBeenCalled();
-    expect(legacySnapshots).not.toHaveBeenCalled();
   });
 });

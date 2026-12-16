@@ -64,9 +64,10 @@
       "linksConvertedDetail": "Convert linked fields to text; links to the deleted table will be lost",
       "copyLinksConverted": "Convert linked fields to text in the copy; original record links will be lost",
       "crossSpaceConvertedDetail": "Convert cross-space links to text in the copy",
-      "linksDisconnectedDetail": "Convert fields depending on unselected tables to text; links and calculations will be lost",
+      "linksDisconnectedDetail": "Fields depending on unselected tables no longer link or calculate in the copy",
       "linksPreservedDetail": "Keep links to the original tables in this space",
       "selfLinksRemapped": "Point self-links to the copied table",
+      "viewFiltersRemovedDetail": "Remove some filter conditions from these views in the copy",
       "dependentFieldsError": "Dependent fields will stop calculating",
       "dependentFieldsUpdatedDetail": "Update dependent fields; final values are not specified",
       "alreadyTrashed": "This table is already in Trash.",
@@ -109,6 +110,7 @@
     "updateSucceed": "Оновлення успішне!",
     "deleteSucceed": "Видалення успішне!",
     "resetSucceed": "Очищення кошика успішно!",
+    "resetInterrupted": "Права змінилися. Очищення зупинено. Видалено записів: {{records}}, полів: {{fields}}, подань: {{views}}.",
     "restoreSucceed": "Відновлення успішно!",
     "loading": "Завантаження...",
     "refreshPage": "Оновити сторінку",
@@ -1513,6 +1515,8 @@
     "subscribeH1": "Підтвердити підписку?",
     "subscribeH2": "Ви збираєтеся підписатися на майбутні рекламні акції та оновлення продуктів Teable. Ви впевнені, що хочете підписатися?",
     "unsubscribeListTip": "Наступні користувачі поточного проєкту відписалися, ви більше не зможете надсилати їм електронні листи. Під час імпорту електронних листів, будь ласка, розмістіть адреси електронної пошти в першому стовпці та назвіть заголовок \"email\".",
+    "unsubscribeImported": "Додано: {{added}}. Уже у списку: {{existing}}. Пропущено як недійсні: {{invalid}}.",
+    "unsubscribeImportPartial": "Імпорт зупинено до завершення. Адреси, збережені до зупинки, залишаються у списку. Додано: {{added}}. Уже у списку: {{existing}}. Виправте файл і повторіть імпорт; адреси, які вже є у списку, буде пропущено.",
     "templates": {
       "resetPassword": {
         "subject": "Скинути пароль - {{brandName}}",
@@ -1904,6 +1908,13 @@
           "app": {
             "message": "{{app}}: {{title}}",
             "messageWithBody": "{{app}}: {{title}}<br>{{body}}"
+          },
+          "health": {
+            "title": "{{project}} потребує уваги",
+            "urgentTitle": "Терміново: {{project}} потребує уваги",
+            "message": "У стані {{project}} є питання для розробника. Відкрийте, щоб дізнатися подробиці.",
+            "urgent": "У стані {{project}} є термінове питання для розробника. Відкрийте, щоб дізнатися подробиці.",
+            "open": "Відкрити стан проєкту"
           },
           "open": "Відкрити {{app}}"
         }

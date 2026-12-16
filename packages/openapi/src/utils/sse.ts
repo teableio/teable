@@ -1,5 +1,6 @@
 import type { HttpErrorCode } from '@teable/core';
 import { HttpError } from '@teable/core';
+import { AxiosHeaders } from 'axios';
 import { axios } from '../axios';
 
 const defaultIgnoredResultIds = new Set(['connect', 'complete']);
@@ -76,12 +77,13 @@ export const buildSSERequestHeaders = (
         )
       : {};
 
-  return {
-    ...toHeaderRecord(axios.defaults.headers.common),
-    ...methodHeaders,
-    Accept: 'text/event-stream',
-    ...toHeaderRecord(headers),
-  };
+  const merged = AxiosHeaders.concat(
+    toHeaderRecord(axios.defaults.headers.common),
+    methodHeaders,
+    { Accept: 'text/event-stream' },
+    toHeaderRecord(headers)
+  );
+  return toHeaderRecord(merged);
 };
 
 export const parseSSELine = <T>(line: string): T | undefined => {

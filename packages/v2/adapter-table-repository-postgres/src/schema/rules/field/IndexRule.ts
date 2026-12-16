@@ -100,6 +100,11 @@ export class IndexRule implements ISchemaRule {
 
   down(ctx: SchemaRuleContext): Result<ReadonlyArray<TableSchemaStatementBuilder>, DomainError> {
     const table = this.getTargetTable(ctx);
-    return ok([dropIndexStatement(table, this.indexName)]);
+    // A link changed from one-to-one can still hold v1's unique constraint of this name, which
+    // owns the index.
+    return ok([
+      dropConstraintStatement(table, this.indexName),
+      dropIndexStatement(table, this.indexName),
+    ]);
   }
 }

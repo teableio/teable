@@ -1,12 +1,13 @@
 import type { TestingModule } from '@nestjs/testing';
 import { Test } from '@nestjs/testing';
+import { HttpErrorCode } from '@teable/core';
 import type { PrismaService } from '@teable/db-main-prisma';
-import { PluginPosition } from '@teable/openapi';
+import { PluginPosition, TrashType } from '@teable/openapi';
 import type { ClsService } from 'nestjs-cls';
 import { GlobalModule } from '../../global/global.module';
 import type { IClsStore } from '../../types/cls';
 import type { AuditScope } from '../audit/audit-scope';
-import type { BaseImportV2Service } from '../base/base-import-v2.service';
+import type { PermissionService } from '../auth/permission.service';
 import type { CollaboratorService } from '../collaborator/collaborator.service';
 import { DashboardModule } from './dashboard.module';
 import { DashboardService } from './dashboard.service';
@@ -38,6 +39,7 @@ describe('DashboardService audit', () => {
   const pluginId = 'plgAudit';
   const emitAtomic = vi.fn();
   const tx = {
+    $queryRaw: vi.fn(),
     plugin: { findFirstOrThrow: vi.fn() },
     pluginInstall: { create: vi.fn(), delete: vi.fn() },
     dashboard: { findFirstOrThrow: vi.fn(), update: vi.fn() },
@@ -58,8 +60,8 @@ describe('DashboardService audit', () => {
       prismaService,
       cls,
       {} as CollaboratorService,
-      {} as BaseImportV2Service,
-      { emitAtomic } as unknown as AuditScope
+      { emitAtomic } as unknown as AuditScope,
+      {} as PermissionService
     );
   });
 
@@ -112,5 +114,154 @@ describe('DashboardService audit', () => {
       message: 'Plugin not found',
     });
     expect(emitAtomic).not.toHaveBeenCalled();
+  });
+});
+
+describe('DashboardService permanent delete', () => {
+  const tx = {
+    dashboard: { findMany: vi.fn(), deleteMany: vi.fn() },
+    pluginInstall: { deleteMany: vi.fn() },
+    trash: { deleteMany: vi.fn() },
+  };
+  const prismaService = {
+    txClient: () => tx,
+    $tx: vi.fn(async (fn: (prisma: typeof tx) => unknown) => fn(tx)),
+  } as unknown as PrismaService;
+  const service = new DashboardService(
+    prismaService,
+    {} as ClsService<IClsStore>,
+    {} as CollaboratorService,
+    {} as AuditScope,
+    {} as PermissionService
+  );
+
+  it('deletes nothing outside its base, and reports a dashboard no longer in it as not found', async () => {
+    tx.dashboard.deleteMany.mockResolvedValue({ count: 0 });
+
+    await expect(service.deleteDashboard('bse1', 'dsh1', true)).rejects.toMatchObject({
+      code: HttpErrorCode.NOT_FOUND,
+    });
+    expect(tx.dashboard.deleteMany).toHaveBeenCalledWith({
+      where: { id: { in: ['dsh1'] }, baseId: 'bse1' },
+    });
+    expect(tx.pluginInstall.deleteMany).toHaveBeenCalledWith({
+      where: { position: PluginPosition.Dashboard, positionId: { in: ['dsh1'] }, baseId: 'bse1' },
+    });
+    expect(tx.trash.deleteMany).toHaveBeenCalledWith({
+      where: { resourceType: TrashType.Dashboard, resourceId: { in: ['dsh1'] }, parentId: 'bse1' },
+    });
+  });
+
+  it('purges every dashboard of a base, trashed ones included, before their widgets', async () => {
+    tx.dashboard.findMany.mockResolvedValue([{ id: 'dsh1' }, { id: 'dsh2' }]);
+    tx.dashboard.deleteMany.mockResolvedValue({ count: 2 });
+
+    await expect(service.permanentDeleteDashboards({ baseId: 'bse1' })).resolves.toBe(2);
+
+    const dashboardIds = { in: ['dsh1', 'dsh2'] };
+    expect(tx.dashboard.findMany).toHaveBeenCalledWith({
+      where: { baseId: 'bse1' },
+      select: { id: true },
+    });
+    expect(tx.dashboard.deleteMany).toHaveBeenLastCalledWith({
+      where: { id: dashboardIds, baseId: 'bse1' },
+    });
+    expect(tx.pluginInstall.deleteMany).toHaveBeenLastCalledWith({
+      where: { position: PluginPosition.Dashboard, positionId: dashboardIds, baseId: 'bse1' },
+    });
+    expect(tx.trash.deleteMany).toHaveBeenLastCalledWith({
+      where: { resourceType: TrashType.Dashboard, resourceId: dashboardIds, parentId: 'bse1' },
+    });
+    expect(tx.dashboard.deleteMany.mock.invocationCallOrder.at(-1)).toBeLessThan(
+      tx.pluginInstall.deleteMany.mock.invocationCallOrder.at(-1)!
+    );
+  });
+});
+
+describe('DashboardService beside a permanent delete', () => {
+  let inTransaction = false;
+  const tx = {
+    $queryRaw: vi.fn(),
+    dashboard: {
+      findFirst: vi.fn(),
+      findFirstOrThrow: vi.fn(),
+      findMany: vi.fn(),
+      create: vi.fn(),
+      update: vi.fn(),
+    },
+    pluginInstall: { delete: vi.fn(), findMany: vi.fn(), create: vi.fn() },
+  };
+  const prismaService = {
+    txClient: () => tx,
+    $tx: vi.fn(async (fn: (prisma: typeof tx) => unknown) => {
+      inTransaction = true;
+      try {
+        return await fn(tx);
+      } finally {
+        inTransaction = false;
+      }
+    }),
+  } as unknown as PrismaService;
+  const service = new DashboardService(
+    prismaService,
+    { get: vi.fn(() => 'usrActor') } as unknown as ClsService<IClsStore>,
+    {} as CollaboratorService,
+    { emitAtomic: vi.fn() } as unknown as AuditScope,
+    {} as PermissionService
+  );
+  const lockStatement = () => (tx.$queryRaw.mock.calls[0][0] as string[]).join('?');
+  const firstCall = (fn: { mock: { invocationCallOrder: number[] } }) =>
+    fn.mock.invocationCallOrder[0];
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('locks the dashboard before deleting a widget of it', async () => {
+    tx.pluginInstall.delete.mockResolvedValue({ id: 'pin1', pluginId: 'plg1', name: 'Chart' });
+    tx.dashboard.findFirstOrThrow.mockResolvedValue({ layout: null });
+
+    await service.removePlugin('bse1', 'dsh1', 'pin1');
+
+    expect(lockStatement()).toContain('FOR UPDATE');
+    expect(firstCall(tx.$queryRaw)).toBeLessThan(firstCall(tx.pluginInstall.delete));
+  });
+
+  it('copies a dashboard read under a lock held until the copy is written', async () => {
+    const readInTransaction: boolean[] = [];
+    tx.dashboard.findFirst.mockImplementation(async () => {
+      readInTransaction.push(inTransaction);
+      return { id: 'dsh1', name: 'Sales', layout: null };
+    });
+    tx.pluginInstall.findMany.mockImplementation(async () => {
+      readInTransaction.push(inTransaction);
+      return [];
+    });
+    tx.dashboard.findMany.mockResolvedValue([]);
+
+    await service.duplicateDashboard('bse1', 'dsh1', {});
+
+    expect(lockStatement()).toContain('FOR SHARE');
+    expect(readInTransaction).toEqual([true, true]);
+    expect(firstCall(tx.$queryRaw)).toBeLessThan(firstCall(tx.dashboard.findFirst));
+    expect(firstCall(tx.dashboard.findFirst)).toBeLessThan(firstCall(tx.pluginInstall.findMany));
+    expect(tx.dashboard.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports a copy whose source is gone as not found', async () => {
+    tx.dashboard.findFirst.mockResolvedValue(null);
+
+    await expect(service.duplicateDashboard('bse1', 'dsh1', {})).rejects.toMatchObject({
+      code: HttpErrorCode.NOT_FOUND,
+    });
+    expect(tx.dashboard.create).not.toHaveBeenCalled();
+  });
+
+  it('passes on a failed read of the source as it is', async () => {
+    const failure = new Error("Can't reach database server");
+    tx.dashboard.findFirst.mockRejectedValue(failure);
+
+    await expect(service.duplicateDashboard('bse1', 'dsh1', {})).rejects.toBe(failure);
+    expect(tx.dashboard.create).not.toHaveBeenCalled();
   });
 });

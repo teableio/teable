@@ -18,7 +18,7 @@ import type {
   IUpdateFieldRo,
 } from '@teable/core';
 import type { Field } from '@teable/db-main-prisma';
-import { Prisma, PrismaService } from '@teable/db-main-prisma';
+import { getPrismaDbErrorCode, Prisma, PrismaService } from '@teable/db-main-prisma';
 import { IntegrityIssueType, type IIntegrityCheckVo, type IIntegrityIssue } from '@teable/openapi';
 import { Knex } from 'knex';
 import { InjectModel } from 'nest-knexjs';
@@ -661,7 +661,7 @@ export class LinkIntegrityService {
           if (
             error instanceof Prisma.PrismaClientKnownRequestError &&
             error.code === 'P2010' &&
-            (error.meta as { code?: string })?.code === '42P07'
+            getPrismaDbErrorCode(error) === '42P07'
           ) {
             // Relation already exists; continue with the rest of the fix
             continue;

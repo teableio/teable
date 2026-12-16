@@ -6,7 +6,11 @@ import { ClsService } from 'nestjs-cls';
 import { CustomHttpException } from '../../custom.exception';
 import type { IClsStore } from '../../types/cls';
 import { isNotHiddenField } from '../../utils/is-not-hidden-field';
-import { hashSharePassword, sharePasswordHashMatches } from '../../utils/share-password-hash';
+import {
+  sharePasswordCookieHash,
+  sharePasswordHashMatches,
+  verifySharePassword,
+} from '../../utils/share-password-hash';
 import { AuditScope } from '../audit/audit-scope';
 import { TeableJwtService } from '../auth/jwt/teable-jwt.service';
 import { PermissionService } from '../auth/permission.service';
@@ -99,6 +103,8 @@ export class ShareAuthService {
    * as `share.view.auth-failed` so a guessing run stays visible; `actorId` is the visitor's own
    * session user when they are signed in, else the row goes to 'anonymous'. Past the limit on
    * guesses it throws without comparing, and without a row.
+   *
+   * Returns the hash the visitor's token is to carry (`issueToken`), or null.
    */
   async authShareView(shareId: string, pass: string, actorId?: string): Promise<string | null> {
     const share = await this.getSharePassword(shareId);
@@ -111,7 +117,8 @@ export class ShareAuthService {
       tableId: share.shareInfo.tableId,
       viewId: share.shareInfo.view?.id,
     };
-    if (!(await this.passwordAttempts.attempt('view', shareId, () => pass === share.password))) {
+    const matches = () => verifySharePassword(share.password, pass);
+    if (!(await this.passwordAttempts.attempt('view', shareId, matches))) {
       await this.audit.emitAtomic({
         action: 'share.view.auth-failed',
         resourceId: shareId,
@@ -126,7 +133,7 @@ export class ShareAuthService {
       userId,
       params,
     });
-    return shareId;
+    return sharePasswordCookieHash(this.jwtService, shareId, share.password);
   }
 
   /** Cookie counterpart of authShareView: compares the hash the cookie carries. */
@@ -138,11 +145,8 @@ export class ShareAuthService {
       : null;
   }
 
-  async authToken(shareId: string, password: string) {
-    const payload: IJwtShareInfo = {
-      shareId,
-      pwHash: hashSharePassword(this.jwtService, shareId, password),
-    };
+  async issueToken(shareId: string, pwHash: string) {
+    const payload: IJwtShareInfo = { shareId, pwHash };
     return await this.jwtService.signAsync(payload);
   }
 

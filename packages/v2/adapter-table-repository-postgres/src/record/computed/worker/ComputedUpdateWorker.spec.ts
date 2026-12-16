@@ -1,7 +1,12 @@
 import {
   BaseId,
+  CellValueMultiplicity,
+  CellValueType,
   domainError,
   FieldId,
+  FieldName,
+  FormulaExpression,
+  FormulaField,
   RecordId,
   RecordsBatchUpdated,
   TableId,
@@ -45,6 +50,17 @@ const BASE_ID = `bse${'a'.repeat(16)}`;
 const TABLE_ID = `tbl${'b'.repeat(16)}`;
 const FIELD_ID = `fld${'c'.repeat(16)}`;
 const RECORD_ID = `rec${'d'.repeat(16)}`;
+
+const createBackfillFormula = (id: string) =>
+  FormulaField.create({
+    id: FieldId.create(id)._unsafeUnwrap(),
+    name: FieldName.create('Total')._unsafeUnwrap(),
+    expression: FormulaExpression.create('1 + 1')._unsafeUnwrap(),
+    resultType: {
+      cellValueType: CellValueType.number(),
+      isMultipleCellValue: CellValueMultiplicity.single(),
+    },
+  })._unsafeUnwrap();
 
 // Create a mock logger
 const createLogger = (): ILogger => ({
@@ -3507,15 +3523,18 @@ describe('ComputedUpdateWorker stage budget', () => {
     }
   );
 
-  it.each([499, 0])('records %s locked rows and relays the backfill cursor', async (locked) => {
-    const fieldId = FieldId.create(FIELD_ID)._unsafeUnwrap();
+  it.each([
+    { locked: 499, fieldIds: [FIELD_ID] },
+    { locked: 0, fieldIds: [FIELD_ID] },
+    { locked: 499, fieldIds: [FIELD_ID, `fld${'d'.repeat(16)}`] },
+  ])('records $locked locked rows for $fieldIds', async ({ locked, fieldIds }) => {
     const tableId = TableId.create(TABLE_ID)._unsafeUnwrap();
     const baseId = BaseId.create(BASE_ID)._unsafeUnwrap();
-    const field = { id: () => fieldId };
+    const fields = fieldIds.map(createBackfillFormula);
     const table = {
       id: () => tableId,
       baseId: () => baseId,
-      getField: () => ok(field),
+      getField: (predicate: (field: Field) => boolean) => ok(fields.find(predicate)),
     } as unknown as Table;
     const tableRepository: ITableRepository = {
       ...createTableRepository(),
@@ -3527,7 +3546,7 @@ describe('ComputedUpdateWorker stage budget', () => {
       taskType: 'field-backfill',
       baseId: BASE_ID,
       tableId: TABLE_ID,
-      fieldIds: [FIELD_ID],
+      fieldIds,
       runId: 'bfr123456789012345',
       planHash: 'backfill-hash',
       status: 'processing',
@@ -3549,7 +3568,7 @@ describe('ComputedUpdateWorker stage budget', () => {
       .fn()
       .mockResolvedValueOnce(
         ok({
-          fields: [field],
+          fields,
           batch: {
             recordCount: 500,
             lockedRecordCount: locked,
@@ -3560,7 +3579,7 @@ describe('ComputedUpdateWorker stage budget', () => {
       )
       .mockResolvedValueOnce(
         ok({
-          fields: [field],
+          fields,
           // This batch carries pagination progress but no measurement evidence.
           batch: { recordCount: 167, lastRecordId: `rec${'e'.repeat(16)}`, hasMore: false },
         })
@@ -3609,17 +3628,18 @@ describe('ComputedUpdateWorker stage budget', () => {
           {
             tableId: TABLE_ID,
             level: 0,
-            fieldIds: [FIELD_ID],
-            cost: [
-              {
-                fieldId: FIELD_ID,
-                computed: locked,
-                changed: null,
-                requeued: 0,
-                elapsedMs: expect.any(Number),
-                fullScan: true,
-              },
-            ],
+            fieldIds,
+            cost: fieldIds.map((fieldId) => ({
+              fieldId,
+              computed: locked,
+              changed: null,
+              requeued: 0,
+              elapsedMs: expect.any(Number),
+              fullScan: true,
+              ...(locked > 0 && fieldIds.length === 1
+                ? { calculationFingerprint: expect.stringMatching(/^[a-f0-9]{64}$/) }
+                : {}),
+            })),
           },
         ],
         edges: [],
@@ -3627,7 +3647,7 @@ describe('ComputedUpdateWorker stage budget', () => {
     });
     expect(markDone).toHaveBeenNthCalledWith(2, relayClaimedContinuation, expect.anything(), {
       runHistoryPlan: {
-        steps: [{ tableId: TABLE_ID, level: 0, fieldIds: [FIELD_ID], cost: [] }],
+        steps: [{ tableId: TABLE_ID, level: 0, fieldIds, cost: [] }],
         edges: [],
       },
     });
@@ -3636,8 +3656,7 @@ describe('ComputedUpdateWorker stage budget', () => {
   it.each([1, 2, 100])(
     'adapts backfill batches without skipping cursors (ceiling %s)',
     async (ceiling) => {
-      const fieldId = FieldId.create(FIELD_ID)._unsafeUnwrap();
-      const field = { id: () => fieldId } as Field;
+      const field = createBackfillFormula(FIELD_ID);
       const table = {
         id: () => TableId.create(TABLE_ID)._unsafeUnwrap(),
         baseId: () => BaseId.create(BASE_ID)._unsafeUnwrap(),

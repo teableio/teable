@@ -6,7 +6,7 @@
 import type { INestApplication } from '@nestjs/common';
 import type { IFieldRo, ILinkFieldOptions } from '@teable/core';
 import { FieldType, Relationship } from '@teable/core';
-import { PrismaService } from '@teable/db-main-prisma';
+import { getPrismaDbErrorCode, PrismaService } from '@teable/db-main-prisma';
 import type { ITableFullVo } from '@teable/openapi';
 import {
   IntegrityIssueType,
@@ -599,6 +599,70 @@ describe('OpenAPI integrity (e2e)', () => {
       ).toEqual(true);
     });
 
+    it('should not pass a cross-base one-way link whose target table or __id is missing', async () => {
+      const linkField = await createField(base1table1.id, {
+        name: 'cross base one way link',
+        type: FieldType.Link,
+        options: {
+          baseId: baseId2,
+          relationship: Relationship.ManyOne,
+          foreignTableId: base2table1.id,
+          isOneWay: true,
+        },
+      });
+      const options = linkField.options as ILinkFieldOptions;
+      expect(options.fkHostTableName).toEqual(base1table1.dbTableName);
+
+      await updateRecord(base1table1.id, base1table1.records[0].id, {
+        record: { fields: { [linkField.name]: { id: base2table1.records[0].id } } },
+      });
+      expect((await checkBaseIntegrity(baseId, base1table1.id)).data.hasIssues).toEqual(false);
+
+      // Neither is reported by the checks before the reference check, which then fails.
+      const targetSchema = base2table1.dbTableName.split('.')[0];
+      const targetTable = base2table1.dbTableName.slice(targetSchema.length + 1);
+      const renames = [
+        {
+          name: 'the target table',
+          move: knex.raw('ALTER TABLE ?? RENAME TO ??', [
+            base2table1.dbTableName,
+            `${targetTable}_moved`,
+          ]),
+          restore: knex.raw('ALTER TABLE ?? RENAME TO ??', [
+            `${targetSchema}.${targetTable}_moved`,
+            targetTable,
+          ]),
+        },
+        {
+          name: 'the target __id column',
+          move: knex.raw('ALTER TABLE ?? RENAME COLUMN ?? TO ??', [
+            base2table1.dbTableName,
+            '__id',
+            '__id_moved',
+          ]),
+          restore: knex.raw('ALTER TABLE ?? RENAME COLUMN ?? TO ??', [
+            base2table1.dbTableName,
+            '__id_moved',
+            '__id',
+          ]),
+        },
+      ];
+      for (const { name, move, restore } of renames) {
+        await prisma.$executeRawUnsafe(move.toQuery());
+        try {
+          const outcome = await checkBaseIntegrity(baseId, base1table1.id).then(
+            (res) => res.data,
+            () => 'failed'
+          );
+          expect(outcome, name).toEqual('failed');
+        } finally {
+          await prisma.$executeRawUnsafe(restore.toQuery());
+        }
+      }
+
+      expect((await checkBaseIntegrity(baseId, base1table1.id)).data.hasIssues).toEqual(false);
+    });
+
     it('should restore missing foreign key columns for ManyOne link host', async () => {
       const linkFieldRo: IFieldRo = {
         name: 'many one link (drop column)',
@@ -961,13 +1025,15 @@ describe('OpenAPI integrity (e2e)', () => {
       );
       expect((await fixBaseIntegrity(baseId2, base2table1.id)).data).toEqual([]);
 
-      await expect(
-        executeKnex(
-          knex(options.fkHostTableName)
-            .where('__id', base2table1.records[1].id)
-            .update({ [options.foreignKeyName]: base2table2.records[0].id })
-        )
-      ).rejects.toMatchObject({ meta: { code: '23505' } });
+      const uniqueViolation = await executeKnex(
+        knex(options.fkHostTableName)
+          .where('__id', base2table1.records[1].id)
+          .update({ [options.foreignKeyName]: base2table2.records[0].id })
+      ).then(
+        () => undefined,
+        (error: unknown) => error
+      );
+      expect(getPrismaDbErrorCode(uniqueViolation)).toBe('23505');
     });
   });
 

@@ -15,7 +15,16 @@ export type DotTeaExportField = {
 
 export type DotTeaExportFieldNormalizationOptions = {
   allowCrossBase?: boolean;
+  /**
+   * Same-base tables the export leaves out. A relation into one of them
+   * degrades exactly like a cross-base relation, even when cross-base
+   * relations are allowed.
+   */
+  omittedTableIds?: ReadonlySet<string>;
 };
+
+/** Whether a relation's options point at a table the exported base will not contain. */
+type PointsOutside = (relationOptions: unknown) => boolean;
 
 const textFieldType = 'singleLineText';
 const textDbFieldType = 'TEXT';
@@ -24,7 +33,20 @@ const textCellValueType = 'string';
 const isObject = (value: unknown): value is DotTeaExportFieldOptions =>
   Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 
-const hasBaseId = (value: unknown): boolean => isObject(value) && Boolean(value.baseId);
+const pointsOutsideFor = (
+  options?: DotTeaExportFieldNormalizationOptions
+): PointsOutside | undefined => {
+  const crossBase = !options?.allowCrossBase;
+  const omittedTableIds = options?.omittedTableIds;
+  if (!crossBase && !omittedTableIds?.size) {
+    return undefined;
+  }
+  return (value) =>
+    isObject(value) &&
+    ((crossBase && Boolean(value.baseId)) ||
+      (typeof value.foreignTableId === 'string' &&
+        Boolean(omittedTableIds?.has(value.foreignTableId))));
+};
 
 const linkFieldId = (value: unknown): string | undefined => {
   if (!isObject(value) || typeof value.linkFieldId !== 'string') {
@@ -33,11 +55,12 @@ const linkFieldId = (value: unknown): string | undefined => {
   return value.linkFieldId;
 };
 
-const isDirectCrossBaseLinkField = (field: DotTeaExportField) =>
-  field.type === 'link' && !field.isLookup && hasBaseId(field.options);
+const isDirectCrossBaseLinkField = (field: DotTeaExportField, pointsOutside: PointsOutside) =>
+  field.type === 'link' && !field.isLookup && pointsOutside(field.options);
 
 const isRelativeCrossBaseField = (
   field: DotTeaExportField,
+  pointsOutside: PointsOutside,
   crossBaseLinkFieldIds: ReadonlySet<string>
 ) => {
   if (!(field.isLookup || field.type === 'rollup' || field.type === 'conditionalRollup')) {
@@ -45,7 +68,7 @@ const isRelativeCrossBaseField = (
   }
 
   // Lookup fields can expose a cross-base link field through a local link field.
-  if (field.type === 'link' && hasBaseId(field.options)) {
+  if (field.type === 'link' && pointsOutside(field.options)) {
     return true;
   }
 
@@ -53,13 +76,16 @@ const isRelativeCrossBaseField = (
   return Boolean(dependencyLinkFieldId && crossBaseLinkFieldIds.has(dependencyLinkFieldId));
 };
 
-const isDirectCrossBaseConditionalField = (field: DotTeaExportField) => {
+const isDirectCrossBaseConditionalField = (
+  field: DotTeaExportField,
+  pointsOutside: PointsOutside
+) => {
   if (field.isLookup && field.isConditionalLookup) {
-    return hasBaseId(field.lookupOptions);
+    return pointsOutside(field.lookupOptions);
   }
 
   if (field.type === 'conditionalRollup') {
-    return hasBaseId(field.options);
+    return pointsOutside(field.options);
   }
 
   return false;
@@ -91,22 +117,33 @@ type FieldDegradation = 'link' | 'relative' | 'conditional';
 
 const classifyDegradedField = (
   field: DotTeaExportField,
+  pointsOutside: PointsOutside,
   crossBaseLinkFieldIds: ReadonlySet<string>
 ): FieldDegradation | undefined => {
-  if (isDirectCrossBaseLinkField(field)) {
+  if (isDirectCrossBaseLinkField(field, pointsOutside)) {
     return 'link';
   }
 
-  if (isRelativeCrossBaseField(field, crossBaseLinkFieldIds)) {
+  if (isRelativeCrossBaseField(field, pointsOutside, crossBaseLinkFieldIds)) {
     return 'relative';
   }
 
-  if (isDirectCrossBaseConditionalField(field)) {
+  if (isDirectCrossBaseConditionalField(field, pointsOutside)) {
     return 'conditional';
   }
 
   return undefined;
 };
+
+const collectCrossBaseLinkFieldIds = (
+  fields: ReadonlyArray<DotTeaExportField>,
+  pointsOutside: PointsOutside
+) =>
+  new Set(
+    fields
+      .filter((field) => isDirectCrossBaseLinkField(field, pointsOutside))
+      .map((field) => field.id)
+  );
 
 /**
  * IDs of the fields that a self-contained export turns into single line text. The data
@@ -116,16 +153,15 @@ export const getDegradedDotTeaExportFieldIds = (
   fields: ReadonlyArray<DotTeaExportField>,
   options?: DotTeaExportFieldNormalizationOptions
 ): ReadonlySet<string> => {
-  if (options?.allowCrossBase) {
+  const pointsOutside = pointsOutsideFor(options);
+  if (!pointsOutside) {
     return new Set();
   }
 
-  const crossBaseLinkFieldIds = new Set(
-    fields.filter(isDirectCrossBaseLinkField).map((field) => field.id)
-  );
+  const crossBaseLinkFieldIds = collectCrossBaseLinkFieldIds(fields, pointsOutside);
   const degradedIds = new Set<string>();
   for (const field of fields) {
-    if (classifyDegradedField(field, crossBaseLinkFieldIds)) {
+    if (classifyDegradedField(field, pointsOutside, crossBaseLinkFieldIds)) {
       degradedIds.add(field.id);
     }
   }
@@ -136,16 +172,15 @@ export const normalizeDotTeaExportFieldsForSelfContainedBase = (
   fields: ReadonlyArray<DotTeaExportField>,
   options?: DotTeaExportFieldNormalizationOptions
 ): DotTeaExportField[] => {
-  if (options?.allowCrossBase) {
+  const pointsOutside = pointsOutsideFor(options);
+  if (!pointsOutside) {
     return fields.map((field) => ({ ...field }));
   }
 
-  const crossBaseLinkFieldIds = new Set(
-    fields.filter(isDirectCrossBaseLinkField).map((field) => field.id)
-  );
+  const crossBaseLinkFieldIds = collectCrossBaseLinkFieldIds(fields, pointsOutside);
 
   return fields.map((field) => {
-    switch (classifyDegradedField(field, crossBaseLinkFieldIds)) {
+    switch (classifyDegradedField(field, pointsOutside, crossBaseLinkFieldIds)) {
       case 'link':
         return asTextField(field);
       case 'relative':

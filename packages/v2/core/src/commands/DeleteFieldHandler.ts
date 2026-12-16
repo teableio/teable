@@ -114,11 +114,28 @@ export class DeleteFieldHandler implements ICommandHandler<DeleteFieldCommand, D
       }
 
       const table = tableResult.value;
-      const replayTrashId = context.undoRedo?.mode === 'redo' ? command.trashId : undefined;
+      const { replayTrashId } = command;
+      const isReplay = ExecutionContextPort.isUndoRedoReplay(context);
+      if (replayTrashId && (context.undoRedo?.mode !== 'redo' || !context.undoRedo.operationId)) {
+        return err(
+          domainError.validation({ message: 'Field trash replay requires a redo operation' })
+        );
+      }
+      const hasCommittedDataPhase = replayTrashId
+        ? (transactionContext: ExecutionContextPort.IExecutionContext) =>
+            handler.fieldDeleteSnapshotSink.hasCompletedReplay?.(
+              transactionContext,
+              command.tableId.toString(),
+              replayTrashId
+            ) ?? Promise.resolve(ok(false))
+        : undefined;
+      const dataPhaseCommitted = hasCommittedDataPhase
+        ? yield* await hasCommittedDataPhase(context)
+        : false;
       const fieldSpec = yield* Field.specs().withFieldId(command.fieldId).build();
       const targetField = table.getFields(fieldSpec)[0];
       if (!targetField) {
-        if (ExecutionContextPort.isUndoRedoReplay(context)) {
+        if (isReplay && (!replayTrashId || dataPhaseCommitted)) {
           return ok(
             DeleteFieldResult.create(
               table,
@@ -139,19 +156,16 @@ export class DeleteFieldHandler implements ICommandHandler<DeleteFieldCommand, D
         },
         { table }
       );
-      const snapshot = command.skipTargetSnapshot()
-        ? undefined
-        : yield* await handler.fieldUndoRedoSnapshotService.capture(
-            context,
-            table,
-            command.fieldId
-          );
+      const snapshot =
+        dataPhaseCommitted || command.skipTargetSnapshot() || (isReplay && !replayTrashId)
+          ? undefined
+          : yield* await handler.fieldUndoRedoSnapshotService.capture(
+              context,
+              table,
+              command.fieldId
+            );
       let fieldDeleteSnapshotCompletion: IFieldDeleteSnapshotSinkCompletion | undefined;
-      if (
-        snapshot &&
-        !command.skipDeleteSnapshotSink() &&
-        (context.undoRedo?.mode == null || replayTrashId)
-      ) {
+      if (snapshot && !command.skipDeleteSnapshotSink() && (!isReplay || replayTrashId)) {
         fieldDeleteSnapshotCompletion = yield* await handler.fieldDeleteSnapshotSink.prepare(
           context,
           {
@@ -163,10 +177,14 @@ export class DeleteFieldHandler implements ICommandHandler<DeleteFieldCommand, D
           }
         );
       }
-      const relatedUndoSnapshots = yield* await handler.captureRelatedUndoSnapshots(
-        context,
-        preparation
-      );
+      if (replayTrashId && !dataPhaseCommitted && !fieldDeleteSnapshotCompletion) {
+        return err(
+          domainError.invariant({ message: 'Field trash replay requires snapshot storage' })
+        );
+      }
+      const relatedUndoSnapshots = isReplay
+        ? []
+        : yield* await handler.captureRelatedUndoSnapshots(context, preparation);
 
       const foreignTables = preparation.foreignTables;
       const plannedSideEffects = preparation.sideEffects.sideEffects;
@@ -211,11 +229,19 @@ export class DeleteFieldHandler implements ICommandHandler<DeleteFieldCommand, D
           const currentField = candidate.getFields(fieldSpec)[0];
           if (!currentField) return err(domainError.notFound({ message: 'Field not found' }));
           deletedField = currentField;
-          return candidate.update((mutator) => mutator.removeField(command.fieldId));
+          return candidate.update((mutator) =>
+            mutator.removeField(command.fieldId, isReplay && !replayTrashId)
+          );
         },
         {
+          hasCommittedDataPhase,
           hooks: {
-            prepare: async (transactionContext, updatedTable) => {
+            prepare: async (transactionContext, updatedTable, _mutateSpec, metadataOnly) => {
+              if (dataPhaseCommitted && !metadataOnly) {
+                return err(
+                  domainError.invariant({ message: 'Field trash replay snapshot is missing' })
+                );
+              }
               if (!deletedField) {
                 return err(domainError.unexpected({ message: 'Field not deleted' }));
               }
@@ -239,7 +265,12 @@ export class DeleteFieldHandler implements ICommandHandler<DeleteFieldCommand, D
               }
               return ok([]);
             },
-            afterPersist: async (transactionContext, updatedTable) =>
+            afterPersist: async (
+              transactionContext,
+              updatedTable,
+              _mutateSpec,
+              metadataOnly = false
+            ) =>
               safeTry<{ events: ReadonlyArray<IDomainEvent>; table: Table }, DomainError>(
                 async function* () {
                   if (!deletedField)
@@ -252,16 +283,21 @@ export class DeleteFieldHandler implements ICommandHandler<DeleteFieldCommand, D
                         fields: [deletedField],
                         foreignTables,
                       },
-                      preparation.sideEffects
+                      preparation.sideEffects,
+                      metadataOnly
                     );
 
                   const cleanupResult = yield* await handler.executeDeletionEntityCleanup(
                     transactionContext,
                     updatedTable,
                     sideEffectResult.appliedDeletions,
-                    preparation
+                    preparation,
+                    metadataOnly
                   );
                   const cleanupEvents: IDomainEvent[] = [...cleanupResult.events];
+                  if (!metadataOnly && fieldDeleteSnapshotCompletion) {
+                    yield* await fieldDeleteSnapshotCompletion.complete(transactionContext);
+                  }
 
                   return ok({
                     events: [...sideEffectResult.events, ...cleanupEvents],
@@ -272,10 +308,6 @@ export class DeleteFieldHandler implements ICommandHandler<DeleteFieldCommand, D
           },
         }
       );
-
-      if (fieldDeleteSnapshotCompletion) {
-        yield* await fieldDeleteSnapshotCompletion.complete(context);
-      }
 
       const undoCommand = composeUndoRedoCommands([
         ...(snapshot
@@ -304,7 +336,7 @@ export class DeleteFieldHandler implements ICommandHandler<DeleteFieldCommand, D
         ...(trashId ? { trashId } : {}),
       });
 
-      if (!command.skipUndoRedo()) {
+      if (!isReplay && !command.skipUndoRedo()) {
         yield* await handler.undoRedoStackService.appendEntry(
           toUndoRedoStackAppendContext(context),
           updateResult.table.id(),
@@ -337,7 +369,8 @@ export class DeleteFieldHandler implements ICommandHandler<DeleteFieldCommand, D
     context: ExecutionContextPort.IExecutionContext,
     sourceTable: Table,
     appliedDeletions: ReadonlyArray<{ readonly table: Table; readonly deletedField: Field }>,
-    preparation: FieldDeletionPreparation
+    preparation: FieldDeletionPreparation,
+    metadataOnly: boolean
   ): Promise<
     Result<
       { readonly sourceTable: Table; readonly events: ReadonlyArray<IDomainEvent> },
@@ -366,7 +399,7 @@ export class DeleteFieldHandler implements ICommandHandler<DeleteFieldCommand, D
           context,
           { table },
           (candidate) => candidate.update((mutator) => mutator.applySpecs([cleanup.spec])),
-          { publishEvents: false }
+          { publishEvents: false, metadataOnly }
         );
         tablesById.set(cleanup.tableId, updateResult.table);
         events.push(...updateResult.events, ...updateResult.postPersistEvents);

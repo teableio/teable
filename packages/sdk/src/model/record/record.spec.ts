@@ -264,6 +264,20 @@ describe('sdk Record cell value normalization', () => {
     expect(record.title).toBe('');
   });
 
+  it('reads a field missing from the field map as an empty string', () => {
+    const field = createFieldInstance(createTextField());
+    const record = recordInstanceFieldMap(
+      createRecordInstance({
+        id: 'recPrimary00000003',
+        fields: { [field.id]: 'Alice', fldHidden00000001: 'kept out of the view' },
+      } as IRecord),
+      { [field.id]: field }
+    );
+
+    expect(record.getCellValueAsString(field.id)).toBe('Alice');
+    expect(record.getCellValueAsString('fldHidden00000001')).toBe('');
+  });
+
   it('keeps null singleLineText values clear', () => {
     const field = createFieldInstance(createTextField());
     const record = recordInstanceFieldMap(

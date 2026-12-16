@@ -63,6 +63,7 @@ type SplitUndoRedoState = {
   cursor: number;
   nextSequence: number;
   revision?: number;
+  generation?: string;
   reservation?: StoredReservation;
 };
 
@@ -91,7 +92,10 @@ type LoadedState = {
   cursor: number;
   nextSequence: number;
   revision: number;
+  generation?: string;
   reservation?: StoredReservation;
+  /** Identity of an uncheckpointed field redo at the current cursor. Does not hold a lease. */
+  redoRetryOperationId?: string;
   inline?: { entries: StoredUndoEntry[]; expiresAt: number | null };
 };
 
@@ -177,6 +181,7 @@ export interface KeyvUndoRedoStoreOptions {
   leaseMs?: number;
   lockAttempts?: number;
   lockRetryDelayMs?: number;
+  isUndoCheckpointReady?: (scope: UndoScope, token: string) => Promise<boolean>;
 }
 
 const isLegacyUndoRedoState = (value: unknown): value is LegacyUndoRedoState => {
@@ -232,6 +237,23 @@ const isStoredReservation = (value: unknown): value is StoredReservation => {
   );
 };
 
+type RedoRetryMarker = {
+  readonly operationId: string;
+  readonly cursorBefore: number;
+  readonly cursorAfter: number;
+  readonly entryCount: number;
+  readonly entrySequence: number;
+};
+
+const isRedoRetryMarker = (value: unknown): value is RedoRetryMarker =>
+  typeof value === 'object' &&
+  value !== null &&
+  typeof (value as RedoRetryMarker).operationId === 'string' &&
+  typeof (value as RedoRetryMarker).cursorBefore === 'number' &&
+  typeof (value as RedoRetryMarker).cursorAfter === 'number' &&
+  typeof (value as RedoRetryMarker).entryCount === 'number' &&
+  typeof (value as RedoRetryMarker).entrySequence === 'number';
+
 const toStoredReservation = (value: StoredReservation): StoredReservation => ({
   token: value.token,
   mode: value.mode,
@@ -257,6 +279,7 @@ export class KeyvUndoRedoStore implements IUndoRedoStore {
   private readonly leaseMs: number;
   private readonly lockAttempts: number;
   private readonly lockRetryDelayMs: number;
+  private readonly isUndoCheckpointReady?: KeyvUndoRedoStoreOptions['isUndoCheckpointReady'];
 
   constructor(
     private readonly keyv: Pick<Keyv, 'get' | 'set' | 'delete'>,
@@ -271,6 +294,7 @@ export class KeyvUndoRedoStore implements IUndoRedoStore {
     this.leaseMs = options?.leaseMs ?? 15_000;
     this.lockAttempts = options?.lockAttempts ?? DEFAULT_LOCK_ATTEMPTS;
     this.lockRetryDelayMs = options?.lockRetryDelayMs ?? DEFAULT_LOCK_RETRY_DELAY_MS;
+    this.isUndoCheckpointReady = options?.isUndoCheckpointReady;
   }
 
   async append(scope: UndoScope, entry: UndoEntryInput, expectedRevision?: number) {
@@ -281,6 +305,7 @@ export class KeyvUndoRedoStore implements IUndoRedoStore {
     const loaded = await this.loadState(scope);
     if (loaded.isErr()) return err(loaded.error);
     const state = loaded.value;
+    await this.recoverExpiredCompletion(scope, state);
     this.commitSucceededLoaded(state);
     if (this.isLiveReservation(state.reservation)) {
       return err(
@@ -387,6 +412,10 @@ export class KeyvUndoRedoStore implements IUndoRedoStore {
     return ok(entries);
   }
 
+  async readRevision(scope: UndoScope) {
+    return (await this.loadState(scope)).map((state) => state.revision);
+  }
+
   async peek(
     scope: UndoScope,
     mode: UndoRedoReplayMode
@@ -430,19 +459,74 @@ export class KeyvUndoRedoStore implements IUndoRedoStore {
     });
   }
 
-  async reserve(scope: UndoScope, mode: UndoRedoReplayMode) {
-    return this.enqueueScope(scope, () => this.reserveUnlocked(scope, mode));
+  async readHistoryVersion(scope: UndoScope) {
+    return (await this.loadState(scope)).map(({ revision, generation }) => ({
+      revision,
+      generation: generation ?? null,
+    }));
   }
 
-  private async reserveUnlocked(scope: UndoScope, mode: UndoRedoReplayMode) {
+  async finishReadyUndo(
+    scope: UndoScope,
+    revision: number | null,
+    token: string | null,
+    entryCount: number
+  ) {
+    return this.enqueueScope(scope, async () => {
+      const loaded = await this.loadState(scope);
+      if (loaded.isErr()) return err(loaded.error);
+      const state = loaded.value;
+      const pending = state.reservation;
+      if (pending?.mode !== 'undo' || pending.entryCount !== entryCount) return ok(undefined);
+      // Legacy checkpoints followed markSucceeded. The ordered table queue still owns this undo slot.
+      const matches =
+        token != null
+          ? pending.token === token
+          : pending.executionStatus === 'succeeded' && state.revision === revision;
+      if (matches) await this.persistAfterCursorChange(scope, state, pending.cursorAfterCommit);
+      return ok(undefined);
+    });
+  }
+
+  async reserve(
+    scope: UndoScope,
+    mode: UndoRedoReplayMode,
+    expectedRevision?: number,
+    expectedGeneration?: string | null
+  ) {
+    return this.enqueueScope(scope, () =>
+      this.reserveUnlocked(scope, mode, expectedRevision, expectedGeneration)
+    );
+  }
+
+  private async reserveUnlocked(
+    scope: UndoScope,
+    mode: UndoRedoReplayMode,
+    expectedRevision?: number,
+    expectedGeneration?: string | null
+  ) {
     const loaded = await this.loadState(scope);
     if (loaded.isErr()) return err(loaded.error);
     const state = loaded.value;
+    await this.recoverExpiredCompletion(scope, state);
+    if (
+      (expectedRevision !== undefined && expectedRevision !== state.revision) ||
+      (expectedGeneration !== undefined && expectedGeneration !== (state.generation ?? null))
+    ) {
+      return err(
+        domainError.conflict({
+          code: 'undo_redo.revision_conflict',
+          message: 'Undo target changed while waiting',
+        })
+      );
+    }
     if (state.reservation?.executionStatus === 'succeeded') {
       if (state.reservation.mode === mode) {
         return ok(this.toPublicReservation(scope, state, state.reservation));
       }
+      const succeededOperationId = state.reservation.operationId;
       this.commitSucceededLoaded(state);
+      await this.removeRedoRetryMarker(scope, succeededOperationId);
     }
     if (this.isLiveReservation(state.reservation) && state.reservation?.inFlight) {
       return err(
@@ -472,6 +556,7 @@ export class KeyvUndoRedoStore implements IUndoRedoStore {
       return ok(this.toPublicReservation(scope, state, reservation));
     }
 
+    const cursorBeforeExpiry = state.cursor;
     let target = this.groupAtEntryIndex(state, mode === 'undo' ? state.cursor - 1 : state.cursor);
     if (!state.reservation) {
       while (target && this.isExpired(target.group)) {
@@ -479,22 +564,56 @@ export class KeyvUndoRedoStore implements IUndoRedoStore {
         target = this.groupAtEntryIndex(state, mode === 'undo' ? state.cursor - 1 : state.cursor);
       }
     }
+    if (state.cursor !== cursorBeforeExpiry) {
+      delete state.redoRetryOperationId;
+    }
     if (!target) return ok(null);
     if (target.group.unavailable) return err(this.entryMissing());
     const takeover = this.reservationTakeover(state.reservation, mode);
+    const cursorBefore = state.cursor;
+    const cursorAfter = mode === 'undo' ? target.startIndex : target.endIndex;
+    const entryCount = this.groupEntryCount(target.group);
+    const retryEntrySequence =
+      mode === 'redo'
+        ? this.entrySequenceAt(target.group, state.cursor - target.startIndex)
+        : undefined;
+    const retryMarker =
+      mode === 'redo' && retryEntrySequence !== undefined
+        ? (await this.readRedoRetryMarkers(scope)).find(
+            (marker) =>
+              marker.cursorBefore === cursorBefore &&
+              marker.cursorAfter === cursorAfter &&
+              marker.entryCount === entryCount &&
+              marker.entrySequence === retryEntrySequence
+          )
+        : undefined;
     const reservation = this.createReservation(
       mode,
-      mode === 'undo' ? target.startIndex : target.endIndex,
-      this.groupEntryCount(target.group),
-      takeover.operationId,
+      cursorAfter,
+      entryCount,
+      retryMarker?.operationId ??
+        takeover.operationId ??
+        (mode === 'redo' ? state.redoRetryOperationId : undefined),
       takeover.executedLeafIndex
     );
     await this.persistReservation(scope, state, reservation);
+    if (mode === 'redo' && retryEntrySequence !== undefined) {
+      // Persist the retry identity before execution: a worker that exits after the data
+      // commit but before abort must still be resumable by a new worker. The entry
+      // sequence keeps a discarded entry from lending its id to a replacement.
+      await this.addRedoRetryMarker(scope, {
+        operationId: reservation.operationId,
+        cursorBefore,
+        cursorAfter,
+        entryCount,
+        entrySequence: retryEntrySequence,
+      });
+    }
     return ok(this.toPublicReservation(scope, state, reservation));
   }
 
-  async markSucceeded(scope: UndoScope, token: string) {
-    return this.enqueueScope(scope, () => this.markSucceededUnlocked(scope, token));
+  async markSucceeded(scope: UndoScope, token: string, checkpoint?: () => Promise<void>) {
+    return this.enqueueScope(scope, () => this.markSucceededUnlocked(scope, token, checkpoint));
   }
 
   async markProgress(scope: UndoScope, token: string, executedLeafIndex: number) {
@@ -554,7 +673,11 @@ export class KeyvUndoRedoStore implements IUndoRedoStore {
     return ok(undefined);
   }
 
-  private async markSucceededUnlocked(scope: UndoScope, token: string) {
+  private async markSucceededUnlocked(
+    scope: UndoScope,
+    token: string,
+    checkpoint?: () => Promise<void>
+  ) {
     const loaded = await this.loadState(scope);
     if (loaded.isErr()) return err(loaded.error);
     const state = loaded.value;
@@ -570,6 +693,7 @@ export class KeyvUndoRedoStore implements IUndoRedoStore {
         })
       );
     }
+    await checkpoint?.();
     await this.persistReservation(scope, state, {
       ...state.reservation,
       executionStatus: 'succeeded',
@@ -597,15 +721,17 @@ export class KeyvUndoRedoStore implements IUndoRedoStore {
         })
       );
     }
+    const operationId = state.reservation.operationId;
     await this.persistAfterCursorChange(scope, state, state.reservation.cursorAfterCommit);
+    await this.removeRedoRetryMarker(scope, operationId);
     return ok(undefined);
   }
 
-  async abort(scope: UndoScope, token: string) {
-    return this.enqueueScope(scope, () => this.abortUnlocked(scope, token));
+  async abort(scope: UndoScope, token: string, keepRedoOperationId = false) {
+    return this.enqueueScope(scope, () => this.abortUnlocked(scope, token, keepRedoOperationId));
   }
 
-  private async abortUnlocked(scope: UndoScope, token: string) {
+  private async abortUnlocked(scope: UndoScope, token: string, keepRedoOperationId: boolean) {
     const loaded = await this.loadState(scope);
     if (loaded.isErr()) return err(loaded.error);
     const state = loaded.value;
@@ -635,6 +761,22 @@ export class KeyvUndoRedoStore implements IUndoRedoStore {
       });
       return ok(undefined);
     }
+    if (keepRedoOperationId && state.reservation.mode === 'redo') {
+      state.redoRetryOperationId = state.reservation.operationId;
+      const target = this.groupAtEntryIndex(state, state.cursor);
+      const entrySequence = target
+        ? this.entrySequenceAt(target.group, state.cursor - target.startIndex)
+        : undefined;
+      if (entrySequence !== undefined) {
+        await this.addRedoRetryMarker(scope, {
+          operationId: state.reservation.operationId,
+          cursorBefore: state.cursor,
+          cursorAfter: state.reservation.cursorAfterCommit,
+          entryCount: state.reservation.entryCount ?? 1,
+          entrySequence,
+        });
+      }
+    }
     await this.persistReservation(scope, state, undefined);
     return ok(undefined);
   }
@@ -662,11 +804,21 @@ export class KeyvUndoRedoStore implements IUndoRedoStore {
     return this.accessReservedEntry(scope, token, entryIndex);
   }
 
-  async replaceReservedInverse(scope: UndoScope, token: string, entryIndex: number, inverse: UndoRedoCommandData) {
+  async replaceReservedInverse(
+    scope: UndoScope,
+    token: string,
+    entryIndex: number,
+    inverse: UndoRedoCommandData
+  ) {
     return (await this.accessReservedEntry(scope, token, entryIndex, inverse)).map(() => undefined);
   }
 
-  private async accessReservedEntry(scope: UndoScope, token: string, entryIndex: number, inverse?: UndoRedoCommandData) {
+  private async accessReservedEntry(
+    scope: UndoScope,
+    token: string,
+    entryIndex: number,
+    inverse?: UndoRedoCommandData
+  ) {
     return this.enqueueScope(scope, async () => {
       const loaded = await this.loadState(scope);
       if (loaded.isErr()) return err(loaded.error);
@@ -711,7 +863,10 @@ export class KeyvUndoRedoStore implements IUndoRedoStore {
       if (!inverse) return this.decodeEntryValue(scope, raw?.value);
       const previous = await this.decodeStoredEntryValue(raw?.value);
       if (previous.isErr()) return err(previous.error);
-      const next = { ...previous.value, [reservation.mode === 'undo' ? 'redoCommand' : 'undoCommand']: inverse };
+      const next = {
+        ...previous.value,
+        [reservation.mode === 'undo' ? 'redoCommand' : 'undoCommand']: inverse,
+      };
       await this.persistValue(this.entryKey(scope, sequence), next, group.expiresAt ?? null);
       return ok(this.attachScope(scope, next));
     });
@@ -719,6 +874,16 @@ export class KeyvUndoRedoStore implements IUndoRedoStore {
 
   private groupEntryCount(group: StoredGroup): number {
     return group.ranges.reduce((sum, range) => sum + range.endSequence - range.startSequence, 0);
+  }
+
+  private entrySequenceAt(group: StoredGroup, offset: number): number | undefined {
+    let remaining = offset;
+    for (const range of group.ranges) {
+      const count = range.endSequence - range.startSequence;
+      if (remaining >= 0 && remaining < count) return range.startSequence + remaining;
+      remaining -= count;
+    }
+    return undefined;
   }
 
   private groupAtEntryIndex(state: LoadedState, index: number) {
@@ -764,6 +929,17 @@ export class KeyvUndoRedoStore implements IUndoRedoStore {
     return reservation.leaseUntil > this.now();
   }
 
+  private async recoverExpiredCompletion(scope: UndoScope, state: LoadedState) {
+    const pending = state.reservation;
+    if (
+      pending?.mode === 'undo' &&
+      !this.isLiveReservation(pending) &&
+      (await this.isUndoCheckpointReady?.(scope, pending.token))
+    ) {
+      pending.executionStatus = 'succeeded';
+    }
+  }
+
   private commitSucceededLoaded(state: LoadedState): void {
     if (state.reservation?.executionStatus !== 'succeeded') {
       return;
@@ -771,6 +947,7 @@ export class KeyvUndoRedoStore implements IUndoRedoStore {
     state.cursor = state.reservation.cursorAfterCommit;
     state.revision += 1;
     state.reservation = undefined;
+    delete state.redoRetryOperationId;
   }
 
   private reservationTakeover(
@@ -1022,9 +1199,11 @@ export class KeyvUndoRedoStore implements IUndoRedoStore {
         cursor: entryIds.length,
         nextSequence: sequence + 1,
         revision: state.revision + 1,
+        generation: state.generation ?? crypto.randomUUID(),
       },
       state.inline
     );
+    await this.clearRedoRetryMarkers(scope);
     for (const removed of discarded) {
       for (const range of removed.ranges) {
         for (let prior = range.startSequence; prior < range.endSequence; prior += 1) {
@@ -1056,8 +1235,12 @@ export class KeyvUndoRedoStore implements IUndoRedoStore {
         cursor: raw.cursor,
         nextSequence: raw.nextSequence,
         revision: raw.revision ?? 0,
+        generation: raw.generation,
         ...(isStoredReservation(raw.reservation)
           ? { reservation: toStoredReservation(raw.reservation) }
+          : {}),
+        ...(typeof raw.redoRetryOperationId === 'string'
+          ? { redoRetryOperationId: raw.redoRetryOperationId }
           : {}),
       });
     }
@@ -1177,6 +1360,7 @@ export class KeyvUndoRedoStore implements IUndoRedoStore {
       cursor: raw.cursor,
       nextSequence: split?.nextSequence ?? count + 1,
       revision: split?.revision ?? 0,
+      generation: split?.generation,
       ...(reservation ? { reservation } : {}),
       ...(inline
         ? {
@@ -1204,6 +1388,7 @@ export class KeyvUndoRedoStore implements IUndoRedoStore {
         cursor,
         nextSequence: state.nextSequence,
         revision: state.revision + 1,
+        generation: state.generation,
       },
       state.inline
     );
@@ -1252,6 +1437,56 @@ export class KeyvUndoRedoStore implements IUndoRedoStore {
       }
     }
     await this.persistValue(this.scopeKey(scope), state);
+  }
+
+  private redoRetryOperationKey(scope: UndoScope): string {
+    return `${this.scopeKey(scope)}:field-redo-retry`;
+  }
+
+  private async readRedoRetryMarkers(scope: UndoScope): Promise<RedoRetryMarker[]> {
+    const envelope = await this.keyv.get(this.redoRetryOperationKey(scope), { raw: true });
+    const raw = await this.maybeDecompress(envelope?.value);
+    return Array.isArray(raw) ? raw.filter(isRedoRetryMarker) : [];
+  }
+
+  private async writeRedoRetryMarkers(
+    scope: UndoScope,
+    markers: ReadonlyArray<RedoRetryMarker>
+  ): Promise<void> {
+    if (!markers.length) {
+      await this.keyv.delete(this.redoRetryOperationKey(scope));
+      return;
+    }
+    await this.persistValue(this.redoRetryOperationKey(scope), markers);
+  }
+
+  private async addRedoRetryMarker(scope: UndoScope, marker: RedoRetryMarker): Promise<void> {
+    const markers = await this.readRedoRetryMarkers(scope);
+    if (
+      markers.some(
+        (candidate) =>
+          candidate.operationId === marker.operationId &&
+          candidate.cursorBefore === marker.cursorBefore &&
+          candidate.cursorAfter === marker.cursorAfter &&
+          candidate.entryCount === marker.entryCount &&
+          candidate.entrySequence === marker.entrySequence
+      )
+    ) {
+      return;
+    }
+    await this.writeRedoRetryMarkers(scope, [...markers, marker]);
+  }
+
+  private async removeRedoRetryMarker(scope: UndoScope, operationId: string): Promise<void> {
+    const markers = await this.readRedoRetryMarkers(scope);
+    const next = markers.filter((marker) => marker.operationId !== operationId);
+    if (next.length !== markers.length) {
+      await this.writeRedoRetryMarkers(scope, next);
+    }
+  }
+
+  private async clearRedoRetryMarkers(scope: UndoScope): Promise<void> {
+    await this.keyv.delete(this.redoRetryOperationKey(scope));
   }
 
   private async persistValue(

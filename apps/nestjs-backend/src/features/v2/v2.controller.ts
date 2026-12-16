@@ -333,14 +333,16 @@ export class V2Controller {
   ): Promise<IExecutionContext | undefined> {
     if (!isPreviewOperation(request.operation)) return;
     if (request.operation === 'base.duplicate') {
+      // The preview takes the duplicate route body (fromBaseId), not the bases.duplicate
+      // procedure input (sourceBaseId).
       const input =
         request.input && typeof request.input === 'object'
           ? (request.input as Record<string, unknown>)
           : {};
-      if (typeof input.sourceBaseId !== 'string') throw new ORPCError('BAD_REQUEST');
-      await this.assertCommunityPreviewPermissions(input.sourceBaseId, ['base|read']);
+      if (typeof input.fromBaseId !== 'string') throw new ORPCError('BAD_REQUEST');
+      await this.assertCommunityPreviewPermissions(input.fromBaseId, ['base|read']);
       const tables = await this.prisma.tableMeta.findMany({
-        where: { baseId: input.sourceBaseId, deletedTime: null },
+        where: { baseId: input.fromBaseId, deletedTime: null },
         select: { id: true },
       });
       for (const table of tables)

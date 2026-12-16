@@ -60,6 +60,10 @@
     "nothingToUndo": "Nothing to undo",
     "nothingToRedo": "Nothing to redo",
     "undoSucceed": "Undo succeed",
+    "recordsRestored": "{{restored}} enregistrements restaurés sur {{requested}}.",
+    "recordsPermanentlyCleared": "Supprimés définitivement : {{count}}.",
+    "recordsAlreadyPresent": "Déjà présents : {{count}}.",
+    "recordsUnavailable": "Indisponibles pour une raison inconnue : {{count}}.",
     "redoSucceed": "Redo succeed",
     "undoing": "undoing...",
     "redoing": "redoing..."
@@ -1642,7 +1646,8 @@
     "mail": {
       "failedToSendEmail": "Échec de l'envoi de l'e-mail",
       "recipientRequired": "\"to\" ou \"bcc\" doit contenir au moins une adresse e-mail de destinataire valide",
-      "allUnsubscribed": "Tous les destinataires se sont désabonnés. Vérifiez la liste de désabonnement."
+      "allUnsubscribed": "Tous les destinataires se sont désabonnés. Vérifiez la liste de désabonnement.",
+      "unsubscribeImportNoEmailColumn": "Le fichier ne contient aucune colonne nommée \"email\". Ajoutez une ligne d'en-tête portant ce nom, puis importez à nouveau."
     },
     "user": {
       "disallowSignUp": "L'instance actuelle n'autorise pas l'inscription par l'administrateur",

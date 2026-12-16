@@ -67,9 +67,13 @@ export interface SchemaIntrospector {
   ): Promise<Result<ColumnInfo | null, DomainError>>;
 
   /**
-   * Checks whether an index exists in the specified schema.
+   * Checks whether an index exists in the specified schema (optionally scoped to a table).
    */
-  indexExists(schema: string | null, indexName: string): Promise<Result<boolean, DomainError>>;
+  indexExists(
+    schema: string | null,
+    indexName: string,
+    tableName?: string
+  ): Promise<Result<boolean, DomainError>>;
 
   /**
    * Gets detailed information about an index, or null if it doesn't exist.

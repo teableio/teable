@@ -86,6 +86,30 @@ describe('useUndoRedo', () => {
     );
   });
 
+  it('shows the cleared count when the undo history exists but no records can return', async () => {
+    mockUndoStream.mockResolvedValue({
+      data: {
+        status: 'unavailable',
+        recordRestore: {
+          requested: 5000,
+          restored: 0,
+          permanentlyCleared: 5000,
+          alreadyPresent: 0,
+          unknown: 0,
+        },
+      },
+    });
+
+    const { result } = renderHook(() => useUndoRedo(), { wrapper: createWrapper('tblTest') });
+    await result.current.undo();
+
+    expect(mockToast.error).toHaveBeenCalledWith(
+      'Restored 0 of 5000 records. Permanently cleared: 5000.',
+      { id: 'loading-toast-id' }
+    );
+    expect(mockToast.success).not.toHaveBeenCalled();
+  });
+
   it('shows the translated reason when a failed undo carries localization', async () => {
     mockUndoStream.mockResolvedValue({
       data: {

@@ -39,6 +39,7 @@ import { TraceSpan } from '../../ports/TraceSpan';
 import {
   composeUndoRedoCommands,
   createUndoRedoCommand as buildUndoRedoCommand,
+  flattenUndoRedoCommands,
   isSupportedUndoRedoCommandVersion,
   type IUndoRedoStore,
   type UndoEntry,
@@ -91,6 +92,7 @@ export type ButtonValueSnapshotUndoRedoInput = {
 
 export type RecordDeleteUndoRedoInput = {
   readonly tableId: TableId;
+  readonly deletionOperationId?: string;
   readonly deletedRecords: ReadonlyArray<RecordStoredSnapshot>;
   readonly deletedRecordIds?: ReadonlyArray<string>;
   readonly undoCommandsAfter?: ReadonlyArray<UndoRedoCommandLeafData>;
@@ -140,6 +142,7 @@ export type UndoRedoStackAppendContext = UndoRedoStackScopeContext &
 export type UndoRedoStackReplayContext = UndoRedoStackScopeContext &
   UndoRedoStackTracingContext & {
     readonly requestId?: string;
+    readonly recordTrashAction?: ExecutionContextPort.IExecutionContext['recordTrashAction'];
     readonly initiator?: ExecutionContextPort.IExecutionContext['initiator'];
     readonly operationAttribution: ExecutionContextPort.IExecutionContext['operationAttribution'];
     readonly transaction?: ExecutionContextPort.IExecutionContext['transaction'];
@@ -161,6 +164,12 @@ export type UndoRedoReplayResult = {
 
 export type UndoRedoReplayOptions = {
   readonly onProgress?: (progress: UndoRedoReplayProgress) => void;
+  readonly expectedRevision?: number;
+  readonly expectedGeneration?: string | null;
+  readonly beforeCursorCommit?: (entryCount: number, reservation: string) => Promise<void>;
+  readonly beforeRecordReplay?: (requested: number) => Promise<void>;
+  readonly authorizeEntryWrite?: UndoRedoReplayOptions['beforeReplay'];
+  readonly restoredForRedo?: (command: UndoRedoCommandData) => Promise<ReadonlySet<string>>;
   /**
    * Host veto over every selected entry, loaded one at a time before any
    * commands execute. A veto aborts without moving the cursor. Not called when
@@ -178,10 +187,12 @@ type UndoRedoReplayProgressState = {
   readonly totalCount: number;
   processedCount: number;
   readonly onProgress?: (progress: UndoRedoReplayProgress) => void;
+  authorizeWrite?: () => Promise<Result<void, DomainError>>;
   executedLeafIndex?: number;
   leafOffset?: number;
   skipAlreadyExecuted?: boolean;
   onLeafExecuted?: (index: number) => Promise<Result<void, DomainError>>;
+  onFieldTrashRedoDispatch?: () => void;
   refreshViewInverse?: DeleteViewCommand['refreshInverse'];
   deferredSelfLinksByTableId?: Map<string, IDeferredSelfReferentialLinkRecord[]>;
   skippedSelfLinkCandidatesByTableId?: Map<string, IDeferredSelfReferentialLinkRecord[]>;
@@ -213,6 +224,7 @@ export const toUndoRedoStackReplayContext = (
     | 'transaction'
     | 'config'
     | '$t'
+    | 'recordTrashAction'
   >
 ): UndoRedoStackReplayContext => ({
   actorId: context.actorId,
@@ -220,6 +232,7 @@ export const toUndoRedoStackReplayContext = (
   operationAttribution: context.operationAttribution,
   windowId: context.windowId,
   requestId: context.requestId,
+  recordTrashAction: context.recordTrashAction,
   tracer: context.tracer,
   transaction: context.transaction,
   config: context.config,
@@ -481,6 +494,9 @@ export class UndoRedoStackService {
       undoCommand: composeUndoRedoCommands([
         buildUndoRedoCommand('RestoreRecords', {
           tableId: params.tableId.toString(),
+          ...(params.deletionOperationId
+            ? { deletionOperationId: params.deletionOperationId }
+            : {}),
           records: params.deletedRecords.map((snapshot) => toUndoRedoRestoreRecord(snapshot)),
         }),
         ...(params.undoCommandsAfter ?? []),
@@ -700,12 +716,20 @@ export class UndoRedoStackService {
             'teable.undo_redo.mode': mode,
           }
         ),
-        () => service.undoRedoStore.reserve(scope, mode)
+        () =>
+          service.undoRedoStore.reserve(
+            scope,
+            mode,
+            options?.expectedRevision,
+            options?.expectedGeneration
+          )
       );
 
       if (!reserved) return ok(null);
 
       let committed = false;
+      let checkpointed = false;
+      let mayHaveCommittedFieldTrashRedo = false;
       try {
         return await service.withReservationHeartbeat<UndoRedoReplayResult>(
           scope,
@@ -718,6 +742,7 @@ export class UndoRedoStackService {
                 let processedCount = 0;
                 let preflightLeafOffset = 0;
                 let restoreCommandCount = 0;
+                let requestedRecords = 0;
                 // Preflight the entire group without retaining its payloads.
                 for (let index = 0; index < reserved.entryCount; index += 1) {
                   yield* checkLease();
@@ -730,6 +755,12 @@ export class UndoRedoStackService {
                   yield* service.validateReplayCommandData(entry.redoCommand);
                   if (options?.beforeReplay) yield* await options.beforeReplay(entry, mode);
                   const command = mode === 'undo' ? entry.undoCommand : entry.redoCommand;
+                  if (options?.beforeRecordReplay) {
+                    for (const leaf of flattenUndoRedoCommands(command)) {
+                      if (leaf.type === 'RestoreRecords')
+                        requestedRecords += leaf.payload.records.length;
+                    }
+                  }
                   restoreCommandCount += service.countRestoreCommands(command);
                   const leafCount = command.type === 'Batch' ? command.payload.length : 1;
                   const unitCount = service.countReplayUnits(command);
@@ -744,6 +775,7 @@ export class UndoRedoStackService {
                   }
                   preflightLeafOffset += leafCount;
                 }
+                if (requestedRecords) await options?.beforeRecordReplay?.(requestedRecords);
                 const progressState = service.createReplayProgressState(
                   totalCount,
                   processedCount,
@@ -755,6 +787,12 @@ export class UndoRedoStackService {
                   progressState.tableSelfLinkFieldIds = new Map();
                 }
                 progressState.executedLeafIndex = reserved.executedLeafIndex;
+                if (mode === 'redo') {
+                  // Dispatch can report a failure after the field and trash changes commit.
+                  progressState.onFieldTrashRedoDispatch = () => {
+                    mayHaveCommittedFieldTrashRedo = true;
+                  };
+                }
                 progressState.onLeafExecuted = async (index) => {
                   const progressed = await service.undoRedoStore.markProgress(
                     scope,
@@ -779,6 +817,9 @@ export class UndoRedoStackService {
                     index
                   );
                   yield* checkLease();
+                  if (options?.authorizeEntryWrite) {
+                    progressState.authorizeWrite = () => options.authorizeEntryWrite!(entry, mode);
+                  }
                   const inverse = mode === 'undo' ? entry.redoCommand : entry.undoCommand;
                   // create, duplicate and delete each record one view command per entry.
                   progressState.refreshViewInverse =
@@ -791,13 +832,88 @@ export class UndoRedoStackService {
                             next
                           )
                       : undefined;
-                  const command = mode === 'undo' ? entry.undoCommand : entry.redoCommand;
+                  let command = mode === 'undo' ? entry.undoCommand : entry.redoCommand;
+                  // Before generation IDs were embedded in RestoreRecords, streamed deletes
+                  // used the stored group ID and direct HTTP deletes used the request ID.
+                  const legacyDeletionId = entry.groupId ?? entry.requestId;
+                  const inverseHasDelete = flattenUndoRedoCommands(inverse).some(
+                    (leaf) => leaf.type === 'DeleteRecords'
+                  );
+                  if (mode === 'undo' && legacyDeletionId && inverseHasDelete) {
+                    if (command.type === 'RestoreRecords' && !command.payload.deletionOperationId) {
+                      command = {
+                        ...command,
+                        payload: { ...command.payload, deletionOperationId: legacyDeletionId },
+                      };
+                    } else if (command.type === 'Batch') {
+                      let patched = false;
+                      const leaves = flattenUndoRedoCommands(command).map((leaf) => {
+                        if (leaf.type === 'RestoreRecords' && !leaf.payload.deletionOperationId) {
+                          patched = true;
+                          return {
+                            ...leaf,
+                            payload: { ...leaf.payload, deletionOperationId: legacyDeletionId },
+                          };
+                        }
+                        return leaf;
+                      });
+                      if (patched) {
+                        command = composeUndoRedoCommands(leaves) ?? command;
+                      }
+                    }
+                  }
                   const leafCount = command.type === 'Batch' ? command.payload.length : 1;
                   progressState.leafOffset = leafOffset;
                   progressState.skipAlreadyExecuted =
                     command.type !== 'Batch' && reserved.executedLeafIndex > leafOffset;
                   const deferredCountBefore = service.countDeferredSelfLinkRecords(progressState);
                   yield* await service.executeCommandData(executeContext, command, progressState);
+                  const leaves = flattenUndoRedoCommands(command);
+                  if (
+                    mode === 'undo' &&
+                    options?.restoredForRedo &&
+                    leaves.some(
+                      (leaf) => leaf.type === 'RestoreRecords' && leaf.payload.deletionOperationId
+                    )
+                  ) {
+                    const restored = await options.restoredForRedo(command);
+                    const redo = flattenUndoRedoCommands(inverse).flatMap(
+                      (leaf): UndoRedoCommandLeafData[] => {
+                        if (leaf.type !== 'DeleteRecords') return [leaf];
+                        const recordIds = leaf.payload.recordIds.filter((id) => restored.has(id));
+                        return recordIds.length
+                          ? [{ ...leaf, payload: { ...leaf.payload, recordIds } }]
+                          : [];
+                      }
+                    );
+                    yield* await service.undoRedoStore.replaceReservedInverse(
+                      scope,
+                      reserved.token,
+                      index,
+                      composeUndoRedoCommands(redo)
+                    );
+                  } else if (
+                    mode === 'redo' &&
+                    leaves.some((leaf) => leaf.type === 'DeleteRecords')
+                  ) {
+                    const undo = flattenUndoRedoCommands(inverse).map((leaf) =>
+                      leaf.type === 'RestoreRecords'
+                        ? {
+                            ...leaf,
+                            payload: {
+                              ...leaf.payload,
+                              deletionOperationId: `${reserved.operationId}:${leaf.payload.tableId}`,
+                            },
+                          }
+                        : leaf
+                    );
+                    yield* await service.undoRedoStore.replaceReservedInverse(
+                      scope,
+                      reserved.token,
+                      index,
+                      composeUndoRedoCommands(undo)
+                    );
+                  }
                   leafOffset += leafCount;
                   if (command.type !== 'Batch' && !progressState.skipAlreadyExecuted) {
                     yield* await progressState.onLeafExecuted(leafOffset);
@@ -875,6 +991,10 @@ export class UndoRedoStackService {
                     if (linkCommand.isErr()) {
                       return err(linkCommand.error);
                     }
+                    for (const entry of deferredNotifyEntries) {
+                      if (options?.authorizeEntryWrite)
+                        yield* await options.authorizeEntryWrite(entry, mode);
+                    }
                     const linkResult = await service.commandBus.execute(
                       executeContext,
                       linkCommand.value
@@ -889,7 +1009,6 @@ export class UndoRedoStackService {
                 }
                 yield* checkLease();
                 yield* await service.undoRedoStore.renew(scope, reserved.token);
-                yield* await service.undoRedoStore.markSucceeded(scope, reserved.token);
               } else {
                 for (let index = 0; index < reserved.entryCount; index += 1) {
                   yield* checkLease();
@@ -900,6 +1019,18 @@ export class UndoRedoStackService {
                   );
                   await service.notifyEntryReplayed(entry, mode, options);
                 }
+              }
+              const saveReady = options?.beforeCursorCommit;
+              const checkpoint =
+                saveReady &&
+                (async () => {
+                  await saveReady(reserved.entryCount, reserved.token);
+                  checkpointed = true;
+                });
+              if (reserved.executionStatus !== 'succeeded') {
+                yield* await service.undoRedoStore.markSucceeded(scope, reserved.token, checkpoint);
+              } else {
+                await checkpoint?.();
               }
               let commitResult: Result<void, DomainError> | undefined;
               for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -920,9 +1051,13 @@ export class UndoRedoStackService {
       } catch (error) {
         return err(domainError.unexpected({ message: describeError(error) }));
       } finally {
-        if (!committed) {
+        if (!committed && !checkpointed) {
           try {
-            await service.undoRedoStore.abort(scope, reserved.token);
+            await service.undoRedoStore.abort(
+              scope,
+              reserved.token,
+              mayHaveCommittedFieldTrashRedo
+            );
           } catch {
             // Cleanup must not replace the original failure or persisted leaf progress.
           }
@@ -1002,6 +1137,7 @@ export class UndoRedoStackService {
             }
           : undefined;
         return RestoreRecordsCommand.create(commandData.payload, {
+          deletionOperationId: commandData.payload.deletionOperationId,
           ...(this.replayConfig.restorePurgeGuard
             ? { requireTrashRowReason: RECORD_REMOVAL_REASON.Deleted }
             : {}),
@@ -1039,7 +1175,10 @@ export class UndoRedoStackService {
       case 'ApplyRecordOrders':
         return ApplyRecordOrdersCommand.create(commandData.payload);
       case 'DeleteField':
-        return DeleteFieldCommand.create(commandData.payload);
+        return DeleteFieldCommand.create(
+          commandData.payload,
+          commandData.payload.trashId ? { replayTrashId: commandData.payload.trashId } : undefined
+        );
       case 'DeleteFields':
         return DeleteFieldsCommand.create(commandData.payload);
       case 'ApplyFieldSnapshot':
@@ -1067,6 +1206,8 @@ export class UndoRedoStackService {
     const versionResult = this.ensureSupportedCommandVersion(commandData);
     if (versionResult.isErr()) return err(versionResult.error);
     if (commandData.type === 'Batch') {
+      const deleteBatch = this.createFieldDeleteBatch(commandData.payload);
+      if (deleteBatch) return deleteBatch.map(() => undefined);
       for (const leaf of commandData.payload) {
         const result = this.createCommand(leaf);
         if (result.isErr()) return err(result.error);
@@ -1075,6 +1216,29 @@ export class UndoRedoStackService {
     }
     const result = this.createCommand(commandData);
     return result.isErr() ? err(result.error) : ok(undefined);
+  }
+
+  private createFieldDeleteBatch(
+    commands: ReadonlyArray<UndoRedoCommandLeafData>
+  ): Result<DeleteFieldsCommand, DomainError> | undefined {
+    const first = commands[0];
+    if (first?.type !== 'DeleteField' || !first.payload.trashId) return undefined;
+    const { baseId, tableId, trashId } = first.payload;
+    const fieldIds: string[] = [];
+    for (const command of commands) {
+      const version = this.ensureSupportedCommandVersion(command);
+      if (version.isErr()) return err(version.error);
+      if (
+        command.type !== 'DeleteField' ||
+        command.payload.trashId !== trashId ||
+        command.payload.baseId !== baseId ||
+        command.payload.tableId !== tableId
+      ) {
+        return err(domainError.validation({ message: 'Invalid grouped field delete replay' }));
+      }
+      fieldIds.push(command.payload.fieldId);
+    }
+    return DeleteFieldsCommand.create({ baseId, tableId, fieldIds }, trashId);
   }
 
   private async executeCommandData(
@@ -1095,6 +1259,24 @@ export class UndoRedoStackService {
           if (versionResult.isErr()) {
             return err(versionResult.error);
           }
+          const deleteBatch = this.createFieldDeleteBatch(commandData.payload);
+          if (deleteBatch) {
+            if (deleteBatch.isErr()) return err(deleteBatch.error);
+            const leafOffset = progressState?.leafOffset ?? 0;
+            const end = leafOffset + commandData.payload.length;
+            const executed = progressState?.executedLeafIndex ?? 0;
+            if (executed >= end) return ok(undefined);
+            if (executed > leafOffset) {
+              return err(
+                domainError.conflict({ message: 'Field delete replay was partially executed' })
+              );
+            }
+            progressState?.onFieldTrashRedoDispatch?.();
+            const result = await this.commandBus.execute(context, deleteBatch.value);
+            if (result.isErr()) return err(result.error);
+            this.reportReplayProgress(commandData, progressState);
+            return (await progressState?.onLeafExecuted?.(end)) ?? ok(undefined);
+          }
           return this.executeBatchCommandData(context, commandData.payload, progressState);
         }
 
@@ -1108,6 +1290,13 @@ export class UndoRedoStackService {
           return err(command.error);
         }
 
+        if (progressState?.authorizeWrite) {
+          const authorized = await progressState.authorizeWrite();
+          if (authorized.isErr()) return err(authorized.error);
+        }
+        if (commandData.type === 'DeleteField' && commandData.payload.trashId) {
+          progressState?.onFieldTrashRedoDispatch?.();
+        }
         const executeResult = await this.commandBus.execute(context, command.value);
         if (executeResult.isErr()) {
           return err(executeResult.error);
@@ -1307,6 +1496,7 @@ export class UndoRedoStackService {
       operationAttribution: context.operationAttribution,
       windowId: context.windowId,
       requestId: context.requestId,
+      recordTrashAction: context.recordTrashAction,
       tracer: context.tracer,
       transaction: context.transaction,
       config: context.config,

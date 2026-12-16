@@ -1,3 +1,4 @@
+import { sdkErrorI18nKeys } from '@teable/i18n-keys';
 import {
   getPostgresTransaction,
   pgErrorCode,
@@ -11,11 +12,14 @@ import {
   RecordByIdsSpec,
   RecordId,
   TableByIdSpec,
+  TableByIdsSpec,
   TableId,
   domainError,
   generatePrefixedId,
   getUnitOfWorkTransaction,
   hasCode,
+  isNotFoundError,
+  listTablesInTransactionScope,
   type DomainError,
   type FieldId,
   type IComputedFieldBackfillService,
@@ -61,15 +65,25 @@ import { ComputedTableRecordQueryBuilder } from '../query-builder/computed';
 import type { BackfillStage, BackfillStageQueue } from './BackfillStageQueue';
 import {
   assessFieldComputationRisk,
+  computationRiskLevel,
   conditionalRiskSourceTableId,
-  isFieldRiskCandidate,
+  countFieldRiskRowsUpTo,
+  CRITICAL_BACKFILL_ROWS,
   estimateFieldRiskRowCount,
+  isFieldRiskCandidate,
+  LARGE_CONDITIONAL_TABLE_ROWS,
   readFieldRiskIndexCoverage,
   readFrequentFieldWrites,
   type FieldComputationRisk,
 } from './ComputedFieldRisk';
 import { isComputedFieldType } from './ComputedUpdatePlanner';
-import type { ComputedUpdatePlanner } from './ComputedUpdatePlanner';
+import type { ComputedUpdatePlanner, UpdateStep } from './ComputedUpdatePlanner';
+import {
+  defaultComputedUpdateRuntimeConfig,
+  type ComputedUpdateRuntimeConfig,
+} from './ComputedUpdateRuntimeConfig';
+import { withInlineComputedStatementTimeout } from './ComputedUpdateTransactionSettings';
+import { readFieldDuration } from './FieldDurationEstimate';
 import { isPersistedAsGeneratedColumn } from './isPersistedAsGeneratedColumn';
 import { buildFieldBackfillTaskInput } from './outbox/FieldBackfillOutboxPayload';
 import type { IComputedUpdateOutbox } from './outbox/IComputedUpdateOutbox';
@@ -81,7 +95,20 @@ type ComputedFieldBackfillInput = {
   field: Field;
 };
 
+type BackfillImpact = NonNullable<FieldComputationRisk['impact']>;
+type BackfillExecution = BackfillImpact['execution'];
+type RiskRowEstimates = Map<string, Promise<number | null | undefined>>;
+
 export type { ComputedFieldBackfillManyResult } from '@teable/v2-core';
+
+type ComputedTablesBackfillInput = {
+  tables: ReadonlyArray<Table>;
+  skipDistinctFilter?: boolean;
+  includeOneManyTwoWay?: boolean;
+  serializeWithWriters?: boolean;
+  lockTimeoutMs?: number;
+  seedFieldIds?: ReadonlyArray<FieldId>;
+};
 
 const BACKFILL_SYNC_FIELD_CHUNK_SIZE = 1;
 const SYSTEM_USER_BACKFILL_BATCH_SIZE = 500;
@@ -90,18 +117,14 @@ const isSystemUserField = (field: Field): boolean =>
   field.type().equals(FieldType.createdBy()) || field.type().equals(FieldType.lastModifiedBy());
 
 /**
- * Physical tables a computed completion must lock before it reads: the completed
- * tables plus link storage that belongs to their base. Sorted so multi-table
- * lockers agree on one order.
- *
- * A retained cross-base link stores its FK in the foreign base (for a two-way
- * OneMany, the foreign table). That schema is not part of this base's data plane:
- * locking it would block an unrelated base, and on a split database it may not
- * even exist on this connection. Only link storage in the completed base's
- * schema is added; the completed tables themselves are always included.
+ * Lock completed tables and their link storage in a consistent order. Copy
+ * completion only locks link storage in the copied schemas since retained
+ * references may point outside its data plane. A seeded repair instead locks
+ * the storage of each planned link, including shared junctions in other schemas.
  */
 export const collectBackfillLockTableNames = (
-  tables: ReadonlyArray<Table>
+  tables: ReadonlyArray<Table>,
+  plannedFieldIds?: ReadonlySet<string>
 ): ReadonlyArray<string> => {
   const names = new Set<string>();
   const schemas = new Set<string>();
@@ -110,17 +133,22 @@ export const collectBackfillLockTableNames = (
     const tableName = table.dbTableName().andThen((name) => name.value());
     if (tableName.isErr()) throw new Error(tableName.error.message);
     names.add(tableName.value);
-    const dot = tableName.value.indexOf('.');
-    if (dot !== -1) schemas.add(tableName.value.slice(0, dot));
+    if (!plannedFieldIds) {
+      const dot = tableName.value.indexOf('.');
+      if (dot !== -1) schemas.add(tableName.value.slice(0, dot));
+    }
   }
 
   for (const table of tables) {
     for (const field of table.getFields()) {
       if (!field.type().equals(FieldType.link())) continue;
+      if (plannedFieldIds && !plannedFieldIds.has(field.id().toString())) continue;
       const fkHost = (field as LinkField).fkHostTableName().value();
       if (fkHost.isErr()) throw new Error(fkHost.error.message);
-      const dot = fkHost.value.indexOf('.');
-      if (dot !== -1 && !schemas.has(fkHost.value.slice(0, dot))) continue;
+      if (!plannedFieldIds) {
+        const dot = fkHost.value.indexOf('.');
+        if (dot !== -1 && !schemas.has(fkHost.value.slice(0, dot))) continue;
+      }
       names.add(fkHost.value);
     }
   }
@@ -128,16 +156,15 @@ export const collectBackfillLockTableNames = (
   return [...names].sort();
 };
 
-/**
- * Block record writers on every table a computed completion will read and write.
- * EXCLUSIVE still admits readers; it conflicts with the ROW EXCLUSIVE lock an
- * in-flight writer holds, so the completion waits before it takes its snapshot
- * instead of applying stale values after the writer commits.
- */
-const lockTablesForWriters = async (db: Kysely<DynamicDB>, tables: ReadonlyArray<Table>) => {
-  const targets = collectBackfillLockTableNames(tables).map((name) => sql.table(name));
-  await sql`LOCK TABLE ${sql.join(targets)} IN EXCLUSIVE MODE`.execute(db);
-};
+const backfillRequiresBackground = () =>
+  domainError.validation({
+    code: 'validation.computed_backfill_requires_background',
+    message:
+      'This field change requires background recalculation. Contact an administrator to enable background field backfills.',
+  });
+
+const riskEvidenceUnavailable = () =>
+  domainError.infrastructure({ message: 'Computed field risk evidence unavailable' });
 
 const backfillCancelledError = () =>
   domainError.conflict({
@@ -405,6 +432,10 @@ const resolveSourceRefs = (
  */
 @injectable()
 export class ComputedFieldBackfillService implements IComputedFieldBackfillService {
+  static shouldDeferWideBackfill(fieldCount: number, inTransaction: boolean): boolean {
+    return inTransaction && fieldCount > BACKFILL_SYNC_FIELD_CHUNK_SIZE;
+  }
+
   constructor(
     @inject(v2CoreTokens.tableRepository)
     private readonly tableRepository: ITableRepository,
@@ -429,8 +460,43 @@ export class ComputedFieldBackfillService implements IComputedFieldBackfillServi
     @inject(v2RecordRepositoryPostgresTokens.computedRuntimeConfig)
     private readonly runtimeConfig: ComputedRuntimeConfig = defaultComputedRuntimeConfig,
     @inject(v2CoreTokens.unitOfWork)
-    private readonly unitOfWork: IUnitOfWork = new NoopUnitOfWork()
+    private readonly unitOfWork: IUnitOfWork = new NoopUnitOfWork(),
+    @inject(v2RecordRepositoryPostgresTokens.computedUpdateRuntimeConfig)
+    private readonly updateRuntimeConfig: ComputedUpdateRuntimeConfig = defaultComputedUpdateRuntimeConfig
   ) {}
+
+  async assertCanBackfill(
+    context: IExecutionContext,
+    input: ComputedFieldBackfillInput
+  ): Promise<Result<void, DomainError>> {
+    const { table, field } = input;
+    if (
+      this.config.mode !== 'sync' ||
+      !isFieldRiskCandidate(field.type().toString()) ||
+      !this.needsBackfill(field)
+    ) {
+      return ok(undefined);
+    }
+
+    let rowEvidenceUnavailable = false;
+    const risk = await this.assessBackfillRisk(context, table, field, async (target) => {
+      const estimate = await this.estimateTableRowCount(context, target, CRITICAL_BACKFILL_ROWS);
+      rowEvidenceUnavailable = estimate === undefined;
+      return estimate?.rows;
+    });
+    if (risk?.reasons.includes('dependencyCycle')) {
+      // Admission runs before the schema repository's localized cycle check.
+      return err(
+        domainError.validation({
+          message: 'Circular dependency detected in fields',
+          localization: { i18nKey: sdkErrorI18nKeys.field.cycleDetectedCreateFieldGeneric },
+        })
+      );
+    }
+    return risk !== undefined || rowEvidenceUnavailable
+      ? err(backfillRequiresBackground())
+      : ok(undefined);
+  }
 
   /**
    * Backfill computed values for a newly created field.
@@ -449,13 +515,14 @@ export class ComputedFieldBackfillService implements IComputedFieldBackfillServi
       return ok(undefined);
     }
 
-    const repairs = await this.enqueueDependentRepairs(context, input.table, [input.field]);
+    const fields = [input.field];
+    const execution = await this.resolveBackfillExecution(context, input.table, fields);
+    if (execution === 'blocked') return err(backfillRequiresBackground());
+
+    const repairs = await this.enqueueDependentRepairs(context, input.table, fields);
     if (repairs.isErr()) return err(repairs.error);
 
-    // Determine execution mode
-    const shouldAsync = await this.shouldUseAsyncMode(context, input.table, [input.field]);
-
-    if (shouldAsync) {
+    if (execution === 'background') {
       return this.enqueue(context, input);
     }
 
@@ -490,6 +557,7 @@ export class ComputedFieldBackfillService implements IComputedFieldBackfillServi
       fields: ReadonlyArray<Field>;
       skipDistinctFilter?: boolean;
       includeOneManyTwoWay?: boolean;
+      lockForSync?: boolean;
       queue?: BackfillStageQueue;
     }
   ): Promise<Result<ComputedFieldBackfillManyResult, DomainError>> {
@@ -502,43 +570,89 @@ export class ComputedFieldBackfillService implements IComputedFieldBackfillServi
       return ok({ fields: [] });
     }
 
-    // Undo restores queue their gated repairs before the stage queue decides
-    // whether this backfill runs now or is deferred to a later stage.
+    const stage: BackfillStage = { table: input.table, fields: computedFields };
+    const waitsForSource = input.queue?.blocks(stage) ?? false;
+    const deferWideBackfill =
+      !waitsForSource &&
+      ComputedFieldBackfillService.shouldDeferWideBackfill(
+        computedFields.length,
+        hasUnitOfWorkTransaction(context)
+      );
+    const execution = await this.resolveBackfillExecution(
+      context,
+      input.table,
+      computedFields,
+      waitsForSource || deferWideBackfill
+    );
+    if (execution === 'blocked') return err(backfillRequiresBackground());
+
     const repairs = await this.enqueueDependentRepairs(context, input.table, computedFields);
     if (repairs.isErr()) return err(repairs.error);
 
-    const stage: BackfillStage = { table: input.table, fields: computedFields };
-    if (input.queue?.blocks(stage)) {
-      input.queue.add(stage);
-      return ok({ fields: computedFields });
-    }
-
-    if (
-      hasUnitOfWorkTransaction(context) &&
-      computedFields.length > BACKFILL_SYNC_FIELD_CHUNK_SIZE
-    ) {
+    if (deferWideBackfill) {
       this.logger.info('computed:backfillMany:transaction_enqueue', {
         tableId: input.table.id().toString(),
         fieldIds: computedFields.map((field) => field.id().toString()),
       });
+    }
+    if (execution === 'background') {
       const result = await this.deferStage(context, stage, input);
       return result.map(() => ({ fields: computedFields }));
     }
 
-    // Determine execution mode
-    const shouldAsync = await this.shouldUseAsyncMode(context, input.table, computedFields);
-
-    if (shouldAsync) {
-      const result = await this.deferStage(context, stage, input);
-      return result.map(() => ({ fields: computedFields }));
+    // A cross-table cascade has no schema lease on the referencing table. Fence its
+    // writes before taking the backfill snapshot, including inserts and rows the
+    // DISTINCT filter leaves untouched. Never wait while holding the source's locks.
+    const data = input.lockForSync && getPostgresTransaction<V1TeableDatabase>(context, 'data');
+    if (data) {
+      const name = input.table.dbTableName().andThen((tableName) => tableName.value());
+      if (name.isErr()) return err(name.error);
+      try {
+        // On BYODB a concurrent schema change can hold the target metadata row and
+        // wait for data, while our afterPersist needs that same row. PostgreSQL
+        // cannot detect a cycle across databases. Reserve metadata first or abort.
+        const meta = getPostgresTransaction<V1TeableDatabase>(context, 'meta');
+        if (meta && meta !== data) {
+          if (!this.tableRepository.tryLockSchemaUpdates) {
+            return err(
+              domainError.invariant({ message: 'Split schema updates require metadata locking' })
+            );
+          }
+          const locked = await this.tableRepository.tryLockSchemaUpdates(context, {
+            kind: 'backfill',
+            tableId: input.table.id(),
+          });
+          if (locked.isErr()) return err(locked.error);
+        }
+        await sql`LOCK TABLE ${sql.table(name.value)} IN EXCLUSIVE MODE NOWAIT`.execute(data);
+      } catch (error) {
+        if (pgErrorCode(error) === '55P03') {
+          return err(
+            domainError.conflict({
+              code: 'schema_coordination.busy',
+              message: 'A referencing table is busy. Retry the field change.',
+            })
+          );
+        }
+        return err(
+          domainError.infrastructure({
+            message: 'Failed to lock a referencing table for synchronous backfill',
+            cause: error instanceof Error ? error : undefined,
+          })
+        );
+      }
     }
 
-    const syncResult = await this.executeSyncMany(context, {
-      table: input.table,
-      fields: computedFields,
-      skipDistinctFilter: input.skipDistinctFilter,
-      includeOneManyTwoWay: input.includeOneManyTwoWay,
-    });
+    const execute = () =>
+      this.executeSyncMany(context, {
+        table: input.table,
+        fields: computedFields,
+        skipDistinctFilter: input.skipDistinctFilter,
+        includeOneManyTwoWay: input.includeOneManyTwoWay,
+      });
+    const syncResult = data
+      ? await withInlineComputedStatementTimeout(context, this.updateRuntimeConfig, execute)
+      : await execute();
     if (syncResult.isOk()) {
       return syncResult;
     }
@@ -865,82 +979,58 @@ export class ComputedFieldBackfillService implements IComputedFieldBackfillServi
     );
   }
 
-  /**
-   * Complete copied tables synchronously in native field dependency order.
-   *
-   * With `serializeWithWriters` the completion owns a data transaction, locks all
-   * copied tables exclusive before reading, and only then computes. A writer that
-   * starts meanwhile waits for the completion rather than committing a row version
-   * this completion already read (T8883 base duplicate finalization).
-   */
+  /** Complete copied tables or a seeded repair in native field dependency order. */
   async executeSyncTables(
     context: IExecutionContext,
-    input: {
-      tables: ReadonlyArray<Table>;
-      skipDistinctFilter?: boolean;
-      includeOneManyTwoWay?: boolean;
-      serializeWithWriters?: boolean;
-    }
+    input: ComputedTablesBackfillInput
   ): Promise<Result<void, DomainError>> {
-    if (input.tables.length === 0) return ok(undefined);
+    if (input.tables.length === 0 || input.seedFieldIds?.length === 0) return ok(undefined);
     if (isBackfillCancelled(context)) return err(backfillCancelledError());
     if (!input.serializeWithWriters) {
       return this.executeSyncTablesInCallerTransaction(context, input);
     }
     return this.unitOfWork.withTransaction(
       context,
-      async (transactionContext) => {
-        try {
-          await lockTablesForWriters(this.resolveDb(transactionContext), input.tables);
-        } catch (error) {
-          return err(
-            domainError.infrastructure({
-              code: 'computed.backfill_table_lock_failed',
-              message: `Failed to lock copied tables for computed backfill: ${
-                error instanceof Error ? error.message : String(error)
-              }`,
-              cause: error instanceof Error ? error : undefined,
-            })
-          );
-        }
-        return this.executeSyncTablesInCallerTransaction(transactionContext, input);
-      },
+      (transactionContext) => this.executeSyncTablesInCallerTransaction(transactionContext, input),
       { scope: 'data' }
     );
   }
 
   private async executeSyncTablesInCallerTransaction(
     context: IExecutionContext,
-    input: {
-      tables: ReadonlyArray<Table>;
-      skipDistinctFilter?: boolean;
-      includeOneManyTwoWay?: boolean;
-    }
+    input: ComputedTablesBackfillInput
   ): Promise<Result<void, DomainError>> {
-    const firstTable = input.tables[0];
-    if (!firstTable) return ok(undefined);
+    const firstTable = input.tables[0]!;
+    const isSerializedRepair = input.serializeWithWriters && input.seedFieldIds !== undefined;
 
     return safeTry<void, DomainError>(
       async function* (this: ComputedFieldBackfillService) {
         if (isBackfillCancelled(context)) return err(backfillCancelledError());
+        if (input.serializeWithWriters && !isSerializedRepair) {
+          yield* await this.lockBackfillTables(context, input.tables, input.lockTimeoutMs);
+        }
         const tablesById = new Map(input.tables.map((table) => [table.id().toString(), table]));
-        const changedFieldIds: FieldId[] = [];
-        for (const table of input.tables) {
-          const systemFields: Field[] = [];
-          for (const field of table.getFields()) {
-            changedFieldIds.push(field.id());
-            if (!isComputedFieldType(field.type().toString())) systemFields.push(field);
+        let changedFieldIds = input.seedFieldIds;
+        if (!changedFieldIds) {
+          const allFieldIds: FieldId[] = [];
+          for (const table of input.tables) {
+            const systemFields: Field[] = [];
+            for (const field of table.getFields()) {
+              allFieldIds.push(field.id());
+              if (!isComputedFieldType(field.type().toString())) systemFields.push(field);
+            }
+            // System snapshots can be inputs to formulas. Preserve the existing
+            // eligibility/generated-column rules before evaluating their dependents.
+            if (isBackfillCancelled(context)) return err(backfillCancelledError());
+            yield* await this.executeSyncMany(context, {
+              table,
+              fields: systemFields,
+              skipDistinctFilter: input.skipDistinctFilter,
+              includeOneManyTwoWay: input.includeOneManyTwoWay,
+            });
+            if (isBackfillCancelled(context)) return err(backfillCancelledError());
           }
-          // System snapshots can be inputs to formulas. Preserve the existing
-          // eligibility/generated-column rules before evaluating their dependents.
-          if (isBackfillCancelled(context)) return err(backfillCancelledError());
-          yield* await this.executeSyncMany(context, {
-            table,
-            fields: systemFields,
-            skipDistinctFilter: input.skipDistinctFilter,
-            includeOneManyTwoWay: input.includeOneManyTwoWay,
-          });
-          if (isBackfillCancelled(context)) return err(backfillCancelledError());
+          changedFieldIds = allFieldIds;
         }
 
         // Reuse the native field planner: a valid field DAG can revisit a table
@@ -963,26 +1053,146 @@ export class ComputedFieldBackfillService implements IComputedFieldBackfillServi
           }
         );
         if (isBackfillCancelled(context)) return err(backfillCancelledError());
+        const requiredLinks = isSerializedRepair ? new Set<string>() : undefined;
+        if (requiredLinks) {
+          yield* await this.loadRepairTargets(context, plan.steps, tablesById);
+          if (isBackfillCancelled(context)) return err(backfillCancelledError());
+          const targetTableIds = new Set<string>();
+          const plannedFieldIds = new Set<string>();
+          for (const step of plan.steps) {
+            targetTableIds.add(step.tableId.toString());
+            for (const fieldId of step.fieldIds) plannedFieldIds.add(fieldId.toString());
+          }
+          // A pending foreign table can filter the entire pair out of the dependency graph.
+          // Derive the required links from the original seeds, independently of the plan.
+          const seedIds = new Set(changedFieldIds.map((id) => id.toString()));
+          for (const table of input.tables) {
+            for (const field of table.getFields()) {
+              if (!seedIds.has(field.id().toString()) || !field.type().equals(FieldType.link()))
+                continue;
+              requiredLinks.add(field.id().toString());
+              const paired = (field as LinkField).symmetricFieldId();
+              if (paired) requiredLinks.add(paired.toString());
+            }
+          }
+          if (!plan.steps.length || [...requiredLinks].some((id) => !plannedFieldIds.has(id))) {
+            return err(
+              domainError.notFound({
+                code: 'computed.backfill_target_unavailable',
+                message: 'The computed repair plan is missing a required link field',
+              })
+            );
+          }
+          const lockTables = [...tablesById.values()].filter((table) =>
+            targetTableIds.has(table.id().toString())
+          );
+          yield* await this.lockBackfillTables(
+            context,
+            lockTables,
+            input.lockTimeoutMs,
+            plannedFieldIds
+          );
+        }
         for (const step of plan.steps) {
           const table = tablesById.get(step.tableId.toString());
-          // Retained cross-base references are read dependencies, never copy targets.
+          // Repair resolved every step target above. Copy only writes supplied tables.
           if (!table) continue;
           const fields: Field[] = [];
           for (const fieldId of step.fieldIds) {
             fields.push(yield* table.getField((field) => field.id().equals(fieldId)));
           }
           if (isBackfillCancelled(context)) return err(backfillCancelledError());
-          yield* await this.executeSyncMany(context, {
+          const updated = yield* await this.executeSyncMany(context, {
             table,
             fields,
             skipDistinctFilter: input.skipDistinctFilter,
             includeOneManyTwoWay: input.includeOneManyTwoWay,
           });
+          if (requiredLinks) {
+            for (const field of updated.fields) requiredLinks.delete(field.id().toString());
+            // Worker backfills skip vanished columns. Repair must roll back and remain retryable.
+            if (step.fieldIds.some((id) => requiredLinks.has(id.toString()))) {
+              return err(
+                domainError.notFound({
+                  code: 'computed.backfill_target_unavailable',
+                  message: 'Cannot backfill both link values until their storage has been repaired',
+                })
+              );
+            }
+          }
           if (isBackfillCancelled(context)) return err(backfillCancelledError());
         }
         return ok(undefined);
       }.bind(this)
     );
+  }
+
+  private async loadRepairTargets(
+    context: IExecutionContext,
+    steps: ReadonlyArray<UpdateStep>,
+    tablesById: Map<string, Table>
+  ): Promise<Result<void, DomainError>> {
+    const missingIds = new Map<string, TableId>();
+    for (const { tableId } of steps) {
+      const key = tableId.toString();
+      if (!tablesById.has(key)) missingIds.set(key, tableId);
+    }
+    if (missingIds.size === 0) return ok(undefined);
+
+    // The table repository resolves the metadata scope. External targets must
+    // already be ready, unlike the explicitly supplied table snapshots.
+    const loaded = await this.tableRepository.find(
+      context,
+      TableByIdsSpec.create([...missingIds.values()]),
+      { state: 'active' }
+    );
+    if (loaded.isErr()) return err(loaded.error);
+    for (const table of loaded.value) {
+      const key = table.id().toString();
+      missingIds.delete(key);
+      tablesById.set(key, table);
+    }
+    if (missingIds.size > 0) {
+      return err(
+        domainError.notFound({
+          code: 'computed.backfill_target_unavailable',
+          message: `Cannot load computed repair targets: ${[...missingIds.keys()].join(', ')}`,
+        })
+      );
+    }
+    return ok(undefined);
+  }
+
+  /** Wait for record writers before taking the snapshot used by the backfill. */
+  private async lockBackfillTables(
+    context: IExecutionContext,
+    tables: ReadonlyArray<Table>,
+    lockTimeoutMs?: number,
+    plannedFieldIds?: ReadonlySet<string>
+  ): Promise<Result<void, DomainError>> {
+    const db = this.resolveDb(context);
+    try {
+      if (lockTimeoutMs != null) {
+        const timeoutMs = Math.max(1, Math.trunc(lockTimeoutMs));
+        await sql.raw(`SET LOCAL lock_timeout = '${timeoutMs}ms'`).execute(db);
+      }
+      // A target absent from this data plane fails here before any computed writes.
+      const targets = collectBackfillLockTableNames(tables, plannedFieldIds).map((name) =>
+        sql.table(name)
+      );
+      await sql`LOCK TABLE ${sql.join(targets)} IN EXCLUSIVE MODE`.execute(db);
+      return ok(undefined);
+    } catch (error) {
+      return err(
+        domainError.infrastructure({
+          code: 'computed.backfill_table_lock_failed',
+          message: `Failed to lock tables for computed backfill: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+          cause: error instanceof Error ? error : undefined,
+        })
+      );
+    }
   }
 
   /** Execute backfill for multiple fields synchronously. */
@@ -1734,7 +1944,10 @@ export class ComputedFieldBackfillService implements IComputedFieldBackfillServi
         // gated repair of the upstream field is still work that can leave this
         // column empty. The async check only decides whether a source without
         // queued work still needs a fresh repair.
-        if (!outstanding.value && !(await this.shouldUseAsyncMode(context, sourceTable))) {
+        if (
+          !outstanding.value &&
+          (await this.resolveBackfillExecution(context, sourceTable)) !== 'background'
+        ) {
           continue;
         }
         qualifyingSources += 1;
@@ -1793,17 +2006,124 @@ export class ComputedFieldBackfillService implements IComputedFieldBackfillServi
     return ok(undefined);
   }
 
+  /** Restricted previews share the plan's metadata and return only a confirmed refusal. */
+  async isCriticalBackfillBlocked(
+    context: IExecutionContext,
+    table: Table,
+    field: Field,
+    sourceTable: Table | undefined,
+    rowEstimates: RiskRowEstimates
+  ): Promise<boolean> {
+    if (this.config.mode !== 'sync' || !this.needsBackfill(field)) return false;
+    const risk = await this.assessRisk(
+      context,
+      table,
+      field,
+      sourceTable,
+      async (target) => {
+        const estimate = await this.estimateTableRowCount(
+          context,
+          target,
+          CRITICAL_BACKFILL_ROWS,
+          rowEstimates
+        );
+        if (!estimate) throw new Error(riskEvidenceUnavailable().message);
+        return estimate.rows;
+      },
+      true
+    );
+    return risk !== undefined;
+  }
+
   async assessComputationRisk(
     context: IExecutionContext,
     table: Table,
     field: Field,
-    sourceTable?: Table
+    sourceTable?: Table,
+    options?: { estimateDuration?: boolean; rowEstimates?: RiskRowEstimates }
   ): Promise<FieldComputationRisk | undefined> {
-    return this.assessRisk(context, table, field, sourceTable, async (target) => {
-      const estimate = await this.readRiskRowCount(context, target, false);
-      if (estimate === undefined) throw new Error('Computed field risk evidence unavailable');
-      return estimate ?? undefined;
+    if (!isFieldRiskCandidate(field.type().toString()) || !field.computed().toBoolean()) return;
+    const host = await this.estimateTableRowCount(
+      context,
+      table,
+      CRITICAL_BACKFILL_ROWS,
+      options?.rowEstimates
+    );
+    const risk = await this.assessRisk(context, table, field, sourceTable, async (target) => {
+      if (target === table) return host?.rows;
+      const source = await this.estimateTableRowCount(
+        context,
+        target,
+        LARGE_CONDITIONAL_TABLE_ROWS,
+        options?.rowEstimates
+      );
+      if (!source && this.config.mode === 'hybrid' && host && host.rows < CRITICAL_BACKFILL_ROWS) {
+        throw new Error(riskEvidenceUnavailable().message);
+      }
+      return source?.rows;
     });
+    if (!host && !risk?.reasons.includes('dependencyCycle')) {
+      throw new Error(riskEvidenceUnavailable().message);
+    }
+    if (!risk) return undefined;
+
+    const level = computationRiskLevel(risk);
+    const rows = host?.capped ? undefined : risk.rowCount;
+    const durationMs =
+      options?.estimateDuration && rows !== undefined
+        ? await this.estimateFieldDuration(context, table, field, rows)
+        : undefined;
+    return {
+      reasons: risk.reasons,
+      strategy: risk.strategy,
+      ...(rows === undefined ? {} : { rowCount: rows }),
+      impact: {
+        level,
+        execution: this.executionForRisk(level, risk.rowCount),
+        ...(rows === undefined ? {} : { recalculationRows: rows }),
+        ...(durationMs === undefined ? {} : { durationMs }),
+      },
+    };
+  }
+
+  private async estimateFieldDuration(
+    context: IExecutionContext,
+    table: Table,
+    field: Field,
+    rows: number
+  ) {
+    const read = async (dataContext: IExecutionContext, metaContext?: IExecutionContext) =>
+      ok({
+        durationMs: await readFieldDuration(
+          resolvePostgresDbOrTx(this.db, dataContext),
+          table,
+          field,
+          rows,
+          metaContext ? resolvePostgresDbOrTx(this.metaDb, metaContext, 'meta') : undefined
+        ),
+      });
+    const result = await this.tryRiskRead(context, async (dataContext) => {
+      if (this.db === this.metaDb) return read(dataContext);
+      // Either query can fail. Roll back both lanes before continuing the caller's transaction.
+      const timing = await this.tryRiskRead(
+        dataContext,
+        (metaContext) => read(dataContext, metaContext),
+        'meta'
+      );
+      return timing ? ok(timing) : err(riskEvidenceUnavailable());
+    });
+    return result?.durationMs;
+  }
+
+  private executionForRisk(
+    level: BackfillImpact['level'],
+    rows: number | undefined
+  ): BackfillExecution {
+    if (this.config.mode === 'sync') return level === 'critical' ? 'blocked' : 'sync';
+    if (this.config.mode === 'async') return 'background';
+    return level !== 'medium' || (rows !== undefined && rows > this.config.hybridThreshold)
+      ? 'background'
+      : 'sync';
   }
 
   private async assessRisk(
@@ -1811,13 +2131,16 @@ export class ComputedFieldBackfillService implements IComputedFieldBackfillServi
     table: Table,
     field: Field,
     sourceTable: Table | undefined,
-    estimateRowCount: (table: Table) => Promise<number | undefined>
+    estimateRowCount: (table: Table) => Promise<number | undefined>,
+    criticalOnly = false
   ): Promise<FieldComputationRisk | undefined> {
     return assessFieldComputationRisk({
       table,
       field,
       sourceTable,
       strategy: this.config.mode === 'sync' ? 'standard' : 'bounded',
+      hybridRowLimit: this.config.mode === 'hybrid' ? this.hybridRowLimit() : undefined,
+      criticalOnly,
       estimateRowCount,
       readIndexCoverage: (target, columns) =>
         this.tryRiskRead(context, async (readContext) =>
@@ -1829,16 +2152,18 @@ export class ComputedFieldBackfillService implements IComputedFieldBackfillServi
             )
           )
         ),
-      readFrequentWrites: (target, fieldIds) =>
-        this.tryRiskRead(context, async (readContext) =>
-          ok(
-            await readFrequentFieldWrites(
-              resolvePostgresDbOrTx(this.db, readContext),
-              target,
-              fieldIds
+      readFrequentWrites: !criticalOnly
+        ? (target, fieldIds) =>
+            this.tryRiskRead(context, async (readContext) =>
+              ok(
+                await readFrequentFieldWrites(
+                  resolvePostgresDbOrTx(this.db, readContext),
+                  target,
+                  fieldIds
+                )
+              )
             )
-          )
-        ),
+        : undefined,
     });
   }
 
@@ -1847,86 +2172,150 @@ export class ComputedFieldBackfillService implements IComputedFieldBackfillServi
     table: Table,
     field: Field,
     estimateRowCount: (table: Table) => Promise<number | undefined>
-  ) {
-    if (!isFieldRiskCandidate(field.type().toString())) return undefined;
+  ): Promise<FieldComputationRisk | null | undefined> {
     const sourceId = conditionalRiskSourceTableId(field);
-    const sourceTable =
-      sourceId && sourceId !== table.id().toString()
-        ? await this.tryRiskRead(
-            context,
-            async (readContext) => {
-              const id = TableId.create(sourceId);
-              if (id.isErr()) return err(id.error);
-              return this.tableRepository.findOne(readContext, TableByIdSpec.create(id.value));
-            },
-            'meta'
-          )
-        : undefined;
-    return this.assessRisk(context, table, field, sourceTable, estimateRowCount);
+    let sourceTable: Table | undefined;
+    if (sourceId && sourceId !== table.id().toString()) {
+      // A cascade may read its own pending source while the ready-only repository hides it.
+      const scopedSource = listTablesInTransactionScope(context).find(
+        (candidate) => candidate.id().toString() === sourceId
+      );
+      if (scopedSource) {
+        sourceTable = scopedSource;
+      } else {
+        const source = await this.tryRiskRead<Table | null>(
+          context,
+          async (readContext) => {
+            const id = TableId.create(sourceId);
+            if (id.isErr()) return err(id.error);
+            const result = await this.tableRepository.findOne(
+              readContext,
+              TableByIdSpec.create(id.value)
+            );
+            return result.isErr() && isNotFoundError(result.error) ? ok(null) : result;
+          },
+          'meta'
+        );
+        // A missing source can be legitimate. Failed metadata queries leave risk unknown.
+        if (source === undefined) return null;
+        sourceTable = source ?? undefined;
+      }
+    }
+    return this.assessRisk(
+      context,
+      table,
+      field,
+      sourceTable,
+      estimateRowCount,
+      // A forced-sync save only needs to distinguish critical work.
+      this.config.mode === 'sync'
+    );
   }
 
-  /** Hybrid mode additionally defers expensive per-row calculations below its row threshold. */
-  private async shouldUseAsyncMode(
+  private async resolveBackfillExecution(
     context: IExecutionContext,
     table: Table,
-    fields: ReadonlyArray<Field> = []
-  ): Promise<boolean> {
-    if (this.config.mode === 'sync') {
-      return false;
-    }
+    fields?: ReadonlyArray<Field>,
+    alreadyDeferred = false
+  ): Promise<BackfillExecution> {
+    const mode = this.config.mode;
+    if (mode === 'async' || (mode === 'hybrid' && alreadyDeferred)) return 'background';
 
-    if (this.config.mode === 'async') {
-      return true;
-    }
+    const candidates = fields?.filter((field) => isFieldRiskCandidate(field.type().toString()));
+    if (mode === 'sync' && !candidates?.length) return alreadyDeferred ? 'background' : 'sync';
 
-    const rowCountEstimate = await this.estimateTableRowCount(context, table, true);
-    if (rowCountEstimate !== undefined && rowCountEstimate > this.config.hybridThreshold)
-      return true;
-    if (fields.length) {
-      const estimates = new Map([[table.id().toString(), Promise.resolve(rowCountEstimate)]]);
+    const host = await this.estimateTableRowCount(
+      context,
+      table,
+      mode === 'hybrid' ? this.hybridRowLimit() : CRITICAL_BACKFILL_ROWS
+    );
+    if (!host) {
+      this.logger.warn('computed:backfill:row_count_estimate_unavailable', {
+        tableId: table.id().toString(),
+        mode,
+        fallback: mode === 'sync' ? 'blocked' : 'async',
+        inTransaction: hasUnitOfWorkTransaction(context),
+      });
+      return mode === 'sync' ? 'blocked' : 'background';
+    }
+    if (candidates?.length && host.rows >= CRITICAL_BACKFILL_ROWS) {
+      return mode === 'sync' ? 'blocked' : 'background';
+    }
+    if (mode === 'hybrid' && (host.capped || host.rows > this.config.hybridThreshold))
+      return 'background';
+
+    if (candidates?.length) {
+      const estimates = new Map<string, Promise<number | undefined>>();
+      let sourceProbeFailed = false;
       const estimateRows = (target: Table) => {
+        if (target === table) return Promise.resolve(host.rows);
         const id = target.id().toString();
         const cached = estimates.get(id);
         if (cached) return cached;
-        const pending = this.estimateTableRowCount(context, target);
+        const pending = (async () => {
+          const source = await this.estimateTableRowCount(
+            context,
+            target,
+            LARGE_CONDITIONAL_TABLE_ROWS
+          );
+          sourceProbeFailed ||= source === undefined;
+          return source?.rows;
+        })();
         estimates.set(id, pending);
         return pending;
       };
-      for (const field of fields) {
-        if (await this.assessBackfillRisk(context, table, field, estimateRows)) return true;
+      for (const field of candidates) {
+        const risk = await this.assessBackfillRisk(context, table, field, estimateRows);
+        if (risk === null || sourceProbeFailed) return mode === 'sync' ? 'blocked' : 'background';
+        if (!risk) continue;
+        const execution = this.executionForRisk(computationRiskLevel(risk), risk.rowCount);
+        if (execution !== 'sync') return execution;
       }
     }
-    if (rowCountEstimate !== undefined) return false;
+    return alreadyDeferred ? 'background' : 'sync';
+  }
 
-    const fallbackToAsync = hasUnitOfWorkTransaction(context);
-    this.logger.warn('computed:backfill:row_count_estimate_unavailable', {
-      tableId: table.id().toString(),
-      mode: this.config.mode,
-      fallback: fallbackToAsync ? 'async' : 'sync',
-      inTransaction: fallbackToAsync,
-    });
-    return fallbackToAsync;
+  private hybridRowLimit(): number {
+    return Math.min(Math.floor(this.config.hybridThreshold) + 1, CRITICAL_BACKFILL_ROWS);
   }
 
   private async estimateTableRowCount(
     context: IExecutionContext,
     table: Table,
-    unanalyzedTableAsEmpty = false
-  ): Promise<number | undefined> {
-    return (await this.readRiskRowCount(context, table, unanalyzedTableAsEmpty)) ?? undefined;
+    limit: number,
+    estimates?: RiskRowEstimates
+  ): Promise<{ rows: number; capped?: boolean } | undefined> {
+    const id = table.id().toString();
+    let catalog = estimates?.get(id);
+    if (!catalog) {
+      catalog = this.readRiskRowCount(context, table);
+      estimates?.set(id, catalog);
+    }
+    const estimate = await catalog;
+    if (estimate === undefined) return undefined;
+    if (estimate !== null && estimate > 0) return { rows: estimate };
+
+    // Unanalyzed tables and stale zero estimates both need a size check. The
+    // data-lane savepoint also sees rows inserted earlier in this transaction.
+    const probeKey = `${id}:${limit}`;
+    let probe = estimates?.get(probeKey);
+    if (!probe) {
+      probe = this.tryRiskRead(context, async (readContext) => {
+        const db = resolvePostgresDbOrTx(this.db, readContext);
+        return ok(await countFieldRiskRowsUpTo(db, table, limit));
+      });
+      estimates?.set(probeKey, probe);
+    }
+    const rows = await probe;
+    return rows == null ? undefined : { rows, capped: rows === limit };
   }
 
-  private readRiskRowCount(
-    context: IExecutionContext,
-    table: Table,
-    unanalyzedTableAsEmpty: boolean
-  ): Promise<number | null | undefined> {
+  private readRiskRowCount(context: IExecutionContext, table: Table) {
     // Null is a successful read without statistics. The savepoint returns undefined on failure.
     return this.tryRiskRead(context, async (readContext) => {
       const estimate = await estimateFieldRiskRowCount(
         resolvePostgresDbOrTx(this.db, readContext),
-        table,
-        unanalyzedTableAsEmpty
+        table
       );
       return ok(estimate ?? null);
     });
@@ -1937,25 +2326,31 @@ export class ComputedFieldBackfillService implements IComputedFieldBackfillServi
     read: (context: IExecutionContext) => Promise<Result<T, DomainError>>,
     scope: UnitOfWorkScope = 'data'
   ): Promise<T | undefined> {
+    // On a shared database a metadata-only transaction is also the data snapshot.
+    if (
+      scope === 'data' &&
+      this.db === this.metaDb &&
+      !getUnitOfWorkTransaction(context, 'data') &&
+      getPostgresTransaction(context, 'meta')
+    ) {
+      scope = 'meta';
+    }
     const safeRead = async (readContext: IExecutionContext): Promise<Result<T, DomainError>> => {
       try {
         return await read(readContext);
       } catch {
-        return err(
-          domainError.infrastructure({ message: 'Computed field risk evidence unavailable' })
-        );
+        return err(riskEvidenceUnavailable());
       }
     };
     if (
       !getPostgresTransaction(context, scope) &&
-      !(scope === 'data' && hasUnitOfWorkTransaction(context))
+      getUnitOfWorkTransaction(context, scope)?.kind !== 'unitOfWorkTransaction'
     ) {
       return (await safeRead(context)).unwrapOr(undefined);
     }
 
-    // The savepoint API targets the data lane. For this metadata-only read,
-    // alias the existing metadata transaction locally so a split database
-    // uses its own savepoint without opening another connection.
+    // The savepoint API targets the data lane. Alias an existing metadata
+    // transaction locally to use its snapshot and recover errors in its lane.
     const meta = scope === 'meta' ? getUnitOfWorkTransaction(context, 'meta') : undefined;
     const savepointContext =
       meta && (context.transactions?.data !== meta || context.transactions?.meta !== meta)

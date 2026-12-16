@@ -117,17 +117,29 @@ export class PostgresSchemaIntrospector implements SchemaIntrospector {
 
   async indexExists(
     schema: string | null,
-    indexName: string
+    indexName: string,
+    tableName?: string
   ): Promise<Result<boolean, DomainError>> {
     try {
       const schemaName = schema ?? 'public';
-      const result = await sql<{ exists: boolean }>`
-        SELECT EXISTS (
-          SELECT 1 FROM pg_indexes
-          WHERE schemaname = ${schemaName}
-          AND indexname = ${indexName}
-        ) as exists
-      `.execute(this.db);
+      const result = await (
+        tableName
+          ? sql<{ exists: boolean }>`
+            SELECT EXISTS (
+              SELECT 1 FROM pg_indexes
+              WHERE schemaname = ${schemaName}
+              AND indexname = ${indexName}
+              AND tablename = ${tableName}
+            ) as exists
+          `
+          : sql<{ exists: boolean }>`
+            SELECT EXISTS (
+              SELECT 1 FROM pg_indexes
+              WHERE schemaname = ${schemaName}
+              AND indexname = ${indexName}
+            ) as exists
+          `
+      ).execute(this.db);
 
       return ok(result.rows[0]?.exists ?? false);
     } catch (error) {

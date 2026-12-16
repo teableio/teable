@@ -127,10 +127,19 @@ describe('SymmetricFieldPermissionFieldOperationPlugin', () => {
     async (sourceOperation) => {
       const { plugin, validPermissions } = createPlugin();
       const sideEffect = context({ kind: FieldOperationKind.update, targetBaseId: SOURCE_BASE_ID });
-      validPermissions.mockRejectedValue(new CustomHttpException('denied', HttpErrorCode.RESTRICTED_RESOURCE));
-      const result = await plugin.prepare({ ...sideEffect, target: { ...sideEffect.target, sourceOperation } });
+      validPermissions.mockRejectedValue(
+        new CustomHttpException('denied', HttpErrorCode.RESTRICTED_RESOURCE)
+      );
+      const result = await plugin.prepare({
+        ...sideEffect,
+        target: { ...sideEffect.target, sourceOperation },
+      });
       expect(result._unsafeUnwrapErr().tags).toContain('forbidden');
-      expect(validPermissions).toHaveBeenCalledWith(TARGET_TABLE_ID, ['field|update'], ACCESS_TOKEN_ID);
+      expect(validPermissions).toHaveBeenCalledWith(
+        TARGET_TABLE_ID,
+        ['field|update'],
+        ACCESS_TOKEN_ID
+      );
     }
   );
 

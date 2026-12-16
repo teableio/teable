@@ -22,9 +22,12 @@ import {
   type IV2NodeTestContainer,
 } from '@teable/v2-container-node-test';
 import {
+  apiErrorResponseDtoSchema,
   createRecordOkResponseSchema,
   createTableOkResponseSchema,
+  getTableByIdOkResponseSchema,
   listTableRecordsOkResponseSchema,
+  updateFieldOkResponseSchema,
   updateRecordOkResponseSchema,
 } from '@teable/v2-contract-http';
 import { createV2ExpressRouter } from '@teable/v2-contract-http-express';
@@ -36,11 +39,13 @@ import {
   v2CoreTokens,
   type DomainError,
   type IHasher,
+  type ITableRecordRepository,
+  type ITableSchemaRepository,
 } from '@teable/v2-core';
 import express from 'express';
 import { sql } from 'kysely';
 import type { Result } from 'neverthrow';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   buildFieldBackfillTaskInput,
@@ -523,6 +528,230 @@ describe('[C14][S19] computed hybrid concurrent target writeback (e2e) T6300', (
     `.execute(harness.testContainer.db);
     expect(Number(dead.rows[0]?.cnt ?? 0)).toBe(0);
   }, 120_000);
+
+  describe('T8881 synchronous cross-table field changes', () => {
+    const setup = async () => {
+      const harness = await createHarness({
+        computedUpdate: { hybridConfig: { dispatchMode: 'external' } },
+      });
+      const name = createFieldId();
+      const formula = createFieldId();
+      const link = createFieldId();
+      const lookup = createFieldId();
+      const a = await createTable(harness, {
+        baseId: harness.baseId,
+        name: 'Parents',
+        fields: [
+          { id: name, name: 'Name', type: 'singleLineText', isPrimary: true },
+          {
+            id: formula,
+            name: 'Case',
+            type: 'formula',
+            options: { expression: `UPPER({${name}})` },
+          },
+        ],
+        views: [{ type: 'grid' }],
+      });
+      const b = await createTable(harness, {
+        baseId: harness.baseId,
+        name: 'Children',
+        fields: [
+          { id: createFieldId(), name: 'Name', type: 'singleLineText', isPrimary: true },
+          {
+            id: link,
+            name: 'Parent',
+            type: 'link',
+            options: {
+              relationship: 'manyOne',
+              isOneWay: true,
+              foreignTableId: a.id,
+              lookupFieldId: name,
+            },
+          },
+          {
+            id: lookup,
+            name: 'Computed name',
+            type: 'lookup',
+            legacyMultiplicityDerivation: true,
+            options: { linkFieldId: link, foreignTableId: a.id, lookupFieldId: formula },
+          },
+        ],
+        views: [{ type: 'grid' }],
+      });
+      const first = await createRecord(harness, a.id, { [name]: 'First' });
+      const second = await createRecord(harness, a.id, { [name]: 'Second' });
+      const numeric = await createRecord(harness, a.id, { [name]: '123' });
+      const child = await createRecord(harness, b.id, { [link]: { id: first.id } });
+      const unchanged = await createRecord(harness, b.id, { [link]: { id: numeric.id } });
+      await waitForOutboxQuiesce(harness);
+
+      const check = async (id: string, parentId: string, expected: string) => {
+        const rows = await listRecordsWithoutDrain(harness, b.id);
+        const row = rows.find((record) => record.id === id);
+        expect(row?.fields[link]).toMatchObject({ id: parentId });
+        expect(row?.fields[lookup]).toBe(expected);
+      };
+      await check(child.id, first.id, 'FIRST');
+      await check(unchanged.id, numeric.id, '123');
+      const checkFormula = async (fn: 'UPPER' | 'LOWER') => {
+        const response = await fetch(
+          `${harness.baseUrl}/tables/get?baseId=${harness.baseId}&tableId=${a.id}`
+        );
+        const { table } = getTableByIdOkResponseSchema.parse(await response.json()).data;
+        expect(table.fields.find((field) => field.id === formula)).toMatchObject({
+          options: { expression: `${fn}({${name}})` },
+        });
+      };
+      const changeFormula = () =>
+        fetch(`${harness.baseUrl}/tables/updateField`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            tableId: a.id,
+            fieldId: formula,
+            field: {
+              type: 'formula',
+              name: 'Case',
+              updateMode: 'full',
+              options: { expression: `LOWER({${name}})` },
+            },
+          }),
+          signal: AbortSignal.timeout(15_000),
+        });
+      const write = (operation: string, id: string) => {
+        const fields = { [link]: { id: second.id } };
+        return operation === 'insert'
+          ? createRecord(harness, b.id, fields)
+          : updateRecord(harness, b.id, id, fields);
+      };
+      return {
+        harness,
+        a,
+        b,
+        first,
+        second,
+        child,
+        unchanged,
+        formula,
+        check,
+        checkFormula,
+        changeFormula,
+        write,
+      };
+    };
+
+    // Pause a real repository call after its SQL has run but before the caller can commit.
+    const commitGate = () => {
+      const held = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const hold = async <T>(work: Promise<T>) => {
+        const result = await work;
+        held.resolve();
+        await release.promise;
+        return result;
+      };
+      return { hold, held: held.promise, release: release.resolve };
+    };
+
+    it.each(['relink', 'insert'])(
+      'retries the field change after an uncommitted %s and immediately reads second',
+      async (operation) => {
+        const { harness, a, second, child, formula, check, checkFormula, changeFormula, write } =
+          await setup();
+        const records = harness.testContainer.container.resolve<ITableRecordRepository>(
+          v2CoreTokens.tableRecordRepository
+        );
+        const gate = commitGate();
+        const insert = records.insert.bind(records);
+        const update = records.updateOne.bind(records);
+        const hook =
+          operation === 'insert'
+            ? vi
+                .spyOn(records, 'insert')
+                .mockImplementationOnce((...args) => gate.hold(insert(...args)))
+            : vi
+                .spyOn(records, 'updateOne')
+                .mockImplementationOnce((...args) => gate.hold(update(...args)));
+        const writing = write(operation, child.id);
+        try {
+          expect(await Promise.race([gate.held, writing])).toBeUndefined();
+          const blocked = await changeFormula();
+          expect(blocked.status).toBe(409);
+          expect(apiErrorResponseDtoSchema.parse(await blocked.json()).error.code).toBe(
+            'schema_coordination.busy'
+          );
+          const parents = await listRecordsWithoutDrain(harness, a.id);
+          expect(parents.find((row) => row.id === second.id)?.fields[formula]).toBe('SECOND');
+        } finally {
+          gate.release();
+          hook.mockRestore();
+          await writing;
+        }
+        const written = await writing;
+        await check(written.id, second.id, 'SECOND');
+        await checkFormula('UPPER');
+        const retried = await changeFormula();
+        expect(retried.status).toBe(200);
+        updateFieldOkResponseSchema.parse(await retried.json());
+        await checkFormula('LOWER');
+        await check(written.id, second.id, 'second');
+      },
+      120_000
+    );
+
+    it.each(['relink', 'insert'])(
+      'keeps a concurrent %s behind the completed backfill until the field commits',
+      async (operation) => {
+        const { harness, b, first, second, child, unchanged, check, changeFormula, write } =
+          await setup();
+        const { container, db } = harness.testContainer;
+        const schema = container.resolve<ITableSchemaRepository>(
+          v2CoreTokens.tableSchemaRepository
+        );
+        const gate = commitGate();
+        const update = schema.update.bind(schema);
+        const hook = vi
+          .spyOn(schema, 'update')
+          .mockImplementationOnce((...args) => gate.hold(update(...args)));
+        const changing = changeFormula();
+        let writing: Promise<{ id: string }> | undefined;
+        try {
+          expect(await Promise.race([gate.held, changing])).toBeUndefined();
+          // LOWER('123') is unchanged, so the backfill UPDATE itself takes no row lock here.
+          writing = write(operation, unchanged.id);
+          const waitingOnChild = async () => {
+            const result = await sql<{ waiting: boolean }>`
+              SELECT EXISTS (
+                SELECT 1 FROM pg_locks l
+                JOIN pg_class c ON c.oid = l.relation
+                JOIN pg_namespace n ON n.oid = c.relnamespace
+                JOIN table_meta t ON t.db_table_name = n.nspname || '.' || c.relname
+                WHERE t.id = ${b.id} AND NOT l.granted AND l.locktype = 'relation'
+              ) AS waiting
+            `.execute(db);
+            return result.rows[0]?.waiting;
+          };
+          await Promise.race([
+            expect.poll(waitingOnChild, { timeout: 5_000, interval: 25 }).toBe(true),
+            writing.then(() => {
+              throw new Error('Record write committed before the field change');
+            }),
+          ]);
+        } finally {
+          gate.release();
+          hook.mockRestore();
+          await Promise.allSettled([changing, writing]);
+        }
+        const changed = await changing;
+        expect(changed.status).toBe(200);
+        updateFieldOkResponseSchema.parse(await changed.json());
+        const written = await writing;
+        await check(child.id, first.id, 'first');
+        await check(written.id, second.id, 'second');
+      },
+      120_000
+    );
+  });
 
   // T8826: a cell can be written by a record update and again by background work. Background work
   // that read its inputs before the record update committed must not put the old value back.

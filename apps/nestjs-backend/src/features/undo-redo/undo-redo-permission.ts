@@ -38,8 +38,11 @@ const recreatesField = (
 ) =>
   opposite.some(
     (other) =>
-      (other.type === 'DeleteField' && other.payload.fieldId === leaf.payload.snapshot.field.id) ||
+      (other.type === 'DeleteField' &&
+        other.payload.tableId === leaf.payload.tableId &&
+        other.payload.fieldId === leaf.payload.snapshot.field.id) ||
       (other.type === 'DeleteFields' &&
+        other.payload.tableId === leaf.payload.tableId &&
         other.payload.fieldIds.includes(leaf.payload.snapshot.field.id))
   );
 

@@ -2,7 +2,11 @@ import { Injectable, Logger } from '@nestjs/common';
 import type { IRecord } from '@teable/core';
 import { generateOperationId } from '@teable/core';
 import { ResourceType } from '@teable/openapi';
-import { resolvePostgresDbOrTx, v2DataDbTokens, v2MetaDbTokens } from '@teable/v2-adapter-db-postgres-pg';
+import {
+  resolvePostgresDbOrTx,
+  v2DataDbTokens,
+  v2MetaDbTokens,
+} from '@teable/v2-adapter-db-postgres-pg';
 import { deleteAttachmentTableRefsByRecordIds } from '@teable/v2-adapter-table-repository-postgres';
 import {
   ProjectionHandler,
@@ -14,16 +18,17 @@ import {
   err,
   ok,
   type DomainError,
+  type FieldTrashIdentity,
+  type FieldTrashSnapshot,
   type IEventHandler,
   type IExecutionContext,
   type IFieldTrashRepository,
   type Result,
-  type FieldTrashSnapshot,
   v2CoreTokens,
 } from '@teable/v2-core';
 import type { DependencyContainer } from '@teable/v2-di';
 import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
-import type { Kysely } from 'kysely';
+import { sql, type Kysely } from 'kysely';
 import { nanoid } from 'nanoid';
 import type { IDeleteRecordsPayload } from '../../event-emitter/events/delete-records-payload';
 import { V2ContainerService } from '../v2/v2-container.service';
@@ -58,26 +63,115 @@ type ITableTrashDataDb = V1TeableDatabase & {
     id: string;
     table_id: string;
     resource_type: string;
-    snapshot: string;
+    snapshot: string | object;
     created_by: string;
     created_time: Date;
   };
 };
 /* eslint-enable @typescript-eslint/naming-convention */
 
+type ILegacyRollupSnapshot = {
+  id: string;
+  name: string;
+  type: 'rollup' | 'conditionalRollup';
+  dbFieldName: string;
+  options: Record<string, unknown>;
+  config?: unknown;
+  lookupOptions?: unknown;
+};
+
+const needsRollupConfig = (value: unknown): value is ILegacyRollupSnapshot => {
+  const field = value as Partial<ILegacyRollupSnapshot> | null;
+  if (field?.type !== 'rollup' && field?.type !== 'conditionalRollup') return false;
+  return (
+    typeof field.id === 'string' &&
+    typeof field.name === 'string' &&
+    typeof field.dbFieldName === 'string' &&
+    field.config == null &&
+    field.lookupOptions == null &&
+    typeof field.options?.expression === 'string' &&
+    field.options.foreignTableId == null &&
+    field.options.lookupFieldId == null &&
+    field.options.filter == null
+  );
+};
+
+// PostgreSQL assigns a new tuple on both replacement and update, even if the
+// snapshot and its timestamp are identical. Keep the token out of the payload.
+const fieldTrashGeneration = sql<string>`xmin::text || '/' || ctid::text`;
+
 export class V2FieldTrashRepository implements IFieldTrashRepository {
-  constructor(private readonly db: Kysely<ITableTrashDataDb>) {}
+  constructor(
+    private readonly db: Kysely<ITableTrashDataDb>,
+    private readonly metaDb: Kysely<V1TeableDatabase>
+  ) {}
+
+  // Pre-#4886 v2 snapshots lost the source config. The soft-deleted field still
+  // stores it in the v1 shape understood by the regular restore normalizer.
+  private async recoverRollupConfig(
+    context: IExecutionContext,
+    trash: ITableTrashDataDb['table_trash'],
+    fields: unknown[]
+  ) {
+    const missing = fields.filter(needsRollupConfig);
+    if (!missing.length) return;
+
+    const ids = missing.map((field) => field.id);
+    const rows = await resolvePostgresDbOrTx(this.metaDb, context, 'meta')
+      .selectFrom('field')
+      .select(['id', 'name', 'type', 'db_field_name', 'lookup_options', 'options'])
+      .where('table_id', '=', trash.table_id)
+      .where('id', 'in', ids)
+      .where('deleted_time', 'is not', null)
+      .where('last_modified_by', '=', trash.created_by)
+      .execute();
+    if (rows.length !== missing.length) return;
+
+    // Compare trash entries on the same data DB. The application clock that stamped
+    // field.deleted_time can be ahead of the BYODB clock. Ties are ambiguous too.
+    const superseded = await resolvePostgresDbOrTx(this.db, context, 'data')
+      .selectFrom('table_trash')
+      .select('id')
+      .where('table_id', '=', trash.table_id)
+      .where('resource_type', '=', ResourceType.Field)
+      .where('id', '!=', trash.id)
+      .where('created_time', '>=', trash.created_time)
+      .where(sql<boolean>`jsonb_exists_any(
+        jsonb_path_query_array((snapshot::json -> 'fields')::jsonb, '$[*].id'), ${ids}::text[]
+      )`)
+      .limit(1)
+      .executeTakeFirst();
+    if (superseded) return;
+
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    for (const field of missing) {
+      const row = byId.get(field.id);
+      if (
+        row?.type !== field.type ||
+        row.name !== field.name ||
+        row.db_field_name !== field.dbFieldName
+      )
+        continue;
+      if (field.type === 'rollup' && row.lookup_options) {
+        field.lookupOptions = JSON.parse(row.lookup_options);
+      } else if (field.type === 'conditionalRollup' && row.options) {
+        const options = JSON.parse(row.options) as ILegacyRollupSnapshot['options'];
+        field.options = { ...options, ...field.options };
+      }
+    }
+  }
 
   async getFieldTrash(
-    _context: IExecutionContext,
+    context: IExecutionContext,
     tableId: string,
     trashId: string
   ): Promise<Result<FieldTrashSnapshot, DomainError>> {
-    const row = await this.db
+    const row = await resolvePostgresDbOrTx(this.db, context, 'data')
       .selectFrom('table_trash')
       .where('id', '=', trashId)
       .where('table_id', '=', tableId)
-      .select(['id', 'table_id', 'resource_type', 'snapshot'])
+      .select(['id', 'table_id', 'resource_type', 'snapshot', 'created_time', 'created_by'])
+      .select(fieldTrashGeneration.as('generation'))
       .executeTakeFirst();
 
     if (!row) {
@@ -99,8 +193,21 @@ export class V2FieldTrashRepository implements IFieldTrashRepository {
     }
 
     try {
-      const snapshot = JSON.parse(row.snapshot) as Partial<FieldTrashSnapshot>;
-      if (!Array.isArray(snapshot.fields)) {
+      const storedSnapshot =
+        typeof row.snapshot === 'string' ? row.snapshot : JSON.stringify(row.snapshot);
+      const snapshot = (
+        typeof row.snapshot === 'string' ? JSON.parse(row.snapshot) : row.snapshot
+      ) as
+        | (Partial<FieldTrashSnapshot> & {
+            restoreAttemptFields?: Array<{
+              id: string;
+              createdTime: string;
+              lastModifiedTime?: string | null;
+            }>;
+            restoreAttemptFilled?: Record<string, string[]>;
+          })
+        | null;
+      if (!Array.isArray(snapshot?.fields)) {
         return err(
           domainError.validation({
             message: 'Invalid field trash snapshot',
@@ -109,14 +216,51 @@ export class V2FieldTrashRepository implements IFieldTrashRepository {
         );
       }
 
+      let resumeFields:
+        | Map<string, { type: string; filledRecordIds: ReadonlySet<string> }>
+        | undefined;
+      if (snapshot.restoreAttemptFields?.length) {
+        resumeFields = new Map();
+        const marks = new Map(snapshot.restoreAttemptFields.map((mark) => [mark.id, mark]));
+        const rows = await resolvePostgresDbOrTx(this.metaDb, context, 'meta')
+          .selectFrom('field')
+          .select(['id', 'type', 'created_time', 'last_modified_time'])
+          .where('table_id', '=', tableId)
+          .where('deleted_time', 'is', null)
+          .where('id', 'in', [...marks.keys()])
+          .execute();
+        for (const row of rows) {
+          const mark = marks.get(row.id)!;
+          if (
+            new Date(row.created_time).toISOString() !== mark.createdTime ||
+            (row.last_modified_time ? new Date(row.last_modified_time).toISOString() : null) !==
+              (mark.lastModifiedTime ?? null)
+          ) {
+            return err(
+              domainError.conflict({ message: 'A field changed since the failed restore' })
+            );
+          }
+          resumeFields.set(row.id, {
+            type: row.type,
+            filledRecordIds: new Set(snapshot.restoreAttemptFilled?.[row.id] ?? []),
+          });
+        }
+      }
+
+      // Enrich the parsed copy only. The original bytes identify the trash generation.
+      await this.recoverRollupConfig(context, row, snapshot.fields);
+
       return ok({
         trashId: row.id,
         tableId: row.table_id,
+        snapshot: storedSnapshot,
+        ...(resumeFields?.size ? { resumeFields } : {}),
+        generation: row.generation,
         fields: snapshot.fields,
         records: Array.isArray(snapshot.records) ? snapshot.records : [],
-        generation: row.snapshot,
       });
     } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
       return err(
         domainError.fromUnknown(error, {
           code: 'restore_field_stream.invalid_snapshot_json',
@@ -125,20 +269,28 @@ export class V2FieldTrashRepository implements IFieldTrashRepository {
     }
   }
 
+  async deleteFieldTrashIfCurrent(
+    context: IExecutionContext,
+    identity: FieldTrashIdentity
+  ): Promise<Result<void, DomainError>> {
+    return this.deleteFieldTrash(context, identity.tableId, identity.trashId, identity.generation);
+  }
+
   async deleteFieldTrash(
-    _context: IExecutionContext,
+    context: IExecutionContext,
     tableId: string,
     trashId: string,
     expectedGeneration?: string
   ): Promise<Result<void, DomainError>> {
-    let query = this.db
+    let query = resolvePostgresDbOrTx(this.db, context, 'data')
       .deleteFrom('table_trash')
       .where('id', '=', trashId)
-      .where('table_id', '=', tableId);
+      .where('table_id', '=', tableId)
+      .where('resource_type', '=', ResourceType.Field);
     // A restore read this row before it replayed; a redo may have recreated it under
     // the same id since. Only consume the generation the restore actually read.
     if (expectedGeneration !== undefined) {
-      query = query.where('snapshot', '=', expectedGeneration);
+      query = query.where(fieldTrashGeneration, '=', expectedGeneration);
     }
     await query.execute();
 
@@ -304,7 +456,11 @@ export class V2TableTrashedProjection implements IEventHandler<TableTrashed> {
     event: TableTrashed
   ): Promise<Result<void, DomainError>> {
     const container = await this.v2ContainerService.getContainer();
-    const db = resolvePostgresDbOrTx(container.resolve<Kysely<IAttachmentsTableDb>>(v2MetaDbTokens.db), context, 'meta');
+    const db = resolvePostgresDbOrTx(
+      container.resolve<Kysely<IAttachmentsTableDb>>(v2MetaDbTokens.db),
+      context,
+      'meta'
+    );
     const table = await db
       .selectFrom('table_meta')
       .where('id', '=', event.tableId.toString())
@@ -339,7 +495,11 @@ export class V2TableTrashedProjection implements IEventHandler<TableTrashed> {
     const dataContainer = await this.v2ContainerService.getContainerForTable(
       event.tableId.toString()
     );
-    const dataDb = resolvePostgresDbOrTx(dataContainer.resolve<Kysely<ITableTrashDataDb>>(v2DataDbTokens.db), context, 'data');
+    const dataDb = resolvePostgresDbOrTx(
+      dataContainer.resolve<Kysely<ITableTrashDataDb>>(v2DataDbTokens.db),
+      context,
+      'data'
+    );
     await dataDb
       .deleteFrom('table_trash')
       .where('table_id', '=', event.tableId.toString())
@@ -416,7 +576,10 @@ export class V2TableTrashService implements IV2ProjectionRegistrar {
     this.logger.log('Registering V2 trash projections');
     container.registerInstance(
       v2CoreTokens.fieldTrashRepository,
-      new V2FieldTrashRepository(container.resolve<Kysely<ITableTrashDataDb>>(v2DataDbTokens.db))
+      new V2FieldTrashRepository(
+        container.resolve<Kysely<ITableTrashDataDb>>(v2DataDbTokens.db),
+        container.resolve<Kysely<V1TeableDatabase>>(v2MetaDbTokens.db)
+      )
     );
 
     container.registerInstance(

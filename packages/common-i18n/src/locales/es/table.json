@@ -371,7 +371,25 @@
           "missingIndex": "Un campo que se usa para buscar coincidencias u ordenar no tiene un índice adecuado. Pide a un administrador que revise los índices.",
           "frequentWrites": "Los datos de origen cambian a menudo. Usa un origen que cambie con menor frecuencia o restringe el filtro.",
           "deepDependency": "Este campo depende de una larga cadena de campos calculados. Acorta la cadena o usa un campo con valores almacenados.",
-          "dependencyCycle": "Las dependencias pueden formar un ciclo. Cambia las referencias para que el campo no dependa indirectamente de sí mismo."
+          "dependencyCycle": "Las dependencias pueden formar un ciclo. Cambia las referencias para que el campo no dependa indirectamente de sí mismo.",
+          "largeBackfill": "Este cambio requiere recalcular muchos registros existentes.",
+          "downstreamBackfill": "Al guardar este cambio, también se recalcularán los campos dependientes. Revisa qué campos se verán afectados antes de continuar."
+        },
+        "impact": {
+          "medium": "Impacto medio",
+          "high": "Impacto alto",
+          "critical": "Impacto crítico",
+          "rows": "Número estimado de registros que se recalcularán: {{rows}}",
+          "tables": "Número de tablas afectadas, incluida la actual: {{count}}",
+          "downstream": "Número de campos dependientes afectados: {{count}}",
+          "duration": "Duración estimada del recálculo de este campo: entre {{min}} y {{max}}",
+          "unknownRows": "Se desconoce cuántos registros se recalcularán.",
+          "unknownScope": "No se pudo estimar el alcance del recálculo.",
+          "unknownDuration": "No se pudo estimar la duración del recálculo de este campo.",
+          "sync": "El recálculo empieza de inmediato y no se puede detener desde el editor.",
+          "background": "Durante el recálculo en segundo plano, algunos valores pueden estar desactualizados o vacíos. Pide a un administrador que pause o cancele las tareas pendientes.",
+          "blocked": "El recálculo inmediato está bloqueado. Pide a un administrador que habilite el procesamiento en segundo plano.",
+          "runBackground": "Recalcular en segundo plano"
         }
       },
       "areYouSurePerformIt": "¿Estás seguro de que quieres realizarlo?",

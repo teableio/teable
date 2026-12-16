@@ -1,4 +1,5 @@
 import type { Kysely } from 'kysely';
+import { sql } from 'kysely';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -7,6 +8,10 @@ import {
 } from '../../schema/visitors/__tests__/helpers/createPGliteDb';
 import type { DynamicDB } from '../query-builder';
 
+import {
+  buildAttachmentTableInsertQuery,
+  insertCopiedAttachmentRefs,
+} from './attachmentTableMutations';
 import {
   deleteAttachmentTableRefsByRecordIds,
   deleteAttachmentTableRefsByFieldIds,
@@ -107,7 +112,8 @@ describe('attachmentTableQueries pagination', () => {
           name text,
           table_id text,
           record_id text,
-          field_id text
+          field_id text,
+          created_by text
         )
       `);
     }
@@ -124,6 +130,57 @@ describe('attachmentTableQueries pagination', () => {
   });
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it('indexes legacy object and mixed array cells identically during writes and copies', async () => {
+    await data.pglite.exec('create temp table copied_cells (__id text, files jsonb)');
+    const cells = [
+      { id: 'a', token: 'one' },
+      [
+        null,
+        { id: 'b', token: 'two' },
+        { id: 'c' },
+        { id: false, token: 'x' },
+        { id: 'd', token: 0 },
+      ],
+      [],
+      null,
+    ];
+    for (const [index, value] of cells.entries()) {
+      const recordId = String(index);
+      await data.pglite.query('insert into copied_cells values ($1, $2::jsonb)', [
+        recordId,
+        JSON.stringify(value),
+      ]);
+      const write = buildAttachmentTableInsertQuery(dataDb, {
+        actorId: 'actor',
+        tableId: 't',
+        fieldId: 'source',
+        recordId,
+        value,
+      });
+      if (write) await dataDb.executeQuery(write);
+    }
+    await insertCopiedAttachmentRefs(
+      dataDb,
+      sql.id('copied_cells'),
+      [{ column: 'files', fieldId: 'copy' }],
+      't',
+      'actor'
+    ).execute();
+    for (const field of ['source', 'copy']) {
+      await expect(
+        dataDb
+          .selectFrom('attachments_table')
+          .select(['record_id', 'attachment_id', 'token'])
+          .where('field_id', '=', field)
+          .orderBy('record_id')
+          .execute()
+      ).resolves.toEqual([
+        { record_id: '0', attachment_id: 'a', token: 'one' },
+        { record_id: '1', attachment_id: 'b', token: 'two' },
+      ]);
+    }
   });
 
   it('advances raw-row keysets past a fully invalid page and returns every later ref', async () => {

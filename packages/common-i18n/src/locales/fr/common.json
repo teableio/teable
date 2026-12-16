@@ -64,9 +64,10 @@
       "linksConvertedDetail": "Convert linked fields to text; links to the deleted table will be lost",
       "copyLinksConverted": "Convert linked fields to text in the copy; original record links will be lost",
       "crossSpaceConvertedDetail": "Convert cross-space links to text in the copy",
-      "linksDisconnectedDetail": "Convert fields depending on unselected tables to text; links and calculations will be lost",
+      "linksDisconnectedDetail": "Fields depending on unselected tables no longer link or calculate in the copy",
       "linksPreservedDetail": "Keep links to the original tables in this space",
       "selfLinksRemapped": "Point self-links to the copied table",
+      "viewFiltersRemovedDetail": "Remove some filter conditions from these views in the copy",
       "dependentFieldsError": "Dependent fields will stop calculating",
       "dependentFieldsUpdatedDetail": "Update dependent fields; final values are not specified",
       "alreadyTrashed": "This table is already in Trash.",
@@ -109,6 +110,7 @@
     "updateSucceed": "Mise à jour réussie !",
     "deleteSucceed": "Suppression réussie !",
     "resetSucceed": "Vidage de la corbeille réussi !",
+    "resetInterrupted": "Autorisations modifiées. Vidage interrompu. Éléments supprimés : {{records}} enregistrements, {{fields}} champs, {{views}} vues.",
     "restoreSucceed": "Restauration réussie !",
     "loading": "Chargement...",
     "refreshPage": "Rafraîchir la page",
@@ -1502,6 +1504,8 @@
     "subscribeH1": "Confirmer l'abonnement ?",
     "subscribeH2": "Vous êtes sur le point de vous abonner aux futures promotions et mises à jour de produits Teable. Êtes-vous sûr de vouloir vous abonner ?",
     "unsubscribeListTip": "Les utilisateurs suivants du projet actuel se sont désabonnés, vous ne pourrez plus leur envoyer d'e-mails. Lors de l'importation d'e-mails, veuillez placer les adresses e-mail dans la première colonne et nommer l'en-tête \"email\".",
+    "unsubscribeImported": "Ajoutées : {{added}}. Déjà dans la liste : {{existing}}. Ignorées car non valides : {{invalid}}.",
+    "unsubscribeImportPartial": "L'importation s'est arrêtée avant la fin. Les adresses enregistrées avant l'arrêt restent dans la liste. Ajoutées : {{added}}. Déjà dans la liste : {{existing}}. Corrigez le fichier, puis importez-le à nouveau ; les adresses déjà dans la liste sont ignorées.",
     "templates": {
       "resetPassword": {
         "subject": "Réinitialiser le mot de passe - {{brandName}}",
@@ -1893,6 +1897,13 @@
           "app": {
             "message": "{{app}} : {{title}}",
             "messageWithBody": "{{app}} : {{title}}<br>{{body}}"
+          },
+          "health": {
+            "title": "{{project}} requiert votre attention",
+            "urgentTitle": "Urgent : {{project}} requiert votre attention",
+            "message": "Un point sur l’état de {{project}} demande l’intervention d’un créateur. Ouvrez-le pour voir de quoi il s’agit.",
+            "urgent": "Un point urgent sur l’état de {{project}} demande l’intervention d’un créateur. Ouvrez-le pour voir de quoi il s’agit.",
+            "open": "Ouvrir l’état du projet"
           },
           "open": "Ouvrir {{app}}"
         }

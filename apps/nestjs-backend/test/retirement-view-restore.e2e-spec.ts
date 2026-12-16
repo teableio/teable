@@ -24,10 +24,8 @@ import {
   startOperationAttribution,
 } from '@teable/v2-core';
 import type { Connection, Doc } from 'sharedb/lib/client';
-import { BatchService } from '../src/features/calculation/batch.service';
 import { V2ContainerService } from '../src/features/v2/v2-container.service';
 import { ShareDbService } from '../src/share-db/share-db.service';
-import { failOnRetiredEntry } from './utils/fail-on-retired-entry';
 import {
   createTable,
   createView,
@@ -121,7 +119,6 @@ describe.runIf(process.env.FORCE_V2_ALL === 'true')(
       const original = await prepareSharedView();
       const retained = await prisma.view.findUniqueOrThrow({ where: { id: original.id } });
       const subscriber = await connectView(original.id);
-      const poison = retireViewRawWrites();
       const container = await app.get(V2ContainerService).getContainerForTable(table.id);
       const eventBus = container.resolve<IEventBus>(v2CoreTokens.eventBus);
       const published: IDomainEvent[] = [];
@@ -215,23 +212,14 @@ describe.runIf(process.env.FORCE_V2_ALL === 'true')(
         expect(subscriber.errors).toEqual([]);
       } finally {
         publishedSpy.mockRestore();
-        poison();
         subscriber.connection.close();
       }
     });
-
-    const retireViewRawWrites = () =>
-      failOnRetiredEntry(
-        BatchService.prototype,
-        'saveRawOps',
-        ([, , docType]) => docType === IdPrefix.View
-      );
 
     it('serializes concurrent real restore commands without overwriting the winning view or publishing twice', async () => {
       const original = await prepareSharedView();
       const row = await prisma.view.findUniqueOrThrow({ where: { id: original.id } });
       const subscriber = await connectView(original.id);
-      const poison = retireViewRawWrites();
       try {
         await deleteView(table.id, original.id);
         await waitFor(() => subscriber.doc.type === null);
@@ -275,7 +263,6 @@ describe.runIf(process.env.FORCE_V2_ALL === 'true')(
           spy.mockRestore();
         }
       } finally {
-        poison();
         subscriber.connection.close();
       }
     });

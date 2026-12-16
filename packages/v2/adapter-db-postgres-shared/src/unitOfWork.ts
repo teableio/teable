@@ -421,6 +421,20 @@ export class PostgresUnitOfWork<DB = unknown> implements IUnitOfWork {
       try {
         const transactionResult = await builder.execute(async (trx) => {
           await this.setTransactionSchema(trx, scope);
+          const action = context.recordTrashAction;
+          if (action?.authorizeWrite) {
+            if (scope === 'data' || this.usesSinglePhysicalDatabase()) {
+              const owner =
+                await sql`SELECT id FROM ${sql.id(action.schema ?? 'public', 'record_trash_action')}
+                WHERE table_id = ${action.tableId} AND id = ${action.id} AND fence = ${action.token}
+                  AND state = 'running' FOR UPDATE`.execute(trx);
+              if (!owner.rows.length)
+                throw new UnitOfWorkAbort(
+                  domainError.conflict({ message: 'Undo ownership changed' })
+                );
+            }
+            throwIfUnitOfWorkFailed(await action.authorizeWrite());
+          }
           transaction = new PostgresUnitOfWorkTransaction(trx, scope);
           const transactionContext = this.bindTransactionToPhysicalDatabaseScopes(
             context,

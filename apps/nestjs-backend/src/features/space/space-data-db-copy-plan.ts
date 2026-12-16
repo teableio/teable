@@ -599,6 +599,7 @@ const buildMigrationSharedTableDefinitions = (input: {
   includeSpacePauseScopes?: boolean;
   sourceHasDeadLetterSeed?: boolean;
   sourceHasRecordTrashMember?: boolean;
+  sourceHasTrashOrdering?: boolean;
   sourceHasAutoNumberCounter?: boolean;
 }) => {
   const sharedTableIds = input.sharedTableIds?.length ? input.sharedTableIds : input.tableIds;
@@ -641,6 +642,28 @@ const buildMigrationSharedTableDefinitions = (input: {
     {
       table: 'record_trash_member',
       columns: ['operation_id', 'record_id', 'table_id', 'created_time'],
+      whereSql: tablePredicate,
+    },
+    {
+      table: 'record_trash_action',
+      columns: [
+        'table_id',
+        'id',
+        'sequence',
+        'kind',
+        'actor_id',
+        'window_id',
+        'state',
+        'fence',
+        'lease_until',
+        'finished_at',
+        'result',
+      ],
+      whereSql: tablePredicate,
+    },
+    {
+      table: 'record_trash_receipt',
+      columns: ['table_id', 'action_id', 'deletion_id', 'record_id', 'outcome', 'created_time'],
       whereSql: tablePredicate,
     },
     {
@@ -862,6 +885,8 @@ const buildMigrationSharedTableDefinitions = (input: {
       (item.table !== 'computed_update_dead_letter_seed' ||
         input.sourceHasDeadLetterSeed !== false) &&
       (item.table !== 'record_trash_member' || input.sourceHasRecordTrashMember !== false) &&
+      (!['record_trash_action', 'record_trash_receipt'].includes(item.table) ||
+        input.sourceHasTrashOrdering !== false) &&
       (item.table !== '__auto_number_counter' || input.sourceHasAutoNumberCounter !== false)
   );
 };
@@ -876,6 +901,7 @@ export const buildMigrationSharedTableSqlCopyPlans = (input: {
   sharedTableIds?: string[];
   sourceHasDeadLetterSeed?: boolean;
   sourceHasRecordTrashMember?: boolean;
+  sourceHasTrashOrdering?: boolean;
   sourceHasAutoNumberCounter?: boolean;
   includePauseScopes?: boolean;
   includeSpacePauseScopes?: boolean;
@@ -907,6 +933,7 @@ export const buildMigrationSharedTablePsqlCopyPlans = (input: {
   snapshotId?: string;
   sourceHasDeadLetterSeed?: boolean;
   sourceHasRecordTrashMember?: boolean;
+  sourceHasTrashOrdering?: boolean;
   sourceHasAutoNumberCounter?: boolean;
   includePauseScopes?: boolean;
   includeSpacePauseScopes?: boolean;
@@ -943,6 +970,7 @@ export const buildMigrationSharedTablePostgresFdwCopyPlans = (input: {
   serverNamePrefix: string;
   sourceHasDeadLetterSeed?: boolean;
   sourceHasRecordTrashMember?: boolean;
+  sourceHasTrashOrdering?: boolean;
   sourceHasAutoNumberCounter?: boolean;
   includePauseScopes?: boolean;
   includeSpacePauseScopes?: boolean;

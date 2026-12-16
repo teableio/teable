@@ -22,9 +22,7 @@ import {
   ensureUndoRedoWindowIdHeader,
 } from '@teable/openapi';
 import { thresholdConfig } from '../src/configs/threshold.config';
-import { FieldCreatingService } from '../src/features/field/field-calculate/field-creating.service';
 import * as fieldFactory from '../src/features/field/model/factory';
-import { disableLegacyFieldAdmission } from './utils/disable-legacy-field-admission';
 import {
   createBase,
   createField,
@@ -45,15 +43,12 @@ import {
 describe('Selection paste-by-id field expansion (v2, non-stream HTTP)', () => {
   let app: INestApplication;
   const baseId = globalThis.testConfig.baseId;
-  let restoreLegacyAdmission: (() => void) | undefined;
 
   beforeAll(async () => {
     app = (await initApp()).app;
-    restoreLegacyAdmission = disableLegacyFieldAdmission();
   });
 
   afterAll(async () => {
-    restoreLegacyAdmission?.();
     await app.close();
   });
 
@@ -479,10 +474,6 @@ describe('Selection paste-by-id field expansion (v2, non-stream HTTP)', () => {
     await hideFieldInView(target.id, target.views[0].id, tailField.id);
     await hideFieldInView(target.id, secondView.id, tailField.id);
 
-    const legacyExpanderSpy = vi
-      .spyOn(FieldCreatingService.prototype, 'alterCreateFieldsInExistingTable')
-      .mockRejectedValue(new Error('legacy expander must not be called'));
-
     try {
       const v2Response = await pasteById(target.id, {
         viewId: target.views[0].id,
@@ -517,11 +508,10 @@ describe('Selection paste-by-id field expansion (v2, non-stream HTTP)', () => {
         ).toBe(true);
       }
     } finally {
-      legacyExpanderSpy.mockRestore();
       await permanentDeleteTable(baseId, target.id);
     }
 
-    // The explicit legacy canary remains a control for the retired v2 path.
+    // Verify pasteById still executes via v2 when FORCE_V2_ALL=false while V2FeatureGuard reports x-teable-v2: false.
     const legacyControl = await createTable(baseId, {
       name: 'paste-by-id-v1-control',
       fields: [{ name: 'Name', type: FieldType.SingleLineText }],

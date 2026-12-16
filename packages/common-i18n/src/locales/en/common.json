@@ -69,9 +69,10 @@
       "linksConvertedDetail": "Convert linked fields to text; links to the deleted table will be lost",
       "copyLinksConverted": "Convert linked fields to text in the copy; original record links will be lost",
       "crossSpaceConvertedDetail": "Convert cross-space links to text in the copy",
-      "linksDisconnectedDetail": "Convert fields depending on unselected tables to text; links and calculations will be lost",
+      "linksDisconnectedDetail": "Fields depending on unselected tables no longer link or calculate in the copy",
       "linksPreservedDetail": "Keep links to the original tables in this space",
       "selfLinksRemapped": "Point self-links to the copied table",
+      "viewFiltersRemovedDetail": "Remove some filter conditions from these views in the copy",
       "dependentFieldsError": "Dependent fields will stop calculating",
       "dependentFieldsUpdatedDetail": "Update dependent fields; final values are not specified",
       "alreadyTrashed": "This table is already in Trash.",
@@ -109,6 +110,7 @@
     "updateSucceed": "Updated",
     "deleteSucceed": "Deleted",
     "resetSucceed": "Trash emptied",
+    "resetInterrupted": "Permissions changed. Trash clearing stopped. Removed {{records}} records, {{fields}} fields and {{views}} views.",
     "restoreSucceed": "Restored",
     "loading": "Loading…",
     "refreshPage": "Refresh page",
@@ -1491,6 +1493,8 @@
     "subscribeH1": "Confirm subscribe?",
     "subscribeH2": "You're about to subscribe to future Teable promotions and product updates. Are you sure you want to subscribe?",
     "unsubscribeListTip": "The following users in the current project have unsubscribed, you will no longer be able to send them emails. When importing emails, please place the email addresses in the first column, and name the header \"email\".",
+    "unsubscribeImported": "Added: {{added}}. Already on the list: {{existing}}. Skipped as invalid: {{invalid}}.",
+    "unsubscribeImportPartial": "The import stopped partway. Addresses saved before it stopped stay on the list. Added: {{added}}. Already on the list: {{existing}}. Fix the file and import it again; addresses already on the list are skipped.",
     "templates": {
       "resetPassword": {
         "subject": "Reset Password - {{brandName}}",
@@ -1882,6 +1886,13 @@
           "app": {
             "message": "{{app}}: {{title}}",
             "messageWithBody": "{{app}}: {{title}}<br>{{body}}"
+          },
+          "health": {
+            "title": "{{project}} needs attention",
+            "urgentTitle": "Urgent: {{project}} needs attention",
+            "message": "Something about the health of {{project}} needs a builder. Open it to see what.",
+            "urgent": "Something urgent about the health of {{project}} needs a builder. Open it to see what.",
+            "open": "Open project health"
           },
           "open": "Open {{app}}"
         }

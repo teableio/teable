@@ -1,3 +1,5 @@
+import deCommon from '@teable/common-i18n/src/locales/de/common.json';
+import deTable from '@teable/common-i18n/src/locales/de/table.json';
 import type { IFieldOptionsRo, IFieldVo } from '@teable/core';
 import {
   CellValueType,
@@ -12,6 +14,9 @@ import {
 import type * as OpenApi from '@teable/openapi';
 import type * as SdkHooks from '@teable/sdk/hooks';
 import type { IOperationPreviewOkResponseDto } from '@teable/v2-contract-http/operationPreview';
+import type { i18n as I18n } from 'i18next';
+import { createInstance } from 'i18next';
+import type * as NextI18next from 'next-i18next';
 import { act } from 'react';
 import { FieldSetting as FieldSettingDrawer } from '@/features/app/blocks/view/field/FieldSetting';
 import { useFieldSettingStore } from '@/features/app/blocks/view/field/useFieldSettingStore';
@@ -33,6 +38,8 @@ const openapiMocks = vi.hoisted(() => ({
   useV2: false,
 }));
 
+const testTranslation = vi.hoisted<{ i18n?: I18n }>(() => ({}));
+
 const updatedNumberFormatting = { ...defaultNumberFormatting, precision: 3 };
 const barDisplay = {
   type: SingleNumberDisplayType.Bar,
@@ -46,12 +53,15 @@ const showNumberAsRing = 'Mock show number as ring';
 const clearNumberDisplay = 'Mock clear number display';
 const confirmTitle = 'table:field.editor.confirmFieldChange';
 
-const createReadyPreview = (hostChecks?: Record<string, unknown>) => ({
+const createPreview = (
+  hostChecks?: Record<string, unknown>,
+  outcome: IOperationPreviewOkResponseDto['data']['outcome'] = 'ready'
+) => ({
   data: {
     ok: true,
     data: {
       operation: 'field.convert',
-      outcome: 'ready',
+      outcome,
       effects: [],
       blockers: [],
       warnings: [],
@@ -65,6 +75,20 @@ const createReadyPreview = (hostChecks?: Record<string, unknown>) => ({
       implementation: { plannerVersion: 'test', executionPath: 'test' },
     },
   } satisfies IOperationPreviewOkResponseDto,
+});
+
+vi.mock('next-i18next', async (importOriginal) => {
+  const actual = await importOriginal<typeof NextI18next>();
+  return {
+    ...actual,
+    useTranslation: (...args: Parameters<typeof actual.useTranslation>) => {
+      const translation = actual.useTranslation(...args);
+      const { i18n } = testTranslation;
+      if (!i18n) return translation;
+      const t = i18n.getFixedT(i18n.language);
+      return Object.assign([t, i18n, true], { t, i18n, ready: true });
+    },
+  };
 });
 
 vi.mock('@teable/openapi', async (importOriginal) => {
@@ -222,8 +246,9 @@ vi.mock('./DynamicFieldEditor', () => ({
 
 describe('FieldSettingBase', () => {
   beforeEach(() => {
-    vi.clearAllMocks();
+    vi.resetAllMocks();
     openapiMocks.useV2 = false;
+    testTranslation.i18n = undefined;
   });
 
   afterEach(() => {
@@ -432,7 +457,7 @@ describe('FieldSettingBase', () => {
       });
       fieldOperationMocks.convertField.mockReturnValue(convertDeferred.promise);
       fieldOperationMocks.autoFillField.mockResolvedValue(undefined);
-      if (unified) openapiMocks.post.mockResolvedValueOnce(createReadyPreview());
+      if (unified) openapiMocks.post.mockResolvedValueOnce(createPreview());
 
       render(
         <TestAnchorProvider>
@@ -583,6 +608,8 @@ describe('FieldSettingBase', () => {
   const riskUnavailable = 'table:field.editor.computationRisk.assessmentFailed';
   const adjust = 'table:field.editor.computationRisk.adjust';
   const saveAnyway = 'table:field.editor.computationRisk.saveAnyway';
+  const impactKey = 'table:field.editor.computationRisk.impact';
+  const runBackground = `${impactKey}.runBackground`;
   const calculatedField = 'Mock calculated field';
   const save = 'common:actions.save';
 
@@ -707,6 +734,51 @@ describe('FieldSettingBase', () => {
     }
   );
 
+  it.each([
+    { rows: 20_000, level: 'medium', execution: 'sync' },
+    { rows: 100_000, level: 'critical', execution: 'blocked' },
+  ] as const)(
+    'reviews a $rows-row create with a restricted source',
+    async ({ rows, level, execution }) => {
+      fieldOperationMocks.planFieldCreate.mockResolvedValueOnce({
+        ...failedPlan,
+        computationRisk: {
+          reasons: ['largeBackfill'],
+          rowCount: rows,
+          strategy: 'standard',
+          impact: { level, execution, recalculationRows: rows },
+        },
+      });
+      fieldOperationMocks.createField.mockResolvedValueOnce(editableField);
+      render(
+        <TestAnchorProvider>
+          <FieldSetting visible operator={FieldOperator.Add} />
+        </TestAnchorProvider>
+      );
+
+      await userEvent.click(screen.getByRole('button', { name: calculatedField }));
+      await userEvent.click(screen.getByRole('button', { name: save }));
+      const dialog = await screen.findByRole('dialog', { name: confirmTitle });
+      const review = within(dialog);
+      expect(review.getByText(`${impactKey}.rows`)).toBeVisible();
+      expect(review.getByText(`${impactKey}.unknownScope`)).toBeVisible();
+      await waitFor(() => expect(dialog).toHaveFocus());
+      await userEvent.keyboard('{Enter}');
+      expect(fieldOperationMocks.createField).not.toHaveBeenCalled();
+      if (execution === 'blocked') {
+        expect(review.getByText(`${impactKey}.blocked`)).toBeVisible();
+        expect(review.queryByRole('button', { name: saveAnyway })).toBeNull();
+        expect(review.queryByRole('button', { name: runBackground })).toBeNull();
+        expect(review.queryByRole('button', { name: 'common:actions.confirm' })).toBeNull();
+        await userEvent.click(review.getByRole('button', { name: adjust }));
+        expect(fieldOperationMocks.createField).not.toHaveBeenCalled();
+      } else {
+        await userEvent.click(review.getByRole('button', { name: saveAnyway }));
+        expect(fieldOperationMocks.createField).toHaveBeenCalledTimes(1);
+      }
+    }
+  );
+
   it.each([false, 'true'])('saves directly for a legacy assessment flag of %j', async (flag) => {
     fieldOperationMocks.planFieldCreate.mockResolvedValueOnce({
       ...safePlan,
@@ -778,7 +850,7 @@ describe('FieldSettingBase', () => {
     openapiMocks.useV2 = true;
     fieldOperationMocks.convertField.mockResolvedValue(conditionalRollup);
     openapiMocks.post.mockResolvedValueOnce(
-      createReadyPreview({ computationRisk: riskyPlan.computationRisk })
+      createPreview({ computationRisk: riskyPlan.computationRisk })
     );
     render(
       <TestAnchorProvider>
@@ -821,7 +893,7 @@ describe('FieldSettingBase', () => {
     await userEvent.click(confirm);
     expect(fieldOperationMocks.convertField).not.toHaveBeenCalled();
 
-    await act(async () => preview.resolve(createReadyPreview()));
+    await act(async () => preview.resolve(createPreview()));
     await waitFor(() => expect(confirm).toBeEnabled());
     await userEvent.click(confirm);
 
@@ -870,7 +942,7 @@ describe('FieldSettingBase', () => {
     },
   ])('handles $label in the unified preview', async ({ hostChecks, warning }) => {
     openapiMocks.useV2 = true;
-    openapiMocks.post.mockResolvedValueOnce(createReadyPreview(hostChecks));
+    openapiMocks.post.mockResolvedValueOnce(createPreview(hostChecks));
     const conversion = Promise.withResolvers<IFieldVo>();
     fieldOperationMocks.convertField.mockReturnValueOnce(conversion.promise);
     render(
@@ -913,6 +985,215 @@ describe('FieldSettingBase', () => {
     });
   });
 
+  it('shows localized recalculation scope and runs the advised background save', async () => {
+    const i18n = createInstance();
+    await i18n.init({
+      lng: 'de',
+      ns: ['common', 'table'],
+      defaultNS: 'common',
+      fallbackLng: false,
+      interpolation: { escapeValue: false },
+      resources: { de: { common: deCommon, table: deTable } },
+    });
+    testTranslation.i18n = i18n;
+    openapiMocks.useV2 = true;
+    openapiMocks.post.mockResolvedValueOnce(
+      createPreview({
+        computationRisk: {
+          ...riskyPlan.computationRisk,
+          rowCount: 25000,
+          impact: {
+            level: 'high',
+            execution: 'background',
+            recalculationRows: 1200,
+            affectedTables: 2,
+            downstreamFields: 0,
+            durationMs: { min: 1500, max: 4500 },
+          },
+        },
+      })
+    );
+    fieldOperationMocks.convertField.mockResolvedValue(editableField);
+    render(
+      <TestAnchorProvider>
+        <FieldSetting visible field={editableField} operator={FieldOperator.Edit} />
+      </TestAnchorProvider>
+    );
+
+    await userEvent.click(screen.getByRole('button', { name: calculatedField }));
+    await userEvent.click(screen.getByRole('button', { name: deCommon.actions.save }));
+    const { computationRisk, confirmFieldChange } = deTable.field.editor;
+    const { impact } = computationRisk;
+    const dialog = within(await screen.findByRole('dialog', { name: confirmFieldChange }));
+    const background = await dialog.findByRole('button', { name: impact.runBackground });
+    expect(dialog.getByText(impact.high)).toBeVisible();
+    expect(dialog.getByText(impact.background)).toBeVisible();
+    expect(dialog.getByText(impact.rows.replace('{{rows}}', '1.200'))).toBeVisible();
+    expect(dialog.getByText(impact.tables.replace('{{count}}', '2'))).toBeVisible();
+    expect(dialog.getByText(impact.downstream.replace('{{count}}', '0'))).toBeVisible();
+    expect(dialog.getByText(/1,5\s*Sek.* bis 4,5\s*Sek/)).toBeVisible();
+    expect(dialog.queryByText(/25\.000/)).not.toBeInTheDocument();
+    expect(
+      dialog.queryByRole('button', { name: computationRisk.saveAnyway })
+    ).not.toBeInTheDocument();
+    expect(fieldOperationMocks.convertField).not.toHaveBeenCalled();
+    await userEvent.click(background);
+    expect(fieldOperationMocks.convertField).toHaveBeenCalledExactlyOnceWith({
+      tableId: 'tblTest0000000001',
+      fieldId: editableField.id,
+      fieldRo: openapiMocks.post.mock.calls[0][1].input.field,
+    });
+  });
+
+  it('keeps background save disabled when the unified preview blocks the change', async () => {
+    openapiMocks.useV2 = true;
+    openapiMocks.post.mockResolvedValueOnce(
+      createPreview(
+        {
+          computationRisk: {
+            ...riskyPlan.computationRisk,
+            impact: { level: 'high', execution: 'background' },
+          },
+        },
+        'blocked'
+      )
+    );
+    render(
+      <TestAnchorProvider>
+        <FieldSetting visible field={editableField} operator={FieldOperator.Edit} />
+      </TestAnchorProvider>
+    );
+
+    await userEvent.click(screen.getByRole('button', { name: calculatedField }));
+    await userEvent.click(screen.getByRole('button', { name: save }));
+    const dialog = await screen.findByRole('dialog', { name: confirmTitle });
+    const background = await within(dialog).findByRole('button', { name: runBackground });
+    expect(background).toBeDisabled();
+    await waitFor(() => expect(dialog).toHaveFocus());
+    await userEvent.keyboard('{Enter}');
+    expect(dialog).toBeVisible();
+    act(() => background.click());
+    expect(fieldOperationMocks.convertField).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { scope: 'complete', affectedTables: 1, downstreamFields: 0 },
+    { scope: 'incomplete', affectedTables: undefined, downstreamFields: undefined },
+  ])(
+    'qualifies synchronous recalculation advice when the scope is $scope',
+    async ({ scope, affectedTables, downstreamFields }) => {
+      openapiMocks.useV2 = true;
+      const scopeIncomplete = scope === 'incomplete';
+      openapiMocks.post.mockResolvedValueOnce(
+        createPreview({
+          riskAssessmentFailed: scopeIncomplete,
+          computationRisk: {
+            ...riskyPlan.computationRisk,
+            reasons: ['largeBackfill'],
+            impact: {
+              level: 'medium',
+              execution: 'sync',
+              affectedTables,
+              downstreamFields,
+              durationMs: scopeIncomplete ? { min: 1500, max: 4500 } : undefined,
+            },
+          },
+        })
+      );
+      fieldOperationMocks.convertField.mockResolvedValue(editableField);
+      render(
+        <TestAnchorProvider>
+          <FieldSetting visible field={editableField} operator={FieldOperator.Edit} />
+        </TestAnchorProvider>
+      );
+
+      await userEvent.click(screen.getByRole('button', { name: calculatedField }));
+      await userEvent.click(screen.getByRole('button', { name: 'Mock editor save' }));
+      const dialog = await screen.findByRole('dialog', { name: confirmTitle });
+      const review = within(dialog);
+      const proceed = await review.findByRole('button', { name: saveAnyway });
+      expect(review.getByText(`${impactKey}.medium`)).toBeVisible();
+      expect(review.getByText(`${impactKey}.unknownRows`)).toBeVisible();
+      if (scopeIncomplete) {
+        expect(review.getByText(`${impactKey}.unknownScope`)).toBeVisible();
+        expect(review.getByText(`${impactKey}.duration`)).toBeVisible();
+        expect(review.queryByText(`${impactKey}.sync`)).not.toBeInTheDocument();
+      } else {
+        expect(review.getByText(`${impactKey}.sync`)).toBeVisible();
+        expect(review.getByText(`${impactKey}.unknownDuration`)).toBeVisible();
+        expect(review.queryByText(`${impactKey}.unknownScope`)).not.toBeInTheDocument();
+      }
+      expect(
+        review.getByText('table:field.editor.computationRisk.reasons.largeBackfill')
+      ).toBeVisible();
+      expect(review.queryByRole('button', { name: runBackground })).not.toBeInTheDocument();
+      expect(proceed).toBeEnabled();
+      await waitFor(() => expect(dialog).toHaveFocus());
+      await userEvent.keyboard('{Enter}');
+      expect(dialog).toBeVisible();
+      expect(fieldOperationMocks.convertField).not.toHaveBeenCalled();
+      await userEvent.click(proceed);
+      expect(fieldOperationMocks.convertField).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it('blocks a critical save from the editor and returns keyboard focus without losing the draft', async () => {
+    openapiMocks.useV2 = true;
+    openapiMocks.post.mockResolvedValueOnce(
+      createPreview({
+        riskAssessmentFailed: true,
+        computationRisk: {
+          reasons: ['downstreamBackfill'],
+          strategy: 'standard',
+          impact: { level: 'critical', execution: 'blocked' },
+        },
+      })
+    );
+    const onConfirm = vi.fn();
+    render(
+      <TestAnchorProvider>
+        <FieldSetting
+          visible
+          field={editableField}
+          operator={FieldOperator.Edit}
+          onConfirm={onConfirm}
+        />
+      </TestAnchorProvider>
+    );
+
+    await userEvent.click(screen.getByRole('button', { name: calculatedField }));
+    const editorSave = screen.getByRole('button', { name: 'Mock editor save' });
+    const saveButton = screen.getByRole('button', { name: save });
+    await userEvent.click(editorSave);
+    const dialog = await screen.findByRole('dialog', { name: confirmTitle });
+    expect(await within(dialog).findByText(`${impactKey}.blocked`)).toBeVisible();
+    expect(within(dialog).getByText(`${impactKey}.critical`)).toBeVisible();
+    expect(within(dialog).getByText(`${impactKey}.unknownScope`)).toBeVisible();
+    expect(
+      within(dialog).getByText('table:field.editor.computationRisk.reasons.downstreamBackfill')
+    ).toBeVisible();
+    expect(within(dialog).queryByText(riskUnavailable)).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole('button', { name: saveAnyway })).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole('button', { name: runBackground })).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole('button', { name: 'common:actions.confirm' })).toBeNull();
+    await waitFor(() => expect(dialog).toHaveFocus());
+    await userEvent.keyboard('{Enter}');
+    expect(dialog).toBeVisible();
+    // Exercise both editor save entry points while the review owns focus.
+    act(() => {
+      editorSave.click();
+      saveButton.click();
+    });
+
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: confirmTitle })).toBeNull());
+    expect(screen.getByTestId('editor-field-name')).toHaveTextContent('Calculated reply');
+    await waitFor(() => expect(saveButton).toHaveFocus());
+    expect(openapiMocks.post).toHaveBeenCalledTimes(1);
+    expect(fieldOperationMocks.convertField).not.toHaveBeenCalled();
+    expect(onConfirm).not.toHaveBeenCalled();
+  });
+
   it('keeps the edit blocked when the unified preview fails', async () => {
     openapiMocks.useV2 = true;
     openapiMocks.post.mockRejectedValueOnce(new Error('Preview unavailable'));
@@ -928,6 +1209,9 @@ describe('FieldSettingBase', () => {
     expect(await within(dialog).findByRole('alert')).toHaveTextContent('operationPreview.failed');
     const confirm = within(dialog).getByRole('button', { name: 'common:actions.confirm' });
     expect(confirm).toBeDisabled();
+    await waitFor(() => expect(dialog).toHaveFocus());
+    await userEvent.keyboard('{Enter}');
+    expect(dialog).toBeVisible();
     await userEvent.click(confirm);
     expect(fieldOperationMocks.convertField).not.toHaveBeenCalled();
   });
@@ -986,7 +1270,7 @@ describe('FieldSettingBase', () => {
     async ({ field, change }) => {
       openapiMocks.useV2 = true;
       fieldOperationMocks.convertField.mockResolvedValue(field);
-      openapiMocks.post.mockResolvedValueOnce(createReadyPreview());
+      openapiMocks.post.mockResolvedValueOnce(createPreview());
       render(
         <TestAnchorProvider>
           <FieldSetting visible field={field} operator={FieldOperator.Edit} />
