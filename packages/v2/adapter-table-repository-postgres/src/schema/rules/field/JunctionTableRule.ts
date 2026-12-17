@@ -34,6 +34,7 @@ import {
   dropConstraintStatement,
   dropIndexStatement,
   dropOwnedTableStatement,
+  parseDbTableName,
   quoteIdentifier,
   quoteTableIdentifier,
   type TableIdentifier,
@@ -120,6 +121,16 @@ const resolveTableIdentifierByMetaId = async (params: {
   }
 };
 
+const reciprocalJunctionOptions = z.object({
+  relationship: z.literal('manyMany'),
+  isOneWay: z.literal(false).optional(),
+  symmetricFieldId: z.string(),
+  foreignTableId: z.string(),
+  fkHostTableName: z.string(),
+  selfKeyName: z.string(),
+  foreignKeyName: z.string(),
+});
+
 /**
  * Schema rule for creating/dropping the junction table with columns only.
  * This is the base rule that other junction table rules depend on.
@@ -131,6 +142,7 @@ export class JunctionTableExistsRule implements ISchemaRule {
   readonly description: string;
   readonly dependencies: ReadonlyArray<string> = [];
   readonly required = true;
+  readonly transactionalDataRepair = true;
 
   private readonly missingHostSchemaManualRepairSchema = withManualRepairFormMeta(
     z.object({
@@ -448,7 +460,7 @@ export class JunctionTableExistsRule implements ISchemaRule {
         description: {
           key: 'table:table.integrity.v2.repairMeta.description.junctionHostSchemaMissing',
           fallback:
-            'Confirm creating the missing schema before rebuilding the junction table. The repair can only restore relation rows that are still present in the source link-value column.',
+            'Confirm creating the missing schema before rebuilding the junction table. The repair can only restore relation rows that are still present in stored link values.',
         },
         manualRepairSchema: manualRepairSchemaResult.isOk()
           ? manualRepairSchemaResult.value
@@ -490,7 +502,7 @@ export class JunctionTableExistsRule implements ISchemaRule {
       },
       description: {
         fallback:
-          'This repair treats the current link-value column in the underlying source table as the recovery source. It recreates only the relation rows that can still be derived from those stored link values. Missing historical links cannot be recovered, and rebuilt ordering/display may follow the stored link-value order.',
+          'This repair recreates relation rows from stored link values in the source field and its verified counterpart when they share the junction. Missing historical links cannot be recovered, and rebuilt ordering/display may follow the stored link-value order.',
       },
     });
   }
@@ -576,6 +588,88 @@ export class JunctionTableExistsRule implements ISchemaRule {
     });
   }
 
+  async prepareRepair(
+    ctx: SchemaRuleContext
+  ): Promise<Result<ReadonlyArray<TableSchemaStatementBuilder>, DomainError>> {
+    const statements = this.up(ctx);
+    if (statements.isErr() || ctx.optimizeForEmptyTables) return statements;
+    if (this.field.isOneWay() || this.field.relationship().toString() !== 'manyMany') {
+      return statements;
+    }
+
+    const fieldId = this.field.id().toString();
+    const symmetricFieldId = this.field.symmetricFieldId()?.toString();
+    if (!symmetricFieldId || symmetricFieldId === fieldId) return statements;
+
+    const host = this.field.fkHostTableNameString();
+    if (host.isErr()) return err(host.error);
+
+    const { junctionTable, selfKeyName, foreignKeyName, orderColumnName } = this.config;
+    const result = await sql<{
+      options: string | null;
+      db_field_name: string | null;
+      db_table_name: string | null;
+      shared_column: boolean;
+    }>`
+      SELECT mirror.options, mirror.db_field_name, target.db_table_name,
+        EXISTS (
+          SELECT 1 FROM field AS other
+          WHERE other.table_id = mirror.table_id
+            AND other.db_field_name = mirror.db_field_name
+            AND other.id <> mirror.id
+            AND other.deleted_time IS NULL
+        ) AS shared_column
+      FROM field AS mirror
+      JOIN table_meta AS target ON target.id = mirror.table_id AND target.deleted_time IS NULL
+      WHERE mirror.id = ${symmetricFieldId}
+        AND mirror.table_id = ${this.field.foreignTableId().toString()}
+        AND mirror.type = 'link'
+        AND mirror.is_lookup IS NOT TRUE
+        AND mirror.is_conditional_lookup IS NOT TRUE
+        AND mirror.deleted_time IS NULL
+    `.execute(ctx.metaDb);
+
+    const mirror = result.rows[0];
+    if (!mirror?.options || !mirror.db_field_name || !mirror.db_table_name) return statements;
+
+    let rawOptions: unknown;
+    try {
+      rawOptions = JSON.parse(mirror.options);
+    } catch {
+      return statements;
+    }
+    const options = reciprocalJunctionOptions.safeParse(rawOptions);
+    if (
+      !options.success ||
+      options.data.symmetricFieldId !== fieldId ||
+      options.data.foreignTableId !== ctx.tableId ||
+      options.data.fkHostTableName !== host.value ||
+      options.data.selfKeyName !== foreignKeyName ||
+      options.data.foreignKeyName !== selfKeyName
+    ) {
+      return statements;
+    }
+
+    const mirrorTable = parseDbTableName(mirror.db_table_name);
+    // Unqualified junction names are relative to each side's physical table schema.
+    if (!host.value.includes('.') && mirrorTable.schema !== (junctionTable.schema ?? 'public')) {
+      return statements;
+    }
+
+    return ok([
+      ...statements.value,
+      backfillJunctionTableFromLinkValueStatement({
+        sourceTable: mirrorTable,
+        sourceLinkValueColumnName: mirror.db_field_name,
+        junctionTable,
+        selfKeyName: foreignKeyName,
+        foreignKeyName: selfKeyName,
+        orderColumnName,
+        skipBackfill: mirror.shared_column,
+      }),
+    ]);
+  }
+
   down(_ctx: SchemaRuleContext): Result<ReadonlyArray<TableSchemaStatementBuilder>, DomainError> {
     return ok([dropOwnedTableStatement(this.config.junctionTable)]);
   }
@@ -615,17 +709,21 @@ export class JunctionTableExistsRule implements ISchemaRule {
     }
 
     try {
-      await ctx.db.schema.createSchema(schemaName).ifNotExists().execute();
+      const statements = await this.prepareRepair(ctx);
+      if (statements.isErr()) return err(statements.error);
 
-      const statementsResult = this.up(ctx);
-      if (statementsResult.isErr()) {
-        return err(statementsResult.error);
+      const apply = async (db: SchemaRuleContext['db']) => {
+        await db.schema.createSchema(schemaName).ifNotExists().execute();
+        for (const statement of statements.value) {
+          await db.executeQuery(statement.compile(db));
+        }
+      };
+
+      if (ctx.db.isTransaction) {
+        await apply(ctx.db);
+      } else {
+        await ctx.db.transaction().execute(apply);
       }
-
-      for (const statement of statementsResult.value) {
-        await ctx.db.executeQuery(statement.compile(ctx.db));
-      }
-
       return ok(undefined);
     } catch (error) {
       return err(

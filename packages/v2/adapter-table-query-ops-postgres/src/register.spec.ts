@@ -1,6 +1,10 @@
 import { v2CoreTokens } from '@teable/v2-core';
 import { container } from '@teable/v2-di';
-import { v2TableOpsTokens } from '@teable/v2-table-query-ops';
+import {
+  registerV2TableOps,
+  v2TableOpsTokens,
+  type TableSearchVectorSchemaMaintenanceScheduler,
+} from '@teable/v2-table-query-ops';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -45,6 +49,47 @@ describe('registerV2TableSearchAccessPathPostgresAdapter', () => {
 });
 
 describe('registerV2TableOpsPostgresAdapter observation publisher lifecycle', () => {
+  it('leaves serving config and schemas untouched in shadow even with conflicting grants', async () => {
+    const child = container.createChildContainer();
+    child.registerInstance(v2CoreTokens.tableRepository, {} as never);
+    registerV2TableOps(child, {
+      decisionPolicyConfig: { autoAcceptMode: 'shadow' },
+      taskWorkerConfig: {
+        enabled: true,
+        allowManualIndexExecution: true,
+        allowPolicyIndexExecution: true,
+        allowAutomaticRepair: true,
+        allowAutomaticReclaim: true,
+      },
+    });
+    const databaseAccess = vi.fn(() => {
+      throw new Error('Unexpected shadow write');
+    });
+    const db = new Proxy({}, { get: databaseAccess }) as never;
+    await registerV2TableOpsPostgresAdapter(child, {
+      metaDb: db,
+      dataDb: db,
+      observationDisabled: true,
+      ensureSchema: true,
+      searchMaintenance: { scheduleSchemaChanges: true, allowReclaim: true },
+    });
+    const scheduler = child.resolve<TableSearchVectorSchemaMaintenanceScheduler>(
+      v2TableOpsTokens.searchVectorSchemaMaintenanceScheduler
+    );
+    const result = await scheduler.schedule({} as never, {
+      table: {} as never,
+      reason: 'field_created',
+    });
+    expect(result._unsafeUnwrap()).toBeUndefined();
+    expect(databaseAccess).not.toHaveBeenCalled();
+    expect(child.resolve(v2TableOpsTokens.taskWorkerConfig)).toMatchObject({
+      allowManualIndexExecution: true,
+      allowPolicyIndexExecution: false,
+      allowAutomaticRepair: false,
+      allowAutomaticReclaim: false,
+    });
+  });
+
   it('owns and disposes the fallback buffered publisher', async () => {
     const child = container.createChildContainer();
     child.registerInstance(v2CoreTokens.tableRepository, {} as never);

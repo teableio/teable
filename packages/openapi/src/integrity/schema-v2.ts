@@ -133,6 +133,11 @@ export const v2SchemaIntegrityStreamFilterRoSchema = z.object({
   statuses: z.array(v2SchemaIntegrityFilterStatusSchema).optional(),
 });
 
+const v2BaseSchemaIntegrityStreamFilterRoSchema = v2SchemaIntegrityStreamFilterRoSchema.extend({
+  // Omitted: all tables. Empty value: skip empty-string checks.
+  emptyStringTableId: z.string().optional(),
+});
+
 export type IV2SchemaIntegrityStreamFilterRo = z.infer<
   typeof v2SchemaIntegrityStreamFilterRoSchema
 >;
@@ -195,6 +200,8 @@ export const v2SchemaIntegrityRepairResultSchema = z.object({
   ruleDescription: z.string(),
   status: v2SchemaIntegrityRepairStatusSchema,
   outcome: v2SchemaIntegrityRepairOutcomeSchema.optional(),
+  // A successful dry run can preview a server-side operation without exposing SQL.
+  preview: z.literal('operation').optional(),
   message: z.string().optional(),
   // Translation of `message` in the frontend `sdk` namespace, when the error carries one.
   localization: localizationSchema.optional(),
@@ -230,6 +237,7 @@ export const v2SchemaIntegrityRepairRoSchema = z
 export type IV2SchemaIntegrityRepairRo = z.infer<typeof v2SchemaIntegrityRepairRoSchema>;
 
 export const v2BaseSchemaIntegrityRepairRoSchema = z.object({
+  emptyStringTableId: z.string().min(1).nullable().optional(),
   dryRun: z.boolean().optional(),
   statuses: z.array(v2SchemaIntegrityFilterStatusSchema).optional(),
   targetStatuses: z.array(z.enum(['warn', 'error'])).optional(),
@@ -285,7 +293,7 @@ export const V2BaseSchemaIntegrityCheckStreamRoute: RouteConfig = registerRoute(
     params: z.object({
       baseId: z.string(),
     }),
-    query: v2SchemaIntegrityStreamFilterRoSchema,
+    query: v2BaseSchemaIntegrityStreamFilterRoSchema,
   },
   responses: {
     200: {
@@ -354,15 +362,19 @@ export const getV2SchemaIntegrityDecision = async (baseId: string) => {
 const buildIntegrityStreamUrl = (
   path: string,
   pathParams: Record<string, string>,
-  statuses?: IV2SchemaIntegrityFilterStatus[]
+  statuses?: IV2SchemaIntegrityFilterStatus[],
+  emptyStringTableId?: string | null
 ) => {
   const url = urlBuilder(path, pathParams);
-  if (!statuses?.length) {
+  if (!statuses?.length && emptyStringTableId === undefined) {
     return url;
   }
 
   const searchParams = new URLSearchParams();
-  statuses.forEach((status) => searchParams.append('statuses', status));
+  statuses?.forEach((status) => searchParams.append('statuses', status));
+  if (emptyStringTableId !== undefined) {
+    searchParams.set('emptyStringTableId', emptyStringTableId ?? '');
+  }
   return `${url}?${searchParams.toString()}`;
 };
 
@@ -402,6 +414,7 @@ export const streamV2BaseSchemaIntegrityCheck = async (
     signal?: AbortSignal;
     onResult?: (result: IV2SchemaIntegrityCheckResult) => void;
     statuses?: IV2SchemaIntegrityFilterStatus[];
+    emptyStringTableId?: string | null;
   }
 ): Promise<void> => {
   const baseURL = axios.defaults.baseURL || '/api';
@@ -410,7 +423,8 @@ export const streamV2BaseSchemaIntegrityCheck = async (
     {
       baseId,
     },
-    options?.statuses
+    options?.statuses,
+    options?.emptyStringTableId
   )}`;
 
   await streamSSE<IV2SchemaIntegrityCheckResult>(

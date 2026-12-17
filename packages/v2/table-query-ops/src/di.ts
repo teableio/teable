@@ -47,6 +47,25 @@ export type RegisterV2TableOpsOptions = {
   readonly lifecycle?: Lifecycle;
 };
 
+const registerTaskWorker = (
+  container: DependencyContainer,
+  worker: Partial<TableQueryOpsTaskWorkerConfig> | undefined
+) => {
+  if (container.isRegistered(v2TableOpsTokens.taskWorkerConfig)) return;
+  const { shadow } = container.resolve<TableQueryDecisionPolicy>(v2TableOpsTokens.decisionPolicy);
+  container.registerInstance(v2TableOpsTokens.taskWorkerConfig, {
+    enabled: false,
+    intervalMs: 60_000,
+    workerId: 'table-query-ops-task-worker',
+    allowManualIndexExecution: false,
+    allowedKinds: ['manual_investigation'],
+    ...worker,
+    allowPolicyIndexExecution: !shadow && worker?.allowPolicyIndexExecution === true,
+    allowAutomaticRepair: !shadow && worker?.allowAutomaticRepair === true,
+    allowAutomaticReclaim: !shadow && worker?.allowAutomaticReclaim === true,
+  } satisfies TableQueryOpsTaskWorkerConfig);
+};
+
 export const registerV2TableOps = (
   container: DependencyContainer,
   options: RegisterV2TableOpsOptions = {}
@@ -136,17 +155,7 @@ export const registerV2TableOps = (
       ...options.analyzerConfig,
     } satisfies TableQueryOpsAnalyzerConfig);
   }
-  if (!container.isRegistered(v2TableOpsTokens.taskWorkerConfig)) {
-    container.registerInstance(v2TableOpsTokens.taskWorkerConfig, {
-      enabled: false,
-      intervalMs: 60_000,
-      workerId: 'table-query-ops-task-worker',
-      allowManualIndexExecution: false,
-      allowPolicyIndexExecution: false,
-      allowedKinds: ['manual_investigation'],
-      ...options.taskWorkerConfig,
-    } satisfies TableQueryOpsTaskWorkerConfig);
-  }
+  registerTaskWorker(container, options.taskWorkerConfig);
 
   container.register(RecordTableQueryObservationHandler, RecordTableQueryObservationHandler, {
     lifecycle,

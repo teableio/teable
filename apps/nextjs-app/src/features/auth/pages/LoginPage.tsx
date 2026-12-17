@@ -17,6 +17,7 @@ import { DescContent } from '../components/DescContent';
 import { SignForm } from '../components/SignForm';
 import { SocialAuth } from '../components/SocialAuth';
 import { Terms } from '../components/Terms';
+import { getInvitationFromRedirect } from '../invitationRedirect';
 import { useDisallowSignUp } from '../useDisallowSignUp';
 
 const getAuthLinkClassName = (isActive: boolean) =>
@@ -51,16 +52,10 @@ export const LoginPage = (props: ILoginPageProps) => {
   const routeSignType = router.pathname.endsWith('/signup') ? 'signup' : 'signin';
   const { passwordLoginDisabled } = useEnv();
   const disallowSignUp = useDisallowSignUp();
-  const hasInvitationRedirect = useMemo(() => {
-    try {
-      const base =
-        typeof window !== 'undefined' ? window.location.origin : 'https://placeholder.local';
-      const url = new URL(redirect, base);
-      return url.searchParams.has('invitationId') && url.searchParams.has('invitationCode');
-    } catch {
-      return false;
-    }
-  }, [redirect]);
+  const hasInvitationRedirect = useMemo(
+    () => Boolean(getInvitationFromRedirect(redirect)),
+    [redirect]
+  );
   // The iOS app signs people in but never up (App Review 3.1.1): its sign-in heads back to
   // the app's consent page, and while it does there is nothing here to create an account with.
   const signUpHidden = isAppSignupBlocked(redirect) || (disallowSignUp && !hasInvitationRedirect);

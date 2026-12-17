@@ -83,10 +83,7 @@ const createService = (input?: {
     prismaService as never,
     databaseRouter as never,
     { bigTransactionTimeout: 1000 } as never,
-    searchIndexBuilder as never,
-    undefined,
-    undefined,
-    undefined
+    searchIndexBuilder as never
   );
 
   return { service, prismaService, databaseRouter, searchIndexBuilder };

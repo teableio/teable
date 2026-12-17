@@ -1343,6 +1343,7 @@ export class TableQueryRemediationTask {
         'rebuild_search_vector',
       ].includes(this.props.kind) ||
         reclaim ||
+        (this.props.kind === 'manual_investigation' && trigger === 'admin_index') ||
         (this.props.kind === 'create_filter_index' &&
           confirmedComputedIndex.safeParse(this.props.payload).success))
     );
@@ -1602,8 +1603,8 @@ const buildRemediationCandidates = (
   appendMissingIndexCandidates(candidates, shape, inspection, preferGeneratedText);
   if (inspection.hasAbnormalIndex()) {
     candidates.push({
-      kind: 'repair_index',
-      reason: 'One or more query indexes are invalid or abnormal',
+      kind: 'manual_investigation',
+      reason: 'Inspect invalid or abnormal indexes before choosing a repair',
       executableInPhase1: true,
     });
   }

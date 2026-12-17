@@ -328,7 +328,7 @@ describe('Sanitized customer-shaped scalar lookup view filter (e2e)', () => {
 
         expect(response.headers[X_TEABLE_V2_HEADER]).toBe('true');
         expect(response.headers[X_TEABLE_V2_FEATURE_HEADER]).toBe('getRecords');
-        expect(response.headers[X_TEABLE_V2_REASON_HEADER]).toBe('env_force_v2_all');
+        expect(response.headers[X_TEABLE_V2_REASON_HEADER]).toBe('native_only');
         expect(response.data.records.map((record) => record.fields.Task)).toEqual(['Allowed task']);
       } finally {
         await permanentDeleteTable(baseId, taskTable.id);

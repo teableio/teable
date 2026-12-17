@@ -870,9 +870,11 @@ describe('V2ContainerService', () => {
         scope: 'search_maintenance',
         allowManualIndexExecution: false,
         allowPolicyIndexExecution: false,
+        allowAutomaticRepair: true,
+        allowAutomaticReclaim: false,
         allowedKinds: [
-          'create_search_access_path',
           'rebuild_search_access_path',
+          'rebuild_search_vector',
           'drop_search_access_path',
         ],
       }),
@@ -922,7 +924,7 @@ describe('V2ContainerService', () => {
     expect(mocks.createV2NodePgContainer).toHaveBeenCalledWith(
       expect.objectContaining({
         tableQueryOps: expect.objectContaining({
-          decisionPolicyConfig: { autoAcceptMode: 'auto' },
+          decisionPolicyConfig: expect.objectContaining({ autoAcceptMode: 'auto' }),
           taskWorkerConfig: expect.objectContaining({
             enabled: true,
             allowManualIndexExecution: false,
@@ -936,7 +938,6 @@ describe('V2ContainerService', () => {
               'rebuild_search_vector',
               'create_filter_index',
               'create_sort_index',
-              'repair_index',
               'manual_investigation',
             ],
           }),
@@ -965,10 +966,8 @@ describe('V2ContainerService', () => {
             enabled: true,
             allowManualIndexExecution: false,
             allowPolicyIndexExecution: false,
-            // rebuild_search_access_path is what schema-change maintenance
-            // enqueues; the worker must claim it or search silently degrades
-            // to ILIKE after any field change. drop_search_access_path is
-            // enqueued by the reclaim sweep under the same runtime.
+            allowAutomaticRepair: true,
+            allowAutomaticReclaim: false,
             allowedKinds: [
               'rebuild_search_access_path',
               'rebuild_search_vector',
@@ -979,6 +978,68 @@ describe('V2ContainerService', () => {
         }),
       })
     );
+  });
+
+  it('bootstraps analyzer metadata without granting automatic index changes', async () => {
+    mocks.createV2NodePgContainer.mockResolvedValue(createContainerMock());
+    const { service, configService } = createService();
+    configService.get.mockImplementation((key: string) => {
+      if (key === 'V2_TABLE_QUERY_OPS_ENABLED') return 'true';
+      if (key === 'V2_TABLE_QUERY_OPS_ENSURE_SCHEMA') return 'true';
+      if (key === 'V2_TABLE_QUERY_OPS_ANALYZER_ENABLED') return 'true';
+      return undefined;
+    });
+
+    await service.getContainer();
+
+    expect(mocks.createV2NodePgContainer.mock.calls[0]?.[0].tableQueryOps).toMatchObject({
+      ensureSchema: true,
+      analyzerConfig: { enabled: true },
+      decisionPolicyConfig: { autoAcceptMode: 'off', autoAcceptKinds: [] },
+      taskWorkerConfig: {
+        enabled: false,
+        allowPolicyIndexExecution: false,
+        allowAutomaticRepair: false,
+        allowAutomaticReclaim: false,
+      },
+    });
+  });
+
+  it('keeps shadow passive with search, maintenance and queued work enabled', async () => {
+    mocks.createV2NodePgContainer.mockResolvedValue(createContainerMock());
+    const { service, configService, dataDbClientManager } = createService();
+    const flags: Record<string, string> = {
+      V2_TABLE_QUERY_OPS_ENABLED: 'true',
+      V2_TABLE_QUERY_OPS_ENSURE_SCHEMA: 'true',
+      V2_TABLE_QUERY_OPS_AUTO_ACCEPT: 'shadow',
+      V2_TABLE_QUERY_OPS_SEARCH_ACCESS_PATH_RUNTIME: 'auto',
+      V2_TABLE_QUERY_OPS_TASK_WORKER_ENABLED: 'true',
+      V2_TABLE_QUERY_OPS_ANALYZER_ENABLED: 'true',
+      V2_TABLE_QUERY_OPS_AUTO_CREATE_ENABLED: 'true',
+      V2_TABLE_QUERY_OPS_AUTO_REPAIR_ENABLED: 'true',
+      V2_TABLE_QUERY_OPS_AUTO_RECLAIM_ENABLED: 'true',
+      V2_TABLE_QUERY_OPS_ALLOW_MANUAL_INDEX_EXECUTION: 'true',
+    };
+    configService.get.mockImplementation((key: string) => flags[key]);
+    await service.getContainer();
+    const resolveAnalysis = mocks.startTableQueryOpsAnalyzerIfEnabled.mock
+      .calls[0][2] as TableQueryOpsExecutionResolver;
+    dataDbClientManager.getDataDatabaseForTablePreviewReadOnly.mockResolvedValue(null);
+    await expect(resolveAnalysis('tblUnready')).rejects.toThrow('requires a ready database route');
+    expect(dataDbClientManager.getDataDatabaseForTable).not.toHaveBeenCalled();
+    expect(mocks.createV2NodePgContainer.mock.calls[0]?.[0].tableQueryOps).toMatchObject({
+      ensureSchema: false,
+      analyzerConfig: { enabled: true },
+      searchMaintenance: { scheduleSchemaChanges: false, allowReclaim: false },
+      decisionPolicyConfig: { autoAcceptMode: 'shadow', autoAcceptKinds: [] },
+      taskWorkerConfig: {
+        enabled: true,
+        allowManualIndexExecution: true,
+        allowPolicyIndexExecution: false,
+        allowAutomaticRepair: false,
+        allowAutomaticReclaim: false,
+      },
+    });
   });
 
   it('preserves an explicit remediation allowlist when search runtime is enabled', async () => {
@@ -999,6 +1060,8 @@ describe('V2ContainerService', () => {
       expect.objectContaining({
         tableQueryOps: expect.objectContaining({
           taskWorkerConfig: expect.objectContaining({
+            allowAutomaticRepair: false,
+            allowPolicyIndexExecution: false,
             allowedKinds: ['manual_investigation'],
           }),
         }),

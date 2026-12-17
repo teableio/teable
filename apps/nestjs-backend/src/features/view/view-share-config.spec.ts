@@ -1,9 +1,11 @@
 import type { IViewVo } from '@teable/core';
 import { describe, expect, it } from 'vitest';
 import {
+  assertCanCreateViewShareConfig,
   omitViewShareConfigFromOp,
   presentViewSnapshotsShareConfig,
   presentViewsShareConfig,
+  setsViewShareConfig,
   touchesViewShareConfig,
 } from './view-share-config';
 
@@ -76,5 +78,30 @@ describe('omitViewShareConfigFromOp', () => {
 
   it('leaves ops that do not touch the share alone', () => {
     expect(touchesViewShareConfig({ op: [{ p: ['name'], oi: 'Renamed' }] })).toBe(false);
+  });
+});
+
+describe('creating a view with its share config', () => {
+  const editor = ['view|create', 'view|read', 'view|update'];
+
+  it('counts a view as shared when it comes shared or with a link or settings', () => {
+    expect(setsViewShareConfig({ enableShare: true })).toBe(true);
+    expect(setsViewShareConfig({ shareId: 'shrPickedByCaller' })).toBe(true);
+    expect(setsViewShareConfig({ shareMeta: { allowCopy: true } })).toBe(true);
+    expect(setsViewShareConfig({ enableShare: false })).toBe(false);
+    expect(setsViewShareConfig({})).toBe(false);
+  });
+
+  it('asks for view|share only when the view to create is shared', () => {
+    expect(() => assertCanCreateViewShareConfig({ enableShare: true }, editor)).toThrow(
+      'Permission not allowed: view|share'
+    );
+    expect(() =>
+      assertCanCreateViewShareConfig({ shareMeta: { allowCopy: true } }, undefined)
+    ).toThrow('Permission not allowed: view|share');
+    expect(() => assertCanCreateViewShareConfig({ enableShare: false }, editor)).not.toThrow();
+    expect(() =>
+      assertCanCreateViewShareConfig({ enableShare: true }, [...editor, 'view|share'])
+    ).not.toThrow();
   });
 });

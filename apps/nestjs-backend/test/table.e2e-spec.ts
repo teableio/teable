@@ -342,7 +342,7 @@ describe('OpenAPI TableController (e2e)', () => {
     const tableResult = await getTable(baseId, tableId);
 
     expect(tableResult.dbTableName).toEqual(
-      dbProvider.generateDbTableName(baseId, 'my_awesome_table_name' + timeStr)
+      dbProvider.joinDbTableName(baseId, 'my_awesome_table_name' + timeStr)
     );
   });
 
@@ -531,14 +531,10 @@ describe('OpenAPI TableController (e2e)', () => {
     expect(twoWayLinkField?.type).toEqual(FieldType.SingleLineText);
     expect(refreshedLookupField?.hasError).toBeTruthy();
     expect(refreshedRollupField?.hasError).toBeTruthy();
+    expect(records[0].fields[twoWayLink.id]).toEqual('A');
     if (isForceV2) {
       expect(oneWayLinkField?.type).toEqual(FieldType.SingleLineText);
-    }
-
-    // [V2-BUG] permanent delete 后 link→text 降级丢单元格值（期望标题 'A' 实际 undefined）
-    // —— v2 修复后重新启用（T6703）
-    if (!isForceV2) {
-      expect(records[0].fields[twoWayLink.id]).toEqual('A');
+      expect(records[0].fields[oneWayLink.id]).toEqual('A');
     }
   });
 });

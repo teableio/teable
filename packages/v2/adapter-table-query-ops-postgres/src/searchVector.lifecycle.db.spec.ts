@@ -465,6 +465,7 @@ describeWithDb('generated substring search document schema lifecycle (db)', () =
       const options = {
         windowUtc: `${hhmm((minute + 1410) % 1440)}-${hhmm((minute + 30) % 1440)}`,
         allowUnknownOrLargeRewrite: true,
+        allowReclaim: true,
       };
       const run = async (id: string, executionDb = db) =>
         expectOk(
@@ -509,6 +510,7 @@ describeWithDb('generated substring search document schema lifecycle (db)', () =
           workerId: 'retirement-lock-worker',
           now: new Date(),
           allowedKinds: ['drop_search_access_path'],
+          allowAutomaticReclaim: true,
           allowManualIndexExecution: false,
           allowPolicyIndexExecution: false,
         });
@@ -1072,6 +1074,7 @@ describeWithDb('generated substring search document schema lifecycle (db)', () =
                 workerId: 'exhausted-warm-worker',
                 now: new Date(),
                 allowedKinds: ['drop_search_access_path'],
+                allowAutomaticReclaim: true,
                 allowManualIndexExecution: admin,
                 allowPolicyIndexExecution: false,
               })
@@ -1191,6 +1194,7 @@ describeWithDb('generated substring search document schema lifecycle (db)', () =
         workerId: 'capacity-worker',
         scope: 'search_maintenance',
         allowedKinds: ['rebuild_search_access_path'],
+        allowAutomaticRepair: true,
         allowManualIndexExecution: false,
         allowPolicyIndexExecution: false,
       });
@@ -1232,6 +1236,7 @@ describeWithDb('generated substring search document schema lifecycle (db)', () =
             workerId: 'third-worker',
             now: new Date(),
             allowedKinds: ['rebuild_search_access_path'],
+            allowAutomaticRepair: true,
             allowManualIndexExecution: false,
             allowPolicyIndexExecution: false,
           })
@@ -1259,6 +1264,7 @@ describeWithDb('generated substring search document schema lifecycle (db)', () =
               workerId: 'replacement-worker',
               now: new Date(),
               allowedKinds: ['rebuild_search_access_path'],
+              allowAutomaticRepair: true,
               allowManualIndexExecution: false,
               allowPolicyIndexExecution: false,
             })
@@ -1320,6 +1326,7 @@ describeWithDb('generated substring search document schema lifecycle (db)', () =
           .toString()
           .padStart(2, '0')}:${(value % 60).toString().padStart(2, '0')}`;
       const maintenanceReconciler = new PostgresTableSearchVectorReconciler(meta, db, {
+        allowReclaim: true,
         windowUtc: `${hhmm((minute + 1410) % 1440)}-${hhmm((minute + 30) % 1440)}`,
         allowUnknownOrLargeRewrite: true,
       });
@@ -1411,6 +1418,8 @@ describeWithDb('generated substring search document schema lifecycle (db)', () =
           workerId: 'routing-recovery-worker',
           scope: 'search_maintenance',
           allowedKinds: [kind],
+          allowAutomaticRepair: true,
+          allowAutomaticReclaim: true,
           allowManualIndexExecution: false,
           allowPolicyIndexExecution: false,
         });
@@ -1561,6 +1570,7 @@ describeWithDb('generated substring search document schema lifecycle (db)', () =
                 workerId: 'grace-check',
                 now: new Date(),
                 allowedKinds: ['drop_search_access_path'],
+                allowAutomaticReclaim: true,
                 allowManualIndexExecution: false,
                 allowPolicyIndexExecution: false,
               })
@@ -1629,6 +1639,8 @@ describeWithDb('generated substring search document schema lifecycle (db)', () =
           workerId: 'replacement-route-owner',
           now: new Date(),
           allowedKinds: [kind],
+          allowAutomaticRepair: true,
+          allowAutomaticReclaim: true,
           allowManualIndexExecution: false,
           allowPolicyIndexExecution: false,
         })
@@ -1666,6 +1678,8 @@ describeWithDb('generated substring search document schema lifecycle (db)', () =
         workerId: 'routing-failure-worker',
         scope: 'search_maintenance',
         allowedKinds: [kind],
+        allowAutomaticRepair: true,
+        allowAutomaticReclaim: true,
         allowManualIndexExecution: false,
         allowPolicyIndexExecution: false,
       });
@@ -1709,6 +1723,8 @@ describeWithDb('generated substring search document schema lifecycle (db)', () =
             workerId: 'exhausted-route-worker',
             now: new Date(),
             allowedKinds: [kind],
+            allowAutomaticRepair: true,
+            allowAutomaticReclaim: true,
             allowManualIndexExecution: false,
             allowPolicyIndexExecution: false,
           })
@@ -1962,6 +1978,7 @@ describeWithDb('generated substring search document schema lifecycle (db)', () =
     const options = {
       windowUtc: `${hhmm((minute + 1410) % 1440)}-${hhmm((minute + 30) % 1440)}`,
       allowUnknownOrLargeRewrite: true,
+      allowReclaim: true,
     };
     const physical = expectOk(getTablePhysicalName(table));
     const relation = `${quoteIdentifier(physical.schema)}.${quoteIdentifier(physical.tableName)}`;
@@ -1989,6 +2006,7 @@ describeWithDb('generated substring search document schema lifecycle (db)', () =
         workerId: 'retirement-worker',
         now: new Date(),
         allowedKinds: ['drop_search_access_path'],
+        allowAutomaticReclaim: true,
         allowManualIndexExecution: false,
         allowPolicyIndexExecution: false,
       });
@@ -2343,6 +2361,7 @@ describeWithDb('generated substring search document schema lifecycle (db)', () =
         new PostgresTableSearchVectorReconciler(meta, executionDb, {
           windowUtc: `${hhmm((minute + 1410) % 1440)}-${hhmm((minute + 30) % 1440)}`,
           allowUnknownOrLargeRewrite: true,
+          allowReclaim: true,
         })
       );
       const handler = new RunTableQueryRemediationTaskHandler(
@@ -2387,6 +2406,7 @@ describeWithDb('generated substring search document schema lifecycle (db)', () =
           workerId,
           now: new Date(),
           allowedKinds: ['drop_search_access_path'],
+          allowAutomaticReclaim: true,
           allowManualIndexExecution: false,
           allowPolicyIndexExecution: false,
         });
@@ -2456,6 +2476,7 @@ describeWithDb('generated substring search document schema lifecycle (db)', () =
         workerId: 'unavailable-receipt-worker',
         scope,
         allowedKinds: ['drop_search_access_path'],
+        allowAutomaticReclaim: true,
         allowManualIndexExecution: false,
         allowPolicyIndexExecution: false,
       });
@@ -2812,6 +2833,7 @@ describeWithDb('generated substring search document schema lifecycle (db)', () =
             workerId: 'schema-coverage-worker',
             now: new Date((scanTime += 31_000)),
             allowedKinds: ['rebuild_search_access_path'],
+            allowAutomaticRepair: true,
             allowManualIndexExecution: false,
             allowPolicyIndexExecution: false,
           });
@@ -2996,6 +3018,7 @@ describeWithDb('generated substring search document schema lifecycle (db)', () =
               workerId: 'schema-coverage-worker',
               now: new Date(),
               allowedKinds: ['rebuild_search_access_path'],
+              allowAutomaticRepair: true,
               allowManualIndexExecution: false,
               allowPolicyIndexExecution: false,
             });
@@ -3079,6 +3102,7 @@ describeWithDb('generated substring search document schema lifecycle (db)', () =
             workerId: 'schema-coverage-worker',
             now: new Date(),
             allowedKinds: ['rebuild_search_access_path'],
+            allowAutomaticRepair: true,
             allowManualIndexExecution: false,
             allowPolicyIndexExecution: false,
           })
@@ -3252,6 +3276,7 @@ describeWithDb('generated substring search document schema lifecycle (db)', () =
           workerId: 'resumed-repair',
           now: new Date(),
           allowedKinds: ['rebuild_search_access_path'],
+          allowAutomaticRepair: true,
           allowManualIndexExecution: false,
           allowPolicyIndexExecution: false,
         })
@@ -3489,6 +3514,7 @@ describeWithDb('generated substring search document schema lifecycle (db)', () =
           workerId: 'replacement-maintenance',
           now: new Date(),
           allowedKinds: ['rebuild_search_access_path'],
+          allowAutomaticRepair: true,
           allowManualIndexExecution: false,
           allowPolicyIndexExecution: false,
         })
@@ -3601,6 +3627,7 @@ describeWithDb('generated substring search document schema lifecycle (db)', () =
             workerId: 'final-maintenance',
             now: new Date(),
             allowedKinds: ['rebuild_search_access_path'],
+            allowAutomaticRepair: true,
             allowManualIndexExecution: false,
             allowPolicyIndexExecution: false,
           })
@@ -6438,6 +6465,7 @@ describeWithDb('generated substring search document schema lifecycle (db)', () =
       workerId: 'warm-retirement-worker',
       scope: admin ? 'all' : 'search_maintenance',
       allowedKinds: ['drop_search_access_path'],
+      allowAutomaticReclaim: true,
       allowManualIndexExecution: admin,
       allowPolicyIndexExecution: false,
     });
@@ -6610,6 +6638,7 @@ describeWithDb('generated substring search document schema lifecycle (db)', () =
       workerId: 'search-vector-lifecycle-e2e-worker',
       now: new Date(),
       allowedKinds: ['rebuild_search_access_path'],
+      allowAutomaticRepair: true,
       allowManualIndexExecution: false,
       allowPolicyIndexExecution: false,
     });

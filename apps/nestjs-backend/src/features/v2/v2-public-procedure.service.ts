@@ -236,7 +236,7 @@ export class V2PublicProcedureService {
           ((Array.isArray(input.search) && !!input.search[0]) ||
             (path === 'tables.listRecords' && input.searchFilter === true && !!input.filter))
         ) {
-          await this.searchAdmission.assertSearchAllowed(resourceId, { route: 'native-v2' });
+          await this.searchAdmission.assertSearchAllowed(resourceId);
         }
         const result = await next();
         const filtered = hook ? await hook.after(invocation, result.output) : result.output;

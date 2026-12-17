@@ -5010,10 +5010,10 @@ describe('OpenAPI ViewController (e2e)', () => {
       expect(duplicatedView.options).toEqual(view.options);
       expect(duplicatedView.columnMeta).toEqual(view.columnMeta);
       expect(duplicatedView.isLocked).toBeTruthy();
-      expect(duplicatedView.enableShare).toBe(true);
-      expect(duplicatedView.shareMeta).toEqual(view.shareMeta);
-      expect(duplicatedView.shareId).toMatch(/^shr[0-9a-zA-Z]{16}$/);
-      expect(duplicatedView.shareId).not.toBe(view.shareId);
+      // A copy starts unshared, as a duplicated table's views do.
+      expect(duplicatedView.enableShare).toBeFalsy();
+      expect(duplicatedView.shareMeta).toBeUndefined();
+      expect(duplicatedView.shareId).toBeUndefined();
       expect(duplicatedView.createdBy).toBeTruthy();
       expect(duplicatedView.createdTime).toBeTruthy();
       expect(duplicatedRowOrderColumn).toBeUndefined();

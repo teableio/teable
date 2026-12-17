@@ -54,9 +54,11 @@ import { filterHasMe } from '../../../utils/filter-has-me';
 import { ZodValidationPipe } from '../../../zod.validation.pipe';
 import { AllowAnonymous } from '../../auth/decorators/allow-anonymous.decorator';
 import { Permissions } from '../../auth/decorators/permissions.decorator';
+import { UseExplicitV2Attribution } from '../../canary/decorators/native-v2-feature.decorator';
 import { UseV2Feature } from '../../canary/decorators/use-v2-feature.decorator';
 import { V2FeatureGuard } from '../../canary/guards/v2-feature.guard';
 import { V2IndicatorInterceptor } from '../../canary/interceptors/v2-indicator.interceptor';
+import { markNativeV2Execution } from '../../canary/v2-attribution';
 import { TqlPipe } from '../../record/open-api/tql.pipe';
 import { SearchAdmissionService } from '../../search-admission/search-admission.service';
 import { SpaceDataDbMigrationGuardService } from '../../space/space-data-db-migration-guard.service';
@@ -67,6 +69,7 @@ import { AggregationOpenApiV2Service } from './aggregation-open-api-v2.service';
 @AllowAnonymous()
 @UseGuards(V2FeatureGuard)
 @UseInterceptors(V2IndicatorInterceptor)
+@UseExplicitV2Attribution()
 export class AggregationOpenApiController {
   constructor(
     private readonly aggregationOpenApiV2Service: AggregationOpenApiV2Service,
@@ -90,11 +93,8 @@ export class AggregationOpenApiController {
       | undefined,
     fn: () => Promise<T>
   ) {
-    if (this.cls.get('useV2') && query?.search?.[0]) {
-      await this.searchAdmissionService.assertSearchAllowed(tableId, {
-        route: 'grid',
-        executor: 'v2',
-      });
+    if (query?.search?.[0]) {
+      await this.searchAdmissionService.assertSearchAllowed(tableId);
     }
     const getCacheKey = async () => {
       const table = await this.prismaService.tableMeta.findUniqueOrThrow({
@@ -137,6 +137,7 @@ export class AggregationOpenApiController {
       return this.performanceCacheService.wrap(
         cacheKey,
         () => {
+          markNativeV2Execution(this.cls);
           return fn();
         },
         {
@@ -150,7 +151,8 @@ export class AggregationOpenApiController {
         const cached = await this.performanceCacheService.get(await getCacheKey());
         return cached === null ? null : { data: cached.data as T };
       },
-      load
+      load,
+      () => markNativeV2Execution(this.cls)
     );
   }
 
@@ -233,11 +235,9 @@ export class AggregationOpenApiController {
   ): Promise<ISearchMatchesVo> {
     await this.spaceDataDbMigrationGuardService.assertTableRecordSearchReadable(tableId, query);
     if (query.search?.[0]) {
-      await this.searchAdmissionService.assertSearchAllowed(tableId, {
-        route: 'grid',
-        executor: 'v2',
-      });
+      await this.searchAdmissionService.assertSearchAllowed(tableId);
     }
+    markNativeV2Execution(this.cls);
     return this.aggregationOpenApiV2Service.getSearchMatches(tableId, query);
   }
 
@@ -298,11 +298,9 @@ export class AggregationOpenApiController {
     query: ISelectionAggregationRo
   ): Promise<IAggregationVo> {
     if (query.search?.[0]) {
-      await this.searchAdmissionService.assertSearchAllowed(tableId, {
-        route: 'grid',
-        executor: 'v2',
-      });
+      await this.searchAdmissionService.assertSearchAllowed(tableId);
     }
+    markNativeV2Execution(this.cls);
     return this.aggregationOpenApiV2Service.getSelectionAggregation(tableId, query);
   }
 

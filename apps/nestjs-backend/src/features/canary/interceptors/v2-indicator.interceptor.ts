@@ -5,18 +5,12 @@ import {
   type CallHandler,
   Logger,
 } from '@nestjs/common';
-import { trace } from '@opentelemetry/api';
-import type { Response } from 'express';
+import type { Request, Response } from 'express';
 import { ClsService } from 'nestjs-cls';
 import type { Observable } from 'rxjs';
 import { tap } from 'rxjs/operators';
 import type { IClsStore } from '../../../types/cls';
-import {
-  getV2Attribution,
-  getV2AttributionSpanAttributes,
-  setV2AttributionHeaders,
-  setV2AttributionOnCurrentSentryScopes,
-} from '../v2-attribution';
+import { emitV2Attribution, getV2Attribution, setV2AttributionHeaders } from '../v2-attribution';
 export {
   TEABLE_REQUEST_ATTRIBUTION,
   X_TEABLE_V2_FEATURE_HEADER,
@@ -24,16 +18,7 @@ export {
   X_TEABLE_V2_REASON_HEADER,
 } from '../v2-attribution';
 
-/**
- * Interceptor that adds V2 indicator to response headers and logs.
- * When a request uses V2 implementation (determined by V2FeatureGuard),
- * this interceptor adds:
- * - Response header: x-teable-v2: true
- * - Response header: x-teable-v2-reason: <reason>
- * - Response header: x-teable-v2-feature: <feature>
- * - Log entry with V2 indicator for tracing
- * - Span attributes for OpenTelemetry tracing
- */
+/** V2FeatureGuard initializes explicit routes with no execution. */
 @Injectable()
 export class V2IndicatorInterceptor implements NestInterceptor {
   private readonly logger = new Logger(V2IndicatorInterceptor.name);
@@ -41,16 +26,19 @@ export class V2IndicatorInterceptor implements NestInterceptor {
   constructor(private readonly cls: ClsService<IClsStore>) {}
 
   intercept(context: ExecutionContext, next: CallHandler): Observable<unknown> {
-    const response = context.switchToHttp().getResponse<Response>();
-    const request = context.switchToHttp().getRequest();
-
-    // Stamp the guard decision before the handler runs so thrown requests keep attribution.
-    this.annotateRequest(response);
+    const http = context.switchToHttp();
+    const response = http.getResponse<Response>();
+    const request = http.getRequest<Request>();
+    const explicit = this.cls.get('v2ExecutionAttribution') !== undefined;
+    if (!explicit) emitV2Attribution(response, getV2Attribution(this.cls));
 
     return next.handle().pipe(
       tap(() => {
-        // Re-stamp after success to reflect any controller-level fallback.
-        const attribution = this.annotateRequest(response);
+        const attribution = getV2Attribution(this.cls);
+        // Explicit routes already emitted telemetry at service entry. The exception
+        // filter writes the same headers on errors. Legacy routes may fall back.
+        if (explicit) setV2AttributionHeaders(response, attribution);
+        else emitV2Attribution(response, attribution);
 
         if (!attribution.useV2) {
           return;
@@ -68,22 +56,5 @@ export class V2IndicatorInterceptor implements NestInterceptor {
         });
       })
     );
-  }
-
-  private annotateRequest(response: Response) {
-    const attribution = getV2Attribution(this.cls);
-
-    setV2AttributionHeaders(response, attribution);
-    setV2AttributionOnCurrentSentryScopes(attribution);
-
-    const span = trace.getActiveSpan();
-    if (span) {
-      const attributes = getV2AttributionSpanAttributes(attribution);
-      if (Object.keys(attributes).length) {
-        span.setAttributes(attributes);
-      }
-    }
-
-    return attribution;
   }
 }

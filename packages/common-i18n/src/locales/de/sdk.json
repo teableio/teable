@@ -1734,7 +1734,6 @@
       "codeCopying": "Der App-Code wird noch kopiert. Bitte versuchen Sie es gleich noch einmal.",
       "codeCopyFailed": "Der App-Code konnte nicht kopiert werden. Duplizieren Sie die App erneut.",
       "siteInfoLayoutNotEditable": "Der Code dieser App ist nicht darauf ausgelegt, hier Änderungen an den Website-Informationen zu übernehmen. Bitten Sie die KI stattdessen per Chat, Titel, Beschreibung oder Symbol der Website zu ändern.",
-      "siteInfoManagedInCode": "Diese App verwaltet Titel und Beschreibung der Website im Code. Bitten Sie die KI stattdessen per Chat, sie zu ändern.",
       "accessLinkSetupFailed": "Einrichtung des Zugriffslinks fehlgeschlagen: {{detail}}",
       "zipNotAppProject": "Das importierte ZIP ist kein gültiges App-Projekt: Im Stammverzeichnis fehlt package.json",
       "zipExceedsLimits": "Das importierte ZIP überschreitet die Grenzen für App-Archive ({{detail}})",

@@ -9,6 +9,7 @@ import {
   Patch,
   Post,
   Query,
+  Res,
   UploadedFile,
   UseGuards,
   UseInterceptors,
@@ -51,8 +52,7 @@ import type {
   IUpsertRecordsVo,
   IInsertAttachmentRo,
 } from '@teable/openapi';
-import { mapDomainErrorToHttpError, mapDomainErrorToHttpStatus } from '@teable/v2-contract-http';
-import { domainError } from '@teable/v2-core';
+import type { Response } from 'express';
 import { ClsService } from 'nestjs-cls';
 import { z } from 'zod';
 import { CustomHttpException } from '../../../custom.exception';
@@ -65,13 +65,14 @@ import { AttachmentFileInterceptor } from '../../attachments/attachment-file.int
 import { AllowAnonymous } from '../../auth/decorators/allow-anonymous.decorator';
 import { Permissions } from '../../auth/decorators/permissions.decorator';
 import { PermissionService } from '../../auth/permission.service';
+import { UseExplicitV2Attribution } from '../../canary/decorators/native-v2-feature.decorator';
 import { UseV2Feature } from '../../canary/decorators/use-v2-feature.decorator';
 import { V2FeatureGuard } from '../../canary/guards/v2-feature.guard';
 import { V2IndicatorInterceptor } from '../../canary/interceptors/v2-indicator.interceptor';
+import { markNativeV2Execution } from '../../canary/v2-attribution';
 import { SearchAdmissionService } from '../../search-admission/search-admission.service';
 import { SpaceDataDbMigrationGuardService } from '../../space/space-data-db-migration-guard.service';
 import { InteractiveQueryCancellation } from '../../v2/interactive-query-cancellation.interceptor';
-import { throwV2Error } from '../../v2/v2-http-error';
 import { ShareViewScopeService } from '../share-view-scope.service';
 import { AccessTokenTakeLimitPipe } from './access-token-take-limit.pipe';
 import { FieldKeyPipe } from './field-key.pipe';
@@ -122,17 +123,20 @@ export class RecordOpenApiController {
   }
 
   @UseV2Feature('getRecords')
+  @UseExplicitV2Attribution()
   @Permissions('record|read')
   @Get('collaborators')
   async getCollaborators(
     @Param('tableId') tableId: string,
     @Query(new ZodValidationPipe(recordGetCollaboratorsRoSchema)) query: IRecordGetCollaboratorsRo
   ): Promise<IRecordGetCollaboratorsVo> {
+    markNativeV2Execution(this.cls);
     return this.recordOpenApiV2Service.getCollaborators(tableId, query);
   }
 
   @InteractiveQueryCancellation()
   @UseV2Feature('getRecords')
+  @UseExplicitV2Attribution()
   @Permissions('record|read')
   @Get()
   async getRecords(
@@ -143,28 +147,31 @@ export class RecordOpenApiController {
       TqlPipe,
       FieldKeyPipe
     )
-    query: IGetRecordsRo
+    query: IGetRecordsRo,
+    @Res({ passthrough: true }) response: Response
   ): Promise<IRecordsVo> {
     await this.spaceDataDbMigrationGuardService.assertTableRecordSearchReadable(tableId, query);
 
     if (query.search?.[0]) {
-      await this.searchAdmissionService.assertSearchAllowed(tableId, {
-        route: 'grid',
-        executor: 'v2',
-      });
+      await this.searchAdmissionService.assertSearchAllowed(tableId);
     }
+    // Data API metrics read the headers on close, including mid-query disconnects.
+    markNativeV2Execution(this.cls, response);
     return this.recordOpenApiV2Service.getRecords(tableId, query);
   }
 
   @InteractiveQueryCancellation()
   @UseV2Feature('getRecords')
+  @UseExplicitV2Attribution()
   @Permissions('record|read')
   @Get(':recordId')
   async getRecord(
     @Param('tableId') tableId: string,
     @Param('recordId') recordId: string,
-    @Query(new ZodValidationPipe(getRecordQuerySchema)) query: IGetRecordQuery
+    @Query(new ZodValidationPipe(getRecordQuerySchema)) query: IGetRecordQuery,
+    @Res({ passthrough: true }) response: Response
   ): Promise<IRecord> {
+    markNativeV2Execution(this.cls, response);
     return this.recordOpenApiV2Service.getRecord(tableId, recordId, query);
   }
 
@@ -262,8 +269,6 @@ export class RecordOpenApiController {
     return await this.recordOpenApiV2Service.createRecords(tableId, createRecordsRo, isAiInternal);
   }
 
-  // v2-only: there is no v1 upsert, so a disabled canary fails closed instead of
-  // silently degrading to the strict create route.
   @UseV2Feature('createRecord')
   @Permissions('record|create')
   @Post('upsert')
@@ -276,27 +281,11 @@ export class RecordOpenApiController {
     return this.recordOpenApiV2Service.upsertRecords(tableId, upsertRecordsRo, isAiInternal);
   }
 
-  protected assertV2UpsertEnabled(): void {
-    if (this.cls.get('useV2')) {
-      return;
-    }
-    const error = domainError.validation({
-      code: 'record.upsert.v2_required',
-      message: 'Record upsert requires the v2 engine for this table',
-    });
-    throwV2Error(mapDomainErrorToHttpError(error), mapDomainErrorToHttpStatus(error));
-  }
-
-  /**
-   * v2 gate + write permissions. Both the community route and the EE override
-   * call this before touching the database.
-   */
+  /** Enforce share and write permissions for both community and EE before upserting. */
   protected async assertUpsertAccess(
     tableId: string,
     upsertRecordsRo: IUpsertRecordsRo
   ): Promise<void> {
-    this.assertV2UpsertEnabled();
-
     // The match runs against the physical unique index with no share-view row
     // filter or field masks, and ignore/update return matched stored rows. Until
     // that scope is threaded through the matcher, share-view upsert fails closed
@@ -387,6 +376,7 @@ export class RecordOpenApiController {
 
   @InteractiveQueryCancellation()
   @UseV2Feature('getRecords')
+  @UseExplicitV2Attribution()
   @Permissions('record|read')
   @Post('/socket/snapshot-bulk')
   async getSnapshotBulk(
@@ -394,11 +384,13 @@ export class RecordOpenApiController {
     @Body('ids', new ZodValidationPipe(z.array(z.string()))) ids: string[],
     @Body('projection') projection?: { [fieldNameOrId: string]: boolean }
   ) {
+    markNativeV2Execution(this.cls);
     return this.recordOpenApiV2Service.getSocketSnapshotBulk(tableId, ids, projection);
   }
 
   @InteractiveQueryCancellation()
   @UseV2Feature('getRecords')
+  @UseExplicitV2Attribution()
   @Permissions('record|read')
   @Post('/socket/doc-ids')
   async getDocIds(
@@ -408,10 +400,7 @@ export class RecordOpenApiController {
     await this.spaceDataDbMigrationGuardService.assertTableRecordSearchReadable(tableId, query);
 
     if (query.search?.[0]) {
-      await this.searchAdmissionService.assertSearchAllowed(tableId, {
-        route: 'grid',
-        executor: 'v2',
-      });
+      await this.searchAdmissionService.assertSearchAllowed(tableId);
     }
     const table = await this.prismaService.tableMeta.findUniqueOrThrow({
       where: {
@@ -447,7 +436,10 @@ export class RecordOpenApiController {
     );
     return this.performanceCacheService.wrap(
       cacheKey,
-      () => this.recordOpenApiV2Service.getSocketDocIds(tableId, query),
+      () => {
+        markNativeV2Execution(this.cls);
+        return this.recordOpenApiV2Service.getSocketDocIds(tableId, query);
+      },
       {
         ttl: 60 * 60, // 1 hour
       }
@@ -455,6 +447,7 @@ export class RecordOpenApiController {
   }
 
   @UseV2Feature('getRecordStatus')
+  @UseExplicitV2Attribution()
   @Permissions('table|read')
   @Get(':recordId/status')
   async getRecordStatus(
@@ -462,6 +455,7 @@ export class RecordOpenApiController {
     @Param('recordId') recordId: string,
     @Query(new ZodValidationPipe(getRecordsRoSchema), TqlPipe) query: IGetRecordsRo
   ): Promise<IRecordStatusVo> {
+    markNativeV2Execution(this.cls);
     return this.recordOpenApiV2Service.getRecordStatus(tableId, recordId, query);
   }
 

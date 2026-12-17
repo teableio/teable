@@ -64,7 +64,11 @@ import { Permissions } from '../../auth/decorators/permissions.decorator';
 import { UseV2Feature } from '../../canary/decorators/use-v2-feature.decorator';
 import { V2FeatureGuard } from '../../canary/guards/v2-feature.guard';
 import { V2IndicatorInterceptor } from '../../canary/interceptors/v2-indicator.interceptor';
-import { presentViewSnapshotsShareConfig, presentViewsShareConfig } from '../view-share-config';
+import {
+  assertCanCreateViewShareConfig,
+  presentViewSnapshotsShareConfig,
+  presentViewsShareConfig,
+} from '../view-share-config';
 import { ViewOpenApiV2Service } from './view-open-api-v2.service';
 
 @Controller('api/table/:tableId/view')
@@ -108,6 +112,7 @@ export class ViewOpenApiController {
     @Param('tableId') tableId: string,
     @Body(new ZodValidationPipe(viewRoSchema)) viewRo: IViewRo
   ): Promise<IViewVo> {
+    assertCanCreateViewShareConfig(viewRo, this.cls.get('permissions'));
     return await this.viewOpenApiV2Service.createView(tableId, viewRo);
   }
 

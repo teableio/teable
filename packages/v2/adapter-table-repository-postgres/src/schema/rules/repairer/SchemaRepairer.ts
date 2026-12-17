@@ -255,17 +255,6 @@ export class SchemaRepairer {
           return repairedRules.get(depId) === true;
         });
 
-        if (!dependenciesSatisfied) {
-          const missingDeps = rule.dependencies.filter(
-            (depId) => repairedRules.get(depId) !== true
-          );
-          yield skippedResult(pending, 'Skipped: dependencies not repaired', {
-            missing: missingDeps,
-          });
-          repairedRules.set(rule.id, false);
-          continue;
-        }
-
         yield runningResult(pending);
 
         try {
@@ -300,6 +289,17 @@ export class SchemaRepairer {
               ? successResult(pending, 'Schema already valid', 'unchanged')
               : skippedResult(pending, 'Skipped: status not selected for repair');
             repairedRules.set(rule.id, true);
+            continue;
+          }
+
+          if (!dependenciesSatisfied) {
+            const missingDeps = rule.dependencies.filter(
+              (depId) => repairedRules.get(depId) !== true
+            );
+            yield skippedResult(pending, 'Skipped: dependencies not repaired', {
+              missing: missingDeps,
+            });
+            repairedRules.set(rule.id, false);
             continue;
           }
 
@@ -506,7 +506,9 @@ export class SchemaRepairer {
             continue;
           }
 
-          const statementsResult = rule.up(validationCtx);
+          const statementsResult = rule.prepareRepair
+            ? await rule.prepareRepair(validationCtx)
+            : rule.up(validationCtx);
           if (statementsResult.isErr()) {
             yield {
               ...domainErrorResult(pending, statementsResult.error, details),
@@ -549,7 +551,15 @@ export class SchemaRepairer {
             continue;
           }
 
-          await executeScopedRepairStatements(currentCtx.db, currentCtx.metaDb, statements);
+          if (rule.transactionalDataRepair && !currentCtx.db.isTransaction) {
+            await currentCtx.db
+              .transaction()
+              .execute((transaction) =>
+                executeScopedRepairStatements(transaction, currentCtx.metaDb, statements)
+              );
+          } else {
+            await executeScopedRepairStatements(currentCtx.db, currentCtx.metaDb, statements);
+          }
 
           const revalidationResult = await rule.isValid(validationCtx);
           if (revalidationResult.isErr()) {

@@ -5,10 +5,20 @@ import {
   InMemorySpanExporter,
   SimpleSpanProcessor,
 } from '@opentelemetry/sdk-trace-base';
-import { createUndoRedoCommand, ok, TableId } from '@teable/v2-core';
-import type { UndoEntry } from '@teable/v2-core';
+import { HttpErrorCode } from '@teable/core';
+import {
+  ActorId,
+  createUndoRedoCommand,
+  MemoryUndoRedoStore,
+  ok,
+  TableId,
+  UndoRedoStackService,
+} from '@teable/v2-core';
+import type { DomainError, UndoEntry, UndoRedoReplayResult } from '@teable/v2-core';
 import type { Response } from 'express';
+import type { Result } from 'neverthrow';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { CustomHttpException } from '../../../custom.exception';
 import {
   createUndoAdmissionFixture,
   type UndoAdmissionFixture,
@@ -17,8 +27,17 @@ import { TEABLE_REQUEST_ATTRIBUTION } from '../../canary/v2-attribution';
 import { UndoRedoController } from './undo-redo.controller';
 import { UndoRedoService, X_TEABLE_UNDO_REDO_ENGINE_HEADER } from './undo-redo.service';
 
+const { sentryScope } = vi.hoisted(() => ({ sentryScope: { setTag: vi.fn() } }));
+
+vi.mock('@sentry/nestjs', () => ({
+  getCurrentScope: () => sentryScope,
+  getIsolationScope: () => sentryScope,
+  getCurrentHub: () => ({ getScope: () => sentryScope }),
+}));
+
 const tableId = `tbl${'a'.repeat(16)}`;
 const windowId = 'window';
+const actorId = ActorId.create('usrxxx')._unsafeUnwrap();
 
 // This package targets ES2022, before Promise.withResolvers is in the TS library.
 const deferred = <T>() => {
@@ -29,8 +48,8 @@ const deferred = <T>() => {
   return { promise, resolve };
 };
 
-// Exercise the real service's v2 replay wrapper and the real controller's
-// SSE writer. Only persistence and replay payload execution are replaced.
+// Exercise the service's v2 replay wrapper and the controller's SSE writer.
+// The permission case also runs the stack's real reservation and preflight.
 describe('undo/redo stream selected replay-stack attribution', () => {
   let admission: UndoAdmissionFixture;
   beforeAll(async () => {
@@ -47,6 +66,7 @@ describe('undo/redo stream selected replay-stack attribution', () => {
   let manager: AsyncLocalStorageContextManager;
 
   beforeEach(() => {
+    sentryScope.setTag.mockClear();
     trace.disable();
     context.disable();
     exporter = new InMemorySpanExporter();
@@ -65,12 +85,13 @@ describe('undo/redo stream selected replay-stack attribution', () => {
     vi.restoreAllMocks();
   });
 
-  const fixture = (v2Present: boolean) => {
+  const fixture = (v2Present: boolean, undoStore = new MemoryUndoRedoStore()) => {
     const store: Record<string, unknown> = {
       useV2: false,
       v2Reason: 'disabled',
       v2Feature: 'undoRedo',
-      ['user.id']: 'actor',
+      v2ExecutionAttribution: {},
+      ['user.id']: actorId.toString(),
     };
     const cls = {
       get: (key: string) => store[key],
@@ -100,46 +121,26 @@ describe('undo/redo stream selected replay-stack attribution', () => {
         response.writableEnded = true;
       }),
     };
-    const entry: UndoEntry = {
-      scope: {
-        actorId: 'actor' as never,
-        tableId: TableId.create(tableId)._unsafeUnwrap(),
-        windowId,
-      },
-      undoCommand: createUndoRedoCommand('DeleteRecords', { tableId, recordIds: [] }),
-      redoCommand: createUndoRedoCommand('DeleteRecords', { tableId, recordIds: [] }),
-      createdAt: new Date().toISOString(),
-    };
-    const v2Replay = vi.fn(
-      async (
-        _ctx: unknown,
-        _tableId: unknown,
-        _windowId: unknown,
-        options?: {
-          onProgress?: (progress: {
-            phase: 'undoing';
-            totalEntries: number;
-            executedEntries: number;
-          }) => void;
-        }
-      ) => {
+    const v2Replay = vi.fn<UndoRedoStackService['applyUndo']>(
+      async (_ctx, _tableId, _windowId, options) => {
         if (v2Present) {
-          options?.onProgress?.({ phase: 'undoing', totalEntries: 1, executedEntries: 1 });
+          options?.onProgress?.({ phase: 'replaying', totalCount: 1, processedCount: 1 });
         }
-        return ok(v2Present ? entry : null);
+        return ok(v2Present ? { entryCount: 1 } : null);
       }
     );
+    const validPermissions = vi.fn().mockResolvedValue([]);
     const service = new UndoRedoService(
       {
         getContainerForTable: vi.fn(async () =>
-          admission.container({ applyUndo: v2Replay, applyRedo: v2Replay })
+          admission.container({ applyUndo: v2Replay, applyRedo: v2Replay }, undoStore)
         ),
       } as never,
-      { createContext: vi.fn().mockResolvedValue({ actorId: 'actor' }) } as never,
+      { createContext: vi.fn().mockResolvedValue({ actorId }) } as never,
       cls as never,
       {} as never,
       {} as never,
-      { validPermissions: vi.fn().mockResolvedValue([]) } as never
+      { validPermissions } as never
     );
     return {
       controller: new UndoRedoController(service, cls as never),
@@ -147,9 +148,88 @@ describe('undo/redo stream selected replay-stack attribution', () => {
       headers,
       writes,
       store,
+      undoStore,
       v2Replay,
+      validPermissions,
     };
   };
+
+  it('leaves ordinary and streamed permission vetoes unattributed', async () => {
+    const undoStore = new MemoryUndoRedoStore();
+    const f = fixture(false, undoStore);
+    const recordId = `rec${'a'.repeat(16)}`;
+    const entry: UndoEntry = {
+      scope: { actorId, tableId: TableId.create(tableId)._unsafeUnwrap(), windowId },
+      undoCommand: createUndoRedoCommand('RestoreRecords', {
+        tableId,
+        records: [{ recordId, fields: {} }],
+      }),
+      redoCommand: createUndoRedoCommand('DeleteRecords', { tableId, recordIds: [recordId] }),
+      createdAt: new Date().toISOString(),
+    };
+    (await undoStore.append(entry.scope, entry))._unsafeUnwrap();
+    const execute = vi.fn();
+    const stack = new UndoRedoStackService(undoStore, { execute } as never);
+    f.v2Replay.mockImplementation(stack.applyUndo.bind(stack));
+    const message = `not allowed to operate record|create on ${tableId}`;
+    const code = HttpErrorCode.RESTRICTED_RESOURCE;
+    const localization = { i18nKey: 'httpErrors.permission.notAllowedOperation' } as const;
+    f.validPermissions.mockRejectedValue(new CustomHttpException(message, code, { localization }));
+
+    const response = f.response as unknown as Response;
+    await trace.getTracer('test').startActiveSpan('HTTP undo', async (span) => {
+      await expect(f.controller.undo(windowId, tableId, response)).rejects.toMatchObject({
+        status: 403,
+        code,
+        message,
+      });
+      span.end();
+    });
+    expect(f.headers).toEqual({});
+
+    await trace.getTracer('test').startActiveSpan('HTTP undo stream', async (span) => {
+      await f.controller.undoStream(windowId, tableId, response);
+      span.end();
+    });
+    expect(f.response.status).toHaveBeenCalledWith(200);
+    expect(f.response.end).toHaveBeenCalledOnce();
+    expect(f.writes.map((write) => JSON.parse(write.slice('data: '.length)))).toEqual([
+      { id: 'error', mode: 'undo', message, code, localization },
+    ]);
+    expect(f.headers).toEqual({
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    });
+    expect(sentryScope.setTag).not.toHaveBeenCalled();
+    expect(f.store.v2ExecutionAttribution).toEqual({});
+    expect(
+      exporter.getFinishedSpans().map((span) => span.attributes[TEABLE_REQUEST_ATTRIBUTION])
+    ).toEqual([undefined, undefined]);
+    expect(execute).not.toHaveBeenCalled();
+    expect((await undoStore.list(entry.scope))._unsafeUnwrap()).toEqual([entry]);
+  });
+
+  it('attributes a restricted-resource error thrown by replay to v2 before opening the stream', async () => {
+    const f = fixture(true);
+    const message = 'replay failed';
+    const code = HttpErrorCode.RESTRICTED_RESOURCE;
+    f.v2Replay.mockRejectedValue(new CustomHttpException(message, code));
+
+    await trace.getTracer('test').startActiveSpan('HTTP replay failure', async (span) => {
+      await f.controller.undoStream(windowId, tableId, f.response as unknown as Response);
+      span.end();
+    });
+
+    expect(f.headers[X_TEABLE_UNDO_REDO_ENGINE_HEADER]).toBe('v2');
+    expect(f.headers['x-teable-v2-reason']).toBe('undo_redo_engine');
+    expect(sentryScope.setTag).toHaveBeenCalledWith(TEABLE_REQUEST_ATTRIBUTION, 'v2');
+    expect(exporter.getFinishedSpans()[0].attributes[TEABLE_REQUEST_ATTRIBUTION]).toBe('v2');
+    expect(f.writes.map((write) => JSON.parse(write.slice('data: '.length)))).toEqual([
+      { id: 'error', mode: 'undo', engine: 'v2', message, code },
+    ]);
+  });
 
   it.each(['undoStream', 'redoStream'] as const)(
     'corrects %s v1->v2 when v2 replay runs on a non-v2 canary context',
@@ -165,7 +245,8 @@ describe('undo/redo stream selected replay-stack attribution', () => {
       expect(f.headers[X_TEABLE_UNDO_REDO_ENGINE_HEADER]).toBe('v2');
       expect(f.headers['x-teable-v2']).toBe('true');
       expect(f.headers['x-teable-v2-reason']).toBe('undo_redo_engine');
-      expect(f.store.useV2).toBe(true);
+      expect(f.store.useV2).toBe(false);
+      expect(f.headers['x-teable-v2-feature']).toBe('undoRedo');
       expect(exporter.getFinishedSpans()[0].attributes[TEABLE_REQUEST_ATTRIBUTION]).toBe('v2');
       expect(f.writes.join('')).toContain('"engine":"v2"');
     }
@@ -177,9 +258,9 @@ describe('undo/redo stream selected replay-stack attribution', () => {
       vi.useFakeTimers();
       const f = fixture(true);
       const replayStarted = deferred<void>();
-      const replay = deferred<ReturnType<typeof ok<UndoEntry>>>();
+      const replay = deferred<Result<UndoRedoReplayResult | null, DomainError>>();
       f.v2Replay.mockImplementation(async (_ctx, _tableId, _windowId, options) => {
-        options?.onProgress?.({ phase: 'undoing', totalEntries: 1, executedEntries: 0 });
+        options?.onProgress?.({ phase: 'replaying', totalCount: 1, processedCount: 0 });
         replayStarted.resolve();
         return replay.promise;
       });
@@ -195,7 +276,7 @@ describe('undo/redo stream selected replay-stack attribution', () => {
       expect(f.writes).toContain(': ping\n\n');
       expect(f.response.end).not.toHaveBeenCalled();
 
-      replay.resolve(ok({} as UndoEntry));
+      replay.resolve(ok({ entryCount: 1 }));
       await pending;
       expect(f.response.end).toHaveBeenCalledOnce();
       expect(f.writes.join('')).toContain('"status":"fulfilled"');

@@ -1309,8 +1309,8 @@ describeByodbStorage('BYODB space storage placement (e2e)', () => {
 
       const activatedIndex = await getTableActivatedIndex(base.id, poolerTable.id);
       expect(activatedIndex.data).toContain(TableIndex.search);
-      expect(activatedIndex.headers[X_TEABLE_V2_HEADER]).toBe('false');
-      expect(activatedIndex.headers[X_TEABLE_V2_REASON_HEADER]).toBe('no_feature');
+      expect(activatedIndex.headers[X_TEABLE_V2_HEADER]).toBeUndefined();
+      expect(activatedIndex.headers[X_TEABLE_V2_REASON_HEADER]).toBeUndefined();
 
       const records = await axios.get(`/table/${poolerTable.id}/record`, {
         params: {
@@ -1320,9 +1320,7 @@ describeByodbStorage('BYODB space storage placement (e2e)', () => {
       });
       expect(records.data.records).toHaveLength(1);
       expect(records.headers[X_TEABLE_V2_HEADER]).toBe('true');
-      expect(['new_base', 'env_force_v2_all']).toContain(
-        records.headers[X_TEABLE_V2_REASON_HEADER]
-      );
+      expect(records.headers[X_TEABLE_V2_REASON_HEADER]).toBe('native_only');
 
       const scopedDataPrisma = (await app
         .get(DataDbClientManager)

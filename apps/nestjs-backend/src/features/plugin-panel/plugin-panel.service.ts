@@ -186,6 +186,69 @@ export class PluginPanelService {
     return base.baseId;
   }
 
+  /**
+   * The plugin routes of a panel take the panel id and the install id from the path, and the
+   * route checks permissions on the table only. An install of a view plugin carries its view id
+   * where a panel plugin carries the panel id, so without the position and the table, those
+   * routes reach a view plugin's install, or a panel of another table in the base.
+   */
+  private async getPanelPluginInstallWhere(
+    tableId: string,
+    pluginPanelId: string,
+    pluginInstallId: string
+  ) {
+    const baseId = await this.getBaseId(tableId);
+    const pluginPanel = await this.prismaService.txClient().pluginPanel.findFirst({
+      where: { id: pluginPanelId, tableId },
+      select: { id: true },
+    });
+    if (!pluginPanel) {
+      throw new CustomHttpException('Plugin panel not found', HttpErrorCode.VALIDATION_ERROR, {
+        localization: {
+          i18nKey: 'httpErrors.pluginPanel.notFound',
+        },
+      });
+    }
+    return {
+      baseId,
+      where: {
+        id: pluginInstallId,
+        baseId,
+        position: PluginPosition.Panel,
+        positionId: pluginPanelId,
+      },
+    };
+  }
+
+  private pluginInstallNotFound() {
+    return new CustomHttpException('Plugin install not found', HttpErrorCode.VALIDATION_ERROR, {
+      localization: {
+        i18nKey: 'httpErrors.pluginInstall.notFound',
+      },
+    });
+  }
+
+  /**
+   * The where of a panel's plugin, once that plugin is known to exist. Renaming, updating the
+   * storage of or removing an install that is not in the panel is then a 400, not a Prisma
+   * "record not found" surfacing as a 500.
+   */
+  private async getExistingPanelPluginInstallWhere(
+    tableId: string,
+    pluginPanelId: string,
+    pluginInstallId: string
+  ) {
+    const found = await this.getPanelPluginInstallWhere(tableId, pluginPanelId, pluginInstallId);
+    const pluginInstall = await this.prismaService.txClient().pluginInstall.findFirst({
+      where: found.where,
+      select: { id: true },
+    });
+    if (!pluginInstall) {
+      throw this.pluginInstallNotFound();
+    }
+    return found;
+  }
+
   async installPluginPanel(
     tableId: string,
     pluginPanelId: string,
@@ -283,11 +346,13 @@ export class PluginPanelService {
   }
 
   async removePluginPanelPlugin(tableId: string, pluginPanelId: string, pluginInstallId: string) {
-    const baseId = await this.getBaseId(tableId);
+    const { baseId, where } = await this.getExistingPanelPluginInstallWhere(
+      tableId,
+      pluginPanelId,
+      pluginInstallId
+    );
     const removed = await this.prismaService.$tx(async (prisma) => {
-      const pluginInstall = await prisma.pluginInstall.delete({
-        where: { id: pluginInstallId, positionId: pluginPanelId, baseId },
-      });
+      const pluginInstall = await prisma.pluginInstall.delete({ where });
 
       const pluginPanel = await prisma.pluginPanel.findUnique({
         where: { id: pluginPanelId, tableId },
@@ -338,9 +403,13 @@ export class PluginPanelService {
     renamePluginPanelPluginRo: IPluginPanelRenameRo
   ) {
     const { name } = renamePluginPanelPluginRo;
-    const baseId = await this.getBaseId(tableId);
+    const { where } = await this.getExistingPanelPluginInstallWhere(
+      tableId,
+      pluginPanelId,
+      pluginInstallId
+    );
     await this.prismaService.pluginInstall.update({
-      where: { id: pluginInstallId, positionId: pluginPanelId, baseId },
+      where,
       data: { name, lastModifiedBy: this.cls.get('user.id') },
     });
     return {
@@ -356,9 +425,13 @@ export class PluginPanelService {
     updatePluginPanelPluginStorageRo: IPluginPanelUpdateStorageRo
   ) {
     const { storage } = updatePluginPanelPluginStorageRo;
-    const baseId = await this.getBaseId(tableId);
+    const { where } = await this.getExistingPanelPluginInstallWhere(
+      tableId,
+      pluginPanelId,
+      pluginInstallId
+    );
     const res = await this.prismaService.pluginInstall.update({
-      where: { id: pluginInstallId, positionId: pluginPanelId, baseId },
+      where,
       data: {
         storage: storage ? JSON.stringify(storage) : null,
         lastModifiedBy: this.cls.get('user.id'),
@@ -377,9 +450,13 @@ export class PluginPanelService {
   }
 
   async getPluginPanelPlugin(tableId: string, pluginPanelId: string, pluginInstallId: string) {
-    const baseId = await this.getBaseId(tableId);
+    const { baseId, where } = await this.getPanelPluginInstallWhere(
+      tableId,
+      pluginPanelId,
+      pluginInstallId
+    );
     const pluginInstall = await this.prismaService.pluginInstall.findUnique({
-      where: { id: pluginInstallId, positionId: pluginPanelId, baseId },
+      where,
       select: {
         id: true,
         name: true,
@@ -388,11 +465,7 @@ export class PluginPanelService {
       },
     });
     if (!pluginInstall) {
-      throw new CustomHttpException('Plugin install not found', HttpErrorCode.VALIDATION_ERROR, {
-        localization: {
-          i18nKey: 'httpErrors.pluginInstall.notFound',
-        },
-      });
+      throw this.pluginInstallNotFound();
     }
     return {
       baseId,

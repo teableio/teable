@@ -1,3 +1,4 @@
+import type { IV2SchemaIntegrityRepairResult } from '@teable/openapi';
 import {
   streamV2BaseSchemaIntegrityCheck,
   streamV2BaseSchemaIntegrityRepair,
@@ -54,6 +55,7 @@ export const IntegrityV2Dialog = ({
   baseName,
   tableId,
   tableName,
+  emptyStringTableId,
   open: openProp,
   onOpenChange,
   showTrigger = true,
@@ -63,6 +65,7 @@ export const IntegrityV2Dialog = ({
   baseName?: string;
   tableId?: string;
   tableName?: string;
+  emptyStringTableId?: string | null;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   showTrigger?: boolean;
@@ -112,11 +115,8 @@ export const IntegrityV2Dialog = ({
     setStreamError(null);
     setResults([]);
 
-    let nextResults: IntegrityResult[] = [];
-
     try {
       const onResult = (result: IntegrityResult) => {
-        nextResults = upsertResult(nextResults, result);
         setResults((currentResults) => upsertResult(currentResults, result));
       };
 
@@ -129,6 +129,7 @@ export const IntegrityV2Dialog = ({
         await (streams?.checkBase ?? streamV2BaseSchemaIntegrityCheck)(baseId, {
           signal: controller.signal,
           onResult,
+          emptyStringTableId,
         });
       }
     } catch (error) {
@@ -147,7 +148,7 @@ export const IntegrityV2Dialog = ({
         setIsRunning(false);
       }
     }
-  }, [baseId, scope, stopStream, streams, t, tableId]);
+  }, [baseId, emptyStringTableId, scope, stopStream, streams, t, tableId]);
 
   const runRepair = useCallback(
     async (targetStatuses: Array<'warn' | 'error'> = ['warn']) => {
@@ -183,7 +184,7 @@ export const IntegrityV2Dialog = ({
         } else {
           await (streams?.repairBase ?? streamV2BaseSchemaIntegrityRepair)(
             baseId,
-            { targetStatuses },
+            { targetStatuses, emptyStringTableId },
             {
               signal: controller.signal,
               onResult,
@@ -208,12 +209,12 @@ export const IntegrityV2Dialog = ({
         }
       }
     },
-    [baseId, scope, stopStream, streams, t, tableId]
+    [baseId, emptyStringTableId, scope, stopStream, streams, t, tableId]
   );
 
   const runRuleRepair = useCallback(
     async (result: IntegrityResult, manualRepairValues?: ManualRepairValues) => {
-      if (!result.tableId || !result.fieldId) {
+      if (!result.tableId || !result.fieldId || !result.ruleId) {
         return false;
       }
 
@@ -283,7 +284,7 @@ export const IntegrityV2Dialog = ({
       setActiveRepairResultId(result.id);
       setStreamError(null);
 
-      const dryRunResults: IntegrityResult[] = [];
+      const dryRunResults: IV2SchemaIntegrityRepairResult[] = [];
 
       try {
         await (streams?.repairTable ?? streamV2TableSchemaIntegrityRepair)(
@@ -312,6 +313,7 @@ export const IntegrityV2Dialog = ({
           setStreamError(message);
           toast.error(message);
         }
+        return [];
       } finally {
         if (abortRef.current === controller) {
           abortRef.current = null;
@@ -320,7 +322,7 @@ export const IntegrityV2Dialog = ({
         }
       }
 
-      return dryRunResults;
+      return controller.signal.aborted ? [] : dryRunResults;
     },
     [stopStream, streams, t]
   );

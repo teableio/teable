@@ -81,24 +81,12 @@ const createService = (input: {
   const v2ExecutionContextFactory = {
     createContext: vi.fn().mockResolvedValue({ requestId: 'test' }),
   };
-  const prismaService = {
-    txClient: () => ({
-      tableMeta: { findUnique: vi.fn().mockResolvedValue({ baseId: 'bseV2' }) },
-      base: {
-        findUnique: vi.fn().mockResolvedValue({ spaceId: 'spcV2', v2Enabled: true }),
-      },
-    }),
-  };
-  const canaryService = {
-    shouldUseV2ForBaseWithReason: vi.fn().mockResolvedValue({ useV2: true, reason: 'new_base' }),
-  };
   const service = new TableIndexService(
     {} as never,
-    prismaService as never,
     {} as never,
     {} as never,
     {} as never,
-    canaryService as never,
+    {} as never,
     v2ContainerService as never,
     v2ExecutionContextFactory as never
   );
@@ -120,14 +108,7 @@ describe('TableIndexService search vector status', () => {
       {} as never,
       {} as never,
       {} as never,
-      {} as never,
-      {
-        shouldUseV2ForBaseWithReason: vi
-          .fn()
-          .mockResolvedValue({ useV2: true, reason: 'new_base' }),
-      } as never,
-      undefined as never,
-      undefined as never
+      {} as never
     );
 
     await expect(service.getSearchVectorStatus(tableId)).resolves.toEqual({
@@ -223,7 +204,7 @@ describe('TableIndexService search vector status', () => {
     expect(status.coveredFieldIds).toEqual(['fldSearchVectorCovered1']);
   });
 
-  it('returns the read-only adapter status when registered', async () => {
+  it('reports a ready config as active when the search runtime is enabled', async () => {
     const { service, reader } = createService({ registered: true });
 
     await expect(service.getSearchVectorStatus(tableId)).resolves.toMatchObject({
@@ -255,44 +236,20 @@ describe('TableIndexService search vector status', () => {
     });
   });
 
-  it('keeps a ready config inactive when the host module does not mount CanaryService', async () => {
-    const { service } = createService({ registered: true });
-    Object.assign(service, { canaryService: undefined });
+  it('keeps a pending rebuild inactive while the search runtime is enabled', async () => {
+    const { service } = createService({
+      registered: true,
+      result: statusWith({ state: 'rebuild_pending', serving: false }),
+    });
 
     await expect(service.getSearchVectorStatus(tableId)).resolves.toMatchObject({
-      state: 'ready',
+      state: 'rebuild_pending',
       configured: true,
+      serving: false,
       active: false,
     });
   });
 
-  it('does not report a ready config as active when record reads stay on v1', async () => {
-    const { service } = createService({ registered: true });
-    const tableMetaFindUnique = vi.fn().mockResolvedValue({ baseId: 'bseLegacy' });
-    const baseFindUnique = vi.fn().mockResolvedValue({ spaceId: 'spcLegacy', v2Enabled: false });
-    const shouldUseV2ForBaseWithReason = vi
-      .fn()
-      .mockResolvedValue({ useV2: false, reason: 'feature_not_enabled' });
-    Object.assign(service, {
-      prismaService: {
-        txClient: () => ({
-          tableMeta: { findUnique: tableMetaFindUnique },
-          base: { findUnique: baseFindUnique },
-        }),
-      },
-      canaryService: { shouldUseV2ForBaseWithReason },
-    });
-
-    await expect(service.getSearchVectorStatus(tableId)).resolves.toMatchObject({
-      state: 'ready',
-      configured: true,
-      active: false,
-    });
-    expect(shouldUseV2ForBaseWithReason).toHaveBeenCalledWith(
-      { spaceId: 'spcLegacy', v2Enabled: false },
-      'getRecords'
-    );
-  });
   it('maps adapter errors to an internal HTTP error', async () => {
     const { service } = createService({
       registered: true,

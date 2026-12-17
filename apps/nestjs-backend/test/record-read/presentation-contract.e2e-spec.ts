@@ -113,7 +113,7 @@ describe('Record read V1/V2 presentation contract (e2e)', () => {
       },
     });
 
-    expect(response.headers['x-teable-v2']).toBe(useV2 ? 'true' : 'false');
+    expect(response.headers['x-teable-v2']).toBe('true');
     expect(response.headers['x-teable-v2-feature']).toBe('getRecords');
     return response.data;
   };

@@ -22,7 +22,7 @@ const buildTable = (): Table => {
 };
 
 describe('Table.duplicateView', () => {
-  it('duplicates the complete View state with new identity, unique name, and share id', () => {
+  it('duplicates the View state with new identity and unique name, but not its sharing', () => {
     const table = buildTable();
     const [titleField] = table.getFields();
     const sourceResult = table
@@ -68,13 +68,11 @@ describe('Table.duplicateView', () => {
     expect(duplicated.view.type().toString()).toBe('grid');
     expect(duplicated.view.description()).toBe('Delivery details');
     expect(duplicated.view.isLocked()).toBe(true);
-    expect(duplicated.view.enableShare()).toBe(true);
-    expect(duplicated.view.shareMeta()).toEqual({
-      allowCopy: false,
-      submit: { requireLogin: true },
-    });
-    expect(duplicated.view.shareId()).toMatch(/^shr[0-9a-zA-Z]{16}$/);
-    expect(duplicated.view.shareId()).not.toBe(sourceResult.view.shareId());
+    // Sharing the copy is a separate act, for someone who holds view|share.
+    expect(duplicated.view.enableShare()).toBeUndefined();
+    expect(duplicated.view.shareId()).toBeUndefined();
+    expect(duplicated.view.shareMeta()).toBeUndefined();
+    expect(sourceResult.view.enableShare()).toBe(true);
     expect(duplicated.view.columnMeta()._unsafeUnwrap().toDto()).toEqual(
       sourceResult.view.columnMeta()._unsafeUnwrap().toDto()
     );

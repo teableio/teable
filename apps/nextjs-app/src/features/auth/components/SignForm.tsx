@@ -29,6 +29,7 @@ import { useCutDown } from '@/features/app/hooks/useCutDown';
 import { useEnv } from '@/features/app/hooks/useEnv';
 import { usePublicSettingQuery } from '@/features/app/hooks/useSetting';
 import { authConfig } from '../../i18n/auth.config';
+import { getInvitationFromRedirect } from '../invitationRedirect';
 import { useCredentialDraftStore } from '../store/useCredentialDraftStore';
 import { PasswordInput } from './PasswordInput';
 import { SendVerificationButton } from './SendVerificationButton';
@@ -119,6 +120,8 @@ export const SignForm: FC<ISignForm> = (props) => {
         // Affiliate attribution rides the teable_affiliate_via cookie, not this payload.
         return signup({
           ...form,
+          // With sign-up closed, someone invited by email signs up through the invitation.
+          invitation: getInvitationFromRedirect(router.query.redirect as string | undefined),
           refMeta: {
             query: window.location.search || undefined,
             referer: document.referrer || undefined,

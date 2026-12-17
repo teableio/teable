@@ -447,7 +447,7 @@ export class DecideTableQueryRecommendationHandler implements ICommandHandler<
         }
         if (
           decision.action === 'auto_accept' &&
-          !hasGenericPhase1AcceptCandidate(snapshot.remediationCandidates)
+          !hasGenericPhase1AcceptCandidate(snapshot.remediationCandidates, this.decisionPolicy)
         ) {
           return ok({
             decision: {
@@ -777,11 +777,12 @@ const isExecutablePhase1Kind = (kind: string): kind is ExecutablePhase1Remediati
   ].includes(kind);
 
 const hasGenericPhase1AcceptCandidate = (
-  candidates: ReadonlyArray<{ readonly executableInPhase1: boolean; readonly kind: string }>
-): boolean =>
-  candidates.some(
-    (candidate) =>
-      candidate.executableInPhase1 &&
-      candidate.kind !== 'create_search_access_path' &&
-      isExecutablePhase1Kind(candidate.kind)
+  candidates: ReadonlyArray<{ readonly executableInPhase1: boolean; readonly kind: string }>,
+  policy: TableQueryDecisionPolicy
+): boolean => {
+  // Acceptance queues the first eligible candidate. A later allowed one cannot authorize it.
+  const first = candidates.find(
+    (candidate) => candidate.executableInPhase1 && candidate.kind !== 'create_search_access_path'
   );
+  return !!first && isExecutablePhase1Kind(first.kind) && policy.allowsAutoAcceptKind(first.kind);
+};

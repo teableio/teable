@@ -329,17 +329,26 @@ export class ClickButtonHandler implements ICommandHandler<ClickButtonCommand, C
       });
     }
 
+    const defaults = plan.viewQueryDefaults();
+    const normalize = command.normalizeSharedViewFilter;
+    const normalizedFilter =
+      defaults && normalize ? normalize(table, defaults) : ok(defaults?.filter());
+    if (normalizedFilter.isErr()) return err(normalizedFilter.error);
     const filter = replaceCurrentUserTagInFilter(
       table,
-      plan.viewFilter(),
+      normalizedFilter.value,
       context.actorId.toString()
     );
-    const viewCondition = buildSanitizedRecordConditionSpec(table, filter);
+    const viewCondition =
+      filter && normalize
+        ? buildRecordConditionSpec(table, filter)
+        : buildSanitizedRecordConditionSpec(table, filter);
     if (viewCondition.isErr()) return err(viewCondition.error);
     const specBuilder = RecordConditionSpecBuilder.create().recordId(command.recordId);
     if (viewCondition.value) specBuilder.addConditionSpec(viewCondition.value);
     const spec = specBuilder.build();
     if (spec.isErr()) return err(spec.error);
+    // The filter must match the same row version used by updateOne's compare-and-set.
     const result = await this.tableRecordQueryRepository.find(context, table, spec.value, {
       mode: 'stored',
       includeTotal: false,

@@ -337,10 +337,7 @@ describe('ShareSocketService visible-field search scoping', () => {
     await expect(
       service.getRecordDocIdsByQuery(info as never, { search: ['needle', 'fldVisible'] })
     ).rejects.toBe(denied);
-    expect(assertSearchAllowed).toHaveBeenCalledExactlyOnceWith('tblShared', {
-      route: 'grid',
-      executor: 'v2',
-    });
+    expect(assertSearchAllowed).toHaveBeenCalledExactlyOnceWith('tblShared');
     expect(getSocketDocIds).not.toHaveBeenCalled();
     const databaseError = new Error('private database details');
     assertSearchAllowed.mockRejectedValueOnce(databaseError);

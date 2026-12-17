@@ -1738,7 +1738,6 @@
       "codeCopying": "Il codice dell'app è ancora in fase di copia. Riprova tra un momento.",
       "codeCopyFailed": "La copia del codice dell'app non è riuscita. Duplica di nuovo l'app.",
       "siteInfoLayoutNotEditable": "Il codice di questa app non è predisposto per accettare qui modifiche alle informazioni del sito. Chiedi invece all’IA in chat di cambiare titolo, descrizione o icona del sito.",
-      "siteInfoManagedInCode": "Questa app gestisce titolo e descrizione del sito nel codice. Chiedi invece all’IA in chat di modificarli.",
       "accessLinkSetupFailed": "Configurazione del link di accesso non riuscita: {{detail}}",
       "zipNotAppProject": "Lo ZIP importato non è un progetto app valido: manca package.json nella radice del progetto",
       "zipExceedsLimits": "Lo ZIP importato supera i limiti dell'archivio app ({{detail}})",

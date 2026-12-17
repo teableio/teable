@@ -429,6 +429,13 @@ export const ensureTableQueryOpsSchema = async (
     .execute();
 
   await db.schema
+    .createIndex('table_query_remediation_task_inventory_idx')
+    .ifNotExists()
+    .on('table_query_remediation_task')
+    .columns(['table_id', 'status', 'id'])
+    .execute();
+
+  await db.schema
     .createTable('table_query_ops_lease')
     .ifNotExists()
     .addColumn('lease_key', 'text', (col) => col.primaryKey())

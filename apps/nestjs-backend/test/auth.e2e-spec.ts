@@ -155,6 +155,61 @@ describe('Auth Controller (e2e)', () => {
     });
   });
 
+  describe('sign up while sign-up is closed', () => {
+    const inviteeEmail = 'invitee@test-closed-signup.com';
+    let spaceId: string;
+    let invitation: { invitationId: string; invitationCode: string };
+
+    beforeEach(async () => {
+      vi.spyOn(settingService, 'getSetting').mockImplementation(async () => ({
+        ...originalGetSetting,
+        disallowSignUp: true,
+        enableEmailVerification: false,
+      }));
+      spaceId = (await createSpace({ name: 'closed-signup-space' })).data.id;
+      const sent = await emailSpaceInvitation({
+        spaceId,
+        emailSpaceInvitationRo: { emails: [inviteeEmail], role: Role.Editor },
+      });
+      const { invitationId } = sent.data[inviteeEmail];
+      const { invitationCode } = await prismaService.invitation.findUniqueOrThrow({
+        where: { id: invitationId },
+      });
+      invitation = { invitationId, invitationCode };
+    });
+
+    afterEach(async () => {
+      vi.restoreAllMocks();
+      await permanentDeleteSpace(spaceId);
+      await prismaService.user.deleteMany({ where: { email: inviteeEmail } });
+    });
+
+    it('api/auth/signup - the invited account is not claimed without its invitation', async () => {
+      const error = await getError(() => signup({ email: inviteeEmail, password: '12345678a' }));
+      expect(error?.status).toBe(400);
+      expect(error?.code).toBe(HttpErrorCode.VALIDATION_ERROR);
+
+      const forged = await getError(() =>
+        signup({
+          email: inviteeEmail,
+          password: '12345678a',
+          invitation: { invitationId: invitation.invitationId, invitationCode: 'forged' },
+        })
+      );
+      expect(forged?.status).toBe(400);
+      const invitee = await prismaService.user.findUniqueOrThrow({
+        where: { email: inviteeEmail },
+      });
+      expect(invitee.password).toBeNull();
+    });
+
+    it('api/auth/signup - the invitee claims the account through the mailed link', async () => {
+      const res = await signup({ email: inviteeEmail, password: '12345678a', invitation });
+      expect(res.status).toBe(201);
+      expect(res.data.email).toBe(inviteeEmail);
+    });
+  });
+
   describe('sign up with banned email domain', () => {
     beforeEach(() => {
       vi.spyOn(settingService, 'getSetting').mockImplementation(async () => {

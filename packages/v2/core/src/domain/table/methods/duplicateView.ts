@@ -2,7 +2,6 @@ import { err, ok, safeTry } from 'neverthrow';
 import type { Result } from 'neverthrow';
 
 import { domainError, type DomainError } from '../../shared/DomainError';
-import { generatePrefixedId } from '../../shared/IdGenerator';
 import type { Table } from '../Table';
 import type { TableUpdateResult } from '../TableMutator';
 import type { View } from '../views/View';
@@ -30,9 +29,6 @@ export type DuplicateViewMethodResult = {
   readonly view: View;
   readonly updateResult: TableUpdateResult;
 };
-
-const shareIdPrefix = 'shr';
-const shareIdBodyLength = 16;
 
 export function duplicateView(
   this: Table,
@@ -65,13 +61,16 @@ export function duplicateView(
         table.views().map((view) => view.name().toString())
       )
     );
-    const propertiesValue = source.properties().toDto();
-    const properties = yield* ViewProperties.create({
-      ...propertiesValue,
-      ...(source.shareId() !== undefined
-        ? { shareId: generatePrefixedId(shareIdPrefix, shareIdBodyLength) }
-        : {}),
-    });
+    // A copy starts unshared. Copying a shared view would otherwise open a new public link that
+    // nobody asked for, and copying needs no right to share (view|share): sharing the copy is
+    // left to someone who holds that right.
+    const {
+      enableShare: _enableShare,
+      shareId: _shareId,
+      shareMeta: _shareMeta,
+      ...propertiesValue
+    } = source.properties().toDto();
+    const properties = yield* ViewProperties.create(propertiesValue);
     const view = yield* createViewEntity({
       type: sourceType,
       id: viewId,

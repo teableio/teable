@@ -146,6 +146,17 @@ describe('TableQueryDecisionPolicy.decideAcceptance', () => {
     expect(emptyEstimate.reasonCodes).not.toContain('table_size_unknown');
   });
 
+  it.each(['repair_index', 'manual_investigation', 'rebuild_search_access_path'])(
+    'never authorizes %s through the automatic creation policy',
+    (kind) => {
+      const policy = new TableQueryDecisionPolicy({
+        autoAcceptMode: 'auto',
+        autoAcceptKinds: [kind, 'create_filter_index'],
+      });
+      expect(policy.allowsAutoAcceptKind(kind)).toBe(false);
+      expect(policy.allowsAutoAcceptKind('create_filter_index')).toBe(true);
+    }
+  );
   it('reports would-auto-accept in shadow mode without acting', () => {
     const decision = new TableQueryDecisionPolicy({ autoAcceptMode: 'shadow' })
       .decideAcceptance(acceptanceInput())

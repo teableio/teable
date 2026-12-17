@@ -118,7 +118,6 @@ const duplicateBaseViaSse = async (appUrl: string, cookie: string, params: IDupl
 
 describe('OpenAPI Base Duplicate (e2e)', () => {
   let app: INestApplication;
-  const isForceV2 = process.env.FORCE_V2_ALL === 'true';
   let base: ICreateBaseVo;
   let appUrl: string;
   let cookie: string;
@@ -457,8 +456,7 @@ describe('OpenAPI Base Duplicate (e2e)', () => {
     expect(dupResult.status).toBe(201);
   });
 
-  // [V2-BUG] 复制 base 后移动 ManyMany link，旧对称反链未被清除（疑似复制时 junction/field-options 重映射或依赖图对称边缺失），v1 下正常 —— v2 修复后重新启用（T6703）
-  it.skipIf(isForceV2)('duplicate base with link field', async () => {
+  it('duplicate base with link field', async () => {
     const table1 = await createTable(base.id, { name: 'table1' });
     const table2 = await createTable(base.id, { name: 'table2' });
 

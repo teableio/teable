@@ -94,8 +94,8 @@ const SearchOptionItem = (props: ISearchOptionItem) => {
             <TooltipContent className="max-w-80 text-wrap break-words">{tooltip}</TooltipContent>
           </Tooltip>
         </TooltipProvider>
-        {extra}
       </Label>
+      {extra}
 
       <div className="ms-2 flex items-center gap-1">
         {loading ? <Spin className="size-3" /> : null}

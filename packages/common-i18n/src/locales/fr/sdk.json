@@ -1738,7 +1738,6 @@
       "codeCopying": "Le code de l'application est encore en cours de copie. Réessayez dans un instant.",
       "codeCopyFailed": "La copie du code de l'application a échoué. Dupliquez à nouveau l'application.",
       "siteInfoLayoutNotEditable": "Le code de cette application ne permet pas de modifier ici les informations du site. Demandez plutôt à l’IA, par message, de changer le titre, la description ou l’icône du site.",
-      "siteInfoManagedInCode": "Cette application gère le titre et la description du site dans le code. Demandez plutôt à l’IA, par message, de les modifier.",
       "accessLinkSetupFailed": "Échec de la configuration du lien d'accès : {{detail}}",
       "zipNotAppProject": "Le ZIP importé n'est pas un projet d'application valide : package.json est absent à la racine du projet",
       "zipExceedsLimits": "Le ZIP importé dépasse les limites de l'archive d'application ({{detail}})",

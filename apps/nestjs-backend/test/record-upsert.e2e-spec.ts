@@ -1,10 +1,18 @@
 /* eslint-disable sonarjs/no-duplicate-string */
 import type { INestApplication } from '@nestjs/common';
 import { FieldKeyType, FieldType } from '@teable/core';
-import { SettingKey, upsertRecords, updateSetting, type ITableFullVo } from '@teable/openapi';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-
-import { CanaryService } from '../src/features/canary';
+import { PrismaService } from '@teable/db-main-prisma';
+import type { ITableFullVo, IUpsertRecordsVo } from '@teable/openapi';
+import {
+  axios,
+  createAccessToken,
+  createAxios,
+  deleteAccessToken,
+  upsertRecords,
+  UPSERT_RECORD,
+  urlBuilder,
+} from '@teable/openapi';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { getError } from './utils/get-error';
 import { createTable, getRecords, initApp } from './utils/init-app';
@@ -12,34 +20,14 @@ import { createTable, getRecords, initApp } from './utils/init-app';
 describe('Record upsert (e2e)', () => {
   let app: INestApplication;
 
-  const spaceId = globalThis.testConfig.spaceId;
   const baseId = globalThis.testConfig.baseId;
-  const enableV2 = () =>
-    updateSetting({
-      [SettingKey.CANARY_CONFIG]: {
-        enabled: true,
-        forceV2All: true,
-        spaceIds: [spaceId],
-      },
-    });
-
-  const disableV2 = () =>
-    updateSetting({
-      [SettingKey.CANARY_CONFIG]: {
-        enabled: false,
-        forceV2All: false,
-        spaceIds: [],
-      },
-    });
 
   beforeAll(async () => {
     const appCtx = await initApp();
     app = appCtx.app;
-    process.env.ENABLE_CANARY_FEATURE = 'true';
   });
 
   afterAll(async () => {
-    await disableV2();
     await app.close();
   });
 
@@ -58,14 +46,6 @@ describe('Record upsert (e2e)', () => {
     key: table.fields.find((field) => field.name === 'Key')!,
     title: table.fields.find((field) => field.name === 'Title')!,
     amount: table.fields.find((field) => field.name === 'Amount')!,
-  });
-
-  beforeEach(async () => {
-    await enableV2();
-  });
-
-  afterEach(async () => {
-    await disableV2();
   });
 
   it('creates once and skips the same 100 keys on replay', async () => {
@@ -228,34 +208,61 @@ describe('Record upsert (e2e)', () => {
     expect(after.records).toHaveLength(1);
   });
 
-  it('rejects upsert when the space is not on the v2 engine', async () => {
-    const table = await createUpsertTable('upsert-v1-space');
-    const { key } = fieldsOf(table);
-    await disableV2();
-
-    // The e2e harness forces v2 through env, so force the canary answer directly.
-    const canary = app.get(CanaryService);
-    const spy = vi
-      .spyOn(canary, 'shouldUseV2ForBaseWithReason')
-      .mockResolvedValue({ useV2: false, reason: 'feature_not_enabled' });
+  it('upserts on an unflagged base with rollout off and denies updates without token scope', async () => {
+    const prisma = app.get(PrismaService);
+    const { v2Enabled } = await prisma.base.findUniqueOrThrow({
+      where: { id: baseId },
+      select: { v2Enabled: true },
+    });
+    const previousForce = process.env.FORCE_V2_ALL;
+    const previousCanary = process.env.ENABLE_CANARY_FEATURE;
+    const { data: token } = await createAccessToken({
+      name: 'upsert-create-only',
+      scopes: ['record|create', 'record|read'],
+      baseIds: [baseId],
+      expiredTime: new Date(Date.now() + 86_400_000).toISOString().slice(0, 10),
+    });
+    const tokenClient = createAxios();
+    tokenClient.defaults.baseURL = axios.defaults.baseURL;
     try {
-      const error = await getError(() =>
-        upsertRecords(table.id, {
-          matchField: key.id,
-          onConflict: 'ignore',
-          fieldKeyType: FieldKeyType.Id,
-          records: [{ fields: { [key.id]: 'k1' } }],
-        })
+      process.env.FORCE_V2_ALL = 'false';
+      process.env.ENABLE_CANARY_FEATURE = 'false';
+      await prisma.base.update({ where: { id: baseId }, data: { v2Enabled: false } });
+      const table = await createUpsertTable('upsert-unflagged-base');
+      const { key, title } = fieldsOf(table);
+      const url = urlBuilder(UPSERT_RECORD, { tableId: table.id });
+      const ro = {
+        matchField: key.id,
+        fieldKeyType: FieldKeyType.Id,
+        records: [{ fields: { [key.id]: 'k1', [title.id]: 'initial' } }],
+      };
+      const auth = { headers: { Authorization: `Bearer ${token.token}` } };
+      const created = await tokenClient.post<IUpsertRecordsVo>(
+        url,
+        { ...ro, onConflict: 'error' },
+        auth
       );
+      expect(created.data.summary).toMatchObject({ created: 1, updated: 0 });
 
-      expect(error?.status).toBe(400);
-      // v2 errors reach HTTP as validation_error with the domain code alongside.
-      const body = (error?.data ?? {}) as { code?: string; domainCode?: string };
-      expect(body.domainCode ?? body.code).toBe('record.upsert.v2_required');
+      const changed = { ...ro, records: [{ fields: { [key.id]: 'k1', [title.id]: 'updated' } }] };
+      const denied = await getError(() =>
+        tokenClient.post(url, { ...changed, onConflict: 'update' }, auth)
+      );
+      expect(denied?.status).toBe(403);
+      const afterDenied = await getRecords(table.id, { fieldKeyType: FieldKeyType.Id });
+      expect(afterDenied.records.map(({ fields }) => fields[title.id])).toEqual(['initial']);
+
+      const updated = await upsertRecords(table.id, { ...changed, onConflict: 'update' });
+      expect(updated.data.summary).toMatchObject({ created: 0, updated: 1 });
+      const persisted = await getRecords(table.id, { fieldKeyType: FieldKeyType.Id });
+      expect(persisted.records.map(({ fields }) => fields[title.id])).toEqual(['updated']);
     } finally {
-      spy.mockRestore();
+      if (previousForce === undefined) delete process.env.FORCE_V2_ALL;
+      else process.env.FORCE_V2_ALL = previousForce;
+      if (previousCanary === undefined) delete process.env.ENABLE_CANARY_FEATURE;
+      else process.env.ENABLE_CANARY_FEATURE = previousCanary;
+      await prisma.base.update({ where: { id: baseId }, data: { v2Enabled } });
+      await deleteAccessToken(token.id);
     }
-    const persisted = await getRecords(table.id, { fieldKeyType: FieldKeyType.Id, take: 10 });
-    expect(persisted.records).toHaveLength(0);
   });
 });

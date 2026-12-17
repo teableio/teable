@@ -1,20 +1,15 @@
 import { Controller, Headers, Param, Post, Res, UseGuards, UseInterceptors } from '@nestjs/common';
-import { trace } from '@opentelemetry/api';
 import type { IRedoVo, IUndoRedoStreamEvent, IUndoVo } from '@teable/openapi';
 import type { Response } from 'express';
 import { ClsService } from 'nestjs-cls';
 import { CustomHttpException } from '../../../custom.exception';
 import type { IClsStore } from '../../../types/cls';
 import { Permissions } from '../../auth/decorators/permissions.decorator';
+import { UseExplicitV2Attribution } from '../../canary/decorators/native-v2-feature.decorator';
 import { UseV2Feature } from '../../canary/decorators/use-v2-feature.decorator';
 import { V2FeatureGuard } from '../../canary/guards/v2-feature.guard';
 import { V2IndicatorInterceptor } from '../../canary/interceptors/v2-indicator.interceptor';
-import {
-  getV2Attribution,
-  getV2AttributionSpanAttributes,
-  setV2AttributionHeaders,
-  setV2AttributionOnCurrentSentryScopes,
-} from '../../canary/v2-attribution';
+import { setRequestV2Attribution } from '../../canary/v2-attribution';
 import { getErrorLocalization } from '../../v2/v2-http-error';
 import {
   UndoRedoService,
@@ -27,6 +22,7 @@ const redoMode = 'redo';
 const tableReadPermission = 'table|read';
 const windowIdHeader = 'x-window-id';
 
+@UseExplicitV2Attribution()
 @UseGuards(V2FeatureGuard)
 @UseInterceptors(V2IndicatorInterceptor)
 @Controller('api/table/:tableId/undo-redo')
@@ -47,7 +43,7 @@ export class UndoRedoController {
   ): Promise<IUndoVo> {
     this.cls.set('trashActionId', actionId);
     const result = await this.undoRedoService.undo(tableId, windowId);
-    this.applyUndoRedoEngineAttribution(result.engine, result.body.status);
+    if (result.body.status !== 'empty') this.applyUndoRedoEngineAttribution(result.engine, res);
     res.setHeader(X_TEABLE_UNDO_REDO_ENGINE_HEADER, result.engine);
     return result.body;
   }
@@ -61,7 +57,7 @@ export class UndoRedoController {
     @Res({ passthrough: true }) res: Response
   ): Promise<IRedoVo> {
     const result = await this.undoRedoService.redo(tableId, windowId);
-    this.applyUndoRedoEngineAttribution(result.engine, result.body.status);
+    if (result.body.status !== 'empty') this.applyUndoRedoEngineAttribution(result.engine, res);
     res.setHeader(X_TEABLE_UNDO_REDO_ENGINE_HEADER, result.engine);
     return result.body;
   }
@@ -94,29 +90,15 @@ export class UndoRedoController {
     );
   }
 
-  // Empty results do not execute either stack, so leave the request's canary
-  // attribution untouched unless an entry actually replayed.
-  private applyUndoRedoEngineAttribution(engine: IUndoRedoEngine, status: IUndoVo['status']) {
-    if (status === 'empty') {
-      return;
-    }
-    this.cls.set('useV2', engine === 'v2');
-    this.cls.set('v2Reason', 'undo_redo_engine');
-    const attribution = getV2Attribution(this.cls);
-    setV2AttributionOnCurrentSentryScopes(attribution);
-    trace.getActiveSpan()?.setAttributes(getV2AttributionSpanAttributes(attribution));
+  private applyUndoRedoEngineAttribution(engine: IUndoRedoEngine, response: Response) {
+    setRequestV2Attribution(
+      this.cls,
+      { useV2: engine === 'v2', v2Reason: 'undo_redo_engine', v2Feature: 'undoRedo' },
+      response
+    );
   }
 
-  private getReplayAttribution(engine: IUndoRedoEngine) {
-    return {
-      ...getV2Attribution(this.cls),
-      useV2: engine === 'v2',
-      v2Reason: 'undo_redo_engine' as const,
-    };
-  }
-
-  // Report the admitted stack before flushing SSE, but leave CLS routing alone
-  // until replay completes. Empty results select neither stack.
+  // The first replay event identifies the engine before SSE headers are flushed.
   private prepareUndoRedoStreamResponse(response: Response) {
     response.status(200);
     response.setHeader('Content-Type', 'text/event-stream');
@@ -168,19 +150,14 @@ export class UndoRedoController {
     createStream: () => AsyncIterable<IUndoRedoStreamEvent>
   ) {
     let prepared = false;
-    let selectedEngine: IUndoRedoEngine | undefined;
     let stopHeartbeat: (() => void) | undefined;
     const prepare = (engine?: IUndoRedoEngine) => {
       if (prepared || this.isUndoRedoStreamClosed(response)) {
         return;
       }
       if (engine) {
-        selectedEngine = engine;
-        const attribution = this.getReplayAttribution(engine);
-        setV2AttributionOnCurrentSentryScopes(attribution);
-        trace.getActiveSpan()?.setAttributes(getV2AttributionSpanAttributes(attribution));
+        this.applyUndoRedoEngineAttribution(engine, response);
         response.setHeader(X_TEABLE_UNDO_REDO_ENGINE_HEADER, engine);
-        setV2AttributionHeaders(response, attribution);
       }
       this.prepareUndoRedoStreamResponse(response);
       stopHeartbeat = this.startUndoRedoHeartbeat(response);
@@ -206,9 +183,6 @@ export class UndoRedoController {
         ...(localization ? { localization } : {}),
       });
     } finally {
-      if (selectedEngine) {
-        this.applyUndoRedoEngineAttribution(selectedEngine, 'fulfilled');
-      }
       stopHeartbeat?.();
       if (!this.isUndoRedoStreamClosed(response)) {
         response.end();

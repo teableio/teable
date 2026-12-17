@@ -15,6 +15,7 @@ export { FormulaSourceBudgetCommandBusMiddleware } from './schema/admission/Form
 
 // Record (DML) exports - re-export selectively to avoid conflicts
 export { PostgresTableRecordRepository, PostgresTableRecordQueryRepository } from './record';
+export { buildLinkValueSql } from './record/buildLinkValueSql';
 export * from './record/computed';
 export * from './record/recordTrashMembers';
 export * from './record/recordTrashOrdering';

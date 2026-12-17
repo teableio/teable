@@ -1,20 +1,23 @@
 /* eslint-disable @typescript-eslint/naming-convention */
+import { trace } from '@opentelemetry/api';
 import * as Sentry from '@sentry/nestjs';
 import type { V2Feature } from '@teable/openapi';
 import type { Response } from 'express';
 import type { ClsService } from 'nestjs-cls';
-import type { IClsStore, IV2Reason } from '../../types/cls';
+import type { IClsStore } from '../../types/cls';
 
 export const X_TEABLE_V2_HEADER = 'x-teable-v2';
 export const X_TEABLE_V2_REASON_HEADER = 'x-teable-v2-reason';
 export const X_TEABLE_V2_FEATURE_HEADER = 'x-teable-v2-feature';
 export const TEABLE_REQUEST_ATTRIBUTION = 'teable.request.attribution';
 
-export interface IV2Attribution {
-  useV2?: boolean;
-  v2Reason?: IV2Reason;
-  v2Feature?: V2Feature;
-}
+export type IV2Attribution = NonNullable<IClsStore['v2ExecutionAttribution']>;
+
+export const nativeV2Attribution = (v2Feature: V2Feature): IV2Attribution => ({
+  useV2: true,
+  v2Reason: 'native_only',
+  v2Feature,
+});
 
 type SentryScopeLike = {
   setTag(key: string, value: string): void;
@@ -26,11 +29,13 @@ export const getV2Attribution = (cls?: ClsService<IClsStore>): IV2Attribution =>
   }
 
   try {
-    return {
-      useV2: cls.get('useV2'),
-      v2Reason: cls.get('v2Reason'),
-      v2Feature: cls.get('v2Feature'),
-    };
+    const execution = cls.get('v2ExecutionAttribution');
+    if (execution) return execution;
+
+    const v2Reason = cls.get('v2Reason');
+    if (v2Reason === 'no_feature') return {};
+
+    return { useV2: cls.get('useV2'), v2Reason, v2Feature: cls.get('v2Feature') };
   } catch {
     return {};
   }
@@ -130,6 +135,31 @@ export const getV2AttributionLogContext = (attribution: IV2Attribution) => {
     reason: attribution.v2Reason,
     feature: attribution.v2Feature,
   };
+};
+
+export const emitV2Attribution = (response: Response | undefined, attribution: IV2Attribution) => {
+  if (response) setV2AttributionHeaders(response, attribution);
+  const attributes = getV2AttributionSpanAttributes(attribution);
+  if (Object.keys(attributes).length) {
+    trace.getActiveSpan()?.setAttributes(attributes);
+    setV2AttributionOnCurrentSentryScopes(attribution);
+  }
+};
+
+/** Record the engine without modifying CLS inputs consumed by permission or rollout checks. */
+export const setRequestV2Attribution = (
+  cls: ClsService<IClsStore>,
+  attribution: IV2Attribution,
+  response?: Response
+) => {
+  cls.set('v2ExecutionAttribution', attribution);
+  emitV2Attribution(response, attribution);
+};
+
+/** Call at the native service boundary, inside any cache loader. */
+export const markNativeV2Execution = (cls: ClsService<IClsStore>, response?: Response) => {
+  const feature = cls.get('v2Feature');
+  if (feature) setRequestV2Attribution(cls, nativeV2Attribution(feature), response);
 };
 
 export const setV2AttributionHeaders = (response: Response, attribution: IV2Attribution) => {

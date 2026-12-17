@@ -748,7 +748,7 @@ describe('V1 shared user projection over real HTTP (e2e)', () => {
         headers: v1Headers,
       }
     );
-    expect(sourceRecords.headers['x-teable-v2']).toBe('false');
+    expect(sourceRecords.headers['x-teable-v2']).toBe('true');
     const expectedRaw = sourceRecords.data.records.map((record) =>
       sourceFieldIds.map((fieldId) => userIdentityFromAuthorizedCell(record.fields[fieldId]))
     );
@@ -796,7 +796,7 @@ describe('V1 shared user projection over real HTTP (e2e)', () => {
         headers: v1Headers,
       }
     );
-    expect(canonicalTarget.headers['x-teable-v2']).toBe('false');
+    expect(canonicalTarget.headers['x-teable-v2']).toBe('true');
     expect(
       canonicalTarget.data.records.map((record) =>
         targetFieldIds.map((fieldId) => userIdentityFromAuthorizedCell(record.fields[fieldId]))

@@ -92,8 +92,10 @@ import type {
   ShareViewGetVo,
 } from '@teable/openapi';
 import {
+  type IButtonClickWorkflowService,
   type ITableRecordAggregationQueryRepository,
   type ITableRecordCalendarQueryRepository,
+  type PreparedButtonClickWorkflow,
   v2CoreTokens,
 } from '@teable/v2-core';
 import { map } from 'lodash';
@@ -106,6 +108,7 @@ import {
   X_TEABLE_V2_REASON_HEADER,
 } from '../src/features/canary/interceptors/v2-indicator.interceptor';
 import { CollaboratorService } from '../src/features/collaborator/collaborator.service';
+import { ShareSocketService } from '../src/features/share/share-socket.service';
 import { V2ContainerService } from '../src/features/v2/v2-container.service';
 import { x_20 } from './data-helpers/20x';
 import { createAnonymousUserAxios } from './utils/axios-instance/anonymous-user';
@@ -3138,8 +3141,11 @@ describe('OpenAPI ShareController (e2e)', () => {
     beforeAll(async () => {
       buttonTable = await createTable(baseId, {
         name: 'shared-button-click-v2',
-        fields: x_20.fields,
-        records: x_20.records.slice(0, 2),
+        fields: [
+          { name: 'Task', type: FieldType.SingleLineText },
+          { name: 'Done', type: FieldType.Checkbox },
+        ],
+        records: [{ fields: { Task: 'Open' } }, { fields: { Task: 'Finished', Done: true } }],
       });
       buttonViewId = buttonTable.defaultViewId!;
       textFieldId = buttonTable.fields[0].id;
@@ -3248,18 +3254,154 @@ describe('OpenAPI ShareController (e2e)', () => {
       }
     });
 
-    it('rejects a Record outside the shared View filter', async () => {
-      await updateViewFilter(buttonTable.id, buttonViewId, {
-        filter: {
-          conjunction: 'and',
-          filterSet: [{ fieldId: textFieldId, operator: is.value, value: 'not-present' }],
-        },
-      });
+    it.each(['false', 'true'])(
+      'honors the saved share filter with forced rollout %s',
+      async (forceV2) => {
+        const { v2Enabled } = await prismaService.base.findUniqueOrThrow({
+          where: { id: baseId },
+          select: { v2Enabled: true },
+        });
+        const previousForce = process.env.FORCE_V2_ALL;
+        const previousCanary = process.env.ENABLE_CANARY_FEATURE;
+        try {
+          process.env.FORCE_V2_ALL = forceV2;
+          process.env.ENABLE_CANARY_FEATURE = 'false';
+          await prismaService.base.update({ where: { id: baseId }, data: { v2Enabled: false } });
+          const checkboxId = buttonTable.fields[1].id;
+          await apiUpdateViewColumnMeta(buttonTable.id, buttonViewId, [
+            { fieldId: checkboxId, columnMeta: { hidden: true } },
+          ]);
+          await updateViewFilter(buttonTable.id, buttonViewId, {
+            filter: {
+              conjunction: 'and',
+              filterSet: [{ fieldId: checkboxId, operator: is.value, value: null }],
+            },
+          });
+          const first = await click();
+          expect(first.status).toBe(201);
+          const otherId = buttonTable.records[1].id;
+          const before = await getRecord(buttonTable.id, otherId);
+          const error = await getError(() =>
+            anonymousUser.post(
+              urlBuilder(SHARE_VIEW_BUTTON_CLICK, {
+                shareId: buttonShareId,
+                recordId: otherId,
+                fieldId: buttonFieldId,
+              })
+            )
+          );
+          expect(error?.status).toBe(403);
+          const after = await getRecord(buttonTable.id, otherId);
+          expect(after.fields[buttonFieldId]).toEqual(before.fields[buttonFieldId]);
+          const second = await click();
+          expect((second.data.record.fields[buttonFieldId] as IButtonFieldCellValue).count).toBe(
+            (first.data.record.fields[buttonFieldId] as IButtonFieldCellValue).count + 1
+          );
+        } finally {
+          await updateViewFilter(buttonTable.id, buttonViewId, { filter: null });
+          await apiUpdateViewColumnMeta(buttonTable.id, buttonViewId, [
+            { fieldId: buttonTable.fields[1].id, columnMeta: { hidden: false } },
+          ]);
+          await prismaService.base.update({ where: { id: baseId }, data: { v2Enabled } });
+          if (previousForce === undefined) delete process.env.FORCE_V2_ALL;
+          else process.env.FORCE_V2_ALL = previousForce;
+          if (previousCanary === undefined) delete process.env.ENABLE_CANARY_FEATURE;
+          else process.env.ENABLE_CANARY_FEATURE = previousCanary;
+        }
+      }
+    );
+
+    const observeButtonWorkflow = async () => {
+      const container = await app.get(V2ContainerService).getContainerForTable(buttonTable.id);
+      const workflows = container.resolve<IButtonClickWorkflowService>(
+        v2CoreTokens.buttonClickWorkflowService
+      );
+      const prepare = workflows.prepare.bind(workflows);
+      const workflowRun = vi.fn<PreparedButtonClickWorkflow['run']>();
+      const prepareWorkflow = async (...args: Parameters<typeof prepare>) =>
+        (await prepare(...args)).map((workflow) => ({
+          ...workflow,
+          run: workflowRun.mockImplementation(workflow.run),
+        }));
+      const workflowSpy = vi.spyOn(workflows, 'prepare').mockImplementation(prepareWorkflow);
+      return { prepareWorkflow, workflowRun, workflowSpy };
+    };
+
+    it('rejects a click when the record leaves the share after initial access validation', async () => {
+      const checkboxId = buttonTable.fields[1].id;
+      const { workflowRun, workflowSpy } = await observeButtonWorkflow();
+      const shareSocket = app.get(ShareSocketService);
+      const validate = shareSocket.validRecordSnapshotPermission.bind(shareSocket);
+      const validationSpy = vi.spyOn(shareSocket, 'validRecordSnapshotPermission');
       try {
+        await apiUpdateViewColumnMeta(buttonTable.id, buttonViewId, [
+          { fieldId: checkboxId, columnMeta: { hidden: true } },
+        ]);
+        await updateViewFilter(buttonTable.id, buttonViewId, {
+          filter: {
+            conjunction: 'and',
+            filterSet: [{ fieldId: checkboxId, operator: is.value, value: null }],
+          },
+        });
+        await expect(click()).resolves.toMatchObject({ status: 201 });
+        expect(workflowRun).toHaveBeenCalledTimes(1);
+        const before = await getRecord(buttonTable.id, recordId);
+        validationSpy.mockImplementationOnce(async (...args) => {
+          await validate(...args);
+          await updateRecordByApi(buttonTable.id, recordId, checkboxId, true);
+        });
+
         const error = await getError(() => click());
         expect(error?.status).toBe(403);
+        const after = await getRecord(buttonTable.id, recordId);
+        expect(after.fields[checkboxId]).toBe(true);
+        expect(after.fields[buttonFieldId]).toEqual(before.fields[buttonFieldId]);
+        expect(workflowRun).toHaveBeenCalledTimes(1);
       } finally {
+        validationSpy.mockRestore();
+        workflowSpy.mockRestore();
         await updateViewFilter(buttonTable.id, buttonViewId, { filter: null });
+        await apiUpdateViewColumnMeta(buttonTable.id, buttonViewId, [
+          { fieldId: checkboxId, columnMeta: { hidden: false } },
+        ]);
+        await updateRecordByApi(buttonTable.id, recordId, checkboxId, null);
+      }
+    });
+
+    it('rejects a click when the record leaves the share during workflow preparation', async () => {
+      const checkboxId = buttonTable.fields[1].id;
+      const { prepareWorkflow, workflowRun, workflowSpy } = await observeButtonWorkflow();
+      try {
+        await updateViewFilter(buttonTable.id, buttonViewId, {
+          filter: {
+            conjunction: 'and',
+            filterSet: [{ fieldId: checkboxId, operator: is.value, value: null }],
+          },
+        });
+        await expect(click()).resolves.toMatchObject({ status: 201 });
+        expect(workflowRun).toHaveBeenCalledTimes(1);
+        const before = await getRecord(buttonTable.id, recordId);
+
+        workflowSpy.mockImplementationOnce(async (...args) => {
+          const prepared = await prepareWorkflow(...args);
+          // V2 has read the matching record and its version by the time it prepares the workflow.
+          await updateRecordByApi(buttonTable.id, recordId, checkboxId, true);
+          return prepared;
+        });
+
+        const error = await getError(() => click());
+        expect(error).toMatchObject({
+          status: 400,
+          data: { domainCode: 'button.concurrent_click_conflict' },
+        });
+        const after = await getRecord(buttonTable.id, recordId);
+        expect(after.fields[checkboxId]).toBe(true);
+        expect(after.fields[buttonFieldId]).toEqual(before.fields[buttonFieldId]);
+        expect(workflowRun).toHaveBeenCalledTimes(1);
+      } finally {
+        workflowSpy.mockRestore();
+        await updateViewFilter(buttonTable.id, buttonViewId, { filter: null });
+        await updateRecordByApi(buttonTable.id, recordId, checkboxId, null);
       }
     });
 

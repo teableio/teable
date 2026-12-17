@@ -1730,7 +1730,6 @@
       "codeCopying": "アプリのコードはまだコピー中です。しばらくしてから再試行してください。",
       "codeCopyFailed": "アプリのコードのコピーに失敗しました。アプリをもう一度複製してください。",
       "siteInfoLayoutNotEditable": "このアプリのコードは、ここでのサイト情報の編集に対応していません。代わりにチャットで AI にサイトのタイトル・説明・アイコンの変更を依頼してください。",
-      "siteInfoManagedInCode": "このアプリはサイトのタイトルと説明をコード内で管理しています。代わりにチャットで AI に変更を依頼してください。",
       "accessLinkSetupFailed": "アクセスリンクの設定に失敗しました：{{detail}}",
       "zipNotAppProject": "インポートした ZIP は有効なアプリプロジェクトではありません：プロジェクトのルートに package.json がありません",
       "zipExceedsLimits": "インポートした ZIP がアプリアーカイブの上限を超えています（{{detail}}）",

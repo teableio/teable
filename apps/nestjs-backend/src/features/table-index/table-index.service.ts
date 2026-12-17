@@ -41,7 +41,6 @@ import { CustomHttpException } from '../../custom.exception';
 import type { IDataDbRoutingOptions } from '../../global/data-db-client-manager.service';
 import { DatabaseRouter } from '../../global/database-router.service';
 import type { IClsStore } from '../../types/cls';
-import { CanaryService } from '../canary/canary.service';
 import { V2ContainerService } from '../v2/v2-container.service';
 import { V2ExecutionContextFactory } from '../v2/v2-execution-context.factory';
 import type { IndexBuilderAbstract } from './index-abstract-builder';
@@ -77,9 +76,6 @@ export class TableIndexService {
     private readonly databaseRouter: DatabaseRouter,
     @ThresholdConfig() private readonly thresholdConfig: IThresholdConfig,
     @Inject(IndexBuilderPostgres) private readonly indexBuilder: IndexBuilderAbstract,
-    @Inject(CanaryService)
-    @Optional()
-    private readonly canaryService?: CanaryService,
     @Inject(V2ContainerService)
     @Optional()
     private readonly v2ContainerService?: V2ContainerService,
@@ -139,8 +135,7 @@ export class TableIndexService {
       coveredFieldCount: status.coveredFieldCount,
       active:
         status.state === 'ready' &&
-        this.v2ContainerService.isTableQuerySearchVectorRuntimeEnabled() &&
-        (await this.isV2RecordReadEnabled(tableId)),
+        this.v2ContainerService.isTableQuerySearchVectorRuntimeEnabled(),
     };
   }
 
@@ -178,24 +173,6 @@ export class TableIndexService {
     };
   }
 
-  private async isV2RecordReadEnabled(tableId: string): Promise<boolean> {
-    if (!this.canaryService) return false;
-    const prisma = this.prismaService.txClient();
-    const table = await prisma.tableMeta.findUnique({
-      where: { id: tableId, deletedTime: null },
-      select: { baseId: true },
-    });
-    if (!table) return false;
-
-    const base = await prisma.base.findUnique({
-      where: { id: table.baseId, deletedTime: null },
-      select: { spaceId: true, v2Enabled: true },
-    });
-    if (!base) return false;
-
-    const decision = await this.canaryService.shouldUseV2ForBaseWithReason(base, 'getRecords');
-    return decision.useV2;
-  }
   private async getSearchIndexCandidateFields(tableId: string): Promise<ITableIndexField[]> {
     const fieldsRaw = await this.prismaService.field.findMany({
       where: {

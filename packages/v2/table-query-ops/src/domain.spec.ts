@@ -673,6 +673,33 @@ describe('TableQueryRiskPolicy', () => {
     );
   });
 
+  it('keeps abnormal index evidence visible for manual investigation', () => {
+    const abnormalIndexes = [{ name: 'idx_name', reason: 'invalid' }];
+    const report = new TableQueryRiskPolicy()
+      .evaluate({
+        observation: createObservation(),
+        physicalStats: TablePhysicalStats.create({
+          estimatedRows: 25,
+          totalBytes: 1024,
+        })._unsafeUnwrap(),
+        indexInspection: TableQueryIndexInspection.create({
+          state: 'invalid',
+          usefulIndexes: [],
+          missingIndexCandidates: [],
+          abnormalIndexes,
+        })._unsafeUnwrap(),
+      })
+      ._unsafeUnwrap()
+      .snapshot();
+
+    expect(report.reasonCodes).toContain('abnormal_index');
+    expect(report.indexInspection.abnormalIndexes).toEqual(abnormalIndexes);
+    const executable = report.remediationCandidates.filter(
+      (candidate) => candidate.executableInPhase1
+    );
+    expect(executable.map((candidate) => candidate.kind)).toEqual(['manual_investigation']);
+  });
+
   it('keeps plan validation evidence in the risk report snapshot', () => {
     const observation = createObservation();
     const physicalStats = TablePhysicalStats.create({

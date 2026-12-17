@@ -26,10 +26,27 @@ export class UniqueIndexService {
     const issues: IIntegrityIssue[] = [];
 
     const colId = '__id';
-    const idUniqueIndexExists =
-      (await this.findUniqueIndexesForField(table.id, table.dbTableName, colId)).length > 0;
+    const [schema, tableName] = this.dbProvider.splitTableName(table.dbTableName);
+    const query = this.knex.raw(
+      `SELECT a.attname AS name
+       FROM pg_index i
+       JOIN pg_class t ON t.oid = i.indrelid
+       JOIN pg_namespace n ON n.oid = t.relnamespace
+       JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = i.indkey[0]
+       WHERE n.nspname = ? AND t.relname = ? AND i.indisunique AND i.indisvalid
+         AND i.indnkeyatts = 1 AND i.indpred IS NULL`,
+      [schema, tableName]
+    );
+    const indexedColumns = new Set(
+      (
+        await this.databaseRouter.queryDataPrismaForTable<{ name: string }[]>(
+          table.id,
+          query.toQuery()
+        )
+      ).map(({ name }) => name)
+    );
 
-    if (!idUniqueIndexExists) {
+    if (!indexedColumns.has(colId)) {
       issues.push({
         fieldId: colId,
         type: IntegrityIssueType.UniqueIndexNotFound,
@@ -43,12 +60,7 @@ export class UniqueIndexService {
     });
 
     for (const field of uniqueFields) {
-      const indexNames = await this.findUniqueIndexesForField(
-        table.id,
-        table.dbTableName,
-        field.dbFieldName
-      );
-      if (indexNames.length === 0) {
+      if (!indexedColumns.has(field.dbFieldName)) {
         issues.push({
           fieldId: field.id,
           type: IntegrityIssueType.UniqueIndexNotFound,
@@ -78,7 +90,7 @@ export class UniqueIndexService {
         .toQuery();
     } else if (fieldId.startsWith(IdPrefix.Field)) {
       const field = await this.prismaService.field.findFirstOrThrow({
-        where: { id: fieldId, deletedTime: null },
+        where: { id: fieldId, tableId, deletedTime: null },
         select: { dbFieldName: true },
       });
 
@@ -106,21 +118,5 @@ export class UniqueIndexService {
       fieldId,
       message: `Unique index ${fieldId} fixed for table ${table.name}`,
     };
-  }
-
-  private async findUniqueIndexesForField(
-    tableId: string,
-    dbTableName: string,
-    dbFieldName: string
-  ) {
-    const indexes = await this.databaseRouter.queryDataPrismaForTable<
-      { name: string; columns: string; isUnique: boolean }[]
-    >(tableId, this.dbProvider.getTableIndexes(dbTableName));
-    return indexes
-      .filter(
-        ({ columns, isUnique }) =>
-          isUnique && (JSON.parse(columns) as string[]).includes(dbFieldName)
-      )
-      .map(({ name }) => name);
   }
 }

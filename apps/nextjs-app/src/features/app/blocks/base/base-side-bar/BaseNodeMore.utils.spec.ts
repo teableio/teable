@@ -8,7 +8,7 @@ import {
 
 describe('canShowSearchAccelerationSettings', () => {
   const allowed = {
-    base: { searchAccelerationSwitchEnabled: true, v2Status: { useV2: true } },
+    base: { searchAccelerationSwitchEnabled: true },
     canRead: true,
     isShared: false,
     anonymous: false,
@@ -27,46 +27,15 @@ describe('canShowSearchAccelerationSettings', () => {
         base: { ...allowed.base, searchAccelerationSwitchEnabled: false },
       })
     ).toBe(false);
-    expect(
-      canShowSearchAccelerationSettings({ ...allowed, base: { v2Status: { useV2: true } } })
-    ).toBe(false);
+    expect(canShowSearchAccelerationSettings({ ...allowed, base: {} })).toBe(false);
   });
 
-  it('retains V2, table read, share, anonymous, and preview restrictions', () => {
-    expect(
-      canShowSearchAccelerationSettings({
-        ...allowed,
-        base: { ...allowed.base, v2Status: { useV2: false } },
-      })
-    ).toBe(false);
+  it('retains table read, share, anonymous, and preview restrictions', () => {
     expect(canShowSearchAccelerationSettings({ ...allowed, canRead: false })).toBe(false);
     expect(canShowSearchAccelerationSettings({ ...allowed, canRead: undefined })).toBe(false);
     expect(canShowSearchAccelerationSettings({ ...allowed, isShared: true })).toBe(false);
     expect(canShowSearchAccelerationSettings({ ...allowed, anonymous: true })).toBe(false);
     expect(canShowSearchAccelerationSettings({ ...allowed, readOnlyPreview: true })).toBe(false);
-  });
-
-  it('retains forced V2 and legacy canary handling without bypassing the capability', () => {
-    expect(
-      canShowSearchAccelerationSettings({
-        ...allowed,
-        base: { ...allowed.base, v2Status: { useV2: false } },
-        forceV2All: true,
-      })
-    ).toBe(true);
-    expect(
-      canShowSearchAccelerationSettings({
-        ...allowed,
-        base: { searchAccelerationSwitchEnabled: true, isCanary: true },
-      })
-    ).toBe(true);
-    expect(
-      canShowSearchAccelerationSettings({
-        ...allowed,
-        base: { isCanary: true },
-        forceV2All: true,
-      })
-    ).toBe(false);
   });
 });
 

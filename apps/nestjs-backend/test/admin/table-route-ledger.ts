@@ -246,9 +246,9 @@ export const TABLE_ROUTE_LEDGER = {
   'POST /api/import/:baseId': 'v2-only',
   'POST /api/import/:baseId/stream': 'v2-only',
   // IntegrityController
-  // A20 legacy link repair.
-  'GET /api/integrity/base/:baseId/link-check': 'v1:T8416',
-  'POST /api/integrity/base/:baseId/link-fix': 'v1:T8416',
+  // Compatibility DTOs over host storage diagnostics and native field repair.
+  'GET /api/integrity/base/:baseId/link-check': 'host',
+  'POST /api/integrity/base/:baseId/link-fix': 'host',
   // IntegrityV2Controller
   // Native v2 integrity streams; the decision route reports routing state.
   'GET /api/v2/integrity/base/:baseId/check-stream': 'v2-only',

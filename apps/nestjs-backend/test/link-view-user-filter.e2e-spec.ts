@@ -547,6 +547,12 @@ describe('Link field filtered by view with Me (e2e)', () => {
         expect(docIdMisses[0]).not.toBe(legacyDocIdsKey);
         expect(docIdMisses[1]).not.toBe(legacyDocIdsKey);
         expect(docIdHits).toEqual([docIdMisses[0]]);
+
+        for (const hit of [rowCountU1Repeat, docIdsU1Repeat]) {
+          expect(hit.headers['x-teable-v2']).toBeUndefined();
+          expect(hit.headers['x-teable-v2-reason']).toBeUndefined();
+          expect(hit.headers['x-teable-v2-feature']).toBeUndefined();
+        }
       } finally {
         getSpy?.mockRestore();
         wrapSpy?.mockRestore();

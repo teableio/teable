@@ -20,6 +20,39 @@ const NOW = new Date('2026-08-21T00:00:00.000Z');
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 describe('runReclaimSweepOnce', () => {
+  const reclaimWorker = {
+    enabled: true,
+    allowAutomaticReclaim: true,
+    allowedKinds: ['drop_search_access_path'],
+  };
+
+  it.each([
+    { ...reclaimWorker, enabled: false },
+    { ...reclaimWorker, allowAutomaticReclaim: false },
+    { ...reclaimWorker, allowAutomaticReclaim: undefined },
+    { ...reclaimWorker, scope: 'manual_search' },
+    { ...reclaimWorker, allowedKinds: ['rebuild_search_access_path'] },
+  ])('does not sample or disable any access path without a reclaim grant (%j)', async (config) => {
+    const listCandidates = vi.fn().mockResolvedValue(ok([]));
+    const values = new Map<symbol, unknown>([
+      [v2TableOpsTokens.taskWorkerConfig, config],
+      [v2TableOpsTokens.searchAccessPathReclaimSource, { listCandidates }],
+      [v2TableOpsTokens.decisionPolicy, new TableQueryDecisionPolicy()],
+    ]);
+    const container = {
+      isRegistered: (token: symbol) => values.has(token),
+      resolve: (token: symbol) => values.get(token),
+    } as DependencyContainer;
+    await runReclaimSweepOnce(
+      container,
+      {} as IExecutionContext,
+      { now: () => NOW },
+      undefined,
+      'worker'
+    );
+    expect(listCandidates).not.toHaveBeenCalled();
+  });
+
   it('uses one task id per grace epoch', () => {
     const firstEpoch = new Date('2026-08-20T00:00:00.000Z');
     const secondEpoch = new Date('2026-09-20T00:00:00.000Z');
@@ -59,13 +92,14 @@ describe('runReclaimSweepOnce', () => {
       save: vi.fn(async (_context, entry) => ok(entry)),
     };
     const values = new Map<symbol, unknown>([
+      [v2TableOpsTokens.taskWorkerConfig, reclaimWorker],
       [v2TableOpsTokens.searchAccessPathReclaimSource, source],
       [v2TableOpsTokens.decisionPolicy, new TableQueryDecisionPolicy()],
       [v2TableOpsTokens.decisionLogRepository, decisionLogRepository],
       [v2TableOpsTokens.taskRepository, { saveIfAbsent: taskSave }],
     ]);
     const container = {
-      isRegistered: (token: symbol) => token === v2TableOpsTokens.searchAccessPathReclaimSource,
+      isRegistered: (token: symbol) => values.has(token),
       resolve: (token: symbol) => values.get(token),
     } as DependencyContainer;
 
@@ -112,6 +146,7 @@ describe('runReclaimSweepOnce', () => {
       releaseDueDrop: vi.fn(),
     };
     const values = new Map<symbol, unknown>([
+      [v2TableOpsTokens.taskWorkerConfig, reclaimWorker],
       [v2TableOpsTokens.searchAccessPathReclaimSource, source],
       [v2TableOpsTokens.decisionPolicy, new TableQueryDecisionPolicy()],
       [
@@ -121,7 +156,7 @@ describe('runReclaimSweepOnce', () => {
       [v2TableOpsTokens.taskRepository, { saveIfAbsent: taskSave }],
     ]);
     const container = {
-      isRegistered: (token: symbol) => token === v2TableOpsTokens.searchAccessPathReclaimSource,
+      isRegistered: (token: symbol) => values.has(token),
       resolve: (token: symbol) => values.get(token),
     } as DependencyContainer;
 
@@ -387,6 +422,44 @@ describe('table-scoped task routing', () => {
     }
   );
 
+  it('runs authorized reclaim without starting workload analysis from the worker', async () => {
+    const listCandidates = vi.fn().mockResolvedValue(ok([]));
+    const findSearchHeatByTable = vi.fn().mockResolvedValue(ok([]));
+    const claimNextAccepted = vi.fn().mockResolvedValue(ok(undefined));
+    const values = new Map<symbol, unknown>([
+      [
+        v2TableOpsTokens.taskWorkerConfig,
+        {
+          enabled: true,
+          workerId: 'reclaim-worker',
+          intervalMs: 60_000,
+          allowManualIndexExecution: false,
+          allowPolicyIndexExecution: false,
+          allowAutomaticReclaim: true,
+          allowedKinds: ['drop_search_access_path'],
+        },
+      ],
+      [v2TableOpsTokens.clock, { now: () => NOW }],
+      [v2TableOpsTokens.decisionPolicy, new TableQueryDecisionPolicy()],
+      [v2TableOpsTokens.decisionLogRepository, {}],
+      [v2TableOpsTokens.observationReader, { findSearchHeatByTable }],
+      [v2TableOpsTokens.searchAccessPathReclaimSource, { listCandidates }],
+      [v2TableOpsTokens.taskRepository, { claimNextAccepted }],
+    ]);
+    const container = {
+      isRegistered: (token: symbol) => values.has(token),
+      resolve: (token: symbol) => values.get(token),
+    } as DependencyContainer;
+    const handle = startTableQueryOpsTaskWorkerIfEnabled(container, {} as IExecutionContext);
+    try {
+      await vi.waitFor(() => expect(claimNextAccepted).toHaveBeenCalledOnce());
+      expect(listCandidates).toHaveBeenCalledOnce();
+      expect(findSearchHeatByTable).not.toHaveBeenCalled();
+    } finally {
+      handle?.stop();
+    }
+  });
+
   it('claims the configured search maintenance scope without reading observations', async () => {
     const claimNextAccepted = vi.fn().mockResolvedValue(ok(null));
     const values = new Map<symbol, unknown>([
@@ -441,7 +514,13 @@ describe('startTableQueryOpsManualSearchTaskWorker', () => {
   const createManualRunnerContainer = (
     claimNextAccepted: Mock,
     scope?: 'search_maintenance',
-    allowManualIndexExecution = true
+    allowManualIndexExecution = true,
+    maintenance?: {
+      enabled: boolean;
+      allowAutomaticRepair: boolean;
+      allowAutomaticReclaim: boolean;
+      allowedKinds: string[];
+    }
   ) => {
     const values = new Map<symbol, unknown>([
       [
@@ -454,6 +533,7 @@ describe('startTableQueryOpsManualSearchTaskWorker', () => {
           allowPolicyIndexExecution: false,
           allowedKinds: ['manual_investigation', 'create_filter_index'],
           scope,
+          ...maintenance,
         },
       ],
       [v2TableOpsTokens.clock, { now: () => NOW }],
@@ -489,6 +569,37 @@ describe('startTableQueryOpsManualSearchTaskWorker', () => {
     }
   );
 
+  it.each([
+    [true, true, false, ['rebuild_search_vector']],
+    [true, false, true, ['drop_search_access_path']],
+    [true, false, false, []],
+    [false, true, true, []],
+  ] as const)(
+    'separates deployment recovery from manual claims (enabled=%s repair=%s reclaim=%s)',
+    async (enabled, allowAutomaticRepair, allowAutomaticReclaim, expected) => {
+      vi.useFakeTimers();
+      const claim = vi.fn().mockResolvedValue(ok(null));
+      const { container } = createManualRunnerContainer(claim, undefined, true, {
+        enabled,
+        allowAutomaticRepair,
+        allowAutomaticReclaim,
+        allowedKinds: ['create_filter_index', 'rebuild_search_vector', 'drop_search_access_path'],
+      });
+      const handle = startTableQueryOpsManualSearchTaskWorker(container, {} as IExecutionContext);
+      try {
+        await vi.advanceTimersByTimeAsync(0);
+        expect(claim.mock.calls[0][1]).toMatchObject({
+          scope: 'manual_search',
+          allowAutomaticRepair: false,
+          allowAutomaticReclaim: false,
+          recoverableMaintenanceKinds: expected,
+        });
+      } finally {
+        handle.stop();
+      }
+    }
+  );
+
   it('claims manual admin jobs immediately even when the general worker is disabled', async () => {
     vi.useFakeTimers();
     const claimNextAccepted = vi.fn().mockResolvedValue(ok(null));
@@ -503,6 +614,9 @@ describe('startTableQueryOpsManualSearchTaskWorker', () => {
         now: NOW,
         allowManualIndexExecution: true,
         allowPolicyIndexExecution: false,
+        allowAutomaticRepair: false,
+        allowAutomaticReclaim: false,
+        recoverableMaintenanceKinds: [],
         allowedKinds: [
           'create_search_access_path',
           'rebuild_search_access_path',

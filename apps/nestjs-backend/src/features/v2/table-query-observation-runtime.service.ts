@@ -21,6 +21,7 @@ import {
 } from '@teable/v2-table-query-ops';
 import type { Kysely } from 'kysely';
 import { ok, type Result } from 'neverthrow';
+import { resolveTableQueryOpsAutomation } from './table-query-ops-automation';
 import { resolveBoolean, resolvePositiveInteger } from './v2-config-parsers';
 
 const DEFAULT_OBSERVATION_RETENTION_DAYS = 2;
@@ -175,7 +176,10 @@ export class TableQueryObservationRuntimeService
         { pg: { connectionString } },
         { pool: lease.pool }
       );
-      if (resolveBoolean(this.configService.get('V2_TABLE_QUERY_OPS_ENSURE_SCHEMA'), true)) {
+      if (
+        resolveBoolean(this.configService.get('V2_TABLE_QUERY_OPS_ENSURE_SCHEMA'), true) &&
+        !resolveTableQueryOpsAutomation((name) => this.configService.get(name)).shadow
+      ) {
         this.ensureObservationSchema(db);
       }
       const repository = new PostgresTableQueryObservationRepository(db, {

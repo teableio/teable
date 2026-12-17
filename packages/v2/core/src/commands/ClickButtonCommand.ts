@@ -5,8 +5,11 @@ import { z } from 'zod';
 import { domainError, type DomainError } from '../domain/shared/DomainError';
 import { FieldId } from '../domain/table/fields/FieldId';
 import { RecordId } from '../domain/table/records/RecordId';
+import type { Table } from '../domain/table/Table';
 import { TableId } from '../domain/table/TableId';
 import { ViewId } from '../domain/table/views/ViewId';
+import type { ViewQueryDefaults } from '../domain/table/views/ViewQueryDefaults';
+import type { RecordFilter } from '../queries/RecordFilterDto';
 
 const clickButtonInputSchema = z.object({
   tableId: z.string(),
@@ -17,12 +20,16 @@ const clickButtonInputSchema = z.object({
       viewId: z.string(),
       includeHiddenFields: z.boolean().default(false),
       includeRecords: z.boolean().default(false),
-      viewFilterEnforced: z.boolean().optional(),
     })
     .optional(),
 });
 
 export type IClickButtonCommandInput = z.input<typeof clickButtonInputSchema>;
+
+type NormalizeSharedViewFilter = (
+  table: Table,
+  defaults: ViewQueryDefaults
+) => Result<RecordFilter | null | undefined, DomainError>;
 
 export class ClickButtonCommand {
   private constructor(
@@ -34,12 +41,16 @@ export class ClickButtonCommand {
           readonly viewId: ViewId;
           readonly includeHiddenFields: boolean;
           readonly includeRecords: boolean;
-          readonly viewFilterEnforced?: boolean;
         }
-      | undefined
+      | undefined,
+    readonly normalizeSharedViewFilter?: NormalizeSharedViewFilter
   ) {}
 
-  static create(raw: unknown): Result<ClickButtonCommand, DomainError> {
+  static create(
+    raw: unknown,
+    // Trusted host adapter for persisted filter formats, kept out of command input.
+    options?: { readonly normalizeSharedViewFilter?: NormalizeSharedViewFilter }
+  ): Result<ClickButtonCommand, DomainError> {
     const parsed = clickButtonInputSchema.safeParse(raw);
     if (!parsed.success) {
       return err(
@@ -60,10 +71,17 @@ export class ClickButtonCommand {
             viewId: yield* ViewId.create(parsed.data.shareScope.viewId),
             includeHiddenFields: parsed.data.shareScope.includeHiddenFields,
             includeRecords: parsed.data.shareScope.includeRecords,
-            viewFilterEnforced: parsed.data.shareScope.viewFilterEnforced,
           }
         : undefined;
-      return ok(new ClickButtonCommand(tableId, recordId, fieldId, shareScope));
+      return ok(
+        new ClickButtonCommand(
+          tableId,
+          recordId,
+          fieldId,
+          shareScope,
+          options?.normalizeSharedViewFilter
+        )
+      );
     });
   }
 }

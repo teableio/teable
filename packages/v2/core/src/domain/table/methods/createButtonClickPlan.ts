@@ -1,7 +1,6 @@
 import { err, ok, safeTry } from 'neverthrow';
 import type { Result } from 'neverthrow';
 
-import type { RecordFilter } from '../../../queries/RecordFilterDto';
 import { domainError, type DomainError } from '../../shared/DomainError';
 import type { FieldId } from '../fields/FieldId';
 import { ButtonField } from '../fields/types/ButtonField';
@@ -15,6 +14,7 @@ import { TableRecord } from '../records/TableRecord';
 import { CellValue } from '../records/values/CellValue';
 import type { Table } from '../Table';
 import type { ViewId } from '../views/ViewId';
+import type { ViewQueryDefaults } from '../views/ViewQueryDefaults';
 
 export type CreateButtonClickPlanParams = {
   readonly fieldId: FieldId;
@@ -22,7 +22,6 @@ export type CreateButtonClickPlanParams = {
     readonly viewId: ViewId;
     readonly includeHiddenFields: boolean;
     readonly includeRecords: boolean;
-    readonly viewFilterEnforced?: boolean;
   };
 };
 
@@ -30,15 +29,15 @@ export class ButtonClickPlan {
   private constructor(
     private readonly buttonField: ButtonField,
     private readonly workflowIdValue: string,
-    private readonly viewFilterValue: RecordFilter | null | undefined
+    private readonly viewQueryDefaultsValue: ViewQueryDefaults | undefined
   ) {}
 
   static create(
     buttonField: ButtonField,
     workflowId: string,
-    viewFilter: RecordFilter | null | undefined
+    viewQueryDefaults: ViewQueryDefaults | undefined
   ): ButtonClickPlan {
-    return new ButtonClickPlan(buttonField, workflowId, viewFilter);
+    return new ButtonClickPlan(buttonField, workflowId, viewQueryDefaults);
   }
 
   fieldId(): FieldId {
@@ -49,8 +48,8 @@ export class ButtonClickPlan {
     return this.workflowIdValue;
   }
 
-  viewFilter(): RecordFilter | null | undefined {
-    return this.viewFilterValue;
+  viewQueryDefaults(): ViewQueryDefaults | undefined {
+    return this.viewQueryDefaultsValue;
   }
 
   click(
@@ -108,7 +107,7 @@ export function createButtonClickPlan(
 ): Result<ButtonClickPlan, DomainError> {
   return safeTry<ButtonClickPlan, DomainError>(
     function* (this: Table) {
-      let viewFilter: RecordFilter | null | undefined;
+      let viewQueryDefaults: ViewQueryDefaults | undefined;
       if (params.shareScope) {
         if (!params.shareScope.includeRecords) {
           return err(
@@ -134,9 +133,7 @@ export function createButtonClickPlan(
             );
           }
         }
-        viewFilter = params.shareScope.viewFilterEnforced
-          ? undefined
-          : (yield* view.queryDefaults()).filter();
+        viewQueryDefaults = yield* view.queryDefaults();
       }
 
       const field = yield* this.getField((candidate) => candidate.id().equals(params.fieldId));
@@ -164,7 +161,7 @@ export function createButtonClickPlan(
         );
       }
 
-      return ok(ButtonClickPlan.create(field, workflow.id, viewFilter));
+      return ok(ButtonClickPlan.create(field, workflow.id, viewQueryDefaults));
     }.bind(this)
   );
 }

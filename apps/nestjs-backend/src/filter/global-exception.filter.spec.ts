@@ -189,40 +189,49 @@ describe('GlobalExceptionFilter', () => {
     });
   });
 
-  it('captures unexpected exceptions with V2 attribution context', () => {
-    const cls = {
-      get: vi.fn((key: string) => {
-        const values = new Map<string, unknown>([
-          ['spaceId', spaceId],
-          ['useV2', true],
-          ['v2Reason', 'space_feature'],
-          ['v2Feature', 'deleteField'],
-        ]);
-        return values.get(key);
-      }),
-    };
-    const exception = new Error('delete failed');
-    const filter = new GlobalExceptionFilter(configService as never, cls as never);
+  it.each([
+    { useV2: true, reason: 'space_feature', feature: 'deleteField', execution: undefined },
+    {
+      useV2: false,
+      reason: 'native_only',
+      feature: 'getRecords',
+      execution: { useV2: true, v2Reason: 'native_only', v2Feature: 'getRecords' },
+    },
+  ])(
+    'captures an unexpected $feature error with $reason attribution',
+    ({ useV2, reason, feature, execution }) => {
+      const values: Record<string, unknown> = {
+        spaceId,
+        useV2,
+        v2Reason: execution ? 'disabled' : reason,
+        v2Feature: feature,
+        v2ExecutionAttribution: execution,
+      };
+      const cls = { get: (key: string) => values[key] };
+      const exception = new Error('engine failed');
+      const filter = new GlobalExceptionFilter(configService as never, cls as never);
 
-    filter.catch(exception, host as never);
+      filter.catch(exception, host as never);
 
-    expect(response.setHeader).toHaveBeenCalledWith('x-teable-v2', 'true');
-    expect(response.setHeader).toHaveBeenCalledWith('x-teable-v2-reason', 'space_feature');
-    expect(response.setHeader).toHaveBeenCalledWith('x-teable-v2-feature', 'deleteField');
-    expect(sentryScope.setTag).toHaveBeenCalledWith('teable.version', 'v2');
-    expect(sentryScope.setTag).toHaveBeenCalledWith('teable.v2.enabled', 'true');
-    expect(sentryScope.setTag).toHaveBeenCalledWith('teable.v2.reason', 'space_feature');
-    expect(sentryScope.setTag).toHaveBeenCalledWith('teable.v2.feature', 'deleteField');
-    expect(sentryScope.setTag).toHaveBeenCalledWith('teable.request.attribution', 'v2');
-    expect(activeSpan.setAttributes).toHaveBeenCalledWith(
-      expect.objectContaining({
-        'teable.request.attribution': 'v2',
-        'teable.v2.enabled': true,
-        'teable.v2.reason': 'space_feature',
-        'teable.v2.feature': 'deleteField',
-      })
-    );
-  });
+      expect(response.setHeader).toHaveBeenCalledWith('x-teable-v2', 'true');
+      expect(response.setHeader).toHaveBeenCalledWith('x-teable-v2-reason', reason);
+      expect(response.setHeader).toHaveBeenCalledWith('x-teable-v2-feature', feature);
+      expect(captureException).toHaveBeenCalledWith(exception, expect.anything());
+      expect(sentryScope.setTag).toHaveBeenCalledWith('teable.version', 'v2');
+      expect(sentryScope.setTag).toHaveBeenCalledWith('teable.v2.enabled', 'true');
+      expect(sentryScope.setTag).toHaveBeenCalledWith('teable.v2.reason', reason);
+      expect(sentryScope.setTag).toHaveBeenCalledWith('teable.v2.feature', feature);
+      expect(sentryScope.setTag).toHaveBeenCalledWith('teable.request.attribution', 'v2');
+      expect(activeSpan.setAttributes).toHaveBeenCalledWith(
+        expect.objectContaining({
+          'teable.request.attribution': 'v2',
+          'teable.v2.enabled': true,
+          'teable.v2.reason': reason,
+          'teable.v2.feature': feature,
+        })
+      );
+    }
+  );
 
   it('logs V2 attribution for request timeout HTTP exceptions that are not captured', () => {
     const loggerError = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);

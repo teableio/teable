@@ -1,5 +1,5 @@
 import type { INestApplication } from '@nestjs/common';
-import type { IFieldRo, ILinkFieldOptions, ILookupOptionsRo } from '@teable/core';
+import type { IFieldRo, ILinkFieldOptions, ILookupOptionsRo, IViewVo } from '@teable/core';
 import {
   FieldKeyType,
   FieldType,
@@ -35,7 +35,10 @@ import {
   createField,
   createPluginPanel,
   createSpace,
+  CREATE_VIEW,
+  createView as createViewApi,
   DELETE_RECORD_URL,
+  DUPLICATE_VIEW,
   deleteBaseShare,
   deleteDashboard,
   deletePlugin,
@@ -1295,9 +1298,10 @@ describe('BaseShareController (e2e)', () => {
       }
     });
 
-    // [V2-BUG] the v2 duplicate/copy path never uniquifies table names (v1:
-    // features/table/table.service.ts:101 getUniqName; no v2 equivalent in
-    // TableInputParser/DuplicateBaseHandler) —— v2 修复后重新启用（T6703）
+    // [V2-BUG] copying tables into an existing base via BaseDuplicateV2Service /
+    // DuplicateBaseHandler avoids physical dbTableName collisions (keepDbTableNames: false)
+    // but never deduplicates logical table names against existing tables in targetBaseId
+    // (T16420; triaged from T6703/T16413)
     it.skipIf(isForceV2)(
       'should handle copying tables with same name into existing base',
       async () => {
@@ -1625,6 +1629,56 @@ describe('BaseShareController (e2e)', () => {
       expect(permRes.data.record['record|delete']).toBe(true);
       // Excluded: view|share must be denied
       expect(permRes.data.view['view|share']).toBeFalsy();
+    });
+
+    it('does not let an editing share visitor share a view by creating or copying it', async () => {
+      const share = await createBaseShare(editBaseId, { nodeId: editTableNodeId });
+      createdShareIds.push(share.data.shareId);
+      await updateBaseShare(editBaseId, share.data.shareId, { allowEdit: true });
+      const headers = { [BASE_SHARE_ID_HEADER]: share.data.shareId };
+      const createUrl = urlBuilder(CREATE_VIEW, { tableId: editTableId });
+
+      // A shared view opens a public link that outlives the base share: view|share, which
+      // the share withholds, not view|create.
+      for (const shareFields of [
+        { enableShare: true },
+        { shareId: `shr${'v'.repeat(16)}` },
+        { shareMeta: { allowCopy: true } },
+      ]) {
+        const error = await getError(() =>
+          loggedInUser.post(
+            createUrl,
+            { type: ViewType.Form, name: 'visitor form', ...shareFields },
+            { headers }
+          )
+        );
+        expect(error?.status).toBe(403);
+      }
+      const plain = await loggedInUser.post<IViewVo>(
+        createUrl,
+        { type: ViewType.Grid, name: 'visitor grid' },
+        { headers }
+      );
+      expect(plain.status).toBe(201);
+      expect(plain.data.enableShare).toBeFalsy();
+
+      const source = (await createViewApi(editTableId, { type: ViewType.Form, name: 'owner form' }))
+        .data;
+      const sourceShare = await enableShareView({ tableId: editTableId, viewId: source.id });
+      const copy = await loggedInUser.post<IViewVo>(
+        urlBuilder(DUPLICATE_VIEW, { tableId: editTableId, viewId: source.id }),
+        undefined,
+        { headers }
+      );
+      expect(copy.status).toBe(201);
+      expect(copy.data.enableShare).toBeFalsy();
+      expect(copy.data.shareId).toBeUndefined();
+      expect(copy.data.shareMeta).toBeUndefined();
+      const views = (await getViewList(editTableId)).data;
+      const storedCopy = views.find((view) => view.id === copy.data.id);
+      expect(storedCopy?.enableShare).toBeFalsy();
+      expect(storedCopy?.shareId).toBeUndefined();
+      expect(views.find((view) => view.id === source.id)?.shareId).toBe(sourceShare.data.shareId);
     });
 
     it('should only grant read-only permissions to anonymous user even with allowEdit', async () => {

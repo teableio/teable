@@ -142,7 +142,9 @@ describe('v1 link typecast over record HTTP', () => {
       urlBuilder(GET_RECORD_URL, { tableId: table.id, recordId }),
       { headers, params: { fieldKeyType: FieldKeyType.Id } }
     );
-    expect(response.headers['x-teable-v2']).toBe('false');
+    expect(response.headers['x-teable-v2']).toBe('true');
+    expect(response.headers['x-teable-v2-reason']).toBe('native_only');
+    expect(response.headers['x-teable-v2-feature']).toBe('getRecords');
     return response.data.fields;
   };
 

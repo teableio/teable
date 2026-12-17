@@ -1739,7 +1739,6 @@
       "codeCopying": "The app code is still being copied. Please try again in a moment.",
       "codeCopyFailed": "The app code failed to copy. Duplicate the app again.",
       "siteInfoLayoutNotEditable": "This app's code isn't set up to accept site info edits here. Send a chat message asking the AI to change the site title, description or icon instead.",
-      "siteInfoManagedInCode": "This app manages its site title and description in code. Send a chat message asking the AI to change them instead.",
       "accessLinkSetupFailed": "Access link setup failed: {{detail}}",
       "zipNotAppProject": "The imported ZIP is not a valid app project: package.json is missing at the project root",
       "zipExceedsLimits": "The imported ZIP exceeds app archive limits ({{detail}})",

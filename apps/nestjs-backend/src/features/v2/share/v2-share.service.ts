@@ -218,8 +218,7 @@ export class V2ShareService {
         }
       )
     );
-    if (input.search?.[0])
-      await this.searchAdmission.assertSearchAllowed(scope.tableId, { route: 'native-v2' });
+    if (input.search?.[0]) await this.searchAdmission.assertSearchAllowed(scope.tableId);
     return this.unwrap(
       await scope.bus.execute<ListTableRecordsQuery, ListTableRecordsResult>(scope.context, query)
     );
@@ -332,8 +331,7 @@ export class V2ShareService {
             { table: scope.table, queryScope: scope.queryScope, searchFieldIds: scope.visible }
           )
         );
-        if (input.search?.[0])
-          await this.searchAdmission.assertSearchAllowed(scope.tableId, { route: 'native-v2' });
+        if (input.search?.[0]) await this.searchAdmission.assertSearchAllowed(scope.tableId);
         const result = this.unwrap(
           await scope.bus.execute<CountTableRecordsQuery, CountTableRecordsResult>(
             scope.context,
@@ -361,8 +359,7 @@ export class V2ShareService {
             { table: scope.table, queryScope: scope.queryScope }
           )
         );
-        if (input.search?.[0])
-          await this.searchAdmission.assertSearchAllowed(scope.tableId, { route: 'native-v2' });
+        if (input.search?.[0]) await this.searchAdmission.assertSearchAllowed(scope.tableId);
         const result = this.unwrap(
           await scope.bus.execute<AggregateTableRecordsQuery, AggregateTableRecordsResult>(
             scope.context,

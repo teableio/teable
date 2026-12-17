@@ -38,7 +38,7 @@ describeV2('Computed-only record updates (v2 e2e)', () => {
       const before = await getRecord(table.id, recordId);
       expect(before.status).toBe(200);
       expect(before.headers[X_TEABLE_V2_HEADER]).toBe('true');
-      expect(before.headers[X_TEABLE_V2_REASON_HEADER]).toBe('env_force_v2_all');
+      expect(before.headers[X_TEABLE_V2_REASON_HEADER]).toBe('native_only');
       expect(before.headers[X_TEABLE_V2_FEATURE_HEADER]).toBe('getRecords');
       expect(before.data.fields).toMatchObject({ Text: 'initial', Number: 1 });
       expect(before.data.fields.Created).toEqual(expect.any(String));
@@ -56,7 +56,7 @@ describeV2('Computed-only record updates (v2 e2e)', () => {
       const after = await getRecord(table.id, recordId);
       expect(after.status).toBe(200);
       expect(after.headers[X_TEABLE_V2_HEADER]).toBe('true');
-      expect(after.headers[X_TEABLE_V2_REASON_HEADER]).toBe('env_force_v2_all');
+      expect(after.headers[X_TEABLE_V2_REASON_HEADER]).toBe('native_only');
       expect(after.headers[X_TEABLE_V2_FEATURE_HEADER]).toBe('getRecords');
       expect(after.data.fields).toEqual(before.data.fields);
 

@@ -5,6 +5,8 @@ import { FieldOpenApiV2Module } from '../field/open-api/field-open-api-v2.module
 import { V2Module } from '../v2/v2.module';
 import { ForeignKeyIntegrityService } from './foreign-key.service';
 import { IntegrityPrimaryRepairService } from './integrity-primary-repair.service';
+import { IntegrityRepairAccessService } from './integrity-repair-access.service';
+import { IntegrityV2StreamService } from './integrity-v2-stream.service';
 import { IntegrityV2Controller } from './integrity-v2.controller';
 import { IntegrityV2Service } from './integrity-v2.service';
 import { IntegrityController } from './integrity.controller';
@@ -20,9 +22,10 @@ import { UniqueIndexService } from './unique-index.service';
     LinkFieldIntegrityService,
     LinkIntegrityService,
     IntegrityPrimaryRepairService,
+    IntegrityRepairAccessService,
     IntegrityV2Service,
+    IntegrityV2StreamService,
     UniqueIndexService,
   ],
-  exports: [LinkIntegrityService],
 })
 export class IntegrityModule {}

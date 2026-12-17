@@ -30,6 +30,7 @@ export type TableQueryDecisionReason =
 
 export type TableQueryDecisionPolicyConfig = {
   readonly autoAcceptMode: TableQueryAutoAcceptMode;
+  readonly autoAcceptKinds?: readonly string[];
   /** Minimum plan-cost improvement (positive pct) required for evidence-backed auto accept. */
   readonly minCostImprovementPct: number;
   /** Auto-accept for tables at or above this estimated row count always requires a human. */
@@ -218,6 +219,18 @@ export class TableQueryDecisionPolicy {
 
   constructor(config: Partial<TableQueryDecisionPolicyConfig> = {}) {
     this.config = { ...defaultTableQueryDecisionPolicyConfig, ...config };
+  }
+
+  get shadow(): boolean {
+    return this.config.autoAcceptMode === 'shadow';
+  }
+
+  allowsAutoAcceptKind(kind: string): boolean {
+    return (
+      kind.startsWith('create_') &&
+      kind !== 'create_search_access_path' &&
+      (this.config.autoAcceptKinds?.includes(kind) ?? true)
+    );
   }
 
   reclaimConfig(): Pick<

@@ -29,6 +29,14 @@ export const signupSchema = signinSchema.extend({
     .optional(),
   inviteCode: z.string().optional(),
   turnstileToken: z.string().optional(),
+  // The invitation link the sign-up came from. With sign-up closed, it is what lets someone
+  // invited by email claim the account the invitation created for them.
+  invitation: z
+    .object({
+      invitationId: z.string(),
+      invitationCode: z.string(),
+    })
+    .optional(),
 });
 
 export type ISignup = z.infer<typeof signupSchema>;

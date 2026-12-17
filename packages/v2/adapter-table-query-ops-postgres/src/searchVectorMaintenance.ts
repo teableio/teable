@@ -12,6 +12,9 @@ import { toInfrastructureError } from './helpers';
 import type { UnknownPostgresDatabase } from './types';
 
 export type SearchMaintenanceOptions = {
+  readonly scheduleSchemaChanges?: boolean;
+  readonly allowReclaim?: boolean;
+  readonly resolveReclaimDb?: (tableId: string) => Promise<Kysely<UnknownPostgresDatabase> | null>;
   readonly windowUtc?: string;
   readonly knownSmallRowCap?: number;
   readonly allowUnknownOrLargeRewrite?: boolean;
@@ -112,12 +115,13 @@ export class PostgresTableSearchVectorSchemaMaintenanceScheduler implements Tabl
         if (existing) {
           await sql`
             UPDATE table_query_remediation_task
-            SET payload = ${JSON.stringify({
-              trigger: 'schema_change',
-              reason: input.reason,
-              configKey: activeConfig.candidate_key,
-              configScope: activeConfig.search_scope,
-            })}::jsonb,
+            SET kind = 'rebuild_search_access_path',
+                payload = ${JSON.stringify({
+                  trigger: 'schema_change',
+                  reason: input.reason,
+                  configKey: activeConfig.candidate_key,
+                  configScope: activeConfig.search_scope,
+                })}::jsonb,
                 last_modified_time = now()
             WHERE id = ${existing.id}
           `.execute(trx);

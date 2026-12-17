@@ -454,7 +454,7 @@ describe('V2 attachment batch no-op race (real multipart/PostgreSQL e2e)', () =>
         }
       );
       expect(undoResponse.status).toBe(201);
-      expect(undoResponse.headers[X_TEABLE_V2_HEADER]).toBe('true');
+      expect(undoResponse.headers[X_TEABLE_V2_HEADER]).toBeUndefined();
       expect(undoResponse.headers[X_TEABLE_UNDO_REDO_ENGINE_HEADER]).toBe('v2');
       expect(undoResponse.data).toMatchObject({ status: 'empty' });
     } finally {

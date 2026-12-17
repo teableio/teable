@@ -26,8 +26,13 @@ import { ensureTableQueryOpsSchema, type TableQueryOpsDatabase } from './schema'
 import { PostgresTableSearchVectorSchemaMaintenanceScheduler } from './searchVectorMaintenance';
 import type { UnknownPostgresDatabase } from './types';
 
-const enabled = process.env.TEABLE_V2_RUN_MANAGEMENT_PG_INTEGRATION === '1';
 const connectionString = process.env.PRISMA_DATABASE_URL;
+const enabled =
+  process.env.TEABLE_V2_RUN_MANAGEMENT_PG_INTEGRATION === '1' ||
+  (process.env.GITHUB_ACTIONS === 'true' &&
+    /^postgresql:\/\/[^/]+@(?:localhost|127\.0\.0\.1):5432\/teable_test$/.test(
+      connectionString ?? ''
+    ));
 if (enabled && !connectionString)
   throw new Error(
     'Management PG acceptance requires PRISMA_DATABASE_URL pointing to a disposable local PostgreSQL database'
@@ -47,12 +52,13 @@ const queued = (
   },
   kind: Parameters<
     typeof TableQueryRemediationTask.createQueued
-  >[0]['kind'] = 'create_search_access_path'
+  >[0]['kind'] = 'create_search_access_path',
+  baseId = 'bseExample'
 ) =>
   TableQueryRemediationTask.createQueued({
     id,
     tableId,
-    baseId: 'bseExample',
+    baseId,
     kind,
     payload,
     now: new Date(),
@@ -90,6 +96,7 @@ const unwrapTaskResult = <T>(result: Result<T, DomainError>): T => {
   beforeEach(async () => {
     await db.deleteFrom('table_query_remediation_task').execute();
     await db.deleteFrom('table_query_search_vector_config').execute();
+    await db.deleteFrom('table_query_decision_log').execute();
   });
   afterAll(async () => {
     await db?.destroy();
@@ -283,6 +290,8 @@ const unwrapTaskResult = <T>(result: Result<T, DomainError>): T => {
       scope,
       allowedKinds,
       allowManualIndexExecution: scope === 'manual_search',
+      allowAutomaticRepair: true,
+      allowAutomaticReclaim: true,
       allowPolicyIndexExecution: false,
     });
 
@@ -462,6 +471,159 @@ const unwrapTaskResult = <T>(result: Result<T, DomainError>): T => {
           unwrapTaskResult(completed.succeed({ recovered: true }, new Date()))
         )
       );
+    }
+  );
+
+  it('parks abandoned maintenance in shadow without stealing a live session or losing the last attempt', async () => {
+    const now = new Date();
+    const stale = new Date(now.getTime() - 120_000);
+    const journal = { kind: 'search_generation', phase: 'column_ready', indexName: 'candidate' };
+    const rebuild = queued(
+      'tqt_rebuild',
+      'tblRebuild',
+      { trigger: 'schema_change' },
+      'rebuild_search_access_path'
+    );
+    const drop = queued(
+      'tqt_drop',
+      'tblDrop',
+      { trigger: 'reclaim', scopeKey: 'retired' },
+      'drop_search_access_path',
+      'bseOther'
+    );
+    for (const task of [rebuild, drop]) {
+      unwrapTaskResult(await repository.save(context, task));
+      unwrapTaskResult(await repository.save(context, unwrapTaskResult(task.start('old', now))));
+    }
+    await sql`UPDATE table_query_remediation_task SET attempts = max_attempts, locked_at = ${stale},
+      execution_state = CASE WHEN id = 'tqt_rebuild' THEN ${JSON.stringify(journal)}::jsonb END`.execute(
+      db
+    );
+    const departed = unwrapTaskResult(await repository.findById(context, 'tqt_rebuild'));
+    unwrapTaskResult(await repository.save(context, queued('tqt_other', 'tblOther')));
+    const manual = {
+      scope: 'manual_search' as const,
+      workerId: 'manual',
+      now,
+      allowedKinds: ['create_search_access_path'] as const,
+      allowManualIndexExecution: true,
+      allowPolicyIndexExecution: false,
+      recoverableMaintenanceKinds: [],
+    };
+    const completeManual = async (task: TableQueryRemediationTask) => {
+      const started = unwrapTaskResult(
+        await repository.save(context, unwrapTaskResult(task.start(manual.workerId, now)))
+      );
+      unwrapTaskResult(await repository.save(context, unwrapTaskResult(started.succeed({}, now))));
+    };
+    // A manual worker's own restricted scope says nothing about the other workers' grants.
+    expect(
+      unwrapTaskResult(
+        await repository.claimNextAccepted(context, {
+          ...manual,
+          recoverableMaintenanceKinds: ['rebuild_search_access_path', 'drop_search_access_path'],
+        })
+      )
+    ).toBeUndefined();
+    await db.transaction().execute(async (session) => {
+      await sql`SELECT pg_advisory_xact_lock(hashtext('teable.table_query_ops.search_vector'),
+        hashtext('tblRebuild'))`.execute(session);
+      // Only the abandoned reclaim may release a global slot.
+      const other = unwrapTaskResult(await repository.claimNextAccepted(context, manual))!;
+      expect(other.snapshot().id).toBe('tqt_other');
+      expect(
+        unwrapTaskResult(await repository.findById(context, 'tqt_drop')).snapshot()
+      ).toMatchObject({ status: 'queued', attempts: 3, resumeAttempt: true });
+      expect(
+        unwrapTaskResult(await repository.findById(context, 'tqt_rebuild')).snapshot()
+      ).toEqual(departed.snapshot());
+      await completeManual(other);
+      unwrapTaskResult(await repository.saveIfAbsent(context, queued('tqt_same', 'tblRebuild')));
+      expect(unwrapTaskResult(await repository.claimNextAccepted(context, manual))).toBeUndefined();
+    });
+    const same = unwrapTaskResult(await repository.claimNextAccepted(context, manual))!;
+    expect(same.snapshot().id).toBe('tqt_same');
+    await completeManual(same);
+    const parked = unwrapTaskResult(await repository.findById(context, 'tqt_rebuild'));
+    expect(parked.snapshot()).toMatchObject({
+      status: 'queued',
+      attempts: 3,
+      resumeAttempt: true,
+      lockedBy: undefined,
+      lockedAt: stale,
+      payload: rebuild.snapshot().payload,
+    });
+    expect(parked.start('old', now).isErr()).toBe(true);
+    const staleCompletion = unwrapTaskResult(departed.succeed({}, now));
+    expect((await repository.save(context, staleCompletion)).isErr()).toBe(true);
+    expect((await repository.save(context, queued('tqt_new', 'tblRebuild'))).isErr()).toBe(true);
+
+    // Even a reclaim that already wrote its retirement receipt must remain resumable.
+    await sql`INSERT INTO table_query_search_vector_config
+      (id, base_id, table_id, candidate_key, generated_column_name, index_name,
+        field_ids, field_db_names, status, last_inspection)
+      VALUES ('retired', 'bseOther', 'tblDrop', 'retired', 'retired_column', 'retired_index',
+        '[]'::jsonb, '[]'::jsonb, 'disabled', '{"staleReasons":["reclaimed_after_grace"]}'::jsonb)`.execute(
+      db
+    );
+    for (const task of [rebuild, drop]) {
+      const resumed = unwrapTaskResult(
+        await claim('restored', now, 'search_maintenance', [task.snapshot().kind])
+      )!;
+      expect(resumed.snapshot().id).toBe(task.snapshot().id);
+      const running = unwrapTaskResult(
+        await repository.save(context, unwrapTaskResult(resumed.start('restored', now)))
+      );
+      expect(running.snapshot()).toMatchObject({ status: 'running', attempts: 3, maxAttempts: 3 });
+    }
+    const row = await db
+      .selectFrom('table_query_remediation_task')
+      .select('execution_state')
+      .where('id', '=', 'tqt_rebuild')
+      .executeTakeFirstOrThrow();
+    expect(row.execution_state).toEqual(journal);
+  });
+
+  it.each(['all', 'search_maintenance'] as const)(
+    'parks a revoked maintenance grant in %s only after reservation expiry',
+    async (scope) => {
+      const now = new Date();
+      const task = queued(
+        'tqt_legacy',
+        'tblLegacy',
+        { trigger: 'schema_change' },
+        'rebuild_search_vector'
+      );
+      unwrapTaskResult(await repository.save(context, task));
+      const running = unwrapTaskResult(
+        await repository.save(context, unwrapTaskResult(task.start('old', now)))
+      );
+      const input = {
+        scope,
+        workerId: 'new',
+        now: new Date(now.getTime() + 60_000),
+        allowedKinds: scope === 'all' ? [task.snapshot().kind] : [],
+        allowAutomaticRepair: scope === 'search_maintenance',
+        allowManualIndexExecution: false,
+        allowPolicyIndexExecution: false,
+      };
+      expect(unwrapTaskResult(await repository.claimNextAccepted(context, input))).toBeUndefined();
+      expect(unwrapTaskResult(await repository.findById(context, 'tqt_legacy')).snapshot()).toEqual(
+        running.snapshot()
+      );
+      const expired = { ...input, now: new Date(now.getTime() + 60_001) };
+      expect(
+        unwrapTaskResult(await repository.claimNextAccepted(context, expired))
+      ).toBeUndefined();
+      expect(
+        unwrapTaskResult(await repository.findById(context, 'tqt_legacy')).snapshot()
+      ).toMatchObject({
+        status: 'queued',
+        attempts: 1,
+        resumeAttempt: true,
+        lockedBy: undefined,
+      });
+      expect((await repository.save(context, running)).isErr()).toBe(true);
     }
   );
 
@@ -771,6 +933,151 @@ const unwrapTaskResult = <T>(result: Result<T, DomainError>): T => {
     expect((await claim('general'))._unsafeUnwrap()?.snapshot().id).not.toBe('tqt_manual');
   });
 
+  it.each(['all', 'search_maintenance'] as const)(
+    'fences old schema and reclaim tasks independently in the %s scope',
+    async (scope) => {
+      const input = {
+        scope,
+        workerId: 'policy-worker',
+        now: new Date(),
+        allowedKinds: ['rebuild_search_access_path', 'drop_search_access_path'] as const,
+        allowManualIndexExecution: true,
+        allowPolicyIndexExecution: true,
+      };
+      unwrapTaskResult(
+        await repository.save(
+          context,
+          queued(
+            'tqt_schema',
+            'tblSchema',
+            { trigger: 'schema_change' },
+            'rebuild_search_access_path'
+          )
+        )
+      );
+      unwrapTaskResult(
+        await repository.save(
+          context,
+          queued(
+            'tqt_old',
+            'tblOld',
+            { trigger: 'reclaim', scopeKey: 'old' },
+            'drop_search_access_path'
+          )
+        )
+      );
+      await sql`INSERT INTO table_query_search_vector_config
+        (id, base_id, table_id, candidate_key, generated_column_name, index_name,
+         field_ids, field_db_names, status, reclaim_drop_after, reclaim_drop_queued_at)
+        VALUES ('old', 'bseExample', 'tblOld', 'old', 'old_column', 'old_index',
+          '[]'::jsonb, '[]'::jsonb, 'disabled', now() - interval '1 minute', now())`.execute(db);
+      expect(unwrapTaskResult(await repository.claimNextAccepted(context, input))).toBeUndefined();
+      const drop = unwrapTaskResult(
+        await repository.claimNextAccepted(context, { ...input, allowAutomaticReclaim: true })
+      )!;
+      expect(drop.snapshot().id).toBe('tqt_old');
+      const running = unwrapTaskResult(
+        await repository.save(context, unwrapTaskResult(drop.start(input.workerId, input.now)))
+      );
+      unwrapTaskResult(
+        await repository.save(context, unwrapTaskResult(running.succeed({}, input.now)))
+      );
+      const repair = unwrapTaskResult(
+        await repository.claimNextAccepted(context, { ...input, allowAutomaticRepair: true })
+      );
+      expect(repair?.snapshot().id).toBe('tqt_schema');
+    }
+  );
+
+  it('dispatches an admin-approved investigation only through the general worker', async () => {
+    const task = queued(
+      'tqt_investigate',
+      'tblReview',
+      { trigger: 'admin_index' },
+      'manual_investigation'
+    );
+    unwrapTaskResult(await repository.save(context, task));
+    for (const scope of ['manual_search', 'search_maintenance'] as const) {
+      const other = await claim('other', new Date(), scope, ['manual_investigation']);
+      expect(unwrapTaskResult(other)).toBeUndefined();
+    }
+    const claimed = unwrapTaskResult(await claim('general'))!;
+    expect(claimed.snapshot().id).toBe('tqt_investigate');
+    const running = unwrapTaskResult(
+      await repository.save(context, unwrapTaskResult(claimed.start('general', new Date())))
+    );
+    expect(unwrapTaskResult(await claim('replacement'))).toBeUndefined();
+    await sql`UPDATE table_query_remediation_task SET locked_at = now() - interval '2 minutes'
+      WHERE id = 'tqt_investigate'`.execute(db);
+    expect(unwrapTaskResult(await claim('other', new Date(), 'manual_search'))).toBeUndefined();
+    const replacement = unwrapTaskResult(await claim('replacement'))!;
+    const resumed = unwrapTaskResult(
+      await repository.save(context, unwrapTaskResult(replacement.start('replacement', new Date())))
+    );
+    expect(resumed.snapshot()).toMatchObject({ id: 'tqt_investigate', attempts: 1 });
+    expect(
+      (await repository.save(context, unwrapTaskResult(running.succeed({}, new Date())))).isErr()
+    ).toBe(true);
+    const executorDb = db as unknown as Kysely<UnknownPostgresDatabase>;
+    const executor = new PostgresTableQueryRemediationExecutor(executorDb, executorDb);
+    const result = unwrapTaskResult(
+      await executor.execute(context, { task: resumed, allowManualIndexExecution: false })
+    );
+    expect(result).toEqual({ skipped: true, reason: 'manual investigation task' });
+    const completed = unwrapTaskResult(resumed.succeed(result, new Date()));
+    unwrapTaskResult(await repository.save(context, completed));
+    expect((await repository.save(context, queued('tqt_next', 'tblReview'))).isOk()).toBe(true);
+  });
+
+  it('never authorizes ordinary index repair from a search repair grant and policy decision', async () => {
+    const task = queued('tqt_repair', 'tblRepair', { kind: 'repair_index' }, 'repair_index');
+    unwrapTaskResult(await repository.save(context, task));
+    await sql`UPDATE table_query_remediation_task SET recommendation_id = 'repair-rec'
+      WHERE id = 'tqt_repair'`.execute(db);
+    await sql`INSERT INTO table_query_decision_log
+      (id, base_id, table_id, scope_key, action, actor, outcome, reason_codes, recommendation_id,
+       would_auto_accept, decided_at)
+      VALUES ('repair-grant', 'bseExample', 'tblRepair', 'p', 'auto_accept', 'system_policy',
+        'pending', '[]'::jsonb, 'repair-rec', true, now())`.execute(db);
+    const claimed = await repository.claimNextAccepted(context, {
+      scope: 'all',
+      workerId: 'general',
+      now: new Date(),
+      allowedKinds: ['repair_index'],
+      allowAutomaticRepair: true,
+      allowManualIndexExecution: true,
+      allowPolicyIndexExecution: true,
+    });
+    expect(unwrapTaskResult(claimed)).toBeUndefined();
+  });
+
+  it('requires current policy permission and a pending decision even with manual execution on', async () => {
+    const input = {
+      scope: 'all' as const,
+      workerId: 'advisor-worker',
+      now: new Date(),
+      allowedKinds: ['create_filter_index'] as const,
+      allowManualIndexExecution: true,
+      allowPolicyIndexExecution: false,
+    };
+    unwrapTaskResult(
+      await repository.save(context, queued('tqt_policy', 'tblPolicy', {}, 'create_filter_index'))
+    );
+    await sql`UPDATE table_query_remediation_task SET recommendation_id = 'policy-rec'
+      WHERE id = 'tqt_policy'`.execute(db);
+    const granted = { ...input, allowPolicyIndexExecution: true };
+    expect(unwrapTaskResult(await repository.claimNextAccepted(context, granted))).toBeUndefined();
+    await sql`INSERT INTO table_query_decision_log
+      (id, base_id, table_id, scope_key, action, actor, outcome, reason_codes, recommendation_id,
+       would_auto_accept, decided_at)
+      VALUES ('policy-grant', 'bseExample', 'tblPolicy', 'p', 'auto_accept', 'system_policy',
+        'pending', '[]'::jsonb, 'policy-rec', true, now())`.execute(db);
+    expect(unwrapTaskResult(await repository.claimNextAccepted(context, input))).toBeUndefined();
+    expect(
+      unwrapTaskResult(await repository.claimNextAccepted(context, granted))?.snapshot().id
+    ).toBe('tqt_policy');
+  });
+
   it('serializes same-space schema and reclaim tasks in the search maintenance scope', async () => {
     const kinds = [
       'create_search_access_path',
@@ -1046,6 +1353,7 @@ const unwrapTaskResult = <T>(result: Result<T, DomainError>): T => {
         scope: 'search_maintenance',
         now: new Date(),
         allowedKinds: ['rebuild_search_access_path'],
+        allowAutomaticRepair: true,
         allowManualIndexExecution: false,
         allowPolicyIndexExecution: false,
       })
@@ -1079,17 +1387,27 @@ const unwrapTaskResult = <T>(result: Result<T, DomainError>): T => {
     const first = (
       await scheduler.schedule(context, { table, reason: 'field_created' })
     )._unsafeUnwrap()!;
+    await sql`UPDATE table_query_remediation_task SET kind = 'rebuild_search_vector'
+      WHERE id = ${first.taskId}`.execute(db);
+    const merged = unwrapTaskResult(
+      await scheduler.schedule(context, { table, reason: 'field_created' })
+    );
+    expect(merged).toMatchObject({ status: 'coalesced', taskId: first.taskId });
     const reserved = (
       await repository.claimNextAccepted(context, {
         workerId: 'schema-worker',
         scope: 'all',
         now: new Date(),
         allowedKinds: ['rebuild_search_access_path'],
+        allowAutomaticRepair: true,
         allowManualIndexExecution: false,
         allowPolicyIndexExecution: false,
       })
     )._unsafeUnwrap()!;
-    expect(reserved.snapshot().id).toBe(first.taskId);
+    expect(reserved.snapshot()).toMatchObject({
+      id: first.taskId,
+      kind: 'rebuild_search_access_path',
+    });
     const next = (
       await scheduler.schedule(context, { table, reason: 'field_updated' })
     )._unsafeUnwrap()!;

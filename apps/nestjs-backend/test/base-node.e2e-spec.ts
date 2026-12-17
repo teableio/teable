@@ -279,7 +279,7 @@ describe('BaseNodeController (e2e) /api/base/:baseId/node', () => {
       expect(response.status).toBe(201);
       expect(response.headers['x-teable-v2']).toBe('true');
       expect(response.headers['x-teable-v2-feature']).toBe('createTable');
-      expect(['new_base', 'env_force_v2_all']).toContain(response.headers['x-teable-v2-reason']);
+      expect(response.headers['x-teable-v2-reason']).toBe('native_only');
 
       nodesToCleanup.push(response.data.id);
     });
@@ -478,7 +478,7 @@ describe('BaseNodeController (e2e) /api/base/:baseId/node', () => {
       expect(response.status).toBe(201);
       expect(response.headers['x-teable-v2']).toBe('true');
       expect(response.headers['x-teable-v2-feature']).toBe('createTable');
-      expect(['new_base', 'env_force_v2_all']).toContain(response.headers['x-teable-v2-reason']);
+      expect(response.headers['x-teable-v2-reason']).toBe('native_only');
 
       nodesToCleanup.push(response.data.id);
 
@@ -770,7 +770,7 @@ describe('BaseNodeController (e2e) /api/base/:baseId/node', () => {
       expect(response.status).toBe(200);
       expect(response.headers['x-teable-v2']).toBe('true');
       expect(response.headers['x-teable-v2-feature']).toBe('deleteTable');
-      expect(['new_base', 'env_force_v2_all']).toContain(response.headers['x-teable-v2-reason']);
+      expect(response.headers['x-teable-v2-reason']).toBe('native_only');
 
       const error = await getError(() => getBaseNode(baseId, table.data.id));
       expect(error?.status).toBeGreaterThanOrEqual(400);
@@ -1198,7 +1198,7 @@ describe('BaseNodeController (e2e) /api/base/:baseId/node', () => {
       expect(response.status).toBe(201);
       expect(response.headers['x-teable-v2']).toBe('true');
       expect(response.headers['x-teable-v2-feature']).toBe('duplicateTable');
-      expect(['new_base', 'env_force_v2_all']).toContain(response.headers['x-teable-v2-reason']);
+      expect(response.headers['x-teable-v2-reason']).toBe('native_only');
 
       nodesToCleanup.push(response.data.id);
       expect(response.data.resourceMeta?.name).toBe('Duplicated Table Via Node Route');

@@ -10,10 +10,12 @@ import { err, ok, type Result } from 'neverthrow';
 
 import { toInfrastructureError } from './helpers';
 import type { TableQueryObservationDatabase, TableQueryOpsDatabase } from './schema';
+import type { SearchMaintenanceOptions } from './searchVectorMaintenance';
 import type { UnknownPostgresDatabase } from './types';
 
 type ReadyConfigRow = {
   readonly config_version: string;
+  readonly physical: string;
   readonly table_id: string;
   readonly base_id: string;
   readonly candidate_key: string;
@@ -47,7 +49,7 @@ export const reclaimDropClaimExpiredBefore = (now: Date): Date =>
   new Date(now.getTime() - RECLAIM_DROP_CLAIM_TTL_MS);
 
 /**
- * Supplies reclaim candidates for the analyzer sweep. Index-usage deltas are
+ * Supplies reclaim candidates for the worker sweep. Index-usage deltas are
  * measured against a baseline persisted in dedicated config columns (owned by
  * this source alone — the inspection JSONB is replaced wholesale by other
  * writers); a delta only becomes known once the baseline is at least idleMs
@@ -57,7 +59,8 @@ export class PostgresTableSearchAccessPathReclaimSource implements TableSearchAc
   constructor(
     private readonly opsMetaDb: Kysely<TableQueryOpsDatabase>,
     private readonly observationDb: Kysely<TableQueryObservationDatabase>,
-    private readonly dataDb: Kysely<UnknownPostgresDatabase>
+    private readonly dataDb: Kysely<UnknownPostgresDatabase>,
+    private readonly resolveReclaimDb?: SearchMaintenanceOptions['resolveReclaimDb']
   ) {}
 
   async listCandidates(
@@ -68,12 +71,14 @@ export class PostgresTableSearchAccessPathReclaimSource implements TableSearchAc
       const claimExpiredBefore = reclaimDropClaimExpiredBefore(input.now);
       const [configs, dueConfigs] = await Promise.all([
         sql<ReadyConfigRow>`
-        SELECT xmin::text AS config_version,
-               table_id, base_id, candidate_key, index_name, serving_snapshot,
-               reclaim_idx_scan_baseline, reclaim_sampled_at,
-               created_time, last_modified_time
-        FROM table_query_search_vector_config
-        WHERE status = 'ready'
+        SELECT c.xmin::text AS config_version, t.db_table_name AS physical,
+               c.table_id, c.base_id, c.candidate_key, c.index_name, c.serving_snapshot,
+               c.reclaim_idx_scan_baseline, c.reclaim_sampled_at,
+               c.created_time, c.last_modified_time
+        FROM table_query_search_vector_config c
+        JOIN table_meta t ON t.id = c.table_id AND t.base_id = c.base_id
+        WHERE c.status = 'ready' AND t.deleted_time IS NULL
+          AND t.search_index->>'definitionKey' = c.candidate_key
       `.execute(this.opsMetaDb as unknown as Kysely<UnknownPostgresDatabase>),
         sql<DueConfigRow>`
         SELECT xmin::text AS config_version,
@@ -104,42 +109,22 @@ export class PostgresTableSearchAccessPathReclaimSource implements TableSearchAc
       }));
       if (!held.length) return ok(due);
 
-      const [activityByTable, idxScanByIndex] = await Promise.all([
-        this.readLastSearchActivity(held.map((config) => config.table_id)),
-        this.readIndexScans(
-          held.flatMap((config) => {
-            const snapshot = decodeTableSearchIndex(config.serving_snapshot);
-            return [
-              ...new Set([
-                config.index_name,
-                ...(snapshot?.residual ? [snapshot.residual.indexName] : []),
-              ]),
-            ];
-          })
-        ),
-      ]);
-
+      const activityByTable = await this.readLastSearchActivity(
+        held.map((config) => config.table_id)
+      );
       const candidates: TableSearchAccessPathReclaimCandidate[] = [...due];
       for (const config of held) {
         const readyAt = (config.last_modified_time ?? config.created_time)!;
         const lastSearchActivityAt = activityByTable.get(config.table_id);
-        const indexScanEvidence = await this.resolveIndexScanEvidence(
-          config,
-          (() => {
-            const snapshot = decodeTableSearchIndex(config.serving_snapshot);
-            const names = [
-              ...new Set([
-                config.index_name,
-                ...(snapshot?.residual ? [snapshot.residual.indexName] : []),
-              ]),
-            ];
-            const values = names.map((name) => idxScanByIndex.get(name));
-            return values.some((value) => value === undefined)
-              ? undefined
-              : values.reduce<number>((total, value) => total + value!, 0);
-          })(),
-          input
-        );
+        if (
+          !lastSearchActivityAt ||
+          input.now.getTime() - lastSearchActivityAt.getTime() < input.idleMs
+        )
+          continue;
+        // A failed data route supplies no evidence. Other routes and due drops are independent.
+        const scans = await this.readIndexScans(config).catch(() => undefined);
+        if (scans === undefined) continue;
+        const indexScanEvidence = await this.resolveIndexScanEvidence(config, scans, input);
         candidates.push({
           phase: 'active',
           tableId: config.table_id,
@@ -270,19 +255,28 @@ export class PostgresTableSearchAccessPathReclaimSource implements TableSearchAc
     return map;
   }
 
-  private async readIndexScans(indexNames: string[]): Promise<Map<string, number>> {
-    const result = await sql<{ indexrelname: string; idx_scan: number | string | null }>`
-      SELECT indexrelname, COALESCE(SUM(idx_scan), 0) AS idx_scan
-      FROM pg_stat_user_indexes
-      WHERE indexrelname = ANY(${indexNames})
-      GROUP BY indexrelname
-    `.execute(this.dataDb);
-    const map = new Map<string, number>();
-    for (const row of result.rows) {
-      const value = Number(row.idx_scan);
-      if (Number.isFinite(value)) map.set(row.indexrelname, value);
-    }
-    return map;
+  private async readIndexScans(config: ReadyConfigRow): Promise<number | undefined> {
+    const db = this.resolveReclaimDb ? await this.resolveReclaimDb(config.table_id) : this.dataDb;
+    if (!db) return undefined;
+    const dot = config.physical.indexOf('.');
+    const schema = dot < 0 ? config.base_id : config.physical.slice(0, dot);
+    const table = config.physical.slice(dot + 1);
+    const snapshot = decodeTableSearchIndex(config.serving_snapshot);
+    const names = new Set([config.index_name]);
+    if (snapshot?.residual) names.add(snapshot.residual.indexName);
+    const result = await sql<{ scans: string | null }>`
+      SELECT sum(s.idx_scan) AS scans
+      FROM pg_catalog.pg_stat_user_indexes s
+      JOIN pg_catalog.pg_index i ON i.indexrelid = s.indexrelid
+      WHERE s.schemaname = ${schema} AND s.relname = ${table}
+        AND s.indexrelname = ANY(${[...names]}::name[])
+        AND i.indisvalid AND i.indisready AND i.indislive
+        AND current_setting('track_counts') = 'on'
+      HAVING count(s.idx_scan) = ${names.size}
+    `.execute(db);
+    const scans = result.rows[0]?.scans;
+    if (scans == null || !Number.isSafeInteger(Number(scans))) return undefined;
+    return Number(scans);
   }
 
   private async resolveIndexScanEvidence(

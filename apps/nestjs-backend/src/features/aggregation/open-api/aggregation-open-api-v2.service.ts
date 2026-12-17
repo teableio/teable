@@ -102,7 +102,8 @@ export class AggregationOpenApiV2Service {
   async withProvisionReadyCache<T>(
     tableId: string,
     getCached: () => Promise<{ data: T } | null>,
-    load: () => Promise<T>
+    load: () => Promise<T>,
+    onReadinessFailure?: () => void
   ): Promise<T> {
     const raw = process.env.V2_TABLE_PROVISION_READY_WAIT_MS;
     const configured = raw == null || raw.trim() === '' ? 10_000 : Number(raw);
@@ -111,18 +112,24 @@ export class AggregationOpenApiV2Service {
       getCached,
       budgetMs: budget,
       wait: async (remainingMs) => {
-        const preparationStarted = Date.now();
-        const container = await this.v2ContainerService.getContainerForTable(tableId);
-        const context = await this.v2ContextFactory.createContext(container);
-        const repository = container.resolve<ITableRepository>(v2CoreTokens.tableRepository);
-        const id = TableId.create(tableId);
-        if (id.isErr()) throwV2QueryDomainError(id.error);
-        if (!repository.waitForReady)
-          throw new Error('Table repository does not support readiness probes');
-        const ready = await repository.waitForReady(context, TableByIdSpec.create(id.value), {
-          provisionWaitMs: Math.max(0, remainingMs - (Date.now() - preparationStarted)),
-        });
-        if (ready.isErr()) throwV2QueryDomainError(ready.error);
+        try {
+          const preparationStarted = Date.now();
+          const container = await this.v2ContainerService.getContainerForTable(tableId);
+          const context = await this.v2ContextFactory.createContext(container);
+          const repository = container.resolve<ITableRepository>(v2CoreTokens.tableRepository);
+          const id = TableId.create(tableId);
+          if (id.isErr()) throwV2QueryDomainError(id.error);
+          if (!repository.waitForReady)
+            throw new Error('Table repository does not support readiness probes');
+          const ready = await repository.waitForReady(context, TableByIdSpec.create(id.value), {
+            provisionWaitMs: Math.max(0, remainingMs - (Date.now() - preparationStarted)),
+          });
+          if (ready.isErr()) throwV2QueryDomainError(ready.error);
+        } catch (error) {
+          // A successful probe may still lead to a cache hit inside the lock.
+          onReadinessFailure?.();
+          throw error;
+        }
       },
       loadWithoutWait: () => this.provisionNoWait.run(true, load),
       isPending: (error) =>

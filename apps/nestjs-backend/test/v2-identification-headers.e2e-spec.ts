@@ -1,44 +1,54 @@
 /* eslint-disable sonarjs/no-duplicate-string */
 import type { INestApplication } from '@nestjs/common';
-import { FieldKeyType, FieldType, getRandomString, Relationship } from '@teable/core';
+import type { ISnapshotBase } from '@teable/core';
+import { FieldKeyType, FieldType, getRandomString, Relationship, ViewType } from '@teable/core';
+import { PrismaService } from '@teable/db-main-prisma';
 import {
   axios,
+  BaseNodeResourceType,
+  createBaseNode,
   createField,
+  deleteBaseNode,
   getRecord,
-  getRecords,
   getTaskStatusCollection,
+  GET_RECORDS_URL,
+  GET_ROW_COUNT,
   OPERATION_REDO_STREAM,
   OPERATION_UNDO_STREAM,
   redo,
   undo,
   updateRecord,
   urlBuilder,
+  X_CANARY_HEADER,
 } from '@teable/openapi';
-import type { ITableFullVo, IUndoRedoStreamDoneEvent, IUndoRedoStreamEvent } from '@teable/openapi';
+import type {
+  IRecord,
+  IRecordsVo,
+  IRowCountVo,
+  ITableFullVo,
+  IUndoRedoStreamDoneEvent,
+  IUndoRedoStreamEvent,
+} from '@teable/openapi';
+import { CountTableRecordsHandler } from '@teable/v2-core';
 import { CacheService } from '../src/cache/cache.service';
-
+import { CanaryService } from '../src/features/canary/canary.service';
 import {
   X_TEABLE_V2_FEATURE_HEADER,
   X_TEABLE_V2_HEADER,
   X_TEABLE_V2_REASON_HEADER,
 } from '../src/features/canary/interceptors/v2-indicator.interceptor';
+import { RecordOpenApiV2Service } from '../src/features/record/open-api/record-open-api-v2.service';
 import { X_TEABLE_UNDO_REDO_ENGINE_HEADER } from '../src/features/undo-redo/open-api/undo-redo.service';
 
-import { createTable, initApp, permanentDeleteTable, updateRecordByApi } from './utils/init-app';
+import {
+  createBase,
+  createTable,
+  initApp,
+  permanentDeleteBase,
+  permanentDeleteTable,
+  updateRecordByApi,
+} from './utils/init-app';
 
-/**
- * REQ-V2-01: every table response must carry the V2 identification headers
- * (`x-teable-v2` / `x-teable-v2-reason` / `x-teable-v2-feature`).
- *
- * T7804: `GET /api/table/:tableId/aggregation/task-status-collection` reported
- * `x-teable-v2: false` + reason `no_feature` because the route never registered
- * a V2 feature with the request hub, unlike its aggregation siblings.
- *
- * T7805: `POST /api/table/:tableId/undo-redo/undo-stream` and `/redo-stream`
- * (the routes the grid actually calls for Cmd+Z / Cmd+Shift+Z) carried no V2
- * headers at all, because `UndoRedoController` was never wired to the hub and
- * the SSE response flushes its headers before the handler returns.
- */
 const windowIdHeader = 'x-window-id';
 
 const postSseStream = async (
@@ -99,7 +109,7 @@ const postSseStream = async (
   };
 };
 
-describe('V2 identification headers for task-status-collection and undo/redo (T7804 T7805)', () => {
+describe('V2 execution headers (T7804 T7805 T8687)', () => {
   let app: INestApplication;
   let cookie: string;
   let table: ITableFullVo;
@@ -137,18 +147,145 @@ describe('V2 identification headers for task-status-collection and undo/redo (T7
     }
   });
 
-  it('aggregation/task-status-collection identifies as V2 like its aggregation siblings (T7804)', async () => {
+  it('does not attribute task status to either table engine (T7804 T8687)', async () => {
     const response = await getTaskStatusCollection(table.id);
 
     expect(response.status).toBe(200);
-    expect(response.headers[X_TEABLE_V2_HEADER]).toBe('true');
-    expect(response.headers[X_TEABLE_V2_REASON_HEADER]).toBe('env_force_v2_all');
-    expect(response.headers[X_TEABLE_V2_FEATURE_HEADER]).toBe('getTaskStatusCollection');
+    expect(response.data).toEqual({ fieldMap: {}, cells: [] });
+    expect(response.headers[X_TEABLE_V2_HEADER]).toBeUndefined();
+    expect(response.headers[X_TEABLE_V2_REASON_HEADER]).toBeUndefined();
+    expect(response.headers[X_TEABLE_V2_FEATURE_HEADER]).toBeUndefined();
+  });
 
-    // control: the aggregation sibling keeps its own attribution
-    const recordResponse = await getRecords(table.id, { take: 1 });
-    expect(recordResponse.headers[X_TEABLE_V2_HEADER]).toBe('true');
-    expect(recordResponse.headers[X_TEABLE_V2_FEATURE_HEADER]).toBe('getRecords');
+  const expectRejectedReadAttribution = async (tableId: string) => {
+    const read = vi.spyOn(app.get(RecordOpenApiV2Service), 'getRecords');
+    const recordUrl = urlBuilder(GET_RECORDS_URL, { tableId });
+    try {
+      const rejected = await axios.get(recordUrl, {
+        params: { take: -1 },
+        validateStatus: () => true,
+      });
+      expect(rejected.status).toBe(400);
+      expect(read).not.toHaveBeenCalled();
+      expect(rejected.headers[X_TEABLE_V2_HEADER]).toBeUndefined();
+      expect(rejected.headers[X_TEABLE_V2_REASON_HEADER]).toBeUndefined();
+      expect(rejected.headers[X_TEABLE_V2_FEATURE_HEADER]).toBeUndefined();
+
+      const invalid = await axios.get(recordUrl, {
+        params: { cursor: 'nonempty', skip: 1 },
+        validateStatus: () => true,
+      });
+      expect(invalid.status).toBe(400);
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(invalid.data.message).toContain('cursor cannot be combined with skip');
+      expect(invalid.data.data.domainCode).toBe('validation.invalid_filter');
+      expect(invalid.headers[X_TEABLE_V2_HEADER]).toBe('true');
+      expect(invalid.headers[X_TEABLE_V2_REASON_HEADER]).toBe('native_only');
+      expect(invalid.headers[X_TEABLE_V2_FEATURE_HEADER]).toBe('getRecords');
+    } finally {
+      read.mockRestore();
+    }
+  };
+
+  it('only attributes rejected reads that reach the record service (T8687)', async () => {
+    await expectRejectedReadAttribution(table.id);
+  });
+
+  it('attributes fresh counts, native record and socket reads independently of rollout (T8687)', async () => {
+    const base = await createBase({
+      spaceId: globalThis.testConfig.spaceId,
+      name: `native_v2_headers_${getRandomString(4)}`,
+    });
+    const prisma = app.get(PrismaService);
+    try {
+      await prisma.base.update({ where: { id: base.id }, data: { v2Enabled: false } });
+      vi.stubEnv('FORCE_V2_ALL', 'false');
+      vi.stubEnv('ENABLE_CANARY_FEATURE', 'false');
+
+      // Count and socket cache keys intentionally omit the override. Each run needs a cold key.
+      for (const canaryOverride of ['false', 'true', undefined] as const) {
+        const created = await createBaseNode(base.id, {
+          name: `Native table ${canaryOverride ?? 'default'}`,
+          resourceType: BaseNodeResourceType.Table,
+          fields: [{ name: 'Title', type: FieldType.SingleLineText }],
+          views: [{ name: 'Native grid', type: ViewType.Grid }],
+          records: [{ fields: { Title: 'Native row' } }],
+        });
+        expect(created.headers[X_TEABLE_V2_HEADER]).toBe('true');
+        expect(created.headers[X_TEABLE_V2_FEATURE_HEADER]).toBe('createTable');
+        expect(created.headers[X_TEABLE_V2_REASON_HEADER]).toBe('native_only');
+
+        const tableId = created.data.resourceId;
+        const storedBase = await prisma.base.findUniqueOrThrow({
+          where: { id: base.id },
+          select: { v2Enabled: true },
+        });
+        expect(storedBase.v2Enabled).toBe(false);
+        const recordUrl = urlBuilder(GET_RECORDS_URL, { tableId });
+        vi.stubEnv('ENABLE_CANARY_FEATURE', canaryOverride === undefined ? 'false' : 'true');
+        const headers = canaryOverride === undefined ? {} : { [X_CANARY_HEADER]: canaryOverride };
+        const admission = vi.spyOn(app.get(CanaryService), 'shouldUseV2ForBaseWithReason');
+        const count = vi.spyOn(CountTableRecordsHandler.prototype, 'handle');
+        try {
+          const rowCount = await axios.get<IRowCountVo>(urlBuilder(GET_ROW_COUNT, { tableId }), {
+            headers,
+          });
+          const decision = admission.mock.calls.findIndex(
+            ([, feature]) => feature === 'getRowCount'
+          );
+          expect(decision).toBeGreaterThanOrEqual(0);
+          await expect(admission.mock.results[decision].value).resolves.toEqual({
+            useV2: canaryOverride === 'true',
+            reason: canaryOverride === undefined ? 'disabled' : 'header_override',
+          });
+          expect(count.mock.calls.map(([, query]) => query.tableId.toString())).toEqual([tableId]);
+          expect(rowCount.data.rowCount).toBe(1);
+          expect(rowCount.headers[X_TEABLE_V2_HEADER]).toBe('true');
+          expect(rowCount.headers[X_TEABLE_V2_REASON_HEADER]).toBe('native_only');
+          expect(rowCount.headers[X_TEABLE_V2_FEATURE_HEADER]).toBe('getRowCount');
+        } finally {
+          count.mockRestore();
+          admission.mockRestore();
+        }
+
+        if (canaryOverride === undefined) {
+          await expectRejectedReadAttribution(tableId);
+        }
+        const records = await axios.get<IRecordsVo>(recordUrl, { params: { take: 1 }, headers });
+        expect(records.data.records.map((record) => record.fields.Title)).toEqual(['Native row']);
+        const recordId = records.data.records[0].id;
+        const docIds = await axios.post<{ ids: string[] }>(
+          `${recordUrl}/socket/doc-ids`,
+          { take: 1 },
+          { headers }
+        );
+        expect(docIds.data.ids).toEqual([recordId]);
+        const snapshots = await axios.post<ISnapshotBase<IRecord>[]>(
+          `${recordUrl}/socket/snapshot-bulk`,
+          { ids: [recordId] },
+          { headers }
+        );
+        expect(snapshots.data).toMatchObject([{ id: recordId, type: 'json0' }]);
+        for (const response of [records, docIds, snapshots]) {
+          expect(response.headers[X_TEABLE_V2_HEADER]).toBe('true');
+          expect(response.headers[X_TEABLE_V2_REASON_HEADER]).toBe('native_only');
+          expect(response.headers[X_TEABLE_V2_FEATURE_HEADER]).toBe('getRecords');
+        }
+      }
+
+      const folder = await createBaseNode(base.id, {
+        name: 'Host-only folder',
+        resourceType: BaseNodeResourceType.Folder,
+      });
+      const deleted = await deleteBaseNode(base.id, folder.data.id);
+      expect(deleted.data.resourceType).toBe(BaseNodeResourceType.Folder);
+      expect(deleted.headers[X_TEABLE_V2_HEADER]).toBeUndefined();
+      expect(deleted.headers[X_TEABLE_V2_REASON_HEADER]).toBeUndefined();
+      expect(deleted.headers[X_TEABLE_V2_FEATURE_HEADER]).toBeUndefined();
+    } finally {
+      vi.unstubAllEnvs();
+      await permanentDeleteBase(base.id);
+    }
   });
 
   it('undo-stream and redo-stream carry the V2 identification headers (T7805)', async () => {
@@ -254,7 +391,8 @@ describe('V2 identification headers for task-status-collection and undo/redo (T7
       });
       expect(undoResponse.data.status).toBe('empty');
       expect(undoResponse.headers[X_TEABLE_UNDO_REDO_ENGINE_HEADER]).toBe('v2');
-      expect(undoResponse.headers[X_TEABLE_V2_HEADER]).toBe('true');
+      expect(undoResponse.headers[X_TEABLE_V2_HEADER]).toBeUndefined();
+      expect(undoResponse.headers[X_TEABLE_V2_REASON_HEADER]).toBeUndefined();
 
       const undoStream = await postSseStream(
         OPERATION_UNDO_STREAM,
@@ -265,6 +403,8 @@ describe('V2 identification headers for task-status-collection and undo/redo (T7
       expect(undoStream.events).toContainEqual(
         expect.objectContaining({ id: 'done', engine: 'v2', status: 'empty' })
       );
+      expect(undoStream.headers[X_TEABLE_V2_HEADER]).toBeNull();
+      expect(undoStream.headers[X_TEABLE_V2_REASON_HEADER]).toBeNull();
     } finally {
       await app.get(CacheService).del(undoKey);
     }

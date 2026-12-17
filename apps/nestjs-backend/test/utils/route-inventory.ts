@@ -13,6 +13,7 @@ const routerSchema = z.object({
         .object({
           path: z.union([z.string(), z.array(z.string())]),
           methods: z.record(z.string(), z.boolean()),
+          stack: z.array(z.object({ method: z.string().optional(), handle: z.unknown() })),
         })
         .optional(),
     })
@@ -24,6 +25,13 @@ export interface IRegisteredRoute {
   path: string;
   /** Candidates for scope/diagnostics only; this does not identify the winning handler. */
   controllers: string[];
+  /**
+   * Every function Express runs for this key, in the order it runs them: middleware mounted with
+   * forRoutes() first, then route handlers. A Nest route handler carries the metadata of the
+   * controller method it calls (RouterExplorer copies it), which is how a caller can tell which
+   * of several identical declarations Express actually answers with.
+   */
+  handles: unknown[];
 }
 
 const declarationKeys = (metatype: object, target: object): string[] => {
@@ -56,6 +64,16 @@ const declaredControllers = (app: INestApplication): Map<string, string[]> => {
   return declarations;
 };
 
+type IInstalledRoute = NonNullable<z.infer<typeof routerSchema>['stack'][number]['route']>;
+
+/** The functions a route layer runs for one method; `router.all()` layers have no method. */
+const methodHandles = (route: IInstalledRoute, method: string): unknown[] => {
+  const verb = method === 'ALL' ? undefined : method.toLowerCase();
+  return route.stack
+    .filter((layer) => layer.method === undefined || layer.method === verb)
+    .map((layer) => layer.handle);
+};
+
 const installedRoutes = (router: z.infer<typeof routerSchema>): Map<string, IRegisteredRoute> => {
   const routes = new Map<string, IRegisteredRoute>();
   for (const { route } of router.stack) {
@@ -65,9 +83,13 @@ const installedRoutes = (router: z.infer<typeof routerSchema>): Map<string, IReg
       .filter(([, registered]) => registered)
       .map(([verb]) => (verb === '_all' ? 'ALL' : verb.toUpperCase()));
     for (const method of methods) {
+      const handles = methodHandles(route, method);
       for (const path of paths) {
         const key = `${method} ${path}`;
-        if (!routes.has(key)) routes.set(key, { key, path, controllers: [] });
+        const existing = routes.get(key);
+        if (existing) existing.handles.push(...handles);
+        // A layer can serve several paths; each key keeps its own list to append to.
+        else routes.set(key, { key, path, controllers: [], handles: [...handles] });
       }
     }
   }

@@ -549,18 +549,13 @@ export class ShareService {
     if (!viewId) {
       throw new CustomHttpException('Shared view not found', HttpErrorCode.NOT_FOUND);
     }
-    const legacyFilterEnforced = !this.cls.get('useV2');
-    if (legacyFilterEnforced) {
-      // Legacy routing keeps the field-aware snapshot checks; the v2 command's
-      // sanitizer can drop or narrow a legacy view condition.
-      await this.shareSocketService.validFieldSnapshotPermission(shareInfo, [fieldId]);
-      await this.shareSocketService.validRecordSnapshotPermission(shareInfo, [recordId]);
-    }
+    await this.shareSocketService.validFieldSnapshotPermission(shareInfo, [fieldId]);
+    await this.shareSocketService.validRecordSnapshotPermission(shareInfo, [recordId]);
     return this.recordOpenApiV2Service.buttonClick(shareInfo.tableId, recordId, fieldId, {
       viewId,
       includeHiddenFields: Boolean(shareInfo.shareMeta?.includeHiddenField),
       includeRecords: Boolean(shareInfo.shareMeta?.includeRecords),
-      viewFilterEnforced: legacyFilterEnforced,
+      targetRowFilter: shareInfo.targetAccess?.rowFilter,
     });
   }
 }

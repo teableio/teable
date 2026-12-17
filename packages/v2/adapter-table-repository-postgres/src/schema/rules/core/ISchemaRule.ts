@@ -155,6 +155,9 @@ export interface ISchemaRule {
    */
   readonly validationScope?: TableSchemaStatementScope;
 
+  /** Run the data repair statements together when backfill failure must roll back DDL. */
+  readonly transactionalDataRepair?: boolean;
+
   /**
    * Whether this rule can be auto-repaired by replaying `up()`.
    * Rules that need human intervention should mark themselves as `manual`.
@@ -207,6 +210,11 @@ export interface ISchemaRule {
    * @returns SQL statements to execute, or error if generation fails
    */
   up(ctx: SchemaRuleContext): Result<ReadonlyArray<TableSchemaStatementBuilder>, DomainError>;
+
+  /** Generates repair statements instead of `up()` when recovery needs persisted metadata. */
+  prepareRepair?(
+    ctx: SchemaRuleContext
+  ): Promise<Result<ReadonlyArray<TableSchemaStatementBuilder>, DomainError>>;
 
   /**
    * Generates SQL statements to revert this rule (drop column, remove index, etc.).

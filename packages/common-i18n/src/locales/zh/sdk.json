@@ -1734,7 +1734,6 @@
       "codeCopying": "应用代码仍在复制中，请稍后再试。",
       "codeCopyFailed": "应用代码复制失败，请重新复制该应用。",
       "siteInfoLayoutNotEditable": "这个应用的代码结构暂不支持在这里编辑站点信息，请在对话中让 AI 帮你修改站点标题、描述或图标",
-      "siteInfoManagedInCode": "这个应用的站点标题和描述由代码管理，请在对话中让 AI 帮你修改",
       "accessLinkSetupFailed": "访问链接设置失败：{{detail}}",
       "zipNotAppProject": "导入的 ZIP 不是有效的应用项目：根目录缺少 package.json",
       "zipExceedsLimits": "导入的 ZIP 超出应用压缩包限制（{{detail}}）",

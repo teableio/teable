@@ -1,4 +1,5 @@
 import { FieldType } from '@teable/core';
+import type { IV2SchemaIntegrityRepairResult } from '@teable/openapi';
 import { useFieldStaticGetter } from '@teable/sdk/hooks';
 import {
   Alert,
@@ -56,7 +57,7 @@ import {
   getLocalizedRuleDescription,
   getGroupDisplayName,
   getGroupDisplayState,
-  hasExecutableRepairStatements,
+  hasExecutableRepairPreview,
   integrityFilterStatuses,
   getPhaseText,
   translateIntegrityMessage,
@@ -238,7 +239,7 @@ type RepairRuleHandler = (
 type RepairRulePreviewHandler = (
   result: IntegrityResult,
   manualRepairValues?: ManualRepairValues
-) => Promise<IntegrityResult[]>;
+) => Promise<IV2SchemaIntegrityRepairResult[]>;
 
 const getManualRepairDefaultValues = (manualRepairSchema?: ManualRepairSchema) => {
   return Object.fromEntries(
@@ -506,7 +507,7 @@ const RepairRulePreviewDialog = ({
 }: {
   result: IntegrityResult;
   open: boolean;
-  dryRunResults: IntegrityResult[];
+  dryRunResults: IV2SchemaIntegrityRepairResult[];
   isSubmitting: boolean;
   canConfirm: boolean;
   onOpenChange: (open: boolean) => void;
@@ -515,10 +516,9 @@ const RepairRulePreviewDialog = ({
   const { t } = useTranslation(['table', 'common']);
   const previewResults = getPreviewResults(dryRunResults);
   const displayResults = previewResults.length ? previewResults : [result];
-  const statements = displayResults.flatMap(
+  const statements = previewResults.flatMap(
     (previewResult) => previewResult.details?.statements || []
   );
-  const canExecute = canConfirm && statements.length > 0;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -601,11 +601,11 @@ const RepairRulePreviewDialog = ({
             );
           })}
 
-          <div className="rounded-lg border border-border bg-background p-4">
-            <div className="mb-3 text-sm font-medium text-foreground">
-              {t('table:table.integrity.v2.repairPreviewSql')}
-            </div>
-            {statements.length ? (
+          {statements.length ? (
+            <div className="rounded-lg border border-border bg-background p-4">
+              <div className="mb-3 text-sm font-medium text-foreground">
+                {t('table:table.integrity.v2.repairPreviewSql')}
+              </div>
               <div className="space-y-3">
                 {statements.map((statement, index) => {
                   const parameters = formatRepairParameters(statement.parameters);
@@ -628,19 +628,13 @@ const RepairRulePreviewDialog = ({
                   );
                 })}
               </div>
-            ) : (
-              <div className="text-sm text-muted-foreground">
-                {t('table:table.integrity.v2.repairPreviewNoSql')}
-              </div>
-            )}
-          </div>
+            </div>
+          ) : null}
 
-          {!canExecute ? (
+          {!canConfirm ? (
             <Alert>
               <AlertDescription>
-                {statements.length
-                  ? t('table:table.integrity.v2.repairPreviewCannotConfirm')
-                  : t('table:table.integrity.v2.repairPreviewNoSql')}
+                {t('table:table.integrity.v2.repairPreviewCannotConfirm')}
               </AlertDescription>
             </Alert>
           ) : null}
@@ -650,7 +644,7 @@ const RepairRulePreviewDialog = ({
           <Button type="button" variant="secondary" onClick={() => onOpenChange(false)}>
             {t('common:actions.cancel')}
           </Button>
-          <Button type="button" onClick={onConfirm} disabled={isSubmitting || !canExecute}>
+          <Button type="button" onClick={onConfirm} disabled={isSubmitting || !canConfirm}>
             {isSubmitting ? <Loader2 className="me-2 size-4 animate-spin" /> : null}
             {t('table:table.integrity.v2.repairPreviewConfirm')}
           </Button>
@@ -714,9 +708,6 @@ const RuleRepairAction = ({
     onPreviewRepairRule
   );
   const canShowPreview = !previewDisabledReason;
-  const canRepair = Boolean(
-    result.repair?.available && result.tableId && result.fieldId && onRepairRule
-  );
   const reason = getLocalizedRepairReason(t as Translate, result);
   const description = getLocalizedRepairDescription(t as Translate, result);
   const tooltipReason = getRuleRepairTooltipText(
@@ -727,20 +718,23 @@ const RuleRepairAction = ({
     description
   );
   const [previewOpen, setPreviewOpen] = useState(false);
-  const [dryRunResults, setDryRunResults] = useState<IntegrityResult[]>([]);
+  const [dryRunResults, setDryRunResults] = useState<IV2SchemaIntegrityRepairResult[]>([]);
   const [isPreviewLoading, setIsPreviewLoading] = useState(false);
   const [isConfirming, setIsConfirming] = useState(false);
-  const canConfirmRepair = canRepair || hasExecutableRepairStatements(dryRunResults);
+  const canConfirmRepair = Boolean(
+    result.tableId &&
+    result.fieldId &&
+    result.ruleId &&
+    onRepairRule &&
+    hasExecutableRepairPreview(dryRunResults)
+  );
 
   if (!canPreviewRepairResult(result) || (!onRepairRule && !onPreviewRepairRule)) {
     return null;
   }
 
   const handlePreview = async () => {
-    if (!onPreviewRepairRule) {
-      void onRepairRule?.(result);
-      return;
-    }
+    if (!onPreviewRepairRule) return;
 
     setIsPreviewLoading(true);
     setDryRunResults([]);
@@ -787,7 +781,7 @@ const RuleRepairAction = ({
                 size="xs"
                 variant="outline"
                 className="h-7 px-2 text-xs"
-                disabled={Boolean(previewDisabledReason) || isPreviewLoading}
+                disabled={Boolean(previewDisabledReason) || isRunning || isPreviewLoading}
                 onClick={() => void handlePreview()}
               >
                 {(isRunning && isActive) || isPreviewLoading ? (

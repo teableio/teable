@@ -167,6 +167,7 @@ import {
 import type { DependencyContainer } from '@teable/v2-di';
 import { isEmpty, pickBy } from 'lodash';
 import { ClsService } from 'nestjs-cls';
+import { ok } from 'neverthrow';
 import { CacheService } from '../../../cache/cache.service';
 import type { ICacheStore } from '../../../cache/types';
 import {
@@ -2881,19 +2882,38 @@ export class RecordOpenApiV2Service {
       viewId: string;
       includeHiddenFields: boolean;
       includeRecords: boolean;
-      viewFilterEnforced?: boolean;
+      targetRowFilter?: IFilter;
     }
   ): Promise<IButtonClickVo> {
     await this.assertTableRecordWritable(tableId);
     const container = await this.v2ContainerService.getContainerForTable(tableId);
     const commandBus = container.resolve<ICommandBus>(v2CoreTokens.commandBus);
     const context = await this.v2ContextFactory.createContext(container);
-    const command = ClickButtonCommand.create({
-      tableId,
-      recordId,
-      fieldId,
-      shareScope,
-    });
+    const command = ClickButtonCommand.create(
+      { tableId, recordId, fieldId, shareScope },
+      shareScope && {
+        normalizeSharedViewFilter: (table, defaults) => {
+          const savedViewFilter = defaults.sourceFilter() ?? defaults.filter();
+          const targetRowFilter = shareScope.targetRowFilter;
+          if (!savedViewFilter && !targetRowFilter) return ok(undefined);
+          const fieldMeta = this.buildFilterFieldMetaFromTable(table);
+          const userId = this.cls.get('user.id');
+          const viewFilter = normalizeLegacyRecordFilterForV2(
+            savedViewFilter,
+            fieldMeta,
+            userId,
+            'savedView'
+          );
+          if (!targetRowFilter) return viewFilter;
+          return viewFilter.andThen((saved) =>
+            normalizeLegacyRecordFilterForV2(targetRowFilter, fieldMeta, userId, 'savedView').map(
+              (target): RecordFilter | null | undefined =>
+                saved && target ? { conjunction: 'and', items: [saved, target] } : (saved ?? target)
+            )
+          );
+        },
+      }
+    );
     if (command.isErr()) {
       throwV2Error(
         mapDomainErrorToHttpError(command.error),

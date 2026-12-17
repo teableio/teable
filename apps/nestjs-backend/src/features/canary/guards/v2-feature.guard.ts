@@ -9,6 +9,7 @@ import { Span } from '../../../tracing/decorators/span';
 import type { IClsStore } from '../../../types/cls';
 import { getBaseCached, getTableMetaWithBaseCached } from '../../../utils/meta-ancestry-cache';
 import { CanaryService, type IBaseV2DecisionContext } from '../canary.service';
+import { EXPLICIT_V2_ATTRIBUTION_KEY } from '../decorators/native-v2-feature.decorator';
 import { ALWAYS_USE_V2_KEY, USE_V2_FEATURE_KEY } from '../decorators/use-v2-feature.decorator';
 
 /**
@@ -57,35 +58,42 @@ export class V2FeatureGuard implements CanActivate {
     }
 
     // 1. Get the feature name from decorator
-    const feature = this.reflector.getAllAndOverride<V2Feature | undefined>(USE_V2_FEATURE_KEY, [
-      context.getHandler(),
-      context.getClass(),
-    ]);
-    trace.getActiveSpan()?.setAttributes({
-      ['teable.precommand.stage']: 'canary',
-      ['teable.v2.feature']: feature ?? 'none',
-    });
+    const targets = [context.getHandler(), context.getClass()];
+    const feature = this.reflector.getAllAndOverride<V2Feature | undefined>(
+      USE_V2_FEATURE_KEY,
+      targets
+    );
+    const explicit = this.reflector.getAllAndOverride<boolean>(
+      EXPLICIT_V2_ATTRIBUTION_KEY,
+      targets
+    );
+    if (explicit) {
+      // Guards, validation and cache hits can all finish without entering the service.
+      this.cls.set('v2ExecutionAttribution', {});
+    }
+    const span = trace.getActiveSpan();
+    span?.setAttribute('teable.precommand.stage', 'canary');
 
-    // No feature marked, default to V1
+    // Without a feature there is no table engine decision to attribute.
     if (!feature) {
       this.cls.set('useV2', false);
       this.cls.set('v2Reason', 'no_feature');
       return true;
     }
 
-    const alwaysUseV2 = this.reflector.getAllAndOverride<boolean>(ALWAYS_USE_V2_KEY, [
-      context.getHandler(),
-      context.getClass(),
-    ]);
+    const alwaysUseV2 = this.reflector.getAllAndOverride<boolean>(ALWAYS_USE_V2_KEY, targets);
     if (alwaysUseV2) {
       req.useV2 = true;
       this.cls.set('useV2', true);
       this.cls.set('v2Feature', feature);
       this.cls.set('v2Reason', 'native_only');
-      trace.getActiveSpan()?.setAttributes({
-        ['teable.v2.enabled']: true,
-        ['teable.v2.reason']: 'native_only',
-      });
+      if (!explicit) {
+        span?.setAttributes({
+          ['teable.v2.feature']: feature,
+          ['teable.v2.enabled']: true,
+          ['teable.v2.reason']: 'native_only',
+        });
+      }
       return true;
     }
 
@@ -96,10 +104,13 @@ export class V2FeatureGuard implements CanActivate {
     this.cls.set('useV2', decision.useV2);
     this.cls.set('v2Feature', feature);
     this.cls.set('v2Reason', decision.reason);
-    trace.getActiveSpan()?.setAttributes({
-      ['teable.v2.enabled']: decision.useV2,
-      ['teable.v2.reason']: decision.reason,
-    });
+    if (!explicit) {
+      span?.setAttributes({
+        ['teable.v2.feature']: feature,
+        ['teable.v2.enabled']: decision.useV2,
+        ['teable.v2.reason']: decision.reason,
+      });
+    }
 
     return true;
   }
