@@ -801,12 +801,10 @@ export class FormulaSqlPgFunctions extends FormulaSqlPgExpressionBuilder {
     const value = params[0];
     if (!value) return makeExpr('NULL', 'number', false);
     const numeric = this.coerceToNumber(value, 'sqrt');
+    const valueSql = this.budget
+      .sql`(CASE WHEN (${numeric.valueSql}) < 0 THEN NULL ELSE SQRT(${numeric.valueSql}) END)`;
     return makeExpr(
-      guardValueSql(
-        this.budget.sql`SQRT(${numeric.valueSql})`,
-        numeric.errorConditionSql,
-        this.budget
-      ),
+      guardValueSql(valueSql, numeric.errorConditionSql, this.budget),
       'number',
       false,
       numeric.errorConditionSql,
