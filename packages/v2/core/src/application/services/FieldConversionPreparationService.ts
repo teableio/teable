@@ -61,6 +61,11 @@ export type FieldConversionPreparation = {
   readonly requiresDataRewrite: boolean;
   /** Null means no valid filled-cell aggregation evidence was returned. */
   readonly affectedCellCount: number | null;
+  /**
+   * Populated source cells that would become NULL after conversion, or null
+   * when nullification counting is unavailable or not applicable.
+   */
+  readonly emptiedCellCount: number | null;
   readonly linkSideEffectCount: number;
 };
 
@@ -85,7 +90,10 @@ export class FieldConversionPreparationService {
     input: unknown,
     options?: {
       readonly allowNoop?: boolean;
-      readonly aggregationRepository?: Pick<ITableRecordAggregationQueryRepository, 'aggregate'>;
+      readonly aggregationRepository?: Pick<
+        ITableRecordAggregationQueryRepository,
+        'aggregate' | 'countConversionNullifiedCells'
+      >;
       /**
        * An aggregate the host already admitted for this exact operation. It must match the
        * command table; reusing it prevents a second, unadmitted metadata snapshot.
@@ -144,6 +152,7 @@ export class FieldConversionPreparationService {
       );
       let plannedSideEffects: ReadonlyArray<FieldOperationSideEffect> = [];
       let projectedTable = table;
+      let updatedField: Field | undefined;
       if (!isNoop) {
         const detachedTable = yield* table.clone(service.tableMapper);
         const detachedPreviousField = yield* detachedTable.getField((field) =>
@@ -156,6 +165,7 @@ export class FieldConversionPreparationService {
         const detachedUpdatedField = yield* detachedUpdate.table.getField((field) =>
           field.id().equals(command.fieldId)
         );
+        updatedField = detachedUpdatedField;
         plannedSideEffects = isLinkTextConversionBatchField(
           context,
           table.id().toString(),
@@ -170,6 +180,7 @@ export class FieldConversionPreparationService {
             );
       }
       let affectedCellCount: number | null = requiresDataRewrite ? null : 0;
+      let emptiedCellCount: number | null = requiresDataRewrite ? null : 0;
       if (requiresDataRewrite && options?.aggregationRepository) {
         const aggregation = TableRecordAggregation.create(
           [{ fieldId: command.fieldId, statisticFunc: 'filled' }],
@@ -190,6 +201,20 @@ export class FieldConversionPreparationService {
           const parsedCount = Number(count);
           if (Number.isSafeInteger(parsedCount)) affectedCellCount = parsedCount;
         }
+
+        if (
+          isTypeConversion &&
+          updatedField &&
+          options.aggregationRepository.countConversionNullifiedCells
+        ) {
+          emptiedCellCount =
+            yield* await options.aggregationRepository.countConversionNullifiedCells(
+              context,
+              table,
+              previousField,
+              updatedField
+            );
+        }
       }
       return ok({
         command,
@@ -203,6 +228,7 @@ export class FieldConversionPreparationService {
         isTypeConversion,
         requiresDataRewrite,
         affectedCellCount,
+        emptiedCellCount,
         linkSideEffectCount: plannedSideEffects.length,
       });
     });

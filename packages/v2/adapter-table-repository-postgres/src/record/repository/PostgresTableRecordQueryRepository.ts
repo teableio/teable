@@ -60,6 +60,7 @@ import type { Expression, Kysely, QueryResult, RawBuilder, SqlBool } from 'kysel
 import { err, ok, safeTry } from 'neverthrow';
 import type { Result } from 'neverthrow';
 
+import { buildTextToNumberSqlExpression } from '../../schema/visitors/textToNumberSql';
 import { getPostgresTransaction } from '../../shared/db';
 import { extractUndefinedColumnError } from '../../shared/errors';
 import { isUserCellField, normalizeStoredUserAvatarUrls } from '../../shared/userAvatarUrl';
@@ -438,6 +439,68 @@ export class PostgresTableRecordQueryRepository
       return err(
         domainError.infrastructure({
           message: 'Failed to query distinct user IDs',
+          details: { error: (error as Error)?.message ?? String(error) },
+        })
+      );
+    } finally {
+      span?.end();
+    }
+  }
+
+  async countConversionNullifiedCells(
+    context: IExecutionContext,
+    table: Table,
+    sourceField: Field,
+    targetField: Field
+  ): Promise<Result<number | null, DomainError>> {
+    const isTextSource =
+      sourceField.type().equals(FieldType.singleLineText()) ||
+      sourceField.type().equals(FieldType.longText());
+    if (!isTextSource || !targetField.type().equals(FieldType.number())) {
+      return ok(null);
+    }
+
+    const dbTableNameResult = table.dbTableName().andThen((name) => name.value());
+    if (dbTableNameResult.isErr()) return err(dbTableNameResult.error);
+    const dbFieldNameResult = sourceField.dbFieldName().andThen((name) => name.value());
+    if (dbFieldNameResult.isErr()) return err(dbFieldNameResult.error);
+
+    const tableName = dbTableNameResult.value;
+    const dbFieldName = dbFieldNameResult.value;
+    const columnRef = `t."${dbFieldName.replaceAll('"', '""')}"`;
+    const conversionSql = buildTextToNumberSqlExpression(columnRef);
+
+    const span = context.tracer?.startSpan(
+      'teable.repository.record.countConversionNullifiedCells',
+      {
+        tableId: table.id().toString(),
+        fieldId: sourceField.id().toString(),
+      }
+    );
+
+    try {
+      const dynamicDb = this.db as unknown as Kysely<DynamicDB>;
+      const colRef = sql.ref(`t.${dbFieldName}`);
+      const compiled = dynamicDb
+        .selectFrom(`${tableName} as t`)
+        .select(sql<string>`count(*)`.as('count'))
+        .where(
+          sql<SqlBool>`${colRef} IS NOT NULL AND ${colRef} <> '' AND (${sql.raw(conversionSql)}) IS NULL`
+        )
+        .compile();
+      this.recordSqlDiagnostic(context, 'record_count_conversion_nullified_cells', compiled);
+      const result = await this.executeQueryWithBudget<{ count: string | number }>(
+        context,
+        dynamicDb,
+        compiled
+      );
+      const rawCount = result.rows[0]?.count ?? 0;
+      const parsed = typeof rawCount === 'number' ? rawCount : Number(rawCount);
+      return ok(Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : 0);
+    } catch (error) {
+      return err(
+        domainError.infrastructure({
+          message: 'Failed to count conversion nullified cells',
           details: { error: (error as Error)?.message ?? String(error) },
         })
       );
