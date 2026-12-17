@@ -37,7 +37,12 @@ const edgeCaseTests: ReadonlyArray<EdgeCaseTest> = [
     expression: 'SQRT(0)',
     description: 'Sqrt with zero',
   },
-  // Note: SqrtNegative, LogZero, LogNegative removed as they cause PostgreSQL errors
+  {
+    id: 'SqrtNegative',
+    expression: 'SQRT(-4)',
+    description: 'Sqrt with negative input',
+  },
+  // Note: LogZero, LogNegative removed as they cause PostgreSQL errors
   // These should be handled by error handling in the SQL generation, not tested here
   {
     id: 'PowerZeroBase',

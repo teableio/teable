@@ -188,6 +188,17 @@ exports[`edge cases > 'RightZero': 'Right with zero length' 1`] = `
 }
 `;
 
+exports[`edge cases > 'SqrtNegative': 'Sqrt with negative input' 1`] = `
+{
+  "description": "Sqrt with negative input",
+  "formula": "SQRT(-4)",
+  "funcId": "SqrtNegative",
+  "inputs": {},
+  "result": null,
+  "sql": "(CASE WHEN (((-((4)::double precision)))::double precision) < 0 THEN NULL ELSE SQRT(((-((4)::double precision)))::double precision) END)",
+}
+`;
+
 exports[`edge cases > 'SqrtZero': 'Sqrt with zero' 1`] = `
 {
   "description": "Sqrt with zero",
@@ -195,7 +206,7 @@ exports[`edge cases > 'SqrtZero': 'Sqrt with zero' 1`] = `
   "funcId": "SqrtZero",
   "inputs": {},
   "result": "0",
-  "sql": "SQRT((0)::double precision)",
+  "sql": "(CASE WHEN ((0)::double precision) < 0 THEN NULL ELSE SQRT((0)::double precision) END)",
 }
 `;
 
