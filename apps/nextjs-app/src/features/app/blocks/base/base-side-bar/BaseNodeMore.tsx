@@ -87,7 +87,6 @@ import { useShareUrlPrefix } from '@/features/app/context/ShareContext';
 import { useArchiveUpsell } from '@/features/app/hooks/useArchiveUpsell';
 import { useBaseResource } from '@/features/app/hooks/useBaseResource';
 import { useBaseUsage } from '@/features/app/hooks/useBaseUsage';
-import { useEnv } from '@/features/app/hooks/useEnv';
 import { useSetting } from '@/features/app/hooks/useSetting';
 import { tableConfig } from '@/features/i18n/table.config';
 import { AppDeleteConfirmDialog } from '@overridable/AppDeleteConfirmDialog';
@@ -838,7 +837,6 @@ const useSearchAccelerationSettings = (
   menuOpen: boolean
 ) => {
   const base = useBase();
-  const { forceV2All } = useEnv();
   const shareUrlPrefix = useShareUrlPrefix();
   const anonymous = useIsAnonymous();
   const readOnlyPreview = useIsReadOnlyPreview();
@@ -848,7 +846,6 @@ const useSearchAccelerationSettings = (
   const shouldCheck = Boolean(baseId && memberSurface && (mobile || menuOpen));
   const eligible = canShowSearchAccelerationSettings({
     base,
-    forceV2All,
     canRead,
     isShared: Boolean(shareUrlPrefix),
     anonymous,

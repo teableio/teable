@@ -1734,7 +1734,6 @@
       "codeCopying": "Uygulama kodu hâlâ kopyalanıyor. Lütfen birazdan tekrar deneyin.",
       "codeCopyFailed": "Uygulama kodu kopyalanamadı. Uygulamayı yeniden çoğaltın.",
       "siteInfoLayoutNotEditable": "Bu uygulamanın kodu site bilgilerinin burada düzenlenmesine uygun değil. Bunun yerine sohbette yapay zekâdan site başlığını, açıklamasını veya simgesini değiştirmesini isteyin.",
-      "siteInfoManagedInCode": "Bu uygulama site başlığını ve açıklamasını kod içinde yönetiyor. Bunun yerine sohbette yapay zekâdan bunları değiştirmesini isteyin.",
       "accessLinkSetupFailed": "Erişim bağlantısı ayarlanamadı: {{detail}}",
       "zipNotAppProject": "İçe aktarılan ZIP geçerli bir uygulama projesi değil: proje kökünde package.json yok",
       "zipExceedsLimits": "İçe aktarılan ZIP uygulama arşivi sınırlarını aşıyor ({{detail}})",

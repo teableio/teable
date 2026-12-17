@@ -373,15 +373,15 @@ describe('OpenAPI AccessTokenController (e2e)', () => {
       expect(res.status).toEqual(200);
     });
 
-    it('get record list has not record|read permission', async () => {
-      const error = await getError(() =>
-        axios.get(urlBuilder(GET_RECORDS_URL, { tableId: table.id }), {
-          headers: {
-            Authorization: `Bearer ${tableReadToken}`,
-          },
-        })
-      );
-      expect(error?.status).toEqual(403);
+    it('rejects a record list without record|read before attributing V2 execution', async () => {
+      const response = await axios.get(urlBuilder(GET_RECORDS_URL, { tableId: table.id }), {
+        headers: { Authorization: `Bearer ${tableReadToken}` },
+        validateStatus: () => true,
+      });
+      expect(response.status).toBe(403);
+      expect(response.headers['x-teable-v2']).toBeUndefined();
+      expect(response.headers['x-teable-v2-reason']).toBeUndefined();
+      expect(response.headers['x-teable-v2-feature']).toBeUndefined();
     });
 
     it('access token permission < user permission', async () => {

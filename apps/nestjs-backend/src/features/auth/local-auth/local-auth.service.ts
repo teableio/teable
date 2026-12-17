@@ -23,6 +23,7 @@ import { EventEmitterService } from '../../../event-emitter/event-emitter.servic
 import { Events } from '../../../event-emitter/events';
 import { UserEmailChangeEvent } from '../../../event-emitter/events/user/user.event';
 import type { IClsStore } from '../../../types/cls';
+import { isValidInvitationCode } from '../../../utils/code-generate';
 import { second } from '../../../utils/second';
 import { AuditScope } from '../../audit/audit-scope';
 import { Audit, type IAuditCtx } from '../../audit/audit.decorator';
@@ -266,6 +267,60 @@ export class LocalAuthService {
     );
   }
 
+  /**
+   * An email invitation creates an account for the address, without a password, and signing up
+   * with that address claims it together with the roles the invitation gave. With sign-up open
+   * the address is all that is asked (Email Verification makes that the mailbox). With sign-up
+   * closed, the invitation is the only way in, so the claim must show it: the link mailed for
+   * this account, or the code mailed to the address when Email Verification is on, which
+   * verifySignup has already checked.
+   */
+  private async assertCanClaimInvitedUser(userId: string, invitation: ISignup['invitation']) {
+    const setting = await this.settingService.getSetting();
+    if (!setting?.disallowSignUp || setting.enableEmailVerification) {
+      return;
+    }
+    if (invitation && (await this.isEmailInvitationOf(userId, invitation))) {
+      return;
+    }
+    // The answer for an address nobody invited, so the two cannot be told apart.
+    throw new CustomHttpException(
+      'The current instance disallow sign up by the administrator',
+      HttpErrorCode.VALIDATION_ERROR,
+      {
+        localization: {
+          i18nKey: 'httpErrors.user.disallowSignUp',
+        },
+      }
+    );
+  }
+
+  /**
+   * Whether the link is an email invitation, not withdrawn, that was sent to this account. Its
+   * expiry is not checked: the month an email invitation lasts bounds accepting the link, while
+   * the account it created waits for its owner past that, as it always has.
+   */
+  private async isEmailInvitationOf(
+    userId: string,
+    { invitationId, invitationCode }: NonNullable<ISignup['invitation']>
+  ) {
+    if (!isValidInvitationCode(invitationId, invitationCode)) {
+      return false;
+    }
+    const emailInvitation = await this.prismaService.invitation.findFirst({
+      where: { id: invitationId, type: 'email', deletedTime: null },
+      select: { id: true },
+    });
+    if (!emailInvitation) {
+      return false;
+    }
+    const sentToUser = await this.prismaService.invitationRecord.findFirst({
+      where: { invitationId, accepter: userId, type: 'email' },
+      select: { id: true },
+    });
+    return Boolean(sentToUser);
+  }
+
   private isRegisteredValidate(user: Awaited<ReturnType<typeof this.userService.getUserByEmail>>) {
     if (user && (user.password !== null || user.accounts.length > 0)) {
       throw new CustomHttpException(
@@ -373,6 +428,9 @@ export class LocalAuthService {
 
     const user = await this.userService.getUserByEmail(email);
     this.isRegisteredValidate(user);
+    if (user) {
+      await this.assertCanClaimInvitedUser(user.id, body.invitation);
+    }
     // Risk control first, before any write and outside the transaction below —
     // a slow risk service must never hold a database connection.
     await this.userService.throwIfEmailDeniedByRiskControl('signup', email);

@@ -259,10 +259,7 @@ export class ShareSocketService {
 
   private async assertSharedSearchAllowed(tableId: string): Promise<void> {
     try {
-      await this.searchAdmissionService.assertSearchAllowed(tableId, {
-        route: 'grid',
-        executor: 'v2',
-      });
+      await this.searchAdmissionService.assertSearchAllowed(tableId);
     } catch (error) {
       if (
         error instanceof CustomHttpException &&

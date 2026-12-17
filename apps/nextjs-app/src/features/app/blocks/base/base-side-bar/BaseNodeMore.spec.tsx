@@ -117,7 +117,8 @@ beforeEach(() => {
 });
 
 describe('table operation search acceleration entry', () => {
-  it('checks member admission when the desktop menu opens', async () => {
+  it('offers acceleration when the desktop menu opens on an unflagged base', async () => {
+    setBase(false);
     const { openMenu } = renderMenu({ list: false });
     expect(api.getTableSearchAdmission).not.toHaveBeenCalled();
     openMenu();
@@ -190,6 +191,7 @@ describe('table operation search acceleration entry', () => {
 
   it('checks for existing intent only when a manager opens the desktop menu', async () => {
     setBase(false);
+    setInapplicable();
     setManager();
     setIntent('enabled');
     const { openMenu } = renderMenu({ list: false });

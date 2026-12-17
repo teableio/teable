@@ -39,7 +39,11 @@ describe('Legacy createdBy create compatibility (e2e) T6146', () => {
     await app.close();
   });
 
-  // [V2-BUG] v2 computed 更新路径（adapter-table-repository-postgres ComputedFieldUpdater）只按 field meta 过滤 GENERATED 列，缺 insert 路径的物理探测（stripPhysicallyGeneratedColumnsFromInsertValues），meta 漂移时 post-insert 用户快照 UPDATE 写 GENERATED 列报 428C9 —— v2 修复后重新启用（T6703）
+  // [V2-BUG] ComputedFieldUpdater (v2-adapter-table-repository-postgres) filters GENERATED
+  // columns only via field meta (isPersistedAsGeneratedColumn) without probing physical
+  // pg_attribute.attgenerated (unlike PostgresTableRecordRepository's
+  // stripPhysicallyGeneratedColumnsFromInsertValues), so meta drift causes the post-insert
+  // user-snapshot UPDATE to fail with PG 428C9 (T16420; triaged from T6703/T16413)
   it.skipIf(isForceV2)(
     'creates records when CreatedBy is a physical GENERATED ALWAYS column',
     async () => {

@@ -298,6 +298,10 @@ export interface TableQueryRemediationTaskRepository {
       readonly allowedKinds: ReadonlyArray<ExecutablePhase1RemediationKind>;
       readonly allowManualIndexExecution: boolean;
       readonly allowPolicyIndexExecution: boolean;
+      readonly allowAutomaticRepair?: boolean;
+      readonly allowAutomaticReclaim?: boolean;
+      /** Deployment grants for abandoned-task recovery only. Never grants manual workers a claim. */
+      readonly recoverableMaintenanceKinds?: readonly ExecutablePhase1RemediationKind[];
     }
   ): Promise<Result<TableQueryRemediationTask | undefined, DomainError>>;
 }
@@ -510,6 +514,8 @@ export interface TableQueryOpsTaskWorkerConfig {
   readonly allowManualIndexExecution: boolean;
   readonly allowPolicyIndexExecution: boolean;
   readonly allowedKinds: ReadonlyArray<ExecutablePhase1RemediationKind>;
+  readonly allowAutomaticRepair?: boolean;
+  readonly allowAutomaticReclaim?: boolean;
   /** Claim scope; omitted means `all`. */
   readonly scope?: TableQueryOpsTaskWorkerScope;
 }

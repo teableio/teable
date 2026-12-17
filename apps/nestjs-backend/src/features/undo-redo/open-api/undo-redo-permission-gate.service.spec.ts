@@ -275,7 +275,7 @@ describe('UndoRedoService permission gate', () => {
       );
     });
 
-    it('surfaces a refusal on the stream as an error event carrying the http code', async () => {
+    it('surfaces a refusal on the stream as an error event without engine attribution', async () => {
       permissionService.validPermissions.mockRejectedValue(denied);
 
       const events = [];
@@ -287,7 +287,6 @@ describe('UndoRedoService permission gate', () => {
         {
           id: 'error',
           mode: 'undo',
-          engine: 'v2',
           message: denied.message,
           code: HttpErrorCode.RESTRICTED_RESOURCE,
         },
@@ -348,6 +347,7 @@ describe('UndoRedoService permission gate', () => {
       }
       expect(events.at(-1)).toMatchObject({
         id: 'error',
+        engine: 'v2',
         message: 'Invalid TableName',
         localization,
       });

@@ -373,10 +373,7 @@ const createWorld = (input?: { policy?: ITableQueryIndexPolicyVo | null; fields?
     prismaService as never,
     databaseRouter as never,
     { bigTransactionTimeout: 5000 } as never,
-    builder,
-    undefined,
-    undefined,
-    undefined
+    builder
   );
 
   return {

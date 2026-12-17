@@ -20,8 +20,14 @@ import {
   getDashboardInstallPluginQuery,
   GET_DASHBOARD_INSTALL_PLUGIN_QUERY,
   getDashboardInstallPluginVoSchema,
+  installViewPlugin,
+  updateViewPluginStorage,
+  getViewInstallPlugin,
+  removePluginPanelPlugin,
+  renamePluginPanelPlugin,
 } from '@teable/openapi';
 import { createAnonymousUserAxios } from './utils/axios-instance/anonymous-user';
+import { getError } from './utils/get-error';
 import { createTable, initApp, permanentDeleteTable } from './utils/init-app';
 
 describe('PluginController', () => {
@@ -142,6 +148,105 @@ describe('PluginController', () => {
           }
         )
       ).rejects.toThrow();
+    });
+  });
+
+  describe('Plugin Chart route scope', () => {
+    const baseId = globalThis.testConfig.baseId;
+    let table: ITableFullVo;
+    let otherTable: ITableFullVo;
+    let pluginPanelId: string;
+
+    beforeEach(async () => {
+      table = await createTable(baseId, {
+        fields: [{ name: 'name', type: FieldType.SingleLineText }],
+        records: [{ fields: { name: 'Alice' } }],
+      });
+      otherTable = await createTable(baseId, {
+        fields: [{ name: 'secret', type: FieldType.SingleLineText }],
+        records: [{ fields: { secret: 'hidden' } }],
+      });
+      pluginPanelId = (await createPluginPanel(table.id, { name: 'panel' })).data.id;
+    });
+
+    afterEach(async () => {
+      await deletePluginPanel(table.id, pluginPanelId);
+      await permanentDeleteTable(baseId, table.id);
+      await permanentDeleteTable(baseId, otherTable.id);
+    });
+
+    it('does not run the query of a view plugin through the panel route', async () => {
+      // Installing a view plugin takes view|create and writing its storage view|update, which a
+      // share visitor who can edit may hold; the panel query asks only for table|read.
+      const viewPlugin = (
+        await installViewPlugin(table.id, { name: 'form', pluginId: 'plgsheetform' })
+      ).data;
+      const secretField = otherTable.fields[0];
+      await updateViewPluginStorage(table.id, viewPlugin.viewId, viewPlugin.pluginInstallId, {
+        query: {
+          from: otherTable.id,
+          select: [{ column: secretField.id, alias: secretField.name, type: 'field' }],
+        },
+      });
+
+      const error = await getError(() =>
+        getPluginPanelInstallPluginQuery(viewPlugin.pluginInstallId, viewPlugin.viewId, {
+          tableId: table.id,
+        })
+      );
+      expect(error?.status).toBe(400);
+    });
+
+    it('does not reach a panel through the route of another table', async () => {
+      const { pluginInstallId } = (
+        await installPluginPanel(table.id, pluginPanelId, { name: 'chart', pluginId: 'plgchart' })
+      ).data;
+
+      const readError = await getError(() =>
+        getPluginPanelPlugin(otherTable.id, pluginPanelId, pluginInstallId)
+      );
+      expect(readError?.status).toBe(400);
+      const writeError = await getError(() =>
+        updatePluginPanelStorage(otherTable.id, pluginPanelId, pluginInstallId, {
+          storage: { query: { from: otherTable.id } },
+        })
+      );
+      expect(writeError?.status).toBe(400);
+
+      const own = await getPluginPanelPlugin(table.id, pluginPanelId, pluginInstallId);
+      expect(own.data.storage).toBeUndefined();
+    });
+
+    it('answers 400 and keeps a view plugin addressed through a panel route', async () => {
+      const viewPlugin = (
+        await installViewPlugin(table.id, { name: 'form', pluginId: 'plgsheetform' })
+      ).data;
+      const { pluginInstallId } = viewPlugin;
+
+      // The view id in the panel slot: not a panel of the table.
+      const viaViewId = await getError(() =>
+        removePluginPanelPlugin(table.id, viewPlugin.viewId, pluginInstallId)
+      );
+      expect(viaViewId?.status).toBe(400);
+      // A panel of the table, but the install is not in it.
+      const removeError = await getError(() =>
+        removePluginPanelPlugin(table.id, pluginPanelId, pluginInstallId)
+      );
+      expect(removeError?.status).toBe(400);
+      const renameError = await getError(() =>
+        renamePluginPanelPlugin(table.id, pluginPanelId, pluginInstallId, 'renamed')
+      );
+      expect(renameError?.status).toBe(400);
+      const storageError = await getError(() =>
+        updatePluginPanelStorage(table.id, pluginPanelId, pluginInstallId, {
+          storage: { query: { from: otherTable.id } },
+        })
+      );
+      expect(storageError?.status).toBe(400);
+
+      const kept = await getViewInstallPlugin(table.id, viewPlugin.viewId);
+      expect(kept.data.name).toBe('form');
+      expect(kept.data.storage).toBeUndefined();
     });
   });
 

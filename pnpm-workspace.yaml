@@ -74,6 +74,12 @@ overrides:
   'cross-spawn@7': ^7.1.0
   'ws@7': ^7.5.14
   'ws@8': ^8.23.1
+  'semver@6': ^6.3.2
+  'semver@7': ^7.8.6
+  'vite@8': ^8.3.8
+  # @prisma/config 7.10.1 pins effect 3.20.0 (GHSA-7589-6fvf-x4pw). Drop this once Prisma
+  # ships a release on effect >= 3.22.1 (its 7.11 dev builds already do).
+  '@prisma/config>effect': ^3.22.1
   'minimatch@9': ^11.0.8
   'minimatch@10': ^11.0.8
   'minimatch@11': ^11.0.8

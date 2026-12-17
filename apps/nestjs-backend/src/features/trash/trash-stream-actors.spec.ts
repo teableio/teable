@@ -58,11 +58,13 @@ describe('TrashService trusted stream creator provenance', () => {
         tableId: string
       ) => AsyncIterable<unknown>;
     };
+    const stripDanglingLinks = vi.fn(async (_tableId: string, rows: unknown[]) => rows);
     Object.assign(service, {
       cls: { get: vi.fn() },
       assertTableWritable: vi.fn(),
       trashDataPrismaForTable: async () => data,
       permissionService: { validPermissions: vi.fn() },
+      recordRestoreService: { stripDanglingLinks },
       v2ContainerService: { getContainerForTable: async () => ({ resolve: () => ({ execute }) }) },
       v2ExecutionContextFactory: {
         createContext: async () => ({ initiator: { type: 'appUser', id: 'apuCurrent' } }),
@@ -81,6 +83,7 @@ describe('TrashService trusted stream creator provenance', () => {
       void event;
     }
     expect(captured).toBeDefined();
+    expect(stripDanglingLinks).toHaveBeenCalledWith(tableId, snapshots);
     expect(execute).toHaveBeenCalledOnce();
     expect(data.recordTrash.deleteMany).toHaveBeenCalledOnce();
   });

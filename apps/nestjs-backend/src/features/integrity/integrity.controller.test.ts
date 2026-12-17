@@ -50,18 +50,11 @@ describe('IntegrityV2Controller repair-stream audit', () => {
     const stream = async function* () {
       yield* results;
     };
-    const integrityV2Service = {
-      createRepairStream: vi.fn(async () => stream()),
-      createBaseRepairStream: vi.fn(async () => stream()),
-    };
+    const integrity = { createRepair: vi.fn(async () => stream()) };
     const cls = { get: vi.fn((key: string) => (key === 'useV2' ? true : undefined)) };
     const audit = createAudit();
-    const controller = new IntegrityV2Controller(
-      integrityV2Service as never,
-      cls as never,
-      audit as never
-    );
-    return { controller, integrityV2Service, audit };
+    const controller = new IntegrityV2Controller(integrity as never, cls as never, audit as never);
+    return { controller, integrity, audit };
   };
 
   it('records a table repair once when the stream opens, with option keys but not values', async () => {
@@ -107,8 +100,8 @@ describe('IntegrityV2Controller repair-stream audit', () => {
   });
 
   it('records nothing when the repair target cannot be resolved', async () => {
-    const { controller, integrityV2Service, audit } = createController();
-    integrityV2Service.createRepairStream.mockRejectedValue(new Error('Table not found'));
+    const { controller, integrity, audit } = createController();
+    integrity.createRepair.mockRejectedValue(new Error('Table not found'));
 
     await controller.repairTable('tblGone', {}, createResponse() as never);
 

@@ -19,7 +19,7 @@ describe('community aggregation readiness wiring', () => {
       Object.create(AggregationOpenApiController.prototype),
       {
         prismaService: { tableMeta: { findUniqueOrThrow: meta } },
-        cls: { get: (key: string) => key === 'useV2' },
+        cls: { get: () => undefined },
         performanceCacheService: cache,
         aggregationOpenApiV2Service: {
           getRowCount: query,
@@ -76,11 +76,15 @@ describe('cache/readiness composition', () => {
         }
       }),
     };
+    const cls = {
+      get: (key: string) => (key === 'v2Feature' ? 'getRowCount' : undefined),
+      set: vi.fn(),
+    };
     const controller = Object.assign(Object.create(AggregationOpenApiController.prototype), {
       prismaService: {
         tableMeta: { findUniqueOrThrow: async () => ({ lastModifiedTime: new Date(version) }) },
       },
-      cls: { get: (key: string) => key === 'useV2' },
+      cls,
       performanceCacheService: cache,
       aggregationOpenApiV2Service: service,
     }) as {
@@ -93,6 +97,7 @@ describe('cache/readiness composition', () => {
     };
     const load = vi.fn(async () => 9);
     return {
+      cls,
       cache,
       waitForReady,
       pending,
@@ -131,6 +136,29 @@ describe('cache/readiness composition', () => {
     expect(f.cache.wrap).not.toHaveBeenCalled();
   });
 
+  it('attributes a failed V2 readiness probe before the cache loader runs', async () => {
+    const f = fixture();
+    f.waitForReady.mockResolvedValueOnce(err(f.pending));
+    await expect(f.run()).rejects.toMatchObject({
+      data: { domainCode: 'table.provision_pending' },
+    });
+    expect(f.load).not.toHaveBeenCalled();
+    expect(f.cls.set).toHaveBeenCalledWith('v2ExecutionAttribution', {
+      useV2: true,
+      v2Feature: 'getRowCount',
+      v2Reason: 'native_only',
+    });
+  });
+
+  it('does not attribute a cache hit after a successful readiness probe', async () => {
+    const f = fixture();
+    f.cache.wrap.mockResolvedValueOnce(42);
+    expect(await f.run()).toBe(42);
+    expect(f.waitForReady).toHaveBeenCalledTimes(1);
+    expect(f.load).not.toHaveBeenCalled();
+    expect(f.cls.set).not.toHaveBeenCalled();
+  });
+
   it('releases the loader lock before retrying pending and rebuilding the key', async () => {
     const f = fixture();
     f.load.mockImplementationOnce(async () => {
@@ -147,6 +175,7 @@ describe('cache/readiness composition', () => {
     const busy = new ServiceUnavailableException('Query is busy');
     f.cache.wrap.mockRejectedValue(busy);
     await expect(f.run()).rejects.toBe(busy);
+    expect(f.cls.set).not.toHaveBeenCalled();
     expect(f.waitForReady).toHaveBeenCalledTimes(1);
     expect(f.cache.wrap).toHaveBeenCalledTimes(1);
     expect(f.load).not.toHaveBeenCalled();

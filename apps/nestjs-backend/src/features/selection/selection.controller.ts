@@ -330,10 +330,7 @@ export class SelectionController {
     @Query(new ZodValidationPipe(rangesToIdQuerySchema), TqlPipe) query: IRangesToIdQuery
   ): Promise<IRangesToIdVo> {
     if (query.search?.[0]) {
-      await this.searchAdmissionService.assertSearchAllowed(tableId, {
-        route: 'grid',
-        executor: 'v2',
-      });
+      await this.searchAdmissionService.assertSearchAllowed(tableId);
     }
     return this.getIdsFromRangesWithV2(tableId, query);
   }
@@ -346,10 +343,7 @@ export class SelectionController {
     @Query(new ZodValidationPipe(rangesQuerySchema), TqlPipe) query: IRangesRo
   ): Promise<ICopyVo> {
     if (query.search?.[0]) {
-      await this.searchAdmissionService.assertSearchAllowed(tableId, {
-        route: 'grid',
-        executor: 'v2',
-      });
+      await this.searchAdmissionService.assertSearchAllowed(tableId);
     }
     return this.copyWithV2(tableId, query);
   }
@@ -362,10 +356,7 @@ export class SelectionController {
     @Body(new ZodValidationPipe(copyByIdRoSchema), TqlPipe) copyRo: ICopyByIdRo
   ): Promise<ICopyVo> {
     if (copyRo.search?.[0] && copyRo.selection.recordIds == null) {
-      await this.searchAdmissionService.assertSearchAllowed(tableId, {
-        route: 'grid',
-        executor: 'v2',
-      });
+      await this.searchAdmissionService.assertSearchAllowed(tableId);
     }
     return this.copyByIdWithV2(tableId, copyRo);
   }

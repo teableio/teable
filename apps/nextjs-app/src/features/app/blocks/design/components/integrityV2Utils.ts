@@ -485,6 +485,15 @@ export const getLocalizedRepairDescription = (t: Translate, result: IntegrityRes
   return translateIntegrityMessage(t, result.repair?.description);
 };
 
-export const hasExecutableRepairStatements = (results: ReadonlyArray<IntegrityResult>) => {
-  return results.some((result) => Boolean(result.details?.statements?.length));
+export const hasExecutableRepairPreview = (
+  results: ReadonlyArray<IV2SchemaIntegrityRepairResult>
+) => {
+  let executable = false;
+  for (const result of results) {
+    if (result.status === 'running' || result.status === 'pending') continue;
+    if (result.status !== 'success') return false;
+    // Older native plans signal executability through the SQL they actually return.
+    executable ||= result.preview === 'operation' || Boolean(result.details?.statements?.length);
+  }
+  return executable;
 };

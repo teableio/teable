@@ -46,12 +46,7 @@ import { AllowBaseShare } from '../auth/decorators/allow-base-share.decorator';
 import { BaseNodePermissions } from '../auth/decorators/base-node-permissions.decorator';
 import { Permissions } from '../auth/decorators/permissions.decorator';
 import { BaseNodePermissionGuard } from '../auth/guard/base-node-permission.guard';
-import type { IV2Decision } from '../canary/canary.service';
-import {
-  X_TEABLE_V2_FEATURE_HEADER,
-  X_TEABLE_V2_HEADER,
-  X_TEABLE_V2_REASON_HEADER,
-} from '../canary/interceptors/v2-indicator.interceptor';
+import { nativeV2Attribution, setRequestV2Attribution } from '../canary/v2-attribution';
 import { getErrorLocalization } from '../v2/v2-http-error';
 import { BaseNodeMoveService } from './base-node-move.service';
 import { checkBaseNodePermission, filterVisibleNodes } from './base-node.permission.helper';
@@ -82,10 +77,6 @@ export const updateBaseNodeBodySchema = updateBaseNodeRoSchema.extend({
 @UseGuards(BaseNodePermissionGuard)
 @AllowAnonymous(AllowAnonymousType.RESOURCE)
 export class BaseNodeController {
-  protected static readonly createTableV2Feature = 'createTable';
-  protected static readonly duplicateTableV2Feature = 'duplicateTable';
-  protected static readonly deleteTableV2Feature = 'deleteTable';
-
   constructor(
     private readonly baseNodeService: BaseNodeService,
     private readonly cls: ClsService<IClsStore>,
@@ -172,7 +163,10 @@ export class BaseNodeController {
     @Headers('x-window-id') windowId: string | undefined,
     @Res({ passthrough: true }) response: Response
   ): Promise<IBaseNodeVo> {
-    await this.prepareCreateTableCanary(baseId, ro, response, windowId);
+    this.setWindowId(windowId);
+    if (ro.resourceType === BaseNodeResourceType.Table) {
+      this.attributeTableExecution('createTable', response);
+    }
     return this.baseNodeService.create(baseId, ro);
   }
 
@@ -187,7 +181,11 @@ export class BaseNodeController {
     @Headers('x-window-id') windowId: string | undefined,
     @Res({ passthrough: true }) response: Response
   ): Promise<IBaseNodeVo> {
-    await this.prepareDuplicateTableCanary(baseId, nodeId, response, windowId);
+    this.setWindowId(windowId);
+    const { resourceType } = await this.baseNodeService.getNode(baseId, nodeId);
+    if (resourceType === BaseNodeResourceType.Table) {
+      this.attributeTableExecution('duplicateTable', response);
+    }
     return this.baseNodeService.duplicate(baseId, nodeId, ro);
   }
 
@@ -251,9 +249,10 @@ export class BaseNodeController {
     @Headers('x-window-id') windowId: string | undefined,
     @Res({ passthrough: true }) response: Response
   ): Promise<IDeleteBaseNodeVo> {
-    await this.prepareDeleteTableCanary(baseId, nodeId, response, windowId);
+    this.setWindowId(windowId);
+    await this.attributeSingleTableDelete(baseId, nodeId, response);
     return this.baseNodeService.delete(baseId, nodeId, false, {
-      assertSubtree: (subtree) => this.assertFolderContentsDeletable(baseId, subtree),
+      assertSubtree: (subtree) => this.admitFolderDelete(baseId, subtree, response),
     });
   }
 
@@ -271,19 +270,21 @@ export class BaseNodeController {
     @Headers('x-window-id') windowId: string | undefined,
     @Res() response: Response
   ): Promise<void> {
-    await this.prepareDeleteTableCanary(baseId, nodeId, response, windowId);
+    this.setWindowId(windowId);
+    const resourceType = await this.attributeSingleTableDelete(baseId, nodeId, response);
     response.setHeader('Content-Type', 'text/event-stream');
     response.setHeader('Cache-Control', 'no-cache, no-transform');
     response.setHeader('Connection', 'keep-alive');
     response.setHeader('X-Accel-Buffering', 'no');
-    response.flushHeaders();
+    // A folder's live resources are known only after the subtree is read under the delete lock.
+    if (resourceType !== BaseNodeResourceType.Folder) response.flushHeaders();
     const send = (event: IDeleteBaseNodeStreamEvent) => {
       if (response.writableEnded || response.destroyed) return;
       response.write(`data: ${JSON.stringify(event)}\n\n`);
       (response as Response & { flush?: () => void }).flush?.();
     };
     const heartbeat = setInterval(() => {
-      if (response.writableEnded || response.destroyed) return;
+      if (!response.headersSent || response.writableEnded || response.destroyed) return;
       response.write(': ping\n\n');
       (response as Response & { flush?: () => void }).flush?.();
     }, 15_000);
@@ -291,7 +292,10 @@ export class BaseNodeController {
 
     try {
       const node = await this.baseNodeService.delete(baseId, nodeId, false, {
-        assertSubtree: (subtree) => this.assertFolderContentsDeletable(baseId, subtree),
+        assertSubtree: async (subtree) => {
+          await this.admitFolderDelete(baseId, subtree, response);
+          if (!response.headersSent && !response.destroyed) response.flushHeaders();
+        },
         onProgress: (progress) => send({ id: 'progress', ...progress }),
       });
       // What EmitControllerEvent raises for the route above; a streamed response bypasses it.
@@ -342,7 +346,8 @@ export class BaseNodeController {
     @Headers('x-window-id') windowId: string | undefined,
     @Res({ passthrough: true }) response: Response
   ): Promise<IDeleteBaseNodeVo> {
-    await this.prepareDeleteTableCanary(baseId, nodeId, response, windowId);
+    this.setWindowId(windowId);
+    await this.attributeSingleTableDelete(baseId, nodeId, response);
     const result = await this.baseNodeService.delete(baseId, nodeId, true, {
       assertSubtree: (subtree) => this.assertFolderContentsDeletable(baseId, subtree),
     });
@@ -372,94 +377,31 @@ export class BaseNodeController {
     }
   }
 
-  protected async prepareDeleteTableCanary(
-    baseId: string,
-    nodeId: string,
-    response: Response,
-    windowId?: string
-  ): Promise<void> {
-    await this.prepareTableNodeCanary(
-      baseId,
-      nodeId,
-      response,
-      BaseNodeController.deleteTableV2Feature,
-      windowId
-    );
+  private setWindowId(windowId?: string) {
+    if (windowId) this.cls.set('windowId', windowId);
   }
 
-  protected async prepareDuplicateTableCanary(
-    baseId: string,
-    nodeId: string,
-    response: Response,
-    windowId?: string
-  ): Promise<void> {
-    await this.prepareTableNodeCanary(
-      baseId,
-      nodeId,
-      response,
-      BaseNodeController.duplicateTableV2Feature,
-      windowId
-    );
+  private attributeTableExecution(feature: V2Feature, response: Response) {
+    setRequestV2Attribution(this.cls, nativeV2Attribution(feature), response);
   }
 
-  protected async prepareCreateTableCanary(
-    baseId: string,
-    createRo: ICreateBaseNodeRo,
-    response: Response,
-    windowId?: string
-  ): Promise<void> {
-    if (windowId) {
-      this.cls.set('windowId', windowId);
+  private async attributeSingleTableDelete(baseId: string, nodeId: string, response: Response) {
+    const { resourceType } = await this.baseNodeService.getNode(baseId, nodeId);
+    if (resourceType === BaseNodeResourceType.Table) {
+      this.attributeTableExecution('deleteTable', response);
     }
-
-    if (createRo.resourceType !== BaseNodeResourceType.Table) {
-      return;
-    }
-
-    const decision = await this.baseNodeService.getCreateTableV2Decision(baseId);
-    if (!decision) {
-      return;
-    }
-
-    this.applyV2Decision(response, BaseNodeController.createTableV2Feature, decision);
+    return resourceType;
   }
 
-  protected async prepareTableNodeCanary(
+  private async admitFolderDelete(
     baseId: string,
-    nodeId: string,
-    response: Response,
-    feature: V2Feature,
-    windowId?: string
-  ): Promise<void> {
-    if (windowId) {
-      this.cls.set('windowId', windowId);
+    subtree: IFolderSubtreeNode[],
+    response: Response
+  ) {
+    await this.assertFolderContentsDeletable(baseId, subtree);
+    if (subtree.some((node) => node.resourceType === BaseNodeResourceType.Table)) {
+      this.attributeTableExecution('deleteTable', response);
     }
-
-    const node = await this.baseNodeService.getNode(baseId, nodeId);
-    // A folder delete deletes its tables, under the same project-wide decision.
-    const isFolderDelete =
-      node.resourceType === BaseNodeResourceType.Folder &&
-      feature === BaseNodeController.deleteTableV2Feature;
-    if (node.resourceType !== BaseNodeResourceType.Table && !isFolderDelete) {
-      return;
-    }
-
-    const decision = await this.baseNodeService.getTableV2Decision(baseId, nodeId, feature);
-    if (!decision) {
-      return;
-    }
-
-    this.applyV2Decision(response, feature, decision);
-  }
-
-  protected applyV2Decision(response: Response, feature: V2Feature, decision: IV2Decision) {
-    this.cls.set('useV2', decision.useV2);
-    this.cls.set('v2Feature', feature);
-    this.cls.set('v2Reason', decision.reason);
-
-    response.setHeader(X_TEABLE_V2_HEADER, decision.useV2 ? 'true' : 'false');
-    response.setHeader(X_TEABLE_V2_FEATURE_HEADER, feature);
-    response.setHeader(X_TEABLE_V2_REASON_HEADER, decision.reason);
   }
 
   protected async getPermissionContext(_baseId: string): Promise<IBaseNodeVisibilityContext> {

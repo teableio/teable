@@ -16,8 +16,13 @@ import {
 import { PostgresTableSearchAccessPathReclaimSource } from './searchAccessPathReclaim';
 import type { UnknownPostgresDatabase } from './types';
 
-const runPostgresAcceptance = process.env.TEABLE_V2_RUN_RECLAIM_PG_INTEGRATION === '1';
 const testDatabaseUrl = process.env.PRISMA_DATABASE_URL;
+const runPostgresAcceptance =
+  process.env.TEABLE_V2_RUN_RECLAIM_PG_INTEGRATION === '1' ||
+  (process.env.GITHUB_ACTIONS === 'true' &&
+    /^postgresql:\/\/[^/]+@(?:localhost|127\.0\.0\.1):5432\/teable_test$/.test(
+      testDatabaseUrl ?? ''
+    ));
 if (runPostgresAcceptance && !testDatabaseUrl) {
   throw new Error('TEABLE_V2_RUN_RECLAIM_PG_INTEGRATION=1 requires PRISMA_DATABASE_URL');
 }
@@ -52,12 +57,14 @@ describeWithPostgres('PostgresTableSearchAccessPathReclaimSource', () => {
     await ensureTableQueryObservationSchema(db as unknown as Kysely<TableQueryObservationDatabase>);
     await sql`
       CREATE TABLE table_meta (
-        id text PRIMARY KEY, version integer NOT NULL, search_index jsonb
+        id text PRIMARY KEY, version integer NOT NULL, search_index jsonb,
+        base_id text, db_table_name text, deleted_time timestamptz
       )
     `.execute(db);
     await sql`
-      INSERT INTO table_meta (id, version, search_index)
-      VALUES (${tableId}, 1, ${JSON.stringify({ definitionKey: candidateKey })}::jsonb)
+      INSERT INTO table_meta (id, version, search_index, base_id, db_table_name)
+      VALUES (${tableId}, 1, ${JSON.stringify({ definitionKey: candidateKey })}::jsonb,
+        ${baseId}, ${`${schema}.${physicalTable}`})
     `.execute(db);
     await sql.raw(`CREATE TABLE "${physicalTable}" (id integer)`).execute(db);
     await sql.raw(`CREATE INDEX "${indexName}" ON "${physicalTable}" (id)`).execute(db);
@@ -92,6 +99,43 @@ describeWithPostgres('PostgresTableSearchAccessPathReclaimSource', () => {
     if (admin) {
       await sql`DROP SCHEMA IF EXISTS ${sql.id(schema)} CASCADE`.execute(admin);
       await admin.destroy();
+    }
+  });
+
+  it('does not use a same-named index from the fallback when the owning route is unavailable', async () => {
+    const source = new PostgresTableSearchAccessPathReclaimSource(
+      db,
+      db as unknown as Kysely<TableQueryObservationDatabase>,
+      db as unknown as Kysely<UnknownPostgresDatabase>,
+      async () => null
+    );
+    const candidates = await source.listCandidates({} as never, {
+      now,
+      minHoldMs: 30 * 24 * 60 * 60 * 1000,
+      idleMs: 30 * 24 * 60 * 60 * 1000,
+    });
+    expect(candidates._unsafeUnwrap()).toEqual([]);
+  });
+
+  it('keeps other due drops when a ready route cannot be sampled', async () => {
+    await sql`INSERT INTO table_query_search_vector_config
+      (id, base_id, table_id, candidate_key, index_name, field_ids, field_db_names, status, reclaim_drop_after)
+      VALUES ('due', ${baseId}, 'other', 'retired', 'old_idx', '[]', '[]', 'disabled', ${now})`.execute(
+      db
+    );
+    try {
+      const source = new PostgresTableSearchAccessPathReclaimSource(
+        db,
+        db as unknown as Kysely<TableQueryObservationDatabase>,
+        db as unknown as Kysely<UnknownPostgresDatabase>,
+        async () => {
+          throw new Error('route unavailable');
+        }
+      );
+      const result = await source.listCandidates({} as never, { now, minHoldMs: 1, idleMs: 1 });
+      expect(result._unsafeUnwrap()).toMatchObject([{ tableId: 'other', phase: 'drop_due' }]);
+    } finally {
+      await sql`DELETE FROM table_query_search_vector_config WHERE id = 'due'`.execute(db);
     }
   });
 

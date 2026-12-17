@@ -2457,9 +2457,12 @@ export class TrashService {
       });
       return;
     }
-    const snapshots = readyRows.map(
+    const parsedSnapshots = readyRows.map(
       ({ snapshot }) => JSON.parse(snapshot) as IRestorableRecordSnapshot
     );
+    const snapshots = parsedSnapshots.length
+      ? await this.recordRestoreService.stripDanglingLinks(tableId, parsedSnapshots)
+      : parsedSnapshots;
     const records = snapshots.map(toV2RestoreRecord);
     const trustedCreatedActorsByRecordId = new Map(
       snapshots.map(

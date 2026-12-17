@@ -116,7 +116,8 @@ const expectOk = <T>(result: Result<T, DomainError>): T => {
       );
       reconciler = new PostgresTableSearchVectorReconciler(
         test.metaDb as unknown as Kysely<UnknownPostgresDatabase>,
-        db
+        db,
+        { allowReclaim: true }
       );
       publisher = new PostgresTableSearchAccessPathMetadataPublisher(
         test.metaDb as unknown as Kysely<UnknownPostgresDatabase>,
@@ -614,6 +615,7 @@ const expectOk = <T>(result: Result<T, DomainError>): T => {
           options: {
             windowUtc: `${hhmm((minute + 1410) % 1440)}-${hhmm((minute + 30) % 1440)}`,
             allowUnknownOrLargeRewrite: true,
+            allowReclaim: true,
           },
         },
         payload: {
@@ -753,7 +755,7 @@ const expectOk = <T>(result: Result<T, DomainError>): T => {
           configKey: old.definitionKey,
           searchScope: 'selected_fields',
           expansion: false,
-          options: {},
+          options: { allowReclaim: true },
         },
         payload: {
           candidateKey: next.candidateKey,
@@ -822,6 +824,7 @@ const expectOk = <T>(result: Result<T, DomainError>): T => {
           workerId: 'residual-restart',
           now: new Date(),
           allowedKinds: ['drop_search_access_path'],
+          allowAutomaticReclaim: true,
           allowManualIndexExecution: false,
           allowPolicyIndexExecution: false,
         })

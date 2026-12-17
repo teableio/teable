@@ -1,54 +1,52 @@
 /* eslint-disable regexp/use-ignore-case */
 import type { DateField } from '../types/DateField';
+import { getTimeZoneOffsetMs } from '../types/timeZoneOffset';
 
 const normalizeTimeZone = (timeZone: string) =>
   timeZone.toLowerCase() === 'utc' ? 'UTC' : timeZone;
 
-const timeZoneFormatterCache = new Map<string, Intl.DateTimeFormat>();
-
 const DATE_COMPONENT_PATTERN =
-  /^(\d{4})-(\d{2})-(\d{2})(?:[T\s](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?)?(?:[zZ]|[+-]\d{2}:\d{2})?$/;
+  /^(\d{4})-(\d{2})-(\d{2})(?:[Tt\s](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?)?(?:[zZ]|[+-]\d{2}:\d{2})?$/;
 
 const CANONICAL_ISO_UTC_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 
-const getTimeZoneFormatter = (timeZone: string): Intl.DateTimeFormat => {
-  const normalizedTimeZone = normalizeTimeZone(timeZone);
-  const cachedFormatter = timeZoneFormatterCache.get(normalizedTimeZone);
-  if (cachedFormatter) return cachedFormatter;
+// "2026", "2026-03" and six-digit years ("+002026-03-15"): JavaScript reads these ISO
+// dates as UTC.
+const ISO_DATE_ONLY_PATTERN = /^(?:\d{4}|[+-]\d{6})(?:-\d{2}(?:-\d{2})?)?$/;
 
-  const formatter = new Intl.DateTimeFormat('en-US', {
-    timeZone: normalizedTimeZone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hourCycle: 'h23',
-  });
-  timeZoneFormatterCache.set(normalizedTimeZone, formatter);
-  return formatter;
+const ISO_ZONE_SUFFIX_PATTERN = /(?:z|[+-]\d{2}:?\d{2})$/i;
+
+// A number that can be a day past the 28th: not part of a longer number or a time.
+const DAY_PAST_28_PATTERN = /(?<![\d:])(?:29|30|31)(?![\d:])/g;
+
+const HOUR_24_PATTERN = /(?<![\d:])24(?=:)/g;
+
+// Zones the JavaScript date parser applies: UT, UTC, GMT, Z, a US zone abbreviation,
+// or a signed offset after the time.
+const FREE_FORM_ZONE_PATTERN =
+  /(?<![a-z])(?:ut|utc|gmt|z|[ecmp][sd]t)(?![a-z])|\d:\d{2}(?::\d{2}(?:\.\d+)?)?(?:\s*[ap]m)?\s*[+-]\d/i;
+
+const getTimeZoneOffsetMinutes = (ms: number, timeZone: string): number => {
+  const offsetMs = getTimeZoneOffsetMs(ms, timeZone);
+  if (offsetMs === undefined) throw new RangeError(`Invalid time zone: ${timeZone}`);
+  return offsetMs / 60000;
 };
 
-const getTimeZoneOffsetMinutes = (date: Date, timeZone: string): number => {
-  const formatter = getTimeZoneFormatter(timeZone);
-  const parts = formatter.formatToParts(date);
-  const values: Record<string, number> = {};
-  for (const part of parts) {
-    if (part.type !== 'literal') {
-      values[part.type] = Number(part.value);
-    }
-  }
-
-  const utcTime = Date.UTC(
-    values.year,
-    (values.month ?? 1) - 1,
-    values.day ?? 1,
-    values.hour ?? 0,
-    values.minute ?? 0,
-    values.second ?? 0
-  );
-  return (utcTime - date.getTime()) / 60000;
+/**
+ * The offset in effect when a time zone's clocks show `wallClock` (its fields read
+ * as UTC). The offset at the wall clock read as UTC can belong to the other side of
+ * a daylight saving change, so it is checked at the instant it gives. A time the
+ * change skips (02:30 when clocks jump from 02:00 to 03:00) takes the offset from
+ * before the change, which moves it forward by the gap.
+ */
+const getWallClockOffsetMinutes = (wallClock: Date, timeZone: string): number => {
+  const wallClockMs = wallClock.getTime();
+  const guessed = getTimeZoneOffsetMinutes(wallClockMs, timeZone);
+  const atGuess = getTimeZoneOffsetMinutes(wallClockMs - guessed * 60000, timeZone);
+  if (atGuess === guessed) return guessed;
+  const atRetry = getTimeZoneOffsetMinutes(wallClockMs - atGuess * 60000, timeZone);
+  if (atRetry === atGuess) return atGuess;
+  return Math.min(atGuess, atRetry);
 };
 
 type DateComponents = {
@@ -72,7 +70,8 @@ const parseDateComponents = (value: string): DateComponents | undefined => {
     hour: Number(match[4] ?? 0),
     minute: Number(match[5] ?? 0),
     second: Number(match[6] ?? 0),
-    millisecond: Number((match[7] ?? '0').padEnd(3, '0')),
+    // Digits past milliseconds are dropped, as the JavaScript parser does.
+    millisecond: Number((match[7] ?? '0').slice(0, 3).padEnd(3, '0')),
   };
 };
 
@@ -182,15 +181,108 @@ const toSupportedDateISOString = (date: Date): string | undefined => {
   return Number.isNaN(year) || year < 1 || year > 9999 ? undefined : date.toISOString();
 };
 
+/** A time zone's clock time (its fields read as UTC) as an instant. */
+const wallClockToISOString = (wallClock: Date, timeZone: string): string | undefined => {
+  const normalizedTimeZone = normalizeTimeZone(timeZone);
+  // A clock outside the supported years is rejected before the offset lookup, which
+  // cannot format dates near JavaScript's limits.
+  if (!toSupportedDateISOString(wallClock)) return undefined;
+  if (normalizedTimeZone === 'UTC') return wallClock.toISOString();
+
+  const offsetMinutes = getWallClockOffsetMinutes(wallClock, normalizedTimeZone);
+  return toSupportedDateISOString(new Date(wallClock.getTime() - offsetMinutes * 60000));
+};
+
+const readInServerZone = (wallClock: Date) =>
+  new Date(
+    wallClock.getUTCFullYear(),
+    wallClock.getUTCMonth(),
+    wallClock.getUTCDate(),
+    wallClock.getUTCHours(),
+    wallClock.getUTCMinutes(),
+    wallClock.getUTCSeconds(),
+    wallClock.getUTCMilliseconds()
+  );
+
+/**
+ * The clock written in a date string, read as UTC. The JavaScript parser applies the
+ * last zone it reads, so a trailing " GMT" overrides a zone in the string. An ISO
+ * date-time ("2026-03T14:30") takes no zone name after it; its own zone gives way to "Z".
+ */
+const readWrittenClock = (value: string): Date => {
+  const written = new Date(`${value} GMT`);
+  if (!Number.isNaN(written.getTime())) return written;
+  return new Date(`${value.replace(ISO_ZONE_SUFFIX_PATTERN, '')}Z`);
+};
+
+/**
+ * The JavaScript parser takes any day up to 31 and rolls it into the next month
+ * ("Feb 30" becomes March 2). Read with every 29, 30 and 31 as 28, a real date keeps
+ * its month.
+ */
+const rollsIntoNextMonth = (value: string, written: Date): boolean => {
+  const clamped = value.replace(DAY_PAST_28_PATTERN, '28');
+  if (clamped === value) return false;
+  // Hour 24 moves a reading into the next day; read at 23, both stay on the day written.
+  const at23 = value.replace(HOUR_24_PATTERN, '23');
+  const writtenDay = at23 === value ? written : readWrittenClock(at23);
+  const clampedDay = readWrittenClock(clamped.replace(HOUR_24_PATTERN, '23'));
+  return (
+    !Number.isNaN(writtenDay.getTime()) &&
+    !Number.isNaN(clampedDay.getTime()) &&
+    writtenDay.getUTCMonth() !== clampedDay.getUTCMonth()
+  );
+};
+
+/**
+ * The text the JavaScript date parser reads: it skips parenthesized text, nested
+ * parentheses included, and an unclosed "(" runs to the end. A single pass keeps this
+ * linear in the length of the value.
+ */
+const withoutParenthesizedText = (value: string): string => {
+  let depth = 0;
+  let kept = '';
+  for (const char of value) {
+    if (char === '(') {
+      depth += 1;
+    } else if (depth > 0) {
+      if (char === ')') depth -= 1;
+    } else {
+      kept += char;
+    }
+  }
+  return kept;
+};
+
+/**
+ * A date the ISO pattern does not cover ("March 15, 2026 14:30", "2026/03/15",
+ * "2026-03") is left to the JavaScript parser, which reads it as UTC or in the
+ * server's zone unless it names a zone. Without one, the written clock is read in the
+ * field's zone instead.
+ */
+const parseFreeFormDate = (value: string, timeZone: string): string | undefined => {
+  const parsed = new Date(value);
+  const written = readWrittenClock(value);
+  if (Number.isNaN(parsed.getTime()) || Number.isNaN(written.getTime())) {
+    return toSupportedDateISOString(parsed);
+  }
+  if (rollsIntoNextMonth(value, written)) return undefined;
+
+  const zoneFreeReading = ISO_DATE_ONLY_PATTERN.test(value) ? written : readInServerZone(written);
+  // Any other reading came from a zone in the string. A zone equal to the server's
+  // gives the same reading and shows only in the text; parenthesized text is ignored.
+  const namesZone =
+    parsed.getTime() !== zoneFreeReading.getTime() ||
+    FREE_FORM_ZONE_PATTERN.test(withoutParenthesizedText(value));
+  return namesZone ? toSupportedDateISOString(parsed) : wallClockToISOString(written, timeZone);
+};
+
 const parseDateStringWithTimeZone = (value: string, timeZone: string): string | undefined => {
   const trimmed = value.trim();
   if (!trimmed) return undefined;
 
   const components = parseDateComponents(trimmed);
-  if (!components) {
-    const parsed = new Date(trimmed);
-    return toSupportedDateISOString(parsed);
-  }
+  if (!components) return parseFreeFormDate(trimmed, timeZone);
 
   if (!isValidCalendarComponents(components)) {
     return undefined;
@@ -213,13 +305,7 @@ const parseDateStringWithTimeZone = (value: string, timeZone: string): string | 
       components.millisecond
     )
   );
-
-  const normalizedTimeZone = normalizeTimeZone(timeZone);
-  if (normalizedTimeZone === 'UTC') return toSupportedDateISOString(utcBase);
-
-  const offsetMinutes = getTimeZoneOffsetMinutes(utcBase, normalizedTimeZone);
-  const adjusted = new Date(utcBase.getTime() - offsetMinutes * 60000);
-  return toSupportedDateISOString(adjusted);
+  return wallClockToISOString(utcBase, timeZone);
 };
 
 export const parseDateValue = (field: DateField, value: unknown): string | null | undefined => {

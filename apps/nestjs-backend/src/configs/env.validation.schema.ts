@@ -182,6 +182,9 @@ export const envValidationSchema = Joi.object({
   V2_TABLE_QUERY_OPS_ANALYZER_INTERVAL_MS: envIntegerSchema,
   V2_TABLE_QUERY_OPS_ANALYZER_LOOKBACK_MS: envIntegerSchema,
   V2_TABLE_QUERY_OPS_ANALYZER_BATCH_SIZE: envIntegerSchema,
+  V2_TABLE_QUERY_OPS_AUTO_CREATE_ENABLED: envBooleanSchema,
+  V2_TABLE_QUERY_OPS_AUTO_REPAIR_ENABLED: envBooleanSchema,
+  V2_TABLE_QUERY_OPS_AUTO_RECLAIM_ENABLED: envBooleanSchema,
   V2_TABLE_QUERY_OPS_AUTO_ACCEPT: Joi.string()
     .trim()
     .lowercase()

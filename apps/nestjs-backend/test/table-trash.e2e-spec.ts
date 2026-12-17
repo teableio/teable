@@ -188,7 +188,6 @@ describe('Trash (e2e)', () => {
 
   const baseId = globalThis.testConfig.baseId;
 
-  let awaitWithViewEvent: <T>(fn: () => Promise<T>) => Promise<T>;
   let awaitWithFieldEvent: <T>(fn: () => Promise<T>) => Promise<T>;
   const awaitWithFieldDeleteSync = async <T>(fn: () => Promise<T>) =>
     isForceV2 ? fn() : awaitWithFieldEvent(fn);
@@ -201,7 +200,6 @@ describe('Trash (e2e)', () => {
     prisma = app.get(PrismaService);
     eventEmitterService = app.get(EventEmitterService);
 
-    awaitWithViewEvent = createAwaitWithEvent(eventEmitterService, Events.OPERATION_VIEW_DELETE);
     awaitWithFieldEvent = createAwaitWithEvent(eventEmitterService, Events.OPERATION_FIELDS_DELETE);
   });
 
@@ -220,14 +218,11 @@ describe('Trash (e2e)', () => {
       await permanentDeleteTable(baseId, tableId);
     });
 
-    // [V2-BUG] v2 view delete has no trash bridge: OPERATION_VIEW_DELETE is only emitted by
-    // the v1 path (view-open-api.service.ts:145) and no ViewDeleted->table_trash projection
-    // exists (trash/v2-table-trash.service.ts registers none) —— v2 修复后重新启用（T6703）
-    it.skipIf(isForceV2)('should retrieve table trash items when a view is deleted', async () => {
+    it('should retrieve table trash items when a view is deleted', async () => {
       const views = await getViews(tableId);
       const deletedViewId = views[0].id;
 
-      await awaitWithViewEvent(() => deleteView(tableId, deletedViewId));
+      await deleteView(tableId, deletedViewId);
 
       const result = await waitForTableTrashItems(tableId, 1);
 
@@ -608,7 +603,7 @@ describe('Trash (e2e)', () => {
 
     const deleteOneOfEachResource = async () => {
       const views = await getViews(tableId);
-      await awaitWithViewEvent(() => deleteView(tableId, views[1].id));
+      await deleteView(tableId, views[1].id);
 
       const fields = await getFields(tableId);
       const deletedFieldIds = fields.filter((f) => !f.isPrimary).map((f) => f.id);
@@ -623,62 +618,56 @@ describe('Trash (e2e)', () => {
       return await waitForTableTrashItems(tableId, 3);
     };
 
-    // [V2-BUG] setup deletes a view, but v2 view deletes never land in table_trash
-    // (no ViewDeleted->table_trash projection; OPERATION_VIEW_DELETE is v1-only,
-    // view-open-api.service.ts:145) —— v2 修复后重新启用（T6703）
-    it.skipIf(isForceV2)(
-      'should filter table trash items by resource type, operator and deleted time',
-      async () => {
-        await deleteOneOfEachResource();
+    it('should filter table trash items by resource type, operator and deleted time', async () => {
+      await deleteOneOfEachResource();
 
-        const recordOnly = await getTrashItems({
-          resourceId: tableId,
-          resourceType: TrashType.Table,
-          resourceTypes: [TableTrashType.Record],
-        });
-        expect(recordOnly.data.trashItems.length).toBe(1);
-        expect((recordOnly.data.trashItems[0] as ITableTrashItemVo).resourceType).toBe(
-          TableTrashType.Record
-        );
+      const recordOnly = await getTrashItems({
+        resourceId: tableId,
+        resourceType: TrashType.Table,
+        resourceTypes: [TableTrashType.Record],
+      });
+      expect(recordOnly.data.trashItems.length).toBe(1);
+      expect((recordOnly.data.trashItems[0] as ITableTrashItemVo).resourceType).toBe(
+        TableTrashType.Record
+      );
 
-        const viewAndField = await getTrashItems({
-          resourceId: tableId,
-          resourceType: TrashType.Table,
-          resourceTypes: [TableTrashType.View, TableTrashType.Field],
-        });
-        expect(viewAndField.data.trashItems.length).toBe(2);
+      const viewAndField = await getTrashItems({
+        resourceId: tableId,
+        resourceType: TrashType.Table,
+        resourceTypes: [TableTrashType.View, TableTrashType.Field],
+      });
+      expect(viewAndField.data.trashItems.length).toBe(2);
 
-        const byUser = await getTrashItems({
-          resourceId: tableId,
-          resourceType: TrashType.Table,
-          deletedBy: [globalThis.testConfig.userId],
-        });
-        expect(byUser.data.trashItems.length).toBe(3);
+      const byUser = await getTrashItems({
+        resourceId: tableId,
+        resourceType: TrashType.Table,
+        deletedBy: [globalThis.testConfig.userId],
+      });
+      expect(byUser.data.trashItems.length).toBe(3);
 
-        const byUnknownUser = await getTrashItems({
-          resourceId: tableId,
-          resourceType: TrashType.Table,
-          deletedBy: ['usrunknownfilter001'],
-        });
-        expect(byUnknownUser.data.trashItems.length).toBe(0);
+      const byUnknownUser = await getTrashItems({
+        resourceId: tableId,
+        resourceType: TrashType.Table,
+        deletedBy: ['usrunknownfilter001'],
+      });
+      expect(byUnknownUser.data.trashItems.length).toBe(0);
 
-        const oneDayMs = 24 * 60 * 60 * 1000;
-        const futureStart = await getTrashItems({
-          resourceId: tableId,
-          resourceType: TrashType.Table,
-          deletedTimeStart: new Date(Date.now() + oneDayMs).toISOString(),
-        });
-        expect(futureStart.data.trashItems.length).toBe(0);
+      const oneDayMs = 24 * 60 * 60 * 1000;
+      const futureStart = await getTrashItems({
+        resourceId: tableId,
+        resourceType: TrashType.Table,
+        deletedTimeStart: new Date(Date.now() + oneDayMs).toISOString(),
+      });
+      expect(futureStart.data.trashItems.length).toBe(0);
 
-        const aroundNow = await getTrashItems({
-          resourceId: tableId,
-          resourceType: TrashType.Table,
-          deletedTimeStart: new Date(Date.now() - oneDayMs).toISOString(),
-          deletedTimeEnd: new Date(Date.now() + oneDayMs).toISOString(),
-        });
-        expect(aroundNow.data.trashItems.length).toBe(3);
-      }
-    );
+      const aroundNow = await getTrashItems({
+        resourceId: tableId,
+        resourceType: TrashType.Table,
+        deletedTimeStart: new Date(Date.now() - oneDayMs).toISOString(),
+        deletedTimeEnd: new Date(Date.now() + oneDayMs).toISOString(),
+      });
+      expect(aroundNow.data.trashItems.length).toBe(3);
+    });
 
     it('should truncate the resource preview in the list while keeping the total count', async () => {
       await createRecords(tableId, {
@@ -798,12 +787,9 @@ describe('Trash (e2e)', () => {
       expect(futureOnly.length).toBe(0);
     });
 
-    // [V2-BUG] setup needs a view trash item, but v2 view deletes never land in
-    // table_trash (no ViewDeleted->table_trash projection; OPERATION_VIEW_DELETE is
-    // v1-only, view-open-api.service.ts:145) —— v2 修复后重新启用（T6703）
-    it.skipIf(isForceV2)('should reject non-record trash items and unknown trash ids', async () => {
+    it('should reject non-record trash items and unknown trash ids', async () => {
       const views = await getViews(tableId);
-      await awaitWithViewEvent(() => deleteView(tableId, views[1].id));
+      await deleteView(tableId, views[1].id);
 
       const trashRes = await waitForTableTrashItems(tableId, 1);
       const viewTrashId = trashRes.data.trashItems[0].id;
@@ -1111,13 +1097,11 @@ describe('Trash (e2e)', () => {
       expect(restored.status).toBe(201);
     });
 
-    // [V2-BUG] v2 has no view trash/restore at all: no ViewDeleted->table_trash projection,
-    // and restoreTableResourceV2 rejects View trash items (trash.service.ts:1625) —— v2 修复后重新启用（T6703）
-    it.skipIf(isForceV2)('should restore view successfully', async () => {
+    it('should restore view successfully', async () => {
       const views = await getViews(tableId);
       const deletedViewId = views[0].id;
 
-      await awaitWithViewEvent(() => deleteView(tableId, deletedViewId));
+      await deleteView(tableId, deletedViewId);
 
       const result = await waitForTableTrashItems(tableId);
       const restored = await restoreTrash(result.data.trashItems[0].id, tableId);
@@ -1363,62 +1347,55 @@ describe('Trash (e2e)', () => {
       ).toBe(true);
     });
 
-    // [V2-BUG] the v2 trash record restore stream (trash.service.ts:1802) skips the
-    // stripDanglingLinks step that the shared restore path applies
-    // (record-restore.service.ts:80), so a dead link target is replayed and hits a
-    // junction-table FK violation —— v2 修复后重新启用（T6703）
-    it.skipIf(isForceV2)(
-      'should clear dangling link entries instead of failing when a link target was deleted after the snapshot',
-      async () => {
-        const foreignTable = await createTable(baseId, {
-          name: `restore-dangling-target-${Date.now()}`,
-          fields: [{ name: 'Name', type: FieldType.SingleLineText }],
-          records: [{ fields: { Name: 'target' } }],
+    it('should clear dangling link entries instead of failing when a link target was deleted after the snapshot', async () => {
+      const foreignTable = await createTable(baseId, {
+        name: `restore-dangling-target-${Date.now()}`,
+        fields: [{ name: 'Name', type: FieldType.SingleLineText }],
+        records: [{ fields: { Name: 'target' } }],
+      });
+
+      try {
+        const linkField = await createField(tableId, {
+          name: 'restore dangling link',
+          type: FieldType.Link,
+          options: {
+            relationship: Relationship.ManyMany,
+            foreignTableId: foreignTable.id,
+          },
         });
 
-        try {
-          const linkField = await createField(tableId, {
-            name: 'restore dangling link',
-            type: FieldType.Link,
-            options: {
-              relationship: Relationship.ManyMany,
-              foreignTableId: foreignTable.id,
-            },
-          });
+        const targetRecord = (
+          await getRecords(foreignTable.id, { fieldKeyType: FieldKeyType.Id })
+        ).records[0];
+        const createRes = await createRecords(tableId, {
+          fieldKeyType: FieldKeyType.Id,
+          records: [{ fields: { [linkField.id]: [{ id: targetRecord.id }] } }],
+        });
+        const mainRecordId = createRes.data.records[0].id;
 
-          const targetRecord = (
-            await getRecords(foreignTable.id, { fieldKeyType: FieldKeyType.Id })
-          ).records[0];
-          const createRes = await createRecords(tableId, {
-            fieldKeyType: FieldKeyType.Id,
-            records: [{ fields: { [linkField.id]: [{ id: targetRecord.id }] } }],
-          });
-          const mainRecordId = createRes.data.records[0].id;
+        await deleteRecords(tableId, [mainRecordId]);
+        const trashItemsRes = await waitForTableTrashItems(tableId, 1);
+        const recordTrashItem = trashItemsRes.data.trashItems.find(
+          (item) => (item as ITableTrashItemVo).resourceType === TableTrashType.Record
+        ) as ITableTrashItemVo | undefined;
+        expect(recordTrashItem).toBeTruthy();
 
-          await deleteRecords(tableId, [mainRecordId]);
-          const trashItemsRes = await waitForTableTrashItems(tableId, 1);
-          const recordTrashItem = trashItemsRes.data.trashItems.find(
-            (item) => (item as ITableTrashItemVo).resourceType === TableTrashType.Record
-          ) as ITableTrashItemVo | undefined;
-          expect(recordTrashItem).toBeTruthy();
+        // the snapshot now references a record that no longer exists
+        await deleteRecords(foreignTable.id, [targetRecord.id]);
 
-          // the snapshot now references a record that no longer exists
-          await deleteRecords(foreignTable.id, [targetRecord.id]);
+        const restored = await restoreTrash(recordTrashItem!.id, tableId);
+        expect(restored.status).toEqual(201);
 
-          const restored = await restoreTrash(recordTrashItem!.id, tableId);
-          expect(restored.status).toEqual(201);
-
-          const recordsAfterRestore = await getRecords(tableId, { fieldKeyType: FieldKeyType.Id });
-          const restoredRecord = recordsAfterRestore.records.find(
-            (record) => record.id === mainRecordId
-          );
-          expect(restoredRecord).toBeTruthy();
-          expect(restoredRecord!.fields[linkField.id]).toBeFalsy();
-        } finally {
-          await permanentDeleteTable(baseId, foreignTable.id);
-        }
+        const recordsAfterRestore = await getRecords(tableId, { fieldKeyType: FieldKeyType.Id });
+        const restoredRecord = recordsAfterRestore.records.find(
+          (record) => record.id === mainRecordId
+        );
+        expect(restoredRecord).toBeTruthy();
+        expect(restoredRecord!.fields[linkField.id]).toBeFalsy();
+      } finally {
+        await permanentDeleteTable(baseId, foreignTable.id);
       }
-    );
+    });
 
     it('should keep links whose targets are restored in the same batch', async () => {
       const linkField = await createField(tableId, {
@@ -1912,10 +1889,7 @@ describe('Trash (e2e)', () => {
       await permanentDeleteTable(baseId, tableId);
     });
 
-    // [V2-BUG] setup deletes a view, but v2 view deletes never land in table_trash
-    // (no ViewDeleted->table_trash projection; OPERATION_VIEW_DELETE is v1-only,
-    // view-open-api.service.ts:145) —— v2 修复后重新启用（T6703）
-    it.skipIf(isForceV2)('should reset table trash items successfully', async () => {
+    it('should reset table trash items successfully', async () => {
       const views = await getViews(tableId);
       const fields = await getFields(tableId);
       const recordsData = await getRecords(tableId);
@@ -1924,7 +1898,7 @@ describe('Trash (e2e)', () => {
       const deletedFieldIds = fields.filter((f) => !f.isPrimary).map((f) => f.id);
       const deletedRecordIds = recordsData.records.map((r) => r.id);
 
-      await awaitWithViewEvent(() => deleteView(tableId, deletedViewId));
+      await deleteView(tableId, deletedViewId);
       await awaitWithFieldDeleteSync(async () => deleteFields(tableId, deletedFieldIds));
       await deleteRecords(tableId, deletedRecordIds);
 

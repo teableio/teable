@@ -7,6 +7,7 @@ import {
   NumberFormattingType,
   type NumberFormatting,
 } from '../../domain/table/fields/types/NumberFormatting';
+import { getTimeZoneOffsetMs } from '../../domain/table/fields/types/timeZoneOffset';
 
 dayjs.extend(utc);
 dayjs.extend(timezone);
@@ -55,78 +56,15 @@ export const renderNumberValue = (value: number, formatting: NumberFormatting): 
 export const dateDisplayPattern = (formatting: DateTimeFormatting): string =>
   formatting.time() === 'None' ? formatting.date() : `${formatting.date()} ${formatting.time()}`;
 
-const MAX_CACHED_TIME_ZONES = 1024;
+// From here on every zone's clocks show a year of 100 or later, which Date.UTC reads as
+// written.
 const FAST_DATE_MIN_MS = Date.UTC(100, 0, 2);
 const UTC_TIME_ZONES = new Set(['utc', 'UTC', 'Etc/UTC', 'Etc/GMT', 'Etc/GMT+0', 'Etc/GMT-0']);
-const timeZoneFormatters = new Map<string, Intl.DateTimeFormat | null>();
-
-const getTimeZoneFormatter = (timeZone: string): Intl.DateTimeFormat | null => {
-  const existing = timeZoneFormatters.get(timeZone);
-  if (existing !== undefined) return existing;
-  if (timeZoneFormatters.size >= MAX_CACHED_TIME_ZONES) {
-    const oldestKey = timeZoneFormatters.keys().next().value;
-    if (oldestKey !== undefined) {
-      timeZoneFormatters.delete(oldestKey);
-    }
-  }
-  try {
-    const dtf = new Intl.DateTimeFormat('en-US', {
-      timeZone,
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-      hourCycle: 'h23',
-    });
-    timeZoneFormatters.set(timeZone, dtf);
-    return dtf;
-  } catch {
-    timeZoneFormatters.set(timeZone, null);
-    return null;
-  }
-};
 
 const resolveTimeZoneOffsetMinutes = (ms: number, timeZone: string): number | undefined => {
   if (UTC_TIME_ZONES.has(timeZone)) return 0;
-  const dtf = getTimeZoneFormatter(timeZone);
-  if (!dtf) return undefined;
-
-  let year = 0;
-  let month = 0;
-  let day = 0;
-  let hour = 0;
-  let minute = 0;
-  let second = 0;
-  for (const part of dtf.formatToParts(ms)) {
-    switch (part.type) {
-      case 'year':
-        year = Number(part.value);
-        break;
-      case 'month':
-        month = Number(part.value);
-        break;
-      case 'day':
-        day = Number(part.value);
-        break;
-      case 'hour':
-        hour = Number(part.value) % 24;
-        break;
-      case 'minute':
-        minute = Number(part.value);
-        break;
-      case 'second':
-        second = Number(part.value);
-        break;
-    }
-  }
-  if (year < 100) return undefined;
-
-  const wallMs = Date.UTC(year, month - 1, day, hour, minute, second);
-  const utcSecMs = Math.floor(ms / 1000) * 1000;
-  const diffMs = wallMs - utcSecMs;
-  if (diffMs % 60_000 !== 0) return undefined;
+  const diffMs = getTimeZoneOffsetMs(ms, timeZone);
+  if (diffMs === undefined || diffMs % 60_000 !== 0) return undefined;
   const offsetMinutes = diffMs / 60_000;
   // dayjs/plugin/utc multiplies |offset| <= 16 by 60 (treating it as hours),
   // even for string offsets like "+00:15". Fall back for those rare historical offsets.

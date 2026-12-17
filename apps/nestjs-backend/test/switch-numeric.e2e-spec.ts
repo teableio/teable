@@ -77,7 +77,9 @@ describe('Numeric SWITCH in legacy formulas (e2e)', () => {
       params: { fieldKeyType: FieldKeyType.Id },
     });
     expect(response.status).toBe(200);
-    expect(response.headers['x-teable-v2']).not.toBe('true');
+    expect(response.headers['x-teable-v2']).toBe('true');
+    expect(response.headers['x-teable-v2-reason']).toBe('native_only');
+    expect(response.headers['x-teable-v2-feature']).toBe('getRecords');
     const byId = new Map(response.data.records.map((record) => [record.id, record.fields]));
     expect(
       records.map(({ id }) => [

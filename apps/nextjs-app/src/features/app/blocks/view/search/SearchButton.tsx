@@ -70,6 +70,11 @@ export interface ISearchButtonProps {
   shareView?: boolean;
 }
 
+interface ISearchAdmissionResult {
+  required: boolean;
+  applicable?: boolean;
+}
+
 function fetchSearchRequirement({
   memberBaseId,
   tableId,
@@ -78,19 +83,18 @@ function fetchSearchRequirement({
   memberBaseId?: string;
   tableId?: string;
   shareId?: string;
-}) {
+}): Promise<ISearchAdmissionResult> | undefined {
   if (shareId) {
-    return getShareSearchAdmission(shareId).then(({ data }) => data.required);
+    return getShareSearchAdmission(shareId).then(({ data }) => data);
   }
   if (memberBaseId && tableId) {
-    return getTableSearchAdmission(memberBaseId, tableId).then(({ data }) => data.required);
+    return getTableSearchAdmission(memberBaseId, tableId).then(({ data }) => data);
   }
 }
 
 function useSearchAccelerationAccess(
   shareView: boolean,
   isGrid: boolean,
-  forceV2All: boolean | undefined,
   tableId: string | undefined
 ) {
   const permission = useTablePermission();
@@ -104,7 +108,6 @@ function useSearchAccelerationAccess(
     isGrid &&
     canShowSearchAccelerationSettings({
       base,
-      forceV2All,
       canRead: permission['table|read'],
       isShared,
       anonymous,
@@ -123,7 +126,7 @@ function useSearchAccelerationAccess(
     preflightEnabled: Boolean(
       memberAcceleration || (shareId && share.searchAccelerationStatusEnabled)
     ),
-    legacyIndex: !isShared && !anonymous && !readOnlyPreview && !memberAcceleration,
+    canUseLegacyIndex: !isShared && !anonymous && !readOnlyPreview,
     member:
       memberBaseId && tableId && base && hasTableUpdatePermission
         ? { baseId: memberBaseId, tableId, spaceId: base.spaceId }
@@ -158,23 +161,32 @@ function useSearchAdmission({
 }: ISearchAdmissionOptions) {
   const queryClient = useQueryClient();
   const inputRevision = useRef(0);
+  const admissionRevision = useRef(0);
   const promptScope = useMemo(
     () => (active ? { memberBaseId, tableId, shareId } : undefined),
     [active, memberBaseId, tableId, shareId]
   );
   const [blockedScope, setBlockedScope] = useState<typeof promptScope>(undefined);
+  const [memberAdmission, setMemberAdmission] = useState<{
+    scope: NonNullable<typeof promptScope>;
+    applicable: boolean;
+  }>();
   useEffect(() => {
-    if (!promptScope || !preflightEnabled || inputRef.current?.value !== '') return;
-    const revision = inputRevision.current;
+    if (!promptScope || !preflightEnabled) return;
+    const startedEmpty = inputRef.current?.value === '';
+    if (!startedEmpty && !memberBaseId) return;
     const lookup = fetchSearchRequirement(promptScope);
     if (!lookup) return;
-    let current = true;
+    const revision = inputRevision.current;
+    const check = ++admissionRevision.current;
     // Sample once per search opening. A change after typing is handled by the search response.
     void lookup.then(
-      (required) => {
+      ({ applicable, required }) => {
+        if (check !== admissionRevision.current) return;
+        if (applicable !== undefined) setMemberAdmission({ scope: promptScope, applicable });
         if (
-          current &&
           required &&
+          startedEmpty &&
           inputRevision.current === revision &&
           inputRef.current?.value === ''
         ) {
@@ -185,9 +197,9 @@ function useSearchAdmission({
       () => undefined
     );
     return () => {
-      current = false;
+      admissionRevision.current += 1;
     };
-  }, [inputRef, preflightEnabled, promptScope]);
+  }, [inputRef, memberBaseId, preflightEnabled, promptScope]);
 
   const searchRequired = Boolean(
     isGrid && inputValue && inputValue === value && admission?.required
@@ -221,10 +233,21 @@ function useSearchAdmission({
     return clearContinueFocus;
   }, [clearContinueFocus, promptScope]);
 
+  const resumeSearch = () => {
+    setBlockedScope(undefined);
+    setRecovery(undefined);
+    if (searchRequired) admission?.retry();
+    clearContinueFocus();
+    // Let the dialog release its focus trap before returning to the search field.
+    continueFocusTimer.current = window.setTimeout(() => inputRef.current?.focus(), 0);
+  };
+
   const checkContinuation = async () => {
     if (!promptScope || continuation.current) return;
     const lookup = fetchSearchRequirement(promptScope);
     if (!lookup) return;
+    // A fresh continuation check supersedes a pending preflight.
+    admissionRevision.current += 1;
 
     const term = inputValue || '';
     const operation = {
@@ -237,15 +260,11 @@ function useSearchAdmission({
     setContinuing(true);
 
     try {
-      const required = await lookup;
+      const { applicable, required } = await lookup;
       if (continuation.current !== operation || inputRef.current?.value !== term) return;
+      if (applicable !== undefined) setMemberAdmission({ scope: promptScope, applicable });
       if (!required) {
-        setBlockedScope(undefined);
-        setRecovery(undefined);
-        if (searchRequired) admission?.retry();
-        clearContinueFocus();
-        // Let the dialog release its focus trap before returning to the search field.
-        continueFocusTimer.current = window.setTimeout(() => inputRef.current?.focus(), 0);
+        resumeSearch();
         return;
       }
       setRecovery({ scope: promptScope, attempt: recoveryAttempt, status: 'required' });
@@ -268,6 +287,10 @@ function useSearchAdmission({
     preflightRequired,
     searchRequired,
     showAccelerationPrompt,
+    memberAdmissionApplicable:
+      memberAdmission && memberAdmission.scope === promptScope
+        ? memberAdmission.applicable
+        : undefined,
     recoveryStatus,
     continuing,
     onContinue: shareId || (memberBaseId && tableId) ? () => void checkContinuation() : undefined,
@@ -279,8 +302,7 @@ function useSearchAdmission({
 
 export const SearchButton = (props: ISearchButtonProps) => {
   const { className, textClassName, shareView = false } = props;
-  const env = useEnv();
-  const { maxSearchFieldCount = DEFAULT_MAX_SEARCH_FIELD_COUNT } = env;
+  const { maxSearchFieldCount = DEFAULT_MAX_SEARCH_FIELD_COUNT } = useEnv();
   const [active, setActive] = useState(false);
   const fields = useFields();
   const tableId = useTableId();
@@ -303,9 +325,9 @@ export const SearchButton = (props: ISearchButtonProps) => {
     memberBaseId,
     memberAcceleration,
     preflightEnabled,
-    legacyIndex,
+    canUseLegacyIndex,
     member,
-  } = useSearchAccelerationAccess(shareView, isGrid, env.forceV2All, tableId);
+  } = useSearchAccelerationAccess(shareView, isGrid, tableId);
 
   const [inputValue, setInputValue] = useState(value);
   const searchScopeKey = [baseId, tableId, viewId, shareId].join(':');
@@ -323,6 +345,7 @@ export const SearchButton = (props: ISearchButtonProps) => {
     preflightRequired,
     searchRequired,
     showAccelerationPrompt,
+    memberAdmissionApplicable,
     recoveryStatus,
     continuing,
     onContinue,
@@ -341,6 +364,10 @@ export const SearchButton = (props: ISearchButtonProps) => {
     value,
     admission,
   });
+  const legacyIndex =
+    canUseLegacyIndex &&
+    !showAccelerationPrompt &&
+    (!memberAcceleration || memberAdmissionApplicable === false);
   const [isFocused, setIsFocused] = useState(false);
   const [inputKey, setInputKey] = useState(0);
   const { t } = useTranslation(['common', 'table']);

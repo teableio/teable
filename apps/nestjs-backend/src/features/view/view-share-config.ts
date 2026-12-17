@@ -1,4 +1,6 @@
-import type { IOtOperation, IViewVo } from '@teable/core';
+import type { IOtOperation, IViewRo, IViewVo } from '@teable/core';
+import { HttpErrorCode } from '@teable/core';
+import { CustomHttpException } from '../../custom.exception';
 
 /**
  * A view's share link (`shareId`) opens the view to anyone who holds it, past the caller's own
@@ -10,6 +12,33 @@ export const canReadViewShareConfig = (permissions: readonly string[] | undefine
   Boolean(permissions?.includes('view|share'));
 
 type IViewShareFields = Pick<IViewVo, 'shareId' | 'shareMeta'>;
+
+/**
+ * Whether a view to create comes shared, or with a share link or settings of its own. Such a
+ * view opens a public link as soon as it exists, which is what `view|share` guards; creating a
+ * view (`view|create`) does not cover it.
+ */
+export const setsViewShareConfig = (
+  view: Pick<IViewRo, 'enableShare' | 'shareId' | 'shareMeta'>
+): boolean =>
+  view.enableShare === true || view.shareId !== undefined || view.shareMeta !== undefined;
+
+export const assertCanCreateViewShareConfig = (
+  view: Pick<IViewRo, 'enableShare' | 'shareId' | 'shareMeta'>,
+  permissions: readonly string[] | undefined
+): void => {
+  if (setsViewShareConfig(view) && !canReadViewShareConfig(permissions)) {
+    throw new CustomHttpException(
+      'Permission not allowed: view|share',
+      HttpErrorCode.RESTRICTED_RESOURCE,
+      {
+        localization: {
+          i18nKey: 'httpErrors.permission.notAllowedOperation',
+        },
+      }
+    );
+  }
+};
 
 const isShareConfigPath = (p: IOtOperation['p']) => p[0] === 'shareId' || p[0] === 'shareMeta';
 

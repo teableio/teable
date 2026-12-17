@@ -3,6 +3,7 @@ import { v2CoreTokens, type ITableRepository } from '@teable/v2-core';
 import { Lifecycle, type DependencyContainer } from '@teable/v2-di';
 import {
   BufferedTableQueryObservationPublisher,
+  NoopTableSearchVectorSchemaMaintenanceScheduler,
   type BufferedTableQueryObservationPublisherOptions,
   v2TableOpsTokens,
   type TablePhysicalStatsReader,
@@ -10,6 +11,7 @@ import {
   type TableQueryObservationPublisher,
   type TableQueryObservationReader,
   type TableQueryDecisionLogRepository,
+  type TableQueryDecisionPolicy,
   type TableQueryObservationSink,
   type TableQueryOpsLeaseRepository,
   type TableQueryPlanValidator,
@@ -119,6 +121,8 @@ const registerConfigSchema = z.object({
   observationDisabled: z.boolean().optional(),
   searchMaintenance: z
     .object({
+      scheduleSchemaChanges: z.boolean().optional(),
+      allowReclaim: z.boolean().optional(),
       windowUtc: z.string().optional(),
       knownSmallRowCap: positiveInteger.optional(),
       allowUnknownOrLargeRewrite: z.boolean().optional(),
@@ -146,6 +150,7 @@ const registerConfigSchema = z.object({
 type ObservationRegistrationInput = {
   readonly metaDb: Kysely<TableQueryObservationDatabase>;
   readonly opsMetaDb: Kysely<TableQueryOpsDatabase>;
+  readonly resolveReclaimDb?: SearchMaintenanceOptions['resolveReclaimDb'];
   readonly dataDb: Kysely<UnknownPostgresDatabase>;
   readonly db?: Kysely<TableQueryObservationDatabase>;
   readonly disabled?: boolean;
@@ -214,7 +219,12 @@ const registerObservationDependencies = async (
   if (observationDb) {
     container.registerInstance<TableSearchAccessPathReclaimSource>(
       v2TableOpsTokens.searchAccessPathReclaimSource,
-      new PostgresTableSearchAccessPathReclaimSource(input.opsMetaDb, observationDb, input.dataDb)
+      new PostgresTableSearchAccessPathReclaimSource(
+        input.opsMetaDb,
+        observationDb,
+        input.dataDb,
+        input.resolveReclaimDb
+      )
     );
   }
 };
@@ -275,7 +285,10 @@ export const registerV2TableOpsPostgresAdapter = async <
   const unknownDataDb = dataDb as unknown as Kysely<UnknownPostgresDatabase>;
   const opsMetaDb = metaDb as unknown as Kysely<TableQueryOpsDatabase>;
 
-  if (parsed.data.ensureSchema) {
+  const shadow =
+    container.isRegistered(v2TableOpsTokens.decisionPolicy) &&
+    container.resolve<TableQueryDecisionPolicy>(v2TableOpsTokens.decisionPolicy).shadow;
+  if (!shadow && parsed.data.ensureSchema) {
     await ensureTableQueryOpsSchema(opsMetaDb);
   }
 
@@ -286,9 +299,10 @@ export const registerV2TableOpsPostgresAdapter = async <
     metaDb: metaDb as unknown as Kysely<TableQueryObservationDatabase>,
     opsMetaDb,
     dataDb: unknownDataDb,
+    resolveReclaimDb: rawOptions.searchMaintenance?.resolveReclaimDb,
     db: rawOptions.observationDb as Kysely<TableQueryObservationDatabase> | undefined,
     disabled: parsed.data.observationDisabled,
-    ensureSchema: parsed.data.ensureObservationSchema ?? parsed.data.ensureSchema,
+    ensureSchema: !shadow && (parsed.data.ensureObservationSchema ?? parsed.data.ensureSchema),
     reader: rawOptions.observationReader,
     sink: rawOptions.observationSink,
     publisher: rawOptions.observationPublisher,
@@ -328,7 +342,7 @@ export const registerV2TableOpsPostgresAdapter = async <
   const searchVectorReconciler = new PostgresTableSearchVectorReconciler(
     unknownMetaDb,
     unknownDataDb,
-    rawOptions.searchMaintenance
+    shadow ? { ...rawOptions.searchMaintenance, allowReclaim: false } : rawOptions.searchMaintenance
   );
   container.registerInstance<TableSearchVectorReconciler>(
     v2TableOpsTokens.searchVectorReconciler,
@@ -342,9 +356,12 @@ export const registerV2TableOpsPostgresAdapter = async <
     metaDb: unknownMetaDb,
     dataDb: unknownDataDb,
   });
+  // The active scheduler changes config before enqueuing. Disabling claims alone is insufficient.
   container.registerInstance<TableSearchVectorSchemaMaintenanceScheduler>(
     v2TableOpsTokens.searchVectorSchemaMaintenanceScheduler,
-    new PostgresTableSearchVectorSchemaMaintenanceScheduler(unknownMetaDb)
+    shadow || parsed.data.searchMaintenance?.scheduleSchemaChanges === false
+      ? new NoopTableSearchVectorSchemaMaintenanceScheduler()
+      : new PostgresTableSearchVectorSchemaMaintenanceScheduler(unknownMetaDb)
   );
   container.registerInstance<TableQueryRemediationExecutor>(
     v2TableOpsTokens.remediationExecutor,

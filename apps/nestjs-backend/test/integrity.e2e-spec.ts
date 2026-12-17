@@ -7,12 +7,21 @@ import type { INestApplication } from '@nestjs/common';
 import type { IFieldRo, ILinkFieldOptions } from '@teable/core';
 import { FieldType, Relationship } from '@teable/core';
 import { getPrismaDbErrorCode, PrismaService } from '@teable/db-main-prisma';
-import type { ITableFullVo } from '@teable/openapi';
+import type {
+  IIntegrityCheckVo,
+  IIntegrityIssue,
+  ITableFullVo,
+  IV2SchemaIntegrityRepairResult,
+} from '@teable/openapi';
 import {
   IntegrityIssueType,
+  axios,
   checkBaseIntegrity,
   convertField,
+  createAccessToken,
+  createAxios,
   createBase,
+  deleteAccessToken,
   deleteBase,
   fixBaseIntegrity,
   getRecord,
@@ -60,7 +69,7 @@ describe('OpenAPI integrity (e2e)', () => {
 
   async function getColumnValue(tableName: string, columnName: string, recordId: string) {
     const query = knex(tableName).select(columnName).where('__id', recordId).toQuery();
-    const rows = await prisma.$queryRawUnsafe<Record<string, string | null>[]>(query);
+    const rows = await prisma.$queryRawUnsafe<Record<string, unknown>[]>(query);
     return rows[0]?.[columnName] ?? null;
   }
 
@@ -73,6 +82,12 @@ describe('OpenAPI integrity (e2e)', () => {
     const query = knex(tableName).select(foreignKeyName).where(selfKeyName, selfId).toQuery();
     const rows = await prisma.$queryRawUnsafe<Record<string, string | null>[]>(query);
     return rows.map((row) => row[foreignKeyName]).filter(Boolean) as string[];
+  }
+
+  function integrityEvents(data: string): IV2SchemaIntegrityRepairResult[] {
+    return data
+      .split('\n')
+      .flatMap((line) => (line.startsWith('data: ') ? [JSON.parse(line.slice(6))] : []));
   }
 
   async function findUniqueIndexesForField(dbTableName: string, dbFieldName: string) {
@@ -162,6 +177,710 @@ describe('OpenAPI integrity (e2e)', () => {
 
       const integrity = await checkBaseIntegrity(baseId2, base2table1.id);
       expect(integrity.data.hasIssues).toEqual(false);
+    });
+
+    it('shows a two-way link with no stored pair id in the native table stream', async () => {
+      const link = await createField(base2table1.id, {
+        name: 'Missing pair',
+        type: FieldType.Link,
+        options: {
+          relationship: Relationship.ManyOne,
+          foreignTableId: base2table2.id,
+          isOneWay: true,
+        },
+      });
+      const options = { ...(link.options as ILinkFieldOptions), isOneWay: undefined };
+      await prisma.field.update({
+        where: { id: link.id },
+        data: { options: JSON.stringify(options) },
+      });
+      const path = `/v2/integrity/table/${base2table1.id}`;
+      const ruleId = 'storage_integrity:SymmetricFieldNotFound';
+      const { data } = await axios.get<string>(`${path}/check-stream`, { responseType: 'text' });
+      expect(integrityEvents(data)).toContainEqual(
+        expect.objectContaining({
+          ruleId,
+          fieldId: link.id,
+          status: 'error',
+          repair: expect.objectContaining({ available: true }),
+        })
+      );
+      const repaired = await axios.post<string>(`${path}/repair-stream`, {
+        ruleId,
+        fieldId: link.id,
+      });
+      expect(integrityEvents(repaired.data)).toContainEqual(
+        expect.objectContaining({
+          ruleId,
+          fieldId: link.id,
+          outcome: 'repaired',
+        })
+      );
+      const reloaded = await prisma.field.findUniqueOrThrow({ where: { id: link.id } });
+      expect(JSON.parse(reloaded.options!)).toMatchObject({
+        isOneWay: true,
+        fkHostTableName: options.fkHostTableName,
+      });
+    });
+
+    it('repairs scoped REST issues without exposing or modifying denied inbound links', async () => {
+      const local = base2table1;
+      const remote = base1table1;
+      const inbound = await createField(remote.id, {
+        name: 'Inbound link',
+        type: FieldType.Link,
+        options: {
+          baseId: baseId2,
+          foreignTableId: local.id,
+          relationship: Relationship.ManyOne,
+          isOneWay: true,
+        },
+      });
+      await updateRecord(remote.id, remote.records[0].id, {
+        record: { fields: { [inbound.name]: { id: local.records[0].id } } },
+      });
+      await executeKnex(
+        knex(remote.dbTableName)
+          .where('__id', remote.records[0].id)
+          .update({ [inbound.dbFieldName]: null })
+      );
+      await prisma.field.update({ where: { id: local.fields[0].id }, data: { isPrimary: null } });
+
+      const localIssue = { type: IntegrityIssueType.MissingPrimary, tableId: local.id };
+      const remoteIssue = { type: IntegrityIssueType.InvalidLinkReference, fieldId: inbound.id };
+      const canSeeBoth = await checkBaseIntegrity(baseId2, local.id);
+      expect(canSeeBoth.data.linkFieldIssues).toContainEqual(
+        expect.objectContaining({
+          baseId,
+          tableId: remote.id,
+          issues: expect.arrayContaining([expect.objectContaining(remoteIssue)]),
+        })
+      );
+
+      const { data: token } = await createAccessToken({
+        name: 'Local integrity only',
+        scopes: ['base|update'],
+        baseIds: [baseId2],
+        expiredTime: new Date(Date.now() + 86400000).toISOString().slice(0, 10),
+      });
+      const client = createAxios();
+      client.defaults.baseURL = axios.defaults.baseURL;
+      client.defaults.headers.common.Authorization = `Bearer ${token.token}`;
+      const path = `/integrity/base/${baseId2}`;
+      const params = { tableId: local.id };
+      try {
+        const { data } = await client.get<IIntegrityCheckVo>(`${path}/link-check`, { params });
+        expect(data.linkFieldIssues).toContainEqual(
+          expect.objectContaining({
+            baseId: baseId2,
+            issues: expect.arrayContaining([expect.objectContaining(localIssue)]),
+          })
+        );
+        expect(data.linkFieldIssues).not.toContainEqual(expect.objectContaining({ baseId }));
+
+        const { data: fixed } = await client.post<IIntegrityIssue[]>(
+          `${path}/link-fix`,
+          undefined,
+          {
+            params,
+          }
+        );
+        expect(fixed).toContainEqual(expect.objectContaining(localIssue));
+        const { data: after } = await client.get<IIntegrityCheckVo>(`${path}/link-check`, {
+          params,
+        });
+        expect(after).toMatchObject({ hasIssues: false, linkFieldIssues: [] });
+        expect(
+          await getColumnValue(remote.dbTableName, inbound.dbFieldName, remote.records[0].id)
+        ).toBeNull();
+      } finally {
+        await deleteAccessToken(token.id);
+      }
+    });
+
+    it('repairs a shared cross-project junction once from its physical owner', async () => {
+      const link = await createField(base2table1.id, {
+        name: 'Cross-project junction',
+        type: FieldType.Link,
+        options: { baseId, foreignTableId: base1table1.id, relationship: Relationship.ManyMany },
+      });
+      const options = link.options as ILinkFieldOptions;
+      const mirror = await getField(base1table1.id, options.symmetricFieldId!);
+      await executeKnex(
+        knex.schema.alterTable(options.fkHostTableName, (table) => {
+          table.dropColumn(options.foreignKeyName);
+        })
+      );
+
+      const { data: before } = await checkBaseIntegrity(baseId2, base2table1.id);
+      const brokenFields = before.linkFieldIssues
+        .flatMap((group) => group.issues)
+        .filter(({ type }) => type === IntegrityIssueType.ForeignKeyNotFound)
+        .map(({ fieldId }) => fieldId);
+      expect(brokenFields).toEqual(expect.arrayContaining([link.id, mirror.id]));
+
+      const { data: token } = await createAccessToken({
+        name: 'Junction owner without reciprocal access',
+        scopes: ['base|update', 'record|read', 'record|update'],
+        baseIds: [baseId2],
+        expiredTime: new Date(Date.now() + 86400000).toISOString().slice(0, 10),
+      });
+      const client = createAxios();
+      client.defaults.baseURL = axios.defaults.baseURL;
+      client.defaults.headers.common.Authorization = `Bearer ${token.token}`;
+      try {
+        await expect(
+          client.post(`/integrity/base/${baseId2}/link-fix`, undefined, {
+            params: { tableId: base2table1.id },
+          })
+        ).rejects.toMatchObject({ status: 403 });
+        expect(
+          await dbProvider.checkColumnExist(options.fkHostTableName, options.foreignKeyName, prisma)
+        ).toBe(false);
+      } finally {
+        await deleteAccessToken(token.id);
+      }
+
+      const { data: fixed } = await fixBaseIntegrity(baseId2, base2table1.id);
+      expect(fixed).toEqual([
+        expect.objectContaining({ type: IntegrityIssueType.ForeignKeyNotFound, fieldId: link.id }),
+      ]);
+      expect((await checkBaseIntegrity(baseId2, base2table1.id)).data.hasIssues).toBe(false);
+      expect((await fixBaseIntegrity(baseId2, base2table1.id)).data).toEqual([]);
+    });
+
+    it.each(['REST', 'design page V2'] as const)(
+      'recovers a missing shared junction from both link payloads and retries without writes (%s)',
+      async (entryPoint) => {
+        const source = base2table1;
+        const target = base2table2;
+        const link = await createField(source.id, {
+          name: 'Shared junction',
+          type: FieldType.Link,
+          options: { foreignTableId: target.id, relationship: Relationship.ManyMany },
+        });
+        const { fkHostTableName, selfKeyName, foreignKeyName, symmetricFieldId } =
+          link.options as ILinkFieldOptions;
+        const mirror = await getField(target.id, symmetricFieldId!);
+        const mirrorOptions = mirror.options as ILinkFieldOptions;
+        const sourceIds = source.records.slice(0, 3).map(({ id }) => id);
+        const targetIds = target.records.slice(0, 3).map(({ id }) => id);
+        await updateRecords(source.id, {
+          records: sourceIds.map((id, index) => ({
+            id,
+            fields: { [link.name]: [{ id: targetIds[index] }] },
+          })),
+        });
+        // Each pair survives on only one side. The third survives as a historical unwrapped object.
+        await executeKnex(
+          knex(source.dbTableName)
+            .whereIn('__id', [sourceIds[0], sourceIds[2]])
+            .update({ [link.dbFieldName]: null })
+        );
+        await executeKnex(
+          knex(target.dbTableName)
+            .where('__id', targetIds[1])
+            .update({ [mirror.dbFieldName]: null })
+        );
+        await executeKnex(
+          knex(target.dbTableName)
+            .where('__id', targetIds[2])
+            .update({ [mirror.dbFieldName]: JSON.stringify({ id: sourceIds[2] }) })
+        );
+        await executeKnex(knex.schema.dropTable(fkHostTableName));
+
+        const repairFromDesign = async () => {
+          const { data } = await axios.post<string>(
+            `/v2/integrity/base/${baseId2}/repair-stream`,
+            { targetStatuses: ['error'], emptyStringTableId: null },
+            { responseType: 'text' }
+          );
+          const events = integrityEvents(data);
+          expect(events.filter(({ status }) => status === 'error')).toEqual([]);
+          expect(events.at(-1)).toMatchObject({ id: 'complete', status: 'success' });
+          return events.filter(({ outcome }) => outcome === 'repaired');
+        };
+
+        if (entryPoint === 'REST') {
+          const fixed = await fixBaseIntegrity(baseId2, source.id);
+          expect(fixed.data).toEqual([
+            expect.objectContaining({ type: IntegrityIssueType.ForeignKeyHostTableNotFound }),
+          ]);
+        } else {
+          const junctionRuleIds = [`junction_table:${link.id}`, `junction_table:${mirror.id}`];
+          const repaired = await repairFromDesign();
+          expect(repaired.filter(({ ruleId }) => junctionRuleIds.includes(ruleId))).toContainEqual(
+            expect.objectContaining({ status: 'success' })
+          );
+        }
+
+        const checkRecovered = async () => {
+          for (const [index, sourceId] of sourceIds.entries()) {
+            const targetId = targetIds[index];
+            expect(
+              await getJunctionForeignIds(fkHostTableName, selfKeyName, foreignKeyName, sourceId)
+            ).toEqual([targetId]);
+            expect(
+              await getJunctionForeignIds(
+                mirrorOptions.fkHostTableName,
+                mirrorOptions.selfKeyName,
+                mirrorOptions.foreignKeyName,
+                targetId
+              )
+            ).toEqual([sourceId]);
+            expect(await getColumnValue(source.dbTableName, link.dbFieldName, sourceId)).toEqual([
+              expect.objectContaining({ id: targetId }),
+            ]);
+            expect(await getColumnValue(target.dbTableName, mirror.dbFieldName, targetId)).toEqual([
+              expect.objectContaining({ id: sourceId }),
+            ]);
+          }
+        };
+        await checkRecovered();
+        expect((await checkBaseIntegrity(baseId2, source.id)).data.hasIssues).toBe(false);
+
+        const rowVersionQueries = [source.dbTableName, target.dbTableName, fkHostTableName].map(
+          (tableName) =>
+            knex(tableName)
+              .select('__id', knex.raw('xmin::text AS row_version'))
+              .orderBy('__id')
+              .toQuery()
+        );
+        const beforeRetry = await Promise.all(
+          rowVersionQueries.map((query) => prisma.$queryRawUnsafe(query))
+        );
+        if (entryPoint === 'REST') {
+          expect((await fixBaseIntegrity(baseId2, source.id)).data).toEqual([]);
+        } else {
+          expect(await repairFromDesign()).toEqual([]);
+        }
+        const afterRetry = await Promise.all(
+          rowVersionQueries.map((query) => prisma.$queryRawUnsafe(query))
+        );
+        expect(afterRetry).toEqual(beforeRetry);
+        await checkRecovered();
+      }
+    );
+
+    it('preserves the source payload when a junction needs structural repair', async () => {
+      const link = await createField(base2table1.id, {
+        name: 'Incomplete junction',
+        type: FieldType.Link,
+        options: {
+          foreignTableId: base2table2.id,
+          relationship: Relationship.ManyMany,
+          isOneWay: true,
+        },
+      });
+      const options = link.options as ILinkFieldOptions;
+      const sourceId = base2table1.records[0].id;
+      const targetId = base2table2.records[0].id;
+      const secondSourceId = base2table1.records[1].id;
+      const secondTargetId = base2table2.records[1].id;
+      await updateRecords(base2table1.id, {
+        records: [
+          { id: sourceId, fields: { [link.name]: [{ id: targetId }] } },
+          { id: secondSourceId, fields: { [link.name]: [{ id: secondTargetId }] } },
+        ],
+      });
+      await executeKnex(
+        knex(base2table1.dbTableName)
+          .where('__id', secondSourceId)
+          .update({
+            [link.dbFieldName]: null,
+          })
+      );
+      await executeKnex(
+        knex(options.fkHostTableName).where(options.selfKeyName, sourceId).delete()
+      );
+      await executeKnex(
+        knex.schema.alterTable(options.fkHostTableName, (table) => {
+          table.dropColumn('__order');
+        })
+      );
+
+      const ruleId = 'storage_integrity:InvalidLinkReference';
+      const path = `/v2/integrity/table/${base2table1.id}/repair-stream`;
+      for (const dryRun of [true, false]) {
+        const { data } = await axios.post<string>(path, { ruleId, fieldId: link.id, dryRun });
+        expect(integrityEvents(data)).toContainEqual(
+          expect.objectContaining({ ruleId, fieldId: link.id, outcome: 'manual' })
+        );
+      }
+      await expect(fixBaseIntegrity(baseId2, base2table1.id)).rejects.toMatchObject({
+        status: 409,
+      });
+      expect(await getColumnValue(base2table1.dbTableName, link.dbFieldName, sourceId)).toEqual([
+        expect.objectContaining({ id: targetId }),
+      ]);
+
+      const { data: bulk } = await axios.post<string>(path, { targetStatuses: ['error'] });
+      expect(integrityEvents(bulk)).toContainEqual(
+        expect.objectContaining({
+          fieldId: link.id,
+          ruleId: `junction_table:${link.id}`,
+          outcome: 'repaired',
+        })
+      );
+      expect(
+        await getJunctionForeignIds(
+          options.fkHostTableName,
+          options.selfKeyName,
+          options.foreignKeyName,
+          sourceId
+        )
+      ).toEqual([targetId]);
+      expect((await getRecord(base2table1.id, sourceId)).data.fields[link.name]).toEqual([
+        expect.objectContaining({ id: targetId }),
+      ]);
+      expect(integrityEvents(bulk)).toContainEqual(
+        expect.objectContaining({ fieldId: link.id, ruleId, outcome: 'repaired' })
+      );
+      expect(
+        await getColumnValue(base2table1.dbTableName, link.dbFieldName, secondSourceId)
+      ).toEqual([expect.objectContaining({ id: secondTargetId })]);
+    });
+
+    it('rolls back a junction column repair when a NOT VALID key rejects mixed link evidence', async () => {
+      const source = base2table1;
+      const target = base2table2;
+      const link = await createField(source.id, {
+        name: 'Junction with historical invalid evidence',
+        type: FieldType.Link,
+        options: { foreignTableId: target.id, relationship: Relationship.ManyMany, isOneWay: true },
+      });
+      const { fkHostTableName, selfKeyName, foreignKeyName } = link.options as ILinkFieldOptions;
+      const sourceId = source.records[0].id;
+      const validCell = { id: target.records[0].id };
+      const originalPayload = [validCell, { id: 'rec000000000000000' }];
+      const setPayload = (payload: typeof originalPayload) =>
+        executeKnex(
+          knex(source.dbTableName)
+            .where('__id', sourceId)
+            .update({
+              [link.dbFieldName]: JSON.stringify(payload),
+            })
+        );
+      const constraint = 'test_historical_junction_fk';
+      await executeKnex(
+        knex.schema.alterTable(fkHostTableName, (table) => {
+          table.dropColumn(selfKeyName);
+        })
+      );
+      await prisma.$executeRawUnsafe(
+        knex
+          .raw('ALTER TABLE ?? ADD CONSTRAINT ?? FOREIGN KEY (??) REFERENCES ?? (??) NOT VALID', [
+            fkHostTableName,
+            constraint,
+            foreignKeyName,
+            target.dbTableName,
+            '__id',
+          ])
+          .toQuery()
+      );
+      await setPayload(originalPayload);
+
+      const path = `/v2/integrity/table/${source.id}/repair-stream`;
+      const junctionRuleId = `junction_table:${link.id}`;
+      const request = { targetStatuses: ['error'] };
+      try {
+        const { data } = await axios.post<string>(path, request);
+        expect(integrityEvents(data)).toContainEqual(
+          expect.objectContaining({
+            fieldId: link.id,
+            ruleId: junctionRuleId,
+            status: 'error',
+            message: expect.stringContaining('foreign key'),
+          })
+        );
+        expect(await dbProvider.checkColumnExist(fkHostTableName, selfKeyName, prisma)).toBe(false);
+        expect(await getColumnValue(source.dbTableName, link.dbFieldName, sourceId)).toEqual(
+          originalPayload
+        );
+
+        await axios.post<string>(path, { ...request, statuses: ['success'] });
+        expect(await dbProvider.checkColumnExist(fkHostTableName, selfKeyName, prisma)).toBe(false);
+        expect(await getColumnValue(source.dbTableName, link.dbFieldName, sourceId)).toEqual(
+          originalPayload
+        );
+      } finally {
+        await setPayload([validCell]);
+        await axios.post<string>(path, request);
+      }
+      expect(
+        await getJunctionForeignIds(fkHostTableName, selfKeyName, foreignKeyName, sourceId)
+      ).toEqual([validCell.id]);
+    });
+
+    it('clears a dangling inline foreign key without deleting either table record', async () => {
+      const source = base2table1;
+      const target = base2table2;
+      const link = await createField(source.id, {
+        name: 'Inline foreign key',
+        type: FieldType.Link,
+        options: { foreignTableId: target.id, relationship: Relationship.ManyOne, isOneWay: true },
+      });
+      const options = link.options as ILinkFieldOptions;
+      const constraints = await prisma.$queryRawUnsafe<
+        { constraint_name: string; column_name: string }[]
+      >(dbProvider.getForeignKeysInfo(options.fkHostTableName));
+      const foreignKey = constraints.find(
+        ({ column_name }) => column_name === options.foreignKeyName
+      );
+      expect(foreignKey).toBeDefined();
+      await prisma.$executeRawUnsafe(
+        knex
+          .raw('ALTER TABLE ?? DROP CONSTRAINT ??', [
+            options.fkHostTableName,
+            foreignKey!.constraint_name,
+          ])
+          .toQuery()
+      );
+      const recordId = source.records[0].id;
+      await executeKnex(
+        knex(source.dbTableName)
+          .where('__id', recordId)
+          .update({
+            [options.foreignKeyName]: 'rec000000000000000',
+          })
+      );
+
+      const issue = { type: IntegrityIssueType.MissingRecordReference, fieldId: link.id };
+      const checked = await checkBaseIntegrity(baseId2, source.id);
+      expect(checked.data.linkFieldIssues.flatMap((group) => group.issues)).toContainEqual(
+        expect.objectContaining(issue)
+      );
+      const repaired = await fixBaseIntegrity(baseId2, source.id);
+      expect(repaired.data).toContainEqual(expect.objectContaining(issue));
+      expect(await getColumnValue(source.dbTableName, options.foreignKeyName, recordId)).toBeNull();
+      expect((await getRecord(source.id, recordId)).data.id).toBe(recordId);
+      expect((await getRecord(target.id, target.records[0].id)).data.id).toBe(target.records[0].id);
+    });
+
+    it('previews and atomically repairs a NOT VALID foreign key with an orphaned record', async () => {
+      const source = base2table1;
+      const target = base2table2;
+      const link = await createField(source.id, {
+        name: 'Historical inline foreign key',
+        type: FieldType.Link,
+        options: { foreignTableId: target.id, relationship: Relationship.ManyOne, isOneWay: true },
+      });
+      const options = link.options as ILinkFieldOptions;
+      const { fkHostTableName, foreignKeyName } = options;
+      const foreignKey = `fk_${foreignKeyName}`;
+      const recordId = source.records[0].id;
+      const keptRecordId = source.records[1].id;
+      const targetId = target.records[0].id;
+      const orphanId = 'rec000000000000000';
+      const orphanCell = { id: orphanId, title: 'Former destination' };
+      await updateRecord(source.id, keptRecordId, {
+        record: { fields: { [link.name]: { id: targetId } } },
+      });
+      await prisma.$executeRawUnsafe(
+        knex.raw('ALTER TABLE ?? DROP CONSTRAINT ??', [fkHostTableName, foreignKey]).toQuery()
+      );
+      await executeKnex(
+        knex(source.dbTableName)
+          .where('__id', recordId)
+          .update({
+            [foreignKeyName]: orphanId,
+            [link.dbFieldName]: JSON.stringify(orphanCell),
+          })
+      );
+      await prisma.$executeRawUnsafe(
+        knex
+          .raw(
+            `ALTER TABLE ?? ADD CONSTRAINT ?? FOREIGN KEY (??)
+             REFERENCES ?? (??) ON DELETE SET NULL NOT VALID`,
+            [fkHostTableName, foreignKey, foreignKeyName, target.dbTableName, '__id']
+          )
+          .toQuery()
+      );
+
+      const ruleId = 'storage_integrity:MissingRecordReference';
+      const request = { fieldId: link.id, ruleId };
+      const path = `/v2/integrity/table/${source.id}`;
+      const checked = await checkBaseIntegrity(baseId2, source.id);
+      expect(checked.data.linkFieldIssues.flatMap((group) => group.issues)).toContainEqual(
+        expect.objectContaining({
+          type: IntegrityIssueType.MissingRecordReference,
+          fieldId: link.id,
+        })
+      );
+      const { data: checkStream } = await axios.get<string>(`${path}/check-stream`, {
+        responseType: 'text',
+      });
+      expect(integrityEvents(checkStream)).toContainEqual(
+        expect.objectContaining({
+          ...request,
+          status: 'error',
+          repair: expect.objectContaining({ available: true }),
+        })
+      );
+
+      const { data: dryRun } = await axios.post<string>(`${path}/repair-stream`, {
+        ...request,
+        dryRun: true,
+      });
+      expect(integrityEvents(dryRun)).toContainEqual(
+        expect.objectContaining({
+          ...request,
+          status: 'success',
+          outcome: 'unchanged',
+          preview: 'operation',
+        })
+      );
+      expect(await getColumnValue(source.dbTableName, foreignKeyName, recordId)).toBe(orphanId);
+      expect(await getColumnValue(source.dbTableName, link.dbFieldName, recordId)).toEqual(
+        orphanCell
+      );
+
+      // The validity check passes for the old row and rejects only its rebuilt payload.
+      const rejectPayloadWrite = 'test_keep_orphan_payload';
+      await prisma.$executeRawUnsafe(
+        knex
+          .raw('ALTER TABLE ?? ADD CONSTRAINT ?? CHECK (?? <> ? OR ?? IS NOT NULL)', [
+            source.dbTableName,
+            rejectPayloadWrite,
+            '__id',
+            recordId,
+            link.dbFieldName,
+          ])
+          .toQuery()
+      );
+      try {
+        const { data: blocked } = await axios.post<string>(`${path}/repair-stream`, request);
+        expect(integrityEvents(blocked)).toContainEqual(
+          expect.objectContaining({
+            ...request,
+            status: 'error',
+            message: expect.stringContaining(rejectPayloadWrite),
+          })
+        );
+        expect(await getColumnValue(source.dbTableName, foreignKeyName, recordId)).toBe(orphanId);
+        expect(await getColumnValue(source.dbTableName, link.dbFieldName, recordId)).toEqual(
+          orphanCell
+        );
+      } finally {
+        await prisma.$executeRawUnsafe(
+          knex
+            .raw('ALTER TABLE ?? DROP CONSTRAINT ??', [source.dbTableName, rejectPayloadWrite])
+            .toQuery()
+        );
+      }
+
+      const { data: repaired } = await axios.post<string>(`${path}/repair-stream`, request);
+      expect(integrityEvents(repaired)).toContainEqual(
+        expect.objectContaining({ ...request, outcome: 'repaired' })
+      );
+      expect(await getColumnValue(source.dbTableName, foreignKeyName, recordId)).toBeNull();
+      expect(await getColumnValue(source.dbTableName, link.dbFieldName, recordId)).toBeNull();
+      expect((await getRecord(source.id, recordId)).data.id).toBe(recordId);
+      expect(await getColumnValue(source.dbTableName, foreignKeyName, keptRecordId)).toBe(targetId);
+      expect((await getRecord(source.id, keptRecordId)).data.fields[link.name]).toMatchObject({
+        id: targetId,
+      });
+      expect((await checkBaseIntegrity(baseId2, source.id)).data.hasIssues).toBe(false);
+
+      const rowVersionsSql = knex(source.dbTableName)
+        .select('__id', knex.raw('xmin::text AS row_version'))
+        .whereIn('__id', [recordId, keptRecordId])
+        .orderBy('__id')
+        .toQuery();
+      const beforeRetry = await prisma.$queryRawUnsafe(rowVersionsSql);
+      const { data: retried } = await axios.post<string>(`${path}/repair-stream`, request);
+      expect(integrityEvents(retried)).toContainEqual(
+        expect.objectContaining({ ...request, outcome: 'skipped' })
+      );
+      expect(await prisma.$queryRawUnsafe(rowVersionsSql)).toEqual(beforeRetry);
+    });
+
+    it('reports and repairs a missing stored link payload through the native table stream', async () => {
+      const source = base2table1;
+      const target = base2table2;
+      const link = await createField(source.id, {
+        name: 'Linked record',
+        type: FieldType.Link,
+        options: { foreignTableId: target.id, relationship: Relationship.ManyOne, isOneWay: true },
+      });
+      const foreignId = target.records[0].id;
+      await updateRecord(target.id, foreignId, {
+        record: { fields: { [target.fields[0].name]: 'Destination' } },
+      });
+      await updateRecord(source.id, source.records[0].id, {
+        record: { fields: { [link.name]: { id: foreignId } } },
+      });
+      const recordId = source.records[0].id;
+      await executeKnex(
+        knex(source.dbTableName)
+          .where('__id', recordId)
+          .update({ [link.dbFieldName]: null })
+      );
+
+      const ruleId = 'storage_integrity:InvalidLinkReference';
+      const path = `/v2/integrity/table/${source.id}`;
+      const { data: checkStream, headers } = await axios.get<string>(`${path}/check-stream`, {
+        params: { statuses: 'error' },
+        responseType: 'text',
+      });
+      expect(headers['x-teable-v2-reason']).toBe('native_only');
+      expect(integrityEvents(checkStream)).toContainEqual(
+        expect.objectContaining({
+          tableId: source.id,
+          fieldId: link.id,
+          ruleId,
+          status: 'error',
+          repair: expect.objectContaining({ available: true }),
+        })
+      );
+
+      const repair = { fieldId: link.id, ruleId };
+      const unrelated = await createField(source.id, {
+        name: 'Unrelated link',
+        type: FieldType.Link,
+        options: { foreignTableId: target.id, relationship: Relationship.ManyOne, isOneWay: true },
+      });
+      const unrelatedField = await prisma.field.findUniqueOrThrow({ where: { id: unrelated.id } });
+      await prisma.field.update({
+        where: { id: unrelated.id },
+        data: { options: JSON.stringify(null) },
+      });
+      try {
+        const { data: dryRun } = await axios.post<string>(`${path}/repair-stream`, {
+          ...repair,
+          dryRun: true,
+        });
+        expect(integrityEvents(dryRun)).toContainEqual(
+          expect.objectContaining({
+            ...repair,
+            status: 'success',
+            outcome: 'unchanged',
+            preview: 'operation',
+          })
+        );
+      } finally {
+        await prisma.field.update({
+          where: { id: unrelated.id },
+          data: { options: unrelatedField.options },
+        });
+      }
+      expect(await getColumnValue(source.dbTableName, link.dbFieldName, recordId)).toBeNull();
+
+      const { data: results } = await axios.post<string>(`${path}/repair-stream`, repair);
+      expect(integrityEvents(results)).toContainEqual(
+        expect.objectContaining({
+          ruleId,
+          status: 'success',
+          outcome: 'repaired',
+        })
+      );
+      expect(await getColumnValue(source.dbTableName, link.dbFieldName, recordId)).toEqual({
+        id: foreignId,
+        title: 'Destination',
+      });
+      const record = await getRecord(source.id, recordId);
+      expect(record.data.fields[link.name]).toEqual({ id: foreignId, title: 'Destination' });
+      expect((await checkBaseIntegrity(baseId2, source.id)).data.hasIssues).toBe(false);
     });
 
     it('should check integrity when a many-one link field cell value is more than foreignKey', async () => {
@@ -545,7 +1264,7 @@ describe('OpenAPI integrity (e2e)', () => {
       expect(integrityAfterFix.data.hasIssues).toEqual(false);
     });
 
-    it('should skip junction table repair when the foreign table metadata is missing', async () => {
+    it('rejects unresolved foreign-table repairs and out-of-project table ids', async () => {
       const linkFieldRo: IFieldRo = {
         name: 'broken many many link',
         type: FieldType.Link,
@@ -587,7 +1306,15 @@ describe('OpenAPI integrity (e2e)', () => {
         )
       ).toEqual(true);
 
-      await expect(fixBaseIntegrity(baseId2, base2table1.id)).resolves.toBeDefined();
+      await expect(fixBaseIntegrity(baseId2, base2table1.id)).rejects.toMatchObject({
+        status: 409,
+      });
+      await expect(fixBaseIntegrity(baseId2, base1table1.id)).rejects.toMatchObject({
+        status: 404,
+      });
+      await expect(checkBaseIntegrity(baseId2, base1table1.id)).rejects.toMatchObject({
+        status: 404,
+      });
 
       const integrityAfterFix = await checkBaseIntegrity(baseId2, base2table1.id);
       const issuesAfterFix = integrityAfterFix.data.linkFieldIssues.flatMap((item) => item.issues);
@@ -1070,6 +1797,17 @@ describe('OpenAPI integrity (e2e)', () => {
       }
       const matchedIndexes2 = await findUniqueIndexesForField(base1table.dbTableName, colId);
       expect(matchedIndexes2.length).toEqual(0);
+      const { data: result } = await axios.get<string>(
+        `/v2/integrity/table/${base1table.id}/check-stream`,
+        { responseType: 'text' }
+      );
+      expect(integrityEvents(result)).toContainEqual(
+        expect.objectContaining({
+          ruleId: 'system_unique:__id',
+          tableId: base1table.id,
+          status: 'error',
+        })
+      );
 
       const integrity1 = await checkBaseIntegrity(baseId1, base1table.id);
       expect(integrity1.data.hasIssues).toEqual(true);
@@ -1080,7 +1818,7 @@ describe('OpenAPI integrity (e2e)', () => {
       expect(integrity2.data.hasIssues).toEqual(false);
     });
 
-    it('should check integrity when id unique index is not found', async () => {
+    it('requires a single-column unique index even when a compound index exists', async () => {
       const field = await getField(base1table.id, base1table.fields[0].id);
 
       await convertField(base1table.id, field.id, {
@@ -1107,14 +1845,19 @@ describe('OpenAPI integrity (e2e)', () => {
       for (const sql of executeSqls) {
         await prisma.txClient().$executeRawUnsafe(sql);
       }
-      const matchedIndexes2 = await findUniqueIndexesForField(
-        base1table.dbTableName,
-        field.dbFieldName
+      const second = base1table.fields[1];
+      await executeKnex(
+        knex.schema.alterTable(base1table.dbTableName, (table) => {
+          table.unique([field.dbFieldName, second.dbFieldName], {
+            indexName: `integrity_compound_${base1table.id}`,
+          });
+        })
       );
-      expect(matchedIndexes2.length).toEqual(0);
 
       const integrity1 = await checkBaseIntegrity(baseId1, base1table.id);
-      expect(integrity1.data.hasIssues).toEqual(true);
+      expect(integrity1.data.linkFieldIssues.flatMap((group) => group.issues)).toContainEqual(
+        expect.objectContaining({ type: IntegrityIssueType.UniqueIndexNotFound, fieldId: field.id })
+      );
 
       await fixBaseIntegrity(baseId1, base1table.id);
 
@@ -1217,6 +1960,64 @@ describe('OpenAPI integrity (e2e)', () => {
       const lookupOptionsAfter = JSON.parse(fieldRowAfter.lookupOptions!);
       // The invalid filter item was removed, filterSet should be empty or filter null
       expect(lookupOptionsAfter.filter).toBeNull();
+
+      const danglingId = 'fld000000000000000';
+      await prisma.reference.create({
+        data: { fromFieldId: danglingId, toFieldId: lookupField.id },
+      });
+      lookupOptions.filter.filterSet.push({
+        fieldId: numberField.id,
+        operator: 'isLess',
+        value: 100,
+      });
+      await prisma.field.update({
+        where: { id: lookupField.id },
+        data: { lookupOptions: JSON.stringify(lookupOptions) },
+      });
+      const checkPath = `/v2/integrity/base/${baseId1}/check-stream`;
+      const repairPath = `/v2/integrity/base/${baseId1}/repair-stream`;
+      const { data: before } = await axios.get<string>(checkPath, {
+        params: { statuses: 'error' },
+      });
+      expect(integrityEvents(before)).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            fieldId: lookupField.id,
+            ruleId: 'storage_integrity:InvalidFilterOperator',
+          }),
+          expect.objectContaining({
+            fieldId: danglingId,
+            ruleId: 'storage_integrity:ReferenceFieldNotFound',
+          }),
+        ])
+      );
+      await axios.post(repairPath, { targetStatuses: ['warn'] });
+      const stillBroken = await prisma.field.findUniqueOrThrow({ where: { id: lookupField.id } });
+      expect(JSON.parse(stillBroken.lookupOptions!).filter.filterSet[0].operator).toBe('contains');
+      const { data: fixed } = await axios.post<string>(repairPath, { targetStatuses: ['error'] });
+      expect(integrityEvents(fixed)).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            fieldId: lookupField.id,
+            ruleId: 'storage_integrity:InvalidFilterOperator',
+            outcome: 'repaired',
+          }),
+          expect.objectContaining({
+            fieldId: danglingId,
+            ruleId: 'storage_integrity:ReferenceFieldNotFound',
+            outcome: 'repaired',
+          }),
+        ])
+      );
+      const repaired = await prisma.field.findUniqueOrThrow({ where: { id: lookupField.id } });
+      expect(JSON.parse(repaired.lookupOptions!).filter.filterSet).toEqual([
+        { fieldId: numberField.id, operator: 'isLess', value: 100 },
+      ]);
+      expect(
+        await prisma.reference.findFirst({
+          where: { fromFieldId: danglingId, toFieldId: lookupField.id },
+        })
+      ).toBeNull();
     });
   });
 

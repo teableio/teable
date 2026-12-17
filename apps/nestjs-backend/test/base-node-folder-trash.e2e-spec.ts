@@ -833,11 +833,14 @@ describe('Folder delete to trash (e2e)', () => {
     await createTable('First', folder.id);
     await createTable('Second', folder.id);
 
-    const { data } = await axios.delete<string>(
+    const response = await axios.delete<string>(
       urlBuilder(DELETE_BASE_NODE_STREAM, { baseId, nodeId: folder.id }),
       { responseType: 'text' }
     );
-    const events = data
+    expect(response.headers['x-teable-v2']).toBe('true');
+    expect(response.headers['x-teable-v2-reason']).toBe('native_only');
+    expect(response.headers['x-teable-v2-feature']).toBe('deleteTable');
+    const events = response.data
       .split('\n')
       .filter((line) => line.startsWith('data:'))
       .map((line) => JSON.parse(line.slice(5)));
@@ -847,6 +850,23 @@ describe('Folder delete to trash (e2e)', () => {
       { id: 'progress', done: 2, total: 2 },
       { id: 'done', data: { resourceType: 'folder', resourceId: folder.resourceId } },
     ]);
+    expect(await trashEntry(await baseTrash(), folder.resourceId)).toBeDefined();
+  });
+
+  it('streams a folder-only delete without table engine attribution', async () => {
+    const folder = await createFolder('Streamed without tables');
+    await createFolder('Nested folder without tables', folder.id);
+
+    const response = await axios.delete<string>(
+      urlBuilder(DELETE_BASE_NODE_STREAM, { baseId, nodeId: folder.id }),
+      { responseType: 'text' }
+    );
+
+    expect(response.status).toBe(200);
+    expect(response.headers['x-teable-v2']).toBeUndefined();
+    expect(response.headers['x-teable-v2-reason']).toBeUndefined();
+    expect(response.headers['x-teable-v2-feature']).toBeUndefined();
+    expect(response.data).toContain('"id":"done"');
     expect(await trashEntry(await baseTrash(), folder.resourceId)).toBeDefined();
   });
 

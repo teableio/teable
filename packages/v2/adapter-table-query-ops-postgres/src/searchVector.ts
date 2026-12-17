@@ -1026,7 +1026,9 @@ export class PostgresTableSearchVectorAdvisor {
 const advisoryUnlockFailure = (primary: unknown, unlockError: unknown): Error => {
   const unlock = unlockError instanceof Error ? unlockError : new Error(String(unlockError));
   const message = primary instanceof Error ? primary.message : String(primary);
-  return new Error(`${message}; advisory unlock also failed: ${unlock.message}`, { cause: primary });
+  return new Error(`${message}; advisory unlock also failed: ${unlock.message}`, {
+    cause: primary,
+  });
 };
 
 export class PostgresTableSearchVectorExecutor {
@@ -2913,7 +2915,8 @@ export class PostgresTableSearchVectorExecutor {
     const dropAfter = new Date(
       retiredAt.getTime() + defaultTableQueryDecisionPolicyConfig.reclaimDisableGraceMs
     );
-    const previousSnapshot = input.maintenance
+    const canRetire = input.maintenance?.options.allowReclaim === true;
+    const previousSnapshot = canRetire
       ? decodeTableSearchIndex(
           (
             await sql<{ search_index: unknown }>`SELECT search_index
@@ -2921,7 +2924,7 @@ export class PostgresTableSearchVectorExecutor {
           ).rows[0]?.search_index
         )
       : undefined;
-    const retirementTasks = input.maintenance
+    const retirementTasks = canRetire
       ? (await this.allManagedConfigs(input.tableId))
           .filter((config) => {
             const old =

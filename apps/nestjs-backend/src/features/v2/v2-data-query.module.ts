@@ -1,7 +1,7 @@
 import type { DynamicModule } from '@nestjs/common';
 import { Module } from '@nestjs/common';
 import { ConditionalModule } from '@nestjs/config';
-import { resolveBoolean } from './v2-config-parsers';
+import { isV2DataQueryEnabled } from './v2-config-parsers';
 import { V2DataQueryCandidateModule } from './v2-data-query-candidate.module';
 import { V2DataQueryObservabilityInterceptor } from './v2-data-query-observability.interceptor';
 import { V2DataQueryController } from './v2-data-query.controller';
@@ -16,12 +16,8 @@ import { V2Module } from './v2.module';
 })
 export class V2DataQueryModule {
   static register(): Promise<DynamicModule> {
-    return ConditionalModule.registerWhen(
-      V2DataQueryModule,
-      (env) =>
-        resolveBoolean(env.V2_DATA_QUERY_ENABLED, false) ||
-        resolveBoolean(env.V2_DATA_QUERY_EXECUTE_ENABLED, false),
-      { timeout: process.env.NODE_ENV === 'test' ? 60_000 : 5000 }
-    );
+    return ConditionalModule.registerWhen(V2DataQueryModule, isV2DataQueryEnabled, {
+      timeout: process.env.NODE_ENV === 'test' ? 60_000 : 5000,
+    });
   }
 }

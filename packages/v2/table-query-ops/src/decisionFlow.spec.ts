@@ -175,7 +175,7 @@ class InMemoryDecisionLogRepository {
   }
 }
 
-const buildHandler = (mode: 'off' | 'shadow' | 'auto') => {
+const buildHandler = (mode: 'off' | 'shadow' | 'auto', autoAcceptKinds?: readonly string[]) => {
   const repository = new InMemoryDecisionLogRepository();
   const executed: unknown[] = [];
   const commandBus = {
@@ -197,7 +197,7 @@ const buildHandler = (mode: 'off' | 'shadow' | 'auto') => {
     },
   };
   const handler = new DecideTableQueryRecommendationHandler(
-    new TableQueryDecisionPolicy({ autoAcceptMode: mode }),
+    new TableQueryDecisionPolicy({ autoAcceptMode: mode, autoAcceptKinds }),
     repository as never,
     commandBus as never,
     { now: () => NOW }
@@ -229,6 +229,21 @@ describe('DecideTableQueryRecommendationHandler', () => {
     expect(entry.outcome).toBe('pending');
     expect(entry.scopeKey).toBe(observation.shapeHash());
     expect(entry.recommendationId).toBe(recommendation.snapshot().id);
+  });
+
+  it('leaves a recommendation open when its kind cannot be executed', async () => {
+    const { recommendation, report } = buildScenario({ estimatedRows: 20_000 });
+    const { handler, executed } = buildHandler('auto', ['create_sort_index']);
+    const result = unwrap(
+      await handler.handle(
+        context,
+        new DecideTableQueryRecommendationCommand(recommendation, report)
+      ),
+      'decide'
+    );
+    expect(result.decision.action).toBe('hold');
+    expect(result.task).toBeUndefined();
+    expect(executed).toHaveLength(0);
   });
 
   it('logs a shadow hold without executing anything', async () => {

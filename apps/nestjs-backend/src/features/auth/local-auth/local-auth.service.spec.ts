@@ -1,5 +1,6 @@
 import * as bcrypt from 'bcrypt';
 import { describe, expect, it, vi } from 'vitest';
+import { generateInvitationCode } from '../../../utils/code-generate';
 import { LocalAuthService } from './local-auth.service';
 
 const USER_ID = 'usrAda';
@@ -216,5 +217,126 @@ describe('LocalAuthService.signinWithCode failure audit', () => {
 
     expect(fixture.userService.refreshLastSignTime).toHaveBeenCalledWith(USER_ID);
     expect(fixture.userService.recordSigninFailure).not.toHaveBeenCalled();
+  });
+});
+
+describe('LocalAuthService.signup claiming an invited account', () => {
+  const placeholderId = 'usrInvitee';
+  const inviteeEmail = 'invitee@example.com';
+  type IRow = Record<string, unknown>;
+  const matches = (row: IRow, where: IRow) =>
+    Object.entries(where).every(([key, value]) => row[key] === value);
+
+  const createSignupFixture = ({
+    disallowSignUp = true,
+    enableEmailVerification = false,
+  }: { disallowSignUp?: boolean; enableEmailVerification?: boolean } = {}) => {
+    const invitations: IRow[] = [];
+    const records: IRow[] = [];
+    const placeholder = { id: placeholderId, email: inviteeEmail, password: null, accounts: [] };
+    const update = vi.fn().mockResolvedValue(placeholder);
+    const invitationFindFirst = vi.fn(async ({ where }: { where: IRow }) =>
+      invitations.find((row) => matches(row, where))
+    );
+    const recordFindFirst = vi.fn(async ({ where }: { where: IRow }) =>
+      records.find((row) => matches(row, where))
+    );
+    const prismaService = {
+      invitation: { findFirst: invitationFindFirst },
+      invitationRecord: { findFirst: recordFindFirst },
+      $tx: vi.fn(async (fn: (prisma: unknown) => unknown) => fn({ user: { update } })),
+    };
+    const userService = {
+      getUserByEmail: vi.fn().mockResolvedValue(placeholder),
+      throwIfEmailDeniedByRiskControl: vi.fn().mockResolvedValue(undefined),
+      applySignupAttribution: vi.fn(),
+      recordSignup: vi.fn().mockResolvedValue(undefined),
+      createUserWithSettingCheck: vi.fn(),
+    };
+    const settingService = {
+      getSetting: vi.fn().mockResolvedValue({ disallowSignUp, enableEmailVerification }),
+    };
+    const turnstileService = { isTurnstileEnabled: () => false };
+    const service = new LocalAuthService(
+      prismaService as never,
+      userService as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      settingService as never,
+      turnstileService as never,
+      {} as never
+    );
+    const invite = (id: string, accepter: string, type = 'email') => {
+      invitations.push({ id, type, deletedTime: null });
+      records.push({ invitationId: id, accepter, type });
+      return { invitationId: id, invitationCode: generateInvitationCode(id) };
+    };
+    const signup = (invitation?: { invitationId: string; invitationCode: string }) =>
+      service.signup({ email: inviteeEmail, password: 'Passw0rd!', invitation });
+    return { service, update, invitations, invite, signup, invitationFindFirst };
+  };
+
+  it('turns away a claim without the invitation while sign-up is closed', async () => {
+    const fixture = createSignupFixture();
+    fixture.invite('invEmail', placeholderId);
+
+    await expect(fixture.signup()).rejects.toThrow('disallow sign up');
+    expect(fixture.update).not.toHaveBeenCalled();
+  });
+
+  it('lets the invitee claim the account with the link mailed for it', async () => {
+    const fixture = createSignupFixture();
+    const invitation = fixture.invite('invEmail', placeholderId);
+
+    await fixture.signup(invitation);
+
+    expect(fixture.update).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not take a link of another invitee, a link invitation, a withdrawn one or a forged code', async () => {
+    const fixture = createSignupFixture();
+    const otherInvitee = fixture.invite('invOther', 'usrSomeoneElse');
+    const shareLink = fixture.invite('invLink', placeholderId, 'link');
+    const withdrawn = fixture.invite('invWithdrawn', placeholderId);
+    fixture.invitations.find((row) => row.id === 'invWithdrawn')!.deletedTime = new Date();
+    const own = fixture.invite('invEmail', placeholderId);
+
+    for (const invitation of [
+      otherInvitee,
+      shareLink,
+      withdrawn,
+      { invitationId: own.invitationId, invitationCode: generateInvitationCode('invOther') },
+    ]) {
+      await expect(fixture.signup(invitation)).rejects.toThrow('disallow sign up');
+    }
+    expect(fixture.update).not.toHaveBeenCalled();
+  });
+
+  it('asks nothing more while sign-up is open', async () => {
+    const fixture = createSignupFixture({ disallowSignUp: false });
+
+    await fixture.signup();
+
+    expect(fixture.update).toHaveBeenCalledTimes(1);
+    expect(fixture.invitationFindFirst).not.toHaveBeenCalled();
+  });
+
+  it('takes the mailed code instead when Email Verification is on', async () => {
+    const fixture = createSignupFixture({ enableEmailVerification: true });
+    // verifySignup has checked the code sent to the address by then.
+    const service = fixture.service as unknown as { verifySignup: () => Promise<void> };
+    vi.spyOn(service, 'verifySignup').mockResolvedValue(undefined);
+
+    await fixture.signup();
+
+    expect(fixture.update).toHaveBeenCalledTimes(1);
   });
 });

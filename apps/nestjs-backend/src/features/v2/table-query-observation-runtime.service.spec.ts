@@ -33,6 +33,7 @@ vi.mock('@teable/v2-adapter-table-query-ops-postgres', () => ({
 }));
 
 vi.mock('@teable/v2-table-query-ops', () => ({
+  executablePhase1RemediationKindValues: ['create_filter_index', 'repair_index'],
   BufferedTableQueryObservationPublisher: class BufferedTableQueryObservationPublisher {
     constructor(
       readonly sink: unknown,
@@ -102,6 +103,35 @@ describe('TableQueryObservationRuntimeService', () => {
       statementTimeoutMs: 500,
     });
     expect(first).toMatchObject({ db: expect.anything(), publisher: expect.anything() });
+  });
+
+  it('initializes observation storage for an analyzer with no auto-accept setting', async () => {
+    const { service, configService } = createService();
+    configService.get.mockImplementation((key: string) => {
+      if (key === 'PRISMA_DATABASE_URL') return databaseUrl;
+      if (key === 'V2_TABLE_QUERY_OPS_ENABLED') return 'true';
+      if (key === 'V2_TABLE_QUERY_OPS_ANALYZER_ENABLED') return 'true';
+      if (key === 'V2_TABLE_QUERY_OPS_ENSURE_SCHEMA') return 'true';
+      return undefined;
+    });
+    await service.get();
+    expect(mocks.ensureSchema).toHaveBeenCalledOnce();
+    await service.dispose();
+  });
+
+  it('never bootstraps observation DDL in shadow mode', async () => {
+    const { service, configService } = createService();
+    configService.get.mockImplementation((key: string) => {
+      if (key === 'PRISMA_DATABASE_URL') return databaseUrl;
+      if (key === 'V2_TABLE_QUERY_OPS_ENABLED') return 'true';
+      if (key === 'V2_TABLE_QUERY_OPS_AUTO_ACCEPT') return 'shadow';
+      if (key === 'V2_TABLE_QUERY_OPS_ENSURE_SCHEMA') return 'true';
+      return undefined;
+    });
+    const runtime = await service.get();
+    expect(runtime?.repository).toBeDefined();
+    expect(mocks.ensureSchema).not.toHaveBeenCalled();
+    await service.dispose();
   });
 
   it('can use a pre-provisioned observation schema without running DDL', async () => {

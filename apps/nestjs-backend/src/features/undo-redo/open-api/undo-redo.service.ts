@@ -4,7 +4,12 @@ import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import type { Action } from '@teable/core';
 import { HttpErrorCode } from '@teable/core';
 import type { DataPrismaService } from '@teable/db-data-prisma';
-import type { IRedoVo, IUndoRedoStreamEvent, IUndoVo } from '@teable/openapi';
+import type {
+  IRedoVo,
+  IUndoRedoStreamErrorEvent,
+  IUndoRedoStreamEvent,
+  IUndoVo,
+} from '@teable/openapi';
 import { v2DataDbTokens } from '@teable/v2-adapter-db-postgres-pg';
 import {
   interruptedUndoResult,
@@ -539,7 +544,18 @@ export class UndoRedoService {
         interruption: 'interruption' in completed ? completed.interruption : undefined,
       };
     } catch (error) {
-      return { result: err(domainError.fromUnknown(error)), gateError };
+      const httpError = error instanceof CustomHttpException ? error : undefined;
+      return {
+        result: err(
+          domainError.fromUnknown(
+            error,
+            httpError
+              ? { code: httpError.code, localization: getErrorLocalization(httpError) }
+              : undefined
+          )
+        ),
+        gateError,
+      };
     }
   }
 
@@ -620,7 +636,9 @@ export class UndoRedoService {
           })
         );
         if (gateError) {
-          throw gateError;
+          // A preflight veto reaches SSE as an error frame before any commands replay.
+          queue.push(this.toStreamReplayException(mode, gateError));
+          return;
         }
 
         if (replayResult.isErr()) {
@@ -644,28 +662,34 @@ export class UndoRedoService {
             : { status: 'empty' as const }),
         });
       } catch (error: unknown) {
-        const message = error instanceof Error ? error.message : 'An unknown error occurred';
-        if (error instanceof Error) {
-          this.logger.error(error.message, error.stack);
-        } else {
-          this.logger.error('An unknown error occurred');
-        }
-        queue.push({
-          id: 'error',
-          mode,
-          engine: 'v2',
-          message,
-          // The stream already answered 200, so a refused replay travels as an
-          // error event carrying the http error code instead of a 403.
-          ...(error instanceof CustomHttpException ? { code: error.code } : {}),
-          localization: getErrorLocalization(error),
-        });
+        queue.push(this.toStreamReplayException(mode, error, 'v2'));
       } finally {
         queue.close();
       }
     })();
 
     return queue;
+  }
+
+  private toStreamReplayException(
+    mode: IUndoRedoMode,
+    error: unknown,
+    engine?: IUndoRedoEngine
+  ): IUndoRedoStreamErrorEvent {
+    const message = error instanceof Error ? error.message : 'An unknown error occurred';
+    if (error instanceof Error) {
+      this.logger.error(message, error.stack);
+    } else {
+      this.logger.error(message);
+    }
+    return {
+      id: 'error',
+      mode,
+      ...(engine ? { engine } : {}),
+      message,
+      ...(error instanceof CustomHttpException ? { code: error.code } : {}),
+      localization: getErrorLocalization(error),
+    };
   }
 
   // Gate a replay by what it writes. Share-view, base-share and template

@@ -40,7 +40,7 @@ import {
   X_TEABLE_V2_REASON_HEADER,
 } from '../canary/interceptors/v2-indicator.interceptor';
 import { getErrorLocalization } from '../v2/v2-http-error';
-import { IntegrityV2Service } from './integrity-v2.service';
+import { IntegrityV2StreamService } from './integrity-v2-stream.service';
 
 type IFlushableResponse = ExpressResponse & { flush?: () => void };
 type IStreamLifecycleEventBase = {
@@ -68,15 +68,22 @@ const v2SchemaIntegrityFilterQuerySchema = z.object({
   }, z.array(v2SchemaIntegrityFilterStatusSchema).optional()),
 });
 
+const v2BaseSchemaIntegrityFilterQuerySchema = v2SchemaIntegrityFilterQuerySchema.extend({
+  emptyStringTableId: z.string().optional(),
+});
+
 type IV2SchemaIntegrityFilterQuery = {
   statuses?: IV2SchemaIntegrityFilterStatus[];
+};
+type IV2BaseSchemaIntegrityFilterQuery = IV2SchemaIntegrityFilterQuery & {
+  emptyStringTableId?: string;
 };
 
 @Controller('api/v2/integrity')
 @UseGuards(PermissionGuard, V2FeatureGuard)
 export class IntegrityV2Controller {
   constructor(
-    private readonly integrityV2Service: IntegrityV2Service,
+    private readonly integrity: IntegrityV2StreamService,
     private readonly cls: ClsService<IClsStore>,
     private readonly audit: AuditScope
   ) {}
@@ -95,7 +102,7 @@ export class IntegrityV2Controller {
 
   @Get('table/:tableId/check-stream')
   @Permissions('table|read')
-  @UseV2Feature(v2SchemaIntegrityFeature)
+  @UseV2Feature(v2SchemaIntegrityFeature, { always: true })
   async checkTable(
     @Param('tableId') tableId: string,
     @Query(new ZodValidationPipe(v2SchemaIntegrityFilterQuerySchema))
@@ -104,7 +111,7 @@ export class IntegrityV2Controller {
   ): Promise<void> {
     this.prepareSseResponse(res);
     await this.runSseStream<IV2SchemaIntegrityCheckResult>(res, {
-      createStream: () => this.integrityV2Service.createCheckStream(tableId, query.statuses),
+      createStream: () => this.integrity.check({ tableId }, query.statuses),
       createConnectEvent: () =>
         this.createCheckLifecycleEvent(
           'connect',
@@ -124,16 +131,17 @@ export class IntegrityV2Controller {
 
   @Get('base/:baseId/check-stream')
   @Permissions('base|read')
-  @UseV2Feature(v2SchemaIntegrityFeature)
+  @UseV2Feature(v2SchemaIntegrityFeature, { always: true })
   async checkBase(
     @Param('baseId') baseId: string,
-    @Query(new ZodValidationPipe(v2SchemaIntegrityFilterQuerySchema))
-    query: IV2SchemaIntegrityFilterQuery,
+    @Query(new ZodValidationPipe(v2BaseSchemaIntegrityFilterQuerySchema))
+    query: IV2BaseSchemaIntegrityFilterQuery,
     @Res() res: ExpressResponse
   ): Promise<void> {
+    const emptyStringTableId = query.emptyStringTableId === '' ? null : query.emptyStringTableId;
     this.prepareSseResponse(res);
     await this.runSseStream<IV2SchemaIntegrityCheckResult>(res, {
-      createStream: () => this.integrityV2Service.createBaseCheckStream(baseId, query.statuses),
+      createStream: () => this.integrity.check({ baseId, emptyStringTableId }, query.statuses),
       createConnectEvent: () =>
         this.createCheckLifecycleEvent(
           'connect',
@@ -154,7 +162,7 @@ export class IntegrityV2Controller {
   @Post('table/:tableId/repair-stream')
   @Permissions('table|update')
   @AnyPermissions(['instance|update'])
-  @UseV2Feature(v2SchemaIntegrityFeature)
+  @UseV2Feature(v2SchemaIntegrityFeature, { always: true })
   async repairTable(
     @Param('tableId') tableId: string,
     @Body(new ZodValidationPipe(v2SchemaIntegrityRepairRoSchema))
@@ -164,7 +172,7 @@ export class IntegrityV2Controller {
     this.prepareSseResponse(res);
     await this.runSseStream<IV2SchemaIntegrityRepairResult>(res, {
       createStream: async () => {
-        const stream = await this.integrityV2Service.createRepairStream(tableId, repairRo);
+        const stream = await this.integrity.createRepair({ tableId }, repairRo);
         // One row when the repair opens on a resolved table (never per streamed result); a dry
         // run only previews, and the chosen manual values stay out of the row.
         if (!repairRo.dryRun) {
@@ -204,7 +212,7 @@ export class IntegrityV2Controller {
 
   @Post('base/:baseId/repair-stream')
   @Permissions('base|update')
-  @UseV2Feature(v2SchemaIntegrityFeature)
+  @UseV2Feature(v2SchemaIntegrityFeature, { always: true })
   async repairBase(
     @Param('baseId') baseId: string,
     @Body(new ZodValidationPipe(v2BaseSchemaIntegrityRepairRoSchema))
@@ -214,7 +222,10 @@ export class IntegrityV2Controller {
     this.prepareSseResponse(res);
     await this.runSseStream<IV2SchemaIntegrityRepairResult>(res, {
       createStream: async () => {
-        const stream = await this.integrityV2Service.createBaseRepairStream(baseId, repairRo);
+        const stream = await this.integrity.createRepair(
+          { baseId, emptyStringTableId: repairRo.emptyStringTableId },
+          repairRo
+        );
         if (!repairRo.dryRun) {
           await this.audit.emitAtomic({
             action: 'base.integrity.repair',
@@ -244,7 +255,7 @@ export class IntegrityV2Controller {
   private async runSseStream<T extends { id: string }>(
     res: ExpressResponse,
     options: {
-      createStream: () => Promise<AsyncGenerator<T>>;
+      createStream: () => AsyncGenerator<T> | Promise<AsyncGenerator<T>>;
       createConnectEvent: () => T;
       createCompleteEvent: () => T;
       createErrorEvent: (message: string, localization?: ILocalization) => T;
@@ -253,11 +264,6 @@ export class IntegrityV2Controller {
     const heartbeat = this.startHeartbeat(res);
     try {
       this.sendSseEvent(res, options.createConnectEvent());
-
-      if (!this.cls.get('useV2')) {
-        this.sendSseEvent(res, options.createErrorEvent('V2 schema integrity is not enabled'));
-        return;
-      }
 
       const stream = await options.createStream();
       for await (const result of stream) {

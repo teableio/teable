@@ -119,9 +119,11 @@ describe('Record delete link cleanup (e2e)', () => {
     }
   });
 
-  // [V2-BUG] v2 rehydrates the Table aggregate on delete and LinkFieldConfig.create
-  // rejects the invalid foreignTableId via strict TableId.create (v2-core domain/table/TableId.ts:10),
-  // while v1 tolerates errored link fields (calculation/link.service.ts:85) —— v2 修复后重新启用（T6703）
+  // [V2-BUG] DeleteRecordsHandler rehydrates the Table aggregate via DefaultTableMapper, where
+  // LinkFieldConfig.create rejects non-standard foreignTableId values through strict
+  // TableId.create (v2-core domain/table/TableId.ts), and PostgresTableRecordRepository delete
+  // link cleanup does not skip hasError link fields whose fkHostTableName is missing
+  // (T16420; triaged from T6703/T16413)
   it.skipIf(isForceV2)(
     'deletes records when an errored link field points to a missing foreign table',
     async () => {

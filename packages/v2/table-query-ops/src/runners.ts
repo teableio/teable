@@ -157,6 +157,15 @@ export const startTableQueryOpsManualSearchTaskWorker = (
   const workerConfig = container.resolve<TableQueryOpsTaskWorkerConfig>(
     v2TableOpsTokens.taskWorkerConfig
   );
+  const recoverableMaintenanceKinds =
+    workerConfig.enabled && workerConfig.scope !== 'manual_search'
+      ? workerConfig.allowedKinds.filter(
+          (kind) =>
+            (workerConfig.allowAutomaticRepair &&
+              (kind === 'rebuild_search_access_path' || kind === 'rebuild_search_vector')) ||
+            (workerConfig.allowAutomaticReclaim && kind === 'drop_search_access_path')
+        )
+      : [];
   const config: TableQueryOpsTaskWorkerConfig = {
     ...workerConfig,
     enabled: true,
@@ -165,6 +174,8 @@ export const startTableQueryOpsManualSearchTaskWorker = (
     workerId: `${workerConfig.workerId}:manual-search`,
     allowManualIndexExecution: true,
     allowPolicyIndexExecution: false,
+    allowAutomaticRepair: false,
+    allowAutomaticReclaim: false,
     allowedKinds: [
       'create_search_access_path',
       'rebuild_search_access_path',
@@ -175,7 +186,15 @@ export const startTableQueryOpsManualSearchTaskWorker = (
   return startTaskInterval(
     config.intervalMs,
     1,
-    () => runTaskWorkerOnce(container, context, config, 'manual_search', resolveExecution),
+    () =>
+      runTaskWorkerOnce(
+        container,
+        context,
+        config,
+        'manual_search',
+        resolveExecution,
+        recoverableMaintenanceKinds
+      ),
     resolveOptionalLogger(container)
   );
 };
@@ -247,7 +266,6 @@ const runAnalyzerOnce = async (
     }
   }
 
-  await runReclaimSweepOnce(container, context, clock, logger, config.workerId);
   await runSearchAccessPathRecommendSweepOnce(container, context);
 };
 
@@ -267,6 +285,18 @@ export const runReclaimSweepOnce = async (
   workerId: string
 ): Promise<void> => {
   if (!container.isRegistered(v2TableOpsTokens.searchAccessPathReclaimSource)) return;
+  if (!container.isRegistered(v2TableOpsTokens.taskWorkerConfig)) return;
+  const config = container.resolve<TableQueryOpsTaskWorkerConfig>(
+    v2TableOpsTokens.taskWorkerConfig
+  );
+  if (
+    !config.enabled ||
+    !config.allowAutomaticReclaim ||
+    config.scope === 'manual_search' ||
+    !config.allowedKinds.includes('drop_search_access_path')
+  ) {
+    return;
+  }
   const leaseRepository = resolveOptionalLeaseRepository(container);
   if (leaseRepository) {
     const leaseNow = clock.now();
@@ -293,11 +323,11 @@ export const runReclaimSweepOnce = async (
     v2TableOpsTokens.taskRepository
   );
   const now = clock.now();
-  const config = decisionPolicy.reclaimConfig();
+  const thresholds = decisionPolicy.reclaimConfig();
   const candidates = await reclaimSource.listCandidates(context, {
     now,
-    minHoldMs: config.reclaimMinHoldMs,
-    idleMs: config.reclaimIdleMs,
+    minHoldMs: thresholds.reclaimMinHoldMs,
+    idleMs: thresholds.reclaimIdleMs,
   });
   if (candidates.isErr()) {
     logger?.warn('Table query ops reclaim sweep failed to list candidates', {
@@ -387,6 +417,7 @@ const reclaimOneCandidate = async (
     scopeKey: candidate.scopeKey,
     limit: 20,
   });
+  if (history.isErr()) return;
   const decision = deps.decisionPolicy.evaluateReclaim({
     now,
     scopeKey: candidate.scopeKey,
@@ -395,7 +426,7 @@ const reclaimOneCandidate = async (
       ? { lastSearchActivityAt: candidate.lastSearchActivityAt }
       : {}),
     ...(candidate.indexScanDelta !== undefined ? { indexScanDelta: candidate.indexScanDelta } : {}),
-    history: history.isOk() ? history.value.map((entry) => entry.snapshot()) : [],
+    history: history.value.map((entry) => entry.snapshot()),
   });
   if (decision.isErr() || decision.value.action !== 'reclaim') return;
   const dropAfter = decision.value.cooldownUntil;
@@ -526,20 +557,23 @@ const runTaskWorkerOnce = async (
   context: IExecutionContext,
   config: TableQueryOpsTaskWorkerConfig,
   scope: TableQueryOpsTaskWorkerScope,
-  resolveExecution?: TableQueryOpsExecutionResolver
+  resolveExecution?: TableQueryOpsExecutionResolver,
+  recoverableMaintenanceKinds?: TableQueryOpsTaskWorkerConfig['allowedKinds']
 ): Promise<void> => {
   const logger = resolveOptionalLogger(container);
-  if (scope === 'all') {
-    void runSearchAccessPathRecommendSweepOnce(container, context).catch((error: unknown) => {
-      logger?.warn('Table query ops search access-path sweep failed', {
-        error: error instanceof Error ? error.message : String(error),
-      });
-    });
+  const clock = container.resolve<TableQueryOpsClock>(v2TableOpsTokens.clock);
+  if (scope === 'all' && config.allowAutomaticReclaim) {
+    void runReclaimSweepOnce(container, context, clock, logger, config.workerId).catch(
+      (error: unknown) => {
+        logger?.warn('Table query ops reclaim sweep failed', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    );
   }
   const taskRepository = container.resolve<TableQueryRemediationTaskRepository>(
     v2TableOpsTokens.taskRepository
   );
-  const clock = container.resolve<TableQueryOpsClock>(v2TableOpsTokens.clock);
   const claimed = await taskRepository.claimNextAccepted(context, {
     scope,
     workerId: config.workerId,
@@ -547,6 +581,9 @@ const runTaskWorkerOnce = async (
     allowedKinds: config.allowedKinds,
     allowManualIndexExecution: config.allowManualIndexExecution,
     allowPolicyIndexExecution: config.allowPolicyIndexExecution,
+    allowAutomaticRepair: config.allowAutomaticRepair === true,
+    allowAutomaticReclaim: config.allowAutomaticReclaim === true,
+    ...(recoverableMaintenanceKinds ? { recoverableMaintenanceKinds } : {}),
   });
   if (claimed.isErr()) {
     logger?.warn('Table query ops task worker failed to claim task', {
@@ -561,52 +598,15 @@ const runTaskWorkerOnce = async (
       ? await resolveExecution(claimed.value.snapshot().tableId)
       : { container, context };
   } catch (error) {
-    const task = claimed.value.snapshot();
-    const started = claimed.value.start(config.workerId, clock.now());
-    if (started.isErr()) {
-      logger?.warn('Table query ops task worker failed to start routed task', {
-        taskId: task.id,
-        error: started.error.message,
-      });
-      return;
-    }
-    const trigger = (task.payload as { trigger?: string } | null)?.trigger;
-    const maintenance =
-      ((task.kind === 'rebuild_search_access_path' || task.kind === 'rebuild_search_vector') &&
-        trigger === 'schema_change') ||
-      (task.kind === 'drop_search_access_path' && trigger === 'reclaim');
-    const diagnostic = `Task routing failed: ${String(error)}`;
-    let transition: Result<TableQueryRemediationTask, DomainError>;
-    if (maintenance && error instanceof TableQueryOpsExecutionUnavailableError) {
-      // Deferred saves are fenced against the stored running reservation, including
-      // fresh tasks whose refunded attempt count returns to zero.
-      const running = await taskRepository.save(context, started.value);
-      if (running.isErr()) {
-        logger?.warn('Table query ops task worker failed to persist routed task', {
-          taskId: task.id,
-          error: running.error.message,
-        });
-        return;
-      }
-      transition = running.value.deferMaintenance(diagnostic, task.attempts, clock.now());
-    } else {
-      transition = started.value.fail(diagnostic, clock.now());
-    }
-    if (transition.isErr()) {
-      logger?.warn('Table query ops task worker failed to transition routed task', {
-        taskId: task.id,
-        error: transition.error.message,
-      });
-      return;
-    }
-    const saved = await taskRepository.save(context, transition.value);
-    if (saved.isErr()) {
-      logger?.warn('Table query ops task worker failed to persist routed task', {
-        taskId: task.id,
-        error: saved.error.message,
-      });
-    }
-    return;
+    return recordRoutingFailure(
+      context,
+      taskRepository,
+      claimed.value,
+      config.workerId,
+      clock,
+      logger,
+      error
+    );
   }
   const commandBus = target.container.resolve<ICommandBus>(v2CoreTokens.commandBus);
   const result = await commandBus.execute(
@@ -621,6 +621,62 @@ const runTaskWorkerOnce = async (
     logger?.warn('Table query ops task worker failed to run task', {
       error: result.error.message,
       taskId: claimed.value.snapshot().id,
+    });
+  }
+};
+
+const recordRoutingFailure = async (
+  context: IExecutionContext,
+  taskRepository: TableQueryRemediationTaskRepository,
+  claimed: TableQueryRemediationTask,
+  workerId: string,
+  clock: TableQueryOpsClock,
+  logger: ILogger | undefined,
+  error: unknown
+): Promise<void> => {
+  const task = claimed.snapshot();
+  const started = claimed.start(workerId, clock.now());
+  if (started.isErr()) {
+    logger?.warn('Table query ops task worker failed to start routed task', {
+      taskId: task.id,
+      error: started.error.message,
+    });
+    return;
+  }
+  const trigger = (task.payload as { trigger?: string } | null)?.trigger;
+  const maintenance =
+    ((task.kind === 'rebuild_search_access_path' || task.kind === 'rebuild_search_vector') &&
+      trigger === 'schema_change') ||
+    (task.kind === 'drop_search_access_path' && trigger === 'reclaim');
+  const diagnostic = `Task routing failed: ${String(error)}`;
+  let transition: Result<TableQueryRemediationTask, DomainError>;
+  if (maintenance && error instanceof TableQueryOpsExecutionUnavailableError) {
+    // Deferred saves are fenced against the stored running reservation, including
+    // fresh tasks whose refunded attempt count returns to zero.
+    const running = await taskRepository.save(context, started.value);
+    if (running.isErr()) {
+      logger?.warn('Table query ops task worker failed to persist routed task', {
+        taskId: task.id,
+        error: running.error.message,
+      });
+      return;
+    }
+    transition = running.value.deferMaintenance(diagnostic, task.attempts, clock.now());
+  } else {
+    transition = started.value.fail(diagnostic, clock.now());
+  }
+  if (transition.isErr()) {
+    logger?.warn('Table query ops task worker failed to transition routed task', {
+      taskId: task.id,
+      error: transition.error.message,
+    });
+    return;
+  }
+  const saved = await taskRepository.save(context, transition.value);
+  if (saved.isErr()) {
+    logger?.warn('Table query ops task worker failed to persist routed task', {
+      taskId: task.id,
+      error: saved.error.message,
     });
   }
 };

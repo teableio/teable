@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { HttpError, HttpErrorCode, Role, type IRole } from '@teable/core';
+import { HttpError, HttpErrorCode, Role, type FieldType, type IRole } from '@teable/core';
 import type * as OpenApi from '@teable/openapi';
-import { SEARCH_ACCELERATION_LARGE_TABLE_CONFIRMATION_REQUIRED } from '@teable/openapi';
+import { SEARCH_ACCELERATION_LARGE_TABLE_CONFIRMATION_REQUIRED, TableIndex } from '@teable/openapi';
 import type * as Sdk from '@teable/sdk';
 import { LocalStorageKeys } from '@teable/sdk';
 import { ReactQueryKeys } from '@teable/sdk/config';
@@ -19,7 +19,10 @@ const api = vi.hoisted(() => ({
   getShareSearchAdmission: vi.fn(),
   getTableSearchAdmission: vi.fn(),
   getTableSearchAccelerationQuotaPreview: vi.fn(),
+  getTableAbnormalIndex: vi.fn(),
   getTableActivatedIndex: vi.fn(),
+  toggleTableIndex: vi.fn(),
+  repairTableIndex: vi.fn(),
   getTableSearchAccelerationStatus: vi.fn(),
   getTablePermission: vi.fn(),
   getSpaceById: vi.fn(),
@@ -36,8 +39,9 @@ const grid = vi.hoisted(() => ({
   shared: false,
   canUpdate: true,
   switchEnabled: true,
+  useV2: true,
   view: { id: 'viw1', type: 'grid', shareId: 'shr1' },
-  fields: [{ id: 'fld1', name: 'Name' }],
+  fields: [{ id: 'fld1', name: 'Name', type: 'singleLineText' as FieldType }],
 }));
 vi.mock('@teable/sdk', async (original) => ({
   ...(await original<typeof Sdk>()),
@@ -50,7 +54,7 @@ vi.mock('@teable/sdk/hooks', async (original) => {
     useBase: () => ({
       id: 'bse1',
       spaceId: 'spc1',
-      v2Status: { useV2: true },
+      v2Status: { useV2: grid.useV2 },
       searchAccelerationSwitchEnabled: grid.switchEnabled,
     }),
     useTable: () => {
@@ -119,11 +123,13 @@ beforeEach(() => {
   grid.shared = false;
   grid.canUpdate = true;
   grid.switchEnabled = true;
+  grid.useV2 = true;
   window.localStorage.clear();
   api.getShareSearchAdmission.mockResolvedValue({ data: { required: false } });
   api.getTableSearchAdmission.mockResolvedValue({ data: { applicable: false, required: false } });
   api.getTableSearchAccelerationQuotaPreview.mockResolvedValue({ data: { quota: null } });
   api.getTableActivatedIndex.mockResolvedValue({ data: [] });
+  api.toggleTableIndex.mockResolvedValue({});
   api.getRowCount.mockResolvedValue({ data: { rowCount: 1 } });
   api.getShareViewRowCount.mockResolvedValue({ data: { rowCount: 1 } });
   api.getSearchIndex.mockResolvedValue({ data: [] });
@@ -155,9 +161,35 @@ async function openConfirmation(dialog: HTMLElement) {
 }
 
 describe('grid search preflight', () => {
-  it.each([Role.Owner, Role.Creator])(
-    'prompts space %s before input and continues in the same search bar',
-    async (role) => {
+  it('keeps the legacy index toggle and repair available when admission is inapplicable', async () => {
+    grid.useV2 = false;
+    window.localStorage.setItem(LocalStorageKeys.SearchIndexAlert, 'false');
+    api.getTableActivatedIndex.mockResolvedValue({ data: [TableIndex.search] });
+    api.getTableAbnormalIndex.mockResolvedValue({ data: [{ indexName: 'legacy_index' }] });
+    api.repairTableIndex.mockResolvedValue({});
+    render(toolbar(true));
+
+    await userEvent.click(screen.getByRole('button', { name: 'Search' }));
+    await userEvent.click(await screen.findByText('noun.global'));
+    const repair = await screen.findByText('table:table.index.repair', { selector: 'button' });
+    expect(repair).toBeVisible();
+    expect(screen.getByRole('switch', { name: /actions\.tableIndex/ })).toBeChecked();
+    api.getTableAbnormalIndex.mockResolvedValue({ data: [] });
+    await userEvent.click(repair);
+    await waitFor(() => {
+      expect(api.repairTableIndex).toHaveBeenCalledWith('bse1', 'tbl1', TableIndex.search);
+      expect(repair).not.toBeInTheDocument();
+    });
+    expect(api.toggleTableIndex).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { role: Role.Owner, useV2: false },
+    { role: Role.Creator, useV2: true },
+  ])(
+    'prompts space $role before input and continues in the same search bar (v2=$useV2)',
+    async ({ role, useV2 }) => {
+      grid.useV2 = useV2;
       api.getSpaceById.mockResolvedValue({ data: { role } });
       api.getTableSearchAdmission.mockResolvedValue({ data: { applicable: true, required: true } });
       api.setTableSearchAcceleration.mockImplementation(async () => {
@@ -271,6 +303,11 @@ describe('grid search preflight', () => {
         shared || scenario === 'outside' ? 0 : 1
       );
       expect(api.getShareSearchAdmission).toHaveBeenCalledTimes(shared ? 1 : 0);
+      if (scenario === 'serving') {
+        await userEvent.click(screen.getByText('noun.global'));
+        expect(await screen.findByText('actions.fieldSearch')).toBeVisible();
+        expect(screen.queryByRole('switch', { name: /actions\.tableIndex/ })).toBeNull();
+      }
     }
   );
 

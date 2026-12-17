@@ -46,10 +46,10 @@ const checkReferencesWith = (
   new ForeignKeyIntegrityService(
     {
       tableMeta: {
-        findFirstOrThrow: vi
-          .fn()
-          .mockResolvedValueOnce({ name: 'Orders', dbTableName: 'bseA.orders' })
-          .mockResolvedValueOnce({ name: 'Customers', dbTableName: 'bseB.customers' }),
+        findMany: vi.fn().mockResolvedValue([
+          { id: 'tblOrders', dbTableName: 'bseA.orders' },
+          { id: 'tblCustomers', dbTableName: 'bseB.customers' },
+        ]),
       },
     } as never,
     { queryDataPrismaForTable } as never,
@@ -58,32 +58,39 @@ const checkReferencesWith = (
 
 describe('ForeignKeyIntegrityService', () => {
   it('reports references to missing records', async () => {
-    const query = vi.fn().mockResolvedValue([{ count: 2n }]);
+    const query = vi.fn().mockResolvedValue([{ exists: 1 }]);
 
     const issues = await checkReferencesWith(query);
 
-    expect(query).toHaveBeenCalledTimes(2);
-    expect(issues.map((issue) => issue.message)).toEqual([
-      expect.stringContaining('Found 2 invalid self references in table Orders'),
-      expect.stringContaining('Found 2 invalid foreign references to table Customers'),
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(query.mock.calls[0][0]).toBe('tblOrders');
+    expect(issues).toEqual([
+      expect.objectContaining({
+        type: 'MissingRecordReference',
+        fieldId: 'fldLink',
+        message: expect.stringContaining('references to missing records'),
+      }),
     ]);
   });
 
   it('reports a cross-base one-way link to a missing record', async () => {
-    const query = vi.fn().mockResolvedValue([{ count: 1n }]);
+    const query = vi.fn().mockResolvedValue([{ exists: 1 }]);
 
     const issues = await checkReferencesWith(query, crossBaseOneWayLink);
 
     expect(query).toHaveBeenCalledTimes(1);
-    expect(query.mock.calls[0][1]).toContain('left join "bseB"."customers"');
-    expect(issues.map((issue) => issue.message)).toEqual([
-      expect.stringContaining('Found 1 invalid foreign references to table Customers'),
+    expect(query.mock.calls[0][1]).toContain('from "bseB"."customers" as "referenced"');
+    expect(issues).toEqual([
+      expect.objectContaining({
+        type: 'MissingRecordReference',
+        fieldId: 'fldLink',
+      }),
     ]);
   });
 
   // The caller reports a missing key host table or key column, but not the target table or its
   // `__id`. Prisma 6.2.1 failed the check on them: the catch here never matched an error of the
-  // data database's client.
+  // data database's client. The native check now propagates the query error.
   it.each([
     ['the target table', '42P01', 'relation "bseB.customers" does not exist'],
     ['the target __id column', '42703', 'column customers.__id does not exist'],

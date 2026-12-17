@@ -1,71 +1,118 @@
 /* eslint-disable sonarjs/no-duplicate-string */
-import { Logger } from '@nestjs/common';
-import type {
-  IFilter,
-  ILookupLinkOptionsVo,
-  ISortItem,
-  TableDomain,
-  FieldCore,
-} from '@teable/core';
-import { DriverClient, parseFormulaToSQL, FieldType } from '@teable/core';
-import type { IAggregationField, ISearchIndexByQueryRo, TableIndex } from '@teable/openapi';
+import type { FieldCore, FieldType, IFilter, ISortItem } from '@teable/core';
+import { DriverClient, Relationship } from '@teable/core';
+import type { IAggregationField } from '@teable/openapi';
 import type { Knex } from 'knex';
-import type { IFieldInstance } from '../features/field/model/factory';
-import type { IFieldSelectName } from '../features/record/query-builder/field-select.type';
 import type {
-  IRecordQueryFilterContext,
-  IRecordQuerySortContext,
-  IRecordQueryGroupContext,
   IRecordQueryAggregateContext,
+  IRecordQueryFilterContext,
+  IRecordQueryGroupContext,
+  IRecordQuerySortContext,
 } from '../features/record/query-builder/record-query-builder.interface';
-import type {
-  ISelectQueryInterface,
-  ISelectFormulaConversionContext,
-} from '../features/record/query-builder/sql-conversion.visitor';
-import { SelectColumnSqlConversionVisitor } from '../features/record/query-builder/sql-conversion.visitor';
 import { IndexBuilderPostgres } from '../features/table-index/search-index-builder.postgres';
 import type { IAggregationQueryInterface } from './aggregation-query/aggregation-query.interface';
 import { AggregationQueryPostgres } from './aggregation-query/postgres/aggregation-query.postgres';
 import type { BaseQueryAbstract } from './base-query/abstract';
 import { BaseQueryPostgres } from './base-query/base-query.postgres';
-import type { ICreateDatabaseColumnContext } from './create-database-column-query/create-database-column-field-visitor.interface';
-import {
-  CreatePostgresDatabaseColumnFieldVisitor,
-  buildPostgresLinkForeignKeySchema,
-} from './create-database-column-query/create-database-column-field-visitor.postgres';
 import type {
   IAggregationQueryExtra,
-  ICalendarDailyCollectionQueryProps,
   IDbProvider,
   IFilterQueryExtra,
   ILinkForeignKeySchemaOptions,
   IRawQueryExecutor,
   ISortQueryExtra,
 } from './db.provider.interface';
-import type {
-  IDropDatabaseColumnContext,
-  DropColumnOperationType,
-} from './drop-database-column-query/drop-database-column-field-visitor.interface';
-import { DropPostgresDatabaseColumnFieldVisitor } from './drop-database-column-query/drop-database-column-field-visitor.postgres';
 import { DuplicateAttachmentTableQueryPostgres } from './duplicate-table/duplicate-attachment-table-query.postgres';
-import { DuplicateTableQueryPostgres } from './duplicate-table/duplicate-query.postgres';
 import type { IFilterQueryInterface } from './filter-query/filter-query.interface';
 import { FilterQueryPostgres } from './filter-query/postgres/filter-query.postgres';
 import type { IGroupQueryExtra, IGroupQueryInterface } from './group-query/group-query.interface';
 import { GroupQueryPostgres } from './group-query/group-query.postgres';
 import type { IntegrityQueryAbstract } from './integrity-query/abstract';
 import { IntegrityQueryPostgres } from './integrity-query/integrity-query.postgres';
-import { SearchQueryAbstract } from './search-query/abstract';
-import {
-  SearchQueryPostgresBuilder,
-  SearchQueryPostgres,
-} from './search-query/search-query.postgres';
-import { SelectQueryPostgres } from './select-query/postgres/select-query.postgres';
 import { SortQueryPostgres } from './sort-query/postgres/sort-query.postgres';
 import type { ISortQueryInterface } from './sort-query/sort-query.interface';
 
+function buildPostgresLinkForeignKeySchema(
+  knex: Knex,
+  options: ILinkForeignKeySchemaOptions,
+  dbTableName: string,
+  foreignDbTableName: string
+): Knex.SchemaBuilder {
+  const { relationship, fkHostTableName, selfKeyName, foreignKeyName, isOneWay } = options;
+  let schema: Knex.SchemaBuilder;
+
+  switch (relationship) {
+    case Relationship.ManyMany:
+      schema = knex.schema.createTable(fkHostTableName, (table) => {
+        table.increments('__id').primary();
+        table
+          .string(selfKeyName)
+          .references('__id')
+          .inTable(dbTableName)
+          .withKeyName(`fk_${selfKeyName}`);
+        table
+          .string(foreignKeyName)
+          .references('__id')
+          .inTable(foreignDbTableName)
+          .withKeyName(`fk_${foreignKeyName}`);
+        table.integer('__order').nullable();
+      });
+      break;
+    case Relationship.ManyOne:
+      schema = knex.schema.alterTable(fkHostTableName, (table) => {
+        table
+          .string(foreignKeyName)
+          .references('__id')
+          .inTable(foreignDbTableName)
+          .withKeyName(`fk_${foreignKeyName}`);
+        table.integer(`${foreignKeyName}_order`).nullable();
+      });
+      break;
+    case Relationship.OneMany:
+      if (isOneWay) {
+        schema = knex.schema.createTable(fkHostTableName, (table) => {
+          table.increments('__id').primary();
+          table
+            .string(selfKeyName)
+            .references('__id')
+            .inTable(dbTableName)
+            .withKeyName(`fk_${selfKeyName}`);
+          table.string(foreignKeyName).references('__id').inTable(foreignDbTableName);
+          table.unique([selfKeyName, foreignKeyName], {
+            indexName: `index_${selfKeyName}_${foreignKeyName}`,
+          });
+        });
+      } else {
+        schema = knex.schema.alterTable(fkHostTableName, (table) => {
+          table
+            .string(selfKeyName)
+            .references('__id')
+            .inTable(dbTableName)
+            .withKeyName(`fk_${selfKeyName}`);
+          table.integer(`${selfKeyName}_order`).nullable();
+        });
+      }
+      break;
+    case Relationship.OneOne:
+      if (foreignKeyName === '__id') {
+        throw new Error('can not use __id for foreignKeyName');
+      }
+      schema = knex.schema.alterTable(fkHostTableName, (table) => {
+        table.string(foreignKeyName).references('__id').inTable(foreignDbTableName);
+        table.unique([foreignKeyName], {
+          indexName: `index_${foreignKeyName}`,
+        });
+        table.integer(`${foreignKeyName}_order`).nullable();
+      });
+      break;
+    default:
+      throw new Error('alterTableSchema is undefined');
+  }
+
+  return schema;
+}
+
 export class PostgresProvider implements IDbProvider {
-  private readonly logger = new Logger(PostgresProvider.name);
   constructor(private readonly knex: Knex) {}
 
   driver = DriverClient.Pg;
@@ -79,10 +126,6 @@ export class PostgresProvider implements IDbProvider {
 
   dropSchema(schemaName: string): string {
     return this.knex.raw(`DROP SCHEMA IF EXISTS ?? CASCADE`, [schemaName]).toQuery();
-  }
-
-  generateDbTableName(baseId: string, name: string) {
-    return `${baseId}.${name}`;
   }
 
   setTableSchema(oldTableName: string, newTableName: string): string {
@@ -147,13 +190,6 @@ WHERE con.contype = 'f'
       .toQuery();
   }
 
-  renameTableName(oldTableName: string, newTableName: string) {
-    const nameWithoutSchema = this.splitTableName(newTableName)[1];
-    return [
-      this.knex.raw('ALTER TABLE ?? RENAME TO ??', [oldTableName, nameWithoutSchema]).toQuery(),
-    ];
-  }
-
   dropTable(tableName: string): string {
     return this.knex.raw('DROP TABLE IF EXISTS ?? CASCADE', [tableName]).toQuery();
   }
@@ -184,44 +220,6 @@ WHERE con.contype = 'f'
       .toQuery();
   }
 
-  renameColumn(tableName: string, oldName: string, newName: string): string[] {
-    return this.knex.schema
-      .alterTable(tableName, (table) => {
-        table.renameColumn(oldName, newName);
-      })
-      .toSQL()
-      .map((item) => item.sql);
-  }
-
-  dropColumn(
-    tableName: string,
-    fieldInstance: IFieldInstance,
-    linkContext?: { tableId: string; tableNameMap: Map<string, string> },
-    operationType?: DropColumnOperationType
-  ): string[] {
-    const context: IDropDatabaseColumnContext = {
-      tableName,
-      knex: this.knex,
-      linkContext,
-      operationType,
-    };
-
-    // Use visitor pattern to drop columns
-    const visitor = new DropPostgresDatabaseColumnFieldVisitor(context);
-    return fieldInstance.accept(visitor);
-  }
-
-  // postgres drop index with column automatically
-  dropColumnAndIndex(tableName: string, columnName: string, _indexName: string): string[] {
-    // Use CASCADE to automatically drop dependent objects (like generated columns)
-    // This is safe because we handle application-level dependencies separately
-    return [
-      this.knex
-        .raw('ALTER TABLE ?? DROP COLUMN IF EXISTS ?? CASCADE', [tableName, columnName])
-        .toQuery(),
-    ];
-  }
-
   columnInfo(tableName: string): string {
     const [schemaName, dbTableName] = tableName.split('.');
     return this.knex
@@ -234,116 +232,6 @@ WHERE con.contype = 'f'
         table_name: dbTableName,
       })
       .toQuery();
-  }
-
-  modifyColumnSchema(
-    tableName: string,
-    oldFieldInstance: IFieldInstance,
-    fieldInstance: IFieldInstance,
-    tableDomain: TableDomain,
-    linkContext?: { tableId: string; tableNameMap: Map<string, string> }
-  ): string[] {
-    const queries: string[] = [];
-
-    // First, drop ALL columns associated with the field (including generated columns)
-    queries.push(...this.dropColumn(tableName, oldFieldInstance, linkContext));
-
-    // For Link fields, ensure the host base column exists immediately during modify
-    // to guarantee subsequent update-from-select can persist values. Defer FK/junction
-    // creation to FieldConvertingLinkService (we mark as symmetric here to skip FK creation).
-    if (fieldInstance.type === FieldType.Link && !fieldInstance.isLookup) {
-      const alterTableBuilder = this.knex.schema.alterTable(tableName, (table) => {
-        const createContext: ICreateDatabaseColumnContext = {
-          table,
-          field: fieldInstance,
-          fieldId: fieldInstance.id,
-          dbFieldName: fieldInstance.dbFieldName,
-          unique: fieldInstance.unique,
-          notNull: fieldInstance.notNull,
-          dbProvider: this,
-          tableDomain,
-          tableId: linkContext?.tableId || '',
-          tableName,
-          knex: this.knex,
-          tableNameMap: linkContext?.tableNameMap || new Map(),
-          // Create base column only; skip FK/junction here
-          isSymmetricField: true,
-          skipBaseColumnCreation: false,
-        };
-        const visitor = new CreatePostgresDatabaseColumnFieldVisitor(createContext);
-        fieldInstance.accept(visitor);
-      });
-      const alterTableQueries = alterTableBuilder.toSQL().map((item) => item.sql);
-      queries.push(...alterTableQueries);
-      return queries;
-    }
-
-    const alterTableBuilder = this.knex.schema.alterTable(tableName, (table) => {
-      const createContext: ICreateDatabaseColumnContext = {
-        table,
-        field: fieldInstance,
-        fieldId: fieldInstance.id,
-        dbFieldName: fieldInstance.dbFieldName,
-        unique: fieldInstance.unique,
-        notNull: fieldInstance.notNull,
-        dbProvider: this,
-        tableDomain,
-        tableId: linkContext?.tableId || '',
-        tableName,
-        knex: this.knex,
-        tableNameMap: linkContext?.tableNameMap || new Map(),
-      };
-
-      // Use visitor pattern to recreate columns
-      const visitor = new CreatePostgresDatabaseColumnFieldVisitor(createContext);
-      fieldInstance.accept(visitor);
-    });
-
-    const alterTableQueries = alterTableBuilder.toSQL().map((item) => item.sql);
-    queries.push(...alterTableQueries);
-
-    return queries;
-  }
-
-  createColumnSchema(
-    tableName: string,
-    fieldInstance: IFieldInstance,
-    tableDomain: TableDomain,
-    isNewTable: boolean,
-    tableId: string,
-    tableNameMap: Map<string, string>,
-    isSymmetricField?: boolean,
-    skipBaseColumnCreation?: boolean
-  ): string[] {
-    let visitor: CreatePostgresDatabaseColumnFieldVisitor | undefined = undefined;
-
-    const alterTableBuilder = this.knex.schema.alterTable(tableName, (table) => {
-      const context: ICreateDatabaseColumnContext = {
-        table,
-        field: fieldInstance,
-        fieldId: fieldInstance.id,
-        dbFieldName: fieldInstance.dbFieldName,
-        unique: fieldInstance.unique,
-        notNull: fieldInstance.notNull,
-        dbProvider: this,
-        tableDomain,
-        isNewTable,
-        tableId,
-        tableName,
-        knex: this.knex,
-        tableNameMap,
-        isSymmetricField,
-        skipBaseColumnCreation,
-      };
-      visitor = new CreatePostgresDatabaseColumnFieldVisitor(context);
-      fieldInstance.accept(visitor);
-    });
-
-    const mainSqls = alterTableBuilder.toSQL().map((item) => item.sql);
-    const additionalSqls =
-      (visitor as CreatePostgresDatabaseColumnFieldVisitor | undefined)?.getSql() ?? [];
-
-    return [...mainSqls, ...additionalSqls].filter(Boolean);
   }
 
   createLinkForeignKeySchema(
@@ -362,153 +250,6 @@ WHERE con.contype = 'f'
 
   joinDbTableName(schemaName: string, dbTableName: string) {
     return `${schemaName}.${dbTableName}`;
-  }
-
-  duplicateTable(
-    fromSchema: string,
-    toSchema: string,
-    tableName: string,
-    withData?: boolean
-  ): string {
-    // eslint-disable-next-line @typescript-eslint/no-unused-vars
-    const [_, dbTableName] = this.splitTableName(tableName);
-    return this.knex
-      .raw(`CREATE TABLE ??.?? AS TABLE ??.?? ${withData ? '' : 'WITH NO DATA'}`, [
-        toSchema,
-        dbTableName,
-        fromSchema,
-        dbTableName,
-      ])
-      .toQuery();
-  }
-
-  batchInsertSql(tableName: string, insertData: ReadonlyArray<unknown>): string {
-    return this.knex.insert(insertData).into(tableName).toQuery();
-  }
-
-  executeUpdateRecordsSqlList(params: {
-    dbTableName: string;
-    tempTableName: string;
-    idFieldName: string;
-    dbFieldNames: string[];
-    data: { id: string; values: { [key: string]: unknown } }[];
-  }) {
-    const { dbTableName, tempTableName, idFieldName, dbFieldNames, data } = params;
-    const insertRowsData = data.map((item) => {
-      return {
-        [idFieldName]: item.id,
-        ...item.values,
-      };
-    });
-
-    // initialize temporary table data
-    const insertTempTableSql = this.knex.insert(insertRowsData).into(tempTableName).toQuery();
-
-    // update data
-    const updateColumns = dbFieldNames.reduce<{ [key: string]: unknown }>((pre, columnName) => {
-      pre[columnName] = this.knex.ref(`${tempTableName}.${columnName}`);
-      return pre;
-    }, {});
-
-    const updateRecordSql = this.knex(dbTableName)
-      .update(updateColumns)
-      .updateFrom(tempTableName)
-      .where(`${dbTableName}.${idFieldName}`, this.knex.ref(`${tempTableName}.${idFieldName}`))
-      .toQuery();
-
-    return { insertTempTableSql, updateRecordSql };
-  }
-
-  updateFromSelectSql(params: {
-    dbTableName: string;
-    idFieldName: string;
-    subQuery: Knex.QueryBuilder;
-    dbFieldNames: string[];
-    returningDbFieldNames?: string[];
-    restrictRecordIds?: string[];
-  }): string {
-    const {
-      dbTableName,
-      idFieldName,
-      subQuery,
-      dbFieldNames,
-      returningDbFieldNames,
-      restrictRecordIds,
-    } = params;
-    const alias = '__s';
-    const updateColumns = dbFieldNames.reduce<{ [key: string]: unknown }>((acc, name) => {
-      acc[name] = this.knex.ref(`${alias}.${name}`);
-      return acc;
-    }, {});
-    // bump version on target table; qualify to avoid ambiguity with FROM subquery columns
-    updateColumns['__version'] = this.knex.raw('?? + 1', [`${dbTableName}.__version`]);
-
-    const returningCols = [idFieldName, '__version', ...(returningDbFieldNames || dbFieldNames)];
-    const qualifiedReturning = returningCols.map((c) => this.knex.ref(`${dbTableName}.${c}`));
-    // also return previous version for ShareDB op version alignment
-    const returningAll = [
-      ...qualifiedReturning,
-      // Unqualified reference to target table column to avoid FROM-clause issues
-      this.knex.raw('?? - 1 as __prev_version', [`${dbTableName}.__version`]),
-    ];
-    const recordIdsAlias = 'record_ids';
-    const recordIds = restrictRecordIds ?? [];
-    const hasRestrictRecordIds = recordIds.length > 0;
-    const normalizedRecordIds = hasRestrictRecordIds
-      ? Array.from(new Set(recordIds.filter((id) => typeof id === 'string' && id.length > 0)))
-      : [];
-    const recordIdsCte =
-      normalizedRecordIds.length > 0
-        ? this.knex.raw(
-            `select * from (values ${normalizedRecordIds.map(() => '(?)').join(', ')}) as ??(??)`,
-            [...normalizedRecordIds, recordIdsAlias, idFieldName]
-          )
-        : undefined;
-    const fromRaw =
-      recordIdsCte != null
-        ? this.knex.raw('(?) as ??, ??', [subQuery, alias, recordIdsAlias])
-        : this.knex.raw('(?) as ??', [subQuery, alias]);
-
-    const builder = this.knex(dbTableName)
-      .update(updateColumns)
-      .updateFrom(fromRaw)
-      .where(`${dbTableName}.${idFieldName}`, this.knex.ref(`${alias}.${idFieldName}`));
-
-    if (recordIdsCte) {
-      builder
-        .with(recordIdsAlias, recordIdsCte)
-        .where(`${dbTableName}.${idFieldName}`, this.knex.ref(`${recordIdsAlias}.${idFieldName}`));
-    } else if (hasRestrictRecordIds) {
-      builder.whereRaw('1 = 0');
-    }
-
-    const query = builder
-      // Returning is supported on Postgres; qualify to avoid ambiguity with FROM subquery
-      .returning(returningAll as unknown as [])
-      .toQuery();
-    this.logger.debug('updateFromSelectSql: ' + query);
-    return query;
-  }
-
-  lockRecordsSql(params: {
-    dbTableName: string;
-    idFieldName: string;
-    recordIds: string[];
-  }): string | undefined {
-    const { dbTableName, idFieldName, recordIds } = params;
-    const normalized = Array.from(
-      new Set(recordIds.filter((id) => typeof id === 'string' && id.length > 0))
-    );
-    if (!normalized.length) {
-      return undefined;
-    }
-    const ordered = [...normalized].sort((a, b) => Number(a > b) - Number(a < b));
-    return this.knex(dbTableName)
-      .select(idFieldName)
-      .whereIn(idFieldName, ordered)
-      .orderBy(idFieldName, 'asc')
-      .forUpdate()
-      .toQuery();
   }
 
   aggregationQuery(
@@ -565,90 +306,12 @@ WHERE con.contype = 'f'
     );
   }
 
-  searchQuery(
-    originQueryBuilder: Knex.QueryBuilder,
-    searchFields: IFieldInstance[],
-    tableIndex: TableIndex[],
-    search: [string, string?, boolean?],
-    context?: IRecordQueryFilterContext
-  ) {
-    return SearchQueryAbstract.appendQueryBuilder(
-      SearchQueryPostgres,
-      originQueryBuilder,
-      searchFields,
-      tableIndex,
-      search,
-      context
-    );
-  }
-
-  searchCountQuery(
-    originQueryBuilder: Knex.QueryBuilder,
-    searchField: IFieldInstance[],
-    search: [string, string?, boolean?],
-    tableIndex: TableIndex[],
-    context?: IRecordQueryFilterContext
-  ) {
-    return SearchQueryAbstract.buildSearchCountQuery(
-      SearchQueryPostgres,
-      originQueryBuilder,
-      searchField,
-      search,
-      tableIndex,
-      context
-    );
-  }
-
-  searchIndexQuery(
-    originQueryBuilder: Knex.QueryBuilder,
-    dbTableName: string,
-    searchField: IFieldInstance[],
-    searchIndexRo: ISearchIndexByQueryRo,
-    tableIndex: TableIndex[],
-    context?: IRecordQueryFilterContext,
-    baseSortIndex?: string,
-    setFilterQuery?: (qb: Knex.QueryBuilder) => void,
-    setSortQuery?: (qb: Knex.QueryBuilder) => void
-  ) {
-    return new SearchQueryPostgresBuilder(
-      originQueryBuilder,
-      dbTableName,
-      searchField,
-      searchIndexRo,
-      tableIndex,
-      context,
-      baseSortIndex,
-      setFilterQuery,
-      setSortQuery
-    ).getSearchIndexQuery();
-  }
-
   searchIndex() {
     return new IndexBuilderPostgres();
   }
 
-  duplicateTableQuery(queryBuilder: Knex.QueryBuilder) {
-    return new DuplicateTableQueryPostgres(queryBuilder);
-  }
-
   duplicateAttachmentTableQuery(queryBuilder: Knex.QueryBuilder) {
     return new DuplicateAttachmentTableQueryPostgres(queryBuilder);
-  }
-
-  shareFilterCollaboratorsQuery(
-    originQueryBuilder: Knex.QueryBuilder,
-    dbFieldName: string,
-    isMultipleCellValue?: boolean
-  ) {
-    if (isMultipleCellValue) {
-      originQueryBuilder.distinct(
-        this.knex.raw(`jsonb_array_elements("${dbFieldName}")->>'id' AS user_id`)
-      );
-    } else {
-      originQueryBuilder.distinct(
-        this.knex.raw(`jsonb_extract_path_text("${dbFieldName}", 'id') AS user_id`)
-      );
-    }
   }
 
   baseQuery(): BaseQueryAbstract {
@@ -657,85 +320,6 @@ WHERE con.contype = 'f'
 
   integrityQuery(): IntegrityQueryAbstract {
     return new IntegrityQueryPostgres(this.knex);
-  }
-
-  calendarDailyCollectionQuery(
-    qb: Knex.QueryBuilder,
-    props: ICalendarDailyCollectionQueryProps
-  ): Knex.QueryBuilder {
-    const { startDate, endDate, startField, endField, dbTableName } = props;
-    const timezone = startField.options.formatting.timeZone;
-
-    return qb
-      .select([
-        this.knex.raw('dates.date'),
-        this.knex.raw('COUNT(*) as count'),
-        this.knex.raw(`(array_agg(?? ORDER BY ??.??))[1:10] as ids`, [
-          '__id',
-          dbTableName,
-          startField.dbFieldName,
-        ]),
-      ])
-      .crossJoin(
-        this.knex.raw(
-          `(SELECT date::date as date
-    FROM generate_series(
-      (?::timestamptz AT TIME ZONE ?)::date,
-      (?::timestamptz AT TIME ZONE ?)::date,
-      '1 day'::interval
-    ) AS date) as dates`,
-          [startDate, timezone, endDate, timezone]
-        )
-      )
-      .where((builder) => {
-        builder
-          .whereRaw(
-            `(??.??::timestamptz AT TIME ZONE ?)::date <= (?::timestamptz AT TIME ZONE ?)::date`,
-            [dbTableName, startField.dbFieldName, timezone, endDate, timezone]
-          )
-          .andWhereRaw(
-            `(COALESCE(??.??::timestamptz, ??.??)::timestamptz AT TIME ZONE ?)::date >= (?::timestamptz AT TIME ZONE ?)::date`,
-            [
-              dbTableName,
-              endField.dbFieldName,
-              dbTableName,
-              startField.dbFieldName,
-              timezone,
-              startDate,
-              timezone,
-            ]
-          )
-          .andWhere((subBuilder) => {
-            subBuilder
-              .whereRaw(`(??.??::timestamptz AT TIME ZONE ?)::date <= dates.date`, [
-                dbTableName,
-                startField.dbFieldName,
-                timezone,
-              ])
-              .andWhereRaw(
-                `(COALESCE(??.??::timestamptz, ??.??)::timestamptz AT TIME ZONE ?)::date >= dates.date`,
-                [dbTableName, endField.dbFieldName, dbTableName, startField.dbFieldName, timezone]
-              );
-          });
-      })
-      .groupBy('dates.date')
-      .orderBy('dates.date', 'asc');
-  }
-
-  // select id and lookup_options for "field" table options is a json saved in string format, match optionsKey and value
-  // please use json method in postgres
-  lookupOptionsQuery(optionsKey: keyof ILookupLinkOptionsVo, value: string): string {
-    return this.knex('field')
-      .select({
-        tableId: 'table_id',
-        id: 'id',
-        type: 'type',
-        name: 'name',
-        lookupOptions: 'lookup_options',
-      })
-      .whereNull('deleted_time')
-      .whereRaw(`lookup_options::json->>'${optionsKey}' = ?`, [value])
-      .toQuery();
   }
 
   optionsQuery(type: FieldType, optionsKey: string, value: string): string {
@@ -806,32 +390,5 @@ ORDER BY
         [tableName]
       )
       .toQuery();
-  }
-
-  selectQuery(): ISelectQueryInterface {
-    return new SelectQueryPostgres();
-  }
-
-  convertFormulaToSelectQuery(
-    expression: string,
-    context: ISelectFormulaConversionContext
-  ): IFieldSelectName {
-    try {
-      const selectQuery = this.selectQuery();
-
-      // Set the context with driver client information
-      const contextWithDriver = { ...context, driverClient: this.driver };
-      selectQuery.setContext(contextWithDriver);
-
-      const visitor = new SelectColumnSqlConversionVisitor(
-        this.knex,
-        selectQuery,
-        contextWithDriver
-      );
-
-      return parseFormulaToSQL(expression, visitor);
-    } catch (error) {
-      throw new Error(`Failed to convert formula: ${(error as Error).message}`);
-    }
   }
 }

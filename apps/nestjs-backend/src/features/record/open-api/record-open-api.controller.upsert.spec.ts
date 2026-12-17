@@ -15,7 +15,7 @@ const buildController = (options?: {
   shareViewScopeService?: { assertUpsertRecords: ReturnType<typeof vi.fn> };
   v2Service?: { upsertRecords: ReturnType<typeof vi.fn> };
 }) => {
-  const clsValues: ClsValues = { useV2: true, ...options?.cls };
+  const clsValues: ClsValues = options?.cls ?? {};
   const cls = { get: (key: string) => clsValues[key] } as unknown as ClsService<IClsStore>;
   const permissionService =
     options && 'permissionService' in options
@@ -124,17 +124,6 @@ describe('RecordOpenApiController.upsertRecords access gates', () => {
     const error = await expectRejection(() => controller.upsertRecords('tbl-test', ro));
 
     expect(error.getStatus()).toBe(403);
-    expect(v2Service.upsertRecords).not.toHaveBeenCalled();
-  });
-
-  it('rejects when the space is not on v2', async () => {
-    const { controller, v2Service } = buildController({ cls: { useV2: false } });
-
-    const error = await expectRejection(() => controller.upsertRecords('tbl-test', ro));
-
-    expect(error.getStatus()).toBe(400);
-    expect(error.data).toMatchObject({ domainCode: 'record.upsert.v2_required' });
-    expect(error.code).toBe(HttpErrorCode.VALIDATION_ERROR);
     expect(v2Service.upsertRecords).not.toHaveBeenCalled();
   });
 

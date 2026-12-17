@@ -404,7 +404,7 @@ describe('ShareService record-sharing guards', () => {
 });
 
 describe('ShareService form submit and button click', () => {
-  const fixture = (useV2 = true) => {
+  const fixture = () => {
     const formSubmit = vi.fn();
     const buttonClick = vi.fn();
     const validFieldSnapshotPermission = vi.fn();
@@ -415,7 +415,7 @@ describe('ShareService form submit and button click', () => {
       { validFieldSnapshotPermission, validRecordSnapshotPermission } as never,
       {} as never,
       {} as never,
-      { get: vi.fn((key: string) => (key === 'useV2' ? useV2 : undefined)) } as never
+      {} as never
     );
     return {
       service,
@@ -453,36 +453,15 @@ describe('ShareService form submit and button click', () => {
     shareMeta: { includeRecords: true, includeHiddenField: false },
   } as IShareViewInfo;
 
-  it('skips the legacy snapshot checks when v2 routing is active', async () => {
-    const { service, buttonClick, validFieldSnapshotPermission, validRecordSnapshotPermission } =
-      fixture(true);
+  it('does not run the button workflow if shared record access is denied', async () => {
+    const { service, buttonClick, validRecordSnapshotPermission } = fixture();
+    const denial = new Error('Record is outside the share');
+    validRecordSnapshotPermission.mockRejectedValue(denial);
 
-    await service.buttonClick(buttonShareInfo, 'recButton', 'fldButton');
-
-    expect(validFieldSnapshotPermission).not.toHaveBeenCalled();
-    expect(validRecordSnapshotPermission).not.toHaveBeenCalled();
-    expect(buttonClick).toHaveBeenCalledWith('tblButton', 'recButton', 'fldButton', {
-      viewId: 'viwButton',
-      includeHiddenFields: false,
-      includeRecords: true,
-      viewFilterEnforced: false,
-    });
-  });
-
-  it('runs the legacy snapshot checks before the v2 command', async () => {
-    const { service, buttonClick, validFieldSnapshotPermission, validRecordSnapshotPermission } =
-      fixture(false);
-
-    await service.buttonClick(buttonShareInfo, 'recButton', 'fldButton');
-
-    expect(validFieldSnapshotPermission).toHaveBeenCalledWith(buttonShareInfo, ['fldButton']);
-    expect(validRecordSnapshotPermission).toHaveBeenCalledWith(buttonShareInfo, ['recButton']);
-    expect(buttonClick).toHaveBeenCalledWith('tblButton', 'recButton', 'fldButton', {
-      viewId: 'viwButton',
-      includeHiddenFields: false,
-      includeRecords: true,
-      viewFilterEnforced: true,
-    });
+    await expect(service.buttonClick(buttonShareInfo, 'recButton', 'fldButton')).rejects.toBe(
+      denial
+    );
+    expect(buttonClick).not.toHaveBeenCalled();
   });
 });
 

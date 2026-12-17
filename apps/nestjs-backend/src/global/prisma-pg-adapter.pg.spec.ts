@@ -84,6 +84,11 @@ describeWithPostgres('Prisma adapter on PostgreSQL', () => {
       return Number(rows[0].count);
     };
 
+    // pg-pool can finish ending the pool before PostgreSQL removes its sessions from pg_stat_activity.
+    const expectPoolClosed = async () => {
+      await expect.poll(openConnections, { timeout: 1_000 }).toBe(0);
+    };
+
     beforeAll(async () => {
       await pool.query(`CREATE SCHEMA "${schema}"`);
       // The Setting model's table, as the migrations create it.
@@ -125,7 +130,7 @@ describeWithPostgres('Prisma adapter on PostgreSQL', () => {
         await prisma.$disconnect();
       }
 
-      expect(await openConnections()).toBe(0);
+      await expectPoolClosed();
     });
 
     it('sends bare SQL to public when the URL names public', async () => {
@@ -180,7 +185,7 @@ describeWithPostgres('Prisma adapter on PostgreSQL', () => {
         await prisma.$disconnect();
       }
 
-      expect(await openConnections()).toBe(0);
+      await expectPoolClosed();
     });
 
     it('sets up the new pool of a client queried again after $disconnect the same way', async () => {
@@ -193,10 +198,12 @@ describeWithPostgres('Prisma adapter on PostgreSQL', () => {
       };
       try {
         expect(await currentSchema()).toBe(schema);
+        expect(await openConnections()).toBeGreaterThan(0);
         await prisma.$disconnect();
-        expect(await openConnections()).toBe(0);
+        await expectPoolClosed();
 
         expect(await currentSchema()).toBe(schema);
+        expect(await openConnections()).toBeGreaterThan(0);
         const [row] = await prisma.$transaction(async (tx) => {
           await tx.$executeRawUnsafe(`SET LOCAL TIME ZONE 'America/New_York'`);
           return tx.$queryRawUnsafe<{ d: Date }[]>(
@@ -208,7 +215,7 @@ describeWithPostgres('Prisma adapter on PostgreSQL', () => {
         await prisma.$disconnect();
       }
 
-      expect(await openConnections()).toBe(0);
+      await expectPoolClosed();
     });
   });
 });

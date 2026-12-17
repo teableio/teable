@@ -42,8 +42,8 @@ import { err, ok, safeTry } from 'neverthrow';
 import { match } from 'ts-pattern';
 import type { ConditionalQueryRuntimeConfig } from '../../../config/runtimeConfig';
 
+import { buildLinkValueSql } from '../../buildLinkValueSql';
 import { isPersistedAsGeneratedColumn } from '../../computed/isPersistedAsGeneratedColumn';
-import { currencyLinkTitle } from '../../currencyLinkTitle';
 import { TableRecordConditionWhereVisitor } from '../../visitors';
 import {
   applyPinyinCollation,
@@ -2764,73 +2764,7 @@ export class ComputedTableRecordQueryBuilder implements ITableRecordQueryBuilder
               .dbFieldName()
               .andThen((dbFieldName) => dbFieldName.value())
               .map((columnName) => {
-                const columnRef = sql.id(F, columnName);
-                const qualifiedRef = this.buildQualifiedRef(F, columnName);
-                const isMultiValueResult = titleField
-                  .isMultipleCellValue()
-                  .map((multiplicity) => multiplicity.isMultiple());
-                const isMultiValueField = isMultiValueResult.isOk() && isMultiValueResult.value;
-                const currencyTitle = currencyLinkTitle(titleField, columnRef);
-                const formattedSql =
-                  !isMultiValueField && !currencyTitle
-                    ? formatFieldValueAsStringSql(titleField, qualifiedRef, undefined, undefined, {
-                        normalizeJsonScalar:
-                          titleField.type().equals(FieldType.formula()) ||
-                          titleField.type().equals(FieldType.conditionalRollup()),
-                      })
-                    : undefined;
-
-                // For JSON-stored fields (User, Attachment, etc.), extract the 'title' property
-                // Check if field is stored as JSON by checking dbFieldType
-                const isJsonbStorage = titleField
-                  .dbFieldType()
-                  .map((t) => t.isJson())
-                  .unwrapOr(false);
-
-                let titleTextRef: RawBuilder<unknown>;
-                if (isMultiValueField) {
-                  // For multi-value fields (e.g., formula returning array like ['A'] or ['B', 'C']),
-                  // convert JSONB array to comma-separated string
-                  // This matches v1's formatStringArray behavior
-                  const columnJson = sql`to_jsonb(${columnRef})`;
-                  const normalizedColumnJson = sql`(CASE
-                      WHEN ${columnRef} IS NULL THEN '[]'::jsonb
-                      WHEN jsonb_typeof(${columnJson}) = 'array' THEN ${columnJson}
-                      WHEN jsonb_typeof(${columnJson}) = 'null' THEN '[]'::jsonb
-                      ELSE jsonb_build_array(${columnJson})
-                    END)`;
-                  const formattedElemSql = formatFieldValueAsStringSql(
-                    titleField,
-                    `elem #>> '{}'`,
-                    undefined,
-                    undefined,
-                    { normalizeJsonScalar: false }
-                  );
-                  titleTextRef = sql`(
-                      SELECT string_agg(
-                        CASE
-                          WHEN jsonb_typeof(elem) = 'object' THEN COALESCE(elem->>'title', elem->>'name', elem #>> '{}')
-                          ELSE ${formattedElemSql ? sql.raw(formattedElemSql) : sql`elem #>> '{}'`}
-                        END,
-                        ', '
-                        ORDER BY ord
-                      )
-                      FROM jsonb_array_elements(${normalizedColumnJson}) WITH ORDINALITY AS t(elem, ord)
-                    )`;
-                } else if (currencyTitle) {
-                  titleTextRef = currencyTitle;
-                } else if (formattedSql) {
-                  // Use formatted SQL if available (for Number/DateTime formatting)
-                  titleTextRef = sql.raw(formattedSql);
-                } else if (isJsonbStorage) {
-                  // For JSON-stored fields, extract a display-friendly scalar
-                  titleTextRef = sql.raw(extractJsonScalarText(qualifiedRef));
-                } else {
-                  // Default: cast to text
-                  titleTextRef = sql`(${columnRef})::text`;
-                }
-                // Build JSON object: {id: ..., title: ...}
-                const jsonObj = sql`jsonb_strip_nulls(jsonb_build_object('id', ${sql.ref(`${F}.__id`)}, 'title', ${titleTextRef}))`;
+                const jsonObj = buildLinkValueSql(titleField, F, columnName);
 
                 // CRITICAL FIX: If multi-value and orderBy is undefined, provide default ordering
                 // This ensures OneMany foreign-based links get proper __id ordering

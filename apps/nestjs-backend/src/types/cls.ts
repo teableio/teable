@@ -186,6 +186,8 @@ export interface IClsStore extends ClsStore {
   requestAbortSignal?: AbortSignal;
   v2Reason?: IV2Reason; // Reason why V2 was enabled or disabled
   v2Feature?: V2Feature; // The feature name that triggered V2 check
+  /** Observed execution for telemetry, separate from the rollout and permission inputs above. */
+  v2ExecutionAttribution?: { useV2?: boolean; v2Reason?: IV2Reason; v2Feature?: V2Feature };
   windowId?: string; // Window ID from x-window-id header for undo/redo tracking
   recordRemovalReason?: IRecordRemovalReason; // set by the archive flow; flows into op events
   // cache for base share node tree (to avoid repeated queries within same request)

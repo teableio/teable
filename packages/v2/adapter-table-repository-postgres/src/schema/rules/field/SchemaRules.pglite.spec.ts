@@ -582,6 +582,7 @@ const createMockLinkField = (
     name: () => ({ toString: () => name }),
     relationship: () => ({ toString: () => options.relationship ?? 'manyMany' }),
     isOneWay: () => options.isOneWay ?? false,
+    symmetricFieldId: () => undefined,
     dbFieldName: () =>
       ok({
         value: () => ok(options.dbFieldName ?? 'link_value'),
@@ -621,6 +622,7 @@ describe('Schema Rules Unit Tests with PGlite', () => {
       is_computed BOOLEAN,
       deleted_time TIMESTAMPTZ,
       is_lookup BOOLEAN,
+      is_conditional_lookup BOOLEAN,
       meta TEXT
     )`.execute(db);
 
@@ -2675,6 +2677,216 @@ describe('Schema Rules Unit Tests with PGlite', () => {
         { self_key: 'rec_source_1', foreign_key: 'rec_foreign_2', order_col: 2 },
         { self_key: 'rec_source_2', foreign_key: 'rec_foreign_3', order_col: 1 },
       ]);
+    });
+  });
+
+  describe('reciprocal junction repair', () => {
+    const sourceTable = 'reciprocal_source';
+    const targetTable = 'reciprocal_target';
+    const sourceTableId = createValidTableId(sourceTable);
+    const targetTableId = createValidTableId(targetTable);
+    const sourceFieldSeed = 'reciprocalSource';
+    const sourceFieldId = createValidFieldId(sourceFieldSeed);
+    const mirrorFieldId = createValidFieldId('reciprocalMirror');
+    const collisionFieldId = createValidFieldId('mirrorCollision');
+    const junctionTable = 'reciprocal_junction';
+    const missingHostSchema = 'reciprocal_missing_host';
+    const sourceRows = [
+      { self_id: 'source_1', foreign_id: 'target_1', order_value: 1 },
+      { self_id: 'source_1', foreign_id: 'target_2', order_value: 2 },
+    ];
+    const unionRows = [
+      ...sourceRows,
+      { self_id: 'source_2', foreign_id: 'target_1', order_value: 1 },
+    ];
+
+    const setup = async (opts?: {
+      hostSchema?: string;
+      mirrorColumnType?: 'JSONB' | 'TEXT';
+      mirrorOptions?: Record<string, unknown>;
+      mirrorTableId?: string;
+      sourceIsOneWay?: boolean;
+      sharedMirrorColumn?: boolean;
+    }) => {
+      const hostSchema = opts?.hostSchema ?? TEST_SCHEMA;
+      const fkHostTableName = `${hostSchema}.${junctionTable}`;
+      const mirrorOwnerTable = opts?.mirrorTableId ? 'unrelated_mirror' : targetTable;
+      await createTestTable(sourceTable, ['link_value JSONB']);
+      await createTestTable(mirrorOwnerTable, [
+        `mirror_value ${opts?.mirrorColumnType ?? 'JSONB'}`,
+      ]);
+      if (opts?.mirrorTableId) {
+        await createTestTable(targetTable);
+        await sql`
+          INSERT INTO table_meta (id, db_table_name)
+          VALUES (${opts.mirrorTableId}, ${`${TEST_SCHEMA}.${mirrorOwnerTable}`})
+        `.execute(db);
+      }
+      await sql`
+        INSERT INTO ${sql.id(TEST_SCHEMA, sourceTable)} (__id, link_value)
+        VALUES ('source_1', '[{"id":"target_1"},{"id":"target_2"}]'), ('source_2', NULL)
+      `.execute(db);
+      await sql`
+        INSERT INTO ${sql.id(TEST_SCHEMA, mirrorOwnerTable)} (__id, mirror_value)
+        VALUES ('target_1', '{"id":"source_2"}'), ('target_2', '[{"id":"source_1"}]')
+      `.execute(db);
+      await sql`
+        INSERT INTO table_meta (id, db_table_name)
+        VALUES (${targetTableId}, ${`${TEST_SCHEMA}.${targetTable}`})
+      `.execute(db);
+      await sql`
+        INSERT INTO field (id, type, table_id, db_field_name, options)
+        VALUES (${mirrorFieldId}, 'link', ${opts?.mirrorTableId ?? targetTableId}, 'mirror_value',
+          ${JSON.stringify({
+            relationship: 'manyMany',
+            symmetricFieldId: sourceFieldId,
+            foreignTableId: sourceTableId,
+            fkHostTableName,
+            selfKeyName: 'foreign_id',
+            foreignKeyName: 'self_id',
+            ...opts?.mirrorOptions,
+          })})
+      `.execute(db);
+      if (opts?.sharedMirrorColumn) {
+        await sql`
+          INSERT INTO field (id, type, table_id, db_field_name)
+          VALUES (${collisionFieldId}, 'singleLineText', ${targetTableId}, 'mirror_value')
+        `.execute(db);
+      }
+
+      const field = createRealLinkField({
+        id: sourceFieldSeed,
+        name: 'Link',
+        dbFieldName: 'link_value',
+        relationship: 'manyMany',
+        foreignTableId: targetTableId,
+        fkHostTableName,
+        selfKeyName: 'self_id',
+        foreignKeyName: 'foreign_id',
+        isOneWay: opts?.sourceIsOneWay,
+        symmetricFieldId: mirrorFieldId,
+        hasOrderColumn: true,
+      })._unsafeUnwrap();
+      const table = createTableAggregateWithId(sourceTableId, sourceTable, [field]);
+      const ruleId = `junction_table:${sourceFieldId}`;
+      const repairer = createSchemaRepairer({ db, introspector, schema: TEST_SCHEMA });
+      return {
+        repair: async (manualRepairValues?: { resolution: string }) =>
+          (
+            await collectFinalRepairResults(
+              repairer.repairRule(table, sourceFieldId, ruleId, { manualRepairValues })
+            )
+          ).find((result) => result.ruleId === ruleId),
+        readRows: async () =>
+          (
+            await sql`
+              SELECT self_id, foreign_id, "__order" AS order_value
+              FROM ${sql.id(hostSchema, junctionTable)}
+              ORDER BY self_id, foreign_id
+            `.execute(db)
+          ).rows,
+      };
+    };
+
+    afterEach(async () => {
+      await sql`DELETE FROM field WHERE id IN (${mirrorFieldId}, ${collisionFieldId})`.execute(db);
+      await sql`DROP SCHEMA IF EXISTS ${sql.id(missingHostSchema)} CASCADE`.execute(db);
+    });
+
+    it.each(['missing', 'incomplete'])('merges both payloads for a %s junction', async (status) => {
+      const { repair, readRows } = await setup();
+      if (status === 'incomplete') {
+        await createExplicitTestTable(junctionTable, [
+          '__id SERIAL PRIMARY KEY',
+          'self_id TEXT',
+          'foreign_id TEXT',
+        ]);
+      }
+
+      expect(await repair()).toMatchObject({ status: 'success', outcome: 'repaired' });
+      expect(await readRows()).toEqual(unionRows);
+
+      await sql`
+        UPDATE ${sql.id(TEST_SCHEMA, targetTable)}
+        SET mirror_value = '[{"id":"source_1"},{"id":"source_2"}]'
+        WHERE __id = 'target_2'
+      `.execute(db);
+      expect(await repair()).toMatchObject({ status: 'success', outcome: 'unchanged' });
+      expect(await readRows()).toEqual(unionRows);
+    });
+
+    it('merges both payloads when manually creating the junction host schema', async () => {
+      const { repair, readRows } = await setup({ hostSchema: missingHostSchema });
+
+      expect(await repair({ resolution: 'create_missing_host_schema' })).toMatchObject({
+        status: 'success',
+        outcome: 'repaired',
+      });
+      expect(await readRows()).toEqual(unionRows);
+    });
+
+    it.each([
+      {
+        reason: 'a split host',
+        options: { mirrorOptions: { fkHostTableName: `another_schema.${junctionTable}` } },
+      },
+      {
+        reason: 'a different owning table',
+        options: { mirrorTableId: createValidTableId('unrelated') },
+      },
+      {
+        reason: 'a different target table',
+        options: { mirrorOptions: { foreignTableId: createValidTableId('unrelated') } },
+      },
+      {
+        reason: 'a nonreciprocal field',
+        options: { mirrorOptions: { symmetricFieldId: createValidFieldId('unrelated') } },
+      },
+      {
+        reason: 'unswapped keys',
+        options: { mirrorOptions: { selfKeyName: 'self_id', foreignKeyName: 'foreign_id' } },
+      },
+      { reason: 'a one-way source', options: { sourceIsOneWay: true } },
+      { reason: 'a one-way mirror', options: { mirrorOptions: { isOneWay: true } } },
+      { reason: 'a shared mirror column', options: { sharedMirrorColumn: true } },
+    ])('keeps the source backfill and skips mirror evidence with $reason', async ({ options }) => {
+      const { repair, readRows } = await setup(options);
+
+      expect(await repair()).toMatchObject({ status: 'success', outcome: 'repaired' });
+      expect(await readRows()).toEqual(sourceRows);
+    });
+
+    it('rolls back automatic junction DDL and source rows when mirror backfill fails', async () => {
+      const { repair } = await setup({ mirrorColumnType: 'TEXT' });
+      await createExplicitTestTable(junctionTable, [
+        '__id SERIAL PRIMARY KEY',
+        'self_id TEXT',
+        'foreign_id TEXT',
+      ]);
+
+      expect(await repair()).toMatchObject({
+        status: 'error',
+        message: expect.stringContaining('jsonb_typeof'),
+      });
+      const orderColumn = await introspector.columnExists(TEST_SCHEMA, junctionTable, '__order');
+      expect(orderColumn._unsafeUnwrap()).toBe(false);
+      const rows = await sql`
+        SELECT self_id, foreign_id FROM ${sql.id(TEST_SCHEMA, junctionTable)}
+      `.execute(db);
+      expect(rows.rows).toEqual([]);
+    });
+
+    it('rolls back the manually created host schema when mirror backfill fails', async () => {
+      const { repair } = await setup({ hostSchema: missingHostSchema, mirrorColumnType: 'TEXT' });
+
+      expect(await repair({ resolution: 'create_missing_host_schema' })).toMatchObject({
+        status: 'error',
+        message: expect.stringContaining('jsonb_typeof'),
+      });
+      const schemas = await sql`
+        SELECT schema_name FROM information_schema.schemata WHERE schema_name = ${missingHostSchema}
+      `.execute(db);
+      expect(schemas.rows).toEqual([]);
     });
   });
 

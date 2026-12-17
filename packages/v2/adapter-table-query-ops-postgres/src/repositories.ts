@@ -8,12 +8,11 @@ import {
   TableQueryRemediationTask,
   TableQueryShape,
   tableQueryPublishedPlanSchema,
-  type ExecutablePhase1RemediationKind,
   type TableQueryObservationBatchSink,
   type TableQueryObservationReader,
-  type TableQueryOpsTaskWorkerScope,
   type TableQueryPublishedWorkload,
   type TableQueryPublishedWorkloadInput,
+  type TableQueryRemediationTaskRepository,
   type TableQuerySearchHeatByTable,
   type TableQuerySqlDiagnostic,
 } from '@teable/v2-table-query-ops';
@@ -27,6 +26,12 @@ import type { TableQueryObservationDatabase, TableQueryOpsDatabase } from './sch
 import type { UnknownPostgresDatabase } from './types';
 
 const toJsonb = (value: unknown) => sql`${JSON.stringify(value)}::jsonb`;
+
+const automaticMaintenanceKinds = [
+  'rebuild_search_access_path',
+  'rebuild_search_vector',
+  'drop_search_access_path',
+] as const;
 
 const computedIndexTask = sql<boolean>`(kind = 'create_filter_index'
   AND payload->>'trigger' = 'admin_index' AND payload->>'executionMode' = 'manual'
@@ -1095,6 +1100,7 @@ export class PostgresTableQueryRemediationTaskRepository {
           OR (status = 'running' AND attempts = ${snapshot.attempts} AND ${owned}
             AND (kind IN ('create_search_access_path', 'rebuild_search_access_path', 'create_search_vector', 'rebuild_search_vector')
               OR (kind = 'drop_search_access_path' AND payload->>'trigger' = 'reclaim')
+              OR (kind = 'manual_investigation' AND payload->>'trigger' = 'admin_index')
               OR ${computedIndexTask})))
           AND ${snapshot.lockedAt}::timestamptz >= ${reservationCutoff}::timestamptz`
       : isDeferred
@@ -1260,20 +1266,43 @@ export class PostgresTableQueryRemediationTaskRepository {
 
   async claimNextAccepted(
     _context: IExecutionContext,
-    input: {
-      readonly scope: TableQueryOpsTaskWorkerScope;
-      readonly workerId: string;
-      readonly now: Date;
-      readonly allowedKinds: ReadonlyArray<ExecutablePhase1RemediationKind>;
-      readonly allowManualIndexExecution: boolean;
-      readonly allowPolicyIndexExecution: boolean;
-    }
+    input: Parameters<TableQueryRemediationTaskRepository['claimNextAccepted']>[1]
   ): Promise<Result<TableQueryRemediationTask | undefined, DomainError>> {
+    const general = input.scope === 'all';
+    const repair = input.scope !== 'manual_search' && input.allowAutomaticRepair === true;
+    const reclaim = input.scope !== 'manual_search' && input.allowAutomaticReclaim === true;
+    const reservationCutoff = new Date(input.now.getTime() - 60_000);
+    const disabledMaintenance = automaticMaintenanceKinds.filter((kind) => {
+      // A manual-only poll cannot infer fleet permissions from its own restricted scope.
+      if (input.scope === 'manual_search')
+        return input.recoverableMaintenanceKinds?.includes(kind) === false;
+      const granted = kind === 'drop_search_access_path' ? reclaim : repair;
+      return !granted || !input.allowedKinds.includes(kind);
+    });
     try {
       const result = await this.db.transaction().execute(async (trx) => {
         await sql`SELECT pg_advisory_xact_lock(hashtextextended('table-query-ops:claim', 0))`.execute(
           trx
         );
+        if (disabledMaintenance.length) {
+          // Park before counting slots. The expired timestamp fences delayed starts by ID
+          // until a newly authorized claim replaces it. Keep the charged attempt and journal.
+          await sql`
+            UPDATE table_query_remediation_task
+            SET status = 'queued', resume_attempt = true, locked_by = NULL,
+                last_modified_time = ${input.now}
+            WHERE id IN (
+              SELECT id FROM table_query_remediation_task
+              WHERE status = 'running' AND attempts > 0 AND locked_at < ${reservationCutoff}
+                AND kind = ANY(${disabledMaintenance}::text[])
+                AND payload->>'trigger' = CASE WHEN kind = 'drop_search_access_path'
+                  THEN 'reclaim' ELSE 'schema_change' END
+                AND pg_try_advisory_xact_lock(
+                  hashtext('teable.table_query_ops.search_vector'), hashtext(table_id))
+              FOR UPDATE SKIP LOCKED
+            )
+          `.execute(trx);
+        }
         const claimed = await sql<TableQueryOpsDatabase['table_query_remediation_task']>`
         UPDATE table_query_remediation_task
         SET locked_by = ${input.workerId},
@@ -1288,25 +1317,39 @@ export class PostgresTableQueryRemediationTaskRepository {
                 AND (execution_state IS NOT NULL OR payload->>'trigger' = 'schema_change'
                   OR (payload ->> 'trigger' = 'admin_search_access_path' AND payload ->> 'executionMode' = 'manual')))
                 OR (kind = 'drop_search_access_path' AND payload->>'trigger' = 'reclaim')
+                OR (kind = 'manual_investigation' AND payload->>'trigger' = 'admin_index')
                 OR ${computedIndexTask})
             ))
-            AND CASE WHEN payload ? 'computedIndex' THEN
-              ${input.scope === 'manual_search' && input.allowManualIndexExecution && input.allowedKinds.includes('create_filter_index')}
-              AND ${computedIndexTask}
-            ELSE (
-              ${input.scope === 'all'}
-              OR (
-                ${input.scope === 'manual_search'}
-                AND payload ->> 'trigger' = 'admin_search_access_path'
-                AND payload ->> 'executionMode' = 'manual'
+            -- Re-evaluate grants for queued jobs, retries and abandoned running jobs alike.
+            -- Manual permission never authorizes a historical, unmarked policy task.
+            AND CASE
+              WHEN payload ? 'computedIndex' THEN
+                ${input.scope === 'manual_search' && input.allowManualIndexExecution && input.allowedKinds.includes('create_filter_index')}
+                AND ${computedIndexTask}
+              WHEN payload->>'trigger' = 'admin_search_access_path' THEN
+                ${input.scope !== 'search_maintenance'} AND payload->>'executionMode' = 'manual'
                 AND kind IN ('create_search_access_path', 'rebuild_search_access_path', 'drop_search_access_path')
-              )
-              OR (
-                ${input.scope === 'search_maintenance'}
-                AND payload ->> 'trigger' IN ('schema_change', 'reclaim')
-                AND kind IN ('create_search_access_path', 'rebuild_search_access_path', 'drop_search_access_path')
-              )
-            ) END
+              WHEN payload->>'trigger' = 'admin_index' THEN
+                ${general} AND kind IN ('create_filter_index', 'create_sort_index', 'create_search_index',
+                  'repair_index', 'manual_investigation')
+              WHEN payload->>'trigger' = 'schema_change' THEN
+                ${repair} AND kind IN ('rebuild_search_access_path', 'rebuild_search_vector')
+                AND kind = ANY(${input.allowedKinds}::text[])
+              WHEN payload->>'trigger' = 'reclaim' THEN
+                ${reclaim} AND kind = 'drop_search_access_path' AND kind = ANY(${input.allowedKinds}::text[])
+              ELSE ${general} AND payload->>'trigger' IS NULL
+                AND kind = ANY(${input.allowedKinds}::text[])
+                AND ${input.allowPolicyIndexExecution} AND kind IN
+                  ('create_search_index', 'create_filter_index', 'create_sort_index', 'create_search_vector')
+                AND EXISTS (
+                  SELECT 1 FROM table_query_decision_log AS decision
+                  WHERE decision.recommendation_id = table_query_remediation_task.recommendation_id
+                    AND decision.table_id = table_query_remediation_task.table_id
+                    AND decision.actor = 'system_policy'
+                    AND decision.action = 'auto_accept'
+                    AND decision.outcome = 'pending'
+                )
+            END
             AND (payload->>'trigger' IS DISTINCT FROM 'reclaim' OR (
               kind = 'drop_search_access_path' AND EXISTS (
                 SELECT 1 FROM table_query_search_vector_config config
@@ -1339,11 +1382,11 @@ export class PostgresTableQueryRemediationTaskRepository {
               SELECT 1 FROM table_query_remediation_task AS active
               WHERE active.table_id = table_query_remediation_task.table_id
                 AND active.id <> table_query_remediation_task.id
-                AND (active.status = 'running' OR (active.status IN ('queued', 'failed') AND active.locked_at >= ${new Date(input.now.getTime() - 60_000)}))
+                AND (active.status = 'running' OR (active.status IN ('queued', 'failed') AND active.locked_at >= ${reservationCutoff}))
             )
             AND (SELECT count(*) FROM table_query_remediation_task AS active
               WHERE active.id <> table_query_remediation_task.id
-                AND (active.status = 'running' OR (active.status IN ('queued', 'failed') AND active.locked_at >= ${new Date(input.now.getTime() - 60_000)}))) < 2
+                AND (active.status = 'running' OR (active.status IN ('queued', 'failed') AND active.locked_at >= ${reservationCutoff}))) < 2
             AND (NOT ((payload->>'trigger' IS NOT DISTINCT FROM 'schema_change'
                 AND kind IN ('create_search_access_path', 'rebuild_search_access_path', 'create_search_vector', 'rebuild_search_vector'))
               OR (kind = 'drop_search_access_path' AND payload->>'trigger' IS NOT DISTINCT FROM 'reclaim'))
@@ -1353,30 +1396,14 @@ export class PostgresTableQueryRemediationTaskRepository {
                   AND coalesce((SELECT space_id FROM base WHERE id = active.base_id), active.base_id) =
                     coalesce((SELECT space_id FROM base WHERE id = table_query_remediation_task.base_id), table_query_remediation_task.base_id)
                   AND (active.status = 'running' OR (active.status IN ('queued', 'failed')
-                    AND active.locked_at >= ${new Date(input.now.getTime() - 60_000)}))
+                    AND active.locked_at >= ${reservationCutoff}))
               ))
-            AND (kind = ANY(${input.allowedKinds}) OR payload ->> 'trigger' IN ('admin_search_access_path', 'admin_index'))
-            AND (
-              ${input.allowManualIndexExecution}
-              OR (
-                ${input.allowPolicyIndexExecution}
-                AND EXISTS (
-                  SELECT 1
-                  FROM table_query_decision_log AS decision
-                  WHERE decision.recommendation_id = table_query_remediation_task.recommendation_id
-                    AND decision.actor = 'system_policy'
-                    AND decision.action = 'auto_accept'
-                    AND decision.outcome = 'pending'
-                )
-              )
-              OR payload ->> 'trigger' IN ('schema_change', 'reclaim', 'admin_search_access_path', 'admin_index')
-            )
             AND (attempts < max_attempts OR status = 'running' OR
               (status = 'queued' AND resume_attempt AND attempts > 0
                 AND ((payload->>'trigger' = 'schema_change'
                   AND kind IN ('create_search_access_path', 'rebuild_search_access_path', 'create_search_vector', 'rebuild_search_vector'))
                   OR (kind = 'drop_search_access_path' AND payload->>'trigger' = 'reclaim'))))
-            AND (locked_at IS NULL OR locked_at < ${new Date(input.now.getTime() - 60_000)})
+            AND (locked_at IS NULL OR locked_at < ${reservationCutoff})
             AND (status <> 'running' OR pg_try_advisory_xact_lock(
               hashtext(CASE WHEN ${computedIndexTask} THEN ${COMPUTED_INDEX_LOCK_NAMESPACE}
                 ELSE 'teable.table_query_ops.search_vector' END), hashtext(table_id)))
@@ -1390,11 +1417,7 @@ export class PostgresTableQueryRemediationTaskRepository {
         `.execute(trx);
         // Scan at most once per 30 seconds per repository, only when no task was
         // claimed. One exhausted legacy task is made resumable per idle scan.
-        if (
-          !claimed.rows.length &&
-          input.now.getTime() >= this.nextLegacyCoverageScan &&
-          (input.scope === 'all' || input.scope === 'search_maintenance')
-        ) {
+        if (repair && !claimed.rows.length && input.now.getTime() >= this.nextLegacyCoverageScan) {
           await sql`
             UPDATE table_query_remediation_task AS task
             SET status = 'queued', resume_attempt = true,

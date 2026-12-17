@@ -4,30 +4,19 @@ import type {
   FieldType,
   IFilter,
   ILinkFieldOptions,
-  ILookupLinkOptionsVo,
   ISortItem,
-  TableDomain,
 } from '@teable/core';
-import type { IAggregationField, ISearchIndexByQueryRo, TableIndex } from '@teable/openapi';
+import type { IAggregationField } from '@teable/openapi';
 import type { Knex } from 'knex';
-import type { IFieldInstance } from '../features/field/model/factory';
-import type { DateFieldDto } from '../features/field/model/field-dto/date-field.dto';
-import type { IFieldSelectName } from '../features/record/query-builder/field-select.type';
-import type { IndexBuilderAbstract } from '../features/table-index/index-abstract-builder';
 import type {
-  IRecordQueryFilterContext,
-  IRecordQuerySortContext,
-  IRecordQueryGroupContext,
   IRecordQueryAggregateContext,
+  IRecordQueryFilterContext,
+  IRecordQueryGroupContext,
+  IRecordQuerySortContext,
 } from '../features/record/query-builder/record-query-builder.interface';
-import type {
-  ISelectFormulaConversionContext,
-  ISelectQueryInterface,
-} from '../features/record/query-builder/sql-conversion.visitor';
+import type { IndexBuilderAbstract } from '../features/table-index/index-abstract-builder';
 import type { IAggregationQueryInterface } from './aggregation-query/aggregation-query.interface';
 import type { BaseQueryAbstract } from './base-query/abstract';
-import type { DropColumnOperationType } from './drop-database-column-query/drop-database-column-field-visitor.interface';
-import type { DuplicateTableQueryAbstract } from './duplicate-table/abstract';
 import type { DuplicateAttachmentTableQueryAbstract } from './duplicate-table/duplicate-attachment-table-query.abstract';
 import type { IFilterQueryInterface } from './filter-query/filter-query.interface';
 import type { IGroupQueryExtra, IGroupQueryInterface } from './group-query/group-query.interface';
@@ -46,14 +35,6 @@ export type ISortQueryExtra = {
 
 export type IAggregationQueryExtra = { filter?: IFilter; groupBy?: string[] } & IFilterQueryExtra;
 
-export type ICalendarDailyCollectionQueryProps = {
-  startDate: string;
-  endDate: string;
-  startField: DateFieldDto;
-  endField: DateFieldDto;
-  dbTableName: string;
-};
-
 export type IRawQueryExecutor = {
   $queryRawUnsafe<T = unknown>(query: string, ...args: unknown[]): Promise<T>;
 };
@@ -70,10 +51,6 @@ export interface IDbProvider {
 
   dropSchema(schemaName: string): string | undefined;
 
-  generateDbTableName(baseId: string, name: string): string;
-
-  renameTableName(oldTableName: string, newTableName: string): string[];
-
   /**
    * Move a physical table (with its indexes, constraints and owned sequences)
    * into another schema. Both arguments are schema-qualified names whose table
@@ -84,15 +61,6 @@ export interface IDbProvider {
   getForeignKeysInfo(dbTableName: string): string;
 
   dropTable(tableName: string): string;
-
-  renameColumn(tableName: string, oldName: string, newName: string): string[];
-
-  dropColumn(
-    tableName: string,
-    fieldInstance: IFieldInstance,
-    linkContext?: { tableId: string; tableNameMap: Map<string, string> },
-    operationType?: DropColumnOperationType
-  ): string[];
 
   // sql response format: { name: string }[], name for columnName.
   columnInfo(tableName: string): string;
@@ -105,68 +73,15 @@ export interface IDbProvider {
 
   checkTableExist(tableName: string): string;
 
-  dropColumnAndIndex(tableName: string, columnName: string, indexName: string): string[];
-
-  modifyColumnSchema(
-    tableName: string,
-    oldFieldInstance: IFieldInstance,
-    fieldInstance: IFieldInstance,
-    tableDomain: TableDomain,
-    linkContext?: { tableId: string; tableNameMap: Map<string, string> }
-  ): string[];
-
-  createColumnSchema(
-    tableName: string,
-    fieldInstance: IFieldInstance,
-    tableDomain: TableDomain,
-    isNewTable: boolean,
-    tableId: string,
-    tableNameMap: Map<string, string>,
-    isSymmetricField?: boolean,
-    skipBaseColumnCreation?: boolean
-  ): string[];
-
   createLinkForeignKeySchema(
     options: ILinkForeignKeySchemaOptions,
     dbTableName: string,
     foreignDbTableName: string
   ): string[];
 
-  duplicateTable(
-    fromSchema: string,
-    toSchema: string,
-    tableName: string,
-    withData?: boolean
-  ): string;
-
-  batchInsertSql(tableName: string, insertData: ReadonlyArray<unknown>): string;
-
   splitTableName(tableName: string): string[];
 
   joinDbTableName(schemaName: string, dbTableName: string): string;
-
-  executeUpdateRecordsSqlList(params: {
-    dbTableName: string;
-    tempTableName: string;
-    idFieldName: string;
-    dbFieldNames: string[];
-    data: { id: string; values: { [key: string]: unknown } }[];
-  }): { insertTempTableSql: string; updateRecordSql: string };
-
-  updateFromSelectSql(params: {
-    dbTableName: string;
-    idFieldName: string;
-    subQuery: Knex.QueryBuilder;
-    dbFieldNames: string[];
-    returningDbFieldNames?: string[];
-    restrictRecordIds?: string[];
-  }): string;
-
-  lockRecordsSql?(params: {
-    dbTableName: string;
-    idFieldName: string;
-    recordIds: string[];
-  }): string | undefined;
 
   aggregationQuery(
     originQueryBuilder: Knex.QueryBuilder,
@@ -200,69 +115,19 @@ export interface IDbProvider {
     context?: IRecordQueryGroupContext
   ): IGroupQueryInterface;
 
-  searchQuery(
-    originQueryBuilder: Knex.QueryBuilder,
-    searchFields: IFieldInstance[],
-    tableIndex: TableIndex[],
-    search: [string, string?, boolean?],
-    context?: IRecordQueryFilterContext
-  ): Knex.QueryBuilder;
-
-  searchIndexQuery(
-    originQueryBuilder: Knex.QueryBuilder,
-    dbTableName: string,
-    searchField: IFieldInstance[],
-    searchIndexRo: Partial<ISearchIndexByQueryRo>,
-    tableIndex: TableIndex[],
-    context?: IRecordQueryFilterContext,
-    baseSortIndex?: string,
-    setFilterQuery?: (qb: Knex.QueryBuilder) => void,
-    setSortQuery?: (qb: Knex.QueryBuilder) => void
-  ): Knex.QueryBuilder;
-
-  searchCountQuery(
-    originQueryBuilder: Knex.QueryBuilder,
-    searchField: IFieldInstance[],
-    search: [string, string?, boolean?],
-    tableIndex: TableIndex[],
-    context?: IRecordQueryFilterContext
-  ): Knex.QueryBuilder;
-
   searchIndex(): IndexBuilderAbstract;
-
-  duplicateTableQuery(queryBuilder: Knex.QueryBuilder): DuplicateTableQueryAbstract;
 
   duplicateAttachmentTableQuery(
     queryBuilder: Knex.QueryBuilder
   ): DuplicateAttachmentTableQueryAbstract;
 
-  shareFilterCollaboratorsQuery(
-    originQueryBuilder: Knex.QueryBuilder,
-    dbFieldName: string,
-    isMultipleCellValue?: boolean | null
-  ): void;
-
   baseQuery(): BaseQueryAbstract;
 
   integrityQuery(): IntegrityQueryAbstract;
-
-  calendarDailyCollectionQuery(
-    qb: Knex.QueryBuilder,
-    props: ICalendarDailyCollectionQueryProps
-  ): Knex.QueryBuilder;
-
-  lookupOptionsQuery(optionsKey: keyof ILookupLinkOptionsVo, value: string): string;
 
   optionsQuery(type: FieldType, optionsKey: string, value: string): string;
 
   searchBuilder(qb: Knex.QueryBuilder, search: [string, string][]): Knex.QueryBuilder;
 
   getTableIndexes(dbTableName: string): string;
-
-  selectQuery(): ISelectQueryInterface;
-
-  convertFormulaToSelectQuery(
-    expression: string,
-    context: ISelectFormulaConversionContext
-  ): IFieldSelectName;
 }

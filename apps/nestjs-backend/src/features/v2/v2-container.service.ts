@@ -13,6 +13,7 @@ import {
   registerV2ShareDbRealtime,
   v2ShareDbTokens,
 } from '@teable/v2-adapter-realtime-sharedb';
+import type { UnknownPostgresDatabase } from '@teable/v2-adapter-table-query-ops-postgres';
 import {
   DomainEventOutboxWorker,
   IComputedOutboxWakeupPublisher,
@@ -52,12 +53,10 @@ import {
 import type { DependencyContainer, InjectionToken } from '@teable/v2-di';
 import { registerV2ImportServices } from '@teable/v2-import';
 import {
-  executablePhase1RemediationKindValues,
   startTableQueryOpsAnalyzerIfEnabled,
   startTableQueryOpsManualSearchTaskWorker,
   startTableQueryOpsTaskWorkerIfEnabled,
   TableQueryOpsExecutionUnavailableError,
-  type ExecutablePhase1RemediationKind,
   type TableQueryOpsRunnerHandle,
 } from '@teable/v2-table-query-ops';
 import { createSsrfSafeFetch, setSafeFetch } from '@teable/v2-utils';
@@ -97,6 +96,10 @@ import {
 } from './computed-outbox-trigger/constants';
 import { DOMAIN_EVENT_OUTBOX_WAKEUP_PUBLISHER } from './domain-event-outbox-trigger/constants';
 import { TableQueryObservationRuntimeService } from './table-query-observation-runtime.service';
+import {
+  resolveTableQueryOpsAutomation,
+  tableQueryOpsSearchMaintenanceEnv,
+} from './table-query-ops-automation';
 import { TableQuerySearchMetricsService } from './table-query-search-observability';
 import { resolveTableQuerySearchVectorRuntimeMode } from './table-query-search-vector-runtime.service';
 import {
@@ -177,14 +180,6 @@ const isTableQueryOpsConnectionUnavailable = (error: unknown): boolean => {
   return unavailable;
 };
 
-// Default is shadow: decisions and reasons are logged for the admin page without
-// executing any DDL until V2_TABLE_QUERY_OPS_AUTO_ACCEPT=auto is set explicitly.
-export const resolveTableQueryAutoAcceptMode = (value: unknown): 'off' | 'shadow' | 'auto' => {
-  if (typeof value !== 'string') return 'shadow';
-  const normalized = value.trim().toLowerCase();
-  return normalized === 'auto' || normalized === 'off' ? normalized : 'shadow';
-};
-
 const buildComputedUpdateOptions = (
   computedUpdateMode: string | undefined,
   wakeupPublisher: NonNullable<IV2NodePgContainerOptions['computedUpdate']>['wakeupPublisher'],
@@ -204,53 +199,6 @@ const buildComputedUpdateOptions = (
     };
   }
   return shared;
-};
-
-const executablePhase1RemediationKinds = [
-  ...executablePhase1RemediationKindValues,
-] as const satisfies ReadonlyArray<ExecutablePhase1RemediationKind>;
-
-export const tableQueryOpsSearchMaintenanceEnv = 'V2_TABLE_QUERY_OPS_SEARCH_MAINTENANCE_ENABLED';
-
-/**
- * Search access path work a table write or an idle-path reclaim enqueues. Executing only these
- * keeps a configured search document from going stale when the advisor stack stays off.
- */
-const searchAccessPathMaintenanceKinds = [
-  'create_search_access_path',
-  'rebuild_search_access_path',
-  'drop_search_access_path',
-] as const satisfies ReadonlyArray<ExecutablePhase1RemediationKind>;
-
-const defaultAllowedRemediationKinds = (input: {
-  readonly allowIndexExecution: boolean;
-  readonly searchVectorRuntimeEnabled: boolean;
-}): ReadonlyArray<ExecutablePhase1RemediationKind> => {
-  if (input.allowIndexExecution) return executablePhase1RemediationKinds;
-  if (input.searchVectorRuntimeEnabled) {
-    // Schema-change maintenance and reclaim share the search runtime worker.
-    return [
-      'rebuild_search_access_path',
-      'rebuild_search_vector',
-      'drop_search_access_path',
-      'manual_investigation',
-    ];
-  }
-  return ['manual_investigation'];
-};
-
-const parseAllowedRemediationKinds = (
-  value: unknown
-): ReadonlyArray<ExecutablePhase1RemediationKind> | undefined => {
-  if (typeof value !== 'string') return undefined;
-  const allowed = new Set<ExecutablePhase1RemediationKind>(executablePhase1RemediationKinds);
-  const parsed = value
-    .split(',')
-    .map((kind) => kind.trim())
-    .filter((kind): kind is ExecutablePhase1RemediationKind =>
-      allowed.has(kind as ExecutablePhase1RemediationKind)
-    );
-  return parsed.length > 0 ? parsed : undefined;
 };
 
 /** The public link hook a registrar put in the container, if any. */
@@ -890,10 +838,9 @@ export class V2ContainerService implements OnApplicationBootstrap, OnModuleDestr
   private warnIgnoredTableQueryOpsOverrides(searchMaintenanceOnly: boolean): void {
     if (!searchMaintenanceOnly || this.tableQueryOpsMaintenanceOverridesWarned) return;
     const ignored = [
-      'V2_TABLE_QUERY_OPS_AUTO_ACCEPT',
+      'V2_TABLE_QUERY_OPS_AUTO_CREATE_ENABLED',
       'V2_TABLE_QUERY_OPS_ANALYZER_ENABLED',
       'V2_TABLE_QUERY_OPS_ALLOW_MANUAL_INDEX_EXECUTION',
-      'V2_TABLE_QUERY_OPS_ALLOWED_TASK_KINDS',
     ].filter((key) => this.configService.get(key));
     if (ignored.length === 0) return;
     this.tableQueryOpsMaintenanceOverridesWarned = true;
@@ -909,57 +856,55 @@ export class V2ContainerService implements OnApplicationBootstrap, OnModuleDestr
         readonly searchMaintenanceOnly: boolean;
       }
     | undefined {
-    const opsEnabled = resolveBoolean(this.configService.get('V2_TABLE_QUERY_OPS_ENABLED'), false);
-    if (opsEnabled) {
-      return { searchMaintenanceOnly: false, options: this.resolveFullTableQueryOpsOptions() };
-    }
-    if (!resolveBoolean(this.configService.get(tableQueryOpsSearchMaintenanceEnv), false)) {
-      return undefined;
-    }
-    // Without the full feature the deployment only executes search access path maintenance
-    // tasks, so observation, analyzer, auto-accept and index execution stay off.
-    this.warnIgnoredTableQueryOpsOverrides(true);
-    return {
-      searchMaintenanceOnly: true,
-      options: this.resolveSearchMaintenanceOnlyOptions(),
-    };
-  }
-
-  private resolveSearchMaintenanceOnlyOptions(): NonNullable<
-    IV2NodePgContainerOptions['tableQueryOps']
-  > {
+    const automation = resolveTableQueryOpsAutomation((name) => this.configService.get(name));
+    if (!automation.enabled && !automation.maintenanceOnly) return undefined;
+    this.warnIgnoredTableQueryOpsOverrides(automation.maintenanceOnly);
     const workerId = resolveTableQueryOpsWorkerId(
       this.configService.get('V2_TABLE_QUERY_OPS_WORKER_ID')
     );
     const taskWorkerIntervalMs = resolvePositiveInteger(
       this.configService.get('V2_TABLE_QUERY_OPS_TASK_WORKER_INTERVAL_MS')
     );
-    return {
-      searchMaintenance: this.resolveSearchMaintenanceOptions(),
-      ensureSchema: resolveBoolean(
-        this.configService.get('V2_TABLE_QUERY_OPS_ENSURE_SCHEMA'),
-        true
-      ),
-      decisionPolicyConfig: { autoAcceptMode: 'off' },
-      analyzerConfig: {
-        enabled: false,
-        workerId: `${workerId}:analyzer`,
-        intervalMs: 5 * 60 * 1000,
+    const { allowedKinds, creation, repair, reclaim, maintenanceOnly } = automation;
+    const options: NonNullable<IV2NodePgContainerOptions['tableQueryOps']> = {
+      searchMaintenance: {
+        ...this.resolveSearchMaintenanceOptions(),
+        scheduleSchemaChanges: repair && allowedKinds.includes('rebuild_search_access_path'),
+        allowReclaim: reclaim,
+      },
+      ensureSchema:
+        !automation.shadow &&
+        resolveBoolean(this.configService.get('V2_TABLE_QUERY_OPS_ENSURE_SCHEMA'), true),
+      decisionPolicyConfig: {
+        autoAcceptMode: automation.autoAcceptMode,
+        autoAcceptKinds: creation
+          ? allowedKinds.filter(
+              (kind) => kind.startsWith('create_') && kind !== 'create_search_access_path'
+            )
+          : [],
       },
       taskWorkerConfig: {
-        enabled: true,
-        scope: 'search_maintenance',
+        enabled: automation.worker,
+        ...(maintenanceOnly ? { scope: 'search_maintenance' as const } : {}),
         workerId: `${workerId}:task-worker`,
-        allowManualIndexExecution: false,
-        allowPolicyIndexExecution: false,
-        allowedKinds: searchAccessPathMaintenanceKinds,
+        allowManualIndexExecution: automation.manual,
+        allowPolicyIndexExecution: creation,
+        allowAutomaticRepair: repair,
+        allowAutomaticReclaim: reclaim,
+        allowedKinds,
         ...(taskWorkerIntervalMs ? { intervalMs: taskWorkerIntervalMs } : {}),
       },
+      ...this.resolveTableQueryAnalysisOptions(workerId, automation.analysis),
     };
+    return { searchMaintenanceOnly: maintenanceOnly, options };
   }
 
   private resolveSearchMaintenanceOptions() {
     return {
+      resolveReclaimDb: async (tableId: string) => {
+        const target = await this.getPreviewContainerForTable(tableId);
+        return target?.resolve<Kysely<UnknownPostgresDatabase>>(v2DataDbTokens.db) ?? null;
+      },
       isConnectionUnavailable: isTableQueryOpsConnectionUnavailable,
       windowUtc: this.configService.get<string>('V2_TABLE_QUERY_OPS_SEARCH_MAINTENANCE_WINDOW_UTC'),
       knownSmallRowCap:
@@ -975,29 +920,7 @@ export class V2ContainerService implements OnApplicationBootstrap, OnModuleDestr
     };
   }
 
-  private resolveFullTableQueryOpsOptions(): NonNullable<
-    IV2NodePgContainerOptions['tableQueryOps']
-  > {
-    const workerId = resolveTableQueryOpsWorkerId(
-      this.configService.get('V2_TABLE_QUERY_OPS_WORKER_ID')
-    );
-    const allowManualIndexExecution = resolveBoolean(
-      this.configService.get('V2_TABLE_QUERY_OPS_ALLOW_MANUAL_INDEX_EXECUTION')
-    );
-    const autoAcceptMode = resolveTableQueryAutoAcceptMode(
-      this.configService.get('V2_TABLE_QUERY_OPS_AUTO_ACCEPT')
-    );
-    const policyAutoExecutionEnabled = autoAcceptMode === 'auto';
-    const allowIndexExecution = allowManualIndexExecution || policyAutoExecutionEnabled;
-    const searchVectorRuntimeEnabled =
-      resolveTableQuerySearchVectorRuntimeMode(
-        this.configService.get('V2_TABLE_QUERY_OPS_SEARCH_ACCESS_PATH_RUNTIME') ??
-          this.configService.get('V2_TABLE_QUERY_OPS_SEARCH_VECTOR_RUNTIME')
-      ) === 'auto';
-    const allowedKinds =
-      parseAllowedRemediationKinds(
-        this.configService.get('V2_TABLE_QUERY_OPS_ALLOWED_TASK_KINDS')
-      ) ?? defaultAllowedRemediationKinds({ allowIndexExecution, searchVectorRuntimeEnabled });
+  private resolveTableQueryAnalysisOptions(workerId: string, enabled: boolean) {
     const analyzerIntervalMs = resolvePositiveInteger(
       this.configService.get('V2_TABLE_QUERY_OPS_ANALYZER_INTERVAL_MS')
     );
@@ -1007,9 +930,6 @@ export class V2ContainerService implements OnApplicationBootstrap, OnModuleDestr
     const analyzerBatchSize = resolvePositiveInteger(
       this.configService.get('V2_TABLE_QUERY_OPS_ANALYZER_BATCH_SIZE')
     );
-    const taskWorkerIntervalMs = resolvePositiveInteger(
-      this.configService.get('V2_TABLE_QUERY_OPS_TASK_WORKER_INTERVAL_MS')
-    );
     const sqlSampleMaxLength = resolvePositiveInteger(
       this.configService.get('V2_TABLE_QUERY_OPS_SQL_SAMPLE_MAX_LENGTH')
     );
@@ -1018,11 +938,6 @@ export class V2ContainerService implements OnApplicationBootstrap, OnModuleDestr
     );
 
     return {
-      searchMaintenance: this.resolveSearchMaintenanceOptions(),
-      ensureSchema: resolveBoolean(
-        this.configService.get('V2_TABLE_QUERY_OPS_ENSURE_SCHEMA'),
-        true
-      ),
       sqlDiagnosticsConfig: {
         captureSqlSample: resolveBoolean(
           this.configService.get('V2_TABLE_QUERY_OPS_CAPTURE_SQL_SAMPLE')
@@ -1030,29 +945,12 @@ export class V2ContainerService implements OnApplicationBootstrap, OnModuleDestr
         ...(sqlSampleMaxLength ? { maxSampleLength: sqlSampleMaxLength } : {}),
         ...(maxDiagnosticsPerObservation ? { maxDiagnosticsPerObservation } : {}),
       },
-      decisionPolicyConfig: {
-        autoAcceptMode,
-      },
       analyzerConfig: {
-        enabled: resolveBoolean(
-          this.configService.get('V2_TABLE_QUERY_OPS_ANALYZER_ENABLED'),
-          false
-        ),
+        enabled,
         workerId: `${workerId}:analyzer`,
         intervalMs: analyzerIntervalMs ?? 5 * 60 * 1000,
         ...(analyzerLookbackMs ? { lookbackMs: analyzerLookbackMs } : {}),
         ...(analyzerBatchSize ? { batchSize: analyzerBatchSize } : {}),
-      },
-      taskWorkerConfig: {
-        enabled: resolveBoolean(
-          this.configService.get('V2_TABLE_QUERY_OPS_TASK_WORKER_ENABLED'),
-          searchVectorRuntimeEnabled || policyAutoExecutionEnabled
-        ),
-        workerId: `${workerId}:task-worker`,
-        allowManualIndexExecution,
-        allowPolicyIndexExecution: policyAutoExecutionEnabled,
-        allowedKinds,
-        ...(taskWorkerIntervalMs ? { intervalMs: taskWorkerIntervalMs } : {}),
       },
     };
   }
@@ -1060,9 +958,13 @@ export class V2ContainerService implements OnApplicationBootstrap, OnModuleDestr
   private startTableQueryOpsRunners(container: DependencyContainer): void {
     const context = this.createTableQueryOpsContext(container);
     if (!context) return;
-    const resolveExecution = async (tableId: string) => {
+    const resolveExecution = async (tableId: string, readOnly = false) => {
       try {
-        const route = await this.dataDbClientManager.getDataDatabaseForTable(tableId);
+        // Analysis must never initialize or migrate the database it is inspecting.
+        const route = readOnly
+          ? await this.dataDbClientManager.getDataDatabaseForTablePreviewReadOnly(tableId)
+          : await this.dataDbClientManager.getDataDatabaseForTable(tableId);
+        if (!route) throw new Error('Table query analysis requires a ready database route');
         const target = await this.runtimeCache.getOrCreate(
           TABLE_QUERY_MAINTENANCE_CACHE_NAMESPACE,
           route.cacheKey,
@@ -1085,7 +987,9 @@ export class V2ContainerService implements OnApplicationBootstrap, OnModuleDestr
     };
 
     const handles = [
-      startTableQueryOpsAnalyzerIfEnabled(container, context, resolveExecution),
+      startTableQueryOpsAnalyzerIfEnabled(container, context, (tableId) =>
+        resolveExecution(tableId, true)
+      ),
       startTableQueryOpsTaskWorkerIfEnabled(container, context, resolveExecution),
       startTableQueryOpsManualSearchTaskWorker(container, context, resolveExecution),
     ].filter((handle): handle is TableQueryOpsRunnerHandle => Boolean(handle));

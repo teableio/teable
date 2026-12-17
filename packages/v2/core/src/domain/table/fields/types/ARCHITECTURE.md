@@ -89,6 +89,7 @@ Declaration: If the folder I belong to changes, please update me, especially cor
 - `SingleSelectField.ts` - Role: field subtype; Purpose: single select field entity.
 - `TextDefaultValue.ts` - Role: value object; Purpose: text default config.
 - `TimeZone.ts` - Role: constants; Purpose: timezone list.
+- `timeZoneOffset.ts` - Role: helper; Purpose: a time zone's offset from UTC at an instant, with a shared formatter cache; used by date write parsing and cell display.
 - `UserDefaultValue.ts` - Role: value object; Purpose: user default config.
 - `UserField.ts` - Role: field subtype; Purpose: user field entity.
 - `UserId.ts` - Role: value object; Purpose: user ID validation.
