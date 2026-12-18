@@ -4,8 +4,8 @@ import type { ExplainDataQueryResponseDto } from '@teable/v2-contract-http';
 import type { Request, Response } from 'express';
 import { TokenAccess } from '../auth/decorators/token.decorator';
 import { getBaseShareHeader, getShareViewHeader, getTemplateHeader } from '../auth/utils';
-import { V2DataQueryExceptionFilter } from './v2-data-query-http';
 import { V2DataQueryExplainService } from './v2-data-query-explain.service';
+import { reportDataQueryServerError, V2DataQueryExceptionFilter } from './v2-data-query-http';
 import { ObserveDataQuery } from './v2-data-query-observability.interceptor';
 
 /**
@@ -34,7 +34,8 @@ export class V2DataQueryExplainController {
     ) {
       throw new ForbiddenException();
     }
-    const result = await this.explainer.explain(request);
+    const { response: result, failure } = await this.explainer.explainRun(request);
+    reportDataQueryServerError(result, failure);
     response.status(result.status);
     return result.body;
   }

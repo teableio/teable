@@ -13,6 +13,7 @@ import { explainDataQueryEndpoint } from '@teable/v2-contract-http-implementatio
 import {
   TableQueryTraceAttributes,
   v2CoreTokens,
+  type DomainError,
   type ITableRepository,
   type RecordQueryPluginRunner,
 } from '@teable/v2-core';
@@ -32,7 +33,7 @@ import type { IClsStore } from '../../types/cls';
 import { V2ContainerService } from './v2-container.service';
 import { admitDataQueryResource, type IDataQueryAdmissionDb } from './v2-data-query-admission';
 import { resolveDataQueryFormulaSqlOptions } from './v2-data-query-formula-sql';
-import { dataQueryHostError } from './v2-data-query-http';
+import { dataQueryHostError, type IDataQueryRun } from './v2-data-query-http';
 import { V2ExecutionContextFactory } from './v2-execution-context.factory';
 
 const explainErrorResponse = (
@@ -58,7 +59,8 @@ export class V2DataQueryExplainService {
     @BaseConfig() private readonly baseConfig: IBaseConfig
   ) {}
 
-  async explain(raw: unknown): Promise<IEndpointResult<ExplainDataQueryResponseDto>> {
+  /** For the route, which reports a failure it answers 500. */
+  async explainRun(raw: unknown): Promise<IDataQueryRun<ExplainDataQueryResponseDto>> {
     try {
       const actorId = this.cls.get('user.id');
       if (!actorId || isAnonymous(actorId)) throw new UnauthorizedException();
@@ -145,11 +147,21 @@ export class V2DataQueryExplainService {
         metadataContainer.resolve<RecordQueryPluginRunner>(v2CoreTokens.recordQueryPluginRunner),
         explainer
       );
-      return await withPgParameterRedaction(() =>
-        explainDataQueryEndpoint(context, raw, new QueryExplainExecutionService(explainService))
+      const service = new QueryExplainExecutionService(explainService);
+      // The endpoint makes the error public and drops its diagnostics; keep the original.
+      let failure: DomainError | undefined;
+      const response = await withPgParameterRedaction(() =>
+        explainDataQueryEndpoint(context, raw, {
+          explain: async (ctx, input) => {
+            const result = await service.explain(ctx, input);
+            if (result.isErr()) failure = result.error;
+            return result;
+          },
+        })
       );
+      return { response, failure };
     } catch (error) {
-      return explainErrorResponse(dataQueryHostError(error));
+      return { response: explainErrorResponse(dataQueryHostError(error)), failure: error };
     }
   }
 }

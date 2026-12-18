@@ -109,6 +109,7 @@ export interface ITableBuildProps {
 
 export type TableBuildOptions = {
   foreignTables?: ReadonlyArray<Table>;
+  viewQueryDefaults?: ReadonlyMap<string, ViewQueryDefaults>;
   includeSelf?: boolean;
   skipFormulaResolution?: boolean;
 };
@@ -236,7 +237,7 @@ export class TableBuilder {
     const columnMetaResult = this.applyViewColumnMeta(this.views, this.fields, primaryFieldId);
     if (columnMetaResult.isErr()) return err(columnMetaResult.error);
 
-    const viewDefaultsResult = this.applyViewQueryDefaults(this.views);
+    const viewDefaultsResult = this.applyViewQueryDefaults(this.views, options?.viewQueryDefaults);
     if (viewDefaultsResult.isErr()) return err(viewDefaultsResult.error);
 
     const idResult = this.ensureTableId();
@@ -360,9 +361,14 @@ export class TableBuilder {
     return ok(undefined);
   }
 
-  private applyViewQueryDefaults(views: ReadonlyArray<View>): Result<void, DomainError> {
+  private applyViewQueryDefaults(
+    views: ReadonlyArray<View>,
+    defaults?: ReadonlyMap<string, ViewQueryDefaults>
+  ): Result<void, DomainError> {
     for (const view of views) {
-      const setResult = view.setQueryDefaults(ViewQueryDefaults.empty());
+      const setResult = view.setQueryDefaults(
+        defaults?.get(view.id().toString()) ?? ViewQueryDefaults.empty()
+      );
       if (setResult.isErr()) return err(setResult.error);
     }
     return ok(undefined);

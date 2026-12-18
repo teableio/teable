@@ -143,6 +143,7 @@ export class V2WorkflowService {
       tempAuthBaseId: store.tempAuthBaseId,
       authSource: store.authSource,
       sandboxPrincipal: store.sandboxPrincipal,
+      chatTurn: store.chatTurn,
       appId: store.appId,
       workflowContext: store.workflowContext,
     };
@@ -254,6 +255,7 @@ export class V2WorkflowService {
       this.cls.set('tempAuthBaseId', principal.tempAuthBaseId);
       this.cls.set('authSource', principal.authSource);
       this.cls.set('sandboxPrincipal', principal.sandboxPrincipal);
+      this.cls.set('chatTurn', principal.chatTurn);
       this.cls.set('appId', principal.appId);
       this.cls.set('workflowContext', principal.workflowContext);
       // A worker starts a new transaction scope; live transaction clients cannot cross jobs.

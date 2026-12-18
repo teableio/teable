@@ -10,3 +10,4 @@ export * from './dashboard/dashboard.event';
 export * from './workflow/workflow.event';
 export * from './app/app.event';
 export * from './routine/routine.event';
+export * from './oauth/oauth-app.event';

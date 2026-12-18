@@ -417,7 +417,11 @@ describe('useComputeActivitySubscription', () => {
     }
   });
 
-  it.each([403, 503, 200])('keeps failed HTTP status reads local (%s)', async (status) => {
+  it.each([
+    [403, 'denied'],
+    [503, 'unavailable'],
+    [200, 'unavailable'],
+  ] as const)('keeps failed HTTP status reads local (%s)', async (status, observationState) => {
     const queryModule = await vi.importActual<typeof ReactQuery>('@tanstack/react-query');
     const client = createQueryClient();
     vi.mocked(sonner.toast.error).mockClear();
@@ -435,7 +439,7 @@ describe('useComputeActivitySubscription', () => {
       ),
     });
     try {
-      await waitFor(() => expect(result.current.observationState).toBe('unavailable'));
+      await waitFor(() => expect(result.current.observationState).toBe(observationState));
       expect(sonner.toast.error).not.toHaveBeenCalled();
       expect(result.current.snapshot).toBeNull();
     } finally {
@@ -853,6 +857,242 @@ describe('useComputeActivitySubscription', () => {
       expect(fetchStatus.mock.calls.length).toBeGreaterThanOrEqual(2);
       unmount();
       random.mockRestore();
+    });
+
+    it.each([401, 403])(
+      'stops asking for the table after a %i: no poll, notice, refresh or tab return',
+      async (status) => {
+        vi.useFakeTimers();
+        const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+        const fetchStatus = vi.fn(() =>
+          Promise.resolve(new Response(JSON.stringify({ ok: false }), { status }))
+        );
+        const { result, unmount } = await mountLive({ fetch: fetchStatus });
+        await flushQuery();
+        expect(fetchStatus).toHaveBeenCalledTimes(1);
+        expect(result.current.observationState).toBe('denied');
+
+        await act(async () => {
+          emitComputeActivityChanged();
+          await vi.advanceTimersByTimeAsync(COMPUTE_ACTIVITY_REFETCH_MIN_INTERVAL_MS);
+          result.current.refetch();
+          visibility.mockReturnValue('hidden');
+          document.dispatchEvent(new Event('visibilitychange'));
+          visibility.mockReturnValue('visible');
+          document.dispatchEvent(new Event('visibilitychange'));
+          await vi.advanceTimersByTimeAsync(5 * 60_000);
+        });
+        expect(fetchStatus).toHaveBeenCalledTimes(1);
+        unmount();
+        visibility.mockRestore();
+      }
+    );
+
+    it('drops a running snapshot and its column state when a later refresh is denied', async () => {
+      vi.useFakeTimers();
+      const random = vi.spyOn(Math, 'random').mockReturnValue(0.5);
+      const responses = [
+        activityResponse([{ fieldId: 'fldTest', status: 'running' }]),
+        new Response(JSON.stringify({ ok: false }), { status: 403 }),
+      ];
+      const fetchStatus = vi.fn(() =>
+        Promise.resolve(
+          responses.shift() ?? activityResponse([{ fieldId: 'fldTest', status: 'idle' }])
+        )
+      );
+      const fields: Array<{ id: string; isPending?: boolean; computeMeta?: { status?: string } }> =
+        [{ id: 'fldTest' }];
+      const { result, unmount } = await mountLive({ fetch: fetchStatus, fields });
+      await flushQuery();
+      expect(result.current.activeFieldCount).toBe(1);
+      expect(fields[0].isPending).toBe(true);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15_000);
+      });
+      // React Query reports the failed fetch from a zero-delay timer queued after this tick.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(fetchStatus).toHaveBeenCalledTimes(2);
+      expect(result.current.observationState).toBe('denied');
+      expect(result.current.snapshot).toBeNull();
+      expect(result.current.fieldMetaById).toEqual({});
+      expect(result.current.diagnostics).toBeNull();
+      expect(result.current.activeFieldCount).toBe(0);
+      expect(fields[0].isPending).toBeUndefined();
+      expect(fields[0].computeMeta?.status).toBe('idle');
+
+      await act(async () => {
+        result.current.refetch();
+        await vi.advanceTimersByTimeAsync(5 * 60_000);
+      });
+      expect(fetchStatus).toHaveBeenCalledTimes(2);
+      unmount();
+      random.mockRestore();
+    });
+
+    it('keeps the snapshot a denial withdrew hidden after a remount until a read succeeds', async () => {
+      vi.useFakeTimers();
+      const random = vi.spyOn(Math, 'random').mockReturnValue(0.5);
+      const failed = (status: number) => new Response(JSON.stringify({ ok: false }), { status });
+      const responses = [
+        activityResponse([{ fieldId: 'fldTest', status: 'running' }]),
+        failed(403),
+        failed(500),
+        failed(500),
+      ];
+      const fetchStatus = vi.fn(() =>
+        Promise.resolve(
+          responses.shift() ?? activityResponse([{ fieldId: 'fldTest', status: 'queued' }])
+        )
+      );
+      const fields: Array<{ id: string; isPending?: boolean; computeMeta?: { status?: string } }> =
+        [{ id: 'fldTest' }];
+      // React Query reports a failed fetch from a zero-delay timer queued after the tick.
+      const settle = () =>
+        act(async () => {
+          await vi.advanceTimersByTimeAsync(1);
+        });
+      const first = await mountLive({ fetch: fetchStatus, fields });
+      await flushQuery();
+      expect(fields[0].isPending).toBe(true);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15_000);
+      });
+      await settle();
+      expect(first.result.current.observationState).toBe('denied');
+      first.unmount();
+
+      // Same query client: the cache still holds the running snapshot's key.
+      const second = await mountLive({ fetch: fetchStatus, fields, client: first.client });
+      await flushQuery();
+      await settle();
+      const expectWithdrawn = () => {
+        expect(second.result.current.snapshot).toBeNull();
+        expect(second.result.current.fieldMetaById).toEqual({});
+        expect(second.result.current.activeFieldCount).toBe(0);
+        expect(fields[0].isPending).toBeUndefined();
+        expect(second.result.current.observationState).toBe('unavailable');
+      };
+      expectWithdrawn();
+      expect(fetchStatus).toHaveBeenCalledTimes(3);
+
+      // Without a denial in the latest answer, failures keep the fallback poll.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15_000);
+      });
+      await settle();
+      expect(fetchStatus).toHaveBeenCalledTimes(4);
+      expectWithdrawn();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15_000);
+      });
+      await settle();
+      expect(fetchStatus).toHaveBeenCalledTimes(5);
+      expect(second.result.current.observationState).toBe('available');
+      expect(second.result.current.fieldMetaById.fldTest?.status).toBe('queued');
+      expect(fields[0].isPending).toBe(true);
+      second.unmount();
+      random.mockRestore();
+    });
+
+    it.each([401, 403])(
+      'asks again for a table denied with a %i when it comes back to it on the same subscription',
+      async (status) => {
+        vi.useFakeTimers();
+        const random = vi.spyOn(Math, 'random').mockReturnValue(0.5);
+        const tableA = [
+          activityResponse([{ fieldId: 'fldTest', status: 'running' }]),
+          new Response(JSON.stringify({ ok: false }), { status }),
+        ];
+        const fetchStatus = vi.fn((input: RequestInfo | URL) =>
+          Promise.resolve(
+            String(input).includes('tableId=tblIdle')
+              ? activityResponse([{ fieldId: 'fldTest', status: 'idle' }])
+              : (tableA.shift() ?? activityResponse([{ fieldId: 'fldTest', status: 'running' }]))
+          )
+        );
+        const fields: Array<{ id: string; isPending?: boolean }> = [{ id: 'fldTest' }];
+        mockedUseTableId.mockReturnValue('tblTest');
+        const { result, rerender, unmount } = await mountLive({
+          fetch: fetchStatus as typeof fetch,
+          fields,
+        });
+        await flushQuery();
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(15_000);
+        });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(1);
+        });
+        expect(fetchStatus).toHaveBeenCalledTimes(2);
+        expect(result.current.observationState).toBe('denied');
+
+        // Staying on the denied table asks nothing more.
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(200);
+        });
+        expect(fetchStatus).toHaveBeenCalledTimes(2);
+
+        mockedUseTableId.mockReturnValue('tblIdle');
+        rerender();
+        await flushQuery();
+        expect(fetchStatus).toHaveBeenCalledTimes(3);
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(300);
+        });
+
+        // Back within the one-second stale window of the cached denial.
+        mockedUseTableId.mockReturnValue('tblTest');
+        rerender();
+        expect(result.current.snapshot).toBeNull();
+        expect(fields[0].isPending).toBeUndefined();
+        await flushQuery();
+        expect(fetchStatus).toHaveBeenCalledTimes(4);
+        expect(String(fetchStatus.mock.calls[3][0])).toContain('tableId=tblTest');
+        expect(result.current.observationState).toBe('available');
+        expect(result.current.activeFieldCount).toBe(1);
+        expect(fields[0].isPending).toBe(true);
+
+        // Polling resumes for the readable table.
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(15_000);
+        });
+        expect(fetchStatus).toHaveBeenCalledTimes(5);
+        unmount();
+        random.mockRestore();
+      }
+    );
+
+    it('asks again for the next table after a 403 on the previous one', async () => {
+      vi.useFakeTimers();
+      const fetchStatus = vi.fn((input: RequestInfo | URL) =>
+        Promise.resolve(
+          String(input).includes('tableId=tblDenied')
+            ? new Response(JSON.stringify({ ok: false }), { status: 403 })
+            : activityResponse([{ fieldId: 'fldTest', status: 'running' }])
+        )
+      );
+      mockedUseTableId.mockReturnValue('tblDenied');
+      const { result, rerender, unmount } = await mountLive({
+        fetch: fetchStatus as typeof fetch,
+      });
+      await flushQuery();
+      expect(fetchStatus).toHaveBeenCalledTimes(1);
+
+      mockedUseTableId.mockReturnValue('tblTest');
+      rerender();
+      await flushQuery();
+      expect(fetchStatus).toHaveBeenCalledTimes(2);
+      expect(result.current.activeFieldCount).toBe(1);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15_000 * 1.1);
+      });
+      expect(fetchStatus).toHaveBeenCalledTimes(3);
+      unmount();
+      mockedUseTableId.mockReturnValue('tblTest');
     });
 
     it('does not retry every second after fallback failures', async () => {

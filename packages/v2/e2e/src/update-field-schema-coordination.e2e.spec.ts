@@ -23,17 +23,20 @@ import {
 import { createV2ExpressRouter } from '@teable/v2-contract-http-express';
 import {
   ActorId,
+  domainError,
   FieldId,
   v2CoreTokens,
   type ITableRepository,
   type ITableSchemaCoordination,
   type ITableSchemaCoordinationLease,
+  type IUnitOfWork,
   startOperationAttribution,
 } from '@teable/v2-core';
 import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
 import express from 'express';
 import type { Kysely } from 'kysely';
 import { sql } from 'kysely';
+import { err } from 'neverthrow';
 import { describe, expect, it, vi } from 'vitest';
 
 import { ensureV1MetaSchema } from '../../adapter-repository-postgres/src/db/schema';
@@ -272,6 +275,24 @@ describe('T8882 field update schema coordination', () => {
     }
   };
 
+  const withSingleDatabase = async (run: Parameters<typeof withSplitDatabases>[0]) => {
+    const runtime = await createE2eTestContainer({ dbMode: 'postgres' });
+    try {
+      const unitOfWork = runtime.container.resolve<IUnitOfWork>(v2CoreTokens.unitOfWork);
+      expect(unitOfWork.usesSinglePhysicalDatabase?.()).toBe(true);
+      const { server, baseUrl } = await startServer(runtime);
+      try {
+        await run(runtime, baseUrl);
+      } finally {
+        const closed = Promise.withResolvers<void>();
+        server.close((error) => (error ? closed.reject(error) : closed.resolve()));
+        await closed.promise;
+      }
+    } finally {
+      await runtime.dispose();
+    }
+  };
+
   it('coordinates a field update when metadata and data live in separate databases', async () => {
     await withSplitDatabases(async (created, baseUrl) => {
       let lease: ITableSchemaCoordinationLease | undefined;
@@ -343,10 +364,43 @@ describe('T8882 field update schema coordination', () => {
       return createTableOkResponseSchema.parse(body).data.table;
     };
 
-  it.each(['East', 'West'])(
-    'T8881 retries stale %s conversion without reverting the other BYODB lookup',
-    async (first) => {
-      await withSplitDatabases(async (runtime, baseUrl) => {
+  const convert = (
+    baseUrl: string,
+    source: { tableId: string; other: string },
+    target: { tableId: string; primary: string }
+  ) =>
+    fetch(`${baseUrl}/tables/updateField`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      signal: AbortSignal.timeout(15_000),
+      body: JSON.stringify({
+        tableId: source.tableId,
+        fieldId: source.other,
+        field: {
+          type: 'link',
+          updateMode: 'full',
+          options: {
+            relationship: 'manyOne',
+            foreignTableId: target.tableId,
+            lookupFieldId: target.primary,
+            isOneWay: false,
+          },
+        },
+      }),
+    });
+
+  it.each([
+    { issue: 'T8881', mode: 'BYODB', timing: 'stale', first: 'East' },
+    { issue: 'T8881', mode: 'BYODB', timing: 'stale', first: 'West' },
+    { issue: 'T16431', mode: 'single', timing: 'locked', first: 'East' },
+    { issue: 'T16431', mode: 'single', timing: 'locked', first: 'West' },
+    { issue: 'T16431', mode: 'single', timing: 'stale', first: 'East' },
+    { issue: 'T16431', mode: 'single', timing: 'stale', first: 'West' },
+  ])(
+    '$issue retries reciprocal conversions on $mode ($timing, $first first)',
+    async ({ mode, timing, first }) => {
+      const run = mode === 'single' ? withSingleDatabase : withSplitDatabases;
+      await run(async (runtime, baseUrl) => {
         const baseId = runtime.baseId.toString();
         const create = tableCreator(baseUrl, baseId);
         const sides = [];
@@ -384,36 +438,30 @@ describe('T8882 field update schema coordination', () => {
           ]),
         ]);
         const note = observer.fields.find((field) => field.name === 'Note')!.id;
-        const child = await createRecord(
-          baseUrl,
-          observer.id,
-          Object.fromEntries(sides.map((side) => [side.link, { id: side.rowId }]))
-        );
+        const child = await createRecord(baseUrl, observer.id, {
+          [observer.fields[0]!.id]: 'watch',
+          ...Object.fromEntries(sides.map((side) => [side.link, { id: side.rowId }])),
+        });
         await drainOutbox(runtime);
         const [east, west] = sides;
-        const [stale, winner] = first === 'East' ? [east!, west!] : [west!, east!];
-        const convert = (source: typeof stale, target: typeof winner) =>
-          fetch(`${baseUrl}/tables/updateField`, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            signal: AbortSignal.timeout(15_000),
-            body: JSON.stringify({
-              tableId: source.tableId,
-              fieldId: source.other,
-              field: {
-                type: 'link',
-                options: {
-                  relationship: 'manyOne',
-                  foreignTableId: target.tableId,
-                  lookupFieldId: target.primary,
-                  isOneWay: false,
-                },
-              },
-            }),
-          });
+        const [a, b] = first === 'East' ? [east!, west!] : [west!, east!];
+        const locked = timing === 'locked';
+        const [winner, loser] = locked ? [a, b] : [b, a];
+        const readFields = async (id: string) => {
+          const response = await fetch(`${baseUrl}/tables/get?baseId=${baseId}&tableId=${id}`);
+          return getTableByIdOkResponseSchema.parse(await response.json()).data.table.fields;
+        };
+        const [initial] = await listRecords(baseUrl, baseId, observer.id);
+        for (const [source, target] of [
+          [a, b],
+          [b, a],
+        ] as const) {
+          const lookup = observer.fields.find((field) => field.name === `${source.name} value`)!;
+          expect(initial!.fields[lookup.id]).toBe(target.name.toLowerCase());
+        }
 
-        // Both preparations see text. Commit the opposite conversion between the
-        // first request's preparation and its actual acquisition of the two roots.
+        // Pause just after acquiring both roots, or just before acquisition so
+        // a competing commit makes the prepared field snapshots stale.
         const repo = runtime.container.resolve<
           Required<Pick<ITableRepository, 'tryLockSchemaUpdates'>>
         >(v2CoreTokens.tableRepository);
@@ -423,14 +471,17 @@ describe('T8882 field update schema coordination', () => {
         const gate = vi
           .spyOn(repo, 'tryLockSchemaUpdates')
           .mockImplementationOnce(async (...args) => {
+            const reservation = locked ? await reserve(...args) : undefined;
             prepared.resolve();
             await release.promise;
-            return reserve(...args);
+            return reservation ?? reserve(...args);
           });
-        const pending = convert(stale, winner);
+        const pending = convert(baseUrl, a, b);
+        let firstResult: Response;
+        let second: Response;
         try {
           expect(await Promise.race([prepared.promise, pending])).toBeUndefined();
-          const write = await fetch(`${baseUrl}/tables/updateRecord`, {
+          const writing = fetch(`${baseUrl}/tables/updateRecord`, {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({
@@ -439,19 +490,38 @@ describe('T8882 field update schema coordination', () => {
               fields: { [note]: 'saved' },
             }),
           });
+          // A held reservation must reject the other conversion even while the
+          // note is being written. In the stale case allow the other DDL to commit.
+          const competing = locked
+            ? convert(baseUrl, b, a)
+            : writing.then(() => convert(baseUrl, b, a));
+          const [write, response] = await Promise.all([writing, competing]);
           expect(write.status, await write.text()).toBe(200);
-          const committed = await convert(winner, stale);
-          expect(committed.status, await committed.text()).toBe(200);
+          second = response;
         } finally {
           release.resolve();
           gate.mockRestore();
+          firstResult = await pending;
         }
-        const rejected = await pending;
+        const committed = locked ? firstResult : second;
+        const rejected = locked ? second : firstResult;
+        expect(committed.status, await committed.text()).toBe(200);
         expect(rejected.status).toBe(409);
         expect(apiErrorResponseDtoSchema.parse(await rejected.json()).error.code).toBe(
           'schema_coordination.busy'
         );
-        const retry = await convert(stale, winner);
+        const beforeRetry = await readFields(loser.tableId);
+        expect(beforeRetry.find((field) => field.id === loser.other)?.type).toBe('singleLineText');
+        expect(beforeRetry.filter((field) => field.type === 'link')).toHaveLength(1);
+        const winnerLinks = (await readFields(winner.tableId)).filter((f) => f.type === 'link');
+        expect(winnerLinks.map((field) => field.id)).toEqual([winner.other]);
+        const [unchanged] = await listRecords(baseUrl, baseId, loser.tableId);
+        expect(unchanged!.fields[loser.other]).toBe(winner.name.toLowerCase());
+        const [partial] = await listRecords(baseUrl, baseId, observer.id);
+        const original = observer.fields.find((field) => field.name === `${loser.name} value`)!;
+        expect(partial!.fields[original.id]).toBe(winner.name.toLowerCase());
+        expect(partial!.fields[note]).toBe('saved');
+        const retry = await convert(baseUrl, loser, winner);
         expect(retry.status, await retry.text()).toBe(200);
         await drainOutbox(runtime);
 
@@ -468,9 +538,18 @@ describe('T8882 field update schema coordination', () => {
           const [saved] = await listRecords(baseUrl, baseId, observer.id);
           expect(saved!.fields[note]).toBe('saved');
           for (const [source, target] of [
-            [stale, winner],
-            [winner, stale],
+            [loser, winner],
+            [winner, loser],
           ] as const) {
+            const links = (await readFields(source.tableId)).filter(
+              (field) => field.type === 'link'
+            );
+            expect(links).toHaveLength(2);
+            const inverse = links.find((field) => field.id !== source.other)!;
+            expect(inverse).toMatchObject({ options: { symmetricFieldId: target.other } });
+            expect(links.find((field) => field.id === source.other)).toMatchObject({
+              options: { relationship: 'manyOne', foreignTableId: target.tableId },
+            });
             const lookup = observer.fields.find(
               (field) => field.name === `${source.name} value`
             )!.id;
@@ -478,6 +557,7 @@ describe('T8882 field update schema coordination', () => {
             const [row] = await listRecords(baseUrl, baseId, source.tableId);
             const value = { id: target.rowId, title: target.name.toLowerCase() };
             expect(row!.fields[source.other]).toEqual(value);
+            expect(row!.fields[inverse.id]).toEqual([value]);
             expect(saved!.fields[lookup]).toEqual(value);
           }
         } finally {
@@ -487,6 +567,61 @@ describe('T8882 field update schema coordination', () => {
     },
     120_000
   );
+
+  it('T16431 returns 409 after single-database deadlock retries roll back reciprocal DDL', async () => {
+    await withSingleDatabase(async (runtime, baseUrl) => {
+      const baseId = runtime.baseId.toString();
+      const create = tableCreator(baseUrl, baseId);
+      const source = await create('Source', [{ type: 'singleLineText', name: 'Other' }]);
+      const target = await create('Target', []);
+      const other = source.fields.find((field) => field.name === 'Other')!.id;
+      const primary = target.fields[0]!.id;
+      const parent = await createRecord(baseUrl, target.id, { [primary]: 'Apple' });
+      await createRecord(baseUrl, source.id, {
+        [source.fields[0]!.id]: 'Source',
+        [other]: 'Apple',
+      });
+      const change = () =>
+        convert(baseUrl, { tableId: source.id, other }, { tableId: target.id, primary });
+      const repository = runtime.container.resolve<ITableRepository>(v2CoreTokens.tableRepository);
+      const setState = repository.setProvisionState!.bind(repository);
+      let attempts = 0;
+      // The host enters pending after prepare has written the reciprocal column.
+      const fault = vi.spyOn(repository, 'setProvisionState').mockImplementation((...args) => {
+        const [, table, state] = args;
+        if (table.id().toString() === source.id && state === 'pending') {
+          attempts++;
+          return Promise.resolve(
+            err(
+              domainError.infrastructure({
+                message: 'Failed to set table provision state: error: deadlock detected',
+              })
+            )
+          );
+        }
+        return setState(...args);
+      });
+      try {
+        const rejected = await change();
+        expect(rejected.status).toBe(409);
+        expect(apiErrorResponseDtoSchema.parse(await rejected.json()).error.code).toBe(
+          'schema_coordination.busy'
+        );
+        expect(attempts).toBeGreaterThan(1);
+      } finally {
+        fault.mockRestore();
+      }
+      const metadata = await fetch(`${baseUrl}/tables/get?baseId=${baseId}&tableId=${target.id}`);
+      const fields = getTableByIdOkResponseSchema.parse(await metadata.json()).data.table.fields;
+      expect(fields.map((field) => field.id)).toEqual([primary]);
+      const [original] = await listRecords(baseUrl, baseId, source.id);
+      expect(original!.fields[other]).toBe('Apple');
+      const retry = await change();
+      expect(retry.status, await retry.text()).toBe(200);
+      const [updated] = await listRecords(baseUrl, baseId, source.id);
+      expect(updated!.fields[other]).toEqual({ id: parent.id, title: 'Apple' });
+    });
+  }, 120_000);
 
   it('T8881 rolls back reciprocal DDL when a referencing table is busy on BYODB', async () => {
     await withSplitDatabases(async (runtime, baseUrl) => {

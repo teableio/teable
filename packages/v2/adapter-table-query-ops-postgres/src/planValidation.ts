@@ -1,6 +1,7 @@
 import { type DomainError, type IExecutionContext, type Table } from '@teable/v2-core';
 import {
   TableQueryPlanValidation,
+  planUsesIndex,
   type TableQueryIndexInspection,
   type TableQueryObservationWindow,
   type TableQueryPlanValidationInput,
@@ -17,7 +18,6 @@ type ExplainPlan = {
   readonly startupCost?: number;
   readonly totalCost?: number;
   readonly nodeType?: string;
-  readonly indexName?: string;
   readonly rawPlan?: unknown;
 };
 
@@ -70,7 +70,11 @@ export class PostgresTableQueryPlanValidator implements TableQueryPlanValidator 
 
     try {
       return ok(
-        await this.dataDb.connection().execute(async (db) => {
+        await this.dataDb.transaction().execute(async (db) => {
+          await sql`SET TRANSACTION READ ONLY`.execute(db);
+          await sql`SET LOCAL statement_timeout = '3s'`.execute(db);
+          const hypopgSchema = await readHypopgSchema(db);
+          if (hypopgSchema) await resetHypopg(db, hypopgSchema);
           const before = await explain(db, normalizedSql);
           const indexStatements = candidates
             .map((candidate) =>
@@ -94,12 +98,13 @@ export class PostgresTableQueryPlanValidator implements TableQueryPlanValidator 
             })._unsafeUnwrap();
           }
 
-          const hypopgSchema = await readHypopgSchema(db);
-          if (!hypopgSchema) {
+          if (!hypopgSchema || candidates.some((candidate) => candidate.kind !== 'btree')) {
             return createPlanValidation({
               status: 'validated',
               method: 'explain',
-              reason: 'hypopg_extension_unavailable',
+              reason: hypopgSchema
+                ? 'hypopg_index_method_unsupported'
+                : 'hypopg_extension_unavailable',
               candidateCount: candidates.length,
               startupCostBefore: before.startupCost,
               totalCostBefore: before.totalCost,
@@ -108,14 +113,12 @@ export class PostgresTableQueryPlanValidator implements TableQueryPlanValidator 
             })._unsafeUnwrap();
           }
 
-          await resetHypopg(db, hypopgSchema);
-          for (const statement of indexStatements) {
-            await sql`
-              SELECT * FROM ${sql.raw(quoteIdentifier(hypopgSchema))}.hypopg_create_index(${statement})
-            `.execute(db);
-          }
-          const after = await explain(db, normalizedSql);
-          await resetHypopg(db, hypopgSchema);
+          const { after, usesCandidateIndex } = await comparePlans(
+            db,
+            hypopgSchema,
+            indexStatements,
+            normalizedSql
+          );
 
           return createPlanValidation({
             status: 'validated',
@@ -127,8 +130,7 @@ export class PostgresTableQueryPlanValidator implements TableQueryPlanValidator 
             totalCostAfter: after.totalCost,
             planNodeBefore: before.nodeType,
             planNodeAfter: after.nodeType,
-            usesCandidateIndex:
-              Boolean(after.indexName) || planReferencesHypotheticalIndex(after.rawPlan),
+            usesCandidateIndex,
             indexStatements,
           })._unsafeUnwrap();
         })
@@ -184,35 +186,35 @@ const parseExplainPlan = (value: unknown): ExplainPlan => {
     startupCost: toNumber(typed['Startup Cost']),
     totalCost: toNumber(typed['Total Cost']),
     nodeType: typeof typed['Node Type'] === 'string' ? typed['Node Type'] : undefined,
-    indexName: findFirstIndexName(plan),
     rawPlan: value,
   };
 };
 
-const findFirstIndexName = (value: unknown): string | undefined => {
-  if (!value || typeof value !== 'object') return undefined;
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      const found = findFirstIndexName(item);
-      if (found) return found;
+async function comparePlans(
+  db: Kysely<UnknownPostgresDatabase>,
+  schema: string,
+  statements: readonly string[],
+  query: string
+) {
+  await sql`SAVEPOINT advisor_plan`.execute(db);
+  try {
+    const names: string[] = [];
+    for (const statement of statements) {
+      const result = await sql<{
+        indexname: string;
+      }>`SELECT indexname FROM ${sql.id(schema, 'hypopg_create_index')}(${statement})`.execute(db);
+      if (result.rows.length !== 1) throw new Error('Invalid hypothetical index');
+      names.push(result.rows[0].indexname);
     }
-    return undefined;
+    const after = await explain(db, query);
+    return { after, usesCandidateIndex: names.some((name) => planUsesIndex(after.rawPlan, name)) };
+  } catch (error) {
+    await sql`ROLLBACK TO SAVEPOINT advisor_plan`.execute(db);
+    throw error;
+  } finally {
+    await resetHypopg(db, schema);
   }
-  const record = value as Record<string, unknown>;
-  if (typeof record['Index Name'] === 'string') return record['Index Name'];
-  for (const child of Object.values(record)) {
-    const found = findFirstIndexName(child);
-    if (found) return found;
-  }
-  return undefined;
-};
-
-const planReferencesHypotheticalIndex = (value: unknown): boolean => {
-  if (typeof value === 'string') return value.includes('<') && value.includes('>');
-  if (!value || typeof value !== 'object') return false;
-  if (Array.isArray(value)) return value.some(planReferencesHypotheticalIndex);
-  return Object.values(value as Record<string, unknown>).some(planReferencesHypotheticalIndex);
-};
+}
 
 const toNumber = (value: unknown): number | undefined => {
   const numberValue = typeof value === 'number' ? value : Number(value);
@@ -224,9 +226,9 @@ const readHypopgSchema = async (
 ): Promise<string | undefined> => {
   const result = await sql<{ schema_name: string }>`
     SELECT n.nspname AS schema_name
-    FROM pg_proc p
-    JOIN pg_namespace n ON n.oid = p.pronamespace
-    WHERE p.proname = 'hypopg_create_index'
+    FROM pg_catalog.pg_extension e
+    JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace
+    WHERE e.extname = 'hypopg'
     LIMIT 1
   `.execute(db);
   return result.rows[0]?.schema_name;
@@ -254,7 +256,8 @@ const buildHypotheticalIndexStatement = (
     const fieldSql = fields
       .map((field) => {
         const direction = field.direction ? ` ${field.direction.toUpperCase()}` : '';
-        return `${quoteIdentifier(field.fieldDbName ?? '')}${direction}`;
+        const nulls = field.nulls ? ` NULLS ${field.nulls.toUpperCase()}` : '';
+        return `${quoteIdentifier(field.fieldDbName ?? '')}${direction}${nulls}`;
       })
       .join(', ');
     return `CREATE INDEX ON ${tableSql} USING btree (${fieldSql})`;

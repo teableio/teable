@@ -22,6 +22,7 @@ export const buildSavedViewConfigObservation = (
     filter: input.filter,
     sort: input.sort,
     group: input.group,
+    storedRecordOrder: true,
   });
   if (shape.isErr()) return err(shape.error);
   if (!shape.value) return ok(undefined);

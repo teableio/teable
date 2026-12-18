@@ -480,7 +480,7 @@ describe('PapaparseCsvParser', () => {
     // A record whose first field opens a quote that closes mid-field, then on the next line.
     const malformed = 'u,"bad"x\r\nu,"ok"';
 
-    it.each([
+    const malformedRecords = [
       {
         name: 'the last line of a small file',
         csv: 'email\nann@example.com\n"bob@example.com',
@@ -507,7 +507,9 @@ describe('PapaparseCsvParser', () => {
         csv: 'email,note\r\nann@example.com,"one\r\ntwo"\r\n"bob@example.com',
         row: 3,
       },
-    ])('in $name', async ({ csv, row }) => {
+    ];
+
+    it.each(malformedRecords)('in $name', async ({ csv, row }) => {
       const error = await (async () => {
         try {
           for await (const _row of parseCsvRows(
@@ -530,6 +532,38 @@ describe('PapaparseCsvParser', () => {
       const [first] = error.details?.errors as Array<{ row: number; index: number }>;
       expect(first.row).toBe(row);
       expect(csv.slice(first.index)).toMatch(/^(bob@example\.com|broken|bad)/);
+    });
+
+    it.each(malformedRecords)('in $name through the synchronous parse', ({ csv, row }) => {
+      // A given delimiter keeps Papa's detection warning for one-column files out of the way.
+      const error = new PapaparseCsvParser()
+        .parse({ type: 'string', data: csv }, { delimiter: ',' })
+        ._unsafeUnwrapErr();
+      expect(error).toMatchObject({
+        code: 'csv.parse_error',
+        message: expect.stringMatching(new RegExp(`^CSV parse error at row ${row}: `)),
+        localization: { i18nKey: 'httpErrors.import.csvParseError', context: { row } },
+      });
+      const [first] = error.details?.errors as Array<{ row: number; index: number }>;
+      expect(first.row).toBe(row);
+      expect(csv.slice(first.index)).toMatch(/^(bob@example\.com|broken|bad)/);
+    });
+
+    it.each([
+      { csv: 'Name,Age\n\nAlice,30\nBob,40,x', row: 4, detail: /^Too many fields/ },
+      { csv: 'Name,Age\nAlice,"3\n0"\n\nBob', row: 4, detail: /^Too few fields/ },
+    ])('of a record wider or narrower than the header: $csv', ({ csv, row, detail }) => {
+      const error = new PapaparseCsvParser()
+        .parse({ type: 'string', data: csv }, { delimiter: ',' })
+        ._unsafeUnwrapErr();
+      expect(error).toMatchObject({
+        code: 'csv.parse_error',
+        message: expect.stringMatching(new RegExp(`^CSV parse error at row ${row}: `)),
+        localization: {
+          i18nKey: 'httpErrors.import.csvParseError',
+          context: { row, detail: expect.stringMatching(detail) },
+        },
+      });
     });
   });
 

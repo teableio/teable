@@ -2,7 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import { Inject, Injectable, Logger, Optional, ServiceUnavailableException } from '@nestjs/common';
 import type { Action, FieldType, IFieldVo, IRecord } from '@teable/core';
-import { HttpErrorCode, IdPrefix, Role } from '@teable/core';
+import { getActionTriggerChannel, HttpErrorCode, IdPrefix, Role } from '@teable/core';
 import type { DataPrismaService } from '@teable/db-data-prisma';
 import { getMetaDatabaseUrl } from '@teable/db-data-prisma';
 import { Prisma, PrismaService } from '@teable/db-main-prisma';
@@ -29,6 +29,10 @@ import {
   TrashType,
 } from '@teable/openapi';
 import { v2DataDbTokens } from '@teable/v2-adapter-db-postgres-pg';
+import {
+  v2ShareDbTokens,
+  type IShareDbPresencePublisher,
+} from '@teable/v2-adapter-realtime-sharedb';
 import {
   runOrderedTrashAction,
   fenceTrashBatch,
@@ -2484,6 +2488,7 @@ export class TrashService {
 
     const container = await this.v2ContainerService.getContainerForTable(tableId);
     const commandBus = container.resolve<ICommandBus>(v2CoreTokens.commandBus);
+    const presence = container.resolve<IShareDbPresencePublisher>(v2ShareDbTokens.presence);
     const context = await this.v2ExecutionContextFactory.createContext(container);
     const commandResult = RestoreRecordsStreamCommand.create(
       {
@@ -2514,34 +2519,13 @@ export class TrashService {
       return;
     }
 
-    let restoredCount = 0;
-    for await (const event of result.value) {
-      if (event.id === 'progress') {
-        restoredCount = event.totalInserted;
-        yield this.createRestoreProgressEvent(ResourceType.Record, {
-          phase: 'restoring',
-          batchIndex: event.batchIndex,
-          totalCount: records.length,
-          processedCount: event.totalInserted,
-          restoredCount: event.totalInserted,
-        });
-      }
-      if (event.id === 'error') {
-        yield this.createRestoreErrorEvent(ResourceType.Record, {
-          phase: event.phase,
-          batchIndex: event.batchIndex,
-          totalCount: records.length,
-          processedCount: event.totalInserted,
-          restoredCount: event.totalInserted,
-          message: event.message,
-          code: event.code,
-        });
-        return;
-      }
-      if (event.id === 'done') {
-        restoredCount = event.restoredCount;
-      }
-    }
+    const restoredCount = yield* this.consumeRecordRestoreStream(
+      result.value,
+      presence,
+      tableId,
+      records.length
+    );
+    if (restoredCount === undefined) return;
 
     await this.trashDataPrismaTransactionForTable(tableId, async (prisma) => {
       await this.consumeRestoredTrashMembers(
@@ -2576,6 +2560,56 @@ export class TrashService {
       totalCount: records.length,
       restoredCount,
     });
+  }
+
+  private async *consumeRecordRestoreStream(
+    stream: RestoreRecordsStreamResult,
+    presence: IShareDbPresencePublisher,
+    tableId: string,
+    totalCount: number
+  ): AsyncGenerator<IRestoreTrashStreamEvent, number | undefined> {
+    for await (const event of stream) {
+      if (event.id === 'progress') {
+        yield this.createRestoreProgressEvent(ResourceType.Record, {
+          phase: 'restoring',
+          batchIndex: event.batchIndex,
+          totalCount,
+          processedCount: event.totalInserted,
+          restoredCount: event.totalInserted,
+        });
+        continue;
+      }
+
+      // Streamed restores commit batches without per-record realtime ops. Refresh once,
+      // including when a later batch fails after earlier rows have committed.
+      const restoredCount = event.id === 'done' ? event.restoredCount : event.totalInserted;
+      if (restoredCount > 0) await this.notifyRecordsRestored(presence, tableId);
+      if (event.id === 'done') return restoredCount;
+
+      yield this.createRestoreErrorEvent(ResourceType.Record, {
+        phase: event.phase,
+        batchIndex: event.batchIndex,
+        totalCount,
+        processedCount: restoredCount,
+        restoredCount,
+        message: event.message,
+        code: event.code,
+      });
+      return undefined;
+    }
+    return undefined;
+  }
+
+  private async notifyRecordsRestored(presence: IShareDbPresencePublisher, tableId: string) {
+    try {
+      const result = await presence.publish(getActionTriggerChannel(tableId), [
+        { actionKey: 'addRecord', payload: { tableId, skipRealtime: true } },
+      ]);
+      if (result.isErr()) this.logger.warn(result.error.message);
+    } catch (error) {
+      // A transport failure must not prevent trash cleanup after the data commit.
+      this.logger.warn(`Failed to notify subscribers of restored records in ${tableId}: ${error}`);
+    }
   }
 
   private createRestoreRecordInputStream(

@@ -464,6 +464,22 @@ describeWithPostgres('Table Query Ops advisor integration', () => {
       const planValidator = new PostgresTableQueryPlanValidator(db);
 
       const beforeExplain = await explainAnalyze(db, normalizedSql);
+      // Neither a partial key nor a non-key INCLUDE column covers an unrestricted sort.
+      await sql
+        .raw(
+          `CREATE INDEX partial_order ON ${physicalTableSql} (${statusFieldSql}, ${rankFieldSql} DESC) WHERE ${rankFieldSql} < 0`
+        )
+        .execute(db);
+      await sql
+        .raw(
+          `CREATE INDEX included_order ON ${physicalTableSql} (${statusFieldSql}) INCLUDE (${rankFieldSql})`
+        )
+        .execute(db);
+      const partial = await indexInspector.inspect({} as never, table, shape);
+      expect(partial._unsafeUnwrap().snapshot().state).toBe('missing');
+      await sql`DROP INDEX ${sql.id(schemaName, 'partial_order')}, ${sql.id(schemaName, 'included_order')}`.execute(
+        db
+      );
       const beforeInspection = unwrapTestResult(
         'inspect composite indexes before',
         await indexInspector.inspect({} as never, table, shape)

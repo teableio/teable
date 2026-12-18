@@ -4,12 +4,22 @@ import {
   ConflictException,
   Logger,
   RequestTimeoutException,
+  ServiceUnavailableException,
 } from '@nestjs/common';
-import { HttpErrorCode } from '@teable/core';
+import { HttpError, HttpErrorCode } from '@teable/core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { CustomHttpException } from '../custom.exception';
+import { CustomHttpException, TemplateAppTokenNotAllowedException } from '../custom.exception';
 import { MailDeliveryException } from '../features/mail-sender/mail-delivery-error';
 import { GlobalExceptionFilter } from './global-exception.filter';
+
+class GitRegistryLikeError extends Error {
+  constructor(
+    message: string,
+    public readonly status?: number
+  ) {
+    super(message);
+  }
+}
 
 const { activeSpan, runtimeErrorCounter, sentryScope, captureException, withScope } = vi.hoisted(
   () => {
@@ -265,13 +275,85 @@ describe('GlobalExceptionFilter', () => {
     );
   });
 
-  it('does not capture expected Nest HTTP exceptions', () => {
+  it.each([
+    { exception: new BadRequestException('bad input'), status: 400, captured: false },
+    {
+      exception: new HttpError({ message: 'no such record', code: HttpErrorCode.NOT_FOUND }, 404),
+      status: 404,
+      captured: false,
+    },
+    {
+      exception: new CustomHttpException('boom', HttpErrorCode.INTERNAL_SERVER_ERROR),
+      status: 500,
+      captured: true,
+    },
+    { exception: new ServiceUnavailableException('Query is busy'), status: 503, captured: true },
+  ])('captures an HTTP exception only when it answers 5xx: $status', (testCase) => {
     const filter = new GlobalExceptionFilter(configService as never);
 
-    filter.catch(new BadRequestException('bad input'), host as never);
+    filter.catch(testCase.exception, host as never);
 
-    expect(withScope).not.toHaveBeenCalled();
+    expect(response.status).toHaveBeenCalledWith(testCase.status);
+    expect(captureException).toHaveBeenCalledTimes(testCase.captured ? 1 : 0);
+  });
+
+  it.each([
+    // the git registry client keeps an undefined status as an own property
+    new GitRegistryLikeError('registry unreachable', undefined),
+    new GitRegistryLikeError('registry failed', 502),
+    // Composio's APIError carries the upstream status and body, not an HTTP contract
+    Object.assign(new Error('400 credential rejected'), {
+      status: 400,
+      error: { message: 'credential rejected' },
+    }),
+    // raw-body's stream failures are http-errors that are not the client's to see
+    Object.assign(new Error('stream is not readable'), {
+      status: 500,
+      statusCode: 500,
+      expose: false,
+    }),
+  ])('captures a non-HTTP error that carries a status as a 500: %s', (exception) => {
+    const filter = new GlobalExceptionFilter(configService as never);
+
+    filter.catch(exception, host as never);
+
+    expect(response.status).toHaveBeenCalledWith(500);
+    expect(captureException).toHaveBeenCalledWith(exception, expect.anything());
+    expect(activeSpan.setStatus).toHaveBeenCalled();
+  });
+
+  it.each([
+    { message: 'request entity too large', status: 413, code: HttpErrorCode.PAYLOAD_TOO_LARGE },
+    {
+      message: 'unsupported charset "UTF-7"',
+      status: 415,
+      code: HttpErrorCode.UNKNOWN_ERROR_CODE,
+    },
+  ])('answers a body parser rejection with its own $status', ({ message, status, code }) => {
+    const exception = Object.assign(new Error(message), {
+      status,
+      statusCode: status,
+      expose: true,
+    });
+    const filter = new GlobalExceptionFilter(configService as never);
+
+    filter.catch(exception, host as never);
+
+    expect(response.status).toHaveBeenCalledWith(status);
+    expect(response.json).toHaveBeenCalledWith({ message, status, code });
     expect(captureException).not.toHaveBeenCalled();
+    expect(activeSpan.setStatus).not.toHaveBeenCalled();
+  });
+
+  it('neither captures nor marks the span for a template app token refusal answered 200', () => {
+    const filter = new GlobalExceptionFilter(configService as never);
+    const exception = new TemplateAppTokenNotAllowedException();
+
+    filter.catch(exception, host as never);
+
+    expect(response.status).toHaveBeenCalledWith(200);
+    expect(captureException).not.toHaveBeenCalled();
+    expect(activeSpan.setStatus).not.toHaveBeenCalled();
   });
 
   it('does not error-log a localized 400, but still logs other localized statuses', () => {
@@ -407,6 +489,7 @@ describe('GlobalExceptionFilter', () => {
     expect(JSON.stringify(response.json.mock.calls.at(-1)?.[0])).not.toContain(
       'secret_customer_db'
     );
+    expect(captureException).toHaveBeenCalledWith(exception, expect.anything());
     expect(sentryScope.setTag).toHaveBeenCalledWith('data_db.error_code', dataDbErrorCode);
     expect(sentryScope.setTag).toHaveBeenCalledWith('data_db.connection_id', dataDbConnectionId);
     expect(sentryScope.setContext).toHaveBeenCalledWith(

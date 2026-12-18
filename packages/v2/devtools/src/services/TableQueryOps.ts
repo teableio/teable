@@ -236,6 +236,7 @@ export interface TableQueryOpsQueryRiskShapeSummary {
 }
 
 export interface TableQueryOpsIndexFieldSummary {
+  readonly nulls?: 'first' | 'last';
   readonly fieldId?: string;
   readonly fieldDbName?: string;
   readonly direction?: 'asc' | 'desc';

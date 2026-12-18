@@ -120,11 +120,25 @@ type ComputeActivityHttpResponse =
   | { ok: true; data: ComputeActivitySnapshotTransport }
   | { ok: false; error?: { message?: string } };
 
+/**
+ * The server refused this caller the table's activity (401/403). It is cached as the
+ * table's read result, in place of the earlier snapshot, so a later failed read cannot
+ * bring that snapshot back: only a successful read replaces it.
+ */
+type ComputeActivityDenied = { denied: true };
+type ComputeActivityRead = ComputeActivitySnapshotClient | ComputeActivityDenied;
+
+// A shape check, not identity: structural sharing hands back a copy of the object.
+const isDeniedRead = (read: ComputeActivityRead | undefined): read is ComputeActivityDenied =>
+  Boolean(read && 'denied' in read && read.denied);
+
+const isDeniedStatus = (status: number) => status === 401 || status === 403;
+
 async function fetchComputeActivity(
   baseId: string,
   tableId: string,
   signal?: AbortSignal
-): Promise<ComputeActivitySnapshotClient | null> {
+): Promise<ComputeActivityRead | null> {
   const params = new URLSearchParams({ baseId, tableId });
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 15_000);
@@ -135,6 +149,7 @@ async function fetchComputeActivity(
       credentials: 'include',
       signal: controller.signal,
     });
+    if (isDeniedStatus(res.status)) return { denied: true };
     if (!res.ok) throw new Error('Compute activity unavailable');
     const body = (await res.json()) as ComputeActivityHttpResponse;
     if (!body || !('ok' in body) || !body.ok) throw new Error('Compute activity unavailable');
@@ -159,7 +174,11 @@ export type IComputeActivityState = {
   diagnostics: ComputeActivityDiagnosticsClient | null;
   activeFieldCount: number;
   isFetching: boolean;
-  observationState?: 'loading' | 'available' | 'syncing' | 'unavailable';
+  /**
+   * `denied`: the server answered 401/403 for this table. Nothing is shown or
+   * requested again for it, so there is no status to refresh.
+   */
+  observationState?: 'loading' | 'available' | 'syncing' | 'unavailable' | 'denied';
   refetch: () => unknown;
   /** Increments when activity changes — include in useGridColumns memo deps. */
   revision: number;
@@ -181,11 +200,13 @@ const mergeFieldMeta = (
 
 const getObservationState = (
   enabled: boolean,
+  denied: boolean,
   unavailable: boolean,
   hasSnapshot: boolean,
   serverState?: ComputeActivitySnapshotClient['observationState']
 ): NonNullable<IComputeActivityState['observationState']> => {
   if (!enabled) return 'available';
+  if (denied) return 'denied';
   if (unavailable) return 'unavailable';
   if (serverState && serverState !== 'available') return serverState;
   return hasSnapshot ? 'available' : 'loading';
@@ -232,6 +253,10 @@ export function useComputeActivitySubscription(
   const lastSuccessAtRef = useRef(0);
   const hiddenRef = useRef(false);
   const inactiveRef = useRef(!enabled);
+  // Set by a 401/403 for the current table: polling, notices and reconnects
+  // cannot change the answer, so nothing asks again until the table changes or
+  // the subscription mounts again.
+  const deniedRef = useRef(false);
   const baseIdRef = useRef(baseId);
   const tableIdRef = useRef(tableId);
   const activeOrIssuesRef = useRef(false);
@@ -259,7 +284,7 @@ export function useComputeActivitySubscription(
   };
 
   const scheduleRefresh = useCallback(() => {
-    if (inactiveRef.current) return;
+    if (inactiveRef.current || deniedRef.current) return;
     if (hiddenRef.current) {
       clearRefreshTimer();
       return;
@@ -276,7 +301,8 @@ export function useComputeActivitySubscription(
 
     const start = () => {
       refreshTimerRef.current = null;
-      if (inactiveRef.current || hiddenRef.current || inFlightRef.current) return;
+      if (inactiveRef.current || deniedRef.current || hiddenRef.current || inFlightRef.current)
+        return;
       if (noticeSeqRef.current <= consumedThroughRef.current) return;
       void refetchRef.current();
     };
@@ -290,7 +316,7 @@ export function useComputeActivitySubscription(
   scheduleRefreshRef.current = scheduleRefresh;
 
   const requestRefresh = useCallback(() => {
-    if (inactiveRef.current) return;
+    if (inactiveRef.current || deniedRef.current) return;
     noticeSeqRef.current += 1;
     scheduleRefresh();
   }, [scheduleRefresh]);
@@ -298,7 +324,7 @@ export function useComputeActivitySubscription(
   const reschedulePoll = useCallback(
     (mode: PollMode) => {
       clearPollTimer();
-      if (inactiveRef.current || hiddenRef.current) return;
+      if (inactiveRef.current || deniedRef.current || hiddenRef.current) return;
       const interval =
         (mode === 'failure' || activeOrIssuesRef.current
           ? COMPUTE_ACTIVITY_ACTIVE_POLL_INTERVAL_MS
@@ -323,6 +349,7 @@ export function useComputeActivitySubscription(
     noticeSeqRef.current = 0;
     consumedThroughRef.current = 0;
     inFlightRef.current = false;
+    deniedRef.current = false;
     lastRequestStartedAtRef.current = 0;
     lastSuccessAtRef.current = 0;
     hiddenRef.current = document.visibilityState === 'hidden';
@@ -348,10 +375,15 @@ export function useComputeActivitySubscription(
       inFlightRef.current = true;
       lastRequestStartedAtRef.current = Date.now();
       let succeeded = false;
+      let denied = false;
       try {
         const data = await fetchComputeActivity(baseIdRef.current!, tableIdRef.current!, signal);
         if (!data) throw new Error('Compute activity unavailable');
         if (generation !== generationRef.current) return data;
+        if (isDeniedRead(data)) {
+          denied = true;
+          return data;
+        }
         succeeded = true;
         lastSuccessAtRef.current = Date.now();
         consumedThroughRef.current = coveredThrough;
@@ -360,14 +392,20 @@ export function useComputeActivitySubscription(
       } finally {
         if (generation === generationRef.current) {
           inFlightRef.current = false;
-          reschedulePollRef.current(succeeded ? 'success' : 'failure');
-          // After React Query observes this promise, not during queryFn.
-          setTimeout(() => {
-            if (generation !== generationRef.current) return;
-            if (noticeSeqRef.current > coveredThrough) {
-              scheduleRefreshRef.current();
-            }
-          }, 0);
+          deniedRef.current = denied;
+          if (denied) {
+            clearRefreshTimer();
+            clearPollTimer();
+          } else {
+            reschedulePollRef.current(succeeded ? 'success' : 'failure');
+            // After React Query observes this promise, not during queryFn.
+            setTimeout(() => {
+              if (generation !== generationRef.current) return;
+              if (noticeSeqRef.current > coveredThrough) {
+                scheduleRefreshRef.current();
+              }
+            }, 0);
+          }
         }
       }
     },
@@ -375,10 +413,20 @@ export function useComputeActivitySubscription(
     retry: false,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
-    staleTime: COMPUTE_ACTIVITY_REFETCH_MIN_INTERVAL_MS,
+    // A cached denial is never fresh: a new mount, or coming back to the table on a
+    // mounted subscription, asks again since access may have changed. While the
+    // table stays open, deniedRef keeps it from asking.
+    staleTime: (cached) =>
+      isDeniedRead(cached.state.data) ? 0 : COMPUTE_ACTIVITY_REFETCH_MIN_INTERVAL_MS,
     // A failed read must retain React Query's last successful snapshot.
   });
   refetchRef.current = query.refetch;
+
+  // A cached 401/403 replaces the earlier snapshot and outlives later failed reads,
+  // so nothing from before the denial shows again until a read succeeds.
+  const snapshot = enabled && !isDeniedRead(query.data) ? query.data : undefined;
+  // The latest answer is the refusal; a later failure reports itself as unavailable.
+  const denied = enabled && isDeniedRead(query.data) && !query.isError;
 
   useEffect(() => {
     if (query.dataUpdatedAt) {
@@ -387,24 +435,25 @@ export function useComputeActivitySubscription(
   }, [query.dataUpdatedAt]);
 
   useEffect(() => {
-    if (!enabled || !query.dataUpdatedAt || !query.data) return;
+    if (!enabled || !query.dataUpdatedAt || !snapshot) return;
     if (lastSuccessAtRef.current !== 0) return;
     lastSuccessAtRef.current = query.dataUpdatedAt;
     lastRequestStartedAtRef.current = query.dataUpdatedAt;
-    activeOrIssuesRef.current = snapshotHasActiveOrIssues(query.data);
+    activeOrIssuesRef.current = snapshotHasActiveOrIssues(snapshot);
     reschedulePollRef.current('success');
-  }, [enabled, query.dataUpdatedAt, query.data]);
+  }, [enabled, query.dataUpdatedAt, snapshot]);
 
   const onComputeActivityChanged = useCallback(() => requestRefresh(), [requestRefresh]);
   useTableListener(enabled ? tableId : undefined, computeActivityMatches, onComputeActivityChanged);
 
   const fieldMetaById = useMemo(
-    () => (enabled ? mergeFieldMeta(query.data?.fields, tableId, readableFieldIds) : {}),
-    [enabled, query.data?.fields, tableId, readableFieldIds]
+    () => mergeFieldMeta(snapshot?.fields, tableId, readableFieldIds),
+    [snapshot?.fields, tableId, readableFieldIds]
   );
 
   // Apply onto field instances for any code reading field.isPending/computeMeta,
-  // AND bump revision so memoized column themes recompute.
+  // AND bump revision so memoized column themes recompute. A cached denial is an
+  // answer too: it clears what an earlier snapshot applied.
   useEffect(() => {
     if (!enabled || !fields?.length || (!query.data && !Object.keys(fieldMetaById).length)) return;
     let changed = false;
@@ -426,20 +475,20 @@ export function useComputeActivitySubscription(
 
   // Table counts stay permission-scoped from HTTP field metas, not the global table doc.
   const tableMeta = useMemo(() => {
-    if (!enabled || !query.data?.table) return undefined;
+    if (!snapshot?.table) return undefined;
     const metas = Object.values(fieldMetaById);
     const calculatingFieldCount = metas.filter(({ status }) => status === 'running').length;
     const queuedFieldCount = metas.filter(({ status }) => status === 'queued').length;
     return {
-      ...query.data.table,
+      ...snapshot.table,
       status:
         calculatingFieldCount + queuedFieldCount > 0 ? ('calculating' as const) : ('idle' as const),
       calculatingFieldCount,
       queuedFieldCount,
     };
-  }, [enabled, query.data?.table, fieldMetaById]);
+  }, [snapshot?.table, fieldMetaById]);
   const diagnostics = useMemo<ComputeActivityDiagnosticsClient | null>(() => {
-    const httpDiagnostics = enabled ? query.data?.diagnostics : undefined;
+    const httpDiagnostics = snapshot?.diagnostics;
     const fieldMeta = Object.values(fieldMetaById);
     if (!httpDiagnostics && fieldMeta.length === 0) return null;
 
@@ -464,7 +513,7 @@ export function useComputeActivitySubscription(
       pause: httpDiagnostics?.pause,
       reliability: httpDiagnostics?.reliability,
     };
-  }, [enabled, fieldMetaById, query.data?.diagnostics]);
+  }, [fieldMetaById, snapshot?.diagnostics]);
   const activeFieldCount = diagnostics?.activeFieldCount ?? 0;
 
   const hasIssues =
@@ -517,7 +566,7 @@ export function useComputeActivitySubscription(
   }, [enabled, requestRefresh]);
 
   return {
-    snapshot: enabled ? (query.data ?? null) : null,
+    snapshot: snapshot ?? null,
     tableMeta: tableMeta ?? null,
     fieldMetaById,
     diagnostics,
@@ -525,12 +574,12 @@ export function useComputeActivitySubscription(
     isFetching: enabled && query.isFetching,
     observationState: getObservationState(
       enabled,
+      denied,
       Boolean(
-        query.isError ||
-        (query.data && connection && !connected && connection.state !== 'connecting')
+        query.isError || (snapshot && connection && !connected && connection.state !== 'connecting')
       ),
-      Boolean(query.data),
-      query.data?.observationState
+      Boolean(snapshot),
+      snapshot?.observationState
     ),
     refetch,
     /** Increments when activity changes — include in useGridColumns memo deps. */

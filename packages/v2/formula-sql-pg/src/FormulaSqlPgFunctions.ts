@@ -38,6 +38,25 @@ const NULL_DOUBLE_PRECISION = 'NULL::double precision';
 const NULL_BOOLEAN = 'NULL::boolean';
 const NULL_TIMESTAMPTZ = 'NULL::timestamptz';
 
+const MAX_INTEGER = 2_147_483_647;
+// A PostgreSQL text value is below 1 GB, so a position or length past this limit
+// changes nothing. The sum of two such values still fits into an integer.
+const MAX_TEXT_POSITION = 1_000_000_000;
+// The largest and the smallest x for which e^x is a double precision value other than 0.
+// PostgreSQL raises 22003 for overflow and for a result that rounds to 0.
+const MAX_NATURAL_EXPONENT = 709.782712893384;
+const MIN_NATURAL_EXPONENT = -745.1332191019411;
+// POWER estimates this exponent from doubles cast to numeric, which keeps 15 digits of each.
+// The error stays below 1e-11 at the limits, so these leave a little more room than that.
+const MAX_ESTIMATED_EXPONENT = 709.7827128933;
+const MIN_ESTIMATED_EXPONENT = -745.1332191018;
+
+/** True for an integer literal up to `max`, in the form coerceToNumber gives it. */
+const isIntegerLiteralUpTo = (valueSql: string, max: number): boolean => {
+  const digits = /^\((\d+)\)::double precision$/.exec(valueSql)?.[1];
+  return digits !== undefined && Number(digits) <= max;
+};
+
 export class FormulaSqlPgFunctions extends FormulaSqlPgExpressionBuilder {
   private readonly functionHandlers: Partial<Record<FunctionName, (params: SqlExpr[]) => SqlExpr>>;
 
@@ -436,6 +455,36 @@ export class FormulaSqlPgFunctions extends FormulaSqlPgExpressionBuilder {
     );
   }
 
+  /**
+   * Cast a number to integer without raising 22003 for values integer cannot hold.
+   * The CASE keeps NULL as NULL; LEAST and GREATEST would drop it. A literal in range
+   * keeps the plain cast: the SQL stays short enough to be inlined, and expression
+   * indexes on formulas like LEFT({Name}, 3) keep matching.
+   */
+  private clampedIntegerSql(valueSql: string, min: number, max: number): string {
+    if (min <= 0 && isIntegerLiteralUpTo(valueSql, max)) {
+      return this.budget.sql`${valueSql}::integer`;
+    }
+    return this.budget
+      .sql`(CASE WHEN (${valueSql}) > ${max} THEN ${max} WHEN (${valueSql}) < ${min} THEN ${min} ELSE (${valueSql})::integer END)`;
+  }
+
+  private textPositionSql(valueSql: string): string {
+    return this.clampedIntegerSql(valueSql, -MAX_TEXT_POSITION, MAX_TEXT_POSITION);
+  }
+
+  /** Start position of FIND and SEARCH: anything before the text, or empty, means 1. */
+  private searchStartSql(valueSql: string): string {
+    return isIntegerLiteralUpTo(valueSql, MAX_TEXT_POSITION)
+      ? this.budget.sql`GREATEST(${valueSql}::integer, 1)`
+      : this.budget.sql`LEAST(GREATEST(${valueSql}, 1), ${MAX_TEXT_POSITION})::integer`;
+  }
+
+  private roundSql(valueSql: string, placesSql: string): string {
+    const places = this.textPositionSql(placesSql);
+    return this.budget.sql`ROUND(${valueSql}::numeric, COALESCE(${places}, 0))`;
+  }
+
   private round(params: SqlExpr[]): SqlExpr {
     const value = params[0];
     const precision = params[1];
@@ -445,8 +494,7 @@ export class FormulaSqlPgFunctions extends FormulaSqlPgExpressionBuilder {
         return this.vectorizeArrayScalar(
           value,
           precision,
-          (leftSql, rightSql) =>
-            this.budget.sql`ROUND(${leftSql}::numeric, COALESCE((${rightSql})::integer, 0))`,
+          (leftSql, rightSql) => this.roundSql(leftSql, rightSql),
           'round'
         );
       }
@@ -467,9 +515,8 @@ export class FormulaSqlPgFunctions extends FormulaSqlPgExpressionBuilder {
       buildErrorLiteral('TYPE', 'cannot_cast_to_number', this.budget),
       this.budget
     );
-    const valueSql = precision
-      ? this.budget
-          .sql`ROUND(${numericValue.valueSql}::numeric, COALESCE((${numericPrecision?.valueSql})::integer, 0))`
+    const valueSql = numericPrecision
+      ? this.roundSql(numericValue.valueSql, numericPrecision.valueSql)
       : this.budget.sql`ROUND(${numericValue.valueSql}::numeric)`;
     return makeExpr(
       guardValueSql(valueSql, errorCondition, this.budget),
@@ -801,12 +848,12 @@ export class FormulaSqlPgFunctions extends FormulaSqlPgExpressionBuilder {
     const value = params[0];
     if (!value) return makeExpr('NULL', 'number', false);
     const numeric = this.coerceToNumber(value, 'sqrt');
+    const valueSql = this.withValueAlias(
+      numeric.valueSql,
+      (ref) => this.budget.sql`(CASE WHEN ${ref} < 0 THEN NULL ELSE SQRT(${ref}) END)`
+    );
     return makeExpr(
-      guardValueSql(
-        this.budget.sql`SQRT(${numeric.valueSql})`,
-        numeric.errorConditionSql,
-        this.budget
-      ),
+      guardValueSql(valueSql, numeric.errorConditionSql, this.budget),
       'number',
       false,
       numeric.errorConditionSql,
@@ -826,8 +873,17 @@ export class FormulaSqlPgFunctions extends FormulaSqlPgExpressionBuilder {
       buildErrorLiteral('TYPE', 'cannot_cast_to_number', this.budget),
       this.budget
     );
+    const naturalExponent = this.budget
+      .sql`_pow.exponent::numeric * LN(ABS(_pow.base::double precision))::numeric`;
     const valueSql = guardValueSql(
-      this.budget.sql`POWER(${baseNumeric.valueSql}, ${expNumeric.valueSql})`,
+      this.budget.sql`(SELECT CASE
+        WHEN _pow.base = 0 AND _pow.exponent < 0 THEN NULL
+        WHEN _pow.base < 0 AND _pow.exponent <> FLOOR(_pow.exponent) THEN NULL
+        WHEN _pow.base = 0 OR _pow.exponent = 0 THEN POWER(_pow.base, _pow.exponent)
+        WHEN ${naturalExponent} > ${MAX_ESTIMATED_EXPONENT} THEN NULL
+        WHEN ${naturalExponent} < ${MIN_ESTIMATED_EXPONENT} THEN 0
+        ELSE POWER(_pow.base, _pow.exponent)
+      END FROM (SELECT ${baseNumeric.valueSql} AS base, ${expNumeric.valueSql} AS exponent) AS _pow)`,
       errorCondition,
       this.budget
     );
@@ -838,12 +894,16 @@ export class FormulaSqlPgFunctions extends FormulaSqlPgExpressionBuilder {
     const value = params[0];
     if (!value) return makeExpr('NULL', 'number', false);
     const numeric = this.coerceToNumber(value, 'exp');
+    const valueSql = this.withValueAlias(
+      numeric.valueSql,
+      (ref) => this.budget.sql`(CASE
+        WHEN ${ref} > ${MAX_NATURAL_EXPONENT} THEN NULL
+        WHEN ${ref} < ${MIN_NATURAL_EXPONENT} THEN 0
+        ELSE EXP(${ref})
+      END)`
+    );
     return makeExpr(
-      guardValueSql(
-        this.budget.sql`EXP(${numeric.valueSql})`,
-        numeric.errorConditionSql,
-        this.budget
-      ),
+      guardValueSql(valueSql, numeric.errorConditionSql, this.budget),
       'number',
       false,
       numeric.errorConditionSql,
@@ -874,9 +934,11 @@ export class FormulaSqlPgFunctions extends FormulaSqlPgExpressionBuilder {
       buildErrorLiteral('TYPE', 'cannot_cast_to_number', this.budget),
       this.budget
     );
-    const baseLog = this.budget.sql`LN(${numericBase.valueSql})`;
     const valueSql = guardValueSql(
-      this.budget.sql`(LN(${numericValue.valueSql}) / NULLIF(${baseLog}, 0))`,
+      this.budget.sql`(SELECT CASE
+        WHEN _log.value <= 0 OR _log.base <= 0 THEN NULL
+        ELSE LN(_log.value) / NULLIF(LN(_log.base), 0)
+      END FROM (SELECT ${numericValue.valueSql} AS value, ${numericBase.valueSql} AS base) AS _log)`,
       errorCondition,
       this.budget
     );
@@ -1001,7 +1063,7 @@ export class FormulaSqlPgFunctions extends FormulaSqlPgExpressionBuilder {
     const withinSql = this.asTextSql(within.valueSql);
     let valueSql: string;
     if (start) {
-      const clampedStart = this.budget.sql`GREATEST(${start.valueSql}::integer, 1)`;
+      const clampedStart = this.searchStartSql(start.valueSql);
       const pos = this.budget
         .sql`POSITION(${searchSql} IN SUBSTRING(${withinSql} FROM ${clampedStart}))`;
       valueSql = this.budget
@@ -1039,7 +1101,7 @@ export class FormulaSqlPgFunctions extends FormulaSqlPgExpressionBuilder {
     const withinSql = this.asTextSql(within.valueSql);
     let valueSql: string;
     if (start) {
-      const clampedStart = this.budget.sql`GREATEST(${start.valueSql}::integer, 1)`;
+      const clampedStart = this.searchStartSql(start.valueSql);
       const pos = this.budget
         .sql`POSITION(UPPER(${searchSql}) IN UPPER(SUBSTRING(${withinSql} FROM ${clampedStart})))`;
       valueSql = this.budget
@@ -1070,8 +1132,10 @@ export class FormulaSqlPgFunctions extends FormulaSqlPgExpressionBuilder {
       buildErrorLiteral('TYPE', 'cannot_cast_to_text', this.budget),
       this.budget
     );
-    const valueSql = this.budget
-      .sql`SUBSTRING(${text.valueSql} FROM ${start.valueSql}::integer FOR ${length.valueSql}::integer)`;
+    const startSql = this.textPositionSql(start.valueSql);
+    // SUBSTRING raises 22011 for a negative length; it selects no text, like 0.
+    const lengthSql = this.clampedIntegerSql(length.valueSql, 0, MAX_TEXT_POSITION);
+    const valueSql = this.budget.sql`SUBSTRING(${text.valueSql} FROM ${startSql} FOR ${lengthSql})`;
     return makeExpr(
       guardValueSql(valueSql, errorCondition, this.budget),
       'string',
@@ -1093,7 +1157,8 @@ export class FormulaSqlPgFunctions extends FormulaSqlPgExpressionBuilder {
       buildErrorLiteral('TYPE', 'cannot_cast_to_text', this.budget),
       this.budget
     );
-    const valueSql = this.budget.sql`LEFT(${text.valueSql}, ${length.valueSql}::integer)`;
+    const valueSql = this.budget
+      .sql`LEFT(${text.valueSql}, ${this.textPositionSql(length.valueSql)})`;
     return makeExpr(
       guardValueSql(valueSql, errorCondition, this.budget),
       'string',
@@ -1115,7 +1180,8 @@ export class FormulaSqlPgFunctions extends FormulaSqlPgExpressionBuilder {
       buildErrorLiteral('TYPE', 'cannot_cast_to_text', this.budget),
       this.budget
     );
-    const valueSql = this.budget.sql`RIGHT(${text.valueSql}, ${length.valueSql}::integer)`;
+    const valueSql = this.budget
+      .sql`RIGHT(${text.valueSql}, ${this.textPositionSql(length.valueSql)})`;
     return makeExpr(
       guardValueSql(valueSql, errorCondition, this.budget),
       'string',
@@ -1141,8 +1207,14 @@ export class FormulaSqlPgFunctions extends FormulaSqlPgExpressionBuilder {
       buildErrorLiteral('TYPE', 'cannot_cast_to_text', this.budget),
       this.budget
     );
+    // OVERLAY raises 22011 for a start before the first character. Positions before
+    // the text still use up characters of the length, as they do in MID.
+    const startSql = this.clampedIntegerSql(start.valueSql, 1, MAX_TEXT_POSITION);
+    const skippedSql = this.budget
+      .sql`1 - GREATEST(LEAST(${start.valueSql}, 1), ${-MAX_TEXT_POSITION})::integer`;
+    const lengthSql = this.budget.sql`${this.textPositionSql(length.valueSql)} - (${skippedSql})`;
     const valueSql = this.budget
-      .sql`OVERLAY(${text.valueSql} PLACING ${replacement.valueSql} FROM ${start.valueSql}::integer FOR ${length.valueSql}::integer)`;
+      .sql`OVERLAY(${text.valueSql} PLACING ${replacement.valueSql} FROM ${startSql} FOR ${lengthSql})`;
     return makeExpr(
       guardValueSql(valueSql, errorCondition, this.budget),
       'string',
@@ -1380,16 +1452,19 @@ export class FormulaSqlPgFunctions extends FormulaSqlPgExpressionBuilder {
       buildErrorLiteral('TYPE', 'cannot_cast_to_text', this.budget),
       this.budget
     );
+    // A result that is too long must keep failing with 54000: computed updates and
+    // queries report that code as a resource limit. 22003 would be retried instead.
+    const countSql = this.clampedIntegerSql(count.valueSql, 0, MAX_INTEGER);
     const maxBytes = this.translator.maxIntermediateTextBytes;
     const valueSql =
       maxBytes === undefined
-        ? this.budget.sql`REPEAT(${text.valueSql}, ${count.valueSql}::integer)`
+        ? this.budget.sql`REPEAT(${text.valueSql}, ${countSql})`
         : this.guardTextAllocation(
             maxBytes,
             this.budget.sql`REPEAT(_rept.value, _rept.count)`,
             this.budget.sql`OCTET_LENGTH(_rept.value)::bigint * GREATEST(_rept.count, 0)`,
             this.budget.sql`(SELECT (${text.valueSql})::text AS value,
-              ${count.valueSql}::integer AS count OFFSET 0) AS _rept`
+              ${countSql} AS count OFFSET 0) AS _rept`
           );
     return makeExpr(
       guardValueSql(valueSql, errorCondition, this.budget),

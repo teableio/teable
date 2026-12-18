@@ -37,7 +37,7 @@ import {
   type TableQuerySqlDiagnostic,
 } from './domain';
 import type { TableQueryObservationPublisher } from './ports';
-import { toOperatorFamily } from './queryConfigShape';
+import { recordOrderNulls, toOperatorFamily } from './queryConfigShape';
 import {
   attachTableQuerySqlDiagnosticsCollector,
   defaultTableQuerySqlDiagnosticsConfig,
@@ -314,22 +314,23 @@ const describeConditionSpec = (
   const walk = (
     node: ISpecification<TableRecord, ITableRecordConditionSpecVisitor>,
     ands: number,
-    ors: number
+    ors: number,
+    negated = false
   ) => {
     if (node instanceof NotSpec) {
-      walk(node.innerSpec(), ands, ors);
+      walk(node.innerSpec(), ands, ors, !negated);
       return;
     }
     if (node instanceof AndSpec) {
       andDepth = Math.max(andDepth, ands + 1);
-      walk(node.leftSpec(), ands + 1, ors);
-      walk(node.rightSpec(), ands + 1, ors);
+      walk(node.leftSpec(), ands + 1, ors, negated);
+      walk(node.rightSpec(), ands + 1, ors, negated);
       return;
     }
     if (node instanceof OrSpec) {
       orDepth = Math.max(orDepth, ors + 1);
-      walk(node.leftSpec(), ands, ors + 1);
-      walk(node.rightSpec(), ands, ors + 1);
+      walk(node.leftSpec(), ands, ors + 1, negated);
+      walk(node.rightSpec(), ands, ors + 1, negated);
       return;
     }
     if (node instanceof RecordValueConditionSpec) {
@@ -337,10 +338,9 @@ const describeConditionSpec = (
       fields.push({
         fieldId: node.field().id().toString(),
         fieldType: node.field().type().toString(),
-        operatorFamily: toOperatorFamily(
-          node.operator(),
-          isRecordConditionFieldReferenceValue(node.value())
-        ),
+        operatorFamily: negated
+          ? 'unknown'
+          : toOperatorFamily(node.operator(), isRecordConditionFieldReferenceValue(node.value())),
       });
     }
   };
@@ -358,19 +358,36 @@ const buildRecordQueryShape = (
 ): Result<TableQueryShape, DomainError> => {
   const search = options?.search;
   const orderBy = options?.orderBy ?? [];
-  const queryKind: TableQueryKind = extras?.queryKind
-    ? extras.queryKind
-    : search
+  const queryKind: TableQueryKind =
+    extras?.queryKind ??
+    (search
       ? 'search'
       : spec
         ? 'filter'
         : orderBy.some((item) => 'fieldId' in item)
           ? 'sort'
-          : 'recordList';
-  const searchFieldsResult = search?.search.resolveFields(table, {
+          : 'recordList');
+  return TableQueryShape.create({
+    queryKind,
+    whereShape: describeConditionSpec(spec),
+    searchShape: search && describeSearch(table, search, options?.searchAccessPath, extras),
+    orderShape: describeOrder(orderBy),
+    aggregationShape: extras?.aggregationShape,
+    executionShape,
+  });
+};
+
+type ObservedOptions = ITableRecordQueryOptions | ITableRecordQueryStreamOptions;
+
+function describeSearch(
+  table: Table,
+  search: NonNullable<ObservedOptions['search']>,
+  searchAccessPath: ObservedOptions['searchAccessPath'],
+  extras?: ObservationShapeExtras
+) {
+  const searchFieldsResult = search.search.resolveFields(table, {
     visibleFieldIds: search.visibleFieldIds,
   });
-  const searchAccessPath = options?.searchAccessPath;
   const selectedScope =
     search?.search.searchesAllFields() &&
     searchAccessPath?.kind === 'generated_text' &&
@@ -391,58 +408,55 @@ const buildRecordQueryShape = (
     extras?.usedSearchAccessPath?.used ?? searchAccessPath?.kind;
   const searchesAllFields = (search?.search.searchesAllFields() ?? false) && !selectedScope;
 
-  return TableQueryShape.create({
-    queryKind,
-    whereShape: describeConditionSpec(spec),
-    searchShape: search
+  return {
+    indexedBranches: extras?.usedSearchAccessPath?.indexedBranches,
+    fieldCount: searchFieldCount ?? table.getFields().length,
+    allFields: searchesAllFields,
+    ...(!searchesAllFields && searchedFieldIds ? { searchedFieldIds } : {}),
+    valueLengthBucket: bucketSearchLength(search.search.value.length),
+    searchMode:
+      effectiveSearchAccessPathKind === 'generated_tsvector'
+        ? 'full_text'
+        : effectiveSearchAccessPathKind === 'generated_text'
+          ? 'substring'
+          : 'ilike',
+    searchScope: searchesAllFields ? 'all_fields' : 'selected_fields',
+    ...(effectiveSearchAccessPathKind === 'generated_tsvector' &&
+    searchAccessPath?.kind === 'generated_tsvector'
       ? {
-          indexedBranches: extras?.usedSearchAccessPath?.indexedBranches,
-          fieldCount: searchFieldCount ?? table.getFields().length,
-          allFields: searchesAllFields,
-          ...(!searchesAllFields && searchedFieldIds ? { searchedFieldIds } : {}),
-          valueLengthBucket: bucketSearchLength(search.search.value.length),
-          searchMode:
-            effectiveSearchAccessPathKind === 'generated_tsvector'
-              ? 'full_text'
-              : effectiveSearchAccessPathKind === 'generated_text'
-                ? 'substring'
-                : 'ilike',
-          searchScope: searchesAllFields ? 'all_fields' : 'selected_fields',
-          ...(effectiveSearchAccessPathKind === 'generated_tsvector' &&
-          searchAccessPath?.kind === 'generated_tsvector'
+          languageConfig: searchAccessPath.languageConfig,
+          coveredFieldIds: searchAccessPath.coveredFieldIds
+            .map((fieldId) => fieldId.toString())
+            .sort((a, b) => Number(a > b) - Number(a < b)),
+        }
+      : {}),
+  } as const;
+}
+
+function describeOrder(orderBy: NonNullable<ObservedOptions['orderBy']>) {
+  return orderBy.length
+    ? {
+        fields: orderBy.map<TableQueryOrderFieldShape>((item) =>
+          'fieldId' in item
             ? {
-                languageConfig: searchAccessPath.languageConfig,
-                coveredFieldIds: searchAccessPath.coveredFieldIds
-                  .map((fieldId) => fieldId.toString())
-                  .sort((a, b) => Number(a > b) - Number(a < b)),
+                fieldId: item.fieldId.toString(),
+                direction: item.direction,
+                nulls: recordOrderNulls(item.direction),
+                source: 'sort',
               }
-            : {}),
-        }
-      : undefined,
-    orderShape: orderBy.length
-      ? {
-          fields: orderBy.map<TableQueryOrderFieldShape>((item) =>
-            'fieldId' in item
-              ? {
-                  fieldId: item.fieldId.toString(),
-                  direction: item.direction,
-                  source: 'sort',
-                }
-              : {
-                  systemColumn: item.column,
-                  direction: item.direction,
-                  source:
-                    item.column.startsWith('__row_') || item.column === '__auto_number'
-                      ? 'tieBreaker'
-                      : 'sort',
-                }
-          ),
-        }
-      : undefined,
-    aggregationShape: extras?.aggregationShape,
-    executionShape,
-  });
-};
+            : {
+                systemColumn: item.column,
+                direction: item.direction,
+                nulls: recordOrderNulls(item.direction, item.column),
+                source:
+                  item.column.startsWith('__row_') || item.column === '__auto_number'
+                    ? 'tieBreaker'
+                    : 'sort',
+              }
+        ),
+      }
+    : undefined;
+}
 
 const floorDate = (date: Date, windowMs: number): Date =>
   new Date(Math.floor(date.getTime() / windowMs) * windowMs);

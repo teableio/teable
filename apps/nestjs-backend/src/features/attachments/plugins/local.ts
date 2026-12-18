@@ -320,10 +320,7 @@ export class LocalStorage implements StorageAdapter {
       hash,
       mimetype,
       size,
-      url: this.getUrl(bucket, path, {
-        respHeaders: forceAttachmentDisposition({ 'Content-Type': mimetype }),
-        expiresDate: -1,
-      }),
+      url: this.getObjectUrl(bucket, path, mimetype),
     };
 
     if (!isImage(mimetype ?? '')) {
@@ -333,6 +330,13 @@ export class LocalStorage implements StorageAdapter {
       ...meta,
       ...(await this.getFileMate(resolveWithinStorage(this.storageDir, bucket, path))),
     };
+  }
+
+  getObjectUrl(bucket: string, path: string, mimetype: string) {
+    return this.getUrl(bucket, path, {
+      respHeaders: forceAttachmentDisposition({ 'Content-Type': mimetype }),
+      expiresDate: -1,
+    });
   }
 
   async getPreviewUrl(

@@ -3,8 +3,9 @@ import type { DependencyContainer } from '@teable/v2-di';
 import { err, ok } from 'neverthrow';
 import { afterEach, describe, expect, it, vi, type Mock } from 'vitest';
 
+import { AnalyzeAndRecommendTableQueryCommand } from './application';
 import { TableQueryDecisionPolicy } from './decisionPolicy';
-import { TableQueryRemediationTask } from './domain';
+import { TableQueryObservationWindow, TableQueryRemediationTask, TableQueryShape } from './domain';
 import {
   reclaimDropTaskId,
   runReclaimSweepOnce,
@@ -702,6 +703,61 @@ describe('startTableQueryOpsManualSearchTaskWorker', () => {
 describe('startTableQueryOpsAnalyzerIfEnabled', () => {
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it('rechecks the managed shape on later ticks without combining windows for acceptance', async () => {
+    vi.useFakeTimers();
+    const observation = (offset: number, requestCount = 4, published = false) =>
+      TableQueryObservationWindow.create({
+        baseId: 'bseTest',
+        tableId: 'tblTest',
+        windowStart: new Date(NOW.getTime() - offset),
+        windowSizeSeconds: 300,
+        shape: TableQueryShape.create({
+          queryKind: 'filter',
+          executionShape: { durationMs: 20, timedOut: false },
+          publishedQuery: published ? { queryId: 'qlb0123456789abcdef', revision: 1 } : undefined,
+        })._unsafeUnwrap(),
+        requestCount,
+        slowCount: 0,
+        timeoutCount: offset === 300_000 ? 1 : 0,
+        dbErrorCount: 0,
+        totalDurationMs: requestCount * 20,
+        maxDurationMs: 20,
+      })._unsafeUnwrap();
+    const timedOut = observation(300_000);
+    const windows = [observation(0, 200, true), timedOut, observation(0), observation(600_000)];
+    const execute = vi.fn().mockResolvedValue(ok({}));
+    const values = new Map<symbol, unknown>([
+      [
+        v2TableOpsTokens.analyzerConfig,
+        { enabled: true, intervalMs: 60_000, lookbackMs: 900_000, batchSize: 4, workerId: 'one' },
+      ],
+      [v2TableOpsTokens.clock, { now: () => NOW }],
+      [v2TableOpsTokens.observationReader, { findRecent: async () => ok(windows) }],
+      [v2CoreTokens.commandBus, { execute }],
+    ]);
+    const container = {
+      isRegistered: () => false,
+      resolve: (token: symbol) => values.get(token),
+    } as unknown as DependencyContainer;
+    const handle = startTableQueryOpsAnalyzerIfEnabled(container, {} as IExecutionContext);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(execute).toHaveBeenCalledTimes(1);
+      expect(execute.mock.calls[0][1].observation).toBe(timedOut);
+
+      const hot = observation(0, 10);
+      windows[2] = hot;
+      await vi.advanceTimersByTimeAsync(60_000);
+      const analyzed = execute.mock.calls.map(([, command]) => {
+        expect(command).toBeInstanceOf(AnalyzeAndRecommendTableQueryCommand);
+        return command.observation;
+      });
+      expect(analyzed).toEqual([timedOut, timedOut, hot]);
+    } finally {
+      handle?.stop();
+    }
   });
 
   it('does not overlap analyzer ticks while a run is in flight', async () => {

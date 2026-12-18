@@ -21,6 +21,7 @@ import {
 } from '@teable/openapi';
 import type {
   IAIConfig,
+  IAIConfigVo,
   IAiGenerateRo,
   IGatewayApiModel,
   IGetAIConfig,
@@ -454,7 +455,12 @@ export class AiService implements OnModuleInit {
   }
 
   // eslint-disable-next-line sonarjs/cognitive-complexity
-  async getAIConfigBySpaceId(spaceId: string) {
+  async getMergedAIConfig(
+    scope: { baseId: string } | { spaceId: string },
+    aiConfig: IAIConfigVo | null | undefined
+  ): Promise<IAIConfig> {
+    const spaceId =
+      'spaceId' in scope ? scope.spaceId : await this.getSpaceIdByBaseId(scope.baseId);
     const aiIntegration = await this.prismaService.integration.findFirst({
       where: { resourceId: spaceId, type: IntegrationType.AI, enable: true },
     });
@@ -465,8 +471,6 @@ export class AiService implements OnModuleInit {
           `integration:${aiIntegration.id}`
         )
       : null;
-    const { aiConfig } = await this.settingService.getSetting();
-
     const hasInstanceAIConfig =
       aiConfig &&
       (aiConfig.enable ||
@@ -548,6 +552,12 @@ export class AiService implements OnModuleInit {
       } as IAIConfig;
     }
 
+    return config;
+  }
+
+  async getAIConfigBySpaceId(spaceId: string) {
+    const { aiConfig } = await this.settingService.getSetting();
+    let config = await this.getMergedAIConfig({ spaceId }, aiConfig);
     const tierCreditRatio = this.getChatTierCreditRatio(
       config.chatModel,
       config.llmProviders,

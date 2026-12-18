@@ -75,6 +75,8 @@ export class AuthService {
       allowSystemUser?: boolean;
       source?: IJwtAuthInfo['source'];
       sandboxPrincipal?: IJwtAuthInfo['sandboxPrincipal'];
+      /** Named only by the code starting the turn: a token minted from another never inherits it. */
+      chatTurn?: IJwtAuthInfo['chatTurn'];
     } = {}
   ) {
     const { expiresIn = '10m', userId, allowSystemUser, source } = options;
@@ -86,6 +88,7 @@ export class AuthService {
       ...(allowSystemUser ? { allowSystemUser: true } : {}),
       ...(effectiveSource ? { source: effectiveSource } : {}),
       ...(sandboxPrincipal ? { sandboxPrincipal } : {}),
+      ...(options.chatTurn ? { chatTurn: options.chatTurn } : {}),
     };
     return {
       accessToken: await this.jwtService.signAsync(payload, { expiresIn }),

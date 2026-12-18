@@ -623,19 +623,21 @@ export class TableUpdateFlow {
     reciprocalTable: Table | undefined,
     work: UnitOfWorkPort.UnitOfWorkOperation<void>
   ) {
-    if (!reciprocalTable || this.unitOfWork.usesSinglePhysicalDatabase?.() !== false) {
+    if (!reciprocalTable) {
       return this.unitOfWork.withTransaction(context, work, { scope: 'meta' });
     }
-    // A reciprocal column created during prepare must share the host's data
-    // transaction. Replaying just the data phase would repeat metadata writes.
+    const singleDatabase = this.unitOfWork.usesSinglePhysicalDatabase?.();
+    if (singleDatabase === undefined && !this.tableRepository.tryLockSchemaUpdates) {
+      return this.unitOfWork.withTransaction(context, work, { scope: 'meta' });
+    }
+    // Opposite conversions hold disjoint host leases. Reserve both roots and
+    // validate both snapshots before prepare can write either reciprocal field.
     return this.unitOfWork.withTransaction(
       context,
       async (meta) => {
-        // Reciprocal DDL can touch the host's FK before its own metadata is
-        // persisted. A concurrent conversion may name that host as its target.
         if (!this.tableRepository.tryLockSchemaUpdates) {
           return err(
-            domainError.invariant({ message: 'Split schema updates require metadata locking' })
+            domainError.invariant({ message: 'Reciprocal conversions require metadata locking' })
           );
         }
         const locked = await this.tableRepository.tryLockSchemaUpdates(meta, {
@@ -644,13 +646,26 @@ export class TableUpdateFlow {
           reciprocal: reciprocalTable,
         });
         if (locked.isErr()) return err(locked.error);
+        if (singleDatabase !== false) return work(meta);
+        // On split databases prepare and the host must share one data transaction.
         return this.unitOfWork.withTransaction(
           meta,
           (data) => work(activateUnitOfWorkScope(data, 'meta')),
           { scope: 'data', retry: false }
         );
       },
-      { scope: 'meta' }
+      {
+        scope: 'meta',
+        // Only the single-database owner knows both metadata and DDL rolled back.
+        onRetryExhausted: singleDatabase
+          ? (cause) =>
+              domainError.conflict({
+                code: 'schema_coordination.busy',
+                message: 'A related table is busy. Retry the field change.',
+                cause,
+              })
+          : undefined,
+      }
     );
   }
 

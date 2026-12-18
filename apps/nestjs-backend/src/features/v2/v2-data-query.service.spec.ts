@@ -16,9 +16,16 @@ import { ClsService } from 'nestjs-cls';
 import { err, ok } from 'neverthrow';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { IClsStore } from '../../types/cls';
+import { V2DataQueryController } from './v2-data-query.controller';
 import { V2DataQueryService } from './v2-data-query.service';
 
-const mocks = vi.hoisted(() => ({ admit: vi.fn(), execute: vi.fn(), executeRelation: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  admit: vi.fn(),
+  execute: vi.fn(),
+  executeRelation: vi.fn(),
+  capture: vi.fn(),
+}));
+vi.mock('../../sentry-handled-error', () => ({ captureHandledError: mocks.capture }));
 vi.mock('./v2-data-query-admission', () => ({ admitDataQueryResource: mocks.admit }));
 vi.mock('./v2-container.service', () => ({ V2ContainerService: class V2ContainerService {} }));
 vi.mock('./v2-execution-context.factory', () => ({
@@ -231,6 +238,55 @@ describe('V2DataQueryService readonly validation acquisition', () => {
     expect(fixture.getPreviewContainer).not.toHaveBeenCalled();
     expect(fixture.getContainerForRoutingSnapshot).toHaveBeenCalledWith(admission);
     expect(mocks.execute).toHaveBeenCalledOnce();
+  });
+
+  it('gives the route the error behind a 500 and reports nothing itself', async () => {
+    const fixture = setup(false);
+    const failure = domainError.infrastructure({
+      code: 'data_query.execution_failed',
+      message: 'Unable to execute data query',
+      details: { sqlState: '53300' },
+    });
+    mocks.execute.mockResolvedValue(err(failure));
+    const thrown = new Error('Synthetic metadata failure');
+    await fixture.cls.runWith(actor, async () => {
+      const returned = await fixture.service.executeRun({ definition });
+      expect(returned.response.status).toBe(500);
+      expect(returned.failure).toBe(failure);
+      expect((await fixture.service.executeLibrary(baseId, { definition })).status).toBe(500);
+      fixture.getContainer.mockRejectedValueOnce(thrown);
+      const caught = await fixture.service.executeRun({ definition });
+      expect(caught.response.status).toBe(500);
+      expect(caught.failure).toBe(thrown);
+    });
+
+    expect(mocks.capture).not.toHaveBeenCalled();
+  });
+
+  it('reports a validate 500 through the route once and not for a direct caller', async () => {
+    const fixture = setup(true);
+    const thrown = new Error('Synthetic metadata failure');
+    fixture.getPreviewContainer.mockRejectedValue(thrown);
+    const status = vi.fn();
+    await fixture.cls.runWith(actor, async () => {
+      await new V2DataQueryController(fixture.service).validate(
+        { definition },
+        { headers: {} } as never,
+        { status } as never
+      );
+      // App snapshot validation calls validate() directly and answers the failure itself.
+      expect((await fixture.service.validate({ definition })).status).toBe(500);
+    });
+
+    expect(status).toHaveBeenCalledWith(500);
+    expect(fixture.getPreviewContainer.mock.settledResults).toEqual([
+      { type: 'rejected', value: thrown },
+      { type: 'rejected', value: thrown },
+    ]);
+    expect(mocks.capture).toHaveBeenCalledOnce();
+    expect(mocks.capture).toHaveBeenCalledWith(expect.any(Error), {
+      type: 'v2_data_query.server_error',
+    });
   });
 });
 

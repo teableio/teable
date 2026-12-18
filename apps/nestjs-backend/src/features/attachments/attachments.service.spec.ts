@@ -439,13 +439,52 @@ describe('AttachmentsService', () => {
   });
 
   describe('notify', () => {
-    const create = vi.fn();
     const signatureKey = 'attachment:signature:token' as const;
+    const stored = {
+      token: 'token',
+      size: 5,
+      mimetype: 'image/png',
+      width: 2,
+      height: 3,
+      path: 'table/token',
+    };
+    const cropJob = {
+      token: 'token',
+      path: 'table/token',
+      mimetype: 'image/png',
+      height: 3,
+      bucket: 'private-bucket',
+    };
+    const findUnique = vi.fn();
+    const createManyAndReturn = vi.fn();
+    const findUniqueOrThrow = vi.fn();
+
+    const mockUploadedImage = () => {
+      const url = '/private-bucket/table/token';
+      const getObjectMeta = vi.spyOn(service.storageAdapter, 'getObjectMeta').mockResolvedValue({
+        hash: 'hash',
+        size: 5,
+        mimetype: 'image/png',
+        width: 2,
+        height: 3,
+        url,
+      });
+      const getObjectUrl = vi.spyOn(service.storageAdapter, 'getObjectUrl').mockReturnValue(url);
+      vi.spyOn(service['attachmentsStorageService'], 'getPreviewUrlByPath').mockResolvedValue(
+        'https://storage.example.com/preview'
+      );
+      const cropAdd = vi
+        .spyOn(service['attachmentsCropQueueProcessor'].queue, 'add')
+        .mockResolvedValue(undefined as never);
+      return { getObjectMeta, getObjectUrl, cropAdd };
+    };
 
     beforeEach(async () => {
-      create.mockReset();
+      findUnique.mockReset().mockResolvedValue(null);
+      createManyAndReturn.mockReset().mockResolvedValue([stored]);
+      findUniqueOrThrow.mockReset().mockResolvedValue(stored);
       Object.assign(service['prismaService'], {
-        txClient: () => ({ attachments: { create } }),
+        txClient: () => ({ attachments: { findUnique, createManyAndReturn, findUniqueOrThrow } }),
       });
       await service['cacheService'].set(
         signatureKey,
@@ -467,7 +506,7 @@ describe('AttachmentsService', () => {
       // The oversized object must not stay in the bucket, nor the token stay usable.
       expect(deleteFile).toHaveBeenCalledWith('private-bucket', 'table/token');
       expect(await service['cacheService'].get(signatureKey)).toBeFalsy();
-      expect(create).not.toHaveBeenCalled();
+      expect(createManyAndReturn).not.toHaveBeenCalled();
     });
 
     it('keeps the object when reading its meta fails for another reason', async () => {
@@ -480,6 +519,50 @@ describe('AttachmentsService', () => {
 
       expect(deleteFile).not.toHaveBeenCalled();
       expect(await service['cacheService'].get(signatureKey)).toBeTruthy();
+    });
+
+    it('answers a retried notify with the stored attachment and queues its crop job again', async () => {
+      const { getObjectMeta, getObjectUrl, cropAdd } = mockUploadedImage();
+      // The first notify stored the attachment but could not queue its crop job.
+      cropAdd.mockRejectedValueOnce(new Error('queue down'));
+      await expect(service.notify('token')).rejects.toThrow('queue down');
+      findUnique.mockResolvedValue(stored);
+      // The object was written again under its signed url and no longer matches the signature.
+      getObjectMeta.mockClear().mockRejectedValue(new UploadSizeMismatchException());
+      const deleteFile = vi.spyOn(service.storageAdapter, 'deleteFile').mockResolvedValue();
+
+      const retried = await service.notify('token');
+
+      expect(retried).toEqual({
+        ...stored,
+        url: '/private-bucket/table/token',
+        presignedUrl: 'https://storage.example.com/preview',
+      });
+      expect(getObjectMeta).not.toHaveBeenCalled();
+      expect(deleteFile).not.toHaveBeenCalled();
+      expect(getObjectUrl).toHaveBeenCalledWith('private-bucket', 'table/token', 'image/png');
+      expect(cropAdd).toHaveBeenCalledTimes(2);
+      expect(cropAdd).toHaveBeenLastCalledWith('attachment_crop_image', cropJob);
+    });
+
+    it('answers a notify that raced another one with the attachment the other stored', async () => {
+      const { getObjectMeta, cropAdd } = mockUploadedImage();
+      // Its own read differs from the stored row, so the answer shows which one it is.
+      getObjectMeta.mockResolvedValue({
+        hash: 'hash',
+        size: 5,
+        mimetype: 'image/png',
+        width: 4,
+        height: 6,
+        url: '/private-bucket/table/token',
+      });
+      // The other notify stored the attachment first, so this insert is skipped.
+      createManyAndReturn.mockResolvedValue([]);
+
+      const result = await service.notify('token');
+
+      expect(result).toMatchObject({ width: 2, height: 3 });
+      expect(cropAdd).toHaveBeenCalledWith('attachment_crop_image', cropJob);
     });
   });
 

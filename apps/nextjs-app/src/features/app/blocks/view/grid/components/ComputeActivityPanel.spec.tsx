@@ -1,8 +1,11 @@
+import { AnchorContext, ComputeActivityProvider, FieldContext } from '@teable/sdk/context';
+import { ConnectionContext } from '@teable/sdk/context/app/ConnectionContext';
 import { useComputeActivity, useFields, useFieldStaticGetter } from '@teable/sdk/hooks';
+import type * as SdkHooks from '@teable/sdk/hooks';
 import type { IComputeActivityState } from '@teable/sdk/hooks';
 import type { SVGProps } from 'react';
 import { vi } from 'vitest';
-import { render, screen, userEvent } from '@/test-utils';
+import { act, fireEvent, render, screen, userEvent, within } from '@/test-utils';
 import { ComputeActivityPanel } from './ComputeActivityPanel';
 
 const { mockedT } = vi.hoisted(() => ({
@@ -391,5 +394,304 @@ describe('ComputeActivityPanel', () => {
     const { container } = render(<ComputeActivityPanel />);
 
     expect(container).toBeEmptyDOMElement();
+  });
+
+  it('stops ticking delay seconds and shows unavailable toolbar status for stale active snapshots when observation is unavailable', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-12-17T12:00:00.000Z'));
+      mockedUseFields.mockReturnValue([
+        { id: 'fldWaiting', name: 'Waiting rollup', type: 'rollup', canReadFieldRecord: true },
+        { id: 'fldRunning', name: 'Running formula', type: 'formula', canReadFieldRecord: true },
+      ] as never);
+      setActivity({
+        fldWaiting: { status: 'queued', queuedAt: new Date(Date.now() - 8_092_000).toISOString() },
+        fldRunning: { status: 'running', startedAt: new Date(Date.now() - 120_000).toISOString() },
+      });
+      mockedUseComputeActivity.mockReturnValue({
+        ...mockedUseComputeActivity(),
+        observationState: 'unavailable',
+      });
+
+      render(<ComputeActivityPanel />);
+
+      const trigger = screen.getByRole('button', { name: 'computeActivity.statusUnavailable' });
+      expect(trigger).toHaveTextContent('computeActivity.statusUnavailable');
+      expect(trigger.querySelector('.animate-spin')).toBeNull();
+      expect(mockedT).not.toHaveBeenCalledWith('computeActivity.delayed', expect.anything());
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000);
+      });
+      expect(mockedT).not.toHaveBeenCalledWith('computeActivity.delayed', expect.anything());
+
+      fireEvent.click(trigger);
+
+      const dialog = screen.getByRole('dialog');
+      const statusEl = screen.getByRole('status');
+      expect(statusEl).toHaveTextContent('computeActivity.statusUnavailable');
+      expect(statusEl).toHaveAccessibleDescription('computeActivity.statusUnavailableDescription');
+      expect(within(dialog).getAllByText('computeActivity.statusUnavailable')).toHaveLength(1);
+      expect(dialog.querySelector('.animate-spin')).toBeNull();
+      expect(screen.getByRole('button', { name: 'computeActivity.refreshStatus' })).toBeEnabled();
+      expect(screen.getByText('computeActivity.snapshotMayBeStale')).toBeInTheDocument();
+      expect(screen.getByText('Running formula')).toBeInTheDocument();
+      expect(screen.getByText('Waiting rollup')).toBeInTheDocument();
+      expect(screen.queryByText('computeActivity.delayed')).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('preserves higher-priority confirmed alerts over unavailable status when stale active fields exist', () => {
+    const staleQueuedAt = new Date(Date.now() - 8_092_000).toISOString();
+    mockedUseFields.mockReturnValue([
+      { id: 'fldWaiting', name: 'Waiting rollup', type: 'rollup', canReadFieldRecord: true },
+      { id: 'fldFailed', name: 'Failed formula', type: 'formula', canReadFieldRecord: true },
+    ] as never);
+
+    setActivity({
+      fldWaiting: { status: 'queued', queuedAt: staleQueuedAt },
+    });
+    const baseActivity = mockedUseComputeActivity();
+    mockedUseComputeActivity.mockReturnValue({
+      ...baseActivity,
+      observationState: 'unavailable',
+      diagnostics: { ...baseActivity.diagnostics!, executionState: 'paused' },
+    });
+    const { rerender } = render(<ComputeActivityPanel />);
+    const pausedButton = screen.getByRole('button', { name: 'computeActivity.paused' });
+    expect(pausedButton.querySelector('.animate-spin')).toBeNull();
+
+    setActivity({
+      fldWaiting: {
+        status: 'queued',
+        queuedAt: staleQueuedAt,
+        reliability: { unresolvedCount: 1, oldestUnresolvedAt: null, scopeComplete: true },
+      },
+    });
+    mockedUseComputeActivity.mockReturnValue({
+      ...mockedUseComputeActivity(),
+      observationState: 'unavailable',
+    });
+    rerender(<ComputeActivityPanel />);
+    const unresolvedButton = screen.getByRole('button', {
+      name: 'computeActivity.resultsNotUpdated',
+    });
+    expect(unresolvedButton.querySelector('.animate-spin')).toBeNull();
+
+    setActivity({
+      fldWaiting: { status: 'queued', queuedAt: staleQueuedAt },
+    });
+    const unknownActivity = mockedUseComputeActivity();
+    mockedUseComputeActivity.mockReturnValue({
+      ...unknownActivity,
+      observationState: 'unavailable',
+      diagnostics: {
+        ...unknownActivity.diagnostics!,
+        reliability: { unresolvedCount: 1, oldestUnresolvedAt: null, scopeComplete: false },
+      },
+    });
+    rerender(<ComputeActivityPanel />);
+    const unknownButton = screen.getByRole('button', { name: 'computeActivity.unknownImpact' });
+    expect(unknownButton.querySelector('.animate-spin')).toBeNull();
+
+    setActivity({
+      fldWaiting: { status: 'queued', queuedAt: staleQueuedAt },
+      fldFailed: { status: 'failed' },
+    });
+    mockedUseComputeActivity.mockReturnValue({
+      ...mockedUseComputeActivity(),
+      observationState: 'unavailable',
+    });
+    rerender(<ComputeActivityPanel />);
+    const failedButton = screen.getByRole('button', {
+      name: 'computeActivity.fieldCalculationsFailed',
+    });
+    expect(failedButton).toHaveTextContent('computeActivity.failedSummary');
+    expect(failedButton.querySelector('.animate-spin')).toBeNull();
+    expect(mockedT).not.toHaveBeenCalledWith('computeActivity.delayed', expect.anything());
+  });
+
+  it('recovers cleanly when observation becomes available again', () => {
+    mockedUseFields.mockReturnValue([
+      { id: 'fldWaiting', name: 'Waiting rollup', type: 'rollup', canReadFieldRecord: true },
+    ] as never);
+    setActivity({
+      fldWaiting: { status: 'queued', queuedAt: new Date(Date.now() - 120_000).toISOString() },
+    });
+    mockedUseComputeActivity.mockReturnValue({
+      ...mockedUseComputeActivity(),
+      observationState: 'unavailable',
+    });
+
+    const { container, rerender } = render(<ComputeActivityPanel />);
+    expect(
+      screen.getByRole('button', { name: 'computeActivity.statusUnavailable' })
+    ).toBeInTheDocument();
+
+    mockedUseComputeActivity.mockReturnValue({
+      ...mockedUseComputeActivity(),
+      observationState: 'available',
+    });
+    rerender(<ComputeActivityPanel />);
+    const delayedButton = screen.getByRole('button', { name: 'computeActivity.delayed' });
+    expect(delayedButton.querySelector('.animate-spin')).not.toBeNull();
+
+    setActivity({ fldWaiting: { status: 'idle' } });
+    mockedUseComputeActivity.mockReturnValue({
+      ...mockedUseComputeActivity(),
+      observationState: 'available',
+    });
+    rerender(<ComputeActivityPanel />);
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  describe('with the live provider', () => {
+    const makeFields = () => [
+      { id: 'fldFormula', name: 'Revenue formula', type: 'formula', canReadFieldRecord: true },
+    ];
+    const snapshot = (status: string) =>
+      new Response(
+        JSON.stringify({
+          ok: true,
+          data: {
+            tableId: 'tblTest',
+            baseId: 'bseTest',
+            table: null,
+            fields: [{ fieldId: 'fldFormula', status }],
+            diagnostics: {
+              computeMode: 'server',
+              activeFieldCount: 0,
+              queuedFieldCount: 0,
+              calculatingFieldCount: 0,
+              failedFieldCount: 0,
+              highComplexityFieldCount: 0,
+              anomalies: [],
+            },
+          },
+        })
+      );
+    const failed = (status: number) => new Response(JSON.stringify({ ok: false }), { status });
+    const calculatingButton = () =>
+      screen.queryByRole('button', { name: 'computeActivity.fieldsCalculating' });
+
+    const LivePanel = ({
+      fields,
+      mounted = true,
+    }: {
+      fields: ReturnType<typeof makeFields>;
+      mounted?: boolean;
+    }) => (
+      <ConnectionContext.Provider value={{ connected: true }}>
+        <AnchorContext.Provider value={{ baseId: 'bseTest', tableId: 'tblTest' }}>
+          <FieldContext.Provider value={{ fields: fields as never[] }}>
+            {mounted && (
+              <ComputeActivityProvider>
+                <ComputeActivityPanel />
+              </ComputeActivityProvider>
+            )}
+          </FieldContext.Provider>
+        </AnchorContext.Provider>
+      </ConnectionContext.Provider>
+    );
+
+    const serveActivity = async (
+      fields: ReturnType<typeof makeFields>,
+      responses: Response[],
+      fallback: () => Response
+    ) => {
+      vi.useFakeTimers();
+      vi.spyOn(Math, 'random').mockReturnValue(0.5);
+      const actual = await vi.importActual<typeof SdkHooks>('@teable/sdk/hooks');
+      mockedUseComputeActivity.mockImplementation(actual.useComputeActivity);
+      mockedUseFields.mockReturnValue(fields as never);
+      const fetchStatus = vi.fn(() => Promise.resolve(responses.shift() ?? fallback()));
+      vi.stubGlobal('fetch', fetchStatus);
+      return fetchStatus;
+    };
+
+    // React Query reports a failed fetch from a zero-delay timer queued after the tick.
+    const advance = async (ms: number) => {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+    };
+
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
+    });
+
+    it('drops a running calculation and offers no refresh once a refresh is denied', async () => {
+      const fields = makeFields();
+      const fetchStatus = await serveActivity(fields, [snapshot('running'), failed(403)], () =>
+        snapshot('idle')
+      );
+
+      const { container } = render(<LivePanel fields={fields} />);
+      await advance(0);
+      fireEvent.click(calculatingButton()!);
+      expect(screen.getByText('Revenue formula')).toBeInTheDocument();
+      expect(fetchStatus).toHaveBeenCalledTimes(1);
+
+      // The active poll refreshes after 15 s; this refresh is the one the server refuses.
+      await advance(15_000);
+      expect(fetchStatus).toHaveBeenCalledTimes(2);
+      expect(screen.queryByText('Revenue formula')).not.toBeInTheDocument();
+      expect(screen.queryByText('computeActivity.refreshStatus')).not.toBeInTheDocument();
+      expect(screen.queryByText('computeActivity.statusUnavailable')).not.toBeInTheDocument();
+      expect(screen.queryByRole('button')).not.toBeInTheDocument();
+      expect(container).toBeEmptyDOMElement();
+
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+        await vi.advanceTimersByTimeAsync(5 * 60_000);
+      });
+      expect(fetchStatus).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps a calculation withdrawn by a denial hidden after a remount until a read succeeds', async () => {
+      const fields = makeFields();
+      const fetchStatus = await serveActivity(
+        fields,
+        [snapshot('running'), failed(403), failed(500), failed(500)],
+        () => snapshot('running')
+      );
+
+      const { container, rerender } = render(<LivePanel fields={fields} />);
+      await advance(0);
+      expect(calculatingButton()).toBeInTheDocument();
+      await advance(15_000);
+      expect(fetchStatus).toHaveBeenCalledTimes(2);
+      expect(container).toBeEmptyDOMElement();
+
+      // The test wrapper keeps its query client, so the remounted subscription
+      // finds the cache entry that held the running snapshot.
+      rerender(<LivePanel fields={fields} mounted={false} />);
+      rerender(<LivePanel fields={fields} />);
+      await advance(0);
+      // Nothing from before the denial: no calculation and no column indicator.
+      const expectWithdrawn = () => {
+        expect(container).toBeEmptyDOMElement();
+        expect(fields[0]).not.toHaveProperty('isPending', true);
+      };
+      expectWithdrawn();
+      expect(fetchStatus).toHaveBeenCalledTimes(3);
+
+      // A failure after the remount keeps the usual fallback poll.
+      await advance(15_000);
+      expect(fetchStatus).toHaveBeenCalledTimes(4);
+      expectWithdrawn();
+
+      await advance(15_000);
+      expect(fetchStatus).toHaveBeenCalledTimes(5);
+      expect(calculatingButton()).toBeInTheDocument();
+      expect(fields[0]).toHaveProperty('isPending', true);
+    });
   });
 });

@@ -160,6 +160,11 @@ export enum Events {
   // within the authorized window). Fired from the single oAuthAppAuthorized
   // upsert choke point, so both the consent-screen and trusted-client paths emit.
   OAUTH_APP_AUTHORIZE = 'oauth-app.authorize',
+  // An OAuth client received the token pair for a new grant (code exchange or device-code
+  // poll; refreshes excluded). Unlike OAUTH_APP_AUTHORIZE, which the person's browser fires,
+  // this is the client's own request, so its X-Teable-Client header describes the client.
+  // Payload: OAuthAppTokenIssueEvent.
+  OAUTH_APP_TOKEN_ISSUE = 'oauth-app.token-issue',
 
   // Table export
   TABLE_EXPORT = 'table.export',

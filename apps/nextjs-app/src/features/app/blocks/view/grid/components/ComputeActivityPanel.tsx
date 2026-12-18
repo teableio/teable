@@ -52,9 +52,11 @@ const formatCount = (value: number, locale: string) => new Intl.NumberFormat(loc
 const FieldActivityStatus = ({
   status,
   paused,
+  stale,
 }: {
   status: ComputeActivityFieldClient['status'];
   paused?: boolean;
+  stale?: boolean;
 }) => {
   const { t } = useTranslation('table');
 
@@ -62,6 +64,14 @@ const FieldActivityStatus = ({
     return <span className="text-xs text-muted-foreground">{t('computeActivity.paused')}</span>;
   }
   if (status === 'running') {
+    if (stale) {
+      return (
+        <span className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
+          <Clock3 className="size-3" />
+          {t('computeActivity.calculating')}
+        </span>
+      );
+    }
     return (
       <span className="flex shrink-0 items-center gap-1 text-xs text-blue-600 dark:text-blue-500">
         <Loader2 className="size-3 animate-spin" />
@@ -104,9 +114,11 @@ const FieldActivityRow = ({
   item,
   Icon,
   paused,
+  stale,
 }: {
   item: ActivityItem;
   paused?: boolean;
+  stale?: boolean;
   Icon: ComponentType<SVGProps<SVGSVGElement>>;
 }) => {
   const { t, i18n } = useTranslation('table');
@@ -121,7 +133,7 @@ const FieldActivityRow = ({
       <div className="min-w-0 flex-1 space-y-1.5">
         <div className="flex items-center justify-between gap-3">
           <span className="truncate text-sm font-medium text-foreground">{field.name}</span>
-          <FieldActivityStatus status={meta.status} paused={paused} />
+          <FieldActivityStatus status={meta.status} paused={paused} stale={stale} />
         </div>
 
         <FieldReliabilityWarning meta={meta} />
@@ -155,10 +167,12 @@ const ActivityGroup = ({
   items,
   getIcon,
   paused,
+  stale,
 }: {
   label: string;
   items: ActivityItem[];
   paused?: boolean;
+  stale?: boolean;
   getIcon: (field: IFieldInstance) => ComponentType<SVGProps<SVGSVGElement>>;
 }) => {
   if (!items.length) return null;
@@ -170,7 +184,15 @@ const ActivityGroup = ({
       <div className="divide-y divide-border overflow-hidden rounded-md border bg-transparent dark:bg-white/5">
         {items.map((item) => {
           const Icon = getIcon(item.field);
-          return <FieldActivityRow key={item.field.id} item={item} Icon={Icon} paused={paused} />;
+          return (
+            <FieldActivityRow
+              key={item.field.id}
+              item={item}
+              Icon={Icon}
+              paused={paused}
+              stale={stale}
+            />
+          );
         })}
       </div>
     </section>
@@ -182,14 +204,34 @@ const getActivityStatusKey = (state: {
   unknownImpact: boolean;
   pendingIssue: boolean;
   hasFailedFields: boolean;
+  observationUnavailable: boolean;
   delayed: boolean;
 }) => {
-  if (state.paused) return 'computeActivity.paused';
-  if (state.unknownImpact) return 'computeActivity.unknownImpact';
-  if (state.pendingIssue) return 'computeActivity.resultsNotUpdated';
+  if (state.paused) return 'computeActivity.paused' as const;
+  if (state.unknownImpact) return 'computeActivity.unknownImpact' as const;
+  if (state.pendingIssue) return 'computeActivity.resultsNotUpdated' as const;
   if (state.hasFailedFields) return undefined;
-  if (state.delayed) return 'computeActivity.delayed';
+  if (state.observationUnavailable) return 'computeActivity.statusUnavailable' as const;
+  if (state.delayed) return 'computeActivity.delayed' as const;
   return undefined;
+};
+
+const ActivityTriggerIcon = ({
+  showLiveCalculating,
+  paused,
+  statusKey,
+}: {
+  showLiveCalculating: boolean;
+  paused?: boolean;
+  statusKey?: string;
+}) => {
+  if (showLiveCalculating && !paused) {
+    return <Loader2 className="size-3.5 animate-spin text-blue-600 dark:text-blue-500" />;
+  }
+  if (statusKey === 'computeActivity.statusUnavailable') {
+    return <Clock3 className="size-3.5 text-muted-foreground" />;
+  }
+  return <CircleAlert className="size-3.5 text-red-600 dark:text-red-500" />;
 };
 
 // Observation loss is not evidence of a calculation failure. Show it only
@@ -224,11 +266,7 @@ const ActivityStatusMessage = ({
   );
 };
 
-/** Current, permission-readable compute activity for the mounted table. */
-export const ComputeActivityPanel = () => {
-  const { t } = useTranslation('table');
-  const { fieldMetaById, diagnostics, observationState, isFetching, refetch } =
-    useComputeActivity();
+const useVisibilityClock = () => {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     const timer = setInterval(() => {
@@ -236,6 +274,81 @@ export const ComputeActivityPanel = () => {
     }, 15_000);
     return () => clearInterval(timer);
   }, []);
+  return now;
+};
+
+const getReadableActivityItems = (
+  fields: IFieldInstance[],
+  fieldMetaById: IComputeActivityState['fieldMetaById']
+): ActivityItem[] =>
+  fields.flatMap((field) => {
+    if (field.canReadFieldRecord === false) return [];
+    const meta = fieldMetaById[field.id];
+    if (!meta) return [];
+    if (meta.status === 'idle' && !(meta.reliability?.unresolvedCount ?? 0)) return [];
+    return [{ field, meta }];
+  });
+
+const getOldestActiveTimestamp = (items: ActivityItem[]) =>
+  items.reduce((oldest, { meta }) => {
+    const started = Date.parse(meta.queuedAt ?? meta.startedAt ?? '');
+    return Number.isFinite(started) ? Math.min(oldest, started) : oldest;
+  }, Infinity);
+
+const getActivityToolbarPresentation = ({
+  running,
+  queued,
+  failedCount,
+  paused,
+  unknownImpact,
+  pendingIssue,
+  observationUnavailable,
+  now,
+}: {
+  running: ActivityItem[];
+  queued: ActivityItem[];
+  failedCount: number;
+  paused?: boolean;
+  unknownImpact: boolean;
+  pendingIssue: boolean;
+  observationUnavailable: boolean;
+  now: number;
+}) => {
+  const activeCount = running.length + queued.length;
+  const oldestActive = getOldestActiveTimestamp([...running, ...queued]);
+  const delayed = !paused && !observationUnavailable && now - oldestActive > COMPUTE_DELAY_MS;
+  const statusKey = getActivityStatusKey({
+    paused,
+    unknownImpact,
+    pendingIssue,
+    hasFailedFields: failedCount > 0,
+    observationUnavailable: observationUnavailable && activeCount > 0,
+    delayed,
+  });
+  const showLiveCalculating = activeCount > 0 && !observationUnavailable;
+  const useFailedFallback = !showLiveCalculating && failedCount > 0;
+  return {
+    statusKey,
+    delaySeconds: Math.max(0, Math.floor((now - oldestActive) / 1000)),
+    showLiveCalculating,
+    summaryKey: useFailedFallback
+      ? ('computeActivity.failedSummary' as const)
+      : ('computeActivity.calculatingSummary' as const),
+    summaryCount: useFailedFallback ? failedCount : activeCount,
+    ariaLabelKey: useFailedFallback
+      ? ('computeActivity.fieldCalculationsFailed' as const)
+      : ('computeActivity.fieldsCalculating' as const),
+    showPopoverStatusMessage:
+      Boolean(statusKey) && statusKey !== 'computeActivity.statusUnavailable',
+  };
+};
+
+/** Current, permission-readable compute activity for the mounted table. */
+export const ComputeActivityPanel = () => {
+  const { t } = useTranslation('table');
+  const { fieldMetaById, diagnostics, observationState, isFetching, refetch } =
+    useComputeActivity();
+  const now = useVisibilityClock();
   const fields = useFields({ withHidden: true, withDenied: true });
   const fieldStaticGetter = useFieldStaticGetter();
   const getIcon = (field: IFieldInstance) =>
@@ -244,13 +357,7 @@ export const ComputeActivityPanel = () => {
       isConditionalLookup: field.isConditionalLookup,
       hasAiConfig: Boolean(field.aiConfig),
     }).Icon;
-  const currentItems = fields.flatMap((field) => {
-    if (field.canReadFieldRecord === false) return [];
-    const meta = fieldMetaById[field.id];
-    return meta && (meta.status !== 'idle' || (meta.reliability?.unresolvedCount ?? 0) > 0)
-      ? [{ field, meta }]
-      : [];
-  });
+  const currentItems = getReadableActivityItems(fields, fieldMetaById);
   const running = currentItems.filter((item) => item.meta.status === 'running');
   const queued = currentItems.filter((item) => item.meta.status === 'queued');
   const failed = currentItems.filter((item) => item.meta.status === 'failed');
@@ -263,32 +370,30 @@ export const ComputeActivityPanel = () => {
   const pendingIssue = unresolved.length > 0;
   const inactiveUnresolved = unresolved.filter((item) => item.meta.status === 'idle');
   const paused = diagnostics?.pause?.effective || diagnostics?.executionState === 'paused';
-  const oldestActive = [...running, ...queued].reduce((oldest, { meta }) => {
-    const started = Date.parse(meta.queuedAt ?? meta.startedAt ?? '');
-    return Number.isFinite(started) ? Math.min(oldest, started) : oldest;
-  }, Infinity);
-  const delayed = !paused && now - oldestActive > COMPUTE_DELAY_MS;
-  const statusKey = getActivityStatusKey({
+  const observationUnavailable = observationState === 'unavailable';
+  const presentation = getActivityToolbarPresentation({
+    running,
+    queued,
+    failedCount: failed.length,
     paused,
     unknownImpact,
     pendingIssue,
-    hasFailedFields: failed.length > 0,
-    delayed,
+    observationUnavailable,
+    now,
   });
-  const statusMessage = statusKey
-    ? t(statusKey, { seconds: Math.floor((now - oldestActive) / 1000) })
-    : undefined;
-  const activeCount = running.length + queued.length;
-  const failedCount = failed.length;
-  const summary =
-    activeCount > 0
-      ? t('computeActivity.calculatingSummary', { count: activeCount })
-      : t('computeActivity.failedSummary', { count: failedCount });
-  const ariaLabel =
-    activeCount > 0
-      ? t('computeActivity.fieldsCalculating', { count: activeCount })
-      : t('computeActivity.fieldCalculationsFailed', { count: failedCount });
+  let statusMessage: string | undefined;
+  if (presentation.statusKey === 'computeActivity.delayed') {
+    statusMessage = t(presentation.statusKey, { seconds: presentation.delaySeconds });
+  } else if (presentation.statusKey) {
+    statusMessage = t(presentation.statusKey);
+  }
+  const summary = t(presentation.summaryKey, { count: presentation.summaryCount });
+  const ariaLabel = t(presentation.ariaLabelKey, { count: presentation.summaryCount });
+  const popoverStatusMessage = presentation.showPopoverStatusMessage ? statusMessage : undefined;
+  const showStaleHint = observationUnavailable && currentItems.length > 0;
 
+  // Access was refused (401/403): there is no status this user may see or refresh.
+  if (observationState === 'denied') return null;
   if (!currentItems.length && !statusMessage) return null;
 
   return (
@@ -301,11 +406,11 @@ export const ComputeActivityPanel = () => {
             className="h-7 gap-1.5 px-2"
             aria-label={statusMessage ?? ariaLabel}
           >
-            {activeCount > 0 && !paused ? (
-              <Loader2 className="size-3.5 animate-spin text-blue-600 dark:text-blue-500" />
-            ) : (
-              <CircleAlert className="size-3.5 text-red-600 dark:text-red-500" />
-            )}
+            <ActivityTriggerIcon
+              showLiveCalculating={presentation.showLiveCalculating}
+              paused={paused}
+              statusKey={presentation.statusKey}
+            />
             <span className="hidden @xl/toolbar:inline">{statusMessage ?? summary}</span>
           </Button>
         </PopoverTrigger>
@@ -328,15 +433,15 @@ export const ComputeActivityPanel = () => {
           </div>
           <div className="min-h-0 overflow-y-auto px-4 pb-4">
             <div className="space-y-4">
-              {statusMessage ? (
-                <p className="text-xs text-muted-foreground">{statusMessage}</p>
+              {popoverStatusMessage ? (
+                <p className="text-xs text-muted-foreground">{popoverStatusMessage}</p>
               ) : null}
               <ActivityStatusMessage
                 observationState={observationState}
                 isFetching={isFetching}
                 refetch={refetch}
               />
-              {observationState === 'unavailable' && currentItems.length > 0 ? (
+              {showStaleHint ? (
                 <p className="text-xs text-muted-foreground">
                   {t('computeActivity.snapshotMayBeStale')}
                 </p>
@@ -345,12 +450,14 @@ export const ComputeActivityPanel = () => {
                 label={t('computeActivity.calculatingNow')}
                 items={running}
                 paused={paused}
+                stale={observationUnavailable}
                 getIcon={getIcon}
               />
               <ActivityGroup
                 label={t('computeActivity.waiting')}
                 items={queued}
                 paused={paused}
+                stale={observationUnavailable}
                 getIcon={getIcon}
               />
               <ActivityGroup label={t('computeActivity.failed')} items={failed} getIcon={getIcon} />

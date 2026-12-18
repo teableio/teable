@@ -21,6 +21,7 @@ import type { Result } from 'neverthrow';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { computedIndexName, inspectComputedIndexTarget } from './computedIndex';
 import { PostgresTableQueryRemediationExecutor } from './executor';
+import { ordinaryIndexName } from './ordinaryIndex';
 import { PostgresTableQueryRemediationTaskRepository } from './repositories';
 import { ensureTableQueryOpsSchema, type TableQueryOpsDatabase } from './schema';
 import { PostgresTableSearchVectorSchemaMaintenanceScheduler } from './searchVectorMaintenance';
@@ -711,6 +712,74 @@ const unwrapTaskResult = <T>(result: Result<T, DomainError>): T => {
     expect((await inspect(['a'], ['b']))?.spec?.include).toEqual([]);
     expect((await inspect(['a', 'b'], []))?.spec).toBeUndefined();
     expect((await inspect(['c'], ['d']))?.spec).toBeUndefined();
+  });
+
+  describe('ordinary index execution', () => {
+    beforeAll(async () => {
+      await sql`CREATE TABLE ordinary_target (a text COLLATE "C", b text)`.execute(db);
+      await sql`CREATE TABLE ordinary_other (a text COLLATE "C", b text)`.execute(db);
+    });
+
+    const prepare = async (suffix: string, fields: Parameters<typeof ordinaryIndexName>[2]) => {
+      const tableId = `tblOrdinary${suffix}`;
+      await sql`INSERT INTO table_meta (id, base_id, db_table_name)
+        VALUES (${tableId}, 'bseExample', ${`${schema}.ordinary_target`})`.execute(db);
+      const task = queued(
+        `tqt_ordinary_${suffix}`,
+        tableId,
+        { trigger: 'admin_index', executionMode: 'manual', indexKind: 'btree', fields },
+        'create_sort_index'
+      )
+        .start('ordinary-worker', new Date())
+        ._unsafeUnwrap();
+      const executorDb = db as unknown as Kysely<UnknownPostgresDatabase>;
+      const executor = new PostgresTableQueryRemediationExecutor(executorDb, executorDb);
+      return {
+        indexName: ordinaryIndexName(tableId, 'btree', fields),
+        run: () => executor.execute(context, { task, allowManualIndexExecution: false }),
+      };
+    };
+
+    it('creates the reviewed mixed null order and verifies the same definition on retry', async () => {
+      const { indexName, run } = await prepare('Mixed', [
+        { fieldDbName: 'a', direction: 'asc', nulls: 'first' },
+        { fieldDbName: 'b', direction: 'desc', nulls: 'last' },
+      ]);
+      expect(unwrapTaskResult(await run())).toMatchObject({ createdOrVerified: true, indexName });
+      const index = await sql<{ flags: string }>`SELECT indoption::text AS flags
+        FROM pg_catalog.pg_index WHERE indexrelid = ${indexName}::regclass`.execute(db);
+      expect(index.rows[0]?.flags).toBe('2 1');
+      expect(unwrapTaskResult(await run())).toMatchObject({ createdOrVerified: true, indexName });
+    });
+
+    it.each([
+      ['owner', 'ordinary_other (a)'],
+      ['column', 'ordinary_target (b)'],
+      ['order', 'ordinary_target (b, a)'],
+      ['extra', 'ordinary_target (a, b)'],
+      ['include', 'ordinary_target (a) INCLUDE (b)'],
+      ['direction', 'ordinary_target (a DESC NULLS LAST)'],
+      ['nulls', 'ordinary_target (a NULLS FIRST)'],
+      ['method', 'ordinary_target USING hash (a)'],
+      ['predicate', 'ordinary_target (a) WHERE a IS NOT NULL'],
+      ['expression', 'ordinary_target (lower(a))'],
+      ['collation', 'ordinary_target (a COLLATE "POSIX")'],
+      ['opclass', 'ordinary_target (a text_pattern_ops)'],
+    ])('rejects a same-name %s mismatch without replacing the index', async (suffix, target) => {
+      const fields =
+        suffix === 'order' ? [{ fieldDbName: 'a' }, { fieldDbName: 'b' }] : [{ fieldDbName: 'a' }];
+      const { indexName, run } = await prepare(suffix, fields);
+      await sql`CREATE INDEX ${sql.id(indexName)} ON ${sql.raw(target)}`.execute(db);
+      const readIndex = async () => {
+        const result = await sql<{ oid: string; definition: string }>`
+          SELECT ${indexName}::regclass::oid::text AS oid,
+            pg_catalog.pg_get_indexdef(${indexName}::regclass) AS definition`.execute(db);
+        return result.rows[0];
+      };
+      const original = await readIndex();
+      expect((await run())._unsafeUnwrapErr().code).toBe('table_query_ops.index_name_conflict');
+      expect(await readIndex()).toEqual(original);
+    });
   });
 
   it('builds a confirmed covering partial index and verifies it on retry', async () => {

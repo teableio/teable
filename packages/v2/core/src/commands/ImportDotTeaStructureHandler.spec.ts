@@ -528,6 +528,24 @@ describe('ImportDotTeaStructureHandler', () => {
     const tableId = `tbl${'t'.repeat(16)}`;
     const fieldId = `fld${'f'.repeat(16)}`;
     const viewId = `viw${'v'.repeat(16)}`;
+    const otherId = `fld${'o'.repeat(16)}`;
+    const filterFor = (table: string, left: string, right: string) => ({
+      conjunction: 'and',
+      filterSet: [
+        { fieldId: left, operator: 'is', value: fieldId },
+        {
+          conjunction: 'or',
+          filterSet: [
+            {
+              fieldId: left,
+              operator: 'isNot',
+              value: { type: 'field', fieldId: right, tableId: table },
+            },
+            { fieldId: right, operator: 'isEmpty', value: null },
+          ],
+        },
+      ],
+    });
     const parser = new FakeDotTeaParser(
       ok({
         id: `bse${'s'.repeat(16)}`,
@@ -536,14 +554,45 @@ describe('ImportDotTeaStructureHandler', () => {
             id: tableId,
             name: 'Products',
             fields: [
+              { id: fieldId, name: 'Name', type: 'singleLineText', isPrimary: true },
+              { id: otherId, name: 'Other', type: 'singleLineText' },
+            ],
+            views: [
               {
-                id: fieldId,
-                name: 'Name',
-                type: 'singleLineText',
-                isPrimary: true,
+                id: viewId,
+                type: 'grid',
+                name: 'Grid',
+                filter: filterFor(tableId, fieldId, otherId),
+              },
+              { type: 'grid', name: 'All', filter: null },
+              {
+                type: 'grid',
+                name: 'Converted',
+                filter: {
+                  conjunction: 'and',
+                  filterSet: [
+                    {
+                      conjunction: 'or',
+                      filterSet: [
+                        { fieldId: otherId, operator: 'isAnyOf', value: ['rec1'] },
+                        { fieldId: otherId, operator: 'is', value: false },
+                      ],
+                    },
+                    { fieldId, operator: 'isNotEmpty', value: null },
+                  ],
+                },
+              },
+              {
+                type: 'grid',
+                name: 'Named',
+                filter: {
+                  not: {
+                    conjunction: 'or',
+                    items: [{ fieldId, operator: 'isEmpty', value: null }],
+                  },
+                },
               },
             ],
-            views: [{ id: viewId, type: 'grid', name: 'Grid' }],
           },
         ],
       })
@@ -579,6 +628,69 @@ describe('ImportDotTeaStructureHandler', () => {
     expect(firstValue.tableIdMap[tableId]).not.toBe(secondValue.tableIdMap[tableId]);
     expect(firstValue.fieldIdMap[fieldId]).not.toBe(secondValue.fieldIdMap[fieldId]);
     expect(firstValue.viewIdMap[viewId]).not.toBe(secondValue.viewIdMap[viewId]);
+    const [filtered, all, converted, named] = tableCreationService.lastInput!.tables[0]!.views();
+    expect(filtered!.queryDefaults()._unsafeUnwrap().sourceFilter()).toEqual(
+      filterFor(
+        secondValue.tableIdMap[tableId]!,
+        secondValue.fieldIdMap[fieldId]!,
+        secondValue.fieldIdMap[otherId]!
+      )
+    );
+    expect(all!.queryDefaults()._unsafeUnwrap().filter()).toBeUndefined();
+    expect(converted!.queryDefaults()._unsafeUnwrap().sourceFilter()).toEqual({
+      conjunction: 'and',
+      filterSet: [
+        { fieldId: secondValue.fieldIdMap[fieldId], operator: 'isNotEmpty', value: null },
+      ],
+    });
+    expect(named!.queryDefaults()._unsafeUnwrap().filter()).toEqual({
+      not: {
+        conjunction: 'or',
+        items: [{ fieldId: secondValue.fieldIdMap[fieldId], operator: 'isEmpty', value: null }],
+      },
+    });
+  });
+
+  it('rejects a view filter comparing a field from another table before persistence', async () => {
+    const fieldId = `fld${'f'.repeat(16)}`;
+    const filter = {
+      conjunction: 'and',
+      filterSet: [
+        {
+          fieldId,
+          operator: 'is',
+          value: { type: 'field', fieldId, tableId: `tbl${'x'.repeat(16)}` },
+        },
+      ],
+    };
+    const parser = new FakeDotTeaParser(
+      ok({
+        tables: [
+          {
+            id: `tbl${'t'.repeat(16)}`,
+            name: 'Products',
+            fields: [{ id: fieldId, name: 'Name', type: 'singleLineText', isPrimary: true }],
+            views: [{ type: 'grid', name: 'Grid', filter }],
+          },
+        ],
+      })
+    );
+    const creation = new FakeTableCreationService();
+    const handler = new ImportDotTeaStructureHandler(
+      parser,
+      new FakeForeignTableLoaderService() as never,
+      new FakeTableRepository(),
+      creation as never,
+      new FakeEventBus(),
+      new FakeUnitOfWork()
+    );
+    const command = ImportDotTeaStructureCommand.createFromBuffer({
+      baseId,
+      dotTeaData: new Uint8Array([1]),
+    })._unsafeUnwrap();
+    const result = await handler.handle(createContext(), command);
+    expect(result._unsafeUnwrapErr().tags).toContain('validation');
+    expect(creation.lastInput).toBeUndefined();
   });
 
   it('runs table operation safety limits for imported structures', async () => {

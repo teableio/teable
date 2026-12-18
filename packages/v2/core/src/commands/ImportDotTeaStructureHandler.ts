@@ -18,15 +18,22 @@ import {
   failTablesSchemaOperation,
 } from '../application/services/TableSchemaOperationLifecycleService';
 import type { BaseId } from '../domain/base/BaseId';
-import type { DomainError } from '../domain/shared/DomainError';
+import { domainError, type DomainError } from '../domain/shared/DomainError';
 import { FieldId } from '../domain/table/fields/FieldId';
 import { validateForeignTablesForFields } from '../domain/table/fields/ForeignTableRelatedField';
 import { LookupField } from '../domain/table/fields/types/LookupField';
 import { locateImportedSelectFieldOptionCountError } from '../domain/table/fields/types/SelectFieldOptionWriteConfig';
 import type { LinkForeignTableReference } from '../domain/table/fields/visitors/LinkForeignTableReferenceVisitor';
+import { textConditionOperatorSchema } from '../domain/table/records/specs/RecordConditionOperators';
 import type { Table } from '../domain/table/Table';
 import { TableId } from '../domain/table/TableId';
 import { ViewId } from '../domain/table/views/ViewId';
+import { ViewQueryDefaults, viewRecordFilterSchema } from '../domain/table/views/ViewQueryDefaults';
+import {
+  canonicalViewSymbolOperator,
+  viewSourceFilterSchema,
+  type ViewSourceFilterDTO,
+} from '../domain/table/views/ViewSourceFilter';
 import { NoopLogger } from '../ports/defaults/NoopLogger';
 import * as DotTeaParserPort from '../ports/DotTeaParser';
 import type { NormalizedDotTeaStructure } from '../ports/DotTeaParser';
@@ -39,6 +46,10 @@ import * as TableRepositoryPort from '../ports/TableRepository';
 import { v2CoreTokens } from '../ports/tokens';
 import { TraceSpan } from '../ports/TraceSpan';
 import * as UnitOfWorkPort from '../ports/UnitOfWork';
+import {
+  isRecordFilterFieldReferenceValue,
+  type RecordFilterNode,
+} from '../queries/RecordFilterDto';
 import type { ITableFieldInput } from '../schemas/field';
 import { CommandHandler, type ICommandHandler } from './CommandHandler';
 import { ImportDotTeaStructureCommand } from './ImportDotTeaStructureCommand';
@@ -187,6 +198,109 @@ const remapFieldOptions = (
   };
 };
 
+type ImportedFilterNode = ViewSourceFilterDTO['filterSet'][number] | RecordFilterNode;
+type ImportedFilterField = { id: string; type: string };
+
+const remapViewFilter = (
+  raw: unknown,
+  sourceTableId: string | undefined,
+  targetTableId: string,
+  fields: ReadonlyMap<string, ImportedFilterField>
+): Result<ViewQueryDefaults, DomainError> => {
+  const schema =
+    raw !== null && typeof raw === 'object' && 'filterSet' in raw
+      ? viewSourceFilterSchema
+      : viewRecordFilterSchema;
+  const parsed = schema.safeParse(raw);
+  if (!parsed.success || !parsed.data) {
+    return err(domainError.validation({ message: 'Invalid dottea view filter' }));
+  }
+
+  // Only rewrite references on the parsed copy. Literal values can themselves look like IDs.
+  const filter = parsed.data;
+  const visit = (node: ImportedFilterNode): Result<boolean, DomainError> => {
+    if ('not' in node) return visit(node.not);
+    if ('filterSet' in node || 'items' in node) {
+      const children: ImportedFilterNode[] = 'filterSet' in node ? node.filterSet : node.items;
+      if (!children.length) return ok(true);
+      let kept = 0;
+      for (const child of children) {
+        const result = visit(child);
+        if (result.isErr()) return result;
+        if (result.value) children[kept++] = child;
+      }
+      children.length = kept;
+      return ok(kept > 0);
+    }
+    const field = fields.get(node.fieldId);
+    if (!field) {
+      return err(domainError.validation({ message: 'Unknown dottea view filter field' }));
+    }
+    node.fieldId = field.id;
+    const value = node.value;
+    if (isRecordFilterFieldReferenceValue(value)) {
+      const reference = fields.get(value.fieldId);
+      if (!reference || (value.tableId !== undefined && value.tableId !== sourceTableId)) {
+        return err(
+          domainError.validation({ message: 'Invalid dottea view filter field reference' })
+        );
+      }
+      value.fieldId = reference.id;
+      if (value.tableId !== undefined) value.tableId = targetTableId;
+    }
+    // Disconnected links and their computed dependents can arrive as plain text.
+    // Even a shared operator like `is` cannot distinguish CSV false from a blank.
+    if (field.type !== 'singleLineText') return ok(true);
+    if (value != null && typeof value !== 'string' && !isRecordFilterFieldReferenceValue(value)) {
+      return ok(false);
+    }
+    const operator =
+      'isSymbol' in node && node.isSymbol
+        ? canonicalViewSymbolOperator(node.operator)
+        : node.operator;
+    return ok(textConditionOperatorSchema.safeParse(operator).success);
+  };
+  const keep = visit(filter);
+  if (keep.isErr()) return err(keep.error);
+  if (!keep.value) return ok(ViewQueryDefaults.empty());
+  return 'filterSet' in filter
+    ? ViewQueryDefaults.create({}, { sourceFilter: filter })
+    : ViewQueryDefaults.create({ filter });
+};
+
+const importableViewTypes: Record<string, true> = {
+  grid: true,
+  calendar: true,
+  kanban: true,
+  form: true,
+  gallery: true,
+};
+
+// Reject invalid saved view filters before a destination base is created. The
+// dottea parser drops plugin views' filters and unknown view types, so skip them
+// here too; every other view filter must pass the same validation the handler runs.
+export const validateDotTeaViewFilters = (
+  tables: ReadonlyArray<DotTeaParserPort.DotTeaTableInput>
+): Result<void, DomainError> => {
+  for (const table of tables) {
+    const views = (table.views ?? []).filter(
+      (view) =>
+        view.filter != null &&
+        (view.type === undefined || importableViewTypes[view.type] === true)
+    );
+    if (!views.length) continue;
+    const fields = new Map<string, ImportedFilterField>();
+    for (const field of table.fields) {
+      if (field.id) fields.set(field.id, { id: field.id, type: field.type });
+    }
+    for (const view of views) {
+      const result = remapViewFilter(view.filter, table.id, table.id ?? '', fields);
+      if (result.isErr()) return err(result.error);
+    }
+  }
+  return ok(undefined);
+};
+
 @CommandHandler(ImportDotTeaStructureCommand)
 @injectable()
 export class ImportDotTeaStructureHandler implements ICommandHandler<
@@ -243,6 +357,7 @@ export class ImportDotTeaStructureHandler implements ICommandHandler<
       const tableIdMap: Record<string, string> = {};
       const fieldIdMap: Record<string, string> = {};
       const viewIdMap: Record<string, string> = {};
+      const viewQueryDefaults = new Map<string, ViewQueryDefaults>();
       const tablePlans: Array<{
         tableId: string;
         fieldIds: string[];
@@ -256,11 +371,15 @@ export class ImportDotTeaStructureHandler implements ICommandHandler<
         }
 
         const fieldIds: string[] = [];
+        const filterFields = table.views?.some((view) => view.filter != null)
+          ? new Map<string, ImportedFilterField>()
+          : undefined;
         for (const field of table.fields) {
           const targetFieldId = (yield* FieldId.generate()).toString();
           fieldIds.push(targetFieldId);
           if (field.id) {
             fieldIdMap[field.id] = targetFieldId;
+            filterFields?.set(field.id, { id: targetFieldId, type: field.type });
           }
         }
 
@@ -270,6 +389,15 @@ export class ImportDotTeaStructureHandler implements ICommandHandler<
           viewIds.push(targetViewId);
           if (view.id) {
             viewIdMap[view.id] = targetViewId;
+          }
+          if (filterFields && view.filter != null) {
+            const defaults = yield* remapViewFilter(
+              view.filter,
+              table.id,
+              targetTableId,
+              filterFields
+            );
+            viewQueryDefaults.set(targetViewId, defaults);
           }
         }
 
@@ -420,6 +548,7 @@ export class ImportDotTeaStructureHandler implements ICommandHandler<
             },
             {
               executionContext: context,
+              viewQueryDefaults,
               // .tea rehydrate: same trusted boundary as DuplicateBaseHandler
               aiConfigMode: 'trustedRehydrate',
               mapFieldError: (error, field) =>

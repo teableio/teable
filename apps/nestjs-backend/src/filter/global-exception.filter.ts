@@ -21,6 +21,7 @@ import { ClsService } from 'nestjs-cls';
 import type { ILoggerConfig } from '../configs/logger.config';
 import {
   CustomHttpException,
+  getDefaultCodeByStatus,
   TemplateAppTokenNotAllowedException,
   VcsEndpointHttpException,
 } from '../custom.exception';
@@ -56,6 +57,29 @@ const dataDbOtelAttribute = {
   userActionable: 'teable.data_db.user_actionable',
 } as const;
 
+/**
+ * An http-errors error that is the client's fault and whose message is safe to show, such as
+ * body-parser's 413 for an oversized body. Express raises it before routing, outside any Nest
+ * exception type.
+ */
+const isExposedClientHttpError = (
+  exception: unknown
+): exception is Error & { status: number; expose: true } => {
+  if (!(exception instanceof Error)) return false;
+  const { status, statusCode, expose } = exception as {
+    status?: unknown;
+    statusCode?: unknown;
+    expose?: unknown;
+  };
+  return (
+    expose === true &&
+    typeof status === 'number' &&
+    status === statusCode &&
+    status >= 400 &&
+    status < 500
+  );
+};
+
 @Catch()
 export class GlobalExceptionFilter implements ExceptionFilter {
   private readonly logger = new Logger(GlobalExceptionFilter.name);
@@ -82,9 +106,9 @@ export class GlobalExceptionFilter implements ExceptionFilter {
         resolveBoolean(this.configService.get('V2_DATA_QUERY_EXECUTE_ENABLED'), false))
     ) {
       const safeException = new BadRequestException('Invalid data query request');
-      this.annotateActiveSpan(safeException);
-      if (response.headersSent) return;
       const result = dataQueryErrorResponse(dataQueryHostError(safeException));
+      this.annotateActiveSpan(safeException, result.status);
+      if (response.headersSent) return;
       return response.status(result.status).json(result.body);
     }
     const dataDbContext = this.getDataDbContext();
@@ -98,56 +122,82 @@ export class GlobalExceptionFilter implements ExceptionFilter {
     if (responseWritable) {
       setV2AttributionHeaders(response, getV2Attribution(this.cls));
     }
-    this.annotateActiveSpan(exception, dataDbError);
+    // The span, Sentry and the response all go by the status the client receives.
+    const reply = this.reply(exception, dataDbError, dataDbContext);
+    this.annotateActiveSpan(exception, reply.status, dataDbError);
     this.recordDataDbMetric(dataDbError);
-    this.captureException(exception, dataDbError);
+    this.captureException(exception, reply.status, dataDbError);
 
     this.logCaughtException(exception, request, enableGlobalErrorLogging);
     if (!responseWritable) {
       return;
     }
+    return response.status(reply.status).json(reply.body);
+  }
+
+  private reply(
+    exception: Error | HttpException,
+    dataDbError: IDataDbRuntimeErrorClassification | null,
+    dataDbContext: IClsStore['dataDb']
+  ): { status: number; body: unknown } {
     if (exception instanceof VcsEndpointHttpException) {
-      return response.status(exception.getStatus()).json(exception.getResponse());
+      return { status: exception.getStatus(), body: exception.getResponse() };
     }
     if (exception instanceof TemplateAppTokenNotAllowedException) {
-      return response.status(exception.getStatus()).json({
-        message: exception.message,
-      });
+      return { status: exception.getStatus(), body: { message: exception.message } };
     }
     // reaches here only from cold reads that had no local degradation left
     if (exception instanceof ColdStorageUnavailableError) {
-      return response.status(503).json({
-        message: 'Archived data is temporarily unavailable; please retry.',
+      return {
         status: 503,
-        code: HttpErrorCode.DATABASE_CONNECTION_UNAVAILABLE,
-      });
+        body: {
+          message: 'Archived data is temporarily unavailable; please retry.',
+          status: 503,
+          code: HttpErrorCode.DATABASE_CONNECTION_UNAVAILABLE,
+        },
+      };
     }
     if (dataDbError) {
       const httpError = this.dataDbHttpError(dataDbError);
-      return response.status(httpError.status).json({
-        ...httpError,
-        data: {
-          dataDb: {
-            code: dataDbError.code,
-            retryable: dataDbError.retryable,
-            userActionable: dataDbError.userActionable,
-            connectionId: dataDbContext?.connectionId,
-            urlFingerprint: dataDbContext?.urlFingerprint,
-            displayHost: dataDbContext?.displayHost,
-            displayDatabase: dataDbContext?.displayDatabase,
-            internalSchema: dataDbContext?.internalSchema,
+      return {
+        status: httpError.status,
+        body: {
+          ...httpError,
+          data: {
+            dataDb: {
+              code: dataDbError.code,
+              retryable: dataDbError.retryable,
+              userActionable: dataDbError.userActionable,
+              connectionId: dataDbContext?.connectionId,
+              urlFingerprint: dataDbContext?.urlFingerprint,
+              displayHost: dataDbContext?.displayHost,
+              displayDatabase: dataDbContext?.displayDatabase,
+              internalSchema: dataDbContext?.internalSchema,
+            },
           },
         },
-      });
+      };
+    }
+    // exceptionParse answers any error that is not an HttpException with 500, and a
+    // CustomHttpException takes its status from an error code, which 415 does not have.
+    if (isExposedClientHttpError(exception)) {
+      const { status } = exception;
+      return {
+        status,
+        body: { message: exception.message, status, code: getDefaultCodeByStatus(status) },
+      };
     }
     const customHttpException = exceptionParse(exception);
     const status = customHttpException.getStatus();
-    return response.status(status).json({
-      message: customHttpException.message,
-      status: status,
-      code: customHttpException.code,
-      data: customHttpException.data,
-    });
+    return {
+      status,
+      body: {
+        message: customHttpException.message,
+        status: status,
+        code: customHttpException.code,
+        data: customHttpException.data,
+      },
+    };
   }
 
   private dataDbHttpError(error: IDataDbRuntimeErrorClassification) {
@@ -166,10 +216,10 @@ export class GlobalExceptionFilter implements ExceptionFilter {
 
   private captureException(
     exception: Error | HttpException,
+    status: number,
     dataDbError?: IDataDbRuntimeErrorClassification | null
   ) {
-    if (this.isExpectedDataPrWorkingCopyUnavailable(exception)) return;
-    if (this.isExpectedError(exception)) return;
+    if (status < 500) return;
 
     Sentry.withScope((scope) => {
       this.setSentryContext(scope);
@@ -225,6 +275,7 @@ export class GlobalExceptionFilter implements ExceptionFilter {
 
   private annotateActiveSpan(
     exception: Error | HttpException,
+    status: number,
     dataDbError?: IDataDbRuntimeErrorClassification | null
   ) {
     const span = trace.getActiveSpan();
@@ -236,7 +287,6 @@ export class GlobalExceptionFilter implements ExceptionFilter {
     span.recordException(exception);
     // Only 5xx is the server failing. Marking 4xx would multiply the APM error rate and
     // promote every routine 404 into a full-detail trace export.
-    const status = dataDbError ? 503 : exceptionParse(exception).getStatus();
     if (status >= 500) {
       span.setStatus({
         code: SpanStatusCode.ERROR,
@@ -306,14 +356,6 @@ export class GlobalExceptionFilter implements ExceptionFilter {
       exception instanceof HttpException &&
       exception.getStatus() === HttpStatus.CONFLICT &&
       (exception as { code?: unknown }).code === 'data_pr_working_copy_unavailable'
-    );
-  }
-
-  private isExpectedError(exception: unknown) {
-    return (
-      typeof exception === 'object' &&
-      exception !== null &&
-      ('status' in exception || 'error' in exception)
     );
   }
 

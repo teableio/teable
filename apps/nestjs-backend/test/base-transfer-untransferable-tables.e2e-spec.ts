@@ -629,6 +629,15 @@ describe('Whole-base duplicate and export around unloadable tables (e2e)', () =>
 
     const importedBaseId = await importArchive(previewUrl);
     await expectCarriedTables(importedBaseId, true, 'import');
+    const importedOrders = await findTable(importedBaseId, 'Orders');
+    // Numeric comparisons and boolean equality no longer apply to archived text.
+    const flag = (await getFields(importedOrders.id)).find(({ name }) => name === 'Archive flag');
+    expect(flag?.type).toBe(FieldType.SingleLineText);
+    for (const name of [archivedCountViewName, nextNumberViewName, archiveFlagViewName]) {
+      expect((await findView(importedOrders.id, name)).filter ?? null).toBeNull();
+      expect((await viewTitles(importedOrders.id, name)).sort()).toEqual(['O-1', 'O-2']);
+    }
+    expect(await viewTitles(importedOrders.id, archiveLinkedViewName)).toEqual(['O-1']);
   });
 
   it('keeps a CSV import that is still writing past the stale window', async () => {

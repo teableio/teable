@@ -10,6 +10,7 @@ import {
 import type { Result } from 'neverthrow';
 import { describe, expect, it } from 'vitest';
 
+import { buildQueryConfigShape } from './queryConfigShape';
 import { buildSavedViewConfigObservation } from './savedViewConfigObservation';
 
 const unwrap = <T>(label: string, result: Result<T, { readonly message: string }>): T => {
@@ -103,11 +104,59 @@ describe('buildSavedViewConfigObservation', () => {
       'equality',
     ]);
     expect(snapshot.orderShape?.fields).toEqual([
-      { fieldId: amountFieldId, direction: 'desc', source: 'sort' },
-      { fieldId: statusFieldId, direction: 'asc', source: 'group' },
+      { fieldId: amountFieldId, direction: 'desc', nulls: 'last', source: 'sort' },
+      { fieldId: statusFieldId, direction: 'asc', nulls: 'first', source: 'group' },
     ]);
     expect(JSON.stringify(snapshot)).not.toContain('secret customer search');
     expect(observation!.snapshot().sqlDiagnostics?.[0]?.source).toBe('saved_view_config');
+  });
+
+  it('leaves generic sort defaults alone and preserves explicit null placement', () => {
+    const { table, amountFieldId, titleFieldId } = createTable();
+    const shape = unwrap(
+      'generic order',
+      buildQueryConfigShape({
+        table,
+        sort: {
+          sortObjs: [
+            { fieldId: amountFieldId, order: 'asc' },
+            { fieldId: titleFieldId, order: 'desc', nulls: 'first' },
+          ],
+        },
+      })
+    );
+    expect(shape?.snapshot().orderShape?.fields).toEqual([
+      { fieldId: amountFieldId, direction: 'asc', source: 'sort' },
+      { fieldId: titleFieldId, direction: 'desc', nulls: 'first', source: 'sort' },
+    ]);
+  });
+
+  it('keeps negative predicates out of equality and formula search candidates', () => {
+    const { table, titleFieldId, amountFieldId, formulaFieldId } = createTable();
+    const observation = unwrap(
+      'negative filters',
+      buildSavedViewConfigObservation({
+        table,
+        viewId: `viw${'v'.repeat(16)}`,
+        filter: JSON.stringify({
+          conjunction: 'and',
+          filterSet: [
+            { fieldId: titleFieldId, operator: 'isNotEmpty' },
+            { fieldId: amountFieldId, operator: 'isNot', value: 10 },
+            { fieldId: titleFieldId, operator: 'doesNotContain', value: 'secret' },
+            { fieldId: formulaFieldId, operator: 'isNot', value: 1 },
+          ],
+        }),
+        now: new Date('2026-06-01T00:01:00.000Z'),
+      })
+    );
+    const fields = observation?.shape().snapshot().whereShape?.fields;
+    expect(fields?.map((field) => field.operatorFamily)).toEqual([
+      'empty',
+      'unknown',
+      'unknown',
+      'unknown',
+    ]);
   });
 
   it('extracts formula source-field evidence without storing formula literals', () => {

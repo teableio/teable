@@ -32,7 +32,8 @@ import { CacheService } from '../../cache/cache.service';
 import type { IOAuthCodeState } from '../../cache/types';
 import { IOAuthConfig, OAuthConfig } from '../../configs/oauth.config';
 import { CustomHttpException } from '../../custom.exception';
-import { Events } from '../../event-emitter/events';
+import { EventEmitterService } from '../../event-emitter/event-emitter.service';
+import { Events, OAuthAppTokenIssueEvent } from '../../event-emitter/events';
 import type { IClsStore } from '../../types/cls';
 import { second } from '../../utils/second';
 import { getAccessToken } from '../access-token/access-token.encryptor';
@@ -82,7 +83,8 @@ export class OAuthServerService {
     // this.audit / this.cls) — required by the decorated touchAuthorize.
     private readonly audit: AuditScope,
     private readonly cls: ClsService<IClsStore>,
-    @OAuthConfig() private readonly oauth2Config: IOAuthConfig
+    @OAuthConfig() private readonly oauth2Config: IOAuthConfig,
+    private readonly eventEmitterService: EventEmitterService
   ) {
     this.server = oauth2orize.createServer({
       store: this.oauthTxStore,
@@ -654,6 +656,18 @@ export class OAuthServerService {
         createdBy: userId,
         expiredTime: this.getRefreshTokenExpireTime(),
       },
+    });
+    // After commit, so a rolled-back issuance is not reported as the client signing in. The
+    // tokens are already committed then: a failed dispatch is logged, never the request's error.
+    this.prismaService.afterCommit(async () => {
+      try {
+        this.eventEmitterService.emit(
+          Events.OAUTH_APP_TOKEN_ISSUE,
+          new OAuthAppTokenIssueEvent(client.clientId, userId, this.cls.get('origin.client'))
+        );
+      } catch (error) {
+        this.logger.warn(`Token issue event for ${client.clientId} not dispatched: ${error}`);
+      }
     });
     return { accessToken: accessToken.token, refreshToken };
   }

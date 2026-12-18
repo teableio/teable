@@ -37,6 +37,7 @@ import type {
   TableSearchAccessPathReclaimSource,
 } from './ports';
 import { v2TableOpsTokens } from './tokens';
+import { selectAnalyzerWindows } from './workloadAdvisor';
 
 export type TableQueryOpsRunnerHandle = {
   readonly stop: () => void;
@@ -226,7 +227,7 @@ const runAnalyzerOnce = async (
     });
     return;
   }
-  for (const observation of windows.value) {
+  for (const observation of selectAnalyzerWindows(windows.value, config.batchSize)) {
     let target: { container: DependencyContainer; context: IExecutionContext };
     try {
       target = resolveExecution

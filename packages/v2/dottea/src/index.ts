@@ -349,6 +349,7 @@ export class DotTeaParser implements IDotTeaParser {
             ...(view.id ? { id: view.id } : {}),
             name: view.name,
             type: view.type,
+            ...(view.type !== 'plugin' && view.filter != null ? { filter: view.filter } : {}),
           })),
       };
     });

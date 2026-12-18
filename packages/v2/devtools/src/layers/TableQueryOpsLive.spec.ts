@@ -3,6 +3,72 @@ import { fileURLToPath } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
 
+import type { TableQueryOpsIndexPlanSummary } from '../services/TableQueryOps';
+import { buildRecommendedIndexes, buildRecommendedIndexSet } from './TableQueryOpsLive';
+
+describe('TableQueryOpsLive saved-view index planning', () => {
+  it('validates both sort directions and keeps the useful prefix if a composite fails', () => {
+    const date = { fieldId: 'date', role: 'sort', direction: 'asc' } as const;
+    const prefix = {
+      indexKey: 'date_asc',
+      indexKind: 'btree',
+      accessPath: 'single_field',
+      fields: [date],
+      indexStructure: 'BTREE on date ASC',
+      reason: 'sort',
+    };
+    const indexPlan: TableQueryOpsIndexPlanSummary = {
+      queryKind: 'list',
+      shapeHash: 'shape',
+      riskLevel: 'high',
+      riskScore: 80,
+      reasonCodes: ['missing_useful_index'],
+      candidateIndexes: [
+        prefix,
+        { ...prefix, indexKey: 'date_desc', fields: [{ ...date, direction: 'desc' }] },
+        {
+          ...prefix,
+          indexKey: 'date_status',
+          accessPath: 'composite',
+          fields: [date, { fieldId: 'status', role: 'sort' }],
+        },
+      ],
+      shapeSummary: { filterFields: [], sortFields: [], formulaFields: [] },
+      physicalStats: { estimatedRows: 10_000 },
+      indexState: 'missing',
+      existingIndexStructures: [],
+      candidateIndexStructures: [],
+      abnormalIndexes: [],
+      hypotheticalIndexStatements: [],
+      nextAction: 'review_or_accept_candidate_index',
+    };
+    const indexes = buildRecommendedIndexes([{ source: 'viw', indexPlan }]);
+    const planned = buildRecommendedIndexSet(
+      'tbl',
+      indexes.map((index) => ({
+        recommendedIndex: index,
+        proposedIndexName: index.indexKey,
+        proposedIndexKind: index.indexKind,
+        proposedIndexAccessPath: index.accessPath,
+        proposedIndexFields: index.fields,
+        explainStatus: index.accessPath === 'composite' ? 'failed' : 'validated',
+        explainUsesCandidateIndex: index.accessPath !== 'composite',
+        explainCostBefore: 100,
+        explainCostAfter: 20,
+        estimatedBytes: index.indexKey === 'date_asc' ? 1024 * 1024 * 100 : 1024,
+        nextAction: index.nextAction,
+      }))
+    );
+    expect(planned.recommendedIndexSet).toMatchObject([
+      { indexKey: 'date_desc', fields: [{ direction: 'desc' }] },
+      { indexKey: 'date_asc', fields: [{ direction: 'asc' }] },
+    ]);
+    expect(planned.rejectedCandidates).toMatchObject([
+      { indexKey: 'date_status', rejectionReason: 'plan_validation_failed' },
+    ]);
+  });
+});
+
 const source = readFileSync(
   fileURLToPath(new URL('./TableQueryOpsLive.ts', import.meta.url)),
   'utf8'

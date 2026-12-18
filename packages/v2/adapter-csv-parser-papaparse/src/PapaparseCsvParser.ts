@@ -11,7 +11,7 @@ import { err, ok } from 'neverthrow';
 import type { Result } from 'neverthrow';
 import Papa from 'papaparse';
 
-import { parseCsvRows } from './parseCsvRows';
+import { csvParseError, parseCsvRows } from './parseCsvRows';
 
 /**
  * PapaParse CSV 解析器实现
@@ -75,13 +75,19 @@ export class PapaparseCsvParser implements ICsvParser {
         transform: (value) => value.trim(),
         step: (result) => {
           sourceRowNumber++;
-          errors.push(...result.errors);
+          // A step holds one record, and Papa counts an error's `row` from 0
+          // within the step; number it as the whole source's 1-based record,
+          // as the streaming parse does. `index` already counts from the start.
+          errors.push(
+            ...result.errors.map((error) => ({
+              ...error,
+              row: error.row === undefined ? undefined : sourceRowNumber + error.row,
+            }))
+          );
           const values = result.data;
           if (skipEmptyLines && values.every((value) => value === '')) return;
           if (!headers) {
-            headers = hasHeader
-              ? values
-              : values.map((_, index) => `Column_${index + 1}`);
+            headers = hasHeader ? values : values.map((_, index) => `Column_${index + 1}`);
             if (hasHeader) {
               this.deduplicateHeaders(headers);
               return;
@@ -93,7 +99,7 @@ export class PapaparseCsvParser implements ICsvParser {
               type: 'FieldMismatch',
               code: tooMany ? 'TooManyFields' : 'TooFewFields',
               message: `${tooMany ? 'Too many' : 'Too few'} fields: expected ${headers.length} fields but parsed ${values.length}`,
-              row: rows.length,
+              row: sourceRowNumber,
             });
           }
           const row = Object.fromEntries(
@@ -103,16 +109,7 @@ export class PapaparseCsvParser implements ICsvParser {
           rows.push(row);
         },
       });
-      if (errors.length > 0) {
-        const firstError = errors[0];
-        return err(
-          domainError.validation({
-            message: `CSV parse error at row ${firstError.row}: ${firstError.message}`,
-            code: 'csv.parse_error',
-            details: { errors },
-          })
-        );
-      }
+      if (errors.length > 0) return err(csvParseError(errors[0], errors));
 
       return ok({
         headers: headers ?? [],

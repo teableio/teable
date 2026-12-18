@@ -1,12 +1,21 @@
+import { getActionTriggerChannel } from '@teable/core';
 import { TableTrashType } from '@teable/openapi';
-import type { RestoreRecordsStreamCommand } from '@teable/v2-core';
+import { v2ShareDbTokens } from '@teable/v2-adapter-realtime-sharedb';
+import type {
+  RestoreRecordsStreamCommand,
+  RestoreRecordsStreamDoneEvent,
+  RestoreRecordsStreamErrorEvent,
+} from '@teable/v2-core';
 import { ok } from 'neverthrow';
 import { describe, expect, it, vi } from 'vitest';
 import { TrashService } from './trash.service';
 
 describe('TrashService trusted stream creator provenance', () => {
-  it('passes only persisted snapshot creator pairs, including explicit unknown, through the server option', async () => {
-    const tableId = `tbl${'t'.repeat(16)}`;
+  const tableId = `tbl${'t'.repeat(16)}`;
+  const runRestore = async (
+    terminal: RestoreRecordsStreamDoneEvent | RestoreRecordsStreamErrorEvent
+  ) => {
+    const publish = vi.fn(async () => ok(undefined));
     const knownId = `rec${'a'.repeat(16)}`;
     const unknownId = `rec${'b'.repeat(16)}`;
     const time = new Date('2026-01-01T00:00:00Z');
@@ -36,7 +45,17 @@ describe('TrashService trusted stream creator provenance', () => {
       );
       return ok(
         (async function* () {
-          yield { id: 'done', restoredCount: 2 };
+          const count = terminal.id === 'done' ? terminal.restoredCount : terminal.totalInserted;
+          for (let i = 0; i < count; i++) {
+            yield {
+              id: 'progress',
+              phase: 'restoring',
+              batchIndex: i,
+              insertedCount: 1,
+              totalInserted: i + 1,
+            };
+          }
+          yield terminal;
         })()
       );
     });
@@ -65,7 +84,12 @@ describe('TrashService trusted stream creator provenance', () => {
       trashDataPrismaForTable: async () => data,
       permissionService: { validPermissions: vi.fn() },
       recordRestoreService: { stripDanglingLinks },
-      v2ContainerService: { getContainerForTable: async () => ({ resolve: () => ({ execute }) }) },
+      v2ContainerService: {
+        getContainerForTable: async () => ({
+          resolve: (token: symbol) =>
+            token === v2ShareDbTokens.presence ? { publish } : { execute },
+        }),
+      },
       v2ExecutionContextFactory: {
         createContext: async () => ({ initiator: { type: 'appUser', id: 'apuCurrent' } }),
       },
@@ -85,6 +109,27 @@ describe('TrashService trusted stream creator provenance', () => {
     expect(captured).toBeDefined();
     expect(stripDanglingLinks).toHaveBeenCalledWith(tableId, snapshots);
     expect(execute).toHaveBeenCalledOnce();
-    expect(data.recordTrash.deleteMany).toHaveBeenCalledOnce();
+    return { publish, cleanup: data.recordTrash.deleteMany };
+  };
+
+  it('keeps persisted creators and refreshes the grid once across committed batches', async () => {
+    const { publish, cleanup } = await runRestore({ id: 'done', restoredCount: 2 });
+    expect(cleanup).toHaveBeenCalledOnce();
+    expect(publish).toHaveBeenCalledOnce();
+    expect(publish).toHaveBeenCalledWith(getActionTriggerChannel(tableId), [
+      { actionKey: 'addRecord', payload: { tableId, skipRealtime: true } },
+    ]);
+  });
+
+  it.each([0, 1])('refreshes only committed rows on failure after %i batches', async (count) => {
+    const { publish, cleanup } = await runRestore({
+      id: 'error',
+      phase: 'restoring',
+      batchIndex: count,
+      totalInserted: count,
+      message: 'Failed batch',
+    });
+    expect(cleanup).not.toHaveBeenCalled();
+    expect(publish).toHaveBeenCalledTimes(count ? 1 : 0);
   });
 });
