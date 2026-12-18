@@ -182,6 +182,47 @@ describe('FieldConversionPreparationService', () => {
     );
 
     expect(result._unsafeUnwrap().affectedCellCount).toBe(17);
+    expect(result._unsafeUnwrap().emptiedCellCount).toBeNull();
+  });
+
+  it('collects emptiedCellCount for type conversions when countConversionNullifiedCells is provided', async () => {
+    const table = buildTable();
+    const field = table.getFields()[1]!;
+    const repository = new MemoryTableRepository();
+    (await repository.insert(context, table))._unsafeUnwrap();
+    const service = new FieldConversionPreparationService(
+      repository,
+      new DefaultTableMapper(),
+      new ForeignTableLoaderService(repository)
+    );
+    const countConversionNullifiedCells = vi.fn(async () => ok(3));
+    const aggregationRepository = {
+      aggregate: vi.fn(async () =>
+        ok([
+          {
+            fieldId: field.id(),
+            statisticFunc: 'filled' as const,
+            value: 10,
+          },
+        ])
+      ),
+      countConversionNullifiedCells,
+    };
+
+    const result = await service.prepare(
+      context,
+      {
+        tableId: table.id().toString(),
+        fieldId: field.id().toString(),
+        field: { type: 'number', updateMode: 'full' },
+      },
+      { aggregationRepository }
+    );
+
+    const facts = result._unsafeUnwrap();
+    expect(facts.affectedCellCount).toBe(10);
+    expect(facts.emptiedCellCount).toBe(3);
+    expect(countConversionNullifiedCells).toHaveBeenCalledOnce();
   });
 
   it('reuses the supplied admitted aggregate instead of reloading another snapshot', async () => {
