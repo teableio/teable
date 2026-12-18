@@ -82,5 +82,19 @@ describe('JwtStrategy', () => {
     expect(user).toMatchObject({ id: 'usr1' });
     expect(cls.set).toHaveBeenCalledWith('user.id', 'usr1');
     expect(cls.set).toHaveBeenCalledWith('recordInitiator', { type: 'user', id: 'usr1' });
+    expect(cls.set).not.toHaveBeenCalledWith('chatTurn', expect.anything());
+  });
+
+  it('carries the agent turn a sandbox token was minted for', async () => {
+    userService.getUserById.mockResolvedValue({
+      id: 'usr1',
+      name: 'u',
+      email: 'u@example.com',
+      isAdmin: false,
+      notifyMeta: '{}',
+    } as never);
+    const chatTurn = { baseId: 'bse1', chatId: 'cht1', messageId: 'cmm1' };
+    await validate({ userId: 'usr1', source: 'sandbox', chatTurn });
+    expect(cls.set).toHaveBeenCalledWith('chatTurn', chatTurn);
   });
 });

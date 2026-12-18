@@ -325,13 +325,18 @@ export class S3Storage implements StorageAdapter {
       );
     }
   }
+
+  getObjectUrl(bucket: string, path: string) {
+    return `/${bucket}/${path}`;
+  }
+
   async getObjectMeta(
     bucket: string,
     path: string,
     _token?: string,
     declaredSize?: number
   ): Promise<IObjectMeta> {
-    const url = `/${bucket}/${path}`;
+    const url = this.getObjectUrl(bucket, path);
     const command = new HeadObjectCommand({
       Bucket: bucket,
       Key: path,

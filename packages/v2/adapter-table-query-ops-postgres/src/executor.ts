@@ -18,12 +18,12 @@ import { sql } from 'kysely';
 import { err, ok, type Result } from 'neverthrow';
 
 import { executeComputedIndex } from './computedIndexExecutor';
+import { getTablePhysicalName, makePhysicalTableSql, toInfrastructureError } from './helpers';
 import {
-  getTablePhysicalName,
-  makePhysicalTableSql,
-  quoteIdentifier,
-  toInfrastructureError,
-} from './helpers';
+  createAndVerifyOrdinaryIndex,
+  ordinaryIndexName,
+  readOrdinaryIndex,
+} from './ordinaryIndex';
 import { PostgresTableSearchVectorExecutor, toSearchGenerationError } from './searchVector';
 import type { UnknownPostgresDatabase } from './types';
 
@@ -241,24 +241,12 @@ export class PostgresTableQueryRemediationExecutor implements TableQueryRemediat
   private async executeGenericIndexTask(
     task: ReturnType<TableQueryRemediationTask['snapshot']>
   ): Promise<Result<unknown, DomainError>> {
-    const payload = task.payload as {
-      readonly fieldDbName?: string;
-      readonly fieldId?: string;
-      readonly fields?: ReadonlyArray<{
-        readonly fieldId?: string;
-        readonly fieldDbName?: string;
-        readonly direction?: 'asc' | 'desc';
-      }>;
-      readonly indexKind?: 'btree' | 'gin_trgm';
-    };
-    const fields =
-      payload.fields?.filter((field) => field.fieldDbName) ??
-      (payload.fieldDbName ? [{ fieldId: payload.fieldId, fieldDbName: payload.fieldDbName }] : []);
-    if (fields.length === 0 || !payload.indexKind) {
+    const payload = readOrdinaryIndex(task.payload);
+    if (!payload) {
       return err(
         domainError.validation({
           code: 'table_query_ops.invalid_index_task_payload',
-          message: 'Index remediation task payload must include index fields and indexKind',
+          message: 'Index remediation requires a supported index kind and valid ordered fields',
         })
       );
     }
@@ -268,39 +256,26 @@ export class PostgresTableQueryRemediationExecutor implements TableQueryRemediat
         return err(domainError.notFound({ message: 'Table meta not found for remediation task' }));
       }
       const physical = splitPhysicalName(tableMeta.db_table_name, tableMeta.base_id);
-      const indexName = buildIndexName(
-        task.tableId,
-        fields.map((field) => field.fieldDbName ?? '').join('_'),
-        payload.indexKind
+      const { indexKind, fields } = payload;
+      const indexName = ordinaryIndexName(task.tableId, indexKind, fields);
+      const verified = await createAndVerifyOrdinaryIndex(
+        this.dataDb,
+        physical,
+        indexName,
+        indexKind,
+        fields
       );
-      if (payload.indexKind === 'gin_trgm') {
-        await sql`CREATE EXTENSION IF NOT EXISTS pg_trgm`.execute(this.dataDb);
-      }
-      const using = payload.indexKind === 'gin_trgm' ? 'gin' : 'btree';
-      const fieldSql = buildIndexFieldSql(fields, payload.indexKind);
-      await sql
-        .raw(
-          `CREATE INDEX CONCURRENTLY IF NOT EXISTS ${quoteIdentifier(indexName)} ON ${makePhysicalTableSql(
-            physical.schema,
-            physical.tableName
-          )} USING ${using} (${fieldSql})`
-        )
-        .execute(this.dataDb);
-      const physicalIndex = await sql<{
-        valid: boolean;
-      }>`SELECT i.indisvalid AND i.indisready AS valid
-        FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_namespace n ON n.oid = c.relnamespace
-        WHERE n.nspname = ${physical.schema} AND c.relname = ${indexName}`.execute(this.dataDb);
-      if (!physicalIndex.rows[0]?.valid)
+      if (!verified)
         return err(
-          domainError.infrastructure({
-            message: `Index ${indexName} is missing or invalid after execution`,
+          domainError.conflict({
+            code: 'table_query_ops.index_name_conflict',
+            message: `Index ${indexName} is missing, invalid or does not match the approved definition`,
           })
         );
       return ok({
         createdOrVerified: true,
         indexName,
-        indexKind: payload.indexKind,
+        indexKind,
         fieldId: payload.fieldId,
         fieldDbName: payload.fieldDbName,
         fields,
@@ -404,19 +379,22 @@ export class PostgresTableQueryRemediationExecutor implements TableQueryRemediat
   }
 }
 
+function isAdminSearchPayload(payload: unknown): payload is Record<string, unknown> {
+  return Boolean(
+    payload &&
+    typeof payload === 'object' &&
+    'trigger' in payload &&
+    payload.trigger === 'admin_search_access_path'
+  );
+}
+
 const readAdminSearchPayload = (
   payload: unknown
 ):
   | (Omit<ReconcileTableSearchVectorInput, 'table'> & { largeTableConfirmed: boolean })
   | undefined => {
-  if (
-    !payload ||
-    typeof payload !== 'object' ||
-    !('trigger' in payload) ||
-    payload.trigger !== 'admin_search_access_path'
-  )
-    return undefined;
-  const value = payload as Record<string, unknown>;
+  if (!isAdminSearchPayload(payload)) return undefined;
+  const value = payload;
   if (value.productSwitch === true && value.mode === 'drop' && !value.productDropSnapshot)
     throw new Error('Product search drop requires an admitted snapshot');
   if (!['create', 'rebuild', 'drop'].includes(String(value.mode)))
@@ -473,27 +451,4 @@ const splitPhysicalName = (
     return { schema: defaultSchema, tableName: dbTableName };
   }
   return { schema: dbTableName.slice(0, dotIndex), tableName: dbTableName.slice(dotIndex + 1) };
-};
-
-const buildIndexFieldSql = (
-  fields: ReadonlyArray<{
-    readonly fieldDbName?: string;
-    readonly direction?: 'asc' | 'desc';
-  }>,
-  indexKind: 'btree' | 'gin_trgm'
-): string => {
-  if (indexKind === 'gin_trgm') {
-    return `${quoteIdentifier(fields[0]?.fieldDbName ?? '')} gin_trgm_ops`;
-  }
-  return fields
-    .map((field) => {
-      const direction = field.direction ? ` ${field.direction.toUpperCase()}` : '';
-      return `${quoteIdentifier(field.fieldDbName ?? '')}${direction}`;
-    })
-    .join(', ');
-};
-
-const buildIndexName = (tableId: string, fieldDbName: string, indexKind: string): string => {
-  const safeField = fieldDbName.replace(/\W/g, '_').slice(0, 24);
-  return `tqops_${tableId}_${safeField}_${indexKind}`.slice(0, 60);
 };

@@ -256,8 +256,7 @@ export class PermissionService {
         ceiling.tempAuthBaseId !== this.cls.get('tempAuthBaseId') ||
         ceiling.sandboxPrincipal?.principalType !==
           this.cls.get('sandboxPrincipal')?.principalType ||
-        ceiling.sandboxPrincipal?.principalId !== this.cls.get('sandboxPrincipal')?.principalId ||
-        ceiling.sandboxPrincipal?.chatId !== this.cls.get('sandboxPrincipal')?.chatId)
+        ceiling.sandboxPrincipal?.principalId !== this.cls.get('sandboxPrincipal')?.principalId)
     ) {
       throw new CustomHttpException(
         'Queued import credential is no longer valid',

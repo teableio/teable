@@ -168,7 +168,8 @@ export interface IClsStore extends ClsStore {
   // half-made copy (a template extract) can remove it when the copy fails.
   onBaseCopyCreated?: (baseId: string) => void;
   authSource?: 'sandbox'; // temp user token minted for an AI sandbox
-  sandboxPrincipal?: { principalType: string; principalId: string; chatId?: string }; // whose chat minted the sandbox token; credentials resolve for it, audit rows name the chat
+  sandboxPrincipal?: { principalType: string; principalId: string }; // whose chat minted the sandbox token; credentials resolve for it
+  chatTurn?: { baseId: string; chatId: string; messageId: string }; // the agent turn the token was minted for; audit rows and charges name it
   appId?: string; // for app internal call
   // Active audit operation attribution. Outer-wins: the first withOperation() call sets
   // rootAction/operationId; downstream atomic audit rows keep their own `action` and copy

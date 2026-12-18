@@ -7,6 +7,7 @@ import type {
   IAttachmentItem,
   IConditionalRollupFieldOptions,
   IFilter,
+  ILinkFieldOptions,
   IPluginViewOptions,
 } from '@teable/core';
 import {
@@ -41,6 +42,7 @@ import {
   importBase,
   previewImportBase,
   getTableList,
+  getBaseList,
   createBase,
   createDashboard,
   installPlugin,
@@ -88,6 +90,8 @@ import {
   createTable,
   permanentDeleteTable,
   initApp,
+  createView,
+  getView,
   getViews,
   getTable,
   permanentDeleteBase,
@@ -1373,6 +1377,136 @@ describe('OpenAPI BaseController for base import (e2e)', () => {
       ).toEqual([1, 2]);
     });
 
+    it('preserves saved grid filters on rollups and boolean formulas through SSE export and import', async () => {
+      const space = await createCanarySpace('filtered_grid_roundtrip');
+      canarySourceBaseId = (await createBase({ name: 'Grids', spaceId: space.id })).data.id;
+      const customers = await createTable(canarySourceBaseId, {
+        name: 'Customers',
+        fields: [
+          { name: 'Name', type: FieldType.SingleLineText },
+          { name: 'Score', type: FieldType.Number },
+        ],
+        records: [
+          { fields: { Name: 'Alpha', Score: 2 } },
+          { fields: { Name: 'Beta', Score: 21 } },
+          { fields: { Name: 'Empty' } },
+          { fields: { Name: 'Delta', Score: 3 } },
+        ],
+      });
+      const score = customers.fields[1].id;
+      const flag = (
+        await createField(customers.id, {
+          name: 'Flag',
+          type: FieldType.Formula,
+          options: { expression: `IF({${score}}, {${score}} > 10, BLANK())` },
+        })
+      ).data;
+      const orders = await createTable(canarySourceBaseId, {
+        name: 'Orders',
+        fields: [
+          { name: 'Order', type: FieldType.SingleLineText },
+          { name: 'Amount', type: FieldType.Number },
+        ],
+        records: [],
+      });
+      const buyer = (
+        await createField(orders.id, {
+          name: 'Buyer',
+          type: FieldType.Link,
+          options: { relationship: Relationship.ManyOne, foreignTableId: customers.id },
+        })
+      ).data;
+      const total = (
+        await createField(customers.id, {
+          name: 'Total',
+          type: FieldType.Rollup,
+          options: { expression: 'sum({values})' },
+          lookupOptions: {
+            foreignTableId: orders.id,
+            linkFieldId: (buyer.options as ILinkFieldOptions).symmetricFieldId!,
+            lookupFieldId: orders.fields[1].id,
+          },
+        })
+      ).data;
+      await createRecords(orders.id, {
+        records: [20, 42, 25, 2].map((amount, i) => ({
+          fields: {
+            [orders.fields[0].id]: `Order ${i}`,
+            [orders.fields[1].id]: amount,
+            [buyer.id]: { id: customers.records[i].id },
+          },
+        })),
+      });
+
+      const grids = (totalId: string, flagId: string) => {
+        const high = { fieldId: totalId, operator: 'isGreater', value: 10 } as const;
+        const low = { fieldId: flagId, operator: 'is', value: false } as const;
+        return [
+          { name: 'Totals', filterSet: [high], names: ['Alpha', 'Beta', 'Empty'] },
+          { name: 'False only', filterSet: [low], names: ['Alpha', 'Delta'] },
+          { name: 'Both', filterSet: [high, low], names: ['Alpha'] },
+        ].map(({ name, filterSet, names }) => ({
+          name,
+          filter: { conjunction: 'and' as const, filterSet },
+          names,
+        }));
+      };
+      const sourceGrids = grids(total.id, flag.id);
+      for (const { name, filter } of sourceGrids) {
+        await createView(customers.id, { type: ViewType.Grid, name, filter });
+      }
+      expect(await waitForRecordWithFieldValue(customers.id, total.id, 20)).toBeDefined();
+      const { result } = await exportBaseViaSseStream(appUrl, cookie, canarySourceBaseId);
+      const response = await fetch(appUrl + result.previewUrl);
+      expect(response.ok).toBe(true);
+      const archive = Buffer.from(await response.arrayBuffer());
+      const zip = await unzipper.Open.buffer(archive);
+      const structure = JSON.parse(
+        (await zip.files.find(({ path }) => path === 'structure.json')!.buffer()).toString('utf8')
+      ) as IBaseJson;
+      const saved = structure.tables.find(({ id }) => id === customers.id)!.views;
+      for (const { name, filter } of sourceGrids) {
+        expect(saved.find((view) => view.name === name)?.filter).toEqual(filter);
+      }
+
+      const notify = await runWithTestUser(app.get<ClsService<IClsStore>>(ClsService), () =>
+        getAttachmentService(app).uploadFromStream(Readable.from(archive), {
+          filename: 'filtered-grids.tea',
+          contentType: 'application/zip',
+          contentLength: archive.length,
+        })
+      );
+      const { doneEvent, errorEvent } = await importBaseViaSseStream(
+        appUrl,
+        cookie,
+        space.id,
+        notify as unknown as INotifyVo
+      );
+      expect(errorEvent).toBeNull();
+      expect(doneEvent).not.toBeNull();
+      const { base, tableIdMap, fieldIdMap } = doneEvent!.data;
+      importedCanaryStreamBaseId = base.id;
+      const tableId = tableIdMap[customers.id];
+      const views = await getViews(tableId);
+      expect(fieldIdMap[total.id]).not.toBe(total.id);
+      expect(fieldIdMap[flag.id]).not.toBe(flag.id);
+      const readNames = async (query: { viewId?: string; filter?: IFilter }) => {
+        const { records } = await getRecords(tableId, {
+          ...query,
+          fieldKeyType: FieldKeyType.Name,
+        });
+        return records.map(({ fields }) => fields.Name).sort();
+      };
+      expect(await readNames({})).toEqual(['Alpha', 'Beta', 'Delta', 'Empty']);
+      for (const { name, filter, names } of grids(fieldIdMap[total.id], fieldIdMap[flag.id])) {
+        const view = views.find((candidate) => candidate.name === name)!;
+        expect(view.filter).toEqual(filter);
+        expect((await getView(tableId, view.id)).filter).toEqual(filter);
+        expect(await readNames({ filter })).toEqual(names);
+        expect(await readNames({ viewId: view.id })).toEqual(names);
+      }
+    });
+
     it('exports through v2 SSE and imports through the normal v2 endpoint with broad parity', async () => {
       const space = await createCanarySpace('canary_export_stream_normal_import_space');
       const sourceBase = (
@@ -2652,6 +2786,176 @@ describe('OpenAPI BaseController for base import (e2e)', () => {
       expect(structure.plugins.view.map(({ shareMeta }) => shareMeta)).toEqual([
         { includeRecords: true },
       ]);
+    });
+  });
+
+  // Saved view filters are validated before the destination base is created:
+  // a hand-edited archive must not leave an empty base in the space.
+  describe('import base rejects invalid view filters before creating a base', () => {
+    let filterSourceBaseId: string | undefined;
+    let customersTableId: string | undefined;
+    let customersFieldId: string | undefined;
+    let ordersTableId: string | undefined;
+    let ordersFieldId: string | undefined;
+
+    beforeAll(async () => {
+      const sourceBase = (await createBase({ name: 'invalid_filter_source', spaceId })).data;
+      filterSourceBaseId = sourceBase.id;
+      const customers = await createTable(filterSourceBaseId, {
+        name: 'Customers',
+        fields: [{ name: 'Name', type: FieldType.SingleLineText }],
+        records: [{ fields: { Name: 'Alpha' } }],
+      });
+      customersTableId = customers.id;
+      customersFieldId = customers.fields[0].id;
+      const orders = await createTable(filterSourceBaseId, {
+        name: 'Orders',
+        fields: [{ name: 'Order', type: FieldType.SingleLineText }],
+        records: [],
+      });
+      ordersTableId = orders.id;
+      ordersFieldId = orders.fields[0].id;
+      await createView(customersTableId, {
+        type: ViewType.Grid,
+        name: 'Filtered',
+        filter: {
+          conjunction: 'and',
+          filterSet: [{ fieldId: customersFieldId, operator: 'is', value: 'Alpha' }],
+        },
+      });
+    });
+
+    afterAll(async () => {
+      if (filterSourceBaseId) {
+        await permanentDeleteBase(filterSourceBaseId);
+      }
+    });
+
+    const repackWithPatchedStructure = async (
+      teaBuffer: Buffer,
+      patch: (structure: IBaseJson) => void
+    ): Promise<Buffer> => {
+      const directory = await unzipper.Open.buffer(teaBuffer);
+      const archive = archiver('zip', { zlib: { level: 0 } });
+      const chunks: Buffer[] = [];
+      archive.on('data', (chunk: Buffer) => chunks.push(chunk));
+      const finished = new Promise<void>((resolve, reject) => {
+        archive.on('end', () => resolve());
+        archive.on('error', reject);
+      });
+      for (const file of directory.files) {
+        if (file.type !== 'File') continue;
+        const content = await file.buffer();
+        if (file.path === 'structure.json') {
+          const structure = JSON.parse(content.toString('utf-8')) as IBaseJson;
+          patch(structure);
+          archive.append(JSON.stringify(structure), { name: file.path });
+        } else {
+          archive.append(content, { name: file.path });
+        }
+      }
+      await archive.finalize();
+      await finished;
+      return Buffer.concat(chunks);
+    };
+
+    const uploadTea = async (buffer: Buffer) =>
+      app.get(ClsService).runWith<Promise<IAttachmentItem>>(
+        {
+          user: { id: userId, name: 'Test', email: 'test@example.com', isAdmin: null },
+        } as unknown as ClsStore,
+        async () =>
+          getAttachmentService(app).uploadFromStream(Readable.from(buffer), {
+            filename: 'invalid-view-filter.tea',
+            contentType: 'application/zip',
+            contentLength: buffer.length,
+          })
+      );
+
+    it('leaves the space base list unchanged after both rejection paths', async () => {
+      const { result } = await exportBaseViaSseStream(appUrl, cookie, filterSourceBaseId!);
+      const response = await fetch(appUrl + result.previewUrl);
+      expect(response.ok).toBe(true);
+      const archive = Buffer.from(await response.arrayBuffer());
+
+      const spaceBaseIds = async () =>
+        (await getBaseList({ spaceId })).data.map(({ id }) => id);
+      const baseline = await spaceBaseIds();
+      const ordersField = ordersFieldId!;
+      const customersField = customersFieldId!;
+      const mutations: Array<[string, (structure: IBaseJson) => void]> = [
+        [
+          'malformed group',
+          (structure) => {
+            const view = structure.tables.find(({ id }) => id === customersTableId)!.views[0];
+            view.filter = { conjunction: 'and' } as unknown as IFilter;
+          },
+        ],
+        [
+          'out-of-table left operand',
+          (structure) => {
+            const view = structure.tables.find(({ id }) => id === customersTableId)!.views[0];
+            view.filter = {
+              conjunction: 'and',
+              filterSet: [{ fieldId: ordersField, operator: 'is', value: 'Alpha' }],
+            } as unknown as IFilter;
+          },
+        ],
+        [
+          'out-of-table right operand',
+          (structure) => {
+            const view = structure.tables.find(({ id }) => id === customersTableId)!.views[0];
+            view.filter = {
+              conjunction: 'and',
+              filterSet: [
+                {
+                  fieldId: customersField,
+                  operator: 'is',
+                  value: { type: 'field', fieldId: ordersField },
+                },
+              ],
+            } as unknown as IFilter;
+          },
+        ],
+        [
+          'mismatched right-hand table id',
+          (structure) => {
+            const view = structure.tables.find(({ id }) => id === customersTableId)!.views[0];
+            view.filter = {
+              conjunction: 'and',
+              filterSet: [
+                {
+                  fieldId: customersField,
+                  operator: 'is',
+                  value: { type: 'field', fieldId: customersField, tableId: ordersTableId },
+                },
+              ],
+            } as unknown as IFilter;
+          },
+        ],
+      ];
+
+      for (const [, mutate] of mutations) {
+        const patched = await repackWithPatchedStructure(archive, mutate);
+
+        const notify = await uploadTea(patched);
+        const error = await getError(() =>
+          importBase({ notify: notify as unknown as INotifyVo, spaceId })
+        );
+        expect(error?.status).toBe(500);
+        expect(await spaceBaseIds()).toEqual(baseline);
+
+        const streamNotify = await uploadTea(patched);
+        const { doneEvent, errorEvent } = await importBaseViaSseStream(
+          appUrl,
+          cookie,
+          spaceId,
+          streamNotify as unknown as INotifyVo
+        );
+        expect(doneEvent).toBeNull();
+        expect(errorEvent).not.toBeNull();
+        expect(await spaceBaseIds()).toEqual(baseline);
+      }
     });
   });
 

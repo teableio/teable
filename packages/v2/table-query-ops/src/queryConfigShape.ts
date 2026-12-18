@@ -24,6 +24,7 @@ export type QueryConfigShapeInput = {
   readonly filter?: unknown;
   readonly sort?: unknown;
   readonly group?: unknown;
+  readonly storedRecordOrder?: boolean;
   readonly relationShape?: TableQueryRelationShape;
   readonly executionShape?: TableQueryExecutionShape;
 };
@@ -32,6 +33,7 @@ export type ParsedFilterLeaf = {
   readonly fieldId: string;
   readonly operator: string;
   readonly isFieldReference?: boolean;
+  readonly hostFieldId?: string;
 };
 
 export type ParsedFilterStats = {
@@ -45,8 +47,8 @@ export const buildQueryConfigShape = (
   input: QueryConfigShapeInput
 ): Result<TableQueryShape | undefined, DomainError> => {
   const filterStats = parseFilterStats(input.filter);
-  const sortFields = parseSortFields(input.sort, 'sort');
-  const groupFields = parseGroupFields(input.group);
+  const sortFields = parseSortFields(input.sort, 'sort', input.storedRecordOrder);
+  const groupFields = parseGroupFields(input.group, input.storedRecordOrder);
 
   if (!filterStats && sortFields.length === 0 && groupFields.length === 0) {
     return input.relationShape
@@ -71,7 +73,7 @@ export const buildQueryConfigShape = (
   );
 };
 
-const buildShape = (
+export const buildShape = (
   table: Table,
   filterStats: ParsedFilterStats | undefined,
   orderFields: ReadonlyArray<TableQueryOrderFieldShape>,
@@ -79,9 +81,8 @@ const buildShape = (
   executionShape: TableQueryExecutionShape | undefined
 ): Result<TableQueryShape, DomainError> => {
   const fieldsById = new Map(table.getFields().map((field) => [field.id().toString(), field]));
-  const fieldIds = new Set(fieldsById.keys());
   const whereFields = (filterStats?.leaves ?? [])
-    .filter((leaf) => fieldIds.has(leaf.fieldId))
+    .filter((leaf) => fieldsById.has(leaf.fieldId))
     .map((leaf) => {
       const fieldId = FieldId.create(leaf.fieldId);
       if (fieldId.isErr()) return undefined;
@@ -127,21 +128,11 @@ const buildShape = (
         formula?: TableQueryFormulaAccessPathShape;
       } => Boolean(field)
     );
-  const orderBy = orderFields
-    .filter((field) => field.fieldId && fieldIds.has(field.fieldId))
-    .map((field) => {
-      const fieldId = FieldId.create(field.fieldId!);
-      if (fieldId.isErr()) return undefined;
-      return {
-        fieldId: fieldId.value,
-        direction: field.direction,
-        source: field.source,
-      };
-    })
-    .filter(
-      (field): field is { fieldId: FieldId; direction: 'asc' | 'desc'; source: 'sort' | 'group' } =>
-        Boolean(field)
-    );
+  const orderBy = orderFields.flatMap((field) => {
+    const fieldId = field.fieldId && fieldsById.get(field.fieldId)?.id();
+    if (!fieldId) return [];
+    return [{ fieldId, direction: field.direction, nulls: field.nulls, source: field.source }];
+  });
 
   const aggregationShape = orderBy.some((field) => field.source === 'group')
     ? ({
@@ -179,7 +170,10 @@ const buildShape = (
   });
 };
 
-export const parseFilterStats = (value: unknown): ParsedFilterStats | undefined => {
+export const parseFilterStats = (
+  value: unknown,
+  selfRelation = false
+): ParsedFilterStats | undefined => {
   const root = parseJsonObject(value);
   if (!root) return undefined;
   const leaves: ParsedFilterLeaf[] = [];
@@ -190,12 +184,9 @@ export const parseFilterStats = (value: unknown): ParsedFilterStats | undefined 
   ): { readonly andDepth: number; readonly orDepth: number } => {
     if (!node || typeof node !== 'object') return depth;
     const item = node as Record<string, unknown>;
-    if (typeof item.fieldId === 'string' && typeof item.operator === 'string') {
-      leaves.push({
-        fieldId: item.fieldId,
-        operator: item.operator,
-        isFieldReference: item.isSymbol === true || containsFieldReference(item.value),
-      });
+    const leaf = parseFilterLeaf(item, selfRelation);
+    if (leaf) {
+      leaves.push(leaf);
       return depth;
     }
     if (!Array.isArray(item.filterSet)) return depth;
@@ -227,43 +218,68 @@ export const parseFilterStats = (value: unknown): ParsedFilterStats | undefined 
     : undefined;
 };
 
+const parseFilterLeaf = (
+  item: Record<string, unknown>,
+  selfRelation: boolean
+): ParsedFilterLeaf | undefined => {
+  const { fieldId, operator } = item;
+  if (typeof fieldId !== 'string' || typeof operator !== 'string') return undefined;
+  // FieldCondition swaps only explicit references on a self-table lookup.
+  const reference = conditionalReference(item);
+  const swap = selfRelation && reference !== undefined;
+  return {
+    fieldId: swap ? reference : fieldId,
+    hostFieldId: swap ? fieldId : reference,
+    operator,
+    isFieldReference: item.isSymbol === true || containsFieldReference(item.value),
+  };
+};
+
+// The record builders apply V1 null ordering only to nullable keys.
+export const recordOrderNulls = (
+  direction: 'asc' | 'desc',
+  systemColumn?: string
+): 'first' | 'last' | undefined => {
+  if (systemColumn === '__id' || systemColumn === '__auto_number' || systemColumn === '__version') {
+    return undefined;
+  }
+  return direction === 'asc' ? 'first' : 'last';
+};
+
+const parseOrderFields = (
+  items: ReadonlyArray<unknown>,
+  source: 'sort' | 'group',
+  storedRecordOrder: boolean
+): ReadonlyArray<TableQueryOrderFieldShape> => {
+  const fields: TableQueryOrderFieldShape[] = [];
+  for (const item of items) {
+    if (!item || typeof item !== 'object') continue;
+    const entry = item as Record<string, unknown>;
+    if (typeof entry.fieldId !== 'string') continue;
+    const direction = entry.order === 'desc' ? 'desc' : 'asc';
+    const explicit = entry.nulls === 'first' || entry.nulls === 'last' ? entry.nulls : undefined;
+    const nulls = storedRecordOrder ? recordOrderNulls(direction) : explicit;
+    fields.push({ fieldId: entry.fieldId, direction, nulls, source });
+  }
+  return fields;
+};
+
 export const parseSortFields = (
   value: unknown,
-  source: 'sort'
+  source: 'sort',
+  storedRecordOrder = false
 ): ReadonlyArray<TableQueryOrderFieldShape> => {
   const root = parseJsonObject(value);
   if (!root) return [];
   const sortObjects = Array.isArray(root.sortObjs) ? root.sortObjs : [root];
-  return sortObjects.flatMap((item) => {
-    if (!item || typeof item !== 'object') return [];
-    const sortItem = item as Record<string, unknown>;
-    if (typeof sortItem.fieldId !== 'string') return [];
-    return [
-      {
-        fieldId: sortItem.fieldId,
-        direction: sortItem.order === 'desc' ? 'desc' : 'asc',
-        source,
-      },
-    ];
-  });
+  return parseOrderFields(sortObjects, source, storedRecordOrder);
 };
 
-export const parseGroupFields = (value: unknown): ReadonlyArray<TableQueryOrderFieldShape> => {
-  const root = parseJsonArray(value);
-  if (!root) return [];
-  return root.flatMap((item) => {
-    if (!item || typeof item !== 'object') return [];
-    const groupItem = item as Record<string, unknown>;
-    if (typeof groupItem.fieldId !== 'string') return [];
-    return [
-      {
-        fieldId: groupItem.fieldId,
-        direction: groupItem.order === 'desc' ? 'desc' : 'asc',
-        source: 'group',
-      },
-    ];
-  });
-};
+export const parseGroupFields = (
+  value: unknown,
+  storedRecordOrder = false
+): ReadonlyArray<TableQueryOrderFieldShape> =>
+  parseOrderFields(parseJsonArray(value) ?? [], 'group', storedRecordOrder);
 
 const parseJsonObject = (value: unknown): Record<string, unknown> | undefined => {
   if (!value) return undefined;
@@ -291,6 +307,22 @@ const parseJsonArray = (value: unknown): unknown[] | undefined => {
   } catch {
     return undefined;
   }
+};
+
+const conditionalReference = (item: Record<string, unknown>): string | undefined => {
+  const value = item.value;
+  if (item.isSymbol === true && typeof value === 'string') return value;
+  if (
+    value &&
+    typeof value === 'object' &&
+    'type' in value &&
+    value.type === 'field' &&
+    'fieldId' in value &&
+    typeof value.fieldId === 'string'
+  ) {
+    return value.fieldId;
+  }
+  return undefined;
 };
 
 const containsFieldReference = (value: unknown): boolean => {
@@ -352,21 +384,18 @@ const toFormulaAwareOperatorFamily = (
   operatorFamily: TableQueryOperatorFamily,
   formula: TableQueryFormulaAccessPathShape | undefined
 ): TableQueryOperatorFamily => {
-  if (!formula) return operatorFamily;
-  if (!formula.stable) return 'formula_result';
+  if (!formula || operatorFamily === 'unknown' || operatorFamily === 'empty') return operatorFamily;
+  if (!formula.stable || formula.sourceKind !== 'formula_source') return 'formula_result';
   const predicateFamilies = formula.predicatePushdown?.supported
     ? formula.predicatePushdown.operatorFamilies
     : [];
-  if (formula.sourceKind === 'formula_source') {
-    if (predicateFamilies.includes('text_contains')) return 'text_contains';
-    if (predicateFamilies.includes('text_prefix')) return 'text_prefix';
-    if (predicateFamilies.includes('equality')) return 'equality';
-    if (predicateFamilies.includes('range')) return 'range';
-    if (formula.operatorFamilies.includes('text_contains')) return 'text_contains';
-    if (formula.operatorFamilies.includes('text_prefix')) return 'text_prefix';
-    if (operatorFamily === 'equality' || operatorFamily === 'range') return operatorFamily;
-  }
-  if (formula.sourceKind === 'formula_expression') return 'formula_result';
+  if (predicateFamilies.includes('text_contains')) return 'text_contains';
+  if (predicateFamilies.includes('text_prefix')) return 'text_prefix';
+  if (predicateFamilies.includes('equality')) return 'equality';
+  if (predicateFamilies.includes('range')) return 'range';
+  if (formula.operatorFamilies.includes('text_contains')) return 'text_contains';
+  if (formula.operatorFamilies.includes('text_prefix')) return 'text_prefix';
+  if (operatorFamily === 'equality' || operatorFamily === 'range') return operatorFamily;
   return 'formula_result';
 };
 
@@ -374,15 +403,11 @@ export const toOperatorFamily = (
   operator: string,
   isFieldReference: boolean | undefined
 ): TableQueryOperatorFamily => {
-  if (isFieldReference) return 'link';
   switch (operator) {
     case 'contains':
-    case 'doesNotContain':
     case 'LIKE':
-    case 'NOT LIKE':
       return 'text_contains';
     case 'startsWith':
-    case 'doesNotStartWith':
     case 'starts_with':
     case 'STARTS_WITH':
       return 'text_prefix';
@@ -407,11 +432,10 @@ export const toOperatorFamily = (
     case 'isAnyOf':
       return 'selection';
     case 'is':
-    case 'isNot':
     case '=':
-    case '!=':
     case 'eq':
-      return 'equality';
+      // Only field-reference equality constrains a join key.
+      return isFieldReference ? 'link' : 'equality';
     default:
       return 'unknown';
   }

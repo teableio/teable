@@ -12,10 +12,11 @@ import {
 } from '@teable/v2-table-query-ops';
 import type { Kysely } from 'kysely';
 import { sql } from 'kysely';
-import { err, type Result } from 'neverthrow';
+import { err, ok, type Result } from 'neverthrow';
 
 import { getTablePhysicalName, toInfrastructureError } from './helpers';
 import {
+  inspectPublishedQueryEvidence,
   readPublishedQueryRelationIndexes,
   type PublishedQueryRelationIndexes,
 } from './publishedQueryEvidence';
@@ -36,70 +37,154 @@ export class PostgresTableQueryIndexInspector {
     table: Table,
     shape: TableQueryShape
   ): Promise<Result<TableQueryIndexInspection, DomainError>> {
+    const inspect = await this.forTable(table);
+    return inspect.andThen((forShape) => forShape(shape));
+  }
+
+  /** Keep one catalog snapshot for a bounded set of shapes in the same analysis. */
+  async forTable(
+    table: Table,
+    includePublished = false
+  ): Promise<
+    Result<(shape: TableQueryShape) => Result<TableQueryIndexInspection, DomainError>, DomainError>
+  > {
     const physical = getTablePhysicalName(table);
     if (physical.isErr()) return err(physical.error);
     try {
-      const rows = await sql<{ indexname: string; indexdef: string }>`
-        SELECT indexname, indexdef
-        FROM pg_indexes
-        WHERE schemaname = ${physical.value.schema}
-          AND tablename = ${physical.value.tableName}
+      const rows = await sql<IndexKeyRow>`
+        SELECT idx.relname AS name, am.amname AS method, a.attname AS "column",
+          i.indisvalid AND i.indisready AND i.indislive AS usable,
+          i.indpred IS NOT NULL AS partial, opc.opcname AS opclass,
+          opc.opcdefault AND k.collation_id = a.attcollation AS standard,
+          (k.flags & 1) = 1 AS descending, (k.flags & 2) = 2 AS nulls_first
+        FROM pg_catalog.pg_class t
+        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace
+        JOIN pg_catalog.pg_index i ON i.indrelid = t.oid
+        JOIN pg_catalog.pg_class idx ON idx.oid = i.indexrelid
+        JOIN pg_catalog.pg_am am ON am.oid = idx.relam
+        CROSS JOIN LATERAL unnest(i.indkey::smallint[], i.indoption::smallint[],
+          i.indclass::oid[], i.indcollation::oid[]) WITH ORDINALITY
+          AS k(attnum, flags, opclass_id, collation_id, ord)
+        LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum
+        JOIN pg_catalog.pg_opclass opc ON opc.oid = k.opclass_id
+        WHERE n.nspname = ${physical.value.schema} AND t.relname = ${physical.value.tableName}
+          AND k.ord <= i.indnkeyatts
+        ORDER BY i.indexrelid, k.ord
       `.execute(this.dataDb);
-      const existingIndexes = rows.rows.map((row) => ({
-        name: row.indexname,
-        definition: row.indexdef,
-      }));
-      const expected = collectExpectedIndexCandidates(table, shape);
-      const missingIndexCandidates = expected.filter(
-        (candidate) => !hasMatchingIndex(existingIndexes, candidate)
-      );
-      const invalidRows = await sql<{ index_name: string; reason: string }>`
-        SELECT c.relname AS index_name, 'invalid_index' AS reason
-        FROM pg_index i
-        JOIN pg_class c ON c.oid = i.indexrelid
-        JOIN pg_class t ON t.oid = i.indrelid
-        JOIN pg_namespace n ON n.oid = t.relnamespace
-        WHERE n.nspname = ${physical.value.schema}
-          AND t.relname = ${physical.value.tableName}
-          AND NOT i.indisvalid
-      `.execute(this.dataDb);
-      const abnormalIndexes = invalidRows.rows.map((row) => ({
-        name: row.index_name,
-        reason: row.reason,
-      }));
-      const state =
-        abnormalIndexes.length > 0
-          ? 'invalid'
-          : missingIndexCandidates.length > 0
-            ? 'missing'
-            : 'ready';
-      return TableQueryIndexInspection.create({
-        state,
-        usefulIndexes: [
-          ...expected
-            .filter((candidate) => hasMatchingIndex(existingIndexes, candidate))
-            .map((candidate) => ({
-              fieldId: candidate.fieldId,
-              fieldDbName: candidate.fieldDbName,
-              fields: candidate.fields,
-              kind: candidate.kind,
-              accessPath: candidate.accessPath,
-              valid: true,
-              name: existingIndexes.find((index) => hasMatchingIndex([index], candidate))?.name,
-            })),
-          ...collectGeneratedTextIndexes(
-            existingIndexes,
-            new Set(abnormalIndexes.map((index) => index.name))
-          ),
-        ],
-        missingIndexCandidates,
-        abnormalIndexes,
-      });
+      const published = includePublished
+        ? await this.inspectPublishedQueryRelation(physical.value.schema, physical.value.tableName)
+        : undefined;
+      return ok(prepareInspection(rows.rows, table, published));
     } catch (error) {
       return err(toInfrastructureError(error, 'Failed to inspect table query indexes'));
     }
   }
 }
+
+type IndexKeyRow = {
+  name: string;
+  method: string;
+  column: string | null;
+  usable: boolean;
+  partial: boolean;
+  opclass: string;
+  standard: boolean | null;
+  descending: boolean;
+  nulls_first: boolean;
+};
+
+const prepareInspection = (
+  rows: readonly IndexKeyRow[],
+  table: Table,
+  published?: PublishedQueryRelationIndexes
+) => {
+  const indexes = new Map<string, IndexKeyRow[]>();
+  for (const row of rows) {
+    const existing = indexes.get(row.name);
+    if (existing) existing.push(row);
+    else indexes.set(row.name, [row]);
+  }
+  const keys = Array.from(indexes.values());
+  const abnormalIndexes = keys
+    .filter(([index]) => !index.usable)
+    .map(([index]) => ({
+      name: index.name,
+      reason: 'invalid_index',
+    }));
+  const resolveField = createFieldResolver(table);
+  const generated = collectGeneratedTextIndexes(keys);
+  const byField = new Map<string, string>();
+  if (published) {
+    for (const field of table.getFields()) {
+      const id = field.id().toString();
+      const column = resolveField(id)?.fieldDbName;
+      if (column) byField.set(id, column);
+    }
+  }
+  return (shape: TableQueryShape) => {
+    if (shape.snapshot().publishedQuery) {
+      const { indexKeys, indexCoverage } = inspectPublishedQueryEvidence(
+        published,
+        byField,
+        shape.snapshot()
+      );
+      const fields = indexKeys?.map(({ column, direction, nulls }) => ({
+        fieldDbName: column,
+        direction,
+        nulls,
+      }));
+      const candidate = {
+        kind: 'btree' as const,
+        accessPath: 'composite' as const,
+        fields,
+        reason: 'Published query ordering',
+      };
+      return TableQueryIndexInspection.create({
+        state:
+          indexCoverage === 'uncovered'
+            ? 'missing'
+            : indexCoverage === 'covered'
+              ? 'ready'
+              : 'unknown',
+        usefulIndexes: indexCoverage === 'covered' ? [{ ...candidate, valid: true }] : [],
+        missingIndexCandidates: indexCoverage === 'uncovered' ? [candidate] : [],
+        abnormalIndexes,
+      });
+    }
+    const matches = collectExpectedIndexCandidates(table, shape, resolveField).map((candidate) => ({
+      candidate,
+      name: keys.find((index) => hasMatchingIndex(index, candidate))?.[0].name,
+    }));
+    const missingIndexCandidates = matches
+      .filter(({ name }) => !name)
+      .map(({ candidate }) => candidate);
+    const state =
+      abnormalIndexes.length > 0
+        ? 'invalid'
+        : missingIndexCandidates.length > 0
+          ? 'missing'
+          : 'ready';
+    return TableQueryIndexInspection.create({
+      state,
+      usefulIndexes: [
+        ...matches
+          .filter(({ name }) => name)
+          .map(({ candidate, name }) => ({
+            fieldId: candidate.fieldId,
+            fieldDbName: candidate.fieldDbName,
+            fields: candidate.fields,
+            kind: candidate.kind,
+            accessPath: candidate.accessPath,
+            valid: true,
+            name,
+          })),
+        ...generated,
+      ],
+      missingIndexCandidates,
+      abnormalIndexes,
+    });
+  };
+};
 
 type ExpectedIndexCandidate = {
   readonly fieldId?: string;
@@ -114,6 +199,7 @@ type ExpectedIndexField = {
   readonly fieldId?: string;
   readonly fieldDbName?: string;
   readonly direction?: 'asc' | 'desc';
+  readonly nulls?: 'first' | 'last';
   readonly role?:
     | 'filter'
     | 'sort'
@@ -138,6 +224,7 @@ type FieldResolver = (
   fieldId: string | undefined,
   input?: {
     readonly direction?: 'asc' | 'desc';
+    readonly nulls?: 'first' | 'last';
     readonly role?: ExpectedIndexField['role'];
     readonly sourceKind?: ExpectedIndexField['sourceKind'];
     readonly formulaFieldId?: string;
@@ -149,13 +236,15 @@ type FieldResolver = (
 
 const collectExpectedIndexCandidates = (
   table: Table,
-  shape: TableQueryShape
+  shape: TableQueryShape,
+  resolveField: FieldResolver
 ): ReadonlyArray<ExpectedIndexCandidate> => {
   const candidates = new Map<string, ExpectedIndexCandidate>();
-  const resolveField = createFieldResolver(table);
   const snapshot = shape.snapshot();
   const btreeFields = collectBtreeAccessPathFields(snapshot, resolveField);
-  const compositeFields = selectCompositeBtreeFields(btreeFields);
+  const compositeFields = snapshot.whereShape?.orDepth
+    ? []
+    : selectCompositeBtreeFields(btreeFields);
 
   if (compositeFields.length > 1) {
     addExpectedIndexCandidate(
@@ -190,6 +279,7 @@ const createFieldResolver = (table: Table): FieldResolver => {
       fieldId,
       fieldDbName: dbFieldNameValue.value,
       direction: input?.direction,
+      ...(input?.nulls ? { nulls: input.nulls } : {}),
       role: input?.role,
       sourceKind: input?.sourceKind,
       formulaFieldId: input?.formulaFieldId,
@@ -254,7 +344,7 @@ export const collectBtreeAccessPathFields = (
       .filter((field): field is ExpectedIndexField => Boolean(field?.fieldDbName)) ?? [];
   const equalityFilterFields =
     snapshot.whereShape?.fields
-      .filter((field) => ['equality', 'selection', 'empty', 'link'].includes(field.operatorFamily))
+      .filter((field) => ['equality', 'selection', 'link'].includes(field.operatorFamily))
       .map((field) =>
         resolveField(field.fieldId, {
           role: field.sourceKind === 'formula_source' ? 'formula_source' : 'filter',
@@ -287,12 +377,14 @@ export const collectBtreeAccessPathFields = (
       field.fieldId
         ? resolveField(field.fieldId, {
             direction: field.direction,
+            nulls: field.nulls,
             role: field.source === 'group' ? 'group' : 'sort',
           })
         : field.systemColumn
           ? {
               fieldDbName: field.systemColumn,
               direction: field.direction,
+              ...(field.nulls ? { nulls: field.nulls } : {}),
               role: field.source === 'group' ? 'group' : 'sort',
             }
           : undefined
@@ -516,89 +608,53 @@ const isCoveredByCompositeCandidate = (
 };
 
 const hasMatchingIndex = (
-  existingIndexes: ReadonlyArray<{ readonly name: string; readonly definition: string }>,
+  keys: readonly IndexKeyRow[],
   candidate: ExpectedIndexCandidate
 ): boolean => {
-  return existingIndexes.some((index) => {
-    const definition = index.definition.toLowerCase();
-    const fieldDbName = candidate.fieldDbName;
-    if (candidate.kind === 'gin_trgm') {
-      if (!fieldDbName) return false;
-      return (
-        containsColumnReference(definition, fieldDbName) &&
-        definition.includes(' using gin ') &&
-        definition.includes('gin_trgm_ops')
-      );
-    }
-    if (definition.includes(' using gin ')) return false;
-    const indexColumns = parseIndexColumns(definition);
-    return candidate.fields.every((field, index) =>
-      matchesIndexColumn(indexColumns[index], field.fieldDbName)
+  const first = keys[0];
+  if (!first.usable || first.partial || candidate.accessPath === 'expression') return false;
+  if (candidate.kind === 'gin_trgm') {
+    return (
+      first.method === 'gin' &&
+      keys.some((key) => key.column === candidate.fieldDbName && key.opclass === 'gin_trgm_ops')
     );
+  }
+  if (first.method !== 'btree') return false;
+  return coversBtree(keys, candidate.fields);
+};
+
+const coversBtree = (keys: readonly IndexKeyRow[], fields: readonly ExpectedIndexField[]) => {
+  // One backwards scan reverses every ordering key. Equality prefixes have no order.
+  let reverse: boolean | undefined;
+  for (const [i, field] of fields.entries()) {
+    const key = keys[i];
+    if (!key?.standard || key.column !== field.fieldDbName) return false;
+    if (!field.direction) continue;
+    const backwards = key.descending !== (field.direction === 'desc');
+    const first = field.nulls ? field.nulls === 'first' : field.direction === 'desc';
+    if (key.nulls_first !== (first !== backwards) || (reverse != null && reverse !== backwards))
+      return false;
+    reverse = backwards;
+  }
+  return true;
+};
+
+const collectGeneratedTextIndexes = (indexes: IndexKeyRow[][]) =>
+  indexes.flatMap(([key]) => {
+    if (
+      key.method !== 'gin' ||
+      key.partial ||
+      !isManagedSearchIndexName(key.name) ||
+      key.name.startsWith(MANAGED_SCOPED_SEARCH_INDEX_PREFIX) ||
+      !['gin_bigm_ops', 'gin_trgm_ops'].includes(key.opclass)
+    )
+      return [];
+    return [
+      {
+        kind: key.opclass === 'gin_bigm_ops' ? ('gin_bigm' as const) : ('gin_trgm' as const),
+        accessPath: 'generated_text' as const,
+        valid: key.usable,
+        name: key.name,
+      },
+    ];
   });
-};
-
-const parseIndexColumns = (lowercaseIndexDefinition: string): ReadonlyArray<string> => {
-  const usingMatch = /\susing\s+\w+\s*\((.*)\)/i.exec(lowercaseIndexDefinition);
-  const columnsSql = usingMatch?.[1];
-  if (!columnsSql) return [];
-  return columnsSql
-    .split(',')
-    .map((column) => column.trim())
-    .filter(Boolean);
-};
-
-const matchesIndexColumn = (
-  indexColumn: string | undefined,
-  fieldDbName: string | undefined
-): boolean => {
-  if (!indexColumn || !fieldDbName) return false;
-  const lowercaseField = fieldDbName.toLowerCase();
-  const quotedColumn = `"${lowercaseField.replaceAll('"', '""')}"`;
-  return indexColumn.startsWith(quotedColumn) || indexColumn.startsWith(lowercaseField);
-};
-
-const containsColumnReference = (
-  lowercaseIndexDefinition: string,
-  fieldDbName: string
-): boolean => {
-  const lowercaseField = fieldDbName.toLowerCase();
-  const quotedColumn = `"${lowercaseField.replaceAll('"', '""')}"`;
-  if (lowercaseIndexDefinition.includes(quotedColumn)) return true;
-  return new RegExp(String.raw`(^|[\s(,])${escapeRegExp(lowercaseField)}([\s),]|$)`).test(
-    lowercaseIndexDefinition
-  );
-};
-
-const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-
-const collectGeneratedTextIndexes = (
-  existingIndexes: ReadonlyArray<{ readonly name: string; readonly definition: string }>,
-  invalidNames: ReadonlySet<string>
-): ReadonlyArray<{
-  readonly kind: TableQueryIndexKind;
-  readonly accessPath: 'generated_text';
-  readonly valid: boolean;
-  readonly name: string;
-}> =>
-  existingIndexes
-    .filter((index) => isGeneratedTextSearchIndex(index))
-    .map((index) => ({
-      kind: index.definition.toLowerCase().includes('gin_bigm_ops') ? 'gin_bigm' : 'gin_trgm',
-      accessPath: 'generated_text' as const,
-      valid: !invalidNames.has(index.name),
-      name: index.name,
-    }));
-
-const isGeneratedTextSearchIndex = (index: {
-  readonly name: string;
-  readonly definition: string;
-}): boolean => {
-  const definition = index.definition.toLowerCase();
-  return (
-    isManagedSearchIndexName(index.name) &&
-    !index.name.startsWith(MANAGED_SCOPED_SEARCH_INDEX_PREFIX) &&
-    definition.includes(' using gin ') &&
-    (definition.includes('gin_trgm_ops') || definition.includes('gin_bigm_ops'))
-  );
-};

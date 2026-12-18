@@ -13,7 +13,9 @@ export interface IJwtAuthInfo {
   /** Where the token is used from; `sandbox` = an AI agent acting on the user's behalf. */
   source?: 'sandbox';
   /** Whose chat minted the token; the user stays the actor but credentials resolve for this principal. */
-  sandboxPrincipal?: { principalType: string; principalId: string; chatId?: string };
+  sandboxPrincipal?: { principalType: string; principalId: string };
+  /** The agent turn the token was minted for: its project, chat and reply. Audit rows and charges name it. */
+  chatTurn?: { baseId: string; chatId: string; messageId: string };
 }
 
 export enum JwtAuthInternalType {

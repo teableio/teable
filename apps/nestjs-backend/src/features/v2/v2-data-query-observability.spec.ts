@@ -7,16 +7,22 @@ import { Test } from '@nestjs/testing';
 import type { Span } from '@opentelemetry/api';
 import { metrics, trace } from '@opentelemetry/api';
 import { metrics as sdkMetrics } from '@opentelemetry/sdk-node';
+import { defaultStackParser, type ErrorEvent } from '@sentry/nestjs';
 import { BASE_SHARE_ID_HEADER, IS_TEMPLATE_HEADER, SHARE_VIEW_ID_HEADER } from '@teable/openapi';
+import { domainError, tableProvisionPendingError } from '@teable/v2-core';
 import { ClsService } from 'nestjs-cls';
 import { firstValueFrom, lastValueFrom, of, Subject } from 'rxjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { enrichSentryEventWithDomainError } from '../../sentry-domain-error';
 import { V2DataQueryExplainController } from './v2-data-query-explain.controller';
 import { V2DataQueryExplainService } from './v2-data-query-explain.service';
+import { dataQueryErrorResponse } from './v2-data-query-http';
 import { V2DataQueryObservabilityInterceptor } from './v2-data-query-observability.interceptor';
 import { V2DataQueryController } from './v2-data-query.controller';
 import { V2DataQueryService } from './v2-data-query.service';
 
+const { capture } = vi.hoisted(() => ({ capture: vi.fn() }));
+vi.mock('../../sentry-handled-error', () => ({ captureHandledError: capture }));
 // These services are replaced by useValue below; avoid loading their database containers.
 vi.mock('./v2-data-query.service', () => ({
   V2DataQueryService: class V2DataQueryService {},
@@ -39,8 +45,8 @@ describe('native query observability', () => {
   let exporter: InstanceType<typeof sdkMetrics.InMemoryMetricExporter>;
   let interceptor: V2DataQueryObservabilityInterceptor;
   const cls = { get: vi.fn() };
-  const queries = { execute: vi.fn(), validate: vi.fn() };
-  const explainer = { explain: vi.fn() };
+  const queries = { executeRun: vi.fn(), validateRun: vi.fn() };
+  const explainer = { explainRun: vi.fn() };
 
   beforeEach(async () => {
     metrics.disable();
@@ -53,8 +59,11 @@ describe('native query observability', () => {
     metrics.setGlobalMeterProvider(provider);
     vi.spyOn(trace, 'getActiveSpan').mockReturnValue(undefined);
     cls.get.mockReset();
-    for (const handler of [queries.execute, queries.validate, explainer.explain]) {
-      handler.mockReset().mockResolvedValue({ status: 200, body: { ok: true, data: {} } });
+    capture.mockReset();
+    for (const handler of [queries.executeRun, queries.validateRun, explainer.explainRun]) {
+      handler
+        .mockReset()
+        .mockResolvedValue({ response: { status: 200, body: { ok: true, data: {} } } });
     }
     const module = await Test.createTestingModule({
       controllers: [V2DataQueryController, V2DataQueryExplainController],
@@ -139,9 +148,9 @@ describe('native query observability', () => {
         body: { ok: true, data: {} },
       });
     }
-    expect(queries.execute).toHaveBeenCalledWith(payload);
-    expect(queries.validate).toHaveBeenCalledWith(payload, 'Bearer fixture');
-    expect(explainer.explain).toHaveBeenCalledWith(payload);
+    expect(queries.executeRun).toHaveBeenCalledWith(payload);
+    expect(queries.validateRun).toHaveBeenCalledWith(payload, 'Bearer fixture');
+    expect(explainer.explainRun).toHaveBeenCalledWith(payload);
     expect(await points(counterName)).toEqual(
       expect.arrayContaining(
         ['execute', 'validate', 'explain'].map((operation) => ({
@@ -156,16 +165,19 @@ describe('native query observability', () => {
   });
 
   it('uses canonical outcomes and thrown failures instead of treating HTTP 200 as success', async () => {
-    queries.execute.mockResolvedValueOnce({
-      status: 200,
-      body: { ok: false, error: { code: 'data_query.invalid_request' } },
+    queries.executeRun.mockResolvedValueOnce({
+      response: { status: 200, body: { ok: false, error: { code: 'data_query.invalid_request' } } },
     });
     expect((await post()).body).toMatchObject({ ok: false });
-    queries.execute.mockRejectedValueOnce(new Error('private failure details'));
+    queries.executeRun.mockRejectedValueOnce(new Error('private failure details'));
     expect(await post()).toMatchObject({ status: 500, body: { ok: false } });
-    queries.execute.mockResolvedValueOnce({ status: 500, body: { ok: true, data: {} } });
+    queries.executeRun.mockResolvedValueOnce({
+      response: { status: 500, body: { ok: true, data: {} } },
+    });
     expect((await post()).status).toBe(500);
-    queries.execute.mockResolvedValueOnce({ status: 200, body: { unrelated: true } });
+    queries.executeRun.mockResolvedValueOnce({
+      response: { status: 200, body: { unrelated: true } },
+    });
     expect((await post()).status).toBe(200);
     expect(await points(counterName)).toEqual([
       { attributes: labels('unknown', 'execute', 'error'), value: 4 },
@@ -240,10 +252,88 @@ describe('native query observability', () => {
       ['teable.data_query.operation', 'execute'],
       ['teable.data_query.outcome', 'success'],
     ]);
-    expect(queries.execute).toHaveBeenCalledOnce();
+    expect(queries.executeRun).toHaveBeenCalledOnce();
     expect(await points(counterName)).toEqual([
       { attributes: labels('unknown', 'execute', 'success'), value: 1 },
     ]);
+  });
+
+  it('reports a 500 without the diagnostics behind it, and not a 504 or a 401', async () => {
+    const marker = 'PRIVATE_DRIVER_TEXT';
+    const leak = new RegExp(`${marker}|tblFirst|tblSecond`);
+    const multiline = `Metadata read failed\n    at ${marker}`;
+    const answered = dataQueryErrorResponse(
+      domainError.unexpected({
+        code: 'data_query.execution_failed',
+        message: 'Unable to execute data query',
+      })
+    );
+    const restacked = new Error('Metadata read failed');
+    restacked.stack = `Error: Metadata read failed earlier\n    at ${marker}\n    at caller (app.js:1:1)`;
+    for (const failure of [
+      domainError.unexpected({
+        message: `Failed to load table: ${multiline}`,
+        details: { sqlState: '53300', error: marker },
+        cause: new Error(marker),
+      }),
+      tableProvisionPendingError('Table schema is updating (TableByIdSpec) tblFirst'),
+      tableProvisionPendingError('Table schema is updating (TableByIdSpec) tblSecond'),
+      domainError.fromUnknown(new TypeError(multiline)),
+      domainError.fromUnknown(restacked),
+    ]) {
+      queries.validateRun.mockResolvedValueOnce({ response: answered, failure });
+      expect((await post('validate')).status).toBe(500);
+    }
+    queries.executeRun.mockRejectedValueOnce(
+      new TypeError(multiline, { cause: new Error(marker) })
+    );
+    expect((await post()).status).toBe(500);
+    const timeout = domainError.infrastructure({
+      code: 'data_query.timeout',
+      message: 'Data query exceeded its statement timeout',
+    });
+    queries.executeRun.mockResolvedValueOnce({
+      response: { ...dataQueryErrorResponse(timeout), status: 504 },
+      failure: timeout,
+    });
+    expect((await post()).status).toBe(504);
+    expect((await post('execute', { authorization: '' })).status).toBe(401);
+
+    const reports = capture.mock.calls.map(([error, options]) => {
+      expect(options).toEqual({ type: 'v2_data_query.server_error' });
+      const event = { exception: { values: [{ type: 'Error', value: error.message }] } };
+      return {
+        error,
+        event: enrichSentryEventWithDomainError(event as ErrorEvent, { originalException: error }),
+      };
+    });
+    expect(reports).toHaveLength(6);
+    const [loadFailure, firstPending, secondPending] = reports;
+    const [restackedReport, thrownReport] = reports.slice(4);
+    const specFrames = ({ error }: (typeof reports)[number]) =>
+      defaultStackParser(error.stack).filter(({ filename }) =>
+        filename?.includes('v2-data-query-observability.spec')
+      );
+    for (const report of reports) {
+      expect(JSON.stringify(report.event)).not.toMatch(leak);
+      expect(JSON.stringify(defaultStackParser(report.error.stack))).not.toMatch(leak);
+      expect(report.error.cause).toBeUndefined();
+      if (report !== restackedReport) expect(specFrames(report)).not.toHaveLength(0);
+    }
+    expect(restackedReport.error.stack).not.toContain('app.js');
+    expect(loadFailure.event.fingerprint).toEqual([
+      'domain-error',
+      'unexpected',
+      'Unable to execute data query',
+    ]);
+    expect(loadFailure.event.extra?.domainDetails).toEqual({ sqlState: '53300' });
+    expect(firstPending.event.fingerprint).toEqual(secondPending.event.fingerprint);
+    expect(firstPending.event.tags?.['domain.error_code']).toBe('table.provision_pending');
+    expect(firstPending.event.extra?.domainTags).toEqual(['infrastructure']);
+    expect(thrownReport.error).toMatchObject({
+      name: 'TypeError',
+      message: 'Unable to execute data query',
+    });
   });
 
   it('does not count authentication rejections or grant authority from source metadata', async () => {
@@ -253,7 +343,7 @@ describe('native query observability', () => {
       status: 401,
       body: { ok: false },
     });
-    expect(queries.execute).not.toHaveBeenCalled();
+    expect(queries.executeRun).not.toHaveBeenCalled();
     expect(await points(counterName)).toHaveLength(0);
     expect(await points(durationName)).toHaveLength(0);
   });
@@ -267,9 +357,9 @@ describe('native query observability', () => {
           body: { ok: false },
         });
       }
-      expect(queries.execute).not.toHaveBeenCalled();
-      expect(queries.validate).not.toHaveBeenCalled();
-      expect(explainer.explain).not.toHaveBeenCalled();
+      expect(queries.executeRun).not.toHaveBeenCalled();
+      expect(queries.validateRun).not.toHaveBeenCalled();
+      expect(explainer.explainRun).not.toHaveBeenCalled();
       expect(await points(counterName)).toHaveLength(3);
       for (const point of await points(counterName)) {
         expect(point.attributes['teable.data_query.outcome']).toBe('error');

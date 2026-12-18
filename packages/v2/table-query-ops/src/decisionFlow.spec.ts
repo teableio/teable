@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   AcceptTableQueryRecommendationCommand,
+  AcceptTableQueryRecommendationHandler,
   DecideTableQueryRecommendationCommand,
   DecideTableQueryRecommendationHandler,
   RunTableQueryRemediationTaskCommand,
@@ -204,6 +205,26 @@ const buildHandler = (mode: 'off' | 'shadow' | 'auto', autoAcceptKinds?: readonl
   );
   return { handler, repository, executed };
 };
+
+it('rejects a replaced recommendation before queuing the reviewed change', async () => {
+  const { recommendation } = buildScenario({ estimatedRows: 20000 });
+  const handler = new AcceptTableQueryRecommendationHandler(
+    {
+      findById: async () => ok(recommendation),
+    } as never,
+    {} as never,
+    { now: () => NOW }
+  );
+  const result = await handler.handle(
+    context,
+    new AcceptTableQueryRecommendationCommand(recommendation.snapshot().id, undefined, true, {
+      tableId: 'tblDecisionFlow',
+      kind: 'create_filter_index',
+      fields: [{ fieldDbName: 'fld_text' }],
+    })
+  );
+  expect(result._unsafeUnwrapErr().message).toContain('changed after review');
+});
 
 describe('DecideTableQueryRecommendationHandler', () => {
   it('auto accepts a hot small-table recommendation and queues remediation', async () => {

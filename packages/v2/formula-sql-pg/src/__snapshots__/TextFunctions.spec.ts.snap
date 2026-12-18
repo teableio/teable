@@ -4019,7 +4019,7 @@ exports[`text functions > 'Replace' with 'attachment' 1`] = `
   "sql": "(WITH "__formula_1" AS MATERIALIZED (SELECT OVERLAY((
       SELECT string_agg(COALESCE(elem->>'title', elem->>'name', elem #>> '{}'), ', ' ORDER BY ord)
       FROM jsonb_array_elements(COALESCE(NULLIF(("t"."Attachment")::jsonb, 'null'::jsonb), '[]'::jsonb)) WITH ORDINALITY AS _jae(elem, ord)
-    ) PLACING 'x' FROM (1)::double precision::integer FOR (1)::double precision::integer) AS value) SELECT (SELECT value FROM "__formula_1"))",
+    ) PLACING 'x' FROM (CASE WHEN ((1)::double precision) > 1000000000 THEN 1000000000 WHEN ((1)::double precision) < 1 THEN 1 ELSE ((1)::double precision)::integer END) FOR (1)::double precision::integer - (1 - GREATEST(LEAST((1)::double precision, 1), -1000000000)::integer)) AS value) SELECT (SELECT value FROM "__formula_1"))",
 }
 `;
 
@@ -4038,7 +4038,7 @@ exports[`text functions > 'Replace' with 'autoNumber' 1`] = `
     },
   },
   "result": "x",
-  "sql": "OVERLAY(("t"."AutoNumber")::text PLACING 'x' FROM (1)::double precision::integer FOR (1)::double precision::integer)",
+  "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT OVERLAY(("t"."AutoNumber")::text PLACING 'x' FROM (CASE WHEN ((1)::double precision) > 1000000000 THEN 1000000000 WHEN ((1)::double precision) < 1 THEN 1 ELSE ((1)::double precision)::integer END) FOR (1)::double precision::integer - (1 - GREATEST(LEAST((1)::double precision, 1), -1000000000)::integer)) AS value) SELECT (SELECT value FROM "__formula_0"))",
 }
 `;
 
@@ -4057,7 +4057,7 @@ exports[`text functions > 'Replace' with 'button' 1`] = `
     },
   },
   "result": null,
-  "sql": "OVERLAY(NULL::text PLACING 'x' FROM (1)::double precision::integer FOR (1)::double precision::integer)",
+  "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT OVERLAY(NULL::text PLACING 'x' FROM (CASE WHEN ((1)::double precision) > 1000000000 THEN 1000000000 WHEN ((1)::double precision) < 1 THEN 1 ELSE ((1)::double precision)::integer END) FOR (1)::double precision::integer - (1 - GREATEST(LEAST((1)::double precision, 1), -1000000000)::integer)) AS value) SELECT (SELECT value FROM "__formula_0"))",
 }
 `;
 
@@ -4076,7 +4076,7 @@ exports[`text functions > 'Replace' with 'checkbox' 1`] = `
     },
   },
   "result": "xrue",
-  "sql": "OVERLAY(("t"."Checkbox")::text PLACING 'x' FROM (1)::double precision::integer FOR (1)::double precision::integer)",
+  "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT OVERLAY(("t"."Checkbox")::text PLACING 'x' FROM (CASE WHEN ((1)::double precision) > 1000000000 THEN 1000000000 WHEN ((1)::double precision) < 1 THEN 1 ELSE ((1)::double precision)::integer END) FOR (1)::double precision::integer - (1 - GREATEST(LEAST((1)::double precision, 1), -1000000000)::integer)) AS value) SELECT (SELECT value FROM "__formula_0"))",
 }
 `;
 
@@ -4124,7 +4124,7 @@ exports[`text functions > 'Replace' with 'conditionalLookup' 1`] = `
       END
     ELSE to_jsonb((("t"."ConditionalLookupType")))
   END) AS v) AS _lkp)) WITH ORDINALITY AS _jae(elem, ord)
-    ) PLACING 'x' FROM (1)::double precision::integer FOR (1)::double precision::integer) AS value) SELECT (SELECT value FROM "__formula_0"))",
+    ) PLACING 'x' FROM (CASE WHEN ((1)::double precision) > 1000000000 THEN 1000000000 WHEN ((1)::double precision) < 1 THEN 1 ELSE ((1)::double precision)::integer END) FOR (1)::double precision::integer - (1 - GREATEST(LEAST((1)::double precision, 1), -1000000000)::integer)) AS value) SELECT (SELECT value FROM "__formula_0"))",
 }
 `;
 
@@ -4146,7 +4146,7 @@ exports[`text functions > 'Replace' with 'conditionalRollup' 1`] = `
     },
   },
   "result": null,
-  "sql": "OVERLAY(trim(to_char(("t"."ConditionalRollupType")::numeric, '999999990D00')) PLACING 'x' FROM (1)::double precision::integer FOR (1)::double precision::integer)",
+  "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT OVERLAY(trim(to_char(("t"."ConditionalRollupType")::numeric, '999999990D00')) PLACING 'x' FROM (CASE WHEN ((1)::double precision) > 1000000000 THEN 1000000000 WHEN ((1)::double precision) < 1 THEN 1 ELSE ((1)::double precision)::integer END) FOR (1)::double precision::integer - (1 - GREATEST(LEAST((1)::double precision, 1), -1000000000)::integer)) AS value) SELECT (SELECT value FROM "__formula_0"))",
 }
 `;
 
@@ -4168,7 +4168,7 @@ exports[`text functions > 'Replace' with 'createdBy' 1`] = `
     WHEN jsonb_typeof(to_jsonb("t"."CreatedBy")) = 'object' THEN COALESCE(to_jsonb("t"."CreatedBy")->>'title', to_jsonb("t"."CreatedBy")->>'name', to_jsonb("t"."CreatedBy") #>> '{}')
     WHEN jsonb_typeof(to_jsonb("t"."CreatedBy")) = 'array' THEN NULL
     ELSE to_jsonb("t"."CreatedBy") #>> '{}'
-  END) AS value) SELECT OVERLAY((SELECT value FROM "__formula_0") PLACING 'x' FROM (1)::double precision::integer FOR (1)::double precision::integer))",
+  END) AS value), "__formula_1" AS MATERIALIZED (SELECT OVERLAY((SELECT value FROM "__formula_0") PLACING 'x' FROM (CASE WHEN ((1)::double precision) > 1000000000 THEN 1000000000 WHEN ((1)::double precision) < 1 THEN 1 ELSE ((1)::double precision)::integer END) FOR (1)::double precision::integer - (1 - GREATEST(LEAST((1)::double precision, 1), -1000000000)::integer)) AS value) SELECT (SELECT value FROM "__formula_1"))",
 }
 `;
 
@@ -4191,7 +4191,7 @@ exports[`text functions > 'Replace' with 'createdTime' 1`] = `
     },
   },
   "result": "x000/00/00 00:00",
-  "sql": "OVERLAY(TO_CHAR(("t"."CreatedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') PLACING 'x' FROM (1)::double precision::integer FOR (1)::double precision::integer)",
+  "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT OVERLAY(TO_CHAR(("t"."CreatedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') PLACING 'x' FROM (CASE WHEN ((1)::double precision) > 1000000000 THEN 1000000000 WHEN ((1)::double precision) < 1 THEN 1 ELSE ((1)::double precision)::integer END) FOR (1)::double precision::integer - (1 - GREATEST(LEAST((1)::double precision, 1), -1000000000)::integer)) AS value) SELECT (SELECT value FROM "__formula_0"))",
 }
 `;
 
@@ -4214,7 +4214,7 @@ exports[`text functions > 'Replace' with 'date' 1`] = `
     },
   },
   "result": "x024/02/03 00:00",
-  "sql": "OVERLAY(TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') PLACING 'x' FROM (1)::double precision::integer FOR (1)::double precision::integer)",
+  "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT OVERLAY(TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') PLACING 'x' FROM (CASE WHEN ((1)::double precision) > 1000000000 THEN 1000000000 WHEN ((1)::double precision) < 1 THEN 1 ELSE ((1)::double precision)::integer END) FOR (1)::double precision::integer - (1 - GREATEST(LEAST((1)::double precision, 1), -1000000000)::integer)) AS value) SELECT (SELECT value FROM "__formula_0"))",
 }
 `;
 
@@ -4236,7 +4236,7 @@ exports[`text functions > 'Replace' with 'formula' 1`] = `
     },
   },
   "result": "x0.00",
-  "sql": "OVERLAY(trim(to_char((10)::numeric, '999999990D00')) PLACING 'x' FROM (1)::double precision::integer FOR (1)::double precision::integer)",
+  "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT OVERLAY(trim(to_char((10)::numeric, '999999990D00')) PLACING 'x' FROM (CASE WHEN ((1)::double precision) > 1000000000 THEN 1000000000 WHEN ((1)::double precision) < 1 THEN 1 ELSE ((1)::double precision)::integer END) FOR (1)::double precision::integer - (1 - GREATEST(LEAST((1)::double precision, 1), -1000000000)::integer)) AS value) SELECT (SELECT value FROM "__formula_0"))",
 }
 `;
 
@@ -4258,7 +4258,7 @@ exports[`text functions > 'Replace' with 'lastModifiedBy' 1`] = `
     WHEN jsonb_typeof(to_jsonb("t"."LastModifiedBy")) = 'object' THEN COALESCE(to_jsonb("t"."LastModifiedBy")->>'title', to_jsonb("t"."LastModifiedBy")->>'name', to_jsonb("t"."LastModifiedBy") #>> '{}')
     WHEN jsonb_typeof(to_jsonb("t"."LastModifiedBy")) = 'array' THEN NULL
     ELSE to_jsonb("t"."LastModifiedBy") #>> '{}'
-  END) AS value) SELECT OVERLAY((SELECT value FROM "__formula_0") PLACING 'x' FROM (1)::double precision::integer FOR (1)::double precision::integer))",
+  END) AS value), "__formula_1" AS MATERIALIZED (SELECT OVERLAY((SELECT value FROM "__formula_0") PLACING 'x' FROM (CASE WHEN ((1)::double precision) > 1000000000 THEN 1000000000 WHEN ((1)::double precision) < 1 THEN 1 ELSE ((1)::double precision)::integer END) FOR (1)::double precision::integer - (1 - GREATEST(LEAST((1)::double precision, 1), -1000000000)::integer)) AS value) SELECT (SELECT value FROM "__formula_1"))",
 }
 `;
 
@@ -4281,7 +4281,7 @@ exports[`text functions > 'Replace' with 'lastModifiedTime' 1`] = `
     },
   },
   "result": "x000/00/00 00:00",
-  "sql": "OVERLAY(TO_CHAR(("t"."LastModifiedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') PLACING 'x' FROM (1)::double precision::integer FOR (1)::double precision::integer)",
+  "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT OVERLAY(TO_CHAR(("t"."LastModifiedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') PLACING 'x' FROM (CASE WHEN ((1)::double precision) > 1000000000 THEN 1000000000 WHEN ((1)::double precision) < 1 THEN 1 ELSE ((1)::double precision)::integer END) FOR (1)::double precision::integer - (1 - GREATEST(LEAST((1)::double precision, 1), -1000000000)::integer)) AS value) SELECT (SELECT value FROM "__formula_0"))",
 }
 `;
 
@@ -4300,7 +4300,7 @@ exports[`text functions > 'Replace' with 'link' 1`] = `
     },
   },
   "result": "x0",
-  "sql": "OVERLAY(COALESCE(("t"."LinkType")::jsonb->>'title', ("t"."LinkType")::jsonb->>'name', ("t"."LinkType")::jsonb #>> '{}') PLACING 'x' FROM (1)::double precision::integer FOR (1)::double precision::integer)",
+  "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT OVERLAY(COALESCE(("t"."LinkType")::jsonb->>'title', ("t"."LinkType")::jsonb->>'name', ("t"."LinkType")::jsonb #>> '{}') PLACING 'x' FROM (CASE WHEN ((1)::double precision) > 1000000000 THEN 1000000000 WHEN ((1)::double precision) < 1 THEN 1 ELSE ((1)::double precision)::integer END) FOR (1)::double precision::integer - (1 - GREATEST(LEAST((1)::double precision, 1), -1000000000)::integer)) AS value) SELECT (SELECT value FROM "__formula_0"))",
 }
 `;
 
@@ -4319,7 +4319,7 @@ exports[`text functions > 'Replace' with 'longText' 1`] = `
     },
   },
   "result": "x0",
-  "sql": "OVERLAY("t"."LongText" PLACING 'x' FROM (1)::double precision::integer FOR (1)::double precision::integer)",
+  "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT OVERLAY("t"."LongText" PLACING 'x' FROM (CASE WHEN ((1)::double precision) > 1000000000 THEN 1000000000 WHEN ((1)::double precision) < 1 THEN 1 ELSE ((1)::double precision)::integer END) FOR (1)::double precision::integer - (1 - GREATEST(LEAST((1)::double precision, 1), -1000000000)::integer)) AS value) SELECT (SELECT value FROM "__formula_0"))",
 }
 `;
 
@@ -4364,7 +4364,7 @@ exports[`text functions > 'Replace' with 'lookup' 1`] = `
       END
     ELSE to_jsonb((("t"."LookupType")))
   END) AS v) AS _lkp)) WITH ORDINALITY AS _jae(elem, ord)
-    ) PLACING 'x' FROM (1)::double precision::integer FOR (1)::double precision::integer) AS value) SELECT (SELECT value FROM "__formula_0"))",
+    ) PLACING 'x' FROM (CASE WHEN ((1)::double precision) > 1000000000 THEN 1000000000 WHEN ((1)::double precision) < 1 THEN 1 ELSE ((1)::double precision)::integer END) FOR (1)::double precision::integer - (1 - GREATEST(LEAST((1)::double precision, 1), -1000000000)::integer)) AS value) SELECT (SELECT value FROM "__formula_0"))",
 }
 `;
 
@@ -4386,7 +4386,7 @@ exports[`text functions > 'Replace' with 'multipleSelect' 1`] = `
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT OVERLAY((
       SELECT string_agg(elem #>> '{}', ', ' ORDER BY ord)
       FROM jsonb_array_elements(COALESCE(NULLIF(("t"."MultipleSelect")::jsonb, 'null'::jsonb), '[]'::jsonb)) WITH ORDINALITY AS _jae(elem, ord)
-    ) PLACING 'x' FROM (1)::double precision::integer FOR (1)::double precision::integer) AS value) SELECT (SELECT value FROM "__formula_0"))",
+    ) PLACING 'x' FROM (CASE WHEN ((1)::double precision) > 1000000000 THEN 1000000000 WHEN ((1)::double precision) < 1 THEN 1 ELSE ((1)::double precision)::integer END) FOR (1)::double precision::integer - (1 - GREATEST(LEAST((1)::double precision, 1), -1000000000)::integer)) AS value) SELECT (SELECT value FROM "__formula_0"))",
 }
 `;
 
@@ -4408,7 +4408,7 @@ exports[`text functions > 'Replace' with 'number' 1`] = `
     },
   },
   "result": "x0.00",
-  "sql": "OVERLAY(trim(to_char(("t"."Number")::numeric, '999999990D00')) PLACING 'x' FROM (1)::double precision::integer FOR (1)::double precision::integer)",
+  "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT OVERLAY(trim(to_char(("t"."Number")::numeric, '999999990D00')) PLACING 'x' FROM (CASE WHEN ((1)::double precision) > 1000000000 THEN 1000000000 WHEN ((1)::double precision) < 1 THEN 1 ELSE ((1)::double precision)::integer END) FOR (1)::double precision::integer - (1 - GREATEST(LEAST((1)::double precision, 1), -1000000000)::integer)) AS value) SELECT (SELECT value FROM "__formula_0"))",
 }
 `;
 
@@ -4427,7 +4427,7 @@ exports[`text functions > 'Replace' with 'rating' 1`] = `
     },
   },
   "result": "x",
-  "sql": "OVERLAY(("t"."Rating")::text PLACING 'x' FROM (1)::double precision::integer FOR (1)::double precision::integer)",
+  "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT OVERLAY(("t"."Rating")::text PLACING 'x' FROM (CASE WHEN ((1)::double precision) > 1000000000 THEN 1000000000 WHEN ((1)::double precision) < 1 THEN 1 ELSE ((1)::double precision)::integer END) FOR (1)::double precision::integer - (1 - GREATEST(LEAST((1)::double precision, 1), -1000000000)::integer)) AS value) SELECT (SELECT value FROM "__formula_0"))",
 }
 `;
 
@@ -4449,7 +4449,7 @@ exports[`text functions > 'Replace' with 'rollup' 1`] = `
     },
   },
   "result": null,
-  "sql": "OVERLAY(trim(to_char(("t"."RollupType")::numeric, '999999990D00')) PLACING 'x' FROM (1)::double precision::integer FOR (1)::double precision::integer)",
+  "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT OVERLAY(trim(to_char(("t"."RollupType")::numeric, '999999990D00')) PLACING 'x' FROM (CASE WHEN ((1)::double precision) > 1000000000 THEN 1000000000 WHEN ((1)::double precision) < 1 THEN 1 ELSE ((1)::double precision)::integer END) FOR (1)::double precision::integer - (1 - GREATEST(LEAST((1)::double precision, 1), -1000000000)::integer)) AS value) SELECT (SELECT value FROM "__formula_0"))",
 }
 `;
 
@@ -4468,7 +4468,7 @@ exports[`text functions > 'Replace' with 'singleLineText' 1`] = `
     },
   },
   "result": "x0",
-  "sql": "OVERLAY("t"."SingleLineText" PLACING 'x' FROM (1)::double precision::integer FOR (1)::double precision::integer)",
+  "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT OVERLAY("t"."SingleLineText" PLACING 'x' FROM (CASE WHEN ((1)::double precision) > 1000000000 THEN 1000000000 WHEN ((1)::double precision) < 1 THEN 1 ELSE ((1)::double precision)::integer END) FOR (1)::double precision::integer - (1 - GREATEST(LEAST((1)::double precision, 1), -1000000000)::integer)) AS value) SELECT (SELECT value FROM "__formula_0"))",
 }
 `;
 
@@ -4487,7 +4487,7 @@ exports[`text functions > 'Replace' with 'singleSelect' 1`] = `
     },
   },
   "result": "x0",
-  "sql": "OVERLAY("t"."SingleSelect" PLACING 'x' FROM (1)::double precision::integer FOR (1)::double precision::integer)",
+  "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT OVERLAY("t"."SingleSelect" PLACING 'x' FROM (CASE WHEN ((1)::double precision) > 1000000000 THEN 1000000000 WHEN ((1)::double precision) < 1 THEN 1 ELSE ((1)::double precision)::integer END) FOR (1)::double precision::integer - (1 - GREATEST(LEAST((1)::double precision, 1), -1000000000)::integer)) AS value) SELECT (SELECT value FROM "__formula_0"))",
 }
 `;
 
@@ -4509,7 +4509,7 @@ exports[`text functions > 'Replace' with 'user' 1`] = `
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT OVERLAY((
       SELECT string_agg(COALESCE(elem->>'title', elem->>'name', elem #>> '{}'), ', ' ORDER BY ord)
       FROM jsonb_array_elements(COALESCE(NULLIF(("t"."User")::jsonb, 'null'::jsonb), '[]'::jsonb)) WITH ORDINALITY AS _jae(elem, ord)
-    ) PLACING 'x' FROM (1)::double precision::integer FOR (1)::double precision::integer) AS value) SELECT (SELECT value FROM "__formula_0"))",
+    ) PLACING 'x' FROM (CASE WHEN ((1)::double precision) > 1000000000 THEN 1000000000 WHEN ((1)::double precision) < 1 THEN 1 ELSE ((1)::double precision)::integer END) FOR (1)::double precision::integer - (1 - GREATEST(LEAST((1)::double precision, 1), -1000000000)::integer)) AS value) SELECT (SELECT value FROM "__formula_0"))",
 }
 `;
 

@@ -1,4 +1,4 @@
-import type { CsvEncoding, CsvSource } from '@teable/v2-core';
+import type { CsvEncoding, CsvSource, DomainError } from '@teable/v2-core';
 import { domainError } from '@teable/v2-core';
 import type { ISsrfSafeFetchFn } from '@teable/v2-utils';
 import { safeFetch } from '@teable/v2-utils/fetch';
@@ -205,6 +205,33 @@ function detectNewline(text: string): '\r\n' | '\r' | '\n' {
   return followedByLineFeed >= carriageReturns.length / 2 ? '\r\n' : '\r';
 }
 
+/**
+ * The error for a malformed CSV source. `first` and `errors` must already
+ * number `row` as the 1-based record of the whole source (see
+ * `CsvChunkParser.parseError`).
+ */
+export function csvParseError(
+  first: Papa.ParseError,
+  errors: ReadonlyArray<Papa.ParseError>
+): DomainError {
+  return domainError.validation({
+    message:
+      first.row === undefined
+        ? `CSV parse error: ${first.message}`
+        : `CSV parse error at row ${first.row}: ${first.message}`,
+    code: 'csv.parse_error',
+    details: { errors },
+    // Papa leaves `row` unset for file-level errors; without it the copy
+    // has nothing to interpolate, so the English message is shown instead.
+    ...(first.row !== undefined && {
+      localization: {
+        i18nKey: 'httpErrors.import.csvParseError',
+        context: { row: first.row, detail: first.message },
+      },
+    }),
+  });
+}
+
 class CsvChunkParser {
   private buffer = '';
   private readonly parser: Papa.Parser;
@@ -269,23 +296,7 @@ class CsvChunkParser {
       row: error.row === undefined ? undefined : this.sourceRowNumber + error.row + 1,
       index: error.index === undefined ? undefined : this.consumedLength + error.index,
     });
-    const first = toSource(firstError);
-    return domainError.validation({
-      message:
-        first.row === undefined
-          ? `CSV parse error: ${first.message}`
-          : `CSV parse error at row ${first.row}: ${first.message}`,
-      code: 'csv.parse_error',
-      details: { errors: errors.map(toSource) },
-      // Papa leaves `row` unset for file-level errors; without it the copy
-      // has nothing to interpolate, so the English message is shown instead.
-      ...(first.row !== undefined && {
-        localization: {
-          i18nKey: 'httpErrors.import.csvParseError',
-          context: { row: first.row, detail: first.message },
-        },
-      }),
-    });
+    return csvParseError(toSource(firstError), errors.map(toSource));
   }
 
   private isEmpty(row: string[]): boolean {

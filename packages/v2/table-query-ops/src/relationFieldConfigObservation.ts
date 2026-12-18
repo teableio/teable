@@ -1,4 +1,14 @@
-import { type DomainError, type Table } from '@teable/v2-core';
+import {
+  ConditionalLookupField,
+  FieldType,
+  LookupField,
+  type ConditionalRollupField,
+  type DomainError,
+  type Field,
+  type FieldConditionDTO,
+  type LinkField,
+  type Table,
+} from '@teable/v2-core';
 import { err, ok, type Result } from 'neverthrow';
 
 import {
@@ -6,7 +16,12 @@ import {
   type TableQueryRelationKind,
   type TableQueryRelationShape,
 } from './domain';
-import { buildQueryConfigShape, parseFilterStats } from './queryConfigShape';
+import {
+  buildShape,
+  parseFilterStats,
+  parseSortFields,
+  type ParsedFilterLeaf,
+} from './queryConfigShape';
 
 export type RelationFieldConfigObservationInput = {
   readonly sourceTable: Table;
@@ -16,21 +31,13 @@ export type RelationFieldConfigObservationInput = {
   readonly now: Date;
 };
 
-type FieldLike = ReturnType<Table['getFields']>[number];
-
-type ConditionDto = {
-  readonly filter?: unknown;
-  readonly sort?: unknown;
-  readonly limit?: number;
-};
-
 type RelationConfig = {
   readonly relationKind: TableQueryRelationKind;
   readonly targetTableId: string;
-  readonly sourceFieldId: string;
-  readonly targetLookupFieldId?: string;
-  readonly condition?: ConditionDto;
-  readonly filterByViewId?: string | null;
+  readonly targetBaseId?: string;
+  readonly targetLookupFieldId: string;
+  readonly condition?: FieldConditionDTO;
+  readonly filterByViewId?: string;
 };
 
 export const buildRelationFieldConfigObservation = (
@@ -39,42 +46,37 @@ export const buildRelationFieldConfigObservation = (
   const field = input.sourceTable
     .getFields()
     .find((candidate) => candidate.id().toString() === input.fieldId);
-  if (!field) return ok(undefined);
+  if (!field || field.hasError().toBoolean() || field.isProvisionPending()) return ok(undefined);
 
   const relation = extractRelationConfig(field);
-  if (!relation || relation.targetTableId !== input.targetTable.id().toString()) {
+  const targetTableId = input.targetTable.id().toString();
+  const sourceTableId = input.sourceTable.id().toString();
+  if (
+    !relation ||
+    relation.targetTableId !== targetTableId ||
+    (relation.targetBaseId && relation.targetBaseId !== input.targetTable.baseId().toString())
+  ) {
     return ok(undefined);
   }
 
-  const viewConfig = readTargetViewConfig(input.targetTable, relation.filterByViewId);
-  const filter = mergeFilters(relation.condition?.filter, viewConfig.filter);
-  const sort = relation.condition?.sort ?? viewConfig.sort;
-  const filterStats = parseFilterStats(filter);
-  const hasTargetFilter = Boolean(filterStats);
-  const hasTargetSort = Boolean(sort);
-
-  if (!hasTargetFilter && !hasTargetSort) return ok(undefined);
+  const target = parseRelationTarget(input, relation);
+  if (!target) return ok(undefined);
+  const { filterStats, sortFields } = target;
 
   const relationShape: TableQueryRelationShape = {
     relationKind: relation.relationKind,
-    sourceTableId: input.sourceTable.id().toString(),
-    targetTableId: input.targetTable.id().toString(),
-    sourceFieldId: relation.sourceFieldId,
+    sourceTableId,
+    targetTableId,
+    sourceFieldId: input.fieldId,
     targetLookupFieldId: relation.targetLookupFieldId,
     fieldReferenceCount: filterStats?.leaves.filter((leaf) => leaf.isFieldReference).length ?? 0,
-    hasTargetFilter,
-    hasTargetSort,
+    hasTargetFilter: Boolean(filterStats),
+    hasTargetSort: sortFields.length > 0,
     limitBucket: bucketLimit(relation.condition?.limit),
   };
 
-  const shape = buildQueryConfigShape({
-    table: input.targetTable,
-    filter,
-    sort,
-    relationShape,
-  });
+  const shape = buildShape(input.targetTable, filterStats, sortFields, relationShape, undefined);
   if (shape.isErr()) return err(shape.error);
-  if (!shape.value) return ok(undefined);
 
   return TableQueryObservationWindow.create({
     spaceId: input.spaceId,
@@ -93,7 +95,7 @@ export const buildRelationFieldConfigObservation = (
       {
         source: 'relation_field_config',
         statementKind: 'RELATION_FIELD_CONFIG',
-        fingerprint: `relation_field_config:${relation.relationKind}:${input.sourceTable.id().toString()}:${relation.sourceFieldId}:${shape.value.shapeHash()}`,
+        fingerprint: `relation_field_config:${relation.relationKind}:${sourceTableId}:${input.fieldId}:${shape.value.shapeHash()}`,
         parameterCount: 0,
         sampled: false,
       },
@@ -101,96 +103,109 @@ export const buildRelationFieldConfigObservation = (
   });
 };
 
-const extractRelationConfig = (field: FieldLike): RelationConfig | undefined => {
-  const fieldType = field.type().toString();
-  if (fieldType === 'conditionalLookup') return extractConditionalLookupConfig(field);
-  if (fieldType === 'conditionalRollup') return extractConditionalRollupConfig(field);
-  if (fieldType === 'lookup') return extractLookupConfig(field);
-  if (fieldType === 'link') return extractLinkConfig(field);
-  return undefined;
-};
+function parseRelationTarget(input: RelationFieldConfigObservationInput, relation: RelationConfig) {
+  const viewConfig = readTargetViewConfig(input.targetTable, relation.filterByViewId);
+  if (!viewConfig) return undefined;
+  const filter = mergeFilters(relation.condition?.filter, viewConfig.filter);
+  const sort = relation.condition?.sort ?? viewConfig.sort;
+  const selfRelation =
+    input.sourceTable.id().equals(input.targetTable.id()) && relation.relationKind !== 'link';
+  const filterStats = parseFilterStats(filter, selfRelation);
+  const sortFields = parseSortFields(sort, 'sort');
+  if (!filterStats && !sortFields.length) return undefined;
+  const targetFields = availableFields(input.targetTable);
+  if (!targetFields.has(relation.targetLookupFieldId)) return undefined;
+  if (sortFields.some((item) => !item.fieldId || !targetFields.has(item.fieldId))) {
+    return undefined;
+  }
+  if (
+    filterStats &&
+    !hasFilterFields(
+      filterStats.leaves,
+      targetFields,
+      input.sourceTable,
+      selfRelation || relation.relationKind === 'link'
+    )
+  ) {
+    return undefined;
+  }
+  return { filterStats, sortFields };
+}
 
-const extractConditionalLookupConfig = (field: FieldLike): RelationConfig | undefined => {
-  const sourceFieldId = field.id().toString();
-  const options = callNoArg<{
-    foreignTableId(): { toString(): string };
-    lookupFieldId(): { toString(): string };
-    condition(): { toDto(): ConditionDto };
-  }>(field, 'conditionalLookupOptions');
-  if (!options) return undefined;
-  return {
-    relationKind: 'conditional_lookup',
-    targetTableId: options.foreignTableId().toString(),
-    sourceFieldId,
-    targetLookupFieldId: options.lookupFieldId().toString(),
-    condition: options.condition().toDto(),
-  };
-};
+function availableFields(table: Table) {
+  const fields = new Set<string>();
+  for (const field of table.getFields()) {
+    if (!field.hasError().toBoolean() && !field.isProvisionPending()) {
+      fields.add(field.id().toString());
+    }
+  }
+  return fields;
+}
 
-const extractConditionalRollupConfig = (field: FieldLike): RelationConfig | undefined => {
-  const sourceFieldId = field.id().toString();
-  const config = callNoArg<{
-    foreignTableId(): { toString(): string };
-    lookupFieldId(): { toString(): string };
-    condition(): { toDto(): ConditionDto };
-  }>(field, 'config');
-  if (!config) return undefined;
+function hasFilterFields(
+  leaves: ReadonlyArray<ParsedFilterLeaf>,
+  targetFields: Set<string>,
+  sourceTable: Table,
+  referencesTarget: boolean
+) {
+  // Link candidate filters run on the target without a separate host. Legacy
+  // filters can reference the physical record ID on either side of a comparison.
+  let hostFields = referencesTarget ? targetFields : undefined;
+  for (const leaf of leaves) {
+    if (leaf.fieldId !== '__id' && !targetFields.has(leaf.fieldId)) return false;
+    if (!leaf.hostFieldId || leaf.hostFieldId === '__id') continue;
+    hostFields ??= availableFields(sourceTable);
+    if (!hostFields.has(leaf.hostFieldId)) return false;
+  }
+  return true;
+}
+
+const extractRelationConfig = (field: Field): RelationConfig | undefined => {
+  if (field instanceof LookupField) {
+    if (field.isPending()) return undefined;
+    const options = field.lookupOptions();
+    return {
+      relationKind: 'lookup',
+      targetTableId: options.foreignTableId().toString(),
+      targetLookupFieldId: options.lookupFieldId().toString(),
+      condition: options.condition()?.toDto(),
+    };
+  }
+  if (field.type().equals(FieldType.link())) {
+    const config = (field as LinkField).config();
+    return {
+      relationKind: 'link',
+      targetTableId: config.foreignTableId().toString(),
+      targetBaseId: config.baseId()?.toString(),
+      targetLookupFieldId: config.lookupFieldId().toString(),
+      condition: { filter: config.filter() },
+      filterByViewId: config.filterByViewId()?.toString(),
+    };
+  }
+  const lookup = field instanceof ConditionalLookupField;
+  if (lookup && field.isPending()) return undefined;
+  if (!lookup && !field.type().equals(FieldType.conditionalRollup())) return undefined;
+  const config = lookup
+    ? field.conditionalLookupOptions()
+    : (field as ConditionalRollupField).config();
   return {
-    relationKind: 'conditional_rollup',
+    relationKind: lookup ? 'conditional_lookup' : 'conditional_rollup',
     targetTableId: config.foreignTableId().toString(),
-    sourceFieldId,
+    targetBaseId: config.baseId()?.toString(),
     targetLookupFieldId: config.lookupFieldId().toString(),
     condition: config.condition().toDto(),
-  };
-};
-
-const extractLookupConfig = (field: FieldLike): RelationConfig | undefined => {
-  const sourceFieldId = field.id().toString();
-  const options = callNoArg<{
-    foreignTableId(): { toString(): string };
-    lookupFieldId(): { toString(): string };
-    condition(): { toDto(): ConditionDto } | undefined;
-  }>(field, 'lookupOptions');
-  if (!options) return undefined;
-  const condition = options.condition();
-  if (!condition) return undefined;
-  return {
-    relationKind: 'lookup',
-    targetTableId: options.foreignTableId().toString(),
-    sourceFieldId,
-    targetLookupFieldId: options.lookupFieldId().toString(),
-    condition: condition.toDto(),
-  };
-};
-
-const extractLinkConfig = (field: FieldLike): RelationConfig | undefined => {
-  const sourceFieldId = field.id().toString();
-  const config = callNoArg<{
-    foreignTableId(): { toString(): string };
-    lookupFieldId(): { toString(): string };
-    filter(): unknown;
-    filterByViewId(): { toString(): string } | null | undefined;
-  }>(field, 'config');
-  if (!config) return undefined;
-  return {
-    relationKind: 'link',
-    targetTableId: config.foreignTableId().toString(),
-    sourceFieldId,
-    targetLookupFieldId: config.lookupFieldId().toString(),
-    condition: { filter: config.filter() },
-    filterByViewId: config.filterByViewId() === null ? null : config.filterByViewId()?.toString(),
   };
 };
 
 const readTargetViewConfig = (
   targetTable: Table,
   viewId: string | null | undefined
-): { readonly filter?: unknown; readonly sort?: unknown } => {
+): { readonly filter?: unknown; readonly sort?: unknown } | undefined => {
   if (!viewId) return {};
   const view = targetTable.getViewById(viewId);
-  if (view.isErr()) return {};
+  if (view.isErr()) return undefined;
   const defaults = view.value.queryDefaults();
-  if (defaults.isErr()) return {};
+  if (defaults.isErr()) return undefined;
   return {
     filter: defaults.value.filter(),
     sort: defaults.value.sort(),
@@ -228,12 +243,6 @@ const bucketLimit = (limit: number | undefined): 'none' | 'small' | 'medium' | '
   if (limit <= 10) return 'small';
   if (limit <= 100) return 'medium';
   return 'large';
-};
-
-const callNoArg = <T>(target: unknown, method: string): T | undefined => {
-  if (!target || typeof target !== 'object') return undefined;
-  const candidate = (target as Record<string, unknown>)[method];
-  return typeof candidate === 'function' ? (candidate.call(target) as T) : undefined;
 };
 
 const floorDate = (date: Date, windowMs: number): Date =>

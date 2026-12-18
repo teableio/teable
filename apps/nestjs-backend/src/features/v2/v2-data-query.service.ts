@@ -63,7 +63,11 @@ import { V2ContainerService } from './v2-container.service';
 import { admitDataQueryResource, type IDataQueryAdmissionDb } from './v2-data-query-admission';
 import { V2DataQueryCandidateService } from './v2-data-query-candidate.service';
 import { resolveDataQueryFormulaSqlOptions } from './v2-data-query-formula-sql';
-import { dataQueryErrorResponse, dataQueryHostError } from './v2-data-query-http';
+import {
+  dataQueryErrorResponse,
+  dataQueryHostError,
+  type IDataQueryRun,
+} from './v2-data-query-http';
 import { V2ExecutionContextFactory } from './v2-execution-context.factory';
 import {
   buildPublishedQueryShape,
@@ -113,14 +117,27 @@ export class V2DataQueryService {
     @BaseConfig() private readonly baseConfig: IBaseConfig
   ) {}
 
-  execute(raw: unknown): Promise<IEndpointResult<ExecuteDataQueryResponseDto>> {
+  async execute(raw: unknown): Promise<IEndpointResult<ExecuteDataQueryResponseDto>> {
+    return (await this.executeRun(raw)).response;
+  }
+
+  /** For the route, which reports a failure it answers 500. */
+  executeRun(raw: unknown): Promise<IDataQueryRun<ExecuteDataQueryResponseDto>> {
     return this.run(raw, 'execute');
   }
 
-  validate(
+  async validate(
     raw: unknown,
     authorization?: string
   ): Promise<IEndpointResult<ValidateDataQueryResponseDto>> {
+    return (await this.validateRun(raw, authorization)).response;
+  }
+
+  /** For the route, which reports a failure it answers 500. */
+  validateRun(
+    raw: unknown,
+    authorization?: string
+  ): Promise<IDataQueryRun<ValidateDataQueryResponseDto>> {
     return this.cls.runWith({ ...this.cls.get(), v2PreviewReadOnly: true }, () =>
       this.run(raw, 'validate', authorization)
     );
@@ -183,7 +200,7 @@ export class V2DataQueryService {
         v2PreviewReadOnly: true,
         tempAuthBaseId: principal.kind === 'app' ? baseId : undefined,
       },
-      () => this.run(raw, 'validate', undefined, baseId)
+      async () => (await this.run(raw, 'validate', undefined, baseId)).response
     );
   }
 
@@ -196,7 +213,8 @@ export class V2DataQueryService {
     const principal = await this.admitLibrary(baseId);
     return this.cls.runWith(
       { ...this.cls.get(), tempAuthBaseId: principal.kind === 'app' ? baseId : undefined },
-      () => this.run(raw, 'execute', undefined, baseId, composition, publishedQuery)
+      async () =>
+        (await this.run(raw, 'execute', undefined, baseId, composition, publishedQuery)).response
     );
   }
 
@@ -207,13 +225,13 @@ export class V2DataQueryService {
     expectedBaseId?: string,
     composition?: BoundDataQueryComposition,
     publishedQuery?: PublishedQueryRevision
-  ): Promise<IEndpointResult<ExecuteDataQueryResponseDto>>;
+  ): Promise<IDataQueryRun<ExecuteDataQueryResponseDto>>;
   private run(
     raw: unknown,
     operation: 'validate',
     authorization?: string,
     expectedBaseId?: string
-  ): Promise<IEndpointResult<ValidateDataQueryResponseDto>>;
+  ): Promise<IDataQueryRun<ValidateDataQueryResponseDto>>;
   private async run(
     raw: unknown,
     operation: 'execute' | 'validate',
@@ -221,7 +239,7 @@ export class V2DataQueryService {
     expectedBaseId?: string,
     composition?: BoundDataQueryComposition,
     publishedQuery?: PublishedQueryRevision
-  ): Promise<IEndpointResult<ExecuteDataQueryResponseDto | ValidateDataQueryResponseDto>> {
+  ): Promise<IDataQueryRun<ExecuteDataQueryResponseDto | ValidateDataQueryResponseDto>> {
     try {
       const actorId = this.cls.get('user.id');
       if (!actorId || isAnonymous(actorId)) throw new UnauthorizedException();
@@ -476,21 +494,30 @@ export class V2DataQueryService {
           )
       );
       const service = new QueryExecutionService(dataQueries);
+      // The endpoint makes the error public and drops its diagnostics; keep the original.
+      let failure: DomainError | undefined;
+      const observe = <T>(result: Result<T, DomainError>) => {
+        if (result.isErr()) failure = result.error;
+        return result;
+      };
       const response = await withPgParameterRedaction(() =>
         operation === 'validate'
-          ? validateDataQueryEndpoint(context, raw, service)
-          : executeDataQueryEndpoint(
-              context,
-              raw,
-              composition
-                ? { execute: (ctx, input) => service.executeComposition(ctx, input, composition) }
-                : service
-            )
+          ? validateDataQueryEndpoint(context, raw, {
+              validate: async (ctx, input) => observe(await service.validate(ctx, input)),
+            })
+          : executeDataQueryEndpoint(context, raw, {
+              execute: async (ctx, input) =>
+                observe(
+                  await (composition
+                    ? service.executeComposition(ctx, input, composition)
+                    : service.execute(ctx, input))
+                ),
+            })
       );
       if (response.body.ok) publishObservation?.();
-      return response;
+      return { response, failure };
     } catch (error) {
-      return dataQueryErrorResponse(dataQueryHostError(error));
+      return { response: dataQueryErrorResponse(dataQueryHostError(error)), failure: error };
     }
   }
 }

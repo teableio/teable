@@ -115,7 +115,7 @@ const EmptyState = (props: { filter: INotificationFilter; onClear: () => void })
   const filtered = filter.source !== 'all' || filter.unreadOnly || !!filter.severity;
   return (
     <div className="flex flex-col items-center gap-2 px-6 py-12 text-center">
-      <Inbox className="text-muted-foreground size-8" />
+      <Inbox className="size-8 text-muted-foreground" />
       <p className="text-sm font-medium">
         {filtered ? t('notification.panel.noMatch') : t('notification.panel.emptyTitle')}
       </p>

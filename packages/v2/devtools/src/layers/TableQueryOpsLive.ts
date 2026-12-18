@@ -1,14 +1,15 @@
-import { buildIndexedSearchExpression } from '@teable/v2-adapter-db-postgres-shared';
 import { randomBytes } from 'node:crypto';
 import {
   createV2PostgresDb,
   v2DataDbTokens,
   v2MetaDbTokens,
 } from '@teable/v2-adapter-db-postgres-pg';
+import { buildIndexedSearchExpression } from '@teable/v2-adapter-db-postgres-shared';
 import {
   getTablePhysicalName,
   makePhysicalTableSql,
   mergeSearchVectorCoverage,
+  ordinaryIndexName,
   PostgresTableSearchVectorAdvisor,
   PostgresTableSearchAccessPathMetadataPublisher,
   registerV2TableOpsPostgresAdapter,
@@ -39,25 +40,29 @@ import {
   type FormulaField,
   type ICommandBus,
   type IExecutionContext,
+  type IRecordSearchAccessPath,
   type ITableMapper,
   type ITableRecordQueryRepository,
   type ITableRepository,
   type ITracer,
   type SearchFieldTextProjection,
   type Table,
-  IRecordSearchAccessPath,
 } from '@teable/v2-core';
 import {
   FormulaSqlPgTranslator,
   defaultFormulaCompileBudgetPolicy,
+  formulaSqlPgTokens,
   makeExpr,
   Pg16TypeValidationStrategy,
+  type IPgTypeValidationStrategy,
 } from '@teable/v2-formula-sql-pg';
 import {
   AnalyzeAndRecommendTableQueryCommand,
   type AnalyzeAndRecommendTableQueryResult,
   buildSavedViewConfigObservation,
+  indexCandidateKey,
   planRecommendedIndexSet,
+  planUsesIndex,
   RecordTableQueryObservationCommand,
   registerV2TableOps,
   RunTableQueryRecommendedIndexCommand,
@@ -608,6 +613,7 @@ const normalizeIndexFields = (input: {
       ...(field.fieldId ? { fieldId: field.fieldId } : {}),
       ...(field.fieldDbName ? { fieldDbName: field.fieldDbName } : {}),
       ...(field.direction ? { direction: field.direction } : {}),
+      ...(field.nulls ? { nulls: field.nulls } : {}),
       ...(field.role ? { role: field.role } : {}),
       ...(field.sourceKind ? { sourceKind: field.sourceKind } : {}),
       ...(field.formulaFieldId ? { formulaFieldId: field.formulaFieldId } : {}),
@@ -639,33 +645,25 @@ const formatOptimizedField = (
   return `${label}${dbName}${direction}${role}`;
 };
 
-const buildIndexKey = (input: {
-  readonly kind: string;
-  readonly accessPath?: string;
-  readonly fieldId?: string;
-  readonly fieldDbName?: string;
-  readonly fields?: ReadonlyArray<TableQueryOpsIndexFieldSummary>;
-}): string => {
-  const fields = normalizeIndexFields(input)
-    .map(
-      (field) =>
-        `${field.fieldDbName ?? field.fieldId}:${field.direction ?? ''}:${field.role ?? ''}`
-    )
-    .join('|');
-  return `${input.kind}:${input.accessPath ?? 'single_field'}:${fields}`;
-};
-
-const buildIndexCandidateSummary = (input: {
-  readonly fieldId?: string;
-  readonly fieldDbName?: string;
-  readonly fields?: ReadonlyArray<TableQueryOpsIndexFieldSummary>;
-  readonly kind: string;
-  readonly accessPath?: string;
-  readonly reason: string;
-}): TableQueryOpsIndexCandidateSummary => {
+const buildIndexCandidateSummary = (
+  tableId: string,
+  input: {
+    readonly fieldId?: string;
+    readonly fieldDbName?: string;
+    readonly fields?: ReadonlyArray<TableQueryOpsIndexFieldSummary>;
+    readonly kind: string;
+    readonly accessPath?: string;
+    readonly reason: string;
+  }
+): TableQueryOpsIndexCandidateSummary => {
   const fields = normalizeIndexFields(input);
   return {
-    indexKey: buildIndexKey(input),
+    indexKey: indexCandidateKey({
+      tableId,
+      indexKind: input.kind,
+      accessPath: input.accessPath ?? 'single_field',
+      fields,
+    }),
     indexKind: input.kind,
     accessPath: input.accessPath ?? 'single_field',
     indexStructure: formatIndexStructure(input),
@@ -787,7 +785,9 @@ const buildIndexPlanSummary = (input: {
       ? (explainCostDelta / planValidation.totalCostBefore) * 100
       : undefined;
   const candidateIndexStructures = inspection.missingIndexCandidates.map(formatIndexStructure);
-  const candidateIndexes = inspection.missingIndexCandidates.map(buildIndexCandidateSummary);
+  const candidateIndexes = inspection.missingIndexCandidates.map((candidate) =>
+    buildIndexCandidateSummary(snapshot.observation.tableId, candidate)
+  );
   const abnormalIndexes = inspection.abnormalIndexes.map((item) => `${item.name}: ${item.reason}`);
   const remediationKinds = snapshot.remediationCandidates.map((item) => item.kind);
   const nextAction =
@@ -824,7 +824,7 @@ const buildIndexPlanSummary = (input: {
     explainPlanNodeBefore: planValidation?.planNodeBefore,
     explainPlanNodeAfter: planValidation?.planNodeAfter,
     explainUsesCandidateIndex: planValidation?.usesCandidateIndex,
-    hypotheticalIndexStatements: planValidation?.indexStatements ?? [],
+    hypotheticalIndexStatements: [],
     nextAction,
   };
 };
@@ -887,42 +887,6 @@ const formulaEvidenceFromFields = (fields: readonly TableQueryOpsIndexFieldSumma
   };
 };
 
-const fieldIdentity = (
-  field: TableQueryOpsIndexCandidateSummary['fields'][number] | undefined
-): string | undefined => field?.fieldDbName ?? field?.fieldId;
-
-const normalizeRecommendationCandidate = (
-  candidate: TableQueryOpsIndexCandidateSummary
-): TableQueryOpsIndexCandidateSummary => {
-  if (
-    candidate.indexKind !== 'btree' ||
-    candidate.accessPath !== 'single_field' ||
-    candidate.fields.length !== 1
-  ) {
-    return candidate;
-  }
-  const field = candidate.fields[0];
-  const indexKey = `btree:single_field:${fieldIdentity(field) ?? candidate.indexKey}`;
-  const normalizedField = {
-    ...(field.fieldId ? { fieldId: field.fieldId } : {}),
-    ...(field.fieldDbName ? { fieldDbName: field.fieldDbName } : {}),
-    ...(field.role ? { role: field.role } : {}),
-    ...(field.sourceKind ? { sourceKind: field.sourceKind } : {}),
-    ...(field.formulaFieldId ? { formulaFieldId: field.formulaFieldId } : {}),
-    ...(field.formulaFunctionNames ? { formulaFunctionNames: field.formulaFunctionNames } : {}),
-    ...(field.formulaSkippedReasons ? { formulaSkippedReasons: field.formulaSkippedReasons } : {}),
-    ...(field.formulaPredicatePushdown
-      ? { formulaPredicatePushdown: field.formulaPredicatePushdown }
-      : {}),
-  };
-  return {
-    ...candidate,
-    indexKey,
-    indexStructure: `BTREE on ${formatOptimizedField(normalizedField)} reason=${candidate.reason}`,
-    fields: [normalizedField],
-  };
-};
-
 const confidenceFromEvidence = (evidence: readonly TableQueryOpsPlanEvidenceSummary[]): string => {
   if (
     evidence.some(
@@ -940,7 +904,7 @@ const confidenceFromEvidence = (evidence: readonly TableQueryOpsPlanEvidenceSumm
   return 'needs_review';
 };
 
-const buildRecommendedIndexes = (
+export const buildRecommendedIndexes = (
   entries: ReadonlyArray<{
     readonly source: string;
     readonly indexPlan: TableQueryOpsIndexPlanSummary;
@@ -955,8 +919,7 @@ const buildRecommendedIndexes = (
   >();
 
   for (const entry of entries) {
-    for (const rawCandidate of entry.indexPlan.candidateIndexes) {
-      const candidate = normalizeRecommendationCandidate(rawCandidate);
+    for (const candidate of entry.indexPlan.candidateIndexes) {
       const existing = grouped.get(candidate.indexKey);
       const evidence = buildPlanEvidence(entry.source, entry.indexPlan);
       if (existing) {
@@ -986,28 +949,22 @@ const buildRecommendedIndexes = (
     nextAction: 'review_or_accept_recommended_index',
   }));
 
-  const compositePrefixFields = new Set(
-    summaries
-      .filter((item) => item.indexKind === 'btree' && item.accessPath === 'composite')
-      .map((item) => item.optimizedFields[0])
-      .filter((field): field is string => Boolean(field))
-      .map((field) => /\(([^()]+)\)/.exec(field)?.[1] ?? field.split(':')[0])
+  return summaries.sort(
+    (a, b) =>
+      b.optimizedSources.length - a.optimizedSources.length || a.indexKey.localeCompare(b.indexKey)
   );
-
-  return summaries
-    .filter((item) => {
-      if (item.indexKind !== 'btree' || item.accessPath !== 'single_field') return true;
-      const field = item.optimizedFields[0];
-      if (!field) return true;
-      const normalizedField = /\(([^()]+)\)/.exec(field)?.[1] ?? field.split(':')[0];
-      return !compositePrefixFields.has(normalizedField);
-    })
-    .sort((a, b) => b.optimizedSources.length - a.optimizedSources.length);
 };
 
-type ExplainRecommendedIndexResult = TableQueryOpsExplainSavedViewsResult['results'][number];
+type ExplainRecommendedIndexResult = TableQueryOpsExplainSavedViewsResult['results'][number] & {
+  readonly estimatedBytes?: number;
+};
 
-const toPlannerCandidate = (result: ExplainRecommendedIndexResult): IndexSetPlannerCandidate => ({
+const toPlannerCandidate = (
+  tableId: string,
+  result: ExplainRecommendedIndexResult
+): IndexSetPlannerCandidate => ({
+  tableId,
+  estimatedBytes: result.estimatedBytes,
   candidateId: result.recommendedIndex.indexKey,
   indexName: result.proposedIndexName,
   indexKind: result.proposedIndexKind,
@@ -1028,16 +985,18 @@ const toPlannerCandidate = (result: ExplainRecommendedIndexResult): IndexSetPlan
   nextAction: result.nextAction,
 });
 
-const buildRecommendedIndexSet = (
+export const buildRecommendedIndexSet = (
+  tableId: string,
   results: readonly ExplainRecommendedIndexResult[]
 ): {
   readonly recommendedIndexSet: readonly TableQueryOpsRecommendedIndexSetSummary[];
   readonly rejectedCandidates: readonly TableQueryOpsRejectedIndexCandidateSummary[];
 } => {
   const resultByKey = new Map(results.map((result) => [result.recommendedIndex.indexKey, result]));
-  const planned = planRecommendedIndexSet(results.map(toPlannerCandidate), {
-    minCostImprovementPct: MIN_RECOMMENDED_COST_IMPROVEMENT_PCT,
-  });
+  const planned = planRecommendedIndexSet(
+    results.map((item) => toPlannerCandidate(tableId, item)),
+    { minCostImprovementPct: MIN_RECOMMENDED_COST_IMPROVEMENT_PCT }
+  );
 
   const recommendedIndexSet = planned.recommendedIndexSet.map((item) => {
     const evidence = item.coveredCandidateIds
@@ -1053,18 +1012,10 @@ const buildRecommendedIndexSet = (
       fields: item.fields,
       sourceKind: item.fields.find((field) => field.sourceKind)?.sourceKind,
       formulaEvidence: formulaEvidenceFromFields(item.fields),
-      coveredSourceIds: unique(
-        evidence.flatMap((result) => result.recommendedIndex.optimizedSources)
-      ),
-      coveredViewIds: unique(
-        evidence.flatMap((result) => result.recommendedIndex.optimizedSources)
-      ),
-      coveredQueryKinds: unique(
-        evidence.flatMap((result) => result.recommendedIndex.optimizedQueryKinds)
-      ),
-      coveredShapeHashes: unique(
-        evidence.flatMap((result) => result.recommendedIndex.optimizedShapeHashes)
-      ),
+      coveredSourceIds: item.coveredSourceIds,
+      coveredViewIds: item.coveredSourceIds,
+      coveredQueryKinds: item.coveredQueryKinds,
+      coveredShapeHashes: item.coveredShapeHashes,
       costBefore: item.explainCostBefore,
       costAfter: item.explainCostAfter,
       costDelta: item.explainCostDelta,
@@ -1126,7 +1077,9 @@ const buildCoverageReport = (input: {
         ...(candidateKeysBySource.get(source) ?? []),
         result.recommendedIndex.indexKey,
       ]);
-      if (result.explainStatus === 'validated') validatedBySource.add(source);
+      if (result.explainStatus === 'validated' && result.explainUsesCandidateIndex !== undefined) {
+        validatedBySource.add(source);
+      }
     }
   }
 
@@ -1245,15 +1198,17 @@ const riskRank: Record<TableQueryOpsQueryRiskReportSummary['riskLevel'], number>
 
 const inferRiskNextAction = (input: {
   readonly analysis: TableQueryOpsSavedViewAnalysis;
-  readonly results: readonly ExplainRecommendedIndexResult[];
   readonly recommendedIndexKeys: readonly string[];
-  readonly rejectedIndexKeys: readonly string[];
+  readonly rejected: readonly TableQueryOpsRejectedIndexCandidateSummary[];
 }): TableQueryOpsQueryRiskReportSummary['remediationSummary']['nextAction'] => {
   if (input.recommendedIndexKeys.length > 0) return 'ready_for_confirmation';
-  if (input.rejectedIndexKeys.length > 0) return 'candidate_not_recommended';
-  if (input.results.some((result) => result.nextAction === 'needs_plan_validation')) {
+  if (input.rejected.some((item) => item.nextAction === 'manual_investigation')) {
+    return 'manual_investigation';
+  }
+  if (input.rejected.some((item) => item.nextAction === 'needs_plan_validation')) {
     return 'needs_plan_validation';
   }
+  if (input.rejected.length) return input.rejected[0].nextAction;
   if ((input.analysis.indexPlan?.candidateIndexes.length ?? 0) > 0) return 'needs_plan_validation';
   if (
     input.analysis.indexPlan?.riskLevel === 'critical' ||
@@ -1288,13 +1243,12 @@ const buildQueryRiskReports = (input: {
     }
   }
 
-  const rejectedKeysBySource = new Map<string, string[]>();
+  const rejectedBySource = new Map<string, TableQueryOpsRejectedIndexCandidateSummary[]>();
   for (const rejected of input.rejectedCandidates) {
     for (const source of rejected.coveredSourceIds) {
-      rejectedKeysBySource.set(source, [
-        ...(rejectedKeysBySource.get(source) ?? []),
-        rejected.indexKey,
-      ]);
+      const group = rejectedBySource.get(source);
+      if (group) group.push(rejected);
+      else rejectedBySource.set(source, [rejected]);
     }
   }
 
@@ -1303,9 +1257,13 @@ const buildQueryRiskReports = (input: {
     .map((analysis) => {
       const indexPlan = analysis.indexPlan!;
       const results = resultsBySource.get(analysis.viewId) ?? [];
-      const evidence = results.find((result) => result.explainStatus === 'validated') ?? results[0];
       const recommendedIndexKeys = unique(recommendedKeysBySource.get(analysis.viewId) ?? []);
-      const rejectedIndexKeys = unique(rejectedKeysBySource.get(analysis.viewId) ?? []);
+      const evidence =
+        results.find((result) => recommendedIndexKeys.includes(result.recommendedIndex.indexKey)) ??
+        results.find((result) => result.explainStatus === 'validated') ??
+        results[0];
+      const rejected = rejectedBySource.get(analysis.viewId) ?? [];
+      const rejectedIndexKeys = unique(rejected.map((item) => item.indexKey));
       return {
         sourceType: 'saved_view' as const,
         sourceId: analysis.viewId,
@@ -1354,12 +1312,7 @@ const buildQueryRiskReports = (input: {
           hasIndexRecommendation: recommendedIndexKeys.length > 0,
           recommendedIndexKeys,
           rejectedIndexKeys,
-          nextAction: inferRiskNextAction({
-            analysis,
-            results,
-            recommendedIndexKeys,
-            rejectedIndexKeys,
-          }),
+          nextAction: inferRiskNextAction({ analysis, recommendedIndexKeys, rejected }),
         },
       };
     })
@@ -1391,12 +1344,7 @@ const buildProposedIndexName = (
   tableId: string,
   index: TableQueryOpsRecommendedIndexSummary
 ): string => {
-  const fieldKey = index.fields
-    .map((field) => field.fieldDbName ?? field.fieldId ?? 'field')
-    .join('_')
-    .replace(/\W/g, '_')
-    .slice(0, 24);
-  return `tqops_${tableId}_${fieldKey}_${index.indexKind}`.slice(0, 60);
+  return ordinaryIndexName(tableId, index.indexKind, index.fields);
 };
 
 const buildHypotheticalIndexStatement = (
@@ -1420,15 +1368,23 @@ const buildHypotheticalIndexStatement = (
   const fieldSql = fields
     .map((field) => {
       const direction = field.direction ? ` ${field.direction.toUpperCase()}` : '';
-      return `${quoteIdentifier(field.fieldDbName ?? '')}${direction}`;
+      const nulls = field.nulls ? ` NULLS ${field.nulls.toUpperCase()}` : '';
+      return `${quoteIdentifier(field.fieldDbName ?? '')}${direction}${nulls}`;
     })
     .join(', ');
   return `CREATE INDEX ON ${tableSql} USING btree (${fieldSql})`;
 };
 
-const buildFormulaExpressionIndexSql = (
+/**
+ * Compiles the formula into the expression a btree index would hold, with the type checks the
+ * view query uses on this database. Whether PostgreSQL can index the result is
+ * `isIndexSafeExpressionSql`'s call.
+ */
+export const buildFormulaExpressionIndexSql = (
   table: Table,
-  index: TableQueryOpsRecommendedIndexSummary
+  tableName: string,
+  index: TableQueryOpsRecommendedIndexSummary,
+  typeValidationStrategy: IPgTypeValidationStrategy
 ): string | undefined => {
   const evidence = index.formulaEvidence;
   if (index.accessPath !== 'expression' || evidence?.sourceKind !== 'formula_expression') {
@@ -1438,19 +1394,24 @@ const buildFormulaExpressionIndexSql = (
     .getFields()
     .find((field) => field.id().toString() === evidence.formulaFieldId);
   if (!formulaField?.type().equals(FieldType.formula())) return undefined;
+  const tableSql = quoteIdentifier(tableName);
   const translator = new FormulaSqlPgTranslator({
     table,
-    tableAlias: '',
+    tableAlias: tableName,
     allowFieldNameFallback: false,
-    typeValidationStrategy: new Pg16TypeValidationStrategy(),
+    typeValidationStrategy,
     compileBudget: {
       policy: defaultFormulaCompileBudgetPolicy,
       mode: 'enforce',
       policyVersion: 1,
     },
+    // The translator moves an unqualified column it reads twice into a subquery; a qualified
+    // one stays inline, which an index expression requires.
     resolveFieldSql: (field: Field) => {
       const dbFieldName = field.dbFieldName().andThen((name) => name.value());
-      const columnSql = dbFieldName.isOk() ? quoteIdentifier(dbFieldName.value) : 'NULL';
+      const columnSql = dbFieldName.isOk()
+        ? `${tableSql}.${quoteIdentifier(dbFieldName.value)}`
+        : 'NULL';
       return ok(makeExpr(columnSql, 'unknown', false, undefined, undefined, field));
     },
   });
@@ -1461,6 +1422,24 @@ const buildFormulaExpressionIndexSql = (
   const expressionSql = translator.renderSql(translated.value);
   return expressionSql.isOk() ? expressionSql.value : undefined;
 };
+
+const SQL_QUOTED_TEXT = /'(?:[^']|'')*'|"(?:[^"]|"")*"/g;
+// PostgreSQL rejects a subquery in an index expression and requires every function in it to be
+// IMMUTABLE. The type checks a conversion compiles to (`pg_input_is_valid` on 16+, the
+// `teable_try_cast_valid` polyfill before) are STABLE.
+const INDEX_UNSAFE_SQL = /\bselect\b|\b(?:pg_input_is_valid|teable_try_cast_valid)\s*\(/i;
+
+export const isIndexSafeExpressionSql = (expressionSql: string): boolean =>
+  !INDEX_UNSAFE_SQL.test(expressionSql.replace(SQL_QUOTED_TEXT, "''"));
+
+/** The type checks the view query compiles with on this database (PG16's when none is set). */
+export const resolveFormulaTypeValidationStrategy = (container: {
+  isRegistered(token: symbol): boolean;
+  resolve<T>(token: symbol): T;
+}): IPgTypeValidationStrategy =>
+  container.isRegistered(formulaSqlPgTokens.typeValidationStrategy)
+    ? container.resolve<IPgTypeValidationStrategy>(formulaSqlPgTokens.typeValidationStrategy)
+    : new Pg16TypeValidationStrategy();
 
 const explainCompiled = async (
   db: Kysely<UnknownRow>,
@@ -1512,9 +1491,9 @@ const toOptionalNumber = (value: unknown): number | undefined => {
 const readHypopgSchema = async (db: Kysely<UnknownRow>): Promise<string | undefined> => {
   const result = await sql<{ schema_name: string }>`
     SELECT n.nspname AS schema_name
-    FROM pg_proc p
-    JOIN pg_namespace n ON n.oid = p.pronamespace
-    WHERE p.proname = 'hypopg_create_index'
+    FROM pg_catalog.pg_extension e
+    JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace
+    WHERE e.extname = 'hypopg'
     LIMIT 1
   `.execute(db);
   return result.rows[0]?.schema_name;
@@ -1522,13 +1501,6 @@ const readHypopgSchema = async (db: Kysely<UnknownRow>): Promise<string | undefi
 
 const resetHypopg = async (db: Kysely<UnknownRow>, schema: string): Promise<void> => {
   await sql`SELECT ${sql.raw(quoteIdentifier(schema))}.hypopg_reset()`.execute(db);
-};
-
-const planReferencesHypotheticalIndex = (value: unknown): boolean => {
-  if (typeof value === 'string') return value.includes('<') && value.includes('>');
-  if (!value || typeof value !== 'object') return false;
-  if (Array.isArray(value)) return value.some(planReferencesHypotheticalIndex);
-  return Object.values(value as Record<string, unknown>).some(planReferencesHypotheticalIndex);
 };
 
 const explainCostDelta = (before?: number, after?: number): number | undefined =>
@@ -2709,7 +2681,7 @@ export const TableQueryOpsLive = Layer.effect(
       readonly context: IExecutionContext;
       readonly table: Table;
       readonly recommendedIndex: TableQueryOpsRecommendedIndexSummary;
-    }): Promise<TableQueryOpsExplainSavedViewsResult['results'][number]> => {
+    }): Promise<ExplainRecommendedIndexResult> => {
       const representativeViewId = input.recommendedIndex.optimizedSources[0];
       const proposedIndexName = buildProposedIndexName(
         input.table.id().toString(),
@@ -2741,7 +2713,9 @@ export const TableQueryOpsLive = Layer.effect(
       const physical = splitPhysicalName(tableName.value, input.table.baseId().toString());
       const formulaExpressionSql = buildFormulaExpressionIndexSql(
         input.table,
-        input.recommendedIndex
+        physical.tableName,
+        input.recommendedIndex,
+        resolveFormulaTypeValidationStrategy(container)
       );
       if (input.recommendedIndex.accessPath === 'expression' && !formulaExpressionSql) {
         return {
@@ -2749,6 +2723,14 @@ export const TableQueryOpsLive = Layer.effect(
           explainStatus: 'skipped',
           explainReason: 'formula_sql_translate_failed',
           nextAction: 'manual_investigation',
+        };
+      }
+      if (formulaExpressionSql && !isIndexSafeExpressionSql(formulaExpressionSql)) {
+        return {
+          ...base,
+          explainStatus: 'skipped',
+          explainReason: 'formula_expression_not_indexable',
+          nextAction: 'candidate_not_recommended',
         };
       }
       const hypotheticalIndexStatement = buildHypotheticalIndexStatement(
@@ -2773,30 +2755,41 @@ export const TableQueryOpsLive = Layer.effect(
             input.table,
             representativeViewId
           );
-          const before = await explainCompiled(db as Kysely<UnknownRow>, compiled);
           const hypopgSchema = await readHypopgSchema(db as Kysely<UnknownRow>);
-          if (!hypopgSchema) {
+          if (hypopgSchema) await resetHypopg(db as Kysely<UnknownRow>, hypopgSchema);
+          const before = await explainCompiled(db as Kysely<UnknownRow>, compiled);
+          if (!hypopgSchema || base.proposedIndexKind !== 'btree') {
             return {
               ...base,
-              explainStatus: 'validated',
+              explainStatus: 'skipped',
               explainMethod: 'explain',
-              explainReason: 'hypopg_extension_unavailable',
+              explainReason: hypopgSchema
+                ? 'hypopg_index_method_unsupported'
+                : 'hypopg_extension_unavailable',
               explainCostBefore: before.totalCost,
               explainPlanNodeBefore: before.nodeType,
-              hypotheticalIndexStatement,
-              nextAction: 'needs_hypopg_or_manual_review',
+              nextAction: 'needs_plan_validation',
             };
           }
-          await resetHypopg(db as Kysely<UnknownRow>, hypopgSchema);
-          await sql`
-            SELECT * FROM ${sql.raw(quoteIdentifier(hypopgSchema))}.hypopg_create_index(${hypotheticalIndexStatement})
-          `.execute(db);
-          const after = await explainCompiled(db as Kysely<UnknownRow>, compiled);
-          await resetHypopg(db as Kysely<UnknownRow>, hypopgSchema);
+          const schema = sql.raw(quoteIdentifier(hypopgSchema));
+          let after: ExplainPlan;
+          let indexName: string | undefined;
+          let estimatedBytes: number | undefined;
+          try {
+            const created = await sql<{ indexname: string; estimated_bytes: string | null }>`
+              SELECT indexname, ${schema}.hypopg_relation_size(indexrelid) AS estimated_bytes
+              FROM ${schema}.hypopg_create_index(${hypotheticalIndexStatement})
+            `.execute(db);
+            indexName = created.rows[0]?.indexname;
+            const bytes = created.rows[0]?.estimated_bytes;
+            if (bytes != null) estimatedBytes = toOptionalNumber(bytes);
+            after = await explainCompiled(db as Kysely<UnknownRow>, compiled);
+          } finally {
+            await resetHypopg(db as Kysely<UnknownRow>, hypopgSchema);
+          }
           const delta = explainCostDelta(before.totalCost, after.totalCost);
           const deltaPct = explainCostDeltaPct(before.totalCost, after.totalCost);
-          const usesCandidateIndex =
-            Boolean(after.indexName) || planReferencesHypotheticalIndex(after.rawPlan);
+          const usesCandidateIndex = !!indexName && planUsesIndex(after.rawPlan, indexName);
           const hasMeaningfulCostImprovement =
             typeof deltaPct === 'number' && deltaPct <= -MIN_RECOMMENDED_COST_IMPROVEMENT_PCT;
           const readyForConfirmation = usesCandidateIndex && hasMeaningfulCostImprovement;
@@ -2816,19 +2809,17 @@ export const TableQueryOpsLive = Layer.effect(
             explainPlanNodeBefore: before.nodeType,
             explainPlanNodeAfter: after.nodeType,
             explainUsesCandidateIndex: usesCandidateIndex,
-            hypotheticalIndexStatement,
+            estimatedBytes,
             nextAction: readyForConfirmation
               ? 'ready_for_confirmation'
               : 'candidate_not_recommended',
           };
         });
-      } catch (error) {
+      } catch {
         return {
           ...base,
           explainStatus: 'failed',
           explainReason: 'explain_failed',
-          error: error instanceof Error ? error.message : String(error),
-          hypotheticalIndexStatement,
           nextAction: 'manual_investigation',
         };
       }
@@ -3072,7 +3063,7 @@ export const TableQueryOpsLive = Layer.effect(
                 })
               );
             }
-            const { recommendedIndexSet } = buildRecommendedIndexSet(explainResults);
+            const { recommendedIndexSet } = buildRecommendedIndexSet(input.tableId, explainResults);
             const validationByKey = new Map(
               explainResults.map((result) => [result.recommendedIndex.indexKey, result])
             );
@@ -3188,7 +3179,10 @@ export const TableQueryOpsLive = Layer.effect(
                 })
               );
             }
-            const { recommendedIndexSet, rejectedCandidates } = buildRecommendedIndexSet(results);
+            const { recommendedIndexSet, rejectedCandidates } = buildRecommendedIndexSet(
+              input.tableId,
+              results
+            );
             const coverageReport = buildCoverageReport({
               analyses: analysis.analyses,
               results,

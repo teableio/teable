@@ -201,6 +201,11 @@ export default abstract class StorageAdapter {
   ): Promise<IObjectMeta>;
 
   /**
+   * The url getObjectMeta answers for an object, made without reading the object
+   */
+  abstract getObjectUrl(bucket: string, path: string, mimetype: string): string;
+
+  /**
    * get preview url
    * @param bucket bucket name
    * @param path path name

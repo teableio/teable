@@ -696,6 +696,42 @@ describe('OpenAPI AttachmentController (e2e)', () => {
     );
   });
 
+  it('answers a repeated or concurrent notify of one upload with the same attachment', async () => {
+    const upload = async () => {
+      const body = Buffer.from('notified more than once');
+      const { token, requestHeaders } = (
+        await getSignature({
+          type: UploadType.Table,
+          contentLength: body.length,
+          contentType: 'text/plain',
+          baseId,
+        })
+      ).data;
+      await uploadFile(token, body, requestHeaders);
+      return token;
+    };
+
+    // Local storage seals a new read url on every call; the preview url is cached per token,
+    // unless two calls sign it at once.
+    const token = await upload();
+    const first = (await notify(token)).data;
+    const repeated = (await notify(token)).data;
+    expect(repeated).toEqual({ ...first, url: expect.any(String) });
+    // The repeated notify signs its read url from the stored attachment.
+    const read = await createAxios().get<string>(`${appUrl}${repeated.url}`, {
+      responseType: 'text',
+    });
+    expect(read.data).toBe('notified more than once');
+
+    const racedToken = await upload();
+    const [a, b] = await Promise.all([notify(racedToken), notify(racedToken)]);
+    expect(b.data).toEqual({
+      ...a.data,
+      url: expect.any(String),
+      presignedUrl: expect.any(String),
+    });
+  });
+
   it('should write attachment with simplified ro format without typecast', async () => {
     // Step 1: Upload attachment to get token
     const field = await createField(table.id, { type: FieldType.Attachment });

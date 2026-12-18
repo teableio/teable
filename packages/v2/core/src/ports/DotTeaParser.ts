@@ -32,6 +32,7 @@ export interface DotTeaViewInput {
   readonly id?: string;
   readonly name?: string;
   readonly type?: string;
+  readonly filter?: unknown;
 }
 
 export interface DotTeaTableInput {

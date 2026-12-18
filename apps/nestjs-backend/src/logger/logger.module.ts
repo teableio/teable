@@ -1,5 +1,5 @@
 import type { DynamicModule } from '@nestjs/common';
-import { Module } from '@nestjs/common';
+import { Module, RequestMethod } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { context, trace } from '@opentelemetry/api';
 import { ClsService } from 'nestjs-cls';
@@ -23,6 +23,11 @@ export class LoggerModule {
         const shouldAutoLog = !disableAutoLogging && (env === 'production' || level === 'debug');
 
         return {
+          // nestjs-pino's default route `{/*splat}` is not one of the catch-all paths
+          // instrumentation-express drops, so it ended up in every HTTP span name. Keep the
+          // method: a bare path string is mounted with app.use, which cuts req.url to `/`
+          // before autoLogging.ignore reads it.
+          forRoutes: [{ path: '{*splat}', method: RequestMethod.ALL }],
           pinoHttp: {
             serializers: {
               req(req) {

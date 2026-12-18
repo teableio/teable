@@ -6,6 +6,7 @@ import {
   FieldName,
   FieldType,
   LongTextConditionSpec,
+  NotSpec,
   RecordConditionLiteralValue,
   RecordSearch,
   SingleLineTextConditionSpec,
@@ -135,6 +136,52 @@ describe('ObservedTableRecordQueryRepository', () => {
         ],
       },
     });
+  });
+
+  it('records nullable field and row ordering while retaining auto-number defaults', async () => {
+    const { table, titleId, notesId } = makeTable();
+    const publish = vi.fn();
+    const repository = new ObservedTableRecordQueryRepository(
+      { find: vi.fn().mockResolvedValue(ok({ records: [] })) } as never,
+      { publish }
+    );
+    await repository.find({} as never, table, undefined, {
+      mode: 'stored',
+      orderBy: [
+        { fieldId: titleId, direction: 'asc' },
+        { fieldId: notesId, direction: 'desc' },
+        { column: '__created_time', direction: 'desc' },
+        { column: '__row_viw1', direction: 'asc' },
+        { column: '__auto_number', direction: 'asc' },
+      ],
+    });
+    const observation: TableQueryObservationWindow = publish.mock.calls[0]![1];
+    expect(observation.shape().snapshot().orderShape?.fields).toEqual([
+      { fieldId: titleId.toString(), direction: 'asc', nulls: 'first', source: 'sort' },
+      { fieldId: notesId.toString(), direction: 'desc', nulls: 'last', source: 'sort' },
+      { systemColumn: '__created_time', direction: 'desc', nulls: 'last', source: 'sort' },
+      { systemColumn: '__row_viw1', direction: 'asc', nulls: 'first', source: 'tieBreaker' },
+      { systemColumn: '__auto_number', direction: 'asc', source: 'tieBreaker' },
+    ]);
+  });
+
+  it('does not treat negated equality or isNot as an equality prefix', async () => {
+    const { table } = makeTable();
+    const publish = vi.fn();
+    const repository = new ObservedTableRecordQueryRepository(
+      { find: vi.fn().mockResolvedValue(ok({ records: [] })) } as never,
+      { publish }
+    );
+    const notes = table.getFields()[1]!;
+    const value = RecordConditionLiteralValue.create('urgent')._unsafeUnwrap();
+    const spec = new AndSpec(
+      new NotSpec(LongTextConditionSpec.create(notes, 'is', value)),
+      LongTextConditionSpec.create(notes, 'isNot', value)
+    );
+    await repository.find({} as never, table, spec);
+    const observation: TableQueryObservationWindow = publish.mock.calls[0]![1];
+    const fields = observation.shape().snapshot().whereShape?.fields;
+    expect(fields?.map((field) => field.operatorFamily)).toEqual(['unknown', 'unknown']);
   });
 
   // T7339: a requested access path the planner did not use must not be reported as the

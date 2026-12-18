@@ -124,6 +124,9 @@ export class JwtStrategy extends PassportStrategy(Strategy, JWT_TOKEN_STRATEGY_N
     if (payload.sandboxPrincipal) {
       this.cls.set('sandboxPrincipal', payload.sandboxPrincipal);
     }
+    if (payload.chatTurn) {
+      this.cls.set('chatTurn', payload.chatTurn);
+    }
     return pickUserMe(user);
   }
 }

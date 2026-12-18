@@ -12,20 +12,22 @@ import { createRequire } from 'node:module';
 import type { AddressInfo } from 'node:net';
 import { performance } from 'node:perf_hooks';
 import { loadPg, registerV2PostgresDb } from '@teable/v2-adapter-db-postgres-pg';
-import type { IV2NodeTestContainer } from '@teable/v2-container-node-test';
+import {
+  createStandaloneExecutionContext,
+  type IV2NodeTestContainer,
+} from '@teable/v2-container-node-test';
 import {
   createRecordsOkResponseSchema,
   createTableOkResponseSchema,
 } from '@teable/v2-contract-http';
 import { createV2ExpressRouter } from '@teable/v2-contract-http-express';
 import { getRandomString } from '@teable/v2-core';
+import { registerV2TableOps } from '@teable/v2-table-query-ops';
 import express from 'express';
 import { sql } from 'kysely';
 import { expect, it } from 'vitest';
 // oxlint-disable-next-line teable/no-legacy-core-import
 import type * as BullMq from '../../../../apps/nestjs-backend/node_modules/bullmq';
-// oxlint-disable-next-line teable/no-legacy-core-import
-import type * as WriterModule from '../../../../apps/nestjs-backend/src/features/v2/computed-outbox-trigger/computed-writer-handle';
 import { createE2eTestContainer } from '../src/shared/createE2eTestContainer';
 
 const enabled = process.env.COMPUTED_WRITER_BENCH_RUN === '1';
@@ -78,8 +80,14 @@ const setup = async (
   fanout: number
 ): Promise<BaseFixture> => {
   const label = `${base}-${chain}`;
+  const executionContext = await createStandaloneExecutionContext(runtime);
   const app = express();
-  app.use(createV2ExpressRouter({ createContainer: () => runtime.container }));
+  app.use(
+    createV2ExpressRouter({
+      createContainer: () => runtime.container,
+      createExecutionContext: () => executionContext,
+    })
+  );
   const listeningResult = Promise.withResolvers<Server>();
   const listening = app.listen(0, '127.0.0.1', () => listeningResult.resolve(listening));
   listening.once('error', listeningResult.reject);
@@ -294,18 +302,14 @@ it.skipIf(!enabled)(
       // oxlint-disable-next-line teable/no-legacy-core-import
       '../../../../apps/nestjs-backend/src/features/v2/computed-outbox-trigger/computed-outbox-wakeup-producer.module'
     );
-    // Develop has no writer admission. Load only the candidate's own production factory.
-    const writerModule: typeof WriterModule | undefined =
-      process.env.COMPUTED_WRITER_BENCH_LABEL === 'candidate'
-        ? await import(
-            /* @vite-ignore */ backendRequire.resolve(
-              './src/features/v2/computed-outbox-trigger/computed-writer-handle.ts'
-            )
-          )
-        : undefined;
+    // Both revisions now use writer admission. Resolve the factory from each checkout.
+    const { createComputedWriterHandle } = await import(
+      // oxlint-disable-next-line teable/no-legacy-core-import
+      '../../../../apps/nestjs-backend/src/features/v2/computed-outbox-trigger/computed-writer-handle'
+    );
     const pg = await loadPg();
     const pool = new pg.Pool({ connectionString, max: poolMax, connectionTimeoutMillis: 30_000 });
-    const writer = writerModule?.createComputedWriterHandle(pool, connectionString);
+    const writer = createComputedWriterHandle(pool, connectionString);
     const redis = new URL(redisUrl);
     const connection = {
       host: redis.hostname,
@@ -337,7 +341,7 @@ it.skipIf(!enabled)(
           if (!runtime) throw new Error(`Unknown fixture base ${baseId}`);
           return runtime.container;
         },
-        ...(writer && { getComputedWriter: () => writer }),
+        getComputedWriter: () => writer,
       } as never,
       metrics,
       appPublisher,
@@ -390,7 +394,7 @@ it.skipIf(!enabled)(
         for (let used = 1; used <= 3; used++) {
           clients.push(await pool.connect());
           expect(pool.waitingCount).toBe(0);
-          if (writer) expect(writer.hasWaiters()).toBe(used === 3);
+          expect(writer.hasWaiters()).toBe(used === 3);
         }
       } finally {
         for (const client of clients) client.release();
@@ -406,6 +410,8 @@ it.skipIf(!enabled)(
             wakeupPublisher: appPublisher,
           },
         });
+        // The HTTP host registers field projections even without the optional search adapter.
+        registerV2TableOps(runtime.container);
         runtimes.push(runtime);
         byBase.set(runtime.baseId.toString(), runtime);
       }

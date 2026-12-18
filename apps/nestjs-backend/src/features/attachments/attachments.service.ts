@@ -30,6 +30,7 @@ import mimeTypes from 'mime-types';
 import { nanoid } from 'nanoid';
 import { ClsService } from 'nestjs-cls';
 import { CacheService } from '../../cache/cache.service';
+import type { IAttachmentSignatureCache } from '../../cache/types';
 import { StorageConfig, IStorageConfig } from '../../configs/storage';
 import { ThresholdConfig, IThresholdConfig } from '../../configs/threshold.config';
 import { CustomHttpException } from '../../custom.exception';
@@ -54,6 +55,15 @@ import { InjectStorageAdapter } from './plugins/storage';
 import type { IObjectMeta, IPresignParams, IPresignRes } from './plugins/types';
 import { getSafeUploadContentType } from './plugins/utils';
 import { fileSizeExceeded, forceAttachmentDisposition, getExtensionPreview } from './utils';
+
+const notifiedAttachmentSelect = {
+  token: true,
+  size: true,
+  mimetype: true,
+  width: true,
+  height: true,
+  path: true,
+} as const;
 
 /**
  * Whether a share lets its visitor put a file into a record. The set of fields a
@@ -316,32 +326,16 @@ export class AttachmentsService {
         },
       });
     }
-    const userId = this.cls.get('user.id');
     const { path, bucket } = tokenCache;
-    const { hash, size, mimetype, width, height, url } = await this.getUploadedObjectMeta(
-      token,
-      tokenCache
-    );
-    const attachment = await this.prismaService.txClient().attachments.create({
-      data: {
-        hash,
-        size,
-        mimetype,
-        token,
-        path,
-        width,
-        height,
-        createdBy: userId,
-      },
-      select: {
-        token: true,
-        size: true,
-        mimetype: true,
-        width: true,
-        height: true,
-        path: true,
-      },
-    });
+    // A retried notify answers with the stored attachment without reading the object again.
+    const stored = await this.prismaService
+      .txClient()
+      .attachments.findUnique({ where: { token }, select: notifiedAttachmentSelect });
+    const { attachment, url } = stored
+      ? { attachment: stored, url: this.storageAdapter.getObjectUrl(bucket, path, stored.mimetype) }
+      : await this.createUploadedAttachment(token, tokenCache);
+    // The job skips an attachment that already has thumbnails, so a retry also makes up for a
+    // first notify that stored the attachment but failed to queue it.
     await this.attachmentsCropQueueProcessor.queue.add('attachment_crop_image', {
       token: attachment.token,
       path: attachment.path,
@@ -367,9 +361,45 @@ export class AttachmentsService {
         token,
         undefined,
         // eslint-disable-next-line @typescript-eslint/naming-convention
-        { 'Content-Type': mimetype, ...filenameHeader }
+        { 'Content-Type': attachment.mimetype, ...filenameHeader }
       ),
     };
+  }
+
+  /**
+   * Two notifies of one upload can both find no attachment; the insert of the later one is
+   * skipped and it answers with the row the other one stored.
+   */
+  private async createUploadedAttachment(token: string, tokenCache: IAttachmentSignatureCache) {
+    const userId = this.cls.get('user.id');
+    const { path } = tokenCache;
+    const { hash, size, mimetype, width, height, url } = await this.getUploadedObjectMeta(
+      token,
+      tokenCache
+    );
+    const inserted = await this.prismaService.txClient().attachments.createManyAndReturn({
+      data: [
+        {
+          hash,
+          size,
+          mimetype,
+          token,
+          path,
+          width,
+          height,
+          createdBy: userId,
+        },
+      ],
+      skipDuplicates: true,
+      select: notifiedAttachmentSelect,
+    });
+    const attachment =
+      inserted[0] ??
+      (await this.prismaService.txClient().attachments.findUniqueOrThrow({
+        where: { token },
+        select: notifiedAttachmentSelect,
+      }));
+    return { attachment, url };
   }
 
   /**

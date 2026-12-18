@@ -7,6 +7,7 @@ export {
 export * from './executor';
 export * from './helpers';
 export * from './indexInspection';
+export { ordinaryIndexName } from './ordinaryIndex';
 export * from './planValidation';
 export {
   inspectMatchingPublishedQueryIndexes,

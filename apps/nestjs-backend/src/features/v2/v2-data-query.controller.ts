@@ -7,7 +7,7 @@ import type {
 import type { Request, Response } from 'express';
 import { TokenAccess } from '../auth/decorators/token.decorator';
 import { getBaseShareHeader, getShareViewHeader, getTemplateHeader } from '../auth/utils';
-import { V2DataQueryExceptionFilter } from './v2-data-query-http';
+import { reportDataQueryServerError, V2DataQueryExceptionFilter } from './v2-data-query-http';
 import { ObserveDataQuery } from './v2-data-query-observability.interceptor';
 import { V2DataQueryService } from './v2-data-query.service';
 
@@ -32,7 +32,11 @@ export class V2DataQueryController {
     ) {
       throw new ForbiddenException();
     }
-    const result = await this.dataQueries.validate(request, httpRequest.headers.authorization);
+    const { response: result, failure } = await this.dataQueries.validateRun(
+      request,
+      httpRequest.headers.authorization
+    );
+    reportDataQueryServerError(result, failure);
     response.status(result.status);
     return result.body;
   }
@@ -53,7 +57,8 @@ export class V2DataQueryController {
     ) {
       throw new ForbiddenException();
     }
-    const result = await this.dataQueries.execute(request);
+    const { response: result, failure } = await this.dataQueries.executeRun(request);
+    reportDataQueryServerError(result, failure);
     response.status(result.status);
     return result.body;
   }

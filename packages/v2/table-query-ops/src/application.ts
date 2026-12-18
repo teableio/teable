@@ -35,6 +35,7 @@ import type {
   TableQueryObservationWindow,
   TableQueryRiskPolicy,
   TableQueryRiskReport,
+  TableQueryRemediationCandidate,
 } from './domain';
 // These ports are injected by explicit DI tokens; keep them type-only so tsdown
 // does not emit runtime imports for interfaces.
@@ -54,6 +55,7 @@ import type {
   TableQuerySearchHeatByTable,
 } from './ports';
 import { v2TableOpsTokens } from './tokens';
+import { advisorBaselineRows } from './workloadAdvisor';
 
 export class RecordTableQueryObservationCommand extends PublicCommand {
   constructor(readonly observation: TableQueryObservationWindow) {
@@ -84,10 +86,52 @@ export class AcceptTableQueryRecommendationCommand extends PublicCommand {
   constructor(
     readonly recommendationId: string,
     readonly kind?: ExecutablePhase1RemediationKind,
-    readonly manualAuthorization = false
+    readonly manualAuthorization = false,
+    readonly reviewed?: {
+      tableId: string;
+      kind: string;
+      fields: readonly {
+        fieldId?: string;
+        fieldDbName?: string;
+        direction?: 'asc' | 'desc';
+        nulls?: 'first' | 'last';
+      }[];
+    }
   ) {
     super();
   }
+}
+
+function matchesReview(
+  review: NonNullable<AcceptTableQueryRecommendationCommand['reviewed']>,
+  tableId: string,
+  candidate?: TableQueryRemediationCandidate
+) {
+  if (
+    !candidate ||
+    tableId !== review.tableId ||
+    candidate.kind !== review.kind ||
+    candidate.indexKind !== 'btree'
+  )
+    return false;
+  const keys = candidate.fields?.length
+    ? candidate.fields
+    : [{ fieldId: candidate.fieldId, fieldDbName: candidate.fieldDbName }];
+  return (
+    (candidate.accessPath ?? 'single_field') ===
+      (keys.length === 1 ? 'single_field' : 'composite') &&
+    keys.length === review.fields.length &&
+    keys.every((key, i) => {
+      const expected = review.fields[i];
+      return (
+        expected.fieldDbName &&
+        key.fieldDbName === expected.fieldDbName &&
+        key.fieldId === expected.fieldId &&
+        key.direction === expected.direction &&
+        key.nulls === expected.nulls
+      );
+    })
+  );
 }
 
 export class DismissTableQueryRecommendationCommand extends PublicCommand {
@@ -264,17 +308,16 @@ export class AnalyzeAndRecommendTableQueryHandler implements ICommandHandler<
           indexInspection,
           planValidation,
         });
-        const wantsAccessPath = report
-          .snapshot()
-          .remediationCandidates.some(
-            (candidate) => candidate.kind === 'create_search_access_path'
-          );
+        const { remediationCandidates, policyVersion } = report.snapshot();
+        const wantsAccessPath = remediationCandidates.some(
+          (candidate) => candidate.kind === 'create_search_access_path'
+        );
         const existingSentinel = yield* await this.recommendationRepository.findOpenByShape(
           context,
           {
             tableId: command.observation.tableId(),
             shapeHash: SEARCH_ACCESS_PATH_RECOMMENDATION_SHAPE_HASH,
-            policyVersion: report.snapshot().policyVersion,
+            policyVersion,
           }
         );
         if (!wantsAccessPath && existingSentinel) {
@@ -290,9 +333,17 @@ export class AnalyzeAndRecommendTableQueryHandler implements ICommandHandler<
         if (!report.shouldRecommend()) {
           return ok({ report });
         }
+        const previous = wantsAccessPath
+          ? existingSentinel
+          : yield* await this.recommendationRepository.findOpenByShape(context, {
+              tableId: command.observation.tableId(),
+              shapeHash: command.observation.shapeHash(),
+              policyVersion,
+            });
         const recommendation = yield* TableQueryRecommendation.createOpen({
           observation: command.observation,
           report,
+          baselineEstimatedRows: previous && advisorBaselineRows(previous.snapshot().snapshot),
           now: this.clock.now(),
         });
         const saved = yield* await this.recommendationRepository.save(context, recommendation);
@@ -341,6 +392,12 @@ export class AcceptTableQueryRecommendationHandler implements ICommandHandler<
               message: 'Recommendation has no executable phase 1 remediation candidate',
             })
           );
+        }
+        if (
+          command.reviewed &&
+          !matchesReview(command.reviewed, snapshot.tableId, firstCandidate)
+        ) {
+          return err(domainError.validation({ message: 'Recommendation changed after review' }));
         }
         const accepted =
           snapshot.status === 'accepted'

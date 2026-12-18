@@ -14,11 +14,45 @@ vi.mock('./searchVector', () => ({
 }));
 
 import { PostgresTableQueryRemediationExecutor } from './executor';
+import { ordinaryIndexName } from './ordinaryIndex';
 
 const context: IExecutionContext = {
   operationAttribution: startOperationAttribution(),
   actorId: ActorId.create('system')._unsafeUnwrap(),
 };
+
+describe('ordinaryIndexName', () => {
+  it('distinguishes ordered physical definitions even when sanitized column prefixes collide', () => {
+    const first = { fieldDbName: 'long_column_name_with_a_common_prefix_a' };
+    const second = { fieldDbName: 'long_column_name_with_a_common_prefix_b' };
+    const names = [
+      ordinaryIndexName('tblExample', 'btree', [first]),
+      ordinaryIndexName('tblExample', 'btree', [second]),
+      ordinaryIndexName('tblOther', 'btree', [first]),
+      ordinaryIndexName('tblExample', 'gin_trgm', [first]),
+      ordinaryIndexName('tblExample', 'btree', [first, second]),
+      ordinaryIndexName('tblExample', 'btree', [second, first]),
+      ordinaryIndexName('tblExample', 'btree', [first, { ...second, direction: 'desc' }]),
+      ordinaryIndexName('tblExample', 'btree', [first, { ...second, nulls: 'first' }]),
+    ];
+    expect(new Set(names).size).toBe(names.length);
+    for (const name of names) expect(name).toMatch(/^[a-z0-9_]{1,63}$/);
+  });
+
+  it('normalizes implicit PostgreSQL sort defaults for retries', () => {
+    expect(
+      ordinaryIndexName('tblExample', 'btree', [
+        { fieldDbName: 'a' },
+        { fieldDbName: 'b', direction: 'desc' },
+      ])
+    ).toEqual(
+      ordinaryIndexName('tblExample', 'btree', [
+        { fieldDbName: 'a', direction: 'asc', nulls: 'last' },
+        { fieldDbName: 'b', direction: 'desc', nulls: 'first' },
+      ])
+    );
+  });
+});
 
 describe('PostgresTableQueryRemediationExecutor', () => {
   beforeEach(() => {
@@ -86,6 +120,25 @@ describe('PostgresTableQueryRemediationExecutor', () => {
     if (result.isErr()) {
       expect(result.error.code).toBe('table_query_ops.index_execution_disabled');
     }
+  });
+
+  it.each([
+    { indexKind: 'btree', fields: [{ fieldDbName: 'a' }, { fieldId: 'missing' }] },
+    { indexKind: 'btree', fields: [{ fieldDbName: 'a', direction: 'invalid' }] },
+    { indexKind: 'btree', fields: [{ fieldDbName: 'a', nulls: 'invalid' }] },
+    { indexKind: 'gin_trgm', fields: [{ fieldDbName: 'a' }, { fieldDbName: 'b' }] },
+    { indexKind: 'unsupported', fieldDbName: 'a' },
+  ])('rejects unsupported or incomplete definitions before DDL: %j', async (payload) => {
+    const task = TableQueryRemediationTask.createQueued({
+      tableId: 'tblExample',
+      baseId: 'bseExample',
+      kind: 'create_filter_index',
+      payload,
+      now: new Date('2026-07-20T00:00:00.000Z'),
+    })._unsafeUnwrap();
+    const executor = new PostgresTableQueryRemediationExecutor({} as never, {} as never);
+    const result = await executor.execute(context, { task, allowManualIndexExecution: true });
+    expect(result._unsafeUnwrapErr().code).toBe('table_query_ops.invalid_index_task_payload');
   });
 
   it('pins a reclaim drop to the candidate that completed its grace period', async () => {

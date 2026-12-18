@@ -24,6 +24,7 @@ const createFixture = () => {
     deviceService as never,
     audit as never,
     cls as never,
+    {} as never,
     {} as never
   );
   const rows = () => audit.emitAtomic.mock.calls.map(([row]) => row);

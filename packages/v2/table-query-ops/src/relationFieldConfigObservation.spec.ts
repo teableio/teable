@@ -1,10 +1,12 @@
 import {
   BaseId,
   ConditionalLookupOptions,
+  ConditionalRollupConfig,
   FieldCondition,
   FieldId,
   FieldName,
   LinkFieldConfig,
+  RollupExpression,
   Table,
   TableId,
   TableName,
@@ -90,6 +92,12 @@ describe('buildRelationFieldConfigObservation', () => {
               value: { fieldId: sourceOrderFieldId.toString() },
               isSymbol: true,
             },
+            {
+              fieldId: '__id',
+              operator: 'is',
+              value: { type: 'field', fieldId: sourceOrderFieldId.toString() },
+            },
+            { fieldId: target.statusFieldId, operator: 'isNot', isSymbol: true, value: '__id' },
             { fieldId: target.statusFieldId, operator: 'is', value: 'secret-status' },
           ],
         },
@@ -148,19 +156,130 @@ describe('buildRelationFieldConfigObservation', () => {
       targetTableId: target.table.id().toString(),
       sourceFieldId: conditionalLookupFieldId.toString(),
       targetLookupFieldId: target.statusFieldId,
-      fieldReferenceCount: 1,
+      fieldReferenceCount: 3,
       hasTargetFilter: true,
       hasTargetSort: true,
       limitBucket: 'medium',
     });
     expect(snapshot.whereShape?.fields).toEqual([
       { fieldId: target.orderFieldId, fieldType: 'singleLineText', operatorFamily: 'link' },
+      { fieldId: target.statusFieldId, fieldType: 'singleLineText', operatorFamily: 'unknown' },
       { fieldId: target.statusFieldId, fieldType: 'singleLineText', operatorFamily: 'equality' },
     ]);
     expect(snapshot.orderShape?.fields).toEqual([
       { fieldId: target.amountFieldId, direction: 'desc', source: 'sort' },
     ]);
     expect(JSON.stringify(snapshot)).not.toContain('secret-status');
+    const mismatched = buildRelationFieldConfigObservation({
+      sourceTable,
+      targetTable: sourceTable,
+      fieldId: conditionalLookupFieldId.toString(),
+      now: new Date('2026-06-01T00:01:00.000Z'),
+    });
+    expect(unwrap('wrong target', mismatched)).toBeUndefined();
+  });
+
+  it('observes the inner rollup operands for a self join and keeps reference ranges distinct', () => {
+    const target = createTargetTable();
+    const builder = Table.builder()
+      .withId(target.table.id())
+      .withBaseId(target.baseId)
+      .withName(unwrap('name', TableName.create('Self rollup')));
+    const id = unwrap('rollup id', FieldId.create(createId('fld', 'r')));
+    const hostAmount = unwrap('host amount', FieldId.create(createId('fld', 'h')));
+    const amount = unwrap('amount', FieldId.create(target.amountFieldId));
+    const status = unwrap('status', FieldId.create(target.statusFieldId));
+    const order = unwrap('order', FieldId.create(target.orderFieldId));
+    builder
+      .field()
+      .singleLineText()
+      .withId(order)
+      .withName(unwrap('key', FieldName.create('Key')))
+      .primary()
+      .done();
+    builder
+      .field()
+      .singleLineText()
+      .withId(status)
+      .withName(unwrap('status', FieldName.create('Status')))
+      .done();
+    builder
+      .field()
+      .number()
+      .withId(hostAmount)
+      .withName(unwrap('host', FieldName.create('Minimum')))
+      .done();
+    builder
+      .field()
+      .number()
+      .withId(amount)
+      .withName(unwrap('amount', FieldName.create('Amount')))
+      .done();
+    builder
+      .field()
+      .conditionalRollup()
+      .withId(id)
+      .withName(unwrap('rollup name', FieldName.create('Sum')))
+      .withConfig(
+        unwrap(
+          'config',
+          ConditionalRollupConfig.create({
+            foreignTableId: target.table.id().toString(),
+            lookupFieldId: target.amountFieldId,
+            condition: {
+              filter: {
+                conjunction: 'and',
+                filterSet: [
+                  { fieldId: target.statusFieldId, operator: 'isNotEmpty', value: null },
+                  {
+                    fieldId: target.statusFieldId,
+                    operator: 'is',
+                    isSymbol: true,
+                    value: target.orderFieldId,
+                  },
+                  {
+                    fieldId: hostAmount.toString(),
+                    operator: 'isGreater',
+                    value: { type: 'field', fieldId: target.amountFieldId },
+                  },
+                ],
+              },
+            },
+          })
+        )
+      )
+      .withValuesField(
+        unwrap(
+          'amount',
+          target.table.getField((field) => field.id().equals(amount))
+        )
+      )
+      .withExpression(unwrap('expression', RollupExpression.create('sum({values})')))
+      .done();
+    builder.view().defaultGrid().done();
+    const table = unwrap('table', builder.build());
+    const observation = unwrap(
+      'observation',
+      buildRelationFieldConfigObservation({
+        sourceTable: table,
+        targetTable: table,
+        fieldId: id.toString(),
+        now: new Date('2026-06-01T00:01:00.000Z'),
+      })
+    );
+    const shape = observation?.shape().snapshot();
+    expect(shape?.relationShape).toMatchObject({
+      relationKind: 'conditional_rollup',
+      fieldReferenceCount: 2,
+      hasTargetFilter: true,
+      hasTargetSort: false,
+      targetLookupFieldId: target.amountFieldId,
+    });
+    expect(shape?.whereShape?.fields).toEqual([
+      { fieldId: target.statusFieldId, fieldType: 'singleLineText', operatorFamily: 'empty' },
+      { fieldId: target.orderFieldId, fieldType: 'singleLineText', operatorFamily: 'link' },
+      { fieldId: target.amountFieldId, fieldType: 'number', operatorFamily: 'range' },
+    ]);
   });
 
   it('extracts link field custom filter as a relation access path on the foreign table', () => {
@@ -194,7 +313,14 @@ describe('buildRelationFieldConfigObservation', () => {
             isOneWay: true,
             filter: {
               conjunction: 'and',
-              filterSet: [{ fieldId: target.statusFieldId, operator: 'is', value: 'secret' }],
+              filterSet: [
+                { fieldId: target.statusFieldId, operator: 'is', value: 'secret' },
+                {
+                  fieldId: target.orderFieldId,
+                  operator: 'isNot',
+                  value: { type: 'field', fieldId: target.statusFieldId },
+                },
+              ],
             },
           })
         )
@@ -221,9 +347,11 @@ describe('buildRelationFieldConfigObservation', () => {
       targetTableId: target.table.id().toString(),
       sourceFieldId: linkFieldId.toString(),
       hasTargetFilter: true,
+      fieldReferenceCount: 1,
     });
     expect(snapshot.whereShape?.fields).toEqual([
       { fieldId: target.statusFieldId, fieldType: 'singleLineText', operatorFamily: 'equality' },
+      { fieldId: target.orderFieldId, fieldType: 'singleLineText', operatorFamily: 'unknown' },
     ]);
     expect(JSON.stringify(snapshot)).not.toContain('secret');
   });

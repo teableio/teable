@@ -804,6 +804,7 @@ export type TableQueryIndexField = {
   readonly fieldId?: string;
   readonly fieldDbName?: string;
   readonly direction?: 'asc' | 'desc';
+  readonly nulls?: 'first' | 'last';
   readonly role?:
     | 'filter'
     | 'sort'
@@ -828,6 +829,7 @@ const tableQueryIndexFieldSchema = z.object({
   fieldId: z.string().optional(),
   fieldDbName: z.string().optional(),
   direction: z.enum(['asc', 'desc']).optional(),
+  nulls: z.enum(['first', 'last']).optional(),
   role: z
     .enum([
       'filter',
@@ -1210,6 +1212,7 @@ export class TableQueryRecommendation {
   static createOpen(input: {
     readonly observation: TableQueryObservationWindow;
     readonly report: TableQueryRiskReport;
+    readonly baselineEstimatedRows?: number;
     readonly now: Date;
   }): Result<TableQueryRecommendation, DomainError> {
     const report = input.report.snapshot();
@@ -1226,7 +1229,12 @@ export class TableQueryRecommendation {
         riskScore: report.score,
         reasonCodes: report.reasonCodes,
         remediationCandidates: report.remediationCandidates,
-        snapshot: report,
+        // Repeated upserts refresh the plan and physical stats. Keep the original
+        // size for the lifetime of this open recommendation, outside risk scoring.
+        snapshot:
+          input.baselineEstimatedRows === undefined
+            ? report
+            : { ...report, baselineEstimatedRows: input.baselineEstimatedRows },
         createdTime: input.now,
       })
     );
@@ -1480,6 +1488,7 @@ export type QueryShapeBuildInput = {
     readonly fieldId?: FieldId;
     readonly column?: string;
     readonly direction: 'asc' | 'desc';
+    readonly nulls?: 'first' | 'last';
     readonly source?: 'sort' | 'group' | 'tieBreaker';
   }>;
   readonly whereShape?: Omit<TableQueryWhereShape, 'fields'> & {
@@ -1540,6 +1549,7 @@ export class TableQueryShapeFactory {
               fieldId: item.fieldId?.toString(),
               systemColumn: item.column,
               direction: item.direction,
+              nulls: item.nulls,
               source: item.source ?? (item.column?.startsWith('__') ? 'tieBreaker' : 'sort'),
             })),
           }

@@ -6,9 +6,15 @@ export * from './domain';
 export * from './observationPersistPolicy';
 export * from './indexSetPlanner';
 export * from './ports';
+export { buildQueryConfigShape } from './queryConfigShape';
 export * from './recordQueryObservation';
 export * from './relationFieldConfigObservation';
 export * from './runners';
+export {
+  advisorEvidenceSignals,
+  publishedAdvisorObservation,
+  selectAdvisorWorkload,
+} from './workloadAdvisor';
 export * from './savedViewConfigObservation';
 export * from './searchVectorDefinition';
 export * from './searchAccessPath';

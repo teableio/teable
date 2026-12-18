@@ -65,6 +65,7 @@ import {
   type RestoreRecordInput,
   type RestoreRecordsStreamResult,
   type UpdateManyStreamBatchInput,
+  validateDotTeaViewFilters,
 } from '@teable/v2-core';
 import type { DependencyContainer } from '@teable/v2-di';
 import * as csvParser from 'csv-parser';
@@ -359,6 +360,10 @@ export class BaseImportV2Service {
     );
     const structure = await this.readDotTeaStructure(structureStream);
     this.validateStructureDbIdentifiers(structure);
+    const viewFilters = validateDotTeaViewFilters(structure.tables ?? []);
+    if (viewFilters.isErr()) {
+      throw toBaseImportError(viewFilters.error, 'Invalid dottea view filter');
+    }
     await this.preflightExtraBaseResources(structure, path);
     onProgress?.('creating_base', structure.name);
     let container: DependencyContainer;

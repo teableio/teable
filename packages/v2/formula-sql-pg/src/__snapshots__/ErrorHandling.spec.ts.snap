@@ -369,7 +369,14 @@ exports[`error handling > 'PowerTypeError': 'Power with non-convertible type' 1`
     },
   },
   "result": "#ERROR:TYPE:cannot_cast_to_number",
-  "sql": "CASE WHEN TRUE THEN CASE WHEN TRUE THEN '#ERROR:TYPE:cannot_cast_to_number' ELSE '#ERROR:TYPE:cannot_cast_to_number' END ELSE ((CASE WHEN TRUE THEN NULL ELSE POWER(NULL::double precision, (2)::double precision) END))::text END",
+  "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE WHEN TRUE THEN NULL ELSE (SELECT CASE
+        WHEN _pow.base = 0 AND _pow.exponent < 0 THEN NULL
+        WHEN _pow.base < 0 AND _pow.exponent <> FLOOR(_pow.exponent) THEN NULL
+        WHEN _pow.base = 0 OR _pow.exponent = 0 THEN POWER(_pow.base, _pow.exponent)
+        WHEN _pow.exponent::numeric * LN(ABS(_pow.base::double precision))::numeric > 709.7827128933 THEN NULL
+        WHEN _pow.exponent::numeric * LN(ABS(_pow.base::double precision))::numeric < -745.1332191018 THEN 0
+        ELSE POWER(_pow.base, _pow.exponent)
+      END FROM (SELECT NULL::double precision AS base, (2)::double precision AS exponent) AS _pow) END) AS value) SELECT CASE WHEN TRUE THEN CASE WHEN TRUE THEN '#ERROR:TYPE:cannot_cast_to_number' ELSE '#ERROR:TYPE:cannot_cast_to_number' END ELSE ((SELECT value FROM "__formula_0"))::text END)",
 }
 `;
 
@@ -388,7 +395,7 @@ exports[`error handling > 'ReplaceTypeError': 'Replace with non-convertible type
     },
   },
   "result": null,
-  "sql": "OVERLAY(NULL::text PLACING 'x' FROM (1)::double precision::integer FOR (1)::double precision::integer)",
+  "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT OVERLAY(NULL::text PLACING 'x' FROM (CASE WHEN ((1)::double precision) > 1000000000 THEN 1000000000 WHEN ((1)::double precision) < 1 THEN 1 ELSE ((1)::double precision)::integer END) FOR (1)::double precision::integer - (1 - GREATEST(LEAST((1)::double precision, 1), -1000000000)::integer)) AS value) SELECT (SELECT value FROM "__formula_0"))",
 }
 `;
 
@@ -445,7 +452,7 @@ exports[`error handling > 'SqrtTypeError': 'Sqrt with non-convertible type' 1`] 
     },
   },
   "result": "#ERROR:TYPE:cannot_cast_to_number",
-  "sql": "CASE WHEN TRUE THEN '#ERROR:TYPE:cannot_cast_to_number' ELSE ((CASE WHEN TRUE THEN NULL ELSE SQRT(NULL::double precision) END))::text END",
+  "sql": "CASE WHEN TRUE THEN '#ERROR:TYPE:cannot_cast_to_number' ELSE ((CASE WHEN TRUE THEN NULL ELSE (SELECT (CASE WHEN v.val < 0 THEN NULL ELSE SQRT(v.val) END) FROM (SELECT NULL::double precision AS val) AS v) END))::text END",
 }
 `;
 

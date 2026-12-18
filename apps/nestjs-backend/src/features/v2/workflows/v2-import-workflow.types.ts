@@ -14,6 +14,7 @@ export type IV2ImportPrincipal = Pick<
   | 'tempAuthBaseId'
   | 'authSource'
   | 'sandboxPrincipal'
+  | 'chatTurn'
   | 'appId'
   | 'workflowContext'
 >;

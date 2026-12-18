@@ -5,10 +5,14 @@ import type { TestingModule } from '@nestjs/testing';
 import { Test } from '@nestjs/testing';
 import { HttpErrorCode, teableNextCliOAuthApp } from '@teable/core';
 import { PrismaService } from '@teable/db-main-prisma';
+import { ClsService } from 'nestjs-cls';
 import type { Mock, MockInstance } from 'vitest';
 import { mockDeep } from 'vitest-mock-extended';
 import { CacheService } from '../../cache/cache.service';
+import { EventEmitterService } from '../../event-emitter/event-emitter.service';
+import { Events, OAuthAppTokenIssueEvent } from '../../event-emitter/events';
 import { GlobalModule } from '../../global/global.module';
+import type { IClsStore } from '../../types/cls';
 import { TeableJwtService } from '../auth/jwt/teable-jwt.service';
 import { OAuthServerService } from './oauth-server.service';
 import { OAuthTokenError } from './oauth-token.error';
@@ -992,6 +996,68 @@ describe('OAuthServerService', () => {
           createdBy: 'userId',
         }),
       });
+    });
+
+    it('reports the issuance, with the client header, once the transaction commits', async () => {
+      vitest
+        .spyOn(deviceService, 'poll')
+        .mockResolvedValue({ status: 'approved', state: approvedState });
+      mockGenerateAccessToken.mockResolvedValue({ id: 'atk1', token: 'access' });
+      mockGetRefreshToken.mockResolvedValue('refresh');
+      const afterCommit: Array<() => Promise<void>> = [];
+      prismaService.afterCommit.mockImplementation((callback) => {
+        afterCommit.push(callback);
+        return true;
+      });
+      const emit = vitest.spyOn(module.get(EventEmitterService), 'emit');
+      const cls = module.get<ClsService<IClsStore>>(ClsService);
+      const issued = [Events.OAUTH_APP_TOKEN_ISSUE, expect.anything()];
+
+      await cls.run(async () => {
+        cls.set('origin', { client: 'cli/0.6.59; host=claude-code' } as IClsStore['origin']);
+        await exchange(makeReq(), makeRes(), vitest.fn());
+        expect(emit).not.toHaveBeenCalledWith(...issued);
+        await afterCommit[0]();
+      });
+
+      expect(emit).toHaveBeenCalledWith(
+        Events.OAUTH_APP_TOKEN_ISSUE,
+        new OAuthAppTokenIssueEvent('client1', 'userId', 'cli/0.6.59; host=claude-code')
+      );
+    });
+
+    it('still answers with the tokens when reporting the issuance throws', async () => {
+      vitest
+        .spyOn(deviceService, 'poll')
+        .mockResolvedValue({ status: 'approved', state: approvedState });
+      const restore = vitest.spyOn(deviceService, 'restore').mockResolvedValue(undefined);
+      mockGenerateAccessToken.mockResolvedValue({ id: 'atk1', token: 'access' });
+      mockGetRefreshToken.mockResolvedValue('refresh');
+      // As the real $tx does: commit, then await each after-commit callback.
+      const afterCommit: Array<() => Promise<void>> = [];
+      prismaService.afterCommit.mockImplementation((callback) => {
+        afterCommit.push(callback);
+        return true;
+      });
+      prismaService.$tx.mockImplementationOnce(async (fn) => {
+        const result = await fn(prismaService);
+        for (const callback of afterCommit) await callback();
+        return result;
+      });
+      vitest.spyOn(module.get(EventEmitterService), 'emit').mockImplementation(() => {
+        throw new Error('listener failed');
+      });
+      const res = makeRes();
+      const next = vitest.fn();
+
+      await exchange(makeReq(), res, next);
+
+      expect(afterCommit).toHaveLength(1);
+      expect(next).not.toHaveBeenCalled();
+      expect(restore).not.toHaveBeenCalled();
+      expect(res.statusCode).toBe(200);
+      // eslint-disable-next-line @typescript-eslint/naming-convention
+      expect(sentJson(res)).toMatchObject({ access_token: 'access', refresh_token: 'refresh' });
     });
 
     it('restores the claimed approval when issuance fails, then reports the error', async () => {
