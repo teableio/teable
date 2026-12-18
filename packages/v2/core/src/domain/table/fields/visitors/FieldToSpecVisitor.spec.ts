@@ -471,6 +471,20 @@ describe('FieldToSpecVisitor', () => {
       const result = field.accept(visitor);
       expect(result.isOk()).toBe(true);
     });
+
+    it.each([
+      ['1.5E+06', 1500000],
+      ['2.5E-03', 0.0025],
+      ['-1E5', -100000],
+      ['42.5', 42.5],
+      ['1E3', 1000],
+      ['1.5e4', 15000],
+    ])('parses numeric input %s in typecast mode', (input, expected) => {
+      const visitor = FieldToSpecVisitor.create(input, true);
+      const result = field.accept(visitor);
+      expect(result.isOk()).toBe(true);
+      expect((result._unsafeUnwrap() as SetNumberValueSpec).value.toValue()).toBe(expected);
+    });
   });
 
   describe('visitRatingField', () => {
@@ -741,7 +755,11 @@ describe('FieldToSpecVisitor', () => {
           second,
           first,
         ]);
-        for (const values of [[first, 'Second'], ['First', second], [first, { id: '' }]]) {
+        for (const values of [
+          [first, 'Second'],
+          ['First', second],
+          [first, { id: '' }],
+        ]) {
           const result = field.accept(FieldToSpecVisitor.create(values, typecast));
           expect(result._unsafeUnwrapErr().code).toBe('validation.field.invalid_link_format');
         }
