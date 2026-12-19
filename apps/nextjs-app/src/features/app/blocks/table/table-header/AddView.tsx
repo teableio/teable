@@ -114,7 +114,12 @@ export const AddView: React.FC<IAddViewProps> = ({
     <Popover open={isOpen} onOpenChange={setOpen}>
       <PopoverTrigger asChild {...triggerProps}>
         {trigger ?? (
-          <Button className="shrink-0" size="icon-xs" variant="outline">
+          <Button
+            className="shrink-0"
+            size="icon-xs"
+            variant="outline"
+            aria-label={t('table:view.addView')}
+          >
             <Plus className="size-4" />
           </Button>
         )}

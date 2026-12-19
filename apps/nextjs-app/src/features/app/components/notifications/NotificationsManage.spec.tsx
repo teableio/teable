@@ -126,6 +126,27 @@ describe('export notification feedback', () => {
     expect(screen.queryByText(enCommon.notification.exportBase.successText)).toBeNull();
     expect(screen.queryByRole('link', { name: enCommon.actions.download })).toBeNull();
   });
+
+  it('exposes an accessible name on the notifications button regardless of unread count', async () => {
+    notificationState.current = { unreadCount: 0 } as INotificationBuffer;
+    render(
+      <QueryClientProvider client={queryClient}>
+        <NotificationsManage />
+      </QueryClientProvider>
+    );
+
+    expect(screen.getByRole('button', { name: enCommon.notification.title })).toBeInTheDocument();
+
+    cleanup();
+    notificationState.current = { unreadCount: 3 } as INotificationBuffer;
+    render(
+      <QueryClientProvider client={queryClient}>
+        <NotificationsManage />
+      </QueryClientProvider>
+    );
+
+    expect(screen.getByRole('button', { name: enCommon.notification.title })).toBeInTheDocument();
+  });
 });
 
 const alert = (id: string, i18nKey: string, severity = NotificationSeverityEnum.Critical) => ({

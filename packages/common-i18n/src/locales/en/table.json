@@ -1352,6 +1352,7 @@
     },
     "addPluginView": "Add plugin view",
     "addView": "Create view",
+    "viewList": "View list",
     "search": {
       "field_one": "{{name}}",
       "field_other": "fields({{length}})"
