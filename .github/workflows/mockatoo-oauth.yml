@@ -19,14 +19,15 @@ jobs:
         with:
           node-version: 24.22.2
       - uses: ./.github/actions/pnpm-install
-      - name: Run OAuth configuration tests
+      - name: Install Playwright browser
+        run: pnpm -F @teable/nextjs-app exec playwright install --with-deps chromium
+      - name: Run Mockatoo sign-in tests
         env:
           MOCKATOO_TEST_EMAIL: ${{ secrets.MOCKATOO_TEST_EMAIL }}
           MOCKATOO_TEST_PASSWORD: ${{ secrets.MOCKATOO_TEST_PASSWORD }}
+          E2E_WEBSERVER_MODE: DEV
         run: |
           if [ -z "$MOCKATOO_TEST_EMAIL" ] || [ -z "$MOCKATOO_TEST_PASSWORD" ]; then
             echo "::notice::MOCKATOO_TEST_EMAIL and MOCKATOO_TEST_PASSWORD are absent; skipping the credentialed sign-in test."
-          else
-            pnpm -F @teable/backend exec vitest run src/configs/auth.config.spec.ts --silent
           fi
-          pnpm -F @teable/backend exec vitest run src/configs/auth.config.spec.ts --silent
+          pnpm -F @teable/nextjs-app exec playwright test e2e/auth/mockatoo-oauth.spec.ts --project='Desktop Chrome'
