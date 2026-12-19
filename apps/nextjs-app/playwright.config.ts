@@ -100,6 +100,7 @@ const config: PlaywrightTestConfig = {
     contextOptions: {
       ignoreHTTPSErrors: true,
     },
+    ...(process.env.CI_SYSTEM_CHROME ? { channel: 'chrome' as const } : {}),
   },
 
   projects: [

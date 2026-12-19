@@ -19,13 +19,12 @@ jobs:
         with:
           node-version: 24.22.2
       - uses: ./.github/actions/pnpm-install
-      - name: Install Playwright browser
-        run: pnpm -F @teable/app exec playwright install chromium
       - name: Run Mockatoo sign-in tests
         env:
           MOCKATOO_TEST_EMAIL: ${{ secrets.MOCKATOO_TEST_EMAIL }}
           MOCKATOO_TEST_PASSWORD: ${{ secrets.MOCKATOO_TEST_PASSWORD }}
           E2E_WEBSERVER_MODE: DEV
+          CI_SYSTEM_CHROME: '1'
         run: |
           if [ -z "$MOCKATOO_TEST_EMAIL" ] || [ -z "$MOCKATOO_TEST_PASSWORD" ]; then
             echo "::notice::MOCKATOO_TEST_EMAIL and MOCKATOO_TEST_PASSWORD are absent; skipping the credentialed sign-in test."
