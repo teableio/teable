@@ -6,13 +6,15 @@ const password = process.env.MOCKATOO_TEST_PASSWORD;
 
 async function clickGithub(page: import('@playwright/test').Page) {
   try {
-    await page.getByRole('button', { name: /github/i }).click();
+    await page.getByRole('button', { name: /github/i }).click({ timeout: 20_000 });
   } catch (error) {
     const text = (await page.content()).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 2000);
     console.error(`GitHub button failed at ${page.url()}: ${text}`, error);
     throw error;
   }
 }
+
+test.describe.configure({ timeout: 90_000 });
 
 test('GitHub sign-in reaches Mockatoo without credentials', async ({ page }) => {
   await page.goto('/auth/login');

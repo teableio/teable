@@ -13,6 +13,11 @@ permissions:
 jobs:
   oauth:
     runs-on: ubuntu-24.04
+    env:
+      SOCIAL_AUTH_PROVIDERS: github
+      BACKEND_GITHUB_CLIENT_ID: mockatoo
+      BACKEND_GITHUB_CLIENT_SECRET: mockatoo-secret
+      BACKEND_GITHUB_CALLBACK_URL: http://127.0.0.1:3000/api/auth/github/callback
     services:
       postgres:
         image: postgres:15.4
