@@ -4,9 +4,19 @@ const mockOrigin = 'https://app.mockatoo.globalunderdog.com';
 const email = process.env.MOCKATOO_TEST_EMAIL;
 const password = process.env.MOCKATOO_TEST_PASSWORD;
 
+async function clickGithub(page: import('@playwright/test').Page) {
+  try {
+    await page.getByRole('button', { name: /github/i }).click();
+  } catch (error) {
+    const text = (await page.content()).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 2000);
+    console.error(`GitHub button failed at ${page.url()}: ${text}`, error);
+    throw error;
+  }
+}
+
 test('GitHub sign-in reaches Mockatoo without credentials', async ({ page }) => {
   await page.goto('/auth/login');
-  await page.getByRole('button', { name: /github/i }).click();
+  await clickGithub(page);
   await expect(page).toHaveURL(new RegExp(`${mockOrigin.replaceAll('.', '\\.')}/github/login/oauth/authorize`));
 });
 
@@ -15,7 +25,7 @@ test('GitHub sign-in completes with Mockatoo credentials', async ({ browser }) =
 
   const page = await browser.newPage();
   await page.goto('/auth/login');
-  await page.getByRole('button', { name: /github/i }).click();
+  await clickGithub(page);
   await page.waitForURL(new RegExp(`${mockOrigin.replaceAll('.', '\\.')}/github/`));
 
   await page.locator('input[type="email"]').fill(email!);
