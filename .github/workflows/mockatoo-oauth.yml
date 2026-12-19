@@ -45,6 +45,10 @@ jobs:
           BACKEND_ACCESS_TOKEN_ENCRYPTION_IV: ci-access-token-iv
           PUBLIC_ORIGIN: http://127.0.0.1:3000
           MOCKATOO_ENABLED: 'true'
+          SOCIAL_AUTH_PROVIDERS: github
+          BACKEND_GITHUB_CLIENT_ID: mockatoo
+          BACKEND_GITHUB_CLIENT_SECRET: mockatoo-secret
+          BACKEND_GITHUB_CALLBACK_URL: http://127.0.0.1:3000/api/auth/github/callback
         run: |
           pnpm -F @teable/db-main-prisma prisma-db-push --schema ./prisma/postgres/schema.prisma
           pnpm -F @teable/db-data-prisma prisma-generate
@@ -65,6 +69,10 @@ jobs:
           BACKEND_ACCESS_TOKEN_ENCRYPTION_IV: ci-access-token-iv
           PUBLIC_ORIGIN: http://127.0.0.1:3000
           MOCKATOO_ENABLED: 'true'
+          SOCIAL_AUTH_PROVIDERS: github
+          BACKEND_GITHUB_CLIENT_ID: mockatoo
+          BACKEND_GITHUB_CLIENT_SECRET: mockatoo-secret
+          BACKEND_GITHUB_CALLBACK_URL: http://127.0.0.1:3000/api/auth/github/callback
         run: |
           if [ -z "$MOCKATOO_TEST_EMAIL" ] || [ -z "$MOCKATOO_TEST_PASSWORD" ]; then
             echo "::notice::MOCKATOO_TEST_EMAIL and MOCKATOO_TEST_PASSWORD are absent; skipping the credentialed sign-in test."
