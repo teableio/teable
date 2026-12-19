@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { normalizePemPrivateKey, parseAppleClient } from './auth.config';
+import { mockatooOAuthConfig, normalizePemPrivateKey, parseAppleClient } from './auth.config';
 
 const PEM = '-----BEGIN PRIVATE KEY-----\nMIGTAgEAMBMGByqGSM49AgEG\n-----END PRIVATE KEY-----';
 
@@ -19,6 +19,26 @@ describe('normalizePemPrivateKey', () => {
   it('leaves an unset key undefined', () => {
     expect(normalizePemPrivateKey(undefined)).toBeUndefined();
     expect(normalizePemPrivateKey('  ')).toBeUndefined();
+  });
+});
+
+describe('mockatooOAuthConfig', () => {
+  it('returns the hosted GitHub endpoints and test credentials when enabled', () => {
+    expect(
+      mockatooOAuthConfig('github', { enabled: true, origin: 'https://mock.example' })
+    ).toEqual({
+      clientID: 'mockatoo',
+      clientSecret: 'mockatoo-secret',
+      authorizationURL: 'https://mock.example/github/login/oauth/authorize',
+      tokenURL: 'https://mock.example/github/login/oauth/access_token',
+      userProfileURL: 'https://mock.example/github/api/v3/user',
+    });
+  });
+
+  it('returns no overrides when disabled', () => {
+    expect(
+      mockatooOAuthConfig('google', { enabled: false, origin: 'https://mock.example' })
+    ).toEqual({});
   });
 });
 

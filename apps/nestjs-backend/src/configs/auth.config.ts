@@ -98,6 +98,11 @@ export const authConfig = registerAs('auth', () => ({
   socialAuthProviders: process.env.SOCIAL_AUTH_PROVIDERS?.split(',') ?? [],
   // Same switch that gates LocalAuthModule registration in auth.module.ts
   passwordLoginDisabled: process.env.PASSWORD_LOGIN_DISABLED === 'true',
+  mockatoo: {
+    // Explicit opt-in keeps local defaults unchanged and production can never use the mock.
+    enabled: process.env.NODE_ENV !== 'production' && process.env.MOCKATOO_ENABLED === 'true',
+    origin: process.env.MOCKATOO_URL ?? 'https://app.mockatoo.globalunderdog.com',
+  },
   github: {
     clientID: process.env.BACKEND_GITHUB_CLIENT_ID,
     clientSecret: process.env.BACKEND_GITHUB_CLIENT_SECRET,
@@ -149,3 +154,33 @@ export const authConfig = registerAs('auth', () => ({
 export const AuthConfig = () => Inject(authConfig.KEY);
 
 export type IAuthConfig = ConfigType<typeof authConfig>;
+
+export function mockatooOAuthConfig(
+  provider: 'github' | 'google',
+  config: IAuthConfig['mockatoo']
+) {
+  if (!config.enabled) {
+    return {};
+  }
+
+  const paths = {
+    github: {
+      authorizationURL: '/github/login/oauth/authorize',
+      tokenURL: '/github/login/oauth/access_token',
+      userProfileURL: '/github/api/v3/user',
+    },
+    google: {
+      authorizationURL: '/google/oauth2/v2/auth',
+      tokenURL: '/google/oauth2/v4/token',
+      userProfileURL: '/google/oauth2/v2/userinfo',
+    },
+  }[provider];
+
+  return {
+    clientID: 'mockatoo',
+    clientSecret: 'mockatoo-secret',
+    ...Object.fromEntries(
+      Object.entries(paths).map(([key, path]) => [key, new URL(path, config.origin).href])
+    ),
+  };
+}
