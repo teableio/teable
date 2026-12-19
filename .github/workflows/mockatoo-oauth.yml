@@ -20,7 +20,7 @@ jobs:
           node-version: 24.22.2
       - uses: ./.github/actions/pnpm-install
       - name: Install Playwright browser
-        run: pnpm -F @teable/app exec playwright install --with-deps chromium
+        run: pnpm -F @teable/app exec playwright install chromium
       - name: Run Mockatoo sign-in tests
         env:
           MOCKATOO_TEST_EMAIL: ${{ secrets.MOCKATOO_TEST_EMAIL }}
