@@ -31,7 +31,9 @@ export const getServerSideProps: GetServerSideProps = withEnv(
       const spaceId =
         userLastVisitSpace?.resourceId && spaceIds.includes(userLastVisitSpace?.resourceId)
           ? userLastVisitSpace?.resourceId
-          : spaceIds[0];
+          : spaceIds.length === 1 || Object.keys(context.query).length
+            ? spaceIds[0]
+            : undefined;
       if (spaceId) {
         // Preserve query parameters when redirecting (e.g., action=createFromTemplate&tid=xxx)
         const queryString = context.req.url?.split('?')[1];

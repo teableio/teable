@@ -14,6 +14,11 @@
   },
   "initialSpaceName": "{{name}}のスペース",
   "action": {
+    "china": "中国",
+    "overseas": "海外",
+    "spaceRegion": "スペースの地域",
+    "suggested": "推奨",
+    "otherRegionUnavailable": "他の地域のスペースを読み込めません。再試行",
     "createBase": "プロジェクトの作成",
     "createSpace": "スペースの作成",
     "invite": "招待",

@@ -34,7 +34,7 @@ import { useParams } from 'next/navigation';
 import { useRouter } from 'next/router';
 import { useTranslation } from 'next-i18next';
 import type { ReactNode } from 'react';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useIsCloud } from '@/features/app/hooks/useIsCloud';
 import { spaceConfig } from '@/features/i18n/space.config';
 import {
@@ -42,10 +42,12 @@ import {
   SpaceSettingTab,
 } from '@overridable/SpaceInnerSettingModal';
 import { Level } from '../../../components/billing/Level';
+import { RegionChoice } from '../../../components/space/RegionChoice';
 import { SpaceAvatar } from '../../../components/space/SpaceAvatar';
 import { DataDbBadge } from '../DataDbBadge';
 import { useSpaceList } from '../hooks';
 import { usePinMap } from '../usePinMap';
+import { LinkedSpaces } from './LinkedSpaces';
 import { StarButton } from './StarButton';
 
 /**
@@ -201,6 +203,9 @@ export const SpaceSwitcher = (props: ISpaceSwitcherProps) => {
   const [settingModalOpen, setSettingModalOpen] = useState(false);
   const [showCreateDialog, setShowCreateDialog] = useState(false);
   const [spaceName, setSpaceName] = useState('');
+  useEffect(() => {
+    if (router.isReady && router.query.createSpace === '1') setShowCreateDialog(true);
+  }, [router.isReady, router.query.createSpace]);
   const [highlightedValue, setHighlightedValue] = useState<string | undefined>();
 
   const { spaceId: paramSpaceId } = useParams<{ spaceId: string }>();
@@ -394,6 +399,7 @@ export const SpaceSwitcher = (props: ISpaceSwitcherProps) => {
                       </CommandItem>
                     );
                   })}
+                  <LinkedSpaces open={Boolean(open)} />
                 </CommandGroup>
               </CommandList>
 
@@ -479,6 +485,7 @@ export const SpaceSwitcher = (props: ISpaceSwitcherProps) => {
         onConfirm={handleCreateSpace}
         content={
           <div className="flex flex-col gap-2">
+            <RegionChoice />
             <Input
               placeholder={getUniqName(
                 t('common:noun.space'),

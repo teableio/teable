@@ -464,7 +464,8 @@ export class LocalAuthService {
         },
         undefined,
         defaultSpaceName,
-        inviteCode
+        inviteCode,
+        !body.invitation
       );
     });
     await this.userService.recordSignup(res.id);

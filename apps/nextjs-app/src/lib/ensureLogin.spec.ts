@@ -216,3 +216,65 @@ describe('ensureLogin on the login page of an instance with one social provider 
     }
   );
 });
+
+describe('Hangzhou project entry with a shared sign-in provider', () => {
+  const project = '/projects/bse0123456789abcDEF';
+  const space = 'spc0123456789abcDEF';
+  const create = '/space/' + space + '?view=projects';
+  const login = (path: string, options = '') =>
+    ensureLogin(
+      vi.fn().mockResolvedValue({ props: { page: 'login' } }),
+      true
+    )(createContext('/auth/login?redirect=' + encodeURIComponent(path) + options));
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockedGetUserMe.mockRejectedValue(new HttpError('Unauthorized', 401));
+    vi.stubEnv('PUBLIC_ORIGIN', 'https://app.teable.cn');
+    vi.stubEnv('TEABLE_NEXT_SPACES', space);
+    vi.stubEnv('PASSWORD_LOGIN_DISABLED', 'false');
+    vi.stubEnv('SOCIAL_AUTH_PROVIDERS', 'github,oidc');
+    vi.stubEnv('BACKEND_OIDC_ISSUER', 'https://accounts.example.com');
+    vi.stubEnv('TEABLE_NEXT_CHINA_SSO_ISSUER', 'https://accounts.example.com');
+  });
+  afterEach(() => vi.unstubAllEnvs());
+  it.each([project, create])(
+    'uses the existing OIDC route and keeps the local path %s',
+    async (path) => {
+      expect(await login(path)).toEqual({
+        redirect: {
+          destination: '/api/auth/oidc?redirect_uri=' + encodeURIComponent(path),
+          permanent: false,
+        },
+      });
+    }
+  );
+  it.each([
+    ['PUBLIC_ORIGIN', 'https://app.teable.ai'],
+    ['TEABLE_NEXT_CHINA_SSO_ISSUER', ''],
+    ['BACKEND_OIDC_ISSUER', 'https://other.example.com'],
+    ['SOCIAL_AUTH_PROVIDERS', 'github'],
+    ['TEABLE_NEXT_SPACES', ''],
+  ])('keeps ordinary login when %s changes', async (k, v) => {
+    vi.stubEnv(k, v);
+    expect(await login(project)).not.toHaveProperty('redirect');
+  });
+  it('preserves sign-out, normal routes and unapproved destinations', async () => {
+    expect(await login(project, '&signedOut=1')).not.toHaveProperty('redirect');
+    for (const path of [
+      '/space',
+      'https://other.example.com' + project,
+      '/projects/../admin',
+      project + '?next=abc',
+      create.replace('spc0', 'spc1'),
+    ]) {
+      expect(await login(path)).not.toHaveProperty('redirect');
+    }
+  });
+  it('continues with an existing local session, without an OIDC round trip', async () => {
+    mockedGetUserMe.mockResolvedValue(user as never);
+    const ctx = createContext('/auth/login?redirect=' + encodeURIComponent(project));
+    ctx.query.redirect = project;
+    const result = await ensureLogin(vi.fn(), true)(ctx);
+    expect(result).toEqual({ redirect: { destination: project, permanent: false } });
+  });
+});
