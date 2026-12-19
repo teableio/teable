@@ -46,7 +46,9 @@ jobs:
           PUBLIC_ORIGIN: http://127.0.0.1:3000
           MOCKATOO_ENABLED: 'true'
         run: |
-          pnpm -F @teable/backend prisma-db-push --schema ./prisma/postgres/schema.prisma
+          pnpm -F @teable/db-main-prisma prisma-db-push --schema ./prisma/postgres/schema.prisma
+          pnpm -F @teable/db-data-prisma prisma-generate
+          pnpm -F @teable/db-data-prisma prisma-db-push --schema ./prisma/schema.prisma
           nohup pnpm -F @teable/backend dev > /tmp/teable-backend.log 2>&1 &
           for i in $(seq 1 60); do curl -fsS http://127.0.0.1:3000/api/health >/dev/null && break; sleep 2; done
       - name: Run Mockatoo sign-in tests
