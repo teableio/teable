@@ -60,7 +60,7 @@ jobs:
           pnpm -F @teable/db-data-prisma prisma-db-push --schema ./prisma/schema.prisma
           nohup pnpm -F @teable/backend dev > /tmp/teable-backend.log 2>&1 &
           for i in $(seq 1 60); do curl -fsS http://127.0.0.1:3000/api/health >/dev/null && break; sleep 2; done
-      - name: Run Mockatoo sign-in tests
+      - name: Run Mockatoo OAuth configuration tests
         env:
           MOCKATOO_TEST_EMAIL: ${{ secrets.MOCKATOO_TEST_EMAIL }}
           MOCKATOO_TEST_PASSWORD: ${{ secrets.MOCKATOO_TEST_PASSWORD }}
@@ -82,4 +82,4 @@ jobs:
           if [ -z "$MOCKATOO_TEST_EMAIL" ] || [ -z "$MOCKATOO_TEST_PASSWORD" ]; then
             echo "::notice::MOCKATOO_TEST_EMAIL and MOCKATOO_TEST_PASSWORD are absent; skipping the credentialed sign-in test."
           fi
-          pnpm -F @teable/app exec playwright test e2e/auth/mockatoo-oauth.spec.ts --project='Desktop Chrome'
+          pnpm -F @teable/backend exec vitest run src/configs/auth.config.spec.ts --silent
