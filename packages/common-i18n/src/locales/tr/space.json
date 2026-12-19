@@ -14,6 +14,11 @@
   },
   "initialSpaceName": "{{name}}'in alanı",
   "action": {
+    "china": "Çin",
+    "overseas": "Çin dışı",
+    "spaceRegion": "Alan bölgesi",
+    "suggested": "Önerilen",
+    "otherRegionUnavailable": "Diğer bölgedeki alanlar yüklenemedi. Yeniden dene",
     "createBase": "Proje oluştur",
     "createSpace": "Alan oluştur",
     "invite": "Davet et",

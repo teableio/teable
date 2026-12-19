@@ -6,21 +6,29 @@ import { useSession } from '@teable/sdk/hooks';
 import { ConfirmDialog, Spin } from '@teable/ui-lib/base';
 import { Button, Input } from '@teable/ui-lib/shadcn';
 import Image from 'next/image';
+import { useRouter } from 'next/router';
 import { useTranslation } from 'next-i18next';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { spaceConfig } from '@/features/i18n/space.config';
+import { RegionChoice } from '../../components/space/RegionChoice';
 import { useSetting } from '../../hooks/useSetting';
+import { LinkedSpaces } from './space-side-bar/LinkedSpaces';
 import { useSpaceListOrdered } from './useSpaceListOrdered';
 
 export const NoSpacesPlaceholder = () => {
   const { t } = useTranslation(spaceConfig.i18nNamespaces);
   const queryClient = useQueryClient();
   const { user } = useSession();
+  const router = useRouter();
   const { disallowSpaceCreation } = useSetting();
   const spaceList = useSpaceListOrdered();
   const [spaceName, setSpaceName] = useState('');
   const [showCreateDialog, setShowCreateDialog] = useState(false);
 
+  useEffect(() => {
+    if (!disallowSpaceCreation && router.isReady && router.query.createSpace === '1')
+      setShowCreateDialog(true);
+  }, [router.isReady, router.query.createSpace, disallowSpaceCreation]);
   const { mutate: createSpaceMutator, isPending: createSpaceLoading } = useMutation({
     mutationFn: createSpace,
     onSuccess: () => {
@@ -55,6 +63,9 @@ export const NoSpacesPlaceholder = () => {
           {t('space:noSpaces.description')}
         </p>
 
+        <div className="mx-auto mb-3 w-full max-w-sm">
+          <LinkedSpaces open plain />
+        </div>
         {!disallowSpaceCreation && (
           <Button
             onClick={handleOpenCreateDialog}
@@ -90,6 +101,7 @@ export const NoSpacesPlaceholder = () => {
         onConfirm={handleCreateSpace}
         content={
           <div className="flex flex-col gap-2">
+            <RegionChoice />
             <Input
               placeholder={getUniqName(
                 t('noun.space'),

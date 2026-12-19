@@ -14,6 +14,7 @@ import { FreshSettingGuideDialog } from './FreshSettingGuideDialog';
 import { NoBasesPlaceholder } from './NoBasesPlaceholder';
 import { NoSpacesPlaceholder } from './NoSpacesPlaceholder';
 import { RecentlyBase } from './RecentlyBase';
+import { LinkedSpaces } from './space-side-bar/LinkedSpaces';
 import { SpaceCard } from './SpaceCard';
 import { useBaseList } from './useBaseList';
 import { useSpaceListOrdered } from './useSpaceListOrdered';
@@ -87,6 +88,7 @@ export const SpacePage: FC = () => {
         <h1 className="text-2xl font-semibold">{t('space:allSpaces')}</h1>
       </div>
       <div className="flex-1 space-y-8 overflow-y-auto px-8 pt-8 sm:px-12">
+        <LinkedSpaces open plain />
         <RecentlyBase />
         {orderedSpaceList.map((space) => (
           <SpaceCard

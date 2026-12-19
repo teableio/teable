@@ -14,6 +14,11 @@
   },
   "initialSpaceName": "{{name}}的空间",
   "action": {
+    "china": "中国",
+    "overseas": "海外",
+    "spaceRegion": "空间区域",
+    "suggested": "推荐",
+    "otherRegionUnavailable": "另一站的空间暂时无法加载，点击重试",
     "createBase": "创建项目",
     "createSpace": "创建空间",
     "invite": "邀请",

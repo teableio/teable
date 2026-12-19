@@ -54,7 +54,8 @@ export class InvitationService {
   private async createNotExistedUser(emails: string[]) {
     const users: { email: string; name: string; id: string }[] = [];
     for (const email of emails) {
-      const user = await this.userService.createUser({ email });
+      // An invitation provisions only the account for the target membership.
+      const user = await this.userService.createUser({ email }, undefined, undefined, false);
       users.push(pick(user, 'id', 'name', 'email'));
     }
     return users;
