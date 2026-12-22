@@ -23,6 +23,7 @@ const createFixture = () => {
     {} as never,
     { isCloud: true } as never,
     {} as never,
+    {} as never,
     {} as never
   );
   const spaceCreators: Array<string | undefined> = [];

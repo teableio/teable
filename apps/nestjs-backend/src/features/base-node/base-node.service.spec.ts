@@ -404,7 +404,7 @@ describe('BaseNodeService', () => {
         {} as never,
         {} as never,
         new BaseNodeResourceHandlerRegistry([
-          new FolderNodeHandler(prismaService as never, {} as never, {} as never),
+          new FolderNodeHandler(prismaService as never, {} as never),
           new TableNodeHandler(prismaService as never, {} as never, {} as never),
           new DashboardNodeHandler(prismaService as never, {} as never),
         ])

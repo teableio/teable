@@ -106,6 +106,39 @@ describe('CreateTableCommand', () => {
     ).toBe(`${baseId.toString()}.custom_table`);
   });
 
+  it('places a bare dbTableName in the base schema', () => {
+    const baseId = createBaseId('d')._unsafeUnwrap();
+    const command = CreateTableCommand.create({
+      baseId: baseId.toString(),
+      name: 'Bare Db Table Name',
+      dbTableName: 'custom_table',
+    })._unsafeUnwrap();
+
+    expect(command.dbTableName?.value()._unsafeUnwrap()).toBe(`${baseId.toString()}.custom_table`);
+  });
+
+  it.each([
+    ['another schema', 'public.custom_table'],
+    ['another base schema', `bse${'e'.repeat(16)}.custom_table`],
+    ['a nested name', `bse${'d'.repeat(16)}.custom_table.extra`],
+    ['a quote', "custom'table"],
+    ['a double quote', 'custom"table'],
+    ['a statement separator', 'custom;table'],
+    ['a dollar quote', 'custom$$table'],
+    ['a space', 'custom table'],
+    ['a leading digit', '1custom_table'],
+    ['a name longer than 63 characters', `t${'a'.repeat(63)}`],
+  ])('rejects a dbTableName with %s', (_label, dbTableName) => {
+    const baseId = createBaseId('d')._unsafeUnwrap();
+    const result = CreateTableCommand.create({
+      baseId: baseId.toString(),
+      name: 'Bad Db Table Name',
+      dbTableName,
+    });
+
+    expect(result._unsafeUnwrapErr().code).toBe('validation.table.db_table_name_invalid');
+  });
+
   it('preserves dbFieldName inputs in the built table', () => {
     const baseId = createBaseId('f')._unsafeUnwrap();
     const command = CreateTableCommand.create({

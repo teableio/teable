@@ -227,7 +227,10 @@ export class TableMetaUpdateVisitor
     const statements: ReadonlyArray<TableUpdateBuilder> = [
       spec.requiresFreshId()
         ? this.params.db.insertInto('field').values(fieldRowResult.value)
-        : this.buildInsertOrReviveFieldStatement(fieldRowResult.value),
+        : this.buildInsertOrReviveFieldStatement(
+            fieldRowResult.value,
+            spec.movesFromTableId()?.toString()
+          ),
     ];
 
     return this.addCond(statements).map(() => statements);
@@ -309,26 +312,28 @@ export class TableMetaUpdateVisitor
         .insertInto('view')
         .values(row)
         .onConflict((oc) =>
-          oc.column('id').doUpdateSet({
-            name: row.name,
-            description: row.description,
-            table_id: sql`excluded."table_id"`,
-            order: sql<number>`excluded."order"`,
-            type: row.type,
-            options: row.options,
-            column_meta: row.column_meta,
-            filter: row.filter,
-            sort: row.sort,
-            group: row.group,
-            is_locked: row.is_locked,
-            enable_share: row.enable_share,
-            share_id: row.share_id,
-            share_meta: row.share_meta,
-            version: sql<number>`coalesce(view.version, 0) + 1`,
-            deleted_time: null,
-            last_modified_time: row.last_modified_time,
-            last_modified_by: row.last_modified_by,
-          })
+          oc
+            .column('id')
+            .doUpdateSet({
+              name: row.name,
+              description: row.description,
+              order: sql<number>`excluded."order"`,
+              type: row.type,
+              options: row.options,
+              column_meta: row.column_meta,
+              filter: row.filter,
+              sort: row.sort,
+              group: row.group,
+              is_locked: row.is_locked,
+              enable_share: row.enable_share,
+              share_id: row.share_id,
+              share_meta: row.share_meta,
+              version: sql<number>`coalesce(view.version, 0) + 1`,
+              deleted_time: null,
+              last_modified_time: row.last_modified_time,
+              last_modified_by: row.last_modified_by,
+            })
+            .where('view.table_id', '=', row.table_id)
         ),
     ];
 
@@ -1335,40 +1340,84 @@ export class TableMetaUpdateVisitor
     end`;
   }
 
-  private buildInsertOrReviveFieldStatement(fieldRow: TableFieldRow): TableUpdateBuilder {
+  /**
+   * Revives the field when its table had it before. The ID may come from the caller, so a row of
+   * another table is left alone: no row is affected then, which the repository reports. Only the
+   * symmetric field of a link changes tables, when the link is pointed at another one: the update
+   * names the table it leaves, never the caller.
+   */
+  private buildInsertOrReviveFieldStatement(
+    fieldRow: TableFieldRow,
+    movesFromTableId?: string
+  ): TableUpdateBuilder {
     return this.params.db
       .insertInto('field')
       .values(fieldRow)
       .onConflict((oc) =>
-        oc.column('id').doUpdateSet({
-          name: fieldRow.name,
-          description: fieldRow.description,
-          options: fieldRow.options,
-          meta: this.preserveFormulaSafetyMeta(fieldRow),
-          ai_config: fieldRow.ai_config,
-          type: fieldRow.type,
-          cell_value_type: fieldRow.cell_value_type,
-          is_multiple_cell_value: fieldRow.is_multiple_cell_value,
-          db_field_type: fieldRow.db_field_type,
-          db_field_name: fieldRow.db_field_name,
-          not_null: fieldRow.not_null,
-          unique: fieldRow.unique,
-          is_primary: fieldRow.is_primary,
-          is_computed: fieldRow.is_computed,
-          is_lookup: fieldRow.is_lookup,
-          is_conditional_lookup: fieldRow.is_conditional_lookup,
-          is_pending: fieldRow.is_pending,
-          has_error: fieldRow.has_error,
-          lookup_linked_field_id: fieldRow.lookup_linked_field_id,
-          lookup_options: fieldRow.lookup_options,
-          table_id: fieldRow.table_id,
-          order: fieldRow.order,
-          version: sql<number>`coalesce(field.version, 0) + 1`,
-          deleted_time: null,
-          last_modified_time: fieldRow.last_modified_time,
-          last_modified_by: fieldRow.last_modified_by,
-        })
+        oc
+          .column('id')
+          .doUpdateSet({
+            name: fieldRow.name,
+            description: fieldRow.description,
+            options: fieldRow.options,
+            meta: this.preserveFormulaSafetyMeta(fieldRow),
+            ai_config: fieldRow.ai_config,
+            type: fieldRow.type,
+            cell_value_type: fieldRow.cell_value_type,
+            is_multiple_cell_value: fieldRow.is_multiple_cell_value,
+            db_field_type: fieldRow.db_field_type,
+            db_field_name: fieldRow.db_field_name,
+            not_null: fieldRow.not_null,
+            unique: fieldRow.unique,
+            is_primary: fieldRow.is_primary,
+            is_computed: fieldRow.is_computed,
+            is_lookup: fieldRow.is_lookup,
+            is_conditional_lookup: fieldRow.is_conditional_lookup,
+            is_pending: fieldRow.is_pending,
+            has_error: fieldRow.has_error,
+            lookup_linked_field_id: fieldRow.lookup_linked_field_id,
+            lookup_options: fieldRow.lookup_options,
+            table_id: fieldRow.table_id,
+            order: fieldRow.order,
+            version: sql<number>`coalesce(field.version, 0) + 1`,
+            deleted_time: null,
+            last_modified_time: fieldRow.last_modified_time,
+            last_modified_by: fieldRow.last_modified_by,
+          })
+          .where((eb) =>
+            movesFromTableId === undefined
+              ? eb('field.table_id', '=', fieldRow.table_id)
+              : eb.or([
+                  eb('field.table_id', '=', fieldRow.table_id),
+                  eb.and([
+                    eb('field.table_id', '=', movesFromTableId),
+                    this.isRemovedSymmetricFieldOfSameLink(),
+                  ]),
+                ])
+          )
       );
+  }
+
+  /**
+   * The conflicting row was the other side of the very link the new row is the other side of. The
+   * options are only read as JSON once both rows are links, and empty options are no match.
+   */
+  private isRemovedSymmetricFieldOfSameLink(): RawBuilder<boolean> {
+    const options = (row: 'field' | 'excluded') =>
+      sql`nullif(${sql.ref(`${row}.options`)}, '')::jsonb`;
+    return sql<boolean>`case
+      when field.deleted_time is not null
+        and field.type = 'link' and field.is_lookup is not true
+        and excluded.type = 'link' and excluded.is_lookup is not true
+      then coalesce(
+        (${options('field')} ->> 'isOneWay') is distinct from 'true'
+        and (${options('excluded')} ->> 'isOneWay') is distinct from 'true'
+        and ${options('field')} ->> 'foreignTableId' = ${options('excluded')} ->> 'foreignTableId'
+        and ${options('field')} ->> 'symmetricFieldId' = ${options('excluded')} ->> 'symmetricFieldId',
+        false
+      )
+      else false
+    end`;
   }
 
   private buildTableMetaUpdate(

@@ -16,6 +16,19 @@ describe('CreateTablesCommand', () => {
     expect(command.tables[1]?.tableId?.toString()).toBe(tableId);
   });
 
+  it('rejects a table whose dbTableName names another schema', () => {
+    const baseId = `bse${'a'.repeat(16)}`;
+    const result = CreateTablesCommand.create({
+      baseId,
+      tables: [
+        { name: 'Own Table', dbTableName: 'own_table' },
+        { name: 'Foreign Table', dbTableName: `bse${'f'.repeat(16)}.foreign_table` },
+      ],
+    });
+
+    expect(result._unsafeUnwrapErr().code).toBe('validation.table.db_table_name_invalid');
+  });
+
   it('rejects duplicate table ids', () => {
     const baseId = `bse${'c'.repeat(16)}`;
     const tableId = `tbl${'d'.repeat(16)}`;

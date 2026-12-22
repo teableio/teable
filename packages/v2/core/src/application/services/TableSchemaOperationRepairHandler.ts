@@ -281,6 +281,9 @@ export class TableSchemaOperationRepairHandler implements ISchemaOperationHandle
       }
 
       const tables = yield* await handler.loadTables(context, tableIds);
+      if (operation.type !== 'table.update') {
+        yield* await handler.ensureRelationsUnowned(context, operation, tables);
+      }
       const publishActorStorageVersion = operation.type === 'table.update' ? undefined : 1;
       const references = yield* handler.collectReferences(tables);
       const foreignTables = yield* await handler.foreignTableLoaderService.load(context, {
@@ -361,6 +364,44 @@ export class TableSchemaOperationRepairHandler implements ISchemaOperationHandle
         },
       });
     });
+  }
+
+  /**
+   * Repair adopts a relation that already exists, which is right when it is
+   * this table's own from an earlier attempt. Refuse when another table or a
+   * link junction owns it: the new table would read the owner's rows and drop
+   * them when it is deleted.
+   */
+  private async ensureRelationsUnowned(
+    context: IExecutionContext,
+    operation: SchemaOperationRecord,
+    tables: ReadonlyArray<Table>
+  ): Promise<Result<void, DomainError>> {
+    const findOwner = this.tableRepository.findDbTableNameOwner?.bind(this.tableRepository);
+    if (!findOwner) return ok(undefined);
+    for (const table of tables) {
+      const dbTableName = table.dbTableName().andThen((name) => name.value());
+      if (dbTableName.isErr()) return err(dbTableName.error);
+      const tableId = table.id().toString();
+      const owner = await findOwner(context, {
+        dbTableName: dbTableName.value,
+        exceptTableId: tableId,
+      });
+      if (owner.isErr()) return err(owner.error);
+      if (owner.value) {
+        return err(
+          unsupportedRepair('Table storage belongs to another table or link', {
+            operationType: operation.type,
+            operationId: operation.id,
+            tableId,
+            dbTableName: dbTableName.value,
+            ownerKind: owner.value.kind,
+            ownerId: owner.value.id,
+          })
+        );
+      }
+    }
+    return ok(undefined);
   }
 
   private async loadTables(

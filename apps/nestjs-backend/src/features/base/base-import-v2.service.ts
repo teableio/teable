@@ -11,14 +11,10 @@ import {
   fieldVoSchema,
   generateAttachmentId,
   generateBaseId,
-  generateBaseNodeFolderId,
   generateBaseNodeId,
-  generateDashboardId,
   generatePluginInstallId,
-  generatePluginPanelId,
   generateRecordId,
   generateViewId,
-  getUniqName,
   HttpErrorCode,
   pluginViewOptionSchema,
   ViewType,
@@ -79,8 +75,11 @@ import StorageAdapter from '../attachments/plugins/adapter';
 import { InjectStorageAdapter } from '../attachments/plugins/storage';
 import { AuditScope } from '../audit/audit-scope';
 import { Audit } from '../audit/audit.decorator';
+import { BaseNodeService } from '../base-node/base-node.service';
+import { BaseNodeFolderService } from '../base-node/folder/base-node-folder.service';
 import { DashboardService } from '../dashboard/dashboard.service';
 import { NotificationService } from '../notification/notification.service';
+import { PluginPanelService } from '../plugin-panel/plugin-panel.service';
 import { RecordMutationPolicyService } from '../record-mutation-policy/record-mutation-policy.service';
 import { SpaceDataDbMigrationGuardService } from '../space/space-data-db-migration-guard.service';
 import { V2ContainerService } from '../v2/v2-container.service';
@@ -104,16 +103,6 @@ import {
   replaceStringByMap,
   resolveImportAttachmentPaths,
 } from './utils';
-
-interface IImportedBaseNode {
-  id: string;
-  parentId: string | null;
-  resourceId: string;
-  resourceType: BaseNodeResourceType;
-  baseId: string;
-  createdBy: string;
-  order: number;
-}
 
 interface IRestoreRecordColumnConfig {
   columnNames: ReadonlySet<string>;
@@ -173,6 +162,9 @@ export class BaseImportV2Service {
   @Inject(ModuleRef) private readonly moduleRef!: ModuleRef;
 
   @Inject(DashboardService) private readonly dashboardService!: DashboardService;
+  @Inject(PluginPanelService) private readonly pluginPanelService!: PluginPanelService;
+  @Inject(BaseNodeService) private readonly baseNodeService!: BaseNodeService;
+  @Inject(BaseNodeFolderService) private readonly baseNodeFolderService!: BaseNodeFolderService;
 
   constructor(
     private readonly prismaService: PrismaService,
@@ -728,8 +720,17 @@ export class BaseImportV2Service {
       onProgress?.('creating_folders');
     }
     const { folderIdMap } = useHostTransaction
-      ? await this.createFolders(baseId, structure.folders, copyToExistingBase)
-      : await this.createFoldersV2(db, baseId, structure.folders, copyToExistingBase);
+      ? await this.baseNodeFolderService.importFolders(
+          baseId,
+          structure.folders,
+          copyToExistingBase
+        )
+      : await this.baseNodeFolderService.importFoldersV2(
+          db,
+          baseId,
+          structure.folders,
+          copyToExistingBase
+        );
 
     let nodeIdMap: Record<string, string> = {};
     if (hasNodes) {
@@ -780,47 +781,6 @@ export class BaseImportV2Service {
     routineIdMap?: Record<string, string>;
   }> {
     return {};
-  }
-
-  private async createFoldersV2(
-    db: Kysely<unknown>,
-    baseId: string,
-    folders: IBaseJson['folders'],
-    copyToExistingBase: boolean = false
-  ) {
-    const folderIdMap: Record<string, string> = {};
-    if (!Array.isArray(folders) || folders.length === 0) {
-      return { folderIdMap };
-    }
-
-    const userId = this.cls.get('user.id');
-
-    // The target base may already own folders with the same names (e.g. saving a shared
-    // base into the same base twice), which would violate the (base_id, name) unique index.
-    const existingNames: string[] = [];
-    if (copyToExistingBase) {
-      const existingFolders = await sql<{ name: string }>`
-        select "name" from "base_node_folder" where "base_id" = ${baseId} and "deleted_time" is null
-      `.execute(db);
-      existingNames.push(...existingFolders.rows.map((row) => row.name));
-    }
-
-    for (const folder of folders) {
-      const { id, name } = folder;
-      const uniqueName = copyToExistingBase ? getUniqName(name, existingNames) : name;
-      if (copyToExistingBase) {
-        existingNames.push(uniqueName);
-      }
-
-      const newFolderId = generateBaseNodeFolderId();
-      await sql`
-        insert into "base_node_folder" ("id", "name", "base_id", "created_by")
-        values (${newFolderId}, ${uniqueName}, ${baseId}, ${userId})
-      `.execute(db);
-      folderIdMap[id] = newFolderId;
-    }
-
-    return { folderIdMap };
   }
 
   private async createBaseNodesV2(
@@ -900,7 +860,7 @@ export class BaseImportV2Service {
         continue;
       }
 
-      const updatedNodeId = await this.persistImportedBaseNodeV2(
+      const updatedNodeId = await this.baseNodeService.importNodeV2(
         db,
         {
           id: newId,
@@ -931,63 +891,6 @@ export class BaseImportV2Service {
       node.parentId && allNodeIdMap[node.parentId] ? allNodeIdMap[node.parentId] : null;
     const order = parentId ? node.order : node.order + rootOrderOffset;
     return { parentId, order };
-  }
-
-  private async persistImportedBaseNodeV2(
-    db: Kysely<unknown>,
-    node: IImportedBaseNode,
-    updateExistingNodes?: boolean
-  ): Promise<string | undefined> {
-    const { id, parentId, resourceId, resourceType, baseId, createdBy, order } = node;
-    const existingNode = await sql<{ id: string }>`
-      select "id"
-      from "base_node"
-      where "base_id" = ${baseId}
-        and "resource_type" = ${resourceType}
-        and "resource_id" = ${resourceId}
-      limit 1
-    `.execute(db);
-    const existingNodeId = existingNode.rows[0]?.id;
-
-    if (existingNodeId && updateExistingNodes) {
-      await sql`
-        update "base_node"
-        set "parent_id" = ${parentId},
-            "order" = ${order},
-            "last_modified_by" = ${createdBy},
-            "last_modified_time" = now()
-        where "id" = ${existingNodeId}
-      `.execute(db);
-      return existingNodeId;
-    }
-
-    if (existingNodeId) {
-      this.logger.warn(
-        `base-import-service: node already exists in database, baseId: ${baseId}, resourceType: ${resourceType}, resourceId: ${resourceId}`
-      );
-      return;
-    }
-
-    await sql`
-      insert into "base_node" (
-        "id",
-        "parent_id",
-        "resource_id",
-        "resource_type",
-        "base_id",
-        "created_by",
-        "order"
-      )
-      values (
-        ${id},
-        ${parentId},
-        ${resourceId},
-        ${resourceType},
-        ${baseId},
-        ${createdBy},
-        ${order}
-      )
-    `.execute(db);
   }
 
   private async getRootOrderOffsetV2(db: Kysely<unknown>, baseId: string): Promise<number> {
@@ -1082,7 +985,7 @@ export class BaseImportV2Service {
       tableIdMap,
       fieldIdMap
     );
-    await this.createPanel(
+    await this.pluginPanelService.importPanels(
       baseId,
       (plugins[PluginPosition.Panel] ?? []).filter(({ tableId }) => tableIdMap[tableId]),
       tableIdMap,
@@ -1145,14 +1048,20 @@ export class BaseImportV2Service {
     fieldMap: Record<string, string>,
     viewIdMap: Record<string, string>
   ) {
-    const { dashboardIdMap } = await this.createDashboardV2(
+    const { dashboardIdMap } = await this.dashboardService.importDashboardsV2(
       db,
       baseId,
       plugins[PluginPosition.Dashboard] ?? [],
       tableIdMap,
       fieldMap
     );
-    await this.createPanelV2(db, baseId, plugins[PluginPosition.Panel] ?? [], tableIdMap, fieldMap);
+    await this.pluginPanelService.importPanelsV2(
+      db,
+      baseId,
+      plugins[PluginPosition.Panel] ?? [],
+      tableIdMap,
+      fieldMap
+    );
     await this.createPluginViewsV2(
       db,
       baseId,
@@ -1162,142 +1071,6 @@ export class BaseImportV2Service {
       viewIdMap
     );
     return { dashboardIdMap };
-  }
-
-  private async createDashboardV2(
-    db: Kysely<unknown>,
-    baseId: string,
-    plugins: IBaseJson['plugins'][PluginPosition.Dashboard],
-    tableMap: Record<string, string>,
-    fieldMap: Record<string, string>
-  ) {
-    const dashboardMap: Record<string, string> = {};
-    const pluginInstallMap: Record<string, string> = {};
-    const userId = this.cls.get('user.id');
-    const pluginInstalls = plugins.flatMap(({ pluginInstall }) => pluginInstall);
-
-    for (const plugin of plugins) {
-      const { id, name } = plugin;
-      const newDashBoardId = generateDashboardId();
-      await sql`
-        insert into "dashboard" ("id", "base_id", "name", "created_by")
-        values (${newDashBoardId}, ${baseId}, ${name}, ${userId})
-      `.execute(db);
-      dashboardMap[id] = newDashBoardId;
-    }
-
-    for (const pluginInstall of pluginInstalls) {
-      const { id, pluginId, positionId, position, name, storage } = pluginInstall;
-      const newPluginInstallId = generatePluginInstallId();
-      const newStorage = replaceStringByMap(storage, { tableMap, fieldMap });
-      await sql`
-        insert into "plugin_install" (
-          "id",
-          "created_by",
-          "base_id",
-          "plugin_id",
-          "name",
-          "position_id",
-          "position",
-          "storage"
-        )
-        values (
-          ${newPluginInstallId},
-          ${userId},
-          ${baseId},
-          ${pluginId},
-          ${name},
-          ${dashboardMap[positionId]},
-          ${position},
-          ${newStorage}
-        )
-      `.execute(db);
-      pluginInstallMap[id] = newPluginInstallId;
-    }
-
-    for (const plugin of plugins) {
-      const { id, layout } = plugin;
-      const newLayout = replaceStringByMap(layout, { pluginInstallMap });
-      await sql`
-        update "dashboard"
-        set "layout" = ${newLayout},
-            "last_modified_by" = ${userId},
-            "last_modified_time" = now()
-        where "id" = ${dashboardMap[id]}
-      `.execute(db);
-    }
-
-    return {
-      dashboardIdMap: dashboardMap,
-    };
-  }
-
-  private async createPanelV2(
-    db: Kysely<unknown>,
-    baseId: string,
-    panelPlugins: IBaseJson['plugins'][PluginPosition.Panel],
-    tableMap: Record<string, string>,
-    fieldMap: Record<string, string>
-  ) {
-    const panelMap: Record<string, string> = {};
-    const pluginInstallMap: Record<string, string> = {};
-    const userId = this.cls.get('user.id');
-    // Panels whose table is outside the imported scope have no table mapping
-    const plugins = panelPlugins.filter(({ tableId }) => tableMap[tableId]);
-    const pluginInstalls = plugins.flatMap(({ pluginInstall }) => pluginInstall);
-
-    for (const plugin of plugins) {
-      const { id, name, tableId } = plugin;
-      const newPluginPanelId = generatePluginPanelId();
-      await sql`
-        insert into "plugin_panel" ("id", "table_id", "name", "created_by")
-        values (${newPluginPanelId}, ${tableMap[tableId]}, ${name}, ${userId})
-      `.execute(db);
-      panelMap[id] = newPluginPanelId;
-    }
-
-    for (const pluginInstall of pluginInstalls) {
-      const { id, pluginId, positionId, position, name, storage } = pluginInstall;
-      const newPluginInstallId = generatePluginInstallId();
-      const newStorage = replaceStringByMap(storage, { tableMap, fieldMap });
-      await sql`
-        insert into "plugin_install" (
-          "id",
-          "created_by",
-          "base_id",
-          "plugin_id",
-          "name",
-          "position_id",
-          "position",
-          "storage"
-        )
-        values (
-          ${newPluginInstallId},
-          ${userId},
-          ${baseId},
-          ${pluginId},
-          ${name},
-          ${panelMap[positionId]},
-          ${position},
-          ${newStorage}
-        )
-      `.execute(db);
-      pluginInstallMap[id] = newPluginInstallId;
-    }
-
-    for (const plugin of plugins) {
-      const { id, layout } = plugin;
-      const newLayout = replaceStringByMap(layout, { pluginInstallMap });
-      await sql`
-        update "plugin_panel"
-        set "layout" = ${newLayout},
-            "last_modified_by" = ${userId},
-            "last_modified_time" = now()
-        where "id" = ${panelMap[id]}
-      `.execute(db);
-    }
-
-    return { panelMap };
   }
 
   private async createPluginViewsV2(
@@ -2871,43 +2644,6 @@ export class BaseImportV2Service {
     return structure as IBaseJson;
   }
 
-  private async createFolders(
-    baseId: string,
-    folders: IBaseJson['folders'],
-    copyToExistingBase: boolean = false
-  ) {
-    const folderIdMap: Record<string, string> = {};
-    if (!Array.isArray(folders) || folders.length === 0) {
-      return { folderIdMap };
-    }
-    const prisma = this.prismaService.txClient();
-    const userId = this.cls.get('user.id');
-
-    const existingNames: string[] = [];
-    if (copyToExistingBase) {
-      const existingFolders = await prisma.baseNodeFolder.findMany({
-        where: { baseId, deletedTime: null },
-        select: { name: true },
-      });
-      existingNames.push(...existingFolders.map((f) => f.name));
-    }
-
-    for (const folder of folders) {
-      const { id, name } = folder;
-      const uniqueName = copyToExistingBase ? getUniqName(name, existingNames) : name;
-      if (copyToExistingBase) {
-        existingNames.push(uniqueName);
-      }
-
-      const newFolderId = generateBaseNodeFolderId();
-      await prisma.baseNodeFolder.create({
-        data: { id: newFolderId, name: uniqueName, baseId, createdBy: userId },
-      });
-      folderIdMap[id] = newFolderId;
-    }
-    return { folderIdMap };
-  }
-
   async createBaseNodes(
     baseId: string,
     nodes: IBaseJson['nodes'],
@@ -3000,8 +2736,7 @@ export class BaseImportV2Service {
         continue;
       }
 
-      const updatedNodeId = await this.persistImportedBaseNode(
-        prisma,
+      const updatedNodeId = await this.baseNodeService.importNode(
         {
           id: newId,
           parentId: newParentId,
@@ -3021,98 +2756,5 @@ export class BaseImportV2Service {
     }
 
     return allNodeIdMap;
-  }
-
-  private async persistImportedBaseNode(
-    prisma: Pick<PrismaService, 'baseNode'>,
-    node: IImportedBaseNode,
-    updateExistingNodes: boolean
-  ): Promise<string | undefined> {
-    const { parentId, resourceId, resourceType, baseId, order } = node;
-    // Nodes may already exist after prepareNodeList self-healing.
-    const existingNode = await prisma.baseNode.findFirst({
-      where: { baseId, resourceType, resourceId },
-    });
-
-    if (existingNode && updateExistingNodes) {
-      await prisma.baseNode.update({
-        where: { id: existingNode.id },
-        data: { parentId, order },
-      });
-      return existingNode.id;
-    }
-
-    if (existingNode) {
-      this.logger.warn(
-        `base-import-service: node already exists in database, baseId: ${baseId}, resourceType: ${resourceType}, resourceId: ${resourceId}`
-      );
-      return;
-    }
-
-    await prisma.baseNode.create({ data: node });
-  }
-
-  async createPanel(
-    baseId: string,
-    panelPlugins: IBaseJson['plugins'][PluginPosition.Panel],
-    tableMap: Record<string, string>,
-    fieldMap: Record<string, string>
-  ) {
-    const panelMap: Record<string, string> = {};
-    const pluginInstallMap: Record<string, string> = {};
-    const userId = this.cls.get('user.id');
-    const prisma = this.prismaService.txClient();
-    // Panels whose table is outside the imported scope have no table mapping
-    const plugins = panelPlugins.filter(({ tableId }) => tableMap[tableId]);
-    const pluginInstalls = plugins.flatMap(({ pluginInstall }) => pluginInstall);
-
-    for (const plugin of plugins) {
-      const { id, name, tableId } = plugin;
-      const newPluginPanelId = generatePluginPanelId();
-      await prisma.pluginPanel.create({
-        data: {
-          id: newPluginPanelId,
-          tableId: tableMap[tableId],
-          name,
-          createdBy: userId,
-        },
-      });
-      panelMap[id] = newPluginPanelId;
-    }
-
-    for (const pluginInstall of pluginInstalls) {
-      const { id, pluginId, positionId, position, name, storage } = pluginInstall;
-      const newPluginInstallId = generatePluginInstallId();
-      const newStorage = replaceStringByMap(storage, { tableMap, fieldMap });
-      await prisma.pluginInstall.create({
-        data: {
-          id: newPluginInstallId,
-          createdBy: userId,
-          baseId,
-          pluginId,
-          name,
-          positionId: panelMap[positionId],
-          position,
-          storage: newStorage,
-        },
-      });
-      pluginInstallMap[id] = newPluginInstallId;
-    }
-
-    // replace pluginId in layout with new pluginInstallId
-    for (const plugin of plugins) {
-      const { id, layout } = plugin;
-      const newLayout = replaceStringByMap(layout, { pluginInstallMap });
-      await prisma.pluginPanel.update({
-        where: { id: panelMap[id] },
-        data: {
-          layout: newLayout,
-        },
-      });
-    }
-
-    return {
-      panelMap,
-    };
   }
 }

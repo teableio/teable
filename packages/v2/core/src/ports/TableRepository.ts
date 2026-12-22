@@ -4,6 +4,7 @@ import type { BaseId } from '../domain/base/BaseId';
 import type { DomainError } from '../domain/shared/DomainError';
 import type { ISpecification } from '../domain/shared/specification/ISpecification';
 import type { FieldlessTrashTarget } from '../domain/table/FieldlessTrashTarget';
+import type { FieldId } from '../domain/table/fields/FieldId';
 import type { ITableSpecVisitor } from '../domain/table/specs/ITableSpecVisitor';
 import type { Table } from '../domain/table/Table';
 import type { TableId } from '../domain/table/TableId';
@@ -99,7 +100,21 @@ export type SchemaUpdateLock =
   | { kind: 'backfill'; tableId: TableId }
   | { kind: 'conversion'; host: Table; reciprocal: Table };
 
+/** What already stores its rows in a relation a table is about to take. */
+export type DbTableNameOwner = { kind: 'table' | 'link'; id: string };
+
 export interface ITableRepository {
+  /**
+   * Another table (in any state, trash included) or a link field's junction
+   * that already stores its rows in `dbTableName`. `exceptTableId` itself, and
+   * the links it hosts or that point at it, are not owners. Schema repair must
+   * not adopt an owned relation: the table would read the owner's rows and drop
+   * them when it is deleted.
+   */
+  findDbTableNameOwner?(
+    context: IExecutionContext,
+    input: { dbTableName: string; exceptTableId: string }
+  ): Promise<Result<DbTableNameOwner | undefined, DomainError>>;
   findFieldlessTrashTarget?(
     context: IExecutionContext,
     baseId: BaseId,
@@ -141,6 +156,14 @@ export interface ITableRepository {
     spec: ISpecification<Table, ITableSpecVisitor>,
     options?: Pick<TableFindOptions, 'state'>
   ): Promise<Result<number, DomainError>>;
+  /**
+   * The table of the field row under each ID, removed fields included; an ID no row has is
+   * left out. Optional for adapters that keep no removed fields.
+   */
+  findFieldTableIds?(
+    context: IExecutionContext,
+    fieldIds: ReadonlyArray<FieldId>
+  ): Promise<Result<ReadonlyMap<string, string>, DomainError>>;
   // table identifies the row, mutateSpec drives update values via visitors.
   updateOne(
     context: IExecutionContext,

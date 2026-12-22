@@ -1,6 +1,6 @@
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import type { Action } from '@teable/core';
-import { generateBaseNodeId, getUniqName, HttpErrorCode } from '@teable/core';
+import { HttpErrorCode } from '@teable/core';
 import { PrismaService } from '@teable/db-main-prisma';
 import { TrashType } from '@teable/openapi';
 import { ClsService } from 'nestjs-cls';
@@ -17,8 +17,10 @@ import type {
   ITrashResourceHandler,
   ITrashResourceItem,
 } from '../../trash/resource/trash-resource-handler';
+import { BaseNodeService } from '../base-node.service';
 import type { IFolderLifecycleHook } from '../folder-lifecycle.hook';
 import { FOLDER_LIFECYCLE_HOOKS } from '../folder-lifecycle.hook';
+import { BaseNodeFolderService } from './base-node-folder.service';
 
 type IFolderTrashRow = { id: string; resourceType: string; resourceId: string; parentId: string };
 
@@ -41,6 +43,8 @@ export class FolderTrashHandler implements ITrashResourceHandler {
     private readonly prismaService: PrismaService,
     private readonly cls: ClsService<IClsStore>,
     private readonly permissionService: PermissionService,
+    private readonly baseNodeFolderService: BaseNodeFolderService,
+    private readonly baseNodeService: BaseNodeService,
     @Optional()
     @Inject(FOLDER_LIFECYCLE_HOOKS)
     private readonly folderLifecycleHooks?: IFolderLifecycleHook[]
@@ -105,7 +109,15 @@ export class FolderTrashHandler implements ITrashResourceHandler {
         const item = { resourceType: row.resourceType, resourceId: row.resourceId };
         if (await flow.restoreItem(item)) restoredOnTheirOwn++;
       }
-      const nodeIdByFolderId = await this.rebuildNodes(baseId, folderId, rows);
+      await this.baseNodeFolderService.restoreFolders(baseId, [
+        folderId,
+        ...rows.filter((r) => r.resourceType === TrashType.Folder).map((r) => r.resourceId),
+      ]);
+      const nodeIdByFolderId = await this.baseNodeService.restoreFolderNodes(
+        baseId,
+        folderId,
+        rows
+      );
       await prisma.trash.deleteMany({ where: { id: { in: allRows.map(({ id }) => id) } } });
       for (const hook of this.folderLifecycleHooks ?? []) {
         await hook.onFoldersRestored(baseId, nodeIdByFolderId);
@@ -144,9 +156,7 @@ export class FolderTrashHandler implements ITrashResourceHandler {
 
   private async purgeOne(baseId: string, folderId: string, flow: ITrashFlow) {
     if (!(await this.findBaseId(folderId))) {
-      await this.prismaService.trash.deleteMany({
-        where: { resourceType: TrashType.Folder, resourceId: folderId },
-      });
+      await this.baseNodeFolderService.permanentDeleteFolders(baseId, [folderId]);
       return;
     }
     const rows = await this.collectTrashRows(folderId);
@@ -178,12 +188,10 @@ export class FolderTrashHandler implements ITrashResourceHandler {
         },
         select: { id: true },
       });
-      const ids = folders.map(({ id }) => id);
-      if (!ids.length) return;
-      await prisma.trash.deleteMany({
-        where: { resourceType: TrashType.Folder, resourceId: { in: ids } },
-      });
-      await prisma.baseNodeFolder.deleteMany({ where: { id: { in: ids } } });
+      await this.baseNodeFolderService.permanentDeleteFolders(
+        baseId,
+        folders.map(({ id }) => id)
+      );
     });
   }
 
@@ -212,102 +220,6 @@ export class FolderTrashHandler implements ITrashResourceHandler {
       if (!(await flow.isLive(row))) restorable.push(row);
     }
     return restorable.map((row) => ({ ...row, resourceType: row.resourceType as TrashType }));
-  }
-
-  /**
-   * Gives the restored folders and resources their nodes, nested as they were. A node the
-   * tree already made for a restored resource (it puts restored ones at the root) is moved.
-   */
-  private async rebuildNodes(
-    baseId: string,
-    rootFolderId: string,
-    rows: { resourceType: string; resourceId: string; parentId: string }[]
-  ) {
-    const prisma = this.prismaService.txClient();
-    const folderIds = [
-      rootFolderId,
-      ...rows.filter((r) => r.resourceType === TrashType.Folder).map((r) => r.resourceId),
-    ];
-    await this.renameClashing(baseId, folderIds);
-    await prisma.baseNodeFolder.updateMany({
-      where: { id: { in: folderIds } },
-      data: { deletedTime: null },
-    });
-    const ensureNode = async (
-      resourceType: string,
-      resourceId: string,
-      parentId: string | null,
-      order: number
-    ) => {
-      const existing = await prisma.baseNode.findUnique({
-        // eslint-disable-next-line @typescript-eslint/naming-convention
-        where: { baseId_resourceType_resourceId: { baseId, resourceType, resourceId } },
-        select: { id: true },
-      });
-      if (existing) {
-        await prisma.baseNode.update({ where: { id: existing.id }, data: { parentId, order } });
-        return existing.id;
-      }
-      const id = generateBaseNodeId();
-      await prisma.baseNode.create({
-        data: {
-          id,
-          baseId,
-          resourceType,
-          resourceId,
-          parentId,
-          order,
-          createdBy: this.cls.get('user.id'),
-        },
-      });
-      return id;
-    };
-
-    const { _max } = await prisma.baseNode.aggregate({
-      where: { baseId, parentId: null },
-      _max: { order: true },
-    });
-    const nodeIdByFolderId = new Map<string, string>();
-    nodeIdByFolderId.set(
-      rootFolderId,
-      await ensureNode(TrashType.Folder, rootFolderId, null, (_max.order ?? 0) + 1)
-    );
-    const nextOrder = new Map<string, number>();
-    for (const row of rows) {
-      const parentNodeId = nodeIdByFolderId.get(row.parentId);
-      if (!parentNodeId) continue;
-      const order = nextOrder.get(parentNodeId) ?? 0;
-      nextOrder.set(parentNodeId, order + 1);
-      const nodeId = await ensureNode(row.resourceType, row.resourceId, parentNodeId, order);
-      if (row.resourceType === TrashType.Folder) nodeIdByFolderId.set(row.resourceId, nodeId);
-    }
-    return nodeIdByFolderId;
-  }
-
-  /**
-   * A folder in the trash holds no name: one restored where another folder has taken its name
-   * meanwhile gets a new one, as a folder created with that name would.
-   */
-  private async renameClashing(baseId: string, folderIds: string[]) {
-    const prisma = this.prismaService.txClient();
-    const [restoring, live] = await Promise.all([
-      prisma.baseNodeFolder.findMany({
-        where: { id: { in: folderIds } },
-        select: { id: true, name: true },
-        orderBy: { createdTime: 'asc' },
-      }),
-      prisma.baseNodeFolder.findMany({
-        where: { baseId, deletedTime: null },
-        select: { name: true },
-      }),
-    ]);
-    const names = live.map(({ name }) => name);
-    for (const folder of restoring) {
-      const name = getUniqName(folder.name, names);
-      names.push(name);
-      if (name === folder.name) continue;
-      await prisma.baseNodeFolder.update({ where: { id: folder.id }, data: { name } });
-    }
   }
 
   /**

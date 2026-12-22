@@ -796,6 +796,43 @@ export class CollaboratorService {
     });
   }
 
+  /** Makes a user the owner of the space their signup created. */
+  async addSignupSpaceOwner(spaceId: string, userId: string) {
+    await this.prismaService.txClient().collaborator.create({
+      data: {
+        resourceId: spaceId,
+        resourceType: CollaboratorType.Space,
+        roleName: Role.Owner,
+        principalType: PrincipalType.User,
+        principalId: userId,
+        createdBy: userId,
+      },
+    });
+  }
+
+  /** Deletes every collaborator row of a principal, as a user's deletion does. */
+  async deleteUserCollaborators(userId: string) {
+    await this.prismaService.txClient().collaborator.deleteMany({
+      where: {
+        principalId: userId,
+      },
+    });
+  }
+
+  /** Deletes every collaborator of a space, as its purge does. */
+  async deleteAllSpaceCollaborators(spaceId: string) {
+    await this.prismaService.txClient().collaborator.deleteMany({
+      where: { resourceId: spaceId, resourceType: CollaboratorType.Space },
+    });
+  }
+
+  /** Deletes every collaborator of a project, as its purge does. */
+  async deleteAllBaseCollaborators(baseId: string) {
+    await this.prismaService.txClient().collaborator.deleteMany({
+      where: { resourceId: baseId, resourceType: CollaboratorType.Base },
+    });
+  }
+
   async isUniqueOwnerUser(spaceId: string, userId: string) {
     const builder = this.knex('collaborator')
       .leftJoin('users', 'collaborator.principal_id', 'users.id')

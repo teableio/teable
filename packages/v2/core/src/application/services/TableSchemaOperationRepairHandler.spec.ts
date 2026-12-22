@@ -23,6 +23,7 @@ import type { IExecutionContext } from '../../ports/ExecutionContext';
 import { startOperationAttribution } from '../../ports/ExecutionContext';
 import type { SchemaOperationRecord } from '../../ports/SchemaOperationRepository';
 import type {
+  DbTableNameOwner,
   ITableRepository,
   TableProvisionOperationOptions,
   TableProvisionState,
@@ -120,6 +121,13 @@ class FakeTableRepository implements Partial<ITableRepository> {
 
   readonly updateOne = vi.fn(async () => ok(undefined));
 
+  readonly findDbTableNameOwner = vi.fn(
+    async (
+      _: IExecutionContext,
+      __: { dbTableName: string; exceptTableId: string }
+    ): Promise<Result<DbTableNameOwner | undefined, DomainError>> => ok(undefined)
+  );
+
   constructor(private readonly tables: ReadonlyArray<Table>) {}
 
   readonly find = vi.fn(
@@ -214,6 +222,28 @@ describe('TableSchemaOperationRepairHandler', () => {
         publishActorStorageVersion: 1,
       })
     );
+  });
+
+  it.each([
+    { kind: 'table', id: 'tblOwner00000000000' },
+    { kind: 'link', id: 'fldJunction00000000' },
+  ] as const)('does not adopt a relation a $kind already stores rows in', async (owner) => {
+    const table = createTable('o', 'Owned relation');
+    const { handler, tableRepository, tableSchemaRepository } = createHandler([table]);
+    tableRepository.findDbTableNameOwner.mockResolvedValueOnce(ok(owner));
+
+    const result = await handler.run(context(), operation(table));
+
+    expect(result._unsafeUnwrapErr()).toMatchObject({
+      code: 'schema_operation.repair_not_supported',
+      details: expect.objectContaining({ ownerKind: owner.kind, ownerId: owner.id }),
+    });
+    expect(tableRepository.findDbTableNameOwner).toHaveBeenCalledWith(expect.any(Object), {
+      dbTableName: table.dbTableName()._unsafeUnwrap().value()._unsafeUnwrap(),
+      exceptTableId: table.id().toString(),
+    });
+    expect(tableSchemaRepository.ensureInsertedMany).not.toHaveBeenCalled();
+    expect(tableRepository.setProvisionState).not.toHaveBeenCalled();
   });
 
   it('repairs a missing-column table update operation classified by its structured failure code', async () => {

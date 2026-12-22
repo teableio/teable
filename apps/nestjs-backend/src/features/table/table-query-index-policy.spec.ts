@@ -162,7 +162,7 @@ const createWorld = (input?: { policy?: ITableQueryIndexPolicyVo | null; fields?
 
   const applySql = (rawSql: string) => {
     const sql = rawSql.trim();
-    if (sql.startsWith('DO $$')) {
+    if (/^DO \$\w*\$/.test(sql)) {
       for (const name of [...indexes.keys()]) {
         if (name.startsWith('idx_qry_')) {
           indexes.delete(name);

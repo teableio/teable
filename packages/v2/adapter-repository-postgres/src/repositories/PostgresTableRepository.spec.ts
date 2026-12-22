@@ -9,6 +9,7 @@ import type {
   CreatedByField,
   CreatedTimeField,
   DateField,
+  Field,
   FormulaField,
   IFieldVisitor,
   IFormulaAdmissionService,
@@ -48,6 +49,7 @@ import {
   RatingColor,
   RatingIcon,
   RatingMax,
+  RemoveSymmetricLinkFieldSpec,
   resolveFormulaFields,
   RollupExpression,
   RollupFieldConfig,
@@ -55,16 +57,21 @@ import {
   Sort,
   SortDirection,
   Table,
+  TableAddFieldSpec,
+  TableAddFieldsSpec,
+  TableAddViewSpec,
   TableName,
   TableByNameSpec,
   TableByIdSpec,
   TableId,
+  TableRemoveFieldSpec,
   TableUpdateFieldNameSpec,
   TableUpdateViewColumnMetaSpec,
   TableSortKey,
   ViewColumnMeta,
   ViewId,
   ViewName,
+  createLinkField,
   createSingleSelectField,
   v2CoreTokens,
   domainError,
@@ -301,6 +308,117 @@ describe('PostgresTableRepository (pg)', () => {
 
   afterAll(async () => {
     await pgContainer.stop();
+  });
+
+  it('refuses a table name another table or a link junction already stores rows in', async () => {
+    const c = createRepositoryContainer();
+    const db = await createPgDb(pgContainer.getConnectionUri());
+    await registerV2PostgresStateAdapter(c, { db, ensureSchema: true });
+    const repo = c.resolve<ITableRepository>(v2CoreTokens.tableRepository);
+
+    try {
+      const baseId = BaseId.create(`bse${getRandomString(16)}`)._unsafeUnwrap();
+      const spaceId = `spc${getRandomString(16)}`;
+      const context = {
+        operationAttribution: startOperationAttribution(),
+        actorId: ActorId.create('system')._unsafeUnwrap(),
+      };
+      await db
+        .insertInto('space')
+        .values({ id: spaceId, name: 'Storage names', created_by: 'system' })
+        .execute();
+      await db
+        .insertInto('base')
+        .values({
+          id: baseId.toString(),
+          space_id: spaceId,
+          name: 'Storage names',
+          order: 1,
+          created_by: 'system',
+        })
+        .execute();
+
+      const buildTable = (name: string, storage: string) => {
+        const builder = Table.builder()
+          .withBaseId(baseId)
+          .withName(TableName.create(name)._unsafeUnwrap())
+          .withDbTableName(
+            DbTableName.rehydrate(`${baseId.toString()}.${storage}`)._unsafeUnwrap()
+          );
+        builder
+          .field()
+          .singleLineText()
+          .withName(FieldName.create('Title')._unsafeUnwrap())
+          .primary()
+          .done();
+        builder.view().defaultGrid().done();
+        return builder.build()._unsafeUnwrap();
+      };
+      const taken = 'validation.table.db_table_name_taken';
+
+      const owner = (await repo.insert(context, buildTable('Owner', 'tbl_owner')))._unsafeUnwrap();
+      const ownerId = owner.id().toString();
+      const ownerStorage = `${baseId.toString()}.tbl_owner`;
+      const junctionName = 'junction_fldaaaaaaaaaaaaaaaa_fldbbbbbbbbbbbbbbbb';
+      const junction = `${baseId.toString()}.${junctionName}`;
+      await db
+        .insertInto('field')
+        .values({
+          id: `fld${getRandomString(16)}`,
+          name: 'Link',
+          type: 'link',
+          cell_value_type: 'string',
+          db_field_type: 'JSON',
+          db_field_name: 'link',
+          table_id: ownerId,
+          order: 9,
+          version: 1,
+          created_by: 'system',
+          options: JSON.stringify({
+            relationship: 'manyMany',
+            foreignTableId: ownerId,
+            fkHostTableName: junction,
+            selfKeyName: '__id',
+            foreignKeyName: '__fk',
+          }),
+        })
+        .execute();
+
+      const single = await repo.insert(context, buildTable('Same name', 'tbl_owner'));
+      expect(single._unsafeUnwrapErr().code).toBe(taken);
+      const onJunction = await repo.insert(context, buildTable('On junction', junctionName));
+      expect(onJunction._unsafeUnwrapErr().code).toBe(taken);
+      const batch = await repo.insertMany(context, [buildTable('Batch', 'tbl_owner')]);
+      expect(batch._unsafeUnwrapErr().code).toBe(taken);
+      const batchOnJunction = await repo.insertMany(context, [buildTable('Batch', junctionName)]);
+      expect(batchOnJunction._unsafeUnwrapErr().code).toBe(taken);
+      const twice = await repo.insertMany(context, [
+        buildTable('First', 'tbl_twice'),
+        buildTable('Second', 'tbl_twice'),
+      ]);
+      expect(twice._unsafeUnwrapErr().code).toBe(taken);
+
+      const stored = await db
+        .selectFrom('table_meta')
+        .select('db_table_name')
+        .where('base_id', '=', baseId.toString())
+        .execute();
+      expect(stored.map((row) => row.db_table_name)).toEqual([ownerStorage]);
+
+      const findOwner = (dbTableName: string, exceptTableId: string) =>
+        repo.findDbTableNameOwner!(context, { dbTableName, exceptTableId });
+      const otherId = `tbl${getRandomString(16)}`;
+      expect((await findOwner(ownerStorage, otherId))._unsafeUnwrap()).toEqual({
+        kind: 'table',
+        id: ownerId,
+      });
+      expect((await findOwner(junction, otherId))._unsafeUnwrap()).toMatchObject({ kind: 'link' });
+      // A table does not own its relation against itself, nor do the links it hosts.
+      expect((await findOwner(ownerStorage, ownerId))._unsafeUnwrap()).toBeUndefined();
+      expect((await findOwner(junction, ownerId))._unsafeUnwrap()).toBeUndefined();
+    } finally {
+      await db.destroy();
+    }
   });
 
   it('keeps actor capability disabled until publication and loads it independently of version', async () => {
@@ -3040,6 +3158,164 @@ describe('PostgresTableRepository (pg)', () => {
       findResult._unsafeUnwrap();
 
       expect(findResult._unsafeUnwrap().name().toString()).toBe('After');
+    } finally {
+      await db.destroy();
+    }
+  });
+
+  it('adds no field or view under an ID a row of another table has', async () => {
+    const c = createRepositoryContainer();
+    const db = await createPgDb(pgContainer.getConnectionUri());
+    await registerV2PostgresStateAdapter(c, { db, ensureSchema: true });
+    const repo = c.resolve<ITableRepository>(v2CoreTokens.tableRepository);
+
+    try {
+      const actorId = ActorId.create('system')._unsafeUnwrap();
+      const context = { operationAttribution: startOperationAttribution(), actorId };
+      const insertTable = async (name: string) => {
+        const baseId = BaseId.generate()._unsafeUnwrap();
+        const spaceId = `spc${getRandomString(16)}`;
+        await db
+          .insertInto('space')
+          .values({ id: spaceId, name, created_by: actorId.toString() })
+          .execute();
+        await db
+          .insertInto('base')
+          .values({
+            id: baseId.toString(),
+            space_id: spaceId,
+            name,
+            order: 1,
+            created_by: actorId.toString(),
+          })
+          .execute();
+        const builder = Table.builder()
+          .withBaseId(baseId)
+          .withName(TableName.create(name)._unsafeUnwrap());
+        for (const field of ['Title', 'Notes']) {
+          builder
+            .field()
+            .singleLineText()
+            .withName(FieldName.create(`${name} ${field}`)._unsafeUnwrap())
+            .done();
+        }
+        builder.view().defaultGrid().done();
+        return (await repo.insert(context, builder.build()._unsafeUnwrap()))._unsafeUnwrap();
+      };
+      const rowsOf = async (table: Table) => ({
+        fields: await db
+          .selectFrom('field')
+          .selectAll()
+          .where('table_id', '=', table.id().toString())
+          .orderBy('id')
+          .execute(),
+        views: await db
+          .selectFrom('view')
+          .selectAll()
+          .where('table_id', '=', table.id().toString())
+          .orderBy('id')
+          .execute(),
+      });
+
+      const victim = await insertTable('Victim');
+      const own = await insertTable('Own');
+      const before = { victim: await rowsOf(victim), own: await rowsOf(own) };
+      const [, notes] = victim.getFields();
+
+      const added = own.addField(notes!)._unsafeUnwrap();
+      for (const { table, spec } of [
+        { table: added, spec: TableAddFieldSpec.create(notes!) },
+        { table: added, spec: TableAddFieldSpec.create(notes!, { requireFreshId: true }) },
+        { table: added, spec: TableAddFieldsSpec.create([notes!]) },
+        { table: own, spec: TableAddViewSpec.create(victim.views()[0]!) },
+      ]) {
+        const result = await repo.updateOne(context, table, spec);
+        expect(result._unsafeUnwrapErr()).toMatchObject({
+          code: 'table.id_conflict',
+          tags: ['conflict'],
+        });
+      }
+      expect({ victim: await rowsOf(victim), own: await rowsOf(own) }).toEqual(before);
+
+      // Its own table still gets a removed field back
+      const fieldRow = () =>
+        db
+          .selectFrom('field')
+          .select(['table_id', 'deleted_time'])
+          .where('id', '=', notes!.id().toString())
+          .executeTakeFirstOrThrow();
+      (await repo.updateOne(context, victim, TableRemoveFieldSpec.create(notes!)))._unsafeUnwrap();
+      expect((await fieldRow()).deleted_time).not.toBeNull();
+      const trashed = await fieldRow();
+      const taken = await repo.updateOne(context, added, TableAddFieldSpec.create(notes!));
+      expect(taken._unsafeUnwrapErr().code).toBe('table.id_conflict');
+      expect(await fieldRow()).toEqual(trashed);
+      (await repo.updateOne(context, victim, TableAddFieldSpec.create(notes!)))._unsafeUnwrap();
+      expect(await fieldRow()).toEqual({ table_id: victim.id().toString(), deleted_time: null });
+
+      // A link pointed at another table takes its symmetric field along, once that is removed
+      const host = await insertTable('Host');
+      const linkId = FieldId.generate()._unsafeUnwrap();
+      const symmetricId = FieldId.generate()._unsafeUnwrap();
+      const symmetricOf = (linked: Table, link: FieldId) =>
+        createLinkField({
+          id: symmetricId,
+          name: FieldName.create('Linked from')._unsafeUnwrap(),
+          config: LinkFieldConfig.create({
+            relationship: 'oneMany',
+            foreignTableId: linked.id().toString(),
+            lookupFieldId: linked.primaryFieldId().toString(),
+            symmetricFieldId: link.toString(),
+          })._unsafeUnwrap(),
+        })._unsafeUnwrap();
+      const add = (table: Table, field: Field, movesFromTableId?: TableId) =>
+        repo.updateOne(
+          context,
+          table.addField(field, { foreignTables: [host, victim] })._unsafeUnwrap(),
+          TableAddFieldSpec.create(field, { movesFromTableId })
+        );
+      const tableOfSymmetric = async () =>
+        (
+          await db
+            .selectFrom('field')
+            .select('table_id')
+            .where('id', '=', symmetricId.toString())
+            .executeTakeFirstOrThrow()
+        ).table_id;
+      const symmetric = symmetricOf(host, linkId);
+      (await add(victim, symmetric))._unsafeUnwrap();
+      expect((await add(own, symmetric))._unsafeUnwrapErr().code).toBe('table.id_conflict');
+      (
+        await repo.updateOne(context, victim, RemoveSymmetricLinkFieldSpec.create(symmetric))
+      )._unsafeUnwrap();
+      // Only when the update names the table it leaves, as pointing the link elsewhere does: the
+      // same options from a caller adding a field take nothing
+      for (const [other, movesFrom] of [
+        [symmetric, undefined],
+        [symmetric, host.id()],
+        [symmetricOf(victim, linkId), victim.id()],
+        [symmetricOf(host, FieldId.generate()._unsafeUnwrap()), victim.id()],
+      ] as const) {
+        expect((await add(own, other, movesFrom))._unsafeUnwrapErr().code).toBe(
+          'table.id_conflict'
+        );
+      }
+      expect(await tableOfSymmetric()).toBe(victim.id().toString());
+      // Options that are no JSON are no match, not a failed statement
+      const setSymmetricOptions = (options: string) =>
+        db.updateTable('field').set({ options }).where('id', '=', symmetricId.toString()).execute();
+      const { options: storedOptions } = await db
+        .selectFrom('field')
+        .select('options')
+        .where('id', '=', symmetricId.toString())
+        .executeTakeFirstOrThrow();
+      await setSymmetricOptions('');
+      expect((await add(own, symmetric, victim.id()))._unsafeUnwrapErr().code).toBe(
+        'table.id_conflict'
+      );
+      await setSymmetricOptions(storedOptions!);
+      (await add(own, symmetric, victim.id()))._unsafeUnwrap();
+      expect(await tableOfSymmetric()).toBe(own.id().toString());
     } finally {
       await db.destroy();
     }

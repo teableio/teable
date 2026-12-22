@@ -2,6 +2,8 @@ import { Module } from '@nestjs/common';
 import { DbProvider } from '../../db-provider/db.provider';
 import { AttachmentsStorageModule } from '../attachments/attachments-storage.module';
 import { StorageModule } from '../attachments/plugins/storage.module';
+import { BaseNodeModule } from '../base-node/base-node.module';
+import { BaseNodeFolderModule } from '../base-node/folder/base-node-folder.module';
 import { BaseShareModule } from '../base-share/base-share.module';
 import { CanaryModule } from '../canary';
 import { CollaboratorModule } from '../collaborator/collaborator.module';
@@ -12,6 +14,7 @@ import { InvitationModule } from '../invitation/invitation.module';
 import { NotificationModule } from '../notification/notification.module';
 import { PinModule } from '../pin/pin.module';
 import { PluginModule } from '../plugin/plugin.module';
+import { PluginPanelModule } from '../plugin-panel/plugin-panel.module';
 import { RecordMutationPolicyModule } from '../record-mutation-policy/record-mutation-policy.module';
 import { ShortLinkModule } from '../short-link/short-link.module';
 import { ActorStorageRoutingService } from '../space/actor-storage-routing.service';
@@ -68,6 +71,9 @@ import { BaseService } from './base.service';
     LastVisitModule,
     BaseShareModule,
     PluginModule,
+    BaseNodeFolderModule,
+    BaseNodeModule,
+    PluginPanelModule,
   ],
   providers: [
     ActorStorageRoutingService,

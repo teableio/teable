@@ -23,6 +23,7 @@ import {
 } from '@teable/core';
 import { PrismaService } from '@teable/db-main-prisma';
 import type { ITableFullVo } from '@teable/openapi';
+import { axios } from '@teable/openapi';
 import type { Knex } from 'knex';
 import type { FieldCreateEvent } from '../src/event-emitter/events';
 import { Events } from '../src/event-emitter/events';
@@ -281,6 +282,189 @@ describe('OpenAPI FieldController (e2e)', () => {
         }
       });
     });
+
+    it("should not take over another table's field by naming its id", async () => {
+      await withForceV2All(async () => {
+        const victim = await createTable(baseId, { name: 'field-id-victim' });
+        const own = await createTable(baseId, { name: 'field-id-own' });
+        try {
+          const before = await getFields(victim.id);
+          const { id } = before[1];
+
+          const attempt = createField(own.id, { id, name: 'Taken', type: FieldType.Number });
+          await expect(attempt).rejects.toMatchObject({ status: 400 });
+
+          expect(await getFields(victim.id)).toEqual(before);
+          expect((await getFields(own.id)).map((field) => field.id)).not.toContain(id);
+        } finally {
+          await permanentDeleteTable(baseId, victim.id);
+          await permanentDeleteTable(baseId, own.id);
+        }
+      });
+    });
+
+    it('should not take the removed symmetric field of a link into another table', async () => {
+      await withForceV2All(async () => {
+        const host = await createTable(baseId, { name: 'symmetric-host' });
+        const victim = await createTable(baseId, { name: 'symmetric-victim' });
+        const own = await createTable(baseId, { name: 'symmetric-own' });
+        try {
+          const link = await createField(host.id, {
+            name: 'Victim',
+            type: FieldType.Link,
+            options: { relationship: Relationship.ManyMany, foreignTableId: victim.id },
+          });
+          const symmetricId = (link.options as ILinkFieldOptions).symmetricFieldId!;
+          // pointing the link one way removes its symmetric field into the victim's trash
+          await convertField(host.id, link.id, {
+            type: FieldType.Link,
+            options: {
+              relationship: Relationship.ManyMany,
+              foreignTableId: victim.id,
+              isOneWay: true,
+            },
+          });
+          const prisma = app.get(PrismaService);
+          const symmetricRow = () =>
+            prisma.field.findUniqueOrThrow({
+              where: { id: symmetricId },
+              select: { tableId: true, deletedTime: true },
+            });
+          const trashed = await symmetricRow();
+          expect(trashed).toMatchObject({ tableId: victim.id, deletedTime: expect.any(Date) });
+
+          // the options of the very link it was the other side of, from a caller adding a field
+          const field = {
+            id: symmetricId,
+            name: 'Taken',
+            type: FieldType.Link,
+            options: {
+              relationship: Relationship.OneMany,
+              foreignTableId: host.id,
+              isOneWay: true,
+              symmetricFieldId: link.id,
+            },
+          };
+          await expect(createField(own.id, field)).rejects.toMatchObject({ status: 400 });
+          await expect(
+            axios.post('/v2/tables/createField', { baseId, tableId: own.id, field })
+          ).rejects.toMatchObject({ status: 400 });
+
+          expect(await symmetricRow()).toEqual(trashed);
+          expect((await getFields(own.id)).map(({ id }) => id)).not.toContain(symmetricId);
+        } finally {
+          for (const table of [host, victim, own]) {
+            await permanentDeleteTable(baseId, table.id);
+          }
+        }
+      });
+    });
+
+    describe.each([Relationship.ManyOne, Relationship.ManyMany])(
+      'a %s link pointed at another table while one-way',
+      (relationship) => {
+        // [foreign table, isOneWay] after the link is made two-way to table B
+        const workflows: Array<[string, Array<['b' | 'c', boolean]>, boolean]> = [
+          [
+            'twoWay(B) -> oneWay(B) -> twoWay(C)',
+            [
+              ['b', true],
+              ['c', false],
+            ],
+            false,
+          ],
+          [
+            'twoWay(B) -> oneWay(B) -> oneWay(C) -> twoWay(C)',
+            [
+              ['b', true],
+              ['c', true],
+              ['c', false],
+            ],
+            false,
+          ],
+          // a one-way link that kept the symmetric field ID of B, as links did before
+          [
+            'oneWay(C) carrying the ID of B -> twoWay(C)',
+            [
+              ['b', true],
+              ['c', true],
+              ['c', false],
+            ],
+            true,
+          ],
+        ];
+
+        it.each(workflows)(
+          'should get a new symmetric field: %s',
+          async (_name, steps, carriesIdOfB) => {
+            await withForceV2All(async () => {
+              const host = await createTable(baseId, { name: 'pivot-host' });
+              const tableB = await createTable(baseId, { name: 'pivot-b' });
+              const tableC = await createTable(baseId, { name: 'pivot-c' });
+              const prisma = app.get(PrismaService);
+              try {
+                const link = await createField(host.id, {
+                  name: 'Link',
+                  type: FieldType.Link,
+                  options: { relationship, foreignTableId: tableB.id },
+                });
+                const symmetricId = (link.options as ILinkFieldOptions).symmetricFieldId!;
+                for (const [index, [table, isOneWay]] of steps.entries()) {
+                  const foreignTableId = table === 'b' ? tableB.id : tableC.id;
+                  if (carriesIdOfB && index === steps.length - 1) {
+                    const row = await prisma.field.findUniqueOrThrow({
+                      where: { id: link.id },
+                      select: { options: true },
+                    });
+                    const options = JSON.parse(row.options!);
+                    await prisma.field.update({
+                      where: { id: link.id },
+                      data: {
+                        options: JSON.stringify({ ...options, symmetricFieldId: symmetricId }),
+                      },
+                    });
+                  }
+                  await convertField(host.id, link.id, {
+                    type: FieldType.Link,
+                    options: { relationship, foreignTableId, isOneWay },
+                  });
+                }
+
+                const nextSymmetricId = (
+                  (await getField(host.id, link.id)).options as ILinkFieldOptions
+                ).symmetricFieldId;
+                expect(nextSymmetricId).toBeDefined();
+                expect(nextSymmetricId).not.toBe(symmetricId);
+                expect((await getFields(tableC.id)).map(({ id }) => id)).toContain(nextSymmetricId);
+                expect(
+                  await prisma.field.findUniqueOrThrow({
+                    where: { id: symmetricId },
+                    select: { tableId: true, deletedTime: true },
+                  })
+                ).toMatchObject({ tableId: tableB.id, deletedTime: expect.any(Date) });
+
+                const hostRecordId = host.records[0].id;
+                const target = { id: tableC.records[0].id };
+                await updateRecordByApi(
+                  host.id,
+                  hostRecordId,
+                  link.id,
+                  relationship === Relationship.ManyOne ? target : [target]
+                );
+                const linked = await getRecord(tableC.id, target.id);
+                expect(linked.fields[nextSymmetricId!]).toEqual([
+                  expect.objectContaining({ id: hostRecordId }),
+                ]);
+              } finally {
+                for (const table of [host, tableB, tableC]) {
+                  await permanentDeleteTable(baseId, table.id);
+                }
+              }
+            });
+          }
+        );
+      }
+    );
   });
 
   describe('should generate default name and options for field', () => {

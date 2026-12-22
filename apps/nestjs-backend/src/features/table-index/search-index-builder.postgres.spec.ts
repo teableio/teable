@@ -191,4 +191,64 @@ describe('FieldFormatter', () => {
     expect(sql).toContain(`schemaname = 'base_table'`);
     expect(sql).toContain(`tablename = 'records'`);
   });
+  it('splits a stored table name on its first dot and puts a bare one in public', () => {
+    const builder = new IndexBuilderPostgres();
+
+    const bare = builder.getIndexInfoSql('records');
+    expect(bare).toContain(`schemaname = 'public'`);
+    expect(bare).toContain(`tablename = 'records'`);
+    const dotted = builder.getQueryIndexInfoSql('base_table.records.v2');
+    expect(dotted).toContain(`schemaname = 'base_table'`);
+    expect(dotted).toContain(`tablename = 'records.v2'`);
+  });
+
+  describe('a stored table name with quotes in it', () => {
+    const crafted = `base_table.t'$$"; x`;
+    const builder = new IndexBuilderPostgres();
+    const field = {
+      id: 'fldDateField000001',
+      cellValueType: CellValueType.DateTime,
+      dbFieldName: 'Due_Date',
+      isMultipleCellValue: false,
+      isStructuredCellValue: false,
+      options: {},
+      type: FieldType.Date,
+    } as IFieldInstance;
+
+    it('stays one quoted identifier in index DDL', () => {
+      expect(builder.createSingleIndexSql(crafted, field)).toContain(
+        `ON "base_table"."t'$$""; x" USING btree`
+      );
+      expect(builder.getDeleteSingleIndexSql(`"evil.records`, field)).toMatch(
+        /^DROP INDEX IF EXISTS """evil"\."idx_trgm_/
+      );
+    });
+
+    it('stays one string literal in index lookups', () => {
+      const sql = builder.getIndexInfoSql(crafted);
+      expect(sql).toContain(`tablename = 't''$$"; x'`);
+      expect(builder.getExistTableIndexSql(crafted)).toContain(`tablename = 't''$$"; x'`);
+    });
+
+    it('cannot close the DO block that drops indexes', () => {
+      for (const sql of [
+        builder.getDropIndexSql(crafted),
+        builder.getDropQueryIndexesSql(crafted),
+      ]) {
+        const tag = /^DO (\$do\d*\$)/.exec(sql)?.[1];
+        expect(tag).toBeDefined();
+        expect(tag).not.toBe('$$');
+        // The tag opens and closes the body and appears nowhere else.
+        expect(sql.split(tag!)).toHaveLength(3);
+        expect(sql.trimEnd().endsWith(`${tag};`)).toBe(true);
+        expect(sql).toContain(`tablename = 't''$$"; x'`);
+        expect(sql).toContain("format('DROP INDEX IF EXISTS %I.%I'");
+      }
+    });
+
+    it('picks another DO tag when the name contains the default one', () => {
+      const sql = builder.getDropIndexSql(`base_table.t$do$`);
+      expect(sql.startsWith('DO $do0$')).toBe(true);
+    });
+  });
 });

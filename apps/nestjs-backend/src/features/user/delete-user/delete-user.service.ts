@@ -20,6 +20,8 @@ import { CollaboratorDeleteEvent, Events } from '../../../event-emitter/events';
 import type { IClsStore } from '../../../types/cls';
 import StorageAdapter from '../../attachments/plugins/adapter';
 import { InjectStorageAdapter } from '../../attachments/plugins/storage';
+import { CollaboratorService } from '../../collaborator/collaborator.service';
+import { InvitationService } from '../../invitation/invitation.service';
 import { TrashEntryService } from '../../trash/entry/trash-entry.service';
 
 /** What a deletion took along with the account. */
@@ -33,6 +35,10 @@ export interface IDeletedUserSummary {
 @Injectable()
 export class DeleteUserService {
   @Inject(TrashEntryService) private readonly trashEntryService!: TrashEntryService;
+  @Inject(CollaboratorService)
+  private readonly collaboratorService!: CollaboratorService;
+  @Inject(InvitationService)
+  private readonly invitationService!: InvitationService;
 
   constructor(
     private readonly cls: ClsService<IClsStore>,
@@ -120,11 +126,7 @@ export class DeleteUserService {
       },
     });
     // clear invitation
-    await this.prismaService.txClient().invitation.deleteMany({
-      where: {
-        createdBy: userId,
-      },
-    });
+    await this.invitationService.deleteInvitationsCreatedBy(userId);
     // clear notification
     await this.prismaService.txClient().notification.deleteMany({
       where: {
@@ -189,11 +191,7 @@ export class DeleteUserService {
 
     // clear collaborator
     const leftSpaceIds = await this.listCollaboratedSpaceIds(userId);
-    await this.prismaService.txClient().collaborator.deleteMany({
-      where: {
-        principalId: userId,
-      },
-    });
+    await this.collaboratorService.deleteUserCollaborators(userId);
     return leftSpaceIds;
   }
 
@@ -221,8 +219,8 @@ export class DeleteUserService {
     return [...spaceIds];
   }
 
-  // The rows above bypass the collaborator service, so its listeners (seat counts, billing
-  // status) are told here — by whoever owns the outermost transaction, once it is through.
+  // The rows above go without the collaborator service's events, so its listeners (seat counts,
+  // billing status) are told here — by whoever owns the outermost transaction, once it is through.
   emitCollaboratorDeleted(spaceIds: string[]) {
     for (const spaceId of spaceIds) {
       this.eventEmitterService.emitAsync(

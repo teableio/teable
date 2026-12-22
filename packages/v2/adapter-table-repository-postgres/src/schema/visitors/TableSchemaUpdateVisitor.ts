@@ -120,6 +120,7 @@ import { ForeignKeyRule } from '../rules/field/ForeignKeyRule';
 import { GeneratedColumnRule } from '../rules/field/GeneratedColumnRule';
 import { ReferenceRule } from '../rules/field/ReferenceRule';
 import { dataStatement, type TableIdentifier } from '../rules/helpers';
+import { quoteIdentifier, quoteLiteral } from '../rules/helpers/StatementBuilders';
 import {
   generateFieldConversionStatements,
   type FieldConversionParams,
@@ -521,28 +522,32 @@ export class TableSchemaUpdateVisitor
     // (e.g. numeric/jsonb), matching v1's text-oriented trigram indexing behavior.
     const isMultipleResult = field.isMultipleCellValue();
     const isMultiple = isMultipleResult.isOk() && isMultipleResult.value.toBoolean();
-    let expression = `"${dbFieldName}"::text`;
+    const column = quoteIdentifier(dbFieldName);
+    let expression = `${column}::text`;
     if (useBtree) {
-      expression = `"${dbFieldName}"`;
+      expression = column;
     } else if (!isMultiple && fieldType === 'longText') {
-      expression = `REPLACE(REPLACE(REPLACE("${dbFieldName}"::text, CHR(13), ' '::text), CHR(10), ' '::text), CHR(9), ' '::text)`;
+      expression = `REPLACE(REPLACE(REPLACE(${column}::text, CHR(13), ' '::text), CHR(10), ' '::text), CHR(9), ' '::text)`;
     }
+    const createIndexSql = `CREATE INDEX IF NOT EXISTS ${quoteIdentifier(indexName)} ON ${quoteIdentifier(pgSchema)}.${quoteIdentifier(tableName)} ${useBtree ? `USING btree (${expression})` : `USING gin ((${expression}) gin_trgm_ops)`}`;
 
     // Wrap in a DO block that only executes if search indexes are enabled for this table
-    const createSql = `
-      DO $$
+    const body = `
       BEGIN
         IF EXISTS (
           SELECT 1 FROM pg_indexes
-          WHERE schemaname = '${pgSchema}'
-            AND tablename = '${tableName}'
+          WHERE schemaname = ${quoteLiteral(pgSchema)}
+            AND tablename = ${quoteLiteral(tableName)}
             AND indexname LIKE 'idx_trgm%'
         ) THEN
-          EXECUTE 'CREATE INDEX IF NOT EXISTS "${indexName}" ON "${pgSchema}"."${tableName}" ${useBtree ? `USING btree (${expression.replaceAll("'", "''")})` : `USING gin ((${expression.replaceAll("'", "''")}) gin_trgm_ops)`}';
+          EXECUTE ${quoteLiteral(createIndexSql)};
         END IF;
       END
-      $$;
     `;
+    // A tag the body does not contain, so no name written into it can close the block.
+    let tag = '$do$';
+    for (let attempt = 0; body.includes(tag); attempt++) tag = `$do${attempt}$`;
+    const createSql = `DO ${tag}${body}${tag};`;
 
     return {
       scope: 'data',
@@ -1051,7 +1056,8 @@ export class TableSchemaUpdateVisitor
         const db = visitor.params.db as unknown as Kysely<DynamicDB>;
         statements.push(
           dataStatement(
-            db.deleteFrom('attachments_table')
+            db
+              .deleteFrom('attachments_table')
               .where('table_id', '=', visitor.params.tableId)
               .where('field_id', '=', removedFieldId)
           )
@@ -1147,7 +1153,8 @@ export class TableSchemaUpdateVisitor
 
         if (newField.type().equals(FieldType.attachment())) {
           const { context, db, schema, tableName, tableId } = visitor.params;
-          if (!context) return err(domainError.invariant({ message: 'Missing field copy context' }));
+          if (!context)
+            return err(domainError.invariant({ message: 'Missing field copy context' }));
           const target = schema ? sql.id(schema, tableName) : sql.id(tableName);
           const refs = insertCopiedAttachmentRefs(
             db as unknown as Kysely<DynamicDB>,

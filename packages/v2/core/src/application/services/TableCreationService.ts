@@ -13,6 +13,7 @@ import * as TableSchemaRepositoryPort from '../../ports/TableSchemaRepository';
 import { v2CoreTokens } from '../../ports/tokens';
 import { TraceSpan } from '../../ports/TraceSpan';
 import { FieldCreationSideEffectService } from './FieldCreationSideEffectService';
+import { ensureTableRelationsFree } from './TableRelationAvailability';
 
 export type TableCreationServiceInput = {
   /**
@@ -180,6 +181,14 @@ export class TableCreationService {
     @inject(v2CoreTokens.fieldCreationSideEffectService)
     private readonly fieldCreationSideEffectService: FieldCreationSideEffectService
   ) {}
+
+  /** Refuse tables whose relation already exists; see `ensureTableRelationsFree`. */
+  async ensureRelationsFree(
+    context: ExecutionContextPort.IExecutionContext,
+    tables: ReadonlyArray<Table>
+  ): Promise<Result<void, DomainError>> {
+    return ensureTableRelationsFree(this.tableSchemaRepository, context, tables);
+  }
 
   @TraceSpan()
   async persistMetadata(

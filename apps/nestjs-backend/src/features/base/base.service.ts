@@ -68,11 +68,14 @@ import { AuditScope } from '../audit/audit-scope';
 import { Audit } from '../audit/audit.decorator';
 import { PermissionService } from '../auth/permission.service';
 import { buildBaseNodeDefaultUrl } from '../base-node/base-node-url.helper';
+import { BaseNodeService } from '../base-node/base-node.service';
+import { BaseNodeFolderService } from '../base-node/folder/base-node-folder.service';
 import { BaseShareService } from '../base-share/base-share.service';
 import { CanaryService } from '../canary';
 import type { IV2Decision } from '../canary';
 import { CollaboratorService } from '../collaborator/collaborator.service';
 import { DashboardService } from '../dashboard/dashboard.service';
+import { InvitationService } from '../invitation/invitation.service';
 import { firstPublishHistory } from '../model/template';
 import { PinService } from '../pin/pin.service';
 import { PluginService } from '../plugin/plugin.service';
@@ -166,6 +169,12 @@ export class BaseService {
 
   @InjectModel('CUSTOM_KNEX')
   private readonly knex!: Knex;
+  @Inject(BaseNodeFolderService)
+  private readonly baseNodeFolderService!: BaseNodeFolderService;
+  @Inject(BaseNodeService)
+  private readonly baseNodeService!: BaseNodeService;
+  @Inject(InvitationService)
+  private readonly invitationService!: InvitationService;
 
   constructor(
     private readonly prismaService: PrismaService,
@@ -1227,22 +1236,8 @@ export class BaseService {
   }
 
   private async cleanRelativeNodesData(baseId: string) {
-    const prisma = this.prismaService.txClient();
-    await prisma.baseNode.deleteMany({
-      where: { baseId },
-    });
-    const folders = await prisma.baseNodeFolder.findMany({
-      where: { baseId, deletedTime: { not: null } },
-      select: { id: true },
-    });
-    if (folders.length) {
-      const folderIds = folders.map(({ id }) => id);
-      // The items inside them too: the retention sweep leaves those to their folder's entry.
-      await this.trashEntryService.deleteFolderEntries(folderIds);
-    }
-    await prisma.baseNodeFolder.deleteMany({
-      where: { baseId },
-    });
+    await this.baseNodeService.deleteAllNodes(baseId);
+    await this.baseNodeFolderService.permanentDeleteBaseFolders(baseId);
   }
 
   async dropBase(baseId: string, tableIds: string[]) {
@@ -1331,20 +1326,8 @@ export class BaseService {
   }
 
   async cleanBaseRelatedData(baseId: string) {
-    // delete collaborators for base
-    await this.prismaService.txClient().collaborator.deleteMany({
-      where: { resourceId: baseId, resourceType: CollaboratorType.Base },
-    });
-
-    // delete invitation for base
-    await this.prismaService.txClient().invitation.deleteMany({
-      where: { baseId },
-    });
-
-    // delete invitation record for base
-    await this.prismaService.txClient().invitationRecord.deleteMany({
-      where: { baseId },
-    });
+    await this.collaboratorService.deleteAllBaseCollaborators(baseId);
+    await this.invitationService.deleteBaseInvitations(baseId);
 
     // delete base
     await this.prismaService.txClient().base.delete({

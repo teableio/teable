@@ -25,7 +25,8 @@ const createFixture = (user: Record<string, unknown> | null) => {
     {} as never,
     {} as never,
     {} as never,
-    audit as never
+    audit as never,
+    {} as never
   );
   const rows = () => audit.emitAtomic.mock.calls.map(([row]) => row);
   return { service, audit, findUnique, rows };

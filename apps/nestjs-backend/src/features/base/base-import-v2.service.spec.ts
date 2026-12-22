@@ -491,10 +491,12 @@ describe('BaseImportV2Service', () => {
     it('restores legacy structures whose plugins field is omitted', async () => {
       const service = Object.create(BaseImportV2Service.prototype) as BaseImportV2Service & {
         restoreExtraBaseResourcesV2: ReturnType<typeof vi.fn>;
-        createFoldersV2: ReturnType<typeof vi.fn>;
+        baseNodeFolderService: { importFoldersV2: ReturnType<typeof vi.fn> };
       };
       service.restoreExtraBaseResourcesV2 = vi.fn().mockResolvedValue({});
-      service.createFoldersV2 = vi.fn().mockResolvedValue({ folderIdMap: {} });
+      service.baseNodeFolderService = {
+        importFoldersV2: vi.fn().mockResolvedValue({ folderIdMap: {} }),
+      };
 
       await expect(
         service.restoreBaseExtrasV2(

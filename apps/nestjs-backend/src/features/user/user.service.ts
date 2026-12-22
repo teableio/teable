@@ -7,16 +7,13 @@ import {
   generateUserId,
   HttpErrorCode,
   minidenticon,
-  Role,
 } from '@teable/core';
 import type { Prisma } from '@teable/db-main-prisma';
 import { PrismaService } from '@teable/db-main-prisma';
 import {
-  CollaboratorType,
   isAppSignupBlocked,
   isAppSignupBlockedQuery,
   isEmailDomainBanned,
-  PrincipalType,
   UploadType,
 } from '@teable/openapi';
 import type { IUserInfoVo, ICreateSpaceRo, IUserNotifyMeta } from '@teable/openapi';
@@ -38,6 +35,7 @@ import { getPublicFullStorageUrl } from '../attachments/plugins/utils';
 import { AuditScope } from '../audit/audit-scope';
 import { Audit } from '../audit/audit.decorator';
 import { AppSignupUnavailableException } from '../auth/app-signup-unavailable.exception';
+import { CollaboratorService } from '../collaborator/collaborator.service';
 import { UserModel } from '../model/user';
 import type { IRiskCheckType } from '../risk-control/risk-control.service';
 import { RiskControlService } from '../risk-control/risk-control.service';
@@ -105,7 +103,8 @@ export class UserService {
     private readonly riskControlService: RiskControlService,
     @BaseConfig() private readonly baseConfig: IBaseConfig,
     @InjectStorageAdapter() readonly storageAdapter: StorageAdapter,
-    private readonly audit: AuditScope
+    private readonly audit: AuditScope,
+    private readonly collaboratorService: CollaboratorService
   ) {}
 
   async getUserById(id: string) {
@@ -170,16 +169,7 @@ export class UserService {
         createdBy: userId,
       },
     });
-    await this.prismaService.txClient().collaborator.create({
-      data: {
-        resourceId: space.id,
-        resourceType: CollaboratorType.Space,
-        roleName: Role.Owner,
-        principalType: PrincipalType.User,
-        principalId: userId,
-        createdBy: userId,
-      },
-    });
+    await this.collaboratorService.addSignupSpaceOwner(space.id, userId);
     // Awaited so synchronous listeners write within the caller's transaction.
     await this.eventEmitterService.emitAsync(
       Events.SPACE_SIGNUP_CREATE,

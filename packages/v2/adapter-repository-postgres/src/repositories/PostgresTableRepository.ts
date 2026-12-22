@@ -76,15 +76,24 @@ const outboundReferenceExistsExpr = sql<boolean>`exists (
 const META_INSERT_BATCH_SIZE = 500;
 const PRE_ALLOCATED_ID_CHECK_BATCH_SIZE = 500;
 
-const isPostgresUniqueViolation = (error: unknown): boolean => {
+const findUniqueViolation = (error: unknown): { constraint?: unknown } | undefined => {
   let current: unknown = error;
   for (let depth = 0; depth < 5 && current && typeof current === 'object'; depth += 1) {
     if ('code' in current && (current as { code?: unknown }).code === '23505') {
-      return true;
+      return current as { constraint?: unknown };
     }
     current = 'cause' in current ? (current as { cause?: unknown }).cause : undefined;
   }
-  return false;
+  return undefined;
+};
+
+const isPostgresUniqueViolation = (error: unknown): boolean =>
+  findUniqueViolation(error) !== undefined;
+
+/** A row already has the ID, not a value another unique index holds. */
+const isPostgresPrimaryKeyViolation = (error: unknown): boolean => {
+  const constraint = findUniqueViolation(error)?.constraint;
+  return typeof constraint === 'string' && constraint.endsWith('_pkey');
 };
 
 const preAllocatedIdConflictError = (): DomainError =>
@@ -198,6 +207,74 @@ export class PostgresTableRepository implements core.ITableRepository {
   private readonly workerLane: string;
 
   @core.TraceSpan()
+  async findDbTableNameOwner(
+    context: core.IExecutionContext,
+    input: { dbTableName: string; exceptTableId: string }
+  ): Promise<Result<core.DbTableNameOwner | undefined, DomainError>> {
+    try {
+      const db = resolvePostgresDbOrTx(this.db, context, 'meta');
+      return ok(await this.findDbTableNameOwnerIn(db, input.dbTableName, input.exceptTableId));
+    } catch (error) {
+      return err(domainError.fromUnknown(error));
+    }
+  }
+
+  /**
+   * Look for an owner of the relation a new table names. The name built from
+   * the table's own new id needs only the metadata check. A name the caller
+   * chose may be a link junction, and concurrent creations choosing it are
+   * serialized: without the lock both find no owner and both commit.
+   */
+  private async claimDbTableName(
+    trx: Kysely<V1TeableDatabase>,
+    baseId: string,
+    dbTableName: string,
+    tableId: string
+  ): Promise<core.DbTableNameOwner | undefined> {
+    const chosen = dbTableName !== joinDbTableName(baseId, tableId);
+    if (chosen) {
+      await sql`select pg_advisory_xact_lock(hashtextextended(${`table-storage:${dbTableName}`}, 0))`.execute(
+        trx
+      );
+    }
+    return this.findDbTableNameOwnerIn(trx, dbTableName, tableId, { links: chosen });
+  }
+
+  private async findDbTableNameOwnerIn(
+    db: Kysely<V1TeableDatabase>,
+    dbTableName: string,
+    exceptTableId: string,
+    options: { links: boolean } = { links: true }
+  ): Promise<core.DbTableNameOwner | undefined> {
+    // Any state: a table in the trash still owns its relation until purged.
+    const table = await db
+      .selectFrom('table_meta')
+      .select('id')
+      .where('db_table_name', '=', dbTableName)
+      .where('id', '<>', exceptTableId)
+      .executeTakeFirst();
+    if (table) return { kind: 'table', id: table.id };
+    if (!options.links) return undefined;
+    // A link stores its junction under fkHostTableName. Links hosted by the
+    // table or pointing at it name its own relation; lookups copy the options
+    // of the link they look up.
+    const escaped = dbTableName.replaceAll(/[\\%_]/g, (char) => `\\${char}`);
+    const link = await sql<{ id: string }>`
+      select f.id from field f
+      where f.type = 'link'
+        and (f.is_lookup is null or f.is_lookup = false)
+        and (f.is_conditional_lookup is null or f.is_conditional_lookup = false)
+        and f.options like ${`%${escaped}%`}
+        and f.options::json ->> 'fkHostTableName' = ${dbTableName}
+        and f.table_id <> ${exceptTableId}
+        and coalesce(f.options::json ->> 'foreignTableId', '') <> ${exceptTableId}
+      limit 1
+    `.execute(db);
+    const linkId = link.rows[0]?.id;
+    return linkId ? { kind: 'link', id: linkId } : undefined;
+  }
+
+  @core.TraceSpan()
   async insert(
     context: core.IExecutionContext,
     table: core.Table
@@ -233,17 +310,13 @@ export class PostgresTableRepository implements core.ITableRepository {
       const dbTableName = dbTableNameResult.value;
 
       if (existingDbTableNameResult.isOk()) {
-        const existingTable = await trx
-          .selectFrom('table_meta')
-          .select('id')
-          .where('base_id', '=', baseId)
-          .where('db_table_name', '=', dbTableName)
-          .executeTakeFirst();
-        if (existingTable) {
-          return err(
-            domainError.validation({ message: `dbTableName ${dbTableName} already exists` })
-          );
-        }
+        const owner = await this.claimDbTableName(
+          trx,
+          baseId,
+          dbTableName,
+          tableToPersist.id().toString()
+        );
+        if (owner) return err(core.dbTableNameTakenError(dbTableName));
       }
 
       const dtoResult = this.tableMapper.toDTO(tableToPersist);
@@ -578,6 +651,7 @@ export class PostgresTableRepository implements core.ITableRepository {
       const preAllocatedFieldIds: string[] = [];
       const preAllocatedViewIds: string[] = [];
       const tableDbMetaById = new Map<string, ITableDbMeta>();
+      const batchDbTableNames = new Set<string>();
 
       for (const table of tables) {
         const baseId = table.baseId().toString();
@@ -591,6 +665,17 @@ export class PostgresTableRepository implements core.ITableRepository {
           : ok(joinDbTableName(baseId, table.id().toString()));
         if (dbTableNameResult.isErr()) return err(dbTableNameResult.error);
         const dbTableName = dbTableNameResult.value;
+        if (batchDbTableNames.has(dbTableName)) return err(core.dbTableNameTakenError(dbTableName));
+        batchDbTableNames.add(dbTableName);
+        if (existingDbTableNameResult.isOk()) {
+          const owner = await this.claimDbTableName(
+            trx,
+            baseId,
+            dbTableName,
+            table.id().toString()
+          );
+          if (owner) return err(core.dbTableNameTakenError(dbTableName));
+        }
 
         const dtoResult = this.tableMapper.toDTO(table);
         if (dtoResult.isErr()) return err(dtoResult.error);
@@ -1506,10 +1591,14 @@ export class PostgresTableRepository implements core.ITableRepository {
         return err(viewVersionValidationResult.error);
       }
 
-      await executeCompiledQueries(
-        db,
-        statementsResult.value.map((statement) => statement.compile())
-      );
+      for (const statement of statementsResult.value) {
+        const compiled = statement.compile();
+        const { numAffectedRows } = await db.executeQuery(compiled);
+        // An added field or view whose ID a row of another table has
+        if (compiled.query.kind === 'InsertQueryNode' && numAffectedRows === 0n) {
+          return err(preAllocatedIdConflictError());
+        }
+      }
       updateVisitor.applyCreatedViewPersistenceStamps();
 
       if (fieldVersionTouchOrder.length === 0 && viewVersionTouchOrder.length === 0) {
@@ -1553,6 +1642,10 @@ export class PostgresTableRepository implements core.ITableRepository {
         ...(viewVersionChanges ? { viewVersionChanges } : {}),
       });
     } catch (error) {
+      // A field added under a fresh ID that a row already has
+      if (isPostgresPrimaryKeyViolation(error)) {
+        return err(preAllocatedIdConflictError());
+      }
       return err(
         domainError.infrastructure({ message: `Failed to update table: ${describeError(error)}` })
       );
@@ -1763,6 +1856,29 @@ export class PostgresTableRepository implements core.ITableRepository {
   }
 
   @core.TraceSpan()
+  async findFieldTableIds(
+    context: core.IExecutionContext,
+    fieldIds: ReadonlyArray<core.FieldId>
+  ): Promise<Result<ReadonlyMap<string, string>, DomainError>> {
+    const ids = [...new Set(fieldIds.map((fieldId) => fieldId.toString()))];
+    if (ids.length === 0) return ok(new Map());
+    try {
+      const db = resolvePostgresDbOrTx(this.db, context, 'meta');
+      const rows = await db
+        .selectFrom('field')
+        .select(['id', 'table_id'])
+        .where('id', 'in', ids)
+        .execute();
+      return ok(new Map(rows.map((row) => [row.id, row.table_id])));
+    } catch (error) {
+      return err(
+        domainError.infrastructure({
+          message: `Failed to find the tables of fields: ${describeError(error)}`,
+        })
+      );
+    }
+  }
+
   async findFieldlessTrashTarget(
     context: core.IExecutionContext,
     baseId: core.BaseId,

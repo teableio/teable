@@ -425,6 +425,7 @@ export class CreateTablesHandler implements ICommandHandler<
         }
       }
 
+      yield* await handler.tableCreationService.ensureRelationsFree(context, builtTables);
       const metadataResult = yield* await handler.unitOfWork.withTransaction(
         context,
         async (metaTransactionContext) =>

@@ -29,6 +29,7 @@ const createFixture = () => {
     {} as never,
     { isCloud: true } as never,
     {} as never,
+    {} as never,
     {} as never
   );
   const createUser = vi.spyOn(service, 'createUser').mockResolvedValue({ id: 'usrNew' } as never);

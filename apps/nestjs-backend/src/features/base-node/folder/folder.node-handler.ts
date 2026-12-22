@@ -2,8 +2,6 @@ import { Injectable } from '@nestjs/common';
 import { PrismaService } from '@teable/db-main-prisma';
 import { BaseNodeResourceType } from '@teable/openapi';
 import type { ICreateFolderNodeRo, IUpdateBaseNodeRo } from '@teable/openapi';
-import { ClsService } from 'nestjs-cls';
-import type { IClsStore } from '../../../types/cls';
 import type { IMoveNodeContext } from '../base-node-move.service';
 import type {
   IBaseNodeResourceCreateRo,
@@ -17,8 +15,7 @@ export class FolderNodeHandler implements IBaseNodeResourceHandler {
 
   constructor(
     private readonly prismaService: PrismaService,
-    private readonly baseNodeFolderService: BaseNodeFolderService,
-    private readonly cls: ClsService<IClsStore>
+    private readonly baseNodeFolderService: BaseNodeFolderService
   ) {}
 
   async list(baseId: string, ids?: string[]) {
@@ -47,7 +44,7 @@ export class FolderNodeHandler implements IBaseNodeResourceHandler {
   }
 
   async delete(baseId: string, id: string) {
-    await this.baseNodeFolderService.deleteFolder(baseId, id);
+    await this.baseNodeFolderService.permanentDeleteFolders(baseId, [id]);
   }
 
   async getNames(baseId: string, ids: string[]) {
@@ -61,10 +58,11 @@ export class FolderNodeHandler implements IBaseNodeResourceHandler {
   async moveResources(ctx: IMoveNodeContext) {
     const folderIds = ctx.resourceIds.get(BaseNodeResourceType.Folder) ?? [];
     if (folderIds.length > 0) {
-      await this.prismaService.txClient().baseNodeFolder.updateMany({
-        where: { id: { in: folderIds }, baseId: ctx.sourceBaseId },
-        data: { baseId: ctx.targetBaseId, lastModifiedBy: this.cls.get('user.id') },
-      });
+      await this.baseNodeFolderService.moveFoldersToBase(
+        ctx.sourceBaseId,
+        ctx.targetBaseId,
+        folderIds
+      );
     }
   }
 }

@@ -21,13 +21,38 @@ import type {
   IBaseJson,
   IDuplicatePluginPanelInstalledPluginRo,
 } from '@teable/openapi';
+import type { Kysely } from 'kysely';
 import { ClsService } from 'nestjs-cls';
 import { CustomHttpException } from '../../custom.exception';
 import type { IClsStore } from '../../types/cls';
 import { AuditScope } from '../audit/audit-scope';
-import { BaseImportV2Service } from '../base/base-import-v2.service';
+import { replaceStringByMap } from '../base/utils';
 import { CollaboratorService } from '../collaborator/collaborator.service';
 import { installablePluginWhere } from '../plugin/utils';
+
+/* eslint-disable @typescript-eslint/naming-convention */
+type IPanelImportTables = {
+  plugin_panel: {
+    id: string;
+    table_id: string;
+    name: string;
+    created_by: string;
+    layout: string | null;
+    last_modified_by: string | null;
+    last_modified_time: Date | null;
+  };
+  plugin_install: {
+    id: string;
+    created_by: string;
+    base_id: string;
+    plugin_id: string;
+    name: string;
+    position_id: string;
+    position: string;
+    storage: string | null;
+  };
+};
+/* eslint-enable @typescript-eslint/naming-convention */
 
 @Injectable()
 export class PluginPanelService {
@@ -35,7 +60,6 @@ export class PluginPanelService {
     private readonly prismaService: PrismaService,
     private readonly cls: ClsService<IClsStore>,
     private readonly collaboratorService: CollaboratorService,
-    private readonly baseImportService: BaseImportV2Service,
     private readonly audit: AuditScope
   ) {}
 
@@ -539,7 +563,7 @@ export class PluginPanelService {
     const baseId = installedPlugins[0].baseId;
 
     return this.prismaService.$tx(async () => {
-      const { panelMap } = await this.baseImportService.createPanel(
+      const { panelMap } = await this.importPanels(
         baseId,
         [pluginPanel],
         { [tableId]: tableId },
@@ -553,6 +577,133 @@ export class PluginPanelService {
         name: newName,
       };
     });
+  }
+
+  async importPanels(
+    baseId: string,
+    panelPlugins: IBaseJson['plugins'][PluginPosition.Panel],
+    tableMap: Record<string, string>,
+    fieldMap: Record<string, string>
+  ) {
+    const panelMap: Record<string, string> = {};
+    const pluginInstallMap: Record<string, string> = {};
+    const userId = this.cls.get('user.id');
+    const prisma = this.prismaService.txClient();
+    // Panels whose table is outside the imported scope have no table mapping
+    const plugins = panelPlugins.filter(({ tableId }) => tableMap[tableId]);
+    const pluginInstalls = plugins.flatMap(({ pluginInstall }) => pluginInstall);
+
+    for (const plugin of plugins) {
+      const { id, name, tableId } = plugin;
+      const newPluginPanelId = generatePluginPanelId();
+      await prisma.pluginPanel.create({
+        data: {
+          id: newPluginPanelId,
+          tableId: tableMap[tableId],
+          name,
+          createdBy: userId,
+        },
+      });
+      panelMap[id] = newPluginPanelId;
+    }
+
+    for (const pluginInstall of pluginInstalls) {
+      const { id, pluginId, positionId, position, name, storage } = pluginInstall;
+      const newPluginInstallId = generatePluginInstallId();
+      const newStorage = replaceStringByMap(storage, { tableMap, fieldMap });
+      await prisma.pluginInstall.create({
+        data: {
+          id: newPluginInstallId,
+          createdBy: userId,
+          baseId,
+          pluginId,
+          name,
+          positionId: panelMap[positionId],
+          position,
+          storage: newStorage,
+        },
+      });
+      pluginInstallMap[id] = newPluginInstallId;
+    }
+
+    // replace pluginId in layout with new pluginInstallId
+    for (const plugin of plugins) {
+      const { id, layout } = plugin;
+      const newLayout = replaceStringByMap(layout, { pluginInstallMap });
+      await prisma.pluginPanel.update({
+        where: { id: panelMap[id] },
+        data: {
+          layout: newLayout,
+        },
+      });
+    }
+
+    return {
+      panelMap,
+    };
+  }
+
+  /** importPanels on the import's own connection, which writes outside the Prisma client. */
+  async importPanelsV2(
+    db: Kysely<unknown>,
+    baseId: string,
+    panelPlugins: IBaseJson['plugins'][PluginPosition.Panel],
+    tableMap: Record<string, string>,
+    fieldMap: Record<string, string>
+  ) {
+    const panelMap: Record<string, string> = {};
+    const pluginInstallMap: Record<string, string> = {};
+    const userId = this.cls.get('user.id');
+    const panelDb = db.withTables<IPanelImportTables>();
+    // Panels whose table is outside the imported scope have no table mapping
+    const plugins = panelPlugins.filter(({ tableId }) => tableMap[tableId]);
+    const pluginInstalls = plugins.flatMap(({ pluginInstall }) => pluginInstall);
+
+    for (const plugin of plugins) {
+      const { id, name, tableId } = plugin;
+      const newPluginPanelId = generatePluginPanelId();
+      await panelDb
+        .insertInto('plugin_panel')
+        .values({ id: newPluginPanelId, table_id: tableMap[tableId], name, created_by: userId })
+        .execute();
+      panelMap[id] = newPluginPanelId;
+    }
+
+    for (const pluginInstall of pluginInstalls) {
+      const { id, pluginId, positionId, position, name, storage } = pluginInstall;
+      const newPluginInstallId = generatePluginInstallId();
+      const newStorage = replaceStringByMap(storage, { tableMap, fieldMap });
+      await panelDb
+        .insertInto('plugin_install')
+        .values({
+          id: newPluginInstallId,
+          created_by: userId,
+          base_id: baseId,
+          plugin_id: pluginId,
+          name,
+          position_id: panelMap[positionId],
+          position,
+          storage: newStorage ?? null,
+        })
+        .execute();
+      pluginInstallMap[id] = newPluginInstallId;
+    }
+
+    for (const plugin of plugins) {
+      const { id, layout } = plugin;
+      const newLayout = replaceStringByMap(layout, { pluginInstallMap });
+      await panelDb
+        .updateTable('plugin_panel')
+        .set((eb) => ({
+          layout: newLayout ?? null,
+          last_modified_by: userId,
+          last_modified_time: eb.fn<Date>('now'),
+        }))
+        .where('id', '=', panelMap[id])
+        .execute();
+    }
+
+    return { panelMap };
   }
 
   async duplicatePluginPanelPlugin(

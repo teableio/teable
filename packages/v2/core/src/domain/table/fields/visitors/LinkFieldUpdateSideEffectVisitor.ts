@@ -98,7 +98,12 @@ export class LinkFieldUpdateSideEffectVisitor {
       if (deleteResult.isErr()) return err(deleteResult.error);
       effects.push(...deleteResult.value);
 
-      const createResult = this.buildCreateSymmetricFieldSideEffect(currentField, nextConfig);
+      // the symmetric field keeps its id and moves from the table the link pointed at
+      const createResult = this.buildCreateSymmetricFieldSideEffect(
+        currentField,
+        nextConfig,
+        previousConfig.foreignTableId()
+      );
       if (createResult.isErr()) return err(createResult.error);
       effects.push(...createResult.value);
     }
@@ -152,7 +157,8 @@ export class LinkFieldUpdateSideEffectVisitor {
    */
   private buildCreateSymmetricFieldSideEffect(
     currentField: LinkField,
-    nextConfig: LinkFieldConfig
+    nextConfig: LinkFieldConfig,
+    movesFromTableId?: TableId
   ): Result<LinkFieldUpdateSideEffects, DomainError> {
     const foreignTableResult = this.foreignTable(nextConfig.foreignTableId());
     if (foreignTableResult.isErr()) return err(foreignTableResult.error);
@@ -211,7 +217,7 @@ export class LinkFieldUpdateSideEffectVisitor {
       .map((symmetricField) => [
         {
           foreignTable,
-          mutateSpec: TableAddFieldSpec.create(symmetricField),
+          mutateSpec: TableAddFieldSpec.create(symmetricField, { movesFromTableId }),
           type: 'createSymmetricField' as const,
         },
       ]);

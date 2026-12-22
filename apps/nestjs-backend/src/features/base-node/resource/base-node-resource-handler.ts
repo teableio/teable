@@ -37,7 +37,9 @@ export type IBaseNodeResourceCreateRo = Omit<ICreateBaseNodeRo, 'resourceType' |
 
 /**
  * What the project's node tree does to the resource behind a node of one kind. The tree keeps the
- * nodes; the handler reads, creates, renames, copies and deletes what they point at.
+ * nodes and folders; the handler reads, creates, renames, copies, deletes and moves what they point
+ * at, through the resource's own service. It writes no table itself, a move included: the service
+ * re-homes the rows, and the handler queues what has to wait for the commit.
  */
 export interface IBaseNodeResourceHandler {
   readonly type: BaseNodeResourceType;

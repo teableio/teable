@@ -4,7 +4,6 @@ import { PluginPosition } from '@teable/openapi';
 import type { ClsService } from 'nestjs-cls';
 import type { IClsStore } from '../../types/cls';
 import type { AuditScope } from '../audit/audit-scope';
-import type { BaseImportV2Service } from '../base/base-import-v2.service';
 import type { CollaboratorService } from '../collaborator/collaborator.service';
 import { PluginPanelService } from './plugin-panel.service';
 
@@ -45,7 +44,6 @@ describe('PluginPanelService audit', () => {
       prismaService,
       cls,
       {} as CollaboratorService,
-      {} as BaseImportV2Service,
       { emitAtomic } as unknown as AuditScope
     );
   });

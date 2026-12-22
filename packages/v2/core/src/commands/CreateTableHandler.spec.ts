@@ -196,6 +196,15 @@ class FakeTableSchemaRepository implements ITableSchemaRepository {
   inserted: Table[] = [];
   lastContext: IExecutionContext | undefined;
   failInsert: DomainError | undefined;
+  existingRelations: string[] = [];
+
+  async findExistingRelations(_context: IExecutionContext, tables: ReadonlyArray<Table>) {
+    return ok(
+      tables
+        .map((table) => table.dbTableName()._unsafeUnwrap().value()._unsafeUnwrap())
+        .filter((name) => this.existingRelations.includes(name))
+    );
+  }
 
   async insert(context: IExecutionContext, table: Table) {
     this.lastContext = context;
@@ -811,6 +820,28 @@ describe('CreateTableHandler', () => {
     expect(tableRepository.inserted).toHaveLength(0);
     expect(schemaRepository.inserted).toHaveLength(0);
     expect(recordRepository.inserted).toHaveLength(0);
+    expect(tableRepository.provisionStateChanges).toHaveLength(0);
+  });
+
+  it('rejects a table whose relation already exists before starting the table.create schema operation', async () => {
+    const baseId = `bse${'r'.repeat(16)}`;
+    const commandResult = CreateTableCommand.create({
+      baseId,
+      name: 'Existing Relation',
+      dbTableName: 'junction_existing',
+      fields: [{ type: 'singleLineText', name: 'Title', isPrimary: true }],
+      views: [{ type: 'grid' }],
+    });
+    const { handler, tableRepository, schemaRepository } = createHandlerHarness();
+    schemaRepository.existingRelations = [`${baseId}.junction_existing`];
+
+    const result = await handler.handle(createContext(), commandResult._unsafeUnwrap());
+
+    expect(result._unsafeUnwrapErr()).toMatchObject({
+      code: 'validation.table.db_table_name_taken',
+    });
+    expect(tableRepository.inserted).toHaveLength(0);
+    expect(schemaRepository.inserted).toHaveLength(0);
     expect(tableRepository.provisionStateChanges).toHaveLength(0);
   });
 

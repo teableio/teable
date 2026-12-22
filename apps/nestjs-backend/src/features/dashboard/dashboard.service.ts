@@ -21,6 +21,7 @@ import type {
   IDashboardLayout,
   IDashboardPluginItem,
 } from '@teable/openapi';
+import type { Kysely } from 'kysely';
 import { ClsService } from 'nestjs-cls';
 import { CustomHttpException } from '../../custom.exception';
 import type { IClsStore } from '../../types/cls';
@@ -31,6 +32,30 @@ import { CollaboratorService } from '../collaborator/collaborator.service';
 import { PinService } from '../pin/pin.service';
 import { installablePluginWhere } from '../plugin/utils';
 import { TrashEntryService } from '../trash/entry/trash-entry.service';
+
+/* eslint-disable @typescript-eslint/naming-convention */
+type IDashboardImportTables = {
+  dashboard: {
+    id: string;
+    base_id: string;
+    name: string;
+    created_by: string;
+    layout: string | null;
+    last_modified_by: string | null;
+    last_modified_time: Date | null;
+  };
+  plugin_install: {
+    id: string;
+    created_by: string;
+    base_id: string;
+    plugin_id: string;
+    name: string;
+    position_id: string;
+    position: string;
+    storage: string | null;
+  };
+};
+/* eslint-enable @typescript-eslint/naming-convention */
 
 @Injectable()
 export class DashboardService {
@@ -739,6 +764,69 @@ export class DashboardService {
           layout: newLayout,
         },
       });
+    }
+
+    return {
+      dashboardIdMap: dashboardMap,
+    };
+  }
+
+  /** importDashboards on the import's own connection, which writes outside the Prisma client. */
+  async importDashboardsV2(
+    db: Kysely<unknown>,
+    baseId: string,
+    plugins: IBaseJson['plugins'][PluginPosition.Dashboard],
+    tableMap: Record<string, string>,
+    fieldMap: Record<string, string>
+  ) {
+    const dashboardMap: Record<string, string> = {};
+    const pluginInstallMap: Record<string, string> = {};
+    const userId = this.cls.get('user.id');
+    const dashboardDb = db.withTables<IDashboardImportTables>();
+    const pluginInstalls = plugins.flatMap(({ pluginInstall }) => pluginInstall);
+
+    for (const plugin of plugins) {
+      const { id, name } = plugin;
+      const newDashBoardId = generateDashboardId();
+      await dashboardDb
+        .insertInto('dashboard')
+        .values({ id: newDashBoardId, base_id: baseId, name, created_by: userId })
+        .execute();
+      dashboardMap[id] = newDashBoardId;
+    }
+
+    for (const pluginInstall of pluginInstalls) {
+      const { id, pluginId, positionId, position, name, storage } = pluginInstall;
+      const newPluginInstallId = generatePluginInstallId();
+      const newStorage = replaceStringByMap(storage, { tableMap, fieldMap });
+      await dashboardDb
+        .insertInto('plugin_install')
+        .values({
+          id: newPluginInstallId,
+          created_by: userId,
+          base_id: baseId,
+          plugin_id: pluginId,
+          name,
+          position_id: dashboardMap[positionId],
+          position,
+          storage: newStorage ?? null,
+        })
+        .execute();
+      pluginInstallMap[id] = newPluginInstallId;
+    }
+
+    for (const plugin of plugins) {
+      const { id, layout } = plugin;
+      const newLayout = replaceStringByMap(layout, { pluginInstallMap });
+      await dashboardDb
+        .updateTable('dashboard')
+        .set((eb) => ({
+          layout: newLayout ?? null,
+          last_modified_by: userId,
+          last_modified_time: eb.fn<Date>('now'),
+        }))
+        .where('id', '=', dashboardMap[id])
+        .execute();
     }
 
     return {

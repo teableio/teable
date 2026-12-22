@@ -409,6 +409,41 @@ export class InvitationService {
     });
   }
 
+  /** Deletes a space's invitations and their acceptance records, as its purge does. */
+  async deleteSpaceInvitations(spaceId: string) {
+    // delete invitation for space
+    await this.prismaService.txClient().invitation.deleteMany({
+      where: { spaceId },
+    });
+
+    // delete invitation record for space
+    await this.prismaService.txClient().invitationRecord.deleteMany({
+      where: { spaceId },
+    });
+  }
+
+  /** Deletes the invitations a user created, as their account's deletion does. */
+  async deleteInvitationsCreatedBy(userId: string) {
+    await this.prismaService.txClient().invitation.deleteMany({
+      where: {
+        createdBy: userId,
+      },
+    });
+  }
+
+  /** Deletes a project's invitations and their acceptance records, as its purge does. */
+  async deleteBaseInvitations(baseId: string) {
+    // delete invitation for base
+    await this.prismaService.txClient().invitation.deleteMany({
+      where: { baseId },
+    });
+
+    // delete invitation record for base
+    await this.prismaService.txClient().invitationRecord.deleteMany({
+      where: { baseId },
+    });
+  }
+
   async updateInvitationLink({
     invitationId,
     role,
