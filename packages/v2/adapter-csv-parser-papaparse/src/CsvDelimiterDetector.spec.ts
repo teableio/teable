@@ -52,11 +52,6 @@ const reportedCases = [
     suffix: `${'z'.repeat(70_000)}";30\nBob;last;40\n`,
   },
   {
-    name: 'equal-width comma multiline and semicolon candidates',
-    prefix: `name;full,age\nAlice,"${commaLines}`,
-    suffix: `${'z'.repeat(70_000)}",30\nBob,40\n`,
-  },
-  {
     name: 'wider false-open semicolon candidate followed by a long comma tail',
     prefix: `name;full;extra,age\nBob;"Alice,30\n${'Bob;last,40\n'.repeat(10_000)}`,
     suffix: '',
@@ -64,6 +59,20 @@ const reportedCases = [
 ];
 
 describe('CsvDelimiterDetector', () => {
+  // Papa 5.5.5+ ranks row consistency above width, so it splits this comma file on the
+  // semicolons inside the quoted value. The detector keeps the wider candidate.
+  it('keeps the comma when semicolons inside a quoted value look more consistent', () => {
+    const prefix = `name;full,age\nAlice,"${commaLines}`;
+    const suffix = `${'z'.repeat(70_000)}",30\nBob,40\n`;
+    for (const chunkSize of [1, 127, 65_536]) {
+      const detector = new CsvDelimiterDetector('\n', true);
+      pushChunks(detector, prefix, chunkSize);
+      expect(detector.delimiter()).toBeUndefined();
+      pushChunks(detector, suffix, chunkSize);
+      expect(detector.finish()).toBe(',');
+    }
+  });
+
   it.each(reportedCases)('preserves Papa scoring for $name', ({ prefix, suffix }) => {
     const expected = papaDelimiter(prefix + suffix, '\n', true);
     for (const chunkSize of [1, 127, 65_536]) {

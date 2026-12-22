@@ -38,6 +38,7 @@ const useSelectInfoMap = (currentDateFormatting: string) => {
     optionsWithExample(t('table:field.default.date.friendly'), friendlyDateFormatting, 'friendly'),
     optionsWithExample(t('table:field.default.date.us'), DateFormattingPreset.US),
     optionsWithExample(t('table:field.default.date.european'), DateFormattingPreset.European),
+    optionsWithExample('DD/MM/YYYY', DateFormattingPreset.DDMMYYYY),
     optionsWithExample(t('table:field.default.date.asia'), DateFormattingPreset.Asian),
     optionsWithExample('ISO', DateFormattingPreset.ISO),
     optionsWithExample(t('table:field.default.date.yearMonth'), DateFormattingPreset.YM),

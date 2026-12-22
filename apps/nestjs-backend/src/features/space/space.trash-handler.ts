@@ -34,19 +34,20 @@ export class SpaceTrashHandler implements ITrashResourceHandler {
     return new Set<string>();
   }
 
+  async findExistingIds(resourceIds: string[]) {
+    const rows = await this.prismaService.txClient().space.findMany({
+      where: { id: { in: resourceIds } },
+      select: { id: true },
+    });
+    return new Set(rows.map(({ id }) => id));
+  }
+
   async describe(item: ITrashResourceItem) {
     const space = await this.prismaService.space.findUnique({
       where: { id: item.resourceId },
       select: { name: true },
     });
     return { spaceId: item.resourceId, name: space?.name };
-  }
-
-  async findTrashed(resourceId: string) {
-    return this.prismaService.space.findUnique({
-      where: { id: resourceId },
-      select: { deletedTime: true },
-    });
   }
 
   async findBaseId() {

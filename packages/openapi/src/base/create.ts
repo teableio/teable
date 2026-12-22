@@ -10,6 +10,8 @@ export const createBaseRoSchema = z.object({
   spaceId: z.string(),
   name: z.string().optional(),
   icon: z.string().optional(),
+  /** Refuse a stale China creation intent before creating an ordinary base. */
+  nextSite: z.literal('cn').optional(),
 });
 
 export type ICreateBaseRo = z.infer<typeof createBaseRoSchema>;

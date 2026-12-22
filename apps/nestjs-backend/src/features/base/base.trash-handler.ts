@@ -37,6 +37,14 @@ export class BaseTrashHandler implements ITrashResourceHandler {
     return new Set<string>();
   }
 
+  async findExistingIds(resourceIds: string[]) {
+    const rows = await this.prismaService.txClient().base.findMany({
+      where: { id: { in: resourceIds } },
+      select: { id: true },
+    });
+    return new Set(rows.map(({ id }) => id));
+  }
+
   async describe(item: ITrashResourceItem) {
     const base = await this.prismaService.base.findUnique({
       where: { id: item.resourceId },
@@ -47,14 +55,6 @@ export class BaseTrashHandler implements ITrashResourceHandler {
       spaceId: base?.spaceId,
       name: base ? baseDisplayName(base.name) : undefined,
     };
-  }
-
-  async findTrashed(resourceId: string) {
-    const base = await this.prismaService.base.findUnique({
-      where: { id: resourceId },
-      select: { spaceId: true, deletedTime: true },
-    });
-    return base && { deletedTime: base.deletedTime, parentId: base.spaceId };
   }
 
   async findBaseId(resourceId: string) {
@@ -112,7 +112,9 @@ export class BaseTrashHandler implements ITrashResourceHandler {
   /** The base service checks the caller's scope itself, unless the sweep purges. */
   async purge(_baseId: string | null, resourceIds: string[], flow: ITrashFlow) {
     for (const resourceId of resourceIds) {
-      await this.baseService.permanentDeleteBase(resourceId, flow.ignorePermissionCheck);
+      await this.baseService.permanentDeleteBase(resourceId, flow.ignorePermissionCheck, {
+        requireTrashed: true,
+      });
     }
   }
 }

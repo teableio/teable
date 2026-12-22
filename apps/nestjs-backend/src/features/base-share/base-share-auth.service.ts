@@ -127,7 +127,8 @@ export class BaseShareAuthService {
       where: { shareId },
     });
 
-    if (!share?.enabled) {
+    // A share of a project in the trash, or in a trashed space, goes with it.
+    if (!share?.enabled || !(await this.isProjectLive(share.baseId))) {
       throw new CustomHttpException('Project share not found', HttpErrorCode.NOT_FOUND, {
         localization: {
           i18nKey: 'httpErrors.baseShare.notFound',
@@ -143,6 +144,14 @@ export class BaseShareAuthService {
       allowCopy: share.allowCopy,
       allowEdit: share.allowEdit,
     };
+  }
+
+  private async isProjectLive(baseId: string): Promise<boolean> {
+    const base = await this.prismaService.base.findFirst({
+      where: { id: baseId, deletedTime: null, space: { deletedTime: null } },
+      select: { id: true },
+    });
+    return Boolean(base);
   }
 
   async hasPassword(shareId: string): Promise<boolean> {

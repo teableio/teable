@@ -1,9 +1,9 @@
 /* eslint-disable @typescript-eslint/naming-convention */
 import { trace } from '@opentelemetry/api';
-import * as Sentry from '@sentry/nestjs';
 import type { V2Feature } from '@teable/openapi';
 import type { Response } from 'express';
 import type { ClsService } from 'nestjs-cls';
+import { getRequestSentryScopes } from '../../sentry-request-scope';
 import type { IClsStore } from '../../types/cls';
 
 export const X_TEABLE_V2_HEADER = 'x-teable-v2';
@@ -68,22 +68,6 @@ const getRequestAttribution = (useV2: boolean | undefined): 'v1' | 'v2' | undefi
   return undefined;
 };
 
-const getSentryScopes = (): SentryScopeLike[] => {
-  const sentryApi = Sentry as unknown as {
-    getCurrentScope?: () => SentryScopeLike | undefined;
-    getIsolationScope?: () => SentryScopeLike | undefined;
-    getCurrentHub?: () => { getScope?: () => SentryScopeLike | undefined };
-  };
-
-  const scopes = [
-    sentryApi.getCurrentScope?.(),
-    sentryApi.getIsolationScope?.(),
-    sentryApi.getCurrentHub?.()?.getScope?.(),
-  ].filter((scope): scope is SentryScopeLike => Boolean(scope));
-
-  return [...new Set(scopes)];
-};
-
 const setSentryTag = (scope: SentryScopeLike, key: string, value: string | boolean | undefined) => {
   if (value == null) {
     return;
@@ -106,7 +90,7 @@ export const setV2AttributionOnSentryScope = (
 };
 
 export const setV2AttributionOnCurrentSentryScopes = (attribution: IV2Attribution) => {
-  for (const scope of getSentryScopes()) {
+  for (const scope of getRequestSentryScopes()) {
     setV2AttributionOnSentryScope(scope, attribution);
   }
 };

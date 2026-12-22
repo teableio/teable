@@ -387,6 +387,14 @@ export class PluginService {
     );
   }
 
+  /**
+   * Removes every plugin installed in the project, in the caller's transaction, for purging the
+   * project: on a dashboard, a view, a plugin panel or a context menu alike.
+   */
+  async deleteProjectInstalls(baseId: string): Promise<void> {
+    await this.prismaService.txClient().pluginInstall.deleteMany({ where: { baseId } });
+  }
+
   async delete(id: string) {
     const userId = this.cls.get('user.id');
     const deleted = await this.prismaService.$tx(async (prisma) => {

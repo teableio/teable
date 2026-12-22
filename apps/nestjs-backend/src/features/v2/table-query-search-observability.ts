@@ -1,6 +1,5 @@
 /* eslint-disable @typescript-eslint/naming-convention */
 import { metrics } from '@opentelemetry/api';
-import * as Sentry from '@sentry/nestjs';
 import {
   createTableQueryMetricAttributes,
   type ITableQueryObservability,
@@ -8,6 +7,7 @@ import {
   type TableQueryObservabilityEvent,
   type TableQuerySearchValidationEvent,
 } from '@teable/v2-core';
+import { getRequestSentryScopes } from '../../sentry-request-scope';
 
 type SentryScopeLike = {
   setTag(key: string, value: string): void;
@@ -21,20 +21,6 @@ const parseAllowlist = (value: string | undefined): ReadonlySet<string> =>
       .map((item) => item.trim())
       .filter(Boolean)
   );
-
-const getSentryScopes = (): SentryScopeLike[] => {
-  const sentryApi = Sentry as unknown as {
-    getCurrentScope?: () => SentryScopeLike | undefined;
-    getIsolationScope?: () => SentryScopeLike | undefined;
-    getCurrentHub?: () => { getScope?: () => SentryScopeLike | undefined };
-  };
-
-  return [
-    sentryApi.getCurrentScope?.(),
-    sentryApi.getIsolationScope?.(),
-    sentryApi.getCurrentHub?.()?.getScope?.(),
-  ].filter((scope): scope is SentryScopeLike => Boolean(scope));
-};
 
 const setSentryTag = (
   scope: SentryScopeLike,
@@ -169,7 +155,7 @@ export class TableQuerySearchMetricsService implements ITableQueryObservability 
   }
 
   private annotateSentry(event: TableQueryObservabilityEvent): void {
-    for (const scope of getSentryScopes()) {
+    for (const scope of getRequestSentryScopes()) {
       setSentryTag(scope, 'teable.query.kind', event.queryKind);
       setSentryTag(scope, 'teable.query.source', event.querySource);
       setSentryTag(scope, 'teable.search.access_path', event.accessPath);

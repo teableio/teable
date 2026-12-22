@@ -4,7 +4,6 @@ import type { ModuleMetadata, OnModuleDestroy } from '@nestjs/common';
 import { Module } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { DiscoveryService, HttpAdapterHost, ModuleRef } from '@nestjs/core';
-import { SentryModule } from '@sentry/nestjs/setup';
 import Redis from 'ioredis';
 import type { ICacheConfig } from './configs/cache.config';
 import { ConfigModule } from './configs/config.module';
@@ -17,6 +16,7 @@ import { AuthModule } from './features/auth/auth.module';
 import { BaseModule } from './features/base/base.module';
 import { ExportBaseCleanupModule } from './features/base/export-cleanup/export-base-cleanup.module';
 import { BaseNodeModule } from './features/base-node/base-node.module';
+import { BaseShareOpenModule } from './features/base-share/base-share-open.module';
 import { BaseShareModule } from './features/base-share/base-share.module';
 import { BuiltinAssetsInitModule } from './features/builtin-assets-init';
 import { CanaryModule } from './features/canary';
@@ -76,7 +76,6 @@ import { WsModule } from './ws/ws.module';
 
 export const appModules = {
   imports: [
-    SentryModule.forRoot(),
     LoggerModule.register(),
     MailSenderOpenApiModule,
     MailSenderMergeModule,
@@ -105,6 +104,7 @@ export const appModules = {
     ShareModule,
     ShortLinkModule,
     BaseShareModule,
+    BaseShareOpenModule,
     NotificationModule,
     NotificationCleanupModule,
     ExportBaseCleanupModule,

@@ -8,6 +8,7 @@ import { DashboardService } from '../dashboard/dashboard.service';
 import { DashboardTrashHandler } from '../dashboard/dashboard.trash-handler';
 import { SpaceTrashHandler } from '../space/space.trash-handler';
 import { TableTrashHandler } from '../table/table.trash-handler';
+import { TrashEntryService } from './entry/trash-entry.service';
 import { TrashResourceHandlerRegistry } from './resource/trash-resource-handler.registry';
 import { TrashService } from './trash.service';
 
@@ -89,7 +90,9 @@ describe('TrashService write freeze', () => {
             {} as never,
             {} as never,
             {} as never,
-            {} as never
+            {} as never,
+            { deleteForResources: vi.fn() } as never,
+            new TrashEntryService(prismaService as never)
           )
         ),
         new FolderTrashHandler(prismaService as never, { get: vi.fn() } as never, {} as never),

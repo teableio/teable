@@ -3,6 +3,7 @@ import { Readable } from 'node:stream';
 import { setImmediate } from 'node:timers/promises';
 import { FieldType } from '@teable/core';
 import { SUPPORTEDTYPE } from '@teable/openapi';
+import { PapaparseCsvParser } from '@teable/v2-adapter-csv-parser-papaparse';
 import { Response } from 'node-fetch';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as XLSX from 'xlsx';
@@ -127,5 +128,47 @@ describe('T7528 import source flow control', () => {
     });
     expect(count).toBe(1201);
     expect(last).toBe(true);
+  });
+});
+
+describe('CSV analysis and import', () => {
+  const repeat = (count: number, row: (index: number) => string) =>
+    Array.from({ length: count }, (_, index) => row(index)).join('\n');
+
+  it.each([
+    {
+      name: 'a comma file with semicolons in every row and some short rows',
+      text: `name,tags,age,city,note\n${repeat(30, (index) =>
+        index % 3 ? `n${index},x; y; z,3,c,k` : `n${index},x; y; z,3`
+      )}`,
+      headers: ['name', 'tags', 'age', 'city', 'note'],
+    },
+    {
+      name: 'a semicolon file with decimal commas',
+      text: `Lat;Lon\n${repeat(30, () => '48,85;2,35')}`,
+      headers: ['Lat;Lon'],
+    },
+    {
+      name: 'a semicolon file with blank lines near the top',
+      text: `Name;Note\n\n\n\n${repeat(3, (index) => `n${index};hi`)}`,
+      headers: ['Name', 'Note'],
+    },
+  ])('split $name into the same columns', async ({ text, headers }) => {
+    vi.mocked(safeFetch).mockResolvedValue(
+      new Response(Readable.from([Buffer.from(text)]), { headers: [['content-type', 'text/csv']] })
+    );
+    const importer = new CsvImporter({
+      url: 'https://example.com/rows.csv',
+      type: SUPPORTEDTYPE.CSV,
+    });
+    const [sheet] = Object.values((await importer.genColumns()).worksheets);
+    const imported = await new PapaparseCsvParser().parseAsync({
+      type: 'stream',
+      data: Readable.from([Buffer.from(text)]),
+    });
+
+    expect(imported._unsafeUnwrap().headers).toEqual(headers);
+    // Rows wider than the header add trailing `Field N` columns to the analysis only.
+    expect(sheet.columns.slice(0, headers.length).map(({ name }) => name)).toEqual(headers);
   });
 });

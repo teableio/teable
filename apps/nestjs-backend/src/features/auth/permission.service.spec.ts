@@ -61,6 +61,15 @@ describe('PermissionService', () => {
 
     beforeEach(() => {
       prismaServiceMock.tableMeta.findUnique.mockResolvedValue({ baseId } as never);
+      prismaServiceMock.base.findUnique.mockResolvedValue({
+        id: baseId,
+        spaceId: 'spcShared',
+        deletedTime: null,
+      } as never);
+      prismaServiceMock.space.findUnique.mockResolvedValue({
+        id: 'spcShared',
+        deletedTime: null,
+      } as never);
       prismaServiceMock.baseNode.findMany.mockResolvedValue([
         { id: 'bnoFolder', parentId: null, resourceType: 'folder', resourceId: null },
         { id: 'bnoNested', parentId: 'bnoFolder', resourceType: 'folder', resourceId: null },
@@ -517,6 +526,18 @@ describe('PermissionService', () => {
       });
     });
 
+    it('refuses a project whose space is in the trash', async () => {
+      prismaServiceMock.space.findUnique.mockResolvedValue({
+        isTemplate: false,
+        deletedTime: new Date(),
+      } as any);
+      lookups(null, null);
+
+      await expect(service['getPermissionByBaseId'](snapshotBase.id)).rejects.toMatchObject({
+        code: HttpErrorCode.RESTRICTED_RESOURCE,
+      });
+    });
+
     it('still gives an app in an ordinary project its owner permissions', async () => {
       prismaServiceMock.space.findUnique.mockResolvedValue({ isTemplate: false } as any);
       lookups(null, null);
@@ -692,6 +713,15 @@ describe('PermissionService', () => {
     ];
 
     it('opens a workflow in its subtree and no other', async () => {
+      prismaServiceMock.base.findUnique.mockResolvedValue({
+        id: baseId,
+        spaceId: 'spcxxxxxxxxxxxx',
+        deletedTime: null,
+      } as never);
+      prismaServiceMock.space.findUnique.mockResolvedValue({
+        id: 'spcxxxxxxxxxxxx',
+        deletedTime: null,
+      } as never);
       prismaServiceMock.baseNode.findMany.mockResolvedValue(nodes as any);
       prismaServiceMock.baseShare.findFirst.mockResolvedValue({
         baseId,

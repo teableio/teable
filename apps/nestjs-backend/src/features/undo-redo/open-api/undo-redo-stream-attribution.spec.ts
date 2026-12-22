@@ -29,10 +29,8 @@ import { UndoRedoService, X_TEABLE_UNDO_REDO_ENGINE_HEADER } from './undo-redo.s
 
 const { sentryScope } = vi.hoisted(() => ({ sentryScope: { setTag: vi.fn() } }));
 
-vi.mock('@sentry/nestjs', () => ({
-  getCurrentScope: () => sentryScope,
-  getIsolationScope: () => sentryScope,
-  getCurrentHub: () => ({ getScope: () => sentryScope }),
+vi.mock('../../../sentry-request-scope', () => ({
+  getRequestSentryScopes: () => [sentryScope],
 }));
 
 const tableId = `tbl${'a'.repeat(16)}`;

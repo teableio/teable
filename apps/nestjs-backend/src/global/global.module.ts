@@ -36,6 +36,7 @@ import { InteractiveQueryCancellationInterceptor } from '../features/v2/interact
 import { RequestInfoMiddleware } from '../middleware/request-info.middleware';
 import { SessionCsrfMiddleware } from '../middleware/session-csrf.middleware';
 import { PerformanceCacheModule } from '../performance-cache';
+import { sentryRequestScopeMiddleware } from '../sentry-request-scope';
 import { RouteTracingInterceptor } from '../tracing/route-tracing.interceptor';
 import { getI18nPath, getI18nTypesOutputPath } from '../utils/i18n.js';
 import { DataDbClientManager } from './data-db-client-manager.service';
@@ -179,6 +180,7 @@ export class GlobalModule implements NestModule {
     // middleware runs in module registration order, which the EE module graph does not
     // control, and a consumer-based registration could end up after the request logger.
     expressApp?.use?.(this.clsMiddleware.use);
+    expressApp?.use?.(sentryRequestScopeMiddleware);
 
     consumer
       .apply(SessionCsrfMiddleware)

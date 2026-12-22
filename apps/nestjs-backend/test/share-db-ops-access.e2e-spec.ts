@@ -2,9 +2,13 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import type { INestApplication } from '@nestjs/common';
 import { FieldKeyType, FieldType, IdPrefix, ViewType } from '@teable/core';
 import {
+  createBaseShare,
+  deleteBaseShare,
   disableShareView,
   enableShareView,
+  getBaseNodeList,
   updateRecord,
+  updateTableName,
   updateViewColumnMeta,
   updateViewName,
   updateViewShareMeta,
@@ -24,6 +28,7 @@ import {
 
 type IWireMessage = {
   a?: string;
+  id?: unknown;
   c?: string;
   d?: string;
   error?: { code?: string | number; message?: string };
@@ -46,7 +51,9 @@ const ask = async (connection: Connection, message: IWireMessage & Record<string
   const { promise, resolve, reject } = Promise.withResolvers<IWireMessage>();
   const onReceive = (request: ConnectionReceiveRequest) => {
     const data: IWireMessage | undefined = request.data;
-    if (data?.a !== message.a || data.c !== message.c) return;
+    if (data?.a !== message.a) return;
+    // A query is answered by its number, a document by its name
+    if (message.id === undefined ? data.c !== message.c : data.id !== message.id) return;
     if (message.d !== undefined && data.d !== message.d) return;
     connection.removeListener('receive', onReceive);
     // Answered here: the client library has no document waiting for this reply.
@@ -87,11 +94,13 @@ describe('ShareDB ops catch-up access (e2e)', () => {
   const connections: Connection[] = [];
   const aheadVersion = 100000;
 
-  const connect = (options: { cookie?: string; shareId?: string } = {}) => {
-    const query = options.shareId ? `?shareId=${options.shareId}` : '';
+  const connect = ({
+    cookie,
+    ...shares
+  }: { cookie?: string; shareId?: string; baseShareId?: string } = {}) => {
     const connection = shareDbService.connect(undefined, {
-      url: `ws://localhost:${process.env.PORT}/socket${query}`,
-      headers: options.cookie ? { cookie: options.cookie } : {},
+      url: `ws://localhost:${process.env.PORT}/socket?${new URLSearchParams(shares)}`,
+      headers: cookie ? { cookie } : {},
     });
     connection.on('error', () => undefined);
     connections.push(connection);
@@ -220,6 +229,84 @@ describe('ShareDB ops catch-up access (e2e)', () => {
       v: 1,
     });
     expect(reply.error).toBeDefined();
+  });
+
+  describe('a query that reconnects', () => {
+    // A client that reconnects names the documents it had, which are not to be taken at its word.
+    const resume = (connection: Connection, collection: string, docId: string) =>
+      ask(connection, { a: 'qs', id: 1, c: collection, q: {}, r: [[docId, aheadVersion]] });
+
+    const docs = () => [
+      { collection: `${IdPrefix.Table}_${baseId}`, docId: table.id },
+      { collection: `${IdPrefix.Field}_${table.id}`, docId: table.fields[0].id },
+      { collection: `${IdPrefix.View}_${table.id}`, docId: table.defaultViewId! },
+      { collection: recordCollection(), docId: recordId() },
+    ];
+
+    const editAll = async (name: string) => {
+      await updateTableName(baseId, table.id, { name });
+      await updateField(table.id, table.fields[0].id, { name });
+      await updateViewName(table.id, table.defaultViewId!, { name });
+      await updateRecord(table.id, recordId(), {
+        fieldKeyType: FieldKeyType.Id,
+        record: { fields: { [table.fields[0].id]: name } },
+      });
+    };
+
+    const resumeAll = (credentials: Parameters<typeof connect>[0]) =>
+      Promise.all(
+        docs().map(async ({ collection, docId }) => {
+          const connection = connect(credentials);
+          const ops = liveOpsFor(connection, collection, docId);
+          const { error } = await resume(connection, collection, docId);
+          return { collection, ops, error };
+        })
+      );
+
+    it('is refused to a stranger, who hears nothing afterwards', async () => {
+      const member = await resumeAll({ cookie: ownerCookie });
+      const strangers = [
+        ...(await resumeAll({})),
+        ...(await resumeAll({ cookie: outsiderCookie })),
+      ];
+      expect(member.filter(({ error }) => error)).toEqual([]);
+      expect(strangers.filter(({ error }) => !error)).toEqual([]);
+
+      await editAll(`resumed ${Date.now()}`);
+      await vi.waitFor(() => expect(member.filter(({ ops }) => !ops.length)).toEqual([]), {
+        timeout: 8000,
+      });
+      await sleep(800);
+      expect(strangers.filter(({ ops }) => ops.length)).toEqual([]);
+    });
+  });
+
+  it('keeps a project share of one table to that table', async () => {
+    const nodes = (await getBaseNodeList(baseId)).data;
+    const { shareId: baseShareId } = (
+      await createBaseShare(baseId, {
+        nodeId: nodes.find(({ resourceId }) => resourceId === table.id)!.id,
+      })
+    ).data;
+    const tables = `${IdPrefix.Table}_${baseId}`;
+    const visitor = connect({ baseShareId });
+    const own = liveOpsFor(visitor, tables, table.id);
+    const other = liveOpsFor(visitor, tables, otherTable.id);
+
+    expect((await subscribeAt(visitor, tables, table.id)).error).toBeUndefined();
+    expect((await subscribeAt(visitor, tables, otherTable.id)).error).toBeDefined();
+    const bulk = { a: 'bs', c: tables, b: { [table.id]: 0, [otherTable.id]: 0 } };
+    expect((await ask(visitor, bulk)).error).toBeDefined();
+    // A fetch is answered, without the ops of the table the share does not cover
+    expect((await ask(visitor, { ...bulk, a: 'bf' })).error).toBeUndefined();
+
+    await updateTableName(baseId, otherTable.id, { name: 'renamed out of the share' });
+    await updateTableName(baseId, table.id, { name: 'renamed in the share' });
+    await vi.waitFor(() => expect(JSON.stringify(own)).toContain('renamed in the share'), {
+      timeout: 8000,
+    });
+    expect(other).toEqual([]);
+    await deleteBaseShare(baseId, baseShareId);
   });
 
   describe('what the visitor of a view share hears', () => {

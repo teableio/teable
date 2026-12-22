@@ -96,6 +96,19 @@ describe('DateFieldCore', () => {
       },
     });
     expect(europeanField.convertStringToCellValue('5/1/2024')).toBe('2024-01-05T00:00:00.000Z');
+    const ddMmYyyyField = plainToInstance(DateFieldCore, {
+      ...json,
+      options: {
+        formatting: {
+          date: DateFormattingPreset.DDMMYYYY,
+          time: TimeFormatting.None,
+          timeZone: DEFAULT_TIME_ZONE,
+        },
+        defaultValue: 'now',
+      },
+    });
+    expect(ddMmYyyyField.cellValue2String('2026-01-08T00:00:00.000Z')).toBe('08/01/2026');
+    expect(ddMmYyyyField.convertStringToCellValue('08/01/2026')).toBe('2026-01-08T00:00:00.000Z');
     const usField = plainToInstance(DateFieldCore, {
       ...json,
       options: {

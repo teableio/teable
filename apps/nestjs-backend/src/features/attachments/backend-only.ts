@@ -20,6 +20,13 @@ export const BACKEND_ONLY_DIRS: ReadonlySet<string> = new Set(
   [...BACKEND_ONLY_UPLOAD_TYPES].map((type) => StorageAdapter.getDir(type))
 );
 
+/** The top-level dir an object key (relative to its bucket) lands in once `.` and `..` are resolved. */
+export const objectKeyTopDir = (key: string): string | undefined =>
+  posix
+    .normalize(`/${key.replaceAll('\\', '/')}`)
+    .split('/')
+    .find(Boolean);
+
 /**
  * Whether an object key (relative to its bucket) lands in a backend-only dir once
  * `.` and `..` segments are resolved. A stored attachment path is only as
@@ -30,10 +37,7 @@ export const isBackendOnlyObjectKey = (key: string): boolean => {
   if (typeof key !== 'string') {
     return false;
   }
-  const [dir] = posix
-    .normalize(`/${key.replaceAll('\\', '/')}`)
-    .split('/')
-    .filter(Boolean);
+  const dir = objectKeyTopDir(key);
   return dir !== undefined && BACKEND_ONLY_DIRS.has(dir);
 };
 

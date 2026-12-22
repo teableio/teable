@@ -36,20 +36,20 @@ export class DashboardTrashHandler implements ITrashResourceHandler {
     return new Set(rows.map(({ id }) => id));
   }
 
+  async findExistingIds(resourceIds: string[]) {
+    const rows = await this.prismaService.txClient().dashboard.findMany({
+      where: { id: { in: resourceIds } },
+      select: { id: true },
+    });
+    return new Set(rows.map(({ id }) => id));
+  }
+
   async describe(item: ITrashResourceItem) {
     const dashboard = await this.prismaService.dashboard.findUnique({
       where: { id: item.resourceId },
       select: { name: true, baseId: true },
     });
     return { baseId: dashboard?.baseId, dashboardId: item.resourceId, name: dashboard?.name };
-  }
-
-  async findTrashed(resourceId: string) {
-    const row = await this.prismaService.dashboard.findUnique({
-      where: { id: resourceId },
-      select: { baseId: true, deletedTime: true },
-    });
-    return row && { deletedTime: row.deletedTime, parentId: row.baseId };
   }
 
   async findBaseId(resourceId: string) {

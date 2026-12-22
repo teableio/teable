@@ -20,10 +20,12 @@ import { authMiddleware } from './auth.middleware';
 import type { IRawOpMap } from './interface';
 import { RealtimeMetricsService } from './metrics/realtime-metrics.service';
 import { registerQueryCancellation } from './query-cancellation';
+import { registerQueryReconnectCheck } from './query-reconnect';
 import { RepairAttachmentOpService } from './repair-attachment-op/repair-attachment-op.service';
 import { ShareDbAdapter } from './share-db.adapter';
 import { RedisPubSub } from './sharedb-redis.pubsub';
 import { stripInstructionlessComponents } from './utils';
+import { registerVersionedSubscribeCheck } from './versioned-subscribe.middleware';
 import {
   createCanReadViewShareConfig,
   registerViewShareConfigFilter,
@@ -83,6 +85,7 @@ export class ShareDbService extends ShareDBClass {
     }
     this.pubsub = new RedisPubSub({ redisURI: redis.uri });
 
+    registerQueryReconnectCheck(this);
     registerQueryCancellation(this);
     authMiddleware(this, {
       sessionHandleService: this.sessionHandleService,
@@ -91,6 +94,9 @@ export class ShareDbService extends ShareDBClass {
       prismaService: this.prismaService,
       userOrganizationResolver: this.userOrganizationResolver,
     });
+    registerVersionedSubscribeCheck(this, (agent, collection, ids) =>
+      this.shareDbAdapter.assertDocsReadable(agent, collection, ids)
+    );
     registerViewShareConfigFilter(this, createCanReadViewShareConfig(this.prismaService));
     registerViewShareVisitorOpsFilter(this, (agent, docType, tableId) =>
       this.shareDbAdapter.listReadableDocIds(agent, docType, tableId)

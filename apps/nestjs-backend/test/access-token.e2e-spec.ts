@@ -36,6 +36,9 @@ import {
   GET_SPACE_LIST,
   UPDATE_SPACE_COLLABORATE,
   DELETE_SPACE_COLLABORATOR,
+  DELETE_SPACE_BASE_COLLABORATORS,
+  ADD_SPACE_COLLABORATOR,
+  getSpaceCollaboratorList,
   CREATE_ACCESS_TOKEN,
   USER_ME,
   PrincipalType,
@@ -494,7 +497,7 @@ describe('OpenAPI AccessTokenController (e2e)', () => {
       expect(error?.status).toEqual(401);
     });
 
-    it('space collaborator operations with space|read token should still enforce role hierarchy', async () => {
+    it('space collaborator operations need space|invite_email on a token and still enforce role hierarchy', async () => {
       const creatorEmail = `creator-token-${Date.now()}@example.com`;
       const viewerEmail = `viewer-token-${Date.now()}@example.com`;
       const creatorAxios = await createNewUserAxios({
@@ -529,18 +532,61 @@ describe('OpenAPI AccessTokenController (e2e)', () => {
           name: 'creator token base',
         });
 
-        const creatorTokenRes = await creatorAxios.post<CreateAccessTokenVo>(CREATE_ACCESS_TOKEN, {
-          name: 'creator space read token',
-          description: 'creator space read token',
-          scopes: ['space|read'],
-          baseIds: [creatorBase.id],
-          spaceIds: [testSpaceId],
-          expiredTime: dayjs(Date.now() + 1000 * 60 * 60 * 24).format('YYYY-MM-DD'),
-        });
+        const createCreatorTokenAxios = async (scopes: string[]) => {
+          const tokenRes = await creatorAxios.post<CreateAccessTokenVo>(CREATE_ACCESS_TOKEN, {
+            name: `creator ${scopes.join(' ')} token`,
+            description: 'creator space token',
+            scopes,
+            baseIds: [creatorBase.id],
+            spaceIds: [testSpaceId],
+            expiredTime: dayjs(Date.now() + 1000 * 60 * 60 * 24).format('YYYY-MM-DD'),
+          });
+          const tokenAxios = createAxios();
+          tokenAxios.defaults.baseURL = defaultAxios.defaults.baseURL;
+          tokenAxios.defaults.headers.common.Authorization = `Bearer ${tokenRes.data.token}`;
+          return tokenAxios;
+        };
 
-        const creatorTokenAxios = createAxios();
-        creatorTokenAxios.defaults.baseURL = defaultAxios.defaults.baseURL;
-        creatorTokenAxios.defaults.headers.common.Authorization = `Bearer ${creatorTokenRes.data.token}`;
+        // A token granted only space|read cannot change members, though its user can.
+        const readTokenAxios = await createCreatorTokenAxios(['space|read']);
+        const viewer = { principalId: viewerUserId, principalType: PrincipalType.User };
+        const readTokenErrors = await Promise.all([
+          getError(() =>
+            readTokenAxios.patch(urlBuilder(UPDATE_SPACE_COLLABORATE, { spaceId: testSpaceId }), {
+              ...viewer,
+              role: Role.Commenter,
+            })
+          ),
+          getError(() =>
+            readTokenAxios.delete(urlBuilder(DELETE_SPACE_COLLABORATOR, { spaceId: testSpaceId }), {
+              params: viewer,
+            })
+          ),
+          getError(() =>
+            readTokenAxios.delete(
+              urlBuilder(DELETE_SPACE_BASE_COLLABORATORS, { spaceId: testSpaceId }),
+              { params: viewer }
+            )
+          ),
+          getError(() =>
+            readTokenAxios.post(urlBuilder(ADD_SPACE_COLLABORATOR, { spaceId: testSpaceId }), {
+              collaborators: [viewer],
+              role: Role.Editor,
+            })
+          ),
+        ]);
+        expect(readTokenErrors.map((error) => error?.status)).toEqual([403, 403, 403, 403]);
+        const { data: afterReadToken } = await getSpaceCollaboratorList(testSpaceId, {
+          type: PrincipalType.User,
+        });
+        expect(
+          afterReadToken.collaborators.find(({ userId }) => userId === viewerUserId)?.role
+        ).toBe(Role.Viewer);
+
+        const creatorTokenAxios = await createCreatorTokenAxios([
+          'space|read',
+          'space|invite_email',
+        ]);
 
         const updateViewerRes = await creatorTokenAxios.patch(
           urlBuilder(UPDATE_SPACE_COLLABORATE, { spaceId: testSpaceId }),

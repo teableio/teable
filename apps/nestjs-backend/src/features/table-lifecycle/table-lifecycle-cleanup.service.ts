@@ -1,7 +1,7 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger } from '@nestjs/common';
 import { IdPrefix } from '@teable/core';
 import { PrismaService } from '@teable/db-main-prisma';
-import { ResourceType } from '@teable/openapi';
+import { TrashType } from '@teable/openapi';
 import type { IDataDbRoutingOptions } from '../../global/data-db-client-manager.service';
 import {
   classifyDataDbRuntimeError,
@@ -12,12 +12,14 @@ import { RawOpType } from '../../share-db/interface';
 import { RawOpStagingService } from '../../share-db/raw-op-staging.service';
 import { RecordHistoryColdStorageService } from '../record-history-cold/record-history-cold-storage.service';
 import { TableMutationCacheInvalidator } from '../table/open-api/table-mutation-cache-invalidator';
+import { TrashEntryService } from '../trash/entry/trash-entry.service';
 import { TablePurgeHookRegistry } from './table-purge.hook';
 
 /** Host metadata, sidecar storage and physical-retirement policy shared by lifecycle callers. */
 @Injectable()
 export class TableLifecycleCleanupService {
   private readonly logger = new Logger(TableLifecycleCleanupService.name);
+  @Inject(TrashEntryService) private readonly trashEntryService!: TrashEntryService;
 
   constructor(
     private readonly prismaService: PrismaService,
@@ -344,8 +346,9 @@ export class TableLifecycleCleanupService {
     }
 
     // clean trash for table
-    await metaPrisma.trash.deleteMany({
-      where: { resourceId: { in: tableIds }, resourceType: ResourceType.Table },
+    await this.trashEntryService.deleteResourceEntries({
+      resourceType: TrashType.Table,
+      resourceIds: tableIds,
     });
   }
 }

@@ -52,13 +52,10 @@ export interface ITrashResourceHandler {
   listTrashed(baseId: string): Promise<{ id: string; name: string }[]>;
   /** Which of these resources are in use, not deleted: their trash rows are stale. */
   findLiveIds(resourceIds: string[]): Promise<Set<string>>;
+  /** Which of these resources still exist, deleted or not: the trash rows of the others are stale. */
+  findExistingIds(resourceIds: string[]): Promise<Set<string>>;
   /** The name and scope columns of the item's audit row, read while the resource exists. */
   describe(item: ITrashResourceItem): Promise<Record<string, unknown> | undefined>;
-  /**
-   * When the resource was deleted and what its trash entry sits under (its project, or a project's
-   * space), for the entry its delete event writes. Unset for a kind whose delete writes its own.
-   */
-  findTrashed?(resourceId: string): Promise<{ deletedTime: Date | null; parentId?: string } | null>;
   /** The project the resource is in, or is; null when it is gone, or for a space. */
   findBaseId(resourceId: string): Promise<string | null>;
   /** Brings the resource back; a kind that holds others returns those it brought back too. */
@@ -80,10 +77,6 @@ export interface ITrashResourceHandler {
    */
   purgeEmptied?(baseId: string): Promise<void>;
 }
-
-/** A handler whose kind's delete event the trash listener records: it reads the trashed state. */
-export type ITrashRecordedHandler = ITrashResourceHandler &
-  Required<Pick<ITrashResourceHandler, 'findTrashed'>>;
 
 /**
  * The handlers an edition's trash module lists. Listed per module, not discovered app-wide: the

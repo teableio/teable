@@ -6,7 +6,7 @@ const cancellationScope = Symbol('shareDbQueryCancellation');
 
 type Agent = ShareDB.middleware.ConnectContext['agent'];
 
-interface IQueryEmitter {
+export interface IQueryEmitter {
   options: unknown;
   destroy(): void;
   onError(error: Error): void;
@@ -23,7 +23,7 @@ interface IQueryScope {
 
 type ScopedOptions = { [cancellationScope]?: IQueryScope };
 
-type QueryAgent = Agent & {
+export type QueryAgent = Agent & {
   subscribedQueries: Record<number, IQueryEmitter | undefined>;
 };
 
@@ -35,7 +35,7 @@ type QuerySubscribeCallback = (
   extra?: unknown
 ) => void;
 
-type QueryBackend = ShareDB & {
+export type QueryBackend = ShareDB & {
   querySubscribe(
     agent: Agent,
     collection: string,

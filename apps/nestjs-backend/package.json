@@ -265,7 +265,7 @@
     "object-sizeof": "2.6.4",
     "ollama-ai-provider-v2": "4.0.1",
     "p-limit": "7.3.2",
-    "papaparse": "5.4.1",
+    "papaparse": "5.7.2",
     "passport": "0.7.0",
     "passport-apple": "2.0.2",
     "passport-github2": "0.1.12",

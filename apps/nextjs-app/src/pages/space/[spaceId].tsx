@@ -4,6 +4,7 @@ import { ReactQueryKeys } from '@teable/sdk';
 import type { GetServerSideProps } from 'next';
 import type { ReactElement } from 'react';
 import { SpaceInnerPage } from '@/features/app/blocks/space';
+import { isProjectListIntent } from '@/features/app/components/space/project-list-intent';
 import { SpaceInnerLayout } from '@/features/app/layouts/SpaceInnerLayout';
 import { settingConfig } from '@/features/i18n/setting.config';
 import { spaceConfig } from '@/features/i18n/space.config';
@@ -40,13 +41,10 @@ export const getServerSideProps: GetServerSideProps = withEnv(
       const basesInSpace = baseList.filter((base) => base.spaceId === spaceId);
       const isOwner = space.role === Role.Owner;
 
-      // Check if this is a template apply request - skip auto-create if so
       const { action, tid } = context.query;
       const isTemplateApply = action === 'createFromTemplate' && tid;
-
-      // If owner enters an empty space, auto-create a base and redirect
-      // Skip auto-create if template apply is requested
-      if (isOwner && basesInSpace.length === 0 && !isTemplateApply) {
+      const autoCreate = !isTemplateApply && !isProjectListIntent(context.query);
+      if (isOwner && basesInSpace.length === 0 && autoCreate) {
         const newBase = await ssrApi.createBase({
           spaceId: spaceId as string,
         });

@@ -294,7 +294,13 @@ export class UserService {
       await this.checkWaitlistInviteCode(inviteCode);
     }
 
-    return await this.createUser(user, account, defaultSpaceName, autoSpaceCreation);
+    // A social login returning to an invitation must not provision an extra space.
+    const returnTo = this.cls.get('oauthRedirectUri');
+    const invited =
+      returnTo &&
+      /^\/invite\?/.test(returnTo) &&
+      new URLSearchParams(returnTo.slice(8)).has('invitationId');
+    return await this.createUser(user, account, defaultSpaceName, autoSpaceCreation && !invited);
   }
 
   throwIfEmailDomainBanned(email: string, bannedEmailDomains?: string[] | null) {

@@ -18,7 +18,7 @@ import type {
   IUserInfoVo,
   V2Feature,
 } from '@teable/openapi';
-import { BaseNodeResourceType, ShortLinkType } from '@teable/openapi';
+import { BaseNodeResourceType, ShortLinkType, TrashType } from '@teable/openapi';
 import type { PreviewEffect, PreviewResourceReference } from '@teable/v2-command-explain';
 import { Knex } from 'knex';
 import { isString, keyBy, omit } from 'lodash';
@@ -45,6 +45,7 @@ import type { IV2Decision } from '../canary/canary.service';
 import { CanaryService } from '../canary/canary.service';
 import { resourceDescriptorOf } from '../resource/resource-descriptor';
 import { ShortLinkService } from '../short-link/short-link.service';
+import { TrashEntryService } from '../trash/entry/trash-entry.service';
 import type { IBaseNodeListExtension } from './base-node-list.extension';
 import { BASE_NODE_LIST_EXTENSIONS } from './base-node-list.extension';
 import { buildBaseNodeUrl } from './base-node-url.helper';
@@ -114,6 +115,7 @@ export class BaseNodeService {
   private readonly logger = new Logger(BaseNodeService.name);
 
   @Inject(EventEmitterService) private readonly eventEmitterService!: EventEmitterService;
+  @Inject(TrashEntryService) private readonly trashEntryService!: TrashEntryService;
   @Optional()
   @Inject(DistributedLockService)
   private readonly distributedLockService?: DistributedLockService;
@@ -1034,7 +1036,7 @@ export class BaseNodeService {
     return subtree
       .filter((n) => resourceDescriptorOf(n.resourceType)?.nodeEvents)
       .map((n) => ({
-        resourceType: n.resourceType as string,
+        resourceType: n.resourceType as string as TrashType,
         resourceId: n.resourceId,
         parentId: n.id === root.id ? baseId : folderIdOfNode.get(n.parentId!)!,
         deletedTime,
@@ -1060,15 +1062,14 @@ export class BaseNodeService {
     // folders: a trash row names a folder only once that folder is in the trash, so whatever
     // stops this before then leaves ordinary entries of the project.
     const rowKeys = rows
-      .filter((row) => row.resourceType !== BaseNodeResourceType.Folder)
+      .filter((row) => row.resourceType !== TrashType.Folder)
       .map(({ resourceType, resourceId }) => ({ resourceType, resourceId }));
-    await this.prismaService.$tx(async (prisma) => {
-      await prisma.trash.deleteMany({ where: { OR: rowKeys } });
-      await prisma.trash.createMany({
-        data: rows
-          .filter((row) => row.resourceType !== BaseNodeResourceType.Folder)
-          .map((row) => ({ ...row, parentId: baseId })),
-      });
+    await this.prismaService.$tx(async () => {
+      await this.trashEntryService.replaceEntries(
+        rows
+          .filter((row) => row.resourceType !== TrashType.Folder)
+          .map((row) => ({ ...row, parentId: baseId }))
+      );
     });
 
     const resources = this.orderForFolderDelete(subtree);
@@ -1108,7 +1109,7 @@ export class BaseNodeService {
   private async settleFailedFolderTrash(
     baseId: string,
     resources: IFolderSubtreeNode[],
-    rowKeys: { resourceType: string; resourceId: string }[]
+    rowKeys: { resourceType: TrashType; resourceId: string }[]
   ) {
     const live = await this.liveResourceIds(baseId, resources);
     const deleted = resources.filter((n) => !live.has(n.resourceId));
@@ -1117,9 +1118,9 @@ export class BaseNodeService {
     }
     const deletedIds = new Set(deleted.map((n) => n.resourceId));
     await this.prismaService.$tx(async (prisma) => {
-      await prisma.trash.deleteMany({
-        where: { OR: rowKeys.filter((key) => !deletedIds.has(key.resourceId)) },
-      });
+      await this.trashEntryService.deleteEntries(
+        rowKeys.filter((key) => !deletedIds.has(key.resourceId))
+      );
       await prisma.baseNode.deleteMany({ where: { id: { in: deleted.map((n) => n.id) } } });
     });
     // They are gone like anything deleted on its own: their shares, pins, recent visits and
@@ -1133,7 +1134,7 @@ export class BaseNodeService {
     baseId: string,
     subtree: IFolderSubtreeNode[],
     rows: ReturnType<BaseNodeService['buildFolderTrashRows']>,
-    rowKeys: { resourceType: string; resourceId: string }[],
+    rowKeys: { resourceType: TrashType; resourceId: string }[],
     deletedTime: Date
   ) {
     await this.prismaService.$tx(async (prisma) => {
@@ -1162,15 +1163,12 @@ export class BaseNodeService {
       const writtenTime = new Map(
         written.map((row) => [`${row.resourceType}:${row.resourceId}`, row.deletedTime])
       );
-      await prisma.trash.deleteMany({
-        where: { OR: rows.map(({ resourceType, resourceId }) => ({ resourceType, resourceId })) },
-      });
-      await prisma.trash.createMany({
-        data: rows.map((row) => ({
+      await this.trashEntryService.replaceEntries(
+        rows.map((row) => ({
           ...row,
           deletedTime: writtenTime.get(`${row.resourceType}:${row.resourceId}`) ?? row.deletedTime,
-        })),
-      });
+        }))
+      );
       await prisma.baseNode.deleteMany({ where: { id: { in: subtree.map((n) => n.id) } } });
       for (const hook of this.folderLifecycleHooks ?? []) {
         await hook.onFoldersTrashed(baseId, folders);

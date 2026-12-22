@@ -9,6 +9,8 @@ import type { IClsStore } from '../../types/cls';
 import type { AuditScope } from '../audit/audit-scope';
 import type { PermissionService } from '../auth/permission.service';
 import type { CollaboratorService } from '../collaborator/collaborator.service';
+import type { PinService } from '../pin/pin.service';
+import { TrashEntryService } from '../trash/entry/trash-entry.service';
 import { DashboardModule } from './dashboard.module';
 import { DashboardService } from './dashboard.service';
 
@@ -61,7 +63,9 @@ describe('DashboardService audit', () => {
       cls,
       {} as CollaboratorService,
       { emitAtomic } as unknown as AuditScope,
-      {} as PermissionService
+      {} as PermissionService,
+      {} as PinService,
+      {} as TrashEntryService
     );
   });
 
@@ -123,6 +127,7 @@ describe('DashboardService permanent delete', () => {
     pluginInstall: { deleteMany: vi.fn() },
     trash: { deleteMany: vi.fn() },
   };
+  const pinService = { deleteForResources: vi.fn() };
   const prismaService = {
     txClient: () => tx,
     $tx: vi.fn(async (fn: (prisma: typeof tx) => unknown) => fn(tx)),
@@ -132,11 +137,15 @@ describe('DashboardService permanent delete', () => {
     {} as ClsService<IClsStore>,
     {} as CollaboratorService,
     {} as AuditScope,
-    {} as PermissionService
+    {} as PermissionService,
+    pinService as unknown as PinService,
+    new TrashEntryService(prismaService)
   );
 
   it('deletes nothing outside its base, and reports a dashboard no longer in it as not found', async () => {
     tx.dashboard.deleteMany.mockResolvedValue({ count: 0 });
+    // It was moved to another base: it still exists there.
+    tx.dashboard.findMany.mockResolvedValue([{ id: 'dsh1' }]);
 
     await expect(service.deleteDashboard('bse1', 'dsh1', true)).rejects.toMatchObject({
       code: HttpErrorCode.NOT_FOUND,
@@ -150,6 +159,7 @@ describe('DashboardService permanent delete', () => {
     expect(tx.trash.deleteMany).toHaveBeenCalledWith({
       where: { resourceType: TrashType.Dashboard, resourceId: { in: ['dsh1'] }, parentId: 'bse1' },
     });
+    expect(pinService.deleteForResources).toHaveBeenLastCalledWith([]);
   });
 
   it('purges every dashboard of a base, trashed ones included, before their widgets', async () => {
@@ -172,6 +182,7 @@ describe('DashboardService permanent delete', () => {
     expect(tx.trash.deleteMany).toHaveBeenLastCalledWith({
       where: { resourceType: TrashType.Dashboard, resourceId: dashboardIds, parentId: 'bse1' },
     });
+    expect(pinService.deleteForResources).toHaveBeenLastCalledWith(['dsh1', 'dsh2']);
     expect(tx.dashboard.deleteMany.mock.invocationCallOrder.at(-1)).toBeLessThan(
       tx.pluginInstall.deleteMany.mock.invocationCallOrder.at(-1)!
     );
@@ -207,7 +218,9 @@ describe('DashboardService beside a permanent delete', () => {
     { get: vi.fn(() => 'usrActor') } as unknown as ClsService<IClsStore>,
     {} as CollaboratorService,
     { emitAtomic: vi.fn() } as unknown as AuditScope,
-    {} as PermissionService
+    {} as PermissionService,
+    {} as PinService,
+    {} as TrashEntryService
   );
   const lockStatement = () => (tx.$queryRaw.mock.calls[0][0] as string[]).join('?');
   const firstCall = (fn: { mock: { invocationCallOrder: number[] } }) =>

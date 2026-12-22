@@ -7,6 +7,7 @@ import {
   Post,
   Get,
   Delete,
+  Inject,
   Query,
   UploadedFile,
   UseInterceptors,
@@ -71,13 +72,15 @@ import {
 import { ClsService } from 'nestjs-cls';
 import { CustomHttpException } from '../../custom.exception';
 import { EmitControllerEvent } from '../../event-emitter/decorators/emit-controller-event.decorator';
-import { Events } from '../../event-emitter/events';
+import { EventEmitterService } from '../../event-emitter/event-emitter.service';
+import { Events, SpaceEventFactory } from '../../event-emitter/events';
 import { avatarUploadInterceptorOptions } from '../../utils/avatar';
 import { ZodValidationPipe } from '../../zod.validation.pipe';
 import { Permissions } from '../auth/decorators/permissions.decorator';
 import { BasePersonalOrderService } from '../base/base-personal-order.service';
 import { CollaboratorService } from '../collaborator/collaborator.service';
 import { InvitationService } from '../invitation/invitation.service';
+import { trashThenPurge } from '../trash/trash-then-purge';
 import { LastVisitService } from '../user/last-visit/last-visit.service';
 import { maskAiIntegrationConfig, maskAiIntegrationRow } from './ai-integration-secrets';
 import { DataDbBindingService } from './data-db-binding.service';
@@ -98,6 +101,9 @@ const rejectSpaceDataDbMigrationFromSpaceApi = () => {
 
 @Controller('api/space/')
 export class SpaceController {
+  @Inject(EventEmitterService)
+  protected readonly eventEmitterService!: EventEmitterService;
+
   constructor(
     protected readonly spaceService: SpaceService,
     protected readonly invitationService: InvitationService,
@@ -374,8 +380,11 @@ export class SpaceController {
     return this.collaboratorService.getUniqueListBySpace(spaceId, options);
   }
 
+  // Changing members needs a write scope. Every space role holds space|invite_email,
+  // so a member's own session is unaffected, while a token granted only space|read
+  // is refused; the service then applies the caller's role to the change.
   @Patch(':spaceId/collaborators')
-  @Permissions('space|read')
+  @Permissions('space|invite_email')
   async updateCollaborator(
     @Param('spaceId') spaceId: string,
     @Body(new ZodValidationPipe(updateSpaceCollaborateRoSchema))
@@ -390,7 +399,7 @@ export class SpaceController {
   }
 
   @Delete(':spaceId/collaborators')
-  @Permissions('space|read')
+  @Permissions('space|invite_email')
   async deleteCollaborator(
     @Param('spaceId') spaceId: string,
     @Query(new ZodValidationPipe(deleteSpaceCollaboratorRoSchema))
@@ -405,7 +414,7 @@ export class SpaceController {
   }
 
   @Delete(':spaceId/collaborators/base')
-  @Permissions('space|read')
+  @Permissions('space|invite_email')
   async deleteBaseCollaborators(
     @Param('spaceId') spaceId: string,
     @Query(new ZodValidationPipe(deleteSpaceCollaboratorRoSchema))
@@ -420,11 +429,21 @@ export class SpaceController {
   @Delete(':spaceId/permanent')
   @EmitControllerEvent(Events.SPACE_DELETE)
   async permanentDeleteSpace(@Param('spaceId') spaceId: string) {
-    await this.spaceService.permanentDeleteSpace(spaceId);
+    await trashThenPurge({
+      inUse: () => this.spaceService.mustTrashBeforePermanentDelete(spaceId),
+      // This route's own delete, so an edition's additions to a delete happen too.
+      trash: () => this.deleteSpace(spaceId),
+      purge: () => this.spaceService.permanentDeleteSpace(spaceId),
+      onLeftInTrash: () => {
+        const user = this.cls.get('user');
+        const event = SpaceEventFactory.create(Events.SPACE_DELETE, { spaceId }, { user });
+        if (event) void this.eventEmitterService.emitAsync(event.name, event);
+      },
+    });
     return { spaceId, permanent: true };
   }
 
-  @Permissions('space|read')
+  @Permissions('space|invite_email')
   @Post(':spaceId/collaborator')
   async addCollaborators(
     @Param('spaceId') spaceId: string,

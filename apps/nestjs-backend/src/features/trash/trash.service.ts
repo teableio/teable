@@ -429,6 +429,27 @@ export class TrashService {
   }
 
   /**
+   * Whether a purge finds nothing to purge behind a trash row: its resource is in use (see
+   * isTrashResourceLive) or already gone. The row just goes.
+   */
+  protected async isTrashRowStale(trash: { resourceType: string; resourceId: string }) {
+    const stale = await this.staleTrashResourceIds(trash.resourceType, [trash.resourceId]);
+    return stale.has(trash.resourceId);
+  }
+
+  /** isTrashRowStale for many resources of one type. */
+  protected async staleTrashResourceIds(
+    resourceType: string,
+    resourceIds: string[]
+  ): Promise<Set<string>> {
+    const handler = this.trashHandlerOf(resourceType);
+    if (!handler) return new Set();
+    const live = await handler.findLiveIds(resourceIds);
+    const existing = await handler.findExistingIds(resourceIds);
+    return new Set(resourceIds.filter((id) => live.has(id) || !existing.has(id)));
+  }
+
+  /**
    * Restoring or purging what a project's trash holds takes the lock its folder deletes run under
    * (BaseNodeService.withFolderDeleteLock): neither lands in the middle of a folder delete, and a
    * restore and a purge of the same rows do not run into each other.
@@ -2747,7 +2768,7 @@ export class TrashService {
     ignore: boolean,
     retentionCapability?: TrustedRetentionCapability
   ) {
-    if (await this.isTrashResourceLive(item)) {
+    if (await this.isTrashRowStale(item)) {
       await this.prismaService.trash.deleteMany({ where: { id: item.id } });
       return;
     }
@@ -3136,7 +3157,7 @@ export class TrashService {
 
   /**
    * What an emptied trash still lists under these parents names resources in use (a folder delete
-   * stopped before deleting them): the entries go, the resources stay.
+   * stopped before deleting them) or already gone: the entries go, the resources stay.
    */
   private async dropStaleTrash(parentIds: string[]) {
     const rows = await this.prismaService.trash.findMany({
@@ -3146,11 +3167,11 @@ export class TrashService {
     const stale: string[] = [];
     for (const type of new Set(rows.map((row) => row.resourceType))) {
       const ofType = rows.filter((row) => row.resourceType === type);
-      const live = await this.liveTrashResourceIds(
+      const staleIds = await this.staleTrashResourceIds(
         type,
         ofType.map((row) => row.resourceId)
       );
-      stale.push(...ofType.filter((row) => live.has(row.resourceId)).map((row) => row.id));
+      stale.push(...ofType.filter((row) => staleIds.has(row.resourceId)).map((row) => row.id));
     }
     if (stale.length) await this.prismaService.trash.deleteMany({ where: { id: { in: stale } } });
   }
@@ -4044,7 +4065,7 @@ export class TrashService {
       }
       const currentItem = { ...current, resourceType: current.resourceType as TrashType };
       const purge = async () => {
-        if (await this.isTrashResourceLive(currentItem)) {
+        if (await this.isTrashRowStale(currentItem)) {
           await this.prismaService.trash.deleteMany({ where: { id: trashId } });
           return false;
         }

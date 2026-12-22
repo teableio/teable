@@ -562,6 +562,8 @@ export class ImportTableCsvQueueProcessor extends WorkerHost {
     const csvString = await text(stream);
     return new Promise((resolve, reject) => {
       Papa.parse(csvString, {
+        // The chunk file was written by Papa.unparse, always with commas.
+        delimiter: ',',
         download: false,
         dynamicTyping: false,
         complete: (result) => {

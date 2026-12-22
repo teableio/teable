@@ -190,6 +190,16 @@ async function readFormatSample(input: AsyncIterator<string>, maxBytes = formatS
   return { text, remainder: '', exhausted: true };
 }
 
+/**
+ * The delimiter an import picks for this leading sample. A caller that runs Papa itself
+ * passes it on, because Papa's own guess can split the same file into other columns.
+ */
+export function detectCsvDelimiter(sample: string): string {
+  const detector = new CsvDelimiterDetector(detectNewline(sample), 'greedy');
+  detector.push(sample);
+  return detector.finish();
+}
+
 function detectNewline(text: string): '\r\n' | '\r' | '\n' {
   // Match Papa's guessLineEndings, including non-greedy quote-pair removal.
   const sample = text.slice(0, formatSampleSize).replace(/".*?"/gs, '');

@@ -46,11 +46,6 @@ export interface IResourceDescriptor {
   /** Browsing or emptying a project's trash always takes this kind's `delete`. */
   requiredToBrowseTrash: boolean;
   /**
-   * The event whose soft delete puts one in the trash, and the payload key naming it. A folder
-   * has none: its delete writes its trash rows as it runs.
-   */
-  trashedBy: { event: Events; idKey: string } | null;
-  /**
    * The events that change its node, and the payload key naming it: `{ [key]: { id } }` on
    * create and update, `[key]Id` on delete. Set exactly for `ResourceLevel.Node`.
    */
@@ -81,7 +76,6 @@ export const RESOURCE_DESCRIPTORS: Record<TrashType, IResourceDescriptor> = {
     },
     restoreOn: ResourceScopeTarget.Resource,
     requiredToBrowseTrash: false,
-    trashedBy: { event: Events.SPACE_DELETE, idKey: 'spaceId' },
   },
   [TrashType.Base]: {
     level: ResourceLevel.Base,
@@ -94,7 +88,6 @@ export const RESOURCE_DESCRIPTORS: Record<TrashType, IResourceDescriptor> = {
     },
     restoreOn: ResourceScopeTarget.Resource,
     requiredToBrowseTrash: false,
-    trashedBy: { event: Events.BASE_DELETE, idKey: 'baseId' },
     dbTable: { name: 'base', hasIcon: true, hasDescription: false, spaceSearch: true },
   },
   [TrashType.Table]: {
@@ -108,7 +101,6 @@ export const RESOURCE_DESCRIPTORS: Record<TrashType, IResourceDescriptor> = {
     },
     restoreOn: ResourceScopeTarget.Resource,
     requiredToBrowseTrash: true,
-    trashedBy: { event: Events.TABLE_DELETE, idKey: 'tableId' },
     url: (baseId, resourceId, viewId) =>
       viewId
         ? `/base/${baseId}/table/${resourceId}/${viewId}`
@@ -134,7 +126,6 @@ export const RESOURCE_DESCRIPTORS: Record<TrashType, IResourceDescriptor> = {
     },
     restoreOn: ResourceScopeTarget.Base,
     requiredToBrowseTrash: false,
-    trashedBy: null,
     nodeEvents: {
       create: Events.BASE_FOLDER_CREATE,
       update: Events.BASE_FOLDER_UPDATE,
@@ -159,7 +150,6 @@ export const RESOURCE_DESCRIPTORS: Record<TrashType, IResourceDescriptor> = {
     },
     restoreOn: ResourceScopeTarget.Base,
     requiredToBrowseTrash: false,
-    trashedBy: { event: Events.DASHBOARD_DELETE, idKey: 'dashboardId' },
     url: (baseId, resourceId) => `/base/${baseId}/dashboard/${resourceId}`,
     folderDeleteOrder: 2,
     nodeEvents: {
@@ -177,7 +167,6 @@ export const RESOURCE_DESCRIPTORS: Record<TrashType, IResourceDescriptor> = {
     actions: { read: 'app|read', create: 'app|create', update: 'app|update', delete: 'app|delete' },
     restoreOn: ResourceScopeTarget.Base,
     requiredToBrowseTrash: true,
-    trashedBy: { event: Events.APP_DELETE, idKey: 'appId' },
     url: (baseId, resourceId) => `/base/${baseId}/app/${resourceId}`,
     folderDeleteOrder: 3,
     folderDeletePreviewKind: 'app',
@@ -201,7 +190,6 @@ export const RESOURCE_DESCRIPTORS: Record<TrashType, IResourceDescriptor> = {
     },
     restoreOn: ResourceScopeTarget.Base,
     requiredToBrowseTrash: true,
-    trashedBy: { event: Events.WORKFLOW_DELETE, idKey: 'workflowId' },
     url: (baseId, resourceId) => `/base/${baseId}/automation/${resourceId}`,
     folderDeleteOrder: 0,
     folderDeletePreviewKind: 'workflow',
@@ -225,7 +213,6 @@ export const RESOURCE_DESCRIPTORS: Record<TrashType, IResourceDescriptor> = {
     },
     restoreOn: ResourceScopeTarget.Base,
     requiredToBrowseTrash: true,
-    trashedBy: { event: Events.ROUTINE_DELETE, idKey: 'routineId' },
     url: (baseId, resourceId) => `/base/${baseId}/routine/${resourceId}`,
     folderDeleteOrder: 1,
     nodeEvents: {

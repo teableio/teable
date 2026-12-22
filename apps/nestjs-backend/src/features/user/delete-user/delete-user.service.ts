@@ -1,6 +1,6 @@
 /* eslint-disable sonarjs/no-duplicate-string */
 import { join } from 'node:path';
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import { getRandomString, HttpErrorCode, Role } from '@teable/core';
 import { PrismaService } from '@teable/db-main-prisma';
 import type { IDeleteUserBlockingSpace } from '@teable/openapi';
@@ -8,7 +8,7 @@ import {
   CollaboratorType,
   PluginStatus,
   PrincipalType,
-  ResourceType,
+  TrashType,
   UploadType,
 } from '@teable/openapi';
 import { Knex } from 'knex';
@@ -20,6 +20,7 @@ import { CollaboratorDeleteEvent, Events } from '../../../event-emitter/events';
 import type { IClsStore } from '../../../types/cls';
 import StorageAdapter from '../../attachments/plugins/adapter';
 import { InjectStorageAdapter } from '../../attachments/plugins/storage';
+import { TrashEntryService } from '../../trash/entry/trash-entry.service';
 
 /** What a deletion took along with the account. */
 export interface IDeletedUserSummary {
@@ -31,6 +32,8 @@ export interface IDeletedUserSummary {
 
 @Injectable()
 export class DeleteUserService {
+  @Inject(TrashEntryService) private readonly trashEntryService!: TrashEntryService;
+
   constructor(
     private readonly cls: ClsService<IClsStore>,
     private readonly prismaService: PrismaService,
@@ -340,18 +343,12 @@ export class DeleteUserService {
         where: { id: space.id, deletedTime: null },
         data: { deletedTime, lastModifiedBy: userId },
       });
-      await this.prismaService.txClient().trash.upsert({
-        where: {
-          // eslint-disable-next-line @typescript-eslint/naming-convention
-          resourceType_resourceId: { resourceType: ResourceType.Space, resourceId: space.id },
-        },
-        create: {
-          resourceId: space.id,
-          resourceType: ResourceType.Space,
-          deletedTime,
-          deletedBy: userId,
-        },
-        update: { deletedTime, deletedBy: userId },
+      await this.trashEntryService.write({
+        resourceType: TrashType.Space,
+        resourceId: space.id,
+        parentId: null,
+        deletedTime,
+        deletedBy: userId,
       });
     }
     return spaces.map((space) => space.id);

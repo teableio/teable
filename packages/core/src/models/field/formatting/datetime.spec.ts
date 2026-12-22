@@ -6,6 +6,7 @@ import {
   DateFormattingPreset,
   formatDateToString,
   MAX_DATE_FORMATTING_LENGTH,
+  normalizeDateFormatting,
   TimeFormatting,
 } from './datetime';
 
@@ -20,6 +21,25 @@ describe('formatDateToString', () => {
       timeZone: timeZone,
     };
     expect(formatDateToString(sampleDateStr, formatting)).toBe('12/7/2023');
+  });
+
+  it('should format DD/MM/YYYY with leading zeros while keeping European unchanged', () => {
+    const sample = '2026-01-08T14:30:00Z';
+    expect(
+      formatDateToString(sample, {
+        date: DateFormattingPreset.DDMMYYYY,
+        time: TimeFormatting.None,
+        timeZone,
+      })
+    ).toBe('08/01/2026');
+    expect(
+      formatDateToString(sample, {
+        date: DateFormattingPreset.European,
+        time: TimeFormatting.None,
+        timeZone,
+      })
+    ).toBe('8/1/2026');
+    expect(normalizeDateFormatting(DateFormattingPreset.DDMMYYYY)).toBe('DD/MM/YYYY');
   });
 
   it('should return empty string for null', () => {

@@ -58,6 +58,8 @@ describe('SharedViewAccessV2Service', () => {
       'table_meta.id',
       'view.table_id'
     );
+    expect(fixture.query.innerJoin).toHaveBeenCalledWith('base', 'base.id', 'table_meta.base_id');
+    expect(fixture.query.innerJoin).toHaveBeenCalledWith('space', 'space.id', 'base.space_id');
     expect(fixture.query.select).toHaveBeenCalledWith([
       'view.id as id',
       'view.table_id as table_id',
@@ -66,6 +68,8 @@ describe('SharedViewAccessV2Service', () => {
     expect(fixture.query.where).toHaveBeenNthCalledWith(2, 'view.enable_share', '=', true);
     expect(fixture.query.where).toHaveBeenNthCalledWith(3, 'view.deleted_time', 'is', null);
     expect(fixture.query.where).toHaveBeenNthCalledWith(4, 'table_meta.deleted_time', 'is', null);
+    expect(fixture.query.where).toHaveBeenNthCalledWith(5, 'base.deleted_time', 'is', null);
+    expect(fixture.query.where).toHaveBeenNthCalledWith(6, 'space.deleted_time', 'is', null);
     expect(fixture.viewOpenApiV2Service.getView).toHaveBeenCalledWith(
       'tblShared',
       'viwShared',

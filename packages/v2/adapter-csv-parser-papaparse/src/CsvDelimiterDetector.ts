@@ -11,6 +11,8 @@ type FieldState = 'start' | 'unquoted' | 'quoted' | 'afterQuote';
  * Papa's delimiter preview without retaining fields or input. Each candidate
  * samples its own first ten logical rows, including rows later skipped as empty.
  * A quote under a competing delimiter can remain ambiguous until EOF.
+ * Scoring follows Papa before 5.5.5: a wider candidate wins over a merely more consistent one,
+ * which later versions reverse.
  */
 export class CsvDelimiterDetector {
   private readonly candidates: DelimiterCandidate[];

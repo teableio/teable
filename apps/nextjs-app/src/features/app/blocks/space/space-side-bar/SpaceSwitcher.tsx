@@ -16,11 +16,7 @@ import {
   Button,
   cn,
   Command,
-  CommandEmpty,
-  CommandGroup,
-  CommandInput,
   CommandItem,
-  CommandList,
   CommandSeparator,
   Input,
   Popover,
@@ -34,7 +30,7 @@ import { useParams } from 'next/navigation';
 import { useRouter } from 'next/router';
 import { useTranslation } from 'next-i18next';
 import type { ReactNode } from 'react';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useIsCloud } from '@/features/app/hooks/useIsCloud';
 import { spaceConfig } from '@/features/i18n/space.config';
 import {
@@ -42,10 +38,12 @@ import {
   SpaceSettingTab,
 } from '@overridable/SpaceInnerSettingModal';
 import { Level } from '../../../components/billing/Level';
+import { RegionChoice } from '../../../components/space/RegionChoice';
 import { SpaceAvatar } from '../../../components/space/SpaceAvatar';
 import { DataDbBadge } from '../DataDbBadge';
 import { useSpaceList } from '../hooks';
 import { usePinMap } from '../usePinMap';
+import { SpaceOptions } from './LinkedSpaces';
 import { StarButton } from './StarButton';
 
 /**
@@ -201,6 +199,9 @@ export const SpaceSwitcher = (props: ISpaceSwitcherProps) => {
   const [settingModalOpen, setSettingModalOpen] = useState(false);
   const [showCreateDialog, setShowCreateDialog] = useState(false);
   const [spaceName, setSpaceName] = useState('');
+  useEffect(() => {
+    if (router.isReady && router.query.createSpace === '1') setShowCreateDialog(true);
+  }, [router.isReady, router.query.createSpace]);
   const [highlightedValue, setHighlightedValue] = useState<string | undefined>();
 
   const { spaceId: paramSpaceId } = useParams<{ spaceId: string }>();
@@ -343,59 +344,48 @@ export const SpaceSwitcher = (props: ISpaceSwitcherProps) => {
             )}
 
             <div>
-              <div className="px-4 pb-2 pt-4">
-                <CommandInput
-                  placeholder={searchPlaceholder}
-                  containerClassName="h-8 px-2 border rounded-md"
-                />
-              </div>
+              <SpaceOptions open={Boolean(open)} searchPlaceholder={searchPlaceholder}>
+                {sortedSpaceList?.map((space) => {
+                  const isSelected = !sharedOnly && space.id === currentSpaceId;
+                  const subscription = subscriptionMap.get(space.id);
+                  const spaceIsPinned = pinMap?.[space.id];
 
-              <CommandList className="max-h-[200px]">
-                <CommandEmpty>{t('common:noResult')}</CommandEmpty>
+                  return (
+                    <CommandItem
+                      key={space.id}
+                      value={space.id}
+                      keywords={[space.name]}
+                      onSelect={() => handleSelectSpace(space)}
+                      onPointerLeave={() => setHighlightedValue(defaultHighlight)}
+                      className={cn('group flex items-center gap-2 rounded-md h-10')}
+                    >
+                      <div className="flex min-w-0 grow items-center gap-2">
+                        <SpaceAvatar name={space.name} avatar={space.avatar} className="size-6" />
+                        <span className="truncate text-sm">{space.name}</span>
+                        {showStar && (
+                          <StarButton
+                            id={space.id}
+                            type={PinType.Space}
+                            className={cn('w-0 shrink-0 group-hover:w-auto', {
+                              'opacity-100 w-auto': spaceIsPinned,
+                            })}
+                          />
+                        )}
+                        {isCloud && (
+                          <Level
+                            level={subscription?.level}
+                            appSumoTier={subscription?.appSumoTier}
+                          />
+                        )}
+                      </div>
 
-                <CommandGroup className="px-2 py-0">
-                  {sortedSpaceList?.map((space) => {
-                    const isSelected = !sharedOnly && space.id === currentSpaceId;
-                    const subscription = subscriptionMap.get(space.id);
-                    const spaceIsPinned = pinMap?.[space.id];
-
-                    return (
-                      <CommandItem
-                        key={space.id}
-                        value={space.id}
-                        keywords={[space.name]}
-                        onSelect={() => handleSelectSpace(space)}
-                        onPointerLeave={() => setHighlightedValue(defaultHighlight)}
-                        className={cn('group flex items-center gap-2 rounded-md h-10')}
-                      >
-                        <div className="flex min-w-0 grow items-center gap-2">
-                          <SpaceAvatar name={space.name} avatar={space.avatar} className="size-6" />
-                          <span className="truncate text-sm">{space.name}</span>
-                          {showStar && (
-                            <StarButton
-                              id={space.id}
-                              type={PinType.Space}
-                              className={cn('w-0 shrink-0 group-hover:w-auto', {
-                                'opacity-100 w-auto': spaceIsPinned,
-                              })}
-                            />
-                          )}
-                          {isCloud && (
-                            <Level
-                              level={subscription?.level}
-                              appSumoTier={subscription?.appSumoTier}
-                            />
-                          )}
-                        </div>
-
-                        <div className="flex shrink-0 items-center gap-2">
-                          {isSelected && <Check className="size-5" />}
-                        </div>
-                      </CommandItem>
-                    );
-                  })}
-                </CommandGroup>
-              </CommandList>
+                      <div className="flex shrink-0 items-center gap-2">
+                        {isSelected && <Check className="size-5" />}
+                      </div>
+                    </CommandItem>
+                  );
+                })}
+              </SpaceOptions>
 
               <div className="w-full px-2 py-1">
                 <Button
@@ -479,6 +469,7 @@ export const SpaceSwitcher = (props: ISpaceSwitcherProps) => {
         onConfirm={handleCreateSpace}
         content={
           <div className="flex flex-col gap-2">
+            <RegionChoice />
             <Input
               placeholder={getUniqName(
                 t('common:noun.space'),

@@ -15,7 +15,7 @@ import {
 import { ClsService } from 'nestjs-cls';
 import ShareDBClass from 'sharedb';
 import type { Connection } from 'sharedb/lib/client';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { IClsStore } from '../types/cls';
 import { authMiddleware, type IAuthMiddlewareDeps } from './auth.middleware';
 
@@ -573,5 +573,79 @@ describe('workflow-test presence requires a signed-in user', () => {
     await expect(
       subscribe(connectBrowser(backend, { userId: 'usrMe' }), getWorkflowTestChannel('wflX'))
     ).resolves.toBeDefined();
+  });
+});
+
+describe('ops submitted over the realtime connection', () => {
+  const pollutedKey = 'authMiddlewareSpecPolluted';
+  afterEach(() => {
+    delete (Object.prototype as Record<string, unknown>)[pollutedKey];
+  });
+
+  // The in-memory database commits, unlike ours: without the refusal an op is applied and kept.
+  const createDoc = async () => {
+    const backend = createBackend();
+    const server = backend.connect();
+    const doc = server.get('docs', 'a');
+    await new Promise<void>((resolve, reject) =>
+      doc.create({ n: 1 }, (error) => (error ? reject(error) : resolve()))
+    );
+    return { backend, doc };
+  };
+
+  /** Sends the op as it goes over the wire: the client library would apply it locally first. */
+  const sendOp = async (connection: Connection, message: Record<string, unknown>) => {
+    await vi.waitFor(() => expect(connection.state).toBe('connected'));
+    const reply = Promise.withResolvers<{ error?: { code?: unknown } }>();
+    connection.on('receive', (request) => {
+      if (request.data?.a !== 'op' || request.data.src !== message.src) return;
+      reply.resolve(request.data);
+      request.data = null;
+    });
+    connection.send({ a: 'op', c: 'docs', d: 'a', v: 1, seq: 1, ...message } as never);
+    return reply.promise;
+  };
+
+  const snapshotOf = (backend: ShareDBClass) =>
+    new Promise<{ v: number; data: unknown }>((resolve, reject) =>
+      backend
+        .connect()
+        .fetchSnapshot('docs', 'a', null as never, (error, snapshot) =>
+          error ? reject(error) : resolve(snapshot as never)
+        )
+    );
+
+  it.each([
+    ['an op', { src: 'browser', op: [{ p: ['n'], na: 1 }] }],
+    [
+      'an op whose path writes onto Object.prototype',
+      { src: 'browser', op: [{ p: [['__proto__'], pollutedKey], oi: 'x' }] },
+    ],
+    [
+      'an op that names the source of the server',
+      {
+        src: '@@v2-projection:x',
+        x: { source: '@@v2-projection' },
+        op: [{ p: [['__proto__'], pollutedKey], oi: 'x' }],
+      },
+    ],
+  ])('refuses %s from a client before ShareDB applies it', async (_label, message) => {
+    const { backend } = await createDoc();
+
+    const reply = await sendOp(connectBrowser(backend, { userId: 'usrMe' }), message);
+
+    expect(pollutedKey in {}).toBe(false);
+    expect(await snapshotOf(backend)).toMatchObject({ v: 1, data: { n: 1 } });
+    expect(reply.error?.code).toBe(HttpErrorCode.RESTRICTED_RESOURCE);
+  });
+
+  it("still takes the server's own ops", async () => {
+    const { backend, doc } = await createDoc();
+
+    await new Promise<void>((resolve, reject) =>
+      doc.submitOp([{ p: ['n'], na: 1 }], {}, (error) => (error ? reject(error) : resolve()))
+    );
+
+    expect(await snapshotOf(backend)).toMatchObject({ v: 2, data: { n: 2 } });
   });
 });

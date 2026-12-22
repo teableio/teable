@@ -15,13 +15,9 @@ import { UserModule } from '../user/user.module';
 import { V2Module } from '../v2/v2.module';
 import { ViewOpenApiV2Module } from '../view/open-api/view-open-api-v2.module';
 import { TableTrashListener } from './listener/table-trash.listener';
-import { TRASH_RECORDED_HANDLERS, TrashListener } from './listener/trash.listener';
 import { TRASH_RESOURCE_HANDLERS } from './resource/trash-resource-handler';
 import { TrashResourceHandlerRegistry } from './resource/trash-resource-handler.registry';
-import {
-  COMMUNITY_TRASH_RECORDED_HANDLERS,
-  COMMUNITY_TRASH_RESOURCE_HANDLERS,
-} from './resource/trash-resource-handlers';
+import { COMMUNITY_TRASH_RESOURCE_HANDLERS } from './resource/trash-resource-handlers';
 import { TrashController } from './trash.controller';
 import { TrashService } from './trash.service';
 import { V2RecordTrashService } from './v2-record-trash.service';
@@ -56,12 +52,6 @@ import { V2TableTrashService } from './v2-table-trash.service';
       provide: TRASH_RESOURCE_HANDLERS,
       useFactory: (...handlers: unknown[]) => handlers,
       inject: COMMUNITY_TRASH_RESOURCE_HANDLERS,
-    },
-    TrashListener,
-    {
-      provide: TRASH_RECORDED_HANDLERS,
-      useFactory: (...handlers: unknown[]) => handlers,
-      inject: COMMUNITY_TRASH_RECORDED_HANDLERS,
     },
     TrashResourceHandlerRegistry,
   ],
