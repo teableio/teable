@@ -21,13 +21,7 @@ import type {
   ITrashVo,
   V2Feature,
 } from '@teable/openapi';
-import {
-  CollaboratorType,
-  ResourceType,
-  ShortLinkType,
-  TableTrashType,
-  TrashType,
-} from '@teable/openapi';
+import { CollaboratorType, ResourceType, TableTrashType, TrashType } from '@teable/openapi';
 import { v2DataDbTokens } from '@teable/v2-adapter-db-postgres-pg';
 import {
   v2ShareDbTokens,
@@ -70,10 +64,7 @@ import { DataDbClientManager } from '../../global/data-db-client-manager.service
 import { META_KNEX } from '../../global/knex';
 import type { IPerformanceCacheStore } from '../../performance-cache';
 import { PerformanceCacheService } from '../../performance-cache';
-import {
-  generateBaseNodeListCacheKey,
-  generateBaseShareListCacheKey,
-} from '../../performance-cache/generate-keys';
+import { generateBaseNodeListCacheKey } from '../../performance-cache/generate-keys';
 import type { IClsStore } from '../../types/cls';
 import { baseDisplayName } from '../../utils/base-name';
 import { getPublicFullStorageUrl } from '../attachments/plugins/utils';
@@ -83,6 +74,7 @@ import {
   type IUserOrganizationResolver,
   USER_ORGANIZATION_RESOLVER,
 } from '../auth/user-organization-resolver';
+import { BaseNodeService } from '../base-node/base-node.service';
 import { PROJECT_NODE_LOCK_TTL_SECONDS, projectNodeLockName } from '../base-node/project-node-lock';
 import { CanaryService, type IV2Decision } from '../canary/canary.service';
 import { RecordCommentCleanupService } from '../comment/record-comment-cleanup.service';
@@ -113,7 +105,6 @@ import {
   ResourceScopeTarget,
   resourceDescriptorOf,
 } from '../resource/resource-descriptor';
-import { ShortLinkService } from '../short-link/short-link.service';
 import { SpaceDataDbMigrationGuardService } from '../space/space-data-db-migration-guard.service';
 import { SpaceService } from '../space/space.service';
 import type { TrustedRetentionCapability } from '../table-lifecycle/trusted-retention-context.service';
@@ -355,7 +346,7 @@ export class TrashService {
   @Optional()
   @Inject(DistributedLockService)
   private readonly distributedLockService?: DistributedLockService;
-  @Inject(ShortLinkService) private readonly shortLinkService!: ShortLinkService;
+  @Inject(BaseNodeService) private readonly baseNodeService!: BaseNodeService;
   @Inject(ViewOpenApiV2Service) private readonly viewOpenApiV2Service!: ViewOpenApiV2Service;
   @Inject(TrustedRetentionContextService)
   private readonly trustedRetentionContextService!: TrustedRetentionContextService;
@@ -1991,7 +1982,10 @@ export class TrashService {
     if (baseId && restoreOn === ResourceScopeTarget.Base) await checkScope(baseId);
     // A node it left behind goes first: the restore gives it a new one (a v2 table's as it runs).
     if (baseId && nodeEvents) {
-      await this.dropStaleNode(baseId, { resourceType: handler.type, resourceId });
+      await this.baseNodeService.deleteResourceNodes(baseId, {
+        resourceType: handler.type,
+        resourceId,
+      });
     }
     const contents = await handler.restore(baseId, resourceId, this.trashFlow());
     if (baseId) this.performanceCacheService.del(generateBaseNodeListCacheKey(baseId));
@@ -2776,34 +2770,6 @@ export class TrashService {
     const described = ignore ? undefined : await this.describeTrashItemSafely(item);
     await this.deleteResource(item, ignore, retentionCapability);
     if (!ignore) await this.auditTrashPermanentDelete(item, described);
-  }
-
-  /**
-   * A resource deleted through its own route leaves its node, with the node's shares, for the
-   * tree to drop later. Both go as the resource comes back (in its restore's transaction, if it
-   * has one), as a delete through the node takes them: a restore never reopens a share link.
-   */
-  private async dropStaleNode(baseId: string, item: { resourceType: string; resourceId: string }) {
-    const prisma = this.prismaService.txClient();
-    const nodes = await prisma.baseNode.findMany({
-      where: { baseId, resourceType: item.resourceType, resourceId: item.resourceId },
-      select: { id: true },
-    });
-    if (!nodes.length) return;
-    const nodeIds = nodes.map(({ id }) => id);
-    const shares = await prisma.baseShare.findMany({
-      where: { baseId, nodeId: { in: nodeIds } },
-      select: { shareId: true },
-    });
-    await prisma.baseShare.deleteMany({ where: { baseId, nodeId: { in: nodeIds } } });
-    await prisma.baseNode.deleteMany({ where: { id: { in: nodeIds } } });
-    for (const { shareId } of shares) {
-      await this.shortLinkService.markDeletedByResource(ShortLinkType.BaseShare, shareId);
-    }
-    if (shares.length) {
-      await this.performanceCacheService.del(generateBaseShareListCacheKey(baseId));
-    }
-    this.performanceCacheService.del(generateBaseNodeListCacheKey(baseId));
   }
 
   async restoreTableResource(trashId: string, routedTableId?: string) {

@@ -3,12 +3,14 @@ import type { Prisma } from '@teable/db-main-prisma';
 import { SettingKey, TableTrashType, TrashType } from '@teable/openapi';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BaseTrashHandler } from '../base/base.trash-handler';
+import { BaseNodeFolderService } from '../base-node/folder/base-node-folder.service';
 import { FolderTrashHandler } from '../base-node/folder/folder.trash-handler';
 import { DashboardService } from '../dashboard/dashboard.service';
 import { DashboardTrashHandler } from '../dashboard/dashboard.trash-handler';
 import { SpaceTrashHandler } from '../space/space.trash-handler';
 import { TableTrashHandler } from '../table/table.trash-handler';
 import { TrustedRetentionContextService } from '../table-lifecycle/trusted-retention-context.service';
+import { TrashEntryService } from './entry/trash-entry.service';
 import { TrashResourceHandlerRegistry } from './resource/trash-resource-handler.registry';
 import { TrashService } from './trash.service';
 
@@ -98,7 +100,17 @@ describe('TrashService audit rows', () => {
           {} as never
         )
       ),
-      new FolderTrashHandler(prismaService as never, cls as never, permissionService as never),
+      new FolderTrashHandler(
+        prismaService as never,
+        cls as never,
+        permissionService as never,
+        new BaseNodeFolderService(
+          prismaService as never,
+          cls as never,
+          new TrashEntryService(prismaService as never)
+        ),
+        {} as never
+      ),
       new SpaceTrashHandler(prismaService as never, spaceService as never),
       new BaseTrashHandler(prismaService as never, baseService as never),
     ]);

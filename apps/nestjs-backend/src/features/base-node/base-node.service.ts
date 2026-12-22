@@ -21,6 +21,7 @@ import type {
 import { BaseNodeResourceType, ShortLinkType, TrashType } from '@teable/openapi';
 import type { PreviewEffect, PreviewResourceReference } from '@teable/v2-command-explain';
 import { Knex } from 'knex';
+import type { Kysely } from 'kysely';
 import { isString, keyBy, omit } from 'lodash';
 import { InjectModel } from 'nest-knexjs';
 import { ClsService } from 'nestjs-cls';
@@ -49,6 +50,7 @@ import { TrashEntryService } from '../trash/entry/trash-entry.service';
 import type { IBaseNodeListExtension } from './base-node-list.extension';
 import { BASE_NODE_LIST_EXTENSIONS } from './base-node-list.extension';
 import { buildBaseNodeUrl } from './base-node-url.helper';
+import { BaseNodeFolderService } from './folder/base-node-folder.service';
 import type { IFolderLifecycleHook } from './folder-lifecycle.hook';
 import { FOLDER_LIFECYCLE_HOOKS } from './folder-lifecycle.hook';
 import { buildBatchUpdateSql, presenceHandler } from './helper';
@@ -110,12 +112,40 @@ export type IFolderDeleteItem = IFolderSubtreeNode & {
 const folderDeleteOrderOf = (type: BaseNodeResourceType) =>
   resourceDescriptorOf(type)?.folderDeleteOrder ?? -1;
 
+/** A node an import writes, its ids already those of the project it goes to. */
+/* eslint-disable @typescript-eslint/naming-convention */
+type INodeImportTables = {
+  base_node: {
+    id: string;
+    parent_id: string | null;
+    resource_id: string;
+    resource_type: string;
+    base_id: string;
+    created_by: string;
+    order: number;
+    last_modified_by: string | null;
+    last_modified_time: Date | null;
+  };
+};
+/* eslint-enable @typescript-eslint/naming-convention */
+
+export interface IImportedBaseNode {
+  id: string;
+  parentId: string | null;
+  resourceId: string;
+  resourceType: BaseNodeResourceType;
+  baseId: string;
+  createdBy: string;
+  order: number;
+}
+
 @Injectable()
 export class BaseNodeService {
   private readonly logger = new Logger(BaseNodeService.name);
 
   @Inject(EventEmitterService) private readonly eventEmitterService!: EventEmitterService;
   @Inject(TrashEntryService) private readonly trashEntryService!: TrashEntryService;
+  @Inject(BaseNodeFolderService) private readonly baseNodeFolderService!: BaseNodeFolderService;
   @Optional()
   @Inject(DistributedLockService)
   private readonly distributedLockService?: DistributedLockService;
@@ -1149,10 +1179,10 @@ export class BaseNodeService {
         );
       }
       const folders = subtree.filter((n) => n.resourceType === BaseNodeResourceType.Folder);
-      await prisma.baseNodeFolder.updateMany({
-        where: { id: { in: folders.map((n) => n.resourceId) } },
-        data: { deletedTime },
-      });
+      await this.baseNodeFolderService.trashFolders(
+        folders.map((n) => n.resourceId),
+        deletedTime
+      );
       // The structure: the folders' own rows, the top one at the project, and each resource
       // under its folder. All rewritten in the tree's order, which a restore rebuilds the
       // folders' contents in; a table keeps the deleted time its row was given.
@@ -1174,6 +1204,259 @@ export class BaseNodeService {
         await hook.onFoldersTrashed(baseId, folders);
       }
     });
+  }
+
+  /**
+   * Gives restored folders and what they held their nodes, nested as their trash rows record, the
+   * top folder at the end of the project's root. A node the tree already made for a restored
+   * resource (it puts restored ones at the root) is moved. Returns each folder's node.
+   */
+  async restoreFolderNodes(
+    baseId: string,
+    rootFolderId: string,
+    rows: { resourceType: string; resourceId: string; parentId: string }[]
+  ) {
+    const prisma = this.prismaService.txClient();
+    const ensureNode = async (
+      resourceType: string,
+      resourceId: string,
+      parentId: string | null,
+      order: number
+    ) => {
+      const existing = await prisma.baseNode.findUnique({
+        // eslint-disable-next-line @typescript-eslint/naming-convention
+        where: { baseId_resourceType_resourceId: { baseId, resourceType, resourceId } },
+        select: { id: true },
+      });
+      if (existing) {
+        await prisma.baseNode.update({ where: { id: existing.id }, data: { parentId, order } });
+        return existing.id;
+      }
+      const id = generateBaseNodeId();
+      await prisma.baseNode.create({
+        data: {
+          id,
+          baseId,
+          resourceType,
+          resourceId,
+          parentId,
+          order,
+          createdBy: this.userId,
+        },
+      });
+      return id;
+    };
+
+    const { _max } = await prisma.baseNode.aggregate({
+      where: { baseId, parentId: null },
+      _max: { order: true },
+    });
+    const nodeIdByFolderId = new Map<string, string>();
+    nodeIdByFolderId.set(
+      rootFolderId,
+      await ensureNode(BaseNodeResourceType.Folder, rootFolderId, null, (_max.order ?? 0) + 1)
+    );
+    const nextOrder = new Map<string, number>();
+    for (const row of rows) {
+      const parentNodeId = nodeIdByFolderId.get(row.parentId);
+      if (!parentNodeId) continue;
+      const order = nextOrder.get(parentNodeId) ?? 0;
+      nextOrder.set(parentNodeId, order + 1);
+      const nodeId = await ensureNode(row.resourceType, row.resourceId, parentNodeId, order);
+      if (row.resourceType === BaseNodeResourceType.Folder)
+        nodeIdByFolderId.set(row.resourceId, nodeId);
+    }
+    return nodeIdByFolderId;
+  }
+
+  /**
+   * Removes the nodes of a resource with their shares, as a delete through the node takes them.
+   * A resource deleted through its own route leaves its node, with the node's shares, for the tree
+   * to drop later; its restore drops both first (in its own transaction, if it has one), so a
+   * restore never reopens a share link.
+   */
+  async deleteResourceNodes(baseId: string, item: { resourceType: string; resourceId: string }) {
+    const prisma = this.prismaService.txClient();
+    const nodes = await prisma.baseNode.findMany({
+      where: { baseId, resourceType: item.resourceType, resourceId: item.resourceId },
+      select: { id: true },
+    });
+    if (!nodes.length) return;
+    const nodeIds = nodes.map(({ id }) => id);
+    const shares = await prisma.baseShare.findMany({
+      where: { baseId, nodeId: { in: nodeIds } },
+      select: { shareId: true },
+    });
+    await prisma.baseShare.deleteMany({ where: { baseId, nodeId: { in: nodeIds } } });
+    await prisma.baseNode.deleteMany({ where: { id: { in: nodeIds } } });
+    for (const { shareId } of shares) {
+      await this.shortLinkService.markDeletedByResource(ShortLinkType.BaseShare, shareId);
+    }
+    if (shares.length) {
+      await this.performanceCacheService.del(generateBaseShareListCacheKey(baseId));
+    }
+    this.performanceCacheService.del(generateBaseNodeListCacheKey(baseId));
+  }
+
+  /**
+   * Gives a new folder its node at the end of the project's root and puts copied resources in it.
+   * Returns the folder's node.
+   */
+  async nestInNewFolder(
+    baseId: string,
+    folderId: string,
+    resources: { type: BaseNodeResourceType; id: string }[],
+    createdBy: string
+  ) {
+    const prisma = this.prismaService.txClient();
+    const roots = await prisma.baseNode.findMany({
+      where: { baseId, parentId: null },
+      select: { order: true },
+    });
+    const folderNodeId = generateBaseNodeId();
+    await prisma.baseNode.create({
+      data: {
+        id: folderNodeId,
+        baseId,
+        resourceType: BaseNodeResourceType.Folder,
+        resourceId: folderId,
+        parentId: null,
+        order: roots.reduce((max, root) => Math.max(max, root.order), 0) + 1,
+        createdBy,
+      },
+    });
+    // Only copied roots move; existing project resources and the template's own hierarchy stay put.
+    if (resources.length > 0) {
+      const owned = resources.map((r) => ({ resourceType: r.type, resourceId: r.id }));
+      const restoredNodes = await prisma.baseNode.findMany({
+        where: { baseId, OR: owned },
+        select: { resourceType: true, resourceId: true, order: true },
+      });
+      const restoredKeys = new Set(
+        restoredNodes.map((node) => `${node.resourceType}:${node.resourceId}`)
+      );
+      const missingNodes = resources.filter((r) => !restoredKeys.has(`${r.type}:${r.id}`));
+      // Historical/API-created snapshots may have resources but no persisted tree nodes. Native
+      // table copy does not emit v1 resource-create events: materialize only this install's missing
+      // nodes now, rather than waiting for a later tree read to self-heal them outside its folder.
+      if (missingNodes.length > 0) {
+        const maxOrder = restoredNodes.reduce((max, node) => Math.max(max, node.order), 0);
+        await prisma.baseNode.createMany({
+          data: missingNodes.map((resource, index) => ({
+            id: generateBaseNodeId(),
+            baseId,
+            resourceType: resource.type,
+            resourceId: resource.id,
+            parentId: folderNodeId,
+            order: maxOrder + index + 1,
+            createdBy,
+          })),
+        });
+      }
+      await prisma.baseNode.updateMany({
+        where: {
+          baseId,
+          parentId: null,
+          OR: owned,
+        },
+        data: { parentId: folderNodeId },
+      });
+    }
+    return folderNodeId;
+  }
+
+  /** Deletes the whole tree of a project, as its purge does. */
+  async deleteAllNodes(baseId: string) {
+    await this.prismaService.txClient().baseNode.deleteMany({
+      where: { baseId },
+    });
+  }
+
+  /**
+   * Writes a node an import made. When the tree already has a node for the resource (it makes the
+   * missing ones as it reads), `updateExistingNodes` moves it where the import puts it; otherwise
+   * it stays as it is. Returns the id of a node it moved.
+   */
+  async importNode(
+    node: IImportedBaseNode,
+    updateExistingNodes: boolean
+  ): Promise<string | undefined> {
+    const prisma = this.prismaService.txClient();
+    const { parentId, resourceId, resourceType, baseId, order } = node;
+    // Nodes may already exist after prepareNodeList self-healing.
+    const existingNode = await prisma.baseNode.findFirst({
+      where: { baseId, resourceType, resourceId },
+    });
+
+    if (existingNode && updateExistingNodes) {
+      await prisma.baseNode.update({
+        where: { id: existingNode.id },
+        data: { parentId, order },
+      });
+      return existingNode.id;
+    }
+
+    if (existingNode) {
+      this.logger.warn(
+        `base-import-service: node already exists in database, baseId: ${baseId}, resourceType: ${resourceType}, resourceId: ${resourceId}`
+      );
+      return;
+    }
+
+    await prisma.baseNode.create({ data: node });
+  }
+
+  /** As importNode, through the import's own connection. */
+  async importNodeV2(
+    db: Kysely<unknown>,
+    node: IImportedBaseNode,
+    updateExistingNodes?: boolean
+  ): Promise<string | undefined> {
+    const { id, parentId, resourceId, resourceType, baseId, createdBy, order } = node;
+    const nodeDb = db.withTables<INodeImportTables>();
+    const existingNode = await nodeDb
+      .selectFrom('base_node')
+      .select('id')
+      .where('base_id', '=', baseId)
+      .where('resource_type', '=', resourceType)
+      .where('resource_id', '=', resourceId)
+      .limit(1)
+      .executeTakeFirst();
+    const existingNodeId = existingNode?.id;
+
+    if (existingNodeId && updateExistingNodes) {
+      await nodeDb
+        .updateTable('base_node')
+        .set((eb) => ({
+          parent_id: parentId,
+          order,
+          last_modified_by: createdBy,
+          last_modified_time: eb.fn<Date>('now'),
+        }))
+        .where('id', '=', existingNodeId)
+        .execute();
+      return existingNodeId;
+    }
+
+    if (existingNodeId) {
+      this.logger.warn(
+        `base-import-service: node already exists in database, baseId: ${baseId}, resourceType: ${resourceType}, resourceId: ${resourceId}`
+      );
+      return;
+    }
+
+    await nodeDb
+      .insertInto('base_node')
+      .values({
+        id,
+        parent_id: parentId,
+        resource_id: resourceId,
+        resource_type: resourceType,
+        base_id: baseId,
+        created_by: createdBy,
+        order,
+      })
+      .execute();
   }
 
   /**
@@ -1204,7 +1487,7 @@ export class BaseNodeService {
     }
     await this.prismaService.$tx(async (prisma) => {
       await prisma.baseNode.delete({ where: { id: folder.id } });
-      await prisma.baseNodeFolder.deleteMany({ where: { baseId, id: folder.resourceId } });
+      await this.deleteResource(baseId, BaseNodeResourceType.Folder, folder.resourceId, true);
     });
   }
 

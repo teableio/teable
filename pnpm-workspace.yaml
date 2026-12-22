@@ -81,6 +81,9 @@ overrides:
   'semver@7': ^7.8.6
   'vite@8': ^8.3.8
   'parse5@8': ^8.1.1
+  # prisma 7.10.1 pins mysql2 3.24.4 (GHSA-f763-mv98-7rv9). Drop this once prisma ships a
+  # release on mysql2 >= 3.25.
+  mysql2: ^3.25.0
   # @prisma/config 7.10.1 pins effect 3.20.0 (GHSA-7589-6fvf-x4pw). Drop this once Prisma
   # ships a release on effect >= 3.22.1 (its 7.11 dev builds already do).
   '@prisma/config>effect': ^3.22.1

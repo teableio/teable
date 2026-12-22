@@ -36,8 +36,9 @@ export interface ITrashFlow {
 /**
  * What the trash does with one kind of resource. The trash itself resolves the project, takes the
  * lock, checks the data database is writable and the caller's scope (from the resource's
- * descriptor), drops stale nodes and writes the audit rows: a handler only reads and changes its
- * own resource.
+ * descriptor), has the base-node module drop stale nodes and writes the audit rows: a handler only
+ * reads and changes its own resource, through the resource's service, and the tree through the
+ * base-node module. Trash rows are the trash's, and a handler, provided by the trash, may write them.
  *
  * `baseId` is the project the resource is in, or is (a project's own entry); null for a space.
  */

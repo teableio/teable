@@ -2,6 +2,8 @@ import { Module } from '@nestjs/common';
 import { DistributedLockModule } from '../../distributed-lock/distributed-lock.module';
 import { AttachmentsTableModule } from '../attachments/attachments-table.module';
 import { BaseModule } from '../base/base.module';
+import { BaseNodeModule } from '../base-node/base-node.module';
+import { BaseNodeFolderModule } from '../base-node/folder/base-node-folder.module';
 import { CanaryModule } from '../canary/canary.module';
 import { RecordCommentCleanupModule } from '../comment/record-comment-cleanup.module';
 import { DashboardModule } from '../dashboard/dashboard.module';
@@ -40,6 +42,8 @@ import { V2TableTrashService } from './v2-table-trash.service';
     ViewOpenApiV2Module,
     TableLifecycleModule,
     DashboardModule,
+    BaseNodeFolderModule,
+    BaseNodeModule,
   ],
   controllers: [TrashController],
   providers: [

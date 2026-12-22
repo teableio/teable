@@ -3,6 +3,8 @@
 import type { INestApplication } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { FieldKeyType, FieldType, Relationship, RowHeightLevel, ViewType } from '@teable/core';
+import type { ILinkFieldOptions } from '@teable/core';
+import { PrismaService } from '@teable/db-main-prisma';
 import type { ICreateTableRo } from '@teable/openapi';
 import {
   BaseNodeResourceType,
@@ -13,6 +15,7 @@ import {
   updateTableName,
   createTable as apiCreateTable,
   deleteTable as apiDeleteTable,
+  axios,
 } from '@teable/openapi';
 import { v2RecordRepositoryPostgresTokens } from '@teable/v2-adapter-table-repository-postgres';
 import type { ComputedUpdateWorker } from '@teable/v2-adapter-table-repository-postgres';
@@ -26,6 +29,7 @@ import type {
   RecordCreateEvent,
 } from '../src/event-emitter/events';
 import { V2ContainerService } from '../src/features/v2/v2-container.service';
+import { getError } from './utils/get-error';
 import {
   createField,
   createRecords,
@@ -344,6 +348,136 @@ describe('OpenAPI TableController (e2e)', () => {
     expect(tableResult.dbTableName).toEqual(
       dbProvider.joinDbTableName(baseId, 'my_awesome_table_name' + timeStr)
     );
+  });
+
+  describe('dbTableName on the v2 create routes', () => {
+    const relationExists = async (qualifiedName: string) => {
+      const rows = await app
+        .get(PrismaService)
+        .$queryRawUnsafe<{ found: boolean }[]>(
+          'SELECT to_regclass($1) IS NOT NULL AS found',
+          qualifiedName
+        );
+      return rows[0]?.found ?? false;
+    };
+    const baseTableCount = () =>
+      app.get(PrismaService).tableMeta.count({ where: { baseId, deletedTime: null } });
+
+    it.each([
+      ['another schema', 'public.v2_foreign_schema_table'],
+      ['another base schema', `bse${'x'.repeat(16)}.v2_foreign_schema_table`],
+      ['a nested name', `${baseId}.v2_nested.table`],
+      ['a quote', `v2_bad'name`],
+    ])('refuses a dbTableName with %s', async (_label, dbTableName) => {
+      const before = await baseTableCount();
+
+      const error = await getError(() =>
+        axios.post('/v2/tables/create', { baseId, name: 'refused v2 table', dbTableName })
+      );
+      const batchError = await getError(() =>
+        axios.post('/v2/tables/createTables', {
+          baseId,
+          tables: [{ name: 'refused v2 batch table', dbTableName }],
+        })
+      );
+
+      expect(error?.status).toBe(400);
+      expect(batchError?.status).toBe(400);
+      expect(await baseTableCount()).toBe(before);
+      expect(await relationExists('public.v2_foreign_schema_table')).toBe(false);
+    });
+
+    const baseMetaCount = () => app.get(PrismaService).tableMeta.count({ where: { baseId } });
+
+    it('refuses a dbTableName another table uses, alone or twice in one batch', async () => {
+      const name = `v2_taken_table_${Date.now()}`;
+      const res = await axios.post<{ data: { table: { id: string } } }>('/v2/tables/create', {
+        baseId,
+        name: 'taken v2 table',
+        dbTableName: name,
+      });
+      tableId = res.data.data.table.id;
+      const twice = `v2_twice_table_${Date.now()}`;
+      const before = await baseMetaCount();
+
+      const single = await getError(() =>
+        axios.post('/v2/tables/create', { baseId, name: 'same v2 table', dbTableName: name })
+      );
+      const batch = await getError(() =>
+        axios.post('/v2/tables/createTables', {
+          baseId,
+          tables: [{ name: 'same v2 batch table', dbTableName: name }],
+        })
+      );
+      const repeated = await getError(() =>
+        axios.post('/v2/tables/createTables', {
+          baseId,
+          tables: [
+            { name: 'first v2 batch table', dbTableName: twice },
+            { name: 'second v2 batch table', dbTableName: twice },
+          ],
+        })
+      );
+
+      expect([single?.status, batch?.status, repeated?.status]).toEqual([400, 400, 400]);
+      expect(await baseMetaCount()).toBe(before);
+      expect(await relationExists(`"${baseId}"."${twice}"`)).toBe(false);
+      expect((await getTable(baseId, tableId)).dbTableName).toBe(
+        dbProvider.joinDbTableName(baseId, name)
+      );
+    });
+
+    it('refuses a dbTableName a many-to-many link stores its junction in', async () => {
+      const host = await createTable(baseId, { name: 'junction host' });
+      const foreign = await createTable(baseId, { name: 'junction foreign' });
+      try {
+        const link = await createField(host.id, {
+          type: FieldType.Link,
+          options: { relationship: Relationship.ManyMany, foreignTableId: foreign.id },
+        });
+        const junction = (link.options as ILinkFieldOptions).fkHostTableName;
+        const junctionName = junction.slice(junction.indexOf('.') + 1);
+        expect(junctionName.startsWith('junction_')).toBe(true);
+        const before = await baseMetaCount();
+
+        const single = await getError(() =>
+          axios.post('/v2/tables/create', {
+            baseId,
+            name: 'v2 table on a junction',
+            dbTableName: junctionName,
+          })
+        );
+        const batch = await getError(() =>
+          axios.post('/v2/tables/createTables', {
+            baseId,
+            tables: [{ name: 'v2 batch table on a junction', dbTableName: junctionName }],
+          })
+        );
+
+        expect([single?.status, batch?.status]).toEqual([400, 400]);
+        expect(await baseMetaCount()).toBe(before);
+        expect(await relationExists(`"${baseId}"."${junctionName}"`)).toBe(true);
+      } finally {
+        await permanentDeleteTable(baseId, host.id);
+        await permanentDeleteTable(baseId, foreign.id);
+      }
+    });
+
+    it('creates a bare dbTableName in the base schema', async () => {
+      const name = `v2_bare_table_${Date.now()}`;
+
+      const res = await axios.post<{ data: { table: { id: string } } }>('/v2/tables/create', {
+        baseId,
+        name: 'bare v2 table',
+        dbTableName: name,
+      });
+      tableId = res.data.data.table.id;
+
+      const table = await getTable(baseId, tableId);
+      expect(table.dbTableName).toBe(dbProvider.joinDbTableName(baseId, name));
+      expect(await relationExists(`"${baseId}"."${name}"`)).toBe(true);
+      expect(await relationExists(`public."${name}"`)).toBe(false);
+    });
   });
 
   it('should create table with ordered fields', async () => {

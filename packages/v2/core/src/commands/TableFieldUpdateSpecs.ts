@@ -2786,7 +2786,8 @@ class UpdateLinkFieldSpec implements IUpdateTableFieldSpec {
     private readonly notNullValue: FieldNotNull | undefined,
     private readonly uniqueValue: FieldUnique | undefined,
     private readonly foreignTablesValue: ReadonlyArray<Table>,
-    private readonly hostTableValue: Table | undefined
+    private readonly hostTableValue: Table | undefined,
+    private readonly staleSymmetricFieldIdValue: FieldId | undefined
   ) {}
 
   static create(
@@ -2800,6 +2801,8 @@ class UpdateLinkFieldSpec implements IUpdateTableFieldSpec {
       foreignTables?: ReadonlyArray<Table>;
       hostTable?: Table;
       updateMode?: FieldUpdateMode;
+      /** The link's symmetric field ID when a field row of a table other than its foreign table has it. */
+      staleSymmetricFieldId?: FieldId;
     }
   ): Result<UpdateLinkFieldSpec, DomainError> {
     const isFullUpdate = options?.updateMode === 'full';
@@ -2834,7 +2837,8 @@ class UpdateLinkFieldSpec implements IUpdateTableFieldSpec {
                 notNull,
                 unique,
                 options?.foreignTables ?? [],
-                options?.hostTable
+                options?.hostTable,
+                options?.staleSymmetricFieldId
               )
           )
         )
@@ -2956,6 +2960,28 @@ class UpdateLinkFieldSpec implements IUpdateTableFieldSpec {
       // Clearing it would cause deriveNextDbConfig() to produce the wrong junction
       // table name. The API response layer (FieldToDtoVisitor) handles stripping
       // symmetricFieldId for oneWay links in API responses.
+      //
+      // A one-way link keeps it only while it points at the table that had its symmetric
+      // field: that field's row stays there after it is removed, and a symmetric field
+      // created under the same ID on another table would take that row. So drop the ID the
+      // link carries when the foreign table changes and either side is one-way, or when a
+      // row of another table has it; a two-way result then gets a fresh one below.
+      // A different ID the patch sets, as an undo or redo replaying its snapshot does, is kept.
+      const carriedSymmetricFieldId = currentConfig.symmetricFieldId();
+      if (
+        carriedSymmetricFieldId &&
+        mergedConfig.symmetricFieldId === carriedSymmetricFieldId.toString()
+      ) {
+        const nextIsOneWay = mergedConfig.isOneWay === true;
+        const leavesItsTable = isForeignTableChanging && (currentConfig.isOneWay() || nextIsOneWay);
+        const anotherTableHasIt =
+          currentConfig.isOneWay() &&
+          !nextIsOneWay &&
+          this.staleSymmetricFieldIdValue?.equals(carriedSymmetricFieldId) === true;
+        if (leavesItsTable || anotherTableHasIt) {
+          delete mergedConfig.symmetricFieldId;
+        }
+      }
 
       // Check if converting from oneWay to twoWay
       const initialConfigResult = LinkFieldConfig.create(mergedConfig);
@@ -3703,6 +3729,7 @@ export const parseUpdateFieldSpec = (
     hostTable?: Table;
     foreignTables?: ReadonlyArray<Table>;
     executionContext?: IExecutionContext;
+    staleSymmetricFieldId?: FieldId;
   }
 ): Result<IUpdateTableFieldSpec, DomainError> => {
   const fieldType = currentField.type().toString();
@@ -3807,6 +3834,7 @@ export const parseUpdateFieldSpec = (
         foreignTables: options?.foreignTables,
         hostTable: options?.hostTable,
         updateMode: input.updateMode,
+        staleSymmetricFieldId: options?.staleSymmetricFieldId,
       })
     )
     .with('lookup', () =>
@@ -3864,6 +3892,8 @@ export const buildUpdateFieldSpecs = (
     hostTable?: Table;
     foreignTables?: ReadonlyArray<Table>;
     executionContext?: IExecutionContext;
+    /** The link's symmetric field ID when a field row of a table other than its foreign table has it. */
+    staleSymmetricFieldId?: FieldId;
   }
 ): Result<ReadonlyArray<ISpecification<Table, ITableSpecVisitor>>, DomainError> => {
   const updateSpecResult = parseUpdateFieldSpec(currentField, input, options);

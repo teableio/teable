@@ -296,6 +296,46 @@ describe('PostgresTableSchemaRepository', () => {
     await db.destroy();
   });
 
+  describe('findExistingRelations', () => {
+    it('names the tables whose relation already exists, of any relation kind', async () => {
+      const baseId = BaseId.generate()._unsafeUnwrap();
+      const schema = baseId.toString();
+      const build = (storage: string) => {
+        const builder = Table.builder()
+          .withBaseId(baseId)
+          .withName(TableName.create(storage)._unsafeUnwrap())
+          .withDbTableName(DbTableName.rehydrate(`${schema}.${storage}`)._unsafeUnwrap());
+        builder.field().singleLineText().withName(FieldName.create('Name')._unsafeUnwrap()).done();
+        builder.view().defaultGrid().done();
+        return builder.build()._unsafeUnwrap();
+      };
+      await db.schema.createSchema(schema).ifNotExists().execute();
+      await sql`CREATE TABLE ${sql.id(schema, 'junction_taken')} (__id text)`.execute(db);
+      await sql`CREATE INDEX ${sql.id('index_taken')}
+        ON ${sql.id(schema, 'junction_taken')} (__id)`.execute(db);
+      const tables = [build('fresh'), build('junction_taken'), build('index_taken')];
+      const repository = new PostgresTableSchemaRepository(
+        db,
+        new FakeTableRepository(tables) as never,
+        new FakeComputedFieldBackfillService(),
+        new FakeComputedFieldCascadeService(),
+        new FakeComputedUpdatePlanner() as never,
+        new FakeFieldDependencyGraph() as never
+      );
+      const context: IExecutionContext = {
+        operationAttribution: startOperationAttribution(),
+        actorId: ActorId.create('system')._unsafeUnwrap(),
+      };
+
+      const existing = await repository.findExistingRelations(context, tables);
+
+      expect(existing._unsafeUnwrap()).toEqual([
+        `${schema}.junction_taken`,
+        `${schema}.index_taken`,
+      ]);
+    });
+  });
+
   describe('actor storage', () => {
     const actorColumns = [
       '__created_by_actor_type',

@@ -54,6 +54,7 @@ import { PermissionService } from '../auth/permission.service';
 import { BaseService } from '../base/base.service';
 import { BaseNodeResourceHandlerRegistry } from '../base-node/resource/base-node-resource-handler.registry';
 import { CollaboratorService } from '../collaborator/collaborator.service';
+import { InvitationService } from '../invitation/invitation.service';
 import { queueClearCacheKeys } from '../model/helper';
 import { PinService } from '../pin/pin.service';
 import { resourceDescriptorOf } from '../resource/resource-descriptor';
@@ -84,6 +85,8 @@ export class SpaceService {
 
   @Inject(LastVisitService)
   private readonly lastVisitService!: LastVisitService;
+  @Inject(InvitationService)
+  private readonly invitationService!: InvitationService;
 
   constructor(
     protected readonly prismaService: PrismaService,
@@ -818,20 +821,8 @@ export class SpaceService {
     await this.pinService.deleteForResources([spaceId]);
     await this.lastVisitService.deleteForResources([spaceId]);
 
-    // delete collaborators for space
-    await this.prismaService.txClient().collaborator.deleteMany({
-      where: { resourceId: spaceId, resourceType: CollaboratorType.Space },
-    });
-
-    // delete invitation for space
-    await this.prismaService.txClient().invitation.deleteMany({
-      where: { spaceId },
-    });
-
-    // delete invitation record for space
-    await this.prismaService.txClient().invitationRecord.deleteMany({
-      where: { spaceId },
-    });
+    await this.collaboratorService.deleteAllSpaceCollaborators(spaceId);
+    await this.invitationService.deleteSpaceInvitations(spaceId);
 
     // delete integrations for space
     await this.prismaService.txClient().integration.deleteMany({

@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { MulterModule } from '@nestjs/platform-express';
 import multer from 'multer';
 import { StorageModule } from '../attachments/plugins/storage.module';
+import { CollaboratorModule } from '../collaborator/collaborator.module';
 import { RiskControlModule } from '../risk-control/risk-control.module';
 import { SettingModule } from '../setting/setting.module';
 import { LastVisitModule } from './last-visit/last-visit.module';
@@ -20,6 +21,7 @@ import { UserService } from './user.service';
     RiskControlModule,
     LastVisitModule,
     TrackingModule,
+    CollaboratorModule,
   ],
   providers: [UserService],
   exports: [UserService],

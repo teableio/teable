@@ -32,6 +32,29 @@ export type CreateTableRecordSeed = {
   fieldValues: RecordFieldValues;
 };
 
+// A caller names only the table: its schema is always the base's own, so a
+// table cannot be created in, or point its metadata at, another schema.
+const tableStorageNamePattern = /^[a-z_]\w{0,62}$/i;
+
+const resolveCreateDbTableName = (
+  baseId: BaseId,
+  raw: string | undefined
+): Result<DbTableName | undefined, DomainError> => {
+  if (!raw) return ok(undefined);
+  const schemaPrefix = `${baseId.toString()}.`;
+  const tableName = raw.startsWith(schemaPrefix) ? raw.slice(schemaPrefix.length) : raw;
+  if (!tableStorageNamePattern.test(tableName)) {
+    return err(
+      domainError.validation({
+        code: 'validation.table.db_table_name_invalid',
+        message:
+          'dbTableName must be a table name of letters, digits and underscores, starting with a letter or underscore, in the base schema',
+      })
+    );
+  }
+  return DbTableName.rehydrate(`${schemaPrefix}${tableName}`);
+};
+
 export type CreateTableCommandOptions = {
   t?: (key: string, options?: Record<string, unknown>) => string;
   executionContext?: IExecutionContext;
@@ -147,13 +170,10 @@ export class CreateTableCommand {
     const tableIdResult: Result<TableId | undefined, DomainError> = parsed.data.tableId
       ? TableId.create(parsed.data.tableId)
       : ok<TableId | undefined, DomainError>(undefined);
-    const dbTableNameResult: Result<DbTableName | undefined, DomainError> = parsed.data.dbTableName
-      ? DbTableName.rehydrate(parsed.data.dbTableName)
-      : ok<DbTableName | undefined, DomainError>(undefined);
 
     return BaseId.create(parsed.data.baseId).andThen((baseId) =>
       tableIdResult.andThen((tableId) =>
-        dbTableNameResult.andThen((dbTableName) =>
+        resolveCreateDbTableName(baseId, parsed.data.dbTableName).andThen((dbTableName) =>
           TableName.create(parsed.data.name).andThen((tableName) =>
             this.parseFields(parsed.data.fields, options)
               .andThen((fields) =>

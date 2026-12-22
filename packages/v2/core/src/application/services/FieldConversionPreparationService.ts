@@ -7,6 +7,8 @@ import { UpdateFieldCommand } from '../../commands/UpdateFieldCommand';
 import { domainError, isNotFoundError, type DomainError } from '../../domain/shared/DomainError';
 import type { ISpecification } from '../../domain/shared/specification/ISpecification';
 import type { Field } from '../../domain/table/fields/Field';
+import type { FieldId } from '../../domain/table/fields/FieldId';
+import { LinkField } from '../../domain/table/fields/types/LinkField';
 import {
   LinkForeignTableReferenceVisitor,
   type LinkForeignTableReference,
@@ -73,7 +75,7 @@ export type FieldConversionPreparation = {
 export class FieldConversionPreparationService {
   constructor(
     @inject(v2CoreTokens.tableRepository)
-    private readonly tableRepository: Pick<ITableRepository, 'findOne'>,
+    private readonly tableRepository: Pick<ITableRepository, 'findOne' | 'findFieldTableIds'>,
     @inject(v2CoreTokens.tableMapper)
     private readonly tableMapper: ITableMapper,
     @inject(v2CoreTokens.foreignTableLoaderService)
@@ -129,10 +131,15 @@ export class FieldConversionPreparationService {
       const foreignTables = yield* await service.foreignTableLoaderService.load(context, {
         references,
       });
+      const staleSymmetricFieldId = yield* await service.findStaleSymmetricFieldId(
+        context,
+        previousField
+      );
       const updateSpecs = yield* buildUpdateFieldSpecs(previousField, command.fieldUpdate, {
         hostTable: table,
         foreignTables,
         executionContext: context,
+        staleSymmetricFieldId,
       });
       const isNoop = updateSpecs.length === 0;
       if (isNoop && !command.allowNoop) {
@@ -205,6 +212,26 @@ export class FieldConversionPreparationService {
         affectedCellCount,
         linkSideEffectCount: plannedSideEffects.length,
       });
+    });
+  }
+
+  /**
+   * The symmetric field ID a one-way link carries when a field row of a table other than its
+   * foreign table has it, as one made one-way and then pointed at another table before such IDs
+   * were dropped does. Turning that link two-way must not create its symmetric field under it.
+   */
+  private async findStaleSymmetricFieldId(
+    context: IExecutionContext,
+    field: Field
+  ): Promise<Result<FieldId | undefined, DomainError>> {
+    if (!(field instanceof LinkField) || !field.isOneWay()) return ok(undefined);
+    const symmetricFieldId = field.symmetricFieldId();
+    if (!symmetricFieldId || !this.tableRepository.findFieldTableIds) return ok(undefined);
+    const foreignTableId = field.config().foreignTableId().toString();
+    const tableIds = await this.tableRepository.findFieldTableIds(context, [symmetricFieldId]);
+    return tableIds.map((ids) => {
+      const tableId = ids.get(symmetricFieldId.toString());
+      return tableId !== undefined && tableId !== foreignTableId ? symmetricFieldId : undefined;
     });
   }
 }

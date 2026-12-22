@@ -1297,6 +1297,32 @@ describe('TableSchemaUpdateVisitor', () => {
       expect(sqls.some((text) => text.includes('gin_trgm_ops'))).toBe(false);
     });
 
+    it('keeps a table name with quotes in it quoted in the search index statement', () => {
+      const field = createField({ id: 'fldSearchField00001', kind: 'singleLineText' });
+      const crafted = `t'$$"; x`;
+      const visitor = new TableSchemaUpdateVisitor({
+        db,
+        schema: SCHEMA,
+        tableName: crafted,
+        tableId: TABLE_ID,
+        table: createTable(),
+      });
+
+      const result = visitor.visitTableAddField(TableAddFieldSpec.create(field));
+      const sql = result
+        ._unsafeUnwrap()
+        .map((statement) => statement.compile(db).sql)
+        .find((text) => text.includes("indexname LIKE 'idx_trgm%'"));
+
+      expect(sql).toBeDefined();
+      const tag = /^DO (\$do\d*\$)/.exec(sql!)?.[1];
+      expect(tag).toBeDefined();
+      expect(sql!.split(tag!)).toHaveLength(3);
+      expect(sql).toContain(`tablename = 't''$$"; x'`);
+      // The DDL is one string literal: its quotes are doubled once more.
+      expect(sql).toContain(`."t''$$""; x" USING gin`);
+    });
+
     it('should not append search index statement for unsupported field types', () => {
       const field = createField({ id: 'fldCheckboxField001', kind: 'checkbox' });
       const spec = TableAddFieldSpec.create(field);

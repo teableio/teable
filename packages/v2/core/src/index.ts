@@ -124,6 +124,7 @@ export * from './application/services/UserValueResolverService';
 export * from './application/services/recordEventFieldValues';
 export * from './application/services/TableCreationService';
 export * from './application/services/TableQueryService';
+export * from './application/services/TableRelationAvailability';
 export * from './application/services/TableSchemaOperationLifecycleService';
 export * from './application/services/UndoRedoStackService';
 export * from './application/services/DomainWriteTransaction';

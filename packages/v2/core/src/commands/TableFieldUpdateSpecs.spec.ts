@@ -2984,3 +2984,118 @@ describe('TableFieldUpdateSpecs', () => {
     });
   });
 });
+
+describe('symmetric field ID a link carries', () => {
+  const baseId = createBaseId('s');
+  const hostTableId = createTableId('s');
+  const tableBId = createTableId('t');
+  const tableCId = createTableId('u');
+  const linkFieldId = createFieldId('s');
+  const symmetricFieldId = createFieldId('t');
+  const replayedFieldId = createFieldId('u');
+
+  const buildTable = (id: TableId, name: string, primaryId: FieldId) => {
+    const builder = Table.builder()
+      .withBaseId(baseId)
+      .withId(id)
+      .withName(TableName.create(name)._unsafeUnwrap());
+    builder
+      .field()
+      .singleLineText()
+      .withId(primaryId)
+      .withName(FieldName.create('Name')._unsafeUnwrap())
+      .primary()
+      .done();
+    builder.view().defaultGrid().done();
+    return builder;
+  };
+  const tableB = buildTable(tableBId, 'B', createFieldId('v')).build()._unsafeUnwrap();
+  const tableC = buildTable(tableCId, 'C', createFieldId('w')).build()._unsafeUnwrap();
+
+  /** The link of a host table, pointing at B with the symmetric field ID B had. */
+  const linkToB = (isOneWay: boolean) => {
+    const builder = buildTable(hostTableId, 'Host', createFieldId('x'));
+    builder
+      .field()
+      .link()
+      .withId(linkFieldId)
+      .withName(FieldName.create('Link')._unsafeUnwrap())
+      .withConfig(
+        LinkFieldConfig.create({
+          relationship: 'manyMany',
+          foreignTableId: tableBId.toString(),
+          lookupFieldId: tableB.primaryFieldId().toString(),
+          isOneWay,
+          symmetricFieldId: symmetricFieldId.toString(),
+          fkHostTableName: `${baseId.toString()}.junction_${linkFieldId.toString()}_${symmetricFieldId.toString()}`,
+          selfKeyName: `__fk_${symmetricFieldId.toString()}`,
+          foreignKeyName: `__fk_${linkFieldId.toString()}`,
+        })._unsafeUnwrap()
+      )
+      .done();
+    const hostTable = builder.build()._unsafeUnwrap();
+    const field = hostTable.getField((f) => f.id().equals(linkFieldId))._unsafeUnwrap();
+    return { hostTable, field: field as LinkField };
+  };
+
+  const nextSymmetricFieldId = (
+    isOneWay: boolean,
+    options: Record<string, unknown>,
+    staleSymmetricFieldId?: FieldId
+  ) => {
+    const { hostTable, field } = linkToB(isOneWay);
+    const specs = buildUpdateFieldSpecs(
+      field,
+      { type: 'link', options: { relationship: 'manyMany', ...options } },
+      { hostTable, foreignTables: [tableB, tableC], staleSymmetricFieldId }
+    )._unsafeUnwrap();
+    for (const spec of specs) {
+      if (spec instanceof TableUpdateFieldTypeSpec) {
+        return (spec.newField() as LinkField).symmetricFieldId()?.toString();
+      }
+      if (spec instanceof UpdateLinkConfigSpec) {
+        return spec.nextConfig().symmetricFieldId()?.toString();
+      }
+    }
+    throw new Error('no link config change');
+  };
+
+  it('keeps it while the link points at the table that had the symmetric field', () => {
+    const toTwoWay = { foreignTableId: tableBId.toString(), isOneWay: false };
+    expect(nextSymmetricFieldId(true, toTwoWay)).toBe(symmetricFieldId.toString());
+    const toOneWay = { foreignTableId: tableBId.toString(), isOneWay: true };
+    expect(nextSymmetricFieldId(false, toOneWay)).toBe(symmetricFieldId.toString());
+  });
+
+  it('moves it along when a two-way link is pointed at another table', () => {
+    const options = { foreignTableId: tableCId.toString(), isOneWay: false };
+    expect(nextSymmetricFieldId(false, options)).toBe(symmetricFieldId.toString());
+  });
+
+  it('drops it when the foreign table changes and either side is one-way', () => {
+    const toTwoWay = { foreignTableId: tableCId.toString(), isOneWay: false };
+    const fresh = nextSymmetricFieldId(true, toTwoWay);
+    expect(fresh).toBeDefined();
+    expect(fresh).not.toBe(symmetricFieldId.toString());
+
+    const toOneWay = { foreignTableId: tableCId.toString(), isOneWay: true };
+    expect(nextSymmetricFieldId(true, toOneWay)).toBeUndefined();
+    expect(nextSymmetricFieldId(false, toOneWay)).toBeUndefined();
+  });
+
+  it('drops it when a row of another table has it and the link turns two-way', () => {
+    const toTwoWay = { foreignTableId: tableBId.toString(), isOneWay: false };
+    const fresh = nextSymmetricFieldId(true, toTwoWay, symmetricFieldId);
+    expect(fresh).toBeDefined();
+    expect(fresh).not.toBe(symmetricFieldId.toString());
+  });
+
+  it('keeps a different ID the patch sets', () => {
+    const options = {
+      foreignTableId: tableCId.toString(),
+      isOneWay: false,
+      symmetricFieldId: replayedFieldId.toString(),
+    };
+    expect(nextSymmetricFieldId(true, options)).toBe(replayedFieldId.toString());
+  });
+});

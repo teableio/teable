@@ -23,6 +23,7 @@ import { RecordWritePluginRunner } from '../application/services/RecordWritePlug
 import { NoopSameTxProjectionDispatcher } from '../application/services/SameTxProjectionDispatcher';
 import { withCreatedTableActorStorage } from '../application/services/TableCreationService';
 import { TableOperationPluginRunner } from '../application/services/TableOperationPluginRunner';
+import { ensureTableRelationsFree } from '../application/services/TableRelationAvailability';
 import {
   beginTableSchemaOperation,
   completeTableSchemaOperation,
@@ -181,6 +182,7 @@ export class CreateTableHandler implements ICommandHandler<CreateTableCommand, C
         });
       }
 
+      yield* await ensureTableRelationsFree(handler.tableSchemaRepository, context, [table]);
       const persistedTable = yield* await handler.unitOfWork.withTransaction(
         context,
         async (metaTransactionContext) =>

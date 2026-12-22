@@ -3,6 +3,7 @@ import { TableTrashType, TrashType } from '@teable/openapi';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { CustomHttpException } from '../../custom.exception';
 import { BaseTrashHandler } from '../base/base.trash-handler';
+import { BaseNodeFolderService } from '../base-node/folder/base-node-folder.service';
 import { FolderTrashHandler } from '../base-node/folder/folder.trash-handler';
 import { DashboardService } from '../dashboard/dashboard.service';
 import { DashboardTrashHandler } from '../dashboard/dashboard.trash-handler';
@@ -95,7 +96,17 @@ describe('TrashService write freeze', () => {
             new TrashEntryService(prismaService as never)
           )
         ),
-        new FolderTrashHandler(prismaService as never, { get: vi.fn() } as never, {} as never),
+        new FolderTrashHandler(
+          prismaService as never,
+          { get: vi.fn() } as never,
+          {} as never,
+          new BaseNodeFolderService(
+            prismaService as never,
+            { get: vi.fn() } as never,
+            new TrashEntryService(prismaService as never)
+          ),
+          {} as never
+        ),
         new SpaceTrashHandler(prismaService as never, spaceService as never),
         new BaseTrashHandler(prismaService as never, baseService as never),
       ]);

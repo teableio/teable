@@ -627,6 +627,55 @@ export class PostgresTableSchemaRepository implements ITableSchemaRepository {
   }
 
   @TraceSpan()
+  async findExistingRelations(
+    context: IExecutionContext,
+    tables: ReadonlyArray<Table>
+  ): Promise<Result<ReadonlyArray<string>, DomainError>> {
+    const entries: Array<{ dbTableName: string; schema: string; relation: string }> = [];
+    for (const table of tables) {
+      // A table without a name gets one from its new id when it is inserted.
+      const name = table.dbTableName();
+      if (name.isErr()) continue;
+      const dbTableName = name.value.value();
+      if (dbTableName.isErr()) continue;
+      const parts = name.value.split({ defaultSchema: 'public' });
+      if (parts.isErr()) return err(parts.error);
+      entries.push({
+        dbTableName: dbTableName.value,
+        schema: parts.value.schema ?? 'public',
+        relation: parts.value.tableName,
+      });
+    }
+    if (entries.length === 0) return ok([]);
+    try {
+      const db = resolvePostgresDbOrTx(this.db, context) as Kysely<V1TeableDatabase>;
+      const values = sql.join(
+        entries.map(
+          (entry, index) => sql`(${index}::int, ${entry.schema}::text, ${entry.relation}::text)`
+        )
+      );
+      // Any relation kind: CREATE TABLE fails on a view, index or sequence of
+      // the same name just as on a table.
+      const result = await sql<{ idx: number }>`
+        select t.idx from (values ${values}) as t(idx, schema_name, relation_name)
+        where exists (
+          select 1 from pg_catalog.pg_class c
+          join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+          where n.nspname = t.schema_name and c.relname = t.relation_name
+        )
+        order by t.idx
+      `.execute(db);
+      return ok(result.rows.map((row) => entries[Number(row.idx)]!.dbTableName));
+    } catch (error) {
+      return err(
+        domainError.infrastructure({
+          message: `Failed to check existing table relations: ${describeError(error)}`,
+        })
+      );
+    }
+  }
+
+  @TraceSpan()
   async insert(context: IExecutionContext, table: Table): Promise<Result<void, DomainError>> {
     const admission = this.formulaAdmission.admitNew(table);
     if (admission.isErr()) return err(admission.error);

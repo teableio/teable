@@ -44,6 +44,7 @@ import type { IClsStore } from '../../types/cls';
 import { V2ContainerService } from '../v2/v2-container.service';
 import { V2ExecutionContextFactory } from '../v2/v2-execution-context.factory';
 import type { IndexBuilderAbstract } from './index-abstract-builder';
+import { quotePgIdent } from './pg-sql-quote';
 import { IndexBuilderPostgres } from './search-index-builder.postgres';
 import type { ITableIndexField } from './table-index-field';
 
@@ -831,7 +832,9 @@ export class TableIndexService {
           tableId,
           async (prisma) => {
             for (const { name } of ownedIndexes) {
-              await prisma.$executeRawUnsafe(`DROP INDEX IF EXISTS "${schema}"."${name}"`);
+              await prisma.$executeRawUnsafe(
+                `DROP INDEX IF EXISTS ${quotePgIdent(schema)}.${quotePgIdent(name)}`
+              );
             }
           },
           { timeout: this.thresholdConfig.bigTransactionTimeout }
@@ -923,7 +926,7 @@ export class TableIndexService {
     for (const { name } of ownedIndexes) {
       await this.databaseRouter.executeDataPrismaForTable(
         tableId,
-        `DROP INDEX IF EXISTS "${schema}"."${name}"`
+        `DROP INDEX IF EXISTS ${quotePgIdent(schema)}.${quotePgIdent(name)}`
       );
     }
     await tx.tableMeta.update({

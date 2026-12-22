@@ -32,6 +32,7 @@ describe('UserService', () => {
       {} as never,
       {} as never,
       {} as never,
+      {} as never,
       {} as never
     );
 
@@ -69,6 +70,7 @@ describe('UserService', () => {
     const svc = new UserService(
       prismaService as never,
       cls as never,
+      {} as never,
       {} as never,
       {} as never,
       {} as never,
@@ -147,6 +149,7 @@ describe('UserService', () => {
     return new UserService(
       {} as never,
       cls as never,
+      {} as never,
       {} as never,
       {} as never,
       {} as never,

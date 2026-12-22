@@ -31,6 +31,16 @@ export type TableSchemaDeleteOptions = TableDeleteOptions & {
 export type ActorColumnsEnablePhase = 'prepare' | 'validate' | 'verify';
 
 export interface ITableSchemaRepository {
+  /**
+   * The `dbTableName`s of `tables` that already name a relation in the data
+   * database. Creation checks this before its metadata commits: creating on an
+   * existing relation fails only after that commit, and schema repair would then
+   * adopt the relation.
+   */
+  findExistingRelations?(
+    context: IExecutionContext,
+    tables: ReadonlyArray<Table>
+  ): Promise<Result<ReadonlyArray<string>, DomainError>>;
   insert(context: IExecutionContext, table: Table): Promise<Result<void, DomainError>>;
   ensureInserted?(context: IExecutionContext, table: Table): Promise<Result<void, DomainError>>;
   /**

@@ -3,9 +3,17 @@
 import { createHash } from 'node:crypto';
 import { assertNever, CellValueType, FieldType } from '@teable/core';
 import type { ITableQueryIndexSpec } from '@teable/openapi';
+import { IndexBuilderAbstract } from './index-abstract-builder';
+import { dollarQuotePgBody, quotePgIdent, quotePgLiteral } from './pg-sql-quote';
 import type { ITableIndexField } from './table-index-field';
 
-import { IndexBuilderAbstract } from './index-abstract-builder';
+// Split on the first dot, as v2 DbTableName.split does; a bare name is in public.
+const splitDbTableName = (dbTableName: string): [schema: string, table: string] => {
+  const dot = dbTableName.indexOf('.');
+  return dot === -1
+    ? ['public', dbTableName]
+    : [dbTableName.slice(0, dot), dbTableName.slice(dot + 1)];
+};
 
 interface IPgIndex {
   schemaname: string;
@@ -157,39 +165,43 @@ export class IndexBuilderPostgres extends IndexBuilderAbstract {
   }
 
   createSingleIndexSql(dbTableName: string, field: ITableIndexField): string | null {
-    const [schema, table] = dbTableName.split('.');
+    const [schema, table] = splitDbTableName(dbTableName);
     const indexName = this.getIndexName(table, field);
     const indexSpec = FieldFormatter.getIndexSpec(field);
     if (indexSpec === null) {
       return null;
     }
 
+    const target = `${quotePgIdent(indexName)} ON ${quotePgIdent(schema)}.${quotePgIdent(table)}`;
     if (indexSpec.kind === 'btree') {
-      return `CREATE INDEX IF NOT EXISTS "${indexName}" ON "${schema}"."${table}" USING btree (${indexSpec.expression})`;
+      return `CREATE INDEX IF NOT EXISTS ${target} USING btree (${indexSpec.expression})`;
     }
 
-    return `CREATE INDEX IF NOT EXISTS "${indexName}" ON "${schema}"."${table}" USING gin ((${indexSpec.expression}) gin_trgm_ops)`;
+    return `CREATE INDEX IF NOT EXISTS ${target} USING gin ((${indexSpec.expression}) gin_trgm_ops)`;
   }
 
   getDropIndexSql(dbTableName: string): string {
-    const [schema, table] = dbTableName.split('.');
-    const searchFactor = this.getSearchFactor();
-    return `
-      DO $$ 
-      DECLARE 
+    const [schema, table] = splitDbTableName(dbTableName);
+    return this.getDropIndexesLikeSql(schema, table, `${this.getSearchFactor()}%`);
+  }
+
+  private getDropIndexesLikeSql(schema: string, table: string, indexNamePattern: string): string {
+    const body = `
+      DECLARE
         _index record;
-      BEGIN 
-        FOR _index IN 
-          SELECT indexname 
-          FROM pg_indexes 
-          WHERE schemaname = '${schema}' 
-          AND tablename = '${table}'
-          AND indexname LIKE '${searchFactor}%'
+      BEGIN
+        FOR _index IN
+          SELECT schemaname, indexname
+          FROM pg_indexes
+          WHERE schemaname = ${quotePgLiteral(schema)}
+          AND tablename = ${quotePgLiteral(table)}
+          AND indexname LIKE ${quotePgLiteral(indexNamePattern)}
         LOOP
-          EXECUTE 'DROP INDEX IF EXISTS "' || '${schema}' || '"."' || _index.indexname || '"';
+          EXECUTE format('DROP INDEX IF EXISTS %I.%I', _index.schemaname, _index.indexname);
         END LOOP;
-      END $$;
+      END
     `;
+    return `DO ${dollarQuotePgBody(body)};`;
   }
 
   getCreateIndexSql(dbTableName: string, searchFields: ITableIndexField[]): string[] {
@@ -209,23 +221,23 @@ export class IndexBuilderPostgres extends IndexBuilderAbstract {
   }
 
   getExistTableIndexSql(dbTableName: string): string {
-    const [schema, table] = dbTableName.split('.');
+    const [schema, table] = splitDbTableName(dbTableName);
     const searchFactor = this.getSearchFactor();
     return `
       SELECT EXISTS (
         SELECT 1
         FROM pg_indexes
-        WHERE schemaname = '${schema}'
-        AND tablename = '${table}'
-        AND indexname LIKE '${searchFactor}%'
+        WHERE schemaname = ${quotePgLiteral(schema)}
+        AND tablename = ${quotePgLiteral(table)}
+        AND indexname LIKE ${quotePgLiteral(`${searchFactor}%`)}
       )`;
   }
 
   getDeleteSingleIndexSql(dbTableName: string, field: ITableIndexField): string {
-    const [schema, table] = dbTableName.split('.');
+    const [schema, table] = splitDbTableName(dbTableName);
     const indexName = this.getIndexName(table, field);
 
-    return `DROP INDEX IF EXISTS "${schema}"."${indexName}"`;
+    return `DROP INDEX IF EXISTS ${quotePgIdent(schema)}.${quotePgIdent(indexName)}`;
   }
 
   getUpdateSingleIndexNameSql(
@@ -233,27 +245,27 @@ export class IndexBuilderPostgres extends IndexBuilderAbstract {
     oldField: Pick<ITableIndexField, 'id' | 'dbFieldName'>,
     newField: Pick<ITableIndexField, 'id' | 'dbFieldName'>
   ): string {
-    const [schema, table] = dbTableName.split('.');
+    const [schema, table] = splitDbTableName(dbTableName);
     const oldIndexName = this.getIndexName(table, oldField);
     const newIndexName = this.getIndexName(table, newField);
 
     return `
-      ALTER INDEX IF EXISTS "${schema}"."${oldIndexName}"
-      RENAME TO "${newIndexName}"
+      ALTER INDEX IF EXISTS ${quotePgIdent(schema)}.${quotePgIdent(oldIndexName)}
+      RENAME TO ${quotePgIdent(newIndexName)}
     `;
   }
 
   getIndexInfoSql(dbTableName: string): string {
-    const [schema, table] = dbTableName.split('.');
+    const [schema, table] = splitDbTableName(dbTableName);
     const searchFactor = this.getSearchFactor();
     // Cast pg_catalog `name` columns to text: scoped data-db clients run raw
     // queries through @prisma/adapter-pg, which cannot deserialize `name`.
     return `
       SELECT schemaname::text, tablename::text, indexname::text, indexdef
       FROM pg_indexes
-      WHERE schemaname = '${schema}'
-      AND tablename = '${table}'
-      AND indexname like '${searchFactor}%'`;
+      WHERE schemaname = ${quotePgLiteral(schema)}
+      AND tablename = ${quotePgLiteral(table)}
+      AND indexname like ${quotePgLiteral(`${searchFactor}%`)}`;
   }
 
   private getQueryIndexPrefix() {
@@ -280,33 +292,18 @@ export class IndexBuilderPostgres extends IndexBuilderAbstract {
   }
 
   getQueryIndexInfoSql(dbTableName: string): string {
-    const [schema, table] = dbTableName.split('.');
+    const [schema, table] = splitDbTableName(dbTableName);
     return `
       SELECT indexname::text
       FROM pg_indexes
-      WHERE schemaname = '${schema}'
-      AND tablename = '${table}'
-      AND indexname LIKE '${this.getQueryIndexPrefix()}_%'`;
+      WHERE schemaname = ${quotePgLiteral(schema)}
+      AND tablename = ${quotePgLiteral(table)}
+      AND indexname LIKE ${quotePgLiteral(`${this.getQueryIndexPrefix()}_%`)}`;
   }
 
   getDropQueryIndexesSql(dbTableName: string): string {
-    const [schema, table] = dbTableName.split('.');
-    return `
-      DO $$ 
-      DECLARE 
-        _index record;
-      BEGIN 
-        FOR _index IN 
-          SELECT indexname 
-          FROM pg_indexes 
-          WHERE schemaname = '${schema}' 
-          AND tablename = '${table}'
-          AND indexname LIKE '${this.getQueryIndexPrefix()}_%'
-        LOOP
-          EXECUTE 'DROP INDEX IF EXISTS "' || '${schema}' || '"."' || _index.indexname || '"';
-        END LOOP;
-      END $$;
-    `;
+    const [schema, table] = splitDbTableName(dbTableName);
+    return this.getDropIndexesLikeSql(schema, table, `${this.getQueryIndexPrefix()}_%`);
   }
 
   createQueryIndexSql(
@@ -316,7 +313,7 @@ export class IndexBuilderPostgres extends IndexBuilderAbstract {
     tableId: string,
     indexName = this.getQueryIndexName(tableId, index.id)
   ): string {
-    const [schema, table] = dbTableName.split('.');
+    const [schema, table] = splitDbTableName(dbTableName);
     const columns = index.columns.map((column) => {
       const fieldIds = column.kind === 'field' ? [column.fieldId] : column.fieldIds;
       const expressions = fieldIds.map((fieldId) => {
@@ -333,11 +330,11 @@ export class IndexBuilderPostgres extends IndexBuilderAbstract {
         column.kind === 'field' && column.nulls ? ` NULLS ${column.nulls.toUpperCase()}` : '';
       return `${expression} ${direction}${nulls}`;
     });
-    return `CREATE INDEX IF NOT EXISTS "${indexName}" ON "${schema}"."${table}" USING btree (${columns.join(', ')})`;
+    return `CREATE INDEX IF NOT EXISTS ${quotePgIdent(indexName)} ON ${quotePgIdent(schema)}.${quotePgIdent(table)} USING btree (${columns.join(', ')})`;
   }
 
   getAbnormalIndex(dbTableName: string, fields: ITableIndexField[], existingIndex: IPgIndex[]) {
-    const [, table] = dbTableName.split('.');
+    const [, table] = splitDbTableName(dbTableName);
     const expectExistIndex = fields
       .filter(({ cellValueType }) => !unSupportCellValueType.includes(cellValueType))
       .filter((field) => this.createSingleIndexSql(dbTableName, field) !== null)
