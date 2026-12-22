@@ -1,13 +1,37 @@
 /* eslint-disable sonarjs/no-duplicate-string */
 import net from 'node:net';
 import type { INestApplication } from '@nestjs/common';
-import { FieldType, Relationship } from '@teable/core';
+import {
+  FieldType,
+  generateBaseId,
+  generateDashboardId,
+  Relationship,
+  ViewType,
+} from '@teable/core';
+import type { Prisma } from '@teable/db-main-prisma';
 import { PrismaService } from '@teable/db-main-prisma';
 import type { ITrashItemVo } from '@teable/openapi';
 import {
   axios,
+  BASE_SHARE_ID_HEADER,
+  BaseNodeResourceType,
+  CREATE_RECORD,
+  createBaseShare,
+  enableShareView,
+  GET_BASE_SHARE,
+  shareViewFormSubmit,
+  updateBaseShare,
+  urlBuilder,
+  createBaseNode,
+  deleteBaseNode,
+  deleteTrash,
   getTrash,
   getTrashItems,
+  LastVisitResourceType,
+  permanentDeleteBaseNode,
+  PinType,
+  PluginPosition,
+  ShortLinkType,
   resetTrashItems,
   restoreTrash,
   TrashType,
@@ -22,6 +46,7 @@ import { Events } from '../src/event-emitter/events';
 import { BaseService } from '../src/features/base/base.service';
 import { DataDbHealthService } from '../src/features/space/data-db-health.service';
 import { encryptDataDbUrl } from '../src/features/space/data-db-url-secret';
+import { SpaceService } from '../src/features/space/space.service';
 import { TrustedRetentionContextService } from '../src/features/table-lifecycle/trusted-retention-context.service';
 import { TrashService } from '../src/features/trash/trash.service';
 import { DataDbClientManager } from '../src/global/data-db-client-manager.service';
@@ -29,6 +54,7 @@ import { createNewUserAxios } from './utils/axios-instance/new-user';
 import { createAwaitWithEvent } from './utils/event-promise';
 import { verifyFieldlessRestore } from './utils/fieldless-restore';
 import { verifyFieldlessPurge, verifyTrashedBaseReference } from './utils/fieldless-table-trash';
+import { getError } from './utils/get-error';
 import {
   initApp,
   createSpace,
@@ -40,6 +66,7 @@ import {
   deleteTable,
   createTable,
   createField,
+  createView,
 } from './utils/init-app';
 
 const isForceV2 = process.env.FORCE_V2_ALL === 'true';
@@ -585,6 +612,424 @@ describe('Trash (e2e)', () => {
     });
   });
 
+  describe('Purges racing a delete, and entries whose resource is gone', () => {
+    let spaceId: string;
+    let baseId: string;
+
+    beforeEach(async () => {
+      spaceId = (await createSpace({})).id;
+      baseId = (await createBase({ spaceId })).id;
+    });
+
+    afterEach(async () => {
+      await permanentDeleteSpace(spaceId).catch(() => undefined);
+    });
+
+    /** Takes a lock in a transaction of its own, held until `release`. */
+    const holdLock = async (take: (tx: Prisma.TransactionClient) => Promise<unknown>) => {
+      let release!: () => void;
+      const released = new Promise<void>((resolve) => (release = resolve));
+      let taken!: (pid: number) => void;
+      const isTaken = new Promise<number>((resolve) => (taken = resolve));
+      const held = prisma.$transaction(
+        async (tx) => {
+          await take(tx);
+          const [{ pid }] = await tx.$queryRaw<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
+          taken(pid);
+          await released;
+        },
+        { timeout: 30_000 }
+      );
+      const pid = await isTaken;
+      return {
+        pid,
+        release: async () => {
+          release();
+          await held;
+        },
+      };
+    };
+
+    /** Waits until `count` sessions wait on the holder's lock, directly or behind each other. */
+    const waitForLockWaiters = async (holderPid: number, count: number) => {
+      for (let i = 0; i < 500; i++) {
+        const [{ waiting }] = await prisma.$queryRaw<{ waiting: number }[]>`
+          WITH RECURSIVE blocked AS (
+            SELECT pid FROM pg_stat_activity WHERE ${holderPid}::int = ANY(pg_blocking_pids(pid))
+            UNION
+            SELECT activity.pid FROM pg_stat_activity activity
+            JOIN blocked ON blocked.pid = ANY(pg_blocking_pids(activity.pid))
+          )
+          SELECT count(*)::int AS waiting FROM blocked
+        `;
+        if (waiting >= count) return;
+        await sleep(20);
+      }
+      throw new Error(`expected ${count} requests waiting on a lock`);
+    };
+
+    it('leaves no trash entry when a purge waits behind the delete that trashes the resource', async () => {
+      const node = (
+        await createBaseNode(baseId, {
+          resourceType: BaseNodeResourceType.Dashboard,
+          name: 'Raced',
+        })
+      ).data;
+      const dashboardId = node.resourceId;
+      const lock = await holdLock(
+        (tx) => tx.$queryRaw`SELECT "id" FROM "dashboard" WHERE "id" = ${dashboardId} FOR UPDATE`
+      );
+      const settle = (request: Promise<unknown>) => request.catch(() => undefined);
+      const requests: Promise<unknown>[] = [];
+      try {
+        requests.push(settle(deleteBaseNode(baseId, node.id)));
+        await waitForLockWaiters(lock.pid, 1);
+        requests.push(settle(permanentDeleteBaseNode(baseId, node.id)));
+        await waitForLockWaiters(lock.pid, 2);
+      } finally {
+        await lock.release();
+      }
+      await Promise.all(requests);
+
+      expect(await prisma.dashboard.findUnique({ where: { id: dashboardId } })).toBeNull();
+      expect(await prisma.trash.findMany({ where: { resourceId: dashboardId } })).toEqual([]);
+    });
+
+    it('refuses writes into a project in use while its permanent delete runs', async () => {
+      let entered!: () => void;
+      const isEntered = new Promise<void>((resolve) => (entered = resolve));
+      let release!: () => void;
+      const released = new Promise<void>((resolve) => (release = resolve));
+      const dropBase = BaseService.prototype.dropBase;
+      // The EE app inherits this method without registering the community service token.
+      const dropSpy = vi
+        .spyOn(BaseService.prototype, 'dropBase')
+        .mockImplementationOnce(async function (this: BaseService, ...args) {
+          entered();
+          await released;
+          return dropBase.apply(this, args);
+        });
+      const purged = axios.delete(`/base/${baseId}/permanent`, { validateStatus: () => true });
+      try {
+        await isEntered;
+        await expect(
+          createBaseNode(baseId, { resourceType: BaseNodeResourceType.Dashboard, name: 'Late' })
+        ).rejects.toMatchObject({ status: 404 });
+      } finally {
+        release();
+        dropSpy.mockRestore();
+      }
+
+      expect((await purged).status).toBe(200);
+      expect(await prisma.base.findUnique({ where: { id: baseId } })).toBeNull();
+      expect(await prisma.trash.findMany({ where: { resourceId: baseId } })).toEqual([]);
+    });
+
+    it('refuses to restore a space while its permanent delete runs', async () => {
+      let entered!: () => void;
+      const isEntered = new Promise<void>((resolve) => (entered = resolve));
+      let release!: () => void;
+      const released = new Promise<void>((resolve) => (release = resolve));
+      const dropBase = BaseService.prototype.dropBase;
+      const dropSpy = vi
+        .spyOn(BaseService.prototype, 'dropBase')
+        .mockImplementationOnce(async function (this: BaseService, ...args) {
+          entered();
+          await released;
+          return dropBase.apply(this, args);
+        });
+      const purged = axios.delete(`/space/${spaceId}/permanent`, { validateStatus: () => true });
+      let restored: Promise<string> | undefined;
+      try {
+        await isEntered;
+        const { id: trashId } = await prisma.trash.findFirstOrThrow({
+          where: { resourceType: TrashType.Space, resourceId: spaceId },
+          select: { id: true },
+        });
+        restored = restoreTrash(trashId).then(
+          () => 'restored',
+          () => 'refused'
+        );
+        // The restore waits on the space row the purge holds.
+        await vi.waitFor(
+          async () => {
+            const [{ waiting }] = await prisma.$queryRaw<{ waiting: number }[]>`
+              SELECT count(*)::int AS waiting FROM pg_stat_activity
+              WHERE datname = current_database() AND wait_event_type = 'Lock'
+                AND query ILIKE '%update%"space"%'
+            `;
+            expect(waiting).toBe(1);
+          },
+          { timeout: 10_000 }
+        );
+      } finally {
+        release();
+        dropSpy.mockRestore();
+      }
+
+      expect((await purged).status).toBe(200);
+      expect(await restored).toBe('refused');
+      expect(await prisma.space.findUnique({ where: { id: spaceId } })).toBeNull();
+    });
+
+    it('keeps a project restored before its permanent delete locks it', async () => {
+      const purge = BaseService.prototype.permanentDeleteBase;
+      const purgeSpy = vi
+        .spyOn(BaseService.prototype, 'permanentDeleteBase')
+        .mockImplementationOnce(async function (this: BaseService, ...args) {
+          const { id: trashId } = await prisma.trash.findFirstOrThrow({
+            where: { resourceType: TrashType.Base, resourceId: baseId },
+            select: { id: true },
+          });
+          await restoreTrash(trashId);
+          return purge.apply(this, args);
+        });
+      const emitSpy = vi.spyOn(eventEmitterService, 'emitAsync');
+      try {
+        const res = await axios.delete(`/base/${baseId}/permanent`, { validateStatus: () => true });
+        expect(res.status).toBe(409);
+        expect(emitSpy.mock.calls.map(([name]) => name)).not.toContain(Events.BASE_DELETE);
+      } finally {
+        purgeSpy.mockRestore();
+        emitSpy.mockRestore();
+      }
+      expect(
+        await prisma.base.findUnique({ where: { id: baseId }, select: { deletedTime: true } })
+      ).toEqual({ deletedTime: null });
+    });
+
+    it('keeps a space restored before its purge from the trash locks it', async () => {
+      await deleteSpace(spaceId);
+      const { id: trashId } = await prisma.trash.findFirstOrThrow({
+        where: { resourceType: TrashType.Space, resourceId: spaceId },
+        select: { id: true },
+      });
+      const purge = SpaceService.prototype.permanentDeleteSpace;
+      const purgeSpy = vi
+        .spyOn(SpaceService.prototype, 'permanentDeleteSpace')
+        .mockImplementationOnce(async function (this: SpaceService, ...args) {
+          await restoreTrash(trashId);
+          return purge.apply(this, args);
+        });
+      try {
+        const res = await axios.delete(`/trash/${trashId}`, { validateStatus: () => true });
+        expect(res.status).toBe(409);
+      } finally {
+        purgeSpy.mockRestore();
+      }
+      expect(
+        await prisma.space.findUnique({ where: { id: spaceId }, select: { deletedTime: true } })
+      ).toEqual({ deletedTime: null });
+      expect(await prisma.base.findUnique({ where: { id: baseId } })).not.toBeNull();
+    });
+
+    /** What names a resource by id alone, with no foreign key: only a purge removes it. */
+    const addReferences = async (
+      pins: { type: PinType; resourceId: string }[],
+      visits: {
+        resourceType: LastVisitResourceType;
+        resourceId: string;
+        parentResourceId: string;
+      }[]
+    ) => {
+      const userId = globalThis.testConfig.userId;
+      // The delete's listeners run after its event: once the project's own visit is gone they
+      // have run, and neither collide with nor remove what is seeded here.
+      await vi.waitFor(
+        async () =>
+          expect(
+            await prisma.userLastVisit.count({
+              where: { userId, resourceType: LastVisitResourceType.Base, resourceId: baseId },
+            })
+          ).toBe(0),
+        { timeout: 10_000 }
+      );
+      await prisma.pinResource.createMany({
+        data: pins.map((pin, order) => ({ ...pin, createdBy: userId, order })),
+      });
+      await prisma.userLastVisit.createMany({
+        data: visits.map((visit) => ({ ...visit, userId })),
+      });
+      const references = {
+        pins: () =>
+          prisma.pinResource.count({
+            where: {
+              createdBy: userId,
+              resourceId: { in: pins.map(({ resourceId }) => resourceId) },
+            },
+          }),
+        visits: () =>
+          prisma.userLastVisit.count({
+            where: { userId, resourceId: { in: visits.map(({ resourceId }) => resourceId) } },
+          }),
+      };
+      expect(await references.pins()).toBe(pins.length);
+      expect(await references.visits()).toBe(visits.length);
+      return references;
+    };
+
+    it('refuses shares of a project in the trash: edits, form submissions and the share itself', async () => {
+      const table = await createTable(baseId, { name: 'share-write' });
+      const share = await createBaseShare(baseId, {});
+      await updateBaseShare(baseId, share.data.shareId, { allowEdit: true });
+      const form = await createView(table.id, { type: ViewType.Form, name: 'shared form' });
+      const formShareId = (await enableShareView({ tableId: table.id, viewId: form.id })).data
+        .shareId;
+      const editor = await createNewUserAxios({
+        email: 'trashed-share-editor@example.com',
+        password: 'test-password-123',
+      });
+      const write = () =>
+        editor.post(
+          urlBuilder(CREATE_RECORD, { tableId: table.id }),
+          { records: [{ fields: {} }] },
+          { headers: { [BASE_SHARE_ID_HEADER]: share.data.shareId }, validateStatus: () => true }
+        );
+      const shareInfo = () =>
+        editor.get(urlBuilder(GET_BASE_SHARE, { shareId: share.data.shareId }), {
+          validateStatus: () => true,
+        });
+      const submit = () => shareViewFormSubmit({ shareId: formShareId, fields: {} });
+      expect((await write()).status).toBe(201);
+      expect((await shareInfo()).status).toBe(200);
+      expect((await submit()).status).toBe(201);
+
+      await deleteBase(baseId);
+
+      expect((await write()).status).toBeGreaterThanOrEqual(400);
+      expect((await shareInfo()).status).toBe(404);
+      expect((await getError(submit))?.status).toBeGreaterThanOrEqual(400);
+    });
+
+    it('removes the pins, last visits, share links and plugins of a project purged from the trash', async () => {
+      const tableId = (await createTable(baseId, {})).id;
+      const { id: viewId } = await prisma.view.findFirstOrThrow({ where: { tableId } });
+      const dashboardId = (
+        await createBaseNode(baseId, {
+          resourceType: BaseNodeResourceType.Dashboard,
+          name: 'Pinned',
+        })
+      ).data.resourceId;
+      await awaitWithBaseEvent(() => deleteBase(baseId));
+
+      const references = await addReferences(
+        [
+          { type: PinType.Base, resourceId: baseId },
+          { type: PinType.Table, resourceId: tableId },
+          { type: PinType.View, resourceId: viewId },
+          { type: PinType.Dashboard, resourceId: dashboardId },
+        ],
+        [
+          {
+            resourceType: LastVisitResourceType.Base,
+            resourceId: baseId,
+            parentResourceId: spaceId,
+          },
+          {
+            resourceType: LastVisitResourceType.Table,
+            resourceId: tableId,
+            parentResourceId: baseId,
+          },
+          {
+            resourceType: LastVisitResourceType.View,
+            resourceId: viewId,
+            parentResourceId: tableId,
+          },
+          {
+            resourceType: LastVisitResourceType.Dashboard,
+            resourceId: dashboardId,
+            parentResourceId: baseId,
+          },
+        ]
+      );
+      const createdBy = globalThis.testConfig.userId;
+      const shareId = `shr${baseId.slice(3)}`;
+      await prisma.baseShare.create({ data: { baseId, shareId, createdBy } });
+      const shortLink = await prisma.shortLink.create({
+        data: {
+          code: `t${baseId.slice(3)}`,
+          type: ShortLinkType.BaseShare,
+          resourceId: shareId,
+          createdBy,
+        },
+      });
+      const { id: pluginId } = await prisma.plugin.findFirstOrThrow({ select: { id: true } });
+      await prisma.pluginInstall.createMany({
+        data: [PluginPosition.View, PluginPosition.Panel].map((position) => ({
+          pluginId,
+          baseId,
+          name: position,
+          position,
+          positionId: viewId,
+          createdBy,
+        })),
+      });
+
+      const trash = await prisma.trash.findFirstOrThrow({
+        where: { resourceId: baseId, resourceType: TrashType.Base },
+      });
+      await deleteTrash(trash.id);
+
+      expect(await references.pins()).toBe(0);
+      expect(await references.visits()).toBe(0);
+      expect(await prisma.baseShare.count({ where: { baseId } })).toBe(0);
+      await expect(
+        prisma.shortLink.findUniqueOrThrow({ where: { id: shortLink.id } })
+      ).resolves.toMatchObject({ deletedTime: expect.any(Date) });
+      expect(await prisma.pluginInstall.count({ where: { baseId } })).toBe(0);
+    });
+
+    it('removes the pins and last visits of a space purged from the trash, and of its projects', async () => {
+      await awaitWithSpaceEvent(() => deleteSpace(spaceId));
+      const references = await addReferences(
+        [
+          { type: PinType.Space, resourceId: spaceId },
+          { type: PinType.Base, resourceId: baseId },
+        ],
+        [
+          {
+            resourceType: LastVisitResourceType.Space,
+            resourceId: spaceId,
+            parentResourceId: '',
+          },
+          {
+            resourceType: LastVisitResourceType.Base,
+            resourceId: baseId,
+            parentResourceId: spaceId,
+          },
+        ]
+      );
+
+      const trash = await prisma.trash.findFirstOrThrow({
+        where: { resourceId: spaceId, resourceType: TrashType.Space },
+      });
+      await deleteTrash(trash.id);
+
+      expect(await references.pins()).toBe(0);
+      expect(await references.visits()).toBe(0);
+    });
+
+    it('drops an entry whose resource is gone, on its own and when the trash is emptied', async () => {
+      const deletedBy = globalThis.testConfig.userId;
+      const entry = (resourceType: TrashType, resourceId: string, parentId: string) =>
+        prisma.trash.create({ data: { resourceType, resourceId, parentId, deletedBy } });
+      const goneProject = await entry(TrashType.Base, generateBaseId(), spaceId);
+      const inGoneProject = await entry(
+        TrashType.Dashboard,
+        generateDashboardId(),
+        generateBaseId()
+      );
+      const inThisProject = await entry(TrashType.Dashboard, generateDashboardId(), baseId);
+
+      await deleteTrash(goneProject.id);
+      await deleteTrash(inGoneProject.id);
+      await resetTrashItems({ resourceType: TrashType.Base, resourceId: baseId });
+
+      const ids = [goneProject.id, inGoneProject.id, inThisProject.id];
+      expect(await prisma.trash.findMany({ where: { id: { in: ids } } })).toEqual([]);
+    });
+  });
+
   describe('Versioned archive permanent deletion (real PostgreSQL)', () => {
     it('rejects an overlapping Base trash purge and removes only the deleted Base outbox', async () => {
       const space = await createSpace({ name: 'archive base deletion' });
@@ -798,6 +1243,10 @@ describe('Trash (e2e)', () => {
         } finally {
           dropSpy.mockRestore();
         }
+        // The space went to the trash before its purge found the busy project.
+        await expect(
+          prisma.space.findUniqueOrThrow({ where: { id: deletedSpace.id } })
+        ).resolves.toMatchObject({ deletedTime: expect.any(Date) });
 
         await permanentDeleteSpace(deletedSpace.id);
 

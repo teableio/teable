@@ -44,6 +44,13 @@ const PRESENCE_REQUEST = 'pr';
 // decide who may read it. No client of ours sends them.
 const HISTORIC_SNAPSHOT_FETCHES = new Set(['nf', 'nt']);
 
+// An op submitted to a document ('op'). Writes go through the REST API: no client of ours submits
+// ops, and the adapter commits none. ShareDB still applies a submitted op to the document in memory
+// before it gets to the commit, and on ShareDB 5.2.2 a json0 path can be shaped to write onto
+// Object.prototype there, in the server process, for as long as it runs. So a client's op is
+// refused as it arrives, whatever document it names and whatever `src` or `x` it carries.
+const OP_SUBMIT = 'op';
+
 export interface IAuthMiddlewareDeps {
   sessionHandleService?: SessionHandleService;
   // Presence authorization needs these; when absent (bare test harnesses) every
@@ -140,6 +147,10 @@ const DENIED = Object.assign(new Error('Presence channel access denied'), {
 });
 const HISTORIC_SNAPSHOT_DENIED = Object.assign(
   new Error('Snapshots at a version or a timestamp are not served'),
+  { code: HttpErrorCode.RESTRICTED_RESOURCE }
+);
+const CLIENT_OP_DENIED = Object.assign(
+  new Error('Documents are written through the API, not over the realtime connection'),
   { code: HttpErrorCode.RESTRICTED_RESOURCE }
 );
 const LISTEN_ONLY = Object.assign(
@@ -426,11 +437,11 @@ export const authMiddleware = (shareDB: ShareDBClass, deps: IAuthMiddlewareDeps 
 
   shareDB.use('receive', (context, callback) => {
     const action = (context.data as { a?: unknown } | undefined)?.a;
-    if (
-      typeof action === 'string' &&
-      HISTORIC_SNAPSHOT_FETCHES.has(action) &&
-      context.agent.custom[INTERNAL_SHAREDB_CONNECTION] !== true
-    ) {
+    const fromClient = context.agent.custom[INTERNAL_SHAREDB_CONNECTION] !== true;
+    if (fromClient && action === OP_SUBMIT) {
+      return callback(CLIENT_OP_DENIED);
+    }
+    if (fromClient && typeof action === 'string' && HISTORIC_SNAPSHOT_FETCHES.has(action)) {
       return callback(HISTORIC_SNAPSHOT_DENIED);
     }
     authorizePresence(context.agent, context.data as { a?: string; ch?: unknown }).then(

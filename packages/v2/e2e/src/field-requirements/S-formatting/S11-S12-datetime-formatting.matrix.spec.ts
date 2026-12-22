@@ -24,6 +24,7 @@ import {
 const DATE_PRESETS = [
   DateFormattingPreset.US,
   DateFormattingPreset.European,
+  DateFormattingPreset.DDMMYYYY,
   DateFormattingPreset.Asian,
   DateFormattingPreset.ISO,
   DateFormattingPreset.YM,

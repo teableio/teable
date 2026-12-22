@@ -256,6 +256,56 @@ describe('date field format and timezone (T7814 T7815 T7817 T7818)', () => {
     expect(await listFieldValue(table.id, recordId, dateFieldId)).toBe('2024-03-03T16:00:00.000Z');
   });
 
+  it('T16457 parses and round-trips DD/MM/YYYY with zero-padded day and month', async () => {
+    const table = await createTable({
+      baseId: ctx.baseId,
+      name: uniqueName('t16457-ddmmYYYY'),
+      fields: [
+        { type: 'singleLineText', name: 'Title', isPrimary: true },
+        {
+          type: 'date',
+          name: 'Date',
+          options: {
+            formatting: { date: 'DD/MM/YYYY', time: 'None', timeZone: 'Asia/Shanghai' },
+          },
+        },
+      ],
+      views: [{ type: 'grid' }],
+    });
+    const dateFieldId = table.fields.find((field) => field.name === 'Date')?.id ?? '';
+    const created = await createRecords(
+      table.id,
+      [{ fields: { [dateFieldId]: '08/01/2026' } }],
+      false
+    );
+    expect(created.status).toBe(201);
+    const parsed = createRecordsOkResponseSchema.safeParse(created.rawBody);
+    expect(parsed.success && parsed.data.ok).toBe(true);
+    if (!parsed.success || !parsed.data.ok) return;
+    const recordId = parsed.data.data.records[0]?.id ?? '';
+    expect(parsed.data.data.records[0]?.fields[dateFieldId]).toBe('2026-01-07T16:00:00.000Z');
+
+    await ctx.updateField({
+      tableId: table.id,
+      fieldId: dateFieldId,
+      field: { type: 'singleLineText', name: 'Date' },
+    });
+    expect(await listFieldValue(table.id, recordId, dateFieldId)).toBe('08/01/2026');
+
+    await ctx.updateField({
+      tableId: table.id,
+      fieldId: dateFieldId,
+      field: {
+        type: 'date',
+        name: 'Date',
+        options: {
+          formatting: { date: 'DD/MM/YYYY', time: 'None', timeZone: 'Asia/Shanghai' },
+        },
+      },
+    });
+    expect(await listFieldValue(table.id, recordId, dateFieldId)).toBe('2026-01-07T16:00:00.000Z');
+  });
+
   it('converts a timezone-less timestamp in the field timezone', async () => {
     const table = await createTable({
       baseId: ctx.baseId,

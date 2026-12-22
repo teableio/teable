@@ -196,6 +196,7 @@ describe('FieldFormattingSql', () => {
   it.each([
     { format: 'M/D/YYYY', expected: 'FMMM/FMDD/YYYY' },
     { format: 'D/M/YYYY', expected: 'FMDD/FMMM/YYYY' },
+    { format: 'DD/MM/YYYY', expected: 'DD/MM/YYYY' },
     { format: 'YYYY/MM/DD', expected: 'YYYY/MM/DD' },
     { format: 'YYYY-MM', expected: 'YYYY-MM' },
     { format: 'MM-DD', expected: 'MM-DD' },

@@ -696,7 +696,7 @@ export class GoogleSheetImportService {
   ): Promise<never> {
     const createdBase = !ro.baseId;
     if (createdBase && Object.keys(tableIdMap).length === 0) {
-      const removed = await this.baseService.deleteBase(base.id).then(
+      const removed = await this.baseService.discardUnfinishedBase(base.id).then(
         () => true,
         (cleanupError) => {
           this.logger.warn(

@@ -27,10 +27,8 @@ vi.mock('@opentelemetry/api', async () => {
   };
 });
 
-vi.mock('@sentry/nestjs', () => ({
-  getCurrentScope: () => sentryScope,
-  getIsolationScope: () => sentryScope,
-  getCurrentHub: () => ({ getScope: () => sentryScope }),
+vi.mock('../../../sentry-request-scope', () => ({
+  getRequestSentryScopes: () => [sentryScope],
 }));
 
 describe('V2IndicatorInterceptor', () => {

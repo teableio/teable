@@ -13,7 +13,7 @@ const audit = {
 const newBase = { id: 'bseNew', name: 'Imported', spaceId: 'spc1' };
 const baseService = {
   createBase: vi.fn(async () => newBase),
-  deleteBase: vi.fn(async () => undefined),
+  discardUnfinishedBase: vi.fn(async () => undefined),
   getBaseById: vi.fn(),
 };
 
@@ -54,7 +54,7 @@ describe('Google Sheets import audit', () => {
       params: { baseId: 'bseNew', spaceId: 'spc1', importSource: 'google-sheet' },
       payload: { base: newBase },
     });
-    expect(baseService.deleteBase).toHaveBeenCalledWith('bseNew');
+    expect(baseService.discardUnfinishedBase).toHaveBeenCalledWith('bseNew');
     expect(audit.emitAtomic).toHaveBeenNthCalledWith(2, {
       action: 'base.delete',
       resourceId: 'bseNew',
@@ -305,7 +305,11 @@ describe('Google Sheets import data diagnostics', () => {
     expect(importGoogleSheetIssueSchema.parse(result.issues[0])).toEqual(result.issues[0]);
     expect(JSON.stringify(result.issues)).not.toContain('1700000000000');
     expect(progress).toHaveBeenCalledWith(
-      expect.objectContaining({ phase: 'table_records_done', importedRecords: 3, processedRows: 2002 })
+      expect.objectContaining({
+        phase: 'table_records_done',
+        importedRecords: 3,
+        processedRows: 2002,
+      })
     );
     expect(getValues).toHaveBeenNthCalledWith(1, 'sheet1', 'Data', 4, 2003, 3);
     expect(getValues).toHaveBeenNthCalledWith(2, 'sheet1', 'Data', 2004, 2005, 3);
@@ -328,11 +332,12 @@ describe('Google Sheets import data diagnostics', () => {
       expect(importGoogleSheetIssueSchema.parse(issue)).toEqual(issue);
     }
     expect(JSON.stringify(issues)).not.toContain('private invalid number');
+    expect(importGoogleSheetIssueSchema.safeParse({ ...issues[0], rowNumbers: [0] }).success).toBe(
+      false
+    );
     expect(
-      importGoogleSheetIssueSchema.safeParse({ ...issues[0], rowNumbers: [0] }).success
-    ).toBe(false);
-    expect(
-      importGoogleSheetIssueSchema.safeParse({ ...issues[0], rowNumbers: Array(101).fill(1) }).success
+      importGoogleSheetIssueSchema.safeParse({ ...issues[0], rowNumbers: Array(101).fill(1) })
+        .success
     ).toBe(false);
   });
 

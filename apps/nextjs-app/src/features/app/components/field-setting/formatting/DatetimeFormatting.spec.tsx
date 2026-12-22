@@ -31,7 +31,9 @@ const savedFormatting = () =>
   JSON.parse(screen.getByLabelText('Saved formatting').textContent || '{}');
 const dateTrigger = () => screen.getAllByRole('combobox')[0];
 const optionName = (name: string) =>
-  new RegExp(`^${name === 'ISO' ? name : `table:field.default.date.${name}`} \\(`);
+  new RegExp(
+    `^${name === 'ISO' || name === 'DD/MM/YYYY' ? name : `table:field.default.date.${name}`} \\(`
+  );
 
 const chooseDate = async (name: string) => {
   await userEvent.click(dateTrigger());
@@ -48,12 +50,13 @@ describe('date formatting preset identity (T7784)', () => {
     locale.language = 'zh';
   });
 
-  // Each preset is an independent interaction, not eleven choices sharing one test deadline.
+  // Each preset is an independent interaction, not twelve choices sharing one test deadline.
   it.each([
     ['local', 'YYYY-MM-DD'],
     ['friendly', 'YYYY 年 M 月 D 日'],
     ['us', 'M/D/YYYY'],
     ['european', 'D/M/YYYY'],
+    ['DD/MM/YYYY', 'DD/MM/YYYY'],
     ['asia', 'YYYY/MM/DD'],
     ['ISO', 'YYYY-MM-DD'],
     ['yearMonth', 'YYYY-MM'],
@@ -64,7 +67,10 @@ describe('date formatting preset identity (T7784)', () => {
   ])('maps the %s selection to its format string', async (name, format) => {
     render(<Editor />);
     await userEvent.click(dateTrigger());
-    expect(screen.getAllByRole('option')).toHaveLength(11);
+    const options = screen.getAllByRole('option');
+    expect(options).toHaveLength(12);
+    expect(options[3]).toHaveTextContent(optionName('european'));
+    expect(options[4]).toHaveTextContent(optionName('DD/MM/YYYY'));
     await userEvent.click(screen.getByRole('option', { name: optionName(name) }));
     expect(dateTrigger()).toHaveTextContent(optionName(name));
     expect(savedFormatting()).toEqual({ ...initial, date: format });
@@ -74,6 +80,7 @@ describe('date formatting preset identity (T7784)', () => {
     ['zh', 'ISO', DateFormattingPreset.ISO],
     ['en', 'us', DateFormattingPreset.US],
     ['ja', 'asia', DateFormattingPreset.Asian],
+    ['fr', 'DD/MM/YYYY', DateFormattingPreset.DDMMYYYY],
   ])(
     'keeps equal-value Local and %s preset choices distinct until reopening',
     async (language, preset, date) => {
@@ -115,7 +122,7 @@ describe('date formatting preset identity (T7784)', () => {
     render(<Editor formatting={custom} />);
     expect(dateTrigger()).toHaveTextContent(optionName('custom'));
     await userEvent.click(dateTrigger());
-    expect(screen.getAllByRole('option')).toHaveLength(12);
+    expect(screen.getAllByRole('option')).toHaveLength(13);
     await userEvent.click(screen.getByRole('option', { name: optionName('custom') }));
     expect(savedFormatting()).toEqual(custom);
     await userEvent.click(screen.getAllByRole('combobox')[1]);

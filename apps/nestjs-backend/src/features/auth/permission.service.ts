@@ -334,6 +334,19 @@ export class PermissionService {
     this.cls.set('spaceId', spaceId);
     return { spaceId };
   }
+
+  /**
+   * Whether the project and its space are both out of the trash, for the access that does not go
+   * through a member role (shares, internal tokens, the EE authority matrix): the member path
+   * checks the space through the member's space role.
+   */
+  async isProjectActive(baseId: string): Promise<boolean> {
+    const base = await getBaseCached(this.cls, this.prismaService, baseId);
+    if (!base || base.deletedTime) return false;
+    const space = await getSpaceCached(this.cls, this.prismaService, base.spaceId);
+    return Boolean(space && !space.deletedTime);
+  }
+
   private async isBaseIdAllowedForResource(
     baseId: string,
     spaceIds: readonly string[] | undefined,
@@ -508,9 +521,9 @@ export class PermissionService {
     const tempAuthBaseId = this.cls.get('tempAuthBaseId');
     if (tempAuthBaseId === baseId) {
       // Internal tokens can outlive the app/template snapshot that minted them.
-      // Never let a retired base fall through to the non-template owner grant.
+      // Never let a retired base, or one in a trashed space, fall through to the owner grant.
       const base = await getBaseCached(this.cls, this.prismaService, baseId);
-      if (!base || base.deletedTime) {
+      if (!base || !(await this.isProjectActive(baseId))) {
         throw new CustomHttpException(
           `you have no permission to access this project`,
           HttpErrorCode.RESTRICTED_RESOURCE,
@@ -818,6 +831,12 @@ export class PermissionService {
     }
 
     const { baseId, nodeId } = baseShare;
+    if (!(await this.isProjectActive(baseId))) {
+      throw new CustomHttpException(
+        `Project share ${shareId} is not found`,
+        HttpErrorCode.RESTRICTED_RESOURCE
+      );
+    }
 
     this.logger.debug(
       `[BaseShare] Checking permission for resource ${resourceId}, shareId: ${shareId}, baseId: ${baseId}, nodeId: ${nodeId}`
@@ -1231,6 +1250,13 @@ export class PermissionService {
   async getShareViewPermissions(shareId: string, resourceId: string) {
     const info = await this.getShareViewInfo(shareId);
     if (!info) {
+      throw new CustomHttpException(
+        `Share view ${shareId} is not found`,
+        HttpErrorCode.RESTRICTED_RESOURCE
+      );
+    }
+    const table = await getTableMetaWithBaseCached(this.cls, this.prismaService, info.tableId);
+    if (!table || !(await this.isProjectActive(table.baseId))) {
       throw new CustomHttpException(
         `Share view ${shareId} is not found`,
         HttpErrorCode.RESTRICTED_RESOURCE

@@ -816,6 +816,20 @@ export class LastVisitService implements OnApplicationBootstrap {
     return keyBy(results, 'parentResourceId');
   }
 
+  /**
+   * Removes everyone's last visits of these resources and of what sits in them, in the caller's
+   * transaction, for purging them: a visit names its resource and the one it sits in (a project
+   * its space, a table or a dashboard its project, a view its table).
+   */
+  async deleteForResources(resourceIds: string[]): Promise<void> {
+    if (!resourceIds.length) return;
+    await this.prismaService.txClient().userLastVisit.deleteMany({
+      where: {
+        OR: [{ resourceId: { in: resourceIds } }, { parentResourceId: { in: resourceIds } }],
+      },
+    });
+  }
+
   @OnEvent(Events.BASE_DELETE, { async: true })
   @OnEvent(Events.SPACE_DELETE, { async: true })
   @OnEvent(Events.TABLE_DELETE, { async: true })

@@ -6,6 +6,7 @@ import {
   ForbiddenException,
   Get,
   HttpException,
+  Inject,
   Param,
   Patch,
   Post,
@@ -80,7 +81,8 @@ import { Response as ExpressResponse } from 'express';
 import { ClsService } from 'nestjs-cls';
 import { CustomHttpException } from '../../custom.exception';
 import { EmitControllerEvent } from '../../event-emitter/decorators/emit-controller-event.decorator';
-import { Events } from '../../event-emitter/events';
+import { EventEmitterService } from '../../event-emitter/event-emitter.service';
+import { BaseEventFactory, Events } from '../../event-emitter/events';
 import type { IClsStore } from '../../types/cls';
 import { ZodValidationPipe } from '../../zod.validation.pipe';
 import { AllowAnonymous, AllowAnonymousType } from '../auth/decorators/allow-anonymous.decorator';
@@ -92,6 +94,7 @@ import { V2FeatureGuard } from '../canary/guards/v2-feature.guard';
 import { V2IndicatorInterceptor } from '../canary/interceptors/v2-indicator.interceptor';
 import { CollaboratorService } from '../collaborator/collaborator.service';
 import { InvitationService } from '../invitation/invitation.service';
+import { trashThenPurge } from '../trash/trash-then-purge';
 import { getErrorLocalization } from '../v2/v2-http-error';
 import { BaseDuplicateV2Service } from './base-duplicate-v2.service';
 import { observeBaseExportDisconnect } from './base-export-stream';
@@ -106,6 +109,9 @@ const SHARE_USER_MAX_TAKE = 100;
 
 @Controller('api/base/')
 export class BaseController {
+  @Inject(EventEmitterService)
+  private readonly eventEmitterService!: EventEmitterService;
+
   constructor(
     private readonly baseService: BaseService,
     private readonly baseExportV2Service: BaseExportV2Service,
@@ -504,7 +510,17 @@ export class BaseController {
   @Delete(':baseId/permanent')
   @EmitControllerEvent(Events.BASE_DELETE)
   async permanentDeleteBase(@Param('baseId') baseId: string) {
-    await this.baseService.permanentDeleteBase(baseId);
+    await trashThenPurge({
+      inUse: () => this.baseService.mustTrashBeforePermanentDelete(baseId),
+      // This route's own delete, so an edition's additions to a delete happen too.
+      trash: () => this.deleteBase(baseId),
+      purge: () => this.baseService.permanentDeleteBase(baseId, false, { requireTrashed: true }),
+      onLeftInTrash: () => {
+        const user = this.cls.get('user');
+        const event = BaseEventFactory.create(Events.BASE_DELETE, { baseId }, { user });
+        if (event) void this.eventEmitterService.emitAsync(event.name, event);
+      },
+    });
     return { baseId, permanent: true };
   }
 

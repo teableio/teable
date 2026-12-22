@@ -148,10 +148,21 @@ async function setup() {
       backend.close((error) => (error ? reject(error) : resolve()));
     });
   });
+  // A client may not write over the realtime connection, so the server's own one does
+  const source = backend.connect().get(collection, 'recOne');
+  await new Promise<void>((resolve, reject) => {
+    source.create({ value: 1 }, (error) => (error ? reject(error) : resolve()));
+  });
+  const write = () =>
+    new Promise<void>((resolve, reject) => {
+      source.submitOp([{ p: ['value'], na: 1 }], {}, (error) =>
+        error ? reject(error) : resolve()
+      );
+    });
   const connection = await connect();
   const doc = connection.get(collection, 'recOne');
   await new Promise<void>((resolve, reject) => {
-    doc.create({ value: 1 }, (error) => (error ? reject(error) : resolve()));
+    doc.fetch((error) => (error ? reject(error) : resolve()));
   });
   // The installed runtime exposes this counter; @types/sharedb marks it protected.
   const pubsub = backend.pubsub as unknown as { streamsCount: number };
@@ -160,7 +171,7 @@ async function setup() {
     messages.filter(
       (entry) => entry.agent === agent && entry.message.a === 'qs' && entry.message.id === id
     );
-  return { backend, db, connection, doc, connect, messages, clientErrors, streams, replies };
+  return { backend, db, connection, doc, write, connect, messages, clientErrors, streams, replies };
 }
 
 describe('ShareDB query cancellation lifecycle (installed client/backend/MemoryDB)', () => {
@@ -266,7 +277,15 @@ describe('ShareDB query cancellation lifecycle (installed client/backend/MemoryD
   });
 
   it('sends live search refusal only to the ready query that was denied', async () => {
-    const { db, connection: first, connect, doc, messages, clientErrors, streams } = await setup();
+    const {
+      db,
+      connection: first,
+      connect,
+      write,
+      messages,
+      clientErrors,
+      streams,
+    } = await setup();
     const second = await connect();
     const denied = first.createSubscribeQuery(collection, {}, {});
     const deniedError = vi.fn();
@@ -281,9 +300,7 @@ describe('ShareDB query cancellation lifecycle (installed client/backend/MemoryD
     expect(denied.id).toBe(allowed.id);
 
     db.delayPoll = true;
-    await new Promise<void>((resolve, reject) => {
-      doc.submitOp([{ p: ['value'], na: 1 }], {}, (error) => (error ? reject(error) : resolve()));
-    });
+    await write();
     const reads = [await db.take('poll'), await db.take('poll')];
     const deniedSignal = getQueryCancellationSignal(deniedInitial.options);
     const refused = reads.find(
@@ -310,7 +327,7 @@ describe('ShareDB query cancellation lifecycle (installed client/backend/MemoryD
   });
 
   it('drops a live search refusal after its query unsubscribes', async () => {
-    const { db, connection, doc, messages, clientErrors, streams } = await setup();
+    const { db, connection, write, messages, clientErrors, streams } = await setup();
     const query = connection.createSubscribeQuery(collection, {}, {});
     const onError = vi.fn();
     query.on('error', onError);
@@ -318,9 +335,7 @@ describe('ShareDB query cancellation lifecycle (installed client/backend/MemoryD
     await vi.waitFor(() => expect(query.ready).toBe(true));
 
     db.delayPoll = true;
-    await new Promise<void>((resolve, reject) => {
-      doc.submitOp([{ p: ['value'], na: 1 }], {}, (error) => (error ? reject(error) : resolve()));
-    });
+    await write();
     const poll = await db.take('poll');
     query.destroy();
     await vi.waitFor(() => expect(getQueryCancellationSignal(poll.options)?.aborted).toBe(true));
@@ -335,7 +350,7 @@ describe('ShareDB query cancellation lifecycle (installed client/backend/MemoryD
   });
 
   it('isolates identical query IDs on different agents and keeps the other subscription live', async () => {
-    const { db, connection: first, connect, doc, streams } = await setup();
+    const { db, connection: first, connect, write, streams } = await setup();
     const second = await connect();
     const a = first.createSubscribeQuery(collection, {}, {});
     const aRead = await db.take('initial');
@@ -348,9 +363,7 @@ describe('ShareDB query cancellation lifecycle (installed client/backend/MemoryD
     aRead.finish();
     bRead.finish();
     await vi.waitFor(() => expect(b.ready).toBe(true));
-    await new Promise<void>((resolve, reject) => {
-      doc.submitOp([{ p: ['value'], na: 1 }], {}, (error) => (error ? reject(error) : resolve()));
-    });
+    await write();
     await vi.waitFor(() => expect(b.results[0].data).toEqual({ value: 2 }));
     expect(streams()).toBe(1);
     b.destroy();
@@ -358,7 +371,7 @@ describe('ShareDB query cancellation lifecycle (installed client/backend/MemoryD
   });
 
   it('disconnects pending and ready scopes, then reconnects existing results with fresh ownership', async () => {
-    const { db, connection, doc, connect, streams } = await setup();
+    const { db, connection, doc, write, connect, streams } = await setup();
     const ready = connection.createSubscribeQuery(collection, {}, {});
     (await db.take('initial')).finish();
     await vi.waitFor(() => expect(ready.ready).toBe(true));
@@ -387,9 +400,7 @@ describe('ShareDB query cancellation lifecycle (installed client/backend/MemoryD
     );
     expect(ready.results).toEqual([doc]);
     db.delayPoll = false;
-    await new Promise<void>((resolve, reject) => {
-      doc.submitOp([{ p: ['value'], na: 1 }], {}, (error) => (error ? reject(error) : resolve()));
-    });
+    await write();
     await vi.waitFor(() => expect(ready.results[0].data).toEqual({ value: 2 }));
   });
 

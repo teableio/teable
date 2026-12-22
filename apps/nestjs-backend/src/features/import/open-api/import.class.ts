@@ -6,6 +6,7 @@ import type { IValidateTypes, IAnalyzeVo } from '@teable/openapi';
 import { SUPPORTEDTYPE, importTypeMap } from '@teable/openapi';
 import {
   csvEncodingSampleSize,
+  detectCsvDelimiter,
   detectCsvEncoding,
   parseCsvRows,
 } from '@teable/v2-adapter-csv-parser-papaparse';
@@ -450,6 +451,7 @@ export class CsvImporter extends Importer {
         Papa.parse(stream, {
           download: false,
           dynamicTyping: true,
+          delimiter: detectCsvDelimiter,
           preview: CsvImporter.CHECK_LINES,
           complete: (result) => {
             resolve({

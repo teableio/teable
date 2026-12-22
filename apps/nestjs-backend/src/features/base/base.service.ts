@@ -14,13 +14,14 @@ import {
   BASE_RUNTIME_NEXT,
   CollaboratorType,
   CreateRecordAction,
-  ResourceType,
   BaseDuplicateMode,
   UploadType,
   IDuplicateBaseRo,
   ICreateBaseFromTemplateRo,
   LastVisitResourceType,
+  ShortLinkType,
   toBaseRuntime,
+  TrashType,
 } from '@teable/openapi';
 import type {
   IBaseErdVo,
@@ -37,8 +38,10 @@ import type {
 } from '@teable/openapi';
 import type { V1TeableDatabase } from '@teable/v2-adapter-repository-postgres';
 import type { IExecutionContext } from '@teable/v2-core';
+import { Knex } from 'knex';
 import { CompiledQuery, sql, type Transaction } from 'kysely';
 import { isNumber, keyBy, pick } from 'lodash';
+import { InjectModel } from 'nest-knexjs';
 import { ClsService } from 'nestjs-cls';
 import { IThresholdConfig, ThresholdConfig } from '../../configs/threshold.config';
 import { CustomHttpException } from '../../custom.exception';
@@ -65,11 +68,15 @@ import { AuditScope } from '../audit/audit-scope';
 import { Audit } from '../audit/audit.decorator';
 import { PermissionService } from '../auth/permission.service';
 import { buildBaseNodeDefaultUrl } from '../base-node/base-node-url.helper';
+import { BaseShareService } from '../base-share/base-share.service';
 import { CanaryService } from '../canary';
 import type { IV2Decision } from '../canary';
 import { CollaboratorService } from '../collaborator/collaborator.service';
 import { DashboardService } from '../dashboard/dashboard.service';
 import { firstPublishHistory } from '../model/template';
+import { PinService } from '../pin/pin.service';
+import { PluginService } from '../plugin/plugin.service';
+import { ShortLinkService } from '../short-link/short-link.service';
 import { invalidateSearchIndexesForDataDbRouting } from '../space/search-index-routing-invalidation';
 import { SpaceDataDbMigrationGuardService } from '../space/space-data-db-migration-guard.service';
 import { CrossSpaceLinkCleanupService } from '../table-lifecycle/cross-space-link-cleanup.service';
@@ -81,6 +88,8 @@ import {
   retireTemplateSnapshot,
   withStagedTemplateSnapshot,
 } from '../template/template-snapshot.helper';
+import { TrashEntryService } from '../trash/entry/trash-entry.service';
+import { LastVisitService } from '../user/last-visit/last-visit.service';
 import { auditBaseCreated } from './base-create-audit';
 import { BaseDataDbMoveService } from './base-data-db-move.service';
 import { BaseDuplicateV2Service } from './base-duplicate-v2.service';
@@ -136,6 +145,27 @@ export class BaseService {
 
   @Inject(DashboardService)
   private readonly dashboardService!: DashboardService;
+
+  @Inject(ShortLinkService)
+  private readonly shortLinkService!: ShortLinkService;
+
+  @Inject(TrashEntryService)
+  private readonly trashEntryService!: TrashEntryService;
+
+  @Inject(PinService)
+  private readonly pinService!: PinService;
+
+  @Inject(LastVisitService)
+  private readonly lastVisitService!: LastVisitService;
+
+  @Inject(BaseShareService)
+  private readonly baseShareService!: BaseShareService;
+
+  @Inject(PluginService)
+  private readonly pluginService!: PluginService;
+
+  @InjectModel('CUSTOM_KNEX')
+  private readonly knex!: Knex;
 
   constructor(
     private readonly prismaService: PrismaService,
@@ -687,19 +717,56 @@ export class BaseService {
     });
   }
 
+  /** Moves the project to the trash. */
   async deleteBase(baseId: string) {
     await this.assertBaseWritable(baseId);
     const userId = this.cls.get('user.id');
 
     // in the caller's transaction when there is one, so an edition can add to the move
-    await this.prismaService.txClient().base.update({
-      data: {
-        deletedTime: new Date(),
-        lastModifiedBy: userId,
-        provisionState: ProvisionState.deleting,
-      },
-      where: { id: baseId, deletedTime: null },
+    await this.prismaService.$tx(async (prisma) => {
+      const deletedTime = new Date();
+      const { spaceId } = await prisma.base.update({
+        data: { deletedTime, lastModifiedBy: userId, provisionState: ProvisionState.deleting },
+        where: { id: baseId, deletedTime: null },
+        select: { spaceId: true },
+      });
+      await this.trashEntryService.write({
+        resourceType: TrashType.Base,
+        resourceId: baseId,
+        parentId: spaceId,
+        deletedTime,
+        deletedBy: userId,
+      });
     });
+  }
+
+  /**
+   * Removes a project this request made but could not finish, such as a failed import or template
+   * copy: it goes to the trash, then is purged. When the purge fails it stays in the trash, and the
+   * retention cleanup purges it later.
+   */
+  async discardUnfinishedBase(baseId: string) {
+    await this.deleteBase(baseId);
+    await this.permanentDeleteBase(baseId, false, { requireTrashed: true }).catch((error) =>
+      this.logger.warn(`Unfinished project ${baseId} stays in the trash: ${error}`)
+    );
+  }
+
+  /**
+   * The permanent delete route takes a project still in use too: it goes to the trash first,
+   * through the route's own delete, so requests that come while it is purged are refused, as they
+   * are for a project purged from the trash. True when the project is in use and the caller may
+   * delete it.
+   */
+  async mustTrashBeforePermanentDelete(baseId: string): Promise<boolean> {
+    const base = await this.prismaService.base.findUnique({
+      where: { id: baseId },
+      select: { deletedTime: true },
+    });
+    if (!base || base.deletedTime) return false;
+    const accessTokenId = this.cls.get('accessTokenId');
+    await this.permissionService.validPermissions(baseId, ['base|delete'], accessTokenId, true);
+    return true;
   }
 
   protected async assertDuplicateBaseAdmission(duplicateBaseRo: IDuplicateBaseRo): Promise<void> {
@@ -1030,6 +1097,8 @@ export class BaseService {
     options?: {
       skipExternalDataDbCleanup?: boolean;
       deferPostCommitCleanup?: (cleanup: () => Promise<void>) => void;
+      /** Purges only a project in the trash: a restore before the lock wins. */
+      requireTrashed?: boolean;
     }
   ) {
     if (!options?.skipExternalDataDbCleanup) await this.assertBaseWritable(baseId);
@@ -1040,14 +1109,21 @@ export class BaseService {
 
     let purgedTableIds: string[] = [];
     let purgedSpaceId = '';
+    let purgedShareIds: string[] = [];
     const result = await this.prismaService.$tx(
       async (prisma) => {
         // Keep the Base route available until this purge commits. A competing purge
         // must not reach physical cleanup while the owner holds this row lock.
-        const [lockedBase] = await prisma.$queryRaw<{ id: string; spaceId: string }[]>`
-          SELECT "id", "space_id" AS "spaceId" FROM "base" WHERE "id" = ${baseId}
-          FOR NO KEY UPDATE SKIP LOCKED
-        `;
+        const [lockedBase] = await prisma.$queryRawUnsafe<
+          { id: string; spaceId: string; deletedTime: Date | null }[]
+        >(
+          this.knex('base')
+            .select('id', { spaceId: 'space_id', deletedTime: 'deleted_time' })
+            .where('id', baseId)
+            .forNoKeyUpdate()
+            .skipLocked()
+            .toQuery()
+        );
         if (!lockedBase) {
           const base = await prisma.base.findUnique({
             where: { id: baseId },
@@ -1060,6 +1136,12 @@ export class BaseService {
           }
           throw new CustomHttpException(
             `Project ${baseId} is busy and cannot be permanently deleted`,
+            HttpErrorCode.CONFLICT
+          );
+        }
+        if (options?.requireTrashed && !lockedBase.deletedTime) {
+          throw new CustomHttpException(
+            `Project ${baseId} is not in the trash`,
             HttpErrorCode.CONFLICT
           );
         }
@@ -1083,6 +1165,17 @@ export class BaseService {
         const tableIds = tables.map(({ id }) => id);
         purgedTableIds = tableIds;
         purgedSpaceId = lockedBase.spaceId;
+        // Pins and last visits name the project, its tables and their views by id alone.
+        const views = await prisma.view.findMany({
+          where: { tableId: { in: tableIds } },
+          select: { id: true },
+        });
+        await this.pinService.deleteForResources([
+          baseId,
+          ...tableIds,
+          ...views.map(({ id }) => id),
+        ]);
+        await this.lastVisitService.deleteForResources([baseId, ...tableIds]);
 
         if (!skipDataDbCleanup) {
           await this.dropBase(baseId, tableIds);
@@ -1097,11 +1190,25 @@ export class BaseService {
           skipDataDbCleanup ? options : undefined
         );
         await this.cleanBaseRelatedData(baseId);
+        purgedShareIds = await this.baseShareService.deleteProjectShares(baseId);
       },
       {
         timeout: this.thresholdConfig.bigTransactionTimeout,
       }
     );
+    if (purgedShareIds.length) {
+      // The share ids are gone for good, so their short links are dead too.
+      const markShortLinks = async () => {
+        for (const shareId of purgedShareIds) {
+          await this.shortLinkService.markDeletedByResource(ShortLinkType.BaseShare, shareId);
+        }
+      };
+      if (options?.deferPostCommitCleanup) {
+        options.deferPostCommitCleanup(markShortLinks);
+      } else {
+        await markShortLinks();
+      }
+    }
     if (purgedTableIds.length) {
       const cleanup = () =>
         this.tableLifecycleCleanupService.cleanupAfterPurge({
@@ -1131,14 +1238,7 @@ export class BaseService {
     if (folders.length) {
       const folderIds = folders.map(({ id }) => id);
       // The items inside them too: the retention sweep leaves those to their folder's entry.
-      await prisma.trash.deleteMany({
-        where: {
-          OR: [
-            { resourceType: ResourceType.Folder, resourceId: { in: folderIds } },
-            { parentId: { in: folderIds } },
-          ],
-        },
-      });
+      await this.trashEntryService.deleteFolderEntries(folderIds);
     }
     await prisma.baseNodeFolder.deleteMany({
       where: { baseId },
@@ -1252,15 +1352,14 @@ export class BaseService {
     });
 
     // delete trash for base
-    await this.prismaService.txClient().trash.deleteMany({
-      where: {
-        resourceId: baseId,
-        resourceType: ResourceType.Base,
-      },
+    await this.trashEntryService.deleteResourceEntries({
+      resourceType: TrashType.Base,
+      resourceIds: [baseId],
     });
 
     // Its dashboards, trashed ones included: once the base is gone nothing else purges them.
     await this.dashboardService.permanentDeleteDashboards({ baseId });
+    await this.pluginService.deleteProjectInstalls(baseId);
 
     await this.cleanRelativeNodesData(baseId);
   }

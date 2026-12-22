@@ -9,6 +9,7 @@ import { TimeZone, type TimeZoneValue } from './TimeZone';
 export const DateFormattingPreset = {
   US: 'M/D/YYYY',
   European: 'D/M/YYYY',
+  DDMMYYYY: 'DD/MM/YYYY',
   Asian: 'YYYY/MM/DD',
   ISO: 'YYYY-MM-DD',
   YM: 'YYYY-MM',

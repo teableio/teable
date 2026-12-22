@@ -14,6 +14,11 @@
   },
   "initialSpaceName": "Espacio de {{name}}",
   "action": {
+    "china": "China",
+    "overseas": "Fuera de China",
+    "spaceRegion": "Región del espacio",
+    "suggested": "Sugerida",
+    "otherRegionUnavailable": "No se pudieron cargar los espacios de la otra región. Reintentar",
     "createBase": "Crear un proyecto",
     "createSpace": "Crear un espacio",
     "invite": "Invitar",

@@ -60,11 +60,16 @@ export class SharedViewAccessV2Service {
     const identity = await db
       .selectFrom('view')
       .innerJoin('table_meta', 'table_meta.id', 'view.table_id')
+      .innerJoin('base', 'base.id', 'table_meta.base_id')
+      .innerJoin('space', 'space.id', 'base.space_id')
       .select(['view.id as id', 'view.table_id as table_id'])
       .where('view.share_id', '=', shareId)
       .where('view.enable_share', '=', true)
       .where('view.deleted_time', 'is', null)
       .where('table_meta.deleted_time', 'is', null)
+      // A share of a project in the trash, or in a trashed space, goes with it.
+      .where('base.deleted_time', 'is', null)
+      .where('space.deleted_time', 'is', null)
       .executeTakeFirst();
     if (!identity) return undefined;
 

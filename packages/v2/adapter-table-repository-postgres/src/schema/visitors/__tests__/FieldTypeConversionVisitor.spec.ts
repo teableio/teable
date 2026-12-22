@@ -347,6 +347,22 @@ describe('FieldTypeConversionVisitor', () => {
         expect(sql).toContain('([0-9]{1,2})/([0-9]{1,2})/([0-9]{4})$');
       });
 
+      it('requires zero-padded day and month when parsing DD/MM/YYYY text', () => {
+        const formatting = DateTimeFormatting.create({
+          date: DateFormattingPreset.DDMMYYYY,
+          time: TimeFormatting.None,
+          timeZone: 'Asia/Shanghai',
+        })._unsafeUnwrap();
+        const sql = getVisitorSqls(
+          mkTextField(),
+          createDtField('tgtDdMmYyyy', 'DDMMYYYY Date', DB_FIELD_NAME, formatting)._unsafeUnwrap()
+        )[0];
+        expect(sql).toContain('regexp_match');
+        expect(sql).toContain('Asia/Shanghai');
+        expect(sql).toContain('^([0-9]{2})/([0-9]{2})/([0-9]{4})$');
+        expect(sql).not.toContain('([0-9]{1,2})/([0-9]{1,2})/([0-9]{4})$');
+      });
+
       it('interprets a timezone-less timestamp in the field timezone', () => {
         const formatting = DateTimeFormatting.create({
           date: DateFormattingPreset.ISO,
@@ -1318,6 +1334,21 @@ describe('FieldTypeConversionVisitor', () => {
       const migrateSql = sqls.find((s) => s.includes('to_char'))!;
       // 'D/M/YYYY' → 'FMDD/FMMM/YYYY'
       expect(migrateSql).toContain('FMDD/FMMM/YYYY');
+      expect(migrateSql).not.toContain('HH');
+    });
+
+    it('should use zero-padded PostgreSQL format for DD/MM/YYYY date + no time', () => {
+      const formulaField = mkFormulaDateTimeField(
+        DateFormattingPreset.DDMMYYYY,
+        TimeFormatting.None,
+        'Europe/London'
+      );
+      const textField = mkTextField();
+      const sqls = getConversionSqls(formulaField, textField);
+
+      const migrateSql = sqls.find((s) => s.includes('to_char'))!;
+      expect(migrateSql).toContain('DD/MM/YYYY');
+      expect(migrateSql).not.toContain('FMDD');
       expect(migrateSql).not.toContain('HH');
     });
 

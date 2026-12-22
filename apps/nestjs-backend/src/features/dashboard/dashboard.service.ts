@@ -28,7 +28,9 @@ import { AuditScope } from '../audit/audit-scope';
 import { PermissionService } from '../auth/permission.service';
 import { replaceStringByMap } from '../base/utils';
 import { CollaboratorService } from '../collaborator/collaborator.service';
+import { PinService } from '../pin/pin.service';
 import { installablePluginWhere } from '../plugin/utils';
+import { TrashEntryService } from '../trash/entry/trash-entry.service';
 
 @Injectable()
 export class DashboardService {
@@ -37,7 +39,9 @@ export class DashboardService {
     private readonly cls: ClsService<IClsStore>,
     private readonly collaboratorService: CollaboratorService,
     private readonly audit: AuditScope,
-    private readonly permissionService: PermissionService
+    private readonly permissionService: PermissionService,
+    private readonly pinService: PinService,
+    private readonly trashEntryService: TrashEntryService
   ) {}
 
   /**
@@ -220,14 +224,9 @@ export class DashboardService {
    * its widgets and trash entry.
    */
   async deleteDashboard(baseId: string, id: string, permanent?: boolean) {
-    const prisma = this.prismaService.txClient();
-    const where = { baseId, id };
-    const { count } = permanent
-      ? { count: await this.permanentDeleteDashboards({ baseId, ids: [id] }) }
-      : await prisma.dashboard.updateMany({
-          where: { ...where, deletedTime: null },
-          data: { deletedTime: new Date(), lastModifiedBy: this.cls.get('user.id') },
-        });
+    const count = permanent
+      ? await this.permanentDeleteDashboards({ baseId, ids: [id] })
+      : await this.trashDashboard(baseId, id);
     if (count === 0) {
       throw new CustomHttpException('Dashboard not found', HttpErrorCode.NOT_FOUND, {
         localization: {
@@ -235,6 +234,28 @@ export class DashboardService {
         },
       });
     }
+  }
+
+  /** Moves the dashboard to the trash with its trash entry; returns how many it moved. */
+  private async trashDashboard(baseId: string, id: string) {
+    const userId = this.cls.get('user.id');
+    return this.prismaService.$tx(async (prisma) => {
+      const deletedTime = new Date();
+      const { count } = await prisma.dashboard.updateMany({
+        where: { baseId, id, deletedTime: null },
+        data: { deletedTime, lastModifiedBy: userId },
+      });
+      if (count) {
+        await this.trashEntryService.write({
+          resourceType: TrashType.Dashboard,
+          resourceId: id,
+          parentId: baseId,
+          deletedTime,
+          deletedBy: userId,
+        });
+      }
+      return count;
+    });
   }
 
   /**
@@ -260,8 +281,23 @@ export class DashboardService {
       await prisma.pluginInstall.deleteMany({
         where: { position: PluginPosition.Dashboard, positionId: { in: ids }, baseId },
       });
-      await prisma.trash.deleteMany({
-        where: { resourceType: TrashType.Dashboard, resourceId: { in: ids }, parentId: baseId },
+      // Only the dashboards deleted here: one moved to another base meanwhile keeps its pins.
+      const kept =
+        count === ids.length
+          ? new Set<string>()
+          : new Set(
+              (
+                await prisma.dashboard.findMany({
+                  where: { id: { in: ids } },
+                  select: { id: true },
+                })
+              ).map(({ id }) => id)
+            );
+      await this.pinService.deleteForResources(ids.filter((id) => !kept.has(id)));
+      await this.trashEntryService.deleteResourceEntries({
+        resourceType: TrashType.Dashboard,
+        resourceIds: ids,
+        parentId: baseId,
       });
       return count;
     });

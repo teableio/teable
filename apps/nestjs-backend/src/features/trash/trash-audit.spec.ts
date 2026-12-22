@@ -17,18 +17,27 @@ describe('TrashService audit rows', () => {
     emitAtomic: vi.fn(async () => undefined),
     withOperation: vi.fn(async (_input: unknown, fn: () => Promise<unknown>) => fn()),
   };
+  // What a trash row names is deleted here: it exists, but none is found in use.
+  const deletedRows = () =>
+    vi.fn(async (args?: { where?: { id?: { in?: string[] }; deletedTime?: null } }) =>
+      args?.where && 'deletedTime' in args.where
+        ? []
+        : (args?.where?.id?.in ?? []).map((id) => ({ id }))
+    );
   const txClient = {
     trash: {
       findUnique: vi.fn().mockResolvedValue(null),
       findUniqueOrThrow: vi.fn(),
       deleteMany: vi.fn(async () => ({ count: 1 })),
     },
-    space: { update: vi.fn() },
-    base: { findUnique: vi.fn(async () => ({ spaceId: 'spc1', v2Enabled: true })) },
-    // What a trash row names is deleted here: no resource is found in use.
-    tableMeta: { findUnique: vi.fn(async () => null), findMany: vi.fn(async () => []) },
-    dashboard: { findUnique: vi.fn(async () => null), findMany: vi.fn(async () => []) },
-    baseNodeFolder: { findUnique: vi.fn(async () => null), findMany: vi.fn(async () => []) },
+    space: { update: vi.fn(), findMany: deletedRows() },
+    base: {
+      findUnique: vi.fn(async () => ({ spaceId: 'spc1', v2Enabled: true })),
+      findMany: deletedRows(),
+    },
+    tableMeta: { findUnique: vi.fn(async () => null), findMany: deletedRows() },
+    dashboard: { findUnique: vi.fn(async () => null), findMany: deletedRows() },
+    baseNodeFolder: { findUnique: vi.fn(async () => null), findMany: deletedRows() },
     baseNode: { findMany: vi.fn(async () => []) },
   };
   const prismaService = {
@@ -84,6 +93,8 @@ describe('TrashService audit rows', () => {
           {} as never,
           {} as never,
           {} as never,
+          {} as never,
+          { deleteForResources: vi.fn() } as never,
           {} as never
         )
       ),
@@ -191,7 +202,9 @@ describe('TrashService audit rows', () => {
 
       await createService().delete('trh1');
 
-      expect(baseService.permanentDeleteBase).toHaveBeenCalledWith('bse1', false);
+      expect(baseService.permanentDeleteBase).toHaveBeenCalledWith('bse1', false, {
+        requireTrashed: true,
+      });
       expect(prismaService.base.findUnique.mock.invocationCallOrder[0]).toBeLessThan(
         baseService.permanentDeleteBase.mock.invocationCallOrder[0]
       );
@@ -261,7 +274,9 @@ describe('TrashService audit rows', () => {
 
       await service.delete('trh1', true, undefined, capability);
 
-      expect(baseService.permanentDeleteBase).toHaveBeenCalledWith('bse1', true);
+      expect(baseService.permanentDeleteBase).toHaveBeenCalledWith('bse1', true, {
+        requireTrashed: true,
+      });
       expect(prismaService.base.findUnique).not.toHaveBeenCalled();
       expect(audit.emitAtomic).not.toHaveBeenCalled();
     });

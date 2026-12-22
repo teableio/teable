@@ -728,4 +728,50 @@ describe('BaseService', () => {
       expect(eventEmitter.emit).not.toHaveBeenCalled();
     });
   });
+
+  describe('discardUnfinishedBase', () => {
+    const createService = () => {
+      const order: string[] = [];
+      const service = Object.assign(Object.create(BaseService.prototype) as BaseService, {
+        deleteBase: vi.fn(async (id: string) => {
+          order.push(`trash ${id}`);
+        }),
+        permanentDeleteBase: vi.fn(async (id: string) => {
+          order.push(`purge ${id}`);
+        }),
+        logger: { warn: vi.fn() },
+      });
+      return { service, order };
+    };
+
+    it('moves the project to the trash, then purges it', async () => {
+      const { service, order } = createService();
+
+      await service.discardUnfinishedBase('bseNew');
+
+      expect(order).toEqual(['trash bseNew', 'purge bseNew']);
+      // Only while it is in the trash: a restore before the purge locks it wins.
+      expect(service.permanentDeleteBase).toHaveBeenCalledWith('bseNew', false, {
+        requireTrashed: true,
+      });
+    });
+
+    it('leaves the project in the trash when the purge fails', async () => {
+      const { service } = createService();
+      vi.mocked(service.permanentDeleteBase).mockRejectedValue(new Error('project is busy'));
+
+      await expect(service.discardUnfinishedBase('bseNew')).resolves.toBeUndefined();
+
+      expect(service.deleteBase).toHaveBeenCalledWith('bseNew');
+    });
+
+    it('stops before the purge when the project cannot go to the trash', async () => {
+      const { service } = createService();
+      vi.mocked(service.deleteBase).mockRejectedValue(new Error('Project not found'));
+
+      await expect(service.discardUnfinishedBase('bseNew')).rejects.toThrow('Project not found');
+
+      expect(service.permanentDeleteBase).not.toHaveBeenCalled();
+    });
+  });
 });

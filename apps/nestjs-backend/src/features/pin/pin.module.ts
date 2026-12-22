@@ -9,5 +9,6 @@ import { PinService } from './pin.service';
   imports: [LastVisitModule, CollaboratorModule],
   providers: [PinService],
   controllers: [PinController],
+  exports: [PinService],
 })
 export class PinModule {}

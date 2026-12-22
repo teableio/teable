@@ -9,6 +9,7 @@ import { ShortLinkModule } from '../short-link/short-link.module';
 import { SpaceDataDbMigrationGuardModule } from '../space/space-data-db-migration-guard.module';
 import { TableOpenApiV2Module } from '../table/open-api/table-open-api-v2.module';
 import { TableMoveModule } from '../table/table-move.module';
+import { TrashEntryModule } from '../trash/entry/trash-entry.module';
 import { BaseDependencyGraphService } from './base-dependency-graph.service';
 import { BaseNodeMoveService } from './base-node-move.service';
 import { BaseNodeController } from './base-node.controller';
@@ -32,6 +33,7 @@ import { COMMUNITY_BASE_NODE_RESOURCE_HANDLERS } from './resource/base-node-reso
     SpaceDataDbMigrationGuardModule,
     CollaboratorModule,
     DistributedLockModule,
+    TrashEntryModule,
   ],
   controllers: [BaseNodeController],
   providers: [

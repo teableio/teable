@@ -92,7 +92,10 @@ const serializeInternalFieldSnapshot = (field: StoredField): ISnapshotBase<IFiel
 
 type IProjection = { [fieldNameOrId: string]: boolean };
 
-// Per connection, on `agent.custom`: which collections it was allowed to read, and when.
+/** What a connection may read of a collection: the documents listed, or every one. */
+type IReadableDocs = ReadonlySet<string> | 'all';
+
+// Per connection, on `agent.custom`: what it was allowed to read of which collection, and when.
 const COLLECTION_READ_ACCESS = Symbol('collection read access');
 // A role change reaches a connection's ops catch-up within this time; the next REST read
 // shows it at once.
@@ -330,7 +333,8 @@ export class ShareDbAdapter extends ShareDb.DB {
    * version: a subscribe or fetch that already holds a copy. It reads the row's version
    * directly, and when the client is up to date it never reaches the authorized snapshot
    * read, after which ShareDB streams the document's live ops to it. So the right to read
-   * the collection is settled here, before anything is read.
+   * the collection is settled here, before anything is read, and answers with the documents
+   * that right covers.
    *
    * Only connection-originated calls carry `agentCustom`; the submit pipeline calls
    * `getOps` without one and is not a read by a client.
@@ -339,32 +343,64 @@ export class ShareDbAdapter extends ShareDb.DB {
     collection: string,
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     options: any
-  ): Promise<void> {
+  ): Promise<{ docs: IReadableDocs; kept: boolean }> {
     const custom = options?.agentCustom;
     if (!custom || custom[INTERNAL_SHAREDB_CONNECTION] === true) {
-      return;
+      return { docs: 'all', kept: false };
     }
     // Presence of a credential, as everywhere in this adapter; whether it is worth
     // anything is what the probe below decides.
     const authHeaders = this.getAuthHeaders(options);
-    const cache: Map<string, { at: number; allowed: Promise<boolean> }> = (custom[
-      COLLECTION_READ_ACCESS
-    ] ??= new Map());
+    const cache: Map<string, { at: number; readable: Promise<IReadableDocs | undefined> }> =
+      (custom[COLLECTION_READ_ACCESS] ??= new Map());
     const hit = cache.get(collection);
-    const fresh = hit && Date.now() - hit.at < COLLECTION_ACCESS_TTL_MS;
-    const allowed = fresh ? hit.allowed : this.canReadCollection(collection, authHeaders);
-    if (!fresh) {
-      cache.set(collection, { at: Date.now(), allowed });
+    const kept = Boolean(hit && Date.now() - hit.at < COLLECTION_ACCESS_TTL_MS);
+    const readable = hit && kept ? hit.readable : this.readableDocs(collection, authHeaders);
+    if (!kept) {
+      cache.set(collection, { at: Date.now(), readable });
     }
-    if (await allowed) {
-      return;
+    const docs = await readable;
+    if (docs) {
+      return { docs, kept };
     }
     // A refusal is not kept: the next attempt asks again (a transient failure of the
     // probe must not lock a legitimate client out for the whole TTL).
-    if (cache.get(collection)?.allowed === allowed) {
+    if (cache.get(collection)?.readable === readable) {
       cache.delete(collection);
     }
     throw new ForbiddenException('Not allowed to read this collection');
+  }
+
+  /**
+   * Those of `ids` the connection may not read, although it may read the collection: a share of
+   * one table, or a role limited to some, reads the project's tables and is shown only its own.
+   * An answer kept from before may be older than the document, so it is asked again then.
+   */
+  private async unreadableDocIds(
+    collection: string,
+    ids: string[],
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    options: any
+  ): Promise<ReadonlySet<string>> {
+    const missingFrom = (docs: IReadableDocs) =>
+      docs === 'all' ? [] : ids.filter((id) => !docs.has(id));
+    const { docs, kept } = await this.assertCollectionReadable(collection, options);
+    const missing = missingFrom(docs);
+    if (!missing.length || !kept) return new Set(missing);
+    options.agentCustom[COLLECTION_READ_ACCESS].delete(collection);
+    return new Set(missingFrom((await this.assertCollectionReadable(collection, options)).docs));
+  }
+
+  /** Refuses a connection that names a document it may not read. */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  async assertDocsReadable(agent: any, collection: string, ids: string[]): Promise<void> {
+    const options = { agentCustom: agent.custom };
+    try {
+      const unreadable = await this.unreadableDocIds(collection, ids, options);
+      if (unreadable.size) throw new ForbiddenException('Not allowed to read this document');
+    } catch (error) {
+      throw this.toShareDbError(error as Error, options);
+    }
   }
 
   /**
@@ -372,12 +408,13 @@ export class ShareDbAdapter extends ShareDb.DB {
    * goes through (session, access rules, authority matrix, base share, template, view
    * share), so the answer is the one REST gives. A view share is served by a route that
    * knows its own table and ignores the one named here, so the collection is bound to
-   * that table first.
+   * that table first. Of records only one is asked for, which tells about the table as a whole;
+   * the other queries answer with every document the connection may read.
    */
-  private async canReadCollection(
+  private async readableDocs(
     collection: string,
     authHeaders: ReturnType<ShareDbAdapter['getAuthHeaders']>
-  ): Promise<boolean> {
+  ): Promise<IReadableDocs | undefined> {
     try {
       const [docType, collectionId] = collection.split('_');
       const readonlyService = this.getReadonlyService(docType as IdPrefix);
@@ -389,23 +426,23 @@ export class ShareDbAdapter extends ShareDb.DB {
           select: { tableId: true, shareMeta: true },
         });
         if (sharedView?.tableId !== collectionId) {
-          return false;
+          return undefined;
         }
         // Without records in the share its queries answer with no ids, which reads as allowed.
         if (docType === IdPrefix.Record && !includesRecords(sharedView.shareMeta)) {
-          return false;
+          return undefined;
         }
       }
-      await this.cls.runWith({ ...this.cls.get(), ...authHeaders }, () =>
+      const { ids } = await this.cls.runWith({ ...this.cls.get(), ...authHeaders }, () =>
         readonlyService.getDocIdsByQuery(
           collectionId,
           docType === IdPrefix.Record ? { take: 1 } : {}
         )
       );
-      return true;
+      return docType === IdPrefix.Record ? 'all' : new Set(ids);
     } catch (error) {
       this.logger.debug(`collection read probe refused ${collection}: ${error}`);
-      return false;
+      return undefined;
     }
   }
 
@@ -800,7 +837,9 @@ export class ShareDbAdapter extends ShareDb.DB {
     try {
       const [docType] = collection.split('_');
       const readonlyService = this.getReadonlyService(docType as IdPrefix);
-      await this.assertCollectionReadable(collection, options);
+      if ((await this.unreadableDocIds(collection, [id], options)).size) {
+        return callback(null, []);
+      }
       await this.internalGetOps(collection, id, from, to, options, callback, {
         getVersionAndType: async (...args) => await readonlyService.getVersionAndType(...args),
         getSnapshotData: async (...args) => await this.getSnapshotData(...args),
@@ -825,10 +864,13 @@ export class ShareDbAdapter extends ShareDb.DB {
   ) {
     try {
       const [docType, collectionId] = collection.split('_');
-      await this.assertCollectionReadable(collection, options);
+      const unreadable = await this.unreadableDocIds(collection, Object.keys(fromMap), options);
       const versionAndTypeMap = await this.getReadonlyService(
         docType as IdPrefix
-      ).getVersionAndTypeMap(collectionId, Object.keys(fromMap));
+      ).getVersionAndTypeMap(
+        collectionId,
+        Object.keys(fromMap).filter((id) => !unreadable.has(id))
+      );
       const needGetSnapshotDataIds = this.getIdsWithGapVersion(fromMap, versionAndTypeMap);
 
       const snapshots = await this.getSnapshotData(

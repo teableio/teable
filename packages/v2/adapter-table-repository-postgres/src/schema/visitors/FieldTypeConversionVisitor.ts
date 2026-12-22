@@ -153,6 +153,7 @@ const FULL_DATE_PARTS: Record<string, { regex: string; year: number; month: numb
   {
     'M/D/YYYY': { regex: '^([0-9]{1,2})/([0-9]{1,2})/([0-9]{4})', year: 3, month: 1, day: 2 },
     'D/M/YYYY': { regex: '^([0-9]{1,2})/([0-9]{1,2})/([0-9]{4})', year: 3, month: 2, day: 1 },
+    'DD/MM/YYYY': { regex: '^([0-9]{2})/([0-9]{2})/([0-9]{4})', year: 3, month: 2, day: 1 },
     'YYYY/MM/DD': { regex: '^([0-9]{4})/([0-9]{1,2})/([0-9]{1,2})', year: 1, month: 2, day: 3 },
     'YYYY-MM-DD': { regex: '^([0-9]{4})-([0-9]{2})-([0-9]{2})', year: 1, month: 2, day: 3 },
   };

@@ -6,6 +6,8 @@ import { useTranslation } from 'next-i18next';
 import { NextSeo } from 'next-seo';
 import { useCallback, useEffect, useMemo } from 'react';
 import { TeableLogo } from '@/components/TeableLogo';
+import { isSignupHome } from '@/features/app/components/space/region';
+import { RegionChoice } from '@/features/app/components/space/RegionChoice';
 import { useAutoFavicon } from '@/features/app/hooks/useAutoFavicon';
 import { useBrand } from '@/features/app/hooks/useBrand';
 import { useEnv } from '@/features/app/hooks/useEnv';
@@ -32,6 +34,7 @@ interface ILoginPageProps {
   children?: React.ReactNode | React.ReactNode[];
   /** What stands beside the form on a wide window, in place of the default description. */
   aside?: React.ReactNode;
+  country?: string;
 }
 
 export const LoginPage = (props: ILoginPageProps) => {
@@ -117,6 +120,9 @@ export const LoginPage = (props: ILoginPageProps) => {
                 {t('auth:button.signin')}
               </Link>
             </nav>
+            {signType === 'signup' && isSignupHome(router.query) && (
+              <RegionChoice signup country={props.country} />
+            )}
             <AppleAuthError />
             {!passwordLoginDisabled && <SignForm type={signType} onSuccess={onSuccess} />}
             <SocialAuth />

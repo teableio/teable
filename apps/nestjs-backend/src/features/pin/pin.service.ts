@@ -484,6 +484,17 @@ export class PinService {
     });
   }
 
+  /**
+   * Removes everyone's pins on these resources, in the caller's transaction, for purging them: a
+   * pin names its resource by id alone, with no foreign key, so nothing else removes it.
+   */
+  async deleteForResources(resourceIds: string[]): Promise<void> {
+    if (!resourceIds.length) return;
+    await this.prismaService
+      .txClient()
+      .pinResource.deleteMany({ where: { resourceId: { in: resourceIds } } });
+  }
+
   async deletePinWithoutException(query: DeletePinRo) {
     const { id, type } = query;
     const existingPin = await this.prismaService.pinResource.findFirst({

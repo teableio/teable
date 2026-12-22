@@ -5,8 +5,10 @@ import { BaseModule } from '../base/base.module';
 import { BaseNodeModule } from '../base-node/base-node.module';
 import { CollaboratorModule } from '../collaborator/collaborator.module';
 import { InvitationModule } from '../invitation/invitation.module';
+import { PinModule } from '../pin/pin.module';
 import { SettingOpenApiModule } from '../setting/open-api/setting-open-api.module';
 import { SettingModule } from '../setting/setting.module';
+import { TrashEntryModule } from '../trash/entry/trash-entry.module';
 import { LastVisitModule } from '../user/last-visit/last-visit.module';
 import { DataDbBindingService } from './data-db-binding.service';
 import { SpaceDataDbMigrationGuardModule } from './space-data-db-migration-guard.module';
@@ -28,6 +30,8 @@ import { TemplateSpaceInitService } from './template-space-init/template-space.i
   imports: [
     BaseNodeModule,
     LastVisitModule,
+    PinModule,
+    TrashEntryModule,
     StorageModule,
     SettingModule,
     SettingOpenApiModule,

@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { DbProvider } from '../../db-provider/db.provider';
 import { AttachmentsStorageModule } from '../attachments/attachments-storage.module';
 import { StorageModule } from '../attachments/plugins/storage.module';
+import { BaseShareModule } from '../base-share/base-share.module';
 import { CanaryModule } from '../canary';
 import { CollaboratorModule } from '../collaborator/collaborator.module';
 import { DashboardModule } from '../dashboard/dashboard.module';
@@ -9,11 +10,16 @@ import { FieldOpenApiV2Module } from '../field/open-api/field-open-api-v2.module
 import { FieldReferenceAdmissionModule } from '../field-reference-admission/field-reference-admission.module';
 import { InvitationModule } from '../invitation/invitation.module';
 import { NotificationModule } from '../notification/notification.module';
+import { PinModule } from '../pin/pin.module';
+import { PluginModule } from '../plugin/plugin.module';
 import { RecordMutationPolicyModule } from '../record-mutation-policy/record-mutation-policy.module';
+import { ShortLinkModule } from '../short-link/short-link.module';
 import { ActorStorageRoutingService } from '../space/actor-storage-routing.service';
 import { SpaceDataDbCopyModule } from '../space/space-data-db-copy.module';
 import { SpaceDataDbMigrationGuardModule } from '../space/space-data-db-migration-guard.module';
 import { TableLifecycleModule } from '../table-lifecycle/table-lifecycle.module';
+import { TrashEntryModule } from '../trash/entry/trash-entry.module';
+import { LastVisitModule } from '../user/last-visit/last-visit.module';
 import { V2Module } from '../v2/v2.module';
 import { BaseDataDbMoveService } from './base-data-db-move.service';
 import { BaseDuplicatePreviewRegistrar } from './base-duplicate-preview.service';
@@ -56,6 +62,12 @@ import { BaseService } from './base.service';
     SpaceDataDbMigrationGuardModule,
     RecordMutationPolicyModule,
     DashboardModule,
+    ShortLinkModule,
+    TrashEntryModule,
+    PinModule,
+    LastVisitModule,
+    BaseShareModule,
+    PluginModule,
   ],
   providers: [
     ActorStorageRoutingService,

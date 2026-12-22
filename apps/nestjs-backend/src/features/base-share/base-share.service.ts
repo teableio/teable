@@ -255,6 +255,21 @@ export class BaseShareService {
     return this.formatBaseShareVo(updated);
   }
 
+  /**
+   * Removes the project's share links, in the caller's transaction, for purging the project.
+   * Returns their share ids: the caller marks their short links once it commits.
+   */
+  async deleteProjectShares(baseId: string): Promise<string[]> {
+    const prisma = this.prismaService.txClient();
+    const shares = await prisma.baseShare.findMany({
+      where: { baseId },
+      select: { shareId: true },
+    });
+    // Unconditional, so a share committed after the read still goes; its short link stays unmarked.
+    await prisma.baseShare.deleteMany({ where: { baseId } });
+    return shares.map(({ shareId }) => shareId);
+  }
+
   @Audit({
     action: Events.BASE_SHARE_DELETE,
     resourceId: (_baseId: string, shareId: string) => shareId,

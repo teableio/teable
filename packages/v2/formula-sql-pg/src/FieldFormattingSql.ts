@@ -22,6 +22,8 @@ const mapDateFormatMask = (format: string): string => {
       return 'FMMM/FMDD/YYYY';
     case 'D/M/YYYY':
       return 'FMDD/FMMM/YYYY';
+    case 'DD/MM/YYYY':
+      return 'DD/MM/YYYY';
     case 'YYYY/MM/DD':
       return 'YYYY/MM/DD';
     case 'YYYY-MM-DD':

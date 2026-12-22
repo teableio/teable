@@ -59,6 +59,9 @@ overrides:
   # ESM-only, which the CJS consumers (css-select 4-6 under svgo and renderkid) load through
   # require(esm). Drop this once svgo depends on css-what >= 8.1.
   css-what: ^8.1.0
+  # hast-util-raw < 9.2 needs parse5 7, which has no fix for
+  # GHSA-wp8c-jm64-5g84.
+  hast-util-raw: ^9.2.2
   figma-js>axios: ^1.20.0
   follow-redirects: ^1.16.2
   dompurify: ^3.5.1
@@ -77,6 +80,7 @@ overrides:
   'semver@6': ^6.3.2
   'semver@7': ^7.8.6
   'vite@8': ^8.3.8
+  'parse5@8': ^8.1.1
   # @prisma/config 7.10.1 pins effect 3.20.0 (GHSA-7589-6fvf-x4pw). Drop this once Prisma
   # ships a release on effect >= 3.22.1 (its 7.11 dev builds already do).
   '@prisma/config>effect': ^3.22.1

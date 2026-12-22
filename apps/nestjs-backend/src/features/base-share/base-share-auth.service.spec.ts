@@ -18,6 +18,8 @@ const createFixture = (
     baseShare: {
       findUnique: vi.fn().mockResolvedValue(share && { shareId: 'shrBase', ...share }),
     },
+    // The project and its space are out of the trash unless a case says otherwise.
+    base: { findFirst: vi.fn().mockResolvedValue({ id: share?.baseId }) },
   };
   const cls = { get: vi.fn((key: string) => (key === 'user.id' ? signedInUserId : undefined)) };
   const audit = { emitAtomic: vi.fn().mockResolvedValue(undefined) };
@@ -32,7 +34,7 @@ const createFixture = (
     { attempt: (_kind: string, _id: string, matches: () => Promise<boolean>) => matches() } as never
   );
   const rows = () => audit.emitAtomic.mock.calls.map(([row]) => row);
-  return { service, audit, rows, jwtService };
+  return { service, audit, rows, jwtService, prismaService };
 };
 
 describe('BaseShareAuthService password audit', () => {
@@ -139,5 +141,29 @@ describe('BaseShareAuthService password audit', () => {
       fixture.service.authBaseShareByHash(payload.shareId, payload.pwHash)
     ).resolves.toBe('shrBase');
     await expect(fixture.service.authBaseShare('shrBase', 'wrong')).resolves.toBeNull();
+  });
+});
+
+describe('BaseShareAuthService.getBaseShareInfo', () => {
+  it('refuses a share whose project, or its space, is in the trash', async () => {
+    const fixture = createFixture({ password: null, enabled: true, baseId: 'bse1' });
+    fixture.prismaService.base.findFirst.mockResolvedValue(null);
+
+    await expect(fixture.service.getBaseShareInfo('shrBase')).rejects.toMatchObject({
+      code: HttpErrorCode.NOT_FOUND,
+    });
+    expect(fixture.prismaService.base.findFirst).toHaveBeenCalledWith({
+      where: { id: 'bse1', deletedTime: null, space: { deletedTime: null } },
+      select: { id: true },
+    });
+  });
+
+  it('returns the share of a project in use', async () => {
+    const fixture = createFixture({ password: null, enabled: true, baseId: 'bse1' });
+
+    await expect(fixture.service.getBaseShareInfo('shrBase')).resolves.toMatchObject({
+      shareId: 'shrBase',
+      baseId: 'bse1',
+    });
   });
 });

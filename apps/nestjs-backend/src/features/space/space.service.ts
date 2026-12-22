@@ -55,9 +55,12 @@ import { BaseService } from '../base/base.service';
 import { BaseNodeResourceHandlerRegistry } from '../base-node/resource/base-node-resource-handler.registry';
 import { CollaboratorService } from '../collaborator/collaborator.service';
 import { queueClearCacheKeys } from '../model/helper';
+import { PinService } from '../pin/pin.service';
 import { resourceDescriptorOf } from '../resource/resource-descriptor';
 import { SettingOpenApiService } from '../setting/open-api/setting-open-api.service';
 import { SettingService } from '../setting/setting.service';
+import { TrashEntryService } from '../trash/entry/trash-entry.service';
+import { LastVisitService } from '../user/last-visit/last-visit.service';
 import { normalizeSpaceAIIntegrationConfig } from './ai-integration-config';
 import {
   decryptAiIntegrationConfig,
@@ -72,6 +75,15 @@ export class SpaceService {
   @Optional()
   @Inject(BaseNodeResourceHandlerRegistry)
   protected readonly nodeHandlers?: BaseNodeResourceHandlerRegistry;
+
+  @Inject(TrashEntryService)
+  private readonly trashEntryService!: TrashEntryService;
+
+  @Inject(PinService)
+  private readonly pinService!: PinService;
+
+  @Inject(LastVisitService)
+  private readonly lastVisitService!: LastVisitService;
 
   constructor(
     protected readonly prismaService: PrismaService,
@@ -372,12 +384,12 @@ export class SpaceService {
     await this.assertSpaceWritable(spaceId);
     const userId = this.cls.get('user.id');
 
-    await this.prismaService.$tx(async () => {
-      await this.prismaService
-        .txClient()
-        .space.update({
+    await this.prismaService.$tx(async (prisma) => {
+      const deletedTime = new Date();
+      await prisma.space
+        .update({
           data: {
-            deletedTime: new Date(),
+            deletedTime,
             lastModifiedBy: userId,
           },
           where: {
@@ -392,6 +404,13 @@ export class SpaceService {
             },
           });
         });
+      await this.trashEntryService.write({
+        resourceType: TrashType.Space,
+        resourceId: spaceId,
+        parentId: null,
+        deletedTime,
+        deletedBy: userId,
+      });
     });
   }
 
@@ -675,6 +694,23 @@ export class SpaceService {
     return { list, total, nextCursor };
   }
 
+  /**
+   * The permanent delete route takes a space still in use too: it goes to the trash first,
+   * through the route's own delete, so requests into its projects that come while it is purged
+   * are refused, as they are for a space purged from the trash. True when the space is in use
+   * and the caller may delete it.
+   */
+  async mustTrashBeforePermanentDelete(spaceId: string): Promise<boolean> {
+    const space = await this.prismaService.space.findUnique({
+      where: { id: spaceId },
+      select: { deletedTime: true },
+    });
+    if (!space || space.deletedTime) return false;
+    const accessTokenId = this.cls.get('accessTokenId');
+    await this.permissionService.validPermissions(spaceId, ['space|delete'], accessTokenId, true);
+    return true;
+  }
+
   async permanentDeleteSpace(
     spaceId: string,
     ignorePermissionCheck: boolean = false,
@@ -696,36 +732,33 @@ export class SpaceService {
       await this.permissionService.validPermissions(spaceId, ['space|delete'], accessTokenId, true);
     }
 
-    if (!options?.force) {
-      await this.prismaService.space
-        .findUniqueOrThrow({
-          where: { id: spaceId },
-        })
-        .catch(() => {
-          throw new CustomHttpException('Space not found', HttpErrorCode.NOT_FOUND, {
-            localization: {
-              i18nKey: 'httpErrors.space.notFound',
-            },
-          });
-        });
-    }
-
     const postCommitCleanups: (() => Promise<void>)[] = [];
     await this.prismaService.$tx(
       async (prisma) => {
+        // Locked until the purge commits, as a project's purge locks its own row. Only a space in
+        // the trash is purged: a restore before the lock wins, one after it waits and then fails.
+        const [lockedSpace] = await prisma.$queryRawUnsafe<
+          { id: string; deletedTime: Date | null }[]
+        >(
+          this.knex('space')
+            .select('id', { deletedTime: 'deleted_time' })
+            .where('id', spaceId)
+            .forNoKeyUpdate()
+            .toQuery()
+        );
+        if (!lockedSpace) {
+          throw new CustomHttpException('Space not found', HttpErrorCode.NOT_FOUND, {
+            localization: { i18nKey: 'httpErrors.space.notFound' },
+          });
+        }
         if (options?.force) {
-          const space = await prisma.space.findUnique({
+          const space = await prisma.space.findUniqueOrThrow({
             where: { id: spaceId },
             select: {
               deletedTime: true,
               dataDbBinding: { select: { mode: true, dataDbConnectionId: true } },
             },
           });
-          if (!space) {
-            throw new CustomHttpException('Space not found', HttpErrorCode.NOT_FOUND, {
-              localization: { i18nKey: 'httpErrors.space.notFound' },
-            });
-          }
           if (
             !space.deletedTime ||
             space.dataDbBinding?.mode !== 'byodb' ||
@@ -737,11 +770,22 @@ export class SpaceService {
             );
           }
         }
+        if (!lockedSpace.deletedTime) {
+          throw new CustomHttpException(
+            `Space ${spaceId} is not in the trash`,
+            HttpErrorCode.CONFLICT
+          );
+        }
 
         // Admit the whole batch before any Base can drop data in a separate database.
-        const bases = await prisma.$queryRaw<{ id: string }[]>`
-          SELECT "id" FROM "base" WHERE "space_id" = ${spaceId} FOR NO KEY UPDATE SKIP LOCKED
-        `;
+        const bases = await prisma.$queryRawUnsafe<{ id: string }[]>(
+          this.knex('base')
+            .select('id')
+            .where('space_id', spaceId)
+            .forNoKeyUpdate()
+            .skipLocked()
+            .toQuery()
+        );
         if (bases.length !== (await prisma.base.count({ where: { spaceId } }))) {
           throw new CustomHttpException(
             `Space ${spaceId} has a busy project and cannot be permanently deleted`,
@@ -770,6 +814,10 @@ export class SpaceService {
   }
 
   async cleanSpaceRelatedData(spaceId: string) {
+    // Pins and last visits name the space by id alone; its projects took their own.
+    await this.pinService.deleteForResources([spaceId]);
+    await this.lastVisitService.deleteForResources([spaceId]);
+
     // delete collaborators for space
     await this.prismaService.txClient().collaborator.deleteMany({
       where: { resourceId: spaceId, resourceType: CollaboratorType.Space },
@@ -796,11 +844,9 @@ export class SpaceService {
     });
 
     // delete trash for space
-    await this.prismaService.txClient().trash.deleteMany({
-      where: {
-        resourceId: spaceId,
-        resourceType: ResourceType.Space,
-      },
+    await this.trashEntryService.deleteResourceEntries({
+      resourceType: TrashType.Space,
+      resourceIds: [spaceId],
     });
   }
 

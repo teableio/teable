@@ -1,6 +1,6 @@
 import type { TestingModule } from '@nestjs/testing';
 import { Test } from '@nestjs/testing';
-import { IdPrefix } from '@teable/core';
+import { HttpErrorCode, IdPrefix } from '@teable/core';
 import ShareDB from 'sharedb';
 import { vi } from 'vitest';
 import { authMiddleware, INTERNAL_SHAREDB_CONNECTION } from './auth.middleware';
@@ -175,7 +175,7 @@ describe('ShareDB ops catch-up authorization', () => {
   const setup = (
     overrides: { probe?: () => Promise<unknown>; sharedTableId?: string; shareMeta?: string } = {}
   ) => {
-    const probe = vi.fn(overrides.probe ?? (() => Promise.resolve({ ids: [] })));
+    const probe = vi.fn(overrides.probe ?? (() => Promise.resolve({ ids: ['docProbe'] })));
     const versionMap = vi.fn().mockResolvedValue({});
     const version = vi.fn().mockResolvedValue({ version: -1, type: RawOpType.Del });
     const readonly = {
@@ -211,7 +211,14 @@ describe('ShareDB ops catch-up authorization', () => {
       );
       return done.promise;
     };
-    return { bulk, single, probe, versionMap, version, findSharedView };
+    const bulkOps = (collection: string, from: Record<string, number>, options: unknown) => {
+      const done = Promise.withResolvers<unknown>();
+      adapter.getOpsBulk(collection, from, undefined, options as never, (error, data) =>
+        done.resolve(error ?? data)
+      );
+      return done.promise;
+    };
+    return { adapter, bulk, bulkOps, single, probe, versionMap, version, findSharedView };
   };
 
   const withCookie = () => ({ agentCustom: { cookie: 'session=whatever' } });
@@ -262,6 +269,49 @@ describe('ShareDB ops catch-up authorization', () => {
     expect(probe).toHaveBeenCalledWith('tblOwn', { take: 1 });
     expect(versionMap).toHaveBeenCalledWith('tblOwn', ['docProbe']);
     expect(version).toHaveBeenCalledWith('tblOwn', 'docProbe');
+  });
+
+  it('serves no ops of a table the connection is not shown, though it reads the others', async () => {
+    const { bulkOps, adapter, versionMap, version } = setup({
+      probe: () => Promise.resolve({ ids: ['tblShown'] }),
+    });
+    const options = { agentCustom: { baseShareId: 'shrOneTable' } };
+
+    const ops = await bulkOps('tbl_bseOwn', { tblShown: 5, tblHidden: 0 }, options);
+    expect(versionMap).toHaveBeenCalledWith('bseOwn', ['tblShown']);
+    expect(ops).toMatchObject({ tblHidden: [] });
+
+    const single = Promise.withResolvers<unknown>();
+    adapter.getOps('tbl_bseOwn', 'tblHidden', 0, null, options as never, (error, data) =>
+      single.resolve(error ?? data)
+    );
+    expect(await single.promise).toEqual([]);
+    expect(version).not.toHaveBeenCalled();
+  });
+
+  it('refuses a subscription to a table the connection is not shown', async () => {
+    const { adapter } = setup({ probe: () => Promise.resolve({ ids: ['tblShown'] }) });
+    const agent = { custom: { baseShareId: 'shrOneTable' } };
+
+    await expect(
+      adapter.assertDocsReadable(agent, 'tbl_bseOwn', ['tblShown'])
+    ).resolves.toBeUndefined();
+    await expect(
+      adapter.assertDocsReadable(agent, 'tbl_bseOwn', ['tblShown', 'tblHidden'])
+    ).rejects.toMatchObject({ code: HttpErrorCode.RESTRICTED_RESOURCE });
+  });
+
+  it('asks again for a document younger than the answer it keeps', async () => {
+    const ids = ['fldOld'];
+    const { adapter, probe } = setup({ probe: () => Promise.resolve({ ids: [...ids] }) });
+    const agent = { custom: { cookie: 'session=whatever' } };
+
+    await adapter.assertDocsReadable(agent, 'fld_tblOwn', ['fldOld']);
+    ids.push('fldNew');
+    await expect(
+      adapter.assertDocsReadable(agent, 'fld_tblOwn', ['fldNew'])
+    ).resolves.toBeUndefined();
+    expect(probe).toHaveBeenCalledTimes(2);
   });
 
   it('asks again after a refusal', async () => {

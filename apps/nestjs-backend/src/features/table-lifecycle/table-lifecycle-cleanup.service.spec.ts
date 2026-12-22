@@ -1,10 +1,18 @@
 import { ResourceType } from '@teable/openapi';
 import { knex as createKnex } from 'knex';
 import { describe, expect, it, vi } from 'vitest';
+import { TrashEntryService } from '../trash/entry/trash-entry.service';
 import { TableLifecycleCleanupService } from './table-lifecycle-cleanup.service';
 import { TablePurgeHookRegistry } from './table-purge.hook';
 
 const lifecycleDataKnex = createKnex({ client: 'pg' });
+
+/** Built as Nest builds it: the trash entry owner is injected into a property, on the same Prisma. */
+const cleanupService = (...args: ConstructorParameters<typeof TableLifecycleCleanupService>) => {
+  const built = new TableLifecycleCleanupService(...args);
+  Reflect.set(built, 'trashEntryService', new TrashEntryService(args[0]));
+  return built;
+};
 
 describe('TableLifecycleCleanupService', () => {
   const createService = () => {
@@ -33,7 +41,7 @@ describe('TableLifecycleCleanupService', () => {
     const purgeHooks = new TablePurgeHookRegistry();
     purgeHooks.register(tablePurgeHook);
 
-    const service = new TableLifecycleCleanupService(
+    const service = cleanupService(
       prismaService as never,
       databaseRouter as never,
       {} as never,
@@ -139,7 +147,7 @@ describe('TableLifecycleCleanupService.cleanTablesRelatedData', () => {
       isMetaFallbackForBase: vi.fn().mockResolvedValue(false),
     };
 
-    const service = new TableLifecycleCleanupService(
+    const service = cleanupService(
       prismaService as never,
       databaseRouter as never,
       {} as never,
@@ -211,7 +219,7 @@ describe('TableLifecycleCleanupService.cleanTablesRelatedData', () => {
       isMetaFallbackForBase: vi.fn().mockResolvedValue(false),
     };
 
-    const service = new TableLifecycleCleanupService(
+    const service = cleanupService(
       prismaService as never,
       databaseRouter as never,
       {} as never,
@@ -264,7 +272,7 @@ describe('TableLifecycleCleanupService.dropTables', () => {
       invalidateDroppedTable: vi.fn().mockResolvedValue(undefined),
     };
 
-    const service = new TableLifecycleCleanupService(
+    const service = cleanupService(
       prismaService as never,
       databaseRouter as never,
       rawOpStagingService as never,
@@ -314,7 +322,7 @@ describe('TableLifecycleCleanupService.dropTables', () => {
     const tableMutationCacheInvalidator = {
       invalidateDroppedTable: vi.fn().mockResolvedValue(undefined),
     };
-    const service = new TableLifecycleCleanupService(
+    const service = cleanupService(
       { txClient: vi.fn().mockReturnValue(metaTxClient) } as never,
       databaseRouter as never,
       { saveRawOps: vi.fn() } as never,
@@ -391,7 +399,7 @@ describe('TableLifecycleCleanupService.cleanTablesRelatedData', () => {
         : vi.fn().mockResolvedValue(dataPrisma),
       isMetaFallbackForBase: vi.fn().mockResolvedValue(isMetaFallback),
     };
-    const service = new TableLifecycleCleanupService(
+    const service = cleanupService(
       { txClient: vi.fn().mockReturnValue(metaTxClient) } as never,
       databaseRouter as never,
       {} as never,

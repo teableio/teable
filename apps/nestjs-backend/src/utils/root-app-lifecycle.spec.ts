@@ -48,6 +48,7 @@ const communityBoundaries = [
   ['./features/base/base.module', 'BaseModule'],
   ['./features/base/export-cleanup/export-base-cleanup.module', 'ExportBaseCleanupModule'],
   ['./features/base-node/base-node.module', 'BaseNodeModule'],
+  ['./features/base-share/base-share-open.module', 'BaseShareOpenModule'],
   ['./features/base-share/base-share.module', 'BaseShareModule'],
   ['./features/builtin-assets-init', 'BuiltinAssetsInitModule'],
   ['./features/canary', 'CanaryModule'],
@@ -201,7 +202,6 @@ for (const [path, name] of enterpriseBoundaries) {
   vi.doMock(new URL(path, enterpriseSource).pathname, () => ({ [name]: BoundaryModule }));
 }
 
-vi.doMock('@sentry/nestjs/setup', () => ({ SentryModule: BoundaryModule }));
 vi.doMock(new URL('./utils', enterpriseSource).pathname, () => ({
   checkIsCloudEdition: () => false,
 }));

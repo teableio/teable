@@ -61,6 +61,14 @@ export class FolderTrashHandler implements ITrashResourceHandler {
     return new Set(rows.map(({ id }) => id));
   }
 
+  async findExistingIds(resourceIds: string[]) {
+    const rows = await this.prismaService.txClient().baseNodeFolder.findMany({
+      where: { id: { in: resourceIds } },
+      select: { id: true },
+    });
+    return new Set(rows.map(({ id }) => id));
+  }
+
   async describe(item: ITrashResourceItem) {
     const folder = await this.prismaService.baseNodeFolder.findUnique({
       where: { id: item.resourceId },

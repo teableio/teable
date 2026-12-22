@@ -59,7 +59,7 @@
     "dayjs": "1.11.10",
     "lodash": "4.18.1",
     "nanoid": "6.0.2",
-    "papaparse": "5.4.1",
+    "papaparse": "5.7.2",
     "reflect-metadata": "0.2.1",
     "ts-pattern": "5.0.8",
     "zod": "4.6.7",

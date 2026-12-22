@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import { Events } from '../../event-emitter/events';
 import { PERMISSIONS_KEY } from '../auth/decorators/permissions.decorator';
 import {
   ALWAYS_USE_V2_KEY,
@@ -84,6 +85,107 @@ describe('BaseController', () => {
     ).rejects.toThrow('Project export requires access to the entire project');
     expect(baseService.getBaseById).not.toHaveBeenCalled();
     expect(response.setHeader).not.toHaveBeenCalled();
+  });
+
+  describe('permanentDeleteBase', () => {
+    const setup = () => {
+      const baseService = {
+        mustTrashBeforePermanentDelete: vi.fn().mockResolvedValue(true),
+        permanentDeleteBase: vi.fn(),
+      };
+      const eventEmitterService = { emitAsync: vi.fn() };
+      const cls = { get: vi.fn().mockReturnValue({ id: 'usr1' }) };
+      const controller = Object.assign(Object.create(BaseController.prototype), {
+        baseService,
+        eventEmitterService,
+        cls,
+      }) as BaseController;
+      const deleteBase = vi.spyOn(controller, 'deleteBase').mockResolvedValue(undefined as never);
+      return { controller, baseService, eventEmitterService, deleteBase };
+    };
+
+    it('purges a project that another delete moved to the trash first', async () => {
+      const { controller, baseService, deleteBase } = setup();
+      deleteBase.mockRejectedValue(new Error('Base not found'));
+      baseService.mustTrashBeforePermanentDelete
+        .mockResolvedValueOnce(true)
+        .mockResolvedValueOnce(false);
+
+      await expect(controller.permanentDeleteBase('bse1')).resolves.toEqual({
+        baseId: 'bse1',
+        permanent: true,
+      });
+      expect(baseService.permanentDeleteBase).toHaveBeenCalledWith('bse1', false, {
+        requireTrashed: true,
+      });
+    });
+
+    it.each([
+      ['the project is still in use', async () => true],
+      [
+        'the re-check fails too',
+        async () => {
+          throw new Error('Connection lost');
+        },
+      ],
+    ])('stops with the error of its own delete when %s', async (_case, recheck) => {
+      const { controller, baseService, deleteBase } = setup();
+      const failure = new Error('Base not found');
+      deleteBase.mockRejectedValue(failure);
+      baseService.mustTrashBeforePermanentDelete
+        .mockResolvedValueOnce(true)
+        .mockImplementationOnce(recheck);
+
+      await expect(controller.permanentDeleteBase('bse1')).rejects.toBe(failure);
+      expect(baseService.permanentDeleteBase).not.toHaveBeenCalled();
+    });
+
+    it('leaves the project in the trash with the delete route event when the purge fails', async () => {
+      const { controller, baseService, eventEmitterService } = setup();
+      const failure = new Error('busy');
+      baseService.mustTrashBeforePermanentDelete
+        .mockResolvedValueOnce(true)
+        .mockResolvedValueOnce(false);
+      baseService.permanentDeleteBase.mockRejectedValue(failure);
+
+      await expect(controller.permanentDeleteBase('bse1')).rejects.toBe(failure);
+      expect(eventEmitterService.emitAsync).toHaveBeenCalledOnce();
+      const [name, event] = eventEmitterService.emitAsync.mock.calls[0];
+      expect(name).toBe(Events.BASE_DELETE);
+      expect(event.payload).toEqual({ baseId: 'bse1', permanent: undefined });
+    });
+
+    it('sends no event when the project was restored before the purge failed', async () => {
+      const { controller, baseService, eventEmitterService } = setup();
+      baseService.permanentDeleteBase.mockRejectedValue(new Error('busy'));
+
+      await expect(controller.permanentDeleteBase('bse1')).rejects.toThrow('busy');
+      expect(eventEmitterService.emitAsync).not.toHaveBeenCalled();
+    });
+
+    it('sends no event when it cannot tell whether the project was restored', async () => {
+      const { controller, baseService, eventEmitterService } = setup();
+      const failure = new Error('not in the trash');
+      baseService.mustTrashBeforePermanentDelete
+        .mockResolvedValueOnce(true)
+        .mockRejectedValueOnce(new Error('Connection lost'));
+      baseService.permanentDeleteBase.mockRejectedValue(failure);
+
+      await expect(controller.permanentDeleteBase('bse1')).rejects.toBe(failure);
+      expect(eventEmitterService.emitAsync).not.toHaveBeenCalled();
+    });
+
+    it('sends no event of its own when another delete trashed the project and the purge fails', async () => {
+      const { controller, baseService, deleteBase, eventEmitterService } = setup();
+      deleteBase.mockRejectedValue(new Error('Base not found'));
+      baseService.mustTrashBeforePermanentDelete
+        .mockResolvedValueOnce(true)
+        .mockResolvedValueOnce(false);
+      baseService.permanentDeleteBase.mockRejectedValue(new Error('busy'));
+
+      await expect(controller.permanentDeleteBase('bse1')).rejects.toThrow('busy');
+      expect(eventEmitterService.emitAsync).not.toHaveBeenCalled();
+    });
   });
 
   // T8066: MCP/CLI page this list instead of pulling every accessible base.

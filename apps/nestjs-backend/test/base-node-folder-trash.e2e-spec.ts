@@ -622,22 +622,19 @@ describe('Folder delete to trash (e2e)', () => {
         boards.push(board);
       }
       const boardIds = boards.map((board) => board.resourceId);
-      // A dashboard's trash entry is written after its delete has responded. One still on its way
-      // would land after the purge and be left behind, so wait for both before emptying.
-      await expect
-        .poll(() => prisma.trash.count({ where: { resourceId: { in: boardIds } } }), {
-          timeout: 5_000,
-        })
-        .toBe(boardIds.length);
+      // Each delete wrote its trash entry in its own transaction.
+      expect(await prisma.trash.count({ where: { resourceId: { in: boardIds } } })).toBe(
+        boardIds.length
+      );
       // Whether each is still deleted is asked once per resource type, not once per resource.
-      const isLive = vi.spyOn(
-        app.get(TrashService) as unknown as { isTrashResourceLive: () => Promise<boolean> },
-        'isTrashResourceLive'
+      const isStale = vi.spyOn(
+        app.get(TrashService) as unknown as { isTrashRowStale: () => Promise<boolean> },
+        'isTrashRowStale'
       );
 
       await resetTrashItems({ resourceType: TrashType.Base, resourceId: other });
-      const perResourceChecks = isLive.mock.calls.length;
-      isLive.mockRestore();
+      const perResourceChecks = isStale.mock.calls.length;
+      isStale.mockRestore();
 
       expect(perResourceChecks).toBe(0);
       expect(await prisma.dashboard.findMany({ where: { id: { in: boardIds } } })).toEqual([]);

@@ -148,7 +148,27 @@ async function ensureLoginParallel<P extends { [key: string]: any }>(
 }
 /* eslint-enable @typescript-eslint/no-explicit-any */
 
-// Redirect to social auth if password login is disabled and only one provider is available
+// Explicit opt-in on the destination only. Start the normal OIDC flow, including
+// the provider's own MFA, state cookie and callback. No source token is accepted.
+// Pin the issuer so replacing the provider cannot silently change this behavior.
+function usesChinaProjectSso(redirect: string | null): boolean {
+  const issuer = process.env.TEABLE_NEXT_CHINA_SSO_ISSUER;
+  if (
+    !redirect ||
+    process.env.PUBLIC_ORIGIN?.replace(/\/$/, '') !== 'https://app.teable.cn' ||
+    !issuer?.startsWith('https://') ||
+    issuer !== process.env.BACKEND_OIDC_ISSUER ||
+    !process.env.TEABLE_NEXT_SPACES?.trim()
+  )
+    return false;
+  if (/^\/projects\/bse[a-zA-Z0-9]{16}\/?$/.test(redirect)) return true;
+  const create = /^\/space\/(spc[a-zA-Z0-9]{16})\?view=projects(?:&newProject=cn)?$/.exec(redirect);
+  return (
+    !!create && process.env.TEABLE_NEXT_SPACES.split(',').some((id) => id.trim() === create[1])
+  );
+}
+
+// Keep the ordinary single-provider rule for all other sign-in destinations.
 function redirectSocialAuth(req: GetServerSidePropsContext['req']) {
   const query = new URLSearchParams(req?.url?.split('?')[1] ?? '');
   // The user just signed out: show the login page, the provider would sign them back in.
@@ -157,8 +177,10 @@ function redirectSocialAuth(req: GetServerSidePropsContext['req']) {
   const redirect = rawRedirect && isValidRedirectPath(rawRedirect) ? rawRedirect : null;
   const envProviders = process.env.SOCIAL_AUTH_PROVIDERS?.split(',') ?? [];
   const envPasswordLoginDisabled = process.env.PASSWORD_LOGIN_DISABLED === 'true';
-  if (envPasswordLoginDisabled && envProviders.length === 1) {
-    const provider = providersAll.find((provider) => provider.id === envProviders[0]);
+  const projectSso = envProviders.includes('oidc') && usesChinaProjectSso(redirect);
+  if (projectSso || (envPasswordLoginDisabled && envProviders.length === 1)) {
+    const providerId = projectSso ? 'oidc' : envProviders[0];
+    const provider = providersAll.find((item) => item.id === providerId);
 
     if (provider?.authUrl)
       return {

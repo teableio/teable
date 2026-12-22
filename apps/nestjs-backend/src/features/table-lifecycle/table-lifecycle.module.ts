@@ -6,6 +6,7 @@ import { RecordHistoryColdCoreModule } from '../record-history-cold/record-histo
 import { SettingModule } from '../setting/setting.module';
 import { TableIndexModule } from '../table-index/table-index.module';
 import { TableMutationCacheModule } from '../table/open-api/table-mutation-cache.module';
+import { TrashEntryModule } from '../trash/entry/trash-entry.module';
 import { V2Module } from '../v2/v2.module';
 import { CrossSpaceLinkCleanupService } from './cross-space-link-cleanup.service';
 import { PairConversionRecoveryModule } from './pair-conversion-recovery.module';
@@ -23,6 +24,7 @@ import { TrustedRetentionContextService } from './trusted-retention-context.serv
     RecordHistoryColdCoreModule,
     SettingModule,
     TableMutationCacheModule,
+    TrashEntryModule,
     V2Module,
   ],
   providers: [

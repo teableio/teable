@@ -32,16 +32,16 @@ export class TableTrashHandler implements ITrashResourceHandler {
     return new Set(rows.map(({ id }) => id));
   }
 
-  async describe() {
-    return undefined;
+  async findExistingIds(resourceIds: string[]) {
+    const rows = await this.prismaService.txClient().tableMeta.findMany({
+      where: { id: { in: resourceIds } },
+      select: { id: true },
+    });
+    return new Set(rows.map(({ id }) => id));
   }
 
-  async findTrashed(resourceId: string) {
-    const row = await this.prismaService.tableMeta.findUnique({
-      where: { id: resourceId },
-      select: { baseId: true, deletedTime: true },
-    });
-    return row && { deletedTime: row.deletedTime, parentId: row.baseId };
+  async describe() {
+    return undefined;
   }
 
   async findBaseId(resourceId: string) {

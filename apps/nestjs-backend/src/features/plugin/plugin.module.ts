@@ -11,5 +11,6 @@ import { PluginService } from './plugin.service';
   imports: [UserModule, AccessTokenModule, StorageModule],
   providers: [PluginService, PluginAuthService, OfficialPluginInitService],
   controllers: [PluginController],
+  exports: [PluginService],
 })
 export class PluginModule {}
