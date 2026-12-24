@@ -6,6 +6,7 @@ import { match } from 'ts-pattern';
 import type { BaseId } from '../domain/base/BaseId';
 import type { IDomainContext } from '../domain/shared/DomainContext';
 import { domainError, type DomainError } from '../domain/shared/DomainError';
+import { createUniqueNamer } from '../domain/shared/uniqueName';
 import { DbFieldName } from '../domain/table/fields/DbFieldName';
 import type { Field } from '../domain/table/fields/Field';
 import {
@@ -34,6 +35,7 @@ import {
 } from '../domain/table/fields/FieldFactory';
 import { FieldId } from '../domain/table/fields/FieldId';
 import { FieldName } from '../domain/table/fields/FieldName';
+import { findOtherEndOfLink } from '../domain/table/fields/reciprocalLinks';
 import { ButtonConfirm } from '../domain/table/fields/types/ButtonConfirm';
 import { ButtonLabel } from '../domain/table/fields/types/ButtonLabel';
 import { ButtonMaxCount } from '../domain/table/fields/types/ButtonMaxCount';
@@ -55,6 +57,7 @@ import {
   type FormulaFormatting,
   type FormulaShowAs,
 } from '../domain/table/fields/types/FormulaField';
+import { LinkField } from '../domain/table/fields/types/LinkField';
 import { LinkFieldConfig } from '../domain/table/fields/types/LinkFieldConfig';
 import { LongTextShowAs } from '../domain/table/fields/types/LongTextShowAs';
 import { LookupOptions } from '../domain/table/fields/types/LookupOptions';
@@ -85,7 +88,11 @@ import type { Table } from '../domain/table/Table';
 import type { TableBuilder } from '../domain/table/TableBuilder';
 import { TableId } from '../domain/table/TableId';
 import type { IExecutionContext } from '../ports/ExecutionContext';
-import { getFormulaSourceBudget, getDomainContext } from '../ports/ExecutionContext';
+import {
+  getFormulaSourceBudget,
+  getDomainContext,
+  isUndoRedoReplay,
+} from '../ports/ExecutionContext';
 import { trackedFieldIdsSchema, validateFieldAiConfig } from '../schemas/field';
 import type { ITableFieldInput, ResolvedTableFieldInput } from '../schemas/field';
 import {
@@ -93,27 +100,6 @@ import {
   checkFieldUniqueValidationEnabled,
   isComputedFieldType,
 } from './FieldValidation';
-
-const getUniqName = (name: string, existNames: ReadonlyArray<string>): string => {
-  if (!existNames.includes(name)) return name;
-
-  let baseName = name;
-  let num = 2;
-
-  if (Number.isNaN(Number(name))) {
-    const match = /^(.*)(\b\d+)$/.exec(name);
-    if (match) {
-      baseName = match[1]?.trim() ?? name;
-      num = Number.parseInt(match[2] ?? `${num}`, 10);
-    }
-  }
-
-  while (existNames.includes(`${baseName} ${num}`)) {
-    num += 1;
-  }
-
-  return `${baseName} ${num}`;
-};
 
 export type ResolveTableFieldNameOptions = {
   t?: IExecutionContext['$t'];
@@ -376,25 +362,23 @@ const defaultFieldName = (
   }
 };
 
+const resolveFieldName = (
+  field: ITableFieldInput,
+  toUniqueName: (name: string) => string,
+  options?: ResolveTableFieldNameOptions
+): Result<ResolvedTableFieldInput, DomainError> => {
+  const givenName = typeof field.name === 'string' ? field.name.trim() : '';
+  return FieldName.create(toUniqueName(givenName || defaultFieldName(field, options))).map(
+    (name) => ({ ...field, name: name.toString() })
+  );
+};
+
 export const resolveTableFieldInputName = (
   field: ITableFieldInput,
   existingNames: ReadonlyArray<string>,
   options?: ResolveTableFieldNameOptions
-): Result<ResolvedTableFieldInput, DomainError> => {
-  if (typeof field.name === 'string') {
-    const trimmed = field.name.trim();
-    if (trimmed.length > 0) {
-      const uniqueName = existingNames.includes(trimmed)
-        ? getUniqName(trimmed, existingNames)
-        : trimmed;
-      return FieldName.create(uniqueName).map((name) => ({ ...field, name: name.toString() }));
-    }
-  }
-
-  const baseName = defaultFieldName(field, options);
-  const uniqueName = getUniqName(baseName, existingNames);
-  return FieldName.create(uniqueName).map((name) => ({ ...field, name: name.toString() }));
-};
+): Result<ResolvedTableFieldInput, DomainError> =>
+  resolveFieldName(field, createUniqueNamer(existingNames), options);
 
 export const resolveTableFieldInputs = (
   fields: ReadonlyArray<ITableFieldInput>,
@@ -402,13 +386,12 @@ export const resolveTableFieldInputs = (
   options?: ResolveTableFieldNameOptions
 ): Result<ReadonlyArray<ResolvedTableFieldInput>, DomainError> => {
   const resolved: ResolvedTableFieldInput[] = [];
-  const names = [...existingNames];
+  const toUniqueName = createUniqueNamer(existingNames);
 
   for (const field of fields) {
-    const nameResult = resolveTableFieldInputName(field, names, options);
+    const nameResult = resolveFieldName(field, toUniqueName, options);
     if (nameResult.isErr()) return err(nameResult.error);
     resolved.push(nameResult.value);
-    names.push(nameResult.value.name);
   }
 
   return ok(resolved);
@@ -1131,8 +1114,10 @@ class CreateLinkFieldSpec implements ICreateTableFieldSpec {
     const hostTableDbTableName = hostTableDbTableNameResult?.isOk()
       ? hostTableDbTableNameResult.value
       : undefined;
-    const foreignTable = this.foreignTables?.find((table) =>
-      table.id().equals(this.config.foreignTableId())
+    // `hostTable` before `foreignTables`: a table linked to itself is newer there, with the fields
+    // that the same request already added.
+    const foreignTable = [this.hostTable, ...(this.foreignTables ?? [])].find((table) =>
+      table?.id().equals(this.config.foreignTableId())
     );
     const foreignTableDbTableNameResult = foreignTable?.dbTableName();
     const foreignTableDbTableName = foreignTableDbTableNameResult?.isOk()
@@ -1149,6 +1134,14 @@ class CreateLinkFieldSpec implements ICreateTableFieldSpec {
         foreignTableDbTableName,
         notNull: this.notNull,
         unique: this.unique,
+      }).andThen((field): Result<Field, DomainError> => {
+        // Only a two-way link whose request names the other end can find it already there.
+        if (this.config.isOneWay() || !this.config.symmetricFieldId()) return ok(field);
+        if (this.config.hasDbConfig() || !foreignTable || !(field instanceof LinkField))
+          return ok(field);
+        // Both ends have to use the storage that the other one has.
+        const otherEnd = findOtherEndOfLink(field, tableId, foreignTable);
+        return otherEnd ? field.shareStorageOf(otherEnd).map(() => field) : ok(field);
       })
     );
   }
@@ -2427,6 +2420,24 @@ const parseTrackedFieldIds = (raw: unknown): Result<ReadonlyArray<FieldId>, Doma
 const resolveFieldId = (id?: FieldId): Result<FieldId, DomainError> =>
   id ? ok(id) : FieldId.generate();
 
+/**
+ * How a link gets its storage names (`fkHostTableName`, `selfKeyName`, `foreignKeyName`).
+ *
+ * `derive`, the default, works them out from the link's own tables and ignores any in the input.
+ * `trustedRehydrate` keeps the ones in the input, for snapshots the server stored itself.
+ */
+export type LinkStorageMode = 'derive' | 'trustedRehydrate';
+
+const withoutLinkStorage = (options: Extract<ITableFieldInput, { type: 'link' }>['options']) => {
+  const {
+    fkHostTableName: _fkHostTableName,
+    selfKeyName: _selfKeyName,
+    foreignKeyName: _foreignKeyName,
+    ...rest
+  } = options;
+  return rest;
+};
+
 export const parseTableFieldSpec = (
   field: ResolvedTableFieldInput,
   options: {
@@ -2434,6 +2445,7 @@ export const parseTableFieldSpec = (
     executionContext?: IExecutionContext;
     bypassSelectFieldOptionLimit?: boolean;
     aiConfigMode?: 'strict' | 'trustedRehydrate';
+    linkStorageMode?: LinkStorageMode;
     hostTable?: Table;
     foreignTables?: ReadonlyArray<Table>;
   }
@@ -2448,8 +2460,9 @@ export const parseTableFieldSpec = (
     }
   }
 
-  const replayMode = options.executionContext?.undoRedo?.mode;
-  if (field.type === 'button' && replayMode !== 'undo' && replayMode !== 'redo') {
+  const isReplay = options.executionContext != null && isUndoRedoReplay(options.executionContext);
+  const keepsLinkStorage = options.linkStorageMode === 'trustedRehydrate' || isReplay;
+  if (field.type === 'button' && !isReplay) {
     const maxCount = field.options?.maxCount;
     if (maxCount != null && (!Number.isSafeInteger(maxCount) || maxCount <= 0)) {
       return err(domainError.validation({ message: 'Button maxCount must be a positive integer' }));
@@ -2580,7 +2593,9 @@ export const parseTableFieldSpec = (
             )
           )
           .with({ type: 'link' }, (field) =>
-            LinkFieldConfig.create(field.options).map((config) =>
+            LinkFieldConfig.create(
+              keepsLinkStorage ? field.options : withoutLinkStorage(field.options)
+            ).map((config) =>
               CreateLinkFieldSpec.create(id, name, {
                 isPrimary: options.isPrimary,
                 config,

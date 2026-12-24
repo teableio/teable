@@ -763,6 +763,30 @@ describe('ImportCsvHandler', () => {
     ]);
   });
 
+  it('refuses too many repeated columns without holding up the server', async () => {
+    const tableRepository = new FakeTableRepository();
+    const handler = new ImportCsvHandler(
+      new FakeCsvParser(ok({ headers: ['a'], rows: [{ a: '1' }] })),
+      tableRepository,
+      new FakeTableSchemaRepository(),
+      new FakeTableRecordRepository(),
+      new EventBusDomainWriteTransaction(new FakeUnitOfWork(), new FakeEventBus()),
+      new FakeUnitOfWork(),
+      undefined,
+      createTableLimitPluginRunner(tableRepository)
+    );
+    const command = ImportCsvCommand.createFromString({
+      baseId,
+      csvData: 'a\n1',
+      tableName: 'Too wide',
+      columns: Array.from({ length: 10_000 }, () => ({ name: 'Total', sourceColumnIndex: 0 })),
+    })._unsafeUnwrap();
+
+    const error = (await handler.handle(createContext(), command))._unsafeUnwrapErr();
+    expect(error.code).toBe('validation.limit.create_table_fields_max');
+    expect(tableRepository.tables).toHaveLength(0);
+  });
+
   it('uses provided columns for field names and source column mapping', async () => {
     const parser = new FakeCsvParser(
       ok({

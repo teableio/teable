@@ -192,6 +192,7 @@ import {
   buildLegacyRedoKey,
   buildUndoRedoEnginePreferenceKey,
 } from '../../undo-redo/open-api/undo-redo-engine-preference';
+import { collectLinkPicks } from '../../v2/link-picks';
 import {
   presentGroupPointAttachments,
   presentRecordReadAttachments,
@@ -3364,9 +3365,12 @@ export class RecordOpenApiV2Service {
         records.some((record) => Object.hasOwn(record.fields, field.id().toString()))
     );
     if (!linkFields.length || !records.length) return;
-    await this.crossBaseLinkAccess.assertForeignTablesReadable(
+    const linkFieldIds = linkFields.map((field) => field.id().toString());
+    await this.crossBaseLinkAccess.assertForeignTablesReadable(tableId, linkFieldIds);
+    await this.crossBaseLinkAccess.assertLinkTargetsShared(
       tableId,
-      linkFields.map((field) => field.id().toString())
+      collectLinkPicks(records.map(({ fields }) => Object.entries(fields))),
+      { queryBus: container.resolve<IQueryBus>(v2CoreTokens.queryBus), context }
     );
 
     const resolver = container.resolve<PasteLinkAutoResolveService>(

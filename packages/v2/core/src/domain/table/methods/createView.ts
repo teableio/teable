@@ -2,6 +2,7 @@ import { ok, safeTry } from 'neverthrow';
 import type { Result } from 'neverthrow';
 
 import type { DomainError } from '../../shared/DomainError';
+import { createUniqueNamer } from '../../shared/uniqueName';
 import { FieldValueTypeVisitor } from '../fields/visitors/FieldValueTypeVisitor';
 import type { Table } from '../Table';
 import type { TableUpdateResult } from '../TableMutator';
@@ -46,21 +47,8 @@ export type CreateViewMethodResult = {
   readonly updateResult: TableUpdateResult;
 };
 
-export const uniqueViewName = (name: string, existingNames: ReadonlyArray<string>): string => {
-  if (!existingNames.includes(name)) return name;
-
-  let baseName = name;
-  let suffix = 2;
-  if (Number.isNaN(Number(name))) {
-    const match = /^(.*)(\b\d+)$/.exec(name);
-    if (match) {
-      baseName = match[1]?.trim() ?? name;
-      suffix = Number.parseInt(match[2] ?? `${suffix}`, 10);
-    }
-  }
-  while (existingNames.includes(`${baseName} ${suffix}`)) suffix += 1;
-  return `${baseName} ${suffix}`;
-};
+export const uniqueViewName = (name: string, existingNames: ReadonlyArray<string>): string =>
+  createUniqueNamer(existingNames)(name);
 
 const mergeColumnMeta = (
   defaults: ViewColumnMetaValue,

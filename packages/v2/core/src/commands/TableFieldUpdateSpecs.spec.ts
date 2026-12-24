@@ -2200,6 +2200,9 @@ describe('TableFieldUpdateSpecs', () => {
         options: {
           relationship: 'manyOne',
           foreignTableId: foreignTableId.toString(),
+          fkHostTableName: `${baseId.toString()}.from_input`,
+          selfKeyName: 'self_from_input',
+          foreignKeyName: 'foreign_from_input',
         },
       },
       {
@@ -2224,6 +2227,10 @@ describe('TableFieldUpdateSpecs', () => {
     const newField = typeSpec.newField() as LinkField;
     expect(newField.fkHostTableNameString()._unsafeUnwrap()).toBe(
       `${baseId.toString()}.enrollments`
+    );
+    expect(newField.selfKeyNameString()._unsafeUnwrap()).toBe('__id');
+    expect(newField.foreignKeyNameString()._unsafeUnwrap()).toBe(
+      `__fk_${targetFieldId.toString()}`
     );
   });
 

@@ -5,6 +5,7 @@ import {
   registerRecordWritePlugin,
   registerTableOperationPlugin,
   v2CoreTokens,
+  type IQueryBus,
   type IRecordWritePlugin,
   type RecordWriteSideEffectService,
 } from '@teable/v2-core';
@@ -80,7 +81,9 @@ export class CrossBaseLinkAccessPluginRegistrar implements IV2ProjectionRegistra
     );
     registerRecordWritePlugin(
       container,
-      new CrossBaseLinkAccessRecordWritePlugin(this.crossBaseLinkAccess),
+      new CrossBaseLinkAccessRecordWritePlugin(this.crossBaseLinkAccess, () =>
+        container.resolve<IQueryBus>(v2CoreTokens.queryBus)
+      ),
       { source: CrossBaseLinkAccessPluginRegistrar.name }
     );
     registerFieldOperationPlugin(

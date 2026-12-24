@@ -10,6 +10,7 @@ import { ModuleRef } from '@nestjs/core';
 import type {
   ICustomHttpExceptionData,
   IFieldVo,
+  IFilter,
   ILocalization,
   IOtOperation,
   IRecord,
@@ -24,7 +25,7 @@ import { isTableProvisionPendingError, TABLE_PROVISION_PENDING_CODE } from '@tea
 // Cancellation classification only; this import does not make HTTP requests.
 // eslint-disable-next-line no-restricted-imports
 import { isCancel } from 'axios';
-import { omit } from 'lodash';
+import { chunk, difference, omit } from 'lodash';
 import { ClsService } from 'nestjs-cls';
 import { I18nService } from 'nestjs-i18n';
 import type { CreateOp, DeleteOp, EditOp } from 'sharedb';
@@ -103,6 +104,18 @@ const COLLECTION_ACCESS_TTL_MS = 60_000;
 
 const includesRecords = (shareMeta: string | null): boolean =>
   Boolean(shareMeta && (JSON.parse(shareMeta) as IShareViewMeta | null)?.includeRecords);
+
+const showsEveryRow = (filter: string | null): boolean =>
+  !(filter && (JSON.parse(filter) as IFilter)?.filterSet?.length);
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const readsRowsOfViewShare = (collection: string, custom: any): boolean =>
+  collection.startsWith(`${IdPrefix.Record}_`) &&
+  Boolean(custom?.shareId && !custom.baseShareId) &&
+  custom[INTERNAL_SHAREDB_CONNECTION] !== true;
+
+// What one record query may ask for.
+const RECORD_IDS_PER_QUERY = 1000;
 
 const getLocalization = (data: unknown): ILocalization | undefined => {
   if (!data || typeof data !== 'object' || !('localization' in data)) return;
@@ -375,6 +388,7 @@ export class ShareDbAdapter extends ShareDb.DB {
    * Those of `ids` the connection may not read, although it may read the collection: a share of
    * one table, or a role limited to some, reads the project's tables and is shown only its own.
    * An answer kept from before may be older than the document, so it is asked again then.
+   * The records of a table are answered for as a whole.
    */
   private async unreadableDocIds(
     collection: string,
@@ -395,9 +409,38 @@ export class ShareDbAdapter extends ShareDb.DB {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   async assertDocsReadable(agent: any, collection: string, ids: string[]): Promise<void> {
     const options = { agentCustom: agent.custom };
+    await this.refuseAny(this.unreadableDocIds(collection, ids, options), options);
+  }
+
+  /** Those it may not read, row by row for a view share, which shows only the rows of its view. */
+  private async hiddenDocIds(
+    collection: string,
+    ids: string[],
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    options: any
+  ): Promise<ReadonlySet<string>> {
+    const unreadable = await this.unreadableDocIds(collection, ids, options);
+    if (!readsRowsOfViewShare(collection, options?.agentCustom)) return unreadable;
+    const tableId = collection.slice(IdPrefix.Record.length + 1);
+    const rows = await this.listReadableRecordIds(options.agentCustom, tableId, ids);
+    return new Set(rows === 'all' ? [] : difference(ids, rows));
+  }
+
+  /**
+   * Refuses as well a connection that names a row the view of its share does not show. That is
+   * about this row at this moment, while `assertDocsReadable` answers for the table's other rows
+   * too.
+   */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  async assertDocsShown(agent: any, collection: string, ids: string[]): Promise<void> {
+    const options = { agentCustom: agent.custom };
+    await this.refuseAny(this.hiddenDocIds(collection, ids, options), options);
+  }
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private async refuseAny(refused: Promise<ReadonlySet<string>>, options: any): Promise<void> {
     try {
-      const unreadable = await this.unreadableDocIds(collection, ids, options);
-      if (unreadable.size) throw new ForbiddenException('Not allowed to read this document');
+      if ((await refused).size) throw new ForbiddenException('Not allowed to read this document');
     } catch (error) {
       throw this.toShareDbError(error as Error, options);
     }
@@ -461,6 +504,41 @@ export class ShareDbAdapter extends ShareDb.DB {
       this.getReadonlyService(docType).getDocIdsByQuery(tableId, {})
     );
     return ids;
+  }
+
+  /**
+   * Those of `ids` the visitor of a view share may read, from the same route that serves its own
+   * queries, or 'all' when the view leaves no row out.
+   */
+  async listReadableRecordIds(
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    custom: any,
+    tableId: string,
+    ids: string[]
+  ): Promise<string[] | 'all'> {
+    const authHeaders = this.getAuthHeaders(custom);
+    const sharedView = await this.prismaService?.txClient().view.findFirst({
+      where: { shareId: authHeaders.shareViewId, enableShare: true, deletedTime: null },
+      select: { tableId: true, filter: true, shareMeta: true },
+    });
+    if (
+      sharedView?.tableId === tableId &&
+      includesRecords(sharedView.shareMeta) &&
+      showsEveryRow(sharedView.filter)
+    ) {
+      return 'all';
+    }
+    const answers = await this.cls.runWith({ ...this.cls.get(), ...authHeaders }, () =>
+      Promise.all(
+        chunk(ids, RECORD_IDS_PER_QUERY).map((selectedRecordIds) =>
+          this.recordService.getDocIdsByQuery(tableId, {
+            selectedRecordIds,
+            take: selectedRecordIds.length,
+          })
+        )
+      )
+    );
+    return answers.flatMap((answer) => answer.ids);
   }
 
   queryPoll(...args: Parameters<ShareDbAdapter['queryPollAsync']>): void {
@@ -837,7 +915,7 @@ export class ShareDbAdapter extends ShareDb.DB {
     try {
       const [docType] = collection.split('_');
       const readonlyService = this.getReadonlyService(docType as IdPrefix);
-      if ((await this.unreadableDocIds(collection, [id], options)).size) {
+      if ((await this.hiddenDocIds(collection, [id], options)).size) {
         return callback(null, []);
       }
       await this.internalGetOps(collection, id, from, to, options, callback, {
@@ -864,12 +942,12 @@ export class ShareDbAdapter extends ShareDb.DB {
   ) {
     try {
       const [docType, collectionId] = collection.split('_');
-      const unreadable = await this.unreadableDocIds(collection, Object.keys(fromMap), options);
+      const hidden = await this.hiddenDocIds(collection, Object.keys(fromMap), options);
       const versionAndTypeMap = await this.getReadonlyService(
         docType as IdPrefix
       ).getVersionAndTypeMap(
         collectionId,
-        Object.keys(fromMap).filter((id) => !unreadable.has(id))
+        Object.keys(fromMap).filter((id) => !hidden.has(id))
       );
       const needGetSnapshotDataIds = this.getIdsWithGapVersion(fromMap, versionAndTypeMap);
 

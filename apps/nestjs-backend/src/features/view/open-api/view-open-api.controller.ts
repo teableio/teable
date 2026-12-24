@@ -349,7 +349,7 @@ export class ViewOpenApiController {
     return await this.viewOpenApiV2Service.enableShare(tableId, viewId);
   }
 
-  @Permissions('view|update')
+  @Permissions('view|share')
   @Post('/:viewId/disable-share')
   @UseV2Feature('disableViewShare')
   @UseGuards(V2FeatureGuard)

@@ -66,8 +66,8 @@ overrides:
   # hast-util-raw < 9.2 needs parse5 7, which has no fix for
   # GHSA-wp8c-jm64-5g84.
   hast-util-raw: ^9.2.2
-  figma-js>axios: ^1.21.1
-  follow-redirects: ^1.16.2
+  figma-js>axios: ^1.22.0
+  follow-redirects: ^1.16.3
   dompurify: ^3.5.1
   '@effect/cli>toml': ^5.0.1
   'body-parser@1': ^1.20.9

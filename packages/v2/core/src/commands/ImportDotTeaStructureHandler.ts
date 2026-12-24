@@ -21,6 +21,7 @@ import type { BaseId } from '../domain/base/BaseId';
 import { domainError, type DomainError } from '../domain/shared/DomainError';
 import { FieldId } from '../domain/table/fields/FieldId';
 import { validateForeignTablesForFields } from '../domain/table/fields/ForeignTableRelatedField';
+import { shareStorageOfReciprocalLinks } from '../domain/table/fields/reciprocalLinks';
 import { LookupField } from '../domain/table/fields/types/LookupField';
 import { locateImportedSelectFieldOptionCountError } from '../domain/table/fields/types/SelectFieldOptionWriteConfig';
 import type { LinkForeignTableReference } from '../domain/table/fields/visitors/LinkForeignTableReferenceVisitor';
@@ -285,8 +286,7 @@ export const validateDotTeaViewFilters = (
   for (const table of tables) {
     const views = (table.views ?? []).filter(
       (view) =>
-        view.filter != null &&
-        (view.type === undefined || importableViewTypes[view.type] === true)
+        view.filter != null && (view.type === undefined || importableViewTypes[view.type] === true)
     );
     if (!views.length) continue;
     const fields = new Map<string, ImportedFilterField>();
@@ -432,75 +432,16 @@ export class ImportDotTeaStructureHandler implements ICommandHandler<
         }),
       };
 
-      // Both ends are built separately during import. Give each reciprocal pair one
-      // destination junction (manyMany) or one hosting FK column (oneOne) before the
-      // field builders infer per-field storage.
-      const manyMany = new Map<string, { tableId: string; options: Record<string, unknown> }>();
-      const oneOne = new Map<string, { tableId: string; options: Record<string, unknown> }>();
-      for (const table of remapped.tables) {
-        for (const field of table.fields) {
-          const options = field.options;
-          if (!table.id || !field.id || field.type !== 'link' || options?.isOneWay) continue;
-          if (options?.relationship === 'manyMany') {
-            manyMany.set(field.id, { tableId: table.id, options });
-          } else if (options?.relationship === 'oneOne') {
-            oneOne.set(field.id, { tableId: table.id, options });
-          }
+      // Fields get their storage names here, never from the archive. The archive's names only tell
+      // which end of a one-to-one link has the key column: the record data is laid out that way.
+      const keyColumnEnds = new Set<unknown>();
+      for (const { id, type, options } of remapped.tables.flatMap((table) => table.fields)) {
+        if (type !== 'link' || options?.relationship !== 'oneOne') continue;
+        const { selfKeyName, foreignKeyName } = options;
+        if (selfKeyName === '__id' && foreignKeyName !== '__id') keyColumnEnds.add(id);
+        if (foreignKeyName === '__id' && selfKeyName !== '__id') {
+          keyColumnEnds.add(options.symmetricFieldId);
         }
-      }
-      for (const [id, { tableId, options }] of manyMany) {
-        const otherId = options.symmetricFieldId;
-        if (typeof otherId !== 'string' || id >= otherId) continue;
-        const other = manyMany.get(otherId);
-        if (
-          other?.options.symmetricFieldId !== id ||
-          other.tableId !== options.foreignTableId ||
-          other.options.foreignTableId !== tableId
-        )
-          continue;
-        const junction = `${command.baseId.toString()}.junction_${id}_${otherId}`;
-        Object.assign(options, {
-          fkHostTableName: junction,
-          selfKeyName: `__fk_${otherId}`,
-          foreignKeyName: `__fk_${id}`,
-        });
-        Object.assign(other.options, {
-          fkHostTableName: junction,
-          selfKeyName: `__fk_${id}`,
-          foreignKeyName: `__fk_${otherId}`,
-        });
-      }
-      for (const [id, entry] of oneOne) {
-        const otherId = entry.options.symmetricFieldId;
-        if (typeof otherId !== 'string' || id >= otherId) continue;
-        const other = oneOne.get(otherId);
-        if (
-          !other ||
-          other.options.symmetricFieldId !== id ||
-          other.tableId !== entry.options.foreignTableId ||
-          other.options.foreignTableId !== entry.tableId
-        ) {
-          continue;
-        }
-        const entryIsHost =
-          (entry.options.selfKeyName === '__id' && entry.options.foreignKeyName !== '__id') ||
-          (other.options.foreignKeyName === '__id' && other.options.selfKeyName !== '__id');
-        const otherIsHost =
-          (other.options.selfKeyName === '__id' && other.options.foreignKeyName !== '__id') ||
-          (entry.options.foreignKeyName === '__id' && entry.options.selfKeyName !== '__id');
-        const [hostId, host, inverse] =
-          otherIsHost && !entryIsHost ? [otherId, other, entry] : [id, entry, other];
-        const fkHostTableName = `${command.baseId.toString()}.${host.tableId}`;
-        Object.assign(host.options, {
-          fkHostTableName,
-          selfKeyName: '__id',
-          foreignKeyName: `__fk_${hostId}`,
-        });
-        Object.assign(inverse.options, {
-          fkHostTableName,
-          selfKeyName: `__fk_${hostId}`,
-          foreignKeyName: '__id',
-        });
       }
 
       // Build tables directly using TableInputParser (no CreateTableCommand dependency)
@@ -565,6 +506,9 @@ export class ImportDotTeaStructureHandler implements ICommandHandler<
 
       // Extract tables and foreign references from build results
       const builtTables = buildResults.map((r) => r.table);
+      yield* shareStorageOfReciprocalLinks(builtTables, (field) =>
+        keyColumnEnds.has(field.id().toString())
+      );
       const tablePluginExecution = yield* await handler.tableOperationPluginRunner.prepare({
         kind: TableOperationKind.createMany,
         executionContext: context,

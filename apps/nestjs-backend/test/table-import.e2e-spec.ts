@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { INestApplication } from '@nestjs/common';
-import { FieldType, TimeFormatting, defaultDatetimeFormatting } from '@teable/core';
+import { FieldKeyType, FieldType, TimeFormatting, defaultDatetimeFormatting } from '@teable/core';
 import type { IInplaceImportOptionRo, IImportStreamEvent } from '@teable/openapi';
 import {
   getSignature as apiGetSignature,
@@ -13,6 +13,7 @@ import {
   createSpace as apiCreateSpace,
   deleteBase as apiDeleteBase,
   createTable as apiCreateTable,
+  getRecords as apiGetRecords,
   inplaceImportTableFromFile as apiInplaceImportTableFromFile,
   createBaseNode as apiCreateBaseNode,
   getBaseNodeList as apiGetBaseNodeList,
@@ -1249,6 +1250,56 @@ describe('OpenAPI ImportController (e2e)', () => {
           }
         }
         expect(records?.length).toBeGreaterThan(0);
+      });
+    });
+
+    it('counts and imports the rows an Excel sheet leaves out, reading one of its many columns', async () => {
+      await withForceV2All(async () => {
+        const width = 16_384;
+        const sheet = XLSX.utils.aoa_to_sheet([
+          Array.from({ length: width }, (_, index) => `Column ${index}`),
+        ]);
+        XLSX.utils.sheet_add_aoa(sheet, [['skipped', 'Alice']], { origin: 'A3' });
+        XLSX.utils.sheet_add_aoa(sheet, [['skipped', 'Bob']], { origin: 'A1200' });
+        const workbook = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(workbook, sheet, 'Sparse');
+        const attachmentUrl = await uploadImportFile(
+          XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' }),
+          'sparse.xlsx',
+          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        );
+        const spaceRes = await apiCreateSpace({ name: 'v2-import-sparse-excel' });
+        const baseId = (await apiCreateBase({ spaceId: spaceRes.data.id })).data.id;
+
+        const { progressEvents, doneEvent, errorEvents } = await consumeImportStream(
+          urlBuilder(IMPORT_TABLE_STREAM, { baseId }),
+          'POST',
+          {
+            attachmentUrl,
+            fileType: SUPPORTEDTYPE.EXCEL,
+            worksheets: {
+              ['Sparse']: {
+                name: 'Sparse',
+                columns: [{ name: 'Name', type: FieldType.SingleLineText, sourceColumnIndex: 1 }],
+                useFirstRowAsHeader: true,
+                importData: true,
+              },
+            },
+            tz: importTimeZone,
+          }
+        );
+
+        expect(errorEvents).toEqual([]);
+        expect(progressEvents.some((event) => event.totalCount === 1199)).toBe(true);
+        expect(doneEvent).toMatchObject({ totalCount: 1199, importedCount: 1199 });
+        const tableId = doneEvent!.data.tableId as string;
+        bases.push([baseId, tableId]);
+        const valuesAt = async (skip: number, take: number) =>
+          (
+            await apiGetRecords(tableId, { skip, take, fieldKeyType: FieldKeyType.Name })
+          ).data.records.map((record) => record.fields.Name);
+        expect(await valuesAt(0, 3)).toEqual([undefined, 'Alice', undefined]);
+        expect(await valuesAt(1197, 3)).toEqual([undefined, 'Bob']);
       });
     });
   });

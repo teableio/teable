@@ -1144,7 +1144,7 @@ describe('CreateFieldHandler (db)', () => {
     ]);
   });
 
-  it('uses provided link db config when creating link fields', async () => {
+  it('works out where a link is stored, whatever the command names', async () => {
     const { container, baseId } = getV2NodeTestContainer();
     const commandBus = container.resolve<ICommandBus>(v2CoreTokens.commandBus);
     const db = container.resolve<Kysely<V1Db>>(v2PostgresDbTokens.db);
@@ -1188,7 +1188,8 @@ describe('CreateFieldHandler (db)', () => {
     const linkId = `fld${'p'.repeat(16)}`;
     const symmetricLinkId = `fld${'q'.repeat(16)}`;
     const customJunctionTable = `junction_cfg_${linkId.slice(-4)}_${symmetricLinkId.slice(-4)}`;
-    const customFkHostTableName = `${baseId.toString()}.${customJunctionTable}`;
+    const defaultJunctionTable = `junction_${linkId}_${symmetricLinkId}`;
+    const fkHostTableName = `${baseId.toString()}.${defaultJunctionTable}`;
     const selfKeyName = `__fk_${symmetricLinkId}`;
     const foreignKeyName = `__fk_${linkId}`;
 
@@ -1204,9 +1205,9 @@ describe('CreateFieldHandler (db)', () => {
           foreignTableId,
           lookupFieldId: foreignPrimaryFieldId,
           symmetricFieldId: symmetricLinkId,
-          fkHostTableName: customFkHostTableName,
-          selfKeyName,
-          foreignKeyName,
+          fkHostTableName: `${baseId.toString()}.${customJunctionTable}`,
+          selfKeyName: '__fk_custom_self',
+          foreignKeyName: '__fk_custom_foreign',
         },
       },
     });
@@ -1228,7 +1229,7 @@ describe('CreateFieldHandler (db)', () => {
     expect(createdLinkRow.table_id).toBe(hostTableId);
 
     const createdOptions = JSON.parse(createdLinkRow.options ?? '{}') as Record<string, unknown>;
-    expect(createdOptions.fkHostTableName).toBe(customFkHostTableName);
+    expect(createdOptions.fkHostTableName).toBe(fkHostTableName);
     expect(createdOptions.selfKeyName).toBe(selfKeyName);
     expect(createdOptions.foreignKeyName).toBe(foreignKeyName);
 
@@ -1242,7 +1243,7 @@ describe('CreateFieldHandler (db)', () => {
     expect(symmetricRow.table_id).toBe(foreignTableId);
 
     const symmetricOptions = JSON.parse(symmetricRow.options ?? '{}') as Record<string, unknown>;
-    expect(symmetricOptions.fkHostTableName).toBe(customFkHostTableName);
+    expect(symmetricOptions.fkHostTableName).toBe(fkHostTableName);
     expect(symmetricOptions.selfKeyName).toBe(foreignKeyName);
     expect(symmetricOptions.foreignKeyName).toBe(selfKeyName);
 
@@ -1253,9 +1254,8 @@ describe('CreateFieldHandler (db)', () => {
       .where('table_schema', '=', baseId.toString())
       .where('table_name', '=', customJunctionTable)
       .execute();
-    expect(customJunctionRows).toHaveLength(1);
+    expect(customJunctionRows).toHaveLength(0);
 
-    const defaultJunctionTable = `junction_${linkId}_${symmetricLinkId}`;
     const defaultJunctionRows = await db
       .withSchema('information_schema')
       .selectFrom('tables')
@@ -1263,7 +1263,7 @@ describe('CreateFieldHandler (db)', () => {
       .where('table_schema', '=', baseId.toString())
       .where('table_name', '=', defaultJunctionTable)
       .execute();
-    expect(defaultJunctionRows).toHaveLength(0);
+    expect(defaultJunctionRows).toHaveLength(1);
   });
 
   it('derives lookup single-select choices from the foreign target field instead of innerOptions patch', async () => {

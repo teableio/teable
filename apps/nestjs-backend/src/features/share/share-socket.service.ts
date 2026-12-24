@@ -16,6 +16,7 @@ import { FieldOpenApiV2Service } from '../field/open-api/field-open-api-v2.servi
 import { RecordOpenApiV2Service } from '../record/open-api/record-open-api-v2.service';
 import { SearchAdmissionService } from '../search-admission/search-admission.service';
 import { ViewOpenApiV2Service } from '../view/open-api/view-open-api-v2.service';
+import { omitSharePassword } from '../view/view-share-config';
 import type { IShareViewInfo } from './share-auth.service';
 import { isLinkRecordSelectionQuery, mergeLinkShareFilter } from './share-link-query.util';
 
@@ -33,6 +34,8 @@ export interface IShareQueryFieldRefs {
   groupBy?: IGroup | null;
   orderBy?: ISortItem[] | null;
   search?: IShareSearch;
+  filterLinkCellSelected?: ILinkSelectionQuery['filterLinkCellSelected'];
+  filterLinkCellCandidate?: ILinkSelectionQuery['filterLinkCellCandidate'];
 }
 
 // Bound field-less searches (search[1] empty/omitted) to share-visible columns so
@@ -111,6 +114,15 @@ const filterItemFieldIds = (item: IFilterItem): string[] => {
   return fieldIds;
 };
 
+const linkFilterFieldId = (
+  linkFilter: NonNullable<ILinkSelectionQuery['filterLinkCellSelected']>
+): string => (Array.isArray(linkFilter) ? linkFilter[0] : linkFilter);
+
+const linkFilterFieldIds = (query: IShareQueryFieldRefs | undefined): string[] =>
+  [query?.filterLinkCellSelected, query?.filterLinkCellCandidate].flatMap((linkFilter) =>
+    linkFilter ? [linkFilterFieldId(linkFilter)] : []
+  );
+
 @Injectable()
 export class ShareSocketService {
   constructor(
@@ -154,7 +166,15 @@ export class ShareSocketService {
         }
       );
     }
-    return this.viewOpenApiV2Service.getSnapshotBulk(tableId, [view.id]);
+    const snapshots = await this.viewOpenApiV2Service.getSnapshotBulk(tableId, [view.id]);
+    return snapshots.map((snapshot) =>
+      snapshot.data?.shareMeta
+        ? {
+            ...snapshot,
+            data: { ...snapshot.data, shareMeta: omitSharePassword(snapshot.data.shareMeta) },
+          }
+        : snapshot
+    );
   }
 
   // The fields a share visitor may read: the view's non-hidden fields (or, for a
@@ -210,20 +230,25 @@ export class ShareSocketService {
     query: IShareQueryFieldRefs | undefined
   ): Promise<IFieldVo[] | undefined> {
     const { view, linkOptions, shareMeta } = shareInfo;
-    if (shareMeta?.includeHiddenField && !linkOptions) {
-      if (shareMeta.includeRecords && query?.search?.[0]) {
-        await this.assertSharedSearchAllowed(shareInfo.tableId);
-      }
+    const showsEveryField = Boolean(shareMeta?.includeHiddenField) && !linkOptions;
+    // A link filter tells which records a link field links to, so on a view share it may name only
+    // a field the share shows, which leaves out the fields of other tables that link here. The link
+    // picker reads through the link field's own share; scopeLinkShareSelection bounds that one.
+    const linkFieldIds = linkOptions ? [] : linkFilterFieldIds(query);
+    const visibleFields =
+      showsEveryField && !linkFieldIds.length ? [] : await this.getShareVisibleFields(shareInfo);
+    const visibleFieldIds = visibleFields.map((field) => field.id);
+    const visible = new Set(visibleFieldIds);
+    const isVisible = (fieldId: string) => visible.has(fieldId);
+    if (!linkFieldIds.every(isVisible)) this.throwFieldHidden();
+
+    if (showsEveryField) {
+      await this.assertSharedSearchAllowed(shareInfo, query);
       return undefined;
     }
-    const visibleFields = await this.getShareVisibleFields(shareInfo);
-    const visibleFieldIds = visibleFields.map((field) => field.id);
     if (!query) {
       return visibleFields;
     }
-
-    const visible = new Set(visibleFieldIds);
-    const isVisible = (fieldId: string) => visible.has(fieldId);
 
     const ownFilterItems = collectFilterItems(view?.filter);
     collectFilterItems(query.filter).forEach((item) => {
@@ -250,14 +275,18 @@ export class ShareSocketService {
         if (!isVisible(key) && !visibleNames.has(key)) this.throwFieldHidden();
       });
     }
-    if (shareMeta?.includeRecords && visibleFieldIds.length && query.search?.[0]) {
-      await this.assertSharedSearchAllowed(shareInfo.tableId);
+    if (visibleFieldIds.length) {
+      await this.assertSharedSearchAllowed(shareInfo, query);
     }
 
     return visibleFields;
   }
 
-  private async assertSharedSearchAllowed(tableId: string): Promise<void> {
+  private async assertSharedSearchAllowed(
+    { tableId, shareMeta }: IShareViewInfo,
+    query: IShareQueryFieldRefs | undefined
+  ): Promise<void> {
+    if (!shareMeta?.includeRecords || !query?.search?.[0]) return;
     try {
       await this.searchAdmissionService.assertSearchAllowed(tableId);
     } catch (error) {
@@ -561,7 +590,7 @@ export class ShareSocketService {
     linkFilter: ILinkSelectionQuery['filterLinkCellSelected']
   ) {
     if (!linkFilter) return;
-    const fieldId = Array.isArray(linkFilter) ? linkFilter[0] : linkFilter;
+    const fieldId = linkFilterFieldId(linkFilter);
     if (fieldId !== this.getLinkShareFieldId(shareInfo)) {
       throw this.recordNotAllowed(`Link field ${fieldId} is not readable through this share`);
     }

@@ -8,5 +8,7 @@ export {
   type PreparedExcelImportSource,
 } from './adapters/excel/TemporaryWorkbook';
 
+export { countSourceRows } from './countSourceRows';
+
 // DI
 export * from './di';

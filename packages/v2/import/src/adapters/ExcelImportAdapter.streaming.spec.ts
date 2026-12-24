@@ -3,10 +3,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 
+import type { ImportRowShape } from '@teable/v2-core';
 import { setSafeFetch } from '@teable/v2-utils';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as XLSX from 'xlsx';
 
+import { countSourceRows } from '../countSourceRows';
 import { prepareExcelImportSource } from './excel/TemporaryWorkbook';
 import { ExcelImportAdapter } from './ExcelImportAdapter';
 
@@ -113,6 +115,89 @@ it('maps explicit SpreadsheetML row indices and padded blank rows', async () => 
   expect(rows.map((row) => parsed.getSourceRowNumber?.(row))).toEqual(
     Array.from({ length: 78 }, (_, index) => index + 3)
   );
+});
+
+it('reads only stored rows, no wider than their last cell or the header, when asked to', async () => {
+  const data = xmlWorkbookBytes(
+    '<row r="3"><c r="A3" t="str"><v>Name</v></c><c r="C3" t="str"><v>City</v></c></row>' +
+      '<row r="8"><c r="A8" t="str"><v>Alice</v></c></row>' +
+      '<row r="1048576"><c r="B1048576"><v>7</v></c><c r="XFD1048576"><v>8</v></c></row>',
+    '<styleSheet><cellXfs><xf numFmtId="0"/></cellXfs></styleSheet>'
+  );
+  const parsed = (
+    await new ExcelImportAdapter().parse({ type: 'xlsx', data }, { rowShape: 'stored' })
+  )._unsafeUnwrap();
+  const rows = await collect(parsed.rowsAsync!);
+  expect(parsed.headers).toEqual(['Name', 'Column_2', 'City']);
+  expect(parsed.rowCount).toBeUndefined();
+  expect(rows.map((row) => Array.from(row))).toEqual([
+    ['Name', undefined, 'City'],
+    ['Alice'],
+    [undefined, '7', undefined],
+  ]);
+  expect(rows.map((row) => parsed.getSourceRowNumber?.(row))).toEqual([3, 8, 1048576]);
+});
+
+it('hands over the rows a sheet leaves out as empty ones when asked for short rows', async () => {
+  const data = xmlWorkbookBytes(
+    '<row r="3"><c r="A3" t="str"><v>Name</v></c><c r="C3" t="str"><v>City</v></c></row>' +
+      '<row r="6"><c r="A6" t="str"><v>Alice</v></c></row>',
+    '<styleSheet><cellXfs><xf numFmtId="0"/></cellXfs></styleSheet>'
+  );
+  const parsed = (
+    await new ExcelImportAdapter().parse({ type: 'xlsx', data }, { rowShape: 'short' })
+  )._unsafeUnwrap();
+  const rows = await collect(parsed.rowsAsync!);
+  expect(parsed.rowCount).toBe(4);
+  expect(rows.map((row) => Array.from(row))).toEqual([
+    ['Name', undefined, 'City'],
+    [],
+    [],
+    ['Alice'],
+  ]);
+  expect(rows.map((row) => parsed.getSourceRowNumber?.(row))).toEqual([3, 4, 5, 6]);
+});
+
+it('counts the same rows as an import reads, without producing the ones left out', async () => {
+  const data = xmlWorkbookBytes(
+    '<row r="3"><c r="A3" t="str"><v>Name</v></c></row>' +
+      '<row r="8"><c r="A8" t="str"><v>Alice</v></c></row>' +
+      '<row r="9"><c r="A9" t="str"><v>Bob</v></c></row>' +
+      '<row r="5000"><c r="A5000" t="str"><v>Carol</v></c></row>',
+    '<styleSheet><cellXfs><xf numFmtId="0"/></cellXfs></styleSheet>'
+  );
+  const parse = async (rowShape?: ImportRowShape) =>
+    (await new ExcelImportAdapter().parse({ type: 'xlsx', data }, { rowShape }))._unsafeUnwrap();
+  expect(await collect((await parse('short')).rowsAsync!)).toHaveLength(4998);
+  expect(await countSourceRows(await parse())).toBe(4998);
+  expect(await countSourceRows(await parse('stored'))).toBe(4998);
+  expect(await countSourceRows(await parse('stored'), 1001)).toBe(1001);
+  expect(await countSourceRows(await parse('stored'), 4998)).toBe(4998);
+});
+
+it('gives other work a turn while it fills in the rows a sheet leaves out', async () => {
+  const lastRow = 400000;
+  const data = xmlWorkbookBytes(
+    '<row r="1"><c r="A1" t="str"><v>Name</v></c></row>' +
+      `<row r="${lastRow}"><c r="A${lastRow}" t="str"><v>Alice</v></c></row>`,
+    '<styleSheet><cellXfs><xf numFmtId="0"/></cellXfs></styleSheet>'
+  );
+  const parsed = (await new ExcelImportAdapter().parse({ type: 'xlsx', data }))._unsafeUnwrap();
+  let otherWork = 0;
+  let count = 0;
+  for await (const row of parsed.rowsAsync!) {
+    count += row.length;
+    if (count === 2) {
+      void (async () => {
+        while (count < lastRow) {
+          await setImmediate();
+          if (count < lastRow) otherWork++;
+        }
+      })();
+    }
+  }
+  expect(count).toBe(lastRow);
+  expect(otherWork).toBeGreaterThan(1);
 });
 
 it('maps explicit XLSX row indices and padded blank rows', async () => {

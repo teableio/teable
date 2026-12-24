@@ -55,6 +55,16 @@ describe('ShareSocketService View reads', () => {
     }
   );
 
+  it('keeps the share settings of the View and drops the password from them', async () => {
+    const { service, viewOpenApiV2Service } = createService();
+    const stored = { id: 'viwShared', shareMeta: { allowCopy: true, password: 'stored' } };
+    viewOpenApiV2Service.getSnapshotBulk.mockResolvedValue([{ id: 'viwShared', data: stored }]);
+
+    await expect(service.getViewSnapshotBulk(shareInfo, ['viwShared'])).resolves.toEqual([
+      { id: 'viwShared', data: { id: 'viwShared', shareMeta: { allowCopy: true } } },
+    ]);
+  });
+
   it('rejects a missing shared View before either persistence path', async () => {
     const { service, viewService, viewOpenApiV2Service } = createService(true);
     const missingView = { shareId: 'shrTest', tableId: 'tblShared' };
@@ -181,6 +191,43 @@ describe('ShareSocketService Field reads', () => {
     expect(fieldOpenApiV2Service.getSnapshotBulk).not.toHaveBeenCalled();
     expect(fieldService.getSnapshotBulk).not.toHaveBeenCalled();
   });
+});
+
+describe('ShareSocketService link filters on a view share', () => {
+  const byLink = (fieldId: string) => [
+    { filterLinkCellSelected: fieldId },
+    { filterLinkCellSelected: [fieldId, 'recHost'] as [string, string] },
+    { filterLinkCellCandidate: fieldId },
+    { filterLinkCellCandidate: [fieldId, 'recHost'] as [string, string] },
+  ];
+
+  it.each([false, true])(
+    'takes only the link fields the share exposes (hidden fields included: %s)',
+    async (includeHiddenField) => {
+      const { service, fieldOpenApiV2Service } = createFieldService();
+      fieldOpenApiV2Service.getFields.mockResolvedValue([{ id: 'fldTitle' }, { id: 'fldLink' }]);
+      const shareMeta = { includeRecords: true, includeHiddenField };
+      const viewShare = {
+        shareId: 'shrTest',
+        tableId: 'tblShared',
+        shareMeta,
+        view: { id: 'viwShared', shareMeta },
+      } as never;
+
+      for (const query of byLink('fldLink')) {
+        fieldOpenApiV2Service.getFields.mockClear();
+        await expect(service.assertQueryFieldsVisible(viewShare, query)).resolves.toEqual(
+          includeHiddenField ? undefined : ['fldTitle', 'fldLink']
+        );
+        expect(fieldOpenApiV2Service.getFields).toHaveBeenCalledTimes(1);
+      }
+      for (const query of byLink('fldElsewhere')) {
+        await expect(service.assertQueryFieldsVisible(viewShare, query)).rejects.toMatchObject({
+          code: HttpErrorCode.RESTRICTED_RESOURCE,
+        });
+      }
+    }
+  );
 });
 
 describe('ShareSocketService visible-field search scoping', () => {

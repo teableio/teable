@@ -572,15 +572,16 @@ describe('CreateFieldCommand', () => {
       {
         field: {
           type: 'link',
+          id: `fld${'e'.repeat(16)}`,
           name: 'Configured Link',
           options: {
             relationship: 'manyMany',
             foreignTableId: tableId,
             lookupFieldId: `fld${'c'.repeat(16)}`,
             symmetricFieldId: `fld${'d'.repeat(16)}`,
-            fkHostTableName: `${baseId}.junction_custom_link`,
-            selfKeyName: `__fk_fld${'d'.repeat(16)}`,
-            foreignKeyName: `__fk_fld${'e'.repeat(16)}`,
+            fkHostTableName: `${baseId}.junction_from_input`,
+            selfKeyName: `__fk_fld${'x'.repeat(16)}`,
+            foreignKeyName: `__fk_fld${'y'.repeat(16)}`,
           },
         },
         assert: (field: unknown) => {
@@ -588,7 +589,7 @@ describe('CreateFieldCommand', () => {
           const typed = field as LinkField;
           expect(typed.relationship().toString()).toBe('manyMany');
           expect(typed.fkHostTableNameString()._unsafeUnwrap()).toBe(
-            `${baseId}.junction_custom_link`
+            `${baseId}.junction_fld${'e'.repeat(16)}_fld${'d'.repeat(16)}`
           );
           expect(typed.selfKeyNameString()._unsafeUnwrap()).toBe(`__fk_fld${'d'.repeat(16)}`);
           expect(typed.foreignKeyNameString()._unsafeUnwrap()).toBe(`__fk_fld${'e'.repeat(16)}`);

@@ -1,5 +1,11 @@
 import type { INestApplication } from '@nestjs/common';
-import type { IFieldRo, ILinkFieldOptions, ILookupOptionsRo, IViewVo } from '@teable/core';
+import type {
+  IFieldRo,
+  IFieldVo,
+  ILinkFieldOptions,
+  ILookupOptionsRo,
+  IViewVo,
+} from '@teable/core';
 import {
   FieldKeyType,
   FieldType,
@@ -18,6 +24,7 @@ import type {
   ITableListVo,
   ITablePermissionVo,
   ITableVo,
+  ITemporaryPasteVo,
   IUserMeVo,
 } from '@teable/openapi';
 import {
@@ -39,6 +46,10 @@ import {
   CREATE_VIEW,
   createView as createViewApi,
   DELETE_RECORD_URL,
+  DISABLE_SHARE_VIEW,
+  DUPLICATE_URL,
+  axios,
+  disableShareView,
   DUPLICATE_VIEW,
   deleteBaseShare,
   deleteDashboard,
@@ -62,12 +73,15 @@ import {
   GET_TABLE_SEARCH_VECTOR_STATUS,
   GET_TABLE_LIST,
   GET_TABLE_PERMISSION,
+  GET_GROUP_POINTS,
+  GET_VIEW_FILTER_LINK_RECORDS,
   getBaseNodeList,
   getBaseShareByNodeId,
   getFields,
   getTableList,
   getUserCollaborators,
   getBaseLevelShare,
+  getViewFilterLinkRecords,
   getViewList,
   installPlugin,
   installViewPlugin,
@@ -75,11 +89,15 @@ import {
   listBaseShare,
   listPluginPanels,
   moveBaseNode,
+  OPERATION_UNDO,
+  PASTE_BY_ID_STREAM_URL,
+  PASTE_BY_ID_URL,
   PluginPosition,
   publishPlugin,
   refreshBaseShare,
   SHARE_VIEW_GET,
   submitPlugin,
+  TEMPORARY_PASTE_URL,
   UPDATE_RECORD,
   updateBaseShare,
   updateViewShareMeta,
@@ -92,14 +110,18 @@ import { createAnonymousUserAxios } from './utils/axios-instance/anonymous-user'
 import { createNewUserAxios } from './utils/axios-instance/new-user';
 import { getError } from './utils/get-error';
 import {
+  createRecords,
   createTable,
+  deleteField,
   getRecords,
   initApp,
   permanentDeleteBase,
   updateRecord,
+  updateViewFilter,
 } from './utils/init-app';
 
 const setCookieHeader = 'set-cookie';
+const windowIdHeader = 'X-Window-Id';
 
 describe('BaseShareController (e2e)', () => {
   let app: INestApplication;
@@ -1683,6 +1705,33 @@ describe('BaseShareController (e2e)', () => {
       expect(views.find((view) => view.id === source.id)?.shareId).toBe(sourceShare.data.shareId);
     });
 
+    it('does not let an editing share visitor turn the share of a view off', async () => {
+      const share = await createBaseShare(editBaseId, { nodeId: editTableNodeId });
+      createdShareIds.push(share.data.shareId);
+      await updateBaseShare(editBaseId, share.data.shareId, { allowEdit: true });
+      const { id: viewId } = (
+        await createViewApi(editTableId, { type: ViewType.Grid, name: 'owner shared grid' })
+      ).data;
+      await enableShareView({ tableId: editTableId, viewId });
+      const isShared = async () =>
+        Boolean(
+          (await getViewList(editTableId)).data.find((view) => view.id === viewId)?.enableShare
+        );
+
+      const error = await getError(() =>
+        loggedInUser.post(
+          urlBuilder(DISABLE_SHARE_VIEW, { tableId: editTableId, viewId }),
+          undefined,
+          { headers: { [BASE_SHARE_ID_HEADER]: share.data.shareId } }
+        )
+      );
+      expect(error?.status).toBe(403);
+      expect(await isShared()).toBe(true);
+
+      await disableShareView({ tableId: editTableId, viewId });
+      expect(await isShared()).toBe(false);
+    });
+
     it('should only grant read-only permissions to anonymous user even with allowEdit', async () => {
       const share = await createBaseShare(editBaseId, { nodeId: editTableNodeId });
       createdShareIds.push(share.data.shareId);
@@ -2591,6 +2640,393 @@ describe('BaseShareController (e2e)', () => {
         ),
       ]);
       expect(errors.map((error) => error?.status)).toEqual([403, 403, 403, 403]);
+    });
+
+    describe('link cells and the titles behind a filter', () => {
+      const customerName = 'Acme';
+      const windowId = 'win-share-link-targets';
+      let ordersViewId: string;
+
+      beforeAll(async () => {
+        await updateRecord(customersTableId, customerRecordId, {
+          fieldKeyType: FieldKeyType.Id,
+          record: { fields: { [customerPrimaryFieldId]: customerName } },
+        });
+        ordersViewId = (await getViewList(ordersTableId)).data[0].id;
+      });
+
+      const openShare = async (nodeId?: string) => {
+        const { shareId } = (await createBaseShare(linkBaseId, { nodeId })).data;
+        createdShareIds.push(shareId);
+        await updateBaseShare(linkBaseId, shareId, { allowEdit: true });
+        const config = {
+          headers: { [BASE_SHARE_ID_HEADER]: shareId, [windowIdHeader]: windowId },
+          validateStatus: () => true,
+        };
+        const createOrder = (value?: unknown) =>
+          loggedInUser.post<IRecordsVo>(
+            urlBuilder(CREATE_RECORD, { tableId: ordersTableId }),
+            {
+              records: [{ fields: value === undefined ? {} : { [ordersLinkFieldId]: value } }],
+              fieldKeyType: 'id',
+              typecast: true,
+            },
+            config
+          );
+        const setCustomer = (recordId: string, value: unknown, typecast = false) =>
+          loggedInUser.patch(
+            urlBuilder(UPDATE_RECORD, { tableId: ordersTableId, recordId }),
+            {
+              record: { fields: { [ordersLinkFieldId]: value } },
+              fieldKeyType: 'id',
+              typecast,
+            },
+            config
+          );
+        return { config, createOrder, setCustomer };
+      };
+
+      const addCustomer = async (name: string) =>
+        (
+          await createRecords(customersTableId, {
+            fieldKeyType: FieldKeyType.Id,
+            records: [{ fields: { [customerPrimaryFieldId]: name } }],
+          })
+        ).records[0].id;
+
+      const customerOf = async (recordId: string) =>
+        (await getRecords(ordersTableId, { fieldKeyType: FieldKeyType.Id })).records.find(
+          ({ id }) => id === recordId
+        )?.fields[ordersLinkFieldId];
+
+      const linked = () => [{ id: customerRecordId, title: customerName }];
+
+      it('does not let a visitor link records of a table the share leaves out', async () => {
+        const customerId = await addCustomer('Globex');
+        const { createOrder, setCustomer } = await openShare(ordersNodeId);
+        const orderId = (await createOrder()).data.records[0].id;
+
+        const answers = [
+          await setCustomer(orderId, 'Globex', true),
+          await setCustomer(orderId, 'nobody has this name', true),
+          await setCustomer(orderId, [{ id: customerId }]),
+          await createOrder('Globex'),
+        ];
+
+        // the same answer whether or not the guess is right
+        expect(answers.map(({ status }) => status)).toEqual([403, 403, 403, 403]);
+        expect(JSON.stringify(answers.map(({ data }) => data))).not.toContain(customerId);
+        expect(await customerOf(orderId)).toBeUndefined();
+      });
+
+      describe('records the shared table already links to', () => {
+        const initech = { id: '', title: 'Initech' };
+        const umbrella = { id: '', title: 'Umbrella' };
+        const outsider = { id: '', title: 'Hooli' };
+        let share: Awaited<ReturnType<typeof openShare>>;
+        let ordersPrimaryFieldId: string;
+
+        beforeAll(async () => {
+          for (const customer of [initech, umbrella, outsider]) {
+            customer.id = await addCustomer(customer.title);
+          }
+          ordersPrimaryFieldId = (await getFields(ordersTableId)).data.find(
+            ({ isPrimary }) => isPrimary
+          )!.id;
+        });
+
+        beforeEach(async () => {
+          share = await openShare(ordersNodeId);
+        });
+
+        const addOrder = async (...customers: { id: string }[]) => {
+          const orderId = (await share.createOrder()).data.records[0].id;
+          await updateRecord(ordersTableId, orderId, {
+            fieldKeyType: FieldKeyType.Id,
+            record: {
+              fields: {
+                [ordersLinkFieldId]: customers.length ? customers.map(({ id }) => ({ id })) : null,
+              },
+            },
+          });
+          return orderId;
+        };
+
+        /** What a group header or a kanban stack holds, as the visitor's page reads it. */
+        const groupValueOf = async ({ id }: { id: string }, fieldId = ordersLinkFieldId) => {
+          const { data } = await loggedInUser.get<{ type: number; value?: unknown }[]>(
+            urlBuilder(GET_GROUP_POINTS, { tableId: ordersTableId }),
+            {
+              ...share.config,
+              params: {
+                viewId: ordersViewId,
+                groupBy: JSON.stringify([{ fieldId, order: 'asc' }]),
+              },
+            }
+          );
+          return data
+            .map(({ value }) => value)
+            .find((value) => {
+              const items = [value].flat() as ({ id?: string } | null | undefined)[];
+              return items.length === 1 && items[0]?.id === id;
+            });
+        };
+
+        it('takes the value of a group or stack for a new, a moved and a pasted record', async () => {
+          await addOrder(initech);
+          const movedId = await addOrder(umbrella);
+          const pastedId = await addOrder();
+          const groupValue = await groupValueOf(initech);
+          expect(groupValue).toBeDefined();
+
+          const added = await share.createOrder(groupValue);
+          expect(added.status).toEqual(201);
+          expect(await customerOf(added.data.records[0].id)).toEqual([initech]);
+
+          expect((await share.setCustomer(movedId, groupValue)).status).toEqual(200);
+          expect(await customerOf(movedId)).toEqual([initech]);
+
+          // the second row goes past the selection and joins the group
+          const pasted = await loggedInUser.patch<{ createdRecordIds: string[] }>(
+            urlBuilder(PASTE_BY_ID_URL, { tableId: ordersTableId }),
+            {
+              viewId: ordersViewId,
+              selection: { recordIds: [pastedId], fieldIds: [ordersPrimaryFieldId] },
+              content: 'first\nsecond',
+              newRecordFields: { [ordersLinkFieldId]: groupValue },
+            },
+            share.config
+          );
+          expect(pasted.status).toEqual(200);
+          expect(await customerOf(pasted.data.createdRecordIds[0])).toEqual([initech]);
+        });
+
+        it('takes the value of a group or stack of a field that holds one link', async () => {
+          const { id: fieldId } = (
+            await createField(ordersTableId, {
+              name: 'main customer',
+              type: FieldType.Link,
+              options: {
+                relationship: Relationship.ManyOne,
+                foreignTableId: customersTableId,
+                isOneWay: true,
+              },
+            })
+          ).data;
+          const [linkedId, movedId] = [await addOrder(), await addOrder()];
+          await updateRecord(ordersTableId, linkedId, {
+            fieldKeyType: FieldKeyType.Id,
+            record: { fields: { [fieldId]: { id: initech.id } } },
+          });
+          const move = async (value: unknown) =>
+            (
+              await loggedInUser.patch(
+                urlBuilder(UPDATE_RECORD, { tableId: ordersTableId, recordId: movedId }),
+                { record: { fields: { [fieldId]: value } }, fieldKeyType: 'id' },
+                share.config
+              )
+            ).status;
+
+          expect(await move(outsider)).toEqual(403);
+          const groupValue = await groupValueOf(initech, fieldId);
+          expect(groupValue).toMatchObject(initech);
+          expect(await move(groupValue)).toEqual(200);
+          await deleteField(ordersTableId, fieldId);
+        });
+
+        it('takes a cell copied within the table and one that drops a link', async () => {
+          const orderId = await addOrder(initech, umbrella);
+          expect((await share.setCustomer(orderId, [umbrella])).status).toEqual(200);
+          expect(await customerOf(orderId)).toEqual([umbrella]);
+
+          for (const url of [PASTE_BY_ID_URL, PASTE_BY_ID_STREAM_URL]) {
+            const targetId = await addOrder();
+            const pasted = await loggedInUser.patch(
+              urlBuilder(url, { tableId: ordersTableId }),
+              {
+                viewId: ordersViewId,
+                selection: { recordIds: [targetId], fieldIds: [ordersLinkFieldId] },
+                content: [[[umbrella]]],
+              },
+              share.config
+            );
+            expect(pasted.status, url).toEqual(200);
+            expect(await customerOf(targetId), url).toEqual([umbrella]);
+          }
+        });
+
+        it('takes a cell copied into a row that is not saved yet, by its id only', async () => {
+          await addOrder(initech);
+          const fields = (await getFields(ordersTableId)).data;
+          const linkField = fields.find(({ id }) => id === ordersLinkFieldId);
+          const textField = fields.find(({ id }) => id === ordersPrimaryFieldId);
+          const preview = (cell: unknown, copiedFrom?: IFieldVo) =>
+            loggedInUser.patch<ITemporaryPasteVo>(
+              urlBuilder(TEMPORARY_PASTE_URL, { tableId: ordersTableId }),
+              {
+                viewId: ordersViewId,
+                projection: [ordersLinkFieldId],
+                ranges: [
+                  [0, 0],
+                  [0, 0],
+                ],
+                content: [[cell]],
+                header: copiedFrom && [copiedFrom],
+              },
+              share.config
+            );
+
+          for (const copiedFrom of [linkField, undefined]) {
+            const copied = await preview([initech], copiedFrom);
+            expect(copied.status).toEqual(200);
+            expect(copied.data[0].fields[ordersLinkFieldId]).toEqual([initech]);
+          }
+          const refused = [
+            await preview([outsider], linkField),
+            await preview(initech.title, linkField),
+            await preview(initech.title),
+            // a cell of another kind of field is looked up by its title, whatever id it carries
+            await preview([{ id: initech.id, title: outsider.title }], textField),
+          ];
+          expect(refused.map(({ status }) => status)).toEqual([403, 403, 403, 403]);
+        });
+
+        it('refuses the titles of those records and any other record', async () => {
+          await addOrder(initech);
+          const orderId = await addOrder();
+          const answers = [
+            await share.setCustomer(orderId, [outsider]),
+            await share.setCustomer(orderId, [initech, outsider]),
+            await share.setCustomer(orderId, initech.title, true),
+          ];
+          expect(answers.map(({ status }) => status)).toEqual([403, 403, 403]);
+
+          for (const url of [PASTE_BY_ID_URL, PASTE_BY_ID_STREAM_URL]) {
+            for (const content of [initech.title, outsider.title, [[[outsider]]]]) {
+              await loggedInUser.patch(
+                urlBuilder(url, { tableId: ordersTableId }),
+                {
+                  viewId: ordersViewId,
+                  selection: { recordIds: [orderId], fieldIds: [ordersLinkFieldId] },
+                  content,
+                },
+                share.config
+              );
+            }
+          }
+          expect(await customerOf(orderId)).toBeUndefined();
+        });
+      });
+
+      it('goes by the share as well as by what the visitor may read in another project', async () => {
+        const otherBase = (
+          await createBase({
+            name: 'base-share-other-project',
+            spaceId: globalThis.testConfig.spaceId,
+          })
+        ).data;
+        try {
+          const suppliers = await createTable(otherBase.id, { name: 'Suppliers' });
+          const [shown, other] = suppliers.records.map(({ id }) => ({ id }));
+          const link = (
+            await createField(ordersTableId, {
+              name: 'supplier',
+              type: FieldType.Link,
+              options: {
+                baseId: otherBase.id,
+                relationship: Relationship.ManyMany,
+                foreignTableId: suppliers.id,
+                isOneWay: true,
+              },
+            })
+          ).data;
+          // a share of the whole project, opened by the owner of both projects
+          const { config, createOrder } = await openShare();
+          const orderId = (await createOrder()).data.records[0].id;
+          const setSupplier = (value: unknown, options = {}, visitor: AxiosInstance = axios) =>
+            visitor.patch(
+              urlBuilder(UPDATE_RECORD, { tableId: ordersTableId, recordId: orderId }),
+              { record: { fields: { [link.id]: value } }, fieldKeyType: 'id' },
+              options
+            );
+
+          expect((await setSupplier([shown], config)).status).toEqual(403);
+          expect((await setSupplier([shown])).status).toEqual(200);
+          expect((await setSupplier([shown], config)).status).toEqual(200);
+          expect((await setSupplier([other], config)).status).toEqual(403);
+          // who may not read the other project leaves the cell as it is, share or not
+          for (const value of [[shown], null]) {
+            expect((await setSupplier(value, config, loggedInUser)).status).toEqual(403);
+          }
+          await deleteField(ordersTableId, link.id);
+        } finally {
+          await permanentDeleteBase(otherBase.id);
+        }
+      });
+
+      it('still lets a visitor empty, copy and restore a cell that links there', async () => {
+        const { config, createOrder, setCustomer } = await openShare(ordersNodeId);
+        const orderId = (await createOrder()).data.records[0].id;
+        await updateRecord(ordersTableId, orderId, {
+          fieldKeyType: FieldKeyType.Id,
+          record: { fields: { [ordersLinkFieldId]: [{ id: customerRecordId }] } },
+        });
+
+        const copy = await loggedInUser.post<{ id: string }>(
+          urlBuilder(DUPLICATE_URL, { tableId: ordersTableId, recordId: orderId }),
+          { viewId: ordersViewId, anchorId: orderId, position: 'after' },
+          config
+        );
+        expect(copy.status).toEqual(201);
+        expect(await customerOf(copy.data.id)).toEqual(linked());
+
+        expect((await setCustomer(orderId, null)).status).toEqual(200);
+        expect(await customerOf(orderId)).toBeUndefined();
+
+        const undone = await loggedInUser.post(
+          urlBuilder(OPERATION_UNDO, { tableId: ordersTableId }),
+          undefined,
+          config
+        );
+        expect(undone.data).toMatchObject({ status: 'fulfilled' });
+        expect(await customerOf(orderId)).toEqual(linked());
+      });
+
+      it('links as usual when the share covers both tables', async () => {
+        const { createOrder, setCustomer } = await openShare();
+        const byTitle = await createOrder(customerName);
+        expect(byTitle.status).toEqual(201);
+        expect(await customerOf(byTitle.data.records[0].id)).toEqual(linked());
+
+        const orderId = (await createOrder()).data.records[0].id;
+        expect((await setCustomer(orderId, [{ id: customerRecordId }])).status).toEqual(200);
+        expect(await customerOf(orderId)).toEqual(linked());
+      });
+
+      it('names the records behind a filter only when the share covers their table', async () => {
+        await updateViewFilter(ordersTableId, ordersViewId, {
+          filter: {
+            conjunction: 'and',
+            filterSet: [
+              { fieldId: ordersLinkFieldId, operator: 'isNoneOf', value: [customerRecordId] },
+            ],
+          },
+        });
+        const url = urlBuilder(GET_VIEW_FILTER_LINK_RECORDS, {
+          tableId: ordersTableId,
+          viewId: ordersViewId,
+        });
+        const titles = [
+          { tableId: customersTableId, records: [{ id: customerRecordId, title: customerName }] },
+        ];
+
+        const node = await openShare(ordersNodeId);
+        const whole = await openShare();
+
+        expect((await anonymousUser.get(url, node.config)).data).toEqual([]);
+        expect((await anonymousUser.get(url, whole.config)).data).toEqual(titles);
+        expect((await getViewFilterLinkRecords(ordersTableId, ordersViewId)).data).toEqual(titles);
+      });
     });
   });
 });

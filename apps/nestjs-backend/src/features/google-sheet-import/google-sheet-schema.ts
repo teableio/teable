@@ -1,4 +1,4 @@
-import { DateFormattingPreset, FieldType, getUniqName, TimeFormatting } from '@teable/core';
+import { createUniqNamer, DateFormattingPreset, FieldType, TimeFormatting } from '@teable/core';
 import type { IFieldRo } from '@teable/core';
 import type { IGoogleGridCell, IGoogleSheetCellValue } from './google-sheet.types';
 
@@ -75,7 +75,7 @@ export const inferColumnPlans = (sampleRows: IGoogleGridCell[][]): IInferredColu
     columnCount = Math.max(columnCount, row.length);
   }
 
-  const existNames: string[] = [];
+  const toUniqName = createUniqNamer();
   const plans: IGoogleSheetColumnPlan[] = [];
   for (let index = 0; index < columnCount; index++) {
     let total = 0;
@@ -129,8 +129,7 @@ export const inferColumnPlans = (sampleRows: IGoogleGridCell[][]): IInferredColu
     // routinely exceed it, aborting the whole createTable); truncate before
     // uniquifying and leave room for the uniqueness suffix.
     const rawName = (cellText(headerRow[index]).trim() || `Field ${index + 1}`).slice(0, 95);
-    const name = getUniqName(rawName, existNames);
-    existNames.push(name);
+    const name = toUniqName(rawName);
     plans.push({
       index,
       name,

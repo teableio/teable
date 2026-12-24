@@ -91,6 +91,27 @@ describe('T7528 import source flow control', () => {
     ]);
   });
 
+  it('names the columns of a file whose headers repeat', async () => {
+    const width = 20_000;
+    const lines = [Array(width).fill('Total'), Array(width).fill('1')];
+    vi.mocked(safeFetch).mockResolvedValue(
+      new Response(Readable.from([Buffer.from(lines.map((line) => line.join(',')).join('\n'))]), {
+        headers: [['content-type', 'text/csv']],
+      })
+    );
+    const importer = new CsvImporter({
+      url: 'https://example.com/rows.csv',
+      type: SUPPORTEDTYPE.CSV,
+    });
+
+    const [sheet] = Object.values((await importer.genColumns()).worksheets);
+
+    expect(sheet.columns).toHaveLength(width);
+    expect(sheet.columns[0].name).toBe('Total');
+    expect(sheet.columns[1].name).toBe('Total 2');
+    expect(sheet.columns.at(-1)).toEqual({ name: `Total ${width}`, type: FieldType.Number });
+  });
+
   it('awaits bounded legacy Excel batches and preserves the final batch marker', async () => {
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(
@@ -128,6 +149,73 @@ describe('T7528 import source flow control', () => {
     });
     expect(count).toBe(1201);
     expect(last).toBe(true);
+  });
+
+  it('analyzes the stored rows of a sheet and not the gaps between them', async () => {
+    const sheet = XLSX.utils.aoa_to_sheet([['Name', 'Value', 'Note']]);
+    XLSX.utils.sheet_add_aoa(sheet, [['Alice', 1]], { origin: 'A900' });
+    XLSX.utils.sheet_add_aoa(sheet, [['Bob', 2, 'x']], { origin: 'A1800' });
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, sheet, 'Rows');
+    vi.mocked(safeFetch).mockResolvedValue(
+      new Response(Readable.from([XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' })]), {
+        headers: [
+          ['content-type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
+        ],
+      })
+    );
+    const importer = new ExcelImporter({
+      url: 'https://example.com/rows.xlsx',
+      type: SUPPORTEDTYPE.EXCEL,
+    });
+    const accumulate = vi.spyOn(
+      Importer.prototype as unknown as { accumulateAnalysisRow: () => void },
+      'accumulateAnalysisRow'
+    );
+    const result = await importer.genColumns();
+    expect(accumulate).toHaveBeenCalledTimes(3);
+    accumulate.mockRestore();
+    expect(result.worksheets.Rows.columns).toEqual([
+      { name: 'Name', type: FieldType.SingleLineText },
+      { name: 'Value', type: FieldType.Number },
+      { name: 'Note', type: FieldType.SingleLineText },
+    ]);
+  });
+
+  it('counts the rows a sheet leaves out against the row limit', async () => {
+    const sheet = XLSX.utils.aoa_to_sheet([['Name']]);
+    XLSX.utils.sheet_add_aoa(sheet, [['Alice']], { origin: 'A900' });
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, sheet, 'Rows');
+    const bytes = XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' });
+    const importRows = async (maxRowCount: number) => {
+      vi.mocked(safeFetch).mockResolvedValue(
+        new Response(Readable.from([bytes]), {
+          headers: [
+            ['content-type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
+          ],
+        })
+      );
+      const importer = new ExcelImporter({
+        url: 'https://example.com/rows.xlsx',
+        type: SUPPORTEDTYPE.EXCEL,
+        maxRowCount,
+      });
+      let count = 0;
+      let error: string | undefined;
+      await importer.parse(
+        { key: 'Rows', skipFirstNLines: 1 },
+        async (batch) => void (count += batch.Rows.length),
+        undefined,
+        (message) => (error = message)
+      );
+      return { count, error };
+    };
+    expect(await importRows(900)).toEqual({ count: 899, error: undefined });
+    expect(await importRows(899)).toEqual({
+      count: 0,
+      error: Importer.OVER_PLAN_ROW_COUNT_ERROR_MESSAGE,
+    });
   });
 });
 

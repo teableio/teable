@@ -923,6 +923,7 @@ describe('RestoreFieldStreamApplicationService', () => {
     const commandBus = {
       execute: async (ctx: IExecutionContext, cmd: unknown) => {
         if (cmd instanceof CreateFieldsCommand) {
+          expect(cmd.linkStorageMode).toBe('trustedRehydrate');
           return createFieldsHandler.handle(ctx, cmd);
         }
         return err(domainError.unexpected({ message: 'Unexpected command' }));

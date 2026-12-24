@@ -33,9 +33,12 @@ import {
   type IImportSourceRegistry,
   type IImportSource,
   type IExecutionContext,
-  type IImportParseResult,
 } from '@teable/v2-core';
-import { prepareExcelImportSource, type PreparedExcelImportSource } from '@teable/v2-import';
+import {
+  countSourceRows,
+  prepareExcelImportSource,
+  type PreparedExcelImportSource,
+} from '@teable/v2-import';
 import { difference } from 'lodash';
 import { ClsService } from 'nestjs-cls';
 import { err, type Result } from 'neverthrow';
@@ -350,11 +353,14 @@ export class ImportOpenApiV2Service {
           const adapter = registry.getAdapter('excel');
           if (adapter.isErr())
             throwV2Error(adapter.error, mapDomainErrorToHttpStatus(adapter.error));
-          const parsed = await adapter.value.parse(source, { sheetName: sheetKey });
+          const parsed = await adapter.value.parse(source, {
+            sheetName: sheetKey,
+            rowShape: 'stored',
+          });
           if (parsed.isOk()) {
             const skip = worksheet.useFirstRowAsHeader ? 1 : 0;
             expectedRows = Math.max(
-              (await this.countParsedRows(parsed.value, remaining + skip + 1)) - skip,
+              (await countSourceRows(parsed.value, remaining + skip + 1)) - skip,
               0
             );
           }
@@ -1027,34 +1033,17 @@ export class ImportOpenApiV2Service {
       if (!worksheet.importData) {
         continue;
       }
-      const parsed = await adapterResult.value.parse(source, { sheetName: sheetKey });
+      const parsed = await adapterResult.value.parse(source, {
+        sheetName: sheetKey,
+        rowShape: 'stored',
+      });
       if (parsed.isErr()) {
         continue;
       }
       const skip = worksheet.useFirstRowAsHeader ? 1 : 0;
-      total += Math.max((await this.countParsedRows(parsed.value)) - skip, 0);
+      total += Math.max((await countSourceRows(parsed.value)) - skip, 0);
     }
     return total;
-  }
-
-  private async countParsedRows(parsed: IImportParseResult, stopAfter?: number): Promise<number> {
-    const iterator = parsed.rowsAsync
-      ? parsed.rowsAsync[Symbol.asyncIterator]()
-      : parsed.rows?.[Symbol.iterator]();
-    if (!iterator) return parsed.rowCount ?? 0;
-    try {
-      if (parsed.rowCount != null) return parsed.rowCount;
-      let count = 0;
-      let next = await iterator.next();
-      while (!next.done) {
-        count++;
-        if (stopAfter !== undefined && count >= stopAfter) break;
-        next = await iterator.next();
-      }
-      return count;
-    } finally {
-      await iterator.return?.();
-    }
   }
 
   private createImportProgressEvent(

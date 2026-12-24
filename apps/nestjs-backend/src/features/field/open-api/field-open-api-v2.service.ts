@@ -57,7 +57,6 @@ import {
   CreateFieldsCommand,
   type CreateFieldsResult,
   DeleteFieldsCommand,
-  DbTableName,
   domainError,
   type DomainError,
   type FieldConversionPreparation,
@@ -79,8 +78,6 @@ import {
   type ISpan,
   type ITracer,
   extractLookupDisplayOptionsPatch,
-  LinkFieldConfig,
-  LinkRelationship,
   ListFieldsQuery,
   type ListFieldsResult,
   ListTableRecordsQuery,
@@ -1389,23 +1386,8 @@ export class FieldOpenApiV2Service {
         }
       }
     }
-    const v2Field = await withV2Span(
-      context,
-      'completeLegacyLinkDbConfigForCreate',
-      () =>
-        this.completeLegacyLinkDbConfigForCreate(
-          mappedField,
-          currentTable,
-          tableQueryService,
-          context
-        ),
-      {
-        ...(currentTableId ? { [TeableSpanAttributes.TABLE_ID]: currentTableId } : {}),
-      }
-    );
-
     return {
-      v2Field,
+      v2Field: mappedField,
       hasAiConfig,
       nextAiConfig,
     };
@@ -1957,9 +1939,6 @@ export class FieldOpenApiV2Service {
           ...(opts.relationship != null ? { relationship: opts.relationship } : {}),
           ...(opts.foreignTableId != null ? { foreignTableId: opts.foreignTableId } : {}),
           ...(opts.lookupFieldId != null ? { lookupFieldId: opts.lookupFieldId } : {}),
-          ...(opts.fkHostTableName != null ? { fkHostTableName: opts.fkHostTableName } : {}),
-          ...(opts.selfKeyName != null ? { selfKeyName: opts.selfKeyName } : {}),
-          ...(opts.foreignKeyName != null ? { foreignKeyName: opts.foreignKeyName } : {}),
           ...(opts.isOneWay != null ? { isOneWay: opts.isOneWay } : {}),
           ...(opts.symmetricFieldId != null ? { symmetricFieldId: opts.symmetricFieldId } : {}),
           ...(Object.hasOwn(opts, 'filterByViewId') ? { filterByViewId: opts.filterByViewId } : {}),
@@ -2012,152 +1991,11 @@ export class FieldOpenApiV2Service {
     }) as Record<string, unknown>;
   }
 
-  private getDbTableNameString(table: Table): string | undefined {
-    const dbTableNameResult = table.dbTableName();
-    if (dbTableNameResult.isErr()) {
-      return undefined;
-    }
-    const valueResult = dbTableNameResult.value.value();
-    if (valueResult.isErr()) {
-      return undefined;
-    }
-    return valueResult.value;
-  }
-
   private hasDuplicatedDbFieldName(table: Table, dbFieldName: string): boolean {
     return table.getFields().some((field) => {
       const existingDbFieldNameResult = field.dbFieldName().andThen((name) => name.value());
       return existingDbFieldNameResult.isOk() && existingDbFieldNameResult.value === dbFieldName;
     });
-  }
-
-  private async completeLegacyLinkDbConfigForCreate(
-    v2Field: Record<string, unknown>,
-    currentTable: Table,
-    tableQueryService: TableQueryService,
-    context: IExecutionContext
-  ): Promise<Record<string, unknown>> {
-    if (v2Field.type !== FieldType.Link) {
-      return v2Field;
-    }
-
-    const options =
-      v2Field.options && typeof v2Field.options === 'object' && !Array.isArray(v2Field.options)
-        ? (v2Field.options as Record<string, unknown>)
-        : undefined;
-    if (!options) {
-      return v2Field;
-    }
-
-    const hasAnyDbConfig =
-      options.fkHostTableName != null ||
-      options.selfKeyName != null ||
-      options.foreignKeyName != null;
-    if (hasAnyDbConfig) {
-      return v2Field;
-    }
-
-    const relationshipRaw = options.relationship;
-    const foreignTableIdRaw = options.foreignTableId;
-    if (typeof relationshipRaw !== 'string' || typeof foreignTableIdRaw !== 'string') {
-      return v2Field;
-    }
-
-    const relationshipResult = LinkRelationship.create(relationshipRaw);
-    if (relationshipResult.isErr()) {
-      return v2Field;
-    }
-
-    const relationship = relationshipResult.value.toString();
-    const isOneWay = options.isOneWay === true;
-    if (relationship === 'manyMany' || (relationship === 'oneMany' && isOneWay)) {
-      return v2Field;
-    }
-
-    const fieldIdRaw = v2Field.id;
-    if (typeof fieldIdRaw !== 'string') {
-      return v2Field;
-    }
-
-    let fkHostTableNameValue: string | undefined;
-    if (relationship === 'oneMany') {
-      const foreignTableIdResult = TableId.create(foreignTableIdRaw);
-      if (foreignTableIdResult.isErr()) {
-        return v2Field;
-      }
-      const foreignTableResult = await tableQueryService.getById(
-        context,
-        foreignTableIdResult.value
-      );
-      if (foreignTableResult.isErr()) {
-        return v2Field;
-      }
-      fkHostTableNameValue = this.getDbTableNameString(foreignTableResult.value);
-    } else {
-      fkHostTableNameValue = this.getDbTableNameString(currentTable);
-    }
-
-    if (!fkHostTableNameValue) {
-      return v2Field;
-    }
-
-    const fieldIdResult = FieldId.create(fieldIdRaw);
-    if (fieldIdResult.isErr()) {
-      return v2Field;
-    }
-
-    let symmetricFieldIdRaw =
-      typeof options.symmetricFieldId === 'string' ? options.symmetricFieldId : undefined;
-    if (relationship === 'oneMany' && !isOneWay && !symmetricFieldIdRaw) {
-      symmetricFieldIdRaw = generateFieldId();
-    }
-
-    let symmetricFieldId: FieldId | undefined;
-    if (symmetricFieldIdRaw) {
-      const symmetricFieldIdResult = FieldId.create(symmetricFieldIdRaw);
-      if (symmetricFieldIdResult.isErr()) {
-        return v2Field;
-      }
-      symmetricFieldId = symmetricFieldIdResult.value;
-    }
-
-    const dbTableNameResult = DbTableName.rehydrate(fkHostTableNameValue);
-    if (dbTableNameResult.isErr()) {
-      return v2Field;
-    }
-
-    const dbConfigResult = LinkFieldConfig.buildDbConfig({
-      fkHostTableName: dbTableNameResult.value,
-      relationship: relationshipResult.value,
-      fieldId: fieldIdResult.value,
-      symmetricFieldId,
-      isOneWay,
-    });
-    if (dbConfigResult.isErr()) {
-      return v2Field;
-    }
-
-    const fkHostTableNameResult = dbConfigResult.value.fkHostTableName.value();
-    const selfKeyNameResult = dbConfigResult.value.selfKeyName.value();
-    const foreignKeyNameResult = dbConfigResult.value.foreignKeyName.value();
-    if (
-      fkHostTableNameResult.isErr() ||
-      selfKeyNameResult.isErr() ||
-      foreignKeyNameResult.isErr()
-    ) {
-      return v2Field;
-    }
-
-    return {
-      ...v2Field,
-      options: {
-        ...options,
-        fkHostTableName: fkHostTableNameResult.value,
-        selfKeyName: selfKeyNameResult.value,
-        foreignKeyName: foreignKeyNameResult.value,
-        ...(symmetricFieldIdRaw != null ? { symmetricFieldId: symmetricFieldIdRaw } : {}),
-      },
-    };
   }
 
   async createField(tableId: string, fieldRo: IFieldRo): Promise<IFieldVo> {

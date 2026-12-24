@@ -102,9 +102,7 @@ export class PapaparseCsvParser implements ICsvParser {
               row: sourceRowNumber,
             });
           }
-          const row = Object.fromEntries(
-            headers.map((header, index) => [header, values[index] ?? ''])
-          );
+          const row = this.nameCells(headers, values);
           sourceRows.set(row, sourceRowNumber);
           rows.push(row);
         },
@@ -159,6 +157,7 @@ export class PapaparseCsvParser implements ICsvParser {
       // Inline sources previously used Papa's strict header-width validation.
       const validateFieldCount =
         hasHeader && (source.type === 'string' || source.type === 'buffer');
+      const nameCells = this.nameCells;
       const rowsAsync: AsyncIterableIterator<Record<string, string>> = {
         [Symbol.asyncIterator]() {
           return this;
@@ -175,8 +174,9 @@ export class PapaparseCsvParser implements ICsvParser {
               code: 'csv.parse_error',
             });
           }
-          const value = Object.fromEntries(
-            headers.map((header, index) => [header, (next.value[index] ?? '').trim()])
+          const value = nameCells(
+            headers,
+            next.value.map((cell) => cell.trim())
           );
           const sourceRowNumber = rawSourceRows.get(next.value);
           if (sourceRowNumber !== undefined) sourceRows.set(value, sourceRowNumber);
@@ -198,6 +198,16 @@ export class PapaparseCsvParser implements ICsvParser {
       await iterator.return(undefined);
       return err(domainError.fromUnknown(error, { code: 'csv.parse_failed' }));
     }
+  }
+
+  /** Only the cells the record has: a file can be wide in its header and short everywhere else. */
+  private nameCells(
+    headers: ReadonlyArray<string>,
+    values: ReadonlyArray<string>
+  ): Record<string, string> {
+    return Object.fromEntries(
+      values.slice(0, headers.length).map((value, index) => [headers[index], value])
+    );
   }
 
   private deduplicateHeaders(headers: string[]): void {

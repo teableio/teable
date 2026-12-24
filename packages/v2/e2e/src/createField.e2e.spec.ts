@@ -1450,7 +1450,7 @@ describe('v2 http createField (e2e)', () => {
       expect(symmetric.options.baseId).toBeUndefined();
     });
 
-    it('accepts explicit link db config and keeps it', async () => {
+    it('works out link storage names and ignores the ones in the request', async () => {
       const hostTable = await createTable({
         baseId: ctx.baseId,
         name: 'Configured Link Host',
@@ -1469,10 +1469,6 @@ describe('v2 http createField (e2e)', () => {
 
         const linkFieldId = createFieldId();
         const symmetricFieldId = createFieldId();
-        const customJunctionTable = `junction_cfg_${linkFieldId.slice(-4)}_${symmetricFieldId.slice(-4)}`;
-        const customFkHostTableName = `${ctx.baseId}.${customJunctionTable}`;
-        const selfKeyName = `__fk_${symmetricFieldId}`;
-        const foreignKeyName = `__fk_${linkFieldId}`;
 
         const response = await fetch(`${ctx.baseUrl}/tables/createField`, {
           method: 'POST',
@@ -1489,9 +1485,9 @@ describe('v2 http createField (e2e)', () => {
                 foreignTableId: foreignTable.id,
                 lookupFieldId: foreignPrimary.id,
                 symmetricFieldId,
-                fkHostTableName: customFkHostTableName,
-                selfKeyName,
-                foreignKeyName,
+                fkHostTableName: `${ctx.baseId}.junction_from_request`,
+                selfKeyName: '__fk_self_from_request',
+                foreignKeyName: '__fk_foreign_from_request',
               },
             },
           }),
@@ -1508,9 +1504,11 @@ describe('v2 http createField (e2e)', () => {
         const created = parsed.data.data.table.fields.find((field) => field.id === linkFieldId);
         expect(created).toBeTruthy();
         if (!created || created.type !== 'link') return;
-        expect(created.options.fkHostTableName).toBe(customFkHostTableName);
-        expect(created.options.selfKeyName).toBe(selfKeyName);
-        expect(created.options.foreignKeyName).toBe(foreignKeyName);
+        expect(created.options.fkHostTableName).toBe(
+          `${ctx.baseId}.junction_${linkFieldId}_${symmetricFieldId}`
+        );
+        expect(created.options.selfKeyName).toBe(`__fk_${symmetricFieldId}`);
+        expect(created.options.foreignKeyName).toBe(`__fk_${linkFieldId}`);
 
         const hostRecord = await ctx.createRecord(hostTable.id, { Name: 'host-1' });
         const foreignRecord = await ctx.createRecord(foreignTable.id, { Name: 'foreign-1' });

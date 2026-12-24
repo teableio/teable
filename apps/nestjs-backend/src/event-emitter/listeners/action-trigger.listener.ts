@@ -37,6 +37,21 @@ const hasSchemaRefreshFieldChange = (field: FieldUpdateEvent['payload']['field']
   );
 };
 
+/**
+ * Which fields a signal is about and in what they changed, without the definition: everyone who has
+ * the table open hears the channel, also those the field is hidden from.
+ */
+const describeFieldUpdate = (field: FieldUpdateEvent['payload']['field']) => {
+  const describe = ({ id, ...changes }: { id: string }) => ({
+    id,
+    updatedProperties: Object.keys(changes),
+  });
+  return Array.isArray(field) ? field.map(describe) : describe(field);
+};
+
+const describeNewField = (field: FieldCreateEvent['payload']['field']) =>
+  Array.isArray(field) ? field.map(({ id }) => ({ id })) : { id: field.id };
+
 type IViewEvent = ViewUpdateEvent;
 type IRecordEvent = RecordCreateEvent | RecordDeleteEvent | RecordUpdateEvent;
 type IListenerEvent =
@@ -131,13 +146,17 @@ export class ActionTriggerListener {
       return;
     }
 
-    const { tableId } = event.payload;
-    return this.emitActionTrigger(tableId, [{ actionKey: 'setField', payload: event.payload }]);
+    const { tableId, field } = event.payload;
+    return this.emitActionTrigger(tableId, [
+      { actionKey: 'setField', payload: { tableId, field: describeFieldUpdate(field) } },
+    ]);
   }
 
   private async handleTableFieldCreate(event: FieldCreateEvent): Promise<void> {
-    const { tableId } = event.payload;
-    return this.emitActionTrigger(tableId, [{ actionKey: 'addField', payload: event.payload }]);
+    const { tableId, field } = event.payload;
+    return this.emitActionTrigger(tableId, [
+      { actionKey: 'addField', payload: { tableId, field: describeNewField(field) } },
+    ]);
   }
 
   private async handleTableFieldDelete(event: FieldDeleteEvent): Promise<void> {

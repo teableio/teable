@@ -308,17 +308,7 @@ export class LinkField
 
     const symmetricDbConfigResult: Result<LinkFieldDbConfig | undefined, DomainError> =
       this.config().hasDbConfig()
-        ? this.fkHostTableNameString().andThen((fkHostTableName) =>
-            this.selfKeyNameString().andThen((selfKeyName) =>
-              this.foreignKeyNameString().andThen((foreignKeyName) =>
-                LinkFieldConfig.swapDbConfig({
-                  fkHostTableName,
-                  selfKeyName,
-                  foreignKeyName,
-                })
-              )
-            )
-          )
+        ? this.otherEndDbConfig()
         : ok<LinkFieldDbConfig | undefined, DomainError>(undefined);
 
     return this.lookupField(foreignTable).andThen(() =>
@@ -673,6 +663,25 @@ export class LinkField
       this.configValue = next;
       return undefined;
     });
+  }
+
+  /** Moves this end of a two-way link onto the storage that the other end uses. */
+  shareStorageOf(otherEnd: LinkField): Result<void, DomainError> {
+    return otherEnd.otherEndDbConfig().map((dbConfig) => {
+      this.configValue = this.configValue.replaceDbConfig(dbConfig);
+      return undefined;
+    });
+  }
+
+  /** This link's storage as the other end sees it: the same table, with the two keys swapped. */
+  private otherEndDbConfig(): Result<LinkFieldDbConfig, DomainError> {
+    return this.fkHostTableNameString().andThen((fkHostTableName) =>
+      this.selfKeyNameString().andThen((selfKeyName) =>
+        this.foreignKeyNameString().andThen((foreignKeyName) =>
+          LinkFieldConfig.swapDbConfig({ fkHostTableName, selfKeyName, foreignKeyName })
+        )
+      )
+    );
   }
 
   setSymmetricFieldId(symmetricFieldId: FieldId): Result<void, DomainError> {

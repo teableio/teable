@@ -1,3 +1,5 @@
+import { setImmediate } from 'node:timers/promises';
+
 import {
   domainError,
   type DomainError,
@@ -5,6 +7,7 @@ import {
   type IImportOptions,
   type IImportParseResult,
   type IImportSource,
+  type ImportRowShape,
 } from '@teable/v2-core';
 import { err, ok, type Result } from 'neverthrow';
 import type { ISsrfSafeFetchFn } from '@teable/v2-utils';
@@ -22,6 +25,8 @@ import { XmlWorkbook } from './excel/XmlWorkbook';
 import { ZipWorkbook } from './excel/ZipWorkbook';
 
 const excelHeaderScanRows = 30;
+/** Rows are produced without I/O in between, so other work gets a turn this often. */
+const eventLoopSliceMs = 10;
 
 async function openWorkbook(owner: TemporaryWorkbook): Promise<StreamingWorkbook> {
   const file = new DiskFile(owner.path, owner);
@@ -77,28 +82,55 @@ async function* remainingRows(
   }
 }
 
-async function* paddedRows(
+/** Lets other work run once the rows, and whoever reads them, have kept the event loop busy. */
+function eventLoopTurns(): () => Promise<void> | undefined {
+  let since = performance.now();
+  return () => {
+    if (performance.now() - since < eventLoopSliceMs) return;
+    return setImmediate().then(() => {
+      since = performance.now();
+    });
+  };
+}
+
+async function* shapedRows(
   owner: TemporaryWorkbook,
   physical: AsyncIterator<PhysicalExcelRow>,
   prefix: PhysicalExcelRow[],
   start: number,
   width: number,
   exhausted: boolean,
-  sourceRows: WeakMap<ReadonlyArray<unknown>, number>
+  sourceRows: WeakMap<ReadonlyArray<unknown>, number>,
+  shape: ImportRowShape
 ): AsyncGenerator<ReadonlyArray<unknown>> {
+  const takeTurns = eventLoopTurns();
+  const at = (index: number, values: ReadonlyArray<unknown>) => {
+    sourceRows.set(values, index + 1);
+    return values;
+  };
   let index = start;
   try {
-    for await (const row of remainingRows(physical, prefix, start, exhausted)) {
-      while (index < row.index) {
-        const values = Array<string>(width).fill('');
-        sourceRows.set(values, index + 1);
-        yield values;
+    for await (const { index: rowIndex, values } of remainingRows(
+      physical,
+      prefix,
+      start,
+      exhausted
+    )) {
+      while (shape !== 'stored' && index < rowIndex) {
+        await takeTurns();
+        yield at(index, shape === 'padded' ? Array<string>(width).fill('') : []);
         index++;
       }
-      const values = Array.from({ length: width }, (_, column) => row.values[column] ?? '');
-      sourceRows.set(values, row.index + 1);
-      yield values;
-      index = row.index + 1;
+      await takeTurns();
+      if (shape === 'padded') {
+        yield at(
+          rowIndex,
+          Array.from({ length: width }, (_, column) => values[column] ?? '')
+        );
+      } else {
+        yield at(rowIndex, values.length > width ? values.slice(0, width) : values);
+      }
+      index = rowIndex + 1;
     }
   } finally {
     await owner.close();
@@ -135,7 +167,8 @@ function ownedRows(
 async function sheetRows(
   owner: TemporaryWorkbook,
   workbook: StreamingWorkbook,
-  target: string
+  target: string,
+  shape: ImportRowShape = 'padded'
 ): Promise<Pick<IImportParseResult, 'headers' | 'rowsAsync' | 'rowCount' | 'getSourceRowNumber'>> {
   const physical = workbook.rows(target)[Symbol.asyncIterator]();
   owner.own(async () => {
@@ -159,14 +192,26 @@ async function sheetRows(
     (_, index) => header.values[index] || `Column_${index + 1}`
   );
   const sourceRows = new WeakMap<ReadonlyArray<unknown>, number>();
-  const rowCount = exhausted ? prefix[prefix.length - 1].index - header.index + 1 : undefined;
+  const rowCount =
+    exhausted && shape !== 'stored'
+      ? prefix[prefix.length - 1].index - header.index + 1
+      : undefined;
   return {
     headers,
     rowCount,
     getSourceRowNumber: (row) => sourceRows.get(row),
     rowsAsync: ownedRows(
       owner,
-      paddedRows(owner, physical, prefix, header.index, headers.length, exhausted, sourceRows)
+      shapedRows(
+        owner,
+        physical,
+        prefix,
+        header.index,
+        headers.length,
+        exhausted,
+        sourceRows,
+        shape
+      )
     ),
   };
 }
@@ -209,7 +254,8 @@ export class ExcelImportAdapter implements IImportSourceAdapter {
           })
         );
       }
-      return ok({ ...(await sheetRows(owner, workbook, currentSheet)), sheets, currentSheet });
+      const rows = await sheetRows(owner, workbook, currentSheet, options?.rowShape);
+      return ok({ ...rows, sheets, currentSheet });
     } catch (cause) {
       await owner?.close();
       return err(excelError(cause));

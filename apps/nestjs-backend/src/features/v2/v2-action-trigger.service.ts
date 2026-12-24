@@ -17,7 +17,6 @@ import {
   ViewGroupUpdated,
   ProjectionHandler,
   ok,
-  serializeFieldUpdatedValue,
   shouldSkipRealtimeBatchMutation,
 } from '@teable/v2-core';
 import type { IExecutionContext, IEventHandler, DomainError, Result } from '@teable/v2-core';
@@ -55,51 +54,15 @@ class ShareDbActionTriggerSink implements IActionTriggerSink {
   }
 }
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  value instanceof Object && !Array.isArray(value);
-
-const setValueAtPath = (
-  target: Record<string, unknown>,
-  path: ReadonlyArray<string>,
-  value: unknown
-) => {
-  if (path.length === 0) {
-    return;
-  }
-
-  let current = target;
-  for (const segment of path.slice(0, -1)) {
-    const nested = current[segment];
-    if (!isRecord(nested)) {
-      current[segment] = {};
-    }
-    current = current[segment] as Record<string, unknown>;
-  }
-
-  current[path[path.length - 1] as string] = value;
-};
-
-const buildUpdatedFieldPatch = (event: FieldUpdated): Record<string, unknown> => {
-  const patch: Record<string, unknown> = {
-    id: event.fieldId.toString(),
-    updatedProperties: [...event.updatedProperties],
-  };
-
-  for (const property of event.updatedProperties) {
-    const change = event.changes[property];
-    if (!change) {
-      continue;
-    }
-
-    setValueAtPath(
-      patch,
-      event.presencePathFor(property),
-      serializeFieldUpdatedValue(change.newValue)
-    );
-  }
-
-  return patch;
-};
+/**
+ * Which field changed and in what, without the new values: everyone who has the table open hears
+ * the channel, also those the field is hidden from. The definition itself reaches the ones who may
+ * read it as the field's own document.
+ */
+const describeFieldUpdate = (event: FieldUpdated) => ({
+  id: event.fieldId.toString(),
+  updatedProperties: [...event.updatedProperties],
+});
 
 const collectChangedFieldIds = (updates: RecordsBatchUpdated['updates']): string[] => {
   const fieldIds = new Set<string>();
@@ -427,7 +390,7 @@ class V2FieldUpdatedActionTriggerProjection implements IEventHandler<FieldUpdate
         actionKey: 'setField',
         payload: {
           tableId: event.tableId.toString(),
-          field: buildUpdatedFieldPatch(event),
+          field: describeFieldUpdate(event),
         },
       },
     ]);

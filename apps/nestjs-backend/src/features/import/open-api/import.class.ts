@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { Transform, type Readable } from 'node:stream';
-import { getUniqName, FieldType, HttpErrorCode } from '@teable/core';
+import { createUniqNamer, FieldType, HttpErrorCode } from '@teable/core';
 import type { IValidateTypes, IAnalyzeVo } from '@teable/openapi';
 import { SUPPORTEDTYPE, importTypeMap } from '@teable/openapi';
 import {
@@ -11,8 +11,13 @@ import {
   parseCsvRows,
 } from '@teable/v2-adapter-csv-parser-papaparse';
 import { mapDomainErrorToHttpStatus } from '@teable/v2-contract-http';
-import { isDomainError, type IImportParseResult, type IImportSource } from '@teable/v2-core';
-import { ExcelImportAdapter, prepareExcelImportSource } from '@teable/v2-import';
+import {
+  isDomainError,
+  type IImportParseResult,
+  type IImportSource,
+  type ImportRowShape,
+} from '@teable/v2-core';
+import { countSourceRows, ExcelImportAdapter, prepareExcelImportSource } from '@teable/v2-import';
 import { toString, intersection } from 'lodash';
 import sizeof from 'object-sizeof';
 import Papa from 'papaparse';
@@ -311,17 +316,13 @@ export abstract class Importer {
 
     const worksheets: IAnalyzeVo['worksheets'] = {};
     for (const [sheetName, sheet] of sheets) {
-      const names: string[] = [];
-      const columns = sheet.columns.map((column, index) => {
-        const name = getUniqName(toString(column.header).trim() || `Field ${index}`, names);
-        names.push(name);
-        return {
-          name,
-          type: column.hasValue
-            ? column.candidates[0] || Importer.DEFAULT_COLUMN_TYPE
-            : Importer.DEFAULT_COLUMN_TYPE,
-        };
-      });
+      const toUniqName = createUniqNamer();
+      const columns = sheet.columns.map((column, index) => ({
+        name: toUniqName(toString(column.header).trim() || `Field ${index}`),
+        type: column.hasValue
+          ? column.candidates[0] || Importer.DEFAULT_COLUMN_TYPE
+          : Importer.DEFAULT_COLUMN_TYPE,
+      }));
       worksheets[sheetName] = {
         name:
           this.config.type === SUPPORTEDTYPE.EXCEL ? sheetName : this.config.fileName || sheetName,
@@ -332,7 +333,9 @@ export abstract class Importer {
   }
 
   private accumulateAnalysisRow(sheet: ImportSheetAnalysis, row: ReadonlyArray<unknown>): void {
-    for (let index = 0; index < row.length; index++) {
+    // Rows of a sheet are sparse. Past the header, a cell that is not there changes nothing.
+    const indexes = sheet.rowCount === 0 ? row.keys() : Object.keys(row).map(Number);
+    for (const index of indexes) {
       const column = (sheet.columns[index] ??= {
         header: sheet.rowCount === 0 ? row[index] : undefined,
         candidates: [...Importer.SUPPORTEDTYPE],
@@ -485,47 +488,45 @@ export class ExcelImporter extends Importer {
 
   private async readSheet(
     source: IImportSource,
-    sheetName?: string
+    sheetName?: string,
+    rowShape?: ImportRowShape
   ): Promise<IImportParseResult & { rowsAsync: AsyncIterable<ReadonlyArray<unknown>> }> {
-    const result = await this.adapter.parse(source, { sheetName });
+    const result = await this.adapter.parse(source, { sheetName, rowShape });
     if (result.isErr()) throw new Error(result.error.message);
     const rowsAsync = result.value.rowsAsync;
     if (!rowsAsync) throw new Error('Excel parser did not provide streaming rows');
     return { ...result.value, rowsAsync };
   }
 
-  private async checkRowLimit(rows: AsyncIterable<ReadonlyArray<unknown>>, limit: number) {
-    const iterator = rows[Symbol.asyncIterator]();
-    try {
-      let count = 0;
-      let next = await iterator.next();
-      while (!next.done) {
-        if (++count > limit) throw new Error(Importer.OVER_PLAN_ROW_COUNT_ERROR_MESSAGE);
-        next = await iterator.next();
-      }
-    } finally {
-      await iterator.return?.();
+  private async checkRowLimit(source: IImportSource, sheetName: string, limit: number) {
+    const parsed = await this.readSheet(source, sheetName, 'stored');
+    if ((await countSourceRows(parsed, limit + 1)) > limit) {
+      throw new Error(Importer.OVER_PLAN_ROW_COUNT_ERROR_MESSAGE);
     }
   }
 
-  private async *sheets(
-    sheetName?: string,
-    enforceRowLimit = false
-  ): AsyncGenerator<{ name: string; rows: AsyncIterable<ReadonlyArray<unknown>> }> {
+  private async *sheets({
+    sheetName,
+    enforceRowLimit = false,
+    rowShape,
+  }: {
+    sheetName?: string;
+    enforceRowLimit?: boolean;
+    rowShape?: ImportRowShape;
+  } = {}): AsyncGenerator<{ name: string; rows: AsyncIterable<ReadonlyArray<unknown>> }> {
     const { stream } = await this.getFile();
     const preparedResult = await prepareExcelImportSource({ type: 'excel', stream });
     if (preparedResult.isErr()) throw new Error(preparedResult.error.message);
     const prepared = preparedResult.value;
     try {
-      let parsed = await this.readSheet(prepared.source, sheetName);
+      let parsed = await this.readSheet(prepared.source, sheetName, rowShape);
       const names = sheetName ? [sheetName] : (parsed.sheets ?? []).map((sheet) => sheet.name);
       for (const [index, name] of names.entries()) {
         if (index > 0) {
-          parsed = await this.readSheet(prepared.source, name);
+          parsed = await this.readSheet(prepared.source, name, rowShape);
         }
         if (enforceRowLimit && this.config.maxRowCount != null) {
-          await this.checkRowLimit(parsed.rowsAsync, this.config.maxRowCount);
-          parsed = await this.readSheet(prepared.source, name);
+          await this.checkRowLimit(prepared.source, name, this.config.maxRowCount);
         }
         const iterator = parsed.rowsAsync[Symbol.asyncIterator]();
         try {
@@ -543,7 +544,8 @@ export class ExcelImporter extends Importer {
     sheetName: string;
     row: ReadonlyArray<unknown>;
   }> {
-    for await (const sheet of this.sheets()) {
+    // Empty rows say nothing about a column, and a sheet can leave out a million of them.
+    for await (const sheet of this.sheets({ rowShape: 'stored' })) {
       let hasRows = false;
       for await (const row of sheet.rows) {
         hasRows = true;
@@ -602,7 +604,7 @@ export class ExcelImporter extends Importer {
     if (!options || !chunk) return this.preview();
 
     try {
-      for await (const sheet of this.sheets(options.key, true)) {
+      for await (const sheet of this.sheets({ sheetName: options.key, enforceRowLimit: true })) {
         await this.emitSheetBatches(sheet, options.skipFirstNLines, chunk);
       }
       onFinished?.();

@@ -10,7 +10,11 @@ import { TableId } from '../domain/table/TableId';
 import type { ViewColumnMetaEntry } from '../domain/table/views/ViewColumnMeta';
 import { ViewId } from '../domain/table/views/ViewId';
 import { tableFieldInputSchema } from '../schemas/field';
-import { parseTableFieldSpec, resolveTableFieldInputName } from './TableFieldSpecs';
+import {
+  parseTableFieldSpec,
+  resolveTableFieldInputName,
+  type LinkStorageMode,
+} from './TableFieldSpecs';
 import { TableUpdateCommand } from './TableUpdateCommand';
 
 export const createFieldsInputSchema = z.object({
@@ -37,6 +41,7 @@ const restoreViewColumnMetaEntrySchema: z.ZodType<ViewColumnMetaEntry> = z.loose
 //   full column metadata (order, hidden, visible, width, required, statisticFunc, ...)
 //   for matching live views while keeping defaults for newly added views and ignoring
 //   deleted views.
+// - `linkStorageMode` (trash restore): keeps the storage a deleted link had.
 const createFieldsOptionsSchema = z.object({
   columnMeta: z
     .record(z.string(), z.record(z.string(), z.object({ order: z.number().finite() }).strict()))
@@ -44,6 +49,7 @@ const createFieldsOptionsSchema = z.object({
   restoreColumnMeta: z
     .record(z.string(), z.record(z.string(), restoreViewColumnMetaEntrySchema))
     .optional(),
+  linkStorageMode: z.enum(['derive', 'trustedRehydrate']).optional(),
 });
 
 const dedupeForeignTableReferences = (
@@ -95,7 +101,8 @@ export class CreateFieldsCommand extends TableUpdateCommand {
       | undefined,
     readonly restoreColumnMeta:
       | Readonly<Record<string, Readonly<Record<string, ViewColumnMetaEntry>>>>
-      | undefined
+      | undefined,
+    readonly linkStorageMode: LinkStorageMode
   ) {
     super(baseId, tableId);
   }
@@ -176,7 +183,8 @@ export class CreateFieldsCommand extends TableUpdateCommand {
             tableId,
             [...parsed.data.fields],
             parsedOptions.data.columnMeta,
-            parsedOptions.data.restoreColumnMeta
+            parsedOptions.data.restoreColumnMeta,
+            parsedOptions.data.linkStorageMode ?? 'derive'
           )
       )
     );

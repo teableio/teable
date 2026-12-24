@@ -32,6 +32,7 @@ import {
 import type { DomainError } from '../domain/shared/DomainError';
 import type { IDomainEvent } from '../domain/shared/DomainEvent';
 import { FieldKeyType } from '../domain/table/fields/FieldKeyType';
+import { shareStorageOfReciprocalLinks } from '../domain/table/fields/reciprocalLinks';
 import type { Table } from '../domain/table/Table';
 import { NoopLogger } from '../ports/defaults/NoopLogger';
 import * as EventBusPort from '../ports/EventBus';
@@ -134,6 +135,7 @@ export class CreateTableHandler implements ICommandHandler<CreateTableCommand, C
       const span = context.tracer?.startSpan('teable.CreateTableHandler.buildTable');
       const table = yield* buildTable(command, { foreignTables, includeSelf });
       span?.end();
+      yield* shareStorageOfReciprocalLinks([table]);
       const tablePluginExecution = yield* await handler.tableOperationPluginRunner.prepare({
         kind: TableOperationKind.create,
         executionContext: context,

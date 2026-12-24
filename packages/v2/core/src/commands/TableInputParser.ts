@@ -17,6 +17,7 @@ import type { ITableFieldInput } from '../schemas/field';
 import {
   collectForeignTableReferences,
   type ICreateTableFieldSpec,
+  type LinkStorageMode,
   parseTableFieldSpec,
   resolveTableFieldInputs,
 } from './TableFieldSpecs';
@@ -160,6 +161,7 @@ export type TableInputParserOptions = {
   executionContext?: IExecutionContext;
   /** Internal snapshot/import recovery only; public mutation boundaries stay strict. */
   aiConfigMode?: 'strict' | 'trustedRehydrate';
+  linkStorageMode?: LinkStorageMode;
   /** Lets a caller that builds many tables say which field an error belongs to. */
   mapFieldError?: (error: DomainError, field: ITableFieldInput) => DomainError;
 };
@@ -211,6 +213,7 @@ export function parseFieldSpecs(
         isPrimary: index === primaryIndex,
         executionContext: options?.executionContext,
         aiConfigMode: options?.aiConfigMode,
+        linkStorageMode: options?.linkStorageMode,
       }).mapErr((error) => options?.mapFieldError?.(error, field) ?? error)
     );
 

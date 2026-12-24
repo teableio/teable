@@ -23,7 +23,9 @@ import { registerQueryCancellation } from './query-cancellation';
 import { registerQueryReconnectCheck } from './query-reconnect';
 import { RepairAttachmentOpService } from './repair-attachment-op/repair-attachment-op.service';
 import { ShareDbAdapter } from './share-db.adapter';
+import { registerShareVisitorTaskErrorFilter } from './share-visitor-task-error.middleware';
 import { RedisPubSub } from './sharedb-redis.pubsub';
+import { createTablePermissionCheck } from './table-permission-check';
 import { stripInstructionlessComponents } from './utils';
 import { registerVersionedSubscribeCheck } from './versioned-subscribe.middleware';
 import {
@@ -95,11 +97,17 @@ export class ShareDbService extends ShareDBClass {
       userOrganizationResolver: this.userOrganizationResolver,
     });
     registerVersionedSubscribeCheck(this, (agent, collection, ids) =>
-      this.shareDbAdapter.assertDocsReadable(agent, collection, ids)
+      this.shareDbAdapter.assertDocsShown(agent, collection, ids)
     );
     registerViewShareConfigFilter(this, createCanReadViewShareConfig(this.prismaService));
-    registerViewShareVisitorOpsFilter(this, (agent, docType, tableId) =>
-      this.shareDbAdapter.listReadableDocIds(agent, docType, tableId)
+    registerViewShareVisitorOpsFilter(
+      this,
+      (agent, docType, tableId) => this.shareDbAdapter.listReadableDocIds(agent, docType, tableId),
+      (agent, tableId, ids) => this.shareDbAdapter.listReadableRecordIds(agent.custom, tableId, ids)
+    );
+    registerShareVisitorTaskErrorFilter(
+      this,
+      createTablePermissionCheck(this.prismaService, ({ record }) => record?.['record|update'])
     );
     this.use('submit', this.onSubmit);
 

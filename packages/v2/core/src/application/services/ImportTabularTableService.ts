@@ -8,6 +8,7 @@ import type { DomainError } from '../../domain/shared/DomainError';
 import { domainError } from '../../domain/shared/DomainError';
 import { generateUuid } from '../../domain/shared/IdGenerator';
 import { tableDataSafetyLimitErrors } from '../../domain/shared/TableDataSafetyLimits';
+import { createUniqueNamer } from '../../domain/shared/uniqueName';
 import type { RecordValuesDTO } from '../../domain/table/events/RecordFieldValuesDTO';
 import { RecordsBatchCreated } from '../../domain/table/events/RecordsBatchCreated';
 import { TableImportCompleted } from '../../domain/table/events/TableImportCompleted';
@@ -134,24 +135,15 @@ export class ImportTabularTableResult {
   }
 }
 
+/** Gives the columns of one imported table unique names. */
+export const createImportNamer = (): ((name: string) => string) => {
+  const toUniqueName = createUniqueNamer([], { keepsNumbers: true });
+  return (name) => toUniqueName(name.trim() || 'Field');
+};
+
 /**
  * Shared create-table import workflow for parsed CSV/Excel rows.
  */
-export const uniquifyImportName = (name: string, seenNames: ReadonlyArray<string>): string => {
-  const trimmed = name.trim() || 'Field';
-  if (!seenNames.includes(trimmed)) {
-    return trimmed;
-  }
-
-  let index = 2;
-  let candidate = `${trimmed} ${index}`;
-  while (seenNames.includes(candidate)) {
-    index += 1;
-    candidate = `${trimmed} ${index}`;
-  }
-  return candidate;
-};
-
 export class ImportTabularTableService {
   constructor(
     private readonly tableRepository: TableRepositoryPort.ITableRepository,
@@ -612,13 +604,11 @@ export class ImportTabularTableService {
     columns: ReadonlyArray<ResolvedImportColumn>
   ): Result<Table, DomainError> {
     const builder = Table.builder().withBaseId(baseId).withName(tableName);
-    const seenFieldNames: string[] = [];
+    const toFieldName = createImportNamer();
 
     for (let i = 0; i < columns.length; i++) {
       const column = columns[i];
-      const fieldName = uniquifyImportName(column.name, seenFieldNames);
-      seenFieldNames.push(fieldName);
-      const fieldNameResult = FieldName.create(fieldName);
+      const fieldNameResult = FieldName.create(toFieldName(column.name));
       if (fieldNameResult.isErr()) {
         return err(fieldNameResult.error);
       }
@@ -645,30 +635,39 @@ export class ImportTabularTableService {
     headers: ReadonlyArray<string>,
     sampleRows: ReadonlyArray<Record<string, string>>
   ): InferredCsvFieldType[] {
-    return headers.map((header) => {
-      const values = sampleRows
-        .map((row) => row[header])
-        .filter((value): value is string => value != null && value !== '');
-      if (values.length === 0) {
-        return 'singleLineText';
+    // Rows hold only the cells their source stores, so visit those and not every header.
+    const valuesByHeader = new Map<string, string[]>();
+    for (const row of sampleRows) {
+      for (const [header, value] of Object.entries(row)) {
+        if (value == null || value === '') continue;
+        const values = valuesByHeader.get(header);
+        if (values) values.push(value);
+        else valuesByHeader.set(header, [value]);
+      }
+    }
+    return headers.map((header) => this.inferFieldType(valuesByHeader.get(header) ?? []));
+  }
+
+  private inferFieldType(values: ReadonlyArray<string>): InferredCsvFieldType {
+    if (values.length === 0) {
+      return 'singleLineText';
+    }
+
+    let candidates = [...inferredCsvFieldTypeOrder];
+    for (const value of values) {
+      if (candidates.length <= 1) {
+        break;
       }
 
-      let candidates = [...inferredCsvFieldTypeOrder];
-      for (const value of values) {
-        if (candidates.length <= 1) {
-          break;
-        }
-
-        if (this.matchesInferredType(value, 'longText')) {
-          candidates = ['longText'];
-          break;
-        }
-
-        candidates = candidates.filter((type) => this.matchesInferredType(value, type));
+      if (this.matchesInferredType(value, 'longText')) {
+        candidates = ['longText'];
+        break;
       }
 
-      return candidates[0] ?? 'singleLineText';
-    });
+      candidates = candidates.filter((type) => this.matchesInferredType(value, type));
+    }
+
+    return candidates[0] ?? 'singleLineText';
   }
 
   private matchesInferredType(value: string, type: InferredCsvFieldType): boolean {

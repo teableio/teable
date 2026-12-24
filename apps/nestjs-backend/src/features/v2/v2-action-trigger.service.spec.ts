@@ -68,7 +68,7 @@ const createIds = () => {
 };
 
 describe('V2ActionTriggerService', () => {
-  it('emits setField presence payload with changed new values', async () => {
+  it('says in setField which properties changed, and not to what', async () => {
     let channelSubmitted: string | undefined;
     let submitted: IPresencePayload | undefined;
 
@@ -139,10 +139,6 @@ describe('V2ActionTriggerService', () => {
           field: {
             id: fieldId.toString(),
             updatedProperties: ['type', 'options'],
-            type: 'singleSelect',
-            options: {
-              choices: [{ id: 'opt1', name: 'Open' }],
-            },
           },
         },
       },
@@ -291,13 +287,6 @@ describe('V2ActionTriggerService', () => {
           field: {
             id: fieldId.toString(),
             updatedProperties: ['formatting'],
-            options: {
-              formatting: {
-                date: defaultDateFormat,
-                time: 'hh:mm A',
-                timeZone: defaultTimeZone,
-              },
-            },
           },
         },
       },
@@ -904,10 +893,6 @@ describe('V2ActionTriggerService', () => {
             field: {
               id: fieldId.toString(),
               updatedProperties: ['type', 'options'],
-              type: 'number',
-              options: {
-                formatting: { decimal: 0 },
-              },
             },
           },
         },
