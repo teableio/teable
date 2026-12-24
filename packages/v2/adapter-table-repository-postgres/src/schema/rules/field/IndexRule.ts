@@ -10,8 +10,7 @@ import type {
 } from '../core/ISchemaRule';
 import {
   createIndexStatement,
-  dropConstraintStatement,
-  dropIndexStatement,
+  dropFkIndexStatements,
   type TableIdentifier,
 } from '../helpers/StatementBuilders';
 
@@ -89,22 +88,18 @@ export class IndexRule implements ISchemaRule {
     });
   }
 
-  up(ctx: SchemaRuleContext): Result<ReadonlyArray<TableSchemaStatementBuilder>, DomainError> {
+  up(
+    ctx: SchemaRuleContext,
+    mode: 'replace' | 'afterDrop' = 'replace'
+  ): Result<ReadonlyArray<TableSchemaStatementBuilder>, DomainError> {
     const table = this.getTargetTable(ctx);
     return ok([
-      dropConstraintStatement(table, this.indexName),
-      dropIndexStatement(table, this.indexName),
+      ...(mode === 'replace' ? dropFkIndexStatements(table, this.indexName) : []),
       createIndexStatement(table, this.indexName, this.columnName),
     ]);
   }
 
   down(ctx: SchemaRuleContext): Result<ReadonlyArray<TableSchemaStatementBuilder>, DomainError> {
-    const table = this.getTargetTable(ctx);
-    // A link changed from one-to-one can still hold v1's unique constraint of this name, which
-    // owns the index.
-    return ok([
-      dropConstraintStatement(table, this.indexName),
-      dropIndexStatement(table, this.indexName),
-    ]);
+    return ok(dropFkIndexStatements(this.getTargetTable(ctx), this.indexName));
   }
 }

@@ -1,4 +1,4 @@
-import type { DomainError, Field } from '@teable/v2-core';
+import type { DomainError, Field, LinkRelationship } from '@teable/v2-core';
 import { ok, safeTry } from 'neverthrow';
 import type { Result } from 'neverthrow';
 
@@ -17,6 +17,8 @@ import {
   dropColumnStatement,
   type TableIdentifier,
 } from '../helpers/StatementBuilders';
+import { IndexRule } from './IndexRule';
+import { UniqueIndexRule } from './UniqueIndexRule';
 
 /**
  * Schema rule for creating/dropping a foreign key column (text column for FK value).
@@ -64,6 +66,22 @@ export class FkColumnRule implements ISchemaRule {
 
   private getTargetTable(ctx: SchemaRuleContext): TableIdentifier {
     return this.targetTable ?? { schema: ctx.schema, tableName: ctx.tableName };
+  }
+
+  static requiresUniqueIndex(relationship: LinkRelationship): boolean {
+    return relationship.toString() === 'oneOne';
+  }
+
+  indexRule(relationship: LinkRelationship): IndexRule | UniqueIndexRule {
+    return FkColumnRule.requiresUniqueIndex(relationship)
+      ? UniqueIndexRule.forFkColumn(
+          this.field,
+          this.columnName,
+          this,
+          'one-to-one',
+          this.targetTable
+        )
+      : IndexRule.forFkColumn(this.field, this.columnName, this, this.targetTable);
   }
 
   createTableColumnForTarget(

@@ -1,7 +1,12 @@
 /* eslint-disable sonarjs/no-duplicate-string */
 import type { INestApplication } from '@nestjs/common';
 import { Role } from '@teable/core';
-import type { CreateAccessTokenVo, IGetBasePermissionVo, OAuthCreateVo } from '@teable/openapi';
+import type {
+  CreateAccessTokenVo,
+  IGetBasePermissionVo,
+  IGetTempTokenVo,
+  OAuthCreateVo,
+} from '@teable/openapi';
 import {
   axios as defaultAxios,
   createAxios,
@@ -16,6 +21,7 @@ import { ClsService } from 'nestjs-cls';
 import { AuthService } from '../src/features/auth/auth.service';
 import { JwtAuthInternalType } from '../src/features/auth/strategies/types';
 import type { IClsStore } from '../src/types/cls';
+import { createAppToken } from './utils/app-token';
 import { createNewUserAxios } from './utils/axios-instance/new-user';
 import { getError } from './utils/get-error';
 import { initApp, permanentDeleteBase } from './utils/init-app';
@@ -52,8 +58,14 @@ describe('Tokens confined to a base or an agent (e2e)', () => {
     ).accessToken;
 
   const sandboxToken = async (userId: string) =>
-    (await asUser(userId, () => app.get(AuthService).getTempToken({ source: 'sandbox' })))
-      .accessToken;
+    (
+      await asUser(userId, () =>
+        app.get(AuthService).getTempToken({ source: 'sandbox', expiresIn: '24h' })
+      )
+    ).accessToken;
+
+  const payloadOf = (token: string) =>
+    JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8'));
 
   const statusOf = async (request: () => Promise<unknown>) => (await getError(request))?.status;
 
@@ -242,10 +254,44 @@ describe('Tokens confined to a base or an agent (e2e)', () => {
 
     const sandbox = bearer(await sandboxToken(creatorId));
     const { data } = await sandbox.get<{ accessToken: string }>('/auth/temp-token');
-    const payload = JSON.parse(
-      Buffer.from(data.accessToken.split('.')[1], 'base64url').toString('utf8')
-    );
+    const payload = payloadOf(data.accessToken);
     expect(payload).toMatchObject({ userId: creatorId, source: 'sandbox' });
+    // The sandbox's own token has a day left, so the new one gets the usual ten minutes (its end
+    // is fixed just before it is signed).
+    expect(payload.exp - payload.iat).toBeLessThanOrEqual(600);
+    expect(payload.exp - payload.iat).toBeGreaterThan(590);
+  });
+
+  it('ends a temporary token with the sandbox token it was asked for with', async () => {
+    const { accessToken } = await asUser(creatorId, () =>
+      app.get(AuthService).getTempToken({ source: 'sandbox', expiresIn: '60s' })
+    );
+    const { data } = await bearer(accessToken).get<IGetTempTokenVo>('/auth/temp-token');
+
+    const { exp } = payloadOf(accessToken);
+    expect(payloadOf(data.accessToken)).toMatchObject({ source: 'sandbox', exp });
+    expect(Date.parse(data.expiresTime)).toBe(exp * 1000);
+    expect((await bearer(data.accessToken).get(`/base/${baseId}`)).status).toBe(200);
+  });
+
+  it.each<[string, () => Promise<string>]>([
+    ['app', () => createAppToken(app, baseId, '60s')],
+    [
+      'automation',
+      async () =>
+        (
+          await app
+            .get(AuthService)
+            .getTempInternalToken(baseId, JwtAuthInternalType.Automation, '60s')
+        ).accessToken,
+    ],
+  ])('still answers an %s token, up to its own expiry', async (_robot, mint) => {
+    const accessToken = await mint();
+
+    const response = await bearer(accessToken).get<IGetTempTokenVo>('/auth/temp-token');
+
+    expect(response.status).toBe(200);
+    expect(payloadOf(response.data.accessToken).exp).toBe(payloadOf(accessToken).exp);
   });
 
   it('still lets the browser session manage its own tokens', async () => {

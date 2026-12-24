@@ -361,7 +361,8 @@ export class ViewOpenApiController {
     return await this.viewOpenApiV2Service.disableShare(tableId, viewId);
   }
 
-  @Permissions('view|read')
+  // Answers with titles of records.
+  @Permissions('view|read', 'record|read')
   @Get('/:viewId/filter-link-records')
   @UseV2Feature('getViewFilterLinkRecords')
   @UseGuards(V2FeatureGuard)

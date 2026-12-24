@@ -100,6 +100,12 @@ describe('JwtStrategy', () => {
     expect(cls.set).not.toHaveBeenCalledWith('chatTurn', expect.anything());
   });
 
+  it('notes when the token expires', async () => {
+    userService.getUserById.mockResolvedValue({ id: 'usr1', name: 'u', notifyMeta: '{}' } as never);
+    await validate({ userId: 'usr1', iat: 1, exp: 2 });
+    expect(cls.set).toHaveBeenCalledWith('jwtExpiresAt', 2);
+  });
+
   it('carries the agent turn a sandbox token was minted for', async () => {
     userService.getUserById.mockResolvedValue({
       id: 'usr1',

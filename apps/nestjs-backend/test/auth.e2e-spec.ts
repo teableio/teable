@@ -19,6 +19,7 @@ import {
   ADD_PIN,
   axios as openApiAxios,
   CHANGE_EMAIL,
+  CHANGE_PASSWORD,
   CommentNodeType,
   CREATE_ACCESS_TOKEN,
   CREATE_BASE,
@@ -654,6 +655,33 @@ describe('Auth Controller (e2e)', () => {
     });
     const userRes = await newAxios.get<IUserMeVo>(USER_ME);
     expect(userRes.data.email).toBe('temp-token@test-temp-token.com');
+  });
+
+  it('api/auth/temp-token - exchanging a token does not carry it past its own expiry', async () => {
+    const email = `temp-token-chain-${Date.now()}@test-temp-token.com`;
+    const password = '12345678a';
+    const session = await createNewUserAxios({ email, password });
+    const expiryOf = (token: string): number =>
+      JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8')).exp;
+    const exchange = async (token: string) =>
+      (
+        await anonymousAxios().get<IGetTempTokenVo>(GET_TEMP_TOKEN, {
+          headers: { Authorization: `Bearer ${token}` },
+        })
+      ).data;
+
+    const { data: first } = await session.get<IGetTempTokenVo>(GET_TEMP_TOKEN);
+    await session.patch(CHANGE_PASSWORD, { password, newPassword: '87654321b' });
+    expect((await getError(() => session.get(GET_TEMP_TOKEN)))?.status).toBe(401);
+
+    // A later second, so a lifetime counted from the exchange would show.
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+    const second = await exchange(first.accessToken);
+    const third = await exchange(second.accessToken);
+
+    expect(expiryOf(second.accessToken)).toBe(expiryOf(first.accessToken));
+    expect(expiryOf(third.accessToken)).toBe(expiryOf(first.accessToken));
+    expect(Date.parse(third.expiresTime)).toBe(expiryOf(first.accessToken) * 1000);
   });
 
   const createTestDataForDeleteUser = async (

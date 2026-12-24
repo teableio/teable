@@ -1,6 +1,6 @@
 import type { TestingModule } from '@nestjs/testing';
 import { Test } from '@nestjs/testing';
-import { HttpErrorCode, IdPrefix } from '@teable/core';
+import { HttpError, HttpErrorCode, IdPrefix } from '@teable/core';
 import ShareDB from 'sharedb';
 import { vi } from 'vitest';
 import { authMiddleware, INTERNAL_SHAREDB_CONNECTION } from './auth.middleware';
@@ -321,6 +321,20 @@ describe('ShareDB ops catch-up authorization', () => {
       adapter.assertDocsReadable(agent, 'fld_tblOwn', ['fldNew'])
     ).resolves.toBeUndefined();
     expect(probe).toHaveBeenCalledTimes(2);
+  });
+
+  it('tells a read that is refused from one that could not be checked', async () => {
+    const answers = [new HttpError('gone', 403), new HttpError('busy', 503), new Error('no reply')];
+    const { adapter } = setup({ probe: () => Promise.reject(answers.shift()) });
+    const agent = { custom: { cookie: 'session=whatever' } };
+    const ask = () => adapter.assertDocsReadable(agent, 'rec_tblOwn', ['recOne']);
+
+    await expect(ask()).rejects.toMatchObject({ code: HttpErrorCode.RESTRICTED_RESOURCE });
+    for (let failure = 0; failure < 2; failure++) {
+      await expect(ask()).rejects.toMatchObject({
+        code: HttpErrorCode.DATABASE_CONNECTION_UNAVAILABLE,
+      });
+    }
   });
 
   it('asks again after a refusal', async () => {

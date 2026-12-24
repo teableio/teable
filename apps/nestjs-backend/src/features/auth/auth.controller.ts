@@ -64,9 +64,13 @@ export class AuthController {
     return this.authService.getUserInfo(request.user as IUserMeVo);
   }
 
+  /**
+   * A browser session gets a fresh token each time. A token may ask too (an agent in a sandbox
+   * does), but what it gets ends no later than itself, however often it is exchanged.
+   */
   @Get('temp-token')
   async tempToken(): Promise<IGetTempTokenVo> {
-    return this.authService.getTempToken();
+    return this.authService.getTempToken({ notAfter: this.cls.get('jwtExpiresAt') });
   }
 
   @Delete('user')

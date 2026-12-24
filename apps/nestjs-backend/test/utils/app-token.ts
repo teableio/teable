@@ -7,5 +7,10 @@ import { JwtAuthInternalType } from '../../src/features/auth/strategies/types';
  * accepts the token a live app stores, so it overrides this helper with one
  * that also creates that app (backend-ee override-config).
  */
-export const createAppToken = async (app: INestApplication, baseId: string): Promise<string> =>
-  (await app.get(AuthService).getTempInternalToken(baseId, JwtAuthInternalType.App)).accessToken;
+export const createAppToken = async (
+  app: INestApplication,
+  baseId: string,
+  expiresIn?: string
+): Promise<string> =>
+  (await app.get(AuthService).getTempInternalToken(baseId, JwtAuthInternalType.App, expiresIn))
+    .accessToken;

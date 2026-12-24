@@ -173,6 +173,9 @@ export interface IClsStore extends ClsStore {
   // Told which project a v2 project copy is about to fill, so a caller that must not keep a
   // half-made copy (a template extract) can remove it when the copy fails.
   onBaseCopyCreated?: (baseId: string) => void;
+  // When the JWT the request came with expires, in epoch seconds; absent for a browser session or
+  // an access token. A temporary token asked for with it lives no longer.
+  jwtExpiresAt?: number;
   authSource?: 'sandbox'; // temp user token minted for an AI sandbox
   sandboxPrincipal?: { principalType: string; principalId: string }; // whose chat minted the sandbox token; credentials resolve for it
   chatTurn?: { baseId: string; chatId: string; messageId: string }; // the agent turn the token was minted for; audit rows and charges name it

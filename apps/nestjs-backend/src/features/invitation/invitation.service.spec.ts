@@ -3,6 +3,7 @@ import { createHmac } from 'node:crypto';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import type { TestingModule } from '@nestjs/testing';
 import { Test } from '@nestjs/testing';
+import type { IRole } from '@teable/core';
 import { getPermissions, HttpErrorCode, Role } from '@teable/core';
 import { PrismaService } from '@teable/db-main-prisma';
 import { CollaboratorType, PrincipalType } from '@teable/openapi';
@@ -553,6 +554,8 @@ describe('InvitationService', () => {
       };
       prismaService.invitation.findFirst.mockResolvedValue(mockInvitation);
       prismaService.collaborator.count.mockResolvedValue(0);
+      prismaService.user.findFirst.mockResolvedValue({ id: 'createdBy' } as any);
+      collaboratorService.getUserMaxRole.mockResolvedValue(Role.Owner);
 
       const result = await clsService.runWith(
         {
@@ -585,6 +588,160 @@ describe('InvitationService', () => {
         skipEvent: true,
       });
       expect(result.spaceId).toEqual(mockInvitation.spaceId);
+    });
+  });
+
+  describe('a link whose creator may no longer invite', () => {
+    const usrCreator = 'usrCreator';
+    const usrOwner = 'usrOwner';
+    /** The roles held today; an account that is closed has none, whatever its rows say. */
+    let roles: Record<string, IRole>;
+    let closed: string[];
+    let link: { role: IRole; lastModifiedBy: string | null };
+
+    const run = <T>(fn: () => Promise<T>) => clsService.runWith(defaultCls as any, fn);
+    const accept = () =>
+      run(() =>
+        getError(() =>
+          invitationService.acceptInvitationLink({
+            invitationCode: mockInvitationCode,
+            invitationId: mockInvitationId,
+          })
+        )
+      );
+    const invitation = () => ({
+      id: mockInvitationId,
+      invitationCode: mockInvitationCode,
+      type: 'link',
+      expiredTime: null,
+      spaceId: mockSpace.id,
+      baseId: null,
+      deletedTime: null,
+      createdTime: new Date('2026-12-01T00:00:00.000Z'),
+      createdBy: usrCreator,
+      lastModifiedTime: null,
+      ...link,
+    });
+
+    beforeEach(() => {
+      roles = { [usrCreator]: Role.Creator, [usrOwner]: Role.Owner, [mockUser.id]: Role.Owner };
+      closed = [];
+      link = { role: Role.Creator, lastModifiedBy: null };
+      prismaService.collaborator.count.mockResolvedValue(0);
+      prismaService.invitation.findFirst.mockImplementation((() =>
+        Promise.resolve(invitation())) as any);
+      prismaService.invitation.findMany.mockImplementation((() =>
+        Promise.resolve([invitation()])) as any);
+      prismaService.user.findFirst.mockImplementation((({ where }: any) =>
+        Promise.resolve(closed.includes(where.id) ? null : { id: where.id })) as any);
+      collaboratorService.getUserMaxRole.mockImplementation(async ({ userId }) => roles[userId]);
+      collaboratorService.createSpaceCollaborator.mockClear();
+    });
+
+    afterEach(() => {
+      collaboratorService.getUserMaxRole.mockReset();
+    });
+
+    const listed = async () =>
+      (await run(() => invitationService.getInvitationLink(mockSpace.id, CollaboratorType.Space)))
+        .length;
+
+    it.each([
+      ['still holds the role', () => undefined],
+      ['holds a higher one', () => (roles[usrCreator] = Role.Owner)],
+      [
+        'may not grant the role someone else has since given it',
+        () => (link = { role: Role.Owner, lastModifiedBy: usrOwner }),
+      ],
+      [
+        'may no longer grant its role, but who raised it may',
+        () => {
+          roles[usrCreator] = Role.Editor;
+          link.lastModifiedBy = usrOwner;
+        },
+      ],
+    ])('works while the creator %s', async (_label, arrange) => {
+      arrange();
+      expect(await accept()).toBeUndefined();
+      expect(collaboratorService.createSpaceCollaborator).toHaveBeenCalledTimes(1);
+      expect(await listed()).toBe(1);
+    });
+
+    it.each([
+      ['was removed', () => delete roles[usrCreator]],
+      ['holds a lower role', () => (roles[usrCreator] = Role.Editor)],
+      ['has a closed account', () => closed.push(usrCreator)],
+      [
+        'was removed after an owner changed the role',
+        () => {
+          delete roles[usrCreator];
+          link.lastModifiedBy = usrOwner;
+        },
+      ],
+      [
+        'may not grant its role, nor may who set it any longer',
+        () => {
+          link = { role: Role.Owner, lastModifiedBy: usrOwner };
+          delete roles[usrOwner];
+        },
+      ],
+      [
+        'may grant its role, but who raised it to that was removed',
+        () => {
+          roles[usrCreator] = Role.Owner;
+          link.lastModifiedBy = 'usrRemoved';
+        },
+      ],
+    ])('is as good as gone once the creator %s', async (_label, arrange) => {
+      arrange();
+      expect((await accept())?.status).toBe(404);
+      expect(collaboratorService.createSpaceCollaborator).not.toHaveBeenCalled();
+      expect(await listed()).toBe(0);
+    });
+
+    it('looks up each creator once, however many links they made', async () => {
+      prismaService.invitation.findMany.mockResolvedValue([
+        invitation(),
+        { ...invitation(), role: Role.Viewer },
+        { ...invitation(), lastModifiedBy: usrOwner },
+      ] as any);
+      expect(await listed()).toBe(3);
+      const asked = collaboratorService.getUserMaxRole.mock.calls.map(([{ userId }]) => userId);
+      expect(asked).toEqual([mockUser.id, usrCreator, usrOwner]);
+    });
+
+    it.each([
+      ['raised', Role.Viewer, Role.Editor, { lastModifiedBy: mockUser.id }],
+      ['lowered', Role.Editor, Role.Viewer, {}],
+      ['left as it is', Role.Editor, Role.Editor, {}],
+    ])('notes who set the role when it is %s', async (_label, from, role, noted) => {
+      prismaService.invitation.findFirst.mockResolvedValue({ role: from } as any);
+      prismaService.invitation.update.mockResolvedValue({ id: mockInvitationId } as any);
+      await run(() =>
+        invitationService.updateInvitationLink({
+          invitationId: mockInvitationId,
+          role,
+          resourceId: mockSpace.id,
+          resourceType: CollaboratorType.Space,
+        })
+      );
+      expect(prismaService.invitation.update).toHaveBeenLastCalledWith(
+        expect.objectContaining({ data: { role, ...noted } })
+      );
+    });
+
+    it('counts a role the creator holds through a department', async () => {
+      const getUserOrganization = vi.fn().mockResolvedValue({ departments: [{ id: 'dpt1' }] });
+      Object.assign(invitationService, { userOrganizationResolver: { getUserOrganization } });
+
+      expect(await accept()).toBeUndefined();
+      expect(getUserOrganization).toHaveBeenCalledWith(usrCreator, true);
+      expect(collaboratorService.getUserMaxRole).toHaveBeenCalledWith({
+        departmentIds: ['dpt1'],
+        userId: usrCreator,
+        resourceId: mockSpace.id,
+        resourceType: CollaboratorType.Space,
+      });
     });
   });
 
@@ -702,6 +859,7 @@ describe('InvitationService', () => {
       role,
       createdBy: 'usr0',
       createdTime: new Date('2026-12-01T00:00:00.000Z'),
+      lastModifiedBy: null,
       invitationCode: `code${index}`,
     }));
     const run = <T>(fn: () => Promise<T>) => clsService.runWith(defaultCls as any, fn);
@@ -714,6 +872,7 @@ describe('InvitationService', () => {
       collaboratorService.getUserMaxRole.mockReset();
       collaboratorService.validateUserAddRole.mockReset();
       prismaService.invitation.findMany.mockResolvedValue(links as any);
+      prismaService.user.findFirst.mockResolvedValue({ id: 'usr0' } as any);
     });
 
     it('lists only the links of a role the caller could grant', async () => {
@@ -835,10 +994,12 @@ describe('InvitationService', () => {
       collaboratorService.isSpaceInvitationDisallowed.mockResolvedValue(true);
       collaboratorService.spaceInvitationDisallowedError.mockImplementation(disallowed);
       collaboratorService.validateUserAddRole.mockResolvedValue();
+      collaboratorService.getUserMaxRole.mockResolvedValue(Role.Owner);
       collaboratorService.createSpaceCollaborator.mockClear();
     });
 
     afterEach(() => {
+      collaboratorService.getUserMaxRole.mockReset();
       collaboratorService.checkSpaceInvitation.mockReset();
       collaboratorService.isSpaceInvitationDisallowed.mockReset();
       collaboratorService.spaceInvitationDisallowedError.mockReset();
@@ -905,11 +1066,13 @@ describe('InvitationService', () => {
     it('lets an instance admin accept any link', async () => {
       prismaService.invitation.findFirst.mockResolvedValue(linkMadeBy('usrMember'));
       prismaService.collaborator.count.mockResolvedValue(0);
+      prismaService.user.findFirst.mockResolvedValue({ id: 'usrMember', isAdmin: false } as any);
+      collaboratorService.isSpaceInvitationDisallowed.mockClear();
 
       const result = await run(accept, true);
 
       expect(result.spaceId).toBe(mockSpace.id);
-      expect(prismaService.user.findFirst).not.toHaveBeenCalled();
+      expect(collaboratorService.isSpaceInvitationDisallowed).not.toHaveBeenCalled();
       expect(collaboratorService.createSpaceCollaborator).toHaveBeenCalled();
     });
 

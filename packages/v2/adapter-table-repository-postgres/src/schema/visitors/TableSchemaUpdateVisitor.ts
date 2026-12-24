@@ -2,19 +2,10 @@ import {
   managedSearchDocumentColumnPrefixes,
   managedSearchPrefixLikePattern,
 } from '@teable/v2-adapter-db-postgres-shared';
-import {
-  AbstractSpecFilterVisitor,
-  DbFieldName,
-  domainError,
-  FieldType,
-  FieldValueTypeVisitor,
-  FormulaField,
-  LookupField,
-  resolveSearchFieldTextShape,
-  TableAddViewSpec,
-} from '@teable/v2-core';
 import type {
+  IExecutionContext,
   LinkField,
+  LinkFieldConfig,
   TableAddFieldSpec,
   TableAddFieldsSpec,
   TableEnsureViewRowOrderSpec,
@@ -102,6 +93,18 @@ import type {
   RecordUpdateDTO,
   SearchFieldTextShape,
 } from '@teable/v2-core';
+import {
+  AbstractSpecFilterVisitor,
+  DbFieldName,
+  domainError,
+  FieldType,
+  FieldValueTypeVisitor,
+  FormulaField,
+  isLinkTextConversionBatchField,
+  LookupField,
+  resolveSearchFieldTextShape,
+  TableAddViewSpec,
+} from '@teable/v2-core';
 import type { IPgTypeValidationStrategy } from '@teable/v2-formula-sql-pg';
 import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
 import type { Kysely, QueryExecutorProvider } from 'kysely';
@@ -116,6 +119,7 @@ import { createSchemaRuleContext } from '../rules/context/SchemaRuleContext';
 import type { TableSchemaStatementBuilder } from '../rules/core';
 import type { TableSchemaStatementExecutorProvider } from '../rules/core/ISchemaRule';
 import { createFieldSchemaRules } from '../rules/field/FieldSchemaRulesFactory';
+import { FkColumnRule } from '../rules/field/FkColumnRule';
 import { ForeignKeyRule } from '../rules/field/ForeignKeyRule';
 import { GeneratedColumnRule } from '../rules/field/GeneratedColumnRule';
 import { ReferenceRule } from '../rules/field/ReferenceRule';
@@ -126,7 +130,6 @@ import {
   type FieldConversionParams,
 } from './FieldTypeConversionVisitor';
 import { FieldValueDuplicateVisitor } from './FieldValueDuplicateVisitor';
-import { isLinkTextConversionBatchField, type IExecutionContext } from '@teable/v2-core';
 import { resolveColumnType } from './PostgresTableSchemaFieldColumn';
 import { PostgresTableSchemaFieldCreateVisitor } from './PostgresTableSchemaFieldCreateVisitor';
 import { PostgresTableSchemaFieldDeleteVisitor } from './PostgresTableSchemaFieldDeleteVisitor';
@@ -2169,11 +2172,9 @@ $teable_unique$`
   visitUpdateLinkRelationship(
     spec: UpdateLinkRelationshipSpec
   ): Result<ReadonlyArray<TableSchemaStatementBuilder>, DomainError> {
-    const { db } = this.params;
+    const { db, schema, tableName, tableId, table } = this.params;
     const addCond = this.addCond.bind(this);
-    const fullHostTableName = this.params.schema
-      ? `"${this.params.schema}"."${this.params.tableName}"`
-      : `"${this.params.tableName}"`;
+    const fullHostTableName = schema ? `"${schema}"."${tableName}"` : `"${tableName}"`;
     const dbFieldNameResult = this.resolveSpecDbFieldNameText(spec.fieldId(), spec.dbFieldName());
     if (dbFieldNameResult.isErr()) {
       return err(dbFieldNameResult.error);
@@ -2233,114 +2234,20 @@ $teable_unique$`
       return `${quoteIdentifier(s)}.${quoteIdentifier(t)}`;
     };
     const quoteColumn = (name: string): string => quoteIdentifier(name);
-    const currentTableDbName = this.params.schema
-      ? `${this.params.schema}.${this.params.tableName}`
-      : this.params.tableName;
+    const currentTableDbName = schema ? `${schema}.${tableName}` : tableName;
     const normalizeCurrentTableHostName = (rawName: string): string => {
       if (rawName.includes('.')) {
         const [schemaPart, tablePart] = rawName.split('.');
-        const sameSchema = (schemaPart || null) === (this.params.schema || null);
-        if (sameSchema && tablePart === this.params.tableId) {
+        const sameSchema = (schemaPart || null) === (schema || null);
+        if (sameSchema && tablePart === tableId) {
           return currentTableDbName;
         }
         return rawName;
       }
-      if (!this.params.schema && rawName === this.params.tableId) {
+      if (!schema && rawName === tableId) {
         return currentTableDbName;
       }
       return rawName;
-    };
-    const quoteIndexNameForTable = (tableName: string, indexName: string): string => {
-      const normalizedTableName = normalizeCurrentTableHostName(tableName);
-      if (!normalizedTableName.includes('.')) {
-        return quoteIdentifier(indexName);
-      }
-
-      const [schemaName] = normalizedTableName.split('.');
-      return `${quoteIdentifier(schemaName)}.${quoteIdentifier(indexName)}`;
-    };
-    const buildFkIndexExclusivityStatements = (params: {
-      fkHostTableName: string;
-      fkColumnName: string;
-      previousRelationship: string;
-      nextRelationship: string;
-    }): TableSchemaStatementBuilder[] => {
-      const previousUnique = params.previousRelationship === 'oneOne';
-      const nextUnique = params.nextRelationship === 'oneOne';
-      if (previousUnique === nextUnique) {
-        return [];
-      }
-
-      const normalizedHostTableName = normalizeCurrentTableHostName(params.fkHostTableName);
-      const fullHostTableName = quoteTableName(normalizedHostTableName);
-      const indexName = `index_${params.fkColumnName}`;
-      const fullIndexName = quoteIndexNameForTable(normalizedHostTableName, indexName);
-      const createIndexName = quoteIdentifier(indexName);
-      const indexKind = nextUnique ? 'UNIQUE ' : '';
-
-      return [
-        {
-          scope: 'data',
-          compile: () =>
-            sql
-              .raw(
-                `ALTER TABLE ${fullHostTableName} DROP CONSTRAINT IF EXISTS ${quoteIdentifier(indexName)}`
-              )
-              .compile(db),
-        },
-        {
-          scope: 'data',
-          compile: () => sql`DROP INDEX IF EXISTS ${sql.raw(fullIndexName)}`.compile(db),
-        },
-        {
-          scope: 'data',
-          compile: () =>
-            sql
-              .raw(
-                `CREATE ${indexKind}INDEX IF NOT EXISTS ${createIndexName} ON ${fullHostTableName} (${quoteColumn(params.fkColumnName)})`
-              )
-              .compile(db),
-        },
-      ];
-    };
-    // A oneOne link's key column is unique and a manyOne link's is not. A change between them
-    // that keeps the key in the same column switches that uniqueness, v1's unique constraint of
-    // the index's name included.
-    const buildFkUniquenessStatements = (): Result<TableSchemaStatementBuilder[], DomainError> => {
-      const previousRelationship = spec.previousRelationship().toString();
-      const nextRelationship = spec.nextRelationship().toString();
-      if ((previousRelationship === 'oneOne') === (nextRelationship === 'oneOne')) {
-        return ok([]);
-      }
-      const previousConfig = spec.previousConfig();
-      const nextConfig = spec.computedNextConfig() ?? spec.nextConfig();
-      if (!previousConfig.hasDbConfig() || !nextConfig.hasDbConfig()) {
-        return ok([]);
-      }
-      return safeTry<TableSchemaStatementBuilder[], DomainError>(function* () {
-        const fkHostTableName = normalizeCurrentTableHostName(
-          yield* previousConfig.fkHostTableNameString()
-        );
-        const oldSelfKeyName = yield* previousConfig.selfKeyNameString();
-        const oldForeignKeyName = yield* previousConfig.foreignKeyNameString();
-        const fkColumnName = oldSelfKeyName === '__id' ? oldForeignKeyName : oldSelfKeyName;
-        const newSelfKeyName = yield* nextConfig.selfKeyNameString();
-        const newForeignKeyName = yield* nextConfig.foreignKeyNameString();
-        const newFkColumnName = newSelfKeyName === '__id' ? newForeignKeyName : newSelfKeyName;
-        const keepsColumn =
-          normalizeCurrentTableHostName(yield* nextConfig.fkHostTableNameString()) ===
-            fkHostTableName && newFkColumnName === fkColumnName;
-        return ok(
-          keepsColumn
-            ? buildFkIndexExclusivityStatements({
-                fkHostTableName,
-                fkColumnName,
-                previousRelationship,
-                nextRelationship,
-              })
-            : []
-        );
-      });
     };
     const parseTableIdentifier = (dbTableName: string): TableIdentifier => {
       const [schemaName, ...rest] = dbTableName.split('.');
@@ -2348,6 +2255,57 @@ $teable_unique$`
         return { schema: null, tableName: schemaName ?? dbTableName };
       }
       return { schema: schemaName ?? null, tableName: rest.join('.') };
+    };
+    const fkColumnName = (config: LinkFieldConfig): Result<string, DomainError> =>
+      config
+        .selfKeyNameString()
+        .andThen((key) => (key === '__id' ? config.foreignKeyNameString() : ok(key)));
+    // All link directions use the same index transition when the physical FK stays put.
+    const buildFkUniquenessStatements = (): Result<
+      ReadonlyArray<TableSchemaStatementBuilder>,
+      DomainError
+    > => {
+      const previous = spec.previousRelationship();
+      const next = spec.nextRelationship();
+      if (FkColumnRule.requiresUniqueIndex(previous) === FkColumnRule.requiresUniqueIndex(next)) {
+        return ok([]);
+      }
+      const previousConfig = spec.previousConfig();
+      const nextConfig = spec.computedNextConfig() ?? spec.nextConfig();
+      if (!previousConfig.hasDbConfig() || !nextConfig.hasDbConfig()) {
+        return ok([]);
+      }
+      return safeTry<ReadonlyArray<TableSchemaStatementBuilder>, DomainError>(function* () {
+        const host = normalizeCurrentTableHostName(yield* previousConfig.fkHostTableNameString());
+        const column = yield* fkColumnName(previousConfig);
+        if (
+          host !== normalizeCurrentTableHostName(yield* nextConfig.fkHostTableNameString()) ||
+          column !== (yield* fkColumnName(nextConfig))
+        ) {
+          return ok([]);
+        }
+
+        const field = yield* table.getField((candidate) => candidate.id().equals(spec.fieldId()));
+        const fkColumn = FkColumnRule.forField(
+          field,
+          column,
+          nextConfig.foreignTableId().toString(),
+          parseTableIdentifier(host)
+        );
+        const ctx = createSchemaRuleContext({
+          db,
+          introspector: new PostgresSchemaIntrospector(db),
+          schema,
+          tableName,
+          tableId,
+          field,
+        });
+        // down() already removed the old constraint and index, including v1 storage.
+        return ok([
+          ...(yield* fkColumn.indexRule(previous).down(ctx)),
+          ...(yield* fkColumn.indexRule(next).up(ctx, 'afterDrop')),
+        ]);
+      });
     };
     const fallbackForeignTableIdentifier = (tableId: string): TableIdentifier =>
       this.params.tableLocationsById?.get(tableId) ?? {
@@ -2495,33 +2453,20 @@ $teable_unique$`
           yield* nextConfig.fkHostTableNameString()
         );
 
-        const oldSelfKeyName = yield* previousConfig.selfKeyNameString();
-        const oldForeignKeyName = yield* previousConfig.foreignKeyNameString();
-        const oldFkColumnName = oldSelfKeyName === '__id' ? oldForeignKeyName : oldSelfKeyName;
-        const oldOrderColumnName = `${oldFkColumnName}_order`;
-
-        const newSelfKeyName = yield* nextConfig.selfKeyNameString();
-        const newForeignKeyName = yield* nextConfig.foreignKeyNameString();
-        const newFkColumnName = newSelfKeyName === '__id' ? newForeignKeyName : newSelfKeyName;
-        const newOrderColumnName = `${newFkColumnName}_order`;
-
-        // No FK host movement; only value shape rewrite may be needed.
+        // An unchanged host may need an index replacement and a value shape rewrite.
         if (oldFkHostTableName === newFkHostTableName) {
           const statements = [
-            ...(oldFkColumnName === newFkColumnName
-              ? buildFkIndexExclusivityStatements({
-                  fkHostTableName: oldFkHostTableName,
-                  fkColumnName: oldFkColumnName,
-                  previousRelationship: spec.previousRelationship().toString(),
-                  nextRelationship: spec.nextRelationship().toString(),
-                })
-              : []),
+            ...(yield* buildFkUniquenessStatements()),
             ...buildLinkValueShapeRewriteStatements(),
           ];
           yield* addCond(statements);
           return ok(statements);
         }
 
+        const oldFkColumnName = yield* fkColumnName(previousConfig);
+        const oldOrderColumnName = `${oldFkColumnName}_order`;
+        const newFkColumnName = yield* fkColumnName(nextConfig);
+        const newOrderColumnName = `${newFkColumnName}_order`;
         const fullOldHostTableName = quoteTableName(oldFkHostTableName);
         const fullNewHostTableName = quoteTableName(newFkHostTableName);
 

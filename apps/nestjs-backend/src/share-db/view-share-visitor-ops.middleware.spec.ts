@@ -1,4 +1,6 @@
+import { Logger } from '@nestjs/common';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ACCESS_ENDED } from './access-ended';
 import {
   createViewShareVisitorOpsFilter,
   type IListReadableDocIds,
@@ -76,6 +78,34 @@ describe('createViewShareVisitorOpsFilter', () => {
   it('sends no value when it cannot tell what the share shows', async () => {
     const send = setup(vi.fn().mockRejectedValue(new Error('down')));
     expect((await send('rec_tblFixture', editOp('fldShown'))).op).toEqual([]);
+  });
+
+  it('sends nothing once the share refuses, and asks again only after a while', async () => {
+    const warn = vi.spyOn(Logger.prototype, 'warn');
+    const listReadable = vi.fn<IListReadableDocIds>().mockResolvedValueOnce(['fldShown']);
+    const send = setup(listReadable);
+    expect(await send('rec_tblFixture', editOp('fldShown'))).toEqual(editOp('fldShown'));
+
+    vi.advanceTimersByTime(10_000);
+    // Neither who made an edit nor an empty op
+    const author: ILiveOp = { v: 5, op: [{ p: ['lastModifiedByActorId'], oi: 'usrMember' }] };
+    for (const op of [author, editOp('fldShown'), editOp('fldHidden')]) {
+      await expect(send('rec_tblFixture', op)).rejects.toBe(ACCESS_ENDED);
+      vi.advanceTimersByTime(2_000);
+    }
+    expect(listReadable).toHaveBeenCalledTimes(2);
+    expect(warn).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(10_000);
+    listReadable.mockResolvedValue(['fldShown']);
+    expect(await send('rec_tblFixture', editOp('fldShown'))).toEqual(editOp('fldShown'));
+  });
+
+  it('sends deletions, also after the share ended', async () => {
+    const send = setup(vi.fn().mockResolvedValue(undefined));
+    const gone = (): ILiveOp => ({ v: 7, del: true });
+    expect(await send('rec_tblFixture', gone())).toEqual(gone());
+    expect(await send('viw_tblFixture', gone(), 'viwShared')).toEqual(gone());
   });
 
   it.each([

@@ -16,6 +16,7 @@ import {
   getWorkflowTestChannel,
   HttpErrorCode,
   IdPrefix,
+  isSessionRevokedSignal,
 } from '@teable/core';
 import type { PrismaService } from '@teable/db-main-prisma';
 import type { ClsService } from 'nestjs-cls';
@@ -24,6 +25,7 @@ import type { PermissionService } from '../features/auth/permission.service';
 import type { SessionHandleService } from '../features/auth/session/session-handle.service';
 import type { IUserOrganizationResolver } from '../features/auth/user-organization-resolver';
 import type { IClsStore } from '../types/cls';
+import { ACCESS_ENDED, DOUBT_MS, isRefusal, RETRY_MS } from './access-ended';
 
 // Only the in-process ShareDB transport can receive this marker. Symbols are not
 // representable in client messages, cookies, URL parameters, or JSON options.
@@ -32,6 +34,7 @@ const NOTIFICATION_CHANNEL_PREFIX = getUserNotificationChannel('');
 // getCommentChannel(tableId, recordId) => `__record_comment_${tableId}_${recordId}`.
 // Two empty ids leave a trailing separator; drop it to get the bare prefix.
 const RECORD_COMMENT_PREFIX = getCommentChannel('', '').slice(0, -1);
+const PERMISSION_UPDATE_PREFIX = getBasePermissionUpdateChannel('');
 
 // ShareDB presence messages: submit, subscribe, request (ask subscribers to re-send).
 // Unsubscribing ('pu') needs no check.
@@ -67,25 +70,20 @@ export interface IAuthMiddlewareDeps {
  * otherwise anyone holding a user id could read their notifications, or plant fake ones.
  * Connections the server opens in-process (`isServer`) are trusted.
  */
-export const checkNotificationPresence = (
-  agent: { stream?: { isServer?: boolean }; custom?: { userId?: string } },
-  message: { a?: string; ch?: unknown }
-): Error | undefined => {
-  if (typeof message?.ch !== 'string' || !message.ch.startsWith(NOTIFICATION_CHANNEL_PREFIX)) {
-    return;
-  }
-  if (agent.stream?.isServer) return;
-  const ownChannel = agent.custom?.userId && getUserNotificationChannel(agent.custom.userId);
+const checkNotificationPresence = async (
+  message: { a?: string; ch?: unknown },
+  signedInUserId: () => Promise<string | undefined>
+): Promise<Error | undefined> => {
   if (message.a === PRESENCE_SUBMIT) {
     return new Error('Notification presence is published by the server only');
   }
-  if (
-    (message.a === PRESENCE_SUBSCRIBE || message.a === PRESENCE_REQUEST) &&
-    message.ch !== ownChannel
-  ) {
+  if (!isOwnNotificationChannel(message.ch, await signedInUserId())) {
     return new Error('Notification presence is readable by its own user only');
   }
 };
+
+const isOwnNotificationChannel = (ch: unknown, userId: string | undefined): boolean =>
+  Boolean(userId) && ch === getUserNotificationChannel(userId!);
 
 // A presence channel names a resource. `share` records whether a public share client
 // legitimately uses it, and over which share surface (single-view share, whole-base
@@ -163,6 +161,71 @@ const LISTEN_ONLY = Object.assign(
 // What a connection may do on a channel: subscribe and publish, only subscribe, or nothing.
 type IPresenceGrant = 'full' | 'listen' | 'none';
 
+// Per connection, on `agent.custom`: who it is signed in as, what its share covers and which
+// channels it may use, and until when it goes by that.
+const KEPT_ANSWERS = Symbol('presence access');
+// A session that ends, a role that is taken away and a share that is turned off reach a
+// connection that is already open within this time.
+const ANSWER_TTL_MS = 60_000;
+
+/** Until when an answer is kept: no longer than any kept answer it was worked out from. */
+interface IKeptUntil {
+  until: number;
+}
+
+interface IKeptAnswer extends IKeptUntil {
+  value: Promise<any>;
+  /** The last answer that was found out, and when it was asked for. */
+  known?: { at: number; value: any };
+}
+
+/** Asks anew. When nobody can tell, what was `known` a moment ago goes on for a while. */
+const renew = <T>(
+  ask: (answer: IKeptUntil) => Promise<T>,
+  known: IKeptAnswer['known']
+): IKeptAnswer => {
+  const at = Date.now();
+  const answer: Omit<IKeptAnswer, 'value'> = { until: at + ANSWER_TTL_MS, known };
+  const value = ask(answer).then(
+    (found) => {
+      answer.known = { at, value: found };
+      return found;
+    },
+    (error) => {
+      if (!known || Date.now() - known.at >= DOUBT_MS) throw error;
+      answer.until = Date.now() + RETRY_MS;
+      return known.value;
+    }
+  );
+  return Object.assign(answer, { value });
+};
+
+/**
+ * The answer this connection got for `key` a moment ago, or a new one. A failure is not kept.
+ * `usedFor` is the kept answer this one goes into, if any.
+ */
+const kept = async <T>(
+  agent: any,
+  key: string,
+  ask: (answer: IKeptUntil) => Promise<T>,
+  usedFor?: IKeptUntil
+): Promise<T> => {
+  const answers: Map<string, IKeptAnswer> = (agent.custom[KEPT_ANSWERS] ??= new Map());
+  let answer = answers.get(key);
+  if (!answer || Date.now() >= answer.until) {
+    answer = renew(ask, answer?.known);
+    answers.set(key, answer);
+  }
+  try {
+    const value: T = await answer.value;
+    if (usedFor) usedFor.until = Math.min(usedFor.until, answer.until);
+    return value;
+  } catch (error) {
+    if (answers.get(key) === answer) answers.delete(key);
+    throw error;
+  }
+};
+
 /**
  * Authorize a presence subscribe/submit/request on a non-notification channel. Every presence
  * channel names a table/base; a connection may use it only if it can READ that resource — via its
@@ -177,7 +240,45 @@ type IPresenceGrant = 'full' | 'listen' | 'none';
  * from their grid until they reload.
  */
 const createPresenceAuthorizer = (deps: IAuthMiddlewareDeps) => {
-  const { permissionService, clsService, prismaService: prisma, userOrganizationResolver } = deps;
+  const {
+    sessionHandleService,
+    permissionService,
+    clsService,
+    prismaService: prisma,
+    userOrganizationResolver,
+  } = deps;
+
+  // Deactivating an account ends its sessions, but only as far as the session store is reachable.
+  // An account whose state cannot be found out goes by its session.
+  const isDeactivated = async (userId: string): Promise<boolean> => {
+    try {
+      const account = await prisma?.user.findUnique({
+        where: { id: userId },
+        select: { deactivatedTime: true },
+      });
+      return Boolean(account?.deactivatedTime);
+    } catch {
+      return false;
+    }
+  };
+
+  // Who the connection is signed in as, from its session cookie; nobody once the session is over.
+  const signedInUserId = async (agent: any, usedFor?: IKeptUntil): Promise<string | undefined> => {
+    const cookie = agent.custom?.cookie;
+    if (!sessionHandleService || !cookie) return undefined;
+    const ask = async () => {
+      // Hand express-session the cookie alone: SockJS keeps its own session id (from the URL)
+      // on `req.session`, which express-session takes for a session already loaded, so it
+      // would never read the cookie and every browser connection would stay anonymous.
+      const sessionId = await sessionHandleService.getSessionIdFromRequest({
+        headers: { cookie },
+        url: '/socket',
+      } as any);
+      const userId = sessionId ? await sessionHandleService.getUserId(sessionId) : undefined;
+      return userId && !(await isDeactivated(userId)) ? userId : undefined;
+    };
+    return kept(agent, 'user', ask, usedFor);
+  };
 
   const tableToBaseId = async (tableId: string): Promise<string | undefined> =>
     (
@@ -217,6 +318,7 @@ const createPresenceAuthorizer = (deps: IAuthMiddlewareDeps) => {
     return baseId ? { tableId, baseId } : undefined;
   };
 
+  /** Fails when it could not be found out. */
   const userCanRead = async (userId: string, baseId: string): Promise<boolean> => {
     try {
       // Throws when the user has no role on the base (or its space); reuse the same
@@ -229,8 +331,9 @@ const createPresenceAuthorizer = (deps: IAuthMiddlewareDeps) => {
         return permissionService!.getPermissionByBaseId(baseId);
       });
       return true;
-    } catch {
-      return false;
+    } catch (error) {
+      if (isRefusal(error)) return false;
+      throw error;
     }
   };
 
@@ -243,10 +346,10 @@ const createPresenceAuthorizer = (deps: IAuthMiddlewareDeps) => {
   // what changes in them.
   const viewShareScope = async (
     agent: any,
-    shareId: string
+    shareId: string,
+    usedFor: IKeptUntil
   ): Promise<{ tableId: string; baseId: string } | undefined> => {
-    const cache = (agent.custom.__viewShareScope ??= new Map<string, any>());
-    if (!cache.has(shareId)) {
+    const ask = async () => {
       const view = await prisma!.view.findFirst({
         where: { shareId, enableShare: true, deletedTime: null },
         select: { tableId: true },
@@ -255,17 +358,17 @@ const createPresenceAuthorizer = (deps: IAuthMiddlewareDeps) => {
         ? await permissionService!.shareViewPasswordPresented(shareId, agent.custom.cookie)
         : false;
       const baseId = view && presented ? await tableToBaseId(view.tableId) : undefined;
-      cache.set(shareId, view && baseId ? { tableId: view.tableId, baseId } : undefined);
-    }
-    return cache.get(shareId);
+      return view && baseId ? { tableId: view.tableId, baseId } : undefined;
+    };
+    return kept(agent, `view share ${shareId}`, ask, usedFor);
   };
 
   const baseShareScope = async (
     agent: any,
-    baseShareId: string
+    baseShareId: string,
+    usedFor: IKeptUntil
   ): Promise<{ baseId: string } | undefined> => {
-    const cache = (agent.custom.__baseShareScope ??= new Map<string, any>());
-    if (!cache.has(baseShareId)) {
+    const ask = async () => {
       const share = await prisma!.baseShare.findUnique({
         where: { shareId: baseShareId },
         select: { baseId: true, enabled: true },
@@ -273,28 +376,31 @@ const createPresenceAuthorizer = (deps: IAuthMiddlewareDeps) => {
       const presented = share?.enabled
         ? await permissionService!.baseSharePasswordPresented(baseShareId, agent.custom.cookie)
         : false;
-      cache.set(baseShareId, share && presented ? { baseId: share.baseId } : undefined);
-    }
-    return cache.get(baseShareId);
+      return share && presented ? { baseId: share.baseId } : undefined;
+    };
+    return kept(agent, `base share ${baseShareId}`, ask, usedFor);
   };
 
   // Whether a base share covers a table, as the HTTP layer resolves it: every table of the base
-  // for a whole-base share; for a share of one node, the tables under it.
+  // for a whole-base share; for a share of one node, the tables under it. Fails when it could not
+  // be found out.
   const baseShareCoversTable = async (baseShareId: string, tableId: string): Promise<boolean> => {
     try {
       await clsService!.runWith({} as IClsStore, () =>
         permissionService!.getBaseSharePermissions(baseShareId, tableId)
       );
       return true;
-    } catch {
-      return false;
+    } catch (error) {
+      if (isRefusal(error)) return false;
+      throw error;
     }
   };
 
   const shareAllows = async (
     agent: any,
     spec: IPresenceChannelSpec,
-    resource: { tableId?: string; baseId: string }
+    resource: { tableId?: string; baseId: string },
+    usedFor: IKeptUntil
   ): Promise<boolean> => {
     const { shareId, baseShareId } = agent.custom ?? {};
     // Base share: the base's own channels serve any share of it, a table's channels only a
@@ -302,7 +408,7 @@ const createPresenceAuthorizer = (deps: IAuthMiddlewareDeps) => {
     // changes in every other table of the base: record and field ids, and on v1 the whole
     // definition of a field as it is added or edited.
     if (baseShareId && (spec.share === 'base' || spec.share === 'both')) {
-      const scope = await baseShareScope(agent, baseShareId);
+      const scope = await baseShareScope(agent, baseShareId, usedFor);
       if (
         scope?.baseId === resource.baseId &&
         (!resource.tableId || (await baseShareCoversTable(baseShareId, resource.tableId)))
@@ -313,17 +419,21 @@ const createPresenceAuthorizer = (deps: IAuthMiddlewareDeps) => {
     // Single-view share: only the one shared table (base-level channels are 'base' scope only,
     // so they never reach here with a shareId).
     if (shareId && (spec.share === 'view' || spec.share === 'both')) {
-      const scope = await viewShareScope(agent, shareId);
+      const scope = await viewShareScope(agent, shareId, usedFor);
       if (scope && resource.tableId && scope.tableId === resource.tableId) return true;
     }
     return false;
   };
 
-  const authorizeChannel = async (agent: any, ch: string): Promise<IPresenceGrant> => {
+  const authorizeChannel = async (
+    agent: any,
+    ch: string,
+    grant: IKeptUntil
+  ): Promise<IPresenceGrant> => {
     if (!permissionService || !clsService || !prisma) return 'none';
     const spec = parsePresenceChannel(ch);
     if (!spec || spec.kind === 'deny') return 'none';
-    if (spec.kind === 'authedOnly') return agent.custom?.userId ? 'full' : 'none';
+    if (spec.kind === 'authedOnly') return (await signedInUserId(agent, grant)) ? 'full' : 'none';
 
     // A channel whose resource cannot be resolved — a deleted/nonexistent table or view, or a
     // malformed id — exposes no data: nothing live publishes there. Denying it would only make a
@@ -335,13 +445,18 @@ const createPresenceAuthorizer = (deps: IAuthMiddlewareDeps) => {
     const resource = await resolveResource(spec);
     if (!resource) return 'full';
 
-    const userId: string | undefined = agent.custom?.userId;
+    const userId = await signedInUserId(agent, grant);
     if (userId && (await userCanRead(userId, resource.baseId))) return 'full';
-    if (await shareAllows(agent, spec, resource)) return 'listen';
+    if (await shareAllows(agent, spec, resource, grant)) return 'listen';
     return 'none';
   };
 
-  return async (
+  // One authorization per channel per connection, for a while; presence re-sends ('pr'), publishes
+  // ('p') and what the channel then delivers reuse the subscribe grant.
+  const grantOf = (agent: any, ch: string): Promise<IPresenceGrant> =>
+    kept(agent, `channel ${ch}`, (grant) => authorizeChannel(agent, ch, grant));
+
+  const authorize = async (
     agent: { stream?: { isServer?: boolean }; custom?: any },
     message: { a?: string; ch?: unknown }
   ): Promise<Error | undefined> => {
@@ -350,25 +465,36 @@ const createPresenceAuthorizer = (deps: IAuthMiddlewareDeps) => {
     if (a !== PRESENCE_SUBMIT && a !== PRESENCE_SUBSCRIBE && a !== PRESENCE_REQUEST) return;
     if (agent.stream?.isServer) return;
     if (ch.startsWith(NOTIFICATION_CHANNEL_PREFIX))
-      return checkNotificationPresence(agent, message);
+      return checkNotificationPresence(message, () => signedInUserId(agent));
 
-    // One authorization per channel per connection; presence re-sends ('pr') and publishes ('p')
-    // reuse the subscribe grant.
-    const cache: Map<string, IPresenceGrant> = (agent.custom.__presenceAuth ??= new Map());
-    let grant = cache.get(ch);
-    if (grant === undefined) {
-      grant = await authorizeChannel(agent, ch);
-      cache.set(ch, grant);
-    }
+    const grant = await grantOf(agent, ch);
     if (grant === 'none') return DENIED;
     if (grant === 'listen' && a === PRESENCE_SUBMIT) return LISTEN_ONLY;
     return undefined;
   };
+
+  /**
+   * Whether a connection subscribed to a channel may still hear what is published on it. The two
+   * messages that tell a page its access has changed are always delivered, or the page would sit
+   * there as if nothing had happened: they say that the session is over, and which user changed
+   * the roles.
+   */
+  const mayStillHear = async (
+    agent: { stream?: { isServer?: boolean }; custom?: any },
+    { ch, p }: { ch?: unknown; p?: unknown }
+  ): Promise<boolean> => {
+    if (agent.stream?.isServer || typeof ch !== 'string') return true;
+    if (ch.startsWith(NOTIFICATION_CHANNEL_PREFIX)) {
+      return isSessionRevokedSignal(p) || isOwnNotificationChannel(ch, await signedInUserId(agent));
+    }
+    return ch.startsWith(PERMISSION_UPDATE_PREFIX) || (await grantOf(agent, ch)) !== 'none';
+  };
+
+  return { authorize, mayStillHear, signedInUserId };
 };
 
 export const authMiddleware = (shareDB: ShareDBClass, deps: IAuthMiddlewareDeps = {}) => {
-  const { sessionHandleService } = deps;
-  const authorizePresence = createPresenceAuthorizer(deps);
+  const presence = createPresenceAuthorizer(deps);
 
   const runWithCls = async (context: ShareDBClass.middleware.QueryContext, callback: any) => {
     const cookie = context.agent.custom.cookie;
@@ -418,23 +544,10 @@ export const authMiddleware = (shareDB: ShareDBClass, deps: IAuthMiddlewareDeps 
     context.agent.custom.acceptLanguage = context.req.headers['accept-language'];
 
     // The signed-in user, from the session cookie. Notification channels are authorized by it.
-    if (sessionHandleService && cookie) {
-      try {
-        // Hand express-session the cookie alone: SockJS keeps its own session id (from the URL)
-        // on `req.session`, which express-session takes for a session already loaded, so it
-        // would never read the cookie and every browser connection would stay anonymous.
-        const sessionId = await sessionHandleService.getSessionIdFromRequest({
-          headers: { cookie },
-          url: context.req.url,
-        } as any);
-        if (sessionId) {
-          const userId = await sessionHandleService.getUserId(sessionId);
-          context.agent.custom.userId = userId;
-        }
-      } catch {
-        // The connection still opens, anonymous: it can listen to no notification channel
-      }
-    }
+    // Without one the connection still opens, anonymous: it can listen to no such channel.
+    context.agent.custom.userId = await presence
+      .signedInUserId(context.agent)
+      .catch(() => undefined);
 
     callback();
   });
@@ -450,10 +563,17 @@ export const authMiddleware = (shareDB: ShareDBClass, deps: IAuthMiddlewareDeps 
     if (fromClient && typeof action === 'string' && HISTORIC_SNAPSHOT_FETCHES.has(action)) {
       return callback(HISTORIC_SNAPSHOT_DENIED);
     }
-    authorizePresence(context.agent, context.data as { a?: string; ch?: unknown }).then(
+    presence.authorize(context.agent, context.data as { a?: string; ch?: unknown }).then(
       (error) => callback(error),
       // A lookup failure must fail closed, not open the channel.
       () => callback(DENIED)
+    );
+  });
+
+  shareDB.use('sendPresence', ({ agent, presence: message }, callback) => {
+    presence.mayStillHear(agent, message as { ch?: unknown; p?: unknown }).then(
+      (may) => callback(may ? undefined : ACCESS_ENDED),
+      () => callback(ACCESS_ENDED)
     );
   });
 };

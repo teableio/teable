@@ -18,6 +18,7 @@ import type { IClsStore } from '../types/cls';
 import { Timing } from '../utils/timing';
 import { authMiddleware } from './auth.middleware';
 import type { IRawOpMap } from './interface';
+import { registerLiveOpsAccessCheck } from './live-ops-access.middleware';
 import { RealtimeMetricsService } from './metrics/realtime-metrics.service';
 import { registerQueryCancellation } from './query-cancellation';
 import { registerQueryReconnectCheck } from './query-reconnect';
@@ -98,6 +99,9 @@ export class ShareDbService extends ShareDBClass {
     });
     registerVersionedSubscribeCheck(this, (agent, collection, ids) =>
       this.shareDbAdapter.assertDocsShown(agent, collection, ids)
+    );
+    registerLiveOpsAccessCheck(this, (agent, collection, ids) =>
+      this.shareDbAdapter.assertDocsReadable(agent, collection, ids)
     );
     registerViewShareConfigFilter(this, createCanReadViewShareConfig(this.prismaService));
     registerViewShareVisitorOpsFilter(

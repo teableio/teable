@@ -8,15 +8,10 @@ import {
   LLMProviderType,
   SettingKey,
   Task,
-  MODEL_TIER_IDS,
   findDuplicateProviderModel,
   findProviderForModelKey,
   getChatModelTagsFromAbility,
   INSTANCE_PROVIDER_NAME,
-  getDefaultModelTier,
-  getOfferedTierModelKey,
-  isModelTierId,
-  normalizeGatewayPricing,
   supportsImageInputForImageGeneration,
 } from '@teable/openapi';
 import type {
@@ -25,10 +20,7 @@ import type {
   IAiGenerateRo,
   IGatewayApiModel,
   IGetAIConfig,
-  IChatModelTierSlots,
-  IModelPricing,
   IModelTierCreditRatio,
-  IModelTierId,
   GatewayModelTag,
   LLMProvider,
 } from '@teable/openapi';
@@ -78,6 +70,10 @@ export interface IResolvedModelMapping {
   mapped: boolean;
 }
 
+export interface IInstanceAiConfigOption {
+  instanceAiConfig?: IAIConfig | null;
+}
+
 // Gateway model ids match when they are equal after dropping the provider prefix, dots,
 // dashes and case, or when they differ only by a trailing date (8+ digits). Equal ids are
 // also equal once the date is stripped, so a single key covers both; the first model in
@@ -98,15 +94,15 @@ const gatewayModelIndexes = new WeakMap<
 
 @Injectable()
 export class AiService implements OnModuleInit {
-  private readonly logger = new Logger(AiService.name);
+  protected readonly logger = new Logger(AiService.name);
 
   constructor(
-    private readonly settingService: SettingService,
-    private readonly prismaService: PrismaService,
-    @BaseConfig() private readonly baseConfig: IBaseConfig,
-    private readonly performanceCacheService: PerformanceCacheService,
-    private readonly aiGatewayModelsService: AiGatewayModelsService,
-    private readonly cls: ClsService<IClsStore>
+    protected readonly settingService: SettingService,
+    protected readonly prismaService: PrismaService,
+    @BaseConfig() protected readonly baseConfig: IBaseConfig,
+    protected readonly performanceCacheService: PerformanceCacheService,
+    protected readonly aiGatewayModelsService: AiGatewayModelsService,
+    protected readonly cls: ClsService<IClsStore>
   ) {}
 
   /** The providers the instance admin configured are what `aiProviderFetch` trusts. */
@@ -134,36 +130,18 @@ export class AiService implements OnModuleInit {
     return type?.toLowerCase() === LLMProviderType.AI_GATEWAY.toLowerCase();
   }
 
-  private modelConfigHasRates(provider: LLMProvider, model: string): boolean {
-    const config = provider.modelConfigs?.[model];
-    return Boolean(
-      config?.pricing?.input ||
-      config?.pricing?.output ||
-      config?.pricing?.image ||
-      config?.inputRate != null ||
-      config?.outputRate != null ||
-      config?.imageRate != null
-    );
+  public async resolveEffectiveModelKey(
+    modelKey: string,
+    _llmProviders: LLMProvider[] = [],
+    _options?: IInstanceAiConfigOption
+  ): Promise<IResolvedModelMapping> {
+    return { requestedModelKey: modelKey, effectiveModelKey: modelKey, mapped: false };
   }
 
-  /**
-   * Whether the API key behind this model belongs to the platform rather than
-   * the customer: Cloud instance models. Self-hosted instance models run on
-   * the admin's own keys.
-   */
-  public isPlatformManagedModel(modelKey: string, llmProviders: LLMProvider[] = []): boolean {
-    return this.baseConfig.isCloud && this.isInstanceAIModelByConfig(modelKey, llmProviders);
-  }
-
-  public isInstanceAIModelByConfig(modelKey: string, llmProviders: LLMProvider[] = []): boolean {
-    const { type, model, name } = this.parseModelKey(modelKey);
-    if (!type || !model || !name) return false;
-    if (this.isGatewayModel(modelKey)) return true;
-
-    const provider = findProviderForModelKey(llmProviders, modelKey);
-    if (provider) return Boolean(provider.isInstance);
-
-    return this.checkInstanceAIModel(modelKey);
+  public getAdminChatTierCreditRatio(
+    _aiConfig: IAIConfig | null | undefined
+  ): IModelTierCreditRatio | undefined {
+    return undefined;
   }
 
   /**
@@ -174,148 +152,35 @@ export class AiService implements OnModuleInit {
     return `${LLMProviderType.AI_GATEWAY}@${modelId}@${INSTANCE_PROVIDER_NAME}`;
   }
 
-  private validateMappedTargetModel(modelKey: string, llmProviders: LLMProvider[]): void {
-    const { type, model, name } = this.parseModelKey(modelKey);
-    if (
-      !type ||
-      !model ||
-      !name ||
-      type.toLowerCase() === LLMProviderType.AI_GATEWAY.toLowerCase()
-    ) {
-      throw new CustomHttpException(
-        'AI model mapping target must be an instance custom provider model',
-        HttpErrorCode.VALIDATION_ERROR,
-        {
-          localization: {
-            i18nKey: 'httpErrors.ai.providerConfigurationNotSet',
-          },
-        }
-      );
+  public async resolveInstanceAiConfig(
+    options?: IInstanceAiConfigOption
+  ): Promise<IAIConfig | null> {
+    if (options?.instanceAiConfig !== undefined) {
+      return options.instanceAiConfig;
     }
-
-    const provider = findProviderForModelKey(llmProviders, modelKey);
-    if (!provider?.isInstance) {
-      throw new CustomHttpException(
-        'AI model mapping target provider is not configured as an instance provider',
-        HttpErrorCode.VALIDATION_ERROR,
-        {
-          localization: {
-            i18nKey: 'httpErrors.ai.providerConfigurationNotSet',
-          },
-        }
-      );
-    }
-    if (!this.modelConfigHasRates(provider, model)) {
-      throw new CustomHttpException(
-        'AI model mapping target pricing is not configured',
-        HttpErrorCode.VALIDATION_ERROR,
-        {
-          localization: {
-            i18nKey: 'httpErrors.ai.providerConfigurationNotSet',
-          },
-        }
-      );
-    }
-  }
-
-  /**
-   * The enabled mapping that reroutes a gateway model to an admin custom model. Mappings are
-   * routing config that never leaves the backend; clients only see their effect (the model
-   * served, the price billed).
-   */
-  private findModelMapping(modelKey: string, aiConfig: IAIConfig | null | undefined) {
-    return aiConfig?.modelMappings?.find(
-      (item) => item.enabled !== false && item.sourceModelKey === modelKey
-    );
-  }
-
-  public resolveModelMapping(
-    modelKey: string,
-    llmProviders: LLMProvider[] = [],
-    aiConfig?: IAIConfig | null
-  ): IResolvedModelMapping {
-    if (!this.baseConfig.isCloud || !this.isGatewayModel(modelKey)) {
-      return { requestedModelKey: modelKey, effectiveModelKey: modelKey, mapped: false };
-    }
-
-    const mapping = this.findModelMapping(modelKey, aiConfig);
-    if (!mapping) {
-      return { requestedModelKey: modelKey, effectiveModelKey: modelKey, mapped: false };
-    }
-
-    if (mapping.targetModelKey === modelKey) {
-      throw new CustomHttpException(
-        'AI model mapping target cannot be the same as source',
-        HttpErrorCode.VALIDATION_ERROR,
-        {
-          localization: {
-            i18nKey: 'httpErrors.ai.providerConfigurationNotSet',
-          },
-        }
-      );
-    }
-    this.validateMappedTargetModel(mapping.targetModelKey, llmProviders);
-    return { requestedModelKey: modelKey, effectiveModelKey: mapping.targetModelKey, mapped: true };
-  }
-
-  public async resolveEffectiveModelKey(
-    modelKey: string,
-    llmProviders: LLMProvider[] = []
-  ): Promise<IResolvedModelMapping> {
-    if (!this.baseConfig.isCloud || !this.isGatewayModel(modelKey)) {
-      return { requestedModelKey: modelKey, effectiveModelKey: modelKey, mapped: false };
-    }
-
     const { aiConfig } = await this.settingService.getSetting([SettingKey.AI_CONFIG]);
-    return this.resolveModelMapping(modelKey, llmProviders, aiConfig);
-  }
-
-  /**
-   * Chat clients send either a full model key or a user-facing tier id. A tier
-   * resolves to the model the admin mapped it to at call time, so remapping a
-   * tier takes effect on every chat that picked it. An unset or hidden tier
-   * resolves to nothing and callers fall back to the default chat model.
-   */
-  resolveModelSelectionByConfig(
-    selection: string | undefined,
-    chatModel: IChatModelTierSlots | null | undefined
-  ): { modelKey?: string; modelTier?: IModelTierId } {
-    if (!selection) return {};
-    if (!isModelTierId(selection)) return { modelKey: selection };
-    const modelKey = getOfferedTierModelKey(chatModel, selection);
-    if (!modelKey) {
-      this.logger.warn(`[Model Tier] "${selection}" is not offered, using the default chat model`);
-      return {};
-    }
-    return { modelKey, modelTier: selection };
-  }
-
-  /** Tiers are instance-level admin config, so only a tier id needs the setting read. */
-  async resolveModelSelection(
-    selection: string | undefined
-  ): Promise<{ modelKey?: string; modelTier?: IModelTierId }> {
-    if (!isModelTierId(selection)) return this.resolveModelSelectionByConfig(selection, undefined);
-    const { aiConfig } = await this.settingService.getSetting([SettingKey.AI_CONFIG]);
-    return this.resolveModelSelectionByConfig(selection, aiConfig?.chatModel);
-  }
-
-  /**
-   * Parse owner/provider from gateway model ID
-   * @param modelId Gateway model ID (e.g., "anthropic/claude-sonnet-4" -> "anthropic")
-   */
-  private parseOwnerFromModelId(modelId: string): string | undefined {
-    const parts = modelId.split('/');
-    return parts.length > 1 ? parts[0].toLowerCase() : undefined;
+    return aiConfig ?? null;
   }
 
   // modelKey-> type@model@name
-  async getModelConfig(modelKey: string, llmProviders: LLMProvider[] = []) {
-    const { effectiveModelKey } = await this.resolveEffectiveModelKey(modelKey, llmProviders);
+  async getModelConfig(
+    modelKey: string,
+    llmProviders: LLMProvider[] = [],
+    options?: IInstanceAiConfigOption
+  ) {
+    let instanceAiConfig = options?.instanceAiConfig;
+    if (instanceAiConfig === undefined && this.isGatewayModel(modelKey)) {
+      instanceAiConfig = await this.resolveInstanceAiConfig();
+    }
+    const { effectiveModelKey } = await (instanceAiConfig !== undefined
+      ? this.resolveEffectiveModelKey(modelKey, llmProviders, { instanceAiConfig })
+      : this.resolveEffectiveModelKey(modelKey, llmProviders));
     const { type, model } = this.parseModelKey(effectiveModelKey);
 
     // Special handling for AI Gateway models
     if (this.isGatewayModel(effectiveModelKey)) {
-      const { aiConfig } = await this.settingService.getSetting([SettingKey.AI_CONFIG]);
+      const aiConfig =
+        instanceAiConfig !== undefined ? instanceAiConfig : await this.resolveInstanceAiConfig();
 
       if (!aiConfig?.aiGatewayApiKey) {
         throw new CustomHttpException(
@@ -365,19 +230,26 @@ export class AiService implements OnModuleInit {
   async getModelInstance(
     modelKey: string,
     llmProviders: LLMProvider[],
-    isImageGeneration: true
+    isImageGeneration: true,
+    options?: IInstanceAiConfigOption
   ): Promise<IImageModelInstance>;
   async getModelInstance(
     modelKey: string,
     llmProviders?: LLMProvider[],
-    isImageGeneration?: false
+    isImageGeneration?: false,
+    options?: IInstanceAiConfigOption
   ): Promise<ILanguageModelV2>;
   async getModelInstance(
     modelKey: string,
     llmProviders: LLMProvider[] = [],
-    isImageGeneration = false
+    isImageGeneration = false,
+    options?: IInstanceAiConfigOption
   ): Promise<ILanguageModelV2 | ImageModel> {
-    const { type, model, baseUrl, apiKey } = await this.getModelConfig(modelKey, llmProviders);
+    const { type, model, baseUrl, apiKey } = await this.getModelConfig(
+      modelKey,
+      llmProviders,
+      options
+    );
 
     // For AI Gateway models, use official gateway provider from AI SDK
     // See: https://ai-sdk.dev/providers/ai-sdk-providers/ai-gateway
@@ -555,23 +427,19 @@ export class AiService implements OnModuleInit {
     return config;
   }
 
-  async getAIConfigBySpaceId(spaceId: string) {
-    const { aiConfig } = await this.settingService.getSetting();
-    let config = await this.getMergedAIConfig({ spaceId }, aiConfig);
-    const tierCreditRatio = this.getChatTierCreditRatio(
-      config.chatModel,
-      config.llmProviders,
-      aiConfig
-    );
-    if (tierCreditRatio) {
-      config = { ...config, chatModel: { ...config.chatModel, tierCreditRatio } } as IAIConfig;
-    }
-
+  async getAIConfigBySpaceId(
+    spaceId: string,
+    options?: IInstanceAiConfigOption
+  ): Promise<IGetAIConfig> {
+    const instanceAiConfig = await this.resolveInstanceAiConfig(options);
+    const config = await this.getMergedAIConfig({ spaceId }, instanceAiConfig);
     // Fetch tags for the lg chat model and include in response
     const lgModelKey = config.chatModel?.lg;
     if (lgModelKey) {
       try {
-        const tags = await this.getModelTags(lgModelKey, config.llmProviders);
+        const tags = await this.getModelTags(lgModelKey, config.llmProviders, {
+          instanceAiConfig,
+        });
         if (tags.length > 0) {
           // Add tags to chatModel response (IGetAIConfig extends IAIConfig with tags)
           return {
@@ -590,85 +458,15 @@ export class AiService implements OnModuleInit {
     return config as IGetAIConfig;
   }
 
-  /**
-   * What the platform bills a model key at: a mapped gateway model at its target's configured
-   * price, a space BYOK model at nothing. Read from the admin config alone; a gateway model
-   * without a saved price and a mapping target that fails validation are left unpriced
-   * rather than resolved here.
-   */
-  private getBilledModelPricing(
-    modelKey: string,
-    llmProviders: LLMProvider[],
-    aiConfig: IAIConfig | null | undefined
-  ): IModelPricing | undefined {
-    const mapping =
-      this.baseConfig.isCloud && this.isGatewayModel(modelKey)
-        ? this.findModelMapping(modelKey, aiConfig)
-        : undefined;
-    const effectiveModelKey = mapping?.targetModelKey ?? modelKey;
-    if (!this.isInstanceAIModelByConfig(effectiveModelKey, llmProviders)) return undefined;
-    const { model } = this.parseModelKey(effectiveModelKey);
-    if (!model) return undefined;
-    if (this.isGatewayModel(effectiveModelKey)) {
-      return normalizeGatewayPricing(
-        aiConfig?.gatewayModels?.find((gatewayModel) => gatewayModel.id === model)?.pricing
-      );
-    }
-    return findProviderForModelKey(llmProviders, effectiveModelKey)?.modelConfigs?.[model]?.pricing;
-  }
-
-  /**
-   * Credit ratio of each offered tier against the default tier, from what each tier bills,
-   * weighted 75% input + 25% output (the token mix a chat turn has). Tiers without a billed
-   * price are left out, and nothing is returned when the default tier has none or when
-   * the deployment is self-hosted, which has no credit billing.
-   */
-  getChatTierCreditRatio(
-    chatModel: IChatModelTierSlots | null | undefined,
-    llmProviders: LLMProvider[],
-    aiConfig: IAIConfig | null | undefined
-  ): IModelTierCreditRatio | undefined {
-    if (!this.baseConfig.isCloud) return undefined;
-    const costOf = (tier: IModelTierId): number | undefined => {
-      const modelKey = getOfferedTierModelKey(chatModel, tier);
-      const pricing = modelKey
-        ? this.getBilledModelPricing(modelKey, llmProviders, aiConfig)
-        : undefined;
-      if (!pricing?.input || !pricing?.output) return undefined;
-      const cost =
-        Number.parseFloat(pricing.input) * 0.75 + Number.parseFloat(pricing.output) * 0.25;
-      return Number.isFinite(cost) ? cost : undefined;
-    };
-    const baseline = costOf(getDefaultModelTier(chatModel));
-    if (!baseline) return undefined;
-    const ratios = MODEL_TIER_IDS.flatMap((tier) => {
-      const cost = costOf(tier);
-      return cost === undefined ? [] : [[tier, cost / baseline] as const];
-    });
-    return ratios.length ? Object.fromEntries(ratios) : undefined;
-  }
-
-  /** The admin config's own tiers; every provider there is an instance provider. */
-  getAdminChatTierCreditRatio(
-    aiConfig: IAIConfig | null | undefined
-  ): IModelTierCreditRatio | undefined {
-    if (!aiConfig) return undefined;
-    const llmProviders = (aiConfig.llmProviders ?? []).map((provider) => ({
-      ...provider,
-      isInstance: true,
-    }));
-    return this.getChatTierCreditRatio(aiConfig.chatModel, llmProviders, aiConfig);
-  }
-
   async getAIDisableAIActions(baseId: string) {
     const spaceId = await this.getSpaceIdByBaseId(baseId);
     return { disableActions: await this.getDisableAIActionsBySpaceId(spaceId) };
   }
 
   /** The permission guard has already loaded this base for the request; reuse its row. */
-  private async getSpaceIdByBaseId(baseId: string) {
+  protected async getSpaceIdByBaseId(baseId: string) {
     const base = await getBaseCached(this.cls, this.prismaService, baseId);
-    if (!base) {
+    if (!base || base.deletedTime != null) {
       throw new CustomHttpException('Project not found', HttpErrorCode.NOT_FOUND, {
         localization: { i18nKey: 'httpErrors.base.notFound' },
       });
@@ -711,22 +509,11 @@ export class AiService implements OnModuleInit {
     return config && { ...config, disableActions };
   }
 
-  async getSimplifiedAIConfig(baseId: string) {
-    try {
-      return this.simplifyAIConfig(await this.getAIConfig(baseId));
-    } catch {
-      return null;
-    }
-  }
-
-  /** What a base's users see of its AI config: no credentials, and on Cloud no system providers. */
+  /** What a base's users see of its AI config: no credentials. */
   simplifyAIConfig(config: Awaited<ReturnType<AiService['getAIConfigBySpaceId']>>) {
-    const llmProviders = this.baseConfig.isCloud
-      ? config.llmProviders.filter(({ isInstance }) => !isInstance)
-      : config.llmProviders;
     return {
       enable: config.enable,
-      llmProviders: llmProviders.map(({ type, name, models, isInstance, modelConfigs }) => ({
+      llmProviders: config.llmProviders.map(({ type, name, models, isInstance, modelConfigs }) => ({
         type,
         name,
         models,
@@ -779,16 +566,6 @@ export class AiService implements OnModuleInit {
     return text;
   }
 
-  async getInstanceAIConfig() {
-    if (!this.baseConfig.isCloud) return null;
-
-    const { aiConfig } = await this.settingService.getSetting();
-
-    if (!aiConfig?.chatModel?.lg) return null;
-
-    return aiConfig;
-  }
-
   findModelInProviders(modelKey: string, llmProviders: LLMProvider[]): boolean {
     return findProviderForModelKey(llmProviders, modelKey) !== undefined;
   }
@@ -803,7 +580,7 @@ export class AiService implements OnModuleInit {
     return modelKey.endsWith(`@${INSTANCE_PROVIDER_NAME}`);
   }
 
-  private findFirstModelKey(llmProviders: LLMProvider[]): string | undefined {
+  protected findFirstModelKey(llmProviders: LLMProvider[]): string | undefined {
     for (const provider of llmProviders) {
       const model = provider.models
         .split(',')
@@ -813,84 +590,13 @@ export class AiService implements OnModuleInit {
     }
   }
 
-  async getChatModelInstance(baseId: string) {
-    return this.chatModelInstanceOf(await this.getAIConfig(baseId));
-  }
-
-  async getChatModelInstanceBySpaceId(spaceId: string) {
-    return this.chatModelInstanceOf(await this.getAIConfigBySpaceId(spaceId));
-  }
-
-  private async chatModelInstanceOf({
-    chatModel,
-    llmProviders,
-  }: Awaited<ReturnType<AiService['getAIConfig']>>) {
-    if (!chatModel?.lg) {
-      throw new CustomHttpException('AI chat model lg is not set', HttpErrorCode.VALIDATION_ERROR, {
-        localization: {
-          i18nKey: 'httpErrors.ai.chatModelLgNotSet',
-        },
-      });
-    }
-
-    // Check if lg model is a gateway model
-    const isGateway = this.isGatewayModel(chatModel.lg);
-    let isInstance = false;
-
-    if (isGateway) {
-      // Gateway models are instance-level (from admin config)
-      isInstance = true;
-    } else {
-      // Standard provider lookup
-      const lgProvider = findProviderForModelKey(llmProviders, chatModel?.lg ?? '');
-      if (!lgProvider) {
-        throw new CustomHttpException(
-          'AI chat model lg provider is not set',
-          HttpErrorCode.VALIDATION_ERROR,
-          {
-            localization: {
-              i18nKey: 'httpErrors.ai.chatModelLgProviderNotSet',
-            },
-          }
-        );
-      }
-      isInstance = !!lgProvider.isInstance;
-    }
-
-    if (!chatModel?.sm) {
-      throw new CustomHttpException('AI chat model sm is not set', HttpErrorCode.VALIDATION_ERROR, {
-        localization: {
-          i18nKey: 'httpErrors.ai.chatModelSmNotSet',
-        },
-      });
-    }
-    if (!chatModel?.md) {
-      throw new CustomHttpException('AI chat model md is not set', HttpErrorCode.VALIDATION_ERROR, {
-        localization: {
-          i18nKey: 'httpErrors.ai.chatModelMdNotSet',
-        },
-      });
-    }
-
-    return {
-      sm: await this.getModelInstance(chatModel?.sm, llmProviders),
-      md: await this.getModelInstance(chatModel?.md, llmProviders),
-      lg: await this.getModelInstance(chatModel?.lg, llmProviders),
-      ability: chatModel?.ability,
-      isInstance,
-      lgModelKey: chatModel.lg,
-      mdModelKey: chatModel.md,
-      smModelKey: chatModel.sm,
-    };
-  }
-
   /**
    * Get gateway model configuration by modelId
    * First checks local gatewayModels config, then falls back to API
    */
-  async getGatewayModelConfig(modelId: string) {
+  async getGatewayModelConfig(modelId: string, options?: IInstanceAiConfigOption) {
     // First check local config (admin-configured models)
-    const { aiConfig } = await this.settingService.getSetting([SettingKey.AI_CONFIG]);
+    const aiConfig = await this.resolveInstanceAiConfig(options);
     const gatewayModels = aiConfig?.gatewayModels ?? [];
     const localModel = gatewayModels.find((m) => m.id === modelId);
     if (localModel) {
@@ -923,13 +629,19 @@ export class AiService implements OnModuleInit {
    * @param modelKey - Model key in format: type@model@name
    * @param llmProviders - List of configured LLM providers (required for custom providers)
    */
-  async getModelTags(modelKey: string, llmProviders: LLMProvider[]): Promise<GatewayModelTag[]> {
+  async getModelTags(
+    modelKey: string,
+    llmProviders: LLMProvider[],
+    options?: IInstanceAiConfigOption
+  ): Promise<GatewayModelTag[]> {
     const { type, model } = this.parseModelKey(modelKey);
 
     // AI Gateway models: get tags from gateway config
     if (type === LLMProviderType.AI_GATEWAY) {
       try {
-        const gatewayModel = await this.getGatewayModelConfig(model);
+        const gatewayModel = options
+          ? await this.getGatewayModelConfig(model, options)
+          : await this.getGatewayModelConfig(model);
         if (gatewayModel) {
           return this.addImageInputTagForImageGeneration(model, gatewayModel.tags ?? []);
         }
@@ -970,62 +682,9 @@ export class AiService implements OnModuleInit {
   }
 
   /**
-   * Get gateway model pricing for billing calculation
-   * First checks local gatewayModels config, then falls back to API
-   */
-  async getGatewayModelPricing(modelId: string) {
-    // First check local config (admin-configured models)
-    const { aiConfig } = await this.settingService.getSetting([SettingKey.AI_CONFIG]);
-    const gatewayModels = aiConfig?.gatewayModels ?? [];
-    const localModel = gatewayModels.find((m) => m.id === modelId);
-    if (localModel?.pricing) {
-      // Normalize handles both camelCase (admin UI) and snake_case (legacy stored data)
-      const pricing = normalizeGatewayPricing(localModel.pricing);
-      this.logger.debug(
-        `[getGatewayModelPricing] Found local pricing for ${modelId}: ${JSON.stringify(pricing)}`
-      );
-      return pricing;
-    }
-
-    // If not found locally, fetch from API (already normalized by convertGatewayApiModel)
-    try {
-      const apiModel = await this.getGatewayApiModel(modelId);
-      if (apiModel?.pricing) {
-        this.logger.debug(
-          `[getGatewayModelPricing] Found API pricing for ${modelId}: ${JSON.stringify(apiModel.pricing)}`
-        );
-        return apiModel.pricing;
-      }
-    } catch {
-      this.logger.warn(`[getGatewayModelPricing] Failed to fetch API pricing for ${modelId}`);
-    }
-
-    this.logger.debug(
-      `[getGatewayModelPricing] No pricing found for ${modelId}, will use default rates`
-    );
-    return undefined;
-  }
-
-  /**
-   * Gateway reference pricing straight from the Gateway API, bypassing any
-   * admin-configured local override (which may carry a markup). Returns
-   * undefined when the model has no gateway reference or the fetch fails,
-   * so callers can fall back to getGatewayModelPricing.
-   */
-  async getGatewayReferencePricing(modelId: string) {
-    try {
-      const apiModel = await this.getGatewayApiModel(modelId);
-      return apiModel?.pricing;
-    } catch {
-      this.logger.warn(`[getGatewayReferencePricing] Failed to fetch API pricing for ${modelId}`);
-      return undefined;
-    }
-  }
-
-  /**
    * Get a specific model from Gateway API
    */
-  private async getGatewayApiModel(modelId: string): Promise<IGatewayApiModel | undefined> {
+  protected async getGatewayApiModel(modelId: string): Promise<IGatewayApiModel | undefined> {
     const models = await this.aiGatewayModelsService.getGatewayModels();
     // The list object is shared until its next reload, so the index is built once per list.
     let index = gatewayModelIndexes.get(models);
@@ -1038,77 +697,5 @@ export class AiService implements OnModuleInit {
       gatewayModelIndexes.set(models, index);
     }
     return index.get(gatewayModelMatchKey(modelId));
-  }
-
-  /**
-   * Get attachment transfer mode from aiConfig
-   * @returns 'url' (default) or 'base64'
-   */
-  async getAttachmentTransferMode(): Promise<'url' | 'base64'> {
-    const { aiConfig } = await this.settingService.getSetting([SettingKey.AI_CONFIG]);
-    return aiConfig?.attachmentTransferMode || 'url';
-  }
-
-  /**
-   * Find the first model that supports vision capability from configured models.
-   * Searches in order: gateway models (enabled), then custom llm providers.
-   * Returns complete model info to avoid redundant lookups.
-   *
-   * @param llmProviders - List of configured LLM providers
-   * @returns Complete vision model info, or undefined if none found
-   */
-  // eslint-disable-next-line sonarjs/cognitive-complexity
-  async findFirstVisionModel(llmProviders: LLMProvider[]): Promise<
-    | {
-        modelKey: string;
-        modelInstance: ILanguageModelV2;
-        isInstance: boolean;
-        tags: GatewayModelTag[];
-      }
-    | undefined
-  > {
-    const { aiConfig } = await this.settingService.getSetting([SettingKey.AI_CONFIG]);
-
-    // 1. Check gateway models first (they are typically more capable)
-    const gatewayModels = aiConfig?.gatewayModels ?? [];
-    for (const model of gatewayModels) {
-      if (!model.enabled) continue;
-
-      if (model.tags?.includes('vision')) {
-        const modelKey = this.buildGatewayModelKey(model.id);
-        const modelInstance = await this.getModelInstance(modelKey, llmProviders);
-        return {
-          modelKey,
-          modelInstance,
-          isInstance: true, // Gateway models are always instance-level
-          tags: model.tags,
-        };
-      }
-    }
-
-    // 2. Check custom LLM providers
-    for (const provider of llmProviders) {
-      const models = provider.models?.split(',').map((m) => m.trim()) ?? [];
-      for (const model of models) {
-        const modelConfig = provider.modelConfigs?.[model];
-        if (!modelConfig) continue;
-
-        // Check tags (new format) or ability (backward compatibility)
-        const tags: GatewayModelTag[] =
-          modelConfig.tags ?? getChatModelTagsFromAbility(modelConfig.ability) ?? [];
-        if (tags.includes('vision')) {
-          const modelKey = `${provider.type}@${model}@${provider.name}`;
-          const modelInstance = await this.getModelInstance(modelKey, llmProviders);
-          return {
-            modelKey,
-            modelInstance,
-            isInstance: !!provider.isInstance,
-            tags,
-          };
-        }
-      }
-    }
-
-    return undefined;
   }
 }

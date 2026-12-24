@@ -30,7 +30,8 @@ export class JwtStrategy extends PassportStrategy(Strategy, JWT_TOKEN_STRATEGY_N
     });
   }
 
-  async validate(req: Request, payload: IJwtAuthInfo | IJwtAuthInternalInfo) {
+  async validate(req: Request, payload: (IJwtAuthInfo | IJwtAuthInternalInfo) & { exp?: number }) {
+    this.cls.set('jwtExpiresAt', payload.exp);
     if ('baseId' in payload) {
       // A base-scoped token is only ever minted by getTempInternalToken with an
       // explicit `type`. Anything else that merely carries a baseId (e.g. a

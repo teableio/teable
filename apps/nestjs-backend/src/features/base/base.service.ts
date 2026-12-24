@@ -937,6 +937,14 @@ export class BaseService {
     }
   }
 
+  /** Whoever may export a project may read its records, but a token only if it was granted that. */
+  async assertCanExportRecords(baseId: string) {
+    const accessTokenId = this.cls.get('accessTokenId');
+    if (accessTokenId) {
+      await this.permissionService.validPermissions(baseId, ['record|read'], accessTokenId);
+    }
+  }
+
   private async checkBaseCreatePermission(spaceId: string) {
     await this.permissionService.validPermissions(spaceId, ['base|create']);
 

@@ -1,14 +1,27 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { INestApplication } from '@nestjs/common';
-import { FieldKeyType, FieldType, getActionTriggerChannel, IdPrefix, ViewType } from '@teable/core';
+import {
+  FieldKeyType,
+  FieldType,
+  getActionTriggerChannel,
+  IdPrefix,
+  Relationship,
+  Role,
+  ViewType,
+} from '@teable/core';
 import {
   createBaseShare,
+  deleteBaseCollaborator,
   deleteBaseShare,
+  deleteView,
   disableShareView,
+  emailBaseInvitation,
   enableShareView,
   getBaseNodeList,
   getTrashItems,
+  PrincipalType,
   restoreTrash,
+  SING_OUT,
   TrashType,
   updateBaseShare,
   updateRecord,
@@ -16,6 +29,7 @@ import {
   updateViewColumnMeta,
   updateViewName,
   updateViewShareMeta,
+  USER_ME,
 } from '@teable/openapi';
 import type { ITableFullVo, ITrashItemVo } from '@teable/openapi';
 import type { Connection } from 'sharedb/lib/client';
@@ -325,6 +339,215 @@ describe('ShareDB ops catch-up access (e2e)', () => {
     await deleteBaseShare(baseId, baseShareId);
   });
 
+  describe('access that ends while the connection is open', () => {
+    const rename = async (name: string) => {
+      await updateTableName(baseId, table.id, { name });
+      await updateField(table.id, table.fields[0].id, { name });
+      await updateRecord(table.id, recordId(), {
+        fieldKeyType: FieldKeyType.Id,
+        record: { fields: { [table.fields[0].id]: name } },
+      });
+    };
+
+    /** Subscribes to a table, its field and its row, and collects what is heard of each. */
+    const listenToAll = (credentials: Parameters<typeof connect>[0]) =>
+      Promise.all(
+        [
+          [`${IdPrefix.Table}_${baseId}`, table.id],
+          [`${IdPrefix.Field}_${table.id}`, table.fields[0].id],
+          [recordCollection(), recordId()],
+        ].map(async ([collection, docId]) => {
+          const connection = connect(credentials);
+          const ops = liveOpsFor(connection, collection, docId);
+          expect((await subscribeAt(connection, collection, docId)).error).toBeUndefined();
+          return ops;
+        })
+      );
+
+    const joinAsViewer = async (label: string) => {
+      const email = `ops-access-${label}-${Date.now()}@example.com`;
+      const axios = await createNewUserAxios({ email, password: '12345678' });
+      await emailBaseInvitation({
+        baseId,
+        emailBaseInvitationRo: { emails: [email], role: Role.Viewer },
+      });
+      const { id } = (await axios.get<{ id: string }>(USER_ME)).data;
+      return { axios, id, cookie: asCookieHeader(axios.defaults.headers.Cookie) };
+    };
+
+    const hears = (ops: unknown[][], name: string) =>
+      ops.map((heard) => JSON.stringify(heard).includes(name));
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    const expectToEnd = async (
+      credentials: Parameters<typeof connect>[0],
+      end: () => Promise<unknown>
+    ) => {
+      const owner = await listenToAll({ cookie: ownerCookie });
+      const subject = await listenToAll(credentials);
+      const before = `before ${Date.now()}`;
+      await rename(before);
+      await vi.waitFor(() => expect(hears(subject, before)).toEqual([true, true, true]), {
+        timeout: 8000,
+      });
+
+      await end();
+      // The answer a connection got when it subscribed is kept for a minute
+      vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 61_000 });
+      const after = `after ${Date.now()}`;
+      await rename(after);
+      await vi.waitFor(() => expect(hears(owner, after)).toEqual([true, true, true]), {
+        timeout: 8000,
+      });
+      await sleep(800);
+      expect(hears(subject, after)).toEqual([false, false, false]);
+    };
+
+    it('is no longer heard by a collaborator who was removed', async () => {
+      const { id, cookie } = await joinAsViewer('removed');
+      await expectToEnd({ cookie }, () =>
+        deleteBaseCollaborator({
+          baseId,
+          deleteBaseCollaboratorRo: { principalId: id, principalType: PrincipalType.User },
+        })
+      );
+    });
+
+    it('is no longer heard by a session that signed out', async () => {
+      const { axios, cookie } = await joinAsViewer('signed-out');
+      await expectToEnd({ cookie }, () => axios.post(SING_OUT));
+    });
+
+    it('is no longer heard through a project share that was turned off', async () => {
+      const nodes = (await getBaseNodeList(baseId)).data;
+      const { shareId: baseShareId } = (
+        await createBaseShare(baseId, {
+          nodeId: nodes.find(({ resourceId }) => resourceId === table.id)!.id,
+        })
+      ).data;
+      await expectToEnd({ baseShareId }, () => deleteBaseShare(baseId, baseShareId));
+    });
+
+    it.each([
+      [
+        'was turned off',
+        (viewId: string) => disableShareView({ tableId: table.id, viewId }),
+        11_000,
+        [false, false],
+      ],
+      [
+        'no longer includes records',
+        (viewId: string) => updateViewShareMeta(table.id, viewId, { includeRecords: false }),
+        61_000,
+        [true, false],
+      ],
+      [
+        'was given a password',
+        (viewId: string) => updateViewShareMeta(table.id, viewId, { password: 'later on' }),
+        11_000,
+        [false, false],
+      ],
+      [
+        'belongs to a view that was deleted',
+        (viewId: string) => deleteView(table.id, viewId),
+        11_000,
+        [false, false],
+      ],
+    ])('is no longer heard through a view share that %s', async (_label, end, within, expected) => {
+      const view = await createView(table.id, { name: 'shared', type: ViewType.Grid });
+      const { shareId: endingShareId } = (
+        await enableShareView({ tableId: table.id, viewId: view.id })
+      ).data;
+      const heard = await Promise.all(
+        [
+          [`${IdPrefix.Field}_${table.id}`, table.fields[0].id],
+          [recordCollection(), recordId()],
+        ].map(async ([collection, docId]) => {
+          const visitor = connect({ shareId: endingShareId });
+          const ops = liveOpsFor(visitor, collection, docId);
+          expect((await subscribeAt(visitor, collection, docId)).error).toBeUndefined();
+          return ops;
+        })
+      );
+      const before = `before ${Date.now()}`;
+      await rename(before);
+      await vi.waitFor(() => expect(hears(heard, before)).toEqual([true, true]), {
+        timeout: 8000,
+      });
+
+      await end(view.id);
+      vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + within });
+      heard.forEach((ops) => (ops.length = 0));
+      const after = `after ${Date.now()}`;
+      await rename(after);
+      await sleep(1500);
+      // Nothing at all: an op says who made the edit even without its values
+      expect(heard.map((ops) => ops.length > 0)).toEqual(expected);
+    });
+  });
+
+  describe('what the record picker of a link field hears', () => {
+    // It names the link field where the visitor of a view share names the share.
+    let linkFieldId: string;
+
+    const listen = async (cookie: string) => {
+      const picker = connect({ cookie, shareId: linkFieldId });
+      await connected(picker);
+      const { promise, resolve, reject } = Promise.withResolvers<void>();
+      const query = picker.createSubscribeQuery(recordCollection(), {}, {}, (err) =>
+        err ? reject(err) : resolve()
+      );
+      await promise;
+      const heard: unknown[] = [];
+      query.results.find(({ id }) => id === recordId())!.on('op', (op: unknown) => heard.push(op));
+      return heard;
+    };
+
+    const edit = (name: string) =>
+      updateRecord(table.id, recordId(), {
+        fieldKeyType: FieldKeyType.Id,
+        record: { fields: { [table.fields[0].id]: name } },
+      });
+
+    beforeAll(async () => {
+      const field = await createField(otherTable.id, {
+        name: 'Picks',
+        type: FieldType.Link,
+        options: { relationship: Relationship.ManyMany, foreignTableId: table.id },
+      });
+      linkFieldId = field.id;
+    });
+
+    it('is the edits of the linked table, until the member is removed', async () => {
+      const email = `ops-access-picker-${Date.now()}@example.com`;
+      const axios = await createNewUserAxios({ email, password: '12345678' });
+      await emailBaseInvitation({
+        baseId,
+        emailBaseInvitationRo: { emails: [email], role: Role.Editor },
+      });
+      const { id } = (await axios.get<{ id: string }>(USER_ME)).data;
+      const heard = await listen(asCookieHeader(axios.defaults.headers.Cookie));
+      await edit('picked before');
+      await vi.waitFor(() => expect(JSON.stringify(heard)).toContain('picked before'), {
+        timeout: 8000,
+      });
+
+      await deleteBaseCollaborator({
+        baseId,
+        deleteBaseCollaboratorRo: { principalId: id, principalType: PrincipalType.User },
+      });
+      vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 11_000 });
+      heard.length = 0;
+      await edit('picked after');
+      await sleep(1500);
+      vi.useRealTimers();
+      expect(heard).toEqual([]);
+    });
+  });
+
   describe('what the visitor of a view share hears', () => {
     let shared: ITableFullVo;
     let sharedShareId: string;
@@ -483,12 +706,13 @@ describe('ShareDB ops catch-up access (e2e)', () => {
       expect((await subscribeAt(visitor, views, view.id)).error).toBeUndefined();
       await hearBothEdits(heard, 'while it is shared');
 
+      // The change of the view ends it at once, without waiting for a kept answer to expire
       await disableShareView({ tableId: shared.id, viewId: view.id });
-      await vi.waitFor(() => expect(viewOps.length).toBeGreaterThan(0), { timeout: 8000 });
+      await sleep(800);
       heard.length = 0;
       await edit({ [shownId]: 'after it ended' });
-      await vi.waitFor(() => expect(heard.length).toBeGreaterThan(0), { timeout: 8000 });
-      expect(JSON.stringify(heard)).not.toContain('after it ended');
+      await sleep(1500);
+      expect([heard, viewOps]).toEqual([[], []]);
     });
 
     it('is everything when the share includes hidden columns', async () => {

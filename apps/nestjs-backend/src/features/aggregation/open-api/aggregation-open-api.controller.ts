@@ -158,7 +158,7 @@ export class AggregationOpenApiController {
 
   @InteractiveQueryCancellation()
   @Get()
-  @Permissions('table|read')
+  @Permissions('record|read')
   @UseV2Feature('getAggregation')
   async getAggregation(
     @Param('tableId') tableId: string,
@@ -171,7 +171,7 @@ export class AggregationOpenApiController {
 
   @InteractiveQueryCancellation()
   @Get('/row-count')
-  @Permissions('table|read')
+  @Permissions('record|read')
   @UseV2Feature('getRowCount')
   async getRowCount(
     @Param('tableId') tableId: string,
@@ -184,7 +184,7 @@ export class AggregationOpenApiController {
 
   @InteractiveQueryCancellation()
   @Get('/record-index')
-  @Permissions('table|read')
+  @Permissions('record|read')
   @UseV2Feature('getRecordIndex')
   async getRecordIndex(
     @Param('tableId') tableId: string,
@@ -197,7 +197,7 @@ export class AggregationOpenApiController {
 
   @InteractiveQueryCancellation()
   @Get('/search-count')
-  @Permissions('table|read')
+  @Permissions('record|read')
   @UseV2Feature('getSearchCount')
   async getSearchCount(
     @Param('tableId') tableId: string,
@@ -212,7 +212,7 @@ export class AggregationOpenApiController {
 
   @InteractiveQueryCancellation()
   @Get('/search-cell-count')
-  @Permissions('table|read')
+  @Permissions('record|read')
   @UseV2Feature('getSearchCount', { always: true })
   async getSearchCellCount(
     @Param('tableId') tableId: string,
@@ -227,7 +227,7 @@ export class AggregationOpenApiController {
   @InteractiveQueryCancellation()
   @Post('/search-matches')
   @HttpCode(200)
-  @Permissions('table|read')
+  @Permissions('record|read')
   @UseV2Feature('getSearchIndex', { always: true })
   async getSearchMatches(
     @Param('tableId') tableId: string,
@@ -243,7 +243,7 @@ export class AggregationOpenApiController {
 
   @InteractiveQueryCancellation()
   @Get('/search-index')
-  @Permissions('table|read')
+  @Permissions('record|read')
   @UseV2Feature('getSearchIndex')
   async getSearchIndex(
     @Param('tableId') tableId: string,
@@ -258,7 +258,7 @@ export class AggregationOpenApiController {
 
   @InteractiveQueryCancellation()
   @Get('/group-points')
-  @Permissions('table|read')
+  @Permissions('record|read')
   @UseV2Feature('getGroupPoints')
   async getGroupPoints(
     @Param('tableId') tableId: string,
@@ -271,7 +271,7 @@ export class AggregationOpenApiController {
 
   @InteractiveQueryCancellation()
   @Get('/calendar-daily-collection')
-  @Permissions('table|read')
+  @Permissions('record|read')
   @UseV2Feature('getCalendarDailyCollection')
   async getCalendarDailyCollection(
     @Param('tableId') tableId: string,
@@ -290,7 +290,7 @@ export class AggregationOpenApiController {
 
   @InteractiveQueryCancellation()
   @Get('/selection')
-  @Permissions('table|read')
+  @Permissions('record|read')
   @UseV2Feature('getAggregation')
   async getSelectionAggregation(
     @Param('tableId') tableId: string,
@@ -305,7 +305,7 @@ export class AggregationOpenApiController {
   }
 
   @Get('/task-status-collection')
-  @Permissions('table|read')
+  @Permissions('record|read')
   @UseV2Feature('getTaskStatusCollection')
   async getTaskStatusCollection(
     @Param('tableId') _tableId: string
