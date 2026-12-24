@@ -409,13 +409,16 @@
     "openBase": "プロジェクトを開く",
     "issuesSummary": "インポート中に {{count}} 件の調整がありました：",
     "issuesMore": "他 {{count}} 件…",
+    "issuesShowAll": "すべて表示",
     "issue": {
       "fieldDegraded": "{{tableName}} / {{fieldName}}：{{fromType}} → {{toType}}",
       "fieldSkipped": "{{tableName}} / {{fieldName}}（{{fromType}}）はスキップされました：{{reason}}",
       "viewSkipped": "{{tableName}} / ビュー「{{viewName}}」（{{fromType}}）はスキップされました",
       "viewSkippedWithReason": "{{tableName}} / ビュー「{{viewName}}」（{{fromType}}）はスキップされました：{{reason}}",
       "valuesDropped": "{{tableName}} / {{fieldName}}：{{count}} 件の値が破棄されました（{{reason}}）",
-      "viewConfigDegraded": "{{tableName}} / ビュー「{{viewName}}」：{{reason}}"
+      "viewConfigDegraded": "{{tableName}} / ビュー「{{viewName}}」：{{reason}}",
+      "fieldRenamed": "{{tableName}} / {{fieldName}}：この名前はテーブル内で既に使われているため、フィールド名は「{{keptName}}」になりました",
+      "fieldRenamedWithReason": "{{tableName}} / {{fieldName}} の名前を変更できませんでした：{{reason}}"
     },
     "phase": {
       "fetchingSchema": "Airtable のベース構造を読み込み中",
@@ -446,6 +449,7 @@
       "helpStep3": "読み取り専用リンクをコピーして上の入力欄に貼り付ける",
       "linkPlaceholder": "共有リンクを貼り付け",
       "mismatch": "この共有リンクは選択中のベースとは別のベースを指しています。",
+      "notSharedBase": "これはベースの共有リンクではありません（アドレスバーからコピーしたリンクなど）。以下の手順で「/shr」を含むリンクを取得してください。",
       "disableReminder": "完了しました。Airtable で共有リンクをオフにできます。"
     }
   },

@@ -47,6 +47,7 @@ import { V2TableDeleteSideEffectService } from './v2-table-delete-side-effect.se
 import { V2TablePropertiesCompatService } from './v2-table-properties-compat.service';
 import { V2UserRenamePropagationService } from './v2-user-rename-propagation.service';
 import { V2ViewDeleteSideEffectService } from './v2-view-delete-side-effect.service';
+import { V2ViewSharePasswordHasher } from './v2-view-share-password-hasher';
 import { V2ViewShareSideEffectService } from './v2-view-share-side-effect.service';
 import { V2ViewTrashSnapshotService } from './v2-view-trash-snapshot.service';
 import { BaseVcsController } from './vcs/base-vcs.controller';
@@ -176,6 +177,7 @@ export const toV2HttpError = (
     V2SchemaOperationRunnerService,
     V2TableDeleteSideEffectService,
     V2TablePropertiesCompatService,
+    V2ViewSharePasswordHasher,
     V2ViewTrashSnapshotService,
     V2ViewTrashService,
     V2ViewDeleteSideEffectService,

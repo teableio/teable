@@ -8,6 +8,7 @@
 import {
   domainError,
   err,
+  FieldId,
   FieldOperationKind,
   isRecordsBatchUpdatedEvent,
   ok,
@@ -273,6 +274,275 @@ describe('T8854 conditional record writes in bounded batches (e2e)', () => {
     );
     expect(await countByStatus(ctx, target, 'remove')).toBe(0);
     expect(await countByStatus(ctx, target, 'keep')).toBe(3);
+  });
+
+  describe('T9024: persisted v1 record ids', () => {
+    const legacyIds = ["rec-imported_o'brien", 'legacy.imported-2', 'rec-imported-3'];
+
+    const seedRestored = async (target: StatusTable, regularCount = 1) => {
+      const ids = await seedRows(ctx, target, legacyIds.length + regularCount, 'Open');
+      await ctx.drainOutbox();
+      // Emulate an archive that retained its row ids. All later writes use the public API.
+      for (const [index, id] of legacyIds.entries()) {
+        // Include the final page when a write spans multiple transactions.
+        const rowIndex = index === legacyIds.length - 1 ? ids.length - 1 : index;
+        await sql`
+          UPDATE ${sql.table(target.dbTableName)}
+          SET __id = ${id}
+          WHERE __id = ${ids[rowIndex]}
+        `.execute(ctx.testContainer.db);
+        ids[rowIndex] = id;
+      }
+      return ids;
+    };
+
+    const storedColumn = async (fieldId: string) => {
+      const field = await ctx.testContainer.db
+        .selectFrom('field')
+        .select('db_field_name')
+        .where('id', '=', fieldId)
+        .executeTakeFirstOrThrow();
+      return field.db_field_name;
+    };
+
+    const markDone = (target: StatusTable) =>
+      ctx.updateRecords({
+        tableId: target.table.id,
+        fields: { [target.statusId]: 'Done' },
+        filter: statusFilter(target, 'Open'),
+      });
+
+    it.each([1, SELECTOR_UPDATE_BATCH_SIZE])(
+      'reports, undoes and redoes changes with %i regular rows',
+      async (regularCount) => {
+        const target = await createStatusTable(ctx, 'Mixed restored ids');
+        const ids = await seedRestored(target, regularCount);
+        const eventsBefore = ctx.testContainer.eventBus.events().length;
+        const result = await markDone(target);
+        expect(await countByStatus(ctx, target, 'Done')).toBe(ids.length);
+        expect(result.updatedCount).toBe(ids.length);
+        const updatedIds = updatePageEvents(ctx, target, eventsBefore).flatMap((event) =>
+          event.updates.map((update) => update.recordId)
+        );
+        expect(updatedIds.sort()).toEqual([...ids].sort());
+        await executeUndo(ctx, target.table.id);
+        expect(await countByStatus(ctx, target, 'Open')).toBe(ids.length);
+        await executeRedo(ctx, target.table.id);
+        expect(await countByStatus(ctx, target, 'Done')).toBe(ids.length);
+      }
+    );
+
+    it('keeps an earlier edit intact when undoing a filter matching only restored ids', async () => {
+      const target = await createStatusTable(ctx, 'Restored ids only');
+      const ids = await seedRestored(target, 0);
+      const [unrelated] = await seedRows(ctx, target, 1, 'Draft');
+      await ctx.updateRecord(target.table.id, unrelated!, { [target.statusId]: 'Approved' });
+
+      const result = await markDone(target);
+      expect(await countByStatus(ctx, target, 'Done')).toBe(ids.length);
+      expect(result.updatedCount).toBe(ids.length);
+      await executeUndo(ctx, target.table.id);
+      expect(await countByStatus(ctx, target, 'Approved')).toBe(1);
+      expect(await countByStatus(ctx, target, 'Open')).toBe(ids.length);
+      expect(await countByStatus(ctx, target, 'Done')).toBe(0);
+    });
+
+    it('recalculates the stored formula for every changed row', async () => {
+      const target = await createStatusTable(ctx, 'Restored formula');
+      const ids = await seedRestored(target);
+      const table = await ctx.createField({
+        baseId: ctx.baseId,
+        tableId: target.table.id,
+        field: {
+          type: 'formula',
+          name: 'Echo',
+          options: { expression: `UPPER({${target.statusId}})` },
+        },
+      });
+      const formulaId = table.fields.find((field) => field.name === 'Echo')!.id;
+      const column = await storedColumn(formulaId);
+      const stored = async () => {
+        await ctx.drainOutbox(20);
+        const rows = await sql<{ echo: string }>`
+          SELECT ${sql.ref(column)} AS echo FROM ${sql.table(target.dbTableName)}
+        `.execute(ctx.testContainer.db);
+        return rows.rows.map((row) => row.echo);
+      };
+      expect(await stored()).toEqual(ids.map(() => 'OPEN'));
+      await markDone(target);
+      expect(await countByStatus(ctx, target, 'Done')).toBe(ids.length);
+      expect(await stored()).toEqual(ids.map(() => 'DONE'));
+      await executeUndo(ctx, target.table.id);
+      expect(await stored()).toEqual(ids.map(() => 'OPEN'));
+      await executeRedo(ctx, target.table.id);
+      expect(await stored()).toEqual(ids.map(() => 'DONE'));
+    });
+
+    const createLinkedRows = async () => {
+      const child = await createStatusTable(ctx, 'Restored children');
+      const parent = await createStatusTable(ctx, 'Parents');
+      const childrenId = FieldId.generate()._unsafeUnwrap().toString();
+      const amountId = FieldId.generate()._unsafeUnwrap().toString();
+      const parentId = FieldId.generate()._unsafeUnwrap().toString();
+      const lookupId = FieldId.generate()._unsafeUnwrap().toString();
+      const totalId = FieldId.generate()._unsafeUnwrap().toString();
+      const childTable = { baseId: ctx.baseId, tableId: child.table.id };
+      const parentTable = { baseId: ctx.baseId, tableId: parent.table.id };
+      await ctx.createField({
+        ...childTable,
+        field: { type: 'number', id: amountId, name: 'Amount' },
+      });
+      await ctx.createField({
+        ...childTable,
+        field: {
+          type: 'link',
+          id: parentId,
+          name: 'Parent',
+          options: {
+            relationship: 'manyOne',
+            foreignTableId: parent.table.id,
+            lookupFieldId: parent.titleId,
+            symmetricFieldId: childrenId,
+            isOneWay: false,
+          },
+        },
+      });
+      const config = {
+        linkFieldId: childrenId,
+        foreignTableId: child.table.id,
+        lookupFieldId: amountId,
+      };
+      await ctx.createField({
+        ...parentTable,
+        field: { type: 'lookup', id: lookupId, name: 'Amounts', options: config },
+      });
+      await ctx.createField({
+        ...parentTable,
+        field: {
+          type: 'rollup',
+          id: totalId,
+          name: 'Total',
+          options: { expression: 'sum({values})' },
+          config,
+        },
+      });
+
+      // Pair distinct ids so a swapped source and target cannot pass the link checks.
+      const ids = await seedRestored(child);
+      const parents = (await seedRestored(parent)).reverse();
+      for (const [index, id] of parents.entries()) {
+        await ctx.updateRecords({
+          tableId: child.table.id,
+          fields: { [amountId]: 1, [parentId]: { id } },
+          filter: { fieldId: child.titleId, operator: 'is', value: `Open-${index}` },
+        });
+      }
+      const lookup = await storedColumn(lookupId);
+      const total = await storedColumn(totalId);
+      const children = await storedColumn(childrenId);
+      const expectRelatedRows = async (state: number | 'clear' | 'delete') => {
+        await ctx.drainOutbox(20);
+        const amount = typeof state === 'number' ? state : null;
+        const childRows = await ctx.listRecords(child.table.id);
+        const links = new Map(
+          childRows.map((row) => [
+            row.id,
+            (row.fields[parentId] as { id: string } | null)?.id ?? null,
+          ])
+        );
+        expect(links).toEqual(
+          state === 'delete'
+            ? new Map()
+            : new Map(ids.map((id, index) => [id, amount == null ? null : parents[index]]))
+        );
+        const result = await sql<{
+          id: string;
+          links: { id: string }[] | null;
+          amounts: number[] | null;
+          total: number;
+        }>`
+          SELECT __id AS id, ${sql.ref(children)} AS links,
+                 ${sql.ref(lookup)} AS amounts, ${sql.ref(total)} AS total
+          FROM ${sql.table(parent.dbTableName)}
+        `.execute(ctx.testContainer.db);
+        const byId = new Map(result.rows.map((row) => [row.id, row]));
+        expect(new Set(byId.keys())).toEqual(new Set(parents));
+        for (const [index, id] of parents.entries()) {
+          const row = byId.get(id)!;
+          expect(row.links?.map((item) => item.id) ?? []).toEqual(
+            amount == null ? [] : [ids[index]]
+          );
+          expect(row.amounts ?? []).toEqual(amount == null ? [] : [amount]);
+          expect(row.total).toBe(amount ?? 0);
+        }
+      };
+      await expectRelatedRows(1);
+      return { child, ids, amountId, parentId, expectRelatedRows };
+    };
+
+    it('refreshes the stored lookup and rollup of each related parent', async () => {
+      const { child, amountId, expectRelatedRows } = await createLinkedRows();
+      await ctx.updateRecords({
+        tableId: child.table.id,
+        fields: { [amountId]: 5 },
+        filter: statusFilter(child, 'Open'),
+      });
+      await expectRelatedRows(5);
+      await executeUndo(ctx, child.table.id);
+      await expectRelatedRows(1);
+      await executeRedo(ctx, child.table.id);
+      await expectRelatedRows(5);
+    });
+
+    it.each(['clear', 'delete'] as const)(
+      'replays a conditional %s with restored ids on both sides of a link',
+      async (action) => {
+        const { child, ids, parentId, expectRelatedRows } = await createLinkedRows();
+        const selector = { tableId: child.table.id, filter: statusFilter(child, 'Open') };
+        if (action === 'clear') {
+          const result = await ctx.updateRecords({ ...selector, fields: { [parentId]: null } });
+          expect(result.updatedCount).toBe(ids.length);
+        } else {
+          const response = await postJson(
+            `${ctx.baseUrl}/tables/deleteRecords`,
+            'DELETE',
+            selector
+          );
+          expect(response.status).toBe(200);
+          expect(await countByStatus(ctx, child, 'Open')).toBe(0);
+        }
+        await expectRelatedRows(action);
+        await executeUndo(ctx, child.table.id);
+        expect(await countByStatus(ctx, child, 'Open')).toBe(ids.length);
+        await expectRelatedRows(1);
+        await executeRedo(ctx, child.table.id);
+        await expectRelatedRows(action);
+      }
+    );
+
+    it.each([1, DELETE_CHUNK_SIZE])(
+      'deletes, undoes and redoes matches with %i regular rows',
+      async (regularCount) => {
+        const target = await createStatusTable(ctx, 'Delete restored rows');
+        const ids = await seedRestored(target, regularCount);
+        const response = await postJson(`${ctx.baseUrl}/tables/deleteRecords`, 'DELETE', {
+          tableId: target.table.id,
+          filter: statusFilter(target, 'Open'),
+        });
+        expect(response.status).toBe(200);
+        const body = (await response.json()) as { data: { deletedRecordIds: string[] } };
+        expect([...body.data.deletedRecordIds].sort()).toEqual([...ids].sort());
+        expect(await countByStatus(ctx, target, 'Open')).toBe(0);
+        await executeUndo(ctx, target.table.id);
+        const rows = await sql<{ id: string }>`
+          SELECT __id AS id FROM ${sql.table(target.dbTableName)}
+        `.execute(ctx.testContainer.db);
+        expect(rows.rows.map((row) => row.id).sort()).toEqual([...ids].sort());
+        expect(await countByStatus(ctx, target, 'Open')).toBe(ids.length);
+        await executeRedo(ctx, target.table.id);
+        expect(await countByStatus(ctx, target, 'Open')).toBe(0);
+      }
+    );
   });
 });
 

@@ -414,6 +414,7 @@
     "issuesSummary_one": "{{count}} Elemente wurden beim Import angepasst:",
     "issuesSummary_other": "{{count}} Elemente wurden beim Import angepasst:",
     "issuesMore": "+{{count}} weitere",
+    "issuesShowAll": "Alle anzeigen",
     "issue": {
       "fieldDegraded": "{{tableName}} / {{fieldName}}: {{fromType}} → {{toType}}",
       "fieldSkipped": "{{tableName}} / {{fieldName}} ({{fromType}}) übersprungen: {{reason}}",
@@ -421,7 +422,9 @@
       "viewSkippedWithReason": "{{tableName}} / Ansicht \"{{viewName}}\" ({{fromType}}) übersprungen: {{reason}}",
       "valuesDropped_one": "{{tableName}} / {{fieldName}}: {{count}} Werte verworfen ({{reason}})",
       "valuesDropped_other": "{{tableName}} / {{fieldName}}: {{count}} Werte verworfen ({{reason}})",
-      "viewConfigDegraded": "{{tableName}} / Ansicht \"{{viewName}}\": {{reason}}"
+      "viewConfigDegraded": "{{tableName}} / Ansicht \"{{viewName}}\": {{reason}}",
+      "fieldRenamed": "{{tableName}} / {{fieldName}}: Dieser Name wird in der Tabelle bereits verwendet, daher heißt das Feld „{{keptName}}“",
+      "fieldRenamedWithReason": "{{tableName}} / {{fieldName}} nicht umbenannt: {{reason}}"
     },
     "phase": {
       "fetchingSchema": "Airtable-Base-Struktur wird gelesen",
@@ -452,6 +455,7 @@
       "helpStep3": "Kopieren Sie den schreibgeschützten Link und fügen Sie ihn oben ein",
       "linkPlaceholder": "Freigabelink hier einfügen",
       "mismatch": "Dieser Freigabelink verweist auf eine andere Base als die ausgewählte.",
+      "notSharedBase": "Dies ist kein Freigabelink für eine Base, sondern z. B. ein aus der Adresszeile kopierter Link. Folgen Sie den Schritten unten, um einen Link mit „/shr“ zu erhalten.",
       "disableReminder": "Fertig – Sie können den Freigabelink in Airtable jetzt deaktivieren."
     }
   },

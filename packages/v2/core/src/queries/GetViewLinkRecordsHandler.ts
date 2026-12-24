@@ -72,6 +72,10 @@ export class GetViewLinkRecordsHandler implements IQueryHandler<
           requestType: query.requestType,
           includeHiddenFields: query.includeHiddenFields,
         });
+        // The selected records are read off host rows, which a share without records hides.
+        if (!query.includeRecords && plan.selectionType === 'selected') {
+          return ok(GetViewLinkRecordsResult.create([]));
+        }
 
         const targetSpecBuilder = Table.specs().byId(plan.foreignTableId());
         const filterByViewId = plan.filterByViewId();

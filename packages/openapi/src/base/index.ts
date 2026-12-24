@@ -25,6 +25,7 @@ export * from './collaborator-get-list-user';
 export * from './export';
 export * from './publish';
 export * from './import';
+export * from './airtable-share-link';
 export * from './import-airtable';
 export * from './import-google-sheet';
 export * from './import-task';

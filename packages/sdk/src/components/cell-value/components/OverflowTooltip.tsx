@@ -20,6 +20,22 @@ interface IOverflowTooltipProps {
   onClick?: () => void;
 }
 
+// Keeps the text on one line, cut with an ellipsis, over the wrapping classes
+const singleLineStyle = { display: 'block', whiteSpace: 'nowrap', textOverflow: 'ellipsis' };
+
+// Whether the text takes more than one line when it may wrap. An element already cut to one line
+// is let wrap for the measurement, so both forms give the same answer at the same width.
+const isTextOverflowing = (element: HTMLElement) => {
+  const { display, whiteSpace } = element.style;
+  element.style.display = '';
+  element.style.whiteSpace = '';
+  const lineHeight = Number.parseInt(window.getComputedStyle(element).lineHeight);
+  const isOverflow = element.scrollHeight > lineHeight;
+  element.style.display = display;
+  element.style.whiteSpace = whiteSpace;
+  return isOverflow;
+};
+
 export const OverflowTooltip = (props: IOverflowTooltipProps) => {
   const { text = '', content, ellipsis = false, className, tooltipClassName, onClick } = props;
   const contentDir = useContentDir();
@@ -28,10 +44,7 @@ export const OverflowTooltip = (props: IOverflowTooltipProps) => {
 
   const checkOverflow = useCallback(() => {
     if (contentRef.current && ellipsis) {
-      const element = contentRef.current;
-      const lineHeight = Number.parseInt(window.getComputedStyle(element).lineHeight);
-      const isOverflow = element.scrollHeight > lineHeight;
-      setOverflow(isOverflow);
+      setOverflow(isTextOverflowing(contentRef.current));
     }
   }, [ellipsis]);
 
@@ -42,26 +55,24 @@ export const OverflowTooltip = (props: IOverflowTooltipProps) => {
       observer.observe(contentRef.current);
     }
 
-    return () => {
-      if (contentRef.current) {
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-        observer.unobserve(contentRef.current);
-      }
-    };
-  }, [checkOverflow]);
+    return () => observer.disconnect();
+    // The tooltip form renders another element, which has to be watched in turn
+  }, [checkOverflow, isOverflow]);
 
   useEffect(() => {
     checkOverflow();
   }, [text, checkOverflow]);
 
+  const contentClassName = cn(
+    'overflow-hidden whitespace-pre-wrap break-words line-clamp-6 [overflow-wrap:anywhere]',
+    className
+  );
+
   const Content = (
     <div
       ref={contentRef}
       dir={contentDir}
-      className={cn(
-        'overflow-hidden whitespace-pre-wrap break-words line-clamp-6 [overflow-wrap:anywhere]',
-        className
-      )}
+      className={contentClassName}
       onClick={(e) => {
         if (onClick) {
           e.stopPropagation();
@@ -98,12 +109,10 @@ export const OverflowTooltip = (props: IOverflowTooltipProps) => {
           className="w-full text-start"
         >
           <div
+            ref={contentRef}
             dir={contentDir}
-            className={cn(className, 'overflow-hidden')}
-            style={{
-              textOverflow: 'ellipsis',
-              whiteSpace: 'nowrap',
-            }}
+            className={contentClassName}
+            style={singleLineStyle}
           >
             {content ?? text}
           </div>

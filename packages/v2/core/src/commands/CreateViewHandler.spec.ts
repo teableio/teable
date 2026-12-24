@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { TableUpdateFlow } from '../application/services/TableUpdateFlow';
 import { ViewOperationPluginRunner } from '../application/services/ViewOperationPluginRunner';
 import { ViewPluginCreationService } from '../application/services/ViewPluginCreationService';
+import { ViewSharePasswordService } from '../application/services/ViewSharePasswordService';
 import type { ViewUndoRedoService } from '../application/services/ViewUndoRedoService';
 import { BaseId } from '../domain/base/BaseId';
 import { ActorId } from '../domain/shared/ActorId';
@@ -21,6 +22,7 @@ import type { ITableRepository } from '../ports/TableRepository';
 import type { IViewOperationPlugin } from '../ports/ViewOperationPlugin';
 import { ViewOperationKind } from '../ports/ViewOperationPlugin';
 import type { IViewPluginRepository } from '../ports/ViewPluginRepository';
+import type { IViewSharePasswordHasher } from '../ports/ViewSharePasswordHasher';
 import { CreateViewCommand } from './CreateViewCommand';
 import { CreateViewHandler } from './CreateViewHandler';
 
@@ -98,6 +100,13 @@ class FakeTableUpdateFlow {
   }
 }
 
+const hasher: IViewSharePasswordHasher = {
+  hash: async (password) => ok(`stored(${password})`),
+  hashInUse: async (password, shareId) => ok(`stored(${password}) for ${shareId}`),
+  isHashed: (value) => value.startsWith('stored('),
+  matches: async (stored, typed) => ok(stored === typed || stored === `stored(${typed})`),
+};
+
 const createHandler = (params: {
   tableResult: Result<Table, DomainError>;
   pluginRepository?: IViewPluginRepository;
@@ -118,7 +127,8 @@ const createHandler = (params: {
     flow as unknown as TableUpdateFlow,
     new ViewOperationPluginRunner(params.operationPlugins),
     new ViewPluginCreationService(pluginRepository),
-    { capture, appendCreate } as unknown as ViewUndoRedoService
+    { capture, appendCreate } as unknown as ViewUndoRedoService,
+    new ViewSharePasswordService(hasher)
   );
   return { handler, repository, flow, pluginRepository, capture, appendCreate };
 };
@@ -195,6 +205,46 @@ describe('CreateViewHandler', () => {
       expect.objectContaining({ id: result.viewId.toString() })
     );
     expect(setup.pluginRepository.findViewPlugin).not.toHaveBeenCalled();
+  });
+
+  it('creates a View shared with a password that is stored hashed', async () => {
+    const table = buildTable();
+    const setup = createHandler({ tableResult: ok(table) });
+    const create = async (password: string) =>
+      setup.handler.handle(
+        context,
+        CreateViewCommand.create({
+          tableId: table.id().toString(),
+          view: { type: 'grid', name: 'Shared', shareMeta: { password, allowCopy: true } },
+        })._unsafeUnwrap()
+      );
+
+    const result = (await create('abcdef'))._unsafeUnwrap();
+    expect(result.table.getView(result.viewId)._unsafeUnwrap().shareMeta()).toEqual({
+      password: 'stored(abcdef)',
+      allowCopy: true,
+    });
+    expect((await create('hashed-share-password:typed'))._unsafeUnwrapErr().code).toBe(
+      'view.share_password_reserved'
+    );
+  });
+
+  it('does not look at a password from a member who may not share Views', async () => {
+    const table = buildTable();
+    const refused = domainError.forbidden({ message: 'not allowed to share' });
+    const forMember = vi.spyOn(ViewSharePasswordService.prototype, 'forMember');
+    const setup = createHandler({
+      tableResult: ok(table),
+      operationPlugins: [{ name: 'no sharing', supports: () => true, guard: () => err(refused) }],
+    });
+    const command = CreateViewCommand.create({
+      tableId: table.id().toString(),
+      view: { type: 'grid', name: 'Shared', shareMeta: { password: 'abcdef' } },
+    })._unsafeUnwrap();
+
+    expect((await setup.handler.handle(context, command))._unsafeUnwrapErr()).toBe(refused);
+    expect(forMember).not.toHaveBeenCalled();
+    forMember.mockRestore();
   });
 
   it('creates PluginInstallation in the Table persistence transaction for a Plugin View', async () => {

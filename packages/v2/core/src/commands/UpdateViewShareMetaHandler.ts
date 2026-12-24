@@ -3,6 +3,7 @@ import { ok, safeTry, type Result } from 'neverthrow';
 
 import { TableUpdateFlow } from '../application/services/TableUpdateFlow';
 import { ViewOperationPluginRunner } from '../application/services/ViewOperationPluginRunner';
+import { ViewSharePasswordService } from '../application/services/ViewSharePasswordService';
 import { ViewUndoRedoService } from '../application/services/ViewUndoRedoService';
 import type { DomainError } from '../domain/shared/DomainError';
 import type { IDomainEvent } from '../domain/shared/DomainEvent';
@@ -56,7 +57,9 @@ export class UpdateViewShareMetaHandler implements ICommandHandler<
     @inject(v2CoreTokens.viewOperationPluginRunner)
     private readonly viewOperationPluginRunner: ViewOperationPluginRunner,
     @inject(v2CoreTokens.viewUndoRedoService)
-    private readonly viewUndoRedoService: ViewUndoRedoService
+    private readonly viewUndoRedoService: ViewUndoRedoService,
+    @inject(v2CoreTokens.viewSharePasswordService)
+    private readonly viewSharePasswordService: ViewSharePasswordService
   ) {}
 
   async handle(
@@ -71,18 +74,19 @@ export class UpdateViewShareMetaHandler implements ICommandHandler<
         table,
         command.viewId.toString()
       );
-      const shareMetaResult = yield* table.updateViewShareMeta(command.viewId, command.shareMeta);
-      if (!shareMetaResult.updateResult) {
-        return ok(
-          UpdateViewShareMetaResult.create({
-            table,
-            viewId: command.viewId,
-            previousShareMeta: shareMetaResult.previousShareMeta,
-            nextShareMeta: shareMetaResult.nextShareMeta,
-            events: [],
-          })
-        );
-      }
+      const currentView = yield* table.getView(command.viewId);
+      const passwords = handler.viewSharePasswordService;
+      const sendsPassword = passwords.needsStoring(currentView, command.shareMeta);
+      const requested = yield* table.updateViewShareMeta(command.viewId, command.shareMeta);
+      const unchanged = ({ previousShareMeta, nextShareMeta }: typeof requested) =>
+        UpdateViewShareMetaResult.create({
+          table,
+          viewId: command.viewId,
+          previousShareMeta,
+          nextShareMeta,
+          events: [],
+        });
+      if (!requested.updateResult && !sendsPassword) return ok(unchanged(requested));
 
       const pluginExecution = yield* await handler.viewOperationPluginRunner.prepare({
         kind: ViewOperationKind.update,
@@ -90,14 +94,24 @@ export class UpdateViewShareMetaHandler implements ICommandHandler<
         payload: {
           tableId: table.id().toString(),
           viewId: command.viewId.toString(),
-          patch: { shareMeta: shareMetaResult.nextShareMeta },
+          patch: { shareMeta: requested.nextShareMeta },
         },
         isTransactionBound: false,
       });
       yield* await pluginExecution.guard();
 
+      // Checking and hashing a password costs, and answers, so it waits for the plugins.
+      const shareMetaResult = sendsPassword
+        ? yield* table.updateViewShareMeta(
+            command.viewId,
+            yield* await passwords.forMember(currentView, command.shareMeta)
+          )
+        : requested;
+      const { updateResult } = shareMetaResult;
+      if (!updateResult) return ok(unchanged(shareMetaResult));
+
       const update = yield* await handler.tableUpdateFlow.execute(context, { table }, () =>
-        ok(shareMetaResult.updateResult!)
+        ok(updateResult)
       );
       const nextSnapshot = yield* handler.viewUndoRedoService.capture(
         update.table,

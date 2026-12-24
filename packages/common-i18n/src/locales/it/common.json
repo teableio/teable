@@ -1945,17 +1945,17 @@
     "leftAmount": "Crediti rimanenti",
     "shareYourWork": "Condividi e ottieni crediti",
     "shareYourWorkCash": "Guadagna il 30% in contanti con i tuoi modelli",
-    "shareYourWorkCredits": "500 crediti a settimana su X e 500 su LinkedIn",
+    "shareYourWorkCredits": "200 crediti per post",
     "shareWork": {
       "kicker": "Condividi modelli, ottieni crediti",
       "hookCash": "Guadagna il <figure>30%</figure> in contanti<br/>dagli utenti paganti portati dal tuo modello",
-      "hookCredits": "Ottieni <figure>500</figure> crediti a settimana<br/>su X e su LinkedIn",
-      "chip": "X e LinkedIn, una volta ciascuno a settimana: 500 crediti ogni volta",
+      "hookCredits": "Ottieni <figure>200</figure> crediti per post,<br/>fino a due volte al mese per spazio",
+      "chip": "200 crediti per post, fino a due volte al mese per spazio",
       "prompt": {
         "creditsAndCash": "Condividi il tuo modello per guadagnare crediti e denaro",
-        "creditsAndCashRule": "X e LinkedIn, una volta ciascuno a settimana: 500 crediti ogni volta; il 30% in contanti dagli utenti paganti che porta",
+        "creditsAndCashRule": "200 crediti per post, fino a due volte al mese per spazio; il 30% in contanti dagli utenti paganti che porta",
         "credits": "Condividi il tuo modello per guadagnare crediti",
-        "creditsRule": "X e LinkedIn, una volta ciascuno a settimana: 500 crediti ogni volta",
+        "creditsRule": "200 crediti per post, fino a due volte al mese per spazio",
         "cash": "Condividi il tuo modello per guadagnare denaro",
         "cashRule": "Guadagna il 30% in contanti dagli utenti paganti portati dal tuo modello",
         "toX": "Condividi su X",
@@ -1998,7 +1998,7 @@
         "linkMissing": "Il post non contiene il link del modello, quindi non varrà"
       },
       "claim": {
-        "button": "Ricevi 500",
+        "button": "Ricevi 200",
         "label": "Hai pubblicato? Incolla il link al tuo post",
         "retry": "Riprova",
         "verifying": "Verifica del post in corso",
@@ -2009,7 +2009,7 @@
         "reasonWithNext": "{{reason}}: {{next}}"
       },
       "hookMetaNoSpace": "Validi 30 giorni",
-      "rule": "X e LinkedIn, una volta ciascuno a settimana · 500 crediti ogni volta · validi 30 giorni",
+      "rule": "200 crediti per post, fino a due volte al mese per spazio · validi 30 giorni",
       "goesTo": "Vanno a {{space}}",
       "pending": "Stiamo verificando il tuo post su {{platform}}",
       "pendingView": "Vedi",
@@ -2019,12 +2019,13 @@
         "mustLinkTemplate": "aggiungi il link del modello o pubblica di nuovo",
         "alreadyClaimedThisWeek": "pubblica sull’altra piattaforma o torna la settimana prossima",
         "nextWeek": "torna la settimana prossima",
+        "nextMonth": "torna il mese prossimo",
         "notReadable": "controlla che il post sia pubblico e riprova"
       },
       "result": {
-        "amount": "+500 crediti",
+        "amount": "+200 crediti",
         "body": "Accreditati a <b>{{space}}</b>, validi 30 giorni.",
-        "other": "Se questa settimana non hai ancora ricevuto crediti su {{platform}}, puoi pubblicare anche lì.",
+        "other": "Ogni spazio può richiedere crediti due volte al mese. Se ne resta una, pubblica anche su {{platform}}.",
         "postOther": "Pubblica su {{platform}}",
         "done": "Fatto"
       }
@@ -2034,7 +2035,7 @@
       "invalidUrl": "Inserisci un link valido a un post di X o LinkedIn",
       "claiming": "Richiesta in corso...",
       "congratulations": "Congratulazioni!",
-      "claimSuccess": "Hai richiesto 500 crediti!",
+      "claimSuccess": "Hai richiesto 200 crediti!",
       "verifying": "Verifica del tuo post...",
       "verifyingDescription": "Stiamo controllando il contenuto del tuo post, di solito ci vogliono pochi secondi",
       "verifyFailed": "Verifica fallita",
@@ -2055,6 +2056,7 @@
     "snapshotTimeout": "Tempo scaduto durante la lettura del post",
     "alreadyClaimedThisWeek": "Questo account ha già richiesto crediti questa settimana",
     "maxClaimsReached": "Hai già usato entrambe le richieste di questa settimana",
+    "maxSpaceClaimsReached": "Questo spazio ha già usato entrambe le richieste di questo mese",
     "postTooOld": "Il post è stato pubblicato più di {{hours}} ore fa",
     "manage": {
       "title": "Gestione ricompense",

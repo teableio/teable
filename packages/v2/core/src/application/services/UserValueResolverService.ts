@@ -216,7 +216,7 @@ export class UserValueResolverService implements ICellValueSpecResolver<
           let user: UserLookupRecord | undefined;
           if (!spec.requireCollaborator) {
             user = usersById.get(id);
-          } else if (item.email !== undefined) {
+          } else if (item.email !== undefined && item.email !== '') {
             // Check the supplied tuple itself, not merely an ID verified by another item.
             const paired = pairedUsersById.get(id);
             if (
@@ -232,6 +232,8 @@ export class UserValueResolverService implements ICellValueSpecResolver<
               if (scoped?.email === item.email) user = scoped;
             }
           } else {
+            // A blank email claims no identity (project shares list people with theirs blanked),
+            // so the reference is as incomplete as an ID alone.
             user = scopedUsersById.get(id);
           }
           if (!user) {

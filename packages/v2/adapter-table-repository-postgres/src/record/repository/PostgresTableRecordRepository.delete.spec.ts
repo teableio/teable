@@ -330,7 +330,7 @@ const ACTOR_ID = 'usr_test';
 // =============================================================================
 
 describe('PostgresTableRecordRepository.deleteMany', () => {
-  it('skips __undo_log capture and set_config when no outer undo batch is active', async () => {
+  const buildDeleteFixture = () => {
     const baseId = BaseId.create(BASE_ID)._unsafeUnwrap();
     const tableId = TableId.create(TABLE_ID)._unsafeUnwrap();
     const nameFieldId = FieldId.create(NAME_FIELD_ID)._unsafeUnwrap();
@@ -362,6 +362,28 @@ describe('PostgresTableRecordRepository.deleteMany', () => {
     const deleteSpec = specBuilder.build()._unsafeUnwrap();
 
     const tableName = `"bse${'a'.repeat(16)}"."tbl${'b'.repeat(16)}"`;
+    return { table, tableName, recordId, actorId, deleteSpec };
+  };
+
+  it.each([null, ''])(
+    'rejects a malformed id (%j) under the selection lock before DELETE',
+    async (id) => {
+      const { table, tableName, actorId, deleteSpec } = buildDeleteFixture();
+      const { db, driver } = createRecordingDb(
+        createSnapshotRowProvider(tableName, [{ __id: id }])
+      );
+      const result = await createRepository(db, table).deleteMany(
+        { operationAttribution: startOperationAttribution(), actorId },
+        table,
+        deleteSpec
+      );
+      expect(result._unsafeUnwrapErr().message).toBe('Invalid RecordId');
+      expect(driver.queries.some((q) => q.sql.startsWith('delete '))).toBe(false);
+    }
+  );
+
+  it('skips __undo_log capture and set_config when no outer undo batch is active', async () => {
+    const { table, tableName, recordId, actorId, deleteSpec } = buildDeleteFixture();
     const { db, driver } = createRecordingDb(
       createSnapshotRowProvider(tableName, [{ __id: recordId.toString(), col_name: 'Alice' }])
     );

@@ -52,7 +52,7 @@
     "@types/color": "3.0.6",
     "@types/papaparse": "5.3.14",
     "antlr4ts": "0.5.0-alpha.4",
-    "axios": "1.20.0",
+    "axios": "1.21.1",
     "class-transformer": "0.5.1",
     "color": "4.2.3",
     "date-fns-tz": "3.2.0",

@@ -64,6 +64,7 @@ import { UserValueResolverService } from '../application/services/UserValueResol
 import { ViewManualSortService } from '../application/services/ViewManualSortService';
 import { ViewOperationPluginRunner } from '../application/services/ViewOperationPluginRunner';
 import { ViewPluginCreationService } from '../application/services/ViewPluginCreationService';
+import { ViewSharePasswordService } from '../application/services/ViewSharePasswordService';
 import { ViewUndoRedoService } from '../application/services/ViewUndoRedoService';
 import { PasteStreamApplicationService } from '../commands/PasteHandler';
 import { RestoreFieldStreamApplicationService } from '../commands/RestoreFieldStreamHandler';
@@ -81,6 +82,7 @@ import { NoopRecordOrderColumnPreparer } from '../ports/defaults/NoopRecordOrder
 import { NoopTableQueryObservability } from '../ports/defaults/NoopTableQueryObservability';
 import { NoopUndoRedoStore } from '../ports/defaults/NoopUndoRedoStore';
 import { NoopViewPluginRepository } from '../ports/defaults/NoopViewPluginRepository';
+import { UnavailableViewSharePasswordHasher } from '../ports/defaults/UnavailableViewSharePasswordHasher';
 import type { IFieldOperationPlugin } from '../ports/FieldOperationPlugin';
 import type { IRecordQueryPlugin } from '../ports/RecordQueryPlugin';
 import type { IRecordWritePlugin } from '../ports/RecordWritePlugin';
@@ -133,6 +135,7 @@ import { registerViewOperationPlugin } from './registerViewOperationPlugin';
  * | recordWriteSideEffectService     | RecordWriteSideEffectService   | Collect table side effects on record writes  |
  * | recordCreationService            | RecordCreationService          | Shared single-record creation workflow        |
  * | viewPluginCreationService        | ViewPluginCreationService      | Prepare external Plugin View integrations     |
+ * | viewSharePasswordService         | ViewSharePasswordService       | Put View share passwords in their stored form |
  * | schemaOperationRunnerService     | SchemaOperationRunnerService   | Run repair handlers for schema operations     |
  *
  * ## Usage
@@ -315,6 +318,18 @@ export const registerV2CoreServices = (
 
   if (!container.isRegistered(v2CoreTokens.viewUndoRedoService)) {
     container.register(v2CoreTokens.viewUndoRedoService, ViewUndoRedoService, { lifecycle });
+  }
+
+  if (!container.isRegistered(v2CoreTokens.viewSharePasswordHasher)) {
+    container.register(v2CoreTokens.viewSharePasswordHasher, UnavailableViewSharePasswordHasher, {
+      lifecycle,
+    });
+  }
+
+  if (!container.isRegistered(v2CoreTokens.viewSharePasswordService)) {
+    container.register(v2CoreTokens.viewSharePasswordService, ViewSharePasswordService, {
+      lifecycle,
+    });
   }
 
   if (!container.isRegistered(v2CoreTokens.viewManualSortService)) {

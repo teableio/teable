@@ -1068,7 +1068,8 @@
     },
     "email": {
       "testEmailError": "邮件配置错误：{{message}}",
-      "transporterInvalid": "邮件服务配置无效：{{detail}}"
+      "transporterInvalid": "邮件服务配置无效：{{detail}}",
+      "mailServerHostBlocked": "邮件服务器 {{host}} 指向私有网络或无法解析的地址，已被阻止。私有化部署可通过 TEABLE_SSRF_TRUSTED_ORIGINS 允许该地址。"
     },
     "auth": {
       "invalidConfirm": "确认输入无效",
@@ -1753,7 +1754,7 @@
         "emailMissing": "未获取到你的邮箱",
         "accountExists": "该邮箱已有登录方式。请使用已有方式登录，再到账号设置中绑定新方式。",
         "accountExistsWithProviders": "该邮箱已使用 {{providers}} 登录。请使用已有方式登录，再到账号设置中绑定新方式。",
-        "userTableLocked": "该 App 已有 App 用户，不能更换 user 表。",
+        "userTableLocked": "该应用已有用户，不能选择其他用户表。",
         "emailAmbiguous": "有多条资料记录使用了这个邮箱"
       },
       "previewOriginNotReady": "预览应用尚未就绪，请刷新预览后重试",
@@ -1764,14 +1765,15 @@
       },
       "customDomainNotConfigured": "未配置自定义域名",
       "vercelTokenNotConfigured": "App Builder 设置中未配置 Vercel 令牌",
-      "managedFieldReadOnly": "这一列由应用登录维护，不能在这里修改",
-      "managedRecordReadOnly": "登录资料行由应用登录管理，不能在这里新增或删除",
+      "managedFieldReadOnly": "你没有权限修改登录邮箱",
+      "managedRecordReadOnly": "你没有权限新增或删除登录资料记录",
       "deleteSandboxCloseFailed": "沙箱关闭失败，未删除，请重试"
     },
     "reward": {
       "notFound": "奖励记录不存在",
       "unsupportedSourceType": "不支持的奖励来源类型",
       "maxClaimsReached": "本周 2 次领取机会已用完",
+      "maxSpaceClaimsReached": "该空间本月 2 次领取机会已用完",
       "verificationFailed": "验证失败：{{errors}}",
       "alreadyClaimedThisWeek": "该账号本周已领取过算力",
       "invalidPostUrl": "帖子链接无效",

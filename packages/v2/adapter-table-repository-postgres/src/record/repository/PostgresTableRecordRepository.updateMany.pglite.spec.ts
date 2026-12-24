@@ -958,6 +958,64 @@ describe('PostgresTableRecordRepository.updateMany (pglite)', () => {
     ]);
   });
 
+  it('returns stream snapshots for changed v1 ids and excludes unchanged rows', async () => {
+    const { table, schemaName, tableName, statusFieldId } = await createTableWithStorage(
+      db,
+      'update-stream-restored'
+    );
+    createdSchemas.push(schemaName);
+    const changed = [
+      "rec-imported_o'brien",
+      'legacy.imported-2',
+      'rec-imported-3',
+      createId('rec', 'regular'),
+    ];
+    const unchanged = 'legacy.imported-unchanged';
+    const ids = [...changed, unchanged];
+    await sql`
+      INSERT INTO ${sql.table(`${schemaName}.${tableName}`)} (
+        __id, __created_time, __created_by, __last_modified_time, __last_modified_by,
+        __version, col_status
+      ) VALUES ${sql.join(
+        ids.map(
+          (id) =>
+            sql`(${id}, NOW(), 'seed', NOW(), 'seed', 1, ${id === unchanged ? 'Done' : 'Open'})`
+        )
+      )}
+    `.execute(db);
+
+    const updates = ids.map((id) =>
+      table
+        .updateRecord(RecordId.forLookup(id)._unsafeUnwrap(), new Map([[statusFieldId, 'Done']]))
+        ._unsafeUnwrap()
+    );
+    const repository = createRepository(db as unknown as Kysely<DynamicDB>, table);
+    const result = await repository.updateManyStream(
+      {
+        operationAttribution: startOperationAttribution(),
+        actorId: ActorId.create('tester')._unsafeUnwrap(),
+      },
+      table,
+      (function* () {
+        yield ok(updates);
+      })()
+    );
+
+    const { totalUpdated, updatedRecords, recordActorsByRecord } = result._unsafeUnwrap();
+    expect(totalUpdated).toBe(changed.length);
+    expect(updatedRecords.map((row) => row.recordId.toString()).sort()).toEqual(
+      [...changed].sort()
+    );
+    expect(recordActorsByRecord?.has(unchanged)).toBe(true);
+    for (const snapshot of updatedRecords) {
+      expect(snapshot).toMatchObject({
+        oldVersion: 1,
+        newVersion: 2,
+        oldFieldValues: { [statusFieldId.toString()]: 'Open' },
+      });
+    }
+  });
+
   it('does not update explicit stream rows when requested values are unchanged', async () => {
     const { table, schemaName, tableName, statusFieldId } = await createTableWithStorage(
       db,
@@ -1168,7 +1226,7 @@ describe('PostgresTableRecordRepository.updateMany (pglite)', () => {
     const junctionWrites = queries
       .slice(writeStart)
       .filter(
-        (query) => /^(delete from|insert into)\b/i.test(query) && /"junction_[ab]"/.test(query)
+        (query) => /^(?:delete from|insert into)\b/i.test(query) && /"junction_[ab]"/.test(query)
       );
     expect(junctionWrites).toHaveLength(4);
 

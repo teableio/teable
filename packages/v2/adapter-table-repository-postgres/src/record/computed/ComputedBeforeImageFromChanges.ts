@@ -65,7 +65,7 @@ export const buildBeforeImageRecordsFromStepChanges = (
 
   const records: ComputedBeforeImageRecord[] = [];
   for (const [recordId, fieldValuesByDbName] of beforeImageByRecordId) {
-    const recordIdResult = RecordId.create(recordId);
+    const recordIdResult = RecordId.forLookup(recordId);
     if (recordIdResult.isErr()) return err(recordIdResult.error);
     records.push({
       recordId: recordIdResult.value,

@@ -87,9 +87,10 @@ export class PermissionGuard {
 
   // User-level rights (space creation, cross-tenant listing, user integrations):
   // any signed-in user holds them, tokens only with the matching scope, and robot
-  // identities never, since their authority is confined to tempAuthBaseId.
+  // identities and base-scoped user tokens never, since their authority is confined
+  // to tempAuthBaseId.
   private async userLevelPermission(action: Action) {
-    if (isRobot(this.cls.get('user.id'))) {
+    if (isRobot(this.cls.get('user.id')) || this.cls.get('baseScopedUserToken')) {
       return false;
     }
     const accessTokenId = this.cls.get('accessTokenId');
@@ -404,12 +405,13 @@ export class PermissionGuard {
     requiredPermissions: Action[] | undefined
   ): Promise<{ handled: boolean; authorized?: boolean }> {
     const accessTokenId = this.cls.get('accessTokenId');
-    if (!accessTokenId) {
-      return { handled: false };
-    }
     // Token-authenticated endpoint that declares no @Permissions: allowed only
-    // when explicitly opted in via @TokenAccess, matching permissionCheck().
+    // when explicitly opted in via @TokenAccess, matching permissionCheck(),
+    // which holds a base-scoped user token to the same routes.
     if (!requiredPermissions?.length) {
+      if (!accessTokenId && !this.cls.get('baseScopedUserToken')) {
+        return { handled: false };
+      }
       return {
         handled: true,
         authorized: this.reflector.getAllAndOverride<boolean>(IS_TOKEN_ACCESS, [
@@ -417,6 +419,9 @@ export class PermissionGuard {
           context.getClass(),
         ]),
       };
+    }
+    if (!accessTokenId) {
+      return { handled: false };
     }
     // getPermissionsByAccessToken throws when resourceId is outside the token's
     // spaceIds/baseIds — this is what enforces the token's resource access range
@@ -473,9 +478,10 @@ export class PermissionGuard {
     );
     const resourceId = this.getResourceId(context) || this.defaultResourceId(context);
     const accessTokenId = this.cls.get('accessTokenId');
-    if (accessTokenId && !permissions?.length) {
+    if ((accessTokenId || this.cls.get('baseScopedUserToken')) && !permissions?.length) {
       // Pre-checking of tokens
       // The token can only access interfaces that are restricted by permissions or have a token access indicator.
+      // A base-scoped token carrying a real user (handed to user code) is held to the same surface.
       return this.reflector.getAllAndOverride<boolean>(IS_TOKEN_ACCESS, [
         context.getHandler(),
         context.getClass(),

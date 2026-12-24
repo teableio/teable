@@ -148,7 +148,7 @@ export const deserializeSeedPayload = (
   const seedRecordIdsResult = payload.seedRecordIds.reduce<Result<RecordId[], DomainError>>(
     (acc, recordId) =>
       acc.andThen((ids) =>
-        RecordId.create(recordId).map((id) => {
+        RecordId.forLookup(recordId).map((id) => {
           ids.push(id);
           return ids;
         })
@@ -169,7 +169,7 @@ export const deserializeSeedPayload = (
               .reduce<Result<RecordId[], DomainError>>(
                 (recordAcc, recordId) =>
                   recordAcc.andThen((recordIds) =>
-                    RecordId.create(recordId).map((id) => {
+                    RecordId.forLookup(recordId).map((id) => {
                       recordIds.push(id);
                       return recordIds;
                     })
@@ -192,7 +192,7 @@ export const deserializeSeedPayload = (
   >(
     (acc, record) =>
       acc.andThen((parsed) =>
-        RecordId.create(record.recordId).map((recordId) => {
+        RecordId.forLookup(record.recordId).map((recordId) => {
           parsed.push({
             ...record,
             recordId,

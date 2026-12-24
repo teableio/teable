@@ -10,6 +10,7 @@ import {
 type Options = Record<string, unknown>;
 
 const computedResultTypes = new Set(['formula', 'rollup', 'conditionalRollup']);
+const dateTypes = new Set(['date', 'createdTime', 'lastModifiedTime']);
 
 const isNumberShowAsFor = (showAs: unknown, isMultipleCellValue: boolean): boolean =>
   NumberShowAs.create(showAs)
@@ -40,12 +41,16 @@ const isApplicableShowAs = (field: NormalizedDotTeaField, showAs: unknown): bool
  * and the import should still report it.
  */
 const isInapplicableFormatting = (field: NormalizedDotTeaField, formatting: unknown): boolean => {
+  const isNumberFormatting = NumberFormatting.create(formatting).isOk();
+  const isDateFormatting = DateTimeFormatting.create(formatting).isOk();
+  if (field.type === 'number') return isDateFormatting && !isNumberFormatting;
+  if (dateTypes.has(field.type)) return isNumberFormatting && !isDateFormatting;
   if (!computedResultTypes.has(field.type)) return false;
   switch (field.cellValueType) {
     case 'number':
-      return DateTimeFormatting.create(formatting).isOk();
+      return isDateFormatting;
     case 'dateTime':
-      return NumberFormatting.create(formatting).isOk();
+      return isNumberFormatting;
     case 'string':
     case 'boolean':
       return true;

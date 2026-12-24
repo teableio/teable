@@ -1,5 +1,8 @@
+import { err, ok, type Result } from 'neverthrow';
+
 import { buildDeletedRecordSnapshot } from '../../commands/shared/buildDeletedRecordSnapshot';
 import { DEFAULT_DELETE_STREAM_BATCH_SIZE } from '../../commands/shared/streamBatchSize';
+import type { DomainError } from '../../domain/shared/DomainError';
 import type { IDomainEvent } from '../../domain/shared/DomainEvent';
 import { measureJsonBytes } from '../../domain/shared/TableDataSafetyLimits';
 import type { IDeletedRecordSnapshot } from '../../domain/table/events/RecordsDeleted';
@@ -305,7 +308,7 @@ export const prepareDeleteChunkFromRecords = (
   records: ReadonlyArray<TableRecordReadModel>,
   excludedRecordIds?: ReadonlySet<string>,
   options?: { includeFallbackSnapshots?: boolean }
-): PreparedDeleteChunk => {
+): Result<PreparedDeleteChunk, DomainError> => {
   const recordIds: RecordId[] = [];
   const deletedRecordIds: string[] = [];
   const recordSnapshots: IDeletedRecordSnapshot[] = [];
@@ -314,23 +317,22 @@ export const prepareDeleteChunkFromRecords = (
     if (excludedRecordIds?.has(record.id)) {
       continue;
     }
-    const recordIdResult = RecordId.create(record.id);
-    if (recordIdResult.isOk()) {
-      recordIds.push(recordIdResult.value);
-      deletedRecordIds.push(record.id);
-      if (includeFallbackSnapshots) {
-        recordSnapshots.push(buildDeletedRecordSnapshot(table, record));
-      }
+    const recordIdResult = RecordId.forLookup(record.id);
+    if (recordIdResult.isErr()) return err(recordIdResult.error);
+    recordIds.push(recordIdResult.value);
+    deletedRecordIds.push(record.id);
+    if (includeFallbackSnapshots) {
+      recordSnapshots.push(buildDeletedRecordSnapshot(table, record));
     }
   }
 
-  return {
+  return ok({
     batchIndex,
     recordIds,
     deletedRecordIds,
     recordSnapshots,
     skippedRowCount: records.length - recordIds.length,
-  };
+  });
 };
 
 /**

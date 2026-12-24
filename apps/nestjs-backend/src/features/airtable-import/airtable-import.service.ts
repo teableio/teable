@@ -109,6 +109,11 @@ const attachmentStallTimeoutMs = 60_000;
 const maxListRestarts = 2;
 const unknownErrorText = 'unknown error';
 
+/** The table refused a name another of its fields already has. */
+const isFieldNameTakenError = (error: unknown): boolean =>
+  error instanceof CustomHttpException &&
+  error.data?.localization?.i18nKey === 'httpErrors.field.fieldNameAlreadyExists';
+
 interface ILinkFieldRuntime {
   plan: IPlannedLinkField;
   tableAirtableId: string;
@@ -626,7 +631,7 @@ export class AirtableImportService {
   private async resolveShareClient(ro: IImportAirtableRo): Promise<AirtableShareClient> {
     const shareClient = new AirtableShareClient();
     try {
-      await shareClient.resolveShare(ro.shareLink ?? '');
+      await shareClient.resolveShare(ro.shareLink ?? '', ro.airtableBaseId);
       shareClient.assertBaseMatch(ro.airtableBaseId);
     } catch (error) {
       if (error instanceof AirtableShareError) {
@@ -1346,11 +1351,17 @@ export class AirtableImportService {
                 linkField.inverse.name
               );
             } catch (error) {
-              this.logger.warn(
-                `Failed to rename symmetric link field to "${linkField.inverse.name}": ${
-                  error instanceof Error ? error.message : unknownErrorText
-                }`
-              );
+              const issue = await this.describeSymmetricRenameFailure({
+                error,
+                tableId: tableIdMap[linkField.airtableForeignTableId],
+                tableName:
+                  plan.tables.find(
+                    (candidate) => candidate.airtableTableId === linkField.airtableForeignTableId
+                  )?.name ?? linkField.airtableForeignTableId,
+                fieldId: symmetricFieldId,
+                name: linkField.inverse.name,
+              });
+              if (issue) issues.push(issue);
             }
           }
         } catch (error) {
@@ -1370,6 +1381,45 @@ export class AirtableImportService {
       }
     }
     return runtimes;
+  }
+
+  /**
+   * The link works whatever its symmetric field is called, so a failed rename
+   * is reported, not fatal. The field is read back first: the rename can have
+   * taken effect even though the call failed afterwards, and then there is
+   * nothing to report.
+   */
+  private async describeSymmetricRenameFailure(params: {
+    error: unknown;
+    tableId: string;
+    tableName: string;
+    fieldId: string;
+    name: string;
+  }): Promise<IImportAirtableIssue | undefined> {
+    const { error, tableId, tableName, fieldId, name } = params;
+    const reason = error instanceof Error ? error.message : unknownErrorText;
+    const keptName = await this.fieldOpenApiV2Service.getField(tableId, fieldId).then(
+      (field) => field.name,
+      () => undefined
+    );
+    // Field names are compared trimmed, as the table does.
+    if (keptName !== undefined && keptName.trim() === name.trim()) {
+      this.logger.debug(
+        `Symmetric link field "${name}" has its Airtable name although the rename reported: ${reason}`
+      );
+      return undefined;
+    }
+    this.logger.warn(`Failed to rename symmetric link field to "${name}": ${reason}`);
+    // A taken name needs no further explanation once the kept name is known;
+    // any other cause is passed on as it was reported.
+    const nameTaken = keptName !== undefined && isFieldNameTakenError(error);
+    return {
+      code: 'fieldRenamed',
+      tableName,
+      fieldName: name,
+      ...(keptName === undefined ? {} : { keptName }),
+      ...(nameTaken ? {} : { reason }),
+    };
   }
 
   /**

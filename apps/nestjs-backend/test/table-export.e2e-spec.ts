@@ -198,7 +198,8 @@ beforeAll(async () => {
 
   const { token, requestHeaders } = (
     await apiGetSignature({
-      type: UploadType.Import,
+      type: UploadType.Table,
+      baseId,
       contentLength: stats.size,
       contentType: contentType,
     })

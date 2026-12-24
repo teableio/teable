@@ -141,6 +141,8 @@ export class V2WorkflowService {
       origin: store.origin,
       entry: store.entry,
       tempAuthBaseId: store.tempAuthBaseId,
+      // Without it the worker would take a script's token for a robot's, the owner of the base.
+      baseScopedUserToken: store.baseScopedUserToken,
       authSource: store.authSource,
       sandboxPrincipal: store.sandboxPrincipal,
       chatTurn: store.chatTurn,
@@ -253,6 +255,7 @@ export class V2WorkflowService {
       this.cls.set('accessTokenId', principal.accessTokenId);
       this.cls.set('entry', principal.entry);
       this.cls.set('tempAuthBaseId', principal.tempAuthBaseId);
+      this.cls.set('baseScopedUserToken', principal.baseScopedUserToken);
       this.cls.set('authSource', principal.authSource);
       this.cls.set('sandboxPrincipal', principal.sandboxPrincipal);
       this.cls.set('chatTurn', principal.chatTurn);

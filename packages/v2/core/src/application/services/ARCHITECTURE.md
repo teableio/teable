@@ -209,6 +209,12 @@ preparation and policy checks against current state.
   definitions and prepare/install Plugin View integrations around aggregate creation.
 - `ViewManualSortService.ts` - Role: application service; Purpose: execute aggregate-declared
   row-order schema preparation and stream stable row-order updates through record repositories.
+- `ViewSharePasswordService.ts` - Role: application service; Purpose: replace the password in
+  incoming share settings with what is stored for it. The settings are always sent whole, so the
+  View's own password comes back with every other change: a hashed one stays as it is, and one
+  still stored as typed is hashed for the visitors who already entered it. Only a new one is checked
+  against the rules; one that undo or redo brings back was in use. The answer shows whether a typed
+  password is the View's own, so handlers ask after the operation plugins let the member share it.
 - `applyAttachmentPublicLinks.ts` - Role: public-link helper; Purpose: put the public links of a
   field with public links on beside the signed URLs, by cell (record, field, item id), through
   `IAttachmentUrlSignerService.publicLinks`. Links are never stored: each pass replaces what the

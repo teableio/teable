@@ -6,23 +6,30 @@ import { FieldOperationPluginRunner } from '../application/services/FieldOperati
 import { guardViewLinkFilterChanges } from '../application/services/guardViewLinkFilterChanges';
 import { TableUpdateFlow } from '../application/services/TableUpdateFlow';
 import { ViewOperationPluginRunner } from '../application/services/ViewOperationPluginRunner';
+import { ViewSharePasswordService } from '../application/services/ViewSharePasswordService';
 import { isNotFoundError, type DomainError } from '../domain/shared/DomainError';
 import type { IDomainEvent } from '../domain/shared/DomainEvent';
 import { LinkField } from '../domain/table/fields/types/LinkField';
 import { LinkFieldConfig } from '../domain/table/fields/types/LinkFieldConfig';
+import { snapshotSetsSharePassword } from '../domain/table/methods/applyViewSnapshot';
 import { UpdateLinkConfigSpec } from '../domain/table/specs/field-updates/UpdateLinkConfigSpec';
 import { Table as TableAggregate, type Table } from '../domain/table/Table';
 import { TableId } from '../domain/table/TableId';
-import { rehydrateViewSnapshot } from '../domain/table/views/ViewSnapshot';
+import type { TableUpdateResult } from '../domain/table/TableMutator';
 import type { View } from '../domain/table/views/View';
-import type { ViewId } from '../domain/table/views/ViewId';
+import { ViewId } from '../domain/table/views/ViewId';
+import type { ViewShareMetaValue } from '../domain/table/views/ViewProperties';
+import { rehydrateViewSnapshot } from '../domain/table/views/ViewSnapshot';
 import * as ExecutionContextPort from '../ports/ExecutionContext';
 import * as TableRepositoryPort from '../ports/TableRepository';
 import { v2CoreTokens } from '../ports/tokens';
 import { TeableSpanAttributes } from '../ports/Tracer';
 import { TraceSpan } from '../ports/TraceSpan';
-import { ViewOperationKind, type ViewOperationPayloadViewConfig } from '../ports/ViewOperationPlugin';
 import type { ClearedViewLinkFilters } from '../ports/UndoRedoStore';
+import {
+  ViewOperationKind,
+  type ViewOperationPayloadViewConfig,
+} from '../ports/ViewOperationPlugin';
 import { ApplyViewSnapshotCommand } from './ApplyViewSnapshotCommand';
 import { CommandHandler, type ICommandHandler } from './CommandHandler';
 
@@ -48,7 +55,9 @@ export class ApplyViewSnapshotHandler implements ICommandHandler<
     @inject(v2CoreTokens.viewOperationPluginRunner)
     private readonly viewOperationPluginRunner: ViewOperationPluginRunner,
     @inject(v2CoreTokens.fieldOperationPluginRunner)
-    private readonly fieldOperationPluginRunner: FieldOperationPluginRunner
+    private readonly fieldOperationPluginRunner: FieldOperationPluginRunner,
+    @inject(v2CoreTokens.viewSharePasswordService)
+    private readonly viewSharePasswordService: ViewSharePasswordService
   ) {}
 
   @TraceSpan({
@@ -66,25 +75,61 @@ export class ApplyViewSnapshotHandler implements ICommandHandler<
     return safeTry<ApplyViewSnapshotResult, DomainError>(async function* () {
       const tableSpec = yield* TableAggregate.specs().byId(command.tableId).build();
       const table = yield* await handler.tableRepository.findOne(context, tableSpec);
-      const snapshotView = yield* rehydrateViewSnapshot(command.snapshot);
-      const currentView = table.getView(snapshotView.id());
+      const viewId = yield* ViewId.create(command.snapshot.id);
+      const currentView = table.getView(viewId);
+      const current = currentView.isOk() ? currentView.value : undefined;
       const isRestore = currentView.isErr();
-      const snapshotResult = yield* table.applyViewSnapshot(snapshotView);
-      if (!snapshotResult.updateResult) {
+      const passwords = handler.viewSharePasswordService;
+      const applyWith = (shareMeta: ViewShareMetaValue | undefined) =>
+        safeTry<TableUpdateResult | undefined, DomainError>(function* () {
+          const { properties } = command.snapshot;
+          const view = yield* rehydrateViewSnapshot(
+            shareMeta
+              ? { ...command.snapshot, properties: { ...properties, shareMeta } }
+              : command.snapshot
+          );
+          return ok((yield* table.applyViewSnapshot(view)).updateResult);
+        });
+
+      // Undo and redo bring back what the server took down. Anyone else sent the password, and
+      // whether it is the View's own may only show once the plugins let them share the View.
+      const { shareMeta: sentShareMeta } = command.snapshot.properties;
+      const isReplay = ExecutionContextPort.isUndoRedoReplay(context);
+      // A View whose link is gone keeps the password it has, so the one sent is not looked at.
+      const setsPassword = !current || snapshotSetsSharePassword(current);
+      const shareMeta =
+        setsPassword && isReplay
+          ? yield* await passwords.forReplay(current, sentShareMeta)
+          : sentShareMeta;
+      const sendsPassword =
+        setsPassword && !isReplay && passwords.needsStoring(current, sentShareMeta);
+      let snapshotResult = yield* applyWith(shareMeta);
+      if (!snapshotResult && !sendsPassword) {
         return ok(ApplyViewSnapshotResult.create(table));
       }
       // plugins must observe what the aggregate persists, not the raw undo entry
-      const restoredView = yield* snapshotResult.updateResult.table.getView(snapshotView.id());
-      const configFor = (view: View): Result<ViewOperationPayloadViewConfig, DomainError> => safeTry(function* () {
-        const query = yield* view.queryDefaults();
-        const order = view.order();
-        return ok({ name: view.name().toString(), description: view.description(), isLocked: view.isLocked(),
-          enableShare: view.enableShare(), shareId: view.shareId(), shareMeta: view.shareMeta(),
-          ...(order.isOk() ? { order: order.value.toNumber() } : {}), columnMeta: (yield* view.columnMeta()).toDto(),
-          filter: query.filter(), sort: query.sort(), group: query.group(), options: view.options() });
-      });
+      const restoredView = yield* (snapshotResult?.table ?? table).getView(viewId);
+      const configFor = (view: View): Result<ViewOperationPayloadViewConfig, DomainError> =>
+        safeTry(function* () {
+          const query = yield* view.queryDefaults();
+          const order = view.order();
+          return ok({
+            name: view.name().toString(),
+            description: view.description(),
+            isLocked: view.isLocked(),
+            enableShare: view.enableShare(),
+            shareId: view.shareId(),
+            shareMeta: view.shareMeta(),
+            ...(order.isOk() ? { order: order.value.toNumber() } : {}),
+            columnMeta: (yield* view.columnMeta()).toDto(),
+            filter: query.filter(),
+            sort: query.sort(),
+            group: query.group(),
+            options: view.options(),
+          });
+        });
       const restoredConfig = yield* configFor(restoredView);
-      const previousConfig = currentView.isOk() ? yield* configFor(currentView.value) : undefined;
+      const previousConfig = current ? yield* configFor(current) : undefined;
       const patch: ViewOperationPayloadViewConfig = previousConfig
         ? {
             // Authorize repaired visibility even when it matches the current layout,
@@ -93,6 +138,7 @@ export class ApplyViewSnapshotHandler implements ICommandHandler<
             JSON.stringify(command.snapshot.columnMeta)
               ? { columnMeta: restoredConfig.columnMeta }
               : {}),
+            ...(sendsPassword ? { shareMeta: restoredConfig.shareMeta } : {}),
             ...Object.fromEntries(
               Object.entries(restoredConfig).filter(
                 ([key, value]) =>
@@ -122,7 +168,7 @@ export class ApplyViewSnapshotHandler implements ICommandHandler<
               executionContext: context,
               payload: {
                 tableId: table.id().toString(),
-                viewId: snapshotView.id().toString(),
+                viewId: viewId.toString(),
                 patch,
               },
               isTransactionBound: false,
@@ -130,15 +176,22 @@ export class ApplyViewSnapshotHandler implements ICommandHandler<
       );
       yield* await pluginExecution.guard();
 
+      if (sendsPassword) {
+        snapshotResult = yield* applyWith(yield* await passwords.forMember(current, sentShareMeta));
+      }
+      if (!snapshotResult) {
+        return ok(ApplyViewSnapshotResult.create(table));
+      }
+      const tableUpdate = snapshotResult;
       const updateResult = yield* await handler.tableUpdateFlow.execute(
         context,
         { table },
-        () => ok(snapshotResult.updateResult!),
+        () => ok(tableUpdate),
         isRestore && command.clearedLinkFilters.length
           ? {
               hooks: {
                 afterPersist: (tx, restored) =>
-                  handler.restoreLinkFilters(tx, restored, snapshotView.id(), command.clearedLinkFilters),
+                  handler.restoreLinkFilters(tx, restored, viewId, command.clearedLinkFilters),
               },
             }
           : undefined
@@ -175,8 +228,11 @@ export class ApplyViewSnapshotHandler implements ICommandHandler<
         if (isSource) table = owner;
         const changes: UpdateLinkConfigSpec[] = [];
         const requested = new Set(group.fieldIds);
-        for (const field of owner.getFields((f): f is LinkField => f instanceof LinkField && requested.has(f.id().toString()))) {
-          if (!field.foreignTableId().equals(restoredTable.id()) || field.filterByViewId()) continue;
+        for (const field of owner.getFields(
+          (f): f is LinkField => f instanceof LinkField && requested.has(f.id().toString())
+        )) {
+          if (!field.foreignTableId().equals(restoredTable.id()) || field.filterByViewId())
+            continue;
           const config = yield* field.configDto();
           const next = yield* LinkFieldConfig.create({
             ...config,
@@ -186,7 +242,14 @@ export class ApplyViewSnapshotHandler implements ICommandHandler<
         }
         if (!changes.length) continue;
         const update = yield* owner.update((mutator) => mutator.applySpecs(changes));
-        yield* await guardViewLinkFilterChanges(handler.fieldOperationPluginRunner, context, restoredTable, owner, update, 'restoreView');
+        yield* await guardViewLinkFilterChanges(
+          handler.fieldOperationPluginRunner,
+          context,
+          restoredTable,
+          owner,
+          update,
+          'restoreView'
+        );
         const result = yield* await handler.tableUpdateFlow.execute(
           context,
           { table: owner },

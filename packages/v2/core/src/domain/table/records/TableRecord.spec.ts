@@ -47,6 +47,26 @@ const buildMultiplePrimaryTable = () => {
   return builder.build()._unsafeUnwrap();
 };
 
+describe('TableRecord.fromSnapshot', () => {
+  it('keeps the stored id and primary value but rejects invalid fields on restore', () => {
+    const table = buildSinglePrimaryTable();
+    const primary = table.primaryField()._unsafeUnwrap().id().toString();
+    const snapshot = {
+      id: 'legacy.imported-2',
+      tableId: table.id(),
+      fields: { [primary]: 'Alpha' },
+    };
+    const record = TableRecord.fromSnapshot(snapshot)._unsafeUnwrap();
+    expect(record.id().toString()).toBe(snapshot.id);
+    expect(record.displayName(table)._unsafeUnwrap()).toBe('Alpha');
+
+    const invalid = { ...snapshot, fields: { ...snapshot.fields, invalid: 1 } };
+    expect(TableRecord.fromSnapshot(invalid).isErr()).toBe(true);
+    expect(TableRecord.fromRawFieldValues(invalid).isOk()).toBe(true);
+    expect(TableRecord.fromSnapshot({ ...snapshot, id: '' }).isErr()).toBe(true);
+  });
+});
+
 describe('TableRecord.displayName', () => {
   it('returns the primary field display name for a single-value primary field', () => {
     const table = buildSinglePrimaryTable();

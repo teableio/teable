@@ -137,6 +137,19 @@ describe('dropInapplicableOptions', () => {
   });
 
   it.each([
+    { type: 'number', formatting: day },
+    { type: 'date', formatting: decimal },
+    { type: 'createdTime', formatting: decimal },
+    { type: 'lastModifiedTime', formatting: decimal },
+  ])('drops the formatting of another type left on a $type field', ({ type, formatting }) => {
+    const { subject, error } = importField({ type, options: { formatting } });
+
+    expect(error).toBeUndefined();
+    expect(subject.type).toBe(type);
+    expect(subject.options).not.toHaveProperty('formatting');
+  });
+
+  it.each([
     { result: 'number', expression: '1 + 1', options: { showAs: url } },
     { result: 'number', expression: '1 + 1', options: { showAs: bar } },
     { result: 'number', expression: '1 + 1', options: { formatting: day } },
@@ -159,6 +172,9 @@ describe('dropInapplicableOptions', () => {
     { type: 'singleLineText', options: { showAs: url, defaultValue: 'a' } },
     { type: 'longText', options: { showAs: { type: 'markdown' } } },
     { type: 'number', options: { formatting: decimal, showAs: ring, defaultValue: 3 } },
+    { type: 'number', options: { formatting: { ...day, ...decimal } } },
+    { type: 'date', options: { formatting: day } },
+    { type: 'createdTime', options: { formatting: day } },
     {
       type: 'formula',
       cellValueType: 'number',
@@ -185,5 +201,12 @@ describe('dropInapplicableOptions', () => {
     });
 
     expect(error).toContain('Invalid FormulaFormatting');
+  });
+
+  it.each([
+    { type: 'number', formatting: { precision: 'two' }, message: 'Invalid NumberFormatting' },
+    { type: 'date', formatting: { date: 1 }, message: 'Invalid DateTimeFormatting' },
+  ])('still reports malformed formatting on a $type field', ({ type, formatting, message }) => {
+    expect(importField({ type, options: { formatting } }).error).toContain(message);
   });
 });

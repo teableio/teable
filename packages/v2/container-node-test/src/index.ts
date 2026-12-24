@@ -58,6 +58,7 @@ import {
   MemoryTableRepository,
   NoopRealtimeEngine,
   NoopTracer,
+  PlainViewSharePasswordHasher,
   ProjectionMessageCodecRegistry,
   RecordCreated,
   recordProjectionCodecs,
@@ -468,6 +469,10 @@ export const createV2NodeTestContainer = async (
     c.register(v2CoreTokens.hasher, NodeCryptoHasher, {
       lifecycle: Lifecycle.Singleton,
     });
+  }
+
+  if (!c.isRegistered(v2CoreTokens.viewSharePasswordHasher)) {
+    c.registerInstance(v2CoreTokens.viewSharePasswordHasher, new PlainViewSharePasswordHasher());
   }
 
   c.registerInstance(v2CoreTokens.tableDataSafetyLimits, options.tableDataSafetyLimits ?? {});

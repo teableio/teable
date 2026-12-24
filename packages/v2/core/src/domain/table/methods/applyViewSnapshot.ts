@@ -16,6 +16,14 @@ export type ApplyViewSnapshotMethodResult = {
   readonly updateResult?: TableUpdateResult;
 };
 
+/**
+ * Whether a snapshot sets the share password of `current`. Configuration can be undone before
+ * sharing is enabled. Without a current link identity, passwords are retained from current state,
+ * never history.
+ */
+export const snapshotSetsSharePassword = (current: View): boolean =>
+  current.shareId() !== undefined;
+
 export const applyViewSnapshot = function (
   this: Table,
   snapshotView: View
@@ -49,12 +57,10 @@ export const applyViewSnapshot = function (
     );
     const changes = diffColumnMetaChanges(fieldIdByValue, previousMeta.toDto(), nextMeta.toDto());
     const optionsChanged = !jsonEquals(current.options(), snapshotView.options());
-    // Configuration can be undone before sharing is enabled. Without a current
-    // link identity, passwords are retained from current state, never history.
     let nextShareMeta = snapshotView.shareMeta();
     const currentPassword = current.shareMeta()?.password;
     if (
-      current.shareId() === undefined &&
+      !snapshotSetsSharePassword(current) &&
       (nextShareMeta?.password !== undefined || currentPassword !== undefined)
     ) {
       const { password: _password, ...configuration } = nextShareMeta ?? {};

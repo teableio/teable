@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/naming-convention */
 import { Injectable } from '@nestjs/common';
-import { generateRecordTrashId } from '@teable/core';
-import { v2DataDbTokens } from '@teable/v2-adapter-db-postgres-pg';
+import { getRandomString, IdPrefix } from '@teable/core';
+import { getPostgresTransaction, v2DataDbTokens } from '@teable/v2-adapter-db-postgres-pg';
 import {
   RECORD_TRASH_MEMBER_SNAPSHOT,
   survivingRecordTrashMembers,
@@ -10,6 +10,7 @@ import {
 import { DELETED_RECORD_TRASH_MARKER_SNAPSHOT, type IExecutionContext } from '@teable/v2-core';
 import { sql, type RawBuilder } from 'kysely';
 import type { IDeleteRecordsPayload } from '../../event-emitter/events/delete-records-payload';
+import { postgresJsonTextArray } from '../../utils/postgres-json-text-array';
 import { V2ContainerService } from '../v2/v2-container.service';
 import { recordTrashResetLockKey } from './record-trash-row';
 
@@ -110,10 +111,18 @@ const MAX_TABLE_TRASH_FALLBACK_PAGE_SIZE = 50;
 const MAX_TABLE_TRASH_FALLBACK_PAGES = 20;
 const RECORD_TRASH_RESOURCE_TYPE = 'record';
 
-const stringifyTrashJsonForJsonb = (value: unknown): string =>
-  JSON.stringify(value, (_key, item: unknown) =>
-    typeof item === 'string' && item.includes('\u0000') ? item.replaceAll('\u0000', '') : item
+type TrashRecord = IDeleteRecordsPayload['records'][number];
+
+const withoutNul = (value: string | undefined) => value?.replaceAll('\u0000', '') ?? null;
+
+const stringifyTrashJson = (value: unknown): string => {
+  const json = JSON.stringify(value);
+  if (!json.includes('\\u0000')) return json;
+  // Strip actual NULs in values while preserving literal backslash-u sequences.
+  return JSON.stringify(value, (_key, item: unknown) =>
+    typeof item === 'string' ? withoutNul(item) : item
   );
+};
 
 const deduplicateTrashRecordsById = <T extends { id: string }>(
   records: ReadonlyArray<T>
@@ -133,37 +142,26 @@ const deduplicateTrashRecordsById = <T extends { id: string }>(
   return unique;
 };
 
-const splitTrashRecordBatches = <T>(records: ReadonlyArray<T>): ReadonlyArray<ReadonlyArray<T>> => {
-  if (records.length === 0) {
-    return [];
-  }
-
-  const batches: T[][] = [];
-  let currentBatch: T[] = [];
-  let currentBytes = 0;
-
+// Prepare only the surviving rows and retain at most one batch of encoded snapshots.
+function* splitTrashRecordBatches(records: ReadonlyArray<TrashRecord>) {
+  let batch: Array<{ record: TrashRecord; snapshot: string }> = [];
+  let bytes = 0;
   for (const record of records) {
-    const estimatedBytes = Buffer.byteLength(stringifyTrashJsonForJsonb(record), 'utf8') + 256;
-    const wouldExceedRows = currentBatch.length >= MAX_RECORD_TRASH_BATCH_ROWS;
-    const wouldExceedBytes =
-      currentBatch.length > 0 && currentBytes + estimatedBytes > MAX_RECORD_TRASH_BATCH_BYTES;
-
-    if (wouldExceedRows || wouldExceedBytes) {
-      batches.push(currentBatch);
-      currentBatch = [];
-      currentBytes = 0;
+    const snapshot = stringifyTrashJson(record);
+    const estimatedBytes = Buffer.byteLength(snapshot, 'utf8') + 256;
+    if (
+      batch.length >= MAX_RECORD_TRASH_BATCH_ROWS ||
+      (batch.length > 0 && bytes + estimatedBytes > MAX_RECORD_TRASH_BATCH_BYTES)
+    ) {
+      yield batch;
+      batch = [];
+      bytes = 0;
     }
-
-    currentBatch.push(record);
-    currentBytes += estimatedBytes;
+    batch.push({ record, snapshot });
+    bytes += estimatedBytes;
   }
-
-  if (currentBatch.length > 0) {
-    batches.push(currentBatch);
-  }
-
-  return batches;
-};
+  if (batch.length) yield batch;
+}
 
 const toIsoTimestamp = (value: unknown): string | undefined => {
   if (value instanceof Date && !Number.isNaN(value.getTime())) {
@@ -198,7 +196,7 @@ export class V2RecordTrashService {
 
   async persistDeletedRecords(
     payload: IDeleteRecordsPayload,
-    context?: Pick<IExecutionContext, 'tracer'>,
+    context?: IExecutionContext,
     options?: { fillExistingMarkers?: boolean; matchOperationIdOnly?: boolean }
   ): Promise<void> {
     const { operationId, tableId, userId, records } = payload;
@@ -207,11 +205,8 @@ export class V2RecordTrashService {
       return;
     }
 
-    const container = await this.v2ContainerService.getContainerForTable(tableId);
-    const db = container.resolve(v2DataDbTokens.db) as TrashDbClient;
     const recordIds = uniqueRecords.map((record) => record.id);
     const createdTime = new Date().toISOString();
-    let recordTrashCreatedTime = createdTime;
 
     await this.runInSpan(
       context,
@@ -221,8 +216,9 @@ export class V2RecordTrashService {
         'teable.record_count': uniqueRecords.length,
       },
       async () =>
-        db.transaction().execute(async (trx) => {
-          let batchesToInsert = splitTrashRecordBatches(uniqueRecords);
+        this.withTrashTransaction(tableId, context, async (trx) => {
+          let recordsToInsert = uniqueRecords;
+          let recordTrashCreatedTime = createdTime;
           if (options?.fillExistingMarkers) {
             const matched = await this.handleFillExistingMarkers(trx, {
               tableId,
@@ -231,14 +227,13 @@ export class V2RecordTrashService {
               createdTime,
               uniqueRecords,
               recordIds,
-              batches: batchesToInsert,
               matchOperationIdOnly: options?.matchOperationIdOnly,
             });
             if (!matched) {
               return;
             }
             recordTrashCreatedTime = matched.createdTime;
-            batchesToInsert = matched.batches;
+            recordsToInsert = matched.records;
           } else {
             await trx
               .insertInto('table_trash')
@@ -258,10 +253,29 @@ export class V2RecordTrashService {
             userId,
             operationId,
             createdTime: recordTrashCreatedTime,
-            batches: batchesToInsert,
+            records: recordsToInsert,
           });
         })
     );
+  }
+
+  private async withTrashTransaction(
+    tableId: string,
+    context: IExecutionContext | undefined,
+    persist: (trx: TrashDbTransaction) => Promise<void>
+  ): Promise<void> {
+    if (context?.sameTxProjection) {
+      const trx = getPostgresTransaction(context, 'data');
+      if (!trx) throw new Error('Record trash requires the active data transaction');
+      // The data transaction carries the same schema-rewriting Kysely client as the container.
+      const trashDb = trx as unknown as TrashDbTransaction;
+      return persist(trashDb);
+    }
+
+    // Standalone writes and late projections must lock the surviving index in their own transaction.
+    const container = await this.v2ContainerService.getContainerForTable(tableId);
+    const db = container.resolve(v2DataDbTokens.db) as TrashDbClient;
+    return db.transaction().execute(persist);
   }
 
   private async handleFillExistingMarkers(
@@ -271,18 +285,11 @@ export class V2RecordTrashService {
       operationId: string;
       userId: string;
       createdTime: string;
-      uniqueRecords: ReadonlyArray<IDeleteRecordsPayload['records'][number]>;
+      uniqueRecords: ReadonlyArray<TrashRecord>;
       recordIds: ReadonlyArray<string>;
-      batches: ReadonlyArray<ReadonlyArray<IDeleteRecordsPayload['records'][number]>>;
       matchOperationIdOnly?: boolean;
     }
-  ): Promise<
-    | {
-        createdTime: string;
-        batches: ReadonlyArray<ReadonlyArray<IDeleteRecordsPayload['records'][number]>>;
-      }
-    | undefined
-  > {
+  ): Promise<{ createdTime: string; records: ReadonlyArray<TrashRecord> } | undefined> {
     const updatedRecordIds = await this.fillPendingMarkerRows(trx, params);
     if (updatedRecordIds.size > 0) {
       await this.upsertTableTrashIndex(trx, params);
@@ -295,7 +302,7 @@ export class V2RecordTrashService {
           userId: params.userId,
           operationId: params.operationId,
           createdTime: params.createdTime,
-          batches: splitTrashRecordBatches(missingRecords),
+          records: missingRecords,
         });
       }
       return undefined;
@@ -319,10 +326,7 @@ export class V2RecordTrashService {
 
     return {
       createdTime: toIsoTimestamp(lockedIndex.created_time) ?? params.createdTime,
-      batches:
-        survivingRecords.length === params.uniqueRecords.length
-          ? params.batches
-          : splitTrashRecordBatches(survivingRecords),
+      records: survivingRecords,
     };
   }
 
@@ -332,7 +336,7 @@ export class V2RecordTrashService {
       tableId: string;
       operationId: string;
       recordIds: ReadonlyArray<string>;
-      batches: ReadonlyArray<ReadonlyArray<IDeleteRecordsPayload['records'][number]>>;
+      uniqueRecords: ReadonlyArray<TrashRecord>;
       matchOperationIdOnly?: boolean;
     }
   ): Promise<Set<string>> {
@@ -371,8 +375,8 @@ export class V2RecordTrashService {
     // Use the normal projection path to filter the event against its surviving members.
     if (head?.snapshot === RECORD_TRASH_MEMBER_SNAPSHOT) return updatedRecordIds;
 
-    for (const batch of params.batches) {
-      const rows = batch.map((record) => ({
+    for (const batch of splitTrashRecordBatches(params.uniqueRecords)) {
+      const rows = batch.map(({ record }) => ({
         record_id: record.id,
         snapshot: record,
         record_created_time: toIsoTimestamp(record.createdTime) ?? null,
@@ -380,8 +384,8 @@ export class V2RecordTrashService {
         record_last_modified_time: toIsoTimestamp(record.lastModifiedTime) ?? null,
         record_last_modified_by: record.lastModifiedBy ?? null,
       }));
-      const serializedRows = stringifyTrashJsonForJsonb(rows);
-      const batchRecordIds = batch.map((record) => record.id);
+      const serializedRows = stringifyTrashJson(rows);
+      const batchRecordIds = batch.map(({ record }) => record.id);
       // Bind serializedRows once via FROM jsonb_array_elements and join in
       // WHERE; repeating the payload in 5 correlated subqueries causes
       // PostgreSQL O(N^2) JSONB expansion and backend OOM on wide rows.
@@ -560,19 +564,14 @@ export class V2RecordTrashService {
       userId: string;
       operationId?: string;
       createdTime: string;
-      batches: ReadonlyArray<ReadonlyArray<IDeleteRecordsPayload['records'][number]>>;
+      records: ReadonlyArray<TrashRecord>;
     }
   ): Promise<void> {
-    for (const batch of params.batches) {
-      const rows = batch.map((record) => ({
-        id: generateRecordTrashId(),
-        record_id: record.id,
-        record_created_time: toIsoTimestamp(record.createdTime) ?? null,
-        record_created_by: record.createdBy ?? null,
-        record_last_modified_time: toIsoTimestamp(record.lastModifiedTime) ?? null,
-        record_last_modified_by: record.lastModifiedBy ?? null,
-        snapshot: record,
-      }));
+    for (const batch of splitTrashRecordBatches(params.records)) {
+      // Share just three random characters within a bounded insert so the primary
+      // key index does not need a different cold leaf page for every snapshot.
+      const idPrefix = IdPrefix.RecordTrash + getRandomString(3);
+      const ids = batch.map(() => idPrefix + getRandomString(13));
       // insertInto() keeps the table node on the Kysely AST so BYODB
       // internal-schema rewriting still applies; raw SQL would resolve
       // "record_trash" against the connection default schema instead.
@@ -592,19 +591,30 @@ export class V2RecordTrashService {
           'record_last_modified_by',
         ])
         .expression(
+          // snapshot is a text column. Avoid decoding and re-encoding the whole
+          // record as JSONB in Postgres after it was already serialized for sizing.
           sql`select
-            r ->> 'id',
+            r.id,
             ${params.tableId},
-            r ->> 'record_id',
-            (r -> 'snapshot')::text,
+            r.record_id,
+            r.snapshot,
             ${params.userId},
             ${params.createdTime}::timestamptz,
             ${params.operationId ?? null},
-            (r ->> 'record_created_time')::timestamptz,
-            r ->> 'record_created_by',
-            (r ->> 'record_last_modified_time')::timestamptz,
-            r ->> 'record_last_modified_by'
-          from jsonb_array_elements(${stringifyTrashJsonForJsonb(rows)}::jsonb) as r`
+            r.record_created_time,
+            r.record_created_by,
+            r.record_last_modified_time,
+            r.record_last_modified_by
+          from unnest(
+            ${ids}::text[],
+            ${batch.map(({ record }) => record.id)}::text[],
+            ${postgresJsonTextArray(batch.map(({ snapshot }) => snapshot))},
+            ${batch.map(({ record }) => toIsoTimestamp(record.createdTime) ?? null)}::timestamptz[],
+            ${batch.map(({ record }) => withoutNul(record.createdBy))}::text[],
+            ${batch.map(({ record }) => toIsoTimestamp(record.lastModifiedTime) ?? null)}::timestamptz[],
+            ${batch.map(({ record }) => withoutNul(record.lastModifiedBy))}::text[]
+          ) as r(id, record_id, snapshot, record_created_time, record_created_by,
+                 record_last_modified_time, record_last_modified_by)`
         )
         .execute();
     }

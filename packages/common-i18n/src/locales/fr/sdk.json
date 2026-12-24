@@ -1076,7 +1076,8 @@
     },
     "email": {
       "testEmailError": "Erreur de configuration du courrier {{message}}",
-      "transporterInvalid": "Configuration e-mail non valide : {{detail}}"
+      "transporterInvalid": "Configuration e-mail non valide : {{detail}}",
+      "mailServerHostBlocked": "Le serveur de messagerie {{host}} pointe vers une adresse réseau privée ou non résoluble et a été bloqué. Les déploiements auto-hébergés peuvent l'autoriser via TEABLE_SSRF_TRUSTED_ORIGINS."
     },
     "auth": {
       "invalidConfirm": "Saisie de confirmation non valide",
@@ -1757,7 +1758,7 @@
         "emailMissing": "Impossible de récupérer votre adresse e-mail",
         "accountExists": "Cette adresse possède déjà une méthode de connexion. Utilisez-la pour vous connecter, puis associez la nouvelle méthode dans les paramètres du compte.",
         "accountExistsWithProviders": "Cette adresse utilise déjà {{providers}} pour se connecter. Connectez-vous avec une méthode existante, puis associez la nouvelle méthode dans les paramètres du compte.",
-        "userTableLocked": "Cette app a déjà des utilisateurs, sa table d'utilisateurs ne peut donc pas changer.",
+        "userTableLocked": "Cette application a déjà des utilisateurs. Vous ne pouvez donc pas sélectionner une autre table d’utilisateurs.",
         "emailAmbiguous": "Plusieurs profils utilisent cet e-mail"
       },
       "previewOriginNotReady": "L'application d'aperçu n'est pas prête. Rechargez l'aperçu et réessayez.",
@@ -1768,14 +1769,15 @@
       },
       "customDomainNotConfigured": "Aucun domaine personnalisé configuré",
       "vercelTokenNotConfigured": "Le jeton Vercel n'est pas configuré dans les paramètres d'App Builder",
-      "managedFieldReadOnly": "Cette colonne est gérée par la connexion de l’App et ne peut pas être modifiée ici",
-      "managedRecordReadOnly": "Les lignes de profils de connexion sont gérées par la connexion de l’App et ne peuvent pas être ajoutées ou supprimées ici",
+      "managedFieldReadOnly": "Vous n’avez pas l’autorisation de modifier l’adresse e-mail de connexion",
+      "managedRecordReadOnly": "Vous n’avez pas l’autorisation d’ajouter ou de supprimer des lignes de profils de connexion",
       "deleteSandboxCloseFailed": "Impossible de fermer le bac à sable. Rien n'a été supprimé, réessayez"
     },
     "reward": {
       "notFound": "Récompense non trouvée",
       "unsupportedSourceType": "Type de source de récompense non pris en charge",
       "maxClaimsReached": "Vous avez utilisé vos deux réclamations de la semaine",
+      "maxSpaceClaimsReached": "Cet espace a utilisé ses deux réclamations du mois",
       "verificationFailed": "Vérification échouée : {{errors}}",
       "alreadyClaimedThisWeek": "Ce compte a déjà réclamé des crédits cette semaine",
       "invalidPostUrl": "Lien de publication non valide",

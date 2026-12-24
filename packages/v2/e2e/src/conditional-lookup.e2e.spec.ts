@@ -116,9 +116,13 @@ describe('[F22][R04] v2 http conditional lookup (e2e)', () => {
     tableId: string,
     options?: {
       sort?: Array<{ fieldId: string; order: 'asc' | 'desc' }>;
+      filter?: { fieldId: string; operator: string; value?: unknown };
     }
   ) => {
     const params = new URLSearchParams({ baseId: ctx.baseId, tableId });
+    if (options?.filter) {
+      params.set('filter', JSON.stringify(options.filter));
+    }
     if (options?.sort) {
       params.set('sort', JSON.stringify(options.sort));
     }
@@ -196,6 +200,85 @@ describe('[F22][R04] v2 http conditional lookup (e2e)', () => {
 
   beforeAll(async () => {
     ctx = await getSharedTestContext();
+  });
+
+  it('matches any conditional lookup value for numeric and date comparisons', async () => {
+    const key = createFieldId();
+    const score = createFieldId();
+    const date = createFieldId();
+    const day = (n: number) => `2026-01-0${n}T00:00:00.000Z`;
+    const foreign = await createTable({
+      baseId: ctx.baseId,
+      name: 'Comparison values',
+      fields: [
+        { type: 'singleLineText', id: key, name: 'Key' },
+        { type: 'number', id: score, name: 'Score' },
+        { type: 'date', id: date, name: 'Date' },
+      ],
+      records: [
+        { fields: { [key]: 'mixed', [score]: 1, [date]: day(1) } },
+        { fields: { [key]: 'mixed', [score]: 3, [date]: day(3) } },
+        { fields: { [key]: 'equal', [score]: 2, [date]: day(2) } },
+        { fields: { [key]: 'later', [score]: 3, [date]: day(3) } },
+      ],
+    });
+    const group = createFieldId();
+    const threshold = createFieldId();
+    const host = await createTable({
+      baseId: ctx.baseId,
+      name: 'Comparison groups',
+      fields: [
+        { type: 'singleLineText', id: group, name: 'Group' },
+        { type: 'number', id: threshold, name: 'Threshold' },
+      ],
+      records: ['mixed', 'equal', 'later', 'empty'].map((name) => ({
+        fields: { [group]: name, [threshold]: name === 'mixed' ? 1e30 : 2 },
+      })),
+    });
+    const scores = createFieldId();
+    const dates = createFieldId();
+    for (const [id, lookupFieldId, name] of [
+      [scores, score, 'Scores'],
+      [dates, date, 'Dates'],
+    ]) {
+      await createField(host.id, {
+        type: 'conditionalLookup',
+        id,
+        name,
+        options: {
+          foreignTableId: foreign.id,
+          lookupFieldId,
+          condition: {
+            filter: {
+              conjunction: 'and',
+              filterSet: [{ fieldId: key, operator: 'is', value: group, isSymbol: true }],
+            },
+          },
+        },
+      });
+    }
+    await ctx.testContainer.processOutbox();
+
+    const boundary = { mode: 'exactDate', exactDate: day(2), timeZone: 'UTC' };
+    for (const [fieldId, operator, value, expected] of [
+      [scores, 'isGreater', 2, ['later', 'mixed']],
+      [scores, 'isGreater', '2.0', ['later', 'mixed']],
+      [scores, 'isGreater', { type: 'field', fieldId: threshold }, ['later']],
+      [scores, 'isGreater', 100, []],
+      [scores, 'isLess', 2, ['mixed']],
+      [scores, 'isLess', 100, ['equal', 'later', 'mixed']],
+      [scores, 'isGreaterEqual', 2, ['equal', 'later', 'mixed']],
+      [scores, 'isLessEqual', 2, ['equal', 'mixed']],
+      [dates, 'isAfter', boundary, ['later', 'mixed']],
+      [dates, 'isBefore', boundary, ['mixed']],
+      [dates, 'isOnOrAfter', boundary, ['equal', 'later', 'mixed']],
+      [dates, 'isOnOrBefore', boundary, ['equal', 'mixed']],
+      [dates, 'isWithIn', boundary, ['equal']],
+      [scores, 'isEmpty', undefined, ['empty']],
+    ] as const) {
+      const rows = await listRecords(host.id, { filter: { fieldId, operator, value } });
+      expect(rows.map((row) => row.fields[group]).sort(), operator).toEqual(expected);
+    }
   });
 
   describe('basic text filter lookup', () => {

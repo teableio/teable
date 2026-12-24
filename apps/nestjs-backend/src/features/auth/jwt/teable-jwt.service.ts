@@ -110,6 +110,13 @@ export class TeableJwtService {
     return createHmac('sha256', this.hmacKeysFor(purpose)[0]).update(input).digest('hex');
   }
 
+  /** hmac(purpose, input) under every listed secret, the signing one first. */
+  hmacs(purpose: string, input: string): string[] {
+    return this.hmacKeysFor(purpose).map((key) =>
+      createHmac('sha256', key).update(input).digest('hex')
+    );
+  }
+
   /**
    * Whether digest is hmac(purpose, input) under ANY listed secret, so a
    * planned rotation keeps stored digests valid. Compared in constant time.

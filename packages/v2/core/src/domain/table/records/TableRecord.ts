@@ -20,6 +20,12 @@ import {
 } from './TableRecordFields';
 import type { CellValue } from './values/CellValue';
 
+type RawRecord = {
+  id: string;
+  tableId: TableId;
+  fields: Record<string, unknown>;
+};
+
 export class TableRecord extends Entity<RecordId> {
   private constructor(
     id: RecordId,
@@ -39,17 +45,26 @@ export class TableRecord extends Entity<RecordId> {
     );
   }
 
-  static fromRawFieldValues(params: {
-    id: string;
-    tableId: TableId;
-    fields: Record<string, unknown>;
-  }): Result<TableRecord, DomainError> {
-    return RecordId.create(params.id).andThen((recordId) => {
+  static fromRawFieldValues(params: RawRecord): Result<TableRecord, DomainError> {
+    return TableRecord.parseRawRecord(params, 'skip');
+  }
+
+  /** Restoring a snapshot must never silently discard a stored field. */
+  static fromSnapshot(params: RawRecord): Result<TableRecord, DomainError> {
+    return TableRecord.parseRawRecord(params, 'reject');
+  }
+
+  private static parseRawRecord(
+    params: RawRecord,
+    invalidFieldId: 'skip' | 'reject'
+  ): Result<TableRecord, DomainError> {
+    return RecordId.forLookup(params.id).andThen((recordId) => {
       const fieldValues: TableRecordFieldValue[] = [];
 
       for (const [fieldIdText, rawValue] of Object.entries(params.fields)) {
         const fieldIdResult = FieldId.create(fieldIdText);
         if (fieldIdResult.isErr()) {
+          if (invalidFieldId === 'reject') return err(fieldIdResult.error);
           continue;
         }
 

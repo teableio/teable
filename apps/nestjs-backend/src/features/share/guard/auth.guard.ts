@@ -59,32 +59,34 @@ export class ShareAuthGuard extends PassportAuthGuard([SHARE_JWT_STRATEGY]) {
 
     const shareInfo = await this.shareAuthService.getShareViewInfo(shareId);
 
+    req.shareInfo = shareInfo;
+    // Mark the request as share-view context for downstream permission gates
+    // (table-permission service, EE authority matrix, etc.). The actual
+    // permission set is derived from shareMeta below, not from the viewer's
+    // base/space role.
+    this.cls.set('shareViewId', shareInfo.shareId);
+
+    // submit route
+    const isShareSubmit = this.reflector.getAllAndOverride<boolean>(IS_SHARE_SUBMIT_KEY, [
+      context.getHandler(),
+      context.getClass(),
+    ]);
+    const isFormView = shareInfo.view?.type === ViewType.Form;
+    const formRequiresLogin = isFormView && Boolean(shareInfo.shareMeta?.submit?.requireLogin);
+    const mustSignIn = isShareSubmit && formRequiresLogin;
+    if (mustSignIn) {
+      // On top of the checks below, not instead of them. It stays outside the try so that a
+      // visitor without a session is told to sign in rather than to enter the password.
+      await this.authGuard.validate(context);
+    }
+
     try {
-      req.shareInfo = shareInfo;
-      // Mark the request as share-view context for downstream permission gates
-      // (table-permission service, EE authority matrix, etc.). The actual
-      // permission set is derived from shareMeta below, not from the viewer's
-      // base/space role.
-      this.cls.set('shareViewId', shareInfo.shareId);
-
-      // submit route
-      const isShareSubmit = this.reflector.getAllAndOverride<boolean>(IS_SHARE_SUBMIT_KEY, [
-        context.getHandler(),
-        context.getClass(),
-      ]);
-      const submit = shareInfo.shareMeta?.submit;
-      const isFormView = shareInfo.view?.type === ViewType.Form;
-      if (isShareSubmit && isFormView && submit?.requireLogin) {
-        return this.authGuard.validate(context);
-      }
-
       // A login-required form needs the visitor's identity on every route, not
       // only submit: downstream checks such as attachment signing must tell a
       // signed-in visitor from an anonymous one. Best-effort, like allowEdit —
       // no valid session just falls through to the anonymous user below, and the
       // permission set still comes from shareMeta, not from the session.
-      const formRequiresLogin = isFormView && Boolean(submit?.requireLogin);
-      if (shareInfo.shareMeta?.allowEdit || formRequiresLogin) {
+      if (!mustSignIn && (shareInfo.shareMeta?.allowEdit || formRequiresLogin)) {
         await this.authGuard.validate(context).catch(() => undefined);
       }
       const currentUserId = this.cls.get('user.id');

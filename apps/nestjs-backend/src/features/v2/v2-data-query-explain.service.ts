@@ -128,6 +128,7 @@ export class V2DataQueryExplainService {
                       departmentIds:
                         this.cls.get('organization.departments')?.map(({ id }) => id) ?? [],
                       tempAuthBaseId: this.cls.get('tempAuthBaseId'),
+                      baseScopedUserToken: this.cls.get('baseScopedUserToken'),
                       accessTokenId: this.cls.get('accessTokenId'),
                     })
                   )

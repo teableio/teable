@@ -17,3 +17,4 @@ export * from './NoopTracer';
 export * from './NoopUndoRedoStore';
 export * from './NoopUnitOfWork';
 export * from './NoopProjectionMessageJournal';
+export * from './UnavailableViewSharePasswordHasher';

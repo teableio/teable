@@ -25,9 +25,9 @@ import { CheckboxConditionSpec } from './CheckboxConditionSpec';
 import { ConditionalLookupConditionSpec } from './ConditionalLookupConditionSpec';
 import { DateConditionSpec } from './DateConditionSpec';
 import { FormulaConditionSpec } from './FormulaConditionSpec';
-import type { DateConditionOperator } from './RecordConditionOperators';
 import { MultipleSelectConditionSpec } from './MultipleSelectConditionSpec';
 import { NumberConditionSpec } from './NumberConditionSpec';
+import type { DateConditionOperator } from './RecordConditionOperators';
 import {
   RecordConditionDateValue,
   RecordConditionFieldReferenceValue,
@@ -47,7 +47,7 @@ const cell = (value: unknown) => TableRecordCellValue.create(value)._unsafeUnwra
 const buildSelectOption = (name: string) =>
   SelectOption.create({ name, color: 'blue' })._unsafeUnwrap();
 
-const buildLookupField = (innerField: Field, seed: string) =>
+const buildLookupField = (innerField: Field, seed: string, isMultipleCellValue = true) =>
   LookupField.create({
     id: fieldId(seed),
     name: fieldName(`${innerField.name().toString()} Lookup`),
@@ -57,7 +57,7 @@ const buildLookupField = (innerField: Field, seed: string) =>
       lookupFieldId: innerField.id().toString(),
       foreignTableId: tableId(seed).toString(),
     })._unsafeUnwrap(),
-    isMultipleCellValue: true,
+    isMultipleCellValue,
   })._unsafeUnwrap();
 
 const buildBaseRecord = () => {
@@ -464,6 +464,33 @@ describe('RecordConditionSpec evaluation', () => {
         })._unsafeUnwrap(),
         isMultipleCellValue: true,
       })._unsafeUnwrap();
+      const dateList = buildLookupField(dateField, 't');
+      const invalidComparison = conditionalDateField.spec().create({
+        operator: 'isAfter',
+        value: RecordConditionFieldReferenceValue.create(dateList)._unsafeUnwrap(),
+      });
+      expect(invalidComparison._unsafeUnwrapErr().tags).toContain('validation');
+      const scalarDate = buildLookupField(dateField, 'u', false);
+      const afterScalar = conditionalDateField
+        .spec()
+        .create({
+          operator: 'isAfter',
+          value: RecordConditionFieldReferenceValue.create(scalarDate)._unsafeUnwrap(),
+        })
+        ._unsafeUnwrap();
+      const compareTo = (threshold: string) =>
+        afterScalar.isSatisfiedBy(
+          TableRecord.create({
+            id: recordId('j'),
+            tableId: tableId('a'),
+            fieldValues: [
+              { fieldId: conditionalDateField.id(), value: cell(['2026-12-09T00:00:00.000Z']) },
+              { fieldId: scalarDate.id(), value: cell(threshold) },
+            ],
+          })._unsafeUnwrap()
+        );
+      expect(compareTo('2026-12-08T00:00:00.000Z')).toBe(true);
+      expect(compareTo('2026-12-10T00:00:00.000Z')).toBe(false);
       const conditionalSpec = ConditionalLookupConditionSpec.create(
         conditionalDateField,
         'isAfter',
@@ -475,11 +502,15 @@ describe('RecordConditionSpec evaluation', () => {
           tableId: tableId('a'),
           fieldValues: [{ fieldId: conditionalDateField.id(), value: cell(values) }],
         })._unsafeUnwrap();
-      // SQL routes this operator to IS EMPTY for conditional lookups.
-      expect(conditionalSpec.isSatisfiedBy(conditionalRecord(['2026-12-09T00:00:00.000Z']))).toBe(
+      expect(
+        conditionalSpec.isSatisfiedBy(
+          conditionalRecord(['2026-12-05T00:00:00.000Z', '2026-12-09T00:00:00.000Z'])
+        )
+      ).toBe(true);
+      expect(conditionalSpec.isSatisfiedBy(conditionalRecord(['2026-12-05T00:00:00.000Z']))).toBe(
         false
       );
-      expect(conditionalSpec.isSatisfiedBy(conditionalRecord([]))).toBe(true);
+      expect(conditionalSpec.isSatisfiedBy(conditionalRecord([]))).toBe(false);
 
       const monthField = DateField.create({
         id: fieldId('q'),

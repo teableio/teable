@@ -73,6 +73,10 @@ export class GetViewCollaboratorsHandler implements IQueryHandler<
         });
 
         if (plan.mode === 'empty') return ok(GetViewCollaboratorsResult.create([]));
+        // Referenced users are read off rows, which a share without records hides.
+        if (plan.mode === 'referenced' && !query.includeRecords) {
+          return ok(GetViewCollaboratorsResult.create([]));
+        }
 
         if (plan.mode === 'all') {
           const users = yield* await this.collaboratorDirectoryService.listBaseUsers(

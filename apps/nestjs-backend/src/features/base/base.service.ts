@@ -4,6 +4,7 @@ import {
   actionPrefixMap,
   FieldType,
   generateBaseId,
+  getPermissions,
   HttpErrorCode,
   Role,
   generateTemplateId,
@@ -59,6 +60,7 @@ import {
 import type { IClsStore } from '../../types/cls';
 import { baseDisplayName } from '../../utils/base-name';
 import { getMaxLevelRole } from '../../utils/get-max-level-role';
+import { getBaseCached } from '../../utils/meta-ancestry-cache';
 import { updateOrder } from '../../utils/update-order';
 import { AttachmentsStorageService } from '../attachments/attachments-storage.service';
 import { ATTACHMENT_LG_THUMBNAIL_HEIGHT } from '../attachments/constant';
@@ -66,6 +68,7 @@ import StorageAdapter from '../attachments/plugins/adapter';
 import { getPublicFullStorageUrl } from '../attachments/plugins/utils';
 import { AuditScope } from '../audit/audit-scope';
 import { Audit } from '../audit/audit.decorator';
+import { isAdminSession } from '../auth/admin-session';
 import { PermissionService } from '../auth/permission.service';
 import { buildBaseNodeDefaultUrl } from '../base-node/base-node-url.helper';
 import { BaseNodeService } from '../base-node/base-node.service';
@@ -76,7 +79,7 @@ import type { IV2Decision } from '../canary';
 import { CollaboratorService } from '../collaborator/collaborator.service';
 import { DashboardService } from '../dashboard/dashboard.service';
 import { InvitationService } from '../invitation/invitation.service';
-import { firstPublishHistory } from '../model/template';
+import { firstPublishHistory, liveTemplateWhere } from '../model/template';
 import { PinService } from '../pin/pin.service';
 import { PluginService } from '../plugin/plugin.service';
 import { ShortLinkService } from '../short-link/short-link.service';
@@ -296,6 +299,23 @@ export class BaseService {
       role: role,
       collaboratorType: collaborator?.resourceType as CollaboratorType,
     };
+  }
+
+  async canPickSpaceUsers(baseId: string) {
+    if (
+      this.cls.get('accessTokenId') ||
+      this.cls.get('tempAuthBaseId') ||
+      this.cls.get('baseScopedUserToken') ||
+      this.cls.get('template') ||
+      this.cls.get('baseShareId') ||
+      this.cls.get('shareViewId')
+    ) {
+      return false;
+    }
+    const base = await getBaseCached(this.cls, this.prismaService.txClient(), baseId);
+    if (!base) return false;
+    const role = await this.permissionService.getRoleBySpaceId(base.spaceId);
+    return Boolean(role && getPermissions(role).includes('space|read'));
   }
 
   async getBaseById(baseId: string) {
@@ -934,8 +954,12 @@ export class BaseService {
     if (baseId) {
       await this.assertBaseWritable(baseId);
     }
-    const template = await this.prismaService.template.findUniqueOrThrow({
-      where: { id: templateId },
+    // A draft is its admins' to try, from their own session; anyone else copies what was published.
+    const template = await this.prismaService.template.findFirst({
+      where: {
+        id: templateId,
+        ...(isAdminSession(this.cls) ? {} : liveTemplateWhere()),
+      },
       select: {
         snapshot: true,
         name: true,

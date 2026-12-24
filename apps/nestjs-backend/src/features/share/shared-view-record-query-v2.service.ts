@@ -278,6 +278,7 @@ export class SharedViewRecordQueryV2Service {
       includeHiddenFields: Boolean(shareInfo.shareMeta?.includeHiddenField),
       // Never list foreign records linked only from host rows the shared view hides.
       applySourceViewFilter: true,
+      includeRecords: Boolean(shareInfo.shareMeta?.includeRecords),
       search: query.search,
       take: query.take ?? 100,
       skip: query.skip ?? 0,
@@ -307,6 +308,7 @@ export class SharedViewRecordQueryV2Service {
       fieldId: query.fieldId,
       includeHiddenFields: Boolean(shareInfo.shareMeta?.includeHiddenField),
       canReadAllCollaborators,
+      includeRecords: Boolean(shareInfo.shareMeta?.includeRecords),
       search: query.search,
       take: query.take ?? 50,
       skip: query.skip ?? 0,

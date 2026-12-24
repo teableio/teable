@@ -974,7 +974,7 @@ describe('DeleteByRangeStreamHandler', () => {
     queryRepository.records = [
       buildRecordReadModel(0),
       buildRecordReadModel(1),
-      buildRecordReadModel(2),
+      { ...buildRecordReadModel(2), id: 'legacy.imported-2' },
       buildRecordReadModel(3),
     ];
     queryRepository.total = queryRepository.records.length;

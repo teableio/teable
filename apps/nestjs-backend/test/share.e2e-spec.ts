@@ -2755,6 +2755,18 @@ describe('OpenAPI ShareController (e2e)', () => {
         }
       });
 
+      it('lists no linked records once the share leaves its records out', async () => {
+        await apiUpdateViewShareMeta(linkTableRes.id, gridViewId, { includeRecords: false });
+        try {
+          const result = await apiGetShareViewLinkRecords(gridViewShareId, {
+            fieldId: linkFieldId,
+          });
+          expect(result.data).toEqual([]);
+        } finally {
+          await apiUpdateViewShareMeta(linkTableRes.id, gridViewId, { includeRecords: true });
+        }
+      });
+
       it('rejects hidden and non-Link Fields at the Table aggregate boundary', async () => {
         await apiUpdateViewColumnMeta(linkTableRes.id, gridViewId, [
           { fieldId: linkFieldId, columnMeta: { hidden: true } },
@@ -2772,8 +2784,10 @@ describe('OpenAPI ShareController (e2e)', () => {
           expect(hiddenError?.status).toBe(403);
           expect(nonLinkError?.status).toBe(403);
 
+          // The share meta is replaced as a whole: keep the records in the share.
           await apiUpdateViewShareMeta(linkTableRes.id, gridViewId, {
             includeHiddenField: true,
+            includeRecords: true,
           });
           const allowed = await apiGetShareViewLinkRecords(gridViewShareId, {
             fieldId: linkFieldId,
@@ -2782,6 +2796,7 @@ describe('OpenAPI ShareController (e2e)', () => {
         } finally {
           await apiUpdateViewShareMeta(linkTableRes.id, gridViewId, {
             includeHiddenField: false,
+            includeRecords: true,
           });
           await apiUpdateViewColumnMeta(linkTableRes.id, gridViewId, [
             { fieldId: linkFieldId, columnMeta: { hidden: false } },
@@ -2963,6 +2978,33 @@ describe('OpenAPI ShareController (e2e)', () => {
           expect(result.data).toEqual([]);
         } finally {
           await updateViewFilter(userTableRes.id, gridViewId, { filter: null });
+          await apiDeleteRecords(
+            userTableRes.id,
+            created.records.map((record) => record.id)
+          );
+        }
+      });
+
+      it('names no users from its rows once the share leaves its records out', async () => {
+        const { data: created } = await apiCreateRecords(userTableRes.id, {
+          records: [
+            { fields: { [primaryFieldId]: 'Row', [userFieldId]: { id: userId, title: userName } } },
+          ],
+          fieldKeyType: FieldKeyType.Id,
+        });
+        try {
+          const shown = await apiGetShareViewCollaborators(gridViewShareId, {
+            fieldId: userFieldId,
+          });
+          expect(shown.data.map((user) => user.userId)).toEqual([userId]);
+
+          await apiUpdateViewShareMeta(userTableRes.id, gridViewId, { includeRecords: false });
+          const hidden = await apiGetShareViewCollaborators(gridViewShareId, {
+            fieldId: userFieldId,
+          });
+          expect(hidden.data).toEqual([]);
+        } finally {
+          await apiUpdateViewShareMeta(userTableRes.id, gridViewId, { includeRecords: true });
           await apiDeleteRecords(
             userTableRes.id,
             created.records.map((record) => record.id)

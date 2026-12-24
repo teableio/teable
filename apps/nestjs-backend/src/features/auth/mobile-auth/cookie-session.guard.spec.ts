@@ -41,6 +41,12 @@ describe('CookieSessionGuard', () => {
         ['tempAuthBaseId', 'bse1'],
       ]).canActivate(contextFor({ headers: {}, session }))
     ).toThrow(ForbiddenException);
+    expect(() =>
+      guardWith([
+        ['user.id', 'usr1'],
+        ['authSource', 'sandbox'],
+      ]).canActivate(contextFor({ headers: {}, session }))
+    ).toThrow(ForbiddenException);
   });
 
   it('rejects requests whose session carries no user or a different user', () => {

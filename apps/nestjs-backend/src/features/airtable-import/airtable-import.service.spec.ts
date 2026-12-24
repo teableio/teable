@@ -1,7 +1,8 @@
-import { FieldKeyType, FieldType, Relationship, ViewType } from '@teable/core';
+import { FieldKeyType, FieldType, HttpErrorCode, Relationship, ViewType } from '@teable/core';
 import type { IViewRo } from '@teable/core';
 import type { IImportAirtableIssue } from '@teable/openapi';
 import { describe, expect, it, vi } from 'vitest';
+import { CustomHttpException } from '../../custom.exception';
 import { AirtableImportService } from './airtable-import.service';
 import type {
   IAirtableTablePlan,
@@ -228,5 +229,132 @@ describe('AirtableImportService.createTableWithViews', () => {
     expect(result.views[101]).toBeUndefined();
     expect(result.views.filter(Boolean)).toHaveLength(100);
     expect(issues.map((issue) => issue.viewName)).toEqual(['V50', 'V101']);
+  });
+});
+
+describe('AirtableImportService.createLinkFields', () => {
+  const twoWayPlan = () => ({
+    tables: [
+      {
+        airtableTableId: 'tblSource',
+        name: 'Source',
+        fields: [],
+        views: [],
+        viewSources: [],
+        linkFields: [
+          {
+            ...linkField(false),
+            inverse: { airtableFieldId: 'fldInverse', name: 'Sources', prefersSingle: false },
+          },
+        ],
+        lookupFields: [],
+        countFields: [],
+        formulaFields: [],
+        rollupFields: [],
+      },
+      {
+        airtableTableId: 'tblForeign',
+        name: 'Foreign',
+        fields: [],
+        views: [],
+        viewSources: [],
+        linkFields: [],
+        lookupFields: [],
+        countFields: [],
+        formulaFields: [],
+        rollupFields: [],
+      },
+    ] as IAirtableTablePlan[],
+    fieldIdMap: {} as Record<string, string>,
+    issues: [] as IImportAirtableIssue[],
+  });
+
+  const nameTaken = () =>
+    new CustomHttpException('Field names must be unique', HttpErrorCode.CONFLICT, {
+      localization: {
+        i18nKey: 'httpErrors.field.fieldNameAlreadyExists',
+        context: { name: 'Sources' },
+      },
+    });
+
+  const run = async (options: { renameError: Error; nameAfterwards: string | Error }) => {
+    const fieldService = {
+      createField: vi.fn(async () => ({
+        id: 'fldCreated',
+        options: { symmetricFieldId: 'fldSymmetric' },
+      })),
+      getField: vi
+        .fn()
+        // The rename reads the field first to keep its link options.
+        .mockResolvedValueOnce({ id: 'fldSymmetric', name: 'Source', type: FieldType.Link })
+        .mockImplementationOnce(async () => {
+          if (options.nameAfterwards instanceof Error) throw options.nameAfterwards;
+          return { id: 'fldSymmetric', name: options.nameAfterwards, type: FieldType.Link };
+        }),
+      convertField: vi.fn(async () => {
+        throw options.renameError;
+      }),
+    };
+    const instance = new AirtableImportService(
+      null as never,
+      null as never,
+      null as never,
+      fieldService as never,
+      null as never,
+      null as never,
+      null as never,
+      null as never,
+      null as never,
+      null as never,
+      null as never,
+      undefined
+    );
+    const plan = twoWayPlan();
+    const issues: IImportAirtableIssue[] = [];
+    await instance['createLinkFields']({
+      plan: plan as never,
+      tableIdMap: { tblSource: 'tblS', tblForeign: 'tblF' },
+      viewIdMap: {},
+      issues,
+    });
+    // The link imports whatever happens to its name.
+    expect(plan.fieldIdMap.fldInverse).toBe('fldSymmetric');
+    return issues;
+  };
+
+  it('reports the name a symmetric link field kept when its Airtable name is taken', async () => {
+    expect(await run({ renameError: nameTaken(), nameAfterwards: 'Source' })).toEqual([
+      { code: 'fieldRenamed', tableName: 'Foreign', fieldName: 'Sources', keptName: 'Source' },
+    ]);
+  });
+
+  it('passes on any other cause as it was reported', async () => {
+    expect(await run({ renameError: new Error('boom'), nameAfterwards: 'Source' })).toEqual([
+      {
+        code: 'fieldRenamed',
+        tableName: 'Foreign',
+        fieldName: 'Sources',
+        keptName: 'Source',
+        reason: 'boom',
+      },
+    ]);
+  });
+
+  it('still reports the failure when the field cannot be read back', async () => {
+    expect(await run({ renameError: nameTaken(), nameAfterwards: new Error('gone') })).toEqual([
+      {
+        code: 'fieldRenamed',
+        tableName: 'Foreign',
+        fieldName: 'Sources',
+        reason: 'Field names must be unique',
+      },
+    ]);
+  });
+
+  it('reports nothing when the rename took effect although the call failed', async () => {
+    // convertField re-reads the field after updating it; that read can fail on its own.
+    expect(
+      await run({ renameError: new Error('read failed'), nameAfterwards: ' Sources ' })
+    ).toEqual([]);
   });
 });

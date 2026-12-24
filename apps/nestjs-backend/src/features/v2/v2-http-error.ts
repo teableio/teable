@@ -17,29 +17,25 @@ export interface IV2DomainErrorLike {
  * attached where the error is created and passed through untouched here;
  * `message` stays English and is only the fallback for errors that carry none.
  *
- * Declared as a function statement so TypeScript's control-flow analysis
- * treats calls as unreachable-after (`never` on a const arrow is not enough).
- *
  * When the source DomainError carries a creation-site stack, reattach it on the
  * thrown HttpException so Sentry/global filters group by the real failure site
  * instead of this adapter frame.
  */
-export function throwV2Error(error: IV2DomainErrorLike, status: number): never {
+export const toV2HttpException = (
+  error: IV2DomainErrorLike,
+  status: number
+): CustomHttpException => {
   const httpStatus = isTableProvisionPendingError(error)
     ? 503
     : error.code === 'usage.max_rows_exceeded'
       ? 402
       : status;
-  const exception = new CustomHttpException(
-    error.message,
-    getDefaultCodeByStatus(httpStatus),
-    {
-      domainCode: error.code,
-      domainTags: error.tags,
-      details: error.details,
-      localization: error.localization,
-    }
-  );
+  const exception = new CustomHttpException(error.message, getDefaultCodeByStatus(httpStatus), {
+    domainCode: error.code,
+    domainTags: error.tags,
+    details: error.details,
+    localization: error.localization,
+  });
   if (error.stack) {
     exception.stack = error.stack;
   }
@@ -51,7 +47,17 @@ export function throwV2Error(error: IV2DomainErrorLike, status: number): never {
       writable: true,
     });
   }
-  throw exception;
+  return exception;
+};
+
+/**
+ * Throws `toV2HttpException`.
+ *
+ * Declared as a function statement so TypeScript's control-flow analysis
+ * treats calls as unreachable-after (`never` on a const arrow is not enough).
+ */
+export function throwV2Error(error: IV2DomainErrorLike, status: number): never {
+  throw toV2HttpException(error, status);
 }
 
 /**

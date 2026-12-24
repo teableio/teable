@@ -26,18 +26,31 @@ const createSigner = (thumbnailPath?: { sm?: string; lg?: string }) => {
 };
 
 describe('V2AttachmentUrlSignerService', () => {
-  it('gives no url to an item that names a backend-only object, and still signs the rest', async () => {
+  it.each([
+    'record-history/v1/tblVictim/_stats.json',
+    'app/archive',
+    'automation/file',
+    'table-other/file',
+    'table/../app/archive',
+    'table/..\\app/archive',
+    'table/%2e%2e/app/archive',
+    'table/control\r\nname',
+    'table/delete\x7f',
+    'table/null%00byte',
+    'table/null%252500byte',
+    'table/',
+  ])('leaves %s unsigned and still signs the rest', async (path) => {
     const { signer, storage } = createSigner();
     const coldArchive = {
       token: 'token2',
-      path: 'record-history/v1/tblVictim/_stats.json',
+      path,
       mimetype: 'application/json',
       name: 'stats.json',
     };
 
     const urls = (await signer.signItems([coldArchive, image] as never))._unsafeUnwrap();
 
-    expect(urls.get(coldArchive.token)).toEqual({ file: null });
+    expect(urls.get(coldArchive.token)).toEqual({ denied: true, file: null });
     expect(urls.get(image.token)).toEqual({
       presignedUrl: original,
       smThumbnailUrl: original,

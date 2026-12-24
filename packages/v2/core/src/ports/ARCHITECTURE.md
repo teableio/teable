@@ -87,6 +87,9 @@ Declaration: If the folder I belong to changes, please update me, especially cor
   guarantee and does not refresh stored payload expiry.
 - `UnitOfWork.ts` - Role: transaction port; Purpose: wrap cross-repo transactions.
 - `ViewPluginRepository.ts` - Role: Table plugin-view persistence; Purpose: install/read plugin views. Not a host-hook template.
+- `ViewSharePasswordHasher.ts` - Role: share-password hashing port; Purpose: turn the password in
+  `View.shareMeta` into the form that is stored, new or already in use, and compare a typed one with
+  it. The stored form is the host's, which checks the visitors.
 - `tokens.spec.ts` - Role: tokens test; Purpose: validate token exports.
 - `tokens.ts` - Role: DI tokens; Purpose: canonical Symbol IDs for core ports.
 

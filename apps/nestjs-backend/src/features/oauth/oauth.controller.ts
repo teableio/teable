@@ -1,4 +1,15 @@
-import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Put } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  HttpCode,
+  Param,
+  Patch,
+  Post,
+  Put,
+  UseGuards,
+} from '@nestjs/common';
 import { HttpErrorCode } from '@teable/core';
 import {
   IUpdateAuthorizedNotificationsRo,
@@ -20,6 +31,7 @@ import { CustomHttpException } from '../../custom.exception';
 import type { IClsStore } from '../../types/cls';
 import { ZodValidationPipe } from '../../zod.validation.pipe';
 import { TokenAccess } from '../auth/decorators/token.decorator';
+import { CookieSessionGuard } from '../auth/mobile-auth/cookie-session.guard';
 import { OAuthService } from './oauth.service';
 
 @Controller('/api/oauth/client')
@@ -40,6 +52,7 @@ export class OAuthController {
   }
 
   @Post()
+  @UseGuards(CookieSessionGuard)
   async createOAuth(
     @Body(new ZodValidationPipe(oauthCreateRoSchema)) oauthCreateRo: OAuthCreateRo
   ): Promise<OAuthCreateVo> {
@@ -47,6 +60,7 @@ export class OAuthController {
   }
 
   @Put(':clientId')
+  @UseGuards(CookieSessionGuard)
   async updateOAuth(
     @Param('clientId') clientId: string,
     @Body(new ZodValidationPipe(oauthUpdateRoSchema)) oauthUpdateRo: OAuthUpdateRo
@@ -55,16 +69,19 @@ export class OAuthController {
   }
 
   @Delete(':clientId')
+  @UseGuards(CookieSessionGuard)
   async deleteOAuth(@Param('clientId') clientId: string): Promise<void> {
     return this.oauthService.deleteOAuth(clientId);
   }
 
   @Post(':clientId/secret')
+  @UseGuards(CookieSessionGuard)
   async generateOAuthSecret(@Param('clientId') clientId: string): Promise<GenerateOAuthSecretVo> {
     return this.oauthService.generateSecret(clientId);
   }
 
   @Delete(':clientId/secret/:secretId')
+  @UseGuards(CookieSessionGuard)
   async deleteOAuthSecret(
     @Param('clientId') clientId: string,
     @Param('secretId') secretId: string
@@ -74,12 +91,14 @@ export class OAuthController {
 
   @Post(':clientId/revoke-access')
   @HttpCode(200)
+  @UseGuards(CookieSessionGuard)
   async revokeAccess(@Param('clientId') clientId: string) {
     return this.oauthService.revokeAccess(clientId);
   }
 
   @Post(':clientId/revoke-token')
   @HttpCode(200)
+  @UseGuards(CookieSessionGuard)
   async revokeToken(@Param('clientId') clientId: string) {
     return this.oauthService.revokeToken(clientId);
   }
@@ -101,6 +120,7 @@ export class OAuthController {
   }
 
   @Patch(':clientId/authorized/notifications')
+  @UseGuards(CookieSessionGuard)
   async updateAuthorizedNotifications(
     @Param('clientId') clientId: string,
     @Body(new ZodValidationPipe(updateAuthorizedNotificationsRoSchema))

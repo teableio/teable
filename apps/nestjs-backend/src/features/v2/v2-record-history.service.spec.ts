@@ -87,6 +87,8 @@ const createContext = (
 const createV2ContainerService = () => {
   const query = {
     values: vi.fn().mockReturnThis(),
+    columns: vi.fn().mockReturnThis(),
+    expression: vi.fn().mockReturnThis(),
     onConflict: vi.fn().mockReturnThis(),
     execute: vi.fn().mockResolvedValue(undefined),
   };
@@ -113,24 +115,29 @@ const createV2ContainerService = () => {
   };
 };
 
+const createHistoryCapture = () => {
+  const queries: Array<{ sql: string; parameters: unknown[] }> = [];
+  const connection = {
+    query: async (sql: string, parameters: unknown[]) => {
+      queries.push({ sql, parameters });
+      return { rows: [], command: 'INSERT', rowCount: 1 };
+    },
+    release: () => undefined,
+  };
+  const db = new Kysely({
+    dialect: new PostgresDialect({
+      pool: {
+        connect: async () => connection,
+        end: async () => undefined,
+      } as never,
+    }),
+  });
+  return { db, queries };
+};
+
 describe('V2RecordUpdatedHistoryProjection', () => {
   it('sends UTC ISO timestamp text through the real PostgreSQL query compiler, never a Date parameter', async () => {
-    const queries: Array<{ sql: string; parameters: unknown[] }> = [];
-    const connection = {
-      query: async (sql: string, parameters: unknown[]) => {
-        queries.push({ sql, parameters });
-        return { rows: [], command: 'INSERT', rowCount: 1 };
-      },
-      release: () => undefined,
-    };
-    const db = new Kysely({
-      dialect: new PostgresDialect({
-        pool: {
-          connect: async () => connection,
-          end: async () => undefined,
-        } as never,
-      }),
-    });
+    const { db, queries } = createHistoryCapture();
     const { service } = createV2ContainerService();
     const projection = new V2RecordUpdatedHistoryProjection(
       service as never,
@@ -308,43 +315,74 @@ describe('V2RecordUpdatedHistoryProjection', () => {
     expect(query.values.mock.calls[0][0][0].id).not.toBe(query.values.mock.calls[1][0][0].id);
   });
 
-  it('writes every batch update beyond 200 in bounded inserts using the active data transaction', async () => {
-    const { db, query, service } = createV2ContainerService();
+  it('bounds bulk bindings and keeps cell IDs stable when a replay changes the order and chunk boundaries', async () => {
+    const { db, queries } = createHistoryCapture();
+    const { service } = createV2ContainerService();
+    const tableId = 'tblHistTable0000001';
+    const fieldId = 'fldHistField0000001';
+    const table = createTable([createTextField(fieldId, 'Name')]);
     const projection = new V2RecordsBatchUpdatedHistoryProjection(
       service as never,
       { recordHistoryDisabled: false } as never,
-      {
-        getById: vi
-          .fn()
-          .mockResolvedValue(
-            okResult(createTable([createTextField('fldHistField0000001', 'Name')]))
-          ),
-      } as never,
+      { getById: vi.fn() } as never,
       { emit: vi.fn() } as never
     );
-    const context = bindUnitOfWorkTransaction(
-      createContext('usrHistWriter00000001', {
-        eventId: 'evt-large',
-      }) as never,
-      { kind: 'unitOfWorkTransaction', scope: 'data', db } as never
-    );
-    const result = await projection.handle(context, {
-      source: 'user',
-      occurredAt,
-      tableId: { toString: () => 'tblHistTable0000001' },
-      updates: Array.from({ length: 401 }, (_, index) => ({
-        recordId: `rec-batch-${index}`,
-        changes: [{ fieldId: 'fldHistField0000001', oldValue: 'before', newValue: 'after' }],
-      })),
-    } as never);
-    expect(result.isOk()).toBe(true);
-    expect(query.values.mock.calls.map(([rows]) => rows.length)).toEqual([200, 200, 1]);
-    expect(
-      new Set(
-        query.values.mock.calls.flatMap(([rows]) => rows.map((row: { id: string }) => row.id))
-      ).size
-    ).toBe(401);
-    expect(service.getContainerForTable).not.toHaveBeenCalled();
+    const updates = Array.from({ length: 401 }, (_, index) => ({
+      recordId: `rec-batch-${index}`,
+      changes: [{ fieldId, oldValue: 'before', newValue: `after-${index}` }],
+    }));
+    const write = async (eventId: string, rows: typeof updates) => {
+      queries.length = 0;
+      const context = bindUnitOfWorkTransaction(
+        createContext('usrHistWriter00000001', {
+          eventId,
+          tables: new Map([[tableId, table]]),
+        }) as never,
+        { kind: 'unitOfWorkTransaction', scope: 'data', db: db.withSchema('byodb') } as never
+      );
+      const result = await projection.handle(context, {
+        source: 'user',
+        occurredAt,
+        tableId: { toString: () => tableId },
+        updates: rows,
+      } as never);
+      expect(result.isOk()).toBe(true);
+      expect(queries).toHaveLength(3);
+      const ids: string[] = [];
+      for (const query of queries) {
+        expect(query.sql).toContain('insert into "byodb"."record_history"');
+        expect(query.sql).toContain('on conflict ("id") do nothing');
+        expect(query.parameters).toHaveLength(10);
+        expect(query.parameters).toContain(frozenTime.toISOString());
+        if (query === queries[2]) {
+          expect(query.sql).toContain('values');
+          ids.push(query.parameters[0] as string);
+        } else {
+          expect(query.sql).toContain('unnest');
+          const columns = query.parameters.filter(Array.isArray);
+          expect(columns.map((column) => column.length)).toEqual([200, 200, 200]);
+          const jsonColumns = query.parameters.filter(
+            (value): value is string => typeof value === 'string' && value.startsWith('{')
+          );
+          expect(jsonColumns.map((column) => column.split('\n').length)).toEqual([200, 200]);
+          ids.push(...columns[0]);
+        }
+      }
+      return ids;
+    };
+    try {
+      const ids = await write('evt-large', updates);
+      expect(new Set(ids).size).toBe(401);
+      expect(ids.every((id) => /^rhi[0-9a-f]{24}$/.test(id))).toBe(true);
+      expect(new Set(ids.map((id) => id.slice(0, 7))).size).toBe(1);
+      const replay = await write('evt-large', [...updates].reverse());
+      expect(replay.reverse()).toEqual(ids);
+      const next = await write('evt-other', updates);
+      expect(new Set([...ids, ...next]).size).toBe(802);
+      expect(service.getContainerForTable).not.toHaveBeenCalled();
+    } finally {
+      await db.destroy();
+    }
   });
 
   it('fails rather than falling back outside a required same-tx projection', async () => {

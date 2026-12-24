@@ -27,9 +27,12 @@ export class RecordId extends ValueObject {
     return ok(new RecordId(parsed.data));
   }
 
-  /** v1 archive restore preserves row IDs verbatim. Use only for existing-row lookups. */
-  static forLookup(raw: string): Result<RecordId, DomainError> {
-    if (!raw.length || raw.includes('\0')) {
+  /**
+   * v1 archives preserve row IDs verbatim. Use for references to persisted rows,
+   * including mutation results, replay snapshots and computed jobs. Never issue new IDs here.
+   */
+  static forLookup(raw: unknown): Result<RecordId, DomainError> {
+    if (typeof raw !== 'string' || !raw.length || raw.includes('\0')) {
       return err(domainError.validation({ message: 'Invalid RecordId' }));
     }
     return ok(new RecordId(raw));

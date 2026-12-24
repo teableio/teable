@@ -434,6 +434,7 @@
     "issuesSummary_many": "تم تعديل {{count}} عنصر أثناء الاستيراد:",
     "issuesSummary_other": "تم تعديل {{count}} عنصر أثناء الاستيراد:",
     "issuesMore": "و{{count}} أخرى",
+    "issuesShowAll": "عرض الكل",
     "issue": {
       "fieldDegraded": "{{tableName}} / {{fieldName}}: {{fromType}} → {{toType}}",
       "fieldSkipped": "تم تخطي {{tableName}} / {{fieldName}} ({{fromType}}): {{reason}}",
@@ -445,7 +446,9 @@
       "valuesDropped_few": "{{tableName}} / {{fieldName}}: تم إسقاط {{count}} قيمة ({{reason}})",
       "valuesDropped_many": "{{tableName}} / {{fieldName}}: تم إسقاط {{count}} قيمة ({{reason}})",
       "valuesDropped_other": "{{tableName}} / {{fieldName}}: تم إسقاط {{count}} قيمة ({{reason}})",
-      "viewConfigDegraded": "{{tableName}} / طريقة العرض \"{{viewName}}\": {{reason}}"
+      "viewConfigDegraded": "{{tableName}} / طريقة العرض \"{{viewName}}\": {{reason}}",
+      "fieldRenamed": "{{tableName}} / {{fieldName}}: هذا الاسم مستخدم بالفعل في الجدول، لذا سُمّي الحقل \"{{keptName}}\"",
+      "fieldRenamedWithReason": "لم تتم إعادة تسمية {{tableName}} / {{fieldName}}: {{reason}}"
     },
     "phase": {
       "fetchingSchema": "جارٍ قراءة مخطط قاعدة Airtable",
@@ -476,6 +479,7 @@
       "helpStep3": "انسخ رابط القراءة فقط والصقه في الحقل أعلاه",
       "linkPlaceholder": "الصق رابط المشاركة هنا",
       "mismatch": "يشير رابط المشاركة هذا إلى قاعدة بيانات مختلفة عن المحددة.",
+      "notSharedBase": "هذا ليس رابط مشاركة لقاعدة (مثل رابط منسوخ من شريط العناوين). اتبع الخطوات أدناه للحصول على رابط يحتوي على \"/shr\".",
       "disableReminder": "تم — يمكنك الآن إيقاف رابط مشاركة القاعدة في Airtable."
     }
   },

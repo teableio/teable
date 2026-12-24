@@ -4,7 +4,6 @@ import type { Result } from 'neverthrow';
 
 import type { RecordGroupByValue } from '../../commands/DeleteByRangeCommand';
 import { normalizeRanges, type RangeType } from '../../commands/RangeUtils';
-import { buildDeletedRecordSnapshot } from '../../commands/shared/buildDeletedRecordSnapshot';
 import {
   mergeOrderByWithViewRowTieBreaker,
   resolveGroupByToOrderBy,
@@ -898,33 +897,14 @@ export class DeleteByRangeApplicationService {
       return err(recordsResult.error);
     }
 
-    if (!recordsResult.value.length) {
-      return ok({
+    return prepareDeleteChunkFromRecords(table, 0, recordsResult.value).map(
+      ({ recordIds, deletedRecordIds, recordSnapshots }) => ({
         table,
-        recordIds: [],
-        deletedRecordIds: [],
-        recordSnapshots: [],
-      });
-    }
-
-    const recordIds: RecordId[] = [];
-    const recordSnapshots: IDeletedRecordSnapshot[] = [];
-    for (const record of recordsResult.value) {
-      const recordIdResult = RecordId.create(record.id);
-      if (recordIdResult.isErr()) {
-        return err(recordIdResult.error);
-      }
-
-      recordIds.push(recordIdResult.value);
-      recordSnapshots.push(buildDeletedRecordSnapshot(table, record));
-    }
-
-    return ok({
-      table,
-      recordIds,
-      deletedRecordIds: recordSnapshots.map((snapshot) => snapshot.id),
-      recordSnapshots,
-    });
+        recordIds,
+        deletedRecordIds,
+        recordSnapshots,
+      })
+    );
   }
 
   private async prepareDeleteStreamPlan(
@@ -1166,7 +1146,7 @@ export class DeleteByRangeApplicationService {
             continue;
           }
           seen.add(row.id);
-          const recordIdResult = RecordId.create(row.id);
+          const recordIdResult = RecordId.forLookup(row.id);
           if (recordIdResult.isErr()) {
             return err(recordIdResult.error);
           }
@@ -1232,14 +1212,12 @@ export class DeleteByRangeApplicationService {
       return err(queryResult.error);
     }
 
-    return ok(
-      prepareDeleteChunkFromRecords(
-        plan.table,
-        batchIndex,
-        queryResult.value,
-        plan.excludedRecordIds,
-        { includeFallbackSnapshots: false }
-      )
+    return prepareDeleteChunkFromRecords(
+      plan.table,
+      batchIndex,
+      queryResult.value,
+      plan.excludedRecordIds,
+      { includeFallbackSnapshots: false }
     );
   }
 

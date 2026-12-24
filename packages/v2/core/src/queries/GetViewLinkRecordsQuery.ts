@@ -20,6 +20,9 @@ const getViewLinkRecordsInputSchema = z.object({
   // Share reads: constrain `selected` Link Records to host records the source
   // View's filter shows. Authenticated reads keep the full linked set.
   applySourceViewFilter: z.boolean().optional(),
+  // Share reads: a share that leaves its records out reveals no `selected` Link Records,
+  // which come from its host rows. `candidate` lists are not derived from host rows.
+  includeRecords: z.boolean().optional(),
   search: z.string().optional(),
   take: z.coerce.number().int().positive().max(1000).optional(),
   skip: z.coerce.number().int().nonnegative().optional(),
@@ -33,6 +36,7 @@ export class GetViewLinkRecordsQuery {
     readonly requestType: ViewLinkRecordsRequestType | undefined,
     readonly includeHiddenFields: boolean,
     readonly applySourceViewFilter: boolean,
+    readonly includeRecords: boolean,
     readonly search: string | undefined,
     readonly pagination: OffsetPagination
   ) {}
@@ -61,6 +65,7 @@ export class GetViewLinkRecordsQuery {
                   parsed.data.requestType,
                   parsed.data.includeHiddenFields ?? false,
                   parsed.data.applySourceViewFilter ?? false,
+                  parsed.data.includeRecords ?? true,
                   parsed.data.search,
                   OffsetPagination.create(limit, offset)
                 )

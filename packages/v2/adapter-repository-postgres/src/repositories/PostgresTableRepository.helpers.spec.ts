@@ -181,6 +181,72 @@ describe('PostgresTableRepository helpers', () => {
     });
   });
 
+  it('keeps lookup conditions separate from the source field and reads legacy options', () => {
+    const lookup = {
+      linkFieldId: `fld${'a'.repeat(16)}`,
+      foreignTableId: `tbl${'b'.repeat(16)}`,
+      lookupFieldId: `fld${'c'.repeat(16)}`,
+    };
+    const quantity = `fld${'d'.repeat(16)}`;
+    const condition = {
+      filter: {
+        conjunction: 'and',
+        filterSet: [{ fieldId: quantity, operator: 'isNotEmpty', value: null }],
+      },
+      sort: { fieldId: quantity, order: 'desc' },
+      limit: 2,
+    };
+    const row = {
+      id: `fld${'e'.repeat(16)}`,
+      name: 'Totals',
+      type: 'conditionalRollup',
+      description: null,
+      options: JSON.stringify({
+        expression: 'sum({values})',
+        foreignTableId: lookup.foreignTableId,
+        lookupFieldId: quantity,
+        ...condition,
+      }),
+      meta: null,
+      ai_config: null,
+      cell_value_type: 'number',
+      is_multiple_cell_value: true,
+      not_null: null,
+      unique: null,
+      is_computed: true,
+      is_lookup: true,
+      is_conditional_lookup: false,
+      has_error: null,
+      lookup_linked_field_id: lookup.linkFieldId,
+      lookup_options: JSON.stringify(lookup),
+      db_field_name: 'totals',
+      db_field_type: 'JSONB',
+    };
+    const decoded = PostgresTableRepository.deserializeFieldDto(row);
+    expect(decoded).toMatchObject({ config: { condition } });
+    expect(decoded.lookupOptions).toEqual(lookup);
+
+    const limited = { ...lookup, limit: 1 };
+    expect(
+      PostgresTableRepository.deserializeFieldDto({
+        ...row,
+        lookup_options: JSON.stringify(limited),
+      }).lookupOptions
+    ).toEqual(limited);
+
+    const legacy = { ...lookup, ...condition };
+    for (const lookupOptions of [null, '{}']) {
+      expect(
+        PostgresTableRepository.deserializeFieldDto({
+          ...row,
+          type: 'number',
+          options: JSON.stringify(legacy),
+          lookup_options: lookupOptions,
+        }).lookupOptions
+      ).toEqual(legacy);
+    }
+  });
+
   it('deserializes field and view DTOs across specialized branches', () => {
     const repo = createRepository() as any;
 

@@ -240,6 +240,26 @@ describe('V2DataQueryService readonly validation acquisition', () => {
     expect(mocks.execute).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    ["a script's token to its base", true, baseId],
+    ['a member to their own roles', undefined, undefined],
+  ])('holds a library run of %s', async (_label, baseScopedUserToken, tempAuthBaseId) => {
+    const fixture = setup(false);
+    await fixture.cls.run(async () => {
+      fixture.cls.set('user.id', 'usrLibraryCaller');
+      if (baseScopedUserToken) {
+        fixture.cls.set('tempAuthBaseId', baseId);
+        fixture.cls.set('baseScopedUserToken', true);
+      }
+      await fixture.service.executeLibrary(baseId, { definition });
+    });
+    expect(mocks.admit).toHaveBeenLastCalledWith(
+      expect.anything(),
+      baseId,
+      expect.objectContaining({ tempAuthBaseId, baseScopedUserToken })
+    );
+  });
+
   it('gives the route the error behind a 500 and reports nothing itself', async () => {
     const fixture = setup(false);
     const failure = domainError.infrastructure({

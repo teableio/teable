@@ -9,10 +9,6 @@ import {
 } from '../application/services/RecordWritePluginRunner';
 import { TableQueryService } from '../application/services/TableQueryService';
 import { domainError, isDomainError, type DomainError } from '../domain/shared/DomainError';
-import { FieldId } from '../domain/table/fields/FieldId';
-import { RecordId } from '../domain/table/records/RecordId';
-import { TableRecord } from '../domain/table/records/TableRecord';
-import { TableRecordCellValue } from '../domain/table/records/TableRecordFields';
 import type { Table } from '../domain/table/Table';
 import type { IDurableSubscriptionCatalog } from '../ports/DurableSubscriptionCatalog';
 import * as ExecutionContextPort from '../ports/ExecutionContext';
@@ -26,6 +22,7 @@ import * as UnitOfWorkPort from '../ports/UnitOfWork';
 import { CommandHandler, type ICommandHandler } from './CommandHandler';
 import type { RestoreRecordInput } from './RestoreRecordsCommand';
 import { RestoreRecordsStreamCommand } from './RestoreRecordsStreamCommand';
+import { toRestoredTableRecords } from './shared/toTableRecord';
 
 export interface RestoreRecordsStreamProgressEvent {
   id: 'progress';
@@ -282,7 +279,7 @@ export class RestoreRecordsStreamHandler implements ICommandHandler<
     batch: ReadonlyArray<RestoreRecordInput>,
     trustedCreatedActorsByRecordId?: RestoreRecordsStreamCommand['trustedCreatedActorsByRecordId']
   ): TableRecordRepositoryPort.InsertManyStreamBatch {
-    const recordsResult = this.buildTableRecords(table, batch);
+    const recordsResult = toRestoredTableRecords(table, batch);
     if (recordsResult.isErr()) {
       throw recordsResult.error;
     }
@@ -291,48 +288,6 @@ export class RestoreRecordsStreamHandler implements ICommandHandler<
       records: recordsResult.value,
       restoreRecordsById: this.buildRestoreRecordsById(batch, trustedCreatedActorsByRecordId),
     };
-  }
-
-  private buildTableRecords(
-    table: Table,
-    batch: ReadonlyArray<RestoreRecordInput>
-  ): Result<ReadonlyArray<TableRecord>, DomainError> {
-    const records: TableRecord[] = [];
-
-    for (const record of batch) {
-      const recordId = RecordId.create(record.recordId);
-      if (recordId.isErr()) {
-        return err(recordId.error);
-      }
-
-      const fieldValues: Array<{ fieldId: FieldId; value: TableRecordCellValue }> = [];
-      for (const [fieldIdRaw, rawValue] of Object.entries(record.fields)) {
-        const fieldId = FieldId.create(fieldIdRaw);
-        if (fieldId.isErr()) {
-          return err(fieldId.error);
-        }
-
-        const cellValue = TableRecordCellValue.create(rawValue);
-        if (cellValue.isErr()) {
-          return err(cellValue.error);
-        }
-
-        fieldValues.push({ fieldId: fieldId.value, value: cellValue.value });
-      }
-
-      const tableRecord = TableRecord.create({
-        id: recordId.value,
-        tableId: table.id(),
-        fieldValues,
-      });
-      if (tableRecord.isErr()) {
-        return err(tableRecord.error);
-      }
-
-      records.push(tableRecord.value);
-    }
-
-    return ok(records);
   }
 
   private buildRestoreRecordsById(

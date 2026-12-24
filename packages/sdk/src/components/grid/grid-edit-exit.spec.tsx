@@ -120,8 +120,8 @@ const renderEditingGrid = async (firstColumnReadonly = false) => {
   return { stage, gridRef, editorRenders };
 };
 
-describe('managed profile cells', () => {
-  it('keeps the managed column readonly without disabling custom column editing', async () => {
+describe('readonly grid cells', () => {
+  it('blocks editing a readonly column without disabling editing in the next column', async () => {
     const { stage, gridRef, editorRenders } = await renderEditingGrid(true);
 
     expect(gridRef.current!.isEditing()).toBe(false);

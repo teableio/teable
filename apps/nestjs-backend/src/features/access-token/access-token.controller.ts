@@ -1,5 +1,15 @@
 /* eslint-disable sonarjs/no-duplicate-string */
-import { Body, Controller, Delete, Get, HttpCode, Param, Post, Put } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  HttpCode,
+  Param,
+  Post,
+  Put,
+  UseGuards,
+} from '@nestjs/common';
 import type {
   CreateAccessTokenVo,
   GetAccessTokenVo,
@@ -16,6 +26,7 @@ import {
   RefreshAccessTokenRo,
 } from '@teable/openapi';
 import { ZodValidationPipe } from '../../zod.validation.pipe';
+import { CookieSessionGuard } from '../auth/mobile-auth/cookie-session.guard';
 import { AccessTokenService } from './access-token.service';
 
 @Controller('api/access-token')
@@ -23,6 +34,7 @@ export class AccessTokenController {
   constructor(private readonly accessTokenService: AccessTokenService) {}
 
   @Post()
+  @UseGuards(CookieSessionGuard)
   async createAccessToken(
     @Body(new ZodValidationPipe(createAccessTokenRoSchema)) body: CreateAccessTokenRo
   ): Promise<CreateAccessTokenVo> {
@@ -30,6 +42,7 @@ export class AccessTokenController {
   }
 
   @Put(':accessTokenId')
+  @UseGuards(CookieSessionGuard)
   async updateAccessToken(
     @Param('accessTokenId') accessTokenId: string,
     @Body(new ZodValidationPipe(updateAccessTokenRoSchema)) body: UpdateAccessTokenRo
@@ -38,12 +51,14 @@ export class AccessTokenController {
   }
 
   @Delete(':accessTokenId')
+  @UseGuards(CookieSessionGuard)
   async deleteAccessToken(@Param('accessTokenId') accessTokenId: string) {
     return await this.accessTokenService.deleteAccessToken(accessTokenId);
   }
 
   @Post('/:accessTokenId/refresh')
   @HttpCode(200)
+  @UseGuards(CookieSessionGuard)
   async refreshAccessToken(
     @Param('accessTokenId') accessTokenId: string,
     @Body(new ZodValidationPipe(refreshAccessTokenRoSchema)) body: RefreshAccessTokenRo

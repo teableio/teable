@@ -11,6 +11,7 @@ import { UploadType } from '@teable/openapi';
 import type { IImportOptionRo, IImportColumn, IInplaceImportOptionRo } from '@teable/openapi';
 import { Job, Queue, QueueEvents } from 'bullmq';
 import { toNumber } from 'lodash';
+import { ClsService } from 'nestjs-cls';
 import { I18nService } from 'nestjs-i18n';
 import Papa from 'papaparse';
 import { CacheService } from '../../../cache/cache.service';
@@ -121,6 +122,7 @@ export class ImportTableCsvChunkQueueProcessor extends WorkerHost {
     private readonly i18n: I18nService<I18nTranslations>,
     private readonly prismaService: PrismaService,
     private readonly recordMutationPolicy: RecordMutationPolicyService,
+    private readonly cls: ClsService<IClsStore>,
     @Optional() private readonly importMetrics?: ImportMetricsService,
     @Optional() private readonly importTracing?: ImportTracingService
   ) {
@@ -179,10 +181,14 @@ export class ImportTableCsvChunkQueueProcessor extends WorkerHost {
     const { sourceColumnMap } = job.data.recordsCal;
 
     try {
-      await this.recordMutationPolicy.assertAllowed({
-        tableId: table.id,
-        operation: 'create',
-        payload: job.data.ro,
+      await this.cls.run(async () => {
+        this.cls.set('user.id', userId);
+        this.cls.set('recordInitiator', job.data.recordInitiator);
+        await this.recordMutationPolicy.assertAllowed({
+          tableId: table.id,
+          operation: 'create',
+          payload: job.data.ro,
+        });
       });
       this.logger.log(
         `start chunk data job concurrency: ${TABLE_IMPORT_CSV_CHUNK_QUEUE_CONCURRENCY}`

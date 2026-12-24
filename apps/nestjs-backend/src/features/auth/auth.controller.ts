@@ -1,4 +1,14 @@
-import { Controller, Delete, Get, HttpCode, Post, Query, Req, Res } from '@nestjs/common';
+import {
+  Controller,
+  Delete,
+  Get,
+  HttpCode,
+  Post,
+  Query,
+  Req,
+  Res,
+  UseGuards,
+} from '@nestjs/common';
 import { HttpErrorCode } from '@teable/core';
 import {
   deleteUserSchemaRo,
@@ -18,6 +28,7 @@ import { DeleteUserService } from '../user/delete-user/delete-user.service';
 import { AuthService } from './auth.service';
 import { AllowAnonymous, AllowAnonymousType } from './decorators/allow-anonymous.decorator';
 import { TokenAccess } from './decorators/token.decorator';
+import { CookieSessionGuard } from './mobile-auth/cookie-session.guard';
 import { SessionService } from './session/session.service';
 
 @Controller('api/auth')
@@ -59,6 +70,7 @@ export class AuthController {
   }
 
   @Delete('user')
+  @UseGuards(CookieSessionGuard)
   async deleteUser(
     @Req() req: Express.Request,
     @Res({ passthrough: true }) res: Response,

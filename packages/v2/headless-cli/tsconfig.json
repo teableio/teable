@@ -17,6 +17,7 @@
     "declaration": true,
     "declarationDir": "dist",
     "composite": false,
+    "rootDir": "../../",
     "outDir": "dist",
     "paths": {
       "@teable/v2-contract-http-client": ["../contract-http-client/dist/index.d.ts"],

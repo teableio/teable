@@ -409,8 +409,11 @@ export class TemplateOpenApiService {
         if (updateTemplateRo.isPublished) {
           await ensureTemplateSlug(prisma, res);
         }
-        if (res.baseId) {
-          await this.performanceCacheService.del(generateTemplateCacheKeyByBaseId(res.baseId));
+        // The snapshot base's cached row says whether the template is out: clear it too.
+        for (const baseId of [res.baseId, snapshotBaseIdOf(res.snapshot)]) {
+          if (baseId) {
+            await this.performanceCacheService.del(generateTemplateCacheKeyByBaseId(baseId));
+          }
         }
         // Clear permalink cache when template is updated (especially when publish status changes)
         await this.performanceCacheService.del(generateTemplatePermalinkCacheKey(templateId));

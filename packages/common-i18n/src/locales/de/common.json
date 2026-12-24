@@ -1934,17 +1934,17 @@
     "leftAmount": "Verbleibendes Guthaben",
     "shareYourWork": "Teilen für Credits",
     "shareYourWorkCash": "Erhalten Sie 30 % Umsatzbeteiligung in bar für Ihre Vorlagen",
-    "shareYourWorkCredits": "Pro Woche 500 Credits auf X und 500 auf LinkedIn",
+    "shareYourWorkCredits": "200 Credits pro Beitrag",
     "shareWork": {
       "kicker": "Vorlagen teilen, Credits erhalten",
       "hookCash": "Erhalten Sie <figure>30 %</figure> Umsatzbeteiligung in bar<br/>von zahlenden Nutzern, die Ihre Vorlage bringt",
-      "hookCredits": "Jede Woche <figure>500</figure> Credits<br/>auf X und auf LinkedIn",
-      "chip": "X und LinkedIn, je einmal pro Woche: jeweils 500 Credits",
+      "hookCredits": "<figure>200</figure> Credits pro Beitrag,<br/>bis zu zweimal im Monat pro Space",
+      "chip": "200 Credits pro Beitrag, bis zu zweimal im Monat pro Space",
       "prompt": {
         "creditsAndCash": "Teilen Sie Ihre Vorlage und verdienen Sie Credits und Geld",
-        "creditsAndCashRule": "X und LinkedIn, je einmal pro Woche: jeweils 500 Credits; 30 % in bar von zahlenden Nutzern, die sie bringt",
+        "creditsAndCashRule": "200 Credits pro Beitrag, bis zu zweimal im Monat pro Space; 30 % in bar von zahlenden Nutzern, die sie bringt",
         "credits": "Teilen Sie Ihre Vorlage und verdienen Sie Credits",
-        "creditsRule": "X und LinkedIn, je einmal pro Woche: jeweils 500 Credits",
+        "creditsRule": "200 Credits pro Beitrag, bis zu zweimal im Monat pro Space",
         "cash": "Teilen Sie Ihre Vorlage und verdienen Sie Geld",
         "cashRule": "Erhalten Sie 30 % Umsatzbeteiligung in bar von zahlenden Nutzern, die Ihre Vorlage bringt",
         "toX": "Auf X teilen",
@@ -1986,7 +1986,7 @@
         "linkMissing": "Der Beitrag enthält keinen Vorlagenlink und zählt daher nicht"
       },
       "claim": {
-        "button": "500 abholen",
+        "button": "200 abholen",
         "label": "Gepostet? Fügen Sie den Link zu Ihrem Beitrag ein",
         "retry": "Erneut abholen",
         "verifying": "Ihr Beitrag wird geprüft",
@@ -1997,7 +1997,7 @@
         "reasonWithNext": "{{reason}}: {{next}}"
       },
       "hookMetaNoSpace": "30 Tage gültig",
-      "rule": "X und LinkedIn, je einmal pro Woche · jeweils 500 Credits · 30 Tage gültig",
+      "rule": "200 Credits pro Beitrag, bis zu zweimal im Monat pro Space · 30 Tage gültig",
       "goesTo": "Geht an {{space}}",
       "pending": "Ihr {{platform}}-Beitrag wird geprüft",
       "pendingView": "Ansehen",
@@ -2007,12 +2007,13 @@
         "mustLinkTemplate": "fügen Sie den Vorlagenlink hinzu oder posten Sie erneut",
         "alreadyClaimedThisWeek": "posten Sie auf der anderen Plattform oder kommen Sie nächste Woche wieder",
         "nextWeek": "kommen Sie nächste Woche wieder",
+        "nextMonth": "kommen Sie nächsten Monat wieder",
         "notReadable": "stellen Sie sicher, dass der Beitrag öffentlich ist, und versuchen Sie es erneut"
       },
       "result": {
-        "amount": "+500 Credits",
+        "amount": "+200 Credits",
         "body": "<b>{{space}}</b> gutgeschrieben, 30 Tage gültig.",
-        "other": "Wenn Sie diese Woche noch nicht auf {{platform}} abgeholt haben, können Sie auch dort posten.",
+        "other": "Pro Space sind zwei Abholungen im Monat möglich. Ist noch eine übrig, können Sie auch auf {{platform}} posten.",
         "postOther": "Auf {{platform}} posten",
         "done": "Fertig"
       }
@@ -2022,7 +2023,7 @@
       "invalidUrl": "Geben Sie einen gültigen X- oder LinkedIn-Beitragslink ein",
       "claiming": "Wird beansprucht...",
       "congratulations": "Herzlichen Glückwunsch!",
-      "claimSuccess": "Sie haben 500 Guthaben erhalten!",
+      "claimSuccess": "Sie haben 200 Guthaben erhalten!",
       "verifying": "Ihr Beitrag wird überprüft...",
       "verifyingDescription": "Wir prüfen Ihren Beitragsinhalt, dies dauert normalerweise einige Sekunden",
       "verifyFailed": "Überprüfung fehlgeschlagen",
@@ -2043,6 +2044,7 @@
     "snapshotTimeout": "Zeitüberschreitung beim Lesen des Beitrags",
     "alreadyClaimedThisWeek": "Dieses Konto hat diese Woche bereits Credits erhalten",
     "maxClaimsReached": "Sie haben diese Woche bereits zweimal Credits erhalten",
+    "maxSpaceClaimsReached": "Dieser Space hat diesen Monat bereits zweimal Credits erhalten",
     "postTooOld": "Der Beitrag ist älter als {{hours}} Stunden",
     "manage": {
       "title": "Belohnungsverwaltung",

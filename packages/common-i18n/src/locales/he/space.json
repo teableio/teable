@@ -419,6 +419,7 @@
     "issuesSummary_two": "{{count}} פריטים הותאמו במהלך הייבוא:",
     "issuesSummary_other": "{{count}} פריטים הותאמו במהלך הייבוא:",
     "issuesMore": "+{{count}} נוספים",
+    "issuesShowAll": "הצגת הכול",
     "issue": {
       "fieldDegraded": "{{tableName}} / {{fieldName}}: {{fromType}} → {{toType}}",
       "fieldSkipped": "{{tableName}} / {{fieldName}} ({{fromType}}) דולג: {{reason}}",
@@ -427,7 +428,9 @@
       "valuesDropped_one": "{{tableName}} / {{fieldName}}: {{count}} ערכים הושמטו ({{reason}})",
       "valuesDropped_two": "{{tableName}} / {{fieldName}}: {{count}} ערכים הושמטו ({{reason}})",
       "valuesDropped_other": "{{tableName}} / {{fieldName}}: {{count}} ערכים הושמטו ({{reason}})",
-      "viewConfigDegraded": "{{tableName}} / התצוגה \"{{viewName}}\": {{reason}}"
+      "viewConfigDegraded": "{{tableName}} / התצוגה \"{{viewName}}\": {{reason}}",
+      "fieldRenamed": "{{tableName}} / {{fieldName}}: השם הזה כבר בשימוש בטבלה, ולכן השדה נקרא \"{{keptName}}\"",
+      "fieldRenamedWithReason": "שם השדה {{tableName}} / {{fieldName}} לא שונה: {{reason}}"
     },
     "phase": {
       "fetchingSchema": "בקריאת סכימת הבסיס ב-Airtable",
@@ -458,6 +461,7 @@
       "helpStep3": "יש להעתיק את הקישור לקריאה בלבד ולהדביק אותו בשדה שלמעלה",
       "linkPlaceholder": "יש להדביק כאן את קישור השיתוף",
       "mismatch": "קישור השיתוף הזה מפנה לבסיס אחר מזה שנבחר.",
+      "notSharedBase": "זה אינו קישור שיתוף לבסיס (למשל, קישור שהועתק משורת הכתובת). יש לבצע את השלבים שלמטה כדי לקבל קישור שמכיל \"/shr\".",
       "disableReminder": "זהו — עכשיו אפשר לכבות את קישור השיתוף לבסיס ב-Airtable."
     }
   },

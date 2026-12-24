@@ -208,7 +208,7 @@ export function buildBatchUpdateSql(
       params.returnedOldFields ?? collectBatchUpdateReturnedOldFields(table, columnUpdateData);
     const matchedOldValueSelects = returnedOldFields.map(
       ({ dbFieldName, alias }) =>
-        `${escapeSqlIdentifier(dbFieldName)} AS ${escapeSqlIdentifier(alias)}`
+        `t.${escapeSqlIdentifier(dbFieldName)} AS ${escapeSqlIdentifier(alias)}`
     );
     const returningOldValueSelects = returnedOldFields.map(
       ({ alias }) => `matched.${escapeSqlIdentifier(alias)} AS ${escapeSqlIdentifier(alias)}`
@@ -225,7 +225,7 @@ export function buildBatchUpdateSql(
     );
     for (const column of ACTOR_COLUMNS) {
       const name = escapeSqlIdentifier(column);
-      const stored = table.actorStorageVersion() === 1 ? name : 'NULL::text';
+      const stored = table.actorStorageVersion() === 1 ? `t.${name}` : 'NULL::text';
       matchedOldValueSelects.push(`${stored} AS ${name}`);
       returningNewValueSelects.push(
         `${table.actorStorageVersion() === 1 ? `t.${name}` : 'NULL::text'} AS ${name}`
@@ -240,6 +240,32 @@ export function buildBatchUpdateSql(
       ...matchedNoOpNewValueSelects,
       `FALSE AS ${escapeSqlIdentifier('mutation_applied')}`,
     ];
+    // Lock only writes. Locking matched no-ops here would invert the later link target
+    // lock order. Read their values from the statement snapshot for release validation.
+    const matchedColumns = [
+      't."__id" AS "matched_id"',
+      't."__version" AS "old_version"',
+      ...matchedOldValueSelects,
+    ].join(',\n    ');
+    const escapedTableName = escapeSchemaQualifiedTableName(tableName);
+    const idList = recordIds.map((id) => escapeAndQuoteSqlValue(id)).join(', ');
+    const buildMatched = (distinct: string, input?: string) => {
+      const source = input ? 'JOIN input AS v ON t."__id" = v."__id"' : '';
+      const filter = input ? 'TRUE' : `t."__id" = ANY(ARRAY[${idList}])`;
+      return `WITH ${input ?? ''}locked AS MATERIALIZED (
+  SELECT ${matchedColumns}
+  FROM ${escapedTableName} AS t ${source}
+  WHERE ${filter}${distinct}
+  ORDER BY t."__id" FOR NO KEY UPDATE OF t
+), matched AS MATERIALIZED (
+  SELECT * FROM locked
+  UNION ALL
+  SELECT ${matchedColumns}
+  FROM ${escapedTableName} AS t
+  WHERE t."__id" = ANY(ARRAY[${idList}])
+    AND NOT EXISTS (SELECT 1 FROM locked WHERE locked."matched_id" = t."__id")
+)`;
+    };
     const noopReleaseSpecs = params.noopReleaseSpecs ?? [];
     const noopReleaseCandidatesSql = buildNoopReleaseCandidatesSql(noopReleaseSpecs);
     const noopReleaseSourceNullSelects = [
@@ -307,12 +333,11 @@ export function buildBatchUpdateSql(
         );
       }
 
-      const escapedTableName = escapeSchemaQualifiedTableName(tableName);
-      const idList = recordIds.map((id) => escapeAndQuoteSqlValue(id)).join(', ');
       const distinctWhereClause = buildConstantNullDistinctWhereClause(
         constantNullColumnFields,
         't'
       );
+      const matchedSql = buildMatched(distinctWhereClause);
       const updateBody = `
 UPDATE ${escapedTableName} AS t
 SET ${setClauses.join(', ')}
@@ -324,13 +349,7 @@ RETURNING t.${escapeSqlIdentifier('__id')} AS ${escapeSqlIdentifier('record_id')
       const updateSql = params.returnMatchedRecords
         ? noopReleaseCandidatesSql
           ? `
-WITH matched AS MATERIALIZED (
-  SELECT
-    ${escapeSqlIdentifier('__id')} AS ${escapeSqlIdentifier('matched_id')},
-    ${escapeSqlIdentifier('__version')} AS ${escapeSqlIdentifier('old_version')}${matchedOldValueSelects.length > 0 ? `,\n    ${matchedOldValueSelects.join(',\n    ')}` : ''}
-  FROM ${escapedTableName}
-  WHERE ${escapeSqlIdentifier('__id')} = ANY(ARRAY[${idList}])
-), noop_release_candidates AS MATERIALIZED (
+${matchedSql}, noop_release_candidates AS MATERIALIZED (
 ${noopReleaseCandidatesSql}
 ), updated AS (${updateBody}
 ), source_rows AS (
@@ -351,13 +370,7 @@ UNION ALL
 SELECT ${noopReleaseTokenSelects.join(',\n  ')}
 FROM noop_release_candidates`.trim()
           : `
-WITH matched AS MATERIALIZED (
-  SELECT
-    ${escapeSqlIdentifier('__id')} AS ${escapeSqlIdentifier('matched_id')},
-    ${escapeSqlIdentifier('__version')} AS ${escapeSqlIdentifier('old_version')}${matchedOldValueSelects.length > 0 ? `,\n    ${matchedOldValueSelects.join(',\n    ')}` : ''}
-  FROM ${escapedTableName}
-  WHERE ${escapeSqlIdentifier('__id')} = ANY(ARRAY[${idList}])
-), updated AS (${updateBody}
+${matchedSql}, updated AS (${updateBody}
 )
 SELECT updated.*, TRUE AS ${escapeSqlIdentifier('mutation_applied')}
 FROM updated
@@ -369,13 +382,7 @@ WHERE NOT EXISTS (
   WHERE updated.${escapeSqlIdentifier('record_id')} = matched.${escapeSqlIdentifier('matched_id')}
 )`.trim()
         : `
-WITH matched AS (
-  SELECT
-    ${escapeSqlIdentifier('__id')} AS ${escapeSqlIdentifier('matched_id')},
-    ${escapeSqlIdentifier('__version')} AS ${escapeSqlIdentifier('old_version')}${matchedOldValueSelects.length > 0 ? `,\n    ${matchedOldValueSelects.join(',\n    ')}` : ''}
-  FROM ${escapedTableName}
-  WHERE ${escapeSqlIdentifier('__id')} = ANY(ARRAY[${idList}])
-)
+${matchedSql}
 ${updateBody}`.trim();
 
       return ok(CompiledQuery.raw(updateSql));
@@ -481,18 +488,18 @@ ${updateBody}`.trim();
     }
 
     // Build final UPDATE statement
-    const escapedTableName = escapeSchemaQualifiedTableName(tableName);
-    const idList = recordIds.map((id) => escapeAndQuoteSqlValue(id)).join(', ');
     const distinctWhereClause = buildValuesDistinctWhereClause(
       constantNullColumnFields,
       varyingColumns
     );
+    const matchedSql = buildMatched(
+      distinctWhereClause,
+      `input(${columnAliases}) AS MATERIALIZED (VALUES\n  ${valueRows.join(',\n  ')}\n), `
+    );
     const updateBody = `
 UPDATE ${escapedTableName} AS t
 SET ${setClauses.join(', ')}
-FROM matched, (VALUES
-  ${valueRows.join(',\n  ')}
-) AS v(${columnAliases})
+FROM matched, input AS v
 WHERE t.${escapeSqlIdentifier('__id')} = v.${escapeSqlIdentifier('__id')}
   AND t.${escapeSqlIdentifier('__id')} = matched.${escapeSqlIdentifier('matched_id')}${distinctWhereClause}
 RETURNING t.${escapeSqlIdentifier('__id')} AS ${escapeSqlIdentifier('record_id')},
@@ -501,13 +508,7 @@ RETURNING t.${escapeSqlIdentifier('__id')} AS ${escapeSqlIdentifier('record_id')
     const updateSql = params.returnMatchedRecords
       ? noopReleaseCandidatesSql
         ? `
-WITH matched AS MATERIALIZED (
-  SELECT
-    ${escapeSqlIdentifier('__id')} AS ${escapeSqlIdentifier('matched_id')},
-    ${escapeSqlIdentifier('__version')} AS ${escapeSqlIdentifier('old_version')}${matchedOldValueSelects.length > 0 ? `,\n    ${matchedOldValueSelects.join(',\n    ')}` : ''}
-  FROM ${escapedTableName}
-  WHERE ${escapeSqlIdentifier('__id')} = ANY(ARRAY[${idList}])
-), noop_release_candidates AS MATERIALIZED (
+${matchedSql}, noop_release_candidates AS MATERIALIZED (
 ${noopReleaseCandidatesSql}
 ), updated AS (${updateBody}
 ), source_rows AS (
@@ -528,13 +529,7 @@ UNION ALL
 SELECT ${noopReleaseTokenSelects.join(',\n  ')}
 FROM noop_release_candidates`.trim()
         : `
-WITH matched AS MATERIALIZED (
-  SELECT
-    ${escapeSqlIdentifier('__id')} AS ${escapeSqlIdentifier('matched_id')},
-    ${escapeSqlIdentifier('__version')} AS ${escapeSqlIdentifier('old_version')}${matchedOldValueSelects.length > 0 ? `,\n    ${matchedOldValueSelects.join(',\n    ')}` : ''}
-  FROM ${escapedTableName}
-  WHERE ${escapeSqlIdentifier('__id')} = ANY(ARRAY[${idList}])
-), updated AS (${updateBody}
+${matchedSql}, updated AS (${updateBody}
 )
 SELECT updated.*, TRUE AS ${escapeSqlIdentifier('mutation_applied')}
 FROM updated
@@ -546,13 +541,7 @@ WHERE NOT EXISTS (
   WHERE updated.${escapeSqlIdentifier('record_id')} = matched.${escapeSqlIdentifier('matched_id')}
 )`.trim()
       : `
-WITH matched AS (
-  SELECT
-    ${escapeSqlIdentifier('__id')} AS ${escapeSqlIdentifier('matched_id')},
-    ${escapeSqlIdentifier('__version')} AS ${escapeSqlIdentifier('old_version')}${matchedOldValueSelects.length > 0 ? `,\n    ${matchedOldValueSelects.join(',\n    ')}` : ''}
-  FROM ${escapedTableName}
-  WHERE ${escapeSqlIdentifier('__id')} = ANY(ARRAY[${idList}])
-)
+${matchedSql}
 ${updateBody}`.trim();
 
     // Compile using kysely's sql tag for proper parameter handling

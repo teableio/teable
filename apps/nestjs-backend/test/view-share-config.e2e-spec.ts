@@ -83,7 +83,7 @@ describe('View share link and settings (e2e)', () => {
   it('hands a Viewer only whether the view is shared over REST', async () => {
     const ownerView = (await getViewList(tableId)).data.find((view) => view.id === viewId)!;
     expect(ownerView.shareId).toBeTruthy();
-    expect(ownerView.shareMeta?.password).toBe('secret-pass');
+    expect(ownerView.shareMeta?.password).toMatch(/^hashed-share-password:v1:/);
 
     const viewerView = (
       await viewer.get<IViewVo[]>(urlBuilder(GET_VIEW_LIST, { tableId }))

@@ -23,9 +23,10 @@ import {
   exactDate as exactDateConst,
   exactFormatDate,
 } from '@teable/core';
-import { getRecords, getUserCollaborators } from '@teable/openapi';
+import { getRecords } from '@teable/openapi';
 import { keyBy } from 'lodash';
 import { isFilterItemEffective } from '../components/filter/view-filter/utils';
+import { getUserFieldSelections } from './getUserFieldSelections';
 
 // eslint-disable-next-line @typescript-eslint/naming-convention
 const VALIDATE_FILTER_OPERATORS = [is.value, isExactly.value, contains.value, hasAllOf.value];
@@ -214,9 +215,10 @@ export const extractDefaultFieldsFromFilters = async ({
   collectRelationIds(filter, fieldMap);
 
   if (collectedUserIds.length > 0) {
-    const { users } = await getUserCollaborators(baseId, {
-      includeSystem: true,
-    }).then((res) => res.data);
+    const users = await getUserFieldSelections(
+      baseId,
+      collectedUserIds.map((id) => (isMeTag(id) ? currentUserId : id))
+    );
     const cs = users.map((c) => ({
       id: c.id,
       title: c.name,

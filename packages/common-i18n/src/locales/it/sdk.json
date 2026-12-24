@@ -1076,7 +1076,8 @@
     },
     "email": {
       "testEmailError": "Errore di configurazione della posta {{message}}",
-      "transporterInvalid": "Configurazione e-mail non valida: {{detail}}"
+      "transporterInvalid": "Configurazione e-mail non valida: {{detail}}",
+      "mailServerHostBlocked": "Il server di posta {{host}} punta a un indirizzo di rete privato o non risolvibile ed è stato bloccato. Le installazioni self-hosted possono consentirlo tramite TEABLE_SSRF_TRUSTED_ORIGINS."
     },
     "auth": {
       "invalidConfirm": "Conferma non valida",
@@ -1757,7 +1758,7 @@
         "emailMissing": "Impossibile recuperare il tuo indirizzo e-mail",
         "accountExists": "Questa email ha già un metodo di accesso. Accedi con quello, poi collega il nuovo metodo nelle impostazioni dell’account.",
         "accountExistsWithProviders": "Questa email accede già con {{providers}}. Accedi con un metodo esistente, poi collega il nuovo metodo nelle impostazioni dell’account.",
-        "userTableLocked": "Questa app ha già utenti dell'app, quindi la sua tabella utenti non può cambiare.",
+        "userTableLocked": "Questa app ha già utenti, quindi non puoi selezionare un’altra tabella utenti.",
         "emailAmbiguous": "Più profili usano questa email"
       },
       "previewOriginNotReady": "L'app di anteprima non è pronta. Ricarica l'anteprima e riprova.",
@@ -1768,14 +1769,15 @@
       },
       "customDomainNotConfigured": "Nessun dominio personalizzato configurato",
       "vercelTokenNotConfigured": "Il token Vercel non è configurato nelle impostazioni di App Builder",
-      "managedFieldReadOnly": "Questa colonna è gestita dall’accesso dell’App e non può essere modificata qui",
-      "managedRecordReadOnly": "Le righe dei profili di accesso sono gestite dall’accesso dell’App e non possono essere aggiunte o eliminate qui",
+      "managedFieldReadOnly": "Non hai il permesso di modificare l’indirizzo email di accesso",
+      "managedRecordReadOnly": "Non hai il permesso di aggiungere o eliminare record dei profili di accesso",
       "deleteSandboxCloseFailed": "Impossibile chiudere il sandbox. Non è stato eliminato nulla, riprova"
     },
     "reward": {
       "notFound": "Premio non trovato",
       "unsupportedSourceType": "Tipo di fonte premio non supportato",
       "maxClaimsReached": "Hai già usato entrambe le richieste di questa settimana",
+      "maxSpaceClaimsReached": "Questo spazio ha già usato entrambe le richieste di questo mese",
       "verificationFailed": "Verifica fallita: {{errors}}",
       "alreadyClaimedThisWeek": "Questo account ha già richiesto crediti questa settimana",
       "invalidPostUrl": "Link del post non valido",

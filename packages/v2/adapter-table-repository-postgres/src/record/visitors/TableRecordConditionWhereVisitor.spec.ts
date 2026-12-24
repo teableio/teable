@@ -1349,7 +1349,7 @@ describe('TableRecordConditionWhereVisitor NULL handling', () => {
         field: filesField,
         assert: (sql: string, parameters: unknown[]) => {
           expect(sql).toContain('"t"."col_files" is null');
-          expect(sql).toContain('jsonb_array_length(to_jsonb("t"."col_files")) = 0');
+          expect(sql).toContain(`to_jsonb("t"."col_files") = '[]'::jsonb`);
           expect(parameters).toEqual([]);
         },
       },
@@ -1359,7 +1359,7 @@ describe('TableRecordConditionWhereVisitor NULL handling', () => {
         field: filesField,
         assert: (sql: string, parameters: unknown[]) => {
           expect(sql).toContain('"t"."col_files" is not null');
-          expect(sql).toContain('jsonb_array_length(to_jsonb("t"."col_files")) > 0');
+          expect(sql).toContain(`to_jsonb("t"."col_files") <> '[]'::jsonb`);
           expect(parameters).toEqual([]);
         },
       },

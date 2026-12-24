@@ -2076,6 +2076,50 @@ describe('UndoRedoStackService', () => {
     });
   });
 
+  it('recovers self-links to restored ids from an already applied batch on retry', async () => {
+    const bus = new FakeCommandBus();
+    const service = new UndoRedoStackService(new MemoryUndoRedoStore(), bus);
+    const context = buildContext();
+    const { tableId } = buildRecordIds();
+    const parentId = 'legacy.imported-2';
+    const childId = 'rec-imported-3';
+    const selfLinks = { fldParents: [{ id: parentId, title: 'Parent' }] };
+    const append = (
+      groupPosition: 'start' | 'continue',
+      recordId: string,
+      fields: Record<string, unknown>
+    ) =>
+      service.appendRecordDelete(toUndoRedoStackAppendContext(context), {
+        tableId,
+        groupId: 'resume-self-links',
+        groupPosition,
+        deletedRecords: [{ recordId, fields }],
+      });
+    (await append('start', parentId, { fldTitle: 'Parent' }))._unsafeUnwrap();
+    (
+      await append('continue', childId, {
+        ...selfLinks,
+        fldOwner: { id: 'usrOwner', title: 'Owner', email: 'owner@example.test' },
+        fldFile: [{ id: 'attFile', path: 'file.png' }],
+      })
+    )._unsafeUnwrap();
+
+    // The child was inserted before its parent failed. Retrying skips that insert.
+    const undo = () =>
+      service.applyUndo(toUndoRedoStackReplayContext(context), tableId, context.windowId);
+    bus.failAfterRemaining = 2;
+    expect((await undo()).isErr()).toBe(true);
+    expect((await undo())._unsafeUnwrap()).toEqual({ entryCount: 2 });
+    expect(bus.commands).toHaveLength(4);
+    expect(bus.commands[2]).toMatchObject({ records: [{ recordId: parentId }] });
+    expect(bus.commands[3]).toMatchObject({
+      selfReferentialLinksOnly: true,
+      cleanupTrashRecordIds: [childId],
+      records: [{ recordId: childId, fields: selfLinks }],
+    });
+    expect((bus.commands[3] as RestoreRecordsCommand).records[0]!.fields).toEqual(selfLinks);
+  });
+
   it('backfills legacy deletionOperationId on RestoreRecords leaves inside Batch undo entries', async () => {
     const store = new MemoryUndoRedoStore();
     const bus = new FakeCommandBus();

@@ -20,5 +20,6 @@ Declaration: If the folder I belong to changes, please update me, especially cor
 - `MemoryUndoRedoStore.ts` - Role: IUndoRedoStore memory impl; Purpose: grouped log/cursor,
   metadata-only reservations, ordered indexed reads, and resumable global leaf progress.
   Tests cover whole-group replay order and stale-token lease/progress isolation.
+- `PlainViewSharePasswordHasher.ts` - Role: IViewSharePasswordHasher test adapter; Purpose: keep a share password as typed. Hosts bring their own, and without one the default refuses.
 - `index.spec.ts` - Role: export tests; Purpose: validate entry exports.
 - `index.ts` - Role: module entry; Purpose: export memory adapters.

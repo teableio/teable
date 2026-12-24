@@ -17,8 +17,7 @@ import {
   urlBuilder,
 } from '@teable/openapi';
 import type { ITableFullVo } from '@teable/openapi';
-import { TeableJwtService } from '../src/features/auth/jwt/teable-jwt.service';
-import { encodeSharePasswordRecord, hashSharePassword } from '../src/utils/share-password-hash';
+import { verifySharePassword } from '../src/utils/share-password-hash';
 import { createAnonymousUserAxios } from './utils/axios-instance/anonymous-user';
 import { getError } from './utils/get-error';
 import { createTable, initApp, permanentDeleteTable } from './utils/init-app';
@@ -150,13 +149,9 @@ describe('share passwords (e2e)', () => {
     expect(view.status).toBe(200);
   });
 
-  // Hashed while a visitor is inside: that visitor goes on, and the next one types the same password.
   describe('stored as a hash', () => {
     const visitor = '203.0.113.60';
-    const hashedFor = (shareId: string) =>
-      encodeSharePasswordRecord(PASSWORD, [
-        hashSharePassword(app.get(TeableJwtService), shareId, PASSWORD),
-      ]);
+    const hashed = /^hashed-share-password:v1:/;
     const open = (route: string, shareId: string, entered: { headers: object }) => {
       const setCookie = (entered.headers as { 'set-cookie'?: string[] })['set-cookie'] ?? [];
       return anonymous.get(urlBuilder(route, { shareId }), {
@@ -164,56 +159,124 @@ describe('share passwords (e2e)', () => {
         validateStatus: () => true,
       });
     };
-
-    it('opens a shared view, whose other settings can still be changed', async () => {
-      const shared = await createView(table.id, { name: 'hashed', type: ViewType.Grid });
-      const viewId = shared.data.id;
+    const storedForView = async (viewId: string) => {
+      const row = await app.get(PrismaService).view.findUniqueOrThrow({ where: { id: viewId } });
+      return JSON.parse(row.shareMeta!).password as string;
+    };
+    const storedForBase = async () =>
+      (
+        await app.get(PrismaService).baseShare.findUniqueOrThrow({
+          where: { shareId: baseShareId },
+        })
+      ).password!;
+    const createShared = async (name: string) => {
+      const viewId = (await createView(table.id, { name, type: ViewType.Grid })).data.id;
       const { shareId } = (await enableShareView({ tableId: table.id, viewId })).data;
+      return { viewId, shareId };
+    };
+
+    it('is what a new one on a shared view becomes, and stays while other settings change', async () => {
+      const { viewId, shareId } = await createShared('hashed');
       await updateViewShareMeta(table.id, viewId, { includeRecords: true, password: PASSWORD });
-      const before = await enter(SHARE_VIEW_AUTH, shareId, PASSWORD, visitor);
-
-      const password = await hashedFor(shareId);
-      await app.get(PrismaService).view.update({
-        where: { id: viewId },
-        data: { shareMeta: JSON.stringify({ includeRecords: true, password }) },
-      });
-
-      expect((await open(SHARE_VIEW_GET, shareId, before)).status).toBe(200);
-      const after = await enter(SHARE_VIEW_AUTH, shareId, PASSWORD, visitor);
-      expect(after.status).toBe(200);
-      expect((await open(SHARE_VIEW_GET, shareId, after)).status).toBe(200);
+      const entered = await enter(SHARE_VIEW_AUTH, shareId, PASSWORD, visitor);
+      expect(entered.status).toBe(200);
+      expect((await open(SHARE_VIEW_GET, shareId, entered)).status).toBe(200);
       expect((await enter(SHARE_VIEW_AUTH, shareId, 'guess', visitor)).status).toBe(400);
-      expect((await enter(SHARE_VIEW_AUTH, shareId, password, visitor)).status).toBe(400);
 
+      const stored = await storedForView(viewId);
       const { shareMeta } = (await getView(table.id, viewId)).data;
+      expect(stored).toMatch(hashed);
+      expect(shareMeta?.password).toBe(stored);
+      expect((await enter(SHARE_VIEW_AUTH, shareId, stored, visitor)).status).toBe(400);
+
+      // As it was read, and as a client that still holds the plain text sends it.
       await updateViewShareMeta(table.id, viewId, { ...shareMeta, allowCopy: true });
-      expect((await getView(table.id, viewId)).data.shareMeta).toMatchObject({
-        password,
-        allowCopy: true,
-      });
+      await updateViewShareMeta(table.id, viewId, { includeRecords: true, password: PASSWORD });
+      expect(await storedForView(viewId)).toBe(stored);
+      expect((await open(SHARE_VIEW_GET, shareId, entered)).status).toBe(200);
 
       await updateViewShareMeta(table.id, viewId, { ...shareMeta, password: 'another-password' });
-      expect((await open(SHARE_VIEW_GET, shareId, before)).status).toBe(401);
+      expect(await storedForView(viewId)).toMatch(hashed);
+      expect((await open(SHARE_VIEW_GET, shareId, entered)).status).toBe(401);
+      expect((await enter(SHARE_VIEW_AUTH, shareId, PASSWORD, visitor)).status).toBe(400);
+      expect((await enter(SHARE_VIEW_AUTH, shareId, 'another-password', visitor)).status).toBe(200);
     });
 
-    it('opens a shared project', async () => {
-      const before = await enter(BASE_SHARE_AUTH, baseShareId, PASSWORD, visitor);
-      const password = await hashedFor(baseShareId);
-      await app
-        .get(PrismaService)
-        .baseShare.updateMany({ where: { shareId: baseShareId }, data: { password } });
+    it('is what a view created with one gets', async () => {
+      const created = await createView(table.id, {
+        name: 'created with one',
+        type: ViewType.Grid,
+        shareMeta: { password: PASSWORD },
+      });
+      const stored = await storedForView(created.data.id);
+      expect(stored).toMatch(hashed);
+      await expect(verifySharePassword(stored, PASSWORD)).resolves.toBe(true);
+      expect(JSON.stringify(created.data)).not.toContain(PASSWORD);
+    });
 
-      expect((await open(GET_BASE_SHARE, baseShareId, before)).status).toBe(200);
-      const after = await enter(BASE_SHARE_AUTH, baseShareId, PASSWORD, visitor);
-      expect(after.status).toBe(200);
-      expect((await open(GET_BASE_SHARE, baseShareId, after)).status).toBe(200);
-      expect((await enter(BASE_SHARE_AUTH, baseShareId, 'guess', visitor)).status).toBe(400);
+    it('is what a new one on a shared project becomes', async () => {
+      await updateBaseShare(baseId, baseShareId, { password: 'first-password' });
+      const stored = await storedForBase();
+      expect(stored).toMatch(hashed);
+      const entered = await enter(BASE_SHARE_AUTH, baseShareId, 'first-password', visitor);
+      expect((await open(GET_BASE_SHARE, baseShareId, entered)).status).toBe(200);
+
+      // Neither other settings nor the same password again ask the visitor for it once more.
+      await updateBaseShare(baseId, baseShareId, { allowCopy: true });
+      await updateBaseShare(baseId, baseShareId, { password: 'first-password' });
+      expect(await storedForBase()).toBe(stored);
+      expect((await open(GET_BASE_SHARE, baseShareId, entered)).status).toBe(200);
 
       await updateBaseShare(baseId, baseShareId, { password: PASSWORD });
+      expect((await open(GET_BASE_SHARE, baseShareId, entered)).status).toBe(401);
+      expect((await enter(BASE_SHARE_AUTH, baseShareId, PASSWORD, visitor)).status).toBe(200);
+    });
+
+    it('leaves the plain text of before in use, until the share is saved with nobody asked again', async () => {
+      const prisma = app.get(PrismaService);
+      const { viewId, shareId } = await createShared('plain text');
+      const plain = { includeRecords: true, password: PASSWORD };
+      await prisma.view.update({
+        where: { id: viewId },
+        data: { shareMeta: JSON.stringify(plain) },
+      });
+      await prisma.baseShare.updateMany({
+        where: { shareId: baseShareId },
+        data: { password: PASSWORD },
+      });
+      const shares = [
+        [SHARE_VIEW_AUTH, SHARE_VIEW_GET, shareId],
+        [BASE_SHARE_AUTH, GET_BASE_SHARE, baseShareId],
+      ] as const;
+      const inside = await Promise.all(
+        shares.map(([auth, , id]) => enter(auth, id, PASSWORD, visitor))
+      );
+      const expectOpen = async () => {
+        for (const [index, [auth, get, id]] of shares.entries()) {
+          expect((await open(get, id, inside[index])).status).toBe(200);
+          expect((await enter(auth, id, PASSWORD, visitor)).status).toBe(200);
+          expect((await enter(auth, id, 'guess', visitor)).status).toBe(400);
+        }
+      };
+
+      await expectOpen();
+      expect(await storedForView(viewId)).toBe(PASSWORD);
+      expect(await storedForBase()).toBe(PASSWORD);
+
+      await updateViewShareMeta(table.id, viewId, { ...plain, allowCopy: true });
+      await updateBaseShare(baseId, baseShareId, { password: PASSWORD });
+      const stored = await storedForView(viewId);
+      expect(stored).toMatch(hashed);
+      expect(await storedForBase()).toMatch(hashed);
+      await expectOpen();
+
+      // A tab opened before still holds the plain text and sends it with a change.
+      await updateViewShareMeta(table.id, viewId, plain);
+      expect(await storedForView(viewId)).toBe(stored);
     });
 
     // Typed before the prefix was reserved: no version follows it, so it is still plain text.
-    it('leaves a plain-text password that starts with the prefix as it is', async () => {
+    it('takes a plain-text password that starts with the prefix for what it is', async () => {
       const typed = 'hashed-share-password:typed by hand';
       const shared = await createView(table.id, { name: 'prefixed', type: ViewType.Grid });
       const viewId = shared.data.id;
@@ -228,6 +291,7 @@ describe('share passwords (e2e)', () => {
         data: { password: typed },
       });
 
+      const inside = await enter(SHARE_VIEW_AUTH, shareId, typed, visitor);
       for (const [auth, get, id] of [
         [SHARE_VIEW_AUTH, SHARE_VIEW_GET, shareId],
         [BASE_SHARE_AUTH, GET_BASE_SHARE, baseShareId],
@@ -239,7 +303,9 @@ describe('share passwords (e2e)', () => {
 
       const { shareMeta } = (await getView(table.id, viewId)).data;
       await updateViewShareMeta(table.id, viewId, { ...shareMeta, allowCopy: true });
-      expect((await getView(table.id, viewId)).data.shareMeta).toMatchObject({ password: typed });
+      expect(await storedForView(viewId)).toMatch(hashed);
+      expect((await open(SHARE_VIEW_GET, shareId, inside)).status).toBe(200);
+      expect((await enter(SHARE_VIEW_AUTH, shareId, typed, visitor)).status).toBe(200);
       await updateBaseShare(baseId, baseShareId, { password: PASSWORD });
     });
 
@@ -302,7 +368,7 @@ describe('share passwords (e2e)', () => {
       await updateViewShareMeta(table.id, viewId, { ...shareMeta, allowCopy: true });
       expect((await getView(table.id, viewId)).data.shareMeta).toEqual({
         includeRecords: true,
-        password: 'abc',
+        password: expect.stringMatching(/^hashed-share-password:v1:/),
         allowCopy: true,
       });
       expect((await enter(SHARE_VIEW_AUTH, shareId, 'abc', visitor)).status).toBe(200);

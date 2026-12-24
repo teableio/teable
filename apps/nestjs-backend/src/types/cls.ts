@@ -164,6 +164,12 @@ export interface IClsStore extends ClsStore {
     }[];
   };
   tempAuthBaseId?: string; // for automation robot
+  // Set with tempAuthBaseId for a base-scoped token that carries a real user (the one
+  // execute-script hands to user code): it keeps that user's own role on tempAuthBaseId and
+  // reaches nothing outside it, where a robot's base-scoped token is owner of the base.
+  // Code that points tempAuthBaseId at a base for a trusted identity clears it, or that
+  // identity inherits the script's limits.
+  baseScopedUserToken?: boolean;
   // Told which project a v2 project copy is about to fill, so a caller that must not keep a
   // half-made copy (a template extract) can remove it when the copy fails.
   onBaseCopyCreated?: (baseId: string) => void;

@@ -1091,7 +1091,8 @@
     },
     "email": {
       "testEmailError": "خطأ في إعدادات البريد {{message}}",
-      "transporterInvalid": "إعدادات البريد غير صالحة: {{detail}}"
+      "transporterInvalid": "إعدادات البريد غير صالحة: {{detail}}",
+      "mailServerHostBlocked": "خادم البريد {{host}} يشير إلى عنوان شبكة خاص أو يتعذّر حلّه وقد تم حظره. يمكن للنشر الذاتي السماح به عبر TEABLE_SSRF_TRUSTED_ORIGINS."
     },
     "auth": {
       "invalidConfirm": "إدخال تأكيد غير صالح",
@@ -1772,7 +1773,7 @@
         "emailMissing": "تعذّر الحصول على عنوان بريدك الإلكتروني",
         "accountExists": "هذا البريد لديه طريقة تسجيل دخول بالفعل. سجّل الدخول بها، ثم اربط الطريقة الجديدة من إعدادات الحساب.",
         "accountExistsWithProviders": "هذا البريد يستخدم {{providers}} لتسجيل الدخول. سجّل الدخول بطريقة موجودة، ثم اربط الطريقة الجديدة من إعدادات الحساب.",
-        "userTableLocked": "يحتوي هذا التطبيق على مستخدمين بالفعل، لذا لا يمكن تغيير جدول المستخدمين.",
+        "userTableLocked": "لهذا التطبيق مستخدمون بالفعل، لذا لا يمكنك اختيار جدول مستخدمين آخر.",
         "emailAmbiguous": "تستخدم عدة ملفات شخصية هذا البريد"
       },
       "previewOriginNotReady": "تطبيق المعاينة غير جاهز. أعد تحميل المعاينة وحاول مرة أخرى.",
@@ -1783,14 +1784,15 @@
       },
       "customDomainNotConfigured": "لم يتم إعداد نطاق مخصص",
       "vercelTokenNotConfigured": "رمز Vercel غير مُعدّ في إعدادات App Builder",
-      "managedFieldReadOnly": "هذا العمود يدير تسجيل دخول التطبيق ولا يمكن تعديله هنا",
-      "managedRecordReadOnly": "تتم إدارة صفوف ملفات تسجيل الدخول بواسطة تسجيل دخول التطبيق، ولا يمكن إضافتها أو حذفها هنا",
+      "managedFieldReadOnly": "ليس لديك إذن لتعديل البريد الإلكتروني لتسجيل الدخول",
+      "managedRecordReadOnly": "ليس لديك إذن لإضافة سجلات ملفات تسجيل الدخول أو حذفها",
       "deleteSandboxCloseFailed": "تعذّر إغلاق البيئة المعزولة. لم يُحذف أي شيء، حاول مرة أخرى"
     },
     "reward": {
       "notFound": "المكافأة غير موجودة",
       "unsupportedSourceType": "نوع مصدر مكافأة غير مدعوم",
       "maxClaimsReached": "استخدمت كلتا المطالبتين المتاحتين هذا الأسبوع",
+      "maxSpaceClaimsReached": "استخدمت هذه المساحة المطالبتين المتاحتين هذا الشهر",
       "verificationFailed": "فشل التحقق: {{errors}}",
       "alreadyClaimedThisWeek": "حصل هذا الحساب على الرصيد بالفعل هذا الأسبوع",
       "invalidPostUrl": "رابط المنشور غير صالح",

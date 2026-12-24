@@ -16,6 +16,9 @@ const getViewCollaboratorsInputSchema = z.object({
   fieldId: z.string().optional(),
   includeHiddenFields: z.boolean().optional(),
   canReadAllCollaborators: z.boolean().optional(),
+  // Share reads: a share that leaves its records out reveals no users referenced by its
+  // rows. The base's whole collaborator list (`all` mode) does not come from rows.
+  includeRecords: z.boolean().optional(),
   search: z.string().optional(),
   take: z.coerce.number().int().positive().optional(),
   skip: z.coerce.number().int().nonnegative().optional(),
@@ -28,6 +31,7 @@ export class GetViewCollaboratorsQuery {
     readonly fieldId: FieldId | undefined,
     readonly includeHiddenFields: boolean,
     readonly canReadAllCollaborators: boolean,
+    readonly includeRecords: boolean,
     readonly search: string | undefined,
     readonly pagination: OffsetPagination
   ) {}
@@ -56,6 +60,7 @@ export class GetViewCollaboratorsQuery {
           fieldId,
           parsed.data.includeHiddenFields ?? false,
           parsed.data.canReadAllCollaborators ?? false,
+          parsed.data.includeRecords ?? true,
           parsed.data.search,
           OffsetPagination.create(limit, offset)
         )

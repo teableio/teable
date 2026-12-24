@@ -5,15 +5,23 @@ import { CollaboratorType, MailTransporterType, MailType } from '@teable/openapi
 import { createTransport } from 'nodemailer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { IMailConfig } from '../../configs/mail.config';
+import { CustomHttpException } from '../../custom.exception';
 import { Events } from '../../event-emitter/events';
 import { MailMergeGroup } from './mail-helpers';
 import { MailSenderService } from './mail-sender.service';
+import { pinCallerMailServer } from './mail-server-host';
 
 vi.mock('nodemailer', () => ({
   createTransport: vi.fn(),
 }));
 
+// The host check has its own spec; here it passes the host through unless a test says otherwise.
+vi.mock('./mail-server-host', () => ({
+  pinCallerMailServer: vi.fn(async (host: string) => ({ host })),
+}));
+
 const mockedCreateTransport = vi.mocked(createTransport);
+const mockedPin = vi.mocked(pinCallerMailServer);
 
 const smtpConfig: IMailTransportConfig = {
   host: 'smtp.example.com',
@@ -299,6 +307,98 @@ describe('MailSenderService delivery error classification', () => {
         to: 'a@example.com',
         mergeGroup: MailMergeGroup.FailureAlert,
       }),
+    });
+  });
+});
+
+describe('MailSenderService caller SMTP host', () => {
+  const createService = () => {
+    const mailService = {
+      templateAdapter: {},
+      initTemplateAdapter: vi.fn(),
+    } as unknown as MailerService;
+    const mailConfig = {
+      ...smtpConfig,
+      isConfigured: true,
+      connectionTimeout: 10000,
+      greetingTimeout: 10000,
+      dnsTimeout: 5000,
+    } as unknown as IMailConfig;
+    const stub = <T>() => ({}) as T;
+    return new MailSenderService(mailService, mailConfig, stub(), stub(), stub(), stub(), stub());
+  };
+  const send = (service: MailSenderService, extra: Record<string, unknown>) =>
+    service.sendMail({ to: 'a@example.com' }, { shouldThrow: true, ...extra });
+
+  beforeEach(() => {
+    mockedPin.mockClear();
+    mockedCreateTransport.mockReset();
+    mockedCreateTransport.mockImplementation(
+      () =>
+        ({
+          sendMail: vi.fn().mockResolvedValue({ messageId: 'msg-id' }),
+          close: vi.fn(),
+        }) as never
+    );
+  });
+
+  it('connects to the address a caller-named host was checked at, keeping the name for TLS', async () => {
+    mockedPin.mockResolvedValueOnce({ host: '198.51.100.7', servername: 'smtp.example.com' });
+
+    await expect(send(createService(), { transportConfig: smtpConfig })).resolves.toBe(true);
+
+    expect(mockedPin).toHaveBeenCalledWith('smtp.example.com', 465);
+    expect(mockedCreateTransport).toHaveBeenCalledWith(
+      expect.objectContaining({ host: '198.51.100.7', servername: 'smtp.example.com' })
+    );
+  });
+
+  it('refuses a blocked host before any connection, as a validation error', async () => {
+    const refusal = new CustomHttpException('blocked', HttpErrorCode.VALIDATION_ERROR);
+    mockedPin.mockRejectedValueOnce(refusal);
+
+    await expect(send(createService(), { transportConfig: smtpConfig })).rejects.toBe(refusal);
+    expect(mockedCreateTransport).not.toHaveBeenCalled();
+  });
+
+  it("uses the instance's own transport as configured", async () => {
+    await send(createService(), { transportConfig: smtpConfig, operatorTransport: true });
+
+    expect(mockedPin).not.toHaveBeenCalled();
+    expect(mockedCreateTransport).toHaveBeenCalledWith(
+      expect.objectContaining({ host: 'smtp.example.com' })
+    );
+  });
+
+  it('keeps the pinned and the named server in separate pools', async () => {
+    const service = createService();
+    mockedPin.mockResolvedValueOnce({ host: '198.51.100.7', servername: 'smtp.example.com' });
+    await send(service, { transportConfig: smtpConfig });
+    mockedPin.mockResolvedValueOnce({ host: '198.51.100.7', servername: 'other.example.com' });
+    await send(service, { transportConfig: { ...smtpConfig, host: 'other.example.com' } });
+
+    expect(mockedCreateTransport).toHaveBeenCalledTimes(2);
+  });
+
+  it('names the host the caller gave when the pinned server refuses the mail', async () => {
+    mockedPin.mockResolvedValueOnce({ host: '198.51.100.7', servername: 'smtp.example.com' });
+    mockedCreateTransport.mockImplementation(
+      () =>
+        ({
+          sendMail: vi.fn().mockRejectedValue(
+            Object.assign(new Error('Message failed: 554'), {
+              code: 'EMESSAGE',
+              responseCode: 554,
+              response: '554',
+            })
+          ),
+          close: vi.fn(),
+        }) as never
+    );
+
+    await expect(send(createService(), { transportConfig: smtpConfig })).rejects.toMatchObject({
+      status: 424,
+      data: { smtp: { host: 'smtp.example.com' } },
     });
   });
 });

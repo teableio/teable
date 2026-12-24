@@ -424,6 +424,7 @@
     "issuesSummary_many": "Під час імпорту скориговано елементів: {{count}}",
     "issuesSummary_other": "Під час імпорту скориговано елементів: {{count}}",
     "issuesMore": "+{{count}} ще",
+    "issuesShowAll": "Показати все",
     "issue": {
       "fieldDegraded": "{{tableName}} / {{fieldName}}: {{fromType}} → {{toType}}",
       "fieldSkipped": "{{tableName}} / {{fieldName}} ({{fromType}}) пропущено: {{reason}}",
@@ -433,7 +434,9 @@
       "valuesDropped_few": "{{tableName}} / {{fieldName}}: відкинуто значень: {{count}} ({{reason}})",
       "valuesDropped_many": "{{tableName}} / {{fieldName}}: відкинуто значень: {{count}} ({{reason}})",
       "valuesDropped_other": "{{tableName}} / {{fieldName}}: відкинуто значень: {{count}} ({{reason}})",
-      "viewConfigDegraded": "{{tableName}} / подання «{{viewName}}»: {{reason}}"
+      "viewConfigDegraded": "{{tableName}} / подання «{{viewName}}»: {{reason}}",
+      "fieldRenamed": "{{tableName}} / {{fieldName}}: ця назва вже використовується в таблиці, тому поле називається «{{keptName}}»",
+      "fieldRenamedWithReason": "{{tableName}} / {{fieldName}} не перейменовано: {{reason}}"
     },
     "phase": {
       "fetchingSchema": "Читання структури бази Airtable",
@@ -464,6 +467,7 @@
       "helpStep3": "Скопіюйте посилання лише для читання та вставте його в поле вище",
       "linkPlaceholder": "Вставте посилання для спільного доступу",
       "mismatch": "Це посилання вказує на іншу базу, а не на вибрану.",
+      "notSharedBase": "Це не посилання спільного доступу до бази (наприклад, його скопійовано з адресного рядка). Виконайте кроки нижче, щоб отримати посилання, яке містить «/shr».",
       "disableReminder": "Готово — тепер можна вимкнути посилання спільного доступу в Airtable."
     }
   },

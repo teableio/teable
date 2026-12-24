@@ -1,5 +1,8 @@
+import type { IAttachmentCellValue } from '@teable/core';
+import type { PrismaService } from '@teable/db-main-prisma';
 import { UploadType } from '@teable/openapi';
 import type { IBaseJson } from '@teable/openapi';
+import { isServableObjectKey } from '../attachments/backend-only';
 import StorageAdapter from '../attachments/plugins/adapter';
 import { isWebpThumbnailPath } from '../attachments/utils';
 
@@ -219,7 +222,7 @@ const IMPORT_THUMBNAIL_PREFIX = 'thumbnail__';
 
 // A thumbnail key keeps its dots, so it must be checked to stay one file name
 const isSingleFileName = (key: string) =>
-  key !== '' && key !== '.' && key !== '..' && !/[\\/]/.test(key);
+  !key.includes('/') && isServableObjectKey(StorageAdapter.getDir(UploadType.Table) + '/' + key);
 
 /**
  * Resolve an attachment entry of an exported archive (name relative to its
@@ -233,7 +236,8 @@ const isSingleFileName = (key: string) =>
 export const parseImportAttachmentEntryName = (name: string) => {
   const extension = name.split('.').pop() ?? '';
   if (!name.startsWith(IMPORT_THUMBNAIL_PREFIX)) {
-    return { isThumbnail: false, key: name.split('.')[0], extension };
+    const key = name.split('.')[0];
+    return isSingleFileName(key) ? { isThumbnail: false, key, extension } : undefined;
   }
   const rest = name.slice(IMPORT_THUMBNAIL_PREFIX.length);
   const suffixIndex = rest.lastIndexOf('.');
@@ -313,3 +317,53 @@ export const pinImportAttachmentCell = (value: unknown): unknown => {
   };
   return Array.isArray(value) ? value.map(pin) : pin(value);
 };
+
+async function blockedImportTokens(prisma: PrismaService, unique: string[]) {
+  const blocked = new Set<string>();
+  for (let i = 0; i < unique.length; i += 1000) {
+    const files = await prisma.attachments.findMany({
+      where: { token: { in: unique.slice(i, i + 1000) } },
+      select: { token: true, path: true },
+    });
+    for (const file of files) {
+      if (!isServableObjectKey(file.path)) blocked.add(file.token);
+    }
+  }
+  return blocked;
+}
+
+function collectPinnedTokens(items: IAttachmentCellValue, tokens: Set<string>) {
+  for (const item of items) {
+    if (item?.path) tokens.add(item.token);
+  }
+}
+
+/** New files can arrive after their CSV rows. Drop only invalid items and existing
+ * conflicting paths before writing records or deriving their references. */
+export async function filterImportAttachmentCells(
+  prisma: PrismaService,
+  rows: Record<string, unknown>[],
+  fields: ReadonlyMap<string, { notNull: boolean | null }>
+) {
+  const tokens = new Set<string>();
+  const cells: {
+    row: Record<string, unknown>;
+    key: string;
+    required: boolean;
+    items: IAttachmentCellValue;
+  }[] = [];
+  for (const row of rows) {
+    for (const [key, field] of fields) {
+      const value = row[key];
+      if (value == null || value === '') continue;
+      const items = Array.isArray(value) ? value : [value];
+      cells.push({ row, key, required: Boolean(field.notNull), items });
+      collectPinnedTokens(items, tokens);
+    }
+  }
+  const blocked = await blockedImportTokens(prisma, [...tokens]);
+  for (const { row, key, required, items } of cells) {
+    const allowed = items.filter((item) => item?.path && !blocked.has(item.token));
+    row[key] = allowed.length || required ? allowed : null;
+  }
+}

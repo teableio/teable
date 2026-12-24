@@ -19,8 +19,7 @@ import {
 import { inject, injectable } from '@teable/v2-di';
 import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
 import { sql, Transaction, type Expression, type Kysely, type SqlBool } from 'kysely';
-import { err, ok, safeTry } from 'neverthrow';
-import type { Result } from 'neverthrow';
+import { err, ok, Result, safeTry } from 'neverthrow';
 
 import {
   advanceUnderlyingSequenceFloor,
@@ -31,7 +30,6 @@ import {
   type AllocatedAutoNumberResult,
 } from '../../shared/autoNumberCounter';
 import { getPostgresTransaction, resolvePostgresDbOrTx } from '../../shared/db';
-import { fenceTrashBatch, trashRelations } from '../recordTrashOrdering';
 import { ensureRowOrderColumns } from '../../shared/ensureRowOrderColumnOnline';
 import {
   describeError,
@@ -81,11 +79,6 @@ import { v2RecordRepositoryPostgresTokens } from '../di/tokens';
 import { normalizeStoredLinkItems } from '../normalizeLinkItems';
 import type { DynamicDB } from '../query-builder';
 import {
-  appendRecordTrashMembers,
-  RECORD_TRASH_MEMBER_SNAPSHOT,
-  writeRecordTrashMembers,
-} from '../recordTrashMembers';
-import {
   RecordInsertBuilder,
   type CompiledSqlStatement,
   type LinkedRecordLockInfo,
@@ -107,6 +100,12 @@ import {
   collectLinkUpdateSourceRecordIds,
   RecordUpdateBuilder,
 } from '../query-builder/update/RecordUpdateBuilder';
+import {
+  appendRecordTrashMembers,
+  RECORD_TRASH_MEMBER_SNAPSHOT,
+  writeRecordTrashMembers,
+} from '../recordTrashMembers';
+import { fenceTrashBatch, trashRelations } from '../recordTrashOrdering';
 import {
   TableRecordConditionWhereVisitor,
   FieldDeleteValueVisitor,
@@ -436,7 +435,7 @@ const cleanupRestoredRecordTrash = async (
 const collectCrossTableExtraSeedGroups = (
   table: core.Table,
   records: ReadonlyArray<core.TableRecord>
-): ExtraSeedRecordGroup[] => {
+): Result<ExtraSeedRecordGroup[], DomainError> => {
   const nonSelfLinkFields = table
     .getFields()
     .filter(
@@ -445,7 +444,7 @@ const collectCrossTableExtraSeedGroups = (
         !(field as core.LinkField).foreignTableId().equals(table.id())
     );
   if (nonSelfLinkFields.length === 0 || records.length === 0) {
-    return [];
+    return ok([]);
   }
 
   const byTableId = new Map<
@@ -462,9 +461,9 @@ const collectCrossTableExtraSeedGroups = (
       const foreignTableId = linkField.foreignTableId();
       const foreignTableIdStr = foreignTableId.toString();
       for (const item of normalizeStoredLinkItems(rawValue)) {
-        const recordIdResult = core.RecordId.create(item.id);
+        const recordIdResult = core.RecordId.forLookup(item.id);
         if (recordIdResult.isErr()) {
-          continue;
+          return err(recordIdResult.error);
         }
         let group = byTableId.get(foreignTableIdStr);
         if (!group) {
@@ -479,10 +478,12 @@ const collectCrossTableExtraSeedGroups = (
     }
   }
 
-  return [...byTableId.values()].map((group) => ({
-    tableId: group.tableId,
-    recordIds: [...group.recordIds.values()],
-  }));
+  return ok(
+    [...byTableId.values()].map((group) => ({
+      tableId: group.tableId,
+      recordIds: [...group.recordIds.values()],
+    }))
+  );
 };
 
 const mergeExtraSeedGroups = (
@@ -2372,12 +2373,13 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
             return ok([]);
           }
           const extraSeedGroups = collectCrossTableExtraSeedGroups(table, atomicInsertRecords);
+          if (extraSeedGroups.isErr()) return err(extraSeedGroups.error);
           const computedResult = await this.runComputedUpdateMany(
             context,
             table,
             atomicInsertRecords,
             'insert',
-            extraSeedGroups
+            extraSeedGroups.value
           );
           if (computedResult.isErr()) {
             return err(computedResult.error);
@@ -2694,7 +2696,7 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
             }
 
             const mergedExtraSeedGroups = mergeExtraSeedGroups(
-              collectCrossTableExtraSeedGroups(table, atomicInsertRecords),
+              yield* collectCrossTableExtraSeedGroups(table, atomicInsertRecords),
               allExtraSeedRecordGroups
             );
             const computedResult = yield* await this.runComputedUpdateMany(
@@ -2964,7 +2966,7 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
     if (recordIds.length > 0 && resetFieldIds.length > 0) {
       const seedRecordIds: core.RecordId[] = [];
       for (const id of recordIds) {
-        const recordId = core.RecordId.create(id);
+        const recordId = core.RecordId.forLookup(id);
         if (recordId.isErr()) return err(recordId.error);
         seedRecordIds.push(recordId.value);
       }
@@ -3201,15 +3203,15 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
         for await (const batch of spool.batches()) {
           const table = tables.get(batch.tableId);
           if (!table) throw new Error(`Missing deferred insert table ${batch.tableId}`);
-          const recordIds = batch.recordIds.map((id) => core.RecordId.create(id)._unsafeUnwrap());
-          const changedFieldIds = batch.changedFieldIds.map((id) =>
-            core.FieldId.create(id)._unsafeUnwrap()
-          );
+          const recordIds = Result.combine(batch.recordIds.map(core.RecordId.forLookup));
+          if (recordIds.isErr()) throw recordIds.error;
+          const changedFieldIds = Result.combine(batch.changedFieldIds.map(core.FieldId.create));
+          if (changedFieldIds.isErr()) throw changedFieldIds.error;
           const result = await this.runComputedUpdateManySeeds(
             computeContext,
             table,
-            recordIds,
-            changedFieldIds,
+            recordIds.value,
+            changedFieldIds.value,
             'insert',
             [],
             [],
@@ -3771,48 +3773,43 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
           const updatedRecords: Array<core.UpdateManyResult['updatedRecords'][number]> = [];
           const physicalLinkOwners = new Map<string, Set<string>>();
           for (const row of rows) {
-            const rawId = row.record_id;
-            if (typeof rawId !== 'string') {
-              continue;
-            }
-            recordActorsByRecord.set(rawId, readRecordActors(row));
+            const recordId = yield* core.RecordId.forLookup(row.record_id);
+            recordActorsByRecord.set(recordId.toString(), readRecordActors(row));
             if (row.mutation_applied === false) continue;
-            const recordIdResult = core.RecordId.create(rawId);
-            if (recordIdResult.isOk()) {
-              const oldFieldValues: Record<string, unknown> = {};
-              for (const { fieldId, oldValueAlias } of trackedFields) {
-                if (Object.prototype.hasOwnProperty.call(row, oldValueAlias)) {
-                  oldFieldValues[fieldId.toString()] = row[oldValueAlias];
-                }
-              }
-              for (const { fieldId, oldAlias, newAlias } of physicalLinkOwnerColumns) {
-                const oldOwner = row[oldAlias];
-                const newOwner = row[newAlias];
-                if (typeof oldOwner !== 'string' && typeof newOwner !== 'string') continue;
 
-                const owners = physicalLinkOwners.get(fieldId) ?? new Set<string>();
-                if (typeof oldOwner === 'string') owners.add(oldOwner);
-                if (typeof newOwner === 'string') owners.add(newOwner);
-                physicalLinkOwners.set(fieldId, owners);
+            const oldFieldValues: Record<string, unknown> = {};
+            for (const { fieldId, oldValueAlias } of trackedFields) {
+              if (Object.prototype.hasOwnProperty.call(row, oldValueAlias)) {
+                oldFieldValues[fieldId.toString()] = row[oldValueAlias];
               }
-
-              const oldVersion = Number(row.old_version);
-              const newVersion = Number(row.new_version);
-              const normalizedNewVersion = Number.isFinite(newVersion) ? newVersion : 0;
-              const normalizedOldVersion = Number.isFinite(oldVersion)
-                ? oldVersion
-                : Math.max(normalizedNewVersion - 1, 0);
-              updatedRecordIds.push(recordIdResult.value);
-              updatedRecords.push({
-                recordId: recordIdResult.value,
-                oldVersion: normalizedOldVersion,
-                newVersion: normalizedNewVersion,
-                oldFieldValues,
-                ...(filledLinkColumns.length > 0
-                  ? { changedFields: toChangedFieldsMap(row, filledLinkColumns) }
-                  : {}),
-              });
             }
+            for (const { fieldId, oldAlias, newAlias } of physicalLinkOwnerColumns) {
+              const oldOwner = row[oldAlias];
+              const newOwner = row[newAlias];
+              if (typeof oldOwner !== 'string' && typeof newOwner !== 'string') continue;
+
+              const owners = physicalLinkOwners.get(fieldId) ?? new Set<string>();
+              if (typeof oldOwner === 'string') owners.add(oldOwner);
+              if (typeof newOwner === 'string') owners.add(newOwner);
+              physicalLinkOwners.set(fieldId, owners);
+            }
+
+            const oldVersion = Number(row.old_version);
+            const newVersion = Number(row.new_version);
+            const normalizedNewVersion = Number.isFinite(newVersion) ? newVersion : 0;
+            const normalizedOldVersion = Number.isFinite(oldVersion)
+              ? oldVersion
+              : Math.max(normalizedNewVersion - 1, 0);
+            updatedRecordIds.push(recordId);
+            updatedRecords.push({
+              recordId,
+              oldVersion: normalizedOldVersion,
+              newVersion: normalizedNewVersion,
+              oldFieldValues,
+              ...(filledLinkColumns.length > 0
+                ? { changedFields: toChangedFieldsMap(row, filledLinkColumns) }
+                : {}),
+            });
           }
 
           if (updatedRecordIds.length > 0 && changedFieldIds.length > 0 && !skipComputed) {
@@ -4254,17 +4251,12 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
                 });
                 continue;
               }
-              const rawId = row.record_id;
-              if (typeof rawId !== 'string') {
-                continue;
-              }
+              const recordIdResult = core.RecordId.forLookup(row.record_id);
+              if (recordIdResult.isErr()) return err(recordIdResult.error);
+              const rawId = recordIdResult.value.toString();
               recordActorsByRecord.set(rawId, readRecordActors(row));
               if (row.mutation_applied === false) {
                 unchangedSourceIds.push(rawId);
-                continue;
-              }
-              const recordIdResult = core.RecordId.create(rawId);
-              if (recordIdResult.isErr()) {
                 continue;
               }
 
@@ -5219,13 +5211,9 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
         const beforeImageRecords: ComputedBeforeImageRecord[] = [];
         const originalSnapshotsById = new Map<string, core.RecordStoredSnapshot>();
         for (const row of recordRows as BeforeImageTrackedRow[]) {
-          const rawId = row.record_id;
-          if (!rawId || typeof rawId !== 'string') {
-            continue;
-          }
-          const recordIdResult = core.RecordId.create(rawId);
-          if (recordIdResult.isErr()) return err(recordIdResult.error);
-          recordIds.push(recordIdResult.value);
+          const recordId = yield* core.RecordId.forLookup(row.record_id);
+          const rawId = recordId.toString();
+          recordIds.push(recordId);
           recordIdStrings.push(rawId);
           const originalSnapshot = yield* buildStoredRecordSnapshotFromRow(table, row);
           originalSnapshotsById.set(rawId, originalSnapshot);
@@ -5234,9 +5222,9 @@ export class PostgresTableRecordRepository implements core.ITableRecordRepositor
           }
           beforeImageRecords.push(
             beforeImageCapturePlan.trackedFields.length === 0
-              ? buildEmptyBeforeImageRecord(recordIdResult.value)
+              ? buildEmptyBeforeImageRecord(recordId)
               : buildBeforeImageFromTrackedValues(
-                  recordIdResult.value,
+                  recordId,
                   beforeImageCapturePlan.trackedFields,
                   Object.fromEntries(
                     beforeImageCapturePlan.trackedFields.map(({ fieldId, oldValueAlias }) => [
@@ -6874,7 +6862,7 @@ const mergeExtraSeedRecords = (
     } as const);
 
   for (const recordId of recordIds) {
-    const recordIdResult = core.RecordId.create(recordId);
+    const recordIdResult = core.RecordId.forLookup(recordId);
     if (recordIdResult.isErr()) return err(recordIdResult.error);
     entry.recordIds.set(recordIdResult.value.toString(), recordIdResult.value);
   }
@@ -7695,7 +7683,7 @@ const applyPendingNoopLinkReleases = async (
               group.noopReleaseOwnersByTarget.get(token.targetRecordId) ?? new Set<string>();
             releasedOwners.add(token.ownerRecordId);
             group.noopReleaseOwnersByTarget.set(token.targetRecordId, releasedOwners);
-            const sourceId = core.RecordId.create(token.sourceRecordId);
+            const sourceId = core.RecordId.forLookup(token.sourceRecordId);
             if (sourceId.isErr()) return err(sourceId.error);
             affectedRecordIds.set(token.sourceRecordId, sourceId.value);
             linkFieldIds.set(group.fieldId.toString(), group.fieldId);

@@ -552,10 +552,15 @@ export class BaseController {
           searchByEmail: false,
         }
       : listBaseCollaboratorUserRo;
-    const users = await this.collaboratorService.getUserCollaborators(baseId, options);
+    const pickerOptions = {
+      ...options,
+      includeSpaceProjects:
+        options.scope === 'userField' && (await this.baseService.canPickSpaceUsers(baseId)),
+    };
+    const users = await this.collaboratorService.getUserCollaborators(baseId, pickerOptions);
     return {
       users: inShare ? users.map((user) => ({ ...user, email: '' })) : users,
-      total: await this.collaboratorService.getUserCollaboratorsTotal(baseId, options),
+      total: await this.collaboratorService.getUserCollaboratorsTotal(baseId, pickerOptions),
     };
   }
 

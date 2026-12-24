@@ -469,7 +469,7 @@ describe('RestoreRecordsStreamHandler', () => {
     ]);
   });
 
-  it('passes deferred computed option to streamed restore batches', async () => {
+  it('streams restored ids verbatim with deferred computed updates', async () => {
     const { table, tableId, textFieldId } = buildTable();
     const tableRepository = new FakeTableRepository();
     tableRepository.tables.push(table);
@@ -478,7 +478,7 @@ describe('RestoreRecordsStreamHandler', () => {
 
     const records = async function* () {
       yield {
-        recordId: `rec${'d'.repeat(16)}`,
+        recordId: "rec-imported_o'brien",
         fields: { [textFieldId.toString()]: 'Record' },
       };
     };
@@ -502,7 +502,9 @@ describe('RestoreRecordsStreamHandler', () => {
     );
 
     const result = await handler.handle(createContext(), command);
-    await collectRestoreStreamEvents(result._unsafeUnwrap());
+    const events = await collectRestoreStreamEvents(result._unsafeUnwrap());
+    expect(events.at(-1)).toEqual({ id: 'done', restoredCount: 1 });
+    expect([...recordRepository.restoreMaps[0]!.keys()]).toEqual(["rec-imported_o'brien"]);
 
     expect(recordRepository.options).toHaveLength(1);
     expect(recordRepository.options[0]).toMatchObject({

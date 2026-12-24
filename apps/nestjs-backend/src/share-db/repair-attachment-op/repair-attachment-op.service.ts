@@ -6,6 +6,10 @@ import { UploadType } from '@teable/openapi';
 import type { EditOp, CreateOp, DeleteOp } from 'sharedb';
 import { CacheService } from '../../cache/cache.service';
 import { AttachmentsStorageService } from '../../features/attachments/attachments-storage.service';
+import {
+  isServableObjectKey,
+  servableThumbnailPaths,
+} from '../../features/attachments/backend-only';
 import StorageAdapter from '../../features/attachments/plugins/adapter';
 import {
   getFreshPreviewCacheUrl,
@@ -14,7 +18,7 @@ import {
 import { resolveThumbnailMimetype } from '../../features/attachments/utils';
 import { getTableThumbnailToken } from '../../utils/generate-thumbnail-path';
 import { Timing } from '../../utils/timing';
-import type { IRawOpMap } from '../interface';
+import type { IRawOp, IRawOpMap } from '../interface';
 
 type IPartialAttachmentItem = Partial<IAttachmentCellValue[number]> & {
   token?: unknown;
@@ -60,39 +64,6 @@ export class RepairAttachmentOpService {
     if (!value.every((item) => item && typeof item === 'object' && !Array.isArray(item))) return;
     if (!value.some((item) => typeof (item as IPartialAttachmentItem).token === 'string')) return;
     return value as IPartialAttachmentItem[];
-  }
-
-  private getCollectionsAttachmentToken(rawOp: EditOp | CreateOp | DeleteOp): string[] | undefined {
-    if (!this.isEditOp(rawOp)) {
-      return;
-    }
-    return rawOp.op.reduce((acc, op) => {
-      const setRecordOp = RecordOpBuilder.editor.setRecord.detect(op);
-      if (!setRecordOp) return acc;
-
-      const newCellValue = setRecordOp.newCellValue;
-      const oldCellValue = setRecordOp.oldCellValue;
-      const newItems = this.getAttachmentItems(newCellValue);
-      if (!newItems) return acc;
-
-      const oldItems = this.getAttachmentItems(oldCellValue) ?? [];
-      const oldNameByToken = new Map(
-        oldItems
-          .filter((item) => typeof item.token === 'string')
-          .map((item) => [item.token as string, item.name])
-      );
-
-      newItems.forEach((item) => {
-        if (typeof item.token !== 'string') return;
-        const oldName = oldNameByToken.get(item.token);
-        const isNew = !item.presignedUrl;
-        const isRenamed = oldName != null && oldName !== item.name;
-        if (isNew || isRenamed) {
-          acc.push(item.token);
-        }
-      });
-      return acc;
-    }, [] as string[]);
   }
 
   private parseThumbnailPath(value: unknown) {
@@ -149,38 +120,45 @@ export class RepairAttachmentOpService {
       previewUrls.forEach((urlCache, index) => {
         const freshUrl = getFreshPreviewCacheUrl(urlCache);
         if (freshUrl) {
-          previewUrlTokenMap[batch[i + index]] = freshUrl;
+          previewUrlTokenMap[batch[index]] = freshUrl;
         }
       });
     }
     return previewUrlTokenMap;
   }
 
+  private collectAttachmentTokens(rawOp: IRawOp, tokens: Set<string>) {
+    if (!('op' in rawOp) || !rawOp.op) return;
+    for (const op of rawOp.op) {
+      const setRecordOp = RecordOpBuilder.editor.setRecord.detect(op);
+      const items = this.getAttachmentItems(setRecordOp?.newCellValue);
+      for (const item of items ?? []) {
+        if (typeof item.token === 'string') tokens.add(item.token);
+      }
+    }
+  }
+
   @Timing()
   async getCollectionsAttachmentsContext(rawOpMaps: IRawOpMap[]) {
-    const collectionsAttachmentTokens: Record<string, string[]> = {};
+    const tokens = new Set<string>();
     for (const rawOpMap of rawOpMaps) {
-      for (const collection in rawOpMap) {
-        const data = rawOpMap[collection];
-        for (const docId in data) {
-          const rawOp = data[docId] as EditOp | CreateOp | DeleteOp;
-          const attachmentCells = this.getCollectionsAttachmentToken(rawOp);
-          const tableId = collection.split('_')[1];
-          if (attachmentCells?.length) {
-            collectionsAttachmentTokens[`${tableId}-${docId}`] = attachmentCells;
-          }
+      for (const data of Object.values(rawOpMap)) {
+        for (const rawOp of Object.values(data)) {
+          this.collectAttachmentTokens(rawOp, tokens);
         }
       }
     }
-    const tokens = Object.values(collectionsAttachmentTokens).flat();
-    const uniqueTokens = [...new Set(tokens)];
-    const attachmentMetaTokenMap = await this.getAttachmentMetaTokenMap(uniqueTokens);
+    const attachmentMetaTokenMap = await this.getAttachmentMetaTokenMap([...tokens]);
     const thumbnailPathTokenMap = Object.fromEntries(
       Object.values(attachmentMetaTokenMap)
         .filter((attachment) => attachment.thumbnailPath)
         .map((attachment) => [attachment.token, attachment.thumbnailPath!])
     );
-    const cachePreviewUrlTokenMap = await this.getCachePreviewUrlTokenMap(uniqueTokens);
+    const cachePreviewUrlTokenMap = await this.getCachePreviewUrlTokenMap(
+      Object.values(attachmentMetaTokenMap)
+        .filter((meta) => isServableObjectKey(meta.path))
+        .map((meta) => meta.token)
+    );
     return {
       attachmentMetaTokenMap,
       thumbnailPathTokenMap,
@@ -213,7 +191,9 @@ export class RepairAttachmentOpService {
     let lgThumbnailUrl: string | undefined;
     const isImg = isImage(mimetype);
     if (thumbnailPathTokenMap && thumbnailPathTokenMap[token]) {
-      const { sm: smThumbnailPath, lg: lgThumbnailPath } = thumbnailPathTokenMap[token]!;
+      const { sm: smThumbnailPath, lg: lgThumbnailPath } = servableThumbnailPaths(
+        thumbnailPathTokenMap[token]
+      );
       if (smThumbnailPath) {
         smThumbnailUrl =
           cachePreviewUrlTokenMap?.[getTableThumbnailToken(smThumbnailPath)] ??
@@ -271,6 +251,17 @@ export class RepairAttachmentOpService {
     oldNameByToken: Map<string, unknown>,
     context: IRepairAttachmentContext
   ) {
+    if (typeof item.token !== 'string') return;
+    const meta = context.attachmentMetaTokenMap[item.token];
+    if (!isServableObjectKey(item.path) || (meta && !isServableObjectKey(meta.path))) {
+      delete item.presignedUrl;
+      delete item.smThumbnailUrl;
+      delete item.lgThumbnailUrl;
+      return;
+    }
+    const thumbnails = context.thumbnailPathTokenMap[item.token];
+    if (thumbnails?.sm && !isServableObjectKey(thumbnails.sm)) delete item.smThumbnailUrl;
+    if (thumbnails?.lg && !isServableObjectKey(thumbnails.lg)) delete item.lgThumbnailUrl;
     if (!this.isSignableAttachmentItem(item)) return;
 
     const oldName = oldNameByToken.get(item.token);

@@ -5,6 +5,12 @@ import { DateFormattingPreset, FieldType, Role, TimeFormatting } from '@teable/c
 import { PrismaService } from '@teable/db-main-prisma';
 import type { ITableFullVo } from '@teable/openapi';
 import {
+  axios as defaultAxios,
+  CREATE_ACCESS_TOKEN,
+  CREATE_BASE,
+  CREATE_BASE_FROM_TEMPLATE,
+  CREATE_SPACE,
+  createAxios,
   createBase,
   createBaseFromTemplate,
   createField,
@@ -13,10 +19,13 @@ import {
   createTemplate,
   createTemplateCategory,
   createTemplateSnapshot,
+  DELETE_ACCESS_TOKEN,
   deleteBase,
   deleteTemplate,
   deleteTemplateCategory,
   emailBaseInvitation,
+  GET_BASE,
+  GET_RECORDS_URL,
   GET_TEMPLATE_BY_BASE_ID,
   GET_TEMPLATE_DETAIL,
   getBaseById,
@@ -35,9 +44,15 @@ import {
   updateTemplateCategoryOrder,
   updateTemplateOrder,
   urlBuilder,
+  USER_ME,
 } from '@teable/openapi';
 import type { AxiosInstance } from 'axios';
+import dayjs from 'dayjs';
 import { omit } from 'lodash';
+import { ClsService } from 'nestjs-cls';
+import { AuthService } from '../src/features/auth/auth.service';
+import { JwtAuthInternalType } from '../src/features/auth/strategies/types';
+import type { IClsStore } from '../src/types/cls';
 import { createNewUserAxios } from './utils/axios-instance/new-user';
 import { getError } from './utils/get-error';
 import { deleteSpace, initApp } from './utils/init-app';
@@ -1330,6 +1345,124 @@ describe('Template Open API Controller (e2e)', () => {
         urlBuilder(GET_TEMPLATE_DETAIL, { templateId: template.data.id })
       );
       expect(published.data.id).toBe(template.data.id);
+    });
+
+    it('should open and copy the snapshot of a template once it is published', async () => {
+      await createTable(baseId, { name: 'draft table' });
+      const templateId = (await createTemplate({ name: 'draft template' })).data.id;
+      await updateTemplate(templateId, { baseId });
+      await createTemplateSnapshot(templateId);
+      const snapshotBaseId = (await getTemplateByBaseId(baseId)).data!.snapshot!.baseId;
+      const outsiderSpaceId = (await outsider.post(CREATE_SPACE, { name: 'template reader' })).data
+        .id;
+      const openSnapshot = () => outsider.get(urlBuilder(GET_BASE, { baseId: snapshotBaseId }));
+      const copyTemplate = () =>
+        outsider.post(CREATE_BASE_FROM_TEMPLATE, {
+          spaceId: outsiderSpaceId,
+          templateId,
+          withRecords: true,
+        });
+
+      try {
+        // An admin tries the draft; nobody else reaches it.
+        expect((await getError(openSnapshot))?.status).toBe(403);
+        expect((await getError(copyTemplate))?.status).toBe(404);
+        const trial = await createBaseFromTemplate({ spaceId, templateId, withRecords: true });
+        await deleteBase(trial.data.id);
+
+        // Publishing takes effect at once, whatever the refused visit left in the cache.
+        await updateTemplate(templateId, { isPublished: true });
+        expect((await openSnapshot()).data.template?.id).toBe(templateId);
+        expect((await copyTemplate()).status).toBe(201);
+      } finally {
+        await outsider.delete(`/space/${outsiderSpaceId}`);
+      }
+    });
+
+    it("should keep a draft out of reach of an admin's tokens", async () => {
+      await createTable(baseId, { name: 'draft table' });
+      const templateId = (await createTemplate({ name: 'draft template' })).data.id;
+      await updateTemplate(templateId, { baseId });
+      await createTemplateSnapshot(templateId);
+      const snapshotBaseId = (await getTemplateByBaseId(baseId)).data!.snapshot!.baseId;
+      const [snapshotTable] = (await getTableList(snapshotBaseId)).data;
+
+      // An admin who is no member of the template space: only the admin flag opens the draft.
+      const admin = await createNewUserAxios({
+        email: 'template-draft-admin@example.com',
+        password: '12345678',
+      });
+      const adminId = (await admin.get(USER_ME)).data.id;
+      await prismaService.txClient().user.update({
+        where: { id: adminId },
+        data: { isAdmin: true },
+      });
+      const adminSpaceId = (await admin.post(CREATE_SPACE, { name: 'template admin' })).data.id;
+      const adminBaseId = (await admin.post(CREATE_BASE, { spaceId: adminSpaceId })).data.id;
+
+      const accessToken = (
+        await admin.post(CREATE_ACCESS_TOKEN, {
+          name: 'admin token',
+          scopes: ['base|read', 'base|create', 'table|read', 'record|read'],
+          spaceIds: [adminSpaceId],
+          expiredTime: dayjs().add(1, 'day').format('YYYY-MM-DD'),
+        })
+      ).data;
+      const auth = app.get(AuthService);
+      const asAdmin = <T>(work: () => Promise<T>) =>
+        app
+          .get(ClsService<IClsStore>)
+          .runWith({ user: { id: adminId } } as unknown as IClsStore, work);
+      const script = await asAdmin(() =>
+        auth.getTempInternalToken(adminBaseId, JwtAuthInternalType.User)
+      );
+      const sandbox = await asAdmin(() => auth.getTempToken({ source: 'sandbox' }));
+      const tokens = [accessToken.token, script.accessToken, sandbox.accessToken].map((token) => {
+        const client = createAxios();
+        client.defaults.baseURL = defaultAxios.defaults.baseURL;
+        client.defaults.headers.common.Authorization = `Bearer ${token}`;
+        return client;
+      });
+
+      const openSnapshot = (client: AxiosInstance) =>
+        client.get(urlBuilder(GET_BASE, { baseId: snapshotBaseId }));
+      const readRecords = (client: AxiosInstance) =>
+        client.get(urlBuilder(GET_RECORDS_URL, { tableId: snapshotTable.id }));
+      const copyTemplate = (client: AxiosInstance) =>
+        client.post(CREATE_BASE_FROM_TEMPLATE, {
+          spaceId: adminSpaceId,
+          templateId,
+          withRecords: true,
+        });
+      const statusOf = async (request: () => Promise<unknown>) => (await getError(request))?.status;
+
+      try {
+        expect((await openSnapshot(admin)).data.template?.id).toBe(templateId);
+        expect((await copyTemplate(admin)).status).toBe(201);
+
+        for (const token of tokens) {
+          expect(await statusOf(() => openSnapshot(token))).toBe(403);
+          expect(await statusOf(() => readRecords(token))).toBe(403);
+        }
+        // The script's token stops earlier: it reaches no space at all.
+        const [viaAccessToken, viaScript, viaSandbox] = tokens;
+        expect(await statusOf(() => copyTemplate(viaAccessToken))).toBe(404);
+        expect(await statusOf(() => copyTemplate(viaScript))).toBe(403);
+        expect(await statusOf(() => copyTemplate(viaSandbox))).toBe(404);
+
+        await updateTemplate(templateId, { isPublished: true });
+        for (const token of tokens) {
+          expect((await openSnapshot(token)).data.template?.id).toBe(templateId);
+        }
+        expect((await copyTemplate(viaAccessToken)).status).toBe(201);
+      } finally {
+        await admin.delete(urlBuilder(DELETE_ACCESS_TOKEN, { id: accessToken.id }));
+        await prismaService.txClient().user.update({
+          where: { id: adminId },
+          data: { isAdmin: null },
+        });
+        await admin.delete(`/space/${adminSpaceId}`);
+      }
     });
   });
 });

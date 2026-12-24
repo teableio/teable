@@ -46,7 +46,7 @@ import {
 } from '../base-import-warnings';
 import { BatchProcessor } from '../BatchProcessor.class';
 import { EXCLUDE_SYSTEM_FIELDS } from '../constant';
-import { pinImportAttachmentCell } from '../utils';
+import { filterImportAttachmentCells, pinImportAttachmentCell } from '../utils';
 import { BaseImportJunctionCsvQueueProcessor } from './base-import-junction.processor';
 
 type IDataPrismaExecutor = {
@@ -251,13 +251,6 @@ export class BaseImportCsvQueueProcessor extends WorkerHost {
           activeEntries.add(entry);
           const tableId = filePath.replace('tables/', '').split('.')[0];
           const table = structure.tables.find((table) => table.id === tableId);
-          const attachmentsFields =
-            table?.fields
-              ?.filter(({ type }) => type === FieldType.Attachment)
-              .map(({ dbFieldName, id }) => ({
-                dbFieldName,
-                id,
-              })) || [];
 
           const buttonFields =
             table?.fields
@@ -325,7 +318,6 @@ export class BaseImportCsvQueueProcessor extends WorkerHost {
                     fieldIdMap,
                     viewIdMap,
                     fkMap,
-                    attachmentsFields,
                     notNullFieldMap,
                     requiredUserFieldRelaxations,
                   },
@@ -492,7 +484,6 @@ export class BaseImportCsvQueueProcessor extends WorkerHost {
       fieldIdMap: Record<string, string>;
       viewIdMap: Record<string, string>;
       fkMap: Record<string, string>;
-      attachmentsFields: { dbFieldName: string; id: string }[];
       notNullFieldMap: Map<string, { dbFieldType: string; isMultipleCellValue: boolean }>;
       requiredUserFieldRelaxations: Map<string, Promise<void>>;
     },
@@ -533,14 +524,12 @@ export class BaseImportCsvQueueProcessor extends WorkerHost {
       userId: string;
       fieldIdMap: Record<string, string>;
       fkMap: Record<string, string>;
-      attachmentsFields: { dbFieldName: string; id: string }[];
       notNullFieldMap: Map<string, { dbFieldType: string; isMultipleCellValue: boolean }>;
     },
     excludeDbFieldNames: string[],
     warnings: IBaseImportWarnings
   ): Promise<ReadonlySet<string>> {
-    const { baseId, tableId, userId, fieldIdMap, attachmentsFields, fkMap, notNullFieldMap } =
-      config;
+    const { baseId, tableId, userId, fieldIdMap, fkMap, notNullFieldMap } = config;
     return this.recordActorStorageService.withTableWrite(tableId, async (tableMeta) => {
       const initiator = resolveRecordInitiator(this.cls);
       const { dbTableName, fields: targetFields = [] } =
@@ -630,6 +619,30 @@ export class BaseImportCsvQueueProcessor extends WorkerHost {
       )) as IDataPrismaScopedClient;
       const dataKnex = await this.dataDbClientManager.dataKnexForBase(baseId);
 
+      // Do not borrow a second connection for attachment metadata inside the data transaction.
+      const columnInfoQuery = this.dbProvider.columnInfo(dbTableName);
+      const columnInfo = await dataPrisma.$queryRawUnsafe<{ name: string }[]>(columnInfoQuery);
+      const realColumns = new Set(columnInfo.map(({ name }) => name));
+      const attachmentFields = new Map(
+        targetFields
+          .filter(
+            (field) => field.type === FieldType.Attachment && realColumns.has(field.dbFieldName)
+          )
+          .map((field) => [field.dbFieldName, field])
+      );
+      const recordsToInsert = authorizedResults.map((result) => {
+        const row = { ...result };
+        for (const header of authoritativeExcludeDbFieldNames) delete row[header];
+        for (const key of attachmentFields.keys()) {
+          const value = row[key];
+          if (value) row[key] = pinImportAttachmentCell(JSON.parse(value as string));
+        }
+        return row;
+      });
+      if (attachmentFields.size) {
+        await filterImportAttachmentCells(this.prismaService, recordsToInsert, attachmentFields);
+      }
+
       await this.dataTransaction(dataPrisma, async (prisma) => {
         // delete foreign keys if(exist) then duplicate table data
         const foreignKeysInfoSql = this.dbProvider.getForeignKeysInfo(dbTableName);
@@ -659,21 +672,6 @@ export class BaseImportCsvQueueProcessor extends WorkerHost {
           await prisma.$executeRawUnsafe(dropForeignKeyQuery);
         }
 
-        const columnInfoQuery = this.dbProvider.columnInfo(dbTableName);
-        const columnInfo = await prisma.$queryRawUnsafe<{ name: string }[]>(columnInfoQuery);
-
-        const newResult = authorizedResults.map((res) => {
-          const newRes = { ...res };
-
-          authoritativeExcludeDbFieldNames.forEach((header) => {
-            delete newRes[header];
-          });
-
-          return newRes;
-        });
-
-        const attachmentsDbFieldNames = attachmentsFields.map(({ dbFieldName }) => dbFieldName);
-
         const fkColumns = columnInfo
           .filter(({ name }) => name.startsWith('__fk_'))
           .map(({ name }) => {
@@ -688,10 +686,7 @@ export class BaseImportCsvQueueProcessor extends WorkerHost {
         // in the exported structure, so the new table lacks them; inserting them raw aborts the
         // whole table transaction (42703 -> 25P02) and drops every record. Mirror the v2 import,
         // which only restores columns present in the field metadata.
-        const realColumns = new Set(columnInfo.map(({ name }) => name));
-
-        const recordsToInsert = newResult.map((result) => {
-          const res = { ...result };
+        for (const res of recordsToInsert) {
           Object.entries(res).forEach(([key, value]) => {
             // drop ghost business columns absent from the target table (system / __fk_ / __row_
             // columns are left to the dedicated handling below and the lacking-column ALTER step)
@@ -717,15 +712,10 @@ export class BaseImportCsvQueueProcessor extends WorkerHost {
               delete res[key];
             }
 
-            // attachment field should add info to attachments table
-            if (attachmentsDbFieldNames.includes(key) && value) {
-              // Pin each attachment to the stored object named by its token.
-              const pinned = pinImportAttachmentCell(JSON.parse(value as string));
-              const attValues = (Array.isArray(pinned) ? pinned : [pinned]).filter(
-                (att): att is IAttachmentCellValue[number] => Boolean(att?.path)
-              );
-              res[key] = attValues.length ? JSON.stringify(attValues) : null;
-              const fieldId = attachmentsFields.find(({ dbFieldName }) => dbFieldName === key)?.id;
+            const fieldId = attachmentFields.get(key)?.id;
+            if (fieldId && value) {
+              const attValues = value as IAttachmentCellValue;
+              res[key] = JSON.stringify(attValues);
               attValues.forEach((att) => {
                 const attachmentId = generateAttachmentId();
                 attachmentsTableData.push({
@@ -734,7 +724,7 @@ export class BaseImportCsvQueueProcessor extends WorkerHost {
                   token: att.token,
                   tableId: tableId,
                   recordId: res['__id'] as string,
-                  fieldId: fieldIdMap[fieldId!],
+                  fieldId,
                 });
               });
             }
@@ -749,8 +739,7 @@ export class BaseImportCsvQueueProcessor extends WorkerHost {
             res['__last_modified_by_actor_type'] = null;
             res['__last_modified_by_actor_id'] = null;
           }
-          return res;
-        });
+        }
 
         // add lacking view order field
         if (recordsToInsert.length) {

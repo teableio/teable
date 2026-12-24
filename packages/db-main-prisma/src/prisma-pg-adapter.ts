@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { Pool } from 'pg';
 import type { PoolClient, PoolConfig } from 'pg';
@@ -56,13 +57,34 @@ const readOffsetsWithSeconds = (args: unknown[]): unknown[] => {
   return [{ ...config, types: { ...types, getTypeParser: withoutOffsetSeconds } }, ...rest];
 };
 
+const oneStatement = new AsyncLocalStorage<true>();
+
+/**
+ * Runs raw SQL a caller wrote so that PostgreSQL itself refuses a second statement in its text.
+ * Without parameters pg sends a query by the simple protocol, which runs every statement of the
+ * text, a `COMMIT` included; the extended protocol takes one.
+ */
+export const runAsOneStatement = <T>(query: () => PromiseLike<T>): Promise<T> =>
+  // Prisma starts a query when it is awaited, so it is awaited in here.
+  oneStatement.run(true, async () => await query());
+
+const withQueryMode = (args: unknown[]): unknown[] => {
+  const [config, ...rest] = args;
+  if (!oneStatement.getStore() || !config || typeof config !== 'object') return args;
+  return [{ ...config, queryMode: 'extended' }, ...rest];
+};
+
 const wrapQueryable = <T extends Pool | PoolClient>(queryable: T): T =>
   new Proxy(queryable, {
     get(target, property, receiver) {
       if (property === 'query') {
         return async (...args: unknown[]) => {
           try {
-            return await Reflect.apply(target.query, target, readOffsetsWithSeconds(args));
+            return await Reflect.apply(
+              target.query,
+              target,
+              withQueryMode(readOffsetsWithSeconds(args))
+            );
           } catch (cause) {
             const query = args[0] as string | { text?: string } | undefined;
             if (
@@ -108,7 +130,7 @@ export const createPrismaPgAdapter = (
       if (property === 'query') {
         return async (...args: unknown[]) =>
           withPgConnectTimeoutRetry(() =>
-            Reflect.apply(target.query, target, readOffsetsWithSeconds(args))
+            Reflect.apply(target.query, target, withQueryMode(readOffsetsWithSeconds(args)))
           );
       }
 

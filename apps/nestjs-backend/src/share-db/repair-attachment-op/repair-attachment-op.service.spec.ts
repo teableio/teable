@@ -43,6 +43,55 @@ const buildService = () => {
 };
 
 describe('RepairAttachmentOpService', () => {
+  it('clears non-table URLs and signs only safe originals and thumbnail sizes', async () => {
+    const { service, prismaService, attachmentsStorageService } = buildService();
+    prismaService.attachments.findMany.mockResolvedValueOnce([
+      {
+        token: 'blocked',
+        path: 'app/archive',
+        size: 10,
+        mimetype: 'image/png',
+      },
+      {
+        token: 'photo',
+        path: 'table/photo',
+        size: 10,
+        mimetype: 'image/png',
+        thumbnailPath: JSON.stringify({ sm: 'app/archive', lg: 'table/large' }),
+      },
+    ]);
+    const rawOp = {
+      op: [
+        RecordOpBuilder.editor.setRecord.build({
+          fieldId: 'fldAttachment',
+          newCellValue: [
+            { token: 'blocked', path: 'table/blocked', name: 'blocked' },
+            {
+              token: 'old',
+              path: 'app/old',
+              presignedUrl: 'stale',
+              smThumbnailUrl: 'stale',
+              lgThumbnailUrl: 'stale',
+            },
+            { token: 'photo', name: 'photo.png' },
+          ],
+          oldCellValue: null,
+        }),
+      ],
+    } as EditOp;
+    const context = await service.getCollectionsAttachmentsContext([{ records: { rec1: rawOp } }]);
+    const repaired = (await service.repairAttachmentOp(rawOp, context)) as EditOp;
+    const [blocked, old, photo] = repaired.op[0].oi;
+    for (const item of [blocked, old]) {
+      expect(item.presignedUrl).toBeUndefined();
+      expect(item.smThumbnailUrl).toBeUndefined();
+      expect(item.lgThumbnailUrl).toBeUndefined();
+    }
+    expect(attachmentsStorageService.getPreviewUrlByPath).toHaveBeenCalledTimes(1);
+    expect(attachmentsStorageService.getTableThumbnailUrl).toHaveBeenCalledTimes(1);
+    expect(photo.smThumbnailUrl).toBe(photo.presignedUrl);
+    expect(photo.lgThumbnailUrl).toBe('/thumb/table/large');
+  });
   it('repairs attachment ops that only contain token and name', async () => {
     const { service, prismaService, attachmentsStorageService } = buildService();
     const rawOp = {

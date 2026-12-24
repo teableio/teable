@@ -48,6 +48,8 @@ export interface ScrollerProps extends Pick<
 export interface ScrollerRef {
   scrollTo: (sl?: number, st?: number) => void;
   scrollBy: (deltaX: number, deltaY: number) => void;
+  /** Ends a fling still gliding, leaving the grid where it is. */
+  stopFling: () => void;
 }
 
 const stageSelector = '[data-t-grid-stage]';
@@ -132,6 +134,7 @@ const InfiniteScrollerBase: ForwardRefRenderFunction<ScrollerRef, ScrollerProps>
       horizontalScrollRef.current?.scrollBy(deltaX, 0);
       verticalScrollRef.current?.scrollBy(0, deltaY);
     },
+    stopFling: () => syncScroller(),
   }));
 
   const isTouchDevice = useIsTouchDevice();

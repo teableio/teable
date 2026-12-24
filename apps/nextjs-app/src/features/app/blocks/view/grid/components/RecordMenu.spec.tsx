@@ -50,7 +50,7 @@ describe('RecordMenu', () => {
     mocks.closeRecordMenu.mockReset();
   });
 
-  const renderMenu = (managed = false) =>
+  const renderMenu = (canMutateRows = true) =>
     render(
       <TablePermissionContext.Provider
         value={{
@@ -59,9 +59,9 @@ describe('RecordMenu', () => {
             ...TablePermissionContextDefaultValue.record,
             'record|read': true,
             'record|update': true,
-            'record|create': !managed,
-            'record|delete': !managed,
-            'record|archive': !managed,
+            'record|create': canMutateRows,
+            'record|delete': canMutateRows,
+            'record|archive': canMutateRows,
             'record|copy': true,
             'record|comment': false,
           },
@@ -102,7 +102,7 @@ describe('RecordMenu', () => {
   });
 
   it.each([false, true])(
-    'blocks profile row mutations but preserves Copy (multiple rows: %s)',
+    'hides row mutations without permission but preserves Copy (multiple rows: %s)',
     async (isMultipleSelected) => {
       const copySelection = vi.fn().mockResolvedValue(undefined);
       const insertRecord = vi.fn();
@@ -111,7 +111,7 @@ describe('RecordMenu', () => {
       const archiveRecords = vi.fn();
       mocks.recordMenu = {
         position: { x: 0, y: 0 },
-        record: { id: 'recProfile', undeletable: false },
+        record: { id: 'recTest', undeletable: false },
         isMultipleSelected,
         copySelection,
         insertRecord,
@@ -120,7 +120,7 @@ describe('RecordMenu', () => {
         archiveRecords,
       };
 
-      renderMenu(true);
+      renderMenu(false);
 
       for (const action of [
         'table:menu.insertRecordAbove',
@@ -151,11 +151,11 @@ describe('RecordMenu', () => {
   );
 
   it.each([false, true])(
-    'retains ordinary table row actions (multiple rows: %s)',
+    'shows permitted row actions (multiple rows: %s)',
     (isMultipleSelected) => {
       mocks.recordMenu = {
         position: { x: 0, y: 0 },
-        record: { id: 'recOrdinary', undeletable: false },
+        record: { id: 'recTest', undeletable: false },
         isMultipleSelected,
         copySelection: vi.fn(),
         insertRecord: vi.fn(),

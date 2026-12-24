@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { TableUpdateFlow } from '../application/services/TableUpdateFlow';
 import { ViewOperationPluginRunner } from '../application/services/ViewOperationPluginRunner';
+import { ViewSharePasswordService } from '../application/services/ViewSharePasswordService';
 import { BaseId } from '../domain/base/BaseId';
 import { ActorId } from '../domain/shared/ActorId';
 import { domainError, type DomainError } from '../domain/shared/DomainError';
@@ -17,6 +18,7 @@ import { startOperationAttribution } from '../ports/ExecutionContext';
 import type { ITableRepository } from '../ports/TableRepository';
 import type { IViewOperationPlugin } from '../ports/ViewOperationPlugin';
 import { ViewOperationKind } from '../ports/ViewOperationPlugin';
+import type { IViewSharePasswordHasher } from '../ports/ViewSharePasswordHasher';
 import { ApplyViewSnapshotCommand } from './ApplyViewSnapshotCommand';
 import { ApplyViewSnapshotHandler } from './ApplyViewSnapshotHandler';
 import { createFieldOperationPluginRunner } from './fieldOperationPluginRunnerTestUtils';
@@ -58,6 +60,13 @@ class FakeTableUpdateFlow {
   }
 }
 
+const hasher: IViewSharePasswordHasher = {
+  hash: async (password) => ok(`stored(${password})`),
+  hashInUse: async (password, shareId) => ok(`stored(${password}) for ${shareId}`),
+  isHashed: (value) => value.startsWith('stored('),
+  matches: async (stored, typed) => ok(stored === typed || stored === `stored(${typed})`),
+};
+
 const createHandler = (params: {
   tableResult: Result<Table, DomainError>;
   plugins?: IViewOperationPlugin[];
@@ -70,7 +79,8 @@ const createHandler = (params: {
     repository,
     flow as unknown as TableUpdateFlow,
     new ViewOperationPluginRunner(params.plugins),
-    createFieldOperationPluginRunner()
+    createFieldOperationPluginRunner(),
+    new ViewSharePasswordService(hasher)
   );
   return { handler, repository, flow };
 };
@@ -339,6 +349,138 @@ describe('ApplyViewSnapshotHandler', () => {
           }),
         }),
       })
+    );
+  });
+
+  describe('with a share password', () => {
+    const undo: IExecutionContext = { ...context, undoRedo: { mode: 'undo' } };
+    const sharedTable = (password: string) => {
+      const source = buildTable();
+      const viewId = source.views()[0]!.id();
+      const shared = source.enableViewShare(viewId)._unsafeUnwrap().updateResult.table;
+      const table = shared.updateViewShareMeta(viewId, { password })._unsafeUnwrap()
+        .updateResult!.table;
+      const view = table.getView(viewId)._unsafeUnwrap();
+      const snapshot = captureViewSnapshot(view)._unsafeUnwrap();
+      const shareId = view.shareId();
+      expect(shareId).toBeTruthy();
+      return { table, viewId, snapshot, shareId };
+    };
+    const sharing = (snapshot: ViewSnapshotValue, password: string, extra = {}) => ({
+      ...snapshot,
+      properties: { ...snapshot.properties, ...extra, shareMeta: { password, allowCopy: true } },
+    });
+
+    it('undoes to the one that was stored, and hashes one the snapshot has as typed', async () => {
+      const { table, viewId, snapshot, shareId } = sharedTable('stored(current)');
+      const replay = async (password: string) => {
+        const setup = createHandler({ tableResult: ok(table) });
+        const command = commandFor(table, sharing(snapshot, password));
+        const result = (await setup.handler.handle(undo, command))._unsafeUnwrap();
+        return result.table.getView(viewId)._unsafeUnwrap().shareMeta()?.password;
+      };
+
+      expect(await replay('stored(earlier)')).toBe('stored(earlier)');
+      expect(await replay('abc')).toBe(`stored(abc) for ${shareId}`);
+      // Taken before the current one was hashed.
+      expect(await replay('current')).toBe('stored(current)');
+    });
+
+    it.each([
+      ['was hashed since', 'stored(current)'],
+      ['is still stored as typed', 'current'],
+    ])('undoes another setting without asking to share: the password %s', async (_, password) => {
+      const { table, snapshot } = sharedTable(password);
+      const prepare = vi.fn(() => ok(undefined));
+      const plugin: IViewOperationPlugin = { name: 'capture', supports: () => true, prepare };
+      const setup = createHandler({ tableResult: ok(table), plugins: [plugin] });
+      const earlier = {
+        ...snapshot,
+        name: 'Earlier',
+        properties: { ...snapshot.properties, shareMeta: { password: 'current' } },
+      };
+
+      expect((await setup.handler.handle(undo, commandFor(table, earlier))).isOk()).toBe(true);
+      expect(prepare.mock.calls).toMatchObject([[{ payload: { patch: { name: 'Earlier' } } }]]);
+      expect(JSON.stringify(prepare.mock.calls)).not.toContain('shareMeta');
+    });
+
+    it('holds a member who sends one to the rules, and never hashes it for a link they name', async () => {
+      const { table, viewId, snapshot } = sharedTable('stored(current)');
+      const send = async (password: string, extra = {}) => {
+        const setup = createHandler({ tableResult: ok(table) });
+        return setup.handler.handle(context, commandFor(table, sharing(snapshot, password, extra)));
+      };
+
+      for (const extra of [{}, { shareId: 'shrOfSomeoneElse' }]) {
+        const result = (await send('abcdef', extra))._unsafeUnwrap();
+        expect(result.table.getView(viewId)._unsafeUnwrap().shareMeta()?.password).toBe(
+          'stored(abcdef)'
+        );
+      }
+      expect((await send('abc'))._unsafeUnwrapErr().code).toBe('view.share_password_too_short');
+      expect((await send('hashed-share-password:v1:made up'))._unsafeUnwrapErr().code).toBe(
+        'view.share_password_reserved'
+      );
+    });
+
+    it.each([context, undo])(
+      'does not look at one for a View whose link is gone, which keeps its own',
+      async (executionContext) => {
+        const table = buildTable();
+        const view = table.views()[0]!;
+        const snapshot = captureViewSnapshot(view)._unsafeUnwrap();
+        const calls = (['matches', 'hash', 'hashInUse'] as const).map((name) =>
+          vi.spyOn(hasher, name)
+        );
+
+        for (const password of ['hashed-share-password:v1:earlier', 'abc']) {
+          const setup = createHandler({ tableResult: ok(table) });
+          const command = commandFor(table, sharing(snapshot, password));
+          const result = (await setup.handler.handle(executionContext, command))._unsafeUnwrap();
+          expect(result.table.getView(view.id())._unsafeUnwrap().shareMeta()).toEqual({
+            allowCopy: true,
+          });
+        }
+        for (const call of calls) {
+          expect(call).not.toHaveBeenCalled();
+          call.mockRestore();
+        }
+      }
+    );
+
+    it.each(['stored(current)', 'current'])(
+      'answers a member who may not share the same for a right guess and a wrong one: %s',
+      async (password) => {
+        const { table, snapshot } = sharedTable(password);
+        const refused = domainError.forbidden({ message: 'not allowed to share' });
+        const matches = vi.spyOn(hasher, 'matches');
+        const hash = vi.spyOn(hasher, 'hash');
+        const asked: string[][] = [];
+        const plugin: IViewOperationPlugin = {
+          name: 'no sharing',
+          supports: () => true,
+          guard: ({ payload }) => {
+            asked.push('patch' in payload ? Object.keys(payload.patch) : []);
+            return err(refused);
+          },
+        };
+        for (const guess of ['current', 'guess-2']) {
+          const setup = createHandler({ tableResult: ok(table), plugins: [plugin] });
+          const guessed = {
+            ...snapshot,
+            properties: { ...snapshot.properties, shareMeta: { password: guess } },
+          };
+          const result = await setup.handler.handle(context, commandFor(table, guessed));
+          expect(result._unsafeUnwrapErr()).toBe(refused);
+          expect(setup.flow.calls).toBe(0);
+        }
+        expect(asked).toEqual([['shareMeta'], ['shareMeta']]);
+        expect(matches).not.toHaveBeenCalled();
+        expect(hash).not.toHaveBeenCalled();
+        matches.mockRestore();
+        hash.mockRestore();
+      }
     );
   });
 

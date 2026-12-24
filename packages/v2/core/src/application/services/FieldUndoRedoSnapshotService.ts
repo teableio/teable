@@ -101,6 +101,19 @@ const toFieldSnapshotInput = (
   } satisfies Record<string, unknown>;
 
   const raw: Record<string, unknown> = (() => {
+    // Before the types: a stored lookup has the type of the field it shows, a rollup included.
+    if (fieldDto.isLookup === true && fieldDto.lookupOptions) {
+      return {
+        ...common,
+        type: 'lookup',
+        options: normalizeLookupOptions(fieldDto.lookupOptions as Record<string, unknown>),
+        ...(fieldDto.options ? { innerOptions: fieldDto.options } : {}),
+        ...(fieldDto.isMultipleCellValue !== undefined
+          ? { isMultipleCellValue: fieldDto.isMultipleCellValue }
+          : {}),
+      };
+    }
+
     if (fieldDto.type === 'rollup') {
       return {
         ...common,
@@ -133,18 +146,6 @@ const toFieldSnapshotInput = (
         type: 'conditionalLookup',
         options: fieldDto.options,
         ...(fieldDto.innerOptions ? { innerOptions: fieldDto.innerOptions } : {}),
-        ...(fieldDto.isMultipleCellValue !== undefined
-          ? { isMultipleCellValue: fieldDto.isMultipleCellValue }
-          : {}),
-      };
-    }
-
-    if (fieldDto.isLookup === true && fieldDto.lookupOptions) {
-      return {
-        ...common,
-        type: 'lookup',
-        options: normalizeLookupOptions(fieldDto.lookupOptions as Record<string, unknown>),
-        ...(fieldDto.options ? { innerOptions: fieldDto.options } : {}),
         ...(fieldDto.isMultipleCellValue !== undefined
           ? { isMultipleCellValue: fieldDto.isMultipleCellValue }
           : {}),

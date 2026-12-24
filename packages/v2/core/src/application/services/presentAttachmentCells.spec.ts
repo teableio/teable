@@ -141,6 +141,17 @@ describe('presentAttachmentCells', () => {
     ]);
   });
 
+  it('drops stored links and skips public links for a refused file', async () => {
+    const signer = buildSigner();
+    signer.signItems.mockResolvedValueOnce(ok(new Map([['refused', { denied: true as const }]])));
+    const result = await presentAttachmentCells(
+      [{ value: [stored('act1', 'refused')], publicAt: location }],
+      signer
+    );
+    expect(result._unsafeUnwrap()).toEqual([[file('act1', 'refused')]]);
+    expect(signer.publicLinks).not.toHaveBeenCalled();
+  });
+
   it('keeps the signed URLs when the public links fail', async () => {
     const signer = buildSigner();
     signer.publicLinks.mockResolvedValueOnce(

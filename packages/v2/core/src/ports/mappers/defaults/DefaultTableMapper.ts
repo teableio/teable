@@ -1701,7 +1701,9 @@ export class DefaultTableMapper implements ITableMapper {
       return 'JSON';
     }
     if (
-      (dto.type === 'createdTime' || dto.type === 'lastModifiedTime') &&
+      (dto.type === 'autoNumber' ||
+        dto.type === 'createdTime' ||
+        dto.type === 'lastModifiedTime') &&
       dto.isMultipleCellValue === true
     ) {
       return 'JSON';

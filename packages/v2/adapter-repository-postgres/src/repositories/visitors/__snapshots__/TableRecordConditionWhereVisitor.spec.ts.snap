@@ -3,14 +3,14 @@
 exports[`TableRecordConditionWhereVisitor > builds SQL for 'attachment:isEmpty' 1`] = `
 {
   "parameters": [],
-  "sql": "("col_files" is null) or (jsonb_array_length(to_jsonb("col_files")) = 0)",
+  "sql": "("col_files" is null) or (to_jsonb("col_files") = '[]'::jsonb)",
 }
 `;
 
 exports[`TableRecordConditionWhereVisitor > builds SQL for 'attachment:isNotEmpty' 1`] = `
 {
   "parameters": [],
-  "sql": "("col_files" is not null) and (jsonb_array_length(to_jsonb("col_files")) > 0)",
+  "sql": "("col_files" is not null) and (to_jsonb("col_files") <> '[]'::jsonb)",
 }
 `;
 
@@ -404,7 +404,7 @@ exports[`TableRecordConditionWhereVisitor > builds SQL for 'linkMultiple:hasNone
 exports[`TableRecordConditionWhereVisitor > builds SQL for 'linkMultiple:isEmpty' 1`] = `
 {
   "parameters": [],
-  "sql": "("col_related_many" is null) or (jsonb_array_length(to_jsonb("col_related_many")) = 0)",
+  "sql": "("col_related_many" is null) or (to_jsonb("col_related_many") = '[]'::jsonb)",
 }
 `;
 
@@ -423,7 +423,7 @@ exports[`TableRecordConditionWhereVisitor > builds SQL for 'linkMultiple:isExact
 exports[`TableRecordConditionWhereVisitor > builds SQL for 'linkMultiple:isNotEmpty' 1`] = `
 {
   "parameters": [],
-  "sql": "("col_related_many" is not null) and (jsonb_array_length(to_jsonb("col_related_many")) > 0)",
+  "sql": "("col_related_many" is not null) and (to_jsonb("col_related_many") <> '[]'::jsonb)",
 }
 `;
 
@@ -592,7 +592,7 @@ exports[`TableRecordConditionWhereVisitor > builds SQL for 'multipleSelect:hasNo
 exports[`TableRecordConditionWhereVisitor > builds SQL for 'multipleSelect:isEmpty' 1`] = `
 {
   "parameters": [],
-  "sql": "("col_tags" is null) or (jsonb_array_length(to_jsonb("col_tags")) = 0)",
+  "sql": "("col_tags" is null) or (to_jsonb("col_tags") = '[]'::jsonb)",
 }
 `;
 
@@ -611,7 +611,7 @@ exports[`TableRecordConditionWhereVisitor > builds SQL for 'multipleSelect:isExa
 exports[`TableRecordConditionWhereVisitor > builds SQL for 'multipleSelect:isNotEmpty' 1`] = `
 {
   "parameters": [],
-  "sql": "("col_tags" is not null) and (jsonb_array_length(to_jsonb("col_tags")) > 0)",
+  "sql": "("col_tags" is not null) and (to_jsonb("col_tags") <> '[]'::jsonb)",
 }
 `;
 
@@ -1100,7 +1100,7 @@ exports[`TableRecordConditionWhereVisitor > builds SQL for 'userMultiple:hasNone
 exports[`TableRecordConditionWhereVisitor > builds SQL for 'userMultiple:isEmpty' 1`] = `
 {
   "parameters": [],
-  "sql": "("col_collaborators" is null) or (jsonb_array_length(to_jsonb("col_collaborators")) = 0)",
+  "sql": "("col_collaborators" is null) or (to_jsonb("col_collaborators") = '[]'::jsonb)",
 }
 `;
 
@@ -1119,7 +1119,7 @@ exports[`TableRecordConditionWhereVisitor > builds SQL for 'userMultiple:isExact
 exports[`TableRecordConditionWhereVisitor > builds SQL for 'userMultiple:isNotEmpty' 1`] = `
 {
   "parameters": [],
-  "sql": "("col_collaborators" is not null) and (jsonb_array_length(to_jsonb("col_collaborators")) > 0)",
+  "sql": "("col_collaborators" is not null) and (to_jsonb("col_collaborators") <> '[]'::jsonb)",
 }
 `;
 

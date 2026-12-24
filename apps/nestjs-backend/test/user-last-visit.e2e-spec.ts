@@ -1,17 +1,24 @@
 import type { INestApplication } from '@nestjs/common';
 import type { IViewVo } from '@teable/core';
-import { ViewType } from '@teable/core';
+import { Role, ViewType } from '@teable/core';
 import { PrismaService } from '@teable/db-main-prisma';
 import type { ICreateBaseVo, ITableFullVo } from '@teable/openapi';
 import {
+  axios,
+  BaseNodeResourceType,
   createBase,
+  createBaseNode,
   createDashboard,
+  createSpace,
   createTable,
   createView,
+  CREATE_SPACE,
   deleteBase,
   deleteDashboard,
   deleteView,
+  emailBaseInvitation,
   GET_USER_LAST_VISIT,
+  GET_USER_LAST_VISIT_LIST_BASE,
   GET_USER_LAST_VISIT_LIST_BASE_NODE,
   GET_USER_LAST_VISIT_MAP,
   getUserLastVisit,
@@ -20,7 +27,13 @@ import {
   getUserLastVisitListBaseNode,
   getUserLastVisitMap,
   LastVisitResourceType,
+  moveBaseNode,
+  PERMANENT_DELETE_SPACE,
+  permanentDeleteSpace,
+  UPDATE_USER_LAST_VISIT,
   updateUserLastVisit,
+  urlBuilder,
+  USER_ME,
   userLastVisitListBaseVoSchema,
 } from '@teable/openapi';
 import { isEmpty } from 'lodash';
@@ -201,6 +214,69 @@ describe('OpenAPI OAuthController (e2e)', () => {
     });
   });
 
+  it('opens the last visited table of the project, not one that is in another', async () => {
+    const elsewhere = (await createTable(base.id, { name: 'elsewhere' })).data;
+    const project = (await createBase({ spaceId: globalThis.testConfig.spaceId, name: 'project' }))
+      .data;
+    try {
+      await createTable(project.id, { name: 'first' });
+      const visited = (await createTable(project.id, { name: 'visited' })).data;
+      for (const { id } of [visited, elsewhere]) {
+        await updateUserLastVisit({
+          resourceType: LastVisitResourceType.Table,
+          resourceId: id,
+          parentResourceId: project.id,
+        });
+      }
+      // The latest visit names this project for a table of the other one
+      const visits = await app.get(PrismaService).userLastVisit.findMany({
+        where: { parentResourceId: project.id, resourceType: LastVisitResourceType.Table },
+        orderBy: { lastVisitTime: 'desc' },
+      });
+      expect(visits.map(({ resourceId }) => resourceId)).toEqual([elsewhere.id, visited.id]);
+
+      const { data } = await getUserLastVisit({
+        resourceType: LastVisitResourceType.Table,
+        parentResourceId: project.id,
+      });
+      expect(data).toEqual({
+        resourceId: visited.id,
+        childResourceId: visited.views[0].id,
+        resourceType: LastVisitResourceType.Table,
+      });
+    } finally {
+      await permanentDeleteBase(project.id);
+      await permanentDeleteTable(base.id, elsewhere.id);
+    }
+  });
+
+  // A table does not show it: moving one deletes its visits
+  it('remembers a dashboard in the project it has been moved to', async () => {
+    const { spaceId } = globalThis.testConfig;
+    const from = (await createBase({ spaceId, name: 'from' })).data;
+    const to = (await createBase({ spaceId, name: 'to' })).data;
+    try {
+      // What the project opens before any visit
+      await createDashboard(to.id, { name: 'first' });
+      const moved = { resourceType: BaseNodeResourceType.Dashboard, name: 'moved' } as const;
+      const { id: nodeId, resourceId } = (await createBaseNode(from.id, moved)).data;
+      const resourceType = LastVisitResourceType.Dashboard;
+      await updateUserLastVisit({ resourceType, resourceId, parentResourceId: from.id });
+      await moveBaseNode(from.id, nodeId, { targetBaseId: to.id });
+      await updateUserLastVisit({ resourceType, resourceId, parentResourceId: to.id });
+
+      const dashboard = await getUserLastVisit({ resourceType, parentResourceId: to.id });
+      expect(dashboard.data).toEqual({ resourceType, resourceId });
+      const node = await getUserLastVisitBaseNode({ parentResourceId: to.id });
+      expect(node.data).toEqual({ resourceType, resourceId });
+      const left = await getUserLastVisitBaseNode({ parentResourceId: from.id });
+      expect(isEmpty(left.data)).toBe(true);
+    } finally {
+      await permanentDeleteBase(from.id);
+      await permanentDeleteBase(to.id);
+    }
+  });
+
   it('should get last visit list base', async () => {
     const prisma = app.get(PrismaService);
     await prisma.userLastVisit.deleteMany({
@@ -312,6 +388,52 @@ describe('OpenAPI OAuthController (e2e)', () => {
       params: { resourceType: LastVisitResourceType.Table, parentResourceId: base.id },
     });
     expect(map.data).toEqual({});
+  });
+
+  /** Visits the project as if it were in the given place, and makes sure the visit says so. */
+  const visitBaseIn = async (http: typeof axios, parentResourceId: string) => {
+    const visit = { resourceType: LastVisitResourceType.Base, resourceId: base.id };
+    const where = { ...visit, userId: (await http.get(USER_ME)).data.id };
+    await http.post(UPDATE_USER_LAST_VISIT, { ...visit, parentResourceId });
+    const visits = await app.get(PrismaService).userLastVisit.findMany({ where });
+    expect(visits).toMatchObject([{ parentResourceId }]);
+  };
+
+  it('lists the projects the caller can open, whatever space their visits name', async () => {
+    const email = `last-visit-list-outsider-${Date.now()}@test-last-visit.com`;
+    const outsider = await createNewUserAxios({ email, password: '12345678a' });
+    const spaceId = (await outsider.post(CREATE_SPACE, { name: 'outsider space' })).data.id;
+    try {
+      for (const parentResourceId of [spaceId, base.spaceId, base.id]) {
+        await visitBaseIn(outsider, parentResourceId);
+        const { data } = await outsider.get(GET_USER_LAST_VISIT_LIST_BASE);
+        expect(data).toEqual({ total: 0, list: [] });
+      }
+
+      await emailBaseInvitation({
+        baseId: base.id,
+        emailBaseInvitationRo: { role: Role.Viewer, emails: [email] },
+      });
+      const { data } = await outsider.get(GET_USER_LAST_VISIT_LIST_BASE);
+      expect(data.list).toMatchObject([
+        { resource: { id: base.id, role: Role.Viewer, spaceId: base.spaceId } },
+      ]);
+    } finally {
+      await outsider.delete(urlBuilder(PERMANENT_DELETE_SPACE, { spaceId }));
+    }
+  });
+
+  it('lists a project with the space it is in, not the one its visit names', async () => {
+    const otherSpace = (await createSpace({ name: 'other space' })).data;
+    try {
+      await visitBaseIn(axios, otherSpace.id);
+      const { list } = (await getUserLastVisitListBase()).data;
+      expect(list.find(({ resourceId }) => resourceId === base.id)?.resource.spaceId).toBe(
+        base.spaceId
+      );
+    } finally {
+      await permanentDeleteSpace(otherSpace.id);
+    }
   });
 
   describe('getUserLastVisitBaseNode', () => {

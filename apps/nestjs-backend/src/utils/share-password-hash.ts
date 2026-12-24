@@ -2,7 +2,7 @@ import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
 import { SHARE_PASSWORD_RECORD_PREFIX } from '@teable/core';
 import type { TeableJwtService } from '../features/auth/jwt/teable-jwt.service';
 
-type IShareHmac = Pick<TeableJwtService, 'hmac' | 'matchesHmac'>;
+type IShareHmac = Pick<TeableJwtService, 'hmac' | 'hmacs' | 'matchesHmac'>;
 
 const SHARE_PASSWORD_HMAC_PURPOSE = 'share-password';
 const LEGACY_COOKIE_HMAC_PURPOSE = 'share-password-legacy-cookie';
@@ -55,8 +55,9 @@ const sameHash = (expected: string, given: string) => {
  * since), so it stays plain text. A record that does not parse in full, or of a version this one
  * cannot read, matches nothing.
  *
- * Nothing writes a record yet. The versions of a rolling upgrade run side by side on one database,
- * so every running version has to read it before the first one writes it.
+ * New passwords are stored as records. One stored as plain text before stays that way, and goes on
+ * working, until its share settings are saved again. Versions before the one that reads records
+ * refuse such a password, so a rollback past it needs the shares' passwords set again.
  */
 const RECORD_VERSION = /^v\d+:/;
 const V1_RECORD =
@@ -120,9 +121,13 @@ const parseStoredSharePassword = (stored: string): IStoredSharePassword => {
   };
 };
 
+/** Whether a stored value is a record, readable or not, rather than plain text. */
+export const isSharePasswordRecord = (stored: string): boolean =>
+  parseStoredSharePassword(stored).form !== 'plain';
+
 /**
- * The record of a password, for the version that writes them. `cookieHashes` are the hashes the
- * cookies of visitors who typed it may carry (see above), the one new cookies are to get first.
+ * The record of a password. `cookieHashes` are the hashes the cookies of visitors who typed it may
+ * carry (see above), the one new cookies are to get first.
  */
 export const encodeSharePasswordRecord = async (
   password: string,
@@ -139,6 +144,46 @@ export const encodeSharePasswordRecord = async (
     throw new Error('Wrote a share password record that does not read back');
   }
   return record;
+};
+
+/**
+ * The record of a password being set. No visitor has typed it yet, so its cookies can carry a value
+ * of their own: it says nothing about the password, and no cookie of an earlier one matches it.
+ */
+export const encodeNewSharePassword = (password: string): Promise<string> =>
+  encodeSharePasswordRecord(password, [randomBytes(KEY_BYTES).toString('hex')]);
+
+/**
+ * The record of a password stored as plain text so far. It lists every hash a cookie issued under
+ * it may carry, so that visitors who already entered it are not asked again. Without a share id
+ * there is no link, and so no such cookie.
+ */
+export const encodeUsedSharePassword = (
+  jwtService: IShareHmac,
+  shareId: string | null,
+  password: string
+): Promise<string> =>
+  shareId === null
+    ? encodeNewSharePassword(password)
+    : encodeSharePasswordRecord(password, [
+        ...jwtService.hmacs(SHARE_PASSWORD_HMAC_PURPOSE, hashInput(shareId, password)),
+        jwtService.hmac(LEGACY_COOKIE_HMAC_PURPOSE, legacySharePasswordHash(shareId, password)),
+      ]);
+
+/**
+ * What to store when `typed` is set over `stored`. The same password again keeps the visitors who
+ * already entered it: a record stays as it is, plain text becomes one that knows their cookies.
+ */
+export const nextStoredSharePassword = async (
+  jwtService: IShareHmac,
+  shareId: string,
+  stored: string | null,
+  typed: string
+): Promise<string> => {
+  if (!stored || !(await verifySharePassword(stored, typed))) return encodeNewSharePassword(typed);
+  return isSharePasswordRecord(stored)
+    ? stored
+    : encodeUsedSharePassword(jwtService, shareId, stored);
 };
 
 /** Whether a visitor typed the stored password. */

@@ -6,6 +6,8 @@ import { z } from '../zod';
 export const BASE_COLLABORATE_LIST_USER = '/base/{baseId}/collaborators/users';
 
 export const listBaseCollaboratorUserRoSchema = z.object({
+  scope: z.literal('userField').optional(),
+  userIds: z.array(z.string()).min(1).max(100).optional(),
   search: z.string().optional(),
   skip: z.coerce.number().optional(),
   take: z.coerce.number().optional(),

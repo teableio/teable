@@ -17,6 +17,7 @@
     "declaration": true,
     "declarationDir": "dist",
     "composite": false,
+    "rootDir": "../../",
     "paths": {
       "@teable/v2-import": ["../import/src"],
       "@teable/v2-utils": ["../utils/src"],

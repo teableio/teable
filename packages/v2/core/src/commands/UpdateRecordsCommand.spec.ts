@@ -7,6 +7,16 @@ const textFieldId = `fld${'b'.repeat(16)}`;
 const numberFieldId = `fld${'c'.repeat(16)}`;
 
 describe('UpdateRecordsCommand', () => {
+  it('only accepts restored IDs from internal replay, never from an input flag', () => {
+    const id = 'legacy.imported-2';
+    const fields = { [textFieldId]: 'Done' };
+    for (const input of [{ records: [{ id, fields }] }, { recordIds: [id], fields }]) {
+      const raw = { tableId, ...input, isUndoRedoReplay: true };
+      expect(UpdateRecordsCommand.create(raw).isErr()).toBe(true);
+      expect(UpdateRecordsCommand.create(raw, { isUndoRedoReplay: true }).isOk()).toBe(true);
+    }
+  });
+
   it('creates command with explicit record updates and order', () => {
     const recordIdA = `rec${'d'.repeat(16)}`;
     const recordIdB = `rec${'e'.repeat(16)}`;

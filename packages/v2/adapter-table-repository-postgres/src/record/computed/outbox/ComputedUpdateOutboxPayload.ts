@@ -81,7 +81,9 @@ const canResolvePendingMatch = (edge: ComputedDependencyEdgeDto): boolean => {
     (match.seedChange === undefined || ['insert', 'update', 'filter'].includes(match.seedChange)) &&
     (match.matchedRecordIds === undefined ||
       (Array.isArray(match.matchedRecordIds) &&
-        match.matchedRecordIds.every((id) => typeof id === 'string' && RecordId.create(id).isOk())))
+        match.matchedRecordIds.every(
+          (id) => typeof id === 'string' && RecordId.forLookup(id).isOk()
+        )))
   );
 };
 
@@ -396,7 +398,7 @@ export const deserializeComputedUpdatePlan = (
   const seedRecordIdsResult = payload.seedRecordIds.reduce<Result<RecordId[], DomainError>>(
     (acc, recordId) =>
       acc.andThen((ids) =>
-        RecordId.create(recordId).map((id) => {
+        RecordId.forLookup(recordId).map((id) => {
           ids.push(id);
           return ids;
         })
@@ -751,7 +753,7 @@ const deserializeSeedGroups = (
               .reduce<Result<RecordId[], DomainError>>(
                 (recordAcc, recordId) =>
                   recordAcc.andThen((recordIds) =>
-                    RecordId.create(recordId).map((id) => {
+                    RecordId.forLookup(recordId).map((id) => {
                       recordIds.push(id);
                       return recordIds;
                     })
@@ -784,7 +786,7 @@ const deserializeBeforeImageRecords = (
   return records.reduce<Result<ComputedBeforeImageRecord[], DomainError>>(
     (acc, record) =>
       acc.andThen((parsed) =>
-        RecordId.create(record.recordId).map((recordId) => {
+        RecordId.forLookup(record.recordId).map((recordId) => {
           parsed.push({
             ...record,
             recordId,

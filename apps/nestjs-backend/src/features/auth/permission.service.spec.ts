@@ -550,6 +550,52 @@ describe('PermissionService', () => {
     });
   });
 
+  describe('a base-scoped token that carries a real user', () => {
+    const scriptBaseId = 'bseScript';
+
+    beforeEach(() => {
+      clsServiceMock.get.mockImplementation(((key: string) => {
+        if (key === 'tempAuthBaseId') return scriptBaseId;
+        if (key === 'baseScopedUserToken') return true;
+        if (key === 'user.id') return 'usrCreator';
+        return undefined;
+      }) as any);
+      vi.spyOn(service as any, 'getUpperIdByBaseId').mockResolvedValue({ spaceId: 'spcScript' });
+      vi.spyOn(service as any, 'getRoleBySpaceId').mockResolvedValue(null);
+    });
+
+    it('holds the user to their own role on the base, not owner', async () => {
+      vi.spyOn(service as any, 'getRoleByBaseId').mockResolvedValue(Role.Creator);
+
+      const permissions = await service.getPermissionByBaseId(scriptBaseId);
+
+      expect(permissions).toEqual(getPermissions(Role.Creator));
+      expect(permissions).not.toContain('app|readUserPii');
+    });
+
+    it('reaches no other base, even one the user belongs to', async () => {
+      vi.spyOn(service as any, 'getRoleByBaseId').mockResolvedValue(Role.Owner);
+
+      await expect(service.getPermissionByBaseId('bseOther')).rejects.toMatchObject({
+        code: HttpErrorCode.RESTRICTED_RESOURCE,
+      });
+    });
+
+    it('reaches no space, even its own', async () => {
+      vi.spyOn(service as any, 'getRoleBySpaceId').mockResolvedValue(Role.Owner);
+
+      await expect(service.getPermissionsByResourceId('spcScript')).rejects.toMatchObject({
+        code: HttpErrorCode.RESTRICTED_RESOURCE,
+      });
+    });
+  });
+
+  const tokensOfAnAdmin: [string, Record<string, unknown>][] = [
+    ['an access token', { accessTokenId: 'acoAdmin' }],
+    ["a script's token", { tempAuthBaseId: 'bseScript', baseScopedUserToken: true }],
+    ["a sandbox's token", { authSource: 'sandbox' }],
+  ];
+
   describe('getTemplatePermissions for a submission under review', () => {
     const lookups = (pending: unknown) => {
       prismaServiceMock.template.findMany.mockResolvedValue([]);
@@ -614,6 +660,20 @@ describe('PermissionService', () => {
       );
     });
 
+    it.each(tokensOfAnAdmin)("closes it to %s, a reviewer's or not", async (_token, carried) => {
+      clsServiceMock.get.mockImplementation(((key: string) =>
+        key === 'user.isAdmin' ? true : carried[key]) as any);
+      lookups({
+        id: 'tplLive',
+        isPublished: true,
+        review: { status: 'review', snapshotBaseId: 'bseNewVersionToken' },
+      });
+
+      await expect(service.getTemplatePermissions('bseNewVersionToken')).rejects.toThrow(
+        'Template access denied'
+      );
+    });
+
     it.each(['rejected', 'withdrawn'])('keeps a %s submission closed', async (status) => {
       lookups({ id: 'tplGone', review: { status, snapshotBaseId: `bseGone${status}` } });
 
@@ -624,9 +684,12 @@ describe('PermissionService', () => {
   });
 
   describe('getTemplatePermissions for a published snapshot', () => {
-    const published = (snapshot: Record<string, unknown>) => {
+    const published = (
+      snapshot: Record<string, unknown>,
+      state: Record<string, unknown> = { isPublished: true }
+    ) => {
       prismaServiceMock.template.findMany.mockResolvedValue([
-        { id: 'tplPublished', snapshot: JSON.stringify(snapshot) },
+        { id: 'tplPublished', snapshot: JSON.stringify(snapshot), ...state },
       ] as any);
       prismaServiceMock.template.findFirst.mockResolvedValue(null);
     };
@@ -646,6 +709,46 @@ describe('PermissionService', () => {
         id: 'tplPublished',
         baseId: 'bseSnapshotOwn',
       });
+    });
+
+    it('opens a version that went out even when the catalogue does not list it', async () => {
+      published(
+        { baseId: 'bseSnapshotUnlisted' },
+        { isPublished: false, history: [{ version: 1, publishedTime: '2026-12-01T00:00:00Z' }] }
+      );
+
+      await expect(service.getTemplatePermissions('bseSnapshotUnlisted')).resolves.toEqual(
+        TemplatePermissions
+      );
+    });
+
+    it('opens the snapshot of a draft to admins only', async () => {
+      published({ baseId: 'bseSnapshotDraft' }, { isPublished: false, history: null });
+
+      await expect(service.getTemplatePermissions('bseSnapshotDraft')).rejects.toThrow(
+        'Template access denied'
+      );
+
+      clsServiceMock.get.mockImplementation(((key: string) =>
+        key === 'user.isAdmin' ? true : undefined) as any);
+      await expect(service.getTemplatePermissions('bseSnapshotDraft')).resolves.toEqual(
+        TemplatePermissions
+      );
+    });
+
+    it.each(tokensOfAnAdmin)("closes a draft to %s, an admin's or not", async (_token, carried) => {
+      clsServiceMock.get.mockImplementation(((key: string) =>
+        key === 'user.isAdmin' ? true : carried[key]) as any);
+
+      published({ baseId: 'bseSnapshotDraft' }, { isPublished: false, history: null });
+      await expect(service.getTemplatePermissions('bseSnapshotDraft')).rejects.toThrow(
+        'Template access denied'
+      );
+
+      published({ baseId: 'bseSnapshotLive' });
+      await expect(service.getTemplatePermissions('bseSnapshotLive')).resolves.toEqual(
+        TemplatePermissions
+      );
     });
 
     it('does not open a base whose id the snapshot only mentions', async () => {

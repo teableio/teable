@@ -14,11 +14,8 @@ import type {
 import { RecordsBatchCreated } from '../domain/table/events/RecordsBatchCreated';
 import { RecordsBatchUpdated } from '../domain/table/events/RecordsBatchUpdated';
 import { RECORD_REMOVAL_REASON } from '../domain/table/events/RecordsDeleted';
-import { FieldId } from '../domain/table/fields/FieldId';
 import { LinkField } from '../domain/table/fields/types/LinkField';
 import { RecordId } from '../domain/table/records/RecordId';
-import { TableRecord } from '../domain/table/records/TableRecord';
-import { TableRecordCellValue } from '../domain/table/records/TableRecordFields';
 import type { Table } from '../domain/table/Table';
 import { domainWrite, type IDomainWriteTransaction } from '../ports/DomainWriteTransaction';
 import * as ExecutionContextPort from '../ports/ExecutionContext';
@@ -35,6 +32,7 @@ import {
   type RestoreRecordInput,
 } from './RestoreRecordsCommand';
 import { resolveRestoreRecordsBatchSize } from './shared/streamBatchSize';
+import { toRestoredTableRecords } from './shared/toTableRecord';
 
 export class RestoreRecordsResult {
   private constructor(
@@ -280,7 +278,7 @@ export class RestoreRecordsHandler implements ICommandHandler<
       if (useMultiPhaseSelfLinks && batchDeferred.length > 0) {
         deferredCollector.push(...batchDeferred);
       }
-      const builtRecords = this.buildTableRecords(table, phase1Batch);
+      const builtRecords = toRestoredTableRecords(table, phase1Batch);
       if (builtRecords.isErr()) {
         return err(builtRecords.error);
       }
@@ -475,7 +473,7 @@ export class RestoreRecordsHandler implements ICommandHandler<
       readonly fields: Readonly<Record<string, unknown>>;
     }> = [];
     for (const entry of deferredRecords) {
-      const recordId = RecordId.create(entry.recordId);
+      const recordId = RecordId.forLookup(entry.recordId);
       if (recordId.isErr()) {
         return err(recordId.error);
       }
@@ -631,48 +629,6 @@ export class RestoreRecordsHandler implements ICommandHandler<
     }
 
     return ok(flushEvents);
-  }
-
-  private buildTableRecords(
-    table: Table,
-    batch: ReadonlyArray<RestoreRecordInput>
-  ): Result<ReadonlyArray<TableRecord>, DomainError> {
-    const records: TableRecord[] = [];
-
-    for (const record of batch) {
-      const recordId = RecordId.create(record.recordId);
-      if (recordId.isErr()) {
-        return err(recordId.error);
-      }
-
-      const fieldValues: Array<{ fieldId: FieldId; value: TableRecordCellValue }> = [];
-      for (const [fieldIdRaw, rawValue] of Object.entries(record.fields)) {
-        const fieldId = FieldId.create(fieldIdRaw);
-        if (fieldId.isErr()) {
-          return err(fieldId.error);
-        }
-
-        const cellValue = TableRecordCellValue.create(rawValue);
-        if (cellValue.isErr()) {
-          return err(cellValue.error);
-        }
-
-        fieldValues.push({ fieldId: fieldId.value, value: cellValue.value });
-      }
-
-      const tableRecord = TableRecord.create({
-        id: recordId.value,
-        tableId: table.id(),
-        fieldValues,
-      });
-      if (tableRecord.isErr()) {
-        return err(tableRecord.error);
-      }
-
-      records.push(tableRecord.value);
-    }
-
-    return ok(records);
   }
 
   private buildRestoreRecordsById(

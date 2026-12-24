@@ -154,6 +154,27 @@ describePg('query-owned metadata admission (PostgreSQL)', () => {
     }
   });
 
+  it("holds a script's token to its base and to its user's own role there", async () => {
+    expect(
+      (
+        await admitDataQueryResource(metaDb, 'bse-one', {
+          ...user,
+          tempAuthBaseId: 'bse-one',
+          baseScopedUserToken: true,
+        })
+      ).permissions
+    ).toEqual(getPermissions('editor'));
+    // usr-space reads bse-two through its space role; its script's token is for bse-one.
+    await expect(
+      admitDataQueryResource(metaDb, 'bse-two', {
+        actorId: 'usr-space',
+        departmentIds: [],
+        tempAuthBaseId: 'bse-one',
+        baseScopedUserToken: true,
+      })
+    ).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
   it('intersects PAT scopes and resource ceilings with the current role', async () => {
     for (const accessTokenId of ['pat-read', 'pat-space', 'pat-full']) {
       expect(

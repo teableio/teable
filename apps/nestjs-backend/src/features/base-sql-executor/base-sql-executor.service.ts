@@ -9,6 +9,7 @@ import {
   getDatabaseUrl,
   getPrismaDbErrorCode,
   getPrismaDbErrorMessage,
+  runAsOneStatement,
 } from '@teable/db-main-prisma';
 import { ActorId, startOperationAttribution } from '@teable/v2-core';
 import {
@@ -28,6 +29,7 @@ import { TableQueryObservationRuntimeService } from '../v2/table-query-observati
 import { resolveBoolean } from '../v2/v2-config-parsers';
 import { buildMissingColumnHint } from './column-case-folding';
 import { BASE_READ_ONLY_ROLE_PREFIX } from './const';
+import { checkQueryAccess, parseAsWritten } from './query-text';
 import {
   buildBaseSqlQueryObservationShape,
   type BaseSqlParsedQuery,
@@ -38,7 +40,7 @@ import {
   classifyStructuredCoverage,
   STRUCTURED_COVERAGE_ATTRIBUTE_PREFIX,
 } from './structured-coverage';
-import { checkTableAccess, validateRoleOperations } from './utils';
+import { validateRoleOperations } from './utils';
 
 /** Room reserved inside the transaction budget for the `SET` round trips and the COMMIT. */
 const STATEMENT_TIMEOUT_MARGIN_MS = 1_000;
@@ -236,12 +238,12 @@ export class BaseSqlExecutorService {
    * or agents that can correct their own SQL, so name that cause instead of returning
    * the folded name alone.
    */
-  private buildQueryFailureMessage(error: unknown, parsed: BaseSqlParsedQuery): string {
+  private buildQueryFailureMessage(error: unknown, { text, parsed }: SqlObservationCheck): string {
     const message = getSqlErrorMessage(error);
     if (!hasSqlStateCode(error, UNDEFINED_COLUMN_SQLSTATE)) {
       return message;
     }
-    const hint = buildMissingColumnHint(message, parsed.ast);
+    const hint = buildMissingColumnHint(message, parseAsWritten({ ...parsed, text }));
     return hint ? `${message} ${hint}` : message;
   }
 
@@ -291,15 +293,15 @@ export class BaseSqlExecutorService {
     }
 
     // 2. parse sql to valid table names
-    const access = checkTableAccess(sql, {
+    const { text, ...access } = checkQueryAccess(sql, {
       tableNames,
       database: this.driver,
       collectDetails: observe,
     });
     // TODO: need read only db connection for better security
-    if (!observe) return { parsed: access, targets: [] };
+    if (!observe) return { text, parsed: access, targets: [] };
 
-    return { parsed: access, targets: await this.resolveObservationTargets(access, tables) };
+    return { text, parsed: access, targets: await this.resolveObservationTargets(access, tables) };
   }
 
   private async resolveObservationTargets(
@@ -381,7 +383,11 @@ export class BaseSqlExecutorService {
                 ? this.startStructuredCoverageSpan(checked!.parsed)
                 : undefined;
             try {
-              return await prisma.$queryRawUnsafe<T>(sql, ...(opts?.parameters ?? []));
+              // The checked text, not the caller's: the two may differ where PostgreSQL and the
+              // parser would read the caller's differently.
+              return await runAsOneStatement(() =>
+                prisma.$queryRawUnsafe<T>(checked!.text, ...(opts?.parameters ?? []))
+              );
             } finally {
               try {
                 coverageSpan?.end();
@@ -392,7 +398,7 @@ export class BaseSqlExecutorService {
           } catch (error: unknown) {
             sqlTimedOut = isSqlTimeout(error);
             if (opts?.redactErrors) throw error;
-            const message = this.buildQueryFailureMessage(error, checked!.parsed);
+            const message = this.buildQueryFailureMessage(error, checked!);
             throw new CustomHttpException(
               `execute query sql failed: ${message}`,
               HttpErrorCode.VALIDATION_ERROR,
@@ -524,6 +530,8 @@ type TableMetaObservationRow = {
 };
 
 type SqlObservationCheck = {
+  /** What may run: the caller's query as `checkQueryAccess` read it. */
+  readonly text: string;
   readonly parsed: BaseSqlParsedQuery;
   readonly targets: ReadonlyArray<BaseSqlTableObservationTarget>;
 };

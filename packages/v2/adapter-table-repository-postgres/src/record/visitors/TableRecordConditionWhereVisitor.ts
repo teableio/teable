@@ -849,7 +849,8 @@ const buildIsEmptyCondition = (
     const isMultiple = valueType.isMultipleCellValue.isMultiple();
 
     if (isMultiple) {
-      return ok(sql`(${columnRef} is null) or (jsonb_array_length(to_jsonb(${columnRef})) = 0)`);
+      // Legacy multi-value auto-number lookups can hold a JSON number.
+      return ok(sql`(${columnRef} is null) or (to_jsonb(${columnRef}) = '[]'::jsonb)`);
     }
 
     if (fieldIsJson(field)) {
@@ -875,9 +876,7 @@ const buildIsNotEmptyCondition = (
     const isMultiple = valueType.isMultipleCellValue.isMultiple();
 
     if (isMultiple) {
-      return ok(
-        sql`(${columnRef} is not null) and (jsonb_array_length(to_jsonb(${columnRef})) > 0)`
-      );
+      return ok(sql`(${columnRef} is not null) and (to_jsonb(${columnRef}) <> '[]'::jsonb)`);
     }
 
     if (fieldIsJson(field)) {
@@ -1317,9 +1316,13 @@ const buildNumericComparisonCondition = (
     const columnRef = column.reference;
     const isMultiple = isArrayLikeOutputField(field, yield* fieldIsMultiple(field));
     const right =
-      operand.kind === 'field'
-        ? buildNumericOperand(operand.reference)
-        : sql`${yield* coerceNumericLiteral(operand.value)}`;
+      operand.kind === 'literal'
+        ? sql`${yield* coerceNumericLiteral(operand.value)}`
+        : fieldIsConditionalLookup(field) &&
+            core.isRecordConditionFieldReferenceValue(value) &&
+            value.field().type().toString() === 'number'
+          ? operand.reference
+          : buildNumericOperand(operand.reference);
     if (isMultiple || fieldIsJson(field)) {
       const normalizedArray = normalizeToJsonArray(columnRef);
       const elementNumeric = sql`NULLIF(REGEXP_REPLACE(elem, '[^0-9.+-]', '', 'g'), '')::double precision`;

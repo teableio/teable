@@ -19,6 +19,7 @@ import {
   Table,
   TableName,
   TableId,
+  bindUnitOfWorkTransaction,
   domainWrite,
   ok,
   recordProjectionCodecs,
@@ -122,6 +123,7 @@ describe.skipIf(!ownedUrl)('required record history PostgreSQL batch atomicity',
   let fieldColumn: string;
   let physicalTableName: string;
   let transaction: DomainWriteTransaction;
+  let historyProjection: V2RecordsBatchUpdatedHistoryProjection;
   let emit: Mock;
   const successfulHistoryInsertRows: number[] = [];
 
@@ -134,8 +136,9 @@ describe.skipIf(!ownedUrl)('required record history PostgreSQL batch atomicity',
         if (event.level !== 'query' || !event.query.sql.startsWith('insert into "record_history"'))
           return;
         // Kysely logs this branch after the actual PostgreSQL INSERT succeeded.
-        // Every history row has the same ten scalar/payload columns.
-        successfulHistoryInsertRows.push(event.query.parameters.length / 10);
+        // Bulk inserts bind an ID array, small tails still use ten scalars per row.
+        const ids = event.query.parameters.find(Array.isArray);
+        successfulHistoryInsertRows.push(ids?.length ?? event.query.parameters.length / 10);
       },
     });
     const historyColumns = await sql<{ name: string }>`
@@ -192,7 +195,7 @@ describe.skipIf(!ownedUrl)('required record history PostgreSQL batch atomicity',
     );
 
     emit = vi.fn();
-    const history = new V2RecordsBatchUpdatedHistoryProjection(
+    historyProjection = new V2RecordsBatchUpdatedHistoryProjection(
       { getContainerForTable: vi.fn(), getContainer: vi.fn() } as never,
       { recordHistoryDisabled: false } as never,
       { getById: vi.fn() } as never,
@@ -239,7 +242,7 @@ describe.skipIf(!ownedUrl)('required record history PostgreSQL batch atomicity',
         publish: vi.fn().mockResolvedValue(undefined),
       }),
       { dispatch: async () => ({ attemptedTargets: 0, failedTargets: 0, failureCodes: [] }) },
-      new SameTxProjectionDispatcher({ resolve: () => history } as never),
+      new SameTxProjectionDispatcher({ resolve: () => historyProjection } as never),
       logger,
       new BackgroundTaskTracker()
     );
@@ -402,6 +405,61 @@ describe.skipIf(!ownedUrl)('required record history PostgreSQL batch atomicity',
       new Set(recordIds)
     );
     expect(emit).toHaveBeenCalledTimes(1);
+  });
+
+  it('deduplicates a reordered event across bulk and scalar paths without shifting multiline cell data', async () => {
+    const eventId = randomUUID();
+    const tableId = table.id().toString();
+    const updates = recordIds.map((recordId, index) => ({
+      recordId,
+      oldVersion: 1,
+      newVersion: 2,
+      changes: [{ fieldId, oldValue: 'before\r\n' + index, newValue: '行 "\\n"\n\u0000' + index }],
+    }));
+    const event = RecordsBatchUpdated.create({
+      tableId: table.id(),
+      baseId: table.baseId(),
+      source: 'user',
+      updates,
+    });
+    const reversed = RecordsBatchUpdated.create({
+      tableId: table.id(),
+      baseId: table.baseId(),
+      source: 'user',
+      updates: [...updates].reverse(),
+    });
+    await db.transaction().execute(async (trx) => {
+      await sql`SET LOCAL TIME ZONE 'Asia/Singapore'`.execute(trx);
+      const binding = {
+        kind: 'unitOfWorkTransaction',
+        scope: 'data',
+        db: trx.withSchema(officialSchema),
+      } as const;
+      const txContext = bindUnitOfWorkTransaction(
+        {
+          actorId: context.actorId,
+          operationAttribution,
+          sameTxProjection: { eventId, tables: new Map([[tableId, table]]) },
+        },
+        binding
+      );
+      for (const source of [event, reversed]) {
+        requireFixtureValue('project batch', await historyProjection.handle(txContext, source));
+      }
+    });
+    const { rows } = await sql<{ recordId: string; before: string; after: string; instant: Date }>`
+      SELECT record_id AS "recordId", before, after, created_time AT TIME ZONE 'UTC' AS instant
+      FROM ${sql.id(officialSchema, 'record_history')}
+      WHERE table_id = ${tableId} AND actor_type IS NULL AND actor_id IS NULL
+    `.execute(db);
+    expect(rows).toHaveLength(recordIds.length);
+    const byId = new Map(rows.map((row) => [row.recordId, row]));
+    for (const update of updates) {
+      const row = byId.get(update.recordId)!;
+      expect(JSON.parse(row.before).data).toBe(update.changes[0].oldValue);
+      expect(JSON.parse(row.after).data).toBe(update.changes[0].newValue);
+      expect(row.instant).toEqual(event.occurredAt.toDate());
+    }
   });
 
   it('rolls back business values, actors, and partial history and leaves no source message when the second history batch fails', async () => {

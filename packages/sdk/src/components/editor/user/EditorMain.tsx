@@ -15,6 +15,7 @@ import { UserEditorBase } from './EditorBase';
 export interface IUserEditorMainProps extends ICellEditor<IUserCellValue | IUserCellValue[]> {
   isMultiple?: boolean;
   includeMe?: boolean;
+  projectOnly?: boolean;
   onChange?: (value?: IUserCellValue | IUserCellValue[]) => void;
   onSearch?: (value: string) => void;
   style?: React.CSSProperties;
@@ -34,7 +35,10 @@ const DefaultDataWrapper = forwardRef<IUserEditorRef, IUserEditorMainProps>((pro
     enabled: Boolean(shareId),
   });
   const baseQuery = useQuery({
-    queryKey: ReactQueryKeys.baseCollaboratorListUser(baseId as string, { search }),
+    queryKey: ReactQueryKeys.baseCollaboratorListUser(baseId as string, {
+      search,
+      scope: props.projectOnly ? undefined : 'userField',
+    }),
     queryFn: ({ queryKey }) =>
       getUserCollaborators(queryKey[1], queryKey[2]).then((res) => res.data),
     enabled: !shareId && Boolean(baseId),

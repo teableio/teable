@@ -732,11 +732,8 @@ export interface ITableRecordRepository {
   ): Promise<Result<void, DomainError>>;
 
   /**
-   * Optional: insert a single table_trash index row (resource_type 'record',
-   * snapshot = JSON id list) inside the delete transaction. Nest enables
-   * restorePurgeGuard against this index so undo on another pod can see the
-   * deleted ids as soon as delete commits, without waiting for N record_trash
-   * JSON rows. The NestJS projection later inserts those recycle-bin snapshots.
+   * Optional: index deleted ids in table_trash for restorePurgeGuard. The NestJS
+   * RecordsDeleted projection fills record_trash in the same data transaction.
    */
   insertDeletedTrashRows?(
     context: IExecutionContext,
@@ -748,9 +745,8 @@ export interface ITableRecordRepository {
    * Optional: of the given record ids, return those that still survive in trash.
    * Prefer record_trash rows with the given reason (markers or filled snapshots).
    * For reason 'deleted', if none of those rows exist yet, fall back to ids listed
-   * in table_trash snapshots — the delete transaction writes that index before
-   * recycle-bin JSON lands. Once any record_trash row exists for the requested
-   * set, do not fall back: partial purge must not be undone from the index.
+   * in table_trash snapshots for legacy or index-only writes. A partial purge
+   * must not be undone from a stale index.
    * Undo replay uses this to skip records whose trash disappeared after the
    * stack entry was written (purged, or restored through another path).
    */

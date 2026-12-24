@@ -192,13 +192,21 @@ export class V2DataQueryService {
     );
   }
 
+  /**
+   * The signed base a library run keeps: an App owns its base, and a script's token stays
+   * confined to it under its user's roles. Any other member runs under their own roles alone.
+   */
+  private librarySignedBase(baseId: string, kind: 'user' | 'app'): string | undefined {
+    return kind === 'app' || this.cls.get('baseScopedUserToken') ? baseId : undefined;
+  }
+
   async validateLibrary(baseId: string, raw: unknown) {
     const principal = await this.admitLibrary(baseId);
     return this.cls.runWith(
       {
         ...this.cls.get(),
         v2PreviewReadOnly: true,
-        tempAuthBaseId: principal.kind === 'app' ? baseId : undefined,
+        tempAuthBaseId: this.librarySignedBase(baseId, principal.kind),
       },
       async () => (await this.run(raw, 'validate', undefined, baseId)).response
     );
@@ -212,7 +220,7 @@ export class V2DataQueryService {
   ) {
     const principal = await this.admitLibrary(baseId);
     return this.cls.runWith(
-      { ...this.cls.get(), tempAuthBaseId: principal.kind === 'app' ? baseId : undefined },
+      { ...this.cls.get(), tempAuthBaseId: this.librarySignedBase(baseId, principal.kind) },
       async () =>
         (await this.run(raw, 'execute', undefined, baseId, composition, publishedQuery)).response
     );
@@ -466,6 +474,7 @@ export class V2DataQueryService {
                       departmentIds:
                         this.cls.get('organization.departments')?.map(({ id }) => id) ?? [],
                       tempAuthBaseId: this.cls.get('tempAuthBaseId'),
+                      baseScopedUserToken: this.cls.get('baseScopedUserToken'),
                       accessTokenId: this.cls.get('accessTokenId'),
                     })
                   )

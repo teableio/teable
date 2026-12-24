@@ -6,8 +6,10 @@ import type { INestApplication } from '@nestjs/common';
 import type {
   IAttachmentItem,
   IConditionalRollupFieldOptions,
+  IDateFieldOptions,
   IFilter,
   ILinkFieldOptions,
+  INumberFieldOptions,
   IPluginViewOptions,
 } from '@teable/core';
 import {
@@ -80,6 +82,7 @@ import { Events } from '../src/event-emitter/events';
 import { AttachmentsService } from '../src/features/attachments/attachments.service';
 import { replaceStringByMap } from '../src/features/base/utils';
 import { IntegrityV2Service } from '../src/features/integrity/integrity-v2.service';
+import { DataDbClientManager } from '../src/global/data-db-client-manager.service';
 import type { IClsStore } from '../src/types/cls';
 import { x_20 } from './data-helpers/20x';
 import { x_20_link, x_20_link_from_lookups } from './data-helpers/20x-link';
@@ -103,6 +106,36 @@ import {
   createRecords,
   runWithTestUser,
 } from './utils/init-app';
+
+// Re-pack an exported .tea with structure.json edited by hand, keeping every other
+// entry as exported.
+const repackWithPatchedStructure = async (
+  teaBuffer: Buffer,
+  patch: (structure: IBaseJson) => void
+): Promise<Buffer> => {
+  const directory = await unzipper.Open.buffer(teaBuffer);
+  const archive = archiver('zip', { zlib: { level: 0 } });
+  const chunks: Buffer[] = [];
+  archive.on('data', (chunk: Buffer) => chunks.push(chunk));
+  const finished = new Promise<void>((resolve, reject) => {
+    archive.on('end', () => resolve());
+    archive.on('error', reject);
+  });
+  for (const file of directory.files) {
+    if (file.type !== 'File') continue;
+    const content = await file.buffer();
+    if (file.path === 'structure.json') {
+      const structure = JSON.parse(content.toString('utf-8')) as IBaseJson;
+      patch(structure);
+      archive.append(JSON.stringify(structure), { name: file.path });
+    } else {
+      archive.append(content, { name: file.path });
+    }
+  }
+  await archive.finalize();
+  await finished;
+  return Buffer.concat(chunks);
+};
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -2831,34 +2864,6 @@ describe('OpenAPI BaseController for base import (e2e)', () => {
       }
     });
 
-    const repackWithPatchedStructure = async (
-      teaBuffer: Buffer,
-      patch: (structure: IBaseJson) => void
-    ): Promise<Buffer> => {
-      const directory = await unzipper.Open.buffer(teaBuffer);
-      const archive = archiver('zip', { zlib: { level: 0 } });
-      const chunks: Buffer[] = [];
-      archive.on('data', (chunk: Buffer) => chunks.push(chunk));
-      const finished = new Promise<void>((resolve, reject) => {
-        archive.on('end', () => resolve());
-        archive.on('error', reject);
-      });
-      for (const file of directory.files) {
-        if (file.type !== 'File') continue;
-        const content = await file.buffer();
-        if (file.path === 'structure.json') {
-          const structure = JSON.parse(content.toString('utf-8')) as IBaseJson;
-          patch(structure);
-          archive.append(JSON.stringify(structure), { name: file.path });
-        } else {
-          archive.append(content, { name: file.path });
-        }
-      }
-      await archive.finalize();
-      await finished;
-      return Buffer.concat(chunks);
-    };
-
     const uploadTea = async (buffer: Buffer) =>
       app.get(ClsService).runWith<Promise<IAttachmentItem>>(
         {
@@ -2878,8 +2883,7 @@ describe('OpenAPI BaseController for base import (e2e)', () => {
       expect(response.ok).toBe(true);
       const archive = Buffer.from(await response.arrayBuffer());
 
-      const spaceBaseIds = async () =>
-        (await getBaseList({ spaceId })).data.map(({ id }) => id);
+      const spaceBaseIds = async () => (await getBaseList({ spaceId })).data.map(({ id }) => id);
       const baseline = await spaceBaseIds();
       const ordersField = ordersFieldId!;
       const customersField = customersFieldId!;
@@ -2942,7 +2946,7 @@ describe('OpenAPI BaseController for base import (e2e)', () => {
         const error = await getError(() =>
           importBase({ notify: notify as unknown as INotifyVo, spaceId })
         );
-        expect(error?.status).toBe(500);
+        expect(error?.status).toBe(400);
         expect(await spaceBaseIds()).toEqual(baseline);
 
         const streamNotify = await uploadTea(patched);
@@ -2959,56 +2963,31 @@ describe('OpenAPI BaseController for base import (e2e)', () => {
     });
   });
 
-  // GHSA-gj7m-w85q-hrj7: dbTableName / dbFieldName in structure.json become raw
-  // SQL identifiers, so a hand-edited archive must be refused up front.
-  describe('import base rejects hand-edited db identifiers', () => {
+  describe('import base from a hand-edited archive', () => {
     let patchedSourceBaseId: string | undefined;
+    let patchedImportBaseId: string | undefined;
 
     beforeAll(async () => {
       const sourceBase = (await createBase({ name: 'patched_identifier_source', spaceId })).data;
       patchedSourceBaseId = sourceBase.id;
-      await createTable(patchedSourceBaseId, {
+      const table = await createTable(patchedSourceBaseId, {
         name: 'PatchedSource',
-        fields: [{ name: 'Title', type: FieldType.SingleLineText }],
-        records: [{ fields: { Title: 'Row 1' } }],
+        fields: [
+          { name: 'Title', type: FieldType.SingleLineText },
+          { name: 'Num', type: FieldType.Number },
+          { name: 'Day', type: FieldType.Date },
+          { name: 'Sku', type: FieldType.SingleSelect, options: { choices: [{ name: 'A' }] } },
+        ],
+        records: [{ fields: { Title: 'Row 1', Num: 3, Day: '2026-01-02T00:00:00.000Z' } }],
       });
+      await installViewPlugin(table.id, { name: 'sheet', pluginId: 'plgsheetform' });
     });
 
     afterAll(async () => {
-      if (patchedSourceBaseId) {
-        await permanentDeleteBase(patchedSourceBaseId);
+      for (const id of [patchedImportBaseId, patchedSourceBaseId]) {
+        if (id) await permanentDeleteBase(id);
       }
     });
-
-    // Re-pack the exported .tea with one identifier in structure.json edited
-    // by hand, keeping every other entry as exported.
-    const repackWithPatchedStructure = async (
-      teaBuffer: Buffer,
-      patch: (structure: IBaseJson) => void
-    ): Promise<Buffer> => {
-      const directory = await unzipper.Open.buffer(teaBuffer);
-      const archive = archiver('zip', { zlib: { level: 0 } });
-      const chunks: Buffer[] = [];
-      archive.on('data', (chunk: Buffer) => chunks.push(chunk));
-      const finished = new Promise<void>((resolve, reject) => {
-        archive.on('end', () => resolve());
-        archive.on('error', reject);
-      });
-      for (const file of directory.files) {
-        if (file.type !== 'File') continue;
-        const content = await file.buffer();
-        if (file.path === 'structure.json') {
-          const structure = JSON.parse(content.toString('utf-8')) as IBaseJson;
-          patch(structure);
-          archive.append(JSON.stringify(structure), { name: file.path });
-        } else {
-          archive.append(content, { name: file.path });
-        }
-      }
-      await archive.finalize();
-      await finished;
-      return Buffer.concat(chunks);
-    };
 
     const importPatchedExport = async (patch: (structure: IBaseJson) => void) => {
       const awaitExport = createAwaitWithEventWithResult<{ previewUrl: string }>(
@@ -3056,6 +3035,8 @@ describe('OpenAPI BaseController for base import (e2e)', () => {
       expect(error?.status).toBe(400);
     });
 
+    // GHSA-gj7m-w85q-hrj7: dbTableName / dbFieldName in structure.json become raw
+    // SQL identifiers, so a hand-edited archive must be refused up front.
     it('rejects a dbFieldName that is not a plain SQL identifier', async () => {
       const error = await getError(() =>
         importPatchedExport((structure) => {
@@ -3072,6 +3053,94 @@ describe('OpenAPI BaseController for base import (e2e)', () => {
         })
       );
       expect(error?.status).toBe(400);
+    });
+
+    it('leaves every view unshared and without a password, whatever the file says', async () => {
+      const shared = {
+        enableShare: true,
+        shareId: `shr${'a'.repeat(16)}`,
+        shareMeta: {
+          password: 'from-the-file',
+          includeRecords: true,
+          allowCopy: true,
+          unknown: true,
+        },
+      };
+      const { base } = (
+        await importPatchedExport((structure) => {
+          for (const view of [...structure.tables[0].views, ...structure.plugins.view]) {
+            Object.assign(view, shared);
+          }
+        })
+      ).data;
+      patchedImportBaseId = base.id;
+
+      const [{ id: tableId }] = (await getTableList(base.id)).data;
+      const views = await app.get(PrismaService).view.findMany({ where: { tableId } });
+      expect(views.map(({ type }) => type).sort()).toEqual([ViewType.Grid, ViewType.Plugin]);
+      for (const { id: viewId, type, enableShare, shareId, shareMeta } of views) {
+        // Plugin views bring the other settings along, those there are.
+        const kept = type === ViewType.Plugin ? { includeRecords: true, allowCopy: true } : null;
+        expect([enableShare ?? false, shareId]).toEqual([false, null]);
+        expect(JSON.parse(shareMeta ?? 'null')).toEqual(kept);
+        // Sharing it is up to whoever imported it.
+        const link = (await enableShareView({ tableId, viewId })).data.shareId;
+        expect(link).not.toBe(shared.shareId);
+        const { shareMeta: started } = await getView(tableId, viewId);
+        expect(started).toEqual(kept ?? { includeRecords: true });
+      }
+    });
+
+    it('names the table and field of a select with too many choices', async () => {
+      const error = await getError(() =>
+        importPatchedExport((structure) => {
+          const sku = structure.tables[0].fields.find(({ name }) => name === 'Sku')!;
+          sku.options = {
+            choices: Array.from({ length: 1001 }, (_, i) => ({
+              id: `cho${String(i).padStart(8, '0')}`,
+              name: `S${i}`,
+              color: Colors.Blue,
+            })),
+          };
+        })
+      );
+
+      expect(error?.status).toBe(400);
+      expect(error?.data).toMatchObject({
+        localization: {
+          i18nKey: 'httpErrors.import.selectChoicesMax',
+          context: { tableName: 'PatchedSource', fieldName: 'Sku', max: 1000 },
+        },
+      });
+    });
+
+    it('imports number and date fields that kept the formatting of each other', async () => {
+      const { data } = await importPatchedExport((structure) => {
+        const { fields } = structure.tables[0];
+        const num = fields.find(({ name }) => name === 'Num')!;
+        const day = fields.find(({ name }) => name === 'Day')!;
+        const numOptions = num.options as INumberFieldOptions;
+        const dayOptions = day.options as IDateFieldOptions;
+        num.options = { ...numOptions, formatting: dayOptions.formatting } as never;
+        day.options = { ...dayOptions, formatting: numOptions.formatting } as never;
+      });
+
+      try {
+        const [table] = (await getTableList(data.base.id)).data;
+        const fields = (await getFields(table.id)).data;
+        const optionsOf = (name: string) => fields.find((field) => field.name === name)?.options;
+        expect(optionsOf('Num')).toMatchObject({ formatting: { type: 'decimal' } });
+        expect(optionsOf('Day')).toMatchObject({ formatting: { date: expect.any(String) } });
+
+        const { records } = await getRecords(table.id, { fieldKeyType: FieldKeyType.Name });
+        expect(records[0].fields).toMatchObject({
+          Title: 'Row 1',
+          Num: 3,
+          Day: '2026-01-02T00:00:00.000Z',
+        });
+      } finally {
+        await permanentDeleteBase(data.base.id);
+      }
     });
   });
 
@@ -3232,8 +3301,10 @@ describe('OpenAPI BaseController for base import (e2e)', () => {
   describe('import base does not trust attachment paths in the archive', () => {
     let attachmentSourceBaseId: string | undefined;
     let attachmentImportedBaseId: string | undefined;
+    const blockedToken = `blocked${Date.now().toString(36)}`;
 
     afterAll(async () => {
+      await app.get(PrismaService).attachments.deleteMany({ where: { token: blockedToken } });
       for (const id of [attachmentImportedBaseId, attachmentSourceBaseId]) {
         if (id) {
           await permanentDeleteBase(id);
@@ -3241,7 +3312,7 @@ describe('OpenAPI BaseController for base import (e2e)', () => {
       }
     });
 
-    it('stores the uploaded object path for a row that points at another object', async () => {
+    it('pins the uploaded object and drops a non-table token from the cell and references', async () => {
       const prisma = app.get(PrismaService);
       const sourceBase = (await createBase({ name: 'attachment_path_source', spaceId })).data;
       attachmentSourceBaseId = sourceBase.id;
@@ -3257,10 +3328,31 @@ describe('OpenAPI BaseController for base import (e2e)', () => {
       await uploadAttachment(table.id, table.records[0].id, attachmentField.id, content, {
         filename: 'fixture.txt',
       });
+      await uploadAttachment(
+        table.id,
+        table.records[0].id,
+        attachmentField.id,
+        Buffer.from('second'),
+        {
+          filename: 'second.txt',
+        }
+      );
       const sourceRecords = await getRecords(table.id, { fieldKeyType: FieldKeyType.Id });
-      const source = attachmentCellValueSchema.parse(
+      const files = attachmentCellValueSchema.parse(
         sourceRecords.records[0].fields[attachmentField.id]
-      )[0]!;
+      );
+      const source = files.find((file) => file.name === 'fixture.txt')!;
+      const second = files.find((file) => file.name === 'second.txt')!;
+      await prisma.attachments.create({
+        data: {
+          token: blockedToken,
+          path: `app/${blockedToken}`,
+          hash: blockedToken,
+          size: 1,
+          mimetype: 'text/plain',
+          createdBy: userId,
+        },
+      });
       const sourceRow = await prisma.attachments.findUniqueOrThrow({
         where: { token: source.token },
         select: { id: true },
@@ -3302,7 +3394,10 @@ describe('OpenAPI BaseController for base import (e2e)', () => {
         }
         const text = body.toString('utf-8');
         forgedCsvEntries += Number(text.includes(source.path));
-        archive.append(forge(text), { name: file.path });
+        const csv = file.path.startsWith('tables/')
+          ? text.replaceAll(second.token, blockedToken)
+          : text;
+        archive.append(forge(csv), { name: file.path });
       }
       await archive.finalize();
       await finished;
@@ -3330,13 +3425,27 @@ describe('OpenAPI BaseController for base import (e2e)', () => {
       for (let attempt = 0; attempt < 150 && !cell; attempt++) {
         const { records } = await getRecords(importedTableId, { fieldKeyType: FieldKeyType.Id });
         const value = records[0]?.fields[importedFieldId];
-        cell = value ? attachmentCellValueSchema.parse(value)[0] : undefined;
+        if (value) {
+          const attachments = attachmentCellValueSchema.parse(value);
+          expect(attachments.map((item) => item.token)).toEqual([token]);
+          cell = attachments[0];
+        }
         if (!cell) {
           await sleep(200);
         }
       }
 
       expect(cell).toMatchObject({ token, path: `table/${token}` });
+      const data = await app.get(DataDbClientManager).dataPrismaForBase(imported.base.id);
+      const refs = {
+        where: { tableId: importedTableId, fieldId: importedFieldId },
+        select: { token: true },
+      } as const;
+      const tokens = new Set([
+        ...(await data.attachmentsTable.findMany(refs)).map((ref) => ref.token),
+        ...(await prisma.attachmentsTable.findMany(refs)).map((ref) => ref.token),
+      ]);
+      expect([...tokens]).toEqual([token]);
       const row = await prisma.attachments.findUniqueOrThrow({
         where: { token },
         select: { path: true, thumbnailPath: true },

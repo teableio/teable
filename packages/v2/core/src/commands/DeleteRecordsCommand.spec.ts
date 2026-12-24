@@ -26,12 +26,15 @@ describe('DeleteRecordsCommand', () => {
     expect(result._unsafeUnwrapErr().message).toBe('Invalid DeleteRecordsCommand input');
   });
 
-  it('returns error when record id is invalid', () => {
-    const result = DeleteRecordsCommand.create({
+  it('only accepts restored IDs from internal replay, never from an input flag', () => {
+    const raw = {
       tableId: `tbl${'a'.repeat(16)}`,
-      recordIds: ['invalid'],
-    });
+      recordIds: ['legacy.imported-2'],
+      isUndoRedoReplay: true,
+    };
+    const result = DeleteRecordsCommand.create(raw);
 
     expect(result._unsafeUnwrapErr().message).toBe('Invalid recordId in DeleteRecordsCommand');
+    expect(DeleteRecordsCommand.create(raw, { isUndoRedoReplay: true }).isOk()).toBe(true);
   });
 });
