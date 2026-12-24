@@ -6,6 +6,7 @@ import { ActorId } from '../domain/shared/ActorId';
 import { FieldId } from '../domain/table/fields/FieldId';
 import { FieldName } from '../domain/table/fields/FieldName';
 import { ConditionalLookupField } from '../domain/table/fields/types/ConditionalLookupField';
+import type { LinkField } from '../domain/table/fields/types/LinkField';
 import { UserField } from '../domain/table/fields/types/UserField';
 import { Table } from '../domain/table/Table';
 import { TableId } from '../domain/table/TableId';
@@ -40,6 +41,26 @@ const parseSpec = (field: FieldInput, executionContext?: IExecutionContext) => {
 };
 
 describe('TableFieldSpecs', () => {
+  it('gives fields that share a name the next free one', () => {
+    const large = 'Total 9007199254740992';
+    const names = ['Name', ' Name ', 'Name', undefined, 'Label', large, large];
+
+    const resolved = resolveTableFieldInputs(
+      names.map((name) => ({ type: 'singleLineText' as const, name })),
+      ['Name']
+    )._unsafeUnwrap();
+
+    expect(resolved.map(({ name }) => name)).toEqual([
+      'Name 2',
+      'Name 3',
+      'Name 4',
+      'Label',
+      'Label 2',
+      large,
+      `${large} 2`,
+    ]);
+  });
+
   it('generates unique default names', () => {
     const resolved = resolveTableFieldInputName({ type: 'number' }, ['Number'])._unsafeUnwrap();
     expect(resolved.name).toBe('Number 2');
@@ -527,5 +548,90 @@ describe('TableFieldSpecs', () => {
       ._unsafeUnwrap();
 
     expect(field.aiConfig()).toEqual(input.aiConfig);
+  });
+
+  describe('link storage names', () => {
+    const baseId = `bse${'a'.repeat(16)}`;
+    const tableId = `tbl${'b'.repeat(16)}`;
+    const foreignTableId = `tbl${'c'.repeat(16)}`;
+    const fieldId = `fld${'d'.repeat(16)}`;
+    const symmetricFieldId = `fld${'e'.repeat(16)}`;
+    const fromInput = {
+      fkHostTableName: `${baseId}.from_input`,
+      selfKeyName: 'self_from_input',
+      foreignKeyName: 'foreign_from_input',
+    };
+
+    const storageOf = (
+      options: { relationship: 'manyMany' | 'manyOne' | 'oneMany' | 'oneOne'; isOneWay?: boolean },
+      parseOptions: Partial<Parameters<typeof parseTableFieldSpec>[1]> = {}
+    ) => {
+      const input: FieldInput = {
+        type: 'link',
+        id: fieldId,
+        name: 'Link',
+        options: {
+          ...options,
+          foreignTableId,
+          lookupFieldId: `fld${'f'.repeat(16)}`,
+          symmetricFieldId,
+          ...fromInput,
+        },
+      };
+      const resolved = resolveTableFieldInputs([input], [])._unsafeUnwrap()[0]!;
+      const field = parseTableFieldSpec(resolved, { isPrimary: false, ...parseOptions })
+        ._unsafeUnwrap()
+        .createField({
+          baseId: BaseId.create(baseId)._unsafeUnwrap(),
+          tableId: TableId.create(tableId)._unsafeUnwrap(),
+        })
+        ._unsafeUnwrap() as LinkField;
+      return {
+        fkHostTableName: field.fkHostTableNameString()._unsafeUnwrap(),
+        selfKeyName: field.selfKeyNameString()._unsafeUnwrap(),
+        foreignKeyName: field.foreignKeyNameString()._unsafeUnwrap(),
+      };
+    };
+    const junction = {
+      fkHostTableName: `${baseId}.junction_${fieldId}_${symmetricFieldId}`,
+      selfKeyName: `__fk_${symmetricFieldId}`,
+      foreignKeyName: `__fk_${fieldId}`,
+    };
+    const ownColumn = {
+      fkHostTableName: `${baseId}.${tableId}`,
+      selfKeyName: '__id',
+      foreignKeyName: `__fk_${fieldId}`,
+    };
+    const foreignColumn = {
+      fkHostTableName: `${baseId}.${foreignTableId}`,
+      selfKeyName: `__fk_${symmetricFieldId}`,
+      foreignKeyName: '__id',
+    };
+
+    it.each([
+      [{ relationship: 'manyMany' }, junction],
+      [{ relationship: 'manyMany', isOneWay: true }, junction],
+      [{ relationship: 'oneMany', isOneWay: true }, junction],
+      [{ relationship: 'oneMany' }, foreignColumn],
+      [{ relationship: 'manyOne' }, ownColumn],
+      [{ relationship: 'oneOne' }, ownColumn],
+      [{ relationship: 'oneOne', isOneWay: true }, ownColumn],
+    ] as const)('works them out for %o and ignores the input', (options, expected) => {
+      expect(storageOf(options)).toEqual(expected);
+    });
+
+    it('keeps the ones of a stored snapshot', () => {
+      const link = { relationship: 'manyMany' } as const;
+      expect(storageOf(link, { linkStorageMode: 'trustedRehydrate' })).toEqual(fromInput);
+      for (const mode of ['undo', 'redo'] as const) {
+        const executionContext = { ...createContextWithSelectOptionLimit(10), undoRedo: { mode } };
+        expect(storageOf(link, { executionContext })).toEqual(fromInput);
+      }
+      const executionContext: IExecutionContext = {
+        ...createContextWithSelectOptionLimit(10),
+        undoRedo: { mode: 'normal' },
+      };
+      expect(storageOf(link, { executionContext })).toEqual(junction);
+    });
   });
 });

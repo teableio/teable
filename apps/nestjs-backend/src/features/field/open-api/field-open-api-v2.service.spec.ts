@@ -125,27 +125,6 @@ type ITestFieldOpenApiV2Service = {
     table: { getFields: () => Array<unknown> },
     dbFieldName: string
   ) => boolean;
-  completeLegacyLinkDbConfigForCreate: (
-    v2Field: Record<string, unknown>,
-    currentTable: {
-      dbTableName: () => {
-        isErr: () => boolean;
-        value: { value: () => { isErr: () => boolean; value: string } };
-      };
-    },
-    tableQueryService: {
-      getById: () => Promise<{
-        isErr: () => boolean;
-        value: {
-          dbTableName: () => {
-            isErr: () => boolean;
-            value: { value: () => { isErr: () => boolean; value: string } };
-          };
-        };
-      }>;
-    },
-    context: Record<string, unknown>
-  ) => Promise<Record<string, unknown>>;
   prepareConvertFieldInput: (
     table: Table,
     fieldId: string,
@@ -2331,33 +2310,26 @@ describe('FieldOpenApiV2Service mapLegacyCreateFieldToV2', () => {
     });
   });
 
-  it('keeps link db config fields in create payload', () => {
+  it('leaves the storage names of a link out of the create payload', () => {
     const service = createService();
+    const options = {
+      relationship: 'manyMany',
+      foreignTableId: 'tblForeign00000001',
+      lookupFieldId: 'fldLookup000000001',
+      symmetricFieldId: 'fldSymmetric0000001',
+    };
     const mapped = service.mapLegacyCreateFieldToV2({
       type: 'link',
       options: {
-        relationship: 'manyMany',
-        foreignTableId: 'tblForeign00000001',
-        lookupFieldId: 'fldLookup000000001',
-        symmetricFieldId: 'fldSymmetric0000001',
+        ...options,
         fkHostTableName: 'bseTestBaseId.junction_custom',
         selfKeyName: '__fk_fldSymmetric0000001',
         foreignKeyName: '__fk_fldCreate0000001',
       },
     });
 
-    expect(mapped).toMatchObject({
-      type: 'link',
-      options: {
-        relationship: 'manyMany',
-        foreignTableId: 'tblForeign00000001',
-        lookupFieldId: 'fldLookup000000001',
-        symmetricFieldId: 'fldSymmetric0000001',
-        fkHostTableName: 'bseTestBaseId.junction_custom',
-        selfKeyName: '__fk_fldSymmetric0000001',
-        foreignKeyName: '__fk_fldCreate0000001',
-      },
-    });
+    expect(mapped.type).toBe('link');
+    expect(mapped.options).toEqual(options);
   });
 
   it('normalizes UTC to utc in create payload options', () => {
@@ -2387,107 +2359,6 @@ describe('FieldOpenApiV2Service mapLegacyCreateFieldToV2', () => {
         },
       },
     });
-  });
-
-  it('fills link db config for manyOne when legacy payload misses it', async () => {
-    const service = createService();
-    const mapped = service.mapLegacyCreateFieldToV2({
-      id: 'fldCreate0000000001',
-      type: 'link',
-      options: {
-        relationship: 'manyOne',
-        foreignTableId: 'tblForeign00000001',
-        lookupFieldId: 'fldLookup000000001',
-      },
-    });
-
-    const currentTable = {
-      dbTableName: () => ({
-        isErr: () => false,
-        value: {
-          value: () => ({ isErr: () => false, value: 'bseTestBaseId.tblCurrentTable0001' }),
-        },
-      }),
-    };
-
-    const completed = await service.completeLegacyLinkDbConfigForCreate(
-      mapped,
-      currentTable,
-      {
-        getById: async () => ({
-          isErr: () => true,
-          value: currentTable,
-        }),
-      },
-      {}
-    );
-
-    expect(completed).toMatchObject({
-      type: 'link',
-      options: {
-        relationship: 'manyOne',
-        fkHostTableName: 'bseTestBaseId.tblCurrentTable0001',
-        selfKeyName: '__id',
-        foreignKeyName: '__fk_fldCreate0000000001',
-      },
-    });
-  });
-
-  it('fills link db config for two-way oneMany from foreign table db name', async () => {
-    const service = createService();
-    const mapped = service.mapLegacyCreateFieldToV2({
-      id: 'fldCreate0000000002',
-      type: 'link',
-      options: {
-        relationship: 'oneMany',
-        isOneWay: false,
-        foreignTableId: 'tblAbCdEfGhIjKlMn01',
-        lookupFieldId: 'fldLookup000000002',
-      },
-    });
-
-    const currentTable = {
-      dbTableName: () => ({
-        isErr: () => false,
-        value: {
-          value: () => ({ isErr: () => false, value: 'bseTestBaseId.tblCurrentTable0002' }),
-        },
-      }),
-    };
-
-    const completed = await service.completeLegacyLinkDbConfigForCreate(
-      mapped,
-      currentTable,
-      {
-        getById: async () => ({
-          isErr: () => false,
-          value: {
-            dbTableName: () => ({
-              isErr: () => false,
-              value: {
-                value: () => ({
-                  isErr: () => false,
-                  value: 'bseTestBaseId.tblForeignPhysical0002',
-                }),
-              },
-            }),
-          },
-        }),
-      },
-      {}
-    );
-
-    expect(completed).toMatchObject({
-      type: 'link',
-      options: {
-        relationship: 'oneMany',
-        isOneWay: false,
-        fkHostTableName: 'bseTestBaseId.tblForeignPhysical0002',
-      },
-    });
-    expect((completed.options as { selfKeyName: string }).selfKeyName).toMatch(/^__fk_/);
-    expect((completed.options as { foreignKeyName: string }).foreignKeyName).toBe('__id');
-    expect((completed.options as { symmetricFieldId?: string }).symmetricFieldId).toMatch(/^fld/);
   });
 });
 
@@ -2997,9 +2868,6 @@ describe('FieldOpenApiV2Service createField', () => {
     ) as unknown as ITestFieldOpenApiV2Service;
 
     vi.spyOn(service as object, 'hasDuplicatedDbFieldName' as never).mockReturnValue(false);
-    vi.spyOn(service as object, 'completeLegacyLinkDbConfigForCreate' as never).mockImplementation(
-      async (field) => field as Record<string, unknown>
-    );
 
     const extractFieldVoFromDomainTable = vi
       .spyOn(service as object, 'extractFieldVoFromDomainTable' as never)
@@ -3055,18 +2923,6 @@ describe('FieldOpenApiV2Service createField', () => {
     ) as unknown as ITestFieldOpenApiV2Service;
 
     vi.spyOn(service as object, 'hasDuplicatedDbFieldName' as never).mockReturnValue(false);
-    vi.spyOn(service as object, 'completeLegacyLinkDbConfigForCreate' as never).mockImplementation(
-      async () =>
-        ({
-          id: 'fldLookup000000001',
-          type: 'lookup',
-          options: {
-            foreignTableId: 'tblForeign00000001',
-            lookupFieldId: 'fldSource000000001',
-            linkFieldId: 'fldLink000000000001',
-          },
-        }) as Record<string, unknown>
-    );
 
     vi.spyOn(service as object, 'extractFieldVoFromDomainTable' as never).mockResolvedValue({
       id: 'fldLookup000000001',
@@ -3085,6 +2941,7 @@ describe('FieldOpenApiV2Service createField', () => {
       } as IFieldVo);
 
     const createdField = await service.createField('tbl3sYKYH4tDz0IEg91', {
+      id: 'fldLookup000000001',
       type: 'singleLineText',
       isLookup: true,
       lookupOptions: {
@@ -3136,9 +2993,6 @@ describe('FieldOpenApiV2Service createFields', () => {
     ) as unknown as ITestFieldOpenApiV2Service;
 
     vi.spyOn(service as object, 'hasDuplicatedDbFieldName' as never).mockReturnValue(false);
-    vi.spyOn(service as object, 'completeLegacyLinkDbConfigForCreate' as never).mockImplementation(
-      async (field) => field as Record<string, unknown>
-    );
 
     vi.spyOn(service as object, 'extractFieldVoFromDomainTable' as never)
       .mockResolvedValueOnce({

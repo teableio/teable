@@ -4,6 +4,8 @@ import { PrismaService } from '@teable/db-main-prisma';
 import { ClsService } from 'nestjs-cls';
 import type { IClsStore } from '../../types/cls';
 import { PermissionService } from '../auth/permission.service';
+import { areRecordsLinked } from '../v2/link-picks';
+import type { ILinkPicks, ILinkPicksByField, ILinkedRecordReader } from '../v2/link-picks';
 
 interface ILinkFieldRow {
   id: string;
@@ -11,10 +13,16 @@ interface ILinkFieldRow {
   dbFieldName: string;
   options: string | null;
   isLookup: boolean | null;
+  isMultipleCellValue: boolean | null;
 }
 
 const matchesKey = (field: ILinkFieldRow, keys: Set<string> | undefined) =>
   !keys || keys.has(field.id) || keys.has(field.name) || keys.has(field.dbFieldName);
+
+const foreignTableIdOf = (field: ILinkFieldRow): string | undefined =>
+  field.isLookup || !field.options
+    ? undefined
+    : (JSON.parse(field.options) as { foreignTableId?: string }).foreignTableId;
 
 const collectForeignTableIds = (
   fields: ILinkFieldRow[],
@@ -22,12 +30,9 @@ const collectForeignTableIds = (
 ): Set<string> => {
   const foreignTableIds = new Set<string>();
   for (const field of fields) {
-    if (field.isLookup || !field.options || !matchesKey(field, keys)) {
-      continue;
-    }
-    const options = JSON.parse(field.options) as { foreignTableId?: string };
-    if (options.foreignTableId) {
-      foreignTableIds.add(options.foreignTableId);
+    const foreignTableId = matchesKey(field, keys) && foreignTableIdOf(field);
+    if (foreignTableId) {
+      foreignTableIds.add(foreignTableId);
     }
   }
   return foreignTableIds;
@@ -46,6 +51,11 @@ export const CROSS_BASE_LINK_FOREIGN_TABLE_READ_FORBIDDEN =
  *   values readable through the host table (GHSA-p8x2-vpf5-3f6x).
  * Whether a foreign table is in another base comes from the table itself, never
  * from the `baseId` a client put in the link options.
+ *
+ * Through a project share the base is no measure: a share may cover one table of it. So what the
+ * share covers is checked there too, for whoever asks, as it is for the link picker. That adds to
+ * the rule above and does not replace it: a visitor who may not read another base writes no cell
+ * that links there, not even to empty it.
  *
  * Callers:
  * - v1 write paths call this service directly (typecast, field supplement);
@@ -100,12 +110,74 @@ export class CrossBaseLinkAccessService {
       return;
     }
 
-    const prisma = this.prismaService.txClient();
-    const linkFields = await prisma.field.findMany({
+    await this.assertReadableAcrossBases(tableId, await this.linkedTableIds(tableId, keys));
+  }
+
+  isThroughProjectShare(): boolean {
+    return Boolean(this.cls.get('baseShareId'));
+  }
+
+  /**
+   * For cells whose linked records the caller picks. Through a project share those are records of
+   * a table the share covers, or ones this table already links to in the same field: the visitor
+   * reads them there, and a grid group or a kanban stack fills them in for its new rows. A title
+   * is looked up in the linked table, so it needs the share to cover that table.
+   */
+  async assertLinkTargetsShared(
+    tableId: string,
+    picks: ILinkPicksByField,
+    reader: ILinkedRecordReader
+  ) {
+    const baseShareId = this.cls.get('baseShareId');
+    if (!baseShareId || !picks.size) {
+      return;
+    }
+    for (const field of await this.linkFields(tableId)) {
+      const picked = picks.get(field.id) ?? picks.get(field.name) ?? picks.get(field.dbFieldName);
+      const foreignTableId = picked && foreignTableIdOf(field);
+      if (
+        !foreignTableId ||
+        (await this.permissionService.isTableSharedByBaseShare(baseShareId, foreignTableId)) ||
+        (!picked.byTitle && (await this.areAlreadyLinked(tableId, field, picked, reader)))
+      ) {
+        continue;
+      }
+      await this.assertCoveredByShare(baseShareId, [foreignTableId]);
+    }
+  }
+
+  private areAlreadyLinked(
+    tableId: string,
+    { id, isMultipleCellValue }: ILinkFieldRow,
+    { recordIds }: ILinkPicks,
+    reader: ILinkedRecordReader
+  ): Promise<boolean> {
+    const field = { tableId, id, isMultiple: Boolean(isMultipleCellValue) };
+    return areRecordsLinked(reader, field, recordIds);
+  }
+
+  private async linkedTableIds(tableId: string, keys?: Set<string>): Promise<Set<string>> {
+    return collectForeignTableIds(await this.linkFields(tableId), keys);
+  }
+
+  private linkFields(tableId: string): Promise<ILinkFieldRow[]> {
+    return this.prismaService.txClient().field.findMany({
       where: { tableId, type: FieldType.Link, deletedTime: null },
-      select: { id: true, name: true, dbFieldName: true, options: true, isLookup: true },
+      select: {
+        id: true,
+        name: true,
+        dbFieldName: true,
+        options: true,
+        isLookup: true,
+        isMultipleCellValue: true,
+      },
     });
-    await this.assertReadableAcrossBases(tableId, collectForeignTableIds(linkFields, keys));
+  }
+
+  private async assertCoveredByShare(baseShareId: string, tableIds: Iterable<string>) {
+    for (const tableId of tableIds) {
+      await this.permissionService.validBaseSharePermissions(baseShareId, tableId, ['record|read']);
+    }
   }
 
   /**
@@ -114,6 +186,10 @@ export class CrossBaseLinkAccessService {
    * was already scoped to is settled elsewhere.
    */
   async assertForeignTableReadable(tableId: string, foreignTableId: string) {
+    const baseShareId = this.cls.get('baseShareId');
+    if (baseShareId) {
+      await this.assertCoveredByShare(baseShareId, [foreignTableId]);
+    }
     if (this.isExempt()) {
       return;
     }
@@ -141,13 +217,17 @@ export class CrossBaseLinkAccessService {
    * where the caller holds record|read. For a read that spans several link fields
    * at once (the titles behind a filter), where one unreadable foreign base should
    * cost its own rows and not the whole response. A table that cannot be placed in
-   * a base is left out.
+   * a base is left out. Through a project share, the tables the share covers.
    */
   async readableForeignTableIds(
     tableId: string,
     foreignTableIds: Iterable<string>
   ): Promise<Set<string>> {
     const candidates = new Set(foreignTableIds);
+    const baseShareId = this.cls.get('baseShareId');
+    if (baseShareId) {
+      return this.coveredByShare(baseShareId, candidates);
+    }
     if (this.isExempt() || !candidates.size) {
       return candidates;
     }
@@ -184,6 +264,16 @@ export class CrossBaseLinkAccessService {
       candidates,
       new Map(tables.map(({ id, baseId: tableBaseId }) => [id, tableBaseId]))
     );
+  }
+
+  private async coveredByShare(baseShareId: string, tableIds: Set<string>): Promise<Set<string>> {
+    const covered = new Set<string>();
+    for (const tableId of tableIds) {
+      if (await this.permissionService.isTableSharedByBaseShare(baseShareId, tableId)) {
+        covered.add(tableId);
+      }
+    }
+    return covered;
   }
 
   private async readableFromBase(

@@ -1402,6 +1402,8 @@ describe('Realtime projections', () => {
     expect(engine.ensures[0]?.docId.toString()).toBe(
       `tbl_${table.baseId().toString()}/${table.id().toString()}`
     );
+    const { fields: _fields, views: _views, ...document } = buildTableDto(table);
+    expect(engine.ensures[0]?.initial).toEqual(document);
   });
 
   it('re-ensures only the persisted Table document when provisioning becomes ready', async () => {
@@ -1417,12 +1419,13 @@ describe('Realtime projections', () => {
 
     (await projection.handle(createContext(), event))._unsafeUnwrap();
 
+    const { fields: _fields, views: _views, ...document } = buildTableDto(table);
     expect(
       engine.ensures.map(({ docId, initial }) => ({ docId: docId.toString(), initial }))
     ).toEqual([
       {
         docId: `tbl_${table.baseId().toString()}/${table.id().toString()}`,
-        initial: buildTableDto(table),
+        initial: document,
       },
     ]);
   });

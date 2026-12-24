@@ -118,6 +118,7 @@ type LargeProjectedMutationPayload = ActionTriggerPayload & {
 const schemaRefreshFieldProperties = new Set([
   'type',
   'options',
+  'dbFieldType',
   'expression',
   'lookupOptions',
   'rollupConfig',

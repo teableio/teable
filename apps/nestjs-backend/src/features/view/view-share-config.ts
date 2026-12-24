@@ -14,6 +14,19 @@ export const canReadViewShareConfig = (permissions: readonly string[] | undefine
 type IViewShareFields = Pick<IViewVo, 'shareId' | 'shareMeta'>;
 
 /**
+ * The share settings as a visitor of the share may read them. The password must never be part of
+ * it (GHSA-w677-p6hx-85vw): the guard already answers 401 while it is missing, so the client has
+ * no use for the value.
+ */
+export const omitSharePassword = <T extends { password?: unknown }>(
+  meta: T | undefined
+): Omit<T, 'password'> | undefined => {
+  if (!meta) return meta;
+  const { password: _password, ...rest } = meta;
+  return rest;
+};
+
+/**
  * Whether a view to create comes shared, or with a share link or settings of its own. Such a
  * view opens a public link as soon as it exists, which is what `view|share` guards; creating a
  * view (`view|create`) does not cover it.

@@ -1,29 +1,37 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { INestApplication } from '@nestjs/common';
-import { FieldKeyType, FieldType, IdPrefix, ViewType } from '@teable/core';
+import { FieldKeyType, FieldType, getActionTriggerChannel, IdPrefix, ViewType } from '@teable/core';
 import {
   createBaseShare,
   deleteBaseShare,
   disableShareView,
   enableShareView,
   getBaseNodeList,
+  getTrashItems,
+  restoreTrash,
+  TrashType,
+  updateBaseShare,
   updateRecord,
   updateTableName,
   updateViewColumnMeta,
   updateViewName,
   updateViewShareMeta,
 } from '@teable/openapi';
-import type { ITableFullVo } from '@teable/openapi';
+import type { ITableFullVo, ITrashItemVo } from '@teable/openapi';
 import type { Connection } from 'sharedb/lib/client';
 import type { ConnectionReceiveRequest } from 'sharedb/lib/sharedb';
 import { ShareDbService } from '../src/share-db/share-db.service';
 import { createNewUserAxios } from './utils/axios-instance/new-user';
 import {
+  convertField,
+  createField,
   createTable,
   createView,
+  deleteTable,
   initApp,
   permanentDeleteTable,
   updateField,
+  updateViewFilter,
 } from './utils/init-app';
 
 type IWireMessage = {
@@ -77,6 +85,14 @@ const liveOpsFor = (connection: Connection, collection: string, docId: string) =
   });
   return ops;
 };
+
+const aboutOptionsOf = (id: string, tableId: string) => ({
+  actionKey: 'setField',
+  payload: {
+    tableId,
+    field: { id, updatedProperties: expect.arrayContaining(['options']) },
+  },
+});
 
 // A subscribe that names a version skips the authorized snapshot read: the adapter only
 // compares versions, and ShareDB then streams the document's live ops. These cases hold a
@@ -392,6 +408,45 @@ describe('ShareDB ops catch-up access (e2e)', () => {
       query.destroy();
     });
 
+    it('is nothing when the query names the share and the connection does not', async () => {
+      const stranger = connect();
+      const heard = liveOpsFor(stranger, records(), row());
+      const share = { shareId: sharedShareId };
+      const query = { a: 'qs', id: 1, c: records(), q: {}, o: { ...share, agentCustom: share } };
+      expect((await ask(stranger, query)).error).toBeDefined();
+
+      await edit({ [hiddenId]: 'not for a stranger' });
+      await edit({ [shownId]: 'not for a stranger either' });
+      await sleep(800);
+      expect(heard).toEqual([]);
+    });
+
+    it('says that a hidden column changed, and not to what', async () => {
+      const grade = await createField(shared.id, { name: 'Grade', type: FieldType.SingleLineText });
+      await updateViewColumnMeta(shared.id, shared.defaultViewId!, [
+        { fieldId: grade.id, columnMeta: { hidden: true } },
+      ]);
+      const presence = connect({ shareId: sharedShareId }).getPresence(
+        getActionTriggerChannel(shared.id)
+      );
+      const heard: unknown[] = [];
+      presence.on('receive', (_id: string, actions: unknown) => heard.push(actions));
+      const { promise, resolve, reject } = Promise.withResolvers<void>();
+      presence.subscribe((error) => (error ? reject(error) : resolve()));
+      await promise;
+
+      await convertField(shared.id, grade.id, {
+        type: FieldType.SingleSelect,
+        options: { choices: [{ name: 'secret choice' }] },
+      });
+      // What open pages go by to load the column again
+      await vi.waitFor(
+        () => expect(heard.flat()).toContainEqual(aboutOptionsOf(grade.id, shared.id)),
+        { timeout: 8000 }
+      );
+      expect(JSON.stringify(heard)).not.toContain('secret choice');
+    });
+
     it('follows the view when a column is hidden or shown', async () => {
       const visitor = connect({ shareId: sharedShareId });
       const heard = liveOpsFor(visitor, records(), row());
@@ -482,5 +537,220 @@ describe('ShareDB ops catch-up access (e2e)', () => {
       await sleep(800);
       expect(heard).toEqual([]);
     });
+  });
+
+  describe('what the visitor of a filtered view share hears', () => {
+    let filtered: ITableFullVo;
+    let filteredShareId: string;
+    let statusId: string;
+    let noteId: string;
+    let shownRow: string;
+    let otherRow: string;
+    let stayingRow: string;
+
+    const records = () => `${IdPrefix.Record}_${filtered.id}`;
+    const edit = (recordId: string, fields: Record<string, unknown>) =>
+      updateRecord(filtered.id, recordId, { fieldKeyType: FieldKeyType.Id, record: { fields } });
+
+    beforeAll(async () => {
+      filtered = await createTable(baseId, {
+        name: 'shared with a filter',
+        fields: [
+          { name: 'Status', type: FieldType.SingleLineText },
+          { name: 'Note', type: FieldType.SingleLineText },
+        ],
+        records: [
+          { fields: { Status: 'open', Note: 'first' } },
+          { fields: { Status: 'internal', Note: 'first' } },
+          { fields: { Status: 'open', Note: 'first' } },
+        ],
+      });
+      [statusId, noteId] = ['Status', 'Note'].map(
+        (name) => filtered.fields.find((field) => field.name === name)!.id
+      );
+      [shownRow, otherRow, stayingRow] = filtered.records.map(({ id }) => id);
+      await updateViewFilter(filtered.id, filtered.defaultViewId!, {
+        filter: {
+          conjunction: 'and',
+          filterSet: [{ fieldId: statusId, operator: 'is', value: 'open' }],
+        },
+      });
+      filteredShareId = (
+        await enableShareView({ tableId: filtered.id, viewId: filtered.defaultViewId! })
+      ).data.shareId;
+    });
+
+    afterAll(async () => {
+      await permanentDeleteTable(baseId, filtered.id);
+    });
+
+    it('is nothing of a row the view leaves out', async () => {
+      const visitor = connect({ shareId: filteredShareId });
+      const shown = liveOpsFor(visitor, records(), shownRow);
+      const other = liveOpsFor(visitor, records(), otherRow);
+
+      expect((await subscribeAt(visitor, records(), otherRow)).error).toBeDefined();
+      const bulk = { a: 'bs', c: records(), b: { [shownRow]: aheadVersion, [otherRow]: 0 } };
+      expect((await ask(visitor, bulk)).error).toBeDefined();
+      expect((await subscribeAt(visitor, records(), shownRow)).error).toBeUndefined();
+
+      await edit(otherRow, { [noteId]: 'about an internal row' });
+      await edit(shownRow, { [noteId]: 'about an open row' });
+      await vi.waitFor(() => expect(JSON.stringify(shown)).toContain('about an open row'), {
+        timeout: 8000,
+      });
+      expect(other).toEqual([]);
+    });
+
+    it('goes on for the other rows when one leaves the view', async () => {
+      const visitor = connect({ shareId: filteredShareId });
+      const left = liveOpsFor(visitor, records(), shownRow);
+      const staying = liveOpsFor(visitor, records(), stayingRow);
+      for (const id of [shownRow, stayingRow]) {
+        expect((await subscribeAt(visitor, records(), id)).error).toBeUndefined();
+      }
+
+      await edit(shownRow, { [statusId]: 'gone from the view' });
+      await edit(stayingRow, { [noteId]: 'right after the other one left' });
+      await vi.waitFor(
+        () => expect(JSON.stringify(staying)).toContain('right after the other one left'),
+        { timeout: 8000 }
+      );
+      expect(JSON.stringify(left)).not.toContain('gone from the view');
+      await edit(shownRow, { [statusId]: 'open' });
+    });
+
+    it('is nothing of a row that left the view, and the whole row once it is back', async () => {
+      const visitor = connect({ shareId: filteredShareId });
+      const pushed: string[] = [];
+      visitor.on('receive', ({ data }: ConnectionReceiveRequest) => {
+        pushed.push(JSON.stringify(data));
+      });
+      const doc = visitor.get(records(), shownRow);
+      const { promise, resolve, reject } = Promise.withResolvers<void>();
+      doc.subscribe((error) => (error ? reject(error) : resolve()));
+      await promise;
+      await edit(shownRow, { [noteId]: 'still in the view' });
+      await vi.waitFor(() => expect(doc.data.fields[noteId]).toBe('still in the view'), {
+        timeout: 8000,
+      });
+
+      await edit(shownRow, { [statusId]: 'no longer open' });
+      await edit(shownRow, { [noteId]: 'written while it was away' });
+      await edit(shownRow, { [noteId]: 'ready to be seen' });
+      await sleep(1000);
+      expect(pushed.join()).not.toMatch(/no longer open|written while it was away|ready to be/);
+
+      await edit(shownRow, { [statusId]: 'open' });
+      await vi.waitFor(() => expect(doc.data.fields[noteId]).toBe('ready to be seen'), {
+        timeout: 8000,
+      });
+      expect(doc.data.fields[statusId]).toBe('open');
+      await edit(shownRow, { [noteId]: 'live again' });
+      await vi.waitFor(() => expect(doc.data.fields[noteId]).toBe('live again'), {
+        timeout: 8000,
+      });
+      expect(pushed.join()).not.toMatch(/no longer open|written while it was away/);
+    });
+  });
+
+  it('tells why an AI task failed to those who can edit only', async () => {
+    const nodeId = (await getBaseNodeList(baseId)).data.find(
+      ({ resourceId }) => resourceId === table.id
+    )!.id;
+    const { shareId: baseShareId } = (await createBaseShare(baseId, { nodeId })).data;
+    const channel = getActionTriggerChannel(table.id);
+    const listen = async (connection: Connection) => {
+      const heard: unknown[] = [];
+      const presence = connection.getPresence(channel);
+      presence.on('receive', (_id: string, actions: unknown) => heard.push(actions));
+      const { promise, resolve, reject } = Promise.withResolvers<void>();
+      presence.subscribe((error) => (error ? reject(error) : resolve()));
+      await promise;
+      return heard;
+    };
+    const cell = { recordId: recordId(), fieldId: table.fields[0].id };
+    const fail = (errorMsg: string) =>
+      shareDbService
+        .connect()
+        .getPresence(channel)
+        .create(table.id)
+        .submit([{ actionKey: 'taskFailed', payload: { ...cell, errorMsg } }]);
+    const told = (errorMsg: string) => [
+      { actionKey: 'taskFailed', payload: { ...cell, errorMsg } },
+    ];
+    const toldThatOnly = [{ actionKey: 'taskFailed', payload: cell }];
+
+    const viewVisitor = await listen(connect({ shareId }));
+    const reader = await listen(connect({ baseShareId }));
+    const member = await listen(connect({ cookie: ownerCookie }));
+    fail('provider says no');
+    await vi.waitFor(
+      () => {
+        expect(member).toEqual([told('provider says no')]);
+        expect(viewVisitor).toEqual([toldThatOnly]);
+        expect(reader).toEqual([toldThatOnly]);
+      },
+      { timeout: 8000 }
+    );
+
+    await updateBaseShare(baseId, baseShareId, { allowEdit: true });
+    const editor = await listen(connect({ baseShareId, cookie: outsiderCookie }));
+    fail('provider says no again');
+    await vi.waitFor(() => expect(editor).toEqual([told('provider says no again')]), {
+      timeout: 8000,
+    });
+    await deleteBaseShare(baseId, baseShareId);
+  });
+
+  it('tells the visitor of a project share that a table is back, without its views', async () => {
+    const restored = await createTable(baseId, {
+      name: 'back from the trash',
+      fields: [{ name: 'Name', type: FieldType.SingleLineText }],
+    });
+    const viewId = restored.defaultViewId!;
+    const { shareId: viewShareId } = (await enableShareView({ tableId: restored.id, viewId })).data;
+    await updateViewShareMeta(restored.id, viewId, {
+      includeRecords: true,
+      password: 'restored-table-password',
+    });
+    const { shareId: baseShareId } = (await createBaseShare(baseId, {})).data;
+    const visitor = connect({ baseShareId });
+    const pushed: string[] = [];
+    visitor.on('receive', ({ data }: ConnectionReceiveRequest) => {
+      pushed.push(JSON.stringify(data));
+    });
+    const tables = `${IdPrefix.Table}_${baseId}`;
+    const query = visitor.createSubscribeQuery(tables, {});
+    const { promise, resolve, reject } = Promise.withResolvers<void>();
+    query.on('ready', () => resolve());
+    query.on('error', reject);
+    await promise;
+    const listed = () => query.results.map((doc) => doc.id);
+    expect(listed()).toContain(restored.id);
+    // The page that has the table open hears about the table itself as well
+    const open = connect({ baseShareId });
+    const created: unknown[] = [];
+    open.on('receive', ({ data }: ConnectionReceiveRequest) => {
+      pushed.push(JSON.stringify(data));
+      if (data?.create) created.push(data.create);
+    });
+    expect((await subscribeAt(open, tables, restored.id)).error).toBeUndefined();
+
+    await deleteTable(baseId, restored.id);
+    await vi.waitFor(() => expect(listed()).not.toContain(restored.id), { timeout: 8000 });
+    const { trashItems } = (
+      await getTrashItems({ resourceType: TrashType.Base, resourceId: baseId })
+    ).data;
+    const entry = (trashItems as ITrashItemVo[]).find((item) => item.resourceId === restored.id)!;
+    await restoreTrash(entry.id);
+    await vi.waitFor(() => expect(listed()).toContain(restored.id), { timeout: 8000 });
+    await vi.waitFor(() => expect(created).toHaveLength(1), { timeout: 8000 });
+    expect(JSON.stringify(created)).toContain('back from the trash');
+    expect(pushed.join()).not.toContain(viewShareId);
+    expect(pushed.join()).not.toContain('password');
+
+    await deleteBaseShare(baseId, baseShareId);
+    await permanentDeleteTable(baseId, restored.id);
   });
 });

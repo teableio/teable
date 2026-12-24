@@ -126,7 +126,7 @@ describe('getV2UndoRedoRequiredActions', () => {
     ['ApplyRecordOrders', ['view|update']],
     ['ReplayFieldTypeConversion', ['field|update']],
     ['EnableViewShare', ['view|share']],
-    ['DisableViewShare', ['view|update']],
+    ['DisableViewShare', ['view|share']],
   ] as const)('maps %s to %j', (type, actions) => {
     const leaf = { type, version: 1, payload: {} } as unknown as UndoRedoCommandLeafData;
     expect(getV2UndoRedoRequiredActions({ undoCommand: leaf, redoCommand: leaf }, 'undo')).toEqual(

@@ -3,7 +3,7 @@ import { err, ok, safeTry } from 'neverthrow';
 import type { Result } from 'neverthrow';
 
 import {
-  uniquifyImportName,
+  createImportNamer,
   ImportTabularTableService,
 } from '../application/services/ImportTabularTableService';
 import type { ImportTabularTableResult } from '../application/services/ImportTabularTableService';
@@ -37,13 +37,12 @@ const excelCellToString = (value: unknown): string => {
   return String(value);
 };
 
+/** The widest a sheet can be; its last column is XFD. */
+const maxExcelColumns = 16_384;
+
 export const uniquifyExcelHeaders = (headers: ReadonlyArray<string>): string[] => {
-  const seen: string[] = [];
-  return headers.map((header, index) => {
-    const unique = uniquifyImportName(header || `Column_${index + 1}`, seen);
-    seen.push(unique);
-    return unique;
-  });
+  const toUniqueName = createImportNamer();
+  return headers.map((header, index) => toUniqueName(header || `Column_${index + 1}`));
 };
 
 export const excelParseResultToCsvParseResult = (
@@ -52,24 +51,26 @@ export const excelParseResultToCsvParseResult = (
   columns?: ReadonlyArray<ImportExcelColumn>
 ): Result<CsvParseResult, DomainError> => {
   const skipFirstNLines = useFirstRowAsHeader ? 1 : 0;
-  const columnCount = Math.max(
-    parseResult.headers.length,
-    columns?.reduce((max, column) => Math.max(max, column.sourceColumnIndex + 1), 0) ?? 0
-  );
-
   let headers: string[];
   if (useFirstRowAsHeader) {
     headers = uniquifyExcelHeaders(
       parseResult.headers.map((header, index) => header || `Column_${index + 1}`)
     );
   } else {
-    const seen: string[] = [];
-    headers = Array.from({ length: columnCount }, (_, index) => {
-      const named = columns?.find((column) => column.sourceColumnIndex === index)?.name;
-      const unique = uniquifyImportName(named || `Field ${index + 1}`, seen);
-      seen.push(unique);
-      return unique;
-    });
+    const givenNames = new Map<number, string | undefined>();
+    let columnCount = parseResult.headers.length;
+    for (const { sourceColumnIndex, name } of columns ?? []) {
+      if (!givenNames.has(sourceColumnIndex)) givenNames.set(sourceColumnIndex, name);
+      // The index comes from the request. One past the last column of a sheet is reported as out
+      // of range later on, and must not decide how long this list gets.
+      if (sourceColumnIndex < maxExcelColumns) {
+        columnCount = Math.max(columnCount, sourceColumnIndex + 1);
+      }
+    }
+    const toUniqueName = createImportNamer();
+    headers = Array.from({ length: columnCount }, (_, index) =>
+      toUniqueName(givenNames.get(index) || `Field ${index + 1}`)
+    );
   }
 
   if (headers.length === 0) {
@@ -83,10 +84,16 @@ export const excelParseResultToCsvParseResult = (
   }
 
   const sourceRowNumbers = new WeakMap<Record<string, string>, number>();
+  // Only the cells the import reads and the row stores: a sheet can be 16,384 columns wide
+  // and leave out a million rows.
+  const importedIndexes = columns?.length
+    ? [...new Set(columns.map((column) => column.sourceColumnIndex))]
+    : undefined;
   const mapRow = (row: ReadonlyArray<unknown>, rowNumber: number): Record<string, string> => {
     const record: Record<string, string> = {};
-    for (let index = 0; index < headers.length; index++) {
-      record[headers[index]] = excelCellToString(row[index]);
+    for (const index of importedIndexes ?? Object.keys(row).map(Number)) {
+      const cell = excelCellToString(row[index]);
+      if (cell && index < headers.length) record[headers[index]] = cell;
     }
     sourceRowNumbers.set(record, parseResult.getSourceRowNumber?.(row) ?? rowNumber);
     return record;
@@ -198,6 +205,7 @@ export class ImportExcelHandler implements ICommandHandler<
       const adapter = yield* handler.registry.getAdapter(command.source.type);
       const parseResult = yield* await adapter.parse(command.source, {
         sheetName: command.sheetName,
+        rowShape: 'short',
       });
       const csvParseResult = yield* excelParseResultToCsvParseResult(
         parseResult,

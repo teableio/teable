@@ -31,6 +31,7 @@ import type { BaseId } from '../domain/base/BaseId';
 import type { DomainError } from '../domain/shared/DomainError';
 import type { IDomainEvent } from '../domain/shared/DomainEvent';
 import { FieldKeyType } from '../domain/table/fields/FieldKeyType';
+import { shareStorageOfReciprocalLinks } from '../domain/table/fields/reciprocalLinks';
 import type { LinkForeignTableReference } from '../domain/table/fields/visitors/LinkForeignTableReferenceVisitor';
 import type { Table } from '../domain/table/Table';
 import type { TableId } from '../domain/table/TableId';
@@ -359,6 +360,7 @@ export class CreateTablesHandler implements ICommandHandler<
           buildTable(tableCommand, { skipFormulaResolution: true })
         )
       );
+      yield* shareStorageOfReciprocalLinks(builtTables);
       const tablePluginExecution = yield* await handler.tableOperationPluginRunner.prepare({
         kind: TableOperationKind.createMany,
         executionContext: context,

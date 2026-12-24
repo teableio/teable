@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createViewShareVisitorOpsFilter,
   type IListReadableDocIds,
+  type IListReadableRecordIds,
   type ILiveOp,
 } from './view-share-visitor-ops.middleware';
 
@@ -10,8 +11,12 @@ const editOp = (fieldId: string, v = 4): ILiveOp => ({
   op: [{ p: ['fields', fieldId], oi: 'new', od: 'old' }],
 });
 
-const setup = (listReadable: IListReadableDocIds, custom: object = { shareId: 'shrFixture' }) => {
-  const filter = createViewShareVisitorOpsFilter(listReadable);
+const setup = (
+  listReadable: IListReadableDocIds,
+  custom: object = { shareId: 'shrFixture' },
+  listReadableRecords: IListReadableRecordIds = async () => 'all'
+) => {
+  const filter = createViewShareVisitorOpsFilter(listReadable, listReadableRecords);
   const agent = { custom };
   return async (collection: string, op: ILiveOp, id = 'recFixture') => {
     await new Promise<void>((resolve, reject) =>
@@ -164,7 +169,10 @@ describe('createViewShareVisitorOpsFilter', () => {
 
   it('keeps ops in order while the first one waits for the answer', async () => {
     const asked = Promise.withResolvers<string[]>();
-    const filter = createViewShareVisitorOpsFilter(() => asked.promise);
+    const filter = createViewShareVisitorOpsFilter(
+      () => asked.promise,
+      async () => 'all'
+    );
     const agent = { custom: { shareId: 'shrFixture' } };
     const sent: unknown[] = [];
     const queue = (op: ILiveOp) =>
@@ -173,5 +181,91 @@ describe('createViewShareVisitorOpsFilter', () => {
     queue({ v: 2, op: [{ p: ['lastModifiedTime'], oi: 'now' }] });
     asked.resolve(['fldShown']);
     await vi.waitFor(() => expect(sent).toEqual([1, 2]));
+  });
+});
+
+describe('the rows a view share leaves out', () => {
+  const liveOp = (value: unknown, v: number): ILiveOp => ({
+    v,
+    src: `source ${v}`,
+    op: [{ p: ['fields', 'fldShown'], oi: value, od: 'old' }],
+  });
+  const showing = (rows: string[] | 'all') => {
+    const listRecords = vi.fn<IListReadableRecordIds>(async (_agent, _tableId, ids) =>
+      rows === 'all' ? rows : ids.filter((id) => rows.includes(id))
+    );
+    const send = setup(async () => ['fldShown'], { shareId: 'shrFixture' }, listRecords);
+    return { listRecords, send };
+  };
+
+  // What a cell held before is left out
+  const shownOp = (value: unknown, v: number): ILiveOp => ({
+    ...liveOp(value, v),
+    op: [{ p: ['fields', 'fldShown'], oi: value, od: null }],
+  });
+
+  it('withholds the edits of a row outside the view, as ops a client skips', async () => {
+    const { send } = showing(['recShown']);
+    expect(await send('rec_tblFixture', liveOp('secret', 4), 'recOutside')).toEqual({
+      v: -1,
+      src: 'source 4',
+      op: [],
+    });
+    expect(await send('rec_tblFixture', liveOp('shown', 4), 'recShown')).toEqual(
+      shownOp('shown', 4)
+    );
+    const data = { id: 'recOutside', name: 'secret', fields: { fldShown: 'secret' } };
+    const created = await send(
+      'rec_tblFixture',
+      { v: 0, create: { type: 'json0', data } },
+      'recOutside'
+    );
+    expect(created).toEqual({ v: -1, create: { type: 'json0', data: {} } });
+  });
+
+  it('follows a row out of the view and back into it', async () => {
+    const rows = ['recFixture'];
+    const { send } = showing(rows);
+    expect(await send('rec_tblFixture', liveOp('open', 4))).toEqual(shownOp('open', 4));
+    rows.length = 0;
+    expect(await send('rec_tblFixture', liveOp('archived', 5))).toMatchObject({ v: -1, op: [] });
+    rows.push('recFixture');
+    expect(await send('rec_tblFixture', liveOp('open again', 6))).toEqual(shownOp('open again', 6));
+  });
+
+  it('sends a deletion without asking', async () => {
+    const { listRecords, send } = showing([]);
+    expect(await send('rec_tblFixture', { v: 4, del: true })).toEqual({ v: 4, del: true });
+    expect(listRecords).not.toHaveBeenCalled();
+  });
+
+  it('asks about the rows of all the waiting edits together', async () => {
+    const { listRecords, send } = showing(['rec1', 'rec3']);
+    const sent = await Promise.all(
+      ['rec1', 'rec2', 'rec3', 'rec4'].map((id) => send('rec_tblFixture', liveOp(id, 4), id))
+    );
+    expect(sent.map(({ op }) => op?.length)).toEqual([1, 0, 1, 0]);
+    expect(listRecords.mock.calls.map(([, , ids]) => ids)).toEqual([
+      ['rec1', 'rec2', 'rec3', 'rec4'],
+    ]);
+    // An answer from before an edit says nothing about the row after it
+    await send('rec_tblFixture', liveOp('again', 5), 'rec1');
+    expect(listRecords).toHaveBeenCalledTimes(2);
+  });
+
+  it('asks once in a while when the view leaves no row out, and after the view changed', async () => {
+    const { listRecords, send } = showing('all');
+    await send('rec_tblFixture', liveOp('one', 4));
+    await send('rec_tblFixture', liveOp('two', 5));
+    expect(listRecords).toHaveBeenCalledTimes(1);
+    await send('viw_tblFixture', { v: 2, op: [{ p: ['filter'], oi: null }] }, 'viwShared');
+    await send('rec_tblFixture', liveOp('three', 6));
+    expect(listRecords).toHaveBeenCalledTimes(2);
+  });
+
+  it('sends nothing when it cannot tell', async () => {
+    const down = async () => Promise.reject(new Error('down'));
+    const send = setup(async () => ['fldShown'], { shareId: 'shrFixture' }, down);
+    expect((await send('rec_tblFixture', liveOp('secret', 4))).op).toEqual([]);
   });
 });

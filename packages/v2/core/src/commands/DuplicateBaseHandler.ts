@@ -391,7 +391,11 @@ export class DuplicateBaseHandler implements ICommandHandler<
                 name: view.name,
               })),
             },
-            { executionContext: context, aiConfigMode: 'trustedRehydrate' }
+            {
+              executionContext: context,
+              aiConfigMode: 'trustedRehydrate',
+              linkStorageMode: 'trustedRehydrate',
+            }
           );
         })
       );

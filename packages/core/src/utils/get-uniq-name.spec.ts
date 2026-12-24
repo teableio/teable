@@ -1,4 +1,4 @@
-import { getUniqName } from './get-uniq-name'; // Replace with your actual file
+import { createUniqNamer, getUniqName } from './get-uniq-name';
 
 describe('getUniqName', () => {
   it('should start with 2', () => {
@@ -35,5 +35,35 @@ describe('getUniqName', () => {
     const existNames = ['Field 1 1', 'Field 1 2', 'Field 1 3'];
     const name = 'Field 1 3';
     expect(getUniqName(name, existNames)).toBe('Field 1 4');
+  });
+
+  it('keeps a number that is too large to count up from as a part of the name', () => {
+    expect(getUniqName('Field 9007199254740992', ['Field 9007199254740992'])).toBe(
+      'Field 9007199254740992 2'
+    );
+    expect(
+      getUniqName('Field 9007199254740991', ['Field 9007199254740991', 'Field 9007199254740992'])
+    ).toBe('Field 9007199254740991 2');
+  });
+});
+
+describe('createUniqNamer', () => {
+  it('gives each name of a list the name getUniqName would', () => {
+    const list = ['a', 'a', 'a 2', 'a', 'a 5', 'a 5', 'a', 'a 2', '7', '7', 'b 1', 'a', 'a 5', ''];
+    const names = ['a 3'];
+    const toUniqName = createUniqNamer(names);
+    for (const name of list) {
+      const expected = getUniqName(name, names);
+      expect(toUniqName(name)).toBe(expected);
+      names.push(expected);
+    }
+    expect(new Set(names).size).toBe(names.length);
+  });
+
+  it('names a long list of repeated names without counting from the start each time', () => {
+    const toUniqName = createUniqNamer();
+    const names = Array.from({ length: 200_000 }, () => toUniqName('a'));
+    expect(names.at(-1)).toBe('a 200000');
+    expect(new Set(names).size).toBe(names.length);
   });
 });

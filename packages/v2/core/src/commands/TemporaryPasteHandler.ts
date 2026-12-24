@@ -116,6 +116,12 @@ export class TemporaryPasteHandler implements ICommandHandler<
             }
             rows.push(row);
           }
+          const sources = new Map<string, TemporaryPasteSource>();
+          for (const id of new Set(rows.flatMap((row) => [...row.keys()]))) {
+            const header = command.sourceFields?.[id];
+            if (header)
+              sources.set(id, yield* prepareTemporaryPasteSource(fields.get(id)!, header));
+          }
           // This is its own operation: no create quotas, record ids, row defaults, or write hooks.
           const execution = yield* await handler.recordWritePluginRunner.prepare({
             kind: RecordWriteOperationKind.temporaryPaste,
@@ -123,6 +129,9 @@ export class TemporaryPasteHandler implements ICommandHandler<
             table,
             payload: {
               recordsFieldValues: rows,
+              linkFieldIdsByTitle: new Set(
+                [...sources].flatMap(([id, source]) => (source.forceLinkTitles ? [id] : []))
+              ),
               fieldKeyType: FieldKeyType.Id,
               typecast: true,
               recordCount: rows.length,
@@ -131,18 +140,11 @@ export class TemporaryPasteHandler implements ICommandHandler<
           });
           yield* await execution.guard();
 
-          const sources = new Map<string, TemporaryPasteSource>();
           for (const row of rows) {
             for (const [id, value] of row) {
-              const header = command.sourceFields?.[id];
-              if (!header) continue;
-              const field = fields.get(id)!;
-              let source = sources.get(id);
-              if (!source) {
-                source = yield* prepareTemporaryPasteSource(field, header);
-                sources.set(id, source);
-              }
-              row.set(id, yield* convertTemporaryPasteCellValue(field, source, value));
+              const source = sources.get(id);
+              if (!source) continue;
+              row.set(id, yield* convertTemporaryPasteCellValue(fields.get(id)!, source, value));
             }
           }
 

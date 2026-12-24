@@ -86,11 +86,10 @@ const v2LeafActions = (
       return ['view|delete'];
     case 'ApplyViewSnapshot':
       return [recreatesView(leaf, opposite) ? 'view|create' : 'view|update'];
+    // Mirror POST /view/:viewId/enable-share and disable-share.
     case 'EnableViewShare':
-      return ['view|share'];
-    // Mirrors POST /view/:viewId/disable-share.
     case 'DisableViewShare':
-      return ['view|update'];
+      return ['view|share'];
     default: {
       const unhandled: never = leaf;
       void unhandled;

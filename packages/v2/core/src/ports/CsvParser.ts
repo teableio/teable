@@ -28,7 +28,7 @@ export interface CsvParseResult {
 
   /**
    * 数据行迭代器（不包含头部行）
-   * 每行是 { [列名]: 值 } 的对象
+   * 每行是 { [列名]: 值 } 的对象；行尾缺少的单元格没有对应的键
    * 对于流式解析，这个迭代器是懒加载的
    */
   readonly rows: Iterable<Record<string, string>>;

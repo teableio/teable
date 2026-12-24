@@ -28,11 +28,11 @@ export const AiFieldGenerateButton = (props: {
   });
 
   const handleTaskFailed = useCallback(
-    (_actionKey: string, payload?: { recordId: string; fieldId: string; errorMsg: string }) => {
+    (_actionKey: string, payload?: { recordId: string; fieldId: string; errorMsg?: string }) => {
       if (!payload) return;
       if (payload.recordId === recordId && payload.fieldId === fieldId) {
         setPendingCell(null);
-        toast.error(payload.errorMsg);
+        if (payload.errorMsg) toast.error(payload.errorMsg);
       }
     },
     [recordId, fieldId, setPendingCell]

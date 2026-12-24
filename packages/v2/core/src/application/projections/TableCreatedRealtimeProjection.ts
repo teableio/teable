@@ -14,6 +14,7 @@ import * as RealtimeEnginePort from '../../ports/RealtimeEngine';
 import * as TableRepositoryPort from '../../ports/TableRepository';
 import { v2CoreTokens } from '../../ports/tokens';
 import { ProjectionHandler } from './Projection';
+import { toTableDocument } from './toTableDocument';
 
 const tableCollectionPrefix = 'tbl';
 const fieldCollectionPrefix = 'fld';
@@ -51,7 +52,7 @@ export class TableCreatedRealtimeProjection implements IEventHandler<TableCreate
         collection,
         event.tableId.toString()
       ).safeUnwrap();
-      yield* (await realtimeEngine.ensure(context, docId, snapshot)).safeUnwrap();
+      yield* (await realtimeEngine.ensure(context, docId, toTableDocument(snapshot))).safeUnwrap();
 
       const fieldCollection = `${fieldCollectionPrefix}_${event.tableId.toString()}`;
       for (const field of snapshot.fields) {

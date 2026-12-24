@@ -8,12 +8,14 @@ import {
   GET_VIEW_LIST,
   getViewList,
   refreshViewShareId,
+  SHARE_VIEW_AUTH,
   updateViewShareMeta,
   urlBuilder,
 } from '@teable/openapi';
 import type { AxiosInstance } from 'axios';
 import type { Connection, Doc } from 'sharedb/lib/client';
 import { ShareDbService } from '../src/share-db/share-db.service';
+import { createAnonymousUserAxios } from './utils/axios-instance/anonymous-user';
 import { createNewUserAxios } from './utils/axios-instance/new-user';
 import { createTable, getCookie, initApp, permanentDeleteBase } from './utils/init-app';
 
@@ -29,13 +31,14 @@ describe('View share link and settings (e2e)', () => {
   let ownerCookie: string;
   let viewerCookie: string;
   let viewer: AxiosInstance;
+  let anonymous: AxiosInstance;
   let baseId: string;
   let tableId: string;
   let viewId: string;
 
-  const connect = (cookie: string): Connection =>
+  const connect = (cookie: string, search = ''): Connection =>
     shareDbService.connect(undefined, {
-      url: `ws://localhost:${process.env.PORT}/socket`,
+      url: `ws://localhost:${process.env.PORT}/socket${search}`,
       headers: { cookie },
     });
   const subscribe = (connection: Connection) =>
@@ -55,6 +58,7 @@ describe('View share link and settings (e2e)', () => {
     const appCtx = await initApp();
     app = appCtx.app;
     ownerCookie = appCtx.cookie;
+    anonymous = createAnonymousUserAxios(appCtx.appUrl);
     shareDbService = app.get(ShareDbService);
     baseId = (
       await createBase({ name: 'view-share-config', spaceId: globalThis.testConfig.spaceId })
@@ -130,6 +134,36 @@ describe('View share link and settings (e2e)', () => {
     } finally {
       ownerConnection.close();
       viewerConnection.close();
+    }
+  });
+
+  it('never hands the stored password to a visitor of the share', async () => {
+    const password = 'visitor-pass';
+    await updateViewShareMeta(tableId, viewId, { password, allowCopy: true });
+    const ownerView = (await getViewList(tableId)).data.find((view) => view.id === viewId)!;
+    expect(ownerView.shareMeta?.password).toBeTruthy();
+    const shareId = ownerView.shareId!;
+    const auth = await anonymous.post(urlBuilder(SHARE_VIEW_AUTH, { shareId }), { password });
+    const cookie = (auth.headers['set-cookie'] ?? [])
+      .map((value) => value.split(';')[0])
+      .join('; ');
+
+    const [snapshot] = (
+      await anonymous.get<{ data: IViewVo }[]>(`/share/${shareId}/socket/view/snapshot-bulk`, {
+        params: { ids: [viewId] },
+        headers: { cookie },
+      })
+    ).data;
+    const connection = connect(cookie, `?shareId=${shareId}`);
+    try {
+      const doc = await subscribe(connection);
+      for (const view of [snapshot.data, doc.data]) {
+        // the settings the share page reads are still there
+        expect(view).toMatchObject({ id: viewId, shareId, shareMeta: { allowCopy: true } });
+        expect(view.shareMeta).not.toHaveProperty('password');
+      }
+    } finally {
+      connection.close();
     }
   });
 });

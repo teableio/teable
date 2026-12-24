@@ -732,6 +732,7 @@ describe('ImportRecordsHandler', () => {
     expect(result._unsafeUnwrap().totalImported).toBe(1);
     expect(tableRecordRepository.inserted).toHaveLength(1);
     expect(adapter.parseCalls).toHaveLength(1);
+    expect(adapter.parseCalls[0]?.options?.rowShape).toBe('short');
     expect(calls.supports).toEqual([
       RecordWriteOperationKind.importAppend,
       RecordWriteOperationKind.importAppend,

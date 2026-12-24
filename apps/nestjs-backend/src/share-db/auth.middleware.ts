@@ -377,12 +377,18 @@ export const authMiddleware = (shareDB: ShareDBClass, deps: IAuthMiddlewareDeps 
     const templateHeader = context.agent.custom.templateHeader;
     const lang = context.agent.custom.lang;
     const acceptLanguage = context.agent.custom.acceptLanguage;
-    const requestInfo = { cookie, shareId, baseShareId, templateHeader, lang, acceptLanguage };
-    if (context.options) {
-      context.options = { ...context.options, ...requestInfo };
-    } else {
-      context.options = requestInfo;
-    }
+    // The options start out as what the client sent beside its query. Who it is comes from the
+    // connection alone, `agentCustom` included, as ShareDB itself fills it in for other reads.
+    context.options = {
+      ...context.options,
+      agentCustom: context.agent.custom,
+      cookie,
+      shareId,
+      baseShareId,
+      templateHeader,
+      lang,
+      acceptLanguage,
+    };
     callback();
   };
 

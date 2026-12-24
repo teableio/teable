@@ -141,7 +141,7 @@ export class ImportRecordsHandler implements ICommandHandler<
 
         // 3. Parse source (streaming)
         onProgress?.({ phase: 'parsing', processedRows: 0, currentBatch: 0 });
-        const parsed = yield* await adapter.parse(source, options);
+        const parsed = yield* await adapter.parse(source, { ...options, rowShape: 'short' });
         rowsIterator = (parsed.rowsAsync ?? toAsyncIterable(parsed.rows ?? []))[
           Symbol.asyncIterator
         ]();

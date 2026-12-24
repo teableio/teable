@@ -72,6 +72,14 @@ describe('Table.createView', () => {
     expect(second.view.name().toString()).toBe('New view 2');
   });
 
+  it('names a View after one whose name ends in a very large number', () => {
+    const view = { type: 'grid' as const, name: 'Plan 9007199254740992' };
+    const first = buildTable().createView(view)._unsafeUnwrap();
+    const second = first.updateResult.table.createView(view)._unsafeUnwrap();
+
+    expect(second.view.name().toString()).toBe('Plan 9007199254740992 2');
+  });
+
   it.each(['', '  Planning  '])('preserves the public View name contract for %j', (name) => {
     const result = buildTable().createView({ type: 'grid', name });
 

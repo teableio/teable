@@ -679,8 +679,28 @@ describe('PapaparseCsvParser', () => {
     expect(result.value.headers).toEqual(['Column_1', 'Column_2']);
     expect(rows).toEqual([
       { ['Column_1']: 'A', ['Column_2']: '1' },
-      { ['Column_1']: '', ['Column_2']: '' },
+      { ['Column_1']: '' },
       { ['Column_1']: 'B', ['Column_2']: '2' },
+    ]);
+  });
+
+  it('names only the cells a record has', async () => {
+    async function* chunks() {
+      yield 'Name,Age,City\nAlice\nBob, 40 ,Paris,extra\n';
+    }
+    const parsed = (
+      await new PapaparseCsvParser().parseAsync({ type: 'stream', data: chunks() })
+    )._unsafeUnwrap();
+    const rows = [];
+    for await (const row of parsed.rowsAsync!) rows.push(row);
+    expect(parsed.headers).toEqual(['Name', 'Age', 'City']);
+    expect(rows.map((row) => Object.entries(row))).toEqual([
+      [['Name', 'Alice']],
+      [
+        ['Name', 'Bob'],
+        ['Age', '40'],
+        ['City', 'Paris'],
+      ],
     ]);
   });
 

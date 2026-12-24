@@ -305,6 +305,8 @@ export type IRecordWriteRestoreManyContext = IRecordWritePluginContextBase<
 /** Cell conversion may update select metadata, but never creates or updates a record. */
 export type RecordWriteTemporaryPastePayload = {
   readonly recordsFieldValues: ReadonlyArray<RecordWriteFieldValues>;
+  /** Link fields whose cells are looked up by title, even where a cell carries a record id. */
+  readonly linkFieldIdsByTitle: ReadonlySet<string>;
   readonly fieldKeyType: FieldKeyType;
   readonly typecast: true;
   readonly recordCount: number;

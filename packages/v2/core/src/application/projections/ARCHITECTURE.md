@@ -36,6 +36,8 @@ Declaration: If the folder I belong to changes, please update me, especially cor
   actors from rows that no longer exist.
 - `TableCreatedRealtimeProjection.ts` - Role: realtime projection; Purpose: publish table and field
   snapshots on create or restore.
+- `toTableDocument.ts` - Role: Table document shape; Purpose: leave the fields and views out of the
+  published Table document, as ShareDB serves it.
 - `TableProvisionReadyRealtimeProjection.ts` - Role: realtime projection; Purpose: re-ensure only
   the persisted Table document after a physical schema change returns to ready, restoring table-list
   visibility without re-ensuring unaffected field documents.

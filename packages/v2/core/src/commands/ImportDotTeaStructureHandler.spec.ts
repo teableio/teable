@@ -1064,6 +1064,87 @@ describe('ImportDotTeaStructureHandler', () => {
     );
   });
 
+  it('works out the storage names of a link instead of reading them from the archive', async () => {
+    const baseId = `bse${'a'.repeat(16)}`;
+    const tableId = `tbl${'s'.repeat(16)}`;
+    const titleId = `fld${'0'.repeat(16)}`;
+    const manyOneId = `fld${'1'.repeat(16)}`;
+    const oneWayId = `fld${'2'.repeat(16)}`;
+    const unpairedId = `fld${'3'.repeat(16)}`;
+    const link = (id: string, options: Record<string, unknown>) => ({
+      id,
+      name: id,
+      type: 'link' as const,
+      options: {
+        foreignTableId: tableId,
+        lookupFieldId: titleId,
+        fkHostTableName: `bse${'x'.repeat(16)}.tbl${'x'.repeat(16)}`,
+        selfKeyName: 'self_from_archive',
+        foreignKeyName: 'foreign_from_archive',
+        ...options,
+      },
+    });
+    const tableCreationService = new FakeTableCreationService();
+    const handler = new ImportDotTeaStructureHandler(
+      new FakeDotTeaParser(
+        ok({
+          id: `bse${'o'.repeat(16)}`,
+          tables: [
+            {
+              id: tableId,
+              name: 'Links',
+              fields: [
+                { id: titleId, name: 'Name', type: 'singleLineText', isPrimary: true },
+                link(manyOneId, { relationship: 'manyOne', isOneWay: true }),
+                link(oneWayId, { relationship: 'manyMany', isOneWay: true }),
+                link(unpairedId, {
+                  relationship: 'manyMany',
+                  symmetricFieldId: `fld${'4'.repeat(16)}`,
+                }),
+              ],
+            },
+          ],
+        })
+      ),
+      new FakeForeignTableLoaderService() as never,
+      new FakeTableRepository(),
+      tableCreationService as never,
+      new FakeEventBus(),
+      new FakeUnitOfWork()
+    );
+    const command = ImportDotTeaStructureCommand.createFromBuffer({
+      baseId,
+      dotTeaData: new Uint8Array([1]),
+    })._unsafeUnwrap();
+
+    const { fieldIdMap, tableIdMap } = (
+      await handler.handle(createContext(), command)
+    )._unsafeUnwrap();
+    const storageOf = (id: string) => {
+      const field = tableCreationService.lastInput?.tables[0]
+        ?.getFields()
+        .find((candidate) => candidate.id().toString() === fieldIdMap[id]) as LinkField;
+      return {
+        host: field.fkHostTableNameString()._unsafeUnwrap(),
+        self: field.selfKeyNameString()._unsafeUnwrap(),
+        foreign: field.foreignKeyNameString()._unsafeUnwrap(),
+      };
+    };
+
+    expect(storageOf(manyOneId)).toEqual({
+      host: `${baseId}.${tableIdMap[tableId]}`,
+      self: '__id',
+      foreign: `__fk_${fieldIdMap[manyOneId]}`,
+    });
+    for (const id of [oneWayId, unpairedId]) {
+      expect(storageOf(id)).toEqual({
+        host: expect.stringContaining(`${baseId}.junction_${fieldIdMap[id]}`),
+        self: expect.stringMatching(/^__fk_/),
+        foreign: `__fk_${fieldIdMap[id]}`,
+      });
+    }
+  });
+
   it('pairs reciprocal two-way oneOne links onto one hosting FK column while preserving host direction', async () => {
     const baseId = `bse${'a'.repeat(16)}`;
     const tableId = `tbl${'s'.repeat(16)}`;

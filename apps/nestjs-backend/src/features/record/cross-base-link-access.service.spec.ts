@@ -1,7 +1,9 @@
 import { ForbiddenException } from '@nestjs/common';
 import { APP_ROBOT_ID } from '@teable/core';
+import { ok } from '@teable/v2-core';
 import type { ClsService } from 'nestjs-cls';
 import { describe, expect, it, vi, type Mock } from 'vitest';
+import { collectLinkPicks } from '../v2/link-picks';
 import { CrossBaseLinkAccessService } from './cross-base-link-access.service';
 
 const HOST_TABLE_ID = `tbl${'h'.repeat(16)}`;
@@ -27,6 +29,7 @@ const buildService = (
     tableMeta?: Array<{ id: string; baseId: string }>;
     linkFields?: LinkFieldRow[];
     validPermissions?: Mock;
+    sharedTableIds?: string[];
   } = {}
 ) => {
   const fieldFindMany = vi.fn().mockResolvedValue(options.linkFields ?? []);
@@ -38,6 +41,15 @@ const buildService = (
     ...options.clsValues,
   };
   const cls = { get: (key: string) => clsValues[key] } as unknown as ClsService;
+  const isTableSharedByBaseShare = vi.fn(
+    async (_shareId: string, tableId: string) => options.sharedTableIds?.includes(tableId) ?? false
+  );
+  const validBaseSharePermissions = vi.fn(async (shareId: string, tableId: string) => {
+    if (!(await isTableSharedByBaseShare(shareId, tableId))) {
+      throw new ForbiddenException(`${tableId} is not accessible via share ${shareId}`);
+    }
+    return ['record|read'];
+  });
   const service = new CrossBaseLinkAccessService(
     {
       txClient: () => ({
@@ -45,10 +57,16 @@ const buildService = (
         tableMeta: { findMany: tableMetaFindMany },
       }),
     } as never,
-    { validPermissions } as never,
+    { validPermissions, validBaseSharePermissions, isTableSharedByBaseShare } as never,
     cls
   );
-  return { service, fieldFindMany, tableMetaFindMany, validPermissions };
+  return {
+    service,
+    fieldFindMany,
+    tableMetaFindMany,
+    validPermissions,
+    validBaseSharePermissions,
+  };
 };
 
 describe('CrossBaseLinkAccessService', () => {
@@ -295,6 +313,151 @@ describe('CrossBaseLinkAccessService', () => {
 
       expect([...readable]).toEqual(candidates);
       expect(tableMetaFindMany).not.toHaveBeenCalled();
+      expect(validPermissions).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('through a project share', () => {
+    const shareId = `shr${'s'.repeat(16)}`;
+    // both linked tables are in the project of the host table
+    const tableMeta = [HOST_TABLE_ID, FOREIGN_TABLE_ID, OTHER_FOREIGN_TABLE_ID].map((id) => ({
+      id,
+      baseId: HOST_BASE_ID,
+    }));
+    const linkTo = (id: string, foreignTableId: string): LinkFieldRow => ({
+      id,
+      name: id,
+      dbFieldName: id,
+      options: JSON.stringify({ foreignTableId }),
+      isLookup: false,
+    });
+    const linkFields = [
+      linkTo('fldShared', FOREIGN_TABLE_ID),
+      linkTo('fldUnshared', OTHER_FOREIGN_TABLE_ID),
+    ];
+    const build = (
+      clsValues: Record<string, unknown> = { baseShareId: shareId },
+      userId: string = CALLER_ID
+    ) =>
+      buildService({
+        userId,
+        tableMeta,
+        linkFields,
+        clsValues,
+        sharedTableIds: [HOST_TABLE_ID, FOREIGN_TABLE_ID],
+      });
+
+    /** The shared table shows one record of the table the share leaves out. */
+    const shownRecordId = 'recShown';
+    const readShownRecords = () => {
+      const execute = vi.fn().mockResolvedValue(
+        ok({
+          records: [{ id: 'recHost', fields: { fldUnshared: [{ id: shownRecordId }] } }],
+        })
+      );
+      return { execute, reader: { queryBus: { execute }, context: {} } as never };
+    };
+    const picks = (cells: Record<string, unknown>) => collectLinkPicks([Object.entries(cells)]);
+
+    it('lets a caller pick any record of a table the share covers', async () => {
+      const { service } = build();
+      const { execute, reader } = readShownRecords();
+
+      for (const cell of ['Acme', [{ id: 'recAny' }]]) {
+        await service.assertLinkTargetsShared(HOST_TABLE_ID, picks({ fldShared: cell }), reader);
+      }
+      expect(execute).not.toHaveBeenCalled();
+    });
+
+    it('lets a caller pick only the records of another table that the shared one shows', async () => {
+      const { service } = build();
+      const { reader } = readShownRecords();
+      const pick = (cell: unknown) =>
+        service.assertLinkTargetsShared(
+          HOST_TABLE_ID,
+          picks({ fldShared: 'Acme', fldUnshared: cell }),
+          reader
+        );
+
+      await expect(pick([{ id: shownRecordId }])).resolves.toBeUndefined();
+      for (const cell of [
+        [{ id: 'recElsewhere' }],
+        [{ id: shownRecordId }, { id: 'recElsewhere' }],
+        // a title is looked up over there, whichever records the shared table shows
+        'Acme',
+        [{ id: shownRecordId }, 'Acme'],
+      ]) {
+        await expect(pick(cell), JSON.stringify(cell)).rejects.toThrow(OTHER_FOREIGN_TABLE_ID);
+      }
+    });
+
+    it('does not go by what the visitor may read in another project', async () => {
+      const { service, validPermissions } = buildService({
+        clsValues: { baseShareId: shareId },
+        tableMeta: [
+          { id: HOST_TABLE_ID, baseId: HOST_BASE_ID },
+          { id: FOREIGN_TABLE_ID, baseId: FOREIGN_BASE_ID },
+        ],
+        linkFields: [linkTo('fldOtherProject', FOREIGN_TABLE_ID)],
+        sharedTableIds: [HOST_TABLE_ID],
+      });
+
+      await expect(
+        service.assertLinkTargetsShared(
+          HOST_TABLE_ID,
+          picks({ fldOtherProject: 'Acme' }),
+          readShownRecords().reader
+        )
+      ).rejects.toThrow(FOREIGN_TABLE_ID);
+      expect(validPermissions).not.toHaveBeenCalled();
+    });
+
+    it('checks nothing without a share, or when no link field is written', async () => {
+      const { execute, reader } = readShownRecords();
+      const member = build({});
+      await member.service.assertLinkTargetsShared(
+        HOST_TABLE_ID,
+        picks({ fldUnshared: 'Acme' }),
+        reader
+      );
+      const visitor = build();
+      await visitor.service.assertLinkTargetsShared(HOST_TABLE_ID, picks({}), reader);
+      await visitor.service.assertLinkTargetsShared(
+        HOST_TABLE_ID,
+        picks({ fldText: 'Acme', fldUnshared: null }),
+        reader
+      );
+
+      expect(member.fieldFindMany).not.toHaveBeenCalled();
+      expect(member.validBaseSharePermissions).not.toHaveBeenCalled();
+      expect(visitor.validBaseSharePermissions).not.toHaveBeenCalled();
+      expect(execute).not.toHaveBeenCalled();
+    });
+
+    it('reads one linked table only when the share covers it', async () => {
+      const { service } = build();
+
+      await expect(
+        service.assertForeignTableReadable(HOST_TABLE_ID, FOREIGN_TABLE_ID)
+      ).resolves.toBeUndefined();
+      await expect(
+        service.assertForeignTableReadable(HOST_TABLE_ID, OTHER_FOREIGN_TABLE_ID)
+      ).rejects.toThrow(OTHER_FOREIGN_TABLE_ID);
+    });
+
+    it.each([
+      ['a visitor', CALLER_ID, {}],
+      ['a robot', APP_ROBOT_ID, {}],
+      ['a base-scoped internal token', CALLER_ID, { tempAuthBaseId: HOST_BASE_ID }],
+    ])('keeps the linked tables the share covers for %s', async (_, userId, clsValues) => {
+      const { service, validPermissions } = build({ baseShareId: shareId, ...clsValues }, userId);
+
+      const readable = await service.readableForeignTableIds(HOST_TABLE_ID, [
+        FOREIGN_TABLE_ID,
+        OTHER_FOREIGN_TABLE_ID,
+      ]);
+
+      expect([...readable]).toEqual([FOREIGN_TABLE_ID]);
       expect(validPermissions).not.toHaveBeenCalled();
     });
   });

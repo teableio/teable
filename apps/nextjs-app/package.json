@@ -129,7 +129,7 @@
     "@teable/sdk": "workspace:^",
     "@teable/ui-lib": "workspace:^",
     "@teable/v2-contract-http": "workspace:*",
-    "axios": "1.21.1",
+    "axios": "1.22.0",
     "canvas-confetti": "1.9.4",
     "class-variance-authority": "0.7.0",
     "date-fns": "4.1.0",

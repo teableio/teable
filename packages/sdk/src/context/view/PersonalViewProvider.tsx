@@ -119,34 +119,18 @@ export const PersonalViewProvider = ({ children }: IPersonalViewProviderProps) =
     );
   }, [cachedView, fields, setPersonalViewMap, t, validatedCachedView, viewId]);
 
+  // A new or changed field gets here with `fields`: the table's signals only name it
   const updatePersonalView = useCallback(
-    (actionKey: string, payload?: Record<string, unknown>) => {
+    (_actionKey: string, payload?: Record<string, unknown>) => {
       if (!payload) return;
-      let newFields: IFieldVo[] = fields;
-
-      if (actionKey === 'setField') {
-        const payloadField = payload.field as IFieldVo;
-        newFields = fields.map((field) =>
-          field.id === payloadField.id ? { ...field, ...payloadField } : field
-        );
-      }
-
-      if (actionKey === 'addField') {
-        const payloadField = payload.field as IFieldVo;
-        newFields = [...fields, payloadField];
-      }
-
-      if (actionKey === 'deleteField') {
-        const payloadFieldId = payload.fieldId as string;
-        newFields = fields.filter((field) => field.id !== payloadFieldId);
-      }
-      setPersonalViewMap(viewId, (prev) => validatePersonalViewProps(prev as IViewVo, newFields));
+      const remaining = fields.filter((field) => field.id !== payload.fieldId);
+      setPersonalViewMap(viewId, (prev) => validatePersonalViewProps(prev as IViewVo, remaining));
     },
     [fields, viewId, setPersonalViewMap]
   );
 
   const tableMatches = useMemo<ITableActionKey[]>(
-    () => (isPersonalView ? ['setField', 'addField', 'deleteField'] : []),
+    () => (isPersonalView ? ['deleteField'] : []),
     [isPersonalView]
   );
   useTableListener(tableId, tableMatches, updatePersonalView);

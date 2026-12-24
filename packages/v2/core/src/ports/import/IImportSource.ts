@@ -75,6 +75,17 @@ export interface IImportProgress {
 }
 
 /**
+ * What an adapter does about the cells a sheet leaves out:
+ * - `padded`: every row from the first to the last, each as wide as the header.
+ * - `short`: the same rows, each ending at its last stored cell; a left-out row is empty.
+ * - `stored`: only the rows the sheet stores, short as well.
+ *
+ * A small file can leave out a million rows of 16,384 cells, so callers that can do
+ * without the padding should not ask for it.
+ */
+export type ImportRowShape = 'padded' | 'short' | 'stored';
+
+/**
  * Options for import operations.
  */
 export interface IImportOptions {
@@ -97,6 +108,8 @@ export interface IImportOptions {
    * false so they read only the sample and cancel the response body.
    */
   snapshotSource?: boolean;
+  /** Default: `padded`. Adapters whose sources leave nothing out ignore it. */
+  rowShape?: ImportRowShape;
 }
 
 /**

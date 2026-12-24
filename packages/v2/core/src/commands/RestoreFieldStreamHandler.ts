@@ -563,7 +563,10 @@ export class RestoreFieldStreamApplicationService {
         tableId: table.id().toString(),
         fields: fieldsResult.value,
       },
-      restoreColumnMeta ? { restoreColumnMeta } : undefined
+      {
+        linkStorageMode: 'trustedRehydrate',
+        ...(restoreColumnMeta ? { restoreColumnMeta } : {}),
+      }
     );
     if (createCommandResult.isErr()) {
       return err(createCommandResult.error);

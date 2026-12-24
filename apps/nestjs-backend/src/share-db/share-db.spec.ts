@@ -173,7 +173,12 @@ describe('ShareDB internal field snapshot admission', () => {
 
 describe('ShareDB ops catch-up authorization', () => {
   const setup = (
-    overrides: { probe?: () => Promise<unknown>; sharedTableId?: string; shareMeta?: string } = {}
+    overrides: {
+      probe?: (tableId: string, query: { selectedRecordIds?: string[] }) => Promise<unknown>;
+      sharedTableId?: string;
+      shareMeta?: string;
+      filter?: string;
+    } = {}
   ) => {
     const probe = vi.fn(overrides.probe ?? (() => Promise.resolve({ ids: ['docProbe'] })));
     const versionMap = vi.fn().mockResolvedValue({});
@@ -183,10 +188,14 @@ describe('ShareDB ops catch-up authorization', () => {
       getVersionAndTypeMap: versionMap,
       getVersionAndType: version,
     };
-    const { sharedTableId, shareMeta = JSON.stringify({ includeRecords: true }) } = overrides;
+    const {
+      sharedTableId,
+      shareMeta = JSON.stringify({ includeRecords: true }),
+      filter = null,
+    } = overrides;
     const findSharedView = vi
       .fn()
-      .mockResolvedValue(sharedTableId ? { tableId: sharedTableId, shareMeta } : null);
+      .mockResolvedValue(sharedTableId ? { tableId: sharedTableId, shareMeta, filter } : null);
     const adapter = new ShareDbAdapter(
       { get: () => ({}), runWith: (_store: unknown, fn: () => unknown) => fn() } as never,
       readonly as never,
@@ -342,6 +351,50 @@ describe('ShareDB ops catch-up authorization', () => {
 
     expect(await bulk('rec_tblShared', options)).toBeFalsy();
     expect(probe).toHaveBeenCalledWith('tblShared', { take: 1 });
+  });
+
+  it('keeps a view share to the rows its view shows', async () => {
+    const isOpen = { fieldId: 'fldStatus', operator: 'is', value: 'open' };
+    const probe = vi.fn(async (_tableId: string, query: { selectedRecordIds?: string[] }) => ({
+      ids: (query.selectedRecordIds ?? ['recShown']).filter((id) => id === 'recShown'),
+    }));
+    const { adapter, bulkOps, versionMap } = setup({
+      sharedTableId: 'tblShared',
+      filter: JSON.stringify({ conjunction: 'and', filterSet: [isOpen] }),
+      probe,
+    });
+    const custom = { shareId: 'shrView' };
+
+    await bulkOps('rec_tblShared', { recShown: 9, recOutside: 9 }, { agentCustom: custom });
+    expect(versionMap).toHaveBeenCalledWith('tblShared', ['recShown']);
+    expect(probe).toHaveBeenLastCalledWith('tblShared', {
+      selectedRecordIds: ['recShown', 'recOutside'],
+      take: 2,
+    });
+    await expect(
+      adapter.assertDocsShown({ custom }, 'rec_tblShared', ['recOutside'])
+    ).rejects.toMatchObject({ code: HttpErrorCode.RESTRICTED_RESOURCE });
+    await expect(
+      adapter.assertDocsShown({ custom }, 'rec_tblShared', ['recShown'])
+    ).resolves.toBeUndefined();
+    // Whoever reads the table itself is not kept to the view
+    await expect(
+      adapter.assertDocsShown({ custom: { cookie: 'session' } }, 'rec_tblShared', ['recOutside'])
+    ).resolves.toBeUndefined();
+    // Whether the table may be read at all is the same for each of its rows
+    await expect(
+      adapter.assertDocsReadable({ custom }, 'rec_tblShared', ['recOutside'])
+    ).resolves.toBeUndefined();
+  });
+
+  it('does not ask row by row when the view leaves none out', async () => {
+    const { adapter, probe } = setup({
+      sharedTableId: 'tblShared',
+      filter: JSON.stringify({ conjunction: 'and', filterSet: [] }),
+    });
+    const custom = { shareId: 'shrView' };
+    await adapter.assertDocsShown({ custom }, 'rec_tblShared', ['recAny']);
+    expect(probe.mock.calls).toEqual([['tblShared', { take: 1 }]]);
   });
 
   it('gives no records to the visitor of a share without them', async () => {

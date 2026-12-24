@@ -1612,8 +1612,9 @@ export const GridViewBaseInner: React.FC<IGridViewBaseInnerProps> = (
 
   // Handle taskFailed events from AI field generation
   const handleTaskFailed = useCallback(
-    (_actionKey: string, payload?: { recordId: string; fieldId: string; errorMsg: string }) => {
-      if (!payload) return;
+    (_actionKey: string, payload?: { recordId: string; fieldId: string; errorMsg?: string }) => {
+      // The visitor of a share who cannot edit is not told why
+      if (!payload?.errorMsg) return;
       const { recordId, fieldId, errorMsg } = payload;
       setAiCellErrors((prev) => [
         ...prev.filter((e) => !(e.recordId === recordId && e.fieldId === fieldId)),

@@ -32,6 +32,7 @@ import { getPublicFullStorageUrl } from '../attachments/plugins/utils';
 import { FieldOpenApiV2Service } from '../field/open-api/field-open-api-v2.service';
 import { RecordOpenApiV2Service } from '../record/open-api/record-open-api-v2.service';
 import { ViewOpenApiV2Service } from '../view/open-api/view-open-api-v2.service';
+import { omitSharePassword } from '../view/view-share-config';
 import type { IShareViewInfo } from './share-auth.service';
 import { isLinkRecordSelectionQuery, mergeLinkShareFilter } from './share-link-query.util';
 import {
@@ -41,18 +42,6 @@ import {
   type IShareQueryFieldRefs,
 } from './share-socket.service';
 import { SharedViewRecordQueryV2Service } from './shared-view-record-query-v2.service';
-
-// The share GET is the only share endpoint that echoes shareMeta to the visitor.
-// The password must never be part of it (GHSA-w677-p6hx-85vw): the guard already
-// answers 401 while it is missing, so the client has no use for the value.
-const omitSharePassword = <T extends { password?: unknown }>(
-  meta: T | undefined
-): Omit<T, 'password'> | undefined => {
-  if (!meta) return meta;
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  const { password, ...rest } = meta;
-  return rest;
-};
 
 const resolveShareRecordProjection = (
   fields: IFieldVo[],

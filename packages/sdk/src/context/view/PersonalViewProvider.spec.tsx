@@ -131,29 +131,50 @@ describe('PersonalViewProvider sort collation cleanup', () => {
     ]);
   });
 
-  it('removes collation when a personal-view link field becomes multiple', () => {
+  it('removes collation when a personal-view link field becomes multiple', async () => {
     const linkField = createField('fldLink', FieldType.Link, CellValueType.String);
     mocks.fields = [linkField];
     mocks.cachedView = createPersonalView([
       { fieldId: 'fldLink', order: SortFunc.Desc, collation: 'zh-pinyin' },
     ]);
 
-    render(
+    const { rerender } = render(
       <PersonalViewProvider>
         <QueryProbe />
       </PersonalViewProvider>
     );
     expect(mocks.setPersonalViewMap).not.toHaveBeenCalled();
 
-    act(() => {
-      mocks.tableListener?.('setField', {
-        field: { ...linkField, isMultipleCellValue: true },
-      });
-    });
+    mocks.fields = [{ ...linkField, isMultipleCellValue: true }];
+    rerender(
+      <PersonalViewProvider>
+        <QueryProbe />
+      </PersonalViewProvider>
+    );
 
-    expect(mocks.cachedView?.sort?.sortObjs).toEqual([
-      { fieldId: 'fldLink', order: SortFunc.Desc },
+    await waitFor(() =>
+      expect(mocks.cachedView?.sort?.sortObjs).toEqual([
+        { fieldId: 'fldLink', order: SortFunc.Desc },
+      ])
+    );
+  });
+
+  it('drops what names a deleted field', () => {
+    mocks.fields = [
+      createField('fldName', FieldType.SingleLineText, CellValueType.String),
+      createField('fldGone', FieldType.SingleLineText, CellValueType.String),
+    ];
+    mocks.cachedView = createPersonalView([
+      { fieldId: 'fldName', order: SortFunc.Asc },
+      { fieldId: 'fldGone', order: SortFunc.Asc },
     ]);
+    render(
+      <PersonalViewProvider>
+        <QueryProbe />
+      </PersonalViewProvider>
+    );
+    act(() => mocks.tableListener?.('deleteField', { fieldId: 'fldGone' }));
+    expect(mocks.cachedView?.sort?.sortObjs).toEqual([{ fieldId: 'fldName', order: SortFunc.Asc }]);
   });
 
   it('recovers a cached same-field group conflict before fields load', async () => {

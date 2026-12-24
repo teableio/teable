@@ -7,16 +7,26 @@ import {
   createField,
   createRecords,
   enableShareView,
+  GET_SHARE_VIEW_SEARCH_INDEX,
   SHARE_VIEW_GET,
   SHARE_VIEW_ID_HEADER,
   SHARE_VIEW_RECORDS,
   SHARE_VIEW_ROW_COUNT,
+  SHARE_VIEW_SEARCH_MATCHES,
+  updateViewShareMeta,
   urlBuilder,
 } from '@teable/openapi';
 import type { IRecordsVo, ITableFullVo } from '@teable/openapi';
+import { onTestFinished } from 'vitest';
 import { createAnonymousUserAxios } from './utils/axios-instance/anonymous-user';
 import { getError } from './utils/get-error';
-import { createTable, initApp, permanentDeleteBase, updateRecordByApi } from './utils/init-app';
+import {
+  createTable,
+  initApp,
+  permanentDeleteBase,
+  updateRecordByApi,
+  updateViewColumnMeta,
+} from './utils/init-app';
 
 type IAnonymous = ReturnType<typeof createAnonymousUserAxios>;
 
@@ -411,6 +421,126 @@ describe('link field share record scope (e2e)', () => {
       expect(
         await client.records(selfLinkId, { filterLinkCellSelected: [selfLinkId, ids.holder] })
       ).toEqual([ids.linkedSecret]);
+    });
+  });
+
+  describe('link filters on a view share', () => {
+    let shareId: string;
+    let sharedTableId: string;
+    let sharedViewId: string;
+    const links = { shown: '', hidden: '', fromOutside: '' };
+    const ids = { shown: '', hidden: '', holder: '' };
+
+    beforeAll(async () => {
+      const table: ITableFullVo = await createTable(baseId, {
+        name: 'shared by view',
+        fields: [{ name: 'Name', type: FieldType.SingleLineText }],
+        records: [],
+      });
+      sharedTableId = table.id;
+      sharedViewId = table.defaultViewId!;
+      const created = await createRecords(table.id, {
+        fieldKeyType: FieldKeyType.Id,
+        records: ['row shown', 'row hidden', 'row holder'].map((name) => ({
+          fields: { [table.fields[0].id]: name },
+        })),
+      });
+      [ids.shown, ids.hidden, ids.holder] = created.data.records.map((record) => record.id);
+      const outside: ITableFullVo = await createTable(baseId, {
+        name: 'not shared',
+        records: [{ fields: {} }],
+      });
+      const linkFrom = async (tableId: string, name: string) =>
+        (
+          await createField(tableId, {
+            name,
+            type: FieldType.Link,
+            options: {
+              relationship: Relationship.ManyMany,
+              foreignTableId: table.id,
+              isOneWay: true,
+            },
+          })
+        ).data.id;
+      links.shown = await linkFrom(table.id, 'shown link');
+      links.hidden = await linkFrom(table.id, 'hidden link');
+      links.fromOutside = await linkFrom(outside.id, 'link from outside');
+      await updateRecordByApi(table.id, ids.holder, links.shown, [{ id: ids.shown }]);
+      await updateRecordByApi(table.id, ids.holder, links.hidden, [{ id: ids.hidden }]);
+      await updateRecordByApi(outside.id, outside.records[0].id, links.fromOutside, [
+        { id: ids.hidden },
+      ]);
+      await updateViewColumnMeta(table.id, sharedViewId, [
+        { fieldId: links.hidden, columnMeta: { hidden: true } },
+      ]);
+      shareId = (await enableShareView({ tableId: table.id, viewId: sharedViewId })).data.shareId;
+    });
+
+    const readWith = (query: Record<string, unknown>) => {
+      const client = linkShareClient(anonymous, {});
+      const search = ['row', ''];
+      return [
+        () => client.records(shareId, query),
+        () => client.rowCount(shareId, query),
+        () => client.docIds(shareId, query),
+        () =>
+          anonymous.get(urlBuilder(GET_SHARE_VIEW_SEARCH_INDEX, { shareId }), {
+            params: { ...query, search, take: 10 },
+          }),
+        () =>
+          anonymous.post(urlBuilder(SHARE_VIEW_SEARCH_MATCHES, { shareId }), {
+            ...query,
+            search,
+            take: 10,
+          }),
+      ];
+    };
+    const statusesOf = (query: Record<string, unknown>) =>
+      Promise.all(
+        readWith(query).map((read) =>
+          read().then(
+            () => 200,
+            (error) => error.status
+          )
+        )
+      );
+    const everyFormOf = (fieldId: string) =>
+      [fieldId, [fieldId, ids.holder]].flatMap((value) => [
+        { filterLinkCellSelected: value },
+        { filterLinkCellCandidate: value },
+      ]);
+
+    it('refuses to filter by a hidden link field or one of another table', async () => {
+      for (const fieldId of [links.hidden, links.fromOutside]) {
+        for (const query of everyFormOf(fieldId)) {
+          expect(await statusesOf(query)).toEqual([403, 403, 403, 403, 403]);
+        }
+      }
+    });
+
+    it('filters by a link field the share shows', async () => {
+      const [records, rowCount, docIds] = readWith({ filterLinkCellSelected: links.shown });
+      expect(await records()).toEqual([ids.shown]);
+      expect(await rowCount()).toBe(1);
+      expect(await docIds()).toEqual([ids.shown]);
+      expect(await statusesOf({ filterLinkCellSelected: links.shown })).toEqual(Array(5).fill(200));
+    });
+
+    it('filters by a hidden link field once the share includes hidden fields', async () => {
+      const includeHiddenField = (included: boolean) =>
+        updateViewShareMeta(sharedTableId, sharedViewId, {
+          includeRecords: true,
+          includeHiddenField: included,
+        });
+      onTestFinished(async () => {
+        await includeHiddenField(false);
+      });
+      await includeHiddenField(true);
+      const [records] = readWith({ filterLinkCellSelected: links.hidden });
+      expect(await records()).toEqual([ids.hidden]);
+      expect(await statusesOf({ filterLinkCellSelected: links.fromOutside })).toEqual(
+        Array(5).fill(403)
+      );
     });
   });
 });

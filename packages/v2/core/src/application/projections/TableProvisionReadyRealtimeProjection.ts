@@ -13,6 +13,7 @@ import * as RealtimeEnginePort from '../../ports/RealtimeEngine';
 import * as TableRepositoryPort from '../../ports/TableRepository';
 import { v2CoreTokens } from '../../ports/tokens';
 import { ProjectionHandler } from './Projection';
+import { toTableDocument } from './toTableDocument';
 
 const tableCollectionPrefix = 'tbl';
 
@@ -44,7 +45,7 @@ export class TableProvisionReadyRealtimeProjection implements IEventHandler<Tabl
         `${tableCollectionPrefix}_${event.baseId.toString()}`,
         event.tableId.toString()
       ).safeUnwrap();
-      yield* (await realtimeEngine.ensure(context, docId, snapshot)).safeUnwrap();
+      yield* (await realtimeEngine.ensure(context, docId, toTableDocument(snapshot))).safeUnwrap();
 
       return ok(undefined);
     });

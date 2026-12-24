@@ -6,36 +6,48 @@ import {
 } from '@teable/v2-core';
 import { describe, expect, it, vi, type Mock } from 'vitest';
 import { CustomHttpException } from '../../custom.exception';
+import type { ILinkPicksByField } from '../v2/link-picks';
 import { CrossBaseLinkAccessRecordWritePlugin } from './cross-base-link-access.record-write.plugin';
 
 type ForeignTablesReadableMock = Mock<
   (tableId: string, fieldKeys?: Iterable<string>) => Promise<void>
 >;
+type LinkTargetsSharedMock = Mock<
+  (tableId: string, picks: ILinkPicksByField, reader: unknown) => Promise<void>
+>;
 
 const TABLE_ID = `tbl${'t'.repeat(16)}`;
 const LINK_FIELD_ID = `fld${'l'.repeat(16)}`;
 const MATCH_FIELD_ID = `fld${'m'.repeat(16)}`;
+const QUERY_BUS = {} as never;
 
 const createContext = (
   kind: RecordWritePluginContext['kind'],
-  payload: unknown
+  payload: unknown,
+  executionContext: unknown = {}
 ): RecordWritePluginContext =>
   ({
     kind,
-    executionContext: {} as never,
+    executionContext: executionContext as never,
     table: { id: () => ({ toString: () => TABLE_ID }) } as never,
     payload,
     isTransactionBound: false,
   }) as RecordWritePluginContext;
 
-const createPlugin = () => {
+const createPlugin = ({ throughProjectShare = false } = {}) => {
   const assertForeignTablesReadable: ForeignTablesReadableMock = vi
     .fn()
     .mockResolvedValue(undefined);
-  const plugin = new CrossBaseLinkAccessRecordWritePlugin({
-    assertForeignTablesReadable,
-  } as never);
-  return { plugin, assertForeignTablesReadable };
+  const assertLinkTargetsShared: LinkTargetsSharedMock = vi.fn().mockResolvedValue(undefined);
+  const plugin = new CrossBaseLinkAccessRecordWritePlugin(
+    {
+      assertForeignTablesReadable,
+      assertLinkTargetsShared,
+      isThroughProjectShare: () => throughProjectShare,
+    } as never,
+    () => QUERY_BUS
+  );
+  return { plugin, assertForeignTablesReadable, assertLinkTargetsShared };
 };
 
 const checkedFieldKeys = (mock: ForeignTablesReadableMock): string[] => {
@@ -270,6 +282,111 @@ describe('CrossBaseLinkAccessRecordWritePlugin', () => {
 
     expect(result.isOk()).toBe(true);
     expect(assertForeignTablesReadable).not.toHaveBeenCalled();
+  });
+
+  describe('linked records a caller picks through a project share', () => {
+    const throughShare = () => createPlugin({ throughProjectShare: true });
+    const acme = [{ id: 'rec1', title: 'Acme' }];
+    const update = (value: unknown, executionContext?: unknown) =>
+      createContext(
+        RecordWriteOperationKind.updateOne,
+        { fieldValues: new Map([[LINK_FIELD_ID, value]]), recordCount: 1 },
+        executionContext
+      );
+    const picksOf = (mock: LinkTargetsSharedMock) =>
+      mock.mock.calls.map(([, picks]) => Object.fromEntries(picks));
+
+    it('refuses the write when the share does not let them pick the records', async () => {
+      const { plugin, assertLinkTargetsShared } = throughShare();
+      assertLinkTargetsShared.mockRejectedValue(permissionDenied);
+      const executionContext = {};
+
+      const result = await plugin.prepare(update('Acme', executionContext));
+
+      expect(result._unsafeUnwrapErr().code).toBe('cross_base_link.foreign_table_read_forbidden');
+      expect(assertLinkTargetsShared).toHaveBeenCalledExactlyOnceWith(TABLE_ID, expect.anything(), {
+        queryBus: QUERY_BUS,
+        context: executionContext,
+      });
+      expect(picksOf(assertLinkTargetsShared)).toEqual([
+        { [LINK_FIELD_ID]: { recordIds: new Set(), byTitle: true } },
+      ]);
+    });
+
+    it('passes on the ids of picked records, unless a temporary paste goes by their titles', async () => {
+      const { plugin, assertLinkTargetsShared } = throughShare();
+      const temporaryPaste = (linkFieldIdsByTitle: ReadonlySet<string>) =>
+        createContext(RecordWriteOperationKind.temporaryPaste, {
+          recordsFieldValues: [new Map([[LINK_FIELD_ID, acme]])],
+          linkFieldIdsByTitle,
+        });
+
+      await plugin.prepare(update(acme));
+      await plugin.prepare(temporaryPaste(new Set()));
+      await plugin.prepare(temporaryPaste(new Set([LINK_FIELD_ID])));
+
+      const byId = { [LINK_FIELD_ID]: { recordIds: new Set(['rec1']), byTitle: false } };
+      expect(picksOf(assertLinkTargetsShared)).toEqual([
+        byId,
+        byId,
+        { [LINK_FIELD_ID]: expect.objectContaining({ byTitle: true }) },
+      ]);
+    });
+
+    it('counts neither an emptied cell nor what an undo or redo writes back', async () => {
+      const { plugin, assertForeignTablesReadable, assertLinkTargetsShared } = throughShare();
+
+      await plugin.prepare(update(null));
+      await plugin.prepare(update(acme, { undoRedo: { mode: 'undo' } }));
+      await plugin.prepare(update(acme, { undoRedo: { mode: 'redo' } }));
+
+      expect(picksOf(assertLinkTargetsShared)).toEqual([{}, {}, {}]);
+      expect(assertForeignTablesReadable).toHaveBeenCalledTimes(3);
+    });
+
+    it('does not count the stored cells a copy or a restore writes', async () => {
+      const { plugin, assertForeignTablesReadable, assertLinkTargetsShared } = throughShare();
+      const fieldValues = new Map([[LINK_FIELD_ID, acme]]);
+
+      await plugin.prepare(createContext(RecordWriteOperationKind.duplicate, { fieldValues }));
+      for (const kind of [
+        RecordWriteOperationKind.duplicateStream,
+        RecordWriteOperationKind.restoreMany,
+      ]) {
+        await plugin.prepare(createContext(kind, { recordsFieldValues: [fieldValues] }));
+      }
+
+      expect(picksOf(assertLinkTargetsShared)).toEqual([{}, {}, {}]);
+      expect(assertForeignTablesReadable).toHaveBeenCalledTimes(3);
+    });
+
+    it('checks what each chunk of a streamed paste picks', async () => {
+      const { plugin, assertForeignTablesReadable, assertLinkTargetsShared } = throughShare();
+      const paste = (updated: unknown[], created: unknown[] = []) =>
+        createContext(RecordWriteOperationKind.paste, {
+          editableFieldIds: [{ toString: () => LINK_FIELD_ID }],
+          updateRecordsFieldValues: updated.map((value) => new Map([[LINK_FIELD_ID, value]])),
+          createRecordsFieldValues: created.map((value) => new Map([[LINK_FIELD_ID, value]])),
+        });
+
+      const operation = (await plugin.prepare(paste([])))._unsafeUnwrap();
+      const first = (await plugin.prepare(paste([null, acme]), operation))._unsafeUnwrap();
+      await plugin.prepare(paste([], ['Globex']), first);
+
+      expect(picksOf(assertLinkTargetsShared)).toEqual([
+        {},
+        { [LINK_FIELD_ID]: { recordIds: new Set(['rec1']), byTitle: false } },
+        { [LINK_FIELD_ID]: { recordIds: new Set(), byTitle: true } },
+      ]);
+      expect(assertForeignTablesReadable).toHaveBeenCalledTimes(1);
+    });
+
+    it('checks nothing of the kind without a project share', async () => {
+      const { plugin, assertLinkTargetsShared } = createPlugin();
+
+      expect((await plugin.prepare(update('Acme'))).isOk()).toBe(true);
+      expect(assertLinkTargetsShared).not.toHaveBeenCalled();
+    });
   });
 
   it('returns a forbidden domain error carrying the host localization', async () => {

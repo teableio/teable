@@ -649,3 +649,33 @@ describe('ops submitted over the realtime connection', () => {
     expect(await snapshotOf(backend)).toMatchObject({ v: 2, data: { n: 2 } });
   });
 });
+
+describe('who a query is asked for', () => {
+  it('is the connection, whatever the client sends beside the query', async () => {
+    const backend = createBackend();
+    const asked = vi.fn();
+    backend.use('query', (context, next) => {
+      asked(context.options);
+      next(new Error('far enough'));
+    });
+    const visitor = connectBrowser(backend, { shareId: 'shrView', cookie: 'own=1' });
+    const stranger = connectBrowser(backend);
+    const claims = { cookie: 'session=usrMe', shareId: 'shrView', baseShareId: 'shrBase' };
+    for (const connection of [visitor, stranger]) {
+      const { promise, resolve } = Promise.withResolvers<unknown>();
+      connection.createFetchQuery(
+        'rec_tblShared',
+        {},
+        { ...claims, agentCustom: claims } as never,
+        resolve
+      );
+      await promise;
+    }
+    const [[ofVisitor], [ofStranger]] = asked.mock.calls;
+    expect(ofVisitor).toMatchObject({ shareId: 'shrView', cookie: 'own=1', baseShareId: null });
+    expect(ofVisitor.agentCustom).toBe(visitor.agent!.custom);
+    expect(ofStranger).toMatchObject({ shareId: null, baseShareId: null });
+    expect(ofStranger.cookie).toBeUndefined();
+    expect(ofStranger.agentCustom).toBe(stranger.agent!.custom);
+  });
+});

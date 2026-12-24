@@ -49,7 +49,7 @@ import type {
 } from '../ports/TableRepository';
 import type { ITableSchemaRepository } from '../ports/TableSchemaRepository';
 import type { IUnitOfWork, IUnitOfWorkOptions, UnitOfWorkOperation } from '../ports/UnitOfWork';
-import { ImportExcelCommand } from './ImportExcelCommand';
+import { ImportExcelCommand, type ImportExcelColumn } from './ImportExcelCommand';
 import { excelParseResultToCsvParseResult, ImportExcelHandler } from './ImportExcelHandler';
 import { createTableOperationPluginRunner } from './tableOperationPluginRunnerTestUtils';
 
@@ -402,6 +402,35 @@ describe('excelParseResultToCsvParseResult', () => {
     expect(parsed.rowCount).toBe(1);
   });
 
+  it('maps only the cells a row stores, and only those of the requested columns', () => {
+    const headers = Array.from({ length: 16_384 }, (_, index) => `Col ${index}`);
+    const sparse: string[] = [];
+    sparse[2] = 'x';
+    sparse[16_383] = 'last';
+    const parse = (columns?: ReadonlyArray<ImportExcelColumn>) =>
+      [
+        ...excelParseResultToCsvParseResult(
+          { headers, rows: [headers, [], sparse] },
+          true,
+          columns
+        )._unsafeUnwrap().rows,
+      ].map((row) => Object.entries(row));
+
+    expect(parse()).toEqual([
+      [],
+      [
+        ['Col 2', 'x'],
+        ['Col 16383', 'last'],
+      ],
+    ]);
+    expect(
+      parse([
+        { name: 'A', type: 'singleLineText', sourceColumnIndex: 0 },
+        { name: 'C', type: 'singleLineText', sourceColumnIndex: 2 },
+      ])
+    ).toEqual([[], [['Col 2', 'x']]]);
+  });
+
   it('treats the first row as data when useFirstRowAsHeader is false', () => {
     const result = excelParseResultToCsvParseResult(
       {
@@ -421,6 +450,39 @@ describe('excelParseResultToCsvParseResult', () => {
       { 'Field 1': 'Alice', 'Field 2': '30' },
       { 'Field 1': 'Bob', 'Field 2': '40' },
     ]);
+  });
+
+  it('numbers a repeated header from 2, whatever number it ends in', () => {
+    const headers = ['Q 7', 'Q 7', ' Q 7 ', 'Q 7 2', '', 'Column_5', '5', '5'];
+    expect(
+      excelParseResultToCsvParseResult({ headers, rows: [] }, true)._unsafeUnwrap().headers
+    ).toEqual(['Q 7', 'Q 7 2', 'Q 7 3', 'Q 7 2 2', 'Column_5', 'Column_5 2', '5', '5 2']);
+  });
+
+  it.each([true, false])(
+    'names a wide sheet whose headers repeat (first row as header: %s)',
+    (useFirstRowAsHeader) => {
+      const headers = Array<string>(20_000).fill('Total');
+      const columns = headers.map((name, sourceColumnIndex) => ({ name, sourceColumnIndex }));
+      const named = excelParseResultToCsvParseResult(
+        { headers, rows: [] },
+        useFirstRowAsHeader,
+        columns
+      )._unsafeUnwrap().headers;
+      expect(named.slice(0, 3)).toEqual(['Total', 'Total 2', 'Total 3']);
+      expect(new Set(named).size).toBe(headers.length);
+    }
+  );
+
+  it('adds the columns that a request names beyond the first row, up to the last of a sheet', () => {
+    const headersFor = (sourceColumnIndex: number) =>
+      excelParseResultToCsvParseResult({ headers: ['Alice'], rows: [] }, false, [
+        { name: 'Late', sourceColumnIndex },
+      ])._unsafeUnwrap().headers;
+    expect(headersFor(2)).toEqual(['Field 1', 'Field 2', 'Late']);
+    expect(headersFor(16_383)).toHaveLength(16_384);
+    expect(headersFor(16_384)).toEqual(['Field 1']);
+    expect(headersFor(Number.MAX_SAFE_INTEGER)).toEqual(['Field 1']);
   });
 });
 
@@ -464,6 +526,37 @@ describe('ImportExcelHandler', () => {
       'pending',
       'ready',
     ]);
+  });
+
+  it('imports a row the sheet leaves out as a blank record, and does not ask for padding', async () => {
+    const adapter = new FakeImportAdapter(
+      ok({ headers: ['Name', 'Age'], rows: [['Name', 'Age'], [], ['Bob', '40'], ['Carol']] })
+    );
+    const { handler, tableRecordRepository } = createHandler(adapter);
+    const command = ImportExcelCommand.createFromBuffer({
+      baseId,
+      excelData: new Uint8Array([1, 2, 3]),
+      tableName: 'Gaps',
+    })._unsafeUnwrap();
+
+    const { table, totalImported } = (
+      await handler.handle(createContext(), command)
+    )._unsafeUnwrap();
+
+    expect(adapter.parseCalls[0]?.options?.rowShape).toBe('short');
+    expect(totalImported).toBe(3);
+    expect(table.getFields().map((field) => field.type().toString())).toEqual([
+      'singleLineText',
+      'number',
+    ]);
+    expect(
+      tableRecordRepository.inserted.map((record) =>
+        record
+          .fields()
+          .entries()
+          .map((entry) => entry.value.toValue())
+      )
+    ).toEqual([[], ['Bob', 40], ['Carol']]);
   });
 
   it('reports insert progress with real row totals', async () => {
@@ -534,6 +627,38 @@ describe('ImportExcelHandler', () => {
       'Name 2',
     ]);
     expect(value.totalImported).toBe(1);
+  });
+
+  it('refuses too many repeated columns without holding up the server', async () => {
+    const headers = Array<string>(10_000).fill('Total');
+    const { handler, tableRepository } = createHandler(
+      new FakeImportAdapter(ok({ headers, rows: [headers] }))
+    );
+    const command = ImportExcelCommand.createFromBuffer({
+      baseId,
+      excelData: new Uint8Array([1, 2, 3]),
+      tableName: 'Too wide',
+    })._unsafeUnwrap();
+
+    const error = (await handler.handle(createContext(), command))._unsafeUnwrapErr();
+    expect(error.code).toBe('validation.limit.create_table_fields_max');
+    expect(tableRepository.tables).toHaveLength(0);
+  });
+
+  it('refuses a column beyond the last one a sheet can have', async () => {
+    const { handler } = createHandler(
+      new FakeImportAdapter(ok({ headers: ['Alice'], rows: [['Alice']] }))
+    );
+    const command = ImportExcelCommand.createFromBuffer({
+      baseId,
+      excelData: new Uint8Array([1, 2, 3]),
+      tableName: 'Out of range',
+      useFirstRowAsHeader: false,
+      columns: [{ name: 'Far', sourceColumnIndex: 4_000_000_000 }],
+    })._unsafeUnwrap();
+
+    const error = (await handler.handle(createContext(), command))._unsafeUnwrapErr();
+    expect(error.code).toBe('import.column_index_out_of_range');
   });
 
   it('creates table schema only when importData is false', async () => {

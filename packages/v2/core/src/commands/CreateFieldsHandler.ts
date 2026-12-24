@@ -557,6 +557,7 @@ export class CreateFieldsHandler implements ICommandHandler<
       return parseTableFieldSpec(normalized, {
         isPrimary: false,
         executionContext: context,
+        linkStorageMode: command.linkStorageMode,
         hostTable: table,
         foreignTables,
       })
