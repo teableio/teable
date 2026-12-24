@@ -115,6 +115,15 @@ export class ImportTableCsvQueueProcessor extends WorkerHost {
   }
 
   public async process(job: Job<ITableImportCsvJob>): Promise<IChunkImportResult> {
+    return this.cls.run(async () => {
+      this.cls.set('user.id', job.data.userId);
+      this.cls.set('recordInitiator', job.data.recordInitiator);
+      this.cls.set('origin', job.data.origin!);
+      return this.processChunk(job);
+    });
+  }
+
+  private async processChunk(job: Job<ITableImportCsvJob>): Promise<IChunkImportResult> {
     const { table, notification, baseId, userId, lastChunk, range, ro, logId } = job.data;
     await this.recordMutationPolicy.assertAllowed({
       tableId: table.id,
@@ -253,25 +262,18 @@ export class ImportTableCsvQueueProcessor extends WorkerHost {
   ): Promise<ImportErrorCollector> {
     const errorCollector = new ImportErrorCollector();
 
-    await this.cls.run(async () => {
-      this.cls.set('user.id', job.data.userId);
-      this.cls.set('recordInitiator', job.data.recordInitiator);
-      this.cls.set('origin', job.data.origin!);
-      await this.audit.withOperation(
-        {
-          rootAction: auditMeta.rootAction,
-          resourceId: job.data.table.id,
-          params: { fileType: job.data.ro?.fileType },
-          // Reuse job.data.logId as operationId so every chunk-row of this import shares
-          // an id with the HTTP-side rows (table.create / field.create) that fired during
-          // the parent createTableFromImport request.
-          operationId: job.data.logId,
-        },
-        async () => {
-          await this.runImportChunk(job, errorCollector);
-        }
-      );
-    });
+    await this.audit.withOperation(
+      {
+        rootAction: auditMeta.rootAction,
+        resourceId: job.data.table.id,
+        params: { fileType: job.data.ro?.fileType },
+        // Reuse job.data.logId as operationId so every chunk-row of this import shares
+        // an id with the HTTP-side rows (table.create / field.create) that fired during
+        // the parent createTableFromImport request.
+        operationId: job.data.logId,
+      },
+      () => this.runImportChunk(job, errorCollector)
+    );
 
     return errorCollector;
   }

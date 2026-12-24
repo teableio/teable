@@ -222,6 +222,24 @@ export class CollaboratorService {
     }
   }
 
+  protected filterUserResources(
+    builder: Knex.QueryBuilder,
+    baseId: string,
+    spaceId: string,
+    includeSpaceProjects?: boolean
+  ) {
+    if (!includeSpaceProjects) {
+      return builder.whereIn('collaborator.resource_id', [baseId, spaceId]);
+    }
+    const projects = this.knex('base')
+      .select('id')
+      .where('space_id', spaceId)
+      .whereNull('deleted_time');
+    return builder.where((db) => {
+      db.where('collaborator.resource_id', spaceId).orWhereIn('collaborator.resource_id', projects);
+    });
+  }
+
   protected async getBaseCollaboratorBuilder(
     knex: Knex.QueryBuilder,
     baseId: string,
@@ -230,6 +248,8 @@ export class CollaboratorService {
       search?: string;
       type?: PrincipalType;
       role?: IRole[];
+      includeSpaceProjects?: boolean;
+      userIds?: string[];
       // Defaults to true. Set false (e.g. for anonymous share views) to avoid
       // turning the picker search into an email-based membership oracle.
       searchByEmail?: boolean;
@@ -244,8 +264,9 @@ export class CollaboratorService {
 
     const builder = knex
       .from('collaborator')
-      .leftJoin('users', 'collaborator.principal_id', 'users.id')
-      .whereIn('collaborator.resource_id', [baseId, base.spaceId]);
+      .leftJoin('users', 'collaborator.principal_id', 'users.id');
+    this.filterUserResources(builder, baseId, base.spaceId, options?.includeSpaceProjects);
+    if (options?.userIds) builder.whereIn('users.id', options.userIds);
     const { includeSystem, search, type, role, searchByEmail = true } = options ?? {};
     if (!includeSystem) {
       builder.where((db) => {
@@ -1553,19 +1574,41 @@ export class CollaboratorService {
     });
   }
 
-  async getUserCollaboratorsTotal(baseId: string, options?: IListBaseCollaboratorUserRo) {
-    return this.getTotalBase(baseId, options);
+  async getUserCollaboratorsTotal(
+    baseId: string,
+    options?: IListBaseCollaboratorUserRo & { includeSpaceProjects?: boolean }
+  ) {
+    if (!options?.includeSpaceProjects) return this.getTotalBase(baseId, options);
+    const builder = this.knex.queryBuilder();
+    await this.getBaseCollaboratorBuilder(builder, baseId, options);
+    const [row] = await this.prismaService
+      .txClient()
+      .$queryRawUnsafe<{ count: number }[]>(builder.countDistinct({ count: 'users.id' }).toQuery());
+    return Number(row.count);
   }
 
   async getUserCollaborators(
     baseId: string,
-    options?: IListBaseCollaboratorUserRo & { searchByEmail?: boolean }
+    options?: IListBaseCollaboratorUserRo & {
+      searchByEmail?: boolean;
+      includeSpaceProjects?: boolean;
+    }
   ) {
     const { skip = 0, take = 50 } = options ?? {};
     const builder = this.knex.queryBuilder();
     await this.getBaseCollaboratorBuilder(builder, baseId, options);
     builder.whereNotNull('users.id');
-    builder.orderBy('collaborator.created_time', options?.orderBy ?? 'desc');
+    if (options?.includeSpaceProjects) {
+      builder.groupBy('users.id', 'users.name', 'users.email', 'users.avatar');
+      builder.orderByRaw(
+        options.orderBy === 'asc'
+          ? 'max(collaborator.created_time) asc'
+          : 'max(collaborator.created_time) desc'
+      );
+      builder.orderBy('users.id');
+    } else {
+      builder.orderBy('collaborator.created_time', options?.orderBy ?? 'desc');
+    }
     builder.offset(skip);
     builder.limit(take);
     builder.select({

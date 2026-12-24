@@ -2577,8 +2577,9 @@ export class PostgresTableRepository implements core.ITableRepository {
     const resolveLookupOptions = (): core.ILookupOptionsDTO | undefined => {
       if (!row.is_lookup || row.is_conditional_lookup) return undefined;
 
-      // v2 stores lookup options in `lookup_options`, while legacy rows can still keep
-      // link/lookup/filter data in `options`. Prefer `lookup_options`, then fallback.
+      // With lookup_options present, options belongs to the source field. Its conditions
+      // (e.g. a conditional rollup's filter) must not restrict the linked records.
+      // Legacy rows can store the entire lookup definition in options instead.
       const source = hasLookupOptions ? lookupParsed : parsed;
       const candidate: core.ILookupOptionsDTO = {
         linkFieldId:
@@ -2601,22 +2602,7 @@ export class PostgresTableRepository implements core.ITableRepository {
       if (core.FieldId.create(candidate.lookupFieldId).isErr()) return undefined;
       if (core.TableId.create(candidate.foreignTableId).isErr()) return undefined;
 
-      const fallbackFilter = parsed.filter as core.ILookupOptionsDTO['filter'] | undefined;
-      const fallbackSort = parsed.sort as core.ILookupOptionsDTO['sort'] | undefined;
-      const fallbackLimit = typeof parsed.limit === 'number' ? (parsed.limit as number) : undefined;
-
-      return {
-        ...candidate,
-        ...(candidate.filter === undefined && fallbackFilter !== undefined
-          ? { filter: fallbackFilter }
-          : {}),
-        ...(candidate.sort === undefined && fallbackSort !== undefined
-          ? { sort: fallbackSort }
-          : {}),
-        ...(candidate.limit === undefined && fallbackLimit !== undefined
-          ? { limit: fallbackLimit }
-          : {}),
-      };
+      return candidate;
     };
     const buildConditionalLookupOptions = (
       value: Record<string, unknown>

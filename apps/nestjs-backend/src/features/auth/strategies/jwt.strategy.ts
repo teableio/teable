@@ -68,6 +68,7 @@ export class JwtStrategy extends PassportStrategy(Strategy, JWT_TOKEN_STRATEGY_N
       this.cls.set('user.email', user.email);
       this.cls.set('user.isAdmin', user.isAdmin);
       this.cls.set('recordInitiator', { type: 'user', id: user.id });
+      this.cls.set('baseScopedUserToken', true);
       return pickUserMe(user);
     }
 

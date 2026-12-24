@@ -1072,7 +1072,8 @@
     },
     "email": {
       "testEmailError": "E-Mail-Konfigurationsfehler {{message}}",
-      "transporterInvalid": "Ungültige E-Mail-Konfiguration: {{detail}}"
+      "transporterInvalid": "Ungültige E-Mail-Konfiguration: {{detail}}",
+      "mailServerHostBlocked": "Der Mailserver {{host}} zeigt auf eine private oder nicht auflösbare Netzwerkadresse und wurde blockiert. Selbst gehostete Installationen können ihn über TEABLE_SSRF_TRUSTED_ORIGINS zulassen."
     },
     "auth": {
       "invalidConfirm": "Ungültige Bestätigungseingabe",
@@ -1753,7 +1754,7 @@
         "emailMissing": "Ihre E-Mail-Adresse konnte nicht abgerufen werden",
         "accountExists": "Für diese E-Mail-Adresse besteht bereits eine Anmeldemethode. Melden Sie sich damit an und verknüpfen Sie die neue Methode in den Kontoeinstellungen.",
         "accountExistsWithProviders": "Diese E-Mail-Adresse nutzt {{providers}} zur Anmeldung. Melden Sie sich mit einer bestehenden Methode an und verknüpfen Sie die neue Methode in den Kontoeinstellungen.",
-        "userTableLocked": "Diese App hat bereits App-Benutzer, daher kann ihre Benutzertabelle nicht geändert werden.",
+        "userTableLocked": "Da diese App bereits Benutzer hat, lässt sich keine andere Benutzertabelle auswählen.",
         "emailAmbiguous": "Mehrere Profile verwenden diese E-Mail"
       },
       "previewOriginNotReady": "Die Vorschau-App ist nicht bereit. Laden Sie die Vorschau neu und versuchen Sie es erneut.",
@@ -1764,14 +1765,15 @@
       },
       "customDomainNotConfigured": "Keine benutzerdefinierte Domain konfiguriert",
       "vercelTokenNotConfigured": "In den App-Builder-Einstellungen ist kein Vercel-Token konfiguriert",
-      "managedFieldReadOnly": "Diese Spalte wird von der App-Anmeldung verwaltet und kann hier nicht bearbeitet werden",
-      "managedRecordReadOnly": "Anmeldeprofilzeilen werden von der App-Anmeldung verwaltet und können hier nicht hinzugefügt oder gelöscht werden",
+      "managedFieldReadOnly": "Sie haben keine Berechtigung, die Anmelde-E-Mail-Adresse zu ändern",
+      "managedRecordReadOnly": "Sie haben keine Berechtigung, Datensätze für Anmeldeprofile hinzuzufügen oder zu löschen",
       "deleteSandboxCloseFailed": "Die Sandbox konnte nicht geschlossen werden. Es wurde nichts gelöscht, versuchen Sie es erneut"
     },
     "reward": {
       "notFound": "Belohnung nicht gefunden",
       "unsupportedSourceType": "Nicht unterstützter Belohnungsquellentyp",
       "maxClaimsReached": "Sie haben diese Woche bereits zweimal Credits erhalten",
+      "maxSpaceClaimsReached": "Dieser Space hat diesen Monat bereits zweimal Credits erhalten",
       "verificationFailed": "Verifizierung fehlgeschlagen: {{errors}}",
       "alreadyClaimedThisWeek": "Dieses Konto hat diese Woche bereits Credits erhalten",
       "invalidPostUrl": "Ungültiger Beitragslink",

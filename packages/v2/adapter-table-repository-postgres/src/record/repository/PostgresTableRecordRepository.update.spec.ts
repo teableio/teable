@@ -71,9 +71,9 @@ const defaultRowsForQuery = (compiledQuery: CompiledQuery): unknown[] => {
     sqlText.includes('record_id') &&
     sqlText.includes('new_version')
   ) {
-    const recordId = compiledQuery.sql.match(/\('([^']+)'/)?.[1] ?? `rec${'h'.repeat(16)}`;
-    const row: Record<string, unknown> = { record_id: recordId, old_version: 1, new_version: 2 };
-    for (const match of compiledQuery.sql.matchAll(/ AS "(old_[^"]+)"/g)) {
+    // Match the default undo-log fixture. The first SQL literal may be a link release group key.
+    const row: Record<string, unknown> = { record_id: RECORD_ID, old_version: 1, new_version: 2 };
+    for (const match of compiledQuery.sql.matchAll(/ AS "(old_\d+)"/g)) {
       row[match[1]!] = null;
     }
     return [row];
@@ -544,17 +544,10 @@ describe('PostgresTableRecordRepository.updateOne', () => {
     vi.useRealTimers();
   });
 
-  it('generates bulk update SQL for explicit record ids', async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date('2025-01-01T00:00:00.000Z'));
-
+  const buildBulkUpdateTable = () => {
     const baseId = BaseId.create(BASE_ID)._unsafeUnwrap();
     const tableId = TableId.create(TABLE_ID)._unsafeUnwrap();
     const textFieldId = FieldId.create(NAME_FIELD_ID)._unsafeUnwrap();
-    const actorId = ActorId.create(ACTOR_ID)._unsafeUnwrap();
-    const recordIdA = RecordId.create(`rec${'a'.repeat(16)}`)._unsafeUnwrap();
-    const recordIdB = RecordId.create(`rec${'b'.repeat(16)}`)._unsafeUnwrap();
-
     const builder = Table.builder()
       .withId(tableId)
       .withBaseId(baseId)
@@ -575,6 +568,48 @@ describe('PostgresTableRecordRepository.updateOne', () => {
       .setDbFieldName(DbFieldName.rehydrate('col_status')._unsafeUnwrap())
       ._unsafeUnwrap();
 
+    return table;
+  };
+
+  it.each([
+    ['updateMany', null],
+    ['updateMany', ''],
+    ['updateManyStream', null],
+    ['updateManyStream', ''],
+  ] as const)('rejects %s returning a malformed record_id (%j)', async (method, invalidId) => {
+    const table = buildBulkUpdateTable();
+    const { db } = createRecordingDb(({ sql }) =>
+      sql.toLowerCase().includes('returning') && sql.includes('record_id')
+        ? [
+            { record_id: RECORD_ID, old_version: 1, new_version: 2 },
+            { record_id: invalidId, old_version: 1, new_version: 2 },
+          ]
+        : []
+    );
+    const repo = createRepository(db, table);
+    const context = {
+      operationAttribution: startOperationAttribution(),
+      actorId: ActorId.create(ACTOR_ID)._unsafeUnwrap(),
+    };
+    const id = RecordId.create(RECORD_ID)._unsafeUnwrap();
+    const update = table.updateRecord(id, new Map([[NAME_FIELD_ID, 'inactive']]))._unsafeUnwrap();
+
+    const result =
+      method === 'updateMany'
+        ? await repo.updateMany(context, table, RecordByIdsSpec.create([id]), update.mutateSpec)
+        : await repo.updateManyStream(context, table, [ok([update])]);
+    expect(result._unsafeUnwrapErr().message).toBe('Invalid RecordId');
+  });
+
+  it('generates bulk update SQL for explicit record ids', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2025-01-01T00:00:00.000Z'));
+
+    const actorId = ActorId.create(ACTOR_ID)._unsafeUnwrap();
+    const recordIdA = RecordId.create(`rec${'a'.repeat(16)}`)._unsafeUnwrap();
+    const recordIdB = RecordId.create(`rec${'b'.repeat(16)}`)._unsafeUnwrap();
+
+    const table = buildBulkUpdateTable();
     const mutateSpec = table
       .updateRecord(
         RecordId.create(RECORD_ID)._unsafeUnwrap(),
@@ -1476,7 +1511,9 @@ describe('PostgresTableRecordRepository.updateOne', () => {
         batches()
       )
     );
-    expect(normalResult.isOk()).toBe(true);
+    expect(normalResult._unsafeUnwrap().updatedRecords.map((row) => row.recordId)).toEqual([
+      recordId,
+    ]);
     expect(
       hasExistingForeignKeyLinkRead(toSnapshot(normalRun.driver.queries), SYMMETRIC_FIELD_ID)
     ).toBe(true);
@@ -1495,7 +1532,9 @@ describe('PostgresTableRecordRepository.updateOne', () => {
         }
       )
     );
-    expect(restoreResult.isOk()).toBe(true);
+    expect(restoreResult._unsafeUnwrap().updatedRecords.map((row) => row.recordId)).toEqual([
+      recordId,
+    ]);
 
     const queries = toSnapshot(restoreRun.driver.queries);
     expect(hasExistingForeignKeyLinkRead(queries, SYMMETRIC_FIELD_ID)).toBe(false);

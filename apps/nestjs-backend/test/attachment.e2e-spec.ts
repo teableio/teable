@@ -81,6 +81,54 @@ describe('OpenAPI AttachmentController (e2e)', () => {
     table = await createTable(baseId, { name: 'table1' });
   });
 
+  it('rejects non-table attachment tokens on create and mixed updates', async () => {
+    const prisma = app.get(PrismaService);
+    const field = await createField(table.id, { type: FieldType.Attachment });
+    const recordId = table.records[0].id;
+    const uploaded = await uploadAttachment(
+      table.id,
+      recordId,
+      field.id,
+      fs.createReadStream(filePath)
+    );
+    const valid = (uploaded.data.fields[field.id] as IAttachmentCellValue)[0]!;
+    expect(valid.presignedUrl).toBeTruthy();
+    const token = getRandomString(24);
+    const other = { token, name: 'other.txt' };
+    await prisma.attachments.create({
+      data: {
+        token,
+        hash: token,
+        size: 1,
+        mimetype: 'text/plain',
+        path: `app/${token}`,
+        createdBy: 'other',
+      },
+    });
+    try {
+      const url = `/table/${table.id}/record`;
+      const created = await defaultAxios.post(
+        url,
+        { fieldKeyType: FieldKeyType.Id, records: [{ fields: { [field.id]: [other] } }] },
+        { validateStatus: () => true }
+      );
+      expect(created.headers['x-teable-v2']).toBe('true');
+      expect(created.status).toBe(400);
+      await expect(
+        updateRecord(table.id, recordId, {
+          fieldKeyType: FieldKeyType.Id,
+          record: { fields: { [field.id]: [valid, other] } },
+        })
+      ).rejects.toMatchObject({ status: 400 });
+      const after = await getRecord(table.id, recordId, { fieldKeyType: FieldKeyType.Id });
+      expect(after.data.fields[field.id]).toEqual([
+        expect.objectContaining({ token: valid.token, presignedUrl: expect.any(String) }),
+      ]);
+    } finally {
+      await prisma.attachments.delete({ where: { token } });
+    }
+  });
+
   it('rejects signatures for backend-only cold archive upload types', async () => {
     // these prefixes are written exclusively by the backend flushers; a
     // client-signed upload could forge cold parts or burn untracked storage
@@ -502,6 +550,23 @@ describe('OpenAPI AttachmentController (e2e)', () => {
       await uploadFile(token, body, requestHeaders);
       return (await notify(token, undefined, name)).data;
     };
+
+    it('downloads a table file whose storage key contains a literal percent sign', async () => {
+      const storage = app.get(AttachmentsService).storageAdapter as LocalStorage;
+      const bucket = StorageAdapter.getBucket(UploadType.Table);
+      const key = `table/${table.id}100%`;
+      const file = path.join(storage.storageDir, bucket, key);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, 'percent fixture');
+      try {
+        const url = await storage.getPreviewUrl(bucket, key, 60, { 'Content-Type': 'text/plain' });
+        const response = await anonymousAxios().get(toAbsolute(url));
+        expect(response.status).toBe(200);
+        expect(response.data).toBe('percent fixture');
+      } finally {
+        fs.unlinkSync(file);
+      }
+    });
 
     it('rejects private reads without a token sealed to the requested path', async () => {
       const a = await uploadPrivate('attachment a', 'text/plain');

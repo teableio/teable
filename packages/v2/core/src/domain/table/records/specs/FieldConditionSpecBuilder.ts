@@ -39,6 +39,7 @@ import {
   linkConditionOperatorSchema,
   multipleSelectConditionOperatorSchema,
   numberConditionOperatorSchema,
+  recordConditionComparisonOperators,
   recordConditionOperatorSchema,
   recordConditionOperatorsExpectingArray,
   recordConditionOperatorsExpectingNull,
@@ -209,6 +210,50 @@ export const resolveFieldConditionSpecInput = (
     });
   }
   return ok({ accepted: true, input: adapted, operatorField, valueType });
+};
+
+const buildConditionalLookupSpec = (
+  field: Field,
+  { operator, value }: FieldConditionSpecInput,
+  { cellValueType }: FieldValueType
+): Result<ConditionalLookupConditionSpec, DomainError> => {
+  if (value && recordConditionComparisonOperators.has(operator)) {
+    if (isRecordConditionFieldReferenceValue(value)) {
+      const right = value.field();
+      const type = right.accept(new FieldValueTypeVisitor());
+      if (type.isErr()) return err(type.error);
+      if (
+        operator === 'isWithIn' ||
+        type.value.isMultipleCellValue.isMultiple() ||
+        right
+          .dbFieldType()
+          .map((storage) => storage.isJson())
+          .unwrapOr(false) ||
+        !type.value.cellValueType.equals(cellValueType)
+      ) {
+        return err(
+          domainError.validation({
+            message: 'Lookup comparison requires a compatible scalar field',
+          })
+        );
+      }
+    } else if (
+      cellValueType.equals(CellValueType.number()) &&
+      isRecordConditionLiteralValue(value)
+    ) {
+      // SQL compares numeric thresholds as doubles. Keep equality spellings intact.
+      const raw = value.toValue();
+      if (typeof raw === 'string' && raw.trim()) {
+        const threshold = Number(raw);
+        if (Number.isFinite(threshold)) {
+          return RecordConditionLiteralValue.create(threshold).map((literal) =>
+            ConditionalLookupConditionSpec.create(field, operator, literal)
+          );
+        }
+      }
+    }
+  }
+  return ok(ConditionalLookupConditionSpec.create(field, operator, value));
 };
 
 export class FieldConditionSpecBuilder {
@@ -417,7 +462,7 @@ export class FieldConditionSpecBuilder {
     }
 
     if (effectiveFieldType.equals(FieldType.conditionalLookup())) {
-      return ok(ConditionalLookupConditionSpec.create(specField, input.operator, input.value));
+      return buildConditionalLookupSpec(specField, input, valueType);
     }
 
     return err(domainError.validation({ message: 'Unsupported record condition field' }));

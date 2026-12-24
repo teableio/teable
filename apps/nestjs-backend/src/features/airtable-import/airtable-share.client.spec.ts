@@ -45,7 +45,7 @@ describe('AirtableShareClient view config', () => {
     fetchMock.mockResolvedValueOnce(new Response(SHARE_PAGE));
     fetchMock.mockResolvedValueOnce(new Response(body));
     const client = new AirtableShareClient();
-    await client.resolveShare('https://airtable.com/app1/shr1');
+    await client.resolveShare('https://airtable.com/app1/shr1', 'app1');
     return client;
   };
 
@@ -81,5 +81,40 @@ describe('AirtableShareClient view config', () => {
   ])('fails when the response %s', async (_, text) => {
     const client = await clientReading(bodyOf(text));
     await expect(client.fetchViewConfig('viw1')).rejects.toThrow();
+  });
+});
+
+describe('AirtableShareClient share link', () => {
+  const fetchMock = vi.fn<typeof fetch>();
+
+  beforeEach(() => {
+    vi.stubGlobal('fetch', fetchMock);
+    fetchMock.mockImplementation(async () => new Response(SHARE_PAGE));
+  });
+
+  afterEach(() => {
+    fetchMock.mockReset();
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    ['the link as given', 'https://airtable.com/app1/shr1/tbl1?blocks=hide', 'app1/shr1'],
+    ['the imported base when the link names none', 'https://airtable.com/shr1', 'app1/shr1'],
+    ['the imported base for a bare share id', 'shr1', 'app1/shr1'],
+    ['the base the link names, to report a mismatch', 'airtable.com/app2/shr1', 'app2/shr1'],
+    ['the share id, not "shr" in the base id', 'airtable.com/appAshrB/shr1', 'appAshrB/shr1'],
+  ])('requests %s', async (_, link, path) => {
+    await new AirtableShareClient().resolveShare(link, 'app1');
+    expect(fetchMock.mock.calls[0][0]).toBe(`https://airtable.com/${path}`);
+  });
+
+  it('refuses a link without a share id before any request', async () => {
+    await expect(
+      new AirtableShareClient().resolveShare(
+        'https://airtable.com/app1/tbl1/viw1?next=/shr1',
+        'app1'
+      )
+    ).rejects.toMatchObject({ reason: 'not_a_base' });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

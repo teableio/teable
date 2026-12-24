@@ -238,6 +238,24 @@ describe('RecordInsertBuilder', () => {
     ]);
   });
 
+  it('seeds each linked row once for computed updates, including restored ids', () => {
+    const { db } = createRecordingDb();
+    const { table, linkFieldId } = buildTable();
+    const ids = ['recRegular', 'legacy.imported-2', "rec-imported_o'brien"];
+    const build = (values: string[]) =>
+      new RecordInsertBuilder(db).buildInsertData({
+        table,
+        fieldValues: new Map([[linkFieldId.toString(), values.map((id) => ({ id }))]]),
+        context: { recordId: 'recMain', actorId: 'usr_test', now: '2025-01-01T00:00:00.000Z' },
+      });
+
+    const { extraSeedRecords } = build([...ids, ids[1]!])._unsafeUnwrap();
+    expect(extraSeedRecords).toHaveLength(1);
+    expect(extraSeedRecords[0]!.tableId.toString()).toBe(FOREIGN_TABLE_ID);
+    expect(extraSeedRecords[0]!.recordIds.map(String)).toEqual(ids);
+    expect(build([...ids, '']).isErr()).toBe(true);
+  });
+
   it('sets oneMany order column when link meta hasOrderColumn is true', () => {
     const { db } = createRecordingDb();
     const { table, linkFieldId } = buildTable({

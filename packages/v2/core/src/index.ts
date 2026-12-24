@@ -79,6 +79,7 @@ export * from './application/services/ViewOperationPluginRunner';
 export * from './application/services/ViewManualSortService';
 export * from './application/services/ViewUndoRedoService';
 export * from './application/services/ViewPluginCreationService';
+export * from './application/services/ViewSharePasswordService';
 export * from './application/services/FieldKeyResolverService';
 export * from './application/services/FieldDeletionSideEffectService';
 export * from './application/services/FieldDeletionPreparationService';
@@ -451,6 +452,10 @@ export * from './domain/table/records/TableRecordFields';
 export * from './domain/table/records/recordToFieldValues';
 export * from './domain/table/records/specs/RecordConditionOperators';
 export * from './domain/table/records/specs/RecordConditionValues';
+export {
+  resolveRecordConditionDateFormatting,
+  resolveRecordConditionDateRange,
+} from './domain/table/records/specs/RecordConditionDateRange';
 export * from './domain/table/records/specs/RecordByIdSpec';
 export * from './domain/table/records/specs/RecordByIdsSpec';
 export * from './domain/table/records/specs/IncomingLinkSelectedSpec';
@@ -752,6 +757,7 @@ export * from './ports/BatchMutationOrchestration';
 export * from './ports/ExecutionContext';
 export * from './ports/ViewPluginRepository';
 export * from './ports/ViewTrashSnapshotReader';
+export * from './ports/ViewSharePasswordHasher';
 export * from './ports/Logger';
 export * from './ports/Tracer';
 export * from './ports/TableQueryTraceAttributes';

@@ -419,6 +419,7 @@
     "issuesSummary_many": "Se ajustaron {{count}} elementos durante la importación:",
     "issuesSummary_other": "Se ajustaron {{count}} elementos durante la importación:",
     "issuesMore": "+{{count}} más",
+    "issuesShowAll": "Mostrar todo",
     "issue": {
       "fieldDegraded": "{{tableName}} / {{fieldName}}: {{fromType}} → {{toType}}",
       "fieldSkipped": "{{tableName}} / {{fieldName}} ({{fromType}}) omitido: {{reason}}",
@@ -427,7 +428,9 @@
       "valuesDropped_one": "{{tableName}} / {{fieldName}}: {{count}} valores descartados ({{reason}})",
       "valuesDropped_many": "{{tableName}} / {{fieldName}}: {{count}} valores descartados ({{reason}})",
       "valuesDropped_other": "{{tableName}} / {{fieldName}}: {{count}} valores descartados ({{reason}})",
-      "viewConfigDegraded": "{{tableName}} / vista \"{{viewName}}\": {{reason}}"
+      "viewConfigDegraded": "{{tableName}} / vista \"{{viewName}}\": {{reason}}",
+      "fieldRenamed": "{{tableName}} / {{fieldName}}: este nombre ya se usa en la tabla, así que el campo se llama «{{keptName}}»",
+      "fieldRenamedWithReason": "{{tableName}} / {{fieldName}} no renombrado: {{reason}}"
     },
     "phase": {
       "fetchingSchema": "Leyendo la estructura de la base de Airtable",
@@ -458,6 +461,7 @@
       "helpStep3": "Copia el enlace de solo lectura y pégalo en el campo de arriba",
       "linkPlaceholder": "Pega aquí el enlace compartido",
       "mismatch": "Este enlace compartido apunta a una base distinta de la seleccionada.",
+      "notSharedBase": "Este no es un enlace de base compartida (por ejemplo, se copió de la barra de direcciones). Sigue los pasos de abajo para obtener un enlace que contenga \"/shr\".",
       "disableReminder": "Listo: ya puedes desactivar el enlace compartido en Airtable."
     }
   },

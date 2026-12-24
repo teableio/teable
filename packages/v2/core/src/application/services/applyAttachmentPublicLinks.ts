@@ -67,7 +67,9 @@ export const applyAttachmentPublicLinks = async <T extends AttachmentItemLike>(
     const requestIndex = cells.map(({ location, items }) =>
       items.map((item) => {
         if (!item.id || !item.token) return -1;
-        const file = signed?.get(item.token)?.file;
+        const urls = signed?.get(item.token);
+        if (urls?.denied) return -1;
+        const file = urls?.file;
         requests.push({
           ...location,
           attachmentId: item.id,

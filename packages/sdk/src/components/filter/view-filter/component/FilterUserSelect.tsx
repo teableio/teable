@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { isMeTag, Me } from '@teable/core';
+import { FieldType, isMeTag, Me } from '@teable/core';
 import { User as UserIcon } from '@teable/icons';
 import { getRecordGetCollaborators, getUserCollaborators } from '@teable/openapi';
 import { cn, HoverCard, HoverCardContent, HoverCardPortal, HoverCardTrigger } from '@teable/ui-lib';
@@ -10,6 +10,7 @@ import { useIsReadOnlyPreview } from '../../../../hooks';
 import { useBaseId } from '../../../../hooks/use-base-id';
 import { useSession } from '../../../../hooks/use-session';
 import type { UserField, CreatedByField, LastModifiedByField } from '../../../../model';
+import { getUserFieldSelections } from '../../../../utils/getUserFieldSelections';
 import { UserTag } from '../../../cell-value';
 import { UserOption } from '../../../editor';
 import { BaseMultipleSelect, BaseSingleSelect } from './base';
@@ -196,6 +197,7 @@ const FilterUserSelect = (props: IFilterUserProps) => {
   const { data: collaboratorsData = defaultData } = useQuery({
     queryKey: ReactQueryKeys.baseCollaboratorListUser(baseId as string, {
       includeSystem: true,
+      scope: field.type === FieldType.User ? 'userField' : undefined,
       skip: 0,
       take: 100,
       search,
@@ -203,6 +205,18 @@ const FilterUserSelect = (props: IFilterUserProps) => {
     queryFn: ({ queryKey }) =>
       getUserCollaborators(queryKey[1], queryKey[2]).then((res) => res.data),
     enabled: !isReadOnlyPreview,
+  });
+
+  const missingIds = useMemo(() => {
+    if (isReadOnlyPreview || field.type !== FieldType.User || !props.value) return [];
+    const ids = Array.isArray(props.value) ? props.value : [props.value];
+    const visible = new Set(collaboratorsData.users.map((user) => user.id));
+    return ids.filter((id) => !isMeTag(id) && !visible.has(id));
+  }, [collaboratorsData.users, field.type, isReadOnlyPreview, props.value]);
+  const { data: selected } = useQuery({
+    queryKey: ['user-field-selections', baseId, missingIds],
+    queryFn: () => getUserFieldSelections(baseId as string, missingIds),
+    enabled: Boolean(baseId && missingIds.length),
   });
 
   const { data: recordCollaboratorsData } = useQuery({
@@ -219,7 +233,7 @@ const FilterUserSelect = (props: IFilterUserProps) => {
 
   const data = isReadOnlyPreview
     ? recordCollaboratorsData
-    : collaboratorsData?.users?.map((item) => ({
+    : [...(selected ?? []), ...collaboratorsData.users].map((item) => ({
         userId: item.id,
         userName: item.name,
         email: item.email,

@@ -10,6 +10,7 @@ import {
   oauthDelete,
 } from '@teable/openapi';
 import type { CreateAccessTokenRo, CreateAccessTokenVo, ITableFullVo } from '@teable/openapi';
+import { verifySharePassword } from '../src/utils/share-password-hash';
 import { createNewUserAxios } from './utils/axios-instance/new-user';
 import {
   createBase,
@@ -542,11 +543,12 @@ describe('public oRPC identity, resource and nested authorization', () => {
     };
     const before = await snapshot();
     expect(before.shareId).toBe(shareId);
-    expect(before.shareMeta.password).toBe(password);
+    expect(before.shareMeta.password).toMatch(/^hashed-share-password:v1:/);
+    expect(JSON.stringify(before)).not.toContain(password);
     const redacted = await snapshot(bearer(reader));
     expect(redacted).not.toHaveProperty('shareId');
     expect(redacted).not.toHaveProperty('shareMeta');
-    expect(JSON.stringify(redacted)).not.toContain(password);
+    expect(JSON.stringify(redacted)).not.toContain(before.shareMeta.password);
     expect(JSON.stringify(redacted)).not.toContain(shareId);
     const mixed = {
       tableId: table.id,
@@ -573,7 +575,10 @@ describe('public oRPC identity, resource and nested authorization', () => {
     expect((await call('/tables/applyViewSnapshot', mixed, bearer(both))).status).toBe(200);
     const changed = await snapshot();
     expect(changed.name).toBe('mixed permitted update');
-    expect(changed.shareMeta.password).toBe('new-private-share-password');
+    expect(changed.shareMeta.password).toMatch(/^hashed-share-password:v1:/);
+    await expect(
+      verifySharePassword(changed.shareMeta.password, 'new-private-share-password')
+    ).resolves.toBe(true);
   });
 
   it('denies publishing a known share identifier through view creation without share scope', async () => {

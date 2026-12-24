@@ -337,7 +337,7 @@ export const resolveDeferredMatches = async (params: {
         });
       } else if (ids.size) {
         const recordIds: RecordId[] = [];
-        for (const id of ids) recordIds.push(yield* RecordId.create(id));
+        for (const id of ids) recordIds.push(yield* RecordId.forLookup(id));
         targets.push({ tableId: edge.toTableId, recordIds });
       } else if (
         matched.unchanged &&

@@ -41,11 +41,18 @@ export const isBackendOnlyObjectKey = (key: string): boolean => {
   return dir !== undefined && BACKEND_ONLY_DIRS.has(dir);
 };
 
-/** A stored path that may be read back or signed: a non-empty key outside the backend-only dirs. */
-export const isServableObjectKey = (key: unknown): key is string =>
-  typeof key === 'string' && key !== '' && !isBackendOnlyObjectKey(key);
+const tablePrefix = StorageAdapter.getDir(UploadType.Table) + '/';
 
-/** The thumbnail paths of a row, without any that points into a backend-only dir. */
+/** Only canonical, bucket-relative table keys can be used as cell files or thumbnails. */
+export const isServableObjectKey = (key: unknown): key is string =>
+  typeof key === 'string' &&
+  key.startsWith(tablePrefix) &&
+  !key.endsWith('/') &&
+  // eslint-disable-next-line no-control-regex
+  !/[\\?#\x00-\x1f\x7f]|%(?:25)*(?:00|2e|2f|5c)/i.test(key) &&
+  posix.normalize(key) === key;
+
+/** Only return thumbnails in the same storage namespace as the original. */
 export const servableThumbnailPaths = (paths: { sm?: string; lg?: string } | undefined) => ({
   sm: isServableObjectKey(paths?.sm) ? paths?.sm : undefined,
   lg: isServableObjectKey(paths?.lg) ? paths?.lg : undefined,

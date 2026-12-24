@@ -15,7 +15,7 @@ import {
   type IExecutionContext,
   type ILogger,
   type RecordId,
-  type TableRecord,
+  TableRecord,
   startOperationAttribution,
 } from '@teable/v2-core';
 import { ok } from 'neverthrow';
@@ -265,10 +265,15 @@ describe('PostgresTableRecordRepository streaming retention', () => {
         } as IEventBus,
       }
     );
-    const records = Array.from(
-      { length: 3 },
-      () => table.createRecord(new Map())._unsafeUnwrap().record
-    );
+    const records = [
+      table.createRecord(new Map())._unsafeUnwrap().record,
+      TableRecord.fromRawFieldValues({
+        id: 'legacy.imported-2',
+        tableId: table.id(),
+        fields: {},
+      })._unsafeUnwrap(),
+      table.createRecord(new Map())._unsafeUnwrap().record,
+    ];
     const transaction = new PostgresUnitOfWorkTransaction({} as never, 'data');
     const result = await repository.insertManyStream(
       { operationAttribution: startOperationAttribution(), actorId, transaction },

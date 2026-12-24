@@ -199,7 +199,9 @@ describe('conditionNullMatch', () => {
     if (!(conditionalSpec instanceof RecordValueConditionSpec)) {
       throw new Error('Expected a conditional-lookup value condition');
     }
-    expect(conditionNullMatchForSpec(conditionalSpec)).toBe('true');
+    expect(conditionNullMatchForSpec(conditionalSpec)).toBe('false');
+    expect(conditionNullMatch(conditionalLookup, 'isGreater', numberValue)).toBe('false');
+    expect(conditionNullMatch(conditionalLookup, 'isEmpty')).toBe('true');
   });
 
   it('returns dynamic for field-reference RHS', () => {

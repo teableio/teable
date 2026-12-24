@@ -1295,7 +1295,7 @@ export class ComputedFieldBackfillService implements IComputedFieldBackfillServi
             const hasMore = rows.length > size;
             const recordIdResults = rows
               .slice(0, size)
-              .map((row) => RecordId.create(String((row as { __id: unknown }).__id)));
+              .map((row) => RecordId.forLookup((row as { __id: unknown }).__id));
             const invalidRecordId = recordIdResults.find((result) => result.isErr());
             if (invalidRecordId?.isErr()) return err(invalidRecordId.error);
             batchRecordIds = recordIdResults.map((result) => result._unsafeUnwrap());

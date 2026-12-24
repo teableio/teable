@@ -1068,7 +1068,8 @@
     },
     "email": {
       "testEmailError": "メール設定エラー {{message}}",
-      "transporterInvalid": "メール設定が無効です：{{detail}}"
+      "transporterInvalid": "メール設定が無効です：{{detail}}",
+      "mailServerHostBlocked": "メールサーバー {{host}} はプライベートネットワークまたは解決できないアドレスを指しているためブロックされました。セルフホスト環境では TEABLE_SSRF_TRUSTED_ORIGINS で許可できます。"
     },
     "auth": {
       "invalidConfirm": "確認の入力が無効です",
@@ -1749,7 +1750,7 @@
         "emailMissing": "メールアドレスを取得できませんでした",
         "accountExists": "このメールアドレスには既存のログイン方法があります。その方法でログインしてから、アカウント設定で新しい方法を連携してください。",
         "accountExistsWithProviders": "このメールアドレスは既に{{providers}}でログインできます。既存の方法でログインしてから、アカウント設定で新しい方法を連携してください。",
-        "userTableLocked": "このアプリには既に App ユーザーがいるため、ユーザーテーブルを変更できません。",
+        "userTableLocked": "このアプリにはすでにユーザーがいるため、別のユーザーテーブルは選択できません。",
         "emailAmbiguous": "このメールアドレスを使うプロフィールが複数あります"
       },
       "previewOriginNotReady": "プレビューアプリの準備ができていません。プレビューを再読み込みして、もう一度お試しください。",
@@ -1760,14 +1761,15 @@
       },
       "customDomainNotConfigured": "カスタムドメインが設定されていません",
       "vercelTokenNotConfigured": "App Builder の設定に Vercel トークンが設定されていません",
-      "managedFieldReadOnly": "この列はアプリのログインが管理しているため編集できません",
-      "managedRecordReadOnly": "ログインプロフィールの行はアプリのログインが管理しているため、ここでは追加や削除ができません",
+      "managedFieldReadOnly": "ログイン用のメールアドレスを編集する権限がありません",
+      "managedRecordReadOnly": "ログインプロフィールのレコードを追加または削除する権限がありません",
       "deleteSandboxCloseFailed": "サンドボックスを閉じられませんでした。何も削除されていません。再試行してください"
     },
     "reward": {
       "notFound": "リワードが見つかりません",
       "unsupportedSourceType": "サポートされていないリワードソースタイプです",
       "maxClaimsReached": "今週の受け取り回数（2 回）をすべて使用しました",
+      "maxSpaceClaimsReached": "このスペースは今月の受け取り回数（2 回）をすべて使用しました",
       "verificationFailed": "検証に失敗しました: {{errors}}",
       "alreadyClaimedThisWeek": "このアカウントは今週すでにクレジットを受け取っています",
       "invalidPostUrl": "投稿リンクが無効です",

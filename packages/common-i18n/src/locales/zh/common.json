@@ -1923,17 +1923,17 @@
     "leftAmount": "剩余算力",
     "shareYourWork": "分享模板领算力",
     "shareYourWorkCash": "分享模板，赚取 30% 现金分成",
-    "shareYourWorkCredits": "每次分享得 500 算力",
+    "shareYourWorkCredits": "每次分享得 200 算力",
     "shareWork": {
       "kicker": "分享模板领算力",
       "hookCash": "用户通过你的模板付费，<br/>你可获得 <figure>30%</figure> 现金分成",
-      "hookCredits": "X 和 LinkedIn<br/>每周各可领取 <figure>500</figure> 算力",
-      "chip": "另可在 X 和 LinkedIn 每周各领取 500 算力",
+      "hookCredits": "每次分享得 <figure>200</figure> 算力<br/>每个空间每月最多 2 次",
+      "chip": "另可每次分享得 200 算力，每个空间每月最多 2 次",
       "prompt": {
         "creditsAndCash": "分享模板，赚取算力和现金分成",
-        "creditsAndCashRule": "X 和 LinkedIn 每周各可领取 500 算力；用户通过模板付费，你可获得 30% 现金分成",
+        "creditsAndCashRule": "每次分享得 200 算力，每个空间每月最多 2 次；用户通过模板付费，你可获得 30% 现金分成",
         "credits": "分享模板，领取算力",
-        "creditsRule": "X 和 LinkedIn 每周各可领取 500 算力",
+        "creditsRule": "每次分享得 200 算力，每个空间每月最多 2 次",
         "cash": "分享模板，赚取现金分成",
         "cashRule": "用户通过你的模板付费，你可获得 30% 现金分成",
         "toX": "分享到 X",
@@ -1974,7 +1974,7 @@
         "linkMissing": "帖子中缺少模板链接，无法领取算力"
       },
       "claim": {
-        "button": "领取 500 算力",
+        "button": "领取 200 算力",
         "label": "提交帖子链接，领取算力",
         "retry": "重新领取",
         "verifying": "正在验证帖子",
@@ -1985,7 +1985,7 @@
         "reasonWithNext": "{{reason}}。{{next}}。"
       },
       "hookMetaNoSpace": "算力已发放，有效期 30 天。",
-      "rule": "X 和 LinkedIn 每周各可领取一次，每次 500 算力，有效期 30 天",
+      "rule": "每次分享得 200 算力，每个空间每月最多 2 次，有效期 30 天",
       "goesTo": "发放至 {{space}}",
       "pending": "正在验证 {{platform}} 帖子",
       "pendingView": "查看",
@@ -1995,12 +1995,13 @@
         "mustLinkTemplate": "请在帖子中添加模板链接，或重新分享",
         "alreadyClaimedThisWeek": "可以分享到另一个平台，或下周再试",
         "nextWeek": "请下周再试",
+        "nextMonth": "请下月再试",
         "notReadable": "请确认帖子已公开，稍后重试"
       },
       "result": {
-        "amount": "+500 算力",
+        "amount": "+200 算力",
         "body": "已发放至 <b>{{space}}</b>，有效期 30 天。",
-        "other": "若本周尚未在 {{platform}} 领取，可再分享一次。",
+        "other": "每个空间每月可领取 2 次。若还有次数，可再分享到 {{platform}}。",
         "postOther": "分享到 {{platform}}",
         "done": "完成"
       }
@@ -2010,7 +2011,7 @@
       "invalidUrl": "请输入有效的 X 或 LinkedIn 帖子链接",
       "claiming": "领取中…",
       "congratulations": "恭喜！",
-      "claimSuccess": "你已成功领取 500 算力！",
+      "claimSuccess": "你已成功领取 200 算力！",
       "verifying": "正在验证你的帖子…",
       "verifyingDescription": "我们正在检查你的帖子内容，通常需要几秒钟",
       "verifyFailed": "验证失败",
@@ -2031,6 +2032,7 @@
     "snapshotTimeout": "读取帖子超时",
     "alreadyClaimedThisWeek": "该账号本周已领取过算力",
     "maxClaimsReached": "本周 2 次领取机会已用完",
+    "maxSpaceClaimsReached": "该空间本月 2 次领取机会已用完",
     "postTooOld": "帖子发出已超过 {{hours}} 小时",
     "manage": {
       "title": "奖励管理",

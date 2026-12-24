@@ -158,6 +158,16 @@ describe('TeableJwtService', () => {
     expect(digest).not.toBe(createHmac('sha256', 'primary').update('input').digest('hex'));
   });
 
+  it('gives the digest under every listed secret, the signing one first', () => {
+    const digests = makeService('primary', 'old').hmacs('purpose-a', 'input');
+
+    expect(digests).toEqual([
+      makeService('primary').hmac('purpose-a', 'input'),
+      makeService('old').hmac('purpose-a', 'input'),
+    ]);
+    expect(makeService('primary').hmacs('purpose-a', 'input')).toEqual([digests[0]]);
+  });
+
   it('matches a digest made under any listed secret, for the same purpose and input only', () => {
     const service = makeService('primary', 'old');
     const beforeRotation = makeService('old').hmac('purpose-a', 'input');

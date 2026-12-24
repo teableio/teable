@@ -17,6 +17,27 @@ export const newViewSharePasswordSchema = z.string().min(6);
  */
 export const VIEW_SHARE_PASSWORD_RECORD_PREFIX = 'hashed-share-password:';
 
+/** The rules for a share password someone sets, as typed. */
+export const validateNewViewSharePassword = (password: string): Result<void, DomainError> => {
+  if (!newViewSharePasswordSchema.safeParse(password).success) {
+    return err(
+      domainError.validation({
+        code: 'view.share_password_too_short',
+        message: 'A new share password must be at least 6 characters',
+      })
+    );
+  }
+  if (password.startsWith(VIEW_SHARE_PASSWORD_RECORD_PREFIX)) {
+    return err(
+      domainError.validation({
+        code: 'view.share_password_reserved',
+        message: `A share password cannot start with "${VIEW_SHARE_PASSWORD_RECORD_PREFIX}"`,
+      })
+    );
+  }
+  return ok(undefined);
+};
+
 const viewShareMetaSchema = z
   .object({
     allowCopy: z.boolean().optional(),

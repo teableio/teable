@@ -1,3 +1,4 @@
+import type { IImportGoogleSheetFailureCode } from '@teable/openapi';
 import type {
   IGoogleGridSampleResponse,
   IGoogleSampleRowsResponse,
@@ -26,6 +27,28 @@ export class GoogleSheetApiError extends Error {
     this.name = 'GoogleSheetApiError';
   }
 }
+
+/**
+ * The Sheets API refuses Excel files kept in Drive (the Picker still offers
+ * them) with a 400 FAILED_PRECONDITION whose message names the Office format.
+ */
+export const isOfficeFileError = (error: unknown): boolean =>
+  error instanceof GoogleSheetApiError &&
+  error.status === 400 &&
+  /must not be an Office file/i.test(error.message);
+
+/**
+ * The refusals a caller should act on instead of retrying. Clients read this
+ * code; the message is for people and may be reworded.
+ */
+export const classifyGoogleSheetImportError = (
+  error: unknown
+): IImportGoogleSheetFailureCode | undefined => {
+  if (!(error instanceof GoogleSheetApiError)) return undefined;
+  if (error.status === 403 || error.status === 404) return 'spreadsheetNotAccessible';
+  if (isOfficeFileError(error)) return 'officeFile';
+  return undefined;
+};
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 

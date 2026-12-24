@@ -146,6 +146,44 @@ describe('GetViewCollaboratorsHandler', () => {
     expect(directory.listBaseUsers).not.toHaveBeenCalled();
   });
 
+  // A share that leaves its records out reveals no users its rows name; the Form's
+  // all-mode list does not come from rows and stays.
+  it('names no referenced users for a share without its records', async () => {
+    const grid = buildTable('grid');
+    const form = buildTable('form');
+    const tables = new MemoryTableRepository();
+    await tables.insert(context, grid.table);
+    const records = createRecordRepository(['usr-ref']);
+    const directory = createDirectory();
+    const handler = new GetViewCollaboratorsHandler(tables, records.repository, directory.service);
+    const query = GetViewCollaboratorsQuery.create({
+      tableId: grid.tableId.toString(),
+      viewId: grid.viewId.toString(),
+      fieldId: grid.userFieldId.toString(),
+      includeRecords: false,
+    })._unsafeUnwrap();
+
+    expect((await handler.handle(context, query))._unsafeUnwrap().collaborators).toEqual([]);
+    expect(records.findDistinctUserIds).not.toHaveBeenCalled();
+    expect(directory.listUsersByIds).not.toHaveBeenCalled();
+
+    const formTables = new MemoryTableRepository();
+    await formTables.insert(context, form.table);
+    const formHandler = new GetViewCollaboratorsHandler(
+      formTables,
+      records.repository,
+      directory.service
+    );
+    const formQuery = GetViewCollaboratorsQuery.create({
+      tableId: form.tableId.toString(),
+      viewId: form.viewId.toString(),
+      includeRecords: false,
+    })._unsafeUnwrap();
+    expect((await formHandler.handle(context, formQuery))._unsafeUnwrap().collaborators).toEqual([
+      { userId: 'usr-base', userName: 'Base User', avatar: 'base.png' },
+    ]);
+  });
+
   it('returns an empty result without querying the directory when no records reference users', async () => {
     const fixture = buildTable('grid');
     const tables = new MemoryTableRepository();

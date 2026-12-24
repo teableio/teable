@@ -76,6 +76,15 @@ describe('RecordId', () => {
     expect(RecordId.create(wrongPrefix).isErr()).toBe(true);
   });
 
+  it('preserves restored ids only when referencing persisted records', () => {
+    const id = "rec-imported_o'brien";
+    expect(RecordId.forLookup(id)._unsafeUnwrap().toString()).toBe(id);
+    expect(RecordId.create(id).isErr()).toBe(true);
+    for (const invalid of ['', 'a\0b', null, undefined, 42]) {
+      expect(RecordId.forLookup(invalid).isErr()).toBe(true);
+    }
+  });
+
   it('only treats generated-format ids as canonical', () => {
     expect(RecordId.isCanonical(`rec${'d'.repeat(16)}`)).toBe(true);
     expect(RecordId.isCanonical(`rec${'d'.repeat(17)}`)).toBe(false);

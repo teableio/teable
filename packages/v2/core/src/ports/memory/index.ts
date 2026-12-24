@@ -7,3 +7,4 @@ export * from './MemoryQueryBus';
 export * from './MemoryTableRepository';
 export * from './MemoryUndoRedoStore';
 export * from './EventBusDomainWriteTransaction';
+export * from './PlainViewSharePasswordHasher';

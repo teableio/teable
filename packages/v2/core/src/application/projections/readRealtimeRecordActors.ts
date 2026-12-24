@@ -22,7 +22,7 @@ export const readRealtimeRecordActors = (
 ) =>
   safeTry(async function* () {
     const ids: RecordId[] = [];
-    for (const id of recordIds) ids.push(yield* RecordId.create(id));
+    for (const id of recordIds) ids.push(yield* RecordId.forLookup(id));
     const committedTable = context.getCommittedTable?.(tableId.toString());
     // The write already supplied its lease-protected table. Reuse it only for this
     // committed projection scope and exact base/table; other deliveries still load

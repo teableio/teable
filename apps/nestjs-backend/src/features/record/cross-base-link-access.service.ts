@@ -63,7 +63,8 @@ export class CrossBaseLinkAccessService {
   /**
    * Principals whose reach is decided elsewhere are not checked here:
    * - no user: an internal job (import, duplication, ...), not a caller probing another base;
-   * - robots (automation/app tokens): no collaborator rows, scoped by tempAuthBaseId;
+   * - robots (automation/app tokens): no collaborator rows, scoped by tempAuthBaseId (a
+   *   script's base-scoped token carries a real user and is checked like that user);
    * - share views: the share decides which linked records its visitors may pick.
    */
   private isExempt(): boolean {
@@ -71,7 +72,7 @@ export class CrossBaseLinkAccessService {
     return (
       !userId ||
       isRobot(userId) ||
-      Boolean(this.cls.get('tempAuthBaseId')) ||
+      (Boolean(this.cls.get('tempAuthBaseId')) && !this.cls.get('baseScopedUserToken')) ||
       Boolean(this.cls.get('shareViewId'))
     );
   }

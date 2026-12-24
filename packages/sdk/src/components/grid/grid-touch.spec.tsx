@@ -36,6 +36,15 @@ const nextFrames = async () => {
   });
 };
 
+// The scroller runs its fling on a timer here: happy-dom's animation frames are not native
+const glide = async () => {
+  await act(async () => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    setTimeout(resolve, 60);
+    await promise;
+  });
+};
+
 const renderGrid = async () => {
   const gridRef: RefObject<IGridRef | null> = { current: null };
   const onRowExpand = vi.fn();
@@ -103,13 +112,25 @@ const tap = (container: HTMLElement, y: number) => {
   }
 };
 
-const touch = (target: HTMLElement, type: 'touchStart' | 'touchMove', pageY: number) =>
-  fireEvent(
-    target,
-    createEvent[type](target, {
-      changedTouches: [{ identifier: 0, target, pageX: 100, pageY, clientX: 100, clientY: pageY }],
-    } as never)
-  );
+const touch = (
+  target: HTMLElement,
+  type: 'touchStart' | 'touchMove' | 'touchEnd',
+  pageY: number,
+  timeStamp?: number
+) => {
+  const event = createEvent[type](target, {
+    changedTouches: [{ identifier: 0, target, pageX: 100, pageY, clientX: 100, clientY: pageY }],
+  } as never);
+  // The speed of a fling is taken from the times of the touches
+  if (timeStamp != null) Object.defineProperty(event, 'timeStamp', { value: timeStamp });
+  fireEvent(target, event);
+};
+
+const fling = (container: HTMLElement) => {
+  touch(container, 'touchStart', 380, 1000);
+  for (let i = 1; i <= 6; i++) touch(container, 'touchMove', 380 - i * 40, 1000 + i * 16);
+  touch(container, 'touchEnd', 140, 1100);
+};
 
 describe('grid touch panning', () => {
   beforeEach(() => {
@@ -160,5 +181,46 @@ describe('grid touch panning', () => {
 
     expect(scrollTop()).toBeLessThan(top);
     expect(scrollbars().horizontal.scrollLeft).toBe(left);
+  });
+
+  it('stays at the record it was sent to while a fling was gliding', async () => {
+    const { gridRef, container } = await renderGrid();
+    fling(container);
+    const released = scrollTop();
+    await glide();
+    expect(scrollTop()).toBeGreaterThan(released);
+
+    act(() => gridRef.current!.scrollToItem([0, 150]));
+    const located = scrollTop();
+    expect(located).toBeGreaterThan(released + 1000);
+    await glide();
+
+    expect(scrollTop()).toBe(located);
+  });
+
+  it('stops gliding at a record already in view', async () => {
+    const { gridRef, container } = await renderGrid();
+    act(() => gridRef.current!.scrollTo(undefined, 2000));
+    publishScroll();
+    fling(container);
+    publishScroll();
+    const released = scrollTop();
+    const inView = Math.ceil(released / GRID_DEFAULT.rowHeight) + 3;
+
+    act(() => gridRef.current!.scrollToItem([0, inView]));
+    await glide();
+
+    expect(scrollTop()).toBe(released);
+  });
+
+  it('keeps gliding when a grid that follows it hands its scroll back', async () => {
+    const { gridRef, container } = await renderGrid();
+    fling(container);
+    const released = scrollTop();
+
+    act(() => gridRef.current!.scrollTo(scrollbars().horizontal.scrollLeft, undefined));
+    await glide();
+
+    expect(scrollTop()).toBeGreaterThan(released);
   });
 });

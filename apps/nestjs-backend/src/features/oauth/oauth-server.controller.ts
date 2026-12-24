@@ -18,6 +18,7 @@ import type { IClsStore } from '../../types/cls';
 import { ZodValidationPipe } from '../../zod.validation.pipe';
 import { EnsureLogin } from '../auth/decorators/ensure-login.decorator';
 import { Public } from '../auth/decorators/public.decorator';
+import { CookieSessionGuard } from '../auth/mobile-auth/cookie-session.guard';
 import { OAuthClientGuard } from './guard/oauth2-client.guard';
 import { DeviceAuthorizationError, OAuthDeviceService } from './oauth-device.service';
 import type { IClientRegistrationRequest } from './oauth-registration.service';
@@ -55,8 +56,11 @@ export class OAuthServerController {
   // second reply once the handler settles and crash with ERR_HTTP_HEADERS_SENT.
   // Error paths still reach the global exception filter, which writes the
   // response only when headers have not been sent.
+  // A client the user approved before gets its code back at once: only the browser session
+  // may start a grant, or a token confined to a base or an agent trades itself for an OAuth one.
   @EnsureLogin()
   @Get('authorize')
+  @UseGuards(CookieSessionGuard)
   async authorize(@Res() res: Response, @Req() req: Request) {
     await this.oauthServerService.authorize(req, res);
   }
@@ -73,6 +77,7 @@ export class OAuthServerController {
 
   @EnsureLogin()
   @Post('decision')
+  @UseGuards(CookieSessionGuard)
   async decision(@Res() res: Response, @Req() req: Request) {
     return this.oauthServerService.decision(req, res);
   }
@@ -150,12 +155,14 @@ export class OAuthServerController {
   /** What the approval page shows for a user code the person typed or followed a link with. */
   @EnsureLogin()
   @Get('device/:userCode')
+  @UseGuards(CookieSessionGuard)
   async deviceApp(@Param('userCode') userCode: string): Promise<DeviceAppGetVo> {
     return this.oauthDeviceService.getDeviceApp(userCode);
   }
 
   @EnsureLogin()
   @Post('device/decision')
+  @UseGuards(CookieSessionGuard)
   async deviceDecision(
     @Body(new ZodValidationPipe(deviceDecisionRoSchema)) body: IDeviceDecisionRo
   ): Promise<void> {
@@ -168,6 +175,7 @@ export class OAuthServerController {
   }
 
   @Get('decision/:transactionId')
+  @UseGuards(CookieSessionGuard)
   async transaction(
     @Req() req: Request,
     @Param('transactionId') transactionId: string

@@ -64,10 +64,12 @@ type UnitOfWorkTransactionState =
   | 'rollingBack'
   | 'rolledBack';
 
+type RollbackHandler = Parameters<NonNullable<IUnitOfWorkTransaction['afterRollback']>>[0];
+
 export class PostgresUnitOfWorkTransaction<DB> implements IUnitOfWorkTransaction {
   readonly kind = 'unitOfWorkTransaction' as const;
   private readonly afterCommitHandlers: UnitOfWorkAfterCommitHandler[] = [];
-  private readonly afterRollbackHandlers: UnitOfWorkAfterCommitHandler[] = [];
+  private readonly afterRollbackHandlers: RollbackHandler[] = [];
   private state: UnitOfWorkTransactionState = 'pending';
 
   constructor(
@@ -100,7 +102,7 @@ export class PostgresUnitOfWorkTransaction<DB> implements IUnitOfWorkTransaction
     this.afterCommitHandlers.push(handler);
   }
 
-  afterRollback(handler: UnitOfWorkAfterCommitHandler): void {
+  afterRollback(handler: RollbackHandler): void {
     if (this.state === 'rolledBack') {
       void handler();
       return;
@@ -129,7 +131,7 @@ export class PostgresUnitOfWorkTransaction<DB> implements IUnitOfWorkTransaction
     this.state = 'committed';
   }
 
-  async runAfterRollbackHandlers(): Promise<void> {
+  async runAfterRollbackHandlers(scope?: 'savepoint'): Promise<void> {
     if (this.state !== 'pending') {
       return;
     }
@@ -140,7 +142,7 @@ export class PostgresUnitOfWorkTransaction<DB> implements IUnitOfWorkTransaction
       if (!handler) {
         continue;
       }
-      await handler();
+      await handler(scope);
     }
     this.state = 'rolledBack';
   }
@@ -161,7 +163,7 @@ export class PostgresUnitOfWorkTransaction<DB> implements IUnitOfWorkTransaction
         this.afterCommitHandlers.length = afterCommitCountBefore;
         const rolledBackHandlers = this.afterRollbackHandlers.splice(afterRollbackCountBefore);
         for (const handler of rolledBackHandlers) {
-          await handler();
+          await handler('savepoint');
         }
       },
     };
@@ -584,10 +586,10 @@ export class PostgresUnitOfWork<DB = unknown> implements IUnitOfWork {
       await txSavepoint?.rollback();
       if (rollback.isErr()) {
         batchTx?.markRollbackOnly(rollback.error);
-        parent.afterRollback?.(() => child.runAfterRollbackHandlers());
+        parent.afterRollback?.((scope) => child.runAfterRollbackHandlers(scope));
         return err(rollback.error);
       }
-      await child.runAfterRollbackHandlers();
+      await child.runAfterRollbackHandlers('savepoint');
       throw error;
     }
 
@@ -599,10 +601,10 @@ export class PostgresUnitOfWork<DB = unknown> implements IUnitOfWork {
       await txSavepoint?.rollback();
       if (rollbackResult.isErr()) {
         batchTx?.markRollbackOnly(rollbackResult.error);
-        parent.afterRollback?.(() => child.runAfterRollbackHandlers());
+        parent.afterRollback?.((scope) => child.runAfterRollbackHandlers(scope));
         return err(rollbackResult.error);
       }
-      await child.runAfterRollbackHandlers();
+      await child.runAfterRollbackHandlers('savepoint');
       return err(failureReason);
     }
 
@@ -613,14 +615,14 @@ export class PostgresUnitOfWork<DB = unknown> implements IUnitOfWork {
       await txSavepoint?.rollback();
       const releaseError = toUnexpectedUnitOfWorkError(error);
       batchTx?.markRollbackOnly(releaseError);
-      parent.afterRollback?.(() => child.runAfterRollbackHandlers());
+      parent.afterRollback?.((scope) => child.runAfterRollbackHandlers(scope));
       return err(releaseError);
     }
 
     txSavepoint?.commit();
     batchSavepoint?.commit();
     parent.afterCommit?.(() => child.runAfterCommitHandlers());
-    parent.afterRollback?.(() => child.runAfterRollbackHandlers());
+    parent.afterRollback?.((scope) => child.runAfterRollbackHandlers(scope));
     return result;
   }
 

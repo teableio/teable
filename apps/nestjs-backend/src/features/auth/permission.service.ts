@@ -12,7 +12,7 @@ import {
   isRobot,
 } from '@teable/core';
 import { PrismaService } from '@teable/db-main-prisma';
-import { CollaboratorType } from '@teable/openapi';
+import { CollaboratorType, isTemplateLive } from '@teable/openapi';
 import cookie from 'cookie';
 import { intersection, union } from 'lodash';
 import { ClsService } from 'nestjs-cls';
@@ -27,6 +27,7 @@ import {
 import { sharePasswordHashMatches } from '../../utils/share-password-hash';
 import { CollaboratorModel } from '../model/collaborator';
 import { TemplateModel } from '../model/template';
+import { isAdminSession } from './admin-session';
 import { TeableJwtService } from './jwt/teable-jwt.service';
 import {
   currentQueuedCredentialCeiling,
@@ -497,6 +498,17 @@ export class PermissionService {
   }
 
   private async getPermissionBySpaceId(spaceId: string, includeInactiveResource?: boolean) {
+    if (this.cls.get('baseScopedUserToken')) {
+      throw new CustomHttpException(
+        `you have no permission to access this space`,
+        HttpErrorCode.RESTRICTED_RESOURCE,
+        {
+          localization: {
+            i18nKey: 'httpErrors.permission.notAllowedSpace',
+          },
+        }
+      );
+    }
     const role = await this.getRoleBySpaceId(spaceId, includeInactiveResource);
     if (!role) {
       throw new CustomHttpException(
@@ -519,7 +531,20 @@ export class PermissionService {
 
   private async getBasePermissions(baseId: string, includeInactiveResource?: boolean) {
     const tempAuthBaseId = this.cls.get('tempAuthBaseId');
-    if (tempAuthBaseId === baseId) {
+    // A base-scoped token that carries a real user is held to that user's own role, and to
+    // its one base: the owner grant below is for robots, which have no role of their own.
+    if (this.cls.get('baseScopedUserToken') && tempAuthBaseId !== baseId) {
+      throw new CustomHttpException(
+        `you have no permission to access this project`,
+        HttpErrorCode.RESTRICTED_RESOURCE,
+        {
+          localization: {
+            i18nKey: 'httpErrors.permission.notAllowedBase',
+          },
+        }
+      );
+    }
+    if (tempAuthBaseId === baseId && !this.cls.get('baseScopedUserToken')) {
       // Internal tokens can outlive the app/template snapshot that minted them.
       // Never let a retired base, or one in a trashed space, fall through to the owner grant.
       const base = await getBaseCached(this.cls, this.prismaService, baseId);
@@ -725,16 +750,20 @@ export class PermissionService {
    * was never live: its author can share it the moment it is submitted, and its link opens it
    * read-only like a published one (it stays out of the catalogue until approved). A newer
    * version of a template that was live stays with the reviewers, even if the template has been
-   * taken offline since: its links open the live version, or nothing.
+   * taken offline since: its links open the live version, or nothing. The snapshot of a draft
+   * that never went out opens to admins only, who preview it before publishing. Reviewers and
+   * admins look at both from their own session, not through a token that carries their identity.
    */
   private async templateForSnapshotBase(
     baseId: string
   ): Promise<{ id: string; baseId: string } | null> {
     const published = await this.templateModel.getTemplateRawByBaseId(baseId);
-    if (published?.id) return { id: published.id, baseId: published.snapshot.baseId };
+    if (published?.id && (isTemplateLive(published) || isAdminSession(this.cls))) {
+      return { id: published.id, baseId: published.snapshot.baseId };
+    }
     const pending = await this.templateModel.getPendingTemplateRawByBaseId(baseId);
     if (!pending) return null;
-    if (!pending.firstSubmission && !this.cls.get('user.isAdmin')) return null;
+    if (!pending.firstSubmission && !isAdminSession(this.cls)) return null;
     return { id: pending.id, baseId };
   }
 

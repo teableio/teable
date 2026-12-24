@@ -1,6 +1,5 @@
 import { inject, injectable } from '@teable/v2-di';
-import { err, ok, safeTry } from 'neverthrow';
-import type { Result } from 'neverthrow';
+import { err, ok, Result, safeTry } from 'neverthrow';
 
 import {
   loadBulkRecordExplicitScope,
@@ -262,13 +261,16 @@ export class DeleteRecordsHandler implements ICommandHandler<
               return ok(domainWrite.unchanged(deleteResult.value));
             }
 
+            const recordIds = Result.combine(
+              recordSnapshots.map((snapshot) => RecordId.forLookup(snapshot.id))
+            );
+            if (recordIds.isErr()) return err(recordIds.error);
+
             const events: NonEmptyDomainEvents = [
               RecordsDeleted.create({
                 tableId: table.id(),
                 baseId: table.baseId(),
-                recordIds: recordSnapshots.map((snapshot) =>
-                  RecordId.create(snapshot.id)._unsafeUnwrap()
-                ),
+                recordIds: recordIds.value,
                 recordSnapshots,
                 orchestration: {
                   operationId,

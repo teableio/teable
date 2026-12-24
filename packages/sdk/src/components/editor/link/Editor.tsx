@@ -193,6 +193,11 @@ export const LinkEditor = (props: ILinkEditorProps) => {
                 event.preventDefault();
                 dialogContentRef.current?.focus({ preventScroll: true });
               }}
+              // This Escape cancels what the IME is composing in the search field. Safari ends
+              // the composition before it sends the key, and only keyCode still tells.
+              onEscapeKeyDown={(event) => {
+                if (event.isComposing || event.keyCode === 229) event.preventDefault();
+              }}
             >
               <LinkEditorMain
                 {...props}

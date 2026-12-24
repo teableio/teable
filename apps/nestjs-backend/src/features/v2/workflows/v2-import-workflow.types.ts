@@ -12,6 +12,7 @@ export type IV2ImportPrincipal = Pick<
   | 'origin'
   | 'entry'
   | 'tempAuthBaseId'
+  | 'baseScopedUserToken'
   | 'authSource'
   | 'sandboxPrincipal'
   | 'chatTurn'

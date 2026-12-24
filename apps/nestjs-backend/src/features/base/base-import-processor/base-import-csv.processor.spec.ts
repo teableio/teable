@@ -420,8 +420,8 @@ describe('BaseImportCsvQueueProcessor', () => {
       const dataPrisma = {
         $queryRawUnsafe: vi
           .fn()
-          .mockResolvedValueOnce([])
-          .mockResolvedValueOnce([{ name: '__id' }, { name: 'fldText' }]),
+          .mockResolvedValueOnce([{ name: '__id' }, { name: 'fldText' }])
+          .mockResolvedValueOnce([]),
         $executeRawUnsafe: vi.fn(async (sql: string) => {
           executedSql.push(sql);
           return 1;
@@ -454,7 +454,6 @@ describe('BaseImportCsvQueueProcessor', () => {
             fieldIdMap: Record<string, string>;
             viewIdMap: Record<string, string>;
             fkMap: Record<string, string>;
-            attachmentsFields: { dbFieldName: string; id: string }[];
             notNullFieldMap: Map<string, { dbFieldType: string; isMultipleCellValue: boolean }>;
             fieldDbNameMap: Map<string, string>;
           },
@@ -505,7 +504,6 @@ describe('BaseImportCsvQueueProcessor', () => {
           fieldIdMap: {},
           viewIdMap: {},
           fkMap: {},
-          attachmentsFields: [],
           notNullFieldMap: new Map(),
           fieldDbNameMap: new Map([['fldText', 'fldMappedText']]),
         },
@@ -538,28 +536,42 @@ describe('BaseImportCsvQueueProcessor', () => {
     }
   );
 
-  it('drops ghost columns missing from the target table instead of aborting the insert', async () => {
+  it('drops ghost columns and non-table attachments from both rows and references', async () => {
     const executedSql: string[] = [];
     const dataKnex = Knex({ client: 'pg' });
     const dataPrisma = {
       $queryRawUnsafe: vi
         .fn()
-        // foreign keys info
-        .mockResolvedValueOnce([])
-        // columnInfo: the freshly-created table only has __id + fldText, NOT the ghost column
-        .mockResolvedValueOnce([{ name: '__id' }, { name: 'fldText' }]),
+        .mockResolvedValueOnce([{ name: '__id' }, { name: 'fldText' }, { name: 'files' }])
+        .mockResolvedValueOnce([]),
       $executeRawUnsafe: vi.fn(async (sql: string) => {
         executedSql.push(sql);
         return 1;
       }),
     };
+    const createMany = vi.fn().mockResolvedValue(undefined);
     const prismaService = {
       tableMeta: {
-        findUniqueOrThrow: vi.fn().mockResolvedValue({ dbTableName: 'bse_data.tbl_imported' }),
+        findUniqueOrThrow: vi.fn().mockResolvedValue({
+          dbTableName: 'bse_data.tbl_imported',
+          fields: [
+            {
+              type: FieldType.Attachment,
+              dbFieldName: 'files',
+              id: 'fldFiles',
+              notNull: true,
+            },
+            { type: FieldType.Attachment, dbFieldName: 'fldGhost', id: 'fldMissing' },
+          ],
+        }),
       },
-      txClient: vi.fn().mockReturnValue({
-        attachmentsTable: { createMany: vi.fn().mockResolvedValue(undefined) },
-      }),
+      attachments: {
+        findMany: vi.fn().mockResolvedValue([
+          { token: 'blocked', path: 'app/blocked' },
+          { token: 'safe', path: 'table/safe' },
+        ]),
+      },
+      txClient: vi.fn().mockReturnValue({ attachmentsTable: { createMany } }),
     };
     const dataDbClientManager = {
       dataPrismaForBase: vi.fn().mockResolvedValue(dataPrisma),
@@ -604,7 +616,22 @@ describe('BaseImportCsvQueueProcessor', () => {
 
     await processor.handleChunk(
       // fldGhost is an orphan physical column dumped into the .tea CSV with no matching field
-      [{ __id: 'recImported', fldText: 'Imported value', fldGhost: 'orphan value' }],
+      [
+        {
+          __id: 'recImported',
+          fldText: 'Imported value',
+          fldGhost: 'orphan value',
+          files: JSON.stringify([
+            { token: 'blocked', name: 'bad', path: 'table/blocked' },
+            { token: 'safe', name: 'good' },
+            { token: 'pending', name: 'metadata pending' },
+          ]),
+        },
+        {
+          __id: 'recOther',
+          files: JSON.stringify([{ token: 'blocked', name: 'bad' }]),
+        },
+      ],
       {
         baseId: 'bseImport',
         tableId: 'tblImport',
@@ -612,7 +639,6 @@ describe('BaseImportCsvQueueProcessor', () => {
         fieldIdMap: {},
         viewIdMap: {},
         fkMap: {},
-        attachmentsFields: [],
         notNullFieldMap: new Map(),
         fieldDbNameMap: new Map([['fldText', 'fldMappedText']]),
       },
@@ -623,6 +649,25 @@ describe('BaseImportCsvQueueProcessor', () => {
     expect(dataInsert).toBeDefined();
     expect(dataInsert).toContain('"fldText"');
     expect(dataInsert).not.toContain('fldGhost');
+    expect(dataInsert).not.toContain('blocked');
+    expect(dataInsert).toContain('table/safe');
+    expect(dataInsert).toContain('table/pending');
+    expect(dataInsert).toContain("'[]'");
+    expect(prismaService.attachments.findMany).toHaveBeenCalledTimes(1);
+    expect(createMany).toHaveBeenCalledWith({
+      data: [
+        expect.objectContaining({
+          token: 'safe',
+          recordId: 'recImported',
+          fieldId: 'fldFiles',
+        }),
+        expect.objectContaining({
+          token: 'pending',
+          recordId: 'recImported',
+          fieldId: 'fldFiles',
+        }),
+      ],
+    });
 
     await dataKnex.destroy();
   });
@@ -634,8 +679,8 @@ describe('BaseImportCsvQueueProcessor', () => {
     const dataPrisma = {
       $queryRawUnsafe: vi
         .fn()
-        .mockResolvedValueOnce([])
-        .mockResolvedValueOnce([{ name: '__id' }, { name: 'fldOwner' }]),
+        .mockResolvedValueOnce([{ name: '__id' }, { name: 'fldOwner' }])
+        .mockResolvedValueOnce([]),
       $executeRawUnsafe: vi.fn(async (sql: string) => {
         executedSql.push(sql);
         return 1;
@@ -716,7 +761,6 @@ describe('BaseImportCsvQueueProcessor', () => {
         fieldIdMap: {},
         viewIdMap: {},
         fkMap: {},
-        attachmentsFields: [],
         notNullFieldMap: new Map(),
         requiredUserFieldRelaxations: new Map(),
       },

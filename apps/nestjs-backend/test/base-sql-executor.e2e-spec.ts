@@ -61,6 +61,26 @@ describe('BaseSqlExecutorService', () => {
     ).rejects.toThrow('An error occurred while checking table access');
   });
 
+  it.each([
+    'WITH "Pg_class" AS (SELECT 1) -- \r SELECT relname::text FROM Pg_class',
+    `WITH "Pg_class" AS (SELECT 1) SELECT relname::text FROM /* /* */ ' */ Pg_class /* ' */`,
+    '(WITH pg_class AS (SELECT 1 AS relname) SELECT relname FROM pg_class) UNION SELECT relname::text FROM pg_class',
+    'SELECT relname::text FROM (pg_class)',
+    `(WITH pg_class AS (SELECT 'a' AS c) SELECT c FROM pg_class) UNION ALL (SELECT 'b') LIMIT (SELECT count(*) FROM pg_class)`,
+  ])('refuses a system catalog read in %j', async (sql) => {
+    await expect(baseSqlExecutorService.executeQuerySql(baseId, sql)).rejects.toThrow(
+      'An error occurred while checking table access'
+    );
+  });
+
+  it('runs a query with nested comments and a parenthesized operand', async () => {
+    const result = await baseSqlExecutorService.executeQuerySql(
+      baseId,
+      `(SELECT * FROM ${tableDbName} /* a /* nested */ note */) UNION ALL SELECT * FROM ${tableDbName} -- note\r`
+    );
+    expect(result).toBeDefined();
+  });
+
   it('read only role can read base', async () => {
     await expect(
       baseSqlExecutorService.executeQuerySql(baseId2, `select * from ${tableDbName}`, {

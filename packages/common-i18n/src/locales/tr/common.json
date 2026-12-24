@@ -1934,17 +1934,17 @@
     "leftAmount": "Kalan kredi",
     "shareYourWork": "Paylaş, kredi kazan",
     "shareYourWorkCash": "Şablonlarınızdan %30 nakit pay kazanın",
-    "shareYourWorkCredits": "Haftada X için 500, LinkedIn için 500 kredi",
+    "shareYourWorkCredits": "Paylaşım başına 200 kredi",
     "shareWork": {
       "kicker": "Şablon paylaş, kredi kazan",
       "hookCash": "Şablonunuzun getirdiği ücretli kullanıcılardan<br/><figure>%30</figure> nakit pay kazanın",
-      "hookCredits": "X ve LinkedIn'de<br/>haftada ayrı ayrı <figure>500</figure> kredi",
-      "chip": "X ve LinkedIn, her biri haftada bir kez: her seferinde 500 kredi",
+      "hookCredits": "Paylaşım başına <figure>200</figure> kredi,<br/>alan başına ayda en fazla iki kez",
+      "chip": "Paylaşım başına 200 kredi, alan başına ayda en fazla iki kez",
       "prompt": {
         "creditsAndCash": "Şablonunuzu paylaşarak kredi ve nakit kazanın",
-        "creditsAndCashRule": "X ve LinkedIn, her biri haftada bir kez: her seferinde 500 kredi; getirdiği ücretli kullanıcılardan %30 nakit",
+        "creditsAndCashRule": "Paylaşım başına 200 kredi, alan başına ayda en fazla iki kez; getirdiği ücretli kullanıcılardan %30 nakit",
         "credits": "Şablonunuzu paylaşarak kredi kazanın",
-        "creditsRule": "X ve LinkedIn, her biri haftada bir kez: her seferinde 500 kredi",
+        "creditsRule": "Paylaşım başına 200 kredi, alan başına ayda en fazla iki kez",
         "cash": "Şablonunuzu paylaşarak nakit kazanın",
         "cashRule": "Şablonunuzun getirdiği ücretli kullanıcılardan %30 nakit pay kazanın",
         "toX": "X'te paylaş",
@@ -1986,7 +1986,7 @@
         "linkMissing": "Gönderide şablon bağlantısı yok, bu yüzden geçerli olmaz"
       },
       "claim": {
-        "button": "500 al",
+        "button": "200 al",
         "label": "Paylaştınız mı? Gönderinizin bağlantısını yapıştırın",
         "retry": "Tekrar dene",
         "verifying": "Gönderiniz kontrol ediliyor",
@@ -1997,7 +1997,7 @@
         "reasonWithNext": "{{reason}}: {{next}}"
       },
       "hookMetaNoSpace": "30 gün geçerli",
-      "rule": "X ve LinkedIn, her biri haftada bir kez · her seferinde 500 kredi · 30 gün geçerli",
+      "rule": "Paylaşım başına 200 kredi, alan başına ayda en fazla iki kez · 30 gün geçerli",
       "goesTo": "{{space}} alanına yüklenir",
       "pending": "{{platform}} gönderiniz kontrol ediliyor",
       "pendingView": "Görüntüle",
@@ -2007,12 +2007,13 @@
         "mustLinkTemplate": "gönderiye şablon bağlantısını ekleyin veya yeniden paylaşın",
         "alreadyClaimedThisWeek": "diğer platformda paylaşın veya gelecek hafta tekrar gelin",
         "nextWeek": "gelecek hafta tekrar gelin",
+        "nextMonth": "gelecek ay tekrar gelin",
         "notReadable": "gönderinin herkese açık olduğundan emin olup tekrar deneyin"
       },
       "result": {
-        "amount": "+500 kredi",
+        "amount": "+200 kredi",
         "body": "<b>{{space}}</b> alanına yüklendi, 30 gün geçerli.",
-        "other": "Bu hafta {{platform}} için henüz kredi almadıysanız orada da paylaşabilirsiniz.",
+        "other": "Her alan ayda iki kez kredi alabilir. Hakkınız kaldıysa {{platform}} üzerinde de paylaşın.",
         "postOther": "{{platform}}'da paylaş",
         "done": "Tamam"
       }
@@ -2022,7 +2023,7 @@
       "invalidUrl": "Geçerli bir X veya LinkedIn gönderi bağlantısı girin",
       "claiming": "Talep ediliyor...",
       "congratulations": "Tebrikler!",
-      "claimSuccess": "500 kredi kazandınız!",
+      "claimSuccess": "200 kredi kazandınız!",
       "verifying": "Gönderiniz doğrulanıyor...",
       "verifyingDescription": "Gönderi içeriğinizi kontrol ediyoruz, bu genellikle birkaç saniye sürer",
       "verifyFailed": "Doğrulama başarısız",
@@ -2043,6 +2044,7 @@
     "snapshotTimeout": "Gönderi okunurken zaman aşımı oluştu",
     "alreadyClaimedThisWeek": "Bu hesap bu hafta zaten kredi aldı",
     "maxClaimsReached": "Bu haftaki iki talep hakkınızı da kullandınız",
+    "maxSpaceClaimsReached": "Bu alan bu ayki iki talep hakkını da kullandı",
     "postTooOld": "Gönderi {{hours}} saatten daha eski",
     "manage": {
       "title": "Ödül Yönetimi",

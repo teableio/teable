@@ -31,7 +31,11 @@ import { ZodValidationPipe } from '../../zod.validation.pipe';
 import { TokenAccess } from '../auth/decorators/token.decorator';
 import { PermissionService } from '../auth/permission.service';
 import { SourceImportTaskService } from '../source-import-task/source-import-task.service';
-import { GoogleSheetApiError } from './google-sheet-api.client';
+import {
+  classifyGoogleSheetImportError,
+  GoogleSheetApiError,
+  isOfficeFileError,
+} from './google-sheet-api.client';
 import {
   GoogleSheetImportPartialError,
   GoogleSheetImportService,
@@ -47,6 +51,11 @@ const formatGoogleSheetImportError = (error: unknown, { prefixed = true } = {}):
       return error.authMode === 'apiKey'
         ? 'Spreadsheet not accessible without signing in. Share it as "anyone with the link", or connect the Google Sheets integration and pick it in the Google Picker.'
         : 'Spreadsheet not accessible. The drive.file grant only covers files picked through the Google Picker — pick the spreadsheet again.';
+    }
+    if (isOfficeFileError(error)) {
+      // The Picker lists Excel files stored in Drive next to real spreadsheets,
+      // but the Sheets API cannot read them; Google's own message names the Drive API.
+      return 'This is an Excel file stored in Google Drive, not a Google Sheets spreadsheet. Open it in Google Sheets, choose File → Save as Google Sheets and pick the new copy, or download it and import the file instead.';
     }
     return prefixed ? `Google Sheets API error: ${error.message}` : error.message;
   }
@@ -133,6 +142,7 @@ export class GoogleSheetImportController {
           formatGoogleSheetImportError(error),
           HttpErrorCode.VALIDATION_ERROR,
           {
+            failureCode: classifyGoogleSheetImportError(error),
             localization: {
               i18nKey: 'httpErrors.import.failed',
               // the localized "Import failed:" prefix stands in for the English label
@@ -179,13 +189,14 @@ export class GoogleSheetImportController {
   private describeImportFailure(importGoogleSheetRo: IImportGoogleSheetRo, error: unknown) {
     const cause = error instanceof GoogleSheetImportPartialError ? error.cause : error;
     const reason = formatGoogleSheetImportError(cause);
+    const failureCode = classifyGoogleSheetImportError(cause);
     const partial = error instanceof GoogleSheetImportPartialError ? error.partial : undefined;
     this.logger.warn(
       `[google-sheet-import] failed spreadsheet=${importGoogleSheetRo.spreadsheetId} ` +
         `target=${importGoogleSheetRo.baseId ?? 'new'} ` +
         `partialTables=${partial ? Object.keys(partial.tableIdMap).length : 0} reason=${reason}`
     );
-    return { reason, partial };
+    return { reason, partial, failureCode };
   }
 
   /**
@@ -229,9 +240,16 @@ export class GoogleSheetImportController {
           setBaseId
         ),
       toFailure: (error) => {
-        const { reason, partial } = this.describeImportFailure(importGoogleSheetRo, error);
+        const { reason, partial, failureCode } = this.describeImportFailure(
+          importGoogleSheetRo,
+          error
+        );
         return {
-          error: { message: reason, ...(partial ? { partial } : {}) },
+          error: {
+            message: reason,
+            ...(failureCode ? { failureCode } : {}),
+            ...(partial ? { partial } : {}),
+          },
           // Without a partial result nothing was kept: a new base that got no table is deleted again.
           baseId: partial?.base.id ?? null,
         };
@@ -288,8 +306,16 @@ export class GoogleSheetImportController {
       );
       sendEvent({ type: 'done', data: result });
     } catch (error) {
-      const { reason, partial } = this.describeImportFailure(importGoogleSheetRo, error);
-      sendEvent({ type: 'error', message: reason, ...(partial ? { partial } : {}) });
+      const { reason, partial, failureCode } = this.describeImportFailure(
+        importGoogleSheetRo,
+        error
+      );
+      sendEvent({
+        type: 'error',
+        message: reason,
+        ...(failureCode ? { failureCode } : {}),
+        ...(partial ? { partial } : {}),
+      });
     } finally {
       clearInterval(heartbeat);
       res.end();

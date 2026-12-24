@@ -6,26 +6,12 @@ import type { Field } from '../../fields/Field';
 import { FieldType } from '../../fields/FieldType';
 import type { ConditionalLookupField } from '../../fields/types/ConditionalLookupField';
 import type { TableRecord } from '../TableRecord';
-import { isEmptyCellValue } from '../values/isEmptyCellValue';
+import { DateConditionSpec } from './DateConditionSpec';
 import type { ITableRecordConditionSpecVisitor } from './ITableRecordConditionSpecVisitor';
+import { NumberConditionSpec } from './NumberConditionSpec';
 import type { RecordConditionOperator } from './RecordConditionOperators';
 import { evaluateCheckboxLiteralCondition, RecordValueConditionSpec } from './RecordConditionSpec';
 import { isRecordConditionLiteralValue, type RecordConditionValue } from './RecordConditionValues';
-
-// The SQL visitor routes numeric/date operators on a conditional lookup to
-// `visitConditionalLookupIsEmpty`; mirror that decision in memory so field
-// masks and write scopes agree with the row query.
-const emptinessConditionalLookupOperators: ReadonlySet<RecordConditionOperator> = new Set([
-  'isGreater',
-  'isGreaterEqual',
-  'isLess',
-  'isLessEqual',
-  'isWithIn',
-  'isBefore',
-  'isAfter',
-  'isOnOrBefore',
-  'isOnOrAfter',
-]);
 
 const isCheckboxConditionalLookup = (field: Field): boolean => {
   if (!field.type().equals(FieldType.conditionalLookup())) {
@@ -60,9 +46,6 @@ export class ConditionalLookupConditionSpec extends RecordValueConditionSpec<Rec
   }
 
   override isSatisfiedBy(record: TableRecord): boolean {
-    if (emptinessConditionalLookupOperators.has(this.operator())) {
-      return isEmptyCellValue(record.fields().get(this.field().id())?.toValue());
-    }
     const value = this.value();
     if (
       this.operator() === 'is' &&
@@ -78,37 +61,28 @@ export class ConditionalLookupConditionSpec extends RecordValueConditionSpec<Rec
   }
 
   accept(v: ITableRecordConditionSpecVisitor): Result<void, DomainError> {
-    return (
-      match(this.operator())
-        .with('is', () => v.visitConditionalLookupIs(this).map(() => undefined))
-        .with('isNot', () => v.visitConditionalLookupIsNot(this).map(() => undefined))
-        .with('contains', () => v.visitConditionalLookupContains(this).map(() => undefined))
-        .with('doesNotContain', () =>
-          v.visitConditionalLookupDoesNotContain(this).map(() => undefined)
-        )
-        .with('isEmpty', () => v.visitConditionalLookupIsEmpty(this).map(() => undefined))
-        .with('isNotEmpty', () => v.visitConditionalLookupIsNotEmpty(this).map(() => undefined))
-        .with('isAnyOf', () => v.visitConditionalLookupIsAnyOf(this).map(() => undefined))
-        .with('isNoneOf', () => v.visitConditionalLookupIsNoneOf(this).map(() => undefined))
-        .with('hasAnyOf', () => v.visitConditionalLookupHasAnyOf(this).map(() => undefined))
-        .with('hasAllOf', () => v.visitConditionalLookupHasAllOf(this).map(() => undefined))
-        .with('isNotExactly', () => v.visitConditionalLookupIsNotExactly(this).map(() => undefined))
-        .with('hasNoneOf', () => v.visitConditionalLookupHasNoneOf(this).map(() => undefined))
-        .with('isExactly', () => v.visitConditionalLookupIsExactly(this).map(() => undefined))
-        // Numeric and date operators - return error as lookup is array-based
-        .with(
-          'isGreater',
-          'isGreaterEqual',
-          'isLess',
-          'isLessEqual',
-          'isWithIn',
-          'isBefore',
-          'isAfter',
-          'isOnOrBefore',
-          'isOnOrAfter',
-          () => v.visitConditionalLookupIsEmpty(this).map(() => undefined)
-        )
-        .exhaustive()
-    );
+    return match(this.operator())
+      .with('is', () => v.visitConditionalLookupIs(this).map(() => undefined))
+      .with('isNot', () => v.visitConditionalLookupIsNot(this).map(() => undefined))
+      .with('contains', () => v.visitConditionalLookupContains(this).map(() => undefined))
+      .with('doesNotContain', () =>
+        v.visitConditionalLookupDoesNotContain(this).map(() => undefined)
+      )
+      .with('isEmpty', () => v.visitConditionalLookupIsEmpty(this).map(() => undefined))
+      .with('isNotEmpty', () => v.visitConditionalLookupIsNotEmpty(this).map(() => undefined))
+      .with('isAnyOf', () => v.visitConditionalLookupIsAnyOf(this).map(() => undefined))
+      .with('isNoneOf', () => v.visitConditionalLookupIsNoneOf(this).map(() => undefined))
+      .with('hasAnyOf', () => v.visitConditionalLookupHasAnyOf(this).map(() => undefined))
+      .with('hasAllOf', () => v.visitConditionalLookupHasAllOf(this).map(() => undefined))
+      .with('isNotExactly', () => v.visitConditionalLookupIsNotExactly(this).map(() => undefined))
+      .with('hasNoneOf', () => v.visitConditionalLookupHasNoneOf(this).map(() => undefined))
+      .with('isExactly', () => v.visitConditionalLookupIsExactly(this).map(() => undefined))
+      .with('isGreater', 'isGreaterEqual', 'isLess', 'isLessEqual', (operator) =>
+        NumberConditionSpec.create(this.field(), operator, this.value()).accept(v)
+      )
+      .with('isWithIn', 'isBefore', 'isAfter', 'isOnOrBefore', 'isOnOrAfter', (operator) =>
+        DateConditionSpec.create(this.field(), operator, this.value()).accept(v)
+      )
+      .exhaustive();
   }
 }

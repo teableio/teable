@@ -23,7 +23,7 @@ import { UpdateRecordsCommand } from '../../commands/UpdateRecordsCommand';
 import { domainError, type DomainError } from '../../domain/shared/DomainError';
 import { RECORD_REMOVAL_REASON } from '../../domain/table/events/RecordsDeleted';
 import { FieldKeyType } from '../../domain/table/fields/FieldKeyType';
-import type { RecordId } from '../../domain/table/records/RecordId';
+import { RecordId } from '../../domain/table/records/RecordId';
 import { TableId } from '../../domain/table/TableId';
 import * as CommandBusPort from '../../ports/CommandBus';
 import type * as ExecutionContextPort from '../../ports/ExecutionContext';
@@ -242,13 +242,14 @@ export const toUndoRedoStackReplayContext = (
 const resolveUndoRedoStackMode = (context: UndoRedoStackAppendContext): UndoRedoStackMode =>
   context.stackMode ?? 'normal';
 
+// A retry can skip the batch that resolved the self-link fields. Until the
+// schema is available, retain only the stored link shape (id and optional title).
 const isStoredLinkItemCandidate = (item: unknown): boolean =>
   typeof item === 'object' &&
   item !== null &&
   'id' in item &&
-  typeof (item as { id?: unknown }).id === 'string' &&
-  (item as { id: string }).id.startsWith('rec') &&
-  !('path' in item);
+  RecordId.forLookup(item.id).isOk() &&
+  Object.keys(item).every((key) => key === 'id' || key === 'title');
 
 const isStoredLinkFieldCandidateValue = (value: unknown): boolean => {
   if (Array.isArray(value)) {
@@ -1120,9 +1121,9 @@ export class UndoRedoStackService {
       case 'SetButtonValue':
         return SetButtonValueCommand.create(commandData.payload);
       case 'UpdateRecords':
-        return UpdateRecordsCommand.create(commandData.payload);
+        return UpdateRecordsCommand.create(commandData.payload, { isUndoRedoReplay: true });
       case 'DeleteRecords':
-        return DeleteRecordsCommand.create(commandData.payload);
+        return DeleteRecordsCommand.create(commandData.payload, { isUndoRedoReplay: true });
       case 'RestoreRecords': {
         const deferSelfReferentialLinks = this.getDeferredSelfLinksCollector(
           progressState,
@@ -1684,10 +1685,12 @@ export class UndoRedoStackService {
         }
         const linkFields: Record<string, unknown> = {};
         for (const [fieldId, value] of Object.entries(record.fields)) {
-          if (knownSelfLinkFields && !knownSelfLinkFields.has(fieldId)) {
-            continue;
-          }
-          if (isStoredLinkFieldCandidateValue(value)) {
+          if (value == null) continue;
+          if (
+            knownSelfLinkFields
+              ? knownSelfLinkFields.has(fieldId)
+              : isStoredLinkFieldCandidateValue(value)
+          ) {
             linkFields[fieldId] = value;
           }
         }

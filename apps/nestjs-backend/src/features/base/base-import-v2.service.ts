@@ -85,6 +85,7 @@ import { SpaceDataDbMigrationGuardService } from '../space/space-data-db-migrati
 import { V2ContainerService } from '../v2/v2-container.service';
 import { V2ExecutionContextFactory } from '../v2/v2-execution-context.factory';
 import { auditBaseCreated } from './base-create-audit';
+import { importViewShareMeta } from './base-export-view-share';
 import { BASE_IMPORT_DATA_COMPLETE } from './base-import-completion';
 import { BaseImportComputedService } from './base-import-computed.service';
 import type { BaseImportProgressCallback, IBaseHostIdMaps } from './base-import-contract';
@@ -95,9 +96,10 @@ import {
   type IImportPreviewResources,
 } from './base-import-preview';
 import { notifyBaseImportWarnings, type IBaseImportWarnings } from './base-import-warnings';
-import { getLegacyFormulaTables, checkLegacyFormulaCsv } from './legacy-formula-cache';
 import { DotTeaStructureError, readDotTeaStructureJson } from './dottea-structure-reader';
+import { getLegacyFormulaTables, checkLegacyFormulaCsv } from './legacy-formula-cache';
 import {
+  filterImportAttachmentCells,
   parseImportAttachmentEntryName,
   pinImportAttachmentCell,
   replaceStringByMap,
@@ -1016,8 +1018,7 @@ export class BaseImportV2Service {
         columnMeta: config.columnMeta,
         order: pluginView.order ?? 0,
         isLocked: pluginView.isLocked,
-        enableShare: pluginView.enableShare,
-        shareMeta: pluginView.shareMeta ? JSON.stringify(pluginView.shareMeta) : null,
+        shareMeta: config.shareMeta,
       };
       await prisma.view.upsert({
         where: { id: viewId },
@@ -1106,9 +1107,11 @@ export class BaseImportV2Service {
         pluginInstallId
       ),
       storage: replaceStringByMap(pluginView.pluginInstall.storage, configMaps),
+      shareMeta: importViewShareMeta(pluginView.shareMeta),
     };
   }
 
+  /** The share is never turned on, whatever the file says: it has no link of its own yet. */
   private async savePluginViewV2(
     db: Kysely<unknown>,
     pluginView: IBaseJson['plugins'][PluginPosition.View][number],
@@ -1118,7 +1121,7 @@ export class BaseImportV2Service {
     config: ReturnType<BaseImportV2Service['mapPluginViewConfig']>,
     exists: boolean
   ) {
-    const { name, description, enableShare, shareMeta, isLocked, order } = pluginView;
+    const { name, description, isLocked, order } = pluginView;
     if (exists) {
       await sql`
         update "view"
@@ -1133,8 +1136,7 @@ export class BaseImportV2Service {
             "order" = ${order},
             "column_meta" = ${config.columnMeta},
             "is_locked" = ${isLocked ?? null},
-            "enable_share" = ${enableShare ?? null},
-            "share_meta" = ${shareMeta ? JSON.stringify(shareMeta) : null},
+            "share_meta" = ${config.shareMeta},
             "last_modified_by" = ${userId},
             "last_modified_time" = now()
         where "id" = ${newViewId}
@@ -1157,7 +1159,6 @@ export class BaseImportV2Service {
         "version",
         "column_meta",
         "is_locked",
-        "enable_share",
         "share_meta",
         "created_by"
       )
@@ -1175,8 +1176,7 @@ export class BaseImportV2Service {
         ${1},
         ${config.columnMeta},
         ${isLocked ?? null},
-        ${enableShare ?? null},
-        ${shareMeta ? JSON.stringify(shareMeta) : null},
+        ${config.shareMeta},
         ${userId}
       )
     `.execute(db);
@@ -1564,8 +1564,20 @@ export class BaseImportV2Service {
       table.name
     );
 
+    const attachmentFields = new Map(
+      [...config.fieldsByDbFieldName.values()]
+        .filter((field) => field.type === FieldType.Attachment)
+        .map((field) => [field.id, field])
+    );
     const restoreBatch = async () => {
       if (batch.length === 0) return;
+      if (attachmentFields.size) {
+        await filterImportAttachmentCells(
+          this.prismaService,
+          batch.map((record) => record.fields),
+          attachmentFields
+        );
+      }
       const authorized = await this.authorizeImportedUserValues(
         batch,
         config,
@@ -2326,7 +2338,8 @@ export class BaseImportV2Service {
       await this.filterDanglingImportedLinks(batch, linkTargets, warnings);
       const updates: RecordUpdateResult[] = [];
       for (const record of batch) {
-        const recordIdResult = RecordId.create(record.id);
+        // The first import pass has already restored these rows with their archive ids.
+        const recordIdResult = RecordId.forLookup(record.id);
         if (recordIdResult.isErr()) return err(recordIdResult.error);
         const updateResult = config.table.updateRecord(
           recordIdResult.value,
@@ -2400,7 +2413,7 @@ export class BaseImportV2Service {
   private importedLinkRecordId(value: unknown): string | undefined {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
     const id = Reflect.get(value, 'id');
-    return typeof id === 'string' && RecordId.create(id).isOk() ? id : undefined;
+    return typeof id === 'string' && RecordId.forLookup(id).isOk() ? id : undefined;
   }
 
   private async queryImportedLinkTargets(

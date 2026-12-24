@@ -298,7 +298,8 @@ export class V2FieldTrashRepository implements IFieldTrashRepository {
   }
 }
 
-@ProjectionHandler(RecordsDeleted)
+// Each stream batch must commit its snapshots together with the DELETE and table_trash index.
+@SameTxProjectionHandler(RecordsDeleted, { id: 'record.trash.snapshot' })
 export class V2RecordsDeletedTableTrashProjection implements IEventHandler<RecordsDeleted> {
   constructor(private readonly v2RecordTrashService: V2RecordTrashService) {}
 
@@ -310,8 +311,6 @@ export class V2RecordsDeletedTableTrashProjection implements IEventHandler<Recor
       return ok(undefined);
     }
     // Archive removals persist their own snapshot (with reason='archived') before deleting.
-    // Deleted removals persist a one-row table_trash index in the delete transaction;
-    // this projection inserts recycle-bin JSON without blocking the delete response.
     if (event.removalReason === 'archived') {
       return ok(undefined);
     }

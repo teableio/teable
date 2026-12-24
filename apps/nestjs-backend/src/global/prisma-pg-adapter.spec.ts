@@ -1,4 +1,4 @@
-import { createPrismaPgAdapter } from '@teable/db-main-prisma';
+import { createPrismaPgAdapter, runAsOneStatement } from '@teable/db-main-prisma';
 import { DatabaseError, Pool } from 'pg';
 import type { PoolClient, QueryResult } from 'pg';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -95,6 +95,22 @@ describe('createPrismaPgAdapter', () => {
 
     await expect((await connect(pool)).queryRaw(rawQuery)).resolves.toMatchObject({ rows: [] });
     expect(query).toHaveBeenCalledWith(expect.objectContaining({ text: 'SELECT 1' }));
+  });
+
+  it('sends a query of runAsOneStatement by the extended protocol, and no other', async () => {
+    const pool = createPool();
+    const query = vi.spyOn(pool, 'query') as unknown as MockInstance<() => Promise<QueryResult>>;
+    query.mockResolvedValue(emptyQueryResult);
+    const adapter = await connect(pool);
+
+    await runAsOneStatement(() => adapter.queryRaw(rawQuery));
+    await adapter.queryRaw(rawQuery);
+
+    expect(query).toHaveBeenNthCalledWith(1, expect.objectContaining({ queryMode: 'extended' }));
+    expect(query).toHaveBeenNthCalledWith(
+      2,
+      expect.not.objectContaining({ queryMode: expect.anything() })
+    );
   });
 
   it('retries pool.query once after a TCP connect timeout and then succeeds', async () => {

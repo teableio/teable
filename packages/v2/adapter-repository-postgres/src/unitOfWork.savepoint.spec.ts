@@ -134,7 +134,8 @@ describe('savepoint callback isolation', () => {
           grandchild.transaction!.afterCommit!(() => {
             calls.push('grandchild.commit');
           });
-          grandchild.transaction!.afterRollback!(() => {
+          grandchild.transaction!.afterRollback!((scope) => {
+            expect(scope).toBe('savepoint');
             calls.push('grandchild.rollback');
           });
           return ok(undefined);
@@ -219,7 +220,8 @@ describe('savepoint callback isolation', () => {
             inner.transaction!.afterCommit!(() => {
               calls.push(`${current}.commit`);
             });
-            inner.transaction!.afterRollback!(() => {
+            inner.transaction!.afterRollback!((scope) => {
+              expect(scope).toBeUndefined();
               calls.push(`${current}.rollback`);
             });
             return ok(undefined);

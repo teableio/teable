@@ -6,7 +6,6 @@ import type {
   LinkField,
   FieldId,
   TableId,
-  RecordId,
   IExecutionContext,
 } from '@teable/v2-core';
 import {
@@ -14,7 +13,7 @@ import {
   FieldType,
   isEmptyCellValue,
   ok,
-  RecordId as RecordIdVO,
+  RecordId,
   resolveTrackedFieldIds,
 } from '@teable/v2-core';
 import type { Kysely, CompiledQuery } from 'kysely';
@@ -637,17 +636,12 @@ export class RecordInsertBuilder {
       // when concurrent inserts link to the same foreign record
       const foreignRecordIds: RecordId[] = [];
       for (const linkItem of linkItems) {
-        const recordIdResult = RecordIdVO.create(linkItem.id);
-        if (recordIdResult.isOk()) {
-          foreignRecordIds.push(recordIdResult.value);
-        }
+        foreignRecordIds.push(yield* RecordId.forLookup(linkItem.id));
       }
-      if (foreignRecordIds.length > 0) {
-        extraSeedRecords.push({
-          tableId: field.foreignTableId(),
-          recordIds: foreignRecordIds,
-        });
-      }
+      extraSeedRecords.push({
+        tableId: field.foreignTableId(),
+        recordIds: foreignRecordIds,
+      });
 
       // Collect exclusivity constraint for oneOne and oneMany relationships
       if (field.requiresExclusiveForeignRecord()) {

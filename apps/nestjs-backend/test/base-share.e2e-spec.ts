@@ -18,6 +18,7 @@ import type {
   ITableListVo,
   ITablePermissionVo,
   ITableVo,
+  IUserMeVo,
 } from '@teable/openapi';
 import {
   BASE_COLLABORATE_LIST_USER,
@@ -83,6 +84,7 @@ import {
   updateBaseShare,
   updateViewShareMeta,
   urlBuilder,
+  USER_ME,
 } from '@teable/openapi';
 import type { AxiosInstance } from 'axios';
 import { BASE_SHARE_DENIED_MESSAGE } from '../src/features/auth/decorators/allow-base-share.decorator';
@@ -1730,6 +1732,91 @@ describe('BaseShareController (e2e)', () => {
       );
       expect(deleteRes.status).toEqual(200);
     });
+
+    it.each(['node', 'whole-base'])(
+      'lets a visitor of an editable %s share fill user cells with the people it lists',
+      async (scope) => {
+        const table = await createTable(editBaseId, {
+          name: `user-cells-${scope}`,
+          records: [],
+          fields: [
+            { name: 'title', type: FieldType.SingleLineText },
+            { name: 'one', type: FieldType.User, options: { isMultiple: false } },
+            { name: 'many', type: FieldType.User, options: { isMultiple: true } },
+          ],
+        });
+        const [, one, many] = table.fields;
+        const memberEmail = `share-user-cell-${getRandomString(8).toLowerCase()}@test.com`;
+        await createNewUserAxios({ email: memberEmail, password: 'TestPassword123!' });
+        await emailBaseInvitation({
+          baseId: editBaseId,
+          emailBaseInvitationRo: { emails: [memberEmail], role: Role.Viewer },
+        });
+
+        const node = (await getBaseNodeList(editBaseId)).data.find(
+          (n) => n.resourceId === table.id
+        );
+        const { shareId } = (
+          await createBaseShare(editBaseId, scope === 'node' ? { nodeId: node?.id } : {})
+        ).data;
+        createdShareIds.push(shareId);
+        await updateBaseShare(editBaseId, shareId, { allowEdit: true });
+        const config = { headers: { [BASE_SHARE_ID_HEADER]: shareId } };
+
+        const { users } = (
+          await loggedInUser.get<IListBaseCollaboratorUserVo>(
+            urlBuilder(BASE_COLLABORATE_LIST_USER, { baseId: editBaseId }),
+            config
+          )
+        ).data;
+        expect(users.length).toBeGreaterThan(1);
+        expect(users.some(({ email }) => email)).toBe(false);
+        // The cell value the user picker builds from a listed person
+        const [first, second] = users.map(({ id, name, avatar, email }) => ({
+          id,
+          title: name,
+          avatarUrl: avatar,
+          email,
+        }));
+
+        const create = (fields: Record<string, unknown>) =>
+          loggedInUser.post<IRecordsVo>(
+            urlBuilder(CREATE_RECORD, { tableId: table.id }),
+            { records: [{ fields }], fieldKeyType: FieldKeyType.Id },
+            config
+          );
+        const created = await create({ [one.id]: first, [many.id]: [first] });
+        expect(created.status).toBe(201);
+        const [record] = created.data.records;
+        expect(record.fields[one.id]).toMatchObject({ id: first.id });
+
+        const updated = await loggedInUser.patch(
+          urlBuilder(UPDATE_RECORD, { tableId: table.id, recordId: record.id }),
+          {
+            record: {
+              fields: {
+                [one.id]: second,
+                [many.id]: [...(record.fields[many.id] as unknown[]), second],
+              },
+            },
+            fieldKeyType: FieldKeyType.Id,
+          },
+          config
+        );
+        expect(updated.status).toBe(200);
+        const stored = (await getRecords(table.id, { fieldKeyType: FieldKeyType.Id })).records[0];
+        expect(stored.fields[one.id]).toMatchObject({ id: second.id });
+        expect(stored.fields[many.id]).toMatchObject([{ id: first.id }, { id: second.id }]);
+
+        // The visitor has an account but no access to the project
+        const { id: visitorId } = (await loggedInUser.get<IUserMeVo>(USER_ME)).data;
+        const error = await getError(() =>
+          create({ [one.id]: { id: visitorId, title: 'visitor', email: '' } })
+        );
+        expect(error?.status).toBe(400);
+        expect(error?.data).toMatchObject({ domainCode: 'validation.field.user_not_found' });
+      }
+    );
 
     it('should deny anonymous user record creation even with allowEdit', async () => {
       const share = await createBaseShare(editBaseId, { nodeId: editTableNodeId });

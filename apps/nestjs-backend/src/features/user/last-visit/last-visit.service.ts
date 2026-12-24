@@ -321,6 +321,7 @@ export class LastVisitService implements OnApplicationBootstrap {
     return undefined;
   }
 
+  /** The table of the project visited last; before any visit, the first in its order. */
   async tableVisit(userId: string, baseId: string): Promise<IUserLastVisitVo | undefined> {
     const knex = this.knex;
 
@@ -330,9 +331,11 @@ export class LastVisitService implements OnApplicationBootstrap {
           resourceId: 'ulv.resource_id',
         })
           .from('user_last_visit as ulv')
-          .leftJoin('table_meta as t', function () {
+          .join('table_meta as t', function () {
             this.on('t.id', '=', 'ulv.resource_id').andOnNull('t.deleted_time');
           })
+          // The project the table is in now, whatever project its visit names
+          .where('t.base_id', baseId)
           .where('ulv.user_id', userId)
           .where('ulv.resource_type', LastVisitResourceType.Table)
           .where('ulv.parent_resource_id', baseId)
@@ -547,6 +550,7 @@ export class LastVisitService implements OnApplicationBootstrap {
     return undefined;
   }
 
+  /** The projects the caller visited and can open, newest first, each with the space it is in now. */
   async baseVisit(): Promise<IUserLastVisitListBaseVo> {
     const userId = this.cls.get('user.id');
     const departmentIds = this.cls.get('organization.departments')?.map((d) => d.id);
@@ -567,15 +571,11 @@ export class LastVisitService implements OnApplicationBootstrap {
         this.on('b.id', '=', 'ulv.resource_id').andOnNull('b.deleted_time');
       })
       .join('space as s', function () {
-        this.on('s.id', '=', 'ulv.parent_resource_id').andOnNull('s.deleted_time');
+        this.on('s.id', '=', 'b.space_id').andOnNull('s.deleted_time');
       })
       .join('collaborator as c', function () {
         this.onIn('c.principal_id', [...(departmentIds ?? []), userId]).andOn(function () {
-          this.on('c.resource_id', '=', 'ulv.parent_resource_id').orOn(
-            'c.resource_id',
-            '=',
-            'ulv.resource_id'
-          );
+          this.on('c.resource_id', '=', 'b.space_id').orOn('c.resource_id', '=', 'b.id');
         });
       })
       .where('ulv.user_id', userId)
@@ -704,8 +704,10 @@ export class LastVisitService implements OnApplicationBootstrap {
             resourceId,
           },
         },
+        // The parent too: the resource may have been moved since the last visit
         update: {
           lastVisitTime: new Date().toISOString(),
+          parentResourceId,
         },
         create: {
           userId,

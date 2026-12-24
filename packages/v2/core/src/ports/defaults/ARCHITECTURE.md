@@ -24,5 +24,6 @@ Declaration: If the folder I belong to changes, please update me, especially cor
 - `NoopUndoRedoStore.ts` - Role: IUndoRedoStore default; Purpose: ignore undo/redo logging.
 - `NoopUnitOfWork.ts` - Role: IUnitOfWork default; Purpose: run callback without transaction.
 - `NoopViewPluginRepository.ts` - Role: IViewPluginRepository default; Purpose: not-configured plugin views. Table plugin views only — not a host-hook template.
+- `UnavailableViewSharePasswordHasher.ts` - Role: IViewSharePasswordHasher default; Purpose: refuse to store a share password in a runtime that was given no hasher.
 - `index.spec.ts` - Role: export tests; Purpose: validate entry exports.
 - `index.ts` - Role: module entry; Purpose: export default adapters.

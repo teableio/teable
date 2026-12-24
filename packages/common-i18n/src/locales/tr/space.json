@@ -414,6 +414,7 @@
     "issuesSummary_one": "İçe aktarma sırasında {{count}} öğe uyarlandı:",
     "issuesSummary_other": "İçe aktarma sırasında {{count}} öğe uyarlandı:",
     "issuesMore": "+{{count}} öğe daha",
+    "issuesShowAll": "Tümünü göster",
     "issue": {
       "fieldDegraded": "{{tableName}} / {{fieldName}}: {{fromType}} → {{toType}}",
       "fieldSkipped": "{{tableName}} / {{fieldName}} ({{fromType}}) atlandı: {{reason}}",
@@ -421,7 +422,9 @@
       "viewSkippedWithReason": "{{tableName}} / \"{{viewName}}\" görünümü ({{fromType}}) atlandı: {{reason}}",
       "valuesDropped_one": "{{tableName}} / {{fieldName}}: {{count}} değer atıldı ({{reason}})",
       "valuesDropped_other": "{{tableName}} / {{fieldName}}: {{count}} değer atıldı ({{reason}})",
-      "viewConfigDegraded": "{{tableName}} / görünüm \"{{viewName}}\": {{reason}}"
+      "viewConfigDegraded": "{{tableName}} / görünüm \"{{viewName}}\": {{reason}}",
+      "fieldRenamed": "{{tableName}} / {{fieldName}}: bu ad tabloda zaten kullanılıyor, bu nedenle alanın adı \"{{keptName}}\" oldu",
+      "fieldRenamedWithReason": "{{tableName}} / {{fieldName}} yeniden adlandırılamadı: {{reason}}"
     },
     "phase": {
       "fetchingSchema": "Airtable base yapısı okunuyor",
@@ -452,6 +455,7 @@
       "helpStep3": "Salt okunur bağlantıyı kopyalayıp yukarıdaki alana yapıştırın",
       "linkPlaceholder": "Paylaşım bağlantısını buraya yapıştırın",
       "mismatch": "Bu paylaşım bağlantısı seçili olandan farklı bir tabana işaret ediyor.",
+      "notSharedBase": "Bu bir taban paylaşım bağlantısı değil (örneğin adres çubuğundan kopyalanmış olabilir). \"/shr\" içeren bir bağlantı almak için aşağıdaki adımları izleyin.",
       "disableReminder": "Tamamlandı — artık Airtable’daki paylaşım bağlantısını kapatabilirsiniz."
     }
   },

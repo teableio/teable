@@ -285,6 +285,34 @@ describe('toRestoreFieldCreateInput', () => {
     });
   });
 
+  it.each(['rollup', 'conditionalRollup'])(
+    'keeps the outer lookup when the archived source type is %s (T16524)',
+    (type) => {
+      const lookupOptions = {
+        linkFieldId: 'fldLink0000000000',
+        foreignTableId: 'tblForeign00000000',
+        lookupFieldId: 'fldTotal000000000',
+      };
+      const options = { expression: 'sum({values})' };
+      const restored = toRestoreFieldCreateInput({
+        id: 'fldLookupTotal0000',
+        name: 'Totals',
+        type,
+        isLookup: true,
+        lookupOptions,
+        options,
+        isMultipleCellValue: true,
+      })._unsafeUnwrap();
+
+      expect(restored).toMatchObject({
+        type: 'lookup',
+        options: lookupOptions,
+        innerOptions: options,
+        isMultipleCellValue: true,
+      });
+    }
+  );
+
   it('normalizes legacy rollup snapshots from lookupOptions into config', () => {
     const result = toRestoreFieldCreateInput({
       id: 'fldRollup000000000',

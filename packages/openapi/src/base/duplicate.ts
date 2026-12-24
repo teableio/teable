@@ -62,8 +62,9 @@ export const duplicateBaseRoSchema = z.object({
     description: 'The node IDs to include in the duplication',
   }),
   shareId: z.string().optional().meta({
+    deprecated: true,
     description:
-      'The share ID when duplicating from a shared project. If provided, will use share permissions instead of base|update permission.',
+      'Deprecated: grants no access, the caller always needs their own permission on the source project. To save a copy of a shared project, use POST /share/{shareId}/base/copy.',
   }),
   timeZone: timeZoneStringSchema.optional().meta({
     description:

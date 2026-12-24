@@ -1076,7 +1076,8 @@
     },
     "email": {
       "testEmailError": "שגיאה בתצורת הדואר {{message}}",
-      "transporterInvalid": "תצורת הדואר אינה חוקית: {{detail}}"
+      "transporterInvalid": "תצורת הדואר אינה חוקית: {{detail}}",
+      "mailServerHostBlocked": "שרת הדואר {{host}} מצביע על כתובת רשת פרטית או שאינה ניתנת לפענוח ולכן נחסם. בהתקנות עצמאיות ניתן לאשר אותו באמצעות TEABLE_SSRF_TRUSTED_ORIGINS."
     },
     "auth": {
       "invalidConfirm": "קלט האישור אינו חוקי",
@@ -1757,7 +1758,7 @@
         "emailMissing": "לא ניתן היה לאחזר את כתובת האימייל שלך",
         "accountExists": "לכתובת הזו כבר יש שיטת התחברות. היכנסו באמצעותה ואז קשרו את השיטה החדשה בהגדרות החשבון.",
         "accountExistsWithProviders": "הכתובת הזו כבר משתמשת ב-{{providers}} להתחברות. היכנסו בשיטה קיימת ואז קשרו את השיטה החדשה בהגדרות החשבון.",
-        "userTableLocked": "לאפליקציה הזו כבר יש משתמשים, ולכן לא ניתן להחליף את טבלת המשתמשים.",
+        "userTableLocked": "לאפליקציה הזו כבר יש משתמשים, ולכן לא ניתן לבחור טבלת משתמשים אחרת.",
         "emailAmbiguous": "יותר מפרופיל אחד משתמש בדוא״ל הזה"
       },
       "previewOriginNotReady": "אפליקציית התצוגה המקדימה אינה מוכנה. יש לרענן את התצוגה המקדימה ולנסות שוב.",
@@ -1768,14 +1769,15 @@
       },
       "customDomainNotConfigured": "לא הוגדר דומיין מותאם אישית",
       "vercelTokenNotConfigured": "אסימון Vercel לא הוגדר בהגדרות App Builder",
-      "managedFieldReadOnly": "עמודה זו מנוהלת על ידי התחברות האפליקציה ולא ניתנת לעריכה כאן",
-      "managedRecordReadOnly": "שורות פרופיל ההתחברות מנוהלות על ידי התחברות האפליקציה ולא ניתן להוסיף או למחוק אותן כאן",
+      "managedFieldReadOnly": "אין לך הרשאה לערוך את כתובת האימייל לכניסה",
+      "managedRecordReadOnly": "אין לך הרשאה להוסיף או למחוק רשומות של פרופילי כניסה",
       "deleteSandboxCloseFailed": "לא ניתן לסגור את ה-sandbox. שום דבר לא נמחק, נסה שוב"
     },
     "reward": {
       "notFound": "התגמול לא נמצא",
       "unsupportedSourceType": "סוג מקור התגמול אינו נתמך",
       "maxClaimsReached": "ניצלתם השבוע את שתי האפשרויות לקבלת קרדיטים",
+      "maxSpaceClaimsReached": "המרחב הזה ניצל החודש את שתי האפשרויות לקבלת קרדיטים",
       "verificationFailed": "האימות נכשל: {{errors}}",
       "alreadyClaimedThisWeek": "החשבון הזה כבר קיבל קרדיטים השבוע",
       "invalidPostUrl": "קישור הפוסט אינו תקין",

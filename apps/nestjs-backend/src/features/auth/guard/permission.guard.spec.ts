@@ -47,6 +47,7 @@ describe('PermissionGuard', () => {
     isAdmin = false,
     userId = 'usrxxxxxxxxxxxx',
     tempAuthBaseId,
+    baseScopedUserToken,
     authSource,
     validPermissions,
   }: {
@@ -55,6 +56,7 @@ describe('PermissionGuard', () => {
     isAdmin?: boolean;
     userId?: string;
     tempAuthBaseId?: string;
+    baseScopedUserToken?: boolean;
     authSource?: string;
     validPermissions: PermissionService['validPermissions'];
   }) => {
@@ -79,6 +81,9 @@ describe('PermissionGuard', () => {
         }
         if (key === 'tempAuthBaseId') {
           return tempAuthBaseId;
+        }
+        if (key === 'baseScopedUserToken') {
+          return baseScopedUserToken;
         }
         if (key === 'authSource') {
           return authSource;
@@ -255,6 +260,35 @@ describe('PermissionGuard', () => {
       expect(validPermissions).not.toHaveBeenCalled();
     }
   );
+
+  it.each<Action>(['space|create', 'base|read_all', 'user|integrations'])(
+    "denies a script's base-scoped user token the user-level permission %s",
+    async (permission) => {
+      const validPermissions = vi.fn();
+      const { guard } = createGuard({
+        primaryPermissions: [permission],
+        tempAuthBaseId: 'bsexxxxxxxxxxxx',
+        baseScopedUserToken: true,
+        validPermissions,
+      });
+
+      await expect(guard.canActivate(createContext())).resolves.toBe(false);
+      expect(validPermissions).not.toHaveBeenCalled();
+    }
+  );
+
+  it('keeps a base-scoped user token off a route that declares no permission, as a PAT is', async () => {
+    const scoped = createGuard({
+      primaryPermissions: [],
+      tempAuthBaseId: 'bsexxxxxxxxxxxx',
+      baseScopedUserToken: true,
+      validPermissions: vi.fn(),
+    });
+    await expect(scoped.guard.canActivate(createContext())).resolves.toBeFalsy();
+
+    const session = createGuard({ primaryPermissions: [], validPermissions: vi.fn() });
+    await expect(session.guard.canActivate(createContext())).resolves.toBe(true);
+  });
 });
 
 describe('PermissionGuard with a project share header', () => {

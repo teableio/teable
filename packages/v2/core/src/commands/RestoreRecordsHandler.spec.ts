@@ -344,7 +344,7 @@ describe('RestoreRecordsHandler', () => {
     }
   );
 
-  it('restores records with system metadata and publishes a batch created event', async () => {
+  it('restores a legacy id with system metadata outside replay and publishes a batch created event', async () => {
     const { table, tableId, textFieldId, numberFieldId } = buildTable();
     const tableRepository = new FakeTableRepository();
     tableRepository.tables.push(table);
@@ -363,7 +363,7 @@ describe('RestoreRecordsHandler', () => {
       tableId: tableId.toString(),
       records: [
         {
-          recordId: `rec${'u'.repeat(14)}01`,
+          recordId: 'legacy.imported-2',
           fields: {
             [textFieldId.toString()]: 'Restored value',
             [numberFieldId.toString()]: 8,
@@ -386,7 +386,9 @@ describe('RestoreRecordsHandler', () => {
     expect(payload.restoredCount).toBe(1);
     expect(recordRepository.batchSizes).toEqual([1]);
     expect(recordRepository.cleanupTrashRecordIds).toEqual([[command.records[0]!.recordId]]);
-    expect(recordRepository.insertedRecords).toHaveLength(1);
+    expect(recordRepository.insertedRecords.map((record) => record.id().toString())).toEqual([
+      'legacy.imported-2',
+    ]);
     expect(recordRepository.restoreMaps[0]?.get(command.records[0]!.recordId)).toEqual({
       orders: command.records[0]!.orders,
       autoNumber: 8,

@@ -68,6 +68,7 @@ import { TableQueryObservationRuntimeService } from './table-query-observation-r
 import { actorColumnsRuntimeRouteKey } from './v2-actor-columns-registration';
 import { V2ContainerService } from './v2-container.service';
 import { V2ProjectionRegistrar, type IV2ProjectionRegistrar } from './v2-projection-registrar';
+import { V2ViewSharePasswordHasher } from './v2-view-share-password-hasher';
 
 const fallbackDatabaseUrl = 'postgres://fallback-db';
 const createPgPoolRegistry = () =>
@@ -273,6 +274,7 @@ const createService = (providers: InstanceWrapper[] = [], pinoLogger?: PinoLogge
     getProviders: vi.fn().mockReturnValue(providers),
   } as unknown as DiscoveryService;
 
+  const viewSharePasswordHasher = new V2ViewSharePasswordHasher({} as never);
   const service = new V2ContainerService(
     configService as never,
     pinoLogger ?? (pinoLoggerMock as unknown as PinoLogger),
@@ -291,7 +293,8 @@ const createService = (providers: InstanceWrapper[] = [], pinoLogger?: PinoLogge
     runtimeCache,
     pgPoolRegistry,
     tableQueryObservationRuntime as never,
-    new ClsService<IClsStore>(new AsyncLocalStorage())
+    new ClsService<IClsStore>(new AsyncLocalStorage()),
+    viewSharePasswordHasher
   );
 
   return {
@@ -305,6 +308,7 @@ const createService = (providers: InstanceWrapper[] = [], pinoLogger?: PinoLogge
     pgPoolRegistry,
     tableQueryObservationRuntime,
     discoveryService,
+    viewSharePasswordHasher,
     pinoLogger: pinoLoggerMock,
   };
 };
@@ -361,6 +365,7 @@ const createTestingModule = async (providers: InstanceWrapper[] = []) => {
       },
       { provide: Reflector, useValue: reflector },
       { provide: DiscoveryService, useValue: discoveryService },
+      { provide: V2ViewSharePasswordHasher, useValue: {} },
     ],
   }).compile();
 
@@ -1939,6 +1944,15 @@ describe('V2ContainerService', () => {
       }
     }
   );
+
+  it('gives the container its share password hasher before anything in it can store one', async () => {
+    mocks.createV2NodePgContainer.mockResolvedValue(createContainerMock());
+    const { service, viewSharePasswordHasher } = createService();
+    await service.getContainer();
+
+    const [options] = mocks.createV2NodePgContainer.mock.calls[0] as [IV2NodePgContainerOptions];
+    expect(options.viewSharePasswordHasher).toBe(viewSharePasswordHasher);
+  });
 
   it('waits for nested direct background dispatch after the command returns', async () => {
     const backgroundTasks = new BackgroundTaskTracker();

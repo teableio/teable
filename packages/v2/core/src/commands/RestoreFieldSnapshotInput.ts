@@ -156,8 +156,11 @@ export const toRestoreFieldCreateInput = (
     unique: deferConstraints && field.unique === true ? false : field.unique,
   });
 
+  // A stored lookup has the type of the field it shows: that of a rollup does not make it one.
+  const isLookup = field.isLookup === true && isRecord(field.lookupOptions);
+
   const normalized: Record<string, unknown> = (() => {
-    if (field.type === 'rollup') {
+    if (field.type === 'rollup' && !isLookup) {
       const config = isRecord(field.config)
         ? pickDefined(field.config, ROLLUP_CONFIG_KEYS)
         : pickDefined(field.lookupOptions, ROLLUP_CONFIG_KEYS);
@@ -170,7 +173,7 @@ export const toRestoreFieldCreateInput = (
       });
     }
 
-    if (field.type === 'conditionalRollup') {
+    if (field.type === 'conditionalRollup' && !isLookup) {
       const rawOptions = isRecord(field.options) ? field.options : undefined;
       const config = isRecord(field.config)
         ? pickDefined(field.config, CONDITIONAL_ROLLUP_CONFIG_KEYS)

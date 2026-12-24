@@ -151,7 +151,25 @@ export const importGoogleSheetTaskRoSchema =
 
 export type IImportGoogleSheetTaskRo = z.infer<typeof importGoogleSheetTaskRoSchema>;
 
+/**
+ * Why Google refused the spreadsheet, for callers that act on it instead of
+ * only showing the message. Absent for every other failure.
+ */
+export const importGoogleSheetFailureCodeSchema = z.enum([
+  // 403/404: not shared publicly, or never picked through the Google Picker by this account.
+  'spreadsheetNotAccessible',
+  // An Excel file kept in Drive: the Sheets API cannot read it.
+  'officeFile',
+]);
+
+export type IImportGoogleSheetFailureCode = z.infer<typeof importGoogleSheetFailureCodeSchema>;
+
 export const importGoogleSheetTaskVoSchema = createImportTaskVoSchema(importGoogleSheetVoSchema, {
+  failureCode: importGoogleSheetFailureCodeSchema.optional().meta({
+    description:
+      'Set when Google refused the spreadsheet for a reason a retry cannot fix: it is not ' +
+      'accessible to the credential used, or it is an Excel file kept in Drive.',
+  }),
   partial: importGoogleSheetVoSchema
     .partial({ base: true })
     .optional()
@@ -200,6 +218,8 @@ export type ImportGoogleSheetProgressCallback = (
 export interface IImportGoogleSheetErrorEvent {
   type: 'error';
   message: string;
+  /** Set when Google refused the spreadsheet for a reason a retry cannot fix. */
+  failureCode?: IImportGoogleSheetFailureCode;
   /** Present when the import failed midway: everything imported before the failure. */
   partial?: Omit<IImportGoogleSheetVo, 'base'> & { base?: IImportGoogleSheetVo['base'] };
 }

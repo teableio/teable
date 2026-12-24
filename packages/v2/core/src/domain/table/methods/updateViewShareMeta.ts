@@ -1,16 +1,11 @@
-import { err, ok, safeTry, type Result } from 'neverthrow';
+import { ok, safeTry, type Result } from 'neverthrow';
 
-import { domainError, type DomainError } from '../../shared/DomainError';
+import type { DomainError } from '../../shared/DomainError';
 import type { Table } from '../Table';
 import type { TableUpdateResult } from '../TableMutator';
 import type { View } from '../views/View';
 import type { ViewId } from '../views/ViewId';
-import {
-  newViewSharePasswordSchema,
-  VIEW_SHARE_PASSWORD_RECORD_PREFIX,
-  ViewProperties,
-  type ViewShareMetaValue,
-} from '../views/ViewProperties';
+import { ViewProperties, type ViewShareMetaValue } from '../views/ViewProperties';
 
 export type UpdateViewShareMetaMethodResult = {
   readonly view: View;
@@ -19,6 +14,10 @@ export type UpdateViewShareMetaMethodResult = {
   readonly updateResult?: TableUpdateResult;
 };
 
+/**
+ * Replaces the share metadata of a View. The password in it is the stored form, which
+ * `ViewSharePasswordService` makes of a typed one after checking the rules for a new one.
+ */
 export function updateViewShareMeta(
   this: Table,
   viewId: ViewId,
@@ -33,27 +32,6 @@ export function updateViewShareMeta(
 
     if (JSON.stringify(previousShareMeta) === JSON.stringify(nextShareMeta)) {
       return ok({ view, previousShareMeta, nextShareMeta });
-    }
-
-    // The whole metadata is sent on every change, so the password in it is mostly the current one.
-    const password = nextShareMeta?.password;
-    if (password !== undefined && password !== previousShareMeta?.password) {
-      if (!newViewSharePasswordSchema.safeParse(password).success) {
-        return err(
-          domainError.validation({
-            code: 'view.share_password_too_short',
-            message: 'A new share password must be at least 6 characters',
-          })
-        );
-      }
-      if (password.startsWith(VIEW_SHARE_PASSWORD_RECORD_PREFIX)) {
-        return err(
-          domainError.validation({
-            code: 'view.share_password_reserved',
-            message: `A share password cannot start with "${VIEW_SHARE_PASSWORD_RECORD_PREFIX}"`,
-          })
-        );
-      }
     }
 
     const updateResult = yield* table.update((mutator) =>

@@ -391,7 +391,8 @@ const buildIsEmptyCondition = (
     const isMultiple = valueType.isMultipleCellValue.isMultiple();
 
     if (isMultiple) {
-      return ok(sql`(${columnRef} is null) or (jsonb_array_length(to_jsonb(${columnRef})) = 0)`);
+      // Legacy multi-value auto-number lookups can hold a JSON number.
+      return ok(sql`(${columnRef} is null) or (to_jsonb(${columnRef}) = '[]'::jsonb)`);
     }
 
     if (fieldIsJson(field)) {
@@ -417,9 +418,7 @@ const buildIsNotEmptyCondition = (
     const isMultiple = valueType.isMultipleCellValue.isMultiple();
 
     if (isMultiple) {
-      return ok(
-        sql`(${columnRef} is not null) and (jsonb_array_length(to_jsonb(${columnRef})) > 0)`
-      );
+      return ok(sql`(${columnRef} is not null) and (to_jsonb(${columnRef}) <> '[]'::jsonb)`);
     }
 
     if (fieldIsJson(field)) {

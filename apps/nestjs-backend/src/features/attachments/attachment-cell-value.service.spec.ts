@@ -54,8 +54,8 @@ describe('AttachmentCellValueService', () => {
 
   it('reuses cached original and thumbnail URLs while signing missing thumbnail sizes', async () => {
     const { service, getPreviewUrlByPath, getTableThumbnailUrl } = createService();
-    const smPath = 'thumbnails/small.webp';
-    const lgPath = 'thumbnails/large.webp';
+    const smPath = 'table/small.webp';
+    const lgPath = 'table/large.webp';
 
     const result = await service.getAttachmentPresignedCellValue(
       [attachment],

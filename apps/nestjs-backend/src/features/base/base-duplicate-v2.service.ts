@@ -874,7 +874,10 @@ export class BaseDuplicateV2Service {
       if (duplicateMode === BaseDuplicateMode.CreateTemplate) {
         // The verified internal template space has no user collaborator. Limit
         // host authorization to this newly staged snapshot, including lazy copy.
-        await this.cls.runWith({ ...this.cls.get(), tempAuthBaseId: base.id }, executeCopy);
+        await this.cls.runWith(
+          { ...this.cls.get(), tempAuthBaseId: base.id, baseScopedUserToken: undefined },
+          executeCopy
+        );
       } else {
         await executeCopy();
       }

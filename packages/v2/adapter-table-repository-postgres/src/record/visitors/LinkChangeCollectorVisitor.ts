@@ -222,20 +222,17 @@ export class LinkChangeCollectorVisitor implements IFieldVisitor<LinkChangeColle
         const currentIds: RecordId[] = [];
 
         for (const id of newIds) {
-          const recordIdResult = RecordId.create(id);
-          if (recordIdResult.isErr()) return err(recordIdResult.error);
-          currentIds.push(recordIdResult.value);
+          const recordId = yield* RecordId.forLookup(id);
+          currentIds.push(recordId);
 
           if (!existingSet.has(id)) {
-            addedIds.push(recordIdResult.value);
+            addedIds.push(recordId);
           }
         }
 
         for (const id of this.ctx.existingLinkIds) {
           if (!newSet.has(id)) {
-            const recordIdResult = RecordId.create(id);
-            if (recordIdResult.isErr()) return err(recordIdResult.error);
-            removedIds.push(recordIdResult.value);
+            removedIds.push(yield* RecordId.forLookup(id));
           }
         }
 

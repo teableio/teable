@@ -105,6 +105,11 @@ export class BaseShareOpenController {
     };
   }
 
+  /** Whether the caller may add a copy to an existing project; runs before anything is written. */
+  protected async assertCanCopyInto(targetBaseId: string): Promise<void> {
+    await this.permissionService.validPermissions(targetBaseId, ['base|update']);
+  }
+
   @HttpCode(200)
   @UseV2Feature('duplicateBase', { always: true })
   @UseGuards(BaseShareAuthGuard, V2FeatureGuard, PermissionGuard)
@@ -152,7 +157,7 @@ export class BaseShareOpenController {
         );
       }
 
-      await this.permissionService.validPermissions(targetBaseId, ['base|update']);
+      await this.assertCanCopyInto(targetBaseId);
     }
 
     // For whole-base share (nodeId=null), include all root-level nodes

@@ -1,5 +1,6 @@
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { parseAirtableShareLink } from '@teable/openapi';
 import { parserStream } from 'stream-json';
 import { Assembler } from 'stream-json/assembler.js';
 import { ignore } from 'stream-json/filters/ignore.js';
@@ -111,17 +112,13 @@ export class AirtableShareClient {
   private lastRequestAt = 0;
   private session?: IAirtableShareSession;
 
-  /** appId carried by a canonical share URL, for a cheap client-side pre-check. */
-  static parseBaseIdFromLink(shareLink: string): string | undefined {
-    return /app[A-Za-z0-9]+/.exec(shareLink)?.[0];
-  }
-
   /**
    * Resolves a public shared-base link into a session by scraping the share
-   * page. Throws AirtableShareError with a typed reason on every failure mode.
+   * page. `baseId` is the base being imported, for a link that names none.
+   * Throws AirtableShareError with a typed reason on every failure mode.
    */
-  async resolveShare(shareLink: string): Promise<IAirtableShareSession> {
-    const { html, cookie } = await this.fetchSharePage(this.buildShareUrl(shareLink));
+  async resolveShare(shareLink: string, baseId: string): Promise<IAirtableShareSession> {
+    const { html, cookie } = await this.fetchSharePage(this.buildShareUrl(shareLink, baseId));
     const session = this.parseShareSession(html, cookie);
     this.session = session;
     return session;
@@ -345,18 +342,18 @@ export class AirtableShareClient {
   /**
    * Builds the canonical `airtable.com/{appId}/{shrId}` URL. The share id alone
    * (without the app prefix) 404s; the prefixed form is what Airtable's own
-   * "Copy link" produces and what other importers request.
+   * "Copy link" produces and what other importers request. So a link without an
+   * app id gets that of the base being imported.
    */
-  private buildShareUrl(shareLink: string): string {
-    const shareId = /shr[A-Za-z0-9]+/.exec(shareLink)?.[0];
-    if (!shareId) {
+  private buildShareUrl(shareLink: string, baseId: string): string {
+    const parsed = parseAirtableShareLink(shareLink);
+    if (!parsed) {
       throw new AirtableShareError(
         'Enter a valid Airtable shared-base link (https://airtable.com/.../shr...).',
         'not_a_base'
       );
     }
-    const appId = /app[A-Za-z0-9]+/.exec(shareLink)?.[0];
-    return appId ? `${shareBaseUrl}/${appId}/${shareId}` : `${shareBaseUrl}/${shareId}`;
+    return `${shareBaseUrl}/${parsed.baseId ?? baseId}/${parsed.shareId}`;
   }
 
   private apiHeaders(session: IAirtableShareSession): Record<string, string> {

@@ -83,6 +83,7 @@ import { classifyDatabaseError } from '../../observability/database-health/datab
 import { ShareDbService } from '../../share-db/share-db.service';
 import type { IClsStore } from '../../types/cls';
 import { AttachmentsStorageService } from '../attachments/attachments-storage.service';
+import { isServableObjectKey } from '../attachments/backend-only';
 import { ATTACHMENT_PUBLIC_LINK_HOOK } from './attachment-public-link.hook';
 import type { IAttachmentPublicLinkHook } from './attachment-public-link.hook';
 import { ComputedOutboxClaimConcurrencyService } from './computed-outbox-trigger/computed-outbox-claim-concurrency.service';
@@ -119,6 +120,7 @@ import { QueryBusTracingMiddleware } from './v2-query-bus-tracing.middleware';
 import { V2QueryCancellationMiddleware } from './v2-query-cancellation.middleware';
 import { V2RecordChangedValueDecoratorService } from './v2-record-changed-value-decorator.service';
 import { OpenTelemetryTracer } from './v2-tracer.adapter';
+import { V2ViewSharePasswordHasher } from './v2-view-share-password-hasher';
 import { NestVcsAccessPolicy } from './vcs/nest-vcs-access-policy.service';
 
 const TABLE_QUERY_MAINTENANCE_CACHE_NAMESPACE = 'v2:table-query-maintenance';
@@ -245,6 +247,7 @@ export class V2ContainerService implements OnApplicationBootstrap, OnModuleDestr
     private readonly pgPoolRegistry: PgPoolRegistry,
     private readonly tableQueryObservationRuntime: TableQueryObservationRuntimeService,
     private readonly cls: ClsService<IClsStore>,
+    private readonly viewSharePasswordHasher: V2ViewSharePasswordHasher,
     @Optional()
     @Inject(COMPUTED_OUTBOX_WAKEUP_PUBLISHER)
     private readonly computedOutboxWakeupPublisher: IComputedOutboxWakeupPublisher = noopComputedOutboxWakeupPublisher,
@@ -623,6 +626,7 @@ export class V2ContainerService implements OnApplicationBootstrap, OnModuleDestr
         // The postgres adapter writes record_trash markers inside the v2 delete
         // transaction, so the delete-undo purge guard is sound here.
         undoRedoRestorePurgeGuard: true,
+        viewSharePasswordHasher: this.viewSharePasswordHasher,
         ...this.resolveComputedOutboxAdminOption(),
         schemaCoordination: options.maintenance ? false : schemaCoordination,
         ...this.resolveTableRowLimitOption(),
@@ -647,9 +651,22 @@ export class V2ContainerService implements OnApplicationBootstrap, OnModuleDestr
           actionKey: COMPUTE_ACTIVITY_CHANGED,
         },
       });
-      const attachmentLookupService = container.resolve<IAttachmentLookupService>(
+      // The shared repository also serves hosts with different storage layouts. In Nest,
+      // hide non-table files from both write resolvers just like missing attachments.
+      const lookup = container.resolve<IAttachmentLookupService>(
         v2CoreTokens.attachmentLookupService
       );
+      const attachmentLookupService: IAttachmentLookupService = {
+        listAttachmentsByTokens: async (tokens) =>
+          (await lookup.listAttachmentsByTokens(tokens)).map((rows) =>
+            rows.filter((row) => isServableObjectKey(row.path))
+          ),
+        listAttachmentsByAttachmentIds: async (ids) =>
+          (await lookup.listAttachmentsByAttachmentIds(ids)).map((rows) =>
+            rows.filter((row) => isServableObjectKey(row.path))
+          ),
+      };
+      container.registerInstance(v2CoreTokens.attachmentLookupService, attachmentLookupService);
       container.registerInstance(
         v2CoreTokens.attachmentUrlSignerService,
         new V2AttachmentUrlSignerService(

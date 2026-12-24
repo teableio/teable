@@ -124,6 +124,7 @@ export const UserOptions = (props: {
                   onChange={onDefaultValueChange}
                   options={options}
                   includeMe
+                  projectOnly
                 />
               </DefaultValue>
             </div>

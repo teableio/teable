@@ -4,7 +4,7 @@ import { isImage } from '@teable/core';
 import { UploadType } from '@teable/openapi';
 import { getTableThumbnailToken } from '../../utils/generate-thumbnail-path';
 import { AttachmentsStorageService } from './attachments-storage.service';
-import { isBackendOnlyObjectKey, servableThumbnailPaths } from './backend-only';
+import { isServableObjectKey, servableThumbnailPaths } from './backend-only';
 import StorageAdapter from './plugins/adapter';
 import { resolveThumbnailMimetype } from './utils';
 
@@ -36,9 +36,8 @@ export class AttachmentCellValueService {
         // Public links belong to the cell, which these reads do not name: a stored one is dropped.
         const { publicUrl: _url, publicThumbnailUrl: _thumbnail, ...item } = cellItem;
         const { path, mimetype, token } = item;
-        // A cell that names a backend-only object gets no url, cached or fresh. The
-        // record around it still reads.
-        if (isBackendOnlyObjectKey(path)) {
+        // Check historical cells before consulting the token cache.
+        if (!isServableObjectKey(path)) {
           return {
             ...item,
             presignedUrl: undefined,

@@ -410,7 +410,7 @@ const createHandler = (args: {
 };
 
 describe('DeleteByRangeHandler', () => {
-  it('deletes records in range and publishes event with record snapshots', async () => {
+  const createRangeDelete = (secondId: string) => {
     const { table, tableId, viewId, textFieldId } = buildTable();
     const tableRepository = new FakeTableRepository();
     tableRepository.tables.push(table);
@@ -427,7 +427,7 @@ describe('DeleteByRangeHandler', () => {
         lastModifiedByActorId: null,
       },
       {
-        id: `rec${'b'.repeat(16)}`,
+        id: secondId,
         fields: { [textFieldId.toString()]: 'Record B' },
         version: 1,
         createdByActorType: null,
@@ -465,11 +465,31 @@ describe('DeleteByRangeHandler', () => {
       ],
     });
 
-    const result = await handler.handle(createContext(), commandResult._unsafeUnwrap());
+    return {
+      handler,
+      command: commandResult._unsafeUnwrap(),
+      queryRepository,
+      textFieldId,
+      eventBus,
+    };
+  };
+
+  it('rejects a malformed row id before deleting a partial range', async () => {
+    const { handler, command, queryRepository, eventBus } = createRangeDelete('');
+    const result = await handler.handle(createContext(), command);
+    expect(result._unsafeUnwrapErr().message).toBe('Invalid RecordId');
+    expect(queryRepository.records).toHaveLength(3);
+    expect(eventBus.published).toHaveLength(0);
+  });
+
+  it('deletes records in range and publishes event with record snapshots', async () => {
+    const { handler, command, queryRepository, textFieldId } =
+      createRangeDelete('legacy.imported-2');
+    const result = await handler.handle(createContext(), command);
     const payload = result._unsafeUnwrap();
 
     expect(payload.deletedCount).toBe(2);
-    expect(payload.deletedRecordIds).toHaveLength(2);
+    expect(payload.deletedRecordIds).toEqual([`rec${'a'.repeat(16)}`, 'legacy.imported-2']);
     expect(payload.events.some((event) => event instanceof RecordsDeleted)).toBe(true);
 
     // Verify record snapshots are included in the event

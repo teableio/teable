@@ -1,6 +1,5 @@
 import { inject, injectable } from '@teable/v2-di';
-import { err, ok } from 'neverthrow';
-import type { Result } from 'neverthrow';
+import { err, ok, Result } from 'neverthrow';
 
 import { buildDeletedRecordSnapshot } from '../../commands/shared/buildDeletedRecordSnapshot';
 import { persistDeletedTrashMarkers } from '../../commands/shared/persistDeletedTrashMarkers';
@@ -151,7 +150,7 @@ export class RecordBulkDeleteService {
       for (const record of page.value.records) {
         if (seen.has(record.id)) continue;
         seen.add(record.id);
-        const recordId = RecordId.create(record.id);
+        const recordId = RecordId.forLookup(record.id);
         if (recordId.isErr()) return err(recordId.error);
         recordIds.push(recordId.value);
       }
@@ -416,11 +415,9 @@ export class RecordBulkDeleteService {
       return row ? [row] : [];
     });
 
-    return ok(
-      prepareDeleteChunkFromRecords(table, batchIndex, orderedRecords, excludedRecordIds, {
-        includeFallbackSnapshots: false,
-      })
-    );
+    return prepareDeleteChunkFromRecords(table, batchIndex, orderedRecords, excludedRecordIds, {
+      includeFallbackSnapshots: false,
+    });
   }
 
   async preparePluginExecution(
@@ -593,9 +590,11 @@ export class RecordBulkDeleteService {
       }
 
       const recordSnapshots = snapshotsResult.value;
-      const recordIds = recordSnapshots.map((snapshot) =>
-        RecordId.create(snapshot.id)._unsafeUnwrap()
+      const recordIdsResult = Result.combine(
+        recordSnapshots.map((snapshot) => RecordId.forLookup(snapshot.id))
       );
+      if (recordIdsResult.isErr()) return err(recordIdsResult.error);
+      const recordIds = recordIdsResult.value;
       const events =
         recordSnapshots.length === 0
           ? []

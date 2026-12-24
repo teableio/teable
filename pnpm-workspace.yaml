@@ -36,7 +36,11 @@ packageExtensions:
 
 overrides:
   i18next-fs-backend: ^2.6.6
-  hono: ^4.13.16
+  hono: ^4.13.28
+  # @nestjs/config 12.0 and @nestjs/swagger 12.0 pin es-toolkit 1.51.0 (GHSA-mc5p-3gj7-h877). Drop
+  # this after upgrading both to >= 12.1.1, which pins 1.53.1. 12.1 changes how config values are
+  # looked up and how PartialType() validates, so that upgrade needs its own change.
+  es-toolkit: ^1.53.2
   jsonwebtoken>jws: ^3.2.3
   '@orpc/client': ^1.13.6
   fast-xml-parser: ^5.12.0
@@ -53,8 +57,8 @@ overrides:
   '@storybook/addon-actions>uuid': ^11.1.1
   dockerode>uuid: ^11.1.1
   '@smithy/middleware-retry>uuid': ^11.1.1
-  tailwindcss>postcss-selector-parser: ^7.1.6
-  postcss-nested>postcss-selector-parser: ^7.1.6
+  tailwindcss>postcss-selector-parser: ^7.2.1
+  postcss-nested>postcss-selector-parser: ^7.2.1
   # Only 8.1.0 fixes GHSA-2xp8-p559-r942, GHSA-9j36-46c5-8qff and GHSA-4x64-245j-54h4. 8.x is
   # ESM-only, which the CJS consumers (css-select 4-6 under svgo and renderkid) load through
   # require(esm). Drop this once svgo depends on css-what >= 8.1.
@@ -62,7 +66,7 @@ overrides:
   # hast-util-raw < 9.2 needs parse5 7, which has no fix for
   # GHSA-wp8c-jm64-5g84.
   hast-util-raw: ^9.2.2
-  figma-js>axios: ^1.20.0
+  figma-js>axios: ^1.21.1
   follow-redirects: ^1.16.2
   dompurify: ^3.5.1
   '@effect/cli>toml': ^5.0.1

@@ -261,6 +261,40 @@ describe('GetViewLinkRecordsHandler', () => {
     expect(titles._unsafeUnwrap()).toEqual(expected);
   });
 
+  // A share that leaves its records out reveals none of the records its rows link to;
+  // the candidates a picker offers do not come from its rows and stay.
+  it('lists no selected records for a share without its records', async () => {
+    const fixture = buildTable();
+    const repository = new MemoryTableRepository();
+    await repository.insert(context, fixture.table);
+    await repository.insert(context, fixture.targetTable);
+    let reads = 0;
+    const counting: ITableRecordQueryRepository = {
+      ...recordRepository,
+      find: async (...args) => {
+        reads++;
+        return recordRepository.find(...args);
+      },
+    };
+    const handler = new GetViewLinkRecordsHandler(repository, counting);
+    const list = async (requestType: 'candidate' | 'selected') => {
+      const query = GetViewLinkRecordsQuery.create({
+        tableId: fixture.tableId.toString(),
+        viewId: fixture.viewId.toString(),
+        fieldId: fixture.linkFieldId.toString(),
+        requestType,
+        includeRecords: false,
+      })._unsafeUnwrap();
+      return (await handler.handle(context, query))
+        ._unsafeUnwrap()
+        .records.map((record) => record.title);
+    };
+
+    expect(await list('selected')).toEqual([]);
+    expect(reads).toBe(0);
+    expect(await list('candidate')).toEqual(['Alpha', 'Beta']);
+  });
+
   it('maps a missing partial aggregate to View not found', async () => {
     const fixture = buildTable();
     const handler = new GetViewLinkRecordsHandler(new MemoryTableRepository(), recordRepository);

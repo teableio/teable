@@ -35,7 +35,10 @@ export class DeleteRecordsCommand {
     readonly filter: RecordFilterNode | undefined
   ) {}
 
-  static create(raw: unknown): Result<DeleteRecordsCommand, DomainError> {
+  static create(
+    raw: unknown,
+    options?: { readonly isUndoRedoReplay?: boolean }
+  ): Result<DeleteRecordsCommand, DomainError> {
     const parsed = deleteRecordsInputSchema.safeParse(raw);
     if (!parsed.success) {
       return err(
@@ -46,8 +49,9 @@ export class DeleteRecordsCommand {
       );
     }
 
+    const parseRecordId = options?.isUndoRedoReplay ? RecordId.forLookup : RecordId.create;
     return TableId.create(parsed.data.tableId).andThen((tableId) =>
-      parseRecordIds(parsed.data.recordIds).map(
+      parseRecordIds(parsed.data.recordIds, parseRecordId).map(
         (recordIds) => new DeleteRecordsCommand(tableId, recordIds, parsed.data.filter)
       )
     );
@@ -55,13 +59,14 @@ export class DeleteRecordsCommand {
 }
 
 const parseRecordIds = (
-  recordIds: ReadonlyArray<string> | undefined
+  recordIds: ReadonlyArray<string> | undefined,
+  parseRecordId: typeof RecordId.create
 ): Result<ReadonlyArray<RecordId> | undefined, DomainError> => {
   if (!recordIds) return ok(undefined);
   const parsed: RecordId[] = [];
 
   for (const rawId of recordIds.length > 1 ? new Set(recordIds) : recordIds) {
-    const idResult = RecordId.create(rawId);
+    const idResult = parseRecordId(rawId);
     if (idResult.isErr()) {
       return err(
         domainError.validation({

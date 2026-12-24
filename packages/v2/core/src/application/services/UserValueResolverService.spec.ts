@@ -282,6 +282,30 @@ describe('UserValueResolverService', () => {
     ]);
   });
 
+  it('treats a blank email as an ID alone: collaborators resolve, others do not', async () => {
+    const fieldId = FieldId.create(`fld${'b'.repeat(16)}`)._unsafeUnwrap();
+    const collaborator = { id: 'usr-1', name: 'Alice', email: 'alice@example.com' };
+    const outsider = { id: 'usr-outsider', name: 'Outsider', email: 'outside@example.com' };
+    const service = new UserValueResolverService(
+      new FakeUserLookupService([collaborator], [collaborator, outsider])
+    );
+    const resolve = (items: UserItem[]) =>
+      service.resolveSpecs(createContext(), testTableId, [
+        new SetUserValueSpec(fieldId, CellValue.fromValidated<UserItem[]>(items), true),
+      ]);
+
+    const accepted = await resolve([{ id: collaborator.id, email: '', title: 'forged' }]);
+    expect((accepted._unsafeUnwrap()[0] as SetUserValueSpec).value.toValue()).toMatchObject([
+      { id: collaborator.id, email: collaborator.email, title: collaborator.name },
+    ]);
+
+    const rejected = await resolve([
+      { id: collaborator.id, email: '', title: 'Alice' },
+      { id: outsider.id, email: '', title: 'Outsider' },
+    ]);
+    expect(rejected._unsafeUnwrapErr().code).toBe('validation.field.user_not_found');
+  });
+
   it('considers only the first identifier for a single user field', async () => {
     const fieldId = FieldId.create(`fld${'k'.repeat(16)}`)._unsafeUnwrap();
     const spec = SetUserValueByIdentifierSpec.create(fieldId, ['不存在的人', '李四'], false);

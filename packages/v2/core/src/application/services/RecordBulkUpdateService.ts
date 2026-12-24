@@ -1,6 +1,5 @@
 import { inject, injectable } from '@teable/v2-di';
-import { err, ok, safeTry } from 'neverthrow';
-import type { Result } from 'neverthrow';
+import { err, ok, Result, safeTry } from 'neverthrow';
 
 import { domainError, type DomainError } from '../../domain/shared/DomainError';
 import type { IDomainEvent } from '../../domain/shared/DomainEvent';
@@ -846,15 +845,17 @@ export class RecordBulkUpdateService {
           ]
         : [];
 
+    const changedRecordIds = Result.combine(
+      result.eventData.map((update) => RecordId.forLookup(update.recordId))
+    );
+    if (changedRecordIds.isErr()) return err(changedRecordIds.error);
+
     return ok({
       updatedCount: result.updatedCount,
       events: result.events,
       records: result.records ?? [],
       recordActorsByRecord: result.recordActorsByRecord,
-      changedRecordIds: result.eventData.map((update) => {
-        const recordId = RecordId.create(update.recordId);
-        return recordId._unsafeUnwrap();
-      }),
+      changedRecordIds: changedRecordIds.value,
       undoCommands: [...undoCommands, ...result.sideEffectUndoRedoPlan.undoCommands],
       redoCommands: [...result.sideEffectUndoRedoPlan.redoCommands, ...redoCommands],
       afterCommit: async () => {

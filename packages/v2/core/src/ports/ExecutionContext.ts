@@ -24,7 +24,8 @@ export interface IUnitOfWorkTransaction {
   readonly committed?: boolean;
   readonly rolledBack?: boolean;
   afterCommit?(handler: UnitOfWorkAfterCommitHandler): void;
-  afterRollback?(handler: UnitOfWorkAfterCommitHandler): void;
+  /** A savepoint can roll back while the outer transaction still commits. */
+  afterRollback?(handler: (scope?: 'savepoint') => Promise<void> | void): void;
   beginSavepoint?(): IUnitOfWorkTransactionSavepointHandle;
 }
 

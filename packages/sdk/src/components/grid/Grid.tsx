@@ -661,6 +661,9 @@ const GridBase: ForwardRefRenderFunction<IGridRef, IGridProps> = (props, forward
         if (st !== scrollTop) {
           scrollTo(undefined, st);
         }
+        // Its next frame would take the grid back to where the finger sent it. Not in scrollTo:
+        // grids that follow each other's scroll call that on every frame of a fling.
+        scrollerRef.current?.stopFling();
       } catch (error) {
         console.error('scrollToItem error', error);
       }

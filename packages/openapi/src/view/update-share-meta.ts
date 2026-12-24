@@ -9,7 +9,7 @@ export const VIEW_SHARE_META = '/table/{tableId}/view/{viewId}/share-meta';
 export const viewShareMetaRoSchema = shareViewMetaSchema.extend({
   password: sharePasswordSchema.optional().meta({
     description:
-      'At least 6 characters when it is a new password. The one the view already has can be sent back as it is.',
+      'At least 6 characters when it is a new password. It is stored, and read back, as a hash, which can be sent back as it is to keep the password.',
   }),
 });
 

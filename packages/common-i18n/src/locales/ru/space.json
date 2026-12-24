@@ -424,6 +424,7 @@
     "issuesSummary_many": "Во время импорта скорректировано элементов: {{count}}",
     "issuesSummary_other": "Во время импорта скорректировано элементов: {{count}}",
     "issuesMore": "+{{count}} ещё",
+    "issuesShowAll": "Показать все",
     "issue": {
       "fieldDegraded": "{{tableName}} / {{fieldName}}: {{fromType}} → {{toType}}",
       "fieldSkipped": "{{tableName}} / {{fieldName}} ({{fromType}}) пропущено: {{reason}}",
@@ -433,7 +434,9 @@
       "valuesDropped_few": "{{tableName}} / {{fieldName}}: отброшено значений: {{count}} ({{reason}})",
       "valuesDropped_many": "{{tableName}} / {{fieldName}}: отброшено значений: {{count}} ({{reason}})",
       "valuesDropped_other": "{{tableName}} / {{fieldName}}: отброшено значений: {{count}} ({{reason}})",
-      "viewConfigDegraded": "{{tableName}} / представление «{{viewName}}»: {{reason}}"
+      "viewConfigDegraded": "{{tableName}} / представление «{{viewName}}»: {{reason}}",
+      "fieldRenamed": "{{tableName}} / {{fieldName}}: это имя уже используется в таблице, поэтому поле называется «{{keptName}}»",
+      "fieldRenamedWithReason": "{{tableName}} / {{fieldName}} не переименовано: {{reason}}"
     },
     "phase": {
       "fetchingSchema": "Чтение структуры базы Airtable",
@@ -464,6 +467,7 @@
       "helpStep3": "Скопируйте ссылку только для чтения и вставьте её в поле выше",
       "linkPlaceholder": "Вставьте ссылку для общего доступа",
       "mismatch": "Эта ссылка указывает на другую базу, а не на выбранную.",
+      "notSharedBase": "Это не ссылка общего доступа к базе (например, она скопирована из адресной строки). Выполните шаги ниже, чтобы получить ссылку, содержащую «/shr».",
       "disableReminder": "Готово — теперь можно отключить ссылку общего доступа в Airtable."
     }
   },

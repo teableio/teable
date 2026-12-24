@@ -1,7 +1,7 @@
 import { PassThrough, Readable } from 'stream';
 import { DbFieldType, FieldType, HttpErrorCode } from '@teable/core';
 import { BaseDuplicateMode, type IBaseJson, type ImportBaseRo } from '@teable/openapi';
-import { domainError, type RestoreRecordInput } from '@teable/v2-core';
+import { domainError, RecordId, type RestoreRecordInput } from '@teable/v2-core';
 import archiver from 'archiver';
 import {
   DummyDriver,
@@ -10,12 +10,12 @@ import {
   PostgresIntrospector,
   PostgresQueryCompiler,
 } from 'kysely';
-import { err } from 'neverthrow';
+import { err, ok, type Result } from 'neverthrow';
 import type * as unzipper from 'unzipper';
 import { vi, type Mock } from 'vitest';
 import { CustomHttpException } from '../../custom.exception';
 import { getErrorLocalization } from '../v2/v2-http-error';
-import { formatBaseImportError } from './base-import-contract';
+import { formatBaseImportError, toBaseImportError } from './base-import-contract';
 import { BaseImportV2Service } from './base-import-v2.service';
 
 interface IRestoreRecordInputBuilder {
@@ -567,10 +567,25 @@ describe('BaseImportV2Service', () => {
         })
         .catch((caught: unknown) => caught);
 
+      expect(error).toBeInstanceOf(CustomHttpException);
+      expect((error as CustomHttpException).getStatus()).toBe(400);
+      expect((error as CustomHttpException).message).toBe(
+        'Table "Products", field "Sku": too many choices'
+      );
       expect(getErrorLocalization(error)).toEqual(localization);
       expect(formatBaseImportError(error)).toBe(
         'Table "Products", field "Sku": too many choices (validation.field.select_options_limit)'
       );
+    });
+
+    it('leaves a failure the caller cannot act on a plain error', () => {
+      const error = toBaseImportError(
+        domainError.infrastructure({ code: 'infrastructure.db', message: 'connection reset' }),
+        'Failed to import dottea structure'
+      );
+
+      expect(error).not.toBeInstanceOf(CustomHttpException);
+      expect(error.message).toBe('connection reset (infrastructure.db)');
     });
 
     it('rejects a hand-edited dbFieldName before touching the data database', async () => {
@@ -775,6 +790,67 @@ describe('BaseImportV2Service', () => {
       );
       expect(warn).toHaveBeenCalledWith(expect.stringContaining('thumbnail__../../etc/passwd.png'));
     });
+  });
+
+  it('replays imported links with restored ids and drops only missing targets', async () => {
+    const service = Object.create(BaseImportV2Service.prototype) as {
+      createTableLinkFieldUpdateBatchStream: (
+        ...args: unknown[]
+      ) => AsyncIterable<Result<unknown, unknown>>;
+    };
+    const sourceId = "rec-imported_o'brien";
+    const targetId = 'legacy.imported-2';
+    const fieldId = 'fldParents';
+    const target = { id: 'tblParents', dbTableName: 'base.parents', baseId: 'bseImport' };
+    const field = { id: fieldId, options: JSON.stringify({ foreignTableId: target.id }) };
+    const updateRecord = vi.fn(() => ok({}));
+    Object.assign(service, {
+      prismaService: {
+        field: { findMany: async () => [field] },
+        tableMeta: { findMany: async () => [target] },
+      },
+      queryImportedLinkTargets: async (
+        references: Map<string, { ids: Set<string>; existing: Set<string> }>
+      ) => {
+        const group = references.get(target.id)!;
+        expect(group.ids).toEqual(new Set([targetId, 'legacy.missing']));
+        group.existing.add(targetId);
+      },
+    });
+
+    const config = {
+      table: { id: () => 'tblChildren', updateRecord },
+      fieldsByDbFieldName: new Map([
+        [
+          'parents',
+          {
+            id: fieldId,
+            type: FieldType.Link,
+            dbFieldType: DbFieldType.Json,
+            isMultipleCellValue: true,
+          },
+        ],
+      ]),
+    };
+    const links = JSON.stringify([{ id: targetId }, { id: 'legacy.missing' }]).replaceAll(
+      '"',
+      '""'
+    );
+    const csv = Readable.from([`__id,parents\n${sourceId},"${links}"\n`]);
+    const warnings = { skippedLinkCells: 0 };
+    for await (const batch of service.createTableLinkFieldUpdateBatchStream(
+      csv,
+      config,
+      warnings
+    )) {
+      expect(batch.isOk()).toBe(true);
+    }
+    expect(updateRecord).toHaveBeenCalledExactlyOnceWith(
+      RecordId.forLookup(sourceId)._unsafeUnwrap(),
+      new Map([[fieldId, [{ id: targetId }]]]),
+      { typecast: true }
+    );
+    expect(warnings.skippedLinkCells).toBe(1);
   });
 
   describe('toRestoreRecordInput', () => {
@@ -1019,21 +1095,29 @@ describe('BaseImportV2Service', () => {
 });
 
 describe('BaseImportV2Service dottea stream actor provenance', () => {
-  it('routes actual CSV rows into import commands without trusting archive creator claims', async () => {
+  it('drops non-table attachments and forged actors before restoring CSV rows', async () => {
     const service = Object.create(BaseImportV2Service.prototype) as {
       importTableDataEntryV2: (...args: unknown[]) => Promise<void>;
     };
     const config = {
       dbTableName: 'base.table',
       columnNames: new Set([
+        'files',
         '__created_by_actor_type',
         '__created_by_actor_id',
         '__last_modified_by_actor_type',
         '__last_modified_by_actor_id',
       ]),
-      fieldsByDbFieldName: new Map(),
+      fieldsByDbFieldName: new Map([
+        ['files', { id: 'fldFiles', type: FieldType.Attachment, dbFieldName: 'files' }],
+      ]),
     };
     Object.assign(service, {
+      prismaService: {
+        attachments: {
+          findMany: vi.fn().mockResolvedValue([{ token: 'blocked', path: 'app/blocked' }]),
+        },
+      },
       recordMutationPolicy: { assertAllowed: async () => undefined },
       buildTableDataImportConfig: async () => config,
       authorizeImportedUserValues: async (records: RestoreRecordInput[]) => ({
@@ -1042,9 +1126,9 @@ describe('BaseImportV2Service dottea stream actor provenance', () => {
       }),
     });
     const csv = Readable.from([
-      '__id,__created_by_actor_type,__created_by_actor_id,__last_modified_by_actor_type,__last_modified_by_actor_id\n',
-      `rec${'a'.repeat(16)},user,forgedCreator,user,forgedModifier\n`,
-      `rec${'b'.repeat(16)},appUser,forgedAppCreator,appUser,forgedAppModifier\n`,
+      '__id,__created_by_actor_type,__created_by_actor_id,__last_modified_by_actor_type,__last_modified_by_actor_id,files\n',
+      `rec${'a'.repeat(16)},user,forgedCreator,user,forgedModifier,"[{""id"":""att1"",""token"":""blocked""},{""id"":""att2"",""token"":""ok""}]"\n`,
+      `rec${'b'.repeat(16)},appUser,forgedAppCreator,appUser,forgedAppModifier,"[{""id"":""att3"",""token"":""blocked""}]"\n`,
     ]);
     const captured: RestoreRecordInput[] = [];
     const execute = vi.fn(
@@ -1079,8 +1163,11 @@ describe('BaseImportV2Service dottea stream actor provenance', () => {
     );
     expect(execute).toHaveBeenCalledOnce();
     expect(captured).toHaveLength(2);
+    expect(captured.map((record) => record.fields)).toEqual([
+      { fldFiles: [{ id: 'att2', token: 'ok', path: 'table/ok' }] },
+      { fldFiles: null },
+    ]);
     for (const record of captured) {
-      expect(record.fields).toEqual({});
       expect(record.extraColumnValues).toBeUndefined();
       expect(record).not.toHaveProperty('createdByActorId');
     }

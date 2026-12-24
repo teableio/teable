@@ -31,6 +31,18 @@ export const recordConditionOperatorSchema = z.enum([
 ]);
 export type RecordConditionOperator = z.infer<typeof recordConditionOperatorSchema>;
 
+export const recordConditionComparisonOperators: ReadonlySet<RecordConditionOperator> = new Set([
+  'isGreater',
+  'isGreaterEqual',
+  'isLess',
+  'isLessEqual',
+  'isBefore',
+  'isAfter',
+  'isOnOrBefore',
+  'isOnOrAfter',
+  'isWithIn',
+]);
+
 export const textConditionOperatorSchema = z.enum([
   'is',
   'isNot',

@@ -56,7 +56,11 @@ describe('Record mutation policies through legacy consumers', () => {
       ImportTableCsvQueueProcessor.prototype
     ) as ImportTableCsvQueueProcessor;
     const createImportPresence = vi.fn();
-    Object.assign(worker, { recordMutationPolicy: protectedPolicy(), createImportPresence });
+    Object.assign(worker, {
+      cls: { run: (work: () => Promise<unknown>) => work(), set: vi.fn() },
+      recordMutationPolicy: protectedPolicy(),
+      createImportPresence,
+    });
     await expect(worker.process({ data: { table, ro } } as never)).rejects.toBe(denied);
     expect(createImportPresence).not.toHaveBeenCalled();
   });

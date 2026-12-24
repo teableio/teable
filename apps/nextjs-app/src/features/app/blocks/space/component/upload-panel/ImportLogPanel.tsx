@@ -119,6 +119,16 @@ const TableProgressCard = ({ progress, t }: { progress: ITableImportProgress; t:
   );
 };
 
+const LogAction = ({ action }: { action: NonNullable<ILogEntry['action']> }) => (
+  <button
+    type="button"
+    onClick={action.onClick}
+    className="ms-2 text-blue-500 underline-offset-2 hover:underline"
+  >
+    {action.label}
+  </button>
+);
+
 export const ImportLogPanel = ({ logs, tableProgresses, isImporting }: IImportLogPanelProps) => {
   const logEndRef = React.useRef<HTMLDivElement>(null);
   const { t } = useTranslation(spaceConfig.i18nNamespaces);
@@ -155,6 +165,7 @@ export const ImportLogPanel = ({ logs, tableProgresses, isImporting }: IImportLo
               })}
             >
               {log.message}
+              {log.action && <LogAction action={log.action} />}
             </span>
           </div>
         ))}
@@ -170,15 +181,7 @@ export const ImportLogPanel = ({ logs, tableProgresses, isImporting }: IImportLo
             <AlertCircle className="mt-1 size-3.5 shrink-0 text-destructive" />
             <span className="break-all text-destructive">
               {log.message}
-              {log.action && (
-                <button
-                  type="button"
-                  onClick={log.action.onClick}
-                  className="ms-2 text-blue-500 underline-offset-2 hover:underline"
-                >
-                  {log.action.label}
-                </button>
-              )}
+              {log.action && <LogAction action={log.action} />}
             </span>
           </div>
         ))}

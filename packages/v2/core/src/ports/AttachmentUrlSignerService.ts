@@ -12,6 +12,8 @@ import type { DomainError } from '../domain/shared/DomainError';
  *   renderable URL.
  */
 export interface AttachmentSignedUrls {
+  /** The host refused this object. Do not derive a public link from cell metadata. */
+  denied?: true;
   presignedUrl?: string;
   smThumbnailUrl?: string;
   lgThumbnailUrl?: string;

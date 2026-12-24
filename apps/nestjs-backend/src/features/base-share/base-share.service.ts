@@ -14,8 +14,10 @@ import { Events } from '../../event-emitter/events';
 import { PerformanceCache, PerformanceCacheService } from '../../performance-cache';
 import { generateBaseShareListCacheKey } from '../../performance-cache/generate-keys';
 import type { IClsStore } from '../../types/cls';
+import { nextStoredSharePassword } from '../../utils/share-password-hash';
 import { AuditScope } from '../audit/audit-scope';
 import { Audit } from '../audit/audit.decorator';
+import { TeableJwtService } from '../auth/jwt/teable-jwt.service';
 import { ShortLinkService } from '../short-link/short-link.service';
 
 const baseShareNotFoundMessage = 'Base share not found';
@@ -30,7 +32,8 @@ export class BaseShareService {
     private readonly cls: ClsService<IClsStore>,
     private readonly performanceCacheService: PerformanceCacheService,
     private readonly audit: AuditScope,
-    private readonly shortLinkService: ShortLinkService
+    private readonly shortLinkService: ShortLinkService,
+    private readonly jwtService: TeableJwtService
   ) {}
 
   private async invalidateBaseShareListCache(baseId: string): Promise<void> {
@@ -230,10 +233,15 @@ export class BaseShareService {
       data.allowSave !== undefined ? data.allowSave : share.allowSave
     );
 
+    const password = data.password
+      ? await nextStoredSharePassword(this.jwtService, shareId, share.password, data.password)
+      : data.password;
+
     const updated = await this.prismaService.baseShare.update({
       where: { id: share.id },
       data: {
-        password: data.password !== undefined ? data.password : share.password,
+        // Left out when it is not being set: writing back the one read above could undo its hashing.
+        password,
         allowSave,
         allowCopy: data.allowCopy !== undefined ? data.allowCopy : share.allowCopy,
         allowEdit,

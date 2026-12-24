@@ -36,16 +36,18 @@ import type {
 } from '@teable/v2-core';
 import type { DependencyContainer } from '@teable/v2-di';
 import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
-import type { Kysely } from 'kysely';
+import { sql, type Kysely } from 'kysely';
 import { isEqual, isString } from 'lodash';
 import { BaseConfig, IBaseConfig } from '../../configs/base.config';
 import { EventEmitterService } from '../../event-emitter/event-emitter.service';
 import { Events } from '../../event-emitter/events';
+import { postgresJsonTextArray } from '../../utils/postgres-json-text-array';
 import { V2ContainerService } from './v2-container.service';
 import { V2ProjectionRegistrar, type IV2ProjectionRegistrar } from './v2-projection-registrar';
 
 const SELECT_FIELD_TYPE_SET = new Set([CoreFieldType.SingleSelect, CoreFieldType.MultipleSelect]);
 const HISTORY_INSERT_BATCH_SIZE = 200;
+const HISTORY_BULK_INSERT_MIN_ROWS = 16;
 const recordHistoryProjectionLogger = new Logger('V2RecordHistoryProjection');
 
 const stableRecordHistoryId = (parts: {
@@ -53,12 +55,14 @@ const stableRecordHistoryId = (parts: {
   tableId: string;
   recordId: string;
   fieldId: string;
+  batchPrefix?: string;
 }): string => {
+  const prefix = parts.batchPrefix ?? '';
   const digest = createHash('sha256')
     .update(`${parts.eventId}\0${parts.tableId}\0${parts.recordId}\0${parts.fieldId}`)
     .digest('hex')
-    .slice(0, 24);
-  return `${IdPrefix.RecordHistory}${digest}`;
+    .slice(0, 24 - prefix.length);
+  return `${IdPrefix.RecordHistory}${prefix}${digest}`;
 };
 
 const resolveHistoryTable = async (
@@ -98,13 +102,16 @@ const emitRecordHistoryCreated = (
   emit();
 };
 
-interface IRecordHistoryEntry {
+interface IRecordHistoryCell {
   id: string;
-  table_id: string;
   record_id: string;
   field_id: string;
   before: string;
   after: string;
+}
+
+interface IRecordHistoryMetadata {
+  table_id: string;
   created_by: string;
   actor_type: RecordInitiator['type'] | null;
   actor_id: string | null;
@@ -121,7 +128,7 @@ interface IFieldHistoryMeta {
 }
 
 type IRecordHistoryDb = Omit<V1TeableDatabase, 'record_history'> & {
-  record_history: IRecordHistoryEntry;
+  record_history: IRecordHistoryCell & IRecordHistoryMetadata;
 };
 
 const getRecordHistoryDb = async (
@@ -142,20 +149,53 @@ const getRecordHistoryDb = async (
   return container.resolve<Kysely<IRecordHistoryDb>>(v2DataDbTokens.db);
 };
 
+const historyMetadata = (
+  context: IExecutionContext,
+  tableId: string,
+  occurredAt: Date
+): IRecordHistoryMetadata => ({
+  table_id: tableId,
+  created_by: context.actorId.toString(),
+  actor_type: context.initiator?.type ?? null,
+  actor_id: context.initiator?.id ?? null,
+  created_time: occurredAt.toISOString(),
+});
+
 const insertRecordHistoryEntries = async (
   db: Kysely<IRecordHistoryDb>,
-  recordHistoryList: IRecordHistoryEntry[]
+  cells: ReadonlyArray<IRecordHistoryCell>,
+  metadata: IRecordHistoryMetadata
 ): Promise<void> => {
-  if (recordHistoryList.length === 0) {
-    return;
-  }
-
-  for (let offset = 0; offset < recordHistoryList.length; offset += HISTORY_INSERT_BATCH_SIZE) {
-    await db
-      .insertInto('record_history')
-      .values(recordHistoryList.slice(offset, offset + HISTORY_INSERT_BATCH_SIZE))
-      .onConflict((oc) => oc.column('id').doNothing())
-      .execute();
+  for (let offset = 0; offset < cells.length; offset += HISTORY_INSERT_BATCH_SIZE) {
+    const batch = cells.slice(offset, offset + HISTORY_INSERT_BATCH_SIZE);
+    const insert = db.insertInto('record_history');
+    // Keep small edits on VALUES. A full batch otherwise binds 2,000 parameters,
+    // including the same event metadata 200 times, inside the business transaction.
+    const query =
+      batch.length < HISTORY_BULK_INSERT_MIN_ROWS
+        ? insert.values(batch.map((cell) => ({ ...cell, ...metadata })))
+        : insert.columns([
+            'id',
+            'record_id',
+            'field_id',
+            'before',
+            'after',
+            'table_id',
+            'created_by',
+            'actor_type',
+            'actor_id',
+            'created_time',
+          ]).expression(sql`select r.id, r.record_id, r.field_id, r.before, r.after,
+            ${metadata.table_id}, ${metadata.created_by}, ${metadata.actor_type},
+            ${metadata.actor_id}, ${metadata.created_time}::timestamp
+            from unnest(
+              ${batch.map((cell) => cell.id)}::text[],
+              ${batch.map((cell) => cell.record_id)}::text[],
+              ${batch.map((cell) => cell.field_id)}::text[],
+              ${postgresJsonTextArray(batch.map((cell) => cell.before))},
+              ${postgresJsonTextArray(batch.map((cell) => cell.after))}
+            ) as r(id, record_id, field_id, before, after)`);
+    await query.onConflict((oc) => oc.column('id').doNothing()).execute();
   }
 };
 
@@ -356,9 +396,8 @@ export class V2RecordUpdatedHistoryProjection implements IEventHandler<RecordUpd
   ): Promise<Result<void, DomainError>> {
     const tableIdStr = event.tableId.toString();
     const recordId = event.recordId.toString();
-    const userId = context.actorId.toString();
     const eventId = context.sameTxProjection?.eventId ?? `${tableIdStr}:${recordId}`;
-    const occurredAt = event.occurredAt.toDate().toISOString();
+    const metadata = historyMetadata(context, tableIdStr, event.occurredAt.toDate());
 
     const table = await resolveHistoryTable(context, this.tableQueryService, event.tableId);
     if (!table) {
@@ -381,7 +420,7 @@ export class V2RecordUpdatedHistoryProjection implements IEventHandler<RecordUpd
       }
     }
 
-    const recordHistoryList: IRecordHistoryEntry[] = [];
+    const recordHistoryList: IRecordHistoryCell[] = [];
 
     for (const change of event.changes) {
       const meta = fieldMetaMap.get(change.fieldId);
@@ -396,21 +435,16 @@ export class V2RecordUpdatedHistoryProjection implements IEventHandler<RecordUpd
           recordId,
           fieldId: change.fieldId,
         }),
-        table_id: tableIdStr,
         record_id: recordId,
         field_id: change.fieldId,
         before: JSON.stringify(buildHistoryValue(change.oldValue, meta)),
         after: JSON.stringify(buildHistoryValue(change.newValue, meta)),
-        created_by: userId as string,
-        actor_type: context.initiator?.type ?? null,
-        actor_id: context.initiator?.id ?? null,
-        created_time: occurredAt,
       });
     }
 
     try {
       const db = await getRecordHistoryDb(context, this.v2ContainerService, tableIdStr);
-      await insertRecordHistoryEntries(db, recordHistoryList);
+      await insertRecordHistoryEntries(db, recordHistoryList, metadata);
     } catch (error) {
       return err(
         domainError.infrastructure({
@@ -477,9 +511,8 @@ export class V2RecordsBatchCreatedHistoryProjection implements IEventHandler<Rec
     fieldIdSet: Set<string>
   ): Promise<Result<void, DomainError>> {
     const tableIdStr = event.tableId.toString();
-    const userId = context.actorId.toString();
     const eventId = context.sameTxProjection?.eventId ?? tableIdStr;
-    const occurredAt = event.occurredAt.toDate().toISOString();
+    const metadata = historyMetadata(context, tableIdStr, event.occurredAt.toDate());
 
     const table = await resolveHistoryTable(context, this.tableQueryService, event.tableId);
     if (!table) {
@@ -502,7 +535,7 @@ export class V2RecordsBatchCreatedHistoryProjection implements IEventHandler<Rec
       }
     }
 
-    const recordHistoryList: IRecordHistoryEntry[] = [];
+    const recordHistoryList: IRecordHistoryCell[] = [];
     const recordIds: string[] = [];
 
     for (const record of event.records) {
@@ -522,22 +555,17 @@ export class V2RecordsBatchCreatedHistoryProjection implements IEventHandler<Rec
             recordId: record.recordId,
             fieldId: field.fieldId,
           }),
-          table_id: tableIdStr,
           record_id: record.recordId,
           field_id: field.fieldId,
           before: JSON.stringify(buildHistoryValue(null, meta)),
           after: JSON.stringify(buildHistoryValue(value, meta)),
-          created_by: userId as string,
-          actor_type: context.initiator?.type ?? null,
-          actor_id: context.initiator?.id ?? null,
-          created_time: occurredAt,
         });
       }
     }
 
     try {
       const db = await getRecordHistoryDb(context, this.v2ContainerService, tableIdStr);
-      await insertRecordHistoryEntries(db, recordHistoryList);
+      await insertRecordHistoryEntries(db, recordHistoryList, metadata);
     } catch (error) {
       return err(
         domainError.infrastructure({
@@ -599,9 +627,14 @@ export class V2RecordsBatchUpdatedHistoryProjection implements IEventHandler<Rec
     fieldIdSet: Set<string>
   ): Promise<Result<void, DomainError>> {
     const tableIdStr = event.tableId.toString();
-    const userId = context.actorId.toString();
     const eventId = context.sameTxProjection?.eventId ?? tableIdStr;
-    const occurredAt = event.occurredAt.toDate().toISOString();
+    // Same-tx events get a fresh ID in the write transaction. Group their cells on
+    // nearby primary-key pages without depending on input order or SQL chunk size.
+    // Keep the original IDs for callers without an event identity.
+    const batchPrefix = context.sameTxProjection
+      ? createHash('sha256').update(eventId).digest('hex').slice(0, 4)
+      : undefined;
+    const metadata = historyMetadata(context, tableIdStr, event.occurredAt.toDate());
 
     const table = await resolveHistoryTable(context, this.tableQueryService, event.tableId);
     if (!table) {
@@ -624,7 +657,7 @@ export class V2RecordsBatchUpdatedHistoryProjection implements IEventHandler<Rec
       }
     }
 
-    const recordHistoryList: IRecordHistoryEntry[] = [];
+    const recordHistoryList: IRecordHistoryCell[] = [];
     const recordIds: string[] = [];
 
     for (const update of event.updates) {
@@ -640,26 +673,22 @@ export class V2RecordsBatchUpdatedHistoryProjection implements IEventHandler<Rec
         recordHistoryList.push({
           id: stableRecordHistoryId({
             eventId,
+            batchPrefix,
             tableId: tableIdStr,
             recordId,
             fieldId: change.fieldId,
           }),
-          table_id: tableIdStr,
           record_id: recordId,
           field_id: change.fieldId,
           before: JSON.stringify(buildHistoryValue(change.oldValue, meta)),
           after: JSON.stringify(buildHistoryValue(change.newValue, meta)),
-          created_by: userId as string,
-          actor_type: context.initiator?.type ?? null,
-          actor_id: context.initiator?.id ?? null,
-          created_time: occurredAt,
         });
       }
     }
 
     try {
       const db = await getRecordHistoryDb(context, this.v2ContainerService, tableIdStr);
-      await insertRecordHistoryEntries(db, recordHistoryList);
+      await insertRecordHistoryEntries(db, recordHistoryList, metadata);
     } catch (error) {
       return err(
         domainError.infrastructure({

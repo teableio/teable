@@ -68,6 +68,21 @@ describe('JwtStrategy', () => {
     expect(cls.set).toHaveBeenCalledWith('tempAuthBaseId', 'bseOwn');
     expect(cls.set).toHaveBeenCalledWith('workflowContext', context);
     expect(cls.set).toHaveBeenCalledWith('recordInitiator', { type: 'automation', id: 'wfl1' });
+    expect(cls.set).not.toHaveBeenCalledWith('baseScopedUserToken', expect.anything());
+  });
+
+  it("marks a script's base-scoped token as carrying a real user", async () => {
+    userService.getUserById.mockResolvedValue({
+      id: 'usr1',
+      name: 'u',
+      email: 'u@example.com',
+      isAdmin: false,
+      notifyMeta: '{}',
+    } as never);
+    await validate({ baseId: 'bseOwn', type: JwtAuthInternalType.User, userId: 'usr1' });
+    expect(cls.set).toHaveBeenCalledWith('tempAuthBaseId', 'bseOwn');
+    expect(cls.set).toHaveBeenCalledWith('user.id', 'usr1');
+    expect(cls.set).toHaveBeenCalledWith('baseScopedUserToken', true);
   });
 
   it('still resolves an ordinary user token', async () => {

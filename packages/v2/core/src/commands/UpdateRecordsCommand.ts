@@ -89,6 +89,8 @@ export interface IUpdateRecordsItem {
 }
 
 export interface IUpdateRecordsCommandOptions {
+  /** Only the server's undo stack can replay IDs from stored mutation results. */
+  readonly isUndoRedoReplay?: boolean;
   readonly recordWritePluginRunnerOptions?: RecordWritePluginRunnerOptions;
 }
 
@@ -121,9 +123,14 @@ export class UpdateRecordsCommand {
       );
     }
 
+    const parseRecordId = options?.isUndoRedoReplay ? RecordId.forLookup : RecordId.create;
     return TableId.create(parsed.data.tableId).andThen((tableId) =>
-      parseRecordIds(parsed.data.recordIds).andThen((recordIds) =>
-        parseRecordItems(parsed.data.records, parsed.data.order !== undefined).andThen((records) =>
+      parseRecordIds(parsed.data.recordIds, parseRecordId).andThen((recordIds) =>
+        parseRecordItems(
+          parsed.data.records,
+          parsed.data.order !== undefined,
+          parseRecordId
+        ).andThen((records) =>
           parseOrder(parsed.data.order).map(
             (order) =>
               new UpdateRecordsCommand(
@@ -147,7 +154,8 @@ export class UpdateRecordsCommand {
 }
 
 const parseRecordIds = (
-  recordIds: ReadonlyArray<string> | undefined
+  recordIds: ReadonlyArray<string> | undefined,
+  parseRecordId: typeof RecordId.create
 ): Result<ReadonlyArray<RecordId> | undefined, DomainError> => {
   if (!recordIds) {
     return ok(undefined);
@@ -156,7 +164,7 @@ const parseRecordIds = (
   const parsed: RecordId[] = [];
 
   for (const rawId of recordIds) {
-    const idResult = RecordId.create(rawId);
+    const idResult = parseRecordId(rawId);
     if (idResult.isErr()) {
       return err(
         domainError.validation({
@@ -175,7 +183,8 @@ const parseRecordIds = (
 
 const parseRecordItems = (
   records: ReadonlyArray<z.infer<typeof updateRecordItemInputSchema>> | undefined,
-  preserveLastOccurrenceOrder: boolean
+  preserveLastOccurrenceOrder: boolean,
+  parseRecordId: typeof RecordId.create
 ): Result<ReadonlyArray<IUpdateRecordsItem> | undefined, DomainError> => {
   if (!records) {
     return ok(undefined);
@@ -188,7 +197,7 @@ const parseRecordItems = (
   const mergedById = new Map<string, IUpdateRecordsItem>();
 
   for (const rawRecord of records) {
-    const recordIdResult = RecordId.create(rawRecord.id);
+    const recordIdResult = parseRecordId(rawRecord.id);
     if (recordIdResult.isErr()) {
       return err(
         domainError.validation({

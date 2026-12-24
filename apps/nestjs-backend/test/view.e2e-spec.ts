@@ -1755,7 +1755,7 @@ describe('OpenAPI ViewController (e2e)', () => {
         shareMeta: {
           allowCopy: false,
           includeHiddenField: true,
-          password: 'secret',
+          password: expect.stringMatching(/^hashed-share-password:v1:/),
           includeRecords: true,
           allowEdit: false,
           submit: { requireLogin: true },
@@ -3794,12 +3794,16 @@ describe('OpenAPI ViewController (e2e)', () => {
       expect(response.headers[X_TEABLE_V2_HEADER]).toBe('true');
       expect(response.headers[X_TEABLE_V2_FEATURE_HEADER]).toBe('updateViewShareMeta');
       expect(response.headers[X_TEABLE_V2_REASON_HEADER]).toBe('env_force_v2_all');
-      expect((await getView(table.id, view.id)).shareMeta).toEqual(shareMeta);
+      const stored = {
+        ...shareMeta,
+        password: expect.stringMatching(/^hashed-share-password:v1:/),
+      };
+      expect((await getView(table.id, view.id)).shareMeta).toEqual(stored);
       const persisted = await prismaService.view.findUniqueOrThrow({
         where: { id: view.id },
         select: { shareMeta: true, version: true },
       });
-      expect(JSON.parse(persisted.shareMeta!)).toEqual(shareMeta);
+      expect(JSON.parse(persisted.shareMeta!)).toEqual(stored);
       expect(persisted.version).toBe(rowBefore.version + 1);
       expectNoLegacyViewEvent(eventSpy);
     });

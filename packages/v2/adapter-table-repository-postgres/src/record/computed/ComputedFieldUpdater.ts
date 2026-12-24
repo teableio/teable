@@ -3468,11 +3468,11 @@ export class ComputedFieldUpdater {
       const groups = new Map<string, { tableId: TableId; recordIds: RecordId[] }>();
       for (const row of rows) {
         const tableIdValue = String(row.tableId);
-        const recordIdValue = String(row.recordId);
+        const recordIdValue = row.recordId;
 
         const tableIdResult = TableId.create(tableIdValue);
         if (tableIdResult.isErr()) return err(tableIdResult.error);
-        const recordIdResult = RecordId.create(recordIdValue);
+        const recordIdResult = RecordId.forLookup(recordIdValue);
         if (recordIdResult.isErr()) return err(recordIdResult.error);
 
         const entry = groups.get(tableIdValue) ?? {
@@ -3603,13 +3603,13 @@ export class ComputedFieldUpdater {
 
         for (const row of rows) {
           const tableIdValue = String(row.tableId);
-          const recordIdValue = String(row.recordId);
+          const recordIdValue = row.recordId;
           const tableIdResult = tableIdMap.has(tableIdValue)
             ? ok(tableIdMap.get(tableIdValue)!)
             : TableId.create(tableIdValue);
           if (tableIdResult.isErr()) return err(tableIdResult.error);
 
-          const recordIdResult = RecordId.create(recordIdValue);
+          const recordIdResult = RecordId.forLookup(recordIdValue);
           if (recordIdResult.isErr()) return err(recordIdResult.error);
 
           const entry = groups.get(tableIdValue) ?? {
@@ -3771,7 +3771,7 @@ export class ComputedFieldUpdater {
       if (tableId.isErr()) return err(tableId.error);
       const recordIds: RecordId[] = [];
       for (const rawRecordId of group.recordIds) {
-        const recordId = RecordId.create(rawRecordId);
+        const recordId = RecordId.forLookup(rawRecordId);
         if (recordId.isErr()) return err(recordId.error);
         recordIds.push(recordId.value);
       }

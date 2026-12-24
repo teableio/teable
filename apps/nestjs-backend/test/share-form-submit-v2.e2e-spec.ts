@@ -1,11 +1,20 @@
 import type { INestApplication } from '@nestjs/common';
-import { ANONYMOUS_USER_ID, FieldType, ViewType, generateFieldId } from '@teable/core';
+import type { ISelectFieldOptions } from '@teable/core';
+import {
+  ANONYMOUS_USER_ID,
+  FieldType,
+  HttpErrorCode,
+  ViewType,
+  generateFieldId,
+} from '@teable/core';
 import { PrismaService } from '@teable/db-main-prisma';
 import type { ICanaryConfig, ITableFullVo } from '@teable/openapi';
 import {
   FORM_SUBMIT,
   SHARE_VIEW_AUTH,
+  SIGN_UP,
   axios,
+  createAxios,
   disableShareView,
   getSetting,
   SHARE_VIEW_FORM_SUBMIT,
@@ -30,6 +39,7 @@ import {
   createSpace,
   createTable,
   createView,
+  getField,
   getRecord,
   getRecords,
   initApp,
@@ -633,6 +643,93 @@ describe('Share form-submit V2 canary routing (e2e) T6145', () => {
       const record = await getRecord(fixture.id, response.data.id);
       expect(record.fields).toMatchObject(payload.fields);
       expect(record.createdBy).not.toBe(ANONYMOUS_USER_ID);
+    });
+
+    describe('a form that requires both the login and the password', () => {
+      const password = 'T16551 protected form';
+      let statusId: string;
+      let session: string[];
+      let passed: string[];
+
+      const cookiesOf = (headers: Record<string, unknown>) =>
+        ([] as string[])
+          .concat((headers['set-cookie'] as string[] | undefined) ?? [])
+          .map((entry) => entry.split(';')[0]);
+
+      const submitAs = (cookies: string[], body: Record<string, unknown>) =>
+        createAxios().post(urlBuilder(SHARE_VIEW_FORM_SUBMIT, { shareId: publicShareId }), body, {
+          baseURL: axios.defaults.baseURL,
+          headers: { cookie: cookies.join('; ') },
+        });
+
+      beforeEach(async () => {
+        const status = await createField(fixture.id, {
+          name: 'Status',
+          type: FieldType.SingleSelect,
+          options: { choices: [{ name: 'open' }] },
+        });
+        statusId = status.id;
+        await updateViewColumnMeta(fixture.id, viewId, [
+          { fieldId: statusId, columnMeta: { visible: true } },
+        ]);
+        await updateViewShareMeta(fixture.id, viewId, { password, submit: { requireLogin: true } });
+        const account = { email: `t16551-${Date.now()}@example.com`, password: '12345678a' };
+        const signUp = await createAxios().post(SIGN_UP, account, {
+          baseURL: axios.defaults.baseURL,
+        });
+        session = cookiesOf(signUp.headers);
+        const auth = await anonymousUser.post(
+          urlBuilder(SHARE_VIEW_AUTH, { shareId: publicShareId }),
+          { password }
+        );
+        passed = cookiesOf(auth.headers);
+      });
+
+      it('refuses a submission that brings only one of them', async () => {
+        const payload = { fields: { [visibleId]: 'half way' } };
+
+        const signedInOnly = await getError(() => submitAs(session, payload));
+        expect(signedInOnly).toMatchObject({
+          status: 401,
+          code: HttpErrorCode.UNAUTHORIZED_SHARE,
+        });
+
+        const passwordOnly = await getError(() => submitAs(passed, payload));
+        expect(passwordOnly).toMatchObject({ status: 401, code: HttpErrorCode.UNAUTHORIZED });
+
+        await expectNoRecords();
+      });
+
+      it('accepts a submission that brings both, in the name of the signed-in user', async () => {
+        const response = await submitAs([...session, ...passed], {
+          fields: { [visibleId]: 'both', [statusId]: 'open' },
+        });
+
+        expect(response.status).toBe(201);
+        const record = await getRecord(fixture.id, response.data.id);
+        expect(record.fields).toMatchObject({ [visibleId]: 'both', [statusId]: 'open' });
+        expect(record.createdBy).toMatch(/^usr/);
+        expect(record.createdBy).not.toBe(ANONYMOUS_USER_ID);
+      });
+
+      it.each([
+        ['with a password', { password, submit: { requireLogin: true } }],
+        ['without a password', { password: undefined, submit: { requireLogin: true } }],
+      ])('does not let the visitor add an option to a field, %s', async (_, shareMeta) => {
+        await updateViewShareMeta(fixture.id, viewId, shareMeta);
+
+        const error = await getError(() =>
+          submitAs([...session, ...passed], {
+            fields: { [visibleId]: 'new option', [statusId]: 'made up' },
+            typecast: true,
+          })
+        );
+
+        expect(error?.status).toBe(403);
+        await expectNoRecords();
+        const { options } = await getField(fixture.id, statusId);
+        expect((options as ISelectFieldOptions).choices.map(({ name }) => name)).toEqual(['open']);
+      });
     });
 
     it('rejects a disabled share without writing a record', async () => {

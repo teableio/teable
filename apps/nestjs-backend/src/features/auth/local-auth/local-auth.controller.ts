@@ -40,6 +40,7 @@ import { ZodValidationPipe } from '../../../zod.validation.pipe';
 import { Permissions } from '../decorators/permissions.decorator';
 import { Public } from '../decorators/public.decorator';
 import { LocalAuthGuard } from '../guard/local-auth.guard';
+import { CookieSessionGuard } from '../mobile-auth/cookie-session.guard';
 import { SessionService } from '../session/session.service';
 import { pickUserMe } from '../utils';
 import { LocalAuthService } from './local-auth.service';
@@ -166,6 +167,7 @@ export class LocalAuthController {
   }
 
   @Patch('/change-password')
+  @UseGuards(CookieSessionGuard)
   async changePassword(
     @Body(new ZodValidationPipe(changePasswordRoSchema)) changePasswordRo: IChangePasswordRo,
     @Req() req: Request,
@@ -197,6 +199,7 @@ export class LocalAuthController {
   }
 
   @Post('/add-password')
+  @UseGuards(CookieSessionGuard)
   async addPassword(
     @Res({ passthrough: true }) res: Response,
     @Req() req: Request,
@@ -208,6 +211,7 @@ export class LocalAuthController {
   }
 
   @Patch('/change-email')
+  @UseGuards(CookieSessionGuard)
   async changeEmail(
     @Body(new ZodValidationPipe(changeEmailRoSchema)) body: IChangeEmailRo,
     @Res({ passthrough: true }) res: Response,
@@ -220,6 +224,7 @@ export class LocalAuthController {
 
   @Post('/send-change-email-code')
   @HttpCode(200)
+  @UseGuards(CookieSessionGuard)
   async sendChangeEmailCode(
     @Body(new ZodValidationPipe(sendChangeEmailCodeRoSchema)) body: ISendChangeEmailCodeRo
   ) {

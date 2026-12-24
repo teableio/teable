@@ -439,7 +439,6 @@ type FieldMapping = {
   fieldId: FieldId;
   isLookup: boolean;
   isLookupMultiValue: boolean;
-  isLookupAutoNumber: boolean;
   isUserCell: boolean;
   dbFieldType: string;
   /**
@@ -644,7 +643,6 @@ const buildLookupAssignmentFromRef = (
   sourceRef: unknown,
   lookupDbFieldType: string,
   isLookupMultiValue: boolean,
-  isLookupAutoNumber: boolean,
   isUserCell: boolean
 ) => {
   const normalizedType = normalizeDbFieldType(lookupDbFieldType);
@@ -652,7 +650,7 @@ const buildLookupAssignmentFromRef = (
   const refJson = isUserCell ? buildUserCellAssignment(sourceJson) : sourceJson;
 
   if (normalizedType === 'jsonb') {
-    if (isLookupMultiValue && !isLookupAutoNumber) {
+    if (isLookupMultiValue) {
       return refJson;
     }
     return sql`(CASE WHEN jsonb_typeof(${refJson}) = 'array' THEN ${refJson} -> 0 ELSE ${refJson} END)`;
@@ -725,21 +723,6 @@ const buildFieldMappings = (
       const isLookup =
         field.type().equals(FieldType.lookup()) ||
         field.type().equals(FieldType.conditionalLookup());
-      const isLookupAutoNumber = (() => {
-        if (field.type().equals(FieldType.lookup())) {
-          return (field as LookupField)
-            .innerFieldType()
-            .map((innerType) => innerType.equals(FieldType.autoNumber()))
-            .unwrapOr(false);
-        }
-        if (field.type().equals(FieldType.conditionalLookup())) {
-          return (field as ConditionalLookupField)
-            .innerFieldType()
-            .map((innerType) => innerType.equals(FieldType.autoNumber()))
-            .unwrapOr(false);
-        }
-        return false;
-      })();
 
       const valueType = yield* field.accept(valueTypeVisitor);
       const isLookupMultiValue = isLookup && valueType.isMultipleCellValue.toBoolean();
@@ -786,7 +769,6 @@ const buildFieldMappings = (
         fieldId: field.id(),
         isLookup,
         isLookupMultiValue,
-        isLookupAutoNumber,
         isUserCell: isUserCellField(field),
         dbFieldType,
         requiredLinkFkColumn: resolveRequiredLinkFkColumn(field),
@@ -858,7 +840,6 @@ class UpdateAssignmentPlan {
           sourceRef,
           this.mapping.dbFieldType,
           this.mapping.isLookupMultiValue,
-          this.mapping.isLookupAutoNumber,
           this.mapping.isUserCell
         );
       }

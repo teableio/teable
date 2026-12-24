@@ -4,6 +4,8 @@ import { DriverClient, FieldKeyType, FieldType, Relationship, Role } from '@teab
 import type {
   ICreateBaseVo,
   ICreateSpaceVo,
+  IListBaseCollaboratorUserVo,
+  IRecordsVo,
   ITableFullVo,
   IUserMeVo,
   ListBaseInvitationLinkVo,
@@ -12,6 +14,7 @@ import type {
 } from '@teable/openapi';
 import {
   baseErdVoSchema,
+  BASE_COLLABORATE_LIST_USER,
   CREATE_BASE,
   CREATE_BASE_INVITATION_LINK,
   CREATE_SPACE,
@@ -27,8 +30,10 @@ import {
   EMAIL_BASE_INVITATION,
   EMAIL_SPACE_INVITATION,
   emailBaseInvitation,
+  GET_BASE,
   GET_BASE_ALL,
   GET_BASE_LIST,
+  GET_RECORDS_URL,
   getBaseAll,
   getBaseCollaboratorList,
   getBaseErd,
@@ -40,6 +45,7 @@ import {
   PrincipalType,
   UPDATE_BASE_COLLABORATE,
   UPDATE_BASE_INVITATION_LINK,
+  UPDATE_RECORD,
   updateBaseCollaborator,
   updateBaseInvitationLink,
   urlBuilder,
@@ -260,6 +266,70 @@ describe('OpenAPI BaseController (e2e)', () => {
         })
       );
       expect(error?.status).toBe(400);
+    });
+
+    it('saves a sibling project user without granting project access', async () => {
+      const editorEmail = 'user-picker-editor@example.com';
+      const editor = await createNewUserAxios({ email: editorEmail, password: '12345678' });
+      const editorId = (await editor.get<IUserMeVo>(USER_ME)).data.id;
+      const { data: sibling } = await userRequest.post<ICreateBaseVo>(CREATE_BASE, {
+        spaceId,
+        name: 'Peer',
+      });
+      try {
+        await userRequest.post(urlBuilder(EMAIL_SPACE_INVITATION, { spaceId }), {
+          emails: [editorEmail],
+          role: Role.Editor,
+        });
+        await userRequest.post(urlBuilder(EMAIL_BASE_INVITATION, { baseId: sibling.id }), {
+          emails: [newUser3Email],
+          role: Role.Editor,
+        });
+        const params = { search: newUser3Email, scope: 'userField' } as const;
+        const path = urlBuilder(BASE_COLLABORATE_LIST_USER, { baseId });
+        // The default client is a creator on this project only.
+        expect((await getUserCollaborators(baseId, params)).data.users).toEqual([]);
+        const ordinary = await editor.get<IListBaseCollaboratorUserVo>(path, {
+          params: { search: newUser3Email },
+        });
+        expect(ordinary.data.users).toEqual([]);
+        const picker = await editor.get<IListBaseCollaboratorUserVo>(path, { params });
+        expect(picker.data.total).toBe(1);
+        const { id, name, email } = picker.data.users[0];
+        expect(email).toBe(newUser3Email);
+        const selected = await editor.get<IListBaseCollaboratorUserVo>(path, {
+          params: { scope: 'userField', userIds: [id], take: 1 },
+        });
+        expect(selected.data.total).toBe(1);
+        expect(selected.data.users.map((user) => user.id)).toEqual([id]);
+        const table = (await createTable(baseId, { records: [] })).data;
+        const field = await createField(table.id, {
+          name: 'Person',
+          type: FieldType.User,
+          options: { isMultiple: false, shouldNotify: false },
+        });
+        const created = await createRecords(table.id, {
+          fieldKeyType: FieldKeyType.Id,
+          records: [{ fields: { [table.fields[0].id]: 'Existing row' } }],
+        });
+        const tableId = table.id;
+        const recordId = created.records[0].id;
+        await editor.patch(urlBuilder(UPDATE_RECORD, { tableId, recordId }), {
+          fieldKeyType: FieldKeyType.Id,
+          record: { fields: { [field.id]: { id, title: name, email } } },
+        });
+        const reloaded = await editor.get<IRecordsVo>(urlBuilder(GET_RECORDS_URL, { tableId }), {
+          params: { fieldKeyType: FieldKeyType.Id },
+        });
+        expect(reloaded.data.records[0].fields[field.id]).toMatchObject({ id });
+        const error = await getError(() => user3Request.get(urlBuilder(GET_BASE, { baseId })));
+        expect(error?.status).toBe(403);
+      } finally {
+        await userRequest.delete(urlBuilder(DELETE_BASE, { baseId: sibling.id }));
+        await userRequest.delete(urlBuilder(DELETE_SPACE_COLLABORATOR, { spaceId }), {
+          params: { principalId: editorId, principalType: PrincipalType.User },
+        });
+      }
     });
 
     describe('operator collaborators', () => {

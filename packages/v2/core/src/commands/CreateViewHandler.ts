@@ -5,6 +5,7 @@ import type { Result } from 'neverthrow';
 import { TableUpdateFlow } from '../application/services/TableUpdateFlow';
 import { ViewOperationPluginRunner } from '../application/services/ViewOperationPluginRunner';
 import { ViewPluginCreationService } from '../application/services/ViewPluginCreationService';
+import { ViewSharePasswordService } from '../application/services/ViewSharePasswordService';
 import { ViewUndoRedoService } from '../application/services/ViewUndoRedoService';
 import type { DomainError } from '../domain/shared/DomainError';
 import type { IDomainEvent } from '../domain/shared/DomainEvent';
@@ -46,7 +47,9 @@ export class CreateViewHandler implements ICommandHandler<CreateViewCommand, Cre
     @inject(v2CoreTokens.viewPluginCreationService)
     private readonly viewPluginCreationService: ViewPluginCreationService,
     @inject(v2CoreTokens.viewUndoRedoService)
-    private readonly viewUndoRedoService: ViewUndoRedoService
+    private readonly viewUndoRedoService: ViewUndoRedoService,
+    @inject(v2CoreTokens.viewSharePasswordService)
+    private readonly viewSharePasswordService: ViewSharePasswordService
   ) {}
 
   async handle(
@@ -62,13 +65,9 @@ export class CreateViewHandler implements ICommandHandler<CreateViewCommand, Cre
         table,
         command.view
       );
-      const createResult = yield* table.createView(prepared.input);
-      const { view, updateResult: viewUpdateResult } = createResult;
-      const pluginInstallation = handler.viewPluginCreationService.completeInstallation(
-        prepared,
-        view
-      );
-      const queryDefaults = yield* view.queryDefaults();
+      const requested = yield* table.createView(prepared.input);
+      const { view: requestedView } = requested;
+      const queryDefaults = yield* requestedView.queryDefaults();
 
       const pluginExecution = yield* await handler.viewOperationPluginRunner.prepare({
         kind: ViewOperationKind.create,
@@ -78,25 +77,34 @@ export class CreateViewHandler implements ICommandHandler<CreateViewCommand, Cre
           currentViewCount: table.views().length,
           addedViewCount: 1,
           view: {
-            name: view.name().toString(),
-            description: view.description(),
-            isLocked: view.isLocked(),
-            enableShare: view.enableShare(),
-            shareId: view.shareId(),
-            shareMeta: view.shareMeta(),
+            name: requestedView.name().toString(),
+            description: requestedView.description(),
+            isLocked: requestedView.isLocked(),
+            enableShare: requestedView.enableShare(),
+            shareId: requestedView.shareId(),
+            shareMeta: requestedView.shareMeta(),
             ...(command.view.order !== undefined ? { order: command.view.order } : {}),
-            columnMeta: (yield* view.columnMeta()).toDto(),
+            columnMeta: (yield* requestedView.columnMeta()).toDto(),
             filter: queryDefaults.filter(),
             sort: queryDefaults.sort(),
             group: queryDefaults.group(),
-            options: view.options(),
+            options: requestedView.options(),
           },
         },
         isTransactionBound: false,
       });
       yield* await pluginExecution.guard();
 
-      const installation = pluginInstallation;
+      // Checking and hashing a password costs, and answers, so it waits for the plugins.
+      const shareMeta = yield* await handler.viewSharePasswordService.forMember(
+        undefined,
+        prepared.input.shareMeta
+      );
+      const { view, updateResult: viewUpdateResult } =
+        shareMeta?.password === undefined
+          ? requested
+          : yield* table.createView({ ...prepared.input, shareMeta });
+      const installation = handler.viewPluginCreationService.completeInstallation(prepared, view);
       const updateResult = yield* await handler.tableUpdateFlow.execute(
         context,
         { table },

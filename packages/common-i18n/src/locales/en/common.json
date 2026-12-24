@@ -1934,17 +1934,17 @@
     "leftAmount": "Credits left",
     "shareYourWork": "Share for credits",
     "shareYourWorkCash": "Earn a 30% cash share from your templates",
-    "shareYourWorkCredits": "500 credits per post",
+    "shareYourWorkCredits": "200 credits per post",
     "shareWork": {
       "kicker": "Share templates, earn credits",
       "hookCash": "Earn a <figure>30%</figure> cash share<br/>from paying users your template brings in",
-      "hookCredits": "Earn <figure>500</figure> credits a week<br/>on X and on LinkedIn",
-      "chip": "Plus 500 credits a week on X and on LinkedIn",
+      "hookCredits": "Earn <figure>200</figure> credits per post,<br/>up to twice a month per space",
+      "chip": "Plus 200 credits per post, up to twice a month per space",
       "prompt": {
         "creditsAndCash": "Share your template to earn credits and cash",
-        "creditsAndCashRule": "500 credits a week on X and on LinkedIn, plus a 30% cash share from paying users",
+        "creditsAndCashRule": "200 credits per post, up to twice a month per space, plus a 30% cash share from paying users",
         "credits": "Share your template to earn credits",
-        "creditsRule": "Earn 500 credits a week on X and on LinkedIn",
+        "creditsRule": "200 credits per post, up to twice a month per space",
         "cash": "Share your template to earn cash",
         "cashRule": "Earn a 30% cash share from paying users your template brings in",
         "toX": "Share on X",
@@ -1986,7 +1986,7 @@
         "linkMissing": "Your template link is missing, so this post won't qualify"
       },
       "claim": {
-        "button": "Claim 500 credits",
+        "button": "Claim 200 credits",
         "label": "Submit your post link to claim credits",
         "retry": "Claim again",
         "verifying": "Verifying your post",
@@ -1997,7 +1997,7 @@
         "reasonWithNext": "{{reason}}. {{next}}."
       },
       "hookMetaNoSpace": "Credits added. Valid for 30 days.",
-      "rule": "Once a week each on X and LinkedIn, 500 credits per post, valid for 30 days",
+      "rule": "200 credits per post, up to twice a month per space, valid for 30 days",
       "goesTo": "Credited to {{space}}",
       "pending": "Verifying your {{platform}} post",
       "pendingView": "View",
@@ -2007,12 +2007,13 @@
         "mustLinkTemplate": "Add your template link to the post, or post again",
         "alreadyClaimedThisWeek": "Share on the other platform, or try again next week",
         "nextWeek": "Try again next week",
+        "nextMonth": "Try again next month",
         "notReadable": "Make sure the post is public, then try again"
       },
       "result": {
-        "amount": "+500 credits",
+        "amount": "+200 credits",
         "body": "Credited to <b>{{space}}</b>. Valid for 30 days.",
-        "other": "If you haven't claimed on {{platform}} this week, you can share there too.",
+        "other": "A space can claim twice a month. If yours has one left, share on {{platform}} too.",
         "postOther": "Share on {{platform}}",
         "done": "Done"
       }
@@ -2022,7 +2023,7 @@
       "invalidUrl": "Enter a valid X or LinkedIn post link",
       "claiming": "Claiming…",
       "congratulations": "Congratulations!",
-      "claimSuccess": "You have claimed 500 credits!",
+      "claimSuccess": "You have claimed 200 credits!",
       "verifying": "Verifying your post…",
       "verifyingDescription": "We're checking your post content, this usually takes a few seconds",
       "verifyFailed": "Verification failed",
@@ -2043,6 +2044,7 @@
     "snapshotTimeout": "Reading the post timed out",
     "alreadyClaimedThisWeek": "This account has already claimed credits this week",
     "maxClaimsReached": "You've used both claims this week",
+    "maxSpaceClaimsReached": "This space has used both claims this month",
     "postTooOld": "The post is more than {{hours}} hours old",
     "manage": {
       "title": "Reward management",

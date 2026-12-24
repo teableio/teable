@@ -68,12 +68,6 @@ class FakeTracer {
   }
 }
 
-interface IRecordTrashInsertRow {
-  /* eslint-disable @typescript-eslint/naming-convention */
-  record_id: string;
-  snapshot: unknown;
-}
-
 const createV2ContainerService = () => {
   const deleteQuery = {
     where: vi.fn().mockReturnThis(),
@@ -151,7 +145,10 @@ describe('V2FieldTrashRepository', () => {
       const repository = new V2FieldTrashRepository(db as never, db as never);
 
       const result = await repository.getFieldTrash(
-        { actorId: ActorId.create('usrTestActor')._unsafeUnwrap() },
+        {
+          actorId: ActorId.create('usrTestActor')._unsafeUnwrap(),
+          operationAttribution: startOperationAttribution(),
+        },
         'tblLegacyTable',
         'oprLegacyFieldTrash'
       );
@@ -290,8 +287,6 @@ describe('V2TableRestoredProjection', () => {
 
 describe('V2RecordTrashService', () => {
   it('persists deleted records through the v2 Kysely db transaction', async () => {
-    // Real Kysely + capture driver: the record_trash insert is a raw
-    // jsonb_array_elements statement, so assert on the compiled queries.
     const executed: Array<{ sql: string; parameters: ReadonlyArray<unknown> }> = [];
     const connection: DatabaseConnection = {
       async executeQuery<R>(compiledQuery: CompiledQuery): Promise<QueryResult<R>> {
@@ -349,7 +344,11 @@ describe('V2RecordTrashService', () => {
       ],
     };
 
-    await service.persistDeletedRecords(payload, { tracer } as Pick<IExecutionContext, 'tracer'>);
+    await service.persistDeletedRecords(payload, {
+      actorId: ActorId.create(payload.userId)._unsafeUnwrap(),
+      operationAttribution: startOperationAttribution(),
+      tracer,
+    });
 
     expect(v2ContainerService.getContainerForTable).toHaveBeenCalledWith('tblaaaaaaaaaaaaaaaa');
     expect(executed).toHaveLength(2);
@@ -365,23 +364,46 @@ describe('V2RecordTrashService', () => {
     // The insert target must stay on the query-builder AST (quoted identifier)
     // so BYODB internal-schema rewriting still applies to it.
     expect(recordTrashInsert.sql).toContain('insert into "record_trash"');
-    expect(recordTrashInsert.sql).toContain('jsonb_array_elements');
+    expect(recordTrashInsert.sql).toContain('unnest');
+    expect(recordTrashInsert.sql).not.toContain('jsonb');
     expect(recordTrashInsert.parameters).toContain('tblaaaaaaaaaaaaaaaa');
     expect(recordTrashInsert.parameters).toContain('usrTestUserId');
     expect(recordTrashInsert.parameters).toContain('oprTestTrashPersist');
-    const rowsParam = recordTrashInsert.parameters.find(
-      (parameter): parameter is string =>
-        typeof parameter === 'string' && parameter.startsWith('[{')
+    const [ids, recordIds, ...metadata] = recordTrashInsert.parameters.filter(Array.isArray);
+    expect(ids).toHaveLength(2);
+    expect(new Set(ids).size).toBe(2);
+    expect(ids.every((id: string) => /^rtr[a-zA-Z0-9]{16}$/.test(id))).toBe(true);
+    expect(ids[0].slice(0, 6)).toBe(ids[1].slice(0, 6));
+    expect(recordIds).toEqual(['recFirstRecordId01', 'recSecondRecordId2']);
+    expect(recordTrashInsert.parameters).toContain(
+      payload.records.map((record) => JSON.stringify(record)).join('\n')
     );
-    expect(rowsParam).toBeDefined();
-    const rows = JSON.parse(rowsParam!) as IRecordTrashInsertRow[];
-    expect(rows.map((row) => row.record_id)).toEqual(['recFirstRecordId01', 'recSecondRecordId2']);
-    expect(rows.map((row) => (row.snapshot as { fields: Record<string, unknown> }).fields)).toEqual(
-      [{ fldText: 'A' }, { fldText: 'B' }]
-    );
+    expect(metadata).toEqual(Array.from({ length: 4 }, () => [null, null]));
     expect(tracer.spans.map((span) => span.name)).toContain(
       'teable.V2RecordTrashService.persistDeletedRecords'
     );
+  });
+
+  it('rejects a transactional projection without a live data transaction', async () => {
+    const { service } = createV2ContainerService();
+    const trash = new V2RecordTrashService(service as never);
+    const context: IExecutionContext = {
+      actorId: ActorId.create('usrTestUserId')._unsafeUnwrap(),
+      operationAttribution: startOperationAttribution(),
+      sameTxProjection: { eventId: 'delete', tables: new Map() },
+    };
+    await expect(
+      trash.persistDeletedRecords(
+        {
+          operationId: 'oprTestTrashPersist',
+          tableId: 'tblaaaaaaaaaaaaaaaa',
+          userId: context.actorId.toString(),
+          records: [{ id: 'recFirstRecordId01', fields: { fldText: 'A' } }],
+        },
+        context
+      )
+    ).rejects.toThrow('Record trash requires the active data transaction');
+    expect(service.getContainerForTable).not.toHaveBeenCalled();
   });
 
   it('fills existing marker snapshots instead of inserting record_trash rows', async () => {
@@ -802,15 +824,19 @@ describe('V2RecordTrashService', () => {
     const inserts = executed.filter((query) =>
       query.sql.includes('insert into "teable_schema"."record_trash"')
     );
-    // 3 * ~600 KB deduplicated records exceed 1 MiB per batch -> split into multiple inserts
-    expect(inserts.length).toBeGreaterThanOrEqual(2);
-    for (const query of inserts) {
-      expect(query.sql.match(/jsonb_array_elements/g) ?? []).toHaveLength(1);
-      const serialized = query.parameters.find(
-        (param) => typeof param === 'string' && param.includes('recLarge')
-      ) as string | undefined;
-      expect(serialized).toBeDefined();
-      expect(serialized).not.toContain('\\u0000');
+    // Each pair of deduplicated records would exceed the 1 MiB budget.
+    expect(inserts).toHaveLength(3);
+    for (const [index, query] of inserts.entries()) {
+      expect(query.sql.match(/unnest/g) ?? []).toHaveLength(1);
+      const [, recordIds] = query.parameters.filter(Array.isArray);
+      expect(recordIds).toEqual([`recLarge${index}`]);
+      const snapshot = query.parameters.find(
+        (value): value is string => typeof value === 'string' && value.startsWith('{')
+      );
+      expect(JSON.parse(snapshot!)).toEqual({
+        id: `recLarge${index}`,
+        fields: { fldText: largeValue.replaceAll('\u0000', '') },
+      });
     }
     const tableTrashSelects = executed.filter((query) =>
       query.sql.includes('from "teable_schema"."table_trash"')

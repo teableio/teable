@@ -72,6 +72,7 @@ export const importAirtableIssueSchema = z.object({
     'viewSkipped',
     'valuesDropped',
     'viewConfigDegraded',
+    'fieldRenamed',
   ]),
   tableName: z.string(),
   fieldName: z.string().optional(),
@@ -80,6 +81,8 @@ export const importAirtableIssueSchema = z.object({
   toType: z.string().optional(),
   count: z.number().optional(),
   reason: z.string().optional(),
+  /** fieldRenamed: the name the field has instead of `fieldName`. */
+  keptName: z.string().optional(),
 });
 
 export type IImportAirtableIssue = z.infer<typeof importAirtableIssueSchema>;

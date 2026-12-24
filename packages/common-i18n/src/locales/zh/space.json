@@ -409,13 +409,16 @@
     "openBase": "打开项目",
     "issuesSummary": "导入过程中有 {{count}} 项做了调整：",
     "issuesMore": "还有 {{count}} 项…",
+    "issuesShowAll": "显示全部",
     "issue": {
       "fieldDegraded": "{{tableName}} / {{fieldName}}：{{fromType}} → {{toType}}",
       "fieldSkipped": "{{tableName}} / {{fieldName}}（{{fromType}}）已跳过：{{reason}}",
       "viewSkipped": "{{tableName}} / 视图「{{viewName}}」（{{fromType}}）已跳过",
       "viewSkippedWithReason": "{{tableName}} / 视图「{{viewName}}」（{{fromType}}）已跳过：{{reason}}",
       "valuesDropped": "{{tableName}} / {{fieldName}}：丢弃了 {{count}} 个值（{{reason}}）",
-      "viewConfigDegraded": "{{tableName}} / 视图「{{viewName}}」：{{reason}}"
+      "viewConfigDegraded": "{{tableName}} / 视图「{{viewName}}」：{{reason}}",
+      "fieldRenamed": "{{tableName}} / {{fieldName}}：表中已有同名字段，因此该字段命名为「{{keptName}}」",
+      "fieldRenamedWithReason": "{{tableName}} / {{fieldName}} 未能改名：{{reason}}"
     },
     "phase": {
       "fetchingSchema": "正在读取 Airtable base 结构",
@@ -446,6 +449,7 @@
       "helpStep3": "复制只读共享链接，粘贴到上方输入框",
       "linkPlaceholder": "在此粘贴共享链接",
       "mismatch": "这个共享链接指向的 base 与所选的不一致。",
+      "notSharedBase": "这不是整库共享链接（例如从地址栏复制的链接）。请按下方步骤获取包含「/shr」的链接。",
       "disableReminder": "完成——现在可以回 Airtable 关闭刚才的共享链接了。"
     }
   },

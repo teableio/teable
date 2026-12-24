@@ -1073,7 +1073,8 @@
     },
     "email": {
       "testEmailError": "Mail config error {{message}}",
-      "transporterInvalid": "Invalid mail configuration: {{detail}}"
+      "transporterInvalid": "Invalid mail configuration: {{detail}}",
+      "mailServerHostBlocked": "Mail server {{host}} points to a private or unresolvable network address and is blocked. Self-hosted deployments can allow it through TEABLE_SSRF_TRUSTED_ORIGINS."
     },
     "auth": {
       "invalidConfirm": "Invalid confirmation input",
@@ -1758,7 +1759,7 @@
         "emailMissing": "Your email address could not be retrieved",
         "accountExists": "This email already has a sign-in method. Sign in with it, then link this method in Account settings.",
         "accountExistsWithProviders": "This email already signs in with {{providers}}. Sign in with an existing method, then link this method in Account settings.",
-        "userTableLocked": "This app already has App users, so its user table cannot change.",
+        "userTableLocked": "This app already has users, so you can't select a different user table.",
         "emailAmbiguous": "More than one profile row uses this email"
       },
       "previewOriginNotReady": "The preview app is not ready. Reload the preview and try again.",
@@ -1769,14 +1770,15 @@
       },
       "customDomainNotConfigured": "No custom domain configured",
       "vercelTokenNotConfigured": "Vercel token is not configured in App Builder settings",
-      "managedFieldReadOnly": "This column is maintained by the App login and cannot be edited here",
-      "managedRecordReadOnly": "Login profile rows are managed by the App login and cannot be added or deleted here",
+      "managedFieldReadOnly": "You don't have permission to edit the sign-in email",
+      "managedRecordReadOnly": "You don't have permission to add or delete sign-in profile records",
       "deleteSandboxCloseFailed": "Couldn't close the sandbox. Nothing was deleted; try again"
     },
     "reward": {
       "notFound": "Reward not found",
       "unsupportedSourceType": "Unsupported reward source type",
       "maxClaimsReached": "You've used both claims this week",
+      "maxSpaceClaimsReached": "This space has used both claims this month",
       "verificationFailed": "Verification failed: {{errors}}",
       "alreadyClaimedThisWeek": "This account has already claimed credits this week",
       "invalidPostUrl": "Invalid post link",

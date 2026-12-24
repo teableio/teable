@@ -415,6 +415,7 @@
     "issuesSummary_one": "{{count}} item was adjusted during import:",
     "issuesSummary_other": "{{count}} items were adjusted during import:",
     "issuesMore": "+{{count}} more",
+    "issuesShowAll": "Show all",
     "issue": {
       "fieldDegraded": "{{tableName}} / {{fieldName}}: {{fromType}} → {{toType}}",
       "fieldSkipped": "{{tableName}} / {{fieldName}} ({{fromType}}) skipped: {{reason}}",
@@ -422,7 +423,9 @@
       "viewSkippedWithReason": "{{tableName}} / view \"{{viewName}}\" ({{fromType}}) skipped: {{reason}}",
       "valuesDropped_one": "{{tableName}} / {{fieldName}}: {{count}} value dropped ({{reason}})",
       "valuesDropped_other": "{{tableName}} / {{fieldName}}: {{count}} values dropped ({{reason}})",
-      "viewConfigDegraded": "{{tableName}} / view \"{{viewName}}\": {{reason}}"
+      "viewConfigDegraded": "{{tableName}} / view \"{{viewName}}\": {{reason}}",
+      "fieldRenamed": "{{tableName}} / {{fieldName}}: this name is already used in the table, so the field is named \"{{keptName}}\"",
+      "fieldRenamedWithReason": "{{tableName}} / {{fieldName}} not renamed: {{reason}}"
     },
     "phase": {
       "fetchingSchema": "Reading Airtable base schema",
@@ -453,6 +456,7 @@
       "helpStep3": "Copy the read-only link and paste it into the field above",
       "linkPlaceholder": "Paste the share link here",
       "mismatch": "This shared link points to a different base than the one selected.",
+      "notSharedBase": "This is not a shared-base link, such as one copied from the address bar. Follow the steps below to get a link that contains \"/shr\".",
       "disableReminder": "Done — you can now turn off the shared-base link in Airtable."
     }
   },

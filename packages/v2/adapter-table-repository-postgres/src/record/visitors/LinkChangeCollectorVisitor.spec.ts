@@ -124,6 +124,25 @@ describe('LinkChangeCollectorVisitor', () => {
     expect(none._unsafeUnwrap()).toEqual({ hasChange: false });
   });
 
+  it('preserves added, retained and removed references to restored rows', () => {
+    const field = createLinkField({ relationship: 'manyMany' });
+    const retained = mkRecordId('retained');
+    const added = "rec-imported_o'brien";
+    const removed = 'legacy.imported-2';
+    const result = LinkChangeCollectorVisitor.create({
+      recordId: mkRecordId('source'),
+      existingLinkIds: [retained, removed],
+      newRawValue: [{ id: added }, { id: retained }],
+    })
+      .visitLinkField(field as never)
+      ._unsafeUnwrap();
+
+    if (!result.hasChange) throw new Error('Expected a link change');
+    expect(result.linkChange.addedForeignRecordIds.map(String)).toEqual([added]);
+    expect(result.linkChange.removedForeignRecordIds.map(String)).toEqual([removed]);
+    expect(result.linkChange.currentForeignRecordIds.map(String)).toEqual([added, retained]);
+  });
+
   it('includes symmetric metadata for two-way links and rejects invalid raw items', () => {
     const field = createLinkField({
       fieldId: 'symField',

@@ -419,6 +419,7 @@
     "issuesSummary_many": "{{count}} éléments ont été ajustés pendant l'import :",
     "issuesSummary_other": "{{count}} éléments ont été ajustés pendant l'import :",
     "issuesMore": "+{{count}} de plus",
+    "issuesShowAll": "Tout afficher",
     "issue": {
       "fieldDegraded": "{{tableName}} / {{fieldName}} : {{fromType}} → {{toType}}",
       "fieldSkipped": "{{tableName}} / {{fieldName}} ({{fromType}}) ignoré : {{reason}}",
@@ -427,7 +428,9 @@
       "valuesDropped_one": "{{tableName}} / {{fieldName}} : {{count}} valeurs ignorées ({{reason}})",
       "valuesDropped_many": "{{tableName}} / {{fieldName}} : {{count}} valeurs ignorées ({{reason}})",
       "valuesDropped_other": "{{tableName}} / {{fieldName}} : {{count}} valeurs ignorées ({{reason}})",
-      "viewConfigDegraded": "{{tableName}} / vue « {{viewName}} » : {{reason}}"
+      "viewConfigDegraded": "{{tableName}} / vue « {{viewName}} » : {{reason}}",
+      "fieldRenamed": "{{tableName}} / {{fieldName}} : ce nom est déjà utilisé dans la table, le champ s'appelle donc « {{keptName}} »",
+      "fieldRenamedWithReason": "{{tableName}} / {{fieldName}} non renommé : {{reason}}"
     },
     "phase": {
       "fetchingSchema": "Lecture de la structure de la base Airtable",
@@ -458,6 +461,7 @@
       "helpStep3": "Copiez le lien en lecture seule et collez-le dans le champ ci-dessus",
       "linkPlaceholder": "Collez le lien de partage ici",
       "mismatch": "Ce lien de partage pointe vers une base différente de celle sélectionnée.",
+      "notSharedBase": "Ce n’est pas un lien de partage de base (il a peut-être été copié depuis la barre d’adresse). Suivez les étapes ci-dessous pour obtenir un lien contenant « /shr ».",
       "disableReminder": "Terminé — vous pouvez désormais désactiver le lien de partage dans Airtable."
     }
   },

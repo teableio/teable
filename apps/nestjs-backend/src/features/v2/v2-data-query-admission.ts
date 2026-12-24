@@ -39,6 +39,8 @@ export interface IDataQueryAdmissionPrincipal {
   readonly actorId: string;
   readonly departmentIds: readonly string[];
   readonly tempAuthBaseId?: string;
+  /** A script's token: a real user confined to {@link tempAuthBaseId}, held to that user's role. */
+  readonly baseScopedUserToken?: boolean;
   readonly accessTokenId?: string;
 }
 
@@ -185,12 +187,24 @@ function restrictTokenPermissions(
   return effectivePermissions;
 }
 
+/**
+ * Whether the principal is a robot's base-scoped token on its own base, the owner there. A
+ * base-scoped token reaches no other base; a script's carries a real user and answers with that
+ * user's roles, like PermissionService.
+ */
+const isTrustedBaseToken = (principal: IDataQueryAdmissionPrincipal, baseId: string): boolean => {
+  if (principal.tempAuthBaseId && principal.tempAuthBaseId !== baseId) {
+    throw new ForbiddenException();
+  }
+  return principal.tempAuthBaseId === baseId && !principal.baseScopedUserToken;
+};
+
 export async function admitDataQueryResource(
   db: Kysely<IDataQueryAdmissionDb>,
   baseId: string,
   principal: IDataQueryAdmissionPrincipal
 ): Promise<IDataQueryAdmission> {
-  const internal = principal.tempAuthBaseId === baseId;
+  const internal = isTrustedBaseToken(principal, baseId);
   const row = await readAdmissionMetadata(db, baseId, principal, internal);
 
   if (!row || !row.active) throw new NotFoundException();

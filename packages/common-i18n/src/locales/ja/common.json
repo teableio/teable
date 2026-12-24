@@ -1923,17 +1923,17 @@
     "leftAmount": "残りクレジット",
     "shareYourWork": "シェアしてクレジット獲得",
     "shareYourWorkCash": "テンプレートから 30% の現金報酬を獲得",
-    "shareYourWorkCredits": "X と LinkedIn で毎週 500 ずつ",
+    "shareYourWorkCredits": "投稿ごとに 200 クレジット",
     "shareWork": {
       "kicker": "テンプレートをシェアしてクレジット獲得",
       "hookCash": "テンプレート経由の有料ユーザーから<br/><figure>30%</figure> の現金報酬を獲得",
-      "hookCredits": "X と LinkedIn で<br/>毎週それぞれ <figure>500</figure> クレジット",
-      "chip": "X と LinkedIn で毎週 1 回ずつ、各 500 クレジット",
+      "hookCredits": "投稿ごとに <figure>200</figure> クレジット<br/>スペースごとに毎月 2 回まで",
+      "chip": "投稿ごとに 200 クレジット、スペースごとに毎月 2 回まで",
       "prompt": {
         "creditsAndCash": "テンプレートをシェアしてクレジットと現金報酬を獲得",
-        "creditsAndCashRule": "X と LinkedIn で毎週 1 回ずつ、各 500 クレジット。紹介した有料ユーザーから 30% の現金報酬",
+        "creditsAndCashRule": "投稿ごとに 200 クレジット、スペースごとに毎月 2 回まで。紹介した有料ユーザーから 30% の現金報酬",
         "credits": "テンプレートをシェアしてクレジットを獲得",
-        "creditsRule": "X と LinkedIn で毎週 1 回ずつ、各 500 クレジット",
+        "creditsRule": "投稿ごとに 200 クレジット、スペースごとに毎月 2 回まで",
         "cash": "テンプレートをシェアして現金報酬を獲得",
         "cashRule": "テンプレート経由の有料ユーザーから 30% の現金報酬を獲得",
         "toX": "X でシェア",
@@ -1974,7 +1974,7 @@
         "linkMissing": "投稿にテンプレートのリンクがないため、対象になりません"
       },
       "claim": {
-        "button": "500 を受け取る",
+        "button": "200 を受け取る",
         "label": "投稿したら、投稿のリンクをここに貼り付けてください",
         "retry": "もう一度受け取る",
         "verifying": "投稿を確認しています",
@@ -1985,7 +1985,7 @@
         "reasonWithNext": "{{reason}}：{{next}}"
       },
       "hookMetaNoSpace": "30 日間有効",
-      "rule": "X と LinkedIn で毎週 1 回ずつ · 各 500 · 30 日間有効",
+      "rule": "投稿ごとに 200 クレジット、スペースごとに毎月 2 回まで · 30 日間有効",
       "goesTo": "付与先：{{space}}",
       "pending": "{{platform}} の投稿を確認中",
       "pendingView": "表示",
@@ -1995,12 +1995,13 @@
         "mustLinkTemplate": "投稿にテンプレートのリンクを追加するか、もう一度投稿してください",
         "alreadyClaimedThisWeek": "もう一方のプラットフォームで投稿するか、翌週にもう一度どうぞ",
         "nextWeek": "翌週にもう一度どうぞ",
+        "nextMonth": "翌月にもう一度どうぞ",
         "notReadable": "投稿が公開されているか確認して、もう一度お試しください"
       },
       "result": {
-        "amount": "+500 クレジット",
+        "amount": "+200 クレジット",
         "body": "<b>{{space}}</b> に付与しました。30 日間有効です。",
-        "other": "今週まだ {{platform}} で受け取っていなければ、そちらにも投稿できます。",
+        "other": "受け取りはスペースごとに毎月 2 回までです。まだ残っていれば、{{platform}} にも投稿できます。",
         "postOther": "{{platform}} に投稿",
         "done": "完了"
       }
@@ -2010,7 +2011,7 @@
       "invalidUrl": "有効な X または LinkedIn の投稿リンクを入力してください",
       "claiming": "請求中...",
       "congratulations": "おめでとうございます！",
-      "claimSuccess": "500クレジットを獲得しました！",
+      "claimSuccess": "200クレジットを獲得しました！",
       "verifying": "投稿を確認中...",
       "verifyingDescription": "投稿内容を確認しています。通常数秒かかります",
       "verifyFailed": "確認に失敗しました",
@@ -2031,6 +2032,7 @@
     "snapshotTimeout": "投稿の読み取りがタイムアウトしました",
     "alreadyClaimedThisWeek": "このアカウントは今週すでにクレジットを受け取っています",
     "maxClaimsReached": "今週の受け取り回数（2 回）をすべて使用しました",
+    "maxSpaceClaimsReached": "このスペースは今月の受け取り回数（2 回）をすべて使用しました",
     "postTooOld": "投稿から {{hours}} 時間以上経過しています",
     "manage": {
       "title": "報酬管理",

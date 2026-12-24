@@ -143,6 +143,22 @@ describe('CrossBaseLinkAccessService', () => {
     expect(validPermissions).not.toHaveBeenCalled();
   });
 
+  it("checks a script's base-scoped token like the user it carries", async () => {
+    const { service, validPermissions } = buildService({
+      clsValues: { tempAuthBaseId: HOST_BASE_ID, baseScopedUserToken: true },
+      tableMeta: [
+        { id: HOST_TABLE_ID, baseId: HOST_BASE_ID },
+        { id: FOREIGN_TABLE_ID, baseId: FOREIGN_BASE_ID },
+      ],
+      validPermissions: vi.fn().mockRejectedValue(new ForbiddenException()),
+    });
+
+    await expect(
+      service.assertForeignTableReadable(HOST_TABLE_ID, FOREIGN_TABLE_ID)
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    expect(validPermissions).toHaveBeenCalledTimes(1);
+  });
+
   it('checks only the written link fields and ignores lookups and untouched links', async () => {
     const writtenLinkField: LinkFieldRow = {
       id: `fld${'w'.repeat(16)}`,

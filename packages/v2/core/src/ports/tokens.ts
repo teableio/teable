@@ -79,6 +79,8 @@ export const v2CoreTokens = {
   viewPluginCreationService: Symbol('v2.core.viewPluginCreationService'),
   viewPluginRepository: Symbol('v2.core.viewPluginRepository'),
   viewTrashSnapshotReader: Symbol('v2.core.viewTrashSnapshotReader'),
+  viewSharePasswordHasher: Symbol('v2.core.viewSharePasswordHasher'),
+  viewSharePasswordService: Symbol('v2.core.viewSharePasswordService'),
   tableDataSafetyLimitComposer: Symbol('v2.core.tableDataSafetyLimitComposer'),
   tableDataSafetyLimitPlugins: Symbol('v2.core.tableDataSafetyLimitPlugins'),
   tableMapper: Symbol('v2.core.tableMapper'),

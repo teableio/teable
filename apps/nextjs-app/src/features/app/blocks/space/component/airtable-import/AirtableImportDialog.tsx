@@ -42,8 +42,9 @@ import {
   type ILogEntry,
   type ITableImportProgress,
 } from '../upload-panel/ImportLogPanel';
-
-const MAX_ISSUE_LOGS = 30;
+import { issueI18nKey, splitIssuesForLog } from './issue-logs';
+import { isShareLinkReady } from './share-link';
+import { ShareLinkField } from './ShareLinkField';
 
 // Airtable-like base tile colors, picked deterministically per base id.
 const BASE_TILE_COLORS = [
@@ -85,9 +86,9 @@ const ViewConfigImportOption = (props: {
   onEnabledChange: (value: boolean) => void;
   shareLink: string;
   onShareLinkChange: (value: string) => void;
-  mismatch: boolean;
+  selectedBaseId: string;
 }) => {
-  const { enabled, onEnabledChange, shareLink, onShareLinkChange, mismatch } = props;
+  const { enabled, onEnabledChange, shareLink, onShareLinkChange, selectedBaseId } = props;
   const { t } = useTranslation(spaceConfig.i18nNamespaces);
   return (
     <>
@@ -113,29 +114,18 @@ const ViewConfigImportOption = (props: {
             <TooltipPortal>
               <TooltipContent align="start" className="max-w-xs">
                 <p>{t('space:airtableImport.viewConfig.help')}</p>
-                <ol className="mt-1.5 list-decimal space-y-0.5 ps-4">
-                  <li>{t('space:airtableImport.viewConfig.helpStep1')}</li>
-                  <li>{t('space:airtableImport.viewConfig.helpStep2')}</li>
-                  <li>{t('space:airtableImport.viewConfig.helpStep3')}</li>
-                </ol>
               </TooltipContent>
             </TooltipPortal>
           </Tooltip>
         </TooltipProvider>
       </div>
       {enabled && (
-        <div className="ms-6 space-y-1.5">
-          <Input
-            value={shareLink}
-            placeholder={t('space:airtableImport.viewConfig.linkPlaceholder')}
-            onChange={(e) => onShareLinkChange(e.target.value)}
-          />
-          {mismatch && (
-            <p className="text-xs text-destructive">
-              {t('space:airtableImport.viewConfig.mismatch')}
-            </p>
-          )}
-        </div>
+        <ShareLinkField
+          className="ms-6"
+          value={shareLink}
+          onChange={onShareLinkChange}
+          selectedBaseId={selectedBaseId}
+        />
       )}
     </>
   );
@@ -149,37 +139,6 @@ const PHASE_I18N_MAP: Record<string, string> = {
   applying_view_config: 'space:airtableImport.phase.applyingViewConfig',
   // import_done intentionally omitted: a single green "done" line is appended
   // after the issues summary, so mapping this phase too would duplicate it.
-};
-
-const ISSUE_I18N_MAP: Record<IImportAirtableIssue['code'], string> = {
-  fieldDegraded: 'space:airtableImport.issue.fieldDegraded',
-  fieldSkipped: 'space:airtableImport.issue.fieldSkipped',
-  viewSkipped: 'space:airtableImport.issue.viewSkipped',
-  valuesDropped: 'space:airtableImport.issue.valuesDropped',
-  viewConfigDegraded: 'space:airtableImport.issue.viewConfigDegraded',
-};
-
-// A view skipped for a reason (table view limit, creation error) says why;
-// one skipped for an unsupported Airtable view type has no reason to show.
-const issueI18nKey = (issue: IImportAirtableIssue) =>
-  issue.code === 'viewSkipped' && issue.reason
-    ? 'space:airtableImport.issue.viewSkippedWithReason'
-    : ISSUE_I18N_MAP[issue.code];
-
-// Airtable's canonical share URL embeds the base (app) id, letting us flag a
-// mismatched link before the import runs; the server validates authoritatively.
-const parseShareLinkBaseId = (shareLink: string) => /app[A-Za-z0-9]+/.exec(shareLink)?.[0];
-
-const evaluateShareLink = (
-  importViewConfig: boolean,
-  shareLink: string,
-  selectedBaseId: string
-) => {
-  const trimmed = shareLink.trim();
-  const linkBaseId = parseShareLinkBaseId(trimmed);
-  const mismatch = importViewConfig && !!trimmed && !!linkBaseId && linkBaseId !== selectedBaseId;
-  const canImport = !!selectedBaseId && (!importViewConfig || (!!trimmed && !mismatch));
-  return { mismatch, canImport };
 };
 
 /**
@@ -377,18 +336,39 @@ export const AirtableImportDialog = (props: IAirtableImportDialogProps) => {
   const logIssues = React.useCallback(
     (issues: IImportAirtableIssue[]) => {
       if (issues.length === 0) return;
-      addLog(t('space:airtableImport.issuesSummary', { count: issues.length }), 'warning');
-      for (const issue of issues.slice(0, MAX_ISSUE_LOGS)) {
-        addLog(tAny(issueI18nKey(issue), { ...issue }), 'warning');
+      const toEntry = (issue: IImportAirtableIssue): ILogEntry => ({
+        message: tAny(issueI18nKey(issue), { ...issue }),
+        type: 'warning',
+        timestamp: Date.now(),
+      });
+      const { shown, folded } = splitIssuesForLog(issues);
+      const entries: ILogEntry[] = [
+        {
+          message: t('space:airtableImport.issuesSummary', { count: issues.length }),
+          type: 'warning',
+          timestamp: Date.now(),
+        },
+        ...shown.map(toEntry),
+      ];
+      if (folded.length > 0) {
+        // The fold line gives way to the entries it stood for.
+        const fold: ILogEntry = {
+          message: t('space:airtableImport.issuesMore', { count: folded.length }),
+          type: 'warning',
+          timestamp: Date.now(),
+          action: {
+            label: t('space:airtableImport.issuesShowAll'),
+            onClick: () =>
+              setLogs((prev) =>
+                prev.flatMap((entry) => (entry === fold ? folded.map(toEntry) : [entry]))
+              ),
+          },
+        };
+        entries.push(fold);
       }
-      if (issues.length > MAX_ISSUE_LOGS) {
-        addLog(
-          t('space:airtableImport.issuesMore', { count: issues.length - MAX_ISSUE_LOGS }),
-          'warning'
-        );
-      }
+      setLogs((prev) => [...prev, ...entries]);
     },
-    [addLog, t, tAny]
+    [t, tAny]
   );
 
   const handleImport = async () => {
@@ -459,15 +439,15 @@ export const AirtableImportDialog = (props: IAirtableImportDialogProps) => {
     return bases.filter((base) => base.name.toLowerCase().includes(query));
   }, [bases, baseSearch]);
 
-  // A link that carries a different base id is surely wrong; warn before import.
-  const { mismatch: shareLinkMismatch, canImport } = React.useMemo(
-    () => evaluateShareLink(importViewConfig, shareLink, selectedBaseId),
-    [importViewConfig, shareLink, selectedBaseId]
-  );
+  const canImport =
+    !!selectedBaseId && isShareLinkReady(importViewConfig, shareLink, selectedBaseId);
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent className="max-w-2xl" closeable={!isImporting}>
+      <DialogContent
+        className="max-h-[calc(100dvh-2rem)] max-w-2xl overflow-y-auto"
+        closeable={!isImporting}
+      >
         <DialogHeader>
           <DialogTitle>{t('space:airtableImport.title')}</DialogTitle>
         </DialogHeader>
@@ -613,7 +593,7 @@ export const AirtableImportDialog = (props: IAirtableImportDialogProps) => {
                 onEnabledChange={setImportViewConfig}
                 shareLink={shareLink}
                 onShareLinkChange={setShareLink}
-                mismatch={shareLinkMismatch}
+                selectedBaseId={selectedBaseId}
               />
             </div>
           </div>

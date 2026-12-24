@@ -2614,6 +2614,114 @@ describeByodbStorage('BYODB space storage placement (e2e)', () => {
     ['byodb', false],
     ['byodb', true],
   ] as const)(
+    '[Y6585] restores every committed delete-stream batch on %s after snapshot failure (members=%s)',
+    async (placement, members) => {
+      const schema = placement === 'byodb' ? `byodb_trash_${Date.now().toString(36)}` : 'public';
+      const storage = placement === 'byodb' ? dataDb : defaultDataDb;
+      const space = await createSpace({
+        name: 'Interrupted stream restore',
+        ...(placement === 'byodb'
+          ? {
+              dataDb: {
+                mode: 'byodb',
+                url: byodbDataDatabaseUrl!,
+                targetMode: 'initialize-empty',
+                internalSchema: schema,
+              },
+            }
+          : {}),
+      });
+      vi.stubEnv('ENABLE_CANARY_FEATURE', 'true');
+      vi.stubEnv('TEABLE_RECORD_TRASH_MEMBER_WRITES', String(members));
+      try {
+        await updateSetting({
+          [SettingKey.CANARY_CONFIG]: { enabled: true, spaceIds: [space.id] },
+        });
+        const base = await createBase({ spaceId: space.id, name: 'Stream restore' });
+        const table = await createTable(base.id, {
+          name: 'Two batches',
+          fields: [
+            { name: 'Title', type: FieldType.SingleLineText },
+            { name: 'Num', type: FieldType.Number },
+          ],
+          records: Array.from({ length: 400 }, (_, i) => ({
+            fields: { Title: `Row ${i}`, Num: i },
+          })),
+        });
+        const readRows = async () =>
+          (await getRecords(table.id, { fieldKeyType: FieldKeyType.Name, take: 400 })).records
+            .map(({ id, fields }) => [id, fields.Title, fields.Num])
+            .sort();
+        const original = await readRows();
+        const trashIds = (name: string, column: string) =>
+          storage.withSchema(schema).table(name).where({ table_id: table.id }).pluck(column);
+        const projector = app.get(V2RecordTrashService);
+        const persist = projector.persistDeletedRecords.bind(projector);
+        let batch = 0;
+        const projection = vi
+          .spyOn(projector, 'persistDeletedRecords')
+          .mockImplementation(async (...args) => {
+            await persist(...args);
+            // Fail after the INSERT to expose a separate commit in either direction.
+            if (args[0].tableId === table.id && ++batch === 2) throw new Error('Interrupt delete');
+          });
+        try {
+          const { data } = await axios.patch<string>(
+            `/table/${table.id}/selection/delete-by-id-stream`,
+            { viewId: table.views[0].id, selection: { allRecords: true } },
+            {
+              headers: { [X_CANARY_HEADER]: 'true', 'X-Window-Id': `win-${table.id}` },
+              responseType: 'text',
+            }
+          );
+          // Both snapshot writes must have reached the injection point.
+          expect(batch).toBe(2);
+          const events = data
+            .split('\n')
+            .filter((line) => line.startsWith('data: {'))
+            .map((line) => JSON.parse(line.slice(6)));
+          expect(events).toContainEqual(
+            expect.objectContaining({ id: 'error', phase: 'deleting', batchIndex: 1 })
+          );
+          expect(events.at(-1)).toMatchObject({ id: 'done', deletedCount: 200 });
+        } finally {
+          projection.mockRestore();
+        }
+        const heads = await trashIds('table_trash', 'id');
+        expect(heads).toHaveLength(1);
+        const deletedIds = table.records
+          .slice(0, 200)
+          .map(({ id }) => id)
+          .sort();
+        expect((await trashIds('record_trash', 'record_id')).sort()).toEqual(deletedIds);
+        if (members) {
+          expect((await trashIds('record_trash_member', 'record_id')).sort()).toEqual(deletedIds);
+        }
+        expect(await countDbTableRows(storage, table.dbTableName)).toBe(200);
+        const query = { resourceId: table.id, resourceType: TrashType.Table } as const;
+        const listed = await getTrashItems(query);
+        expect(listed.data.trashItems.map(({ id }) => id)).toEqual(heads);
+        expect((await restoreTrash(listed.data.trashItems[0].id, table.id)).status).toBe(201);
+        expect(await readRows()).toEqual(original);
+        expect((await getTrashItems(query)).data.trashItems).toEqual([]);
+        expect(await trashIds('table_trash', 'id')).toEqual([]);
+        expect(await trashIds('record_trash', 'record_id')).toEqual([]);
+        if (members) expect(await trashIds('record_trash_member', 'record_id')).toEqual([]);
+      } finally {
+        vi.unstubAllEnvs();
+        await updateSetting({ [SettingKey.CANARY_CONFIG]: { enabled: false, spaceIds: [] } });
+        await permanentDeleteSpace(space.id);
+        if (placement === 'byodb') await safeDropSchema(storage, schema);
+      }
+    }
+  );
+
+  it.each([
+    ['default', false],
+    ['default', true],
+    ['byodb', false],
+    ['byodb', true],
+  ] as const)(
     'public undo-stream on %s with a partially projected JSON head (reset before undo=%s)',
     async (placement, resetBeforeUndo) => {
       const schema = placement === 'byodb' ? `byodb_undo_${Date.now().toString(36)}` : 'public';
@@ -2718,7 +2826,8 @@ describeByodbStorage('BYODB space storage placement (e2e)', () => {
                 [ids[1], 'B'],
               ].sort();
           expect(await readRows()).toEqual(expected);
-          await persist(...deferred);
+          // A replay of an old event has no live delete transaction.
+          await persist(deferred[0], undefined, deferred[2]);
           const restored = await readRows();
           const remainingHeads = await heads().pluck('id');
           const lateSnapshots = await projected().pluck('record_id');

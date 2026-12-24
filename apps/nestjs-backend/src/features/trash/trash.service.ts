@@ -1249,10 +1249,8 @@ export class TrashService {
     }
 
     const userList = await this.userService.getUserInfoList(Array.from(deletedBySet));
-    // Delete commits a table_trash index before recycle-bin JSON lands. Hide the
-    // item until every preview id has a real snapshot so list/restore cannot race
-    // the async projection. A member preview only contains projected ids, so a batch
-    // whose projection failed cannot hide the rows other batches already projected.
+    // Older deletes could commit the index before the snapshots. Only show previews
+    // with real snapshots. Member previews already exclude missing snapshots.
     const readyTrashItems = trashItems.filter((item) => {
       if (item.resourceType !== TableTrashType.Record) {
         return true;

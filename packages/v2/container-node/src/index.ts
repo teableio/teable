@@ -83,6 +83,7 @@ import {
   type ILogger,
   type TableDataSafetyLimitConfig,
   type ITracer,
+  type IViewSharePasswordHasher,
   type ITableQueryObservability,
 } from '@teable/v2-core';
 import type { DependencyContainer } from '@teable/v2-di';
@@ -154,6 +155,11 @@ export interface IV2NodePgContainerOptions {
   runtime?: IV2TableRepositoryPostgresConfig['runtime'];
   formulaCompileBudget?: IV2TableRepositoryPostgresConfig['formulaCompileBudget'];
   computedOutboxAdmin?: IComputedOutboxAdmin;
+  /**
+   * How this host stores View share passwords. Without one the container refuses to store any,
+   * rather than keep them as plain text.
+   */
+  viewSharePasswordHasher?: IViewSharePasswordHasher;
   domainEventWakeupPublisher?: IV2TableRepositoryPostgresConfig['domainEventWakeupPublisher'];
   /**
    * Enable the delete-undo purge guard. Only turn this on when the hosting app
@@ -202,6 +208,19 @@ export interface IV2NodePgContainerOptions {
       skipRecordQueryObservation?: boolean;
     };
 }
+
+/** Before `registerV2CoreServices`, which keeps what is registered and defaults the rest. */
+const registerHostPorts = (
+  c: DependencyContainer,
+  { computedOutboxAdmin, viewSharePasswordHasher }: IV2NodePgContainerOptions
+) => {
+  if (computedOutboxAdmin) {
+    c.registerInstance(v2CoreTokens.computedOutboxAdmin, computedOutboxAdmin);
+  }
+  if (viewSharePasswordHasher) {
+    c.registerInstance(v2CoreTokens.viewSharePasswordHasher, viewSharePasswordHasher);
+  }
+};
 
 const createEventHandlerLogger = (
   logger: ILogger,
@@ -577,9 +596,7 @@ export const registerV2NodePgDependencies = async (
     resolveConditionalRecordWriteConfig(options)
   );
 
-  if (options.computedOutboxAdmin) {
-    c.registerInstance(v2CoreTokens.computedOutboxAdmin, options.computedOutboxAdmin);
-  }
+  registerHostPorts(c, options);
 
   // Register core services (uses defaults unless already registered)
   registerV2CoreServices(c, { lifecycle: Lifecycle.Singleton });

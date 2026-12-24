@@ -28,6 +28,10 @@ import type { I18nTranslations } from '../../types/i18n.generated';
 import { SettingOpenApiService } from '../setting/open-api/setting-open-api.service';
 import { toMailDeliveryException } from './mail-delivery-error';
 import { buildEmailFrom, truncateMailName, type ISendMailOptions } from './mail-helpers';
+import { pinCallerMailServer } from './mail-server-host';
+
+/** A transport whose host may be the checked address of a named server, kept in `servername`. */
+type IConnectableTransportConfig = IMailTransportConfig & { servername?: string };
 
 interface IPooledTransporter {
   transporter: Transporter;
@@ -133,7 +137,7 @@ export class MailSenderService implements OnModuleDestroy {
   }
 
   // https://nodemailer.com/smtp#connection-options
-  async createTransporter(config: IMailTransportConfig) {
+  async createTransporter(config: IConnectableTransportConfig) {
     const { connectionTimeout, greetingTimeout, dnsTimeout } = this.mailConfig;
     // Sonar S5332: STARTTLS/TLS comes from the SMTP config: the instance setting, or the custom SMTP a base
     // editor or automation supplies for its own mail server; the owner of that server decides its TLS mode
@@ -149,16 +153,16 @@ export class MailSenderService implements OnModuleDestroy {
     return transporter;
   }
 
-  private getTransporterCacheKey(config: IMailTransportConfig): string {
+  private getTransporterCacheKey(config: IConnectableTransportConfig): string {
     // Only connection-level fields: sender/senderName don't affect the SMTP session
-    const { host, port, secure, auth } = config;
+    const { host, port, secure, auth, servername } = config;
     return createHash('sha256')
-      .update(JSON.stringify([host, port, secure, auth?.user, auth?.pass]))
+      .update(JSON.stringify([host, port, secure, auth?.user, auth?.pass, servername]))
       .digest('hex');
   }
 
   private async acquirePooledTransporter(
-    config: IMailTransportConfig
+    config: IConnectableTransportConfig
   ): Promise<IPooledTransporter> {
     const key = this.getTransporterCacheKey(config);
     let entry = this.transporterCache.get(key);
@@ -200,7 +204,7 @@ export class MailSenderService implements OnModuleDestroy {
     return Boolean(config.host && config.auth?.user && config.auth?.pass);
   }
 
-  async sendMailByConfig(mailOptions: ISendMailOptions, config: IMailTransportConfig) {
+  async sendMailByConfig(mailOptions: ISendMailOptions, config: IConnectableTransportConfig) {
     // Check if the provided config is valid (could be from env vars or backend settings)
     if (!this.isTransportConfigValid(config)) {
       const from =
@@ -222,6 +226,16 @@ export class MailSenderService implements OnModuleDestroy {
         entry.transporter.close();
       }
     }
+  }
+
+  /** A caller's SMTP host is checked and pinned to its resolved address (pinCallerMailServer). */
+  private async resolveTransportConfig(
+    config: IMailTransportConfig,
+    operatorTransport?: boolean
+  ): Promise<IConnectableTransportConfig> {
+    if (operatorTransport || !this.isTransportConfigValid(config)) return config;
+    const { host, servername } = await pinCallerMailServer(config.host, config.port);
+    return servername ? { ...config, host, servername } : { ...config, host };
   }
 
   async getTransportConfigByName(name?: MailTransporterType) {
@@ -294,15 +308,21 @@ export class MailSenderService implements OnModuleDestroy {
       shouldThrow?: boolean;
       type?: MailType;
       transportConfig?: IMailTransportConfig;
+      /**
+       * The transport comes from the instance's own settings, which only an admin writes, so
+       * its host is used as is. Any other transportConfig is a caller's, and its host is checked.
+       */
+      operatorTransport?: boolean;
       transporterName?: MailTransporterType;
     }
   ): Promise<boolean> {
-    const { type, transportConfig, transporterName } = extra || {};
+    const { type, transportConfig, transporterName, operatorTransport } = extra || {};
 
     let sender: Promise<boolean>;
     if (transportConfig) {
       // Explicit transport config provided - sendMailByConfig will validate it
-      sender = this.sendMailByConfig(mailOptions, transportConfig)
+      sender = this.resolveTransportConfig(transportConfig, operatorTransport)
+        .then((config) => this.sendMailByConfig(mailOptions, config))
         .then(() => true)
         .catch((reason) => {
           throw toMailDeliveryException(reason, transportConfig) ?? reason;

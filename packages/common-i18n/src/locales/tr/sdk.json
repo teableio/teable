@@ -1072,7 +1072,8 @@
     },
     "email": {
       "testEmailError": "Posta yapılandırma hatası {{message}}",
-      "transporterInvalid": "E-posta yapılandırması geçersiz: {{detail}}"
+      "transporterInvalid": "E-posta yapılandırması geçersiz: {{detail}}",
+      "mailServerHostBlocked": "Posta sunucusu {{host}} özel veya çözümlenemeyen bir ağ adresine işaret ediyor ve engellendi. Kendi barındırdığınız kurulumlarda TEABLE_SSRF_TRUSTED_ORIGINS ile izin verebilirsiniz."
     },
     "auth": {
       "invalidConfirm": "Geçersiz onay girdisi",
@@ -1753,7 +1754,7 @@
         "emailMissing": "E-posta adresiniz alınamadı",
         "accountExists": "Bu e-posta adresinin zaten bir giriş yöntemi var. Bu yöntemle giriş yapın, ardından Hesap ayarlarından yeni yöntemi bağlayın.",
         "accountExistsWithProviders": "Bu e-posta zaten {{providers}} ile giriş yapıyor. Mevcut yöntemle giriş yapın, ardından Hesap ayarlarından yeni yöntemi bağlayın.",
-        "userTableLocked": "Bu uygulamada zaten App kullanıcıları var, bu nedenle kullanıcı tablosu değiştirilemez.",
+        "userTableLocked": "Bu uygulamada zaten kullanıcılar var, bu nedenle başka bir kullanıcı tablosu seçemezsiniz.",
         "emailAmbiguous": "Bu e-postayı birden fazla profil kullanıyor"
       },
       "previewOriginNotReady": "Önizleme uygulaması hazır değil. Önizlemeyi yenileyip tekrar deneyin.",
@@ -1764,14 +1765,15 @@
       },
       "customDomainNotConfigured": "Özel alan adı yapılandırılmamış",
       "vercelTokenNotConfigured": "App Builder ayarlarında Vercel tokenı yapılandırılmamış",
-      "managedFieldReadOnly": "Bu sütun Uygulama oturum açması tarafından yönetilir ve burada düzenlenemez",
-      "managedRecordReadOnly": "Oturum açma profili satırları Uygulama oturum açması tarafından yönetilir ve burada eklenemez veya silinemez",
+      "managedFieldReadOnly": "Giriş e-posta adresini düzenleme izniniz yok",
+      "managedRecordReadOnly": "Giriş profili kayıtlarını ekleme veya silme izniniz yok",
       "deleteSandboxCloseFailed": "Sanal alan kapatılamadı. Hiçbir şey silinmedi, tekrar deneyin"
     },
     "reward": {
       "notFound": "Ödül bulunamadı",
       "unsupportedSourceType": "Desteklenmeyen ödül kaynak türü",
       "maxClaimsReached": "Bu haftaki iki talep hakkınızı da kullandınız",
+      "maxSpaceClaimsReached": "Bu alan bu ayki iki talep hakkını da kullandı",
       "verificationFailed": "Doğrulama başarısız: {{errors}}",
       "alreadyClaimedThisWeek": "Bu hesap bu hafta zaten kredi aldı",
       "invalidPostUrl": "Geçersiz gönderi bağlantısı",

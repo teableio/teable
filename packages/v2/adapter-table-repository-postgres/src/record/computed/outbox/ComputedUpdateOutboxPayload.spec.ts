@@ -9,6 +9,7 @@ import {
   mergeComputedRealtimeOrchestration,
   serializeComputedUpdatePlan,
 } from './ComputedUpdateOutboxPayload';
+import { deserializeSeedPayload, serializeSeedPayload } from './ComputedUpdateSeedPayload';
 
 const BASE_ID = `bse${'a'.repeat(16)}`;
 const TABLE_ID = `tbl${'b'.repeat(16)}`;
@@ -69,6 +70,38 @@ const createPlan = (): ComputedUpdatePlan => ({
 });
 
 describe('ComputedUpdateOutboxPayload', () => {
+  it('preserves restored IDs in seeds, related rows and before-images across both job formats', () => {
+    const plan = {
+      ...createPlan(),
+      seedRecordIds: [RecordId.forLookup("rec-imported_o'brien")._unsafeUnwrap()],
+      extraSeedRecords: [
+        {
+          tableId: TableId.create(EXTRA_TABLE_ID)._unsafeUnwrap(),
+          recordIds: [RecordId.forLookup('legacy.imported-2')._unsafeUnwrap()],
+        },
+      ],
+      beforeImageRecords: [
+        {
+          recordId: RecordId.forLookup("rec-imported_o'brien")._unsafeUnwrap(),
+          fieldValuesByDbName: { col_status: 'Open' },
+        },
+      ],
+      changeType: 'update' as const,
+    };
+    const seed = serializeSeedPayload({ ...plan, changedFieldIds: [] });
+    const task = serializeComputedUpdatePlan(plan);
+    for (const decoded of [
+      deserializeSeedPayload(seed)._unsafeUnwrap(),
+      deserializeComputedUpdatePlan(task)._unsafeUnwrap(),
+    ]) {
+      expect(decoded.seedRecordIds).toEqual(plan.seedRecordIds);
+      expect(decoded.extraSeedRecords).toEqual(plan.extraSeedRecords);
+      expect(decoded.beforeImageRecords).toEqual(plan.beforeImageRecords);
+    }
+    expect(deserializeSeedPayload({ ...seed, seedRecordIds: [''] }).isErr()).toBe(true);
+    expect(deserializeComputedUpdatePlan({ ...task, seedRecordIds: ['a\0b'] }).isErr()).toBe(true);
+  });
+
   it('roundtrips complete merged source provenance without inventing it for old tasks', () => {
     const plan = createPlan();
     const edge = {

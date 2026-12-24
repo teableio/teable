@@ -101,7 +101,8 @@ export class LocalStorage implements StorageAdapter {
     const objectPath = join(bucket, path);
     const token = this.readTokenCodec.encode({ ...params, path: objectPath });
     const responseContentDisposition = params.respHeaders?.['Content-Disposition'];
-    return `${join(LocalStorage.readPath, objectPath)}?token=${token}${responseContentDisposition ? `&response-content-disposition=${encodeURIComponent(responseContentDisposition)}` : ''}`;
+    const encodedPath = objectPath.split('/').map(encodeURIComponent).join('/');
+    return `${join(LocalStorage.readPath, encodedPath)}?token=${token}${responseContentDisposition ? `&response-content-disposition=${encodeURIComponent(responseContentDisposition)}` : ''}`;
   }
 
   parsePath(path: string) {

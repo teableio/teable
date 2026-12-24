@@ -435,6 +435,12 @@ describe('parseImportAttachmentEntryName', () => {
 });
 
 describe('resolveImportAttachmentPaths', () => {
+  it('keeps literal percent signs but refuses encoded path separators on import', () => {
+    expect(resolveImportAttachmentPaths({ token: '100%' })?.path).toBe('table/100%');
+    expect(parseImportAttachmentEntryName('100%.png')?.key).toBe('100%');
+    expect(resolveImportAttachmentPaths({ token: 'a%2fb' })).toBeUndefined();
+    expect(parseImportAttachmentEntryName('a%2fb.png')).toBeUndefined();
+  });
   it('names the object uploaded for the token, whatever the archive wrote', () => {
     const row = {
       token: 'tok123',

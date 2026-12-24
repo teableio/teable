@@ -114,7 +114,7 @@ describe('RestoreRecordsStreamHandler journal (db)', () => {
         catalog,
         journal
       );
-      const knownId = `rec${'a'.repeat(16)}`;
+      const knownId = 'legacy.imported-2';
       const unknownId = `rec${'b'.repeat(16)}`;
       const command = RestoreRecordsStreamCommand.create(
         {

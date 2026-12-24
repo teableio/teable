@@ -4,7 +4,10 @@ import type { ConditionalLookupField } from '../../fields/types/ConditionalLooku
 import { FieldValueTypeVisitor } from '../../fields/visitors/FieldValueTypeVisitor';
 import { CheckboxConditionSpec } from './CheckboxConditionSpec';
 import { ConditionalLookupConditionSpec } from './ConditionalLookupConditionSpec';
-import type { RecordConditionOperator } from './RecordConditionOperators';
+import {
+  recordConditionComparisonOperators,
+  type RecordConditionOperator,
+} from './RecordConditionOperators';
 import type { RecordValueConditionSpec } from './RecordConditionSpec';
 import {
   isRecordConditionFieldReferenceValue,
@@ -40,19 +43,6 @@ const ARRAY_LIKE_FALSE_ON_NULL = new Set<RecordConditionOperator>([
   'isAnyOf',
   'is',
   'contains',
-]);
-
-/** Numeric / date comparisons executed via EXISTS over JSON arrays. */
-const ARRAY_LIKE_COMPARISON_OPS = new Set<RecordConditionOperator>([
-  'isGreater',
-  'isGreaterEqual',
-  'isLess',
-  'isLessEqual',
-  'isBefore',
-  'isAfter',
-  'isOnOrBefore',
-  'isOnOrAfter',
-  'isWithIn',
 ]);
 
 const jsonFieldSpecResult = Field.specs().isJson().build();
@@ -125,17 +115,14 @@ export const conditionNullMatchForSpec = (
     return checkboxIsFalseNullMatch(value);
   }
 
-  // ConditionalLookup: numeric/date operators are dispatched as isEmpty in SQL,
-  // and checkbox-backed conditional lookups match CheckboxConditionSpec NULL semantics.
-  if (conditionSpec instanceof ConditionalLookupConditionSpec) {
-    if (ARRAY_LIKE_COMPARISON_OPS.has(operator)) {
-      return 'true';
-    }
-    if (operator === 'is' && field.type().equals(FieldType.conditionalLookup())) {
-      const innerResult = (field as ConditionalLookupField).innerField();
-      if (innerResult.isOk() && innerResult.value.type().equals(FieldType.checkbox())) {
-        return checkboxIsFalseNullMatch(value);
-      }
+  if (
+    conditionSpec instanceof ConditionalLookupConditionSpec &&
+    operator === 'is' &&
+    field.type().equals(FieldType.conditionalLookup())
+  ) {
+    const innerResult = (field as ConditionalLookupField).innerField();
+    if (innerResult.isOk() && innerResult.value.type().equals(FieldType.checkbox())) {
+      return checkboxIsFalseNullMatch(value);
     }
   }
 
@@ -208,11 +195,7 @@ export const conditionNullMatch = (
       return 'false';
     }
     // EXISTS over empty JSON array for numeric/date comparisons.
-    if (ARRAY_LIKE_COMPARISON_OPS.has(operator)) {
-      // ConditionalLookup comparison→isEmpty is handled in conditionNullMatchForSpec.
-      if (field.type().equals(FieldType.conditionalLookup())) {
-        return 'true';
-      }
+    if (recordConditionComparisonOperators.has(operator)) {
       return 'false';
     }
   }

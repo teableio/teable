@@ -4,8 +4,12 @@ import { describe, expect, it } from 'vitest';
 import type { IAuthConfig } from '../configs/auth.config';
 import { TeableJwtService } from '../features/auth/jwt/teable-jwt.service';
 import {
+  encodeNewSharePassword,
   encodeSharePasswordRecord,
+  encodeUsedSharePassword,
   hashSharePassword,
+  isSharePasswordRecord,
+  nextStoredSharePassword,
   sharePasswordCookieHash,
   sharePasswordHashMatches,
   verifySharePassword,
@@ -135,7 +139,59 @@ describe('a hashed share password', () => {
     expect(sharePasswordHashMatches(service, shareId, stored, undefined)).toBe(false);
   });
 
-  it('is what the writer of the next version stores', async () => {
+  it('is what a password in use turns into, with every cookie it was given', async () => {
+    const written = await encodeUsedSharePassword(service, shareId, password);
+    expect(written.split(':').at(-1)).toBe(cookieHashes.join(','));
+    await expect(verifySharePassword(written, password)).resolves.toBe(true);
+    // Its new cookies are what they were, so a version still reading plain text knows them too.
+    expect(sharePasswordCookieHash(service, shareId, written)).toBe(keyed);
+    for (const pwHash of [keyed, keyedByOld, unkeyed]) {
+      expect(sharePasswordHashMatches(service, shareId, written, pwHash)).toBe(true);
+    }
+  });
+
+  it('gives a new password cookies of its own', async () => {
+    const [first, second, unshared] = await Promise.all([
+      encodeNewSharePassword(password),
+      encodeNewSharePassword(password),
+      encodeUsedSharePassword(service, null, password),
+    ]);
+    const cookie = sharePasswordCookieHash(service, shareId, first);
+    await expect(verifySharePassword(first, password)).resolves.toBe(true);
+    expect(sharePasswordHashMatches(service, shareId, first, cookie)).toBe(true);
+    for (const pwHash of [keyed, keyedByOld, unkeyed]) {
+      expect(sharePasswordHashMatches(service, shareId, first, pwHash)).toBe(false);
+      expect(sharePasswordHashMatches(service, shareId, unshared, pwHash)).toBe(false);
+    }
+    expect(sharePasswordHashMatches(service, shareId, second, cookie)).toBe(false);
+  });
+
+  it('keeps its visitors when the same password is set again, hashed before or not', async () => {
+    const set = (before: string | null, typed: string) =>
+      nextStoredSharePassword(service, shareId, before, typed);
+
+    await expect(set(stored, password)).resolves.toBe(stored);
+    const hashed = await set(password, password);
+    expect(hashed.split(':').at(-1)).toBe(cookieHashes.join(','));
+    await expect(verifySharePassword(hashed, password)).resolves.toBe(true);
+
+    for (const before of [stored, password, null]) {
+      const next = await set(before, 'another');
+      await expect(verifySharePassword(next, 'another')).resolves.toBe(true);
+      expect(sharePasswordHashMatches(service, shareId, next, keyed)).toBe(false);
+    }
+  });
+
+  it('is told apart from plain text, readable or not', () => {
+    for (const record of [stored, 'hashed-share-password:v1:', 'hashed-share-password:v2:x']) {
+      expect(isSharePasswordRecord(record)).toBe(true);
+    }
+    for (const plain of ['secret', 'hashed-share-password:typed by hand']) {
+      expect(isSharePasswordRecord(plain)).toBe(false);
+    }
+  });
+
+  it('is written at the current cost, for cookie hashes in the right form', async () => {
     const written = await encodeSharePasswordRecord(password, cookieHashes);
     expect(written).toMatch(/^hashed-share-password:v1:15,8,1:/);
     await expect(verifySharePassword(written, password)).resolves.toBe(true);
