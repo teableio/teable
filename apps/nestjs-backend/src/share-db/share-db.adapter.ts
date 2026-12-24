@@ -4,6 +4,7 @@ import {
   Logger,
   NotFoundException,
   Optional,
+  ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
@@ -35,6 +36,7 @@ import { TableSnapshotReadService } from '../features/table/table-snapshot-read.
 import type { IClsStore } from '../types/cls';
 import type { I18nTranslations } from '../types/i18n.generated';
 import { exceptionParse } from '../utils/exception-parse';
+import { isRefusal } from './access-ended';
 import { INTERNAL_SHAREDB_CONNECTION } from './auth.middleware';
 import {
   RawOpType,
@@ -98,8 +100,8 @@ type IReadableDocs = ReadonlySet<string> | 'all';
 
 // Per connection, on `agent.custom`: what it was allowed to read of which collection, and when.
 const COLLECTION_READ_ACCESS = Symbol('collection read access');
-// A role change reaches a connection's ops catch-up within this time; the next REST read
-// shows it at once.
+// A role change reaches a connection's live ops and its catch-up within this time; the next REST
+// read shows it at once.
 const COLLECTION_ACCESS_TTL_MS = 60_000;
 
 const includesRecords = (shareMeta: string | null): boolean =>
@@ -372,7 +374,11 @@ export class ShareDbAdapter extends ShareDb.DB {
     if (!kept) {
       cache.set(collection, { at: Date.now(), readable });
     }
-    const docs = await readable;
+    let failed = false;
+    const docs = await readable.catch(() => {
+      failed = true;
+      return undefined;
+    });
     if (docs) {
       return { docs, kept };
     }
@@ -381,7 +387,9 @@ export class ShareDbAdapter extends ShareDb.DB {
     if (cache.get(collection)?.readable === readable) {
       cache.delete(collection);
     }
-    throw new ForbiddenException('Not allowed to read this collection');
+    throw failed
+      ? new ServiceUnavailableException('Could not check access to this collection')
+      : new ForbiddenException('Not allowed to read this collection');
   }
 
   /**
@@ -405,7 +413,10 @@ export class ShareDbAdapter extends ShareDb.DB {
     return new Set(missingFrom((await this.assertCollectionReadable(collection, options)).docs));
   }
 
-  /** Refuses a connection that names a document it may not read. */
+  /**
+   * Refuses a connection that names a document it may not read. The error says whether the read is
+   * not allowed or could not be checked.
+   */
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   async assertDocsReadable(agent: any, collection: string, ids: string[]): Promise<void> {
     const options = { agentCustom: agent.custom };
@@ -452,7 +463,8 @@ export class ShareDbAdapter extends ShareDb.DB {
    * share), so the answer is the one REST gives. A view share is served by a route that
    * knows its own table and ignores the one named here, so the collection is bound to
    * that table first. Of records only one is asked for, which tells about the table as a whole;
-   * the other queries answer with every document the connection may read.
+   * the other queries answer with every document the connection may read. Answers nothing when
+   * the read is refused, and fails when that could not be found out.
    */
   private async readableDocs(
     collection: string,
@@ -484,26 +496,36 @@ export class ShareDbAdapter extends ShareDb.DB {
       );
       return docType === IdPrefix.Record ? 'all' : new Set(ids);
     } catch (error) {
-      this.logger.debug(`collection read probe refused ${collection}: ${error}`);
-      return undefined;
+      if (isRefusal(error)) {
+        this.logger.debug(`collection read probe refused ${collection}: ${error}`);
+        return undefined;
+      }
+      this.logger.warn(`collection read probe failed for ${collection}: ${error}`);
+      throw error;
     }
   }
 
   /**
    * The fields or views of a table a connection may read, from the same route that serves its
-   * own queries.
+   * own queries. Answers nothing when the read is refused, and fails when that could not be
+   * found out.
    */
   async listReadableDocIds(
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     agent: any,
     docType: IdPrefix.Field | IdPrefix.View,
     tableId: string
-  ): Promise<string[]> {
+  ): Promise<string[] | undefined> {
     const authHeaders = this.getAuthHeaders(agent?.custom);
-    const { ids } = await this.cls.runWith({ ...this.cls.get(), ...authHeaders }, () =>
-      this.getReadonlyService(docType).getDocIdsByQuery(tableId, {})
-    );
-    return ids;
+    try {
+      const { ids } = await this.cls.runWith({ ...this.cls.get(), ...authHeaders }, () =>
+        this.getReadonlyService(docType).getDocIdsByQuery(tableId, {})
+      );
+      return ids;
+    } catch (error) {
+      if (isRefusal(error)) return undefined;
+      throw error;
+    }
   }
 
   /**

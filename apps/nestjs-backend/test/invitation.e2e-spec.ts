@@ -1,4 +1,5 @@
 import type { INestApplication } from '@nestjs/common';
+import type { IRole } from '@teable/core';
 import { NotificationTypeEnum, Role } from '@teable/core';
 import { PrismaService } from '@teable/db-main-prisma';
 import type { CreateSpaceInvitationLinkVo, IUserMeVo } from '@teable/openapi';
@@ -9,11 +10,18 @@ import {
   createBase,
   createSpace as apiCreateSpace,
   createSpaceInvitationLink as apiCreateSpaceInvitationLink,
+  CREATE_SPACE_INVITATION_LINK,
+  deleteSpaceCollaborator,
   deleteSpace as apiDeleteSpace,
   emailBaseInvitation,
   emailSpaceInvitation,
   getSpaceCollaboratorList as apiGetSpaceCollaboratorList,
+  listSpaceInvitationLink,
   PrincipalType,
+  updateSpaceCollaborator,
+  UPDATE_SPACE_INVITATION_LINK,
+  updateSpaceInvitationLink,
+  urlBuilder,
   USER_ME,
 } from '@teable/openapi';
 import type { AxiosInstance } from 'axios';
@@ -61,6 +69,118 @@ describe('OpenAPI InvitationController (e2e)', () => {
       (item) => item.type === PrincipalType.User && item.email === 'newuser@example.com'
     );
     expect(collaborator?.role).toEqual(Role.Owner);
+  });
+
+  describe('a link whose creator may no longer invite', () => {
+    let creator: { id: string; request: AxiosInstance };
+    let link: CreateSpaceInvitationLinkVo;
+
+    const joinAnew = async (request: AxiosInstance) => {
+      const { invitationId, invitationCode } = link;
+      return (
+        await request.post(
+          ACCEPT_INVITATION_LINK,
+          { invitationId, invitationCode },
+          { validateStatus: () => true }
+        )
+      ).status;
+    };
+    const newcomer = () =>
+      createNewUserAxios({
+        email: `link-${Date.now()}-${Math.random().toString(36).slice(2, 8)}@example.com`,
+        password: '12345678',
+      });
+    const listed = async () =>
+      (await listSpaceInvitationLink(spaceId)).data.some(
+        ({ invitationId }) => invitationId === link.invitationId
+      );
+
+    beforeEach(async () => {
+      const request = await newcomer();
+      creator = { id: (await request.get<IUserMeVo>(USER_ME)).data.id, request };
+      await addSpaceCollaborator(spaceId, {
+        collaborators: [{ principalId: creator.id, principalType: PrincipalType.User }],
+        role: Role.Creator,
+      });
+      link = (
+        await request.post(urlBuilder(CREATE_SPACE_INVITATION_LINK, { spaceId }), {
+          role: Role.Creator,
+        })
+      ).data;
+    });
+
+    const removeCreator = () =>
+      deleteSpaceCollaborator({
+        spaceId,
+        deleteSpaceCollaboratorRo: {
+          principalId: creator.id,
+          principalType: PrincipalType.User,
+        },
+      });
+
+    it('brings nobody back in once its creator was removed', async () => {
+      expect(await joinAnew(await newcomer())).toBe(201);
+      expect(await listed()).toBe(true);
+
+      await removeCreator();
+      expect(await joinAnew(creator.request)).toBe(404);
+      expect(await joinAnew(await newcomer())).toBe(404);
+      expect(await listed()).toBe(false);
+    });
+
+    it('stops working when its creator is given a lower role than it carries', async () => {
+      await updateSpaceCollaborator({
+        spaceId,
+        updateSpaceCollaborateRo: {
+          principalId: creator.id,
+          principalType: PrincipalType.User,
+          role: Role.Editor,
+        },
+      });
+      expect(await joinAnew(await newcomer())).toBe(404);
+    });
+
+    it('keeps working at a role an owner has set on it', async () => {
+      await updateSpaceInvitationLink({
+        spaceId,
+        invitationId: link.invitationId,
+        updateSpaceInvitationLinkRo: { role: Role.Owner },
+      });
+      expect(await joinAnew(await newcomer())).toBe(201);
+    });
+
+    const createOwnerLink = async (role: IRole) =>
+      (await apiCreateSpaceInvitationLink({ spaceId, createSpaceInvitationLinkRo: { role } }))
+        .data as CreateSpaceInvitationLinkVo;
+    const changeRoleAsCreator = (role: IRole) =>
+      creator.request.patch(
+        urlBuilder(UPDATE_SPACE_INVITATION_LINK, { spaceId, invitationId: link.invitationId }),
+        { role }
+      );
+
+    it("lets a removed person back in through the owner's link", async () => {
+      await removeCreator();
+      link = await createOwnerLink(Role.Viewer);
+      expect(await joinAnew(creator.request)).toBe(201);
+    });
+
+    it("does not let them back in at a role they gave to the owner's link", async () => {
+      link = await createOwnerLink(Role.Viewer);
+      await changeRoleAsCreator(Role.Creator);
+      expect(await joinAnew(await newcomer())).toBe(201);
+
+      await removeCreator();
+      expect(await joinAnew(creator.request)).toBe(404);
+      expect(await listed()).toBe(false);
+    });
+
+    it("keeps the owner's link after they lowered its role and left", async () => {
+      link = await createOwnerLink(Role.Creator);
+      await changeRoleAsCreator(Role.Viewer);
+      await removeCreator();
+      expect(await joinAnew(await newcomer())).toBe(201);
+      expect(await listed()).toBe(true);
+    });
   });
 
   describe('collaborator invite notification', () => {

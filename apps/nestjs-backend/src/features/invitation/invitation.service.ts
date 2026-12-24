@@ -1,5 +1,5 @@
 /* eslint-disable sonarjs/no-duplicate-string */
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import type { IBaseRole, IRole } from '@teable/core';
 import { generateInvitationId, HttpErrorCode } from '@teable/core';
@@ -29,6 +29,10 @@ import { canGrantRole } from '../../utils/can-grant-role';
 import { generateInvitationCode, isValidInvitationCode } from '../../utils/code-generate';
 import { AuditScope } from '../audit/audit-scope';
 import { Audit } from '../audit/audit.decorator';
+import {
+  USER_ORGANIZATION_RESOLVER,
+  type IUserOrganizationResolver,
+} from '../auth/user-organization-resolver';
 import { CollaboratorService } from '../collaborator/collaborator.service';
 import { MailSenderService } from '../mail-sender/mail-sender.service';
 import { RiskControlService } from '../risk-control/risk-control.service';
@@ -48,7 +52,10 @@ export class InvitationService {
     private readonly userService: UserService,
     private readonly riskControlService: RiskControlService,
     private readonly eventEmitter: EventEmitter2,
-    private readonly audit: AuditScope
+    private readonly audit: AuditScope,
+    @Optional()
+    @Inject(USER_ORGANIZATION_RESOLVER)
+    private readonly userOrganizationResolver?: IUserOrganizationResolver
   ) {}
 
   private async createNotExistedUser(emails: string[]) {
@@ -474,6 +481,9 @@ export class InvitationService {
       resourceId,
       resourceType,
     });
+    // Whoever raises the role answers for it from now on (see isLinkInForce). A lower role is still
+    // covered by whoever set the one before.
+    const isRaised = previous && !canGrantRole(previous.role as IRole, role);
     const { id } = await this.prismaService.invitation.update({
       where: {
         id: invitationId,
@@ -482,6 +492,7 @@ export class InvitationService {
       },
       data: {
         role,
+        ...(isRaised ? { lastModifiedBy: this.cls.get('user.id') } : {}),
       },
     });
     // Same-role PATCHes change nothing and are not audited.
@@ -525,6 +536,68 @@ export class InvitationService {
     return (role) => Boolean(userRole && canGrantRole(userRole, role));
   }
 
+  /** The role a user holds there today; none once they have left or their account is closed. */
+  private async getCurrentRole(
+    userId: string,
+    resourceId: string,
+    resourceType: CollaboratorType
+  ): Promise<IRole | undefined> {
+    const account = await this.prismaService.txClient().user.findFirst({
+      where: { id: userId, deletedTime: null, deactivatedTime: null },
+      select: { id: true },
+    });
+    if (!account) return;
+    const organization = await this.userOrganizationResolver?.getUserOrganization(userId, true);
+    return this.collaboratorService.getUserMaxRole({
+      departmentIds: organization?.departments?.map((d) => d.id),
+      userId,
+      resourceId,
+      resourceType,
+    });
+  }
+
+  /** Looks up the roles held there today, each user's once. */
+  private currentRoles(resourceId: string, resourceType: CollaboratorType) {
+    const roles = new Map<string, Promise<IRole | undefined>>();
+    return (userId: string) => {
+      const role = roles.get(userId) ?? this.getCurrentRole(userId, resourceId, resourceType);
+      roles.set(userId, role);
+      return role;
+    };
+  }
+
+  /**
+   * A link invites on behalf of its creator, so it stops working once they have left. Its role
+   * comes from whoever raised it last, or else from the creator, and holds while they may grant it.
+   * Otherwise someone who was removed could come back through a link of their own, or at a role
+   * they gave to the link of someone else.
+   */
+  private async isLinkInForce(
+    link: { role: string; createdBy: string; lastModifiedBy: string | null },
+    currentRole: (userId: string) => Promise<IRole | undefined>
+  ): Promise<boolean> {
+    if (!(await currentRole(link.createdBy))) return false;
+    const grantedBy = await currentRole(link.lastModifiedBy ?? link.createdBy);
+    return Boolean(grantedBy && canGrantRole(grantedBy, link.role));
+  }
+
+  private async assertLinkInForce(
+    link: Parameters<InvitationService['isLinkInForce']>[0],
+    resourceId: string,
+    resourceType: CollaboratorType
+  ) {
+    const currentRole = this.currentRoles(resourceId, resourceType);
+    if (!(await this.isLinkInForce(link, currentRole))) throw this.linkNotFoundError();
+  }
+
+  private linkNotFoundError() {
+    return new CustomHttpException('Invitation link not found', HttpErrorCode.NOT_FOUND, {
+      localization: {
+        i18nKey: 'httpErrors.invitation.linkNotFound',
+      },
+    });
+  }
+
   /** A link the caller may not list is answered as not found, the same as one that is gone. */
   private async assertLinkRoleGrantable(
     role: string,
@@ -533,24 +606,34 @@ export class InvitationService {
   ) {
     const isGrantable = await this.getLinkRoleFilter(resourceId, resourceType);
     if (isGrantable(role)) return;
-    throw new CustomHttpException('Invitation link not found', HttpErrorCode.NOT_FOUND, {
-      localization: {
-        i18nKey: 'httpErrors.invitation.linkNotFound',
-      },
-    });
+    throw this.linkNotFoundError();
   }
 
   async getInvitationLink(resourceId: string, resourceType: CollaboratorType) {
     const isGrantable = await this.getLinkRoleFilter(resourceId, resourceType);
     const data = await this.prismaService.invitation.findMany({
-      select: { id: true, role: true, createdBy: true, createdTime: true, invitationCode: true },
+      select: {
+        id: true,
+        role: true,
+        createdBy: true,
+        createdTime: true,
+        lastModifiedBy: true,
+        invitationCode: true,
+      },
       where: {
         [resourceType === CollaboratorType.Space ? 'spaceId' : 'baseId']: resourceId,
         type: 'link',
         deletedTime: null,
       },
     });
-    const links = data.filter(({ role }) => isGrantable(role));
+    const currentRole = this.currentRoles(resourceId, resourceType);
+    const links: typeof data = [];
+    for (const link of data) {
+      // One that no longer works is not offered for sharing
+      if (isGrantable(link.role) && (await this.isLinkInForce(link, currentRole))) {
+        links.push(link);
+      }
+    }
     return links.map(({ id, role, createdBy, createdTime, invitationCode }) => ({
       invitationId: id,
       role: role as IRole,
@@ -578,11 +661,7 @@ export class InvitationService {
       },
     });
     if (!linkInvitation) {
-      throw new CustomHttpException('Invitation link not found', HttpErrorCode.NOT_FOUND, {
-        localization: {
-          i18nKey: 'httpErrors.invitation.linkNotFound',
-        },
-      });
+      throw this.linkNotFoundError();
     }
 
     const { expiredTime, baseId, spaceId, role, createdBy, type } = linkInvitation;
@@ -638,6 +717,7 @@ export class InvitationService {
     });
     if (!exist) {
       await this.checkInvitationLinkAccept(createdBy);
+      await this.assertLinkInForce(linkInvitation, resourceId, resourceType);
       await this.prismaService.$tx(async () => {
         if (resourceType === CollaboratorType.Space) {
           await this.collaboratorService.createSpaceCollaborator({

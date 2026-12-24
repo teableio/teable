@@ -22,7 +22,7 @@ import {
 import {
   compressSql,
   createUniqueIndexStatement,
-  dropConstraintStatement,
+  dropFkIndexStatements,
   dropIndexStatement,
   quoteIdentifier,
   quoteTableIdentifier,
@@ -208,22 +208,19 @@ export class UniqueIndexRule implements ISchemaRule {
     });
   }
 
-  up(ctx: SchemaRuleContext): Result<ReadonlyArray<TableSchemaStatementBuilder>, DomainError> {
+  up(
+    ctx: SchemaRuleContext,
+    mode: 'replace' | 'afterDrop' = 'replace'
+  ): Result<ReadonlyArray<TableSchemaStatementBuilder>, DomainError> {
     const table = this.getTargetTable(ctx);
     return ok([
-      dropIndexStatement(table, this.indexName),
+      ...(mode === 'replace' ? [dropIndexStatement(table, this.indexName)] : []),
       createUniqueIndexStatement(table, this.indexName, this.columnName),
     ]);
   }
 
   down(ctx: SchemaRuleContext): Result<ReadonlyArray<TableSchemaStatementBuilder>, DomainError> {
-    const table = this.getTargetTable(ctx);
-    // v1 made a one-to-one link unique with a constraint of the same name, and the constraint
-    // owns that index, so the index can only be dropped once the constraint is gone.
-    return ok([
-      dropConstraintStatement(table, this.indexName),
-      dropIndexStatement(table, this.indexName),
-    ]);
+    return ok(dropFkIndexStatements(this.getTargetTable(ctx), this.indexName));
   }
 
   async manualRepair(

@@ -77,9 +77,11 @@ export class AuthService {
       sandboxPrincipal?: IJwtAuthInfo['sandboxPrincipal'];
       /** Named only by the code starting the turn: a token minted from another never inherits it. */
       chatTurn?: IJwtAuthInfo['chatTurn'];
+      /** Epoch seconds the token must not outlive, however long `expiresIn` is. */
+      notAfter?: number;
     } = {}
   ) {
-    const { expiresIn = '10m', userId, allowSystemUser, source } = options;
+    const { expiresIn = '10m', userId, allowSystemUser, source, notAfter } = options;
     // a token minted inside a sandbox keeps its source and principal on a fresh temp token
     const effectiveSource = source ?? this.cls.get('authSource');
     const sandboxPrincipal = options.sandboxPrincipal ?? this.cls.get('sandboxPrincipal');
@@ -90,9 +92,19 @@ export class AuthService {
       ...(sandboxPrincipal ? { sandboxPrincipal } : {}),
       ...(options.chatTurn ? { chatTurn: options.chatTurn } : {}),
     };
+    const expiresAt = Date.now() + ms(expiresIn);
+    if (notAfter !== undefined) {
+      // One absolute `exp`, whichever limit comes first: a lifetime counts from the moment of
+      // signing, which is later than this and could carry the token past `notAfter`.
+      const exp = Math.min(notAfter, Math.floor(expiresAt / 1000));
+      return {
+        accessToken: await this.jwtService.signAsync({ ...payload, exp }),
+        expiresTime: new Date(exp * 1000).toISOString(),
+      };
+    }
     return {
       accessToken: await this.jwtService.signAsync(payload, { expiresIn }),
-      expiresTime: new Date(Date.now() + ms(expiresIn)).toISOString(),
+      expiresTime: new Date(expiresAt).toISOString(),
     };
   }
 

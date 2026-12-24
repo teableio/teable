@@ -580,6 +580,7 @@ export class BaseController {
     this.assertWholeBaseExportScope();
     const includeDataValue =
       includeData === undefined ? true : !['false', '0'].includes(includeData.toLowerCase());
+    if (includeDataValue) await this.baseService.assertCanExportRecords(baseId);
     const { signal, dispose } = observeBaseExportDisconnect(res);
 
     try {
@@ -605,6 +606,7 @@ export class BaseController {
     this.assertWholeBaseExportScope();
     const includeDataValue =
       includeData === undefined ? true : !['false', '0'].includes(includeData.toLowerCase());
+    if (includeDataValue) await this.baseService.assertCanExportRecords(baseId);
     const sseHeartbeatMs = 15_000;
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache, no-transform');

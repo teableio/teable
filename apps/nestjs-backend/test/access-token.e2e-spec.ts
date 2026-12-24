@@ -1,6 +1,7 @@
 /* eslint-disable sonarjs/no-duplicate-string */
 import type { INestApplication } from '@nestjs/common';
-import { Role } from '@teable/core';
+import { FieldKeyType, FieldType, generateClientId, Role } from '@teable/core';
+import { PrismaService } from '@teable/db-main-prisma';
 import type {
   CreateAccessTokenRo,
   CreateAccessTokenVo,
@@ -11,6 +12,9 @@ import type {
 } from '@teable/openapi';
 import {
   createAccessToken,
+  createDashboard,
+  createPluginPanel,
+  createRecords,
   deleteAccessToken,
   listAccessToken,
   listAccessTokenVoSchema,
@@ -32,6 +36,10 @@ import {
   deleteSpace,
   deleteBase,
   getAccessToken,
+  installPlugin,
+  installPluginPanel,
+  updateDashboardPluginStorage,
+  updatePluginPanelStorage,
   GET_BASE_ALL,
   GET_SPACE_LIST,
   UPDATE_SPACE_COLLABORATE,
@@ -385,6 +393,185 @@ describe('OpenAPI AccessTokenController (e2e)', () => {
       expect(response.headers['x-teable-v2']).toBeUndefined();
       expect(response.headers['x-teable-v2-reason']).toBeUndefined();
       expect(response.headers['x-teable-v2-feature']).toBeUndefined();
+    });
+
+    describe('record data outside the record routes', () => {
+      // Everything about the structure, and writing records: only reading them is missing.
+      const structureScopes: CreateAccessTokenRo['scopes'] = [
+        'base|read',
+        'base|update',
+        'table|read',
+        'field|read',
+        'field|update',
+        'view|read',
+        'record|update',
+      ];
+      let structureToken: string;
+      let structureOAuthToken: string;
+      let writeOnlyToken: string;
+      let dataToken: string;
+      let dashboardChart: string;
+      let panelChart: string;
+
+      beforeAll(async () => {
+        const mint = async (scopes: CreateAccessTokenRo['scopes']) =>
+          (await createAccessToken({ ...defaultCreateRo, scopes })).data;
+        structureToken = (await mint(structureScopes)).token;
+        dataToken = (await mint([...structureScopes, 'record|read', 'record|delete'])).token;
+        writeOnlyToken = (await mint(['base|update', 'record|update', 'record|delete'])).token;
+        // An OAuth grant is an access token with a client behind it.
+        const grant = await mint(structureScopes);
+        structureOAuthToken = grant.token;
+        await app.get(PrismaService).accessToken.update({
+          where: { id: grant.id },
+          data: { clientId: generateClientId() },
+        });
+
+        const field = table.fields.find(({ type }) => type === FieldType.SingleLineText)!;
+        const query = {
+          from: table.id,
+          select: [{ column: field.id, alias: 'name', type: 'field' }],
+        };
+        const plugin = { name: 'chart', pluginId: 'plgchart' };
+        const dashboardId = (await createDashboard(baseId, { name: 'dashboard' })).data.id;
+        const onDashboard = (await installPlugin(baseId, dashboardId, plugin)).data.pluginInstallId;
+        await updateDashboardPluginStorage(baseId, dashboardId, onDashboard, { query });
+        dashboardChart = `/plugin/chart/${onDashboard}/dashboard/${dashboardId}/query?baseId=${baseId}`;
+        const panelId = (await createPluginPanel(table.id, { name: 'panel' })).data.id;
+        const onPanel = (await installPluginPanel(table.id, panelId, plugin)).data.pluginInstallId;
+        await updatePluginPanelStorage(table.id, panelId, onPanel, { storage: { query } });
+        panelChart = `/plugin/chart/${onPanel}/plugin-panel/${panelId}/query?tableId=${table.id}`;
+      });
+
+      const request = (token: string, method: 'get' | 'post', path: string, data: unknown = {}) =>
+        axios.request({
+          method,
+          url: path,
+          data: method === 'post' ? data : undefined,
+          headers: { Authorization: `Bearer ${token}` },
+          validateStatus: () => true,
+        });
+      const statusOf = async (token: string, method: 'get' | 'post', path: string) =>
+        (await request(token, method, path)).status;
+
+      it.each([
+        ['get', '/table/{tableId}/aggregation'],
+        ['get', '/table/{tableId}/aggregation/row-count'],
+        ['get', '/table/{tableId}/aggregation/record-index'],
+        ['get', '/table/{tableId}/aggregation/search-count'],
+        ['get', '/table/{tableId}/aggregation/search-cell-count'],
+        ['post', '/table/{tableId}/aggregation/search-matches'],
+        ['get', '/table/{tableId}/aggregation/search-index'],
+        ['get', '/table/{tableId}/aggregation/group-points'],
+        ['get', '/table/{tableId}/aggregation/calendar-daily-collection'],
+        ['get', '/table/{tableId}/aggregation/selection'],
+        ['get', '/table/{tableId}/aggregation/task-status-collection'],
+        ['get', '/table/{tableId}/view/{viewId}/filter-link-records'],
+        ['get', '/table/{tableId}/field/{fieldId}/filter-link-records'],
+        ['get', '/table/{tableId}/record/{recordId}/status'],
+      ] as const)('%s %s needs record|read', async (method, route) => {
+        const path = urlBuilder(route, {
+          tableId: table.id,
+          viewId: table.views[0].id,
+          fieldId: table.fields[0].id,
+          recordId: table.records[0].id,
+        });
+        expect(await statusOf(structureToken, method, path)).toBe(403);
+        expect(await statusOf(structureOAuthToken, method, path)).toBe(403);
+        expect(await statusOf(dataToken, method, path)).not.toBe(403);
+      });
+
+      it.each(['export', 'export-stream'])(
+        '/base/{baseId}/%s takes the records along only with record|read',
+        async (route) => {
+          const path = `/base/${baseId}/${route}`;
+          expect(await statusOf(structureToken, 'get', path)).toBe(403);
+          expect(await statusOf(structureOAuthToken, 'get', path)).toBe(403);
+          expect(await statusOf(structureToken, 'get', `${path}?includeData=false`)).toBe(200);
+          expect(await statusOf(dataToken, 'get', path)).toBe(200);
+        }
+      );
+
+      it.each([
+        ['a dashboard', () => dashboardChart],
+        ['a plugin panel', () => panelChart],
+      ])('the query of a chart on %s needs record|read', async (_label, path) => {
+        expect(await statusOf(structureToken, 'get', path())).toBe(403);
+        expect(await statusOf(dataToken, 'get', path())).toBe(200);
+        expect((await defaultAxios.get(path())).data.rows).toHaveLength(table.records.length);
+      });
+
+      it('version control gives a table without its records', async () => {
+        const vcs = await createTable(baseId, {
+          name: 'versioned',
+          fields: [{ name: 'Name', type: FieldType.SingleLineText }],
+          records: [{ fields: { Name: 'in the clone' } }],
+        });
+        const root = `/v2/bases/${baseId}/vcs`;
+        await defaultAxios.post(`${root}/enable`);
+        const clone = `${root}/clone?includeRecords=true&tableIds=${vcs.id}`;
+        const chunk = `${root}/clone/records?tableId=${vcs.id}`;
+        const { cursor } = (await defaultAxios.get(clone)).data.snapshot;
+        const [name] = vcs.fields;
+        await createRecords(vcs.id, {
+          fieldKeyType: FieldKeyType.Id,
+          records: [{ fields: { [name.id]: 'in the changes' } }],
+        });
+        const changes = `${root}/changes?cursor=${encodeURIComponent(cursor)}`;
+
+        for (const token of [structureToken, structureOAuthToken]) {
+          const [snapshot] = (await request(token, 'get', clone)).data.snapshot.tables;
+          expect(snapshot.fields.map(({ id }: { id: string }) => id)).toContain(name.id);
+          expect(snapshot.records).toEqual([]);
+          expect((await request(token, 'get', chunk)).data.records).toEqual([]);
+          const { status, data } = await request(token, 'get', changes);
+          expect(status).toBe(200);
+          expect(JSON.stringify(data)).not.toContain('in the changes');
+        }
+
+        const all = await request(dataToken, 'get', clone);
+        expect(all.data.snapshot.tables[0].records).toHaveLength(2);
+        expect((await request(dataToken, 'get', chunk)).data.records).toHaveLength(2);
+        expect(JSON.stringify((await request(dataToken, 'get', changes)).data)).toContain(
+          'in the changes'
+        );
+
+        // A push whose `before` is out of date.
+        const none = {
+          fieldsAdded: [],
+          fieldsUpdated: [],
+          fieldsDeleted: [],
+          viewsAdded: [],
+          viewsUpdated: [],
+          viewsDeleted: [],
+          recordsAdded: [],
+          recordsDeleted: [],
+        };
+        const recordId = vcs.records[0].id;
+        const cellChanges = [{ fieldId: name.id, before: 'a guess', after: 'x' }];
+        const before = { id: recordId, version: 1, fields: { [name.id]: 'a guess' } };
+        for (const edit of [
+          { recordsUpdated: [{ recordId, cellChanges }] },
+          { recordsUpdated: [], recordsDeleted: [{ recordId, before }] },
+        ]) {
+          const guess = {
+            baseRevision: 0,
+            patch: {
+              tablesAdded: [],
+              tablesDeleted: [],
+              tablesUpdated: [{ ...none, tableId: vcs.id, ...edit }],
+            },
+          };
+          for (const token of [structureToken, writeOnlyToken]) {
+            const refused = await request(token, 'post', `${root}/push`, guess);
+            expect(refused.status).toBe(403);
+            expect(JSON.stringify(refused.data)).not.toContain('in the clone');
+          }
+          const conflict = await request(dataToken, 'post', `${root}/push`, guess);
+          expect(conflict.status).toBe(409);
+          expect(JSON.stringify(conflict.data)).toContain('in the clone');
+        }
+      });
     });
 
     it('access token permission < user permission', async () => {

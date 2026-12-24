@@ -16,6 +16,7 @@ import {
   TableName,
   TableRemoveFieldSpec,
   UpdateLinkRelationshipSpec,
+  createLinkField,
 } from '@teable/v2-core';
 import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
 import type { CompiledQuery } from 'kysely';
@@ -339,6 +340,7 @@ describe('TableSchemaUpdateVisitor (PGlite)', () => {
 describe('Link relationship conversion (PGlite)', () => {
   // IDs: prefix (3) + body (16) = 19 chars total
   const SRC_FIELD_ID = 'fldSrcField00000001';
+  const SOURCE_TBL_ID = 'tblSrcTable00000001';
   const SYM_FIELD_ID = 'fldSymField00000001';
   const FOREIGN_TBL_ID = 'tblForeignTbl000001';
   const LOOKUP_FLD_ID = 'fldLookupFld0000001';
@@ -420,16 +422,33 @@ describe('Link relationship conversion (PGlite)', () => {
     return spec;
   };
 
-  const createVisitor = () =>
-    new TableSchemaUpdateVisitor({
+  const createVisitor = (spec: UpdateLinkRelationshipSpec) => {
+    const primary = createTextField('name', 'Name', 'name')._unsafeUnwrap();
+    const link = createLinkField({
+      id: spec.fieldId(),
+      name: FieldName.create('Link')._unsafeUnwrap(),
+      config: spec.computedNextConfig() ?? spec.nextConfig(),
+    })._unsafeUnwrap();
+    link.setDbFieldName(spec.dbFieldName())._unsafeUnwrap();
+    const table = Table.rehydrate({
+      id: TableId.create(SOURCE_TBL_ID)._unsafeUnwrap(),
+      baseId: BaseId.create('bseTestBase00000001')._unsafeUnwrap(),
+      name: TableName.create('Link source')._unsafeUnwrap(),
+      fields: [primary, link],
+      views: [],
+      primaryFieldId: primary.id(),
+    })._unsafeUnwrap();
+    return new TableSchemaUpdateVisitor({
       db,
       schema: SCHEMA,
       tableName: SOURCE_TBL,
-      tableId: SOURCE_TBL,
+      tableId: table.id().toString(),
+      table,
     });
+  };
 
   const executeStatements = async (spec: UpdateLinkRelationshipSpec) => {
-    const visitor = createVisitor();
+    const visitor = createVisitor(spec);
     const result = visitor.visitUpdateLinkRelationship(spec);
     expect(result.isOk()).toBe(true);
     const statements = result._unsafeUnwrap();
@@ -997,7 +1016,8 @@ describe('Link relationship conversion (PGlite)', () => {
         }),
       });
 
-      await executeStatements(spec);
+      const statements = await executeStatements(spec);
+      expect(statements).toHaveLength(3);
 
       expect(await indexInfo(SOURCE_TBL, `index_${FOREIGN_KEY}`)).toEqual({
         exists: true,
@@ -1012,6 +1032,51 @@ describe('Link relationship conversion (PGlite)', () => {
           )
           .execute(db)
       ).resolves.toBeDefined();
+    });
+
+    it('replaces a stale v1 constraint once when a one-way manyOne link becomes oneOne', async () => {
+      await createSourceAndForeignTables();
+      const indexName = `index_${FOREIGN_KEY}`;
+      await sql`
+        ALTER TABLE ${sql.id(SCHEMA, SOURCE_TBL)}
+        ADD COLUMN ${sql.id(FOREIGN_KEY)} TEXT,
+        ADD CONSTRAINT ${sql.id(indexName)} UNIQUE (${sql.id(FOREIGN_KEY)})
+      `.execute(db);
+
+      // Legacy metadata can name the same physical host by its logical table ID.
+      const keys = { isOneWay: true, selfKeyName: '__id', foreignKeyName: FOREIGN_KEY };
+      const spec = createSpec({
+        previousConfig: createConfig({
+          ...keys,
+          relationship: 'manyOne',
+          fkHostTableName: `${SCHEMA}.${SOURCE_TBL_ID}`,
+        }),
+        nextConfig: createConfig({
+          ...keys,
+          relationship: 'oneOne',
+          fkHostTableName: `${SCHEMA}.${SOURCE_TBL}`,
+        }),
+      });
+
+      const statements = await executeStatements(spec);
+      expect(statements).toHaveLength(3);
+      expect(await constraintExists(SOURCE_TBL, indexName)).toBe(false);
+      expect(await indexInfo(SOURCE_TBL, indexName)).toEqual({ exists: true, isUnique: true });
+    });
+
+    it('leaves the FK index alone when only the link direction changes', async () => {
+      const storage = {
+        relationship: 'oneOne',
+        fkHostTableName: `${SCHEMA}.${SOURCE_TBL}`,
+        selfKeyName: '__id',
+        foreignKeyName: FOREIGN_KEY,
+      };
+      const spec = createSpec({
+        previousConfig: createConfig({ ...storage, isOneWay: true }),
+        nextConfig: createConfig({ ...storage, isOneWay: false, symmetricFieldId: SYM_FIELD_ID }),
+      });
+
+      expect(await executeStatements(spec)).toEqual([]);
     });
   });
 

@@ -205,6 +205,16 @@ export const dropConstraintStatement = (
     )}`
   );
 
+// A v1 UNIQUE constraint owns the same-named index. It can survive an earlier change to
+// manyOne, so both kinds of FK index must remove the constraint before dropping the index.
+export const dropFkIndexStatements = (
+  table: TableIdentifier,
+  indexName: string
+): ReadonlyArray<TableSchemaStatementBuilder> => [
+  dropConstraintStatement(table, indexName),
+  dropIndexStatement(table, indexName),
+];
+
 /**
  * Creates a CREATE INDEX statement.
  */

@@ -300,7 +300,7 @@ describe('BaseVcsController routes & NestVcsAccessPolicy', () => {
 
     const permissions = {
       getBaseShareVisibleResourceIds: vi.fn().mockResolvedValue(null),
-      getPermissions: vi.fn().mockResolvedValue(['table|read', 'record|read']),
+      getPermissions: vi.fn().mockResolvedValue(['table|read', 'field|read', 'record|read']),
       validPermissions: vi.fn().mockRejectedValue(new ForbiddenException('missing record|update')),
     } as unknown as PermissionService;
 

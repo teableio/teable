@@ -355,6 +355,11 @@ export class NestVcsAccessPolicy {
     for (const table of candidates) {
       const perms = await this.readTablePermissions(table.id().toString(), tokenId);
       if (!readActions.every((action) => perms.includes(action))) continue;
+      // A token may see a table without its records: that table is its schema, nothing more.
+      if (!currentReadActions.every((action) => perms.includes(action))) {
+        scopes.push(buildBlockedVcsTableScope(table, table.id().toString()));
+        continue;
+      }
       const scopeRes = await this.resolveTableScope(ctx, runner, table);
       if (scopeRes.isErr()) return err(scopeRes.error);
       scopes.push(scopeRes.value);
@@ -550,7 +555,15 @@ export class NestVcsAccessPolicy {
     }
     for (const tp of patch.tablesUpdated) {
       const scope = byId.get(tp.tableId);
-      if (!scope) continue;
+      // As with a deleted table: no scope means the caller may not read it.
+      if (!scope) {
+        return err(
+          domainError.forbidden({
+            code: 'vcs.forbidden',
+            message: `Table ${tp.tableId} is not readable`,
+          })
+        );
+      }
       const check = assertVcsTableScopeAllowsMutation(tp, scope);
       if (check.isErr()) return check;
     }

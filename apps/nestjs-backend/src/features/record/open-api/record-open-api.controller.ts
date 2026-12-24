@@ -446,6 +446,7 @@ export class RecordOpenApiController {
     );
   }
 
+  // Table read alone: a record the caller may not see is answered as not visible, not refused.
   @UseV2Feature('getRecordStatus')
   @UseExplicitV2Attribution()
   @Permissions('table|read')
@@ -455,6 +456,11 @@ export class RecordOpenApiController {
     @Param('recordId') recordId: string,
     @Query(new ZodValidationPipe(getRecordsRoSchema), TqlPipe) query: IGetRecordsRo
   ): Promise<IRecordStatusVo> {
+    // Whether a record passes the caller's own filter says what is in it, so a token needs the grant.
+    const accessTokenId = this.cls.get('accessTokenId');
+    if (accessTokenId) {
+      await this.permissionService.validPermissions(tableId, ['record|read'], accessTokenId);
+    }
     markNativeV2Execution(this.cls);
     return this.recordOpenApiV2Service.getRecordStatus(tableId, recordId, query);
   }

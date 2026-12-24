@@ -17,6 +17,11 @@ The visitors in this folder are now thin wrappers around the **rules system** (`
 
 This eliminates code duplication between create/delete logic and centralizes schema rule definitions.
 
+When a link changes uniqueness on the same physical FK column, `TableSchemaUpdateVisitor`
+selects both index rules through `FkColumnRule.indexRule`, just as field creation does.
+The old rule's `down` removes any v1 UNIQUE constraint before its index. The new rule's
+`up(ctx, 'afterDrop')` creates the replacement without repeating the cleanup.
+
 Field duplication copies relationship storage separately from the link display column.
 `LinkFieldValueDuplicateVisitor` copies junction pairs for `manyMany` and one-way `oneMany`.
 Two-way `oneMany` reads its configured foreign FK host into a new one-way junction. Hosting

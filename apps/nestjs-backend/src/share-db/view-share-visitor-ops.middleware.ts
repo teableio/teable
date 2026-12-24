@@ -1,6 +1,7 @@
 import { Logger } from '@nestjs/common';
 import { IdPrefix, type IOtOperation } from '@teable/core';
 import type ShareDBClass from 'sharedb';
+import { ACCESS_ENDED } from './access-ended';
 
 /** A ShareDB op as middleware sees it: its version, source and the like beside the edits. */
 export type ILiveOp = {
@@ -18,13 +19,16 @@ type IOpMiddlewareContext = {
   op: ILiveOp;
 };
 
-/** The ids this connection may read in a table: its fields or its views. */
+/**
+ * The ids this connection may read in a table: its fields or its views. Nothing when the read is
+ * refused, and fails when that could not be found out.
+ */
 export type IListReadableDocIds = (
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   agent: any,
   docType: IdPrefix.Field | IdPrefix.View,
   tableId: string
-) => Promise<string[]>;
+) => Promise<string[] | undefined>;
 
 /** Those of the named records this connection may read, or 'all' when the share shows every row. */
 export type IListReadableRecordIds = (
@@ -44,7 +48,8 @@ type IReadableRows = {
 
 type IReadableIds = {
   answeredAt: number;
-  ids: ReadonlySet<string>;
+  /** Absent when the share shows this visitor nothing any more. */
+  ids?: ReadonlySet<string>;
   /** Asked about, and not among them. */
   refused: ReadonlySet<string>;
 };
@@ -116,7 +121,7 @@ class ViewShareVisitorOps {
   /** The ops that wait for their turn, oldest first, numbered as they arrive. */
   private readonly waiting: { arrival: number; collection: string; id: string }[] = [];
   private arrivals = 0;
-  private last: Promise<void> = Promise.resolve();
+  private last: Promise<unknown> = Promise.resolve();
 
   constructor(
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -125,8 +130,11 @@ class ViewShareVisitorOps {
     private readonly listReadableRecords: IListReadableRecordIds
   ) {}
 
-  /** One op at a time, so an op that has to ask first is not overtaken by the next one. */
-  run(context: IOpMiddlewareContext): Promise<void> {
+  /**
+   * Cuts the op down to what the visitor may see and answers whether it is sent at all. One op at
+   * a time, so an op that has to ask first is not overtaken by the next one.
+   */
+  run(context: IOpMiddlewareContext): Promise<boolean> {
     const { collection, id } = context;
     const arrival = ++this.arrivals;
     this.waiting.push({ arrival, collection, id });
@@ -137,41 +145,45 @@ class ViewShareVisitorOps {
     return done;
   }
 
-  private async filter(context: IOpMiddlewareContext, arrival: number): Promise<void> {
+  private async filter(context: IOpMiddlewareContext, arrival: number): Promise<boolean> {
     const { collection, id, op } = context;
     const [docType, tableId] = collection.split('_');
+    // The view says which rows and columns are shown, and whether it is shared at all.
+    if (docType === IdPrefix.View) {
+      this.readable.clear();
+      this.rows.clear();
+    }
+    if (op.del) return true;
     if (docType === IdPrefix.Record) {
       return this.filterRecordOp(context, tableId, arrival);
     }
     if (docType === IdPrefix.Field || docType === IdPrefix.View) {
-      // The view says which rows and columns are shown, and whether it is shared at all.
-      if (docType === IdPrefix.View) {
-        this.readable.clear();
-        this.rows.clear();
-      }
       const readable = await this.readableIds(docType, tableId, [id]);
-      if (!readable.has(id)) Object.assign(op, withoutContent(op));
+      if (readable && !readable.has(id)) Object.assign(op, withoutContent(op));
+      return Boolean(readable);
     }
+    return true;
   }
 
   private async filterRecordOp(
     { collection, id, op }: IOpMiddlewareContext,
     tableId: string,
     arrival: number
-  ): Promise<void> {
-    if (op.del) return;
+  ): Promise<boolean> {
+    const touched = touchedFieldIds(op);
+    // The columns first: that answer also says whether the share has ended.
+    const visible = await this.readableIds(IdPrefix.Field, tableId, touched);
+    if (!visible) return false;
     const rows = await this.readableRows(collection, tableId, id, arrival);
     if (rows !== 'all') {
       const isReadable = rows.has(id);
       Object.assign(op, isReadable ? withoutOldValues(op) : withheld(op));
-      if (!isReadable) return;
+      if (!isReadable) return true;
     }
-    const touched = touchedFieldIds(op);
-    if (!touched.length) return;
-    const visible = await this.readableIds(IdPrefix.Field, tableId, touched);
     if (touched.some((fieldId) => !visible.has(fieldId))) {
       Object.assign(op, keepVisibleFields(op, visible));
     }
+    return true;
   }
 
   /**
@@ -214,11 +226,11 @@ class ViewShareVisitorOps {
     docType: IdPrefix.Field | IdPrefix.View,
     tableId: string,
     needed: string[]
-  ): Promise<ReadonlySet<string>> {
+  ): Promise<ReadonlySet<string> | undefined> {
     const key = `${docType}_${tableId}`;
     const kept = this.readable.get(key);
     const age = kept ? Date.now() - kept.answeredAt : Infinity;
-    const covers = (id: string) => kept?.ids.has(id) || kept?.refused.has(id);
+    const covers = (id: string) => !kept?.ids || kept.ids.has(id) || kept.refused.has(id);
     if (kept && age < READABLE_TTL_MS && (age < REFRESH_GAP_MS || needed.every(covers))) {
       return kept.ids;
     }
@@ -233,7 +245,9 @@ class ViewShareVisitorOps {
     needed: string[]
   ): Promise<IReadableIds> {
     try {
-      const ids = new Set(await this.listReadable(this.agent, docType, tableId));
+      const listed = await this.listReadable(this.agent, docType, tableId);
+      if (!listed) return { answeredAt: Date.now(), refused: NOTHING };
+      const ids = new Set(listed);
       const refused = new Set(needed.filter((id) => !ids.has(id)));
       return { answeredAt: Date.now(), ids, refused };
     } catch (error) {
@@ -247,6 +261,27 @@ class ViewShareVisitorOps {
 
 const VISITOR_OPS = Symbol('view share visitor ops');
 
+const FILTERED_DOC_TYPES: ReadonlySet<string> = new Set([
+  IdPrefix.Record,
+  IdPrefix.Field,
+  IdPrefix.View,
+]);
+
+type IVisitorAgent = { custom?: { shareId?: unknown; baseShareId?: unknown } };
+
+/** Whether an op of this collection goes to a view share visitor, cut down to what it shows. */
+const isViewShareVisitorOp = (agent: IVisitorAgent, collection: string): boolean =>
+  Boolean(agent.custom?.shareId && !agent.custom.baseShareId) &&
+  FILTERED_DOC_TYPES.has(collection.split('_')[0]);
+
+/**
+ * The same for the record picker of a link field, which names the field where a visitor names a
+ * share. No view goes by that id, so only the picker's own reads can tell what it may hear.
+ */
+export const isLinkPickerOp = (agent: IVisitorAgent, collection: string): boolean =>
+  isViewShareVisitorOp(agent, collection) &&
+  String(agent.custom?.shareId).startsWith(IdPrefix.Field);
+
 /**
  * A view share projects the snapshots it serves to the columns its view shows, but ShareDB
  * publishes an edit once and streams it to every subscriber of the document as it is. So what a
@@ -255,22 +290,24 @@ const VISITOR_OPS = Symbol('view share visitor ops');
  * fields and views the share does not expose.
  * It covers live ops and catch-up alike, since ShareDB passes both through `op` middleware.
  *
+ * Once the share refuses the visitor's own reads, no op is sent any more. While nobody can tell
+ * what it shows, ops are sent without values.
+ *
  * Members, project shares and templates read whole tables through this channel and are left alone.
  */
 export const createViewShareVisitorOpsFilter =
   (listReadable: IListReadableDocIds, listReadableRecords: IListReadableRecordIds) =>
   (context: IOpMiddlewareContext, next: (err?: unknown) => void) => {
-    const { agent, op } = context;
-    const custom = agent?.custom;
-    if (!op || !custom?.shareId || custom.baseShareId) {
+    const { agent, collection, op } = context;
+    if (!op || !agent || !isViewShareVisitorOp(agent, collection)) {
       return next();
     }
-    const visitor: ViewShareVisitorOps = (custom[VISITOR_OPS] ??= new ViewShareVisitorOps(
+    const visitor: ViewShareVisitorOps = (agent.custom[VISITOR_OPS] ??= new ViewShareVisitorOps(
       agent,
       listReadable,
       listReadableRecords
     ));
-    visitor.run(context).then(() => next(), next);
+    visitor.run(context).then((send) => next(send ? undefined : ACCESS_ENDED), next);
   };
 
 export const registerViewShareVisitorOpsFilter = (

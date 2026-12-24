@@ -1,11 +1,13 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import type { INestApplication } from '@nestjs/common';
 import type { INotificationBuffer } from '@teable/core';
-import { getUserNotificationChannel } from '@teable/core';
+import { getUserNotificationChannel, sessionRevokedSignal } from '@teable/core';
+import { SING_OUT, USER_ME } from '@teable/openapi';
 import { Connection } from 'sharedb/lib/client';
 import type { Socket } from 'sharedb/lib/sharedb';
 import WebSocket from 'ws';
 import { ShareDbService } from '../src/share-db/share-db.service';
+import { createNewUserAxios } from './utils/axios-instance/new-user';
 import { initApp } from './utils/init-app';
 
 const deniedMessage = 'Notification presence is readable by its own user only';
@@ -99,6 +101,29 @@ describe('Notification presence over a browser connection (e2e)', () => {
     shareDbService.connect().getPresence(channel).create('ntfPresenceE2e').submit(notification);
 
     expect(await received).toEqual(notification);
+  });
+
+  it('stops notifying a session that signed out, once it has been told', async () => {
+    const axios = await createNewUserAxios({
+      email: `presence-signed-out-${Date.now()}@example.com`,
+      password: '12345678',
+    });
+    const connection = await connect(String(axios.defaults.headers.Cookie));
+    const channel = getUserNotificationChannel((await axios.get(USER_ME)).data.id);
+    expect(await subscribe(connection, channel)).toBeUndefined();
+    const received: unknown[] = [];
+    connection.getPresence(channel).on('receive', (_id, value) => received.push(value));
+
+    await axios.post(SING_OUT);
+    // Who the connection is signed in as is kept for a minute
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 61_000 });
+    const publish = (id: string, value: any) =>
+      shareDbService.connect().getPresence(channel).create(id).submit(value);
+    publish('ntfLate', { notification: { id: 'ntfLate' }, unreadCount: 1 });
+    publish('ntfRevoked', sessionRevokedSignal());
+
+    await vi.waitFor(() => expect(received).toEqual([sessionRevokedSignal()]), { timeout: 5000 });
+    vi.useRealTimers();
   });
 
   it("keeps a browser off another user's notifications", async () => {

@@ -202,7 +202,7 @@ export class FieldOpenApiController {
     }
   }
 
-  @Permissions('field|update')
+  @Permissions('field|update', 'record|read')
   @UseV2Feature('getViewFilterLinkRecords')
   @Get('/:fieldId/filter-link-records')
   async getFilterLinkRecords(

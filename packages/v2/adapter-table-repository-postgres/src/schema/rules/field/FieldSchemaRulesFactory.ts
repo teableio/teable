@@ -38,7 +38,6 @@ import { FkColumnRule } from './FkColumnRule';
 import { ForeignKeyRule } from './ForeignKeyRule';
 import { GeneratedColumnMetaRule } from './GeneratedColumnMetaRule';
 import { GeneratedColumnRule } from './GeneratedColumnRule';
-import { IndexRule } from './IndexRule';
 import { JunctionTableExistsRule, type JunctionTableConfig } from './JunctionTableRule';
 import {
   LinkManyManySharedJunctionRule,
@@ -50,7 +49,6 @@ import { NotNullConstraintRule } from './NotNullConstraintRule';
 import { OrderColumnRule } from './OrderColumnRule';
 import { ReferenceRule } from './ReferenceRule';
 import { SelectOptionsMetaRule } from './SelectOptionsMetaRule';
-import { UniqueIndexRule } from './UniqueIndexRule';
 
 /**
  * Context needed for creating field schema rules.
@@ -246,7 +244,7 @@ export class FieldSchemaRulesVisitor extends AbstractFieldVisitor<ReadonlyArray<
     return safeTry<ReadonlyArray<ISchemaRule>, DomainError>(function* () {
       const rules: ISchemaRule[] = [];
 
-      const relationship = field.relationship().toString() as 'manyMany' | 'oneMany' | 'oneOne';
+      const relationship = field.relationship().toString();
       const isOneWay = field.isOneWay();
       const relationshipType = isOneWay ? 'oneWay' : 'twoWay';
 
@@ -337,13 +335,7 @@ export class FieldSchemaRulesVisitor extends AbstractFieldVisitor<ReadonlyArray<
             referencedTableName,
             fkHostTable
           );
-          rules.push(fkColumnRule);
-
-          const indexRule =
-            relationship === 'oneOne'
-              ? UniqueIndexRule.forFkColumn(field, keyName, fkColumnRule, 'one-to-one', fkHostTable)
-              : IndexRule.forFkColumn(field, keyName, fkColumnRule, fkHostTable);
-          rules.push(indexRule);
+          rules.push(fkColumnRule, fkColumnRule.indexRule(field.relationship()));
 
           // Only the side whose own FK column stores the link value may derive the
           // action from its notNull: RESTRICT protects deleting the referenced row,

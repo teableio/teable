@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { setImmediate } from 'node:timers/promises';
+import { ForbiddenException } from '@nestjs/common';
 import {
   getActionTriggerChannel,
   getBaseNodeChannel,
@@ -11,6 +12,7 @@ import {
   getUserNotificationChannel,
   getWorkflowTestChannel,
   HttpErrorCode,
+  sessionRevokedSignal,
 } from '@teable/core';
 import { ClsService } from 'nestjs-cls';
 import ShareDBClass from 'sharedb';
@@ -63,18 +65,19 @@ const createDeps = (): IAuthMiddlewareDeps => {
   const permissionService = {
     getPermissionByBaseId: vi.fn(async (baseId: string) => {
       if (currentUserId && userBaseAccess[currentUserId]?.has(baseId)) return ['base|read'];
-      throw new Error('no permission');
+      throw new ForbiddenException('no permission');
     }),
     getBaseSharePermissions: vi.fn(async (shareId: string, tableId: string) => {
       const share = baseShares[shareId];
       const covered = share?.baseId === tableBase[tableId] && (share.tables ?? [tableId]);
       if (covered && covered.includes(tableId)) return ['table|read'];
-      throw new Error('not accessible via share');
+      throw new ForbiddenException('not accessible via share');
     }),
     baseSharePasswordPresented: vi.fn(passwordPresented),
     shareViewPasswordPresented: vi.fn(passwordPresented),
   };
   const prismaService = {
+    user: { findUnique: vi.fn(async () => ({ deactivatedTime: null })) },
     tableMeta: {
       findFirst: async ({ where: { id } }: { where: { id: string } }) =>
         tableBase[id] ? { baseId: tableBase[id] } : null,
@@ -267,7 +270,7 @@ describe('department-only collaborators receive realtime presence', () => {
             baseId !== 'bseMine' ||
             !cls.get('organization.departments')?.some(({ id }) => id === 'depEditor')
           ) {
-            throw new Error('no permission');
+            throw new ForbiddenException('no permission');
           }
           return ['base|read'];
         },
@@ -557,6 +560,179 @@ describe('share-granted presence is listen-only', () => {
         { name: 'me' }
       )
     ).resolves.toBeUndefined();
+  });
+});
+
+describe('access that ends while a connection is open', () => {
+  const later = (ms: number) =>
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + ms }) && undefined;
+
+  afterEach(() => {
+    vi.useRealTimers();
+    userBaseAccess.usrMe.add('bseMine');
+    baseShares.shrBase.enabled = true;
+  });
+
+  /** What the channel delivers of `values`, published by the server one after another. */
+  const deliver = async (
+    backend: ShareDBClass,
+    presence: Awaited<ReturnType<typeof subscribe>>,
+    values: unknown[]
+  ) => {
+    const heard: unknown[] = [];
+    presence.on('receive', (_id: string, value: unknown) => heard.push(value));
+    for (const [index, value] of values.entries()) {
+      await submit(backend.connect(), presence.channel, `srv${index}`, value);
+    }
+    for (let turn = 0; turn < 20; turn++) await setImmediate();
+    return heard;
+  };
+
+  it('ends what a removed collaborator hears of a table within a minute', async () => {
+    const backend = createBackend();
+    const channel = getActionTriggerChannel('tblMine');
+    const mine = await subscribe(connectBrowser(backend, { userId: 'usrMe' }), channel);
+    expect(await deliver(backend, mine, ['before'])).toEqual(['before']);
+
+    userBaseAccess.usrMe.delete('bseMine');
+    later(61_000);
+    expect(await deliver(backend, mine, ['after'])).toEqual([]);
+  });
+
+  it('ends what the visitor of a share that was turned off hears', async () => {
+    const backend = createBackend();
+    const channel = getActionTriggerChannel('tblShared');
+    const visitor = await subscribe(connectBrowser(backend, { baseShareId: 'shrBase' }), channel);
+    baseShares.shrBase.enabled = false;
+    later(61_000);
+    expect(await deliver(backend, visitor, ['after'])).toEqual([]);
+  });
+
+  it('ends the notifications of a session that is over, except for word that it is', async () => {
+    const deps = createDeps();
+    const backend = createBackend(deps);
+    const channel = getUserNotificationChannel('usrMe');
+    const mine = await subscribe(connectBrowser(backend, { userId: 'usrMe' }), channel);
+    vi.spyOn(deps.sessionHandleService!, 'getUserId').mockResolvedValue(undefined);
+    later(61_000);
+    expect(await deliver(backend, mine, [{ message: 'new' }, sessionRevokedSignal()])).toEqual([
+      sessionRevokedSignal(),
+    ]);
+  });
+
+  it('still tells a removed collaborator that the permissions changed', async () => {
+    const backend = createBackend();
+    const channel = getBasePermissionUpdateChannel('bseMine');
+    const mine = await subscribe(connectBrowser(backend, { userId: 'usrMe' }), channel);
+    userBaseAccess.usrMe.delete('bseMine');
+    later(61_000);
+    expect(await deliver(backend, mine, ['usrOwner'])).toEqual(['usrOwner']);
+  });
+
+  it('asks once a minute, not for every message', async () => {
+    const deps = createDeps();
+    const backend = createBackend(deps);
+    const channel = getActionTriggerChannel('tblMine');
+    const mine = await subscribe(connectBrowser(backend, { userId: 'usrMe' }), channel);
+    expect(await deliver(backend, mine, ['one', 'two', 'three'])).toHaveLength(3);
+    expect(deps.permissionService!.getPermissionByBaseId).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('how long an open connection goes by what it was told', () => {
+  const start = Date.now();
+  /** `seconds` after the connection was opened. */
+  const at = (seconds: number) =>
+    vi.useFakeTimers({ toFake: ['Date'], now: start + seconds * 1000 }) && undefined;
+  const settle = async () => {
+    for (let turn = 0; turn < 20; turn++) await setImmediate();
+  };
+
+  afterEach(() => {
+    vi.useRealTimers();
+    viewShareTable.shrView = 'tblShared';
+  });
+
+  const listen = async (connection: Connection, channel: string) => {
+    const heard: unknown[] = [];
+    const presence = await subscribe(connection, channel);
+    presence.on('receive', (_id: string, value: unknown) => heard.push(value));
+    return heard;
+  };
+
+  it('is a minute from when a session was looked up, for a channel subscribed to later', async () => {
+    const deps = createDeps();
+    const backend = createBackend(deps);
+    const channel = getActionTriggerChannel('tblMine');
+    at(0);
+    const connection = connectBrowser(backend, { userId: 'usrMe' });
+    await settle();
+    // Signed out right after, while the lookup is still kept
+    vi.spyOn(deps.sessionHandleService!, 'getUserId').mockResolvedValue(undefined);
+    at(59);
+    const heard = await listen(connection, channel);
+    await submit(backend.connect(), channel, 'one', 'kept');
+    at(61);
+    await submit(backend.connect(), channel, 'two', 'over');
+    await settle();
+    expect(heard).toEqual(['kept']);
+  });
+
+  it('is a minute from when a share was looked up, for each of its channels', async () => {
+    const backend = createBackend();
+    at(0);
+    const visitor = connectBrowser(backend, { shareId: 'shrView' });
+    await listen(visitor, getTableButtonClickChannel('tblShared'));
+    delete viewShareTable.shrView;
+    at(59);
+    const channel = getActionTriggerChannel('tblShared');
+    const heard = await listen(visitor, channel);
+    at(61);
+    await submit(backend.connect(), channel, 'one', 'over');
+    await settle();
+    expect(heard).toEqual([]);
+  });
+
+  it('is a few minutes when nobody can tell', async () => {
+    const deps = createDeps();
+    const backend = createBackend(deps);
+    const channel = getActionTriggerChannel('tblMine');
+    at(0);
+    const heard = await listen(connectBrowser(backend, { userId: 'usrMe' }), channel);
+    const lookup = vi.mocked(deps.permissionService!.getPermissionByBaseId);
+    lookup.mockClear().mockRejectedValue(new Error('the database is busy'));
+
+    for (const [seconds, value] of [
+      [61, 'in doubt'],
+      [62, 'still'],
+      [299, 'until then'],
+      [310, 'for too long'],
+    ] as const) {
+      at(seconds);
+      await submit(backend.connect(), channel, `at${seconds}`, value);
+      await settle();
+    }
+    expect(heard).toEqual(['in doubt', 'still', 'until then']);
+    expect(lookup).toHaveBeenCalledTimes(3);
+  });
+
+  it('is no longer than the account is active, whatever its session says', async () => {
+    const deps = createDeps();
+    const backend = createBackend(deps);
+    const channel = getUserNotificationChannel('usrMe');
+    const account = vi.mocked(deps.prismaService!.user.findUnique);
+    at(0);
+    const heard = await listen(connectBrowser(backend, { userId: 'usrMe' }), channel);
+
+    account.mockRejectedValueOnce(new Error('the database is busy'));
+    at(61);
+    await submit(backend.connect(), channel, 'one', 'goes by the session');
+    await settle();
+    account.mockResolvedValue({ deactivatedTime: new Date() } as never);
+    at(122);
+    await submit(backend.connect(), channel, 'two', 'deactivated');
+    await settle();
+    expect(heard).toEqual(['goes by the session']);
   });
 });
 

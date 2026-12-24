@@ -12,12 +12,13 @@ import { Permissions } from '../../../auth/decorators/permissions.decorator';
 import { ResourceMeta } from '../../../auth/decorators/resource_meta.decorator';
 import { PluginChartService } from './plugin-chart.service';
 
+/** A chart's query returns record data, so a token needs `record|read` as for the records. */
 @Controller('api/plugin/chart')
 export class PluginChartController {
   constructor(private readonly pluginChartService: PluginChartService) {}
 
   @Get(':pluginInstallId/plugin-panel/:positionId/query')
-  @Permissions('table|read')
+  @Permissions('table|read', 'record|read')
   @ResourceMeta('tableId', 'query')
   getPluginPanelPluginQuery(
     @Param('pluginInstallId') pluginInstallId: string,
@@ -36,7 +37,7 @@ export class PluginChartController {
 
   @Get(':pluginInstallId/dashboard/:positionId/query')
   @AllowBaseShare()
-  @Permissions('base|read')
+  @Permissions('base|read', 'record|read')
   @ResourceMeta('baseId', 'query')
   getDashboardPluginQuery(
     @Param('pluginInstallId') pluginInstallId: string,
