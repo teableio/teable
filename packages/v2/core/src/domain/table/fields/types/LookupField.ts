@@ -585,7 +585,12 @@ export class LookupField
       if (nextLookupFieldResult.isErr()) {
         return err(nextLookupFieldResult.error);
       }
-      specs.push(TableUpdateFieldTypeSpec.create(this, nextLookupFieldResult.value));
+      const nextLookup = nextLookupFieldResult.value;
+      const descriptionResult = nextLookup.setDescription(this.description());
+      if (descriptionResult.isErr()) return err(descriptionResult.error);
+      // Changing the value field cannot repair a broken link or filter.
+      nextLookup.setHasError(this.hasError());
+      specs.push(TableUpdateFieldTypeSpec.create(this, nextLookup));
       if (dependencyConversion) {
         return ok(composeAndSpecsOrUndefined(specs));
       }

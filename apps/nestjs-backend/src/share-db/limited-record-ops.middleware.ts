@@ -57,13 +57,32 @@ const setField = (fieldId: string, record: IRecord): IOtOperation => ({
   oi: record.fields[fieldId] ?? null,
 });
 
-/** Everything the record shows, for an edit after which more or less of it may be shown. */
-const setRecord = (record: IRecord, readable: ReadonlySet<string>): IOtOperation[] => [
+/** The fields a role shows at all. */
+export const shownFieldIds = (limits: IRecordReadLimits): Set<string> =>
+  new Set(Object.keys(limits.fields).filter((id) => limits.fields[id]));
+
+/**
+ * Everything the record shows, for an edit after which more or less of it may be shown: the
+ * fields it leaves out are emptied, and what may be done with it comes along.
+ */
+export const setWholeRecord = (record: IRecord, readable: ReadonlySet<string>): IOtOperation[] => [
   ...[...readable].map((fieldId) => setField(fieldId, record)),
   ...Object.entries(record)
     .filter(([key]) => key !== 'id' && key !== 'fields')
     .map(([key, value]) => ({ p: [key], oi: value ?? null })),
 ];
+
+const SHOWN_BY_OWN_SNAPSHOT = new WeakSet<object>();
+
+/**
+ * Marks an op that was made from a snapshot the connection itself was served, as the catch-up
+ * ops are. It holds nothing the connection is not shown, so it is sent as it is, without reading
+ * the record again and without waiting for the edits that are being read for.
+ */
+export const asShownBySnapshot = <T extends object>(op: T): T => {
+  SHOWN_BY_OWN_SNAPSHOT.add(op);
+  return op;
+};
 
 const hideFields = ({ op, touched }: IWaitingOp, readable: ReadonlySet<string>) => {
   if (touched.every((fieldId) => readable.has(fieldId))) return;
@@ -80,7 +99,7 @@ const showRecord = (
   if (op.create) op.create = { ...op.create, data: record };
   if (!op.op) return;
   op.op = whole
-    ? setRecord(record, readable)
+    ? setWholeRecord(record, readable)
     : [
         ...op.op.filter(({ p }) => p[0] !== 'fields'),
         ...touched.filter((id) => readable.has(id)).map((id) => setField(id, record)),
@@ -135,7 +154,7 @@ class LimitedRecordOps {
     );
     unsure.forEach(({ drop }) => drop(ACCESS_ENDED));
 
-    const readable = new Set(Object.keys(limits.fields).filter((id) => limits.fields[id]));
+    const readable = shownFieldIds(limits);
     const deciding = new Set(limits.decidedBy);
     const decides = ({ op, touched }: IWaitingOp) =>
       deciding.size > 0 && (Boolean(op.create) || touched.some((id) => deciding.has(id)));
@@ -201,7 +220,7 @@ const LIMITED_RECORD_OPS = Symbol('limited record ops');
  * all of them when the edit may have changed what the record shows.
  *
  * An edit that is dropped leaves the client's copy behind, and the client fetches what it missed
- * with the next one.
+ * with the next one. What it is answered then was made from its own snapshot and is left alone.
  *
  * View share visitors have a filter of their own.
  */
@@ -210,6 +229,7 @@ export const createLimitedRecordOpsFilter =
     const { agent, collection, id, op } = context;
     const custom = agent?.custom;
     if (!op || !custom || custom[INTERNAL_SHAREDB_CONNECTION] === true) return next();
+    if (SHOWN_BY_OWN_SNAPSHOT.has(op)) return next();
     if (!collection.startsWith(`${IdPrefix.Record}_`) || isViewShareVisitorOp(agent, collection)) {
       return next();
     }

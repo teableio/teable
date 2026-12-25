@@ -13,6 +13,8 @@ import type { ITableSpecVisitor } from './ITableSpecVisitor';
 export type TableViewQueryDefaultsUpdate = {
   viewId: ViewId;
   previousQueryDefaults?: ViewQueryDefaults;
+  /** Keep a canonical filter intact when a lifecycle update must round-trip its snapshot. */
+  preserveCanonicalFilter?: boolean;
   queryDefaults: ViewQueryDefaults;
 };
 

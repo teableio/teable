@@ -5,8 +5,9 @@
  * rating max reduction, formula expression change, etc.), dependent computed
  * fields (formulas, lookups, rollups) are recalculated.
  */
-import { afterAll, beforeAll, describe, expect, test } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, test } from 'vitest';
 import { getSharedTestContext, type SharedTestContext } from '../../shared/globalTestContext';
+import { executeRedo, executeUndo } from '../../undo-redo/shared/undoRedoE2eTestKit';
 
 let fieldIdCounter = 0;
 const createFieldId = () => {
@@ -14,6 +15,484 @@ const createFieldId = () => {
   fieldIdCounter += 1;
   return `fld${suffix}`;
 };
+
+interface SelfLookupSource {
+  tableId: string;
+  nameId: string;
+  sourceId: string;
+  parentConfig: { linkFieldId: string; foreignTableId: string };
+  parentLinkId: string;
+  lookupId: string;
+}
+
+describe('T16510 conversion with additional computed dependents', () => {
+  let ctx: SharedTestContext;
+  const tableIds: string[] = [];
+  const date = '2024-01-01T00:00:00.000Z';
+  const timestamp = 1704067200000;
+
+  beforeAll(async () => {
+    ctx = await getSharedTestContext({ dbMode: 'postgres' });
+  });
+
+  afterEach(async () => {
+    while (tableIds.length) {
+      await ctx.deleteTable(tableIds.pop()!);
+    }
+  });
+
+  const createTable = async (
+    name: string,
+    fields: Parameters<SharedTestContext['createTable']>[0]['fields']
+  ) => {
+    const { id } = await ctx.createTable({ baseId: ctx.baseId, name, fields });
+    tableIds.push(id);
+    return id;
+  };
+
+  const createSourceTable = async (
+    type: 'number' | 'date' | 'singleLineText',
+    isOneWay = true
+  ): Promise<SelfLookupSource> => {
+    const nameId = createFieldId();
+    const sourceId = createFieldId();
+    const parentLinkId = createFieldId();
+    const lookupId = createFieldId();
+    const tableId = await createTable('Self-linked source', [
+      { id: nameId, type: 'singleLineText', name: 'Name', isPrimary: true },
+      { id: sourceId, type, name: 'Source' },
+    ]);
+    const table = { baseId: ctx.baseId, tableId };
+    const parentConfig = { linkFieldId: parentLinkId, foreignTableId: tableId };
+    await ctx.createField({
+      ...table,
+      field: {
+        id: parentLinkId,
+        type: 'link',
+        name: 'Parent',
+        options: {
+          relationship: 'manyMany',
+          isOneWay,
+          foreignTableId: tableId,
+          lookupFieldId: nameId,
+        },
+      },
+    });
+    await ctx.createField({
+      ...table,
+      field: {
+        id: lookupId,
+        type: 'lookup',
+        name: 'Parent source',
+        options: { ...parentConfig, lookupFieldId: sourceId },
+      },
+    });
+    return { tableId, nameId, sourceId, parentConfig, parentLinkId, lookupId };
+  };
+
+  const createLinkedRows = async (table: SelfLookupSource, value: string | number) => {
+    const { tableId, nameId, sourceId, parentLinkId } = table;
+    const parent = await ctx.createRecord(tableId, { [nameId]: 'Parent', [sourceId]: value });
+    const child = await ctx.createRecord(tableId, {
+      [nameId]: 'Child',
+      [parentLinkId]: [{ id: parent.id }],
+    });
+    return { parent, child };
+  };
+
+  const expectCompletedBackfills = async () => {
+    await ctx.drainOutbox();
+    const { dataDb } = ctx.testContainer;
+    const [outbox, deadLetters] = await Promise.all([
+      dataDb
+        .selectFrom('computed_update_outbox')
+        .select(['id', 'status', 'affected_field_ids'])
+        .where('seed_table_id', 'in', tableIds)
+        .execute(),
+      dataDb
+        .selectFrom('computed_update_dead_letter')
+        .select(['id', 'last_error', 'affected_field_ids'])
+        .where('seed_table_id', 'in', tableIds)
+        .execute(),
+    ]);
+    expect(outbox).toEqual([]);
+    expect(deadLetters).toEqual([]);
+  };
+
+  const expectFields = async (
+    tableId: string,
+    cellValueType: string,
+    expected: Array<{ id: string; type: string; multiple?: boolean; description?: string }>
+  ) => {
+    const [table, stored] = await Promise.all([
+      ctx.getTableById(tableId),
+      ctx.testContainer.metaDb
+        .selectFrom('field')
+        .select(['id', 'type', 'cell_value_type', 'is_multiple_cell_value', 'description'])
+        .where('table_id', '=', tableId)
+        .where(
+          'id',
+          'in',
+          expected.map(({ id }) => id)
+        )
+        .execute(),
+    ]);
+    for (const { id, type, multiple, description } of expected) {
+      const field = table.fields.find((candidate) => candidate.id === id);
+      expect(field).toMatchObject({ type, cellValueType });
+      expect(field?.hasError).not.toBe(true);
+      const storedField = stored.find((candidate) => candidate.id === id);
+      expect(storedField?.type).toBe(type);
+      expect(storedField?.cell_value_type).toBe(cellValueType);
+      if (multiple !== undefined) {
+        expect(field?.isMultipleCellValue ?? false).toBe(multiple);
+        expect(storedField?.is_multiple_cell_value).toBe(multiple);
+      }
+      if (description !== undefined) {
+        expect(field?.description).toBe(description);
+        expect(storedField?.description).toBe(description);
+      }
+    }
+  };
+
+  for (const [from, to, original, converted, initialCellType, cellType, isOneWay] of [
+    ['number', 'date', timestamp, date, 'number', 'dateTime', true],
+    ['number', 'date', timestamp, date, 'number', 'dateTime', false],
+    ['singleLineText', 'date', date, date, 'string', 'dateTime', true],
+    ['date', 'number', date, timestamp, 'dateTime', 'number', true],
+    ['number', 'checkbox', timestamp, true, 'number', 'boolean', true],
+  ] as const) {
+    test(`keeps two self-lookups flat on ${from} to ${to} (${isOneWay ? 'one-way' : 'two-way'})`, async () => {
+      const source = await createSourceTable(from, isOneWay);
+      const { tableId, nameId, sourceId, parentConfig, parentLinkId, lookupId } = source;
+      const nestedLookupId = createFieldId();
+      await ctx.createField({
+        baseId: ctx.baseId,
+        tableId,
+        field: {
+          id: nestedLookupId,
+          type: 'lookup',
+          name: 'Grandparent source',
+          options: { ...parentConfig, lookupFieldId: lookupId },
+        },
+      });
+      const { parent, child } = await createLinkedRows(source, original);
+      const grandchild = await ctx.createRecord(tableId, {
+        [nameId]: 'Grandchild',
+        [parentLinkId]: [{ id: child.id }],
+      });
+
+      const expectState = async (type: string, cellValueType: string, value: unknown) => {
+        await expectCompletedBackfills();
+        await expectFields(tableId, cellValueType, [
+          { id: sourceId, type },
+          { id: lookupId, type, multiple: true },
+          { id: nestedLookupId, type, multiple: true },
+        ]);
+        const records = await ctx.listRecordsWithoutDrain(tableId);
+        expect(records.find((record) => record.id === parent.id)?.fields[sourceId]).toBe(value);
+        expect(records.find((record) => record.id === child.id)?.fields[lookupId]).toEqual([value]);
+        expect(
+          records.find((record) => record.id === grandchild.id)?.fields[nestedLookupId]
+        ).toEqual([value]);
+      };
+
+      await expectState(from, initialCellType, original);
+      await ctx.updateField({ tableId, fieldId: sourceId, field: { type: to } });
+      await expectState(to, cellType, converted);
+    });
+  }
+
+  const createRollupSource = async () => {
+    const source = await createSourceTable('number');
+    const rollupId = createFieldId();
+    await ctx.createField({
+      baseId: ctx.baseId,
+      tableId: source.tableId,
+      field: {
+        id: rollupId,
+        type: 'rollup',
+        name: 'Parent maximum',
+        options: { expression: 'max({values})' },
+        config: { ...source.parentConfig, lookupFieldId: source.sourceId },
+      },
+    });
+    return { ...source, rollupId };
+  };
+
+  const createDownstream = async (
+    source: SelfLookupSource & { rollupId: string },
+    childId: string,
+    lookups: Array<{ id: string; name: string; targetId: string }>,
+    description: string
+  ) => {
+    const nameId = createFieldId();
+    const linkId = createFieldId();
+    const rollupId = createFieldId();
+    const formulaId = createFieldId();
+    const foreignTableId = source.tableId;
+    const config = { foreignTableId, linkFieldId: linkId };
+    const tableId = await createTable('Downstream computed fields', [
+      { id: nameId, type: 'singleLineText', name: 'Name', isPrimary: true },
+      {
+        id: linkId,
+        type: 'link',
+        name: 'Child',
+        options: {
+          relationship: 'manyMany',
+          isOneWay: true,
+          foreignTableId,
+          lookupFieldId: source.nameId,
+        },
+      },
+      ...lookups.map(({ id, name, targetId }) => ({
+        id,
+        name,
+        type: 'lookup' as const,
+        options: { ...config, lookupFieldId: targetId },
+      })),
+      {
+        id: rollupId,
+        type: 'rollup',
+        name: 'Child maximum',
+        options: { expression: 'max({values})' },
+        config: { ...config, lookupFieldId: source.rollupId },
+      },
+      {
+        id: formulaId,
+        type: 'formula',
+        name: 'Child maximum formula',
+        description,
+        options: { expression: `{${rollupId}}` },
+      },
+    ]);
+    const row = await ctx.createRecord(tableId, {
+      [nameId]: 'Host',
+      [linkId]: [{ id: childId }],
+    });
+    return { tableId, nameId, rowId: row.id, rollupId, formulaId };
+  };
+
+  test('refreshes independent lookup and rollup paths into the same downstream table in both directions', async () => {
+    const source = await createRollupSource();
+    const { parent, child } = await createLinkedRows(source, timestamp);
+    const lookupOfLookupId = createFieldId();
+    const lookupOfRollupId = createFieldId();
+    const lookups = [
+      { id: lookupOfLookupId, name: 'Lookup of parent source', targetId: source.lookupId },
+      { id: lookupOfRollupId, name: 'Lookup of parent maximum', targetId: source.rollupId },
+    ];
+    const description = 'Copy of the downstream maximum';
+    const downstream = await createDownstream(source, child.id, lookups, description);
+
+    const expectState = async (type: 'number' | 'date', value: number | string) => {
+      await expectCompletedBackfills();
+      const cellValueType = type === 'date' ? 'dateTime' : 'number';
+      await expectFields(source.tableId, cellValueType, [
+        { id: source.sourceId, type },
+        { id: source.lookupId, type, multiple: true },
+        { id: source.rollupId, type: 'rollup' },
+      ]);
+      await expectFields(downstream.tableId, cellValueType, [
+        { id: lookupOfLookupId, type, multiple: true },
+        { id: lookupOfRollupId, type: 'rollup', multiple: true },
+        { id: downstream.rollupId, type: 'rollup' },
+        { id: downstream.formulaId, type: 'formula', description },
+      ]);
+      const sourceRows = await ctx.listRecordsWithoutDrain(source.tableId);
+      const childFields = sourceRows.find(({ id }) => id === child.id)?.fields;
+      expect(sourceRows.find(({ id }) => id === parent.id)?.fields[source.sourceId]).toBe(value);
+      expect(childFields?.[source.lookupId]).toEqual([value]);
+      expect(childFields?.[source.rollupId]).toBe(value);
+      const hostFields = (await ctx.listRecordsWithoutDrain(downstream.tableId)).find(
+        ({ id }) => id === downstream.rowId
+      )?.fields;
+      for (const { id } of lookups) expect(hostFields?.[id]).toEqual([value]);
+      expect(hostFields?.[downstream.rollupId]).toBe(value);
+      expect(hostFields?.[downstream.formulaId]).toBe(value);
+    };
+
+    await expectState('number', timestamp);
+    await ctx.updateField({
+      tableId: source.tableId,
+      fieldId: source.sourceId,
+      field: { type: 'date' },
+    });
+    await expectState('date', date);
+    await ctx.updateField({
+      tableId: source.tableId,
+      fieldId: source.sourceId,
+      field: { type: 'number' },
+    });
+    await expectState('number', timestamp);
+  });
+
+  test('refreshes a lookup of a multi-value formula and converging table paths', async () => {
+    const source = await createRollupSource();
+    const formulaId = createFieldId();
+    const nestedId = createFieldId();
+    const table = { baseId: ctx.baseId, tableId: source.tableId };
+    await ctx.createField({
+      ...table,
+      field: {
+        id: formulaId,
+        type: 'formula',
+        name: 'Parent values',
+        options: { expression: `{${source.lookupId}}` },
+      },
+    });
+    await ctx.createField({
+      ...table,
+      field: {
+        id: nestedId,
+        type: 'lookup',
+        name: 'Grandparent values',
+        options: { ...source.parentConfig, lookupFieldId: formulaId },
+      },
+    });
+    const { child } = await createLinkedRows(source, timestamp);
+    const grandchild = await ctx.createRecord(source.tableId, {
+      [source.nameId]: 'Grandchild',
+      [source.parentLinkId]: [{ id: child.id }],
+    });
+    const intermediate = await createDownstream(source, child.id, [], 'Intermediate maximum');
+    const directId = createFieldId();
+    const indirectId = createFieldId();
+    const directLink = createFieldId();
+    const indirectLink = createFieldId();
+    const nameId = createFieldId();
+    const hostId = await createTable('Converging paths', [
+      { id: nameId, type: 'singleLineText', name: 'Name', isPrimary: true },
+    ]);
+    for (const [target, linkFieldId, lookupFieldId, id] of [
+      [source, directLink, formulaId, directId],
+      [intermediate, indirectLink, intermediate.rollupId, indirectId],
+    ] as const) {
+      const foreignTableId = target.tableId;
+      await ctx.createField({
+        baseId: ctx.baseId,
+        tableId: hostId,
+        field: {
+          id: linkFieldId,
+          type: 'link',
+          name: `Link ${linkFieldId}`,
+          options: {
+            relationship: 'manyMany',
+            isOneWay: true,
+            foreignTableId,
+            lookupFieldId: target.nameId,
+          },
+        },
+      });
+      await ctx.createField({
+        baseId: ctx.baseId,
+        tableId: hostId,
+        field: {
+          id,
+          type: 'lookup',
+          name: `Lookup ${id}`,
+          options: { linkFieldId, foreignTableId, lookupFieldId },
+        },
+      });
+    }
+    const row = await ctx.createRecord(hostId, {
+      [nameId]: 'Host',
+      [directLink]: [{ id: child.id }],
+      [indirectLink]: [{ id: intermediate.rowId }],
+    });
+    const expectPaths = async (cellType: string, value: number | string) => {
+      await expectCompletedBackfills();
+      await expectFields(hostId, cellType, [
+        { id: directId, type: 'formula', multiple: true },
+        { id: indirectId, type: 'rollup', multiple: true },
+      ]);
+      const rows = await ctx.listRecordsWithoutDrain(source.tableId);
+      expect(rows.find(({ id }) => id === grandchild.id)?.fields[nestedId]).toEqual([value]);
+      const hosts = await ctx.listRecordsWithoutDrain(hostId);
+      const fields = hosts.find(({ id }) => id === row.id)?.fields;
+      expect(fields?.[directId]).toEqual([value]);
+      expect(fields?.[indirectId]).toEqual([value]);
+    };
+    await expectPaths('number', timestamp);
+    await ctx.updateField({
+      tableId: source.tableId,
+      fieldId: source.sourceId,
+      field: { type: 'date' },
+    });
+    await expectPaths('dateTime', date);
+  });
+
+  test('preserves local and downstream formula descriptions through conversion, undo, redo and undo', async () => {
+    const source = await createRollupSource();
+    const localFormulas = [
+      {
+        id: createFieldId(),
+        name: 'Parent source formula',
+        description: 'Copy of the parent source lookup',
+        targetId: source.lookupId,
+        multiple: true,
+      },
+      {
+        id: createFieldId(),
+        name: 'Parent maximum formula',
+        description: 'Copy of the parent maximum rollup',
+        targetId: source.rollupId,
+        multiple: false,
+      },
+    ];
+    for (const { id, name, description, targetId } of localFormulas) {
+      await ctx.createField({
+        baseId: ctx.baseId,
+        tableId: source.tableId,
+        field: { id, name, type: 'formula', description, options: { expression: `{${targetId}}` } },
+      });
+    }
+    const { parent, child } = await createLinkedRows(source, timestamp);
+    const description = 'Copy of the downstream maximum';
+    const downstream = await createDownstream(source, child.id, [], description);
+
+    const expectState = async (type: 'number' | 'date', value: number | string) => {
+      await expectCompletedBackfills();
+      const cellValueType = type === 'date' ? 'dateTime' : 'number';
+      await expectFields(source.tableId, cellValueType, [
+        { id: source.sourceId, type },
+        ...localFormulas.map(({ id, description, multiple }) => ({
+          id,
+          type: 'formula',
+          multiple,
+          description,
+        })),
+      ]);
+      await expectFields(downstream.tableId, cellValueType, [
+        { id: downstream.formulaId, type: 'formula', description },
+      ]);
+      const sourceRows = await ctx.listRecordsWithoutDrain(source.tableId);
+      const childFields = sourceRows.find(({ id }) => id === child.id)?.fields;
+      expect(sourceRows.find(({ id }) => id === parent.id)?.fields[source.sourceId]).toBe(value);
+      for (const { id, multiple } of localFormulas) {
+        expect(childFields?.[id]).toEqual(multiple ? [value] : value);
+      }
+      const hostFields = (await ctx.listRecordsWithoutDrain(downstream.tableId)).find(
+        ({ id }) => id === downstream.rowId
+      )?.fields;
+      expect(hostFields?.[downstream.formulaId]).toBe(value);
+    };
+
+    await expectState('number', timestamp);
+    await ctx.updateField({
+      tableId: source.tableId,
+      fieldId: source.sourceId,
+      field: { type: 'date' },
+    });
+    await expectState('date', date);
+    await executeUndo(ctx, source.tableId);
+    await expectState('number', timestamp);
+    await executeRedo(ctx, source.tableId);
+    await expectState('date', date);
+    await executeUndo(ctx, source.tableId);
+    await expectState('number', timestamp);
+  });
+});
 
 describe('update-field: cascade after schema update (same-table)', () => {
   let ctx: SharedTestContext;
@@ -37,6 +516,204 @@ describe('update-field: cascade after schema update (same-table)', () => {
       } catch {
         // Ignore cleanup errors
       }
+    }
+  });
+
+  for (const [from, to] of [
+    ['number', 'date'],
+    ['date', 'number'],
+    ['number', 'checkbox'],
+    ['date', 'checkbox'],
+    ['number', 'singleLineText'],
+    ['date', 'singleLineText'],
+  ] as const) {
+    test(`T16510 updates self-link lookup and rollups on ${from} to ${to}`, async () => {
+      const primaryId = createFieldId();
+      const sourceId = createFieldId();
+      const linkId = createFieldId();
+      const lookupId = createFieldId();
+      const rollups = [
+        { id: createFieldId(), name: 'Max', expression: 'max({values})' },
+        { id: createFieldId(), name: 'Min', expression: 'min({values})' },
+      ];
+      const { id } = await ctx.createTable({
+        baseId: ctx.baseId,
+        name: `Self-link ${from} to ${to}`,
+        fields: [
+          { id: primaryId, type: 'singleLineText', name: 'Name', isPrimary: true },
+          { id: sourceId, type: from, name: 'Source' },
+        ],
+      });
+      try {
+        const table = { baseId: ctx.baseId, tableId: id };
+        await ctx.createField({
+          ...table,
+          field: {
+            id: linkId,
+            type: 'link',
+            name: 'Link',
+            options: {
+              relationship: 'manyMany',
+              isOneWay: true,
+              foreignTableId: id,
+              lookupFieldId: primaryId,
+            },
+          },
+        });
+        const config = { linkFieldId: linkId, foreignTableId: id, lookupFieldId: sourceId };
+        await ctx.createField({
+          ...table,
+          field: {
+            id: lookupId,
+            type: 'lookup',
+            name: 'Lookup',
+            description: 'Parent source',
+            options: config,
+          },
+        });
+        for (const { id: rollupId, name, expression } of rollups) {
+          await ctx.createField({
+            ...table,
+            field: {
+              id: rollupId,
+              type: 'rollup',
+              name,
+              description: `Parent ${name}`,
+              options: { expression },
+              config,
+            },
+          });
+        }
+
+        const date = '2024-01-01T00:00:00.000Z';
+        const timestamp = Date.parse(date);
+        const original = from === 'number' ? timestamp : date;
+        const source = await ctx.createRecord(id, {
+          [primaryId]: 'Parent',
+          [sourceId]: original,
+        });
+        const host = await ctx.createRecord(id, {
+          [primaryId]: 'Child',
+          [linkId]: [{ id: source.id }],
+        });
+        const before = (await ctx.listRecords(id)).find((record) => record.id === host.id);
+        expect(before?.fields[lookupId]).toEqual([original]);
+        for (const rollup of rollups) {
+          expect(before?.fields[rollup.id]).toBe(original);
+        }
+
+        await ctx.updateField({ tableId: id, fieldId: sourceId, field: { type: to } });
+
+        const records = await ctx.listRecords(id);
+        const value = records.find((record) => record.id === source.id)?.fields[sourceId];
+        const cells = records.find((record) => record.id === host.id)?.fields;
+        const { fields } = await ctx.getTableById(id);
+        expect(fields.find((field) => field.id === sourceId)?.type).toBe(to);
+        expect(fields.find((field) => field.id === lookupId)).toMatchObject({
+          type: to,
+          description: 'Parent source',
+          isLookup: true,
+          isMultipleCellValue: true,
+        });
+        expect(cells?.[lookupId]).toEqual([value]);
+        if (to === 'checkbox') expect(value).toBe(true);
+        if (to === 'singleLineText') expect(value).toEqual(expect.any(String));
+        if (to === 'number') expect(value).toBe(timestamp);
+        if (to === 'date') expect(value).toBe(date);
+        for (const rollup of rollups) {
+          const field = fields.find((candidate) => candidate.id === rollup.id);
+          expect(field?.description).toBe(`Parent ${rollup.name}`);
+          if (to === 'number' || to === 'date') {
+            expect(field?.cellValueType).toBe(to === 'number' ? 'number' : 'dateTime');
+            expect(field?.hasError).not.toBe(true);
+            expect(cells?.[rollup.id]).toBe(value);
+          } else {
+            expect(field?.hasError).toBe(true);
+          }
+        }
+      } finally {
+        await ctx.deleteTable(id);
+      }
+    });
+  }
+
+  test('T16510 propagates a self-link lookup conversion to another table', async () => {
+    const primaryId = createFieldId();
+    const sourceId = createFieldId();
+    const linkId = createFieldId();
+    const lookupId = createFieldId();
+    const otherLinkId = createFieldId();
+    const otherLookupId = createFieldId();
+    const source = await ctx.createTable({
+      baseId: ctx.baseId,
+      name: 'Self-link lookup source',
+      fields: [
+        { id: primaryId, type: 'singleLineText', name: 'Name', isPrimary: true },
+        { id: sourceId, type: 'number', name: 'Amount' },
+      ],
+    });
+    const linkOptions = {
+      foreignTableId: source.id,
+      lookupFieldId: primaryId,
+      relationship: 'manyMany' as const,
+      isOneWay: true,
+    };
+    try {
+      const table = { baseId: ctx.baseId, tableId: source.id };
+      await ctx.createField({
+        ...table,
+        field: { id: linkId, type: 'link', name: 'Parent', options: linkOptions },
+      });
+      await ctx.createField({
+        ...table,
+        field: {
+          id: lookupId,
+          type: 'lookup',
+          name: 'Parent amount',
+          options: { linkFieldId: linkId, foreignTableId: source.id, lookupFieldId: sourceId },
+        },
+      });
+      const other = await ctx.createTable({
+        baseId: ctx.baseId,
+        name: 'Downstream lookup',
+        fields: [
+          { type: 'singleLineText', name: 'Name', isPrimary: true },
+          { id: otherLinkId, type: 'link', name: 'Child', options: linkOptions },
+          {
+            id: otherLookupId,
+            type: 'lookup',
+            name: 'Amount',
+            options: {
+              linkFieldId: otherLinkId,
+              foreignTableId: source.id,
+              lookupFieldId: lookupId,
+            },
+          },
+        ],
+      });
+      try {
+        expect(other.fields.find((field) => field.id === otherLookupId)?.cellValueType).toBe(
+          'number'
+        );
+        await ctx.updateField({ tableId: source.id, fieldId: sourceId, field: { type: 'date' } });
+        const updated = await ctx.getTableById(other.id);
+        const amount = updated.fields.find((field) => field.id === otherLookupId);
+        expect(amount?.cellValueType).toBe('dateTime');
+        expect(amount?.hasError).not.toBe(true);
+      } finally {
+        await ctx.deleteTable(other.id);
+      }
+
+      await ctx.updateField({
+        tableId: source.id,
+        fieldId: linkId,
+        field: { type: 'singleLineText' },
+      });
+      await ctx.updateField({ tableId: source.id, fieldId: sourceId, field: { type: 'number' } });
+      const { fields } = await ctx.getTableById(source.id);
+      expect(fields.find((field) => field.id === lookupId)?.hasError).toBe(true);
+    } finally {
+      await ctx.deleteTable(source.id);
     }
   });
 
