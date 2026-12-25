@@ -36,9 +36,9 @@ import { Table as TableAggregate } from '../../domain/table/Table';
 import type { Table } from '../../domain/table/Table';
 import { TableId } from '../../domain/table/TableId';
 import { TableUpdateResult } from '../../domain/table/TableMutator';
+import { validateViewSortCollations } from '../../domain/table/views/validateViewSortCollations';
 import { ViewColumnMeta } from '../../domain/table/views/ViewColumnMeta';
 import { ViewQueryDefaults } from '../../domain/table/views/ViewQueryDefaults';
-import { validateViewSortCollations } from '../../domain/table/views/validateViewSortCollations';
 import * as CommandBusPort from '../../ports/CommandBus';
 import { domainWrite, type IDomainWriteTransaction } from '../../ports/DomainWriteTransaction';
 import * as ExecutionContextPort from '../../ports/ExecutionContext';
@@ -55,10 +55,10 @@ import type {
   UndoRedoRelatedViewQueryReplay,
 } from '../../ports/UndoRedoStore';
 import type { IUnitOfWork } from '../../ports/UnitOfWork';
-import { areRecordFieldValuesEqual } from './RecordFieldValueEquality';
 import { FieldUndoRedoSnapshotService } from './FieldUndoRedoSnapshotService';
-import { listTablesInTransactionScope } from './TableUpdateTransactionScope';
+import { areRecordFieldValuesEqual } from './RecordFieldValueEquality';
 import { TableUpdateFlow } from './TableUpdateFlow';
+import { listTablesInTransactionScope } from './TableUpdateTransactionScope';
 
 const stripUndefinedDeep = (value: unknown): unknown => {
   if (Array.isArray(value)) {
@@ -469,7 +469,12 @@ export class FieldUndoRedoReplayService {
             queryDefaults.manualSort()
           );
           if (previousQueryDefaults.equals(queryDefaults)) continue;
-          updates.push({ viewId: view.id(), previousQueryDefaults, queryDefaults });
+          updates.push({
+            viewId: view.id(),
+            previousQueryDefaults,
+            queryDefaults,
+            preserveCanonicalFilter: true,
+          });
         }
         if (updates.length === 0) continue;
         const spec = TableUpdateViewQueryDefaultsSpec.create(updates);

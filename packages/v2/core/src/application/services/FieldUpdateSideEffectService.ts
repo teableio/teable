@@ -50,7 +50,6 @@ import * as ExecutionContextPort from '../../ports/ExecutionContext';
 import * as TableRepositoryPort from '../../ports/TableRepository';
 import { v2CoreTokens } from '../../ports/tokens';
 import { TraceSpan } from '../../ports/TraceSpan';
-import type { RecordFilter } from '../../queries/RecordFilterDto';
 import { buildUnsupportedViewSortCollationCleanup } from './buildUnsupportedViewSortCollationCleanup';
 import { completeFieldSideEffectUpdate } from './completeFieldSideEffectUpdate';
 import { FieldCrossTableUpdateSideEffectService } from './FieldCrossTableUpdateSideEffectService';
@@ -58,8 +57,8 @@ import {
   LinkFieldUpdateSideEffectService,
   type LinkFieldViewQuerySnapshotChange,
 } from './LinkFieldUpdateSideEffectService';
-import { TableUpdateFlow } from './TableUpdateFlow';
 import { isLinkTextConversionBatchField } from './LinkTextConversionBatch';
+import { TableUpdateFlow } from './TableUpdateFlow';
 
 export type FieldUpdateSideEffectInput = {
   /** The table containing the updated field */
@@ -250,13 +249,26 @@ export class FieldUpdateSideEffectService {
             context,
             { table: foreignTable },
             (candidate) =>
-              sideEffect.mutateSpec
-                .mutate(candidate)
-                .andThen((updated) =>
-                  completeFieldSideEffectUpdate(updated, sideEffect.mutateSpec)
-                ),
+              updatedField instanceof LinkField
+                ? sideEffect.mutateSpec
+                    .mutate(candidate)
+                    .andThen((updated) =>
+                      completeFieldSideEffectUpdate(updated, sideEffect.mutateSpec)
+                    )
+                : service.linkFieldUpdateSideEffectService.applyReciprocalUpdate(
+                    candidate,
+                    sideEffect.mutateSpec
+                  ),
             { publishEvents: false }
           );
+          if (!(updatedField instanceof LinkField) && !foreignTable.id().equals(table.id())) {
+            viewQueryChanges.push(
+              ...(yield* service.linkFieldUpdateSideEffectService.collectViewQueryChanges(
+                foreignTable,
+                updateResult.table
+              ))
+            );
+          }
           foreignTableState.set(updateResult.table.id().toString(), updateResult.table);
           events.push(...updateResult.events);
         }
@@ -383,6 +395,7 @@ export class FieldUpdateSideEffectService {
           table: currentTable,
           updatedField,
           updateSpecs,
+          cascadedSpecs: allSpecs,
         });
       events.push(...crossTableSideEffectResult);
 
@@ -553,11 +566,13 @@ export class FieldUpdateSideEffectService {
   private hasImplicitFieldDependency(field: Field, updatedFieldId: FieldId): boolean {
     if (field instanceof LookupField) {
       if (field.linkFieldId().equals(updatedFieldId)) return true;
+      if (field.lookupFieldId().equals(updatedFieldId)) return true;
       return Boolean(field.lookupOptions().condition()?.referencesField(updatedFieldId));
     }
 
     if (field instanceof RollupField) {
       if (field.linkFieldId().equals(updatedFieldId)) return true;
+      if (field.lookupFieldId().equals(updatedFieldId)) return true;
       return Boolean(field.config().condition()?.referencesField(updatedFieldId));
     }
 

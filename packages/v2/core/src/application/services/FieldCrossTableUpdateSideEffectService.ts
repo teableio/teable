@@ -26,6 +26,8 @@ import { FormulaField } from '../../domain/table/fields/types/FormulaField';
 import { LinkField } from '../../domain/table/fields/types/LinkField';
 import { LookupField } from '../../domain/table/fields/types/LookupField';
 import { RollupField } from '../../domain/table/fields/types/RollupField';
+import { FieldValueTypeVisitor } from '../../domain/table/fields/visitors/FieldValueTypeVisitor';
+import { LinkForeignTableReferenceVisitor } from '../../domain/table/fields/visitors/LinkForeignTableReferenceVisitor';
 import type { ITableSpecVisitor } from '../../domain/table/specs/ITableSpecVisitor';
 import { TableUpdateFieldTypeSpec } from '../../domain/table/specs/TableUpdateFieldTypeSpec';
 import { Table } from '../../domain/table/Table';
@@ -41,6 +43,7 @@ type FieldCrossTableUpdateSideEffectInput = {
   table: Table;
   updatedField: Field;
   updateSpecs: ReadonlyArray<ISpecification<Table, ITableSpecVisitor>>;
+  cascadedSpecs?: ReadonlyArray<ISpecification<Table, ITableSpecVisitor>>;
 };
 
 type CrossTableFieldUpdate = {
@@ -66,33 +69,15 @@ export class FieldCrossTableUpdateSideEffectService {
     const service = this; // NOSONAR typescript:S7740 -- generator functions cannot be arrow functions, so `this` must be captured
     return safeTry<ReadonlyArray<IDomainEvent>, DomainError>(async function* () {
       const events: IDomainEvent[] = [];
-      const pendingUpdates: CrossTableFieldUpdate[] = [input];
+      const pendingUpdates = [service.initialUpdates(input)];
       const processedUpdates = new Set<string>();
+      const updatedReferences = new Map<string, Map<string, Table>>();
+      const referenceVisitor = new LinkForeignTableReferenceVisitor();
 
       while (pendingUpdates.length > 0) {
-        const pending = pendingUpdates.shift();
-        if (!pending) {
-          continue;
-        }
-
-        const pendingKey = service.buildPendingUpdateKey(pending);
-        if (processedUpdates.has(pendingKey)) {
-          continue;
-        }
-        processedUpdates.add(pendingKey);
-
-        const filterSyncPlan = buildFieldFilterSyncPlan(pending.updatedField, pending.updateSpecs);
-        const hasSelectOptionChanges = hasFieldSelectOptionChanges(
-          pending.updatedField,
-          pending.updateSpecs
-        );
-        if (
-          !service.hasTypeConversion(pending.updateSpecs) &&
-          !hasFieldFilterSyncPlanChanges(filterSyncPlan) &&
-          !hasSelectOptionChanges
-        ) {
-          continue;
-        }
+        const updates = service.unprocessedUpdates(pendingUpdates.shift()!, processedUpdates);
+        const pending = updates[0];
+        if (!pending) continue;
 
         // Only hydrate tables that actually reference this one. Loading every
         // table in the base is the convert-request hot path on large seeds:
@@ -102,20 +87,19 @@ export class FieldCrossTableUpdateSideEffectService {
           .build();
         if (specResult.isErr()) return err(specResult.error);
 
-        const candidateTables = yield* await service.tableRepository.find(
-          context,
-          specResult.value
-        );
-        if (candidateTables.length === 0) {
-          continue;
-        }
+        const references = yield* await service.tableRepository.find(context, specResult.value);
+        // A different branch can reach a table already marked pending by this transaction.
+        // Only reuse tables we updated ourselves, with the same reference predicate.
+        const prior = updatedReferences.get(pending.table.id().toString());
+        const candidates = prior
+          ? [...prior.values(), ...references.filter((table) => !prior.has(table.id().toString()))]
+          : references;
 
-        for (const candidateTable of candidateTables) {
+        for (const candidateTable of candidates) {
           const cleanupSpecResult = service.buildCleanupSpecs(
             candidateTable,
             pending.table,
-            pending.updatedField,
-            pending.updateSpecs
+            updates
           );
           if (cleanupSpecResult.isErr()) return err(cleanupSpecResult.error);
           const cleanupSpec = cleanupSpecResult.value;
@@ -140,9 +124,16 @@ export class FieldCrossTableUpdateSideEffectService {
             { publishEvents: false }
           );
           events.push(...updateResult.events);
-          pendingUpdates.push(
-            ...service.collectFollowUpUpdates(updateResult.table, flattenedSpecs)
-          );
+          const updated = updateResult.table;
+          const targets = yield* referenceVisitor.collect(updated.getFields());
+          for (const { foreignTableId } of targets) {
+            if (foreignTableId.equals(updated.id())) continue;
+            const key = foreignTableId.toString();
+            const incoming = updatedReferences.get(key) ?? new Map<string, Table>();
+            incoming.set(updated.id().toString(), updated);
+            updatedReferences.set(key, incoming);
+          }
+          pendingUpdates.push(service.collectFollowUpUpdates(updateResult.table, flattenedSpecs));
         }
       }
 
@@ -160,20 +151,12 @@ export class FieldCrossTableUpdateSideEffectService {
     const service = this;
     return safeTry(async function* () {
       const tables = new Map(projectedTables);
-      const pendingUpdates: CrossTableFieldUpdate[] = [input];
+      const pendingUpdates = [service.initialUpdates(input)];
       const processed = new Set<string>();
-      for (let index = 0; index < pendingUpdates.length; index++) {
-        const pending = pendingUpdates[index]!;
-        const key = service.buildPendingUpdateKey(pending);
-        if (processed.has(key)) continue;
-        processed.add(key);
-        const filterPlan = buildFieldFilterSyncPlan(pending.updatedField, pending.updateSpecs);
-        if (
-          !service.hasTypeConversion(pending.updateSpecs) &&
-          !hasFieldFilterSyncPlanChanges(filterPlan) &&
-          !hasFieldSelectOptionChanges(pending.updatedField, pending.updateSpecs)
-        )
-          continue;
+      while (pendingUpdates.length > 0) {
+        const updates = service.unprocessedUpdates(pendingUpdates.shift()!, processed);
+        const pending = updates[0];
+        if (!pending) continue;
         const spec = yield* Table.specs(pending.table.baseId())
           .byIncomingReferenceToTable(pending.table.id())
           .build();
@@ -181,21 +164,31 @@ export class FieldCrossTableUpdateSideEffectService {
         for (const reference of references) {
           const current = tables.get(reference.id().toString()) ?? reference;
           const detached = yield* current.clone(mapper);
-          const cleanup = yield* service.buildCleanupSpecs(
-            detached,
-            pending.table,
-            pending.updatedField,
-            pending.updateSpecs
-          );
+          const cleanup = yield* service.buildCleanupSpecs(detached, pending.table, updates);
           if (!cleanup) continue;
           const projected = yield* cleanup.mutate(yield* current.clone(mapper));
           tables.set(projected.id().toString(), projected);
-          pendingUpdates.push(
-            ...service.collectFollowUpUpdates(projected, flattenAndSpecs(cleanup))
-          );
+          pendingUpdates.push(service.collectFollowUpUpdates(projected, flattenAndSpecs(cleanup)));
         }
       }
       return ok(tables);
+    });
+  }
+
+  private unprocessedUpdates(
+    batch: ReadonlyArray<CrossTableFieldUpdate>,
+    processed: Set<string>
+  ): CrossTableFieldUpdate[] {
+    return batch.filter((update) => {
+      const key = this.buildPendingUpdateKey(update);
+      if (processed.has(key)) return false;
+      processed.add(key);
+      const { updatedField, updateSpecs } = update;
+      return (
+        this.hasTypeConversion(updateSpecs) ||
+        hasFieldFilterSyncPlanChanges(buildFieldFilterSyncPlan(updatedField, updateSpecs)) ||
+        hasFieldSelectOptionChanges(updatedField, updateSpecs)
+      );
     });
   }
 
@@ -210,41 +203,50 @@ export class FieldCrossTableUpdateSideEffectService {
   private buildCleanupSpecs(
     candidateTable: Table,
     updatedTable: Table,
-    updatedField: Field,
-    updateSpecs: ReadonlyArray<ISpecification<Table, ITableSpecVisitor>>
+    updates: ReadonlyArray<CrossTableFieldUpdate>
   ): Result<ISpecification<Table, ITableSpecVisitor> | undefined, DomainError> {
-    const directSpecs: Array<ISpecification<Table, ITableSpecVisitor>> = [];
-    const updateContext: FieldUpdateContext = {
-      table: candidateTable,
-      foreignTables: [updatedTable],
+    const allSpecs: Array<ISpecification<Table, ITableSpecVisitor>> = [];
+    const changedFieldQueue: Field[] = [];
+    let workingTable = candidateTable;
+    const applySpecs = (
+      specs: ReadonlyArray<ISpecification<Table, ITableSpecVisitor>>
+    ): Result<void, DomainError> => {
+      for (const spec of specs) {
+        const mutated = spec.mutate(workingTable);
+        if (mutated.isErr()) return err(mutated.error);
+        workingTable = mutated.value;
+        allSpecs.push(spec);
+        if (spec instanceof TableUpdateFieldTypeSpec) {
+          changedFieldQueue.push(spec.newField());
+        }
+      }
+      return ok(undefined);
     };
 
-    for (const field of candidateTable.getFields()) {
-      if (!this.referencesUpdatedTable(field, updatedTable)) continue;
-      if (!implementsOnTeableFieldUpdated(field)) continue;
+    // A schema write can hide this table from subsequent reference queries until commit.
+    // Apply all paths from the same source together before inferring dependent formulas.
+    for (const update of updates) {
+      const updateContext: FieldUpdateContext = {
+        table: workingTable,
+        foreignTables: [updatedTable],
+      };
+      for (const field of workingTable.getFields()) {
+        if (!this.referencesUpdatedTable(field, updatedTable)) continue;
+        if (!implementsOnTeableFieldUpdated(field)) continue;
 
-      const result = field.onDependencyUpdated(updatedField, updateSpecs, updateContext);
-      if (result.isErr()) return err(result.error);
-      directSpecs.push(...flattenAndSpecs(result.value));
-    }
-
-    if (directSpecs.length === 0) {
-      return ok(undefined);
-    }
-
-    const allSpecs: Array<ISpecification<Table, ITableSpecVisitor>> = [...directSpecs];
-    let workingTable = candidateTable;
-
-    const changedFieldQueue: Field[] = [];
-    for (const spec of directSpecs) {
-      const mutateResult = spec.mutate(workingTable);
-      if (mutateResult.isErr()) return err(mutateResult.error);
-      workingTable = mutateResult.value;
-      if (spec instanceof TableUpdateFieldTypeSpec) {
-        changedFieldQueue.push(spec.newField());
+        const result = field.onDependencyUpdated(
+          update.updatedField,
+          update.updateSpecs,
+          updateContext
+        );
+        if (result.isErr()) return err(result.error);
+        const applied = applySpecs(flattenAndSpecs(result.value));
+        if (applied.isErr()) return err(applied.error);
       }
     }
 
+    if (allSpecs.length === 0) return ok(undefined);
+    const updateSpecs = updates.flatMap((update) => update.updateSpecs);
     const processedPairs = new Set<string>();
     for (let i = 0; i < changedFieldQueue.length; i++) {
       const triggerField = changedFieldQueue[i]!;
@@ -268,23 +270,32 @@ export class FieldCrossTableUpdateSideEffectService {
           }
         );
         if (cascadeResult.isErr()) return err(cascadeResult.error);
-        const cascadeSpecs = flattenAndSpecs(cascadeResult.value);
-        if (cascadeSpecs.length === 0) continue;
-
-        for (const spec of cascadeSpecs) {
-          const mutateResult = spec.mutate(workingTable);
-          if (mutateResult.isErr()) return err(mutateResult.error);
-          workingTable = mutateResult.value;
-          allSpecs.push(spec);
-
-          if (spec instanceof TableUpdateFieldTypeSpec) {
-            changedFieldQueue.push(spec.newField());
-          }
-        }
+        const applied = applySpecs(flattenAndSpecs(cascadeResult.value));
+        if (applied.isErr()) return err(applied.error);
       }
     }
 
     return ok(composeAndSpecsOrUndefined(allSpecs));
+  }
+
+  private initialUpdates(
+    input: FieldCrossTableUpdateSideEffectInput
+  ): ReadonlyArray<CrossTableFieldUpdate> {
+    const updates: CrossTableFieldUpdate[] = [input];
+    // Self-link targets and their dependent formulas were rebuilt before this queue started.
+    for (const spec of input.cascadedSpecs ?? []) {
+      if (!(spec instanceof TableUpdateFieldTypeSpec)) continue;
+      const field = spec.newField();
+      if (
+        spec.isTypeConversion() &&
+        (field instanceof FormulaField ||
+          ((field instanceof LookupField || field instanceof RollupField) &&
+            field.foreignTableId().equals(input.table.id())))
+      ) {
+        updates.push({ table: input.table, updatedField: field, updateSpecs: [spec] });
+      }
+    }
+    return updates;
   }
 
   private collectFollowUpUpdates(
@@ -323,11 +334,15 @@ export class FieldCrossTableUpdateSideEffectService {
 
   private buildSpecKey(spec: ISpecification<Table, ITableSpecVisitor>): string {
     if (spec instanceof TableUpdateFieldTypeSpec) {
+      // A formula can change result type more than once as different paths converge.
+      const shape = spec.newField().accept(new FieldValueTypeVisitor());
       return [
         'TableUpdateFieldTypeSpec',
         spec.oldField().id().toString(),
         spec.oldField().type().toString(),
         spec.newField().type().toString(),
+        shape.isOk() ? shape.value.cellValueType.toString() : '',
+        shape.isOk() ? shape.value.isMultipleCellValue.toBoolean() : '',
         spec.isTypeConversion() ? 'conversion' : 'shape',
       ].join(':');
     }
