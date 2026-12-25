@@ -76,7 +76,10 @@ describe('FieldUpdateSemanticsVisitor', () => {
     },
     {
       name: 'TableUpdateFieldTypeSpec',
-      spec: protoInstance(TableUpdateFieldTypeSpec),
+      spec: protoInstance(TableUpdateFieldTypeSpec, {
+        oldField: () => ({ type: () => comparable(false), name: () => comparable(true) }),
+        newField: () => ({ type: () => comparable(false), name: () => comparable(true) }),
+      }),
       expected: semantics([
         ['type', topLevel('type', true)],
         ['options', optionsRoot()],

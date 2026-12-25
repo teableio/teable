@@ -24,6 +24,10 @@ import type { Kysely } from 'kysely';
 import { keyBy } from 'lodash';
 import { CollaboratorService } from '../collaborator/collaborator.service';
 import {
+  appendCollaboratorAssignment,
+  type IAssignments,
+} from '../notification/collaborator-assignments';
+import {
   maxCollaboratorNotifyRecordTitles,
   NotificationService,
 } from '../notification/notification.service';
@@ -172,7 +176,7 @@ export class V2CollaboratorNotificationDispatcher {
       return;
     }
 
-    const notificationData = this.extractNotificationData(records, userFieldIds);
+    const notificationData = this.extractNotificationData(records, userFields);
     const candidateUserIds = Object.keys(notificationData);
     if (!candidateUserIds.length) {
       return;
@@ -193,10 +197,15 @@ export class V2CollaboratorNotificationDispatcher {
         )
       ),
     ];
-    const recordTitles = await this.recordTitles.tryByIds(tableId, recordIdsNeedingTitles, 'best-effort');
+    const recordTitles = await this.recordTitles.tryByIds(
+      tableId,
+      recordIdsNeedingTitles,
+      'best-effort'
+    );
     const recordTitlesMap = keyBy(recordTitles.isOk() ? recordTitles.value : [], 'id');
     for (const userId of recipientIds) {
-      const { fieldId, recordIds } = notificationData[userId]!;
+      const { fieldId, recordIds, fieldNamesByRecord, fieldIdsByRecord } =
+        notificationData[userId]!;
       const field = userFields[fieldId];
       if (!field) {
         continue;
@@ -206,6 +215,8 @@ export class V2CollaboratorNotificationDispatcher {
       await this.notificationService.sendCollaboratorNotify({
         fromUserId: actorId,
         toUserId: userId,
+        ...(fieldNamesByRecord && { fieldNamesByRecord }),
+        ...(fieldIdsByRecord && { fieldIdsByRecord }),
         refRecord: {
           baseId: field.baseId,
           tableId,
@@ -226,36 +237,30 @@ export class V2CollaboratorNotificationDispatcher {
 
   private extractNotificationData(
     records: ReadonlyArray<IV2ChangedRecord>,
-    userFieldIds: string[]
-  ): Record<string, { fieldId: string; recordIds: string[] }> {
-    return records.reduce<Record<string, { fieldId: string; recordIds: string[] }>>(
-      (acc, record) => {
-        for (const [fieldId, value] of Object.entries(record.fields)) {
-          if (!userFieldIds.includes(fieldId) || !value) {
-            continue;
-          }
-
-          const collaborators = Array.isArray(value) ? value : [value];
-          for (const collaborator of collaborators) {
-            const userId = getUserId(collaborator);
-            if (!userId) {
-              continue;
-            }
-
-            // Dedupe per user: the same record must count once even when the
-            // user appears in several notifying fields of it (e.g. coalesced
-            // edits); attribution keeps the first notifying field.
-            const entry = (acc[userId] ??= { fieldId, recordIds: [] });
-            if (!entry.recordIds.includes(record.id)) {
-              entry.recordIds.push(record.id);
-            }
-          }
+    userFields: Record<string, IUserField>
+  ): Record<string, IAssignments> {
+    return records.reduce<Record<string, IAssignments>>((acc, record) => {
+      for (const [fieldId, value] of Object.entries(record.fields)) {
+        if (!userFields[fieldId] || !value) {
+          continue;
         }
 
-        return acc;
-      },
-      {}
-    );
+        const collaborators = Array.isArray(value) ? value : [value];
+        for (const collaborator of collaborators) {
+          const userId = getUserId(collaborator);
+          if (!userId) continue;
+          appendCollaboratorAssignment(
+            acc,
+            userId,
+            fieldId,
+            record.id,
+            userFields[fieldId].fieldName
+          );
+        }
+      }
+
+      return acc;
+    }, {});
   }
 
   private async fetchUserFields(

@@ -6,28 +6,8 @@ export function siteOf(origin?: string): ISite | undefined {
   if (origin === sites.cn) return 'cn';
 }
 
-// A region change is navigation only. Never copy a draft, credentials, a redirect
-// or the query of an invitation to the other origin.
-export function regionUrl(region: ISite, signup: boolean) {
-  return (
-    sites[region] +
-    (signup ? '/auth/signup?region=' + region : '/space?view=projects&createSpace=1')
-  );
-}
-
-// The app home sends first-time visitors to /auth/signup?redirect=/space.
-// That path carries no destination. A specific space, project or invitation does.
-export function isSignupHome(query: Record<string, string | string[] | undefined>) {
-  return Object.entries(query).every(([key, value]) => {
-    if (key === 'region') return value === 'cn' || value === 'global';
-    return key === 'redirect' && (value === '/' || value === '/space' || value === '/space/');
-  });
-}
-
-export function signupSite(country?: string, timeZone?: string) {
-  if (country && /^[A-Z]{2}$/.test(country) && country !== 'XX')
-    return country === 'CN' ? 'cn' : 'global';
-  return timeZone === 'Asia/Shanghai' || timeZone === 'Asia/Urumqi' ? 'cn' : undefined;
+export function createSpaceUrl(region: ISite) {
+  return sites[region] + '/space?view=projects&createSpace=1';
 }
 
 export interface ILinkedSpace {

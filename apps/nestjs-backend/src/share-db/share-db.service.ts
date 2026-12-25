@@ -18,6 +18,7 @@ import type { IClsStore } from '../types/cls';
 import { Timing } from '../utils/timing';
 import { authMiddleware } from './auth.middleware';
 import type { IRawOpMap } from './interface';
+import { registerLimitedRecordOpsFilter } from './limited-record-ops.middleware';
 import { registerLiveOpsAccessCheck } from './live-ops-access.middleware';
 import { RealtimeMetricsService } from './metrics/realtime-metrics.service';
 import { registerQueryCancellation } from './query-cancellation';
@@ -103,6 +104,12 @@ export class ShareDbService extends ShareDBClass {
     registerLiveOpsAccessCheck(this, (agent, collection, ids) =>
       this.shareDbAdapter.assertDocsReadable(agent, collection, ids)
     );
+    registerLimitedRecordOpsFilter(this, {
+      limits: (agent, collection, fieldIds) =>
+        this.shareDbAdapter.recordReadLimits(agent, collection, fieldIds),
+      read: (agent, collection, ids, fieldIds) =>
+        this.shareDbAdapter.readRecordsAs(agent, collection, ids, fieldIds),
+    });
     registerViewShareConfigFilter(this, createCanReadViewShareConfig(this.prismaService));
     registerViewShareVisitorOpsFilter(
       this,

@@ -790,19 +790,23 @@ export const SelectionActionProgressDialog = ({
     resolvedStatus,
   });
 
+  // Use ref to avoid restarting the auto-dismiss timer when the parent re-renders with a new callback
+  const onOpenChangeRef = useRef(onOpenChange);
+  onOpenChangeRef.current = onOpenChange;
+
   useEffect(() => {
     if (!open || mode !== 'progress' || resolvedStatus !== 'success') {
       return;
     }
 
     const timer = window.setTimeout(() => {
-      onOpenChange?.(false);
+      onOpenChangeRef.current?.(false);
     }, SUCCESS_AUTO_DISMISS_DELAY_MS);
 
     return () => {
       window.clearTimeout(timer);
     };
-  }, [mode, onOpenChange, open, resolvedStatus]);
+  }, [mode, open, resolvedStatus]);
 
   const handleOpenChange = (nextOpen: boolean) => {
     if (!canDismiss) {

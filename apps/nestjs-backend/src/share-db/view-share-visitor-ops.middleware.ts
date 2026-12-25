@@ -69,7 +69,7 @@ const ROWS_PER_QUESTION = 1_000;
 const NOTHING: ReadonlySet<string> = new Set();
 
 /** The record fields an op carries values of. */
-const touchedFieldIds = ({ op, create }: ILiveOp): string[] => {
+export const touchedFieldIds = ({ op, create }: ILiveOp): string[] => {
   const created = (create?.data as { fields?: object } | undefined)?.fields;
   return [
     ...Object.keys(created ?? {}),
@@ -270,7 +270,7 @@ const FILTERED_DOC_TYPES: ReadonlySet<string> = new Set([
 type IVisitorAgent = { custom?: { shareId?: unknown; baseShareId?: unknown } };
 
 /** Whether an op of this collection goes to a view share visitor, cut down to what it shows. */
-const isViewShareVisitorOp = (agent: IVisitorAgent, collection: string): boolean =>
+export const isViewShareVisitorOp = (agent: IVisitorAgent, collection: string): boolean =>
   Boolean(agent.custom?.shareId && !agent.custom.baseShareId) &&
   FILTERED_DOC_TYPES.has(collection.split('_')[0]);
 

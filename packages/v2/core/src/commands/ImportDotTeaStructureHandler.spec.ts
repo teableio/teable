@@ -904,6 +904,7 @@ describe('ImportDotTeaStructureHandler', () => {
     const lookupFieldId = `fld${'k'.repeat(16)}`;
     const targetPrimaryId = `fld${'p'.repeat(16)}`;
     const targetNumberId = `fld${'n'.repeat(16)}`;
+    const hostNumberId = `fld${'h'.repeat(16)}`;
 
     const parser = new FakeDotTeaParser(
       ok({
@@ -932,8 +933,20 @@ describe('ImportDotTeaStructureHandler', () => {
                   linkFieldId,
                   foreignTableId: targetTableId,
                   lookupFieldId: targetNumberId,
+                  filter: {
+                    conjunction: 'and',
+                    filterSet: [
+                      {
+                        fieldId: targetNumberId,
+                        operator: '=',
+                        isSymbol: true,
+                        value: hostNumberId,
+                      },
+                    ],
+                  },
                 },
               },
+              { id: hostNumberId, name: 'Expected Score', type: 'number' },
             ],
           },
           {
@@ -975,6 +988,16 @@ describe('ImportDotTeaStructureHandler', () => {
       throw new Error('Expected created lookup field');
     }
     expect(createdLookup.isMultipleCellValue()._unsafeUnwrap().isMultiple()).toBe(false);
+    const { fieldIdMap } = result._unsafeUnwrap();
+    expect(createdLookup.lookupOptionsDto().filter).toMatchObject({
+      filterSet: [
+        {
+          fieldId: fieldIdMap[targetNumberId],
+          operator: 'is',
+          value: { type: 'field', fieldId: fieldIdMap[hostNumberId] },
+        },
+      ],
+    });
   });
 
   it('converges single-value multiplicity for nested same-table lookups regardless of field order', async () => {

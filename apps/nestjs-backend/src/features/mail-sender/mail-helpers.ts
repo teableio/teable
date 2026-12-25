@@ -14,7 +14,18 @@ export enum MailMergeGroup {
 
 // In-Reply-To is a Message-ID header: nodemailer only takes a string there, the mailer type also allows an Address
 export type ISendMailOptions = Omit<NestjsSendMailOptions, 'inReplyTo'> &
-  Pick<SendMailOptions, 'inReplyTo'> & { senderName?: string; mergeGroup?: MailMergeGroup };
+  Pick<SendMailOptions, 'inReplyTo'> & {
+    senderName?: string;
+    mergeGroup?: MailMergeGroup;
+    notifyMessage?: string;
+    commentAccess?: {
+      baseId: string;
+      tableId: string;
+      recordId: string;
+      userId: string;
+      withoutTitle: string;
+    };
+  };
 
 /** Truncate a user-provided name for a mail subject; maxLength <= 0 (or NaN) disables. */
 export const truncateMailName = (value: string, maxLength: number): string => {

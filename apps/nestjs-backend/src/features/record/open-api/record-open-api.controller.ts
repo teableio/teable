@@ -58,6 +58,7 @@ import { z } from 'zod';
 import { CustomHttpException } from '../../../custom.exception';
 import { PerformanceCacheService } from '../../../performance-cache';
 import { generateRecordCacheKey } from '../../../performance-cache/generate-keys';
+import type { IRecordReadLimitsVo } from '../../../share-db/interface';
 import type { IClsStore } from '../../../types/cls';
 import { filterHasMe } from '../../../utils/filter-has-me';
 import { ZodValidationPipe } from '../../../zod.validation.pipe';
@@ -386,6 +387,13 @@ export class RecordOpenApiController {
   ) {
     markNativeV2Execution(this.cls);
     return this.recordOpenApiV2Service.getSocketSnapshotBulk(tableId, ids, projection);
+  }
+
+  /** What the caller is not shown of the records, which the realtime channel holds back too. */
+  @Permissions('record|read')
+  @Get('/socket/read-limits')
+  async getReadLimits(@Param('tableId') _tableId: string): Promise<IRecordReadLimitsVo> {
+    return {};
   }
 
   @InteractiveQueryCancellation()

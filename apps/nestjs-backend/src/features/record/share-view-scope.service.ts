@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
-import type { FieldKeyType, IFieldVo, IViewVo, ViewType } from '@teable/core';
-import { HttpErrorCode, isAnonymous } from '@teable/core';
+import type { IFieldVo, IViewVo, ViewType } from '@teable/core';
+import { FieldKeyType, HttpErrorCode, isAnonymous } from '@teable/core';
 import type { View } from '@teable/db-main-prisma';
 import { PrismaService } from '@teable/db-main-prisma';
 import type {
@@ -199,7 +199,7 @@ export class ShareViewScopeService {
     if (!fieldIds?.length) {
       return;
     }
-    await this.assertFieldKeysWritable(scope, fieldIds, 'id' as FieldKeyType);
+    await this.assertFieldKeysWritable(scope, fieldIds, FieldKeyType.Id);
   }
 
   private async assertRecordIdsVisible(scope: IShareViewScope, recordIds: string[]) {
@@ -299,7 +299,7 @@ export class ShareViewScopeService {
     if (formSubmitRo.viewId !== scope.view.id) {
       throw this.restricted(`Form submit must target share view ${scope.view.id}`);
     }
-    await this.assertFieldKeysWritable(scope, Object.keys(formSubmitRo.fields ?? {}));
+    await this.assertFieldIdsWritable(scope, Object.keys(formSubmitRo.fields));
   }
 
   /**

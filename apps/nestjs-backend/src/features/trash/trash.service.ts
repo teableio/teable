@@ -133,6 +133,9 @@ import { resolveV2TrashRecordDisplayName } from './v2-trash-record-name';
 // while postgres prepared statements accept at most 32767 bind variables per query.
 const IN_CHUNK = 5000;
 
+// Table and link recovery snapshots share this store but are not table trash items.
+const TABLE_TRASH_ITEM_TYPES = Object.values(TableTrashType);
+
 // The list only previews the first few resources of each trash item (name resolution
 // included); the full set is paged through the item records endpoint.
 const TABLE_TRASH_RESOURCE_PREVIEW_LIMIT = 20;
@@ -1120,7 +1123,7 @@ export class TrashService {
     const list = await dataPrisma.tableTrash.findMany({
       where: {
         tableId,
-        resourceType: resourceTypes?.length ? { in: resourceTypes } : { not: 'deleteLinkRecovery' },
+        resourceType: { in: resourceTypes?.length ? resourceTypes : TABLE_TRASH_ITEM_TYPES },
         ...(position
           ? {
               OR: [
@@ -2186,7 +2189,11 @@ export class TrashService {
    * of collapsing it into the generic 500.
    */
   private restoreStreamException(event: { message: string; code?: string }) {
-    if (event.code === CROSS_BASE_LINK_FOREIGN_TABLE_READ_FORBIDDEN) {
+    if (
+      event.code === CROSS_BASE_LINK_FOREIGN_TABLE_READ_FORBIDDEN ||
+      event.code === 'authority_matrix.record_create_forbidden' ||
+      event.code === 'authority_matrix.record_create_fields_forbidden'
+    ) {
       return new CustomHttpException(event.message, HttpErrorCode.RESTRICTED_RESOURCE, {
         localization: {
           i18nKey: 'httpErrors.permission.notAllowedOperation',
@@ -2963,13 +2970,23 @@ export class TrashService {
 
   // Lets EE guards inspect what a table-trash operation restores (e.g. row-quota checks
   // only apply to record restores) without duplicating the data-db routing.
-  async getTableTrashResourceType(trashId: string, tableId: string): Promise<string | null> {
+  async getTableTrashResourceType(trashId: string, tableId: string): Promise<string> {
     const prisma = this.getTrashDataPrismaExecutor(await this.trashDataPrismaForTable(tableId));
-    const rows = await prisma.tableTrash.findMany({
-      where: { id: trashId },
+    // Routing selects a database, not the table whose permission was checked.
+    const item = await prisma.tableTrash.findFirst({
+      where: { id: trashId, tableId },
       select: { resourceType: true },
     });
-    return rows[0]?.resourceType ?? null;
+    if (!item) {
+      throw new CustomHttpException(
+        `The table trash ${trashId} not found`,
+        HttpErrorCode.NOT_FOUND,
+        {
+          localization: { i18nKey: 'httpErrors.trash.tableNotFound' },
+        }
+      );
+    }
+    return item.resourceType;
   }
 
   async restoreTrash(trashId: string, tableId?: string): Promise<IRestoreTrashVo> {

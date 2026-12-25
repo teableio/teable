@@ -129,7 +129,7 @@ describe('CommentOpenApiService audit rows', () => {
   });
 
   it('sends comment notification with empty recordName when primary field read fails', async () => {
-    const notifyFn = vi.fn();
+    const notifyFn = vi.fn().mockResolvedValue(undefined);
     const service = new CommentOpenApiService(
       { sendCommentNotify: notifyFn } as never,
       {

@@ -185,10 +185,46 @@ const replaceMappedIds = <T>(value: T, replacements: ReadonlyMap<string, string>
   return JSON.parse(serialized) as T;
 };
 
+// Lookup filter literals may contain source IDs. Only rewrite predicate and field references.
+const remapLookupFilter = (node: unknown, ids: ReadonlyMap<string, string>): unknown => {
+  if (!node || typeof node !== 'object') return node;
+  if ('filterSet' in node && Array.isArray(node.filterSet)) {
+    return { ...node, filterSet: node.filterSet.map((child) => remapLookupFilter(child, ids)) };
+  }
+  if (!('fieldId' in node) || typeof node.fieldId !== 'string') return node;
+  const fieldId = ids.get(node.fieldId) ?? node.fieldId;
+  const rawValue = 'value' in node ? node.value : undefined;
+  const symbolic = 'isSymbol' in node && node.isSymbol === true;
+  const value =
+    symbolic && typeof rawValue === 'string' ? { type: 'field', fieldId: rawValue } : rawValue;
+  const predicate =
+    symbolic && 'operator' in node && typeof node.operator === 'string'
+      ? {
+          ...node,
+          isSymbol: false,
+          operator: canonicalViewSymbolOperator(node.operator) ?? node.operator,
+        }
+      : node;
+  if (!isRecordFilterFieldReferenceValue(value)) return { ...predicate, fieldId };
+  return {
+    ...predicate,
+    fieldId,
+    value: {
+      ...value,
+      fieldId: ids.get(value.fieldId) ?? value.fieldId,
+      ...(value.tableId ? { tableId: ids.get(value.tableId) ?? value.tableId } : {}),
+    },
+  };
+};
+
 const remapFieldOptions = (
   field: DotTeaParserPort.NormalizedDotTeaField,
   ids: ReadonlyMap<string, string>
 ) => {
+  if (field.type === 'lookup' && field.options?.filter != null) {
+    const { filter, ...options } = field.options;
+    return { ...replaceMappedIds(options, ids), filter: remapLookupFilter(filter, ids) };
+  }
   if (field.type !== 'formula' || typeof field.options?.expression !== 'string') {
     return replaceMappedIds(field.options, ids);
   }

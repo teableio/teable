@@ -1,14 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import {
-  isSignupHome,
-  otherSpaces,
-  regionUrl,
-  retryDirectory,
-  signupSite,
-  siteOf,
-  sites,
-  spaceUrl,
-} from './region';
+import { createSpaceUrl, otherSpaces, retryDirectory, siteOf, sites, spaceUrl } from './region';
 
 const id = 'spc' + 'A'.repeat(16);
 const from = 'spc' + 'b'.repeat(16);
@@ -21,22 +12,6 @@ describe('Space region', () => {
     const error = await otherSpaces('cn', new AbortController().signal).catch((e: unknown) => e);
     expect(retryDirectory(0, error)).toBe(status >= 500);
     expect(retryDirectory(1, error)).toBe(false);
-  });
-  it('lets a first-time visitor choose a region from the site home and the signup page', () => {
-    expect(isSignupHome({})).toBe(true);
-    expect(isSignupHome({ redirect: '/' })).toBe(true);
-    expect(isSignupHome({ redirect: '/space' })).toBe(true);
-    expect(isSignupHome({ region: 'global' })).toBe(true);
-    expect(isSignupHome({ region: 'cn' })).toBe(true);
-  });
-  it('keeps invite, project and explicit space destinations on their own site', () => {
-    expect(isSignupHome({ redirect: '/invite?invitationCode=test' })).toBe(false);
-    expect(isSignupHome({ redirect: '/space', invitationCode: 'test' })).toBe(false);
-    expect(isSignupHome({ redirect: '/space/' + id })).toBe(false);
-    expect(isSignupHome({ redirect: '/projects/' + id })).toBe(false);
-    expect(isSignupHome({ redirect: '/space?view=projects&createSpace=1' })).toBe(false);
-    expect(isSignupHome({ redirect: ['/space', '/invite'] })).toBe(false);
-    expect(isSignupHome({ organizationId: 'org' })).toBe(false);
   });
   it('opens a legacy space on its home site without widening login grants', () => {
     const old = 'spc0123456789';
@@ -58,13 +33,11 @@ describe('Space region', () => {
     expect(siteOf('https://app.teable.ai.example.org')).toBeUndefined();
     expect(siteOf('https://customer.example.org')).toBeUndefined();
   });
-  it('uses country first and timezone only as a default for first signup', () => {
-    expect(signupSite('CN', 'Europe/Paris')).toBe('cn');
-    expect(signupSite('US', 'Asia/Shanghai')).toBe('global');
-    expect(signupSite('XX', 'Asia/Shanghai')).toBe('cn');
-    expect(signupSite('XX', 'Europe/Paris')).toBeUndefined();
-    expect(regionUrl('global', true)).toBe('https://app.teable.ai/auth/signup?region=global');
-    expect(regionUrl('cn', false)).toBe('https://app.teable.cn/space?view=projects&createSpace=1');
+  it('opens space creation on the selected site', () => {
+    expect(createSpaceUrl('global')).toBe(
+      'https://app.teable.ai/space?view=projects&createSpace=1'
+    );
+    expect(createSpaceUrl('cn')).toBe('https://app.teable.cn/space?view=projects&createSpace=1');
   });
   it('keeps only valid remote spaces and handles HTTP failures separately', async () => {
     const fetcher = vi

@@ -13,7 +13,8 @@ import { TrashService } from './trash.service';
 describe('TrashService trusted stream creator provenance', () => {
   const tableId = `tbl${'t'.repeat(16)}`;
   const runRestore = async (
-    terminal: RestoreRecordsStreamDoneEvent | RestoreRecordsStreamErrorEvent
+    terminal: RestoreRecordsStreamDoneEvent | RestoreRecordsStreamErrorEvent,
+    viaHttpHandler = false
   ) => {
     const publish = vi.fn(async () => ok(undefined));
     const knownId = `rec${'a'.repeat(16)}`;
@@ -72,6 +73,7 @@ describe('TrashService trusted stream creator provenance', () => {
       recordTrash: { findMany: async () => rows, deleteMany: vi.fn() },
     };
     const service = Object.create(TrashService.prototype) as {
+      restoreTableResourceV2: TrashService['restoreTableResourceV2'];
       restoreRecordTableResourceV2Stream: (
         trashId: string,
         tableId: string
@@ -100,6 +102,18 @@ describe('TrashService trusted stream creator provenance', () => {
       trashTombstoneClientForTable: async () => data,
       recordRemovalTombstoneService: { markRestored: vi.fn() },
     });
+    if (viaHttpHandler) {
+      Object.assign(service, {
+        prismaService: {
+          txClient: () => ({
+            tableMeta: { findFirst: async () => ({ base: { spaceId: 'spc1', v2Enabled: true } }) },
+          }),
+        },
+        canaryService: { shouldUseV2ForBaseWithReason: async () => ({ useV2: true }) },
+      });
+      await service.restoreTableResourceV2('opr' + 'a'.repeat(16), tableId);
+      return { publish, cleanup: data.recordTrash.deleteMany };
+    }
     for await (const event of service.restoreRecordTableResourceV2Stream(
       'trashOperation',
       tableId
@@ -111,6 +125,25 @@ describe('TrashService trusted stream creator provenance', () => {
     expect(execute).toHaveBeenCalledOnce();
     return { publish, cleanup: data.recordTrash.deleteMany };
   };
+
+  it.each([
+    'authority_matrix.record_create_forbidden',
+    'authority_matrix.record_create_fields_forbidden',
+  ])('returns HTTP 403 when record restoration reports %s', async (code) => {
+    await expect(
+      runRestore(
+        {
+          id: 'error',
+          phase: 'restoring',
+          batchIndex: 0,
+          totalInserted: 0,
+          message: 'Record creation denied',
+          code,
+        },
+        true
+      )
+    ).rejects.toMatchObject({ status: 403 });
+  });
 
   it('keeps persisted creators and refreshes the grid once across committed batches', async () => {
     const { publish, cleanup } = await runRestore({ id: 'done', restoredCount: 2 });

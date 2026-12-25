@@ -303,7 +303,8 @@ export class ImportOpenApiV2Service {
       progress: IImportProgress,
       sheet: { index: number; count: number; name: string; key: string }
     ) => void,
-    preparedSource?: IImportSource
+    preparedSource?: IImportSource,
+    sourceRowCounts?: ReadonlyMap<string, number>
   ): Promise<{ tables: ITableFullVo[]; sheets: IImportSheetSummary[] }> {
     await this.spaceDataDbMigrationGuard?.assertBaseWritable(baseId);
 
@@ -339,14 +340,16 @@ export class ImportOpenApiV2Service {
       for (const [sheetIndex, [sheetKey, worksheet]] of worksheets.entries()) {
         const skipData = remaining === 0;
         const sheetMax = skipData ? undefined : remaining;
-        let expectedRows: number | undefined;
+        const sourceRows = sourceRowCounts?.get(sheetKey);
+        let expectedRows = sourceRows;
+        let retriedWithLowerLimit = false;
         const sheetMeta = {
           index: sheetIndex,
           count: worksheets.length,
           name: worksheet.name,
           key: sheetKey,
         };
-        if (worksheet.importData && remaining !== undefined) {
+        if (worksheet.importData && remaining !== undefined && sourceRows == null) {
           const registry = container.resolve<IImportSourceRegistry>(
             v2CoreTokens.importSourceRegistry
           );
@@ -376,8 +379,14 @@ export class ImportOpenApiV2Service {
           maxRowCount: sheetMax,
           commandBus,
           context,
+          onLimitRetry: () => {
+            retriedWithLowerLimit = true;
+          },
           onProgress: (progress) => {
-            if (progress.phase !== 'completed') expectedRows = progress.totalRows ?? expectedRows;
+            // A capped retry can report fewer rows than the source or the quota probe.
+            if (progress.phase !== 'completed' && progress.totalRows != null) {
+              expectedRows = Math.max(expectedRows ?? 0, progress.totalRows);
+            }
             onProgress?.(progress, sheetMeta);
           },
         });
@@ -410,16 +419,17 @@ export class ImportOpenApiV2Service {
           status: 'completed',
         });
         tables.push(table);
+        const accountedRows = importedCount + (result.value.diagnostics?.skippedRows ?? 0);
+        const truncated =
+          worksheet.importData &&
+          (sourceRows != null
+            ? accountedRows < sourceRows
+            : skipData || retriedWithLowerLimit || accountedRows < (expectedRows ?? 0));
         sheets.push({
           name: worksheet.name,
           importedCount,
-          truncated:
-            skipData ||
-            Boolean(
-              worksheet.importData &&
-              expectedRows != null &&
-              importedCount + (result.value.diagnostics?.skippedRows ?? 0) < expectedRows
-            ),
+          truncated,
+          ...(truncated && sourceRows != null && { truncatedCount: sourceRows - accountedRows }),
           diagnostics: mapImportDiagnostics(result.value.diagnostics),
         });
         remaining = remainingImportRowCount(remaining, importedCount);
@@ -445,6 +455,7 @@ export class ImportOpenApiV2Service {
     maxRowCount: number | undefined;
     commandBus: ICommandBus;
     context: IExecutionContext;
+    onLimitRetry: () => void;
     onProgress: (progress: IImportProgress) => void;
   }): Promise<Result<ImportExcelResult, DomainError>> {
     const run = async (
@@ -486,6 +497,7 @@ export class ImportOpenApiV2Service {
     this.logger.warn(
       `Excel sheet "${input.worksheet.name}" exceeded the row limit; retrying with cap ${retryCap}`
     );
+    input.onLimitRetry();
     return run(retryCap);
   }
 
@@ -701,6 +713,7 @@ export class ImportOpenApiV2Service {
     let lastBatchIndex = -1;
     let diagnostics: IImportDiagnostics | undefined;
     let preparedExcel: PreparedExcelImportSource | undefined;
+    let sourceRowCounts: Map<string, number> | undefined;
 
     try {
       await this.spaceDataDbMigrationGuard?.assertBaseWritable(baseId);
@@ -778,11 +791,12 @@ export class ImportOpenApiV2Service {
       if (importOptions.fileType === SUPPORTEDTYPE.EXCEL) {
         preparedExcel = await this.prepareExcelSource(importOptions.attachmentUrl);
         const container = await this.v2ContainerService.getContainerForBase(baseId);
-        totalCount = await this.countExcelDataRows(
+        sourceRowCounts = await this.countExcelDataRows(
           container,
           preparedExcel.source,
           importOptions.worksheets
         );
+        for (const count of sourceRowCounts.values()) totalCount += count;
         queue.push(
           this.createImportProgressEvent({
             phase: 'preparing',
@@ -842,7 +856,8 @@ export class ImportOpenApiV2Service {
                   currentSheetTotal = 0;
                 }
               },
-              preparedExcel?.source
+              preparedExcel?.source,
+              sourceRowCounts
             );
       const tables = importResult.tables;
 
@@ -1021,14 +1036,11 @@ export class ImportOpenApiV2Service {
     container: Awaited<ReturnType<V2ContainerService['getContainerForBase']>>,
     source: IImportSource,
     worksheets: IImportOptionRo['worksheets']
-  ): Promise<number> {
+  ): Promise<Map<string, number>> {
+    const counts = new Map<string, number>();
     const registry = container.resolve<IImportSourceRegistry>(v2CoreTokens.importSourceRegistry);
     const adapterResult = registry.getAdapter('excel');
-    if (adapterResult.isErr()) {
-      return 0;
-    }
-
-    let total = 0;
+    if (adapterResult.isErr()) return counts;
     for (const [sheetKey, worksheet] of Object.entries(worksheets)) {
       if (!worksheet.importData) {
         continue;
@@ -1041,9 +1053,9 @@ export class ImportOpenApiV2Service {
         continue;
       }
       const skip = worksheet.useFirstRowAsHeader ? 1 : 0;
-      total += Math.max((await countSourceRows(parsed.value)) - skip, 0);
+      counts.set(sheetKey, Math.max((await countSourceRows(parsed.value)) - skip, 0));
     }
-    return total;
+    return counts;
   }
 
   private createImportProgressEvent(

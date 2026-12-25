@@ -4,6 +4,8 @@ import type { Result } from 'neverthrow';
 
 import { mergeOrderBy, resolveGroupByToOrderBy, resolveOrderBy } from '../commands/shared/orderBy';
 import { domainError, isNotFoundError, type DomainError } from '../domain/shared/DomainError';
+import type { ViewLinkRecordsQueryPlan } from '../domain/table/methods/createViewLinkRecordsQueryPlan';
+import type { RecordByIdsSpec } from '../domain/table/records/specs/RecordByIdsSpec';
 import type { IncomingLinkHostCondition } from '../domain/table/records/specs/IncomingLinkSelectedSpec';
 import { RecordConditionSpecBuilder } from '../domain/table/records/specs/RecordConditionSpecBuilder';
 import { TableRecord } from '../domain/table/records/TableRecord';
@@ -14,12 +16,50 @@ import * as TableRepositoryPort from '../ports/TableRepository';
 import { v2CoreTokens } from '../ports/tokens';
 import { GetViewLinkRecordsQuery } from './GetViewLinkRecordsQuery';
 import { QueryHandler, type IQueryHandler } from './QueryHandler';
+import type { RecordFilter } from './RecordFilterDto';
 import {
   buildRecordConditionSpec,
   replaceCurrentUserTagInFilter,
   sanitizeRecordFilter,
 } from './RecordFilterMapper';
 import { RecordSearch, resolveVisibleRowSearch } from './RecordSearch';
+
+/** Compose the same selector predicate for picker reads and bounded write admission reads. */
+export function buildViewLinkTargetConditionSpec(
+  context: IExecutionContext,
+  plan: ViewLinkRecordsQueryPlan,
+  sourceTable: Table,
+  targetTable: Table,
+  options: {
+    hostCondition?: IncomingLinkHostCondition;
+    /** Already held exclusive targets: apply both picker filters to this bounded selection. */
+    currentSelection?: RecordByIdsSpec;
+    savedViewFilter?: RecordFilter | null;
+  }
+) {
+  return safeTry(function* () {
+    const actorId = context.actorId.toString();
+    const selection =
+      options.currentSelection ?? (yield* plan.selectionSpec(sourceTable, targetTable, options));
+    const linkFilter = yield* plan.linkFilterSpec(targetTable, actorId);
+    const savedViewFilter = yield* sanitizeRecordFilter(
+      targetTable,
+      replaceCurrentUserTagInFilter(targetTable, options.savedViewFilter, actorId)
+    );
+    const savedViewSpec = savedViewFilter
+      ? yield* buildRecordConditionSpec(targetTable, savedViewFilter)
+      : undefined;
+    const builder = RecordConditionSpecBuilder.create();
+    let hasSpec = false;
+    for (const spec of [selection, linkFilter, savedViewSpec]) {
+      if (spec) {
+        builder.addConditionSpec(spec);
+        hasSpec = true;
+      }
+    }
+    return ok(hasSpec ? yield* builder.build() : undefined);
+  });
+}
 
 export type ViewLinkRecord = {
   readonly id: string;
@@ -115,37 +155,12 @@ export class GetViewLinkRecordsHandler implements IQueryHandler<
           }
         }
 
-        const specBuilder = RecordConditionSpecBuilder.create();
-        let hasConditionSpec = false;
-        const selectionSpec = yield* plan.selectionSpec(sourceTable, targetTable, {
-          hostCondition,
-        });
-        if (selectionSpec) {
-          specBuilder.addConditionSpec(selectionSpec);
-          hasConditionSpec = true;
-        }
-        const linkFilterSpec = yield* plan.linkFilterSpec(targetTable, context.actorId.toString());
-        if (linkFilterSpec) {
-          specBuilder.addConditionSpec(linkFilterSpec);
-          hasConditionSpec = true;
-        }
-
         let orderBy: TableRecordQueryRepositoryPort.ITableRecordQueryOptions['orderBy'];
+        let savedViewFilter: RecordFilter | null | undefined;
         if (filterByViewId) {
           const targetView = yield* targetTable.getView(filterByViewId);
           const defaults = yield* targetView.queryDefaults();
-          const defaultFilter = replaceCurrentUserTagInFilter(
-            targetTable,
-            defaults.filter(),
-            context.actorId.toString()
-          );
-          const sanitizedDefaultFilter = yield* sanitizeRecordFilter(targetTable, defaultFilter);
-          if (sanitizedDefaultFilter) {
-            specBuilder.addConditionSpec(
-              yield* buildRecordConditionSpec(targetTable, sanitizedDefaultFilter)
-            );
-            hasConditionSpec = true;
-          }
+          savedViewFilter = defaults.filter();
           const effectiveSort = defaults.manualSort() ? [] : defaults.sort();
           orderBy = mergeOrderBy(
             yield* resolveGroupByToOrderBy(defaults.group()),
@@ -156,7 +171,13 @@ export class GetViewLinkRecordsHandler implements IQueryHandler<
           orderBy = mergeOrderBy(undefined, undefined, undefined);
         }
 
-        const conditionSpec = hasConditionSpec ? yield* specBuilder.build() : undefined;
+        const conditionSpec = yield* buildViewLinkTargetConditionSpec(
+          context,
+          plan,
+          sourceTable,
+          targetTable,
+          { hostCondition, savedViewFilter }
+        );
         const search = resolveVisibleRowSearch(
           RecordSearch.fromOptionalTuple(
             query.search ? [query.search, plan.lookupFieldId().toString(), true] : undefined

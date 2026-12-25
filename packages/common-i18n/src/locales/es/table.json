@@ -1169,6 +1169,7 @@
       "importFinishedWithWarnings": "Importación finalizada con advertencias sobre los datos",
       "importSheetImported": "{{rowCount}} filas",
       "importSheetTruncated": "{{rowCount}} filas importadas (se alcanzó el límite de filas; se omitieron las filas restantes)",
+      "importSheetTruncatedCount": "Se importaron {{rowCount}} filas (se alcanzó el límite de filas y se omitieron {{truncatedCount}})",
       "importSheetFailed": "Error ({{error}})",
       "importSummaryHint": "Revise cada tabla antes de cerrar.",
       "importInvalidDateCells": "Celdas con fechas no válidas que se dejaron vacías: {{count}}. Años admitidos: 0001–9999.",

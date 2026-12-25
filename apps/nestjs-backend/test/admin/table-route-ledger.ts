@@ -291,7 +291,8 @@ export const TABLE_ROUTE_LEDGER = {
   'GET /api/table/:tableId/field/:fieldId/public-file/status': 'host',
   'POST /api/table/:tableId/field/:fieldId/public-file/retry': 'host',
   // RecordController
-  // Record data engine; history is host, auto-fill is async task orchestration.
+  // Record data engine; history and the limits of a role are host, auto-fill is async task
+  // orchestration.
   'DELETE /api/table/:tableId/record': 'v2-only',
   'DELETE /api/table/:tableId/record/:recordId': 'v2-only',
   'GET /api/table/:tableId/record': 'v2-only',
@@ -300,6 +301,7 @@ export const TABLE_ROUTE_LEDGER = {
   'GET /api/table/:tableId/record/:recordId/status': 'v2-only',
   'GET /api/table/:tableId/record/collaborators': 'v2-only',
   'GET /api/table/:tableId/record/history': 'host',
+  'GET /api/table/:tableId/record/socket/read-limits': 'host',
   'PATCH /api/table/:tableId/record': 'v2-only',
   'PATCH /api/table/:tableId/record/:recordId': 'v2-only',
   'POST /api/table/:tableId/record': 'v2-only',

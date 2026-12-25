@@ -8,6 +8,10 @@ import { has, intersection, isEmpty, keyBy } from 'lodash';
 import { InjectModel } from 'nest-knexjs';
 import { CollaboratorService } from '../../features/collaborator/collaborator.service';
 import {
+  appendCollaboratorAssignment,
+  type IAssignments,
+} from '../../features/notification/collaborator-assignments';
+import {
   maxCollaboratorNotifyRecordTitles,
   NotificationService,
 } from '../../features/notification/notification.service';
@@ -54,7 +58,7 @@ export class CollaboratorNotificationListener {
       return;
     }
 
-    await this.updateTableRecord(listenerEvent, userFieldIds, userFields);
+    await this.updateTableRecord(listenerEvent, userFields);
   }
 
   private hasRelevantFields(
@@ -72,7 +76,6 @@ export class CollaboratorNotificationListener {
 
   private async updateTableRecord(
     event: RecordCreateEvent | RecordUpdateEvent,
-    userFieldIds: string[],
     userFields: Record<string, IUserField>
   ): Promise<void> {
     const {
@@ -83,7 +86,7 @@ export class CollaboratorNotificationListener {
       Boolean
     ) as (IRecord | IChangeRecord)[];
 
-    const notificationData = this.extractNotificationData(recordSets, userFieldIds);
+    const notificationData = this.extractNotificationData(recordSets, userFields);
     const candidateUserIds = Object.keys(notificationData);
     if (!candidateUserIds.length) {
       return;
@@ -112,13 +115,16 @@ export class CollaboratorNotificationListener {
     const recordTitlesMap = keyBy(recordTitles, 'id');
 
     for (const userId of recipientIds) {
-      const { fieldId, recordIds } = notificationData[userId]!;
+      const { fieldId, recordIds, fieldNamesByRecord, fieldIdsByRecord } =
+        notificationData[userId]!;
       const field = userFields[fieldId];
       const recordIdsForTitles = recordIds.slice(0, maxCollaboratorNotifyRecordTitles);
 
       await this.notificationService.sendCollaboratorNotify({
         fromUserId: user?.id || '',
         toUserId: userId,
+        ...(fieldNamesByRecord && { fieldNamesByRecord }),
+        ...(fieldIdsByRecord && { fieldIdsByRecord }),
         refRecord: {
           baseId: field.baseId,
           tableId: tableId,
@@ -133,36 +139,34 @@ export class CollaboratorNotificationListener {
 
   private extractNotificationData(
     records: (IRecord | IChangeRecord)[],
-    userFieldIds: string[]
-  ): Record<string, { fieldId: string; recordIds: string[] }> {
-    return records.reduce<Record<string, { fieldId: string; recordIds: string[] }>>(
-      (acc, record) => {
-        const { id: recordId, fields: changeFields } = record;
+    userFields: Record<string, IUserField>
+  ): Record<string, IAssignments> {
+    return records.reduce<Record<string, IAssignments>>((acc, record) => {
+      const { id: recordId, fields: changeFields } = record;
 
-        if (!recordId || !changeFields) {
-          return acc;
-        }
-
-        Object.entries(changeFields).forEach(([fieldId, value]) => {
-          const cellValue = has(value, 'newValue') ? (value as IChangeValue).newValue : value;
-
-          if (userFieldIds.includes(fieldId) && cellValue) {
-            const collaborators = Array.isArray(cellValue) ? cellValue : [cellValue];
-
-            collaborators.forEach((collaborator: IUserCellValue) => {
-              const userId = collaborator.id;
-              if (!acc[userId]) {
-                acc[userId] = { fieldId, recordIds: [recordId] };
-              } else {
-                acc[userId].recordIds.push(recordId);
-              }
-            });
-          }
-        });
+      if (!recordId || !changeFields) {
         return acc;
-      },
-      {}
-    );
+      }
+
+      Object.entries(changeFields).forEach(([fieldId, value]) => {
+        const cellValue = has(value, 'newValue') ? (value as IChangeValue).newValue : value;
+
+        if (userFields[fieldId] && cellValue) {
+          const collaborators = Array.isArray(cellValue) ? cellValue : [cellValue];
+
+          collaborators.forEach((collaborator: IUserCellValue) => {
+            appendCollaboratorAssignment(
+              acc,
+              collaborator.id,
+              fieldId,
+              recordId,
+              userFields[fieldId].fieldName
+            );
+          });
+        }
+      });
+      return acc;
+    }, {});
   }
 
   private async fetchUserFields(tableId: string) {

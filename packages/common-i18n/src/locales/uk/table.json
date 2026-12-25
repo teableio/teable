@@ -1192,6 +1192,7 @@
       "importFinishedWithWarnings": "Імпорт завершено з попередженнями щодо даних",
       "importSheetImported": "Рядків: {{rowCount}}",
       "importSheetTruncated": "Імпортовано рядків: {{rowCount}} (досягнуто ліміту рядків, решту рядків пропущено)",
+      "importSheetTruncatedCount": "Імпортовано рядків: {{rowCount}} (досягнуто ліміту, пропущено рядків: {{truncatedCount}})",
       "importSheetFailed": "Помилка ({{error}})",
       "importSummaryHint": "Перевірте кожну таблицю перед закриттям.",
       "importInvalidDateCells": "Комірок із некоректною датою залишено порожніми: {{count}}. Підтримувані роки: 0001–9999.",

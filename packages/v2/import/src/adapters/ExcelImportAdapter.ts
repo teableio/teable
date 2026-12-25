@@ -50,15 +50,24 @@ async function scanHeader(physical: AsyncIterator<PhysicalExcelRow>) {
   const prefix: PhysicalExcelRow[] = [];
   let header: PhysicalExcelRow | undefined;
   let filled = 0;
+  let lastNonEmptyIndex = -1;
   let next = await physical.next();
   while (!next.done) {
     prefix.push(next.value);
     if (next.value.index >= excelHeaderScanRows) break;
     const count = next.value.values.reduce((sum, value) => sum + (value?.trim() ? 1 : 0), 0);
-    if (count > filled) {
+    // Only a gap immediately after the candidate signals a separate title block.
+    // A later gap inside the data must not discard rows already seen.
+    const separated =
+      header?.index === lastNonEmptyIndex && next.value.index > lastNonEmptyIndex + 1;
+    if (
+      count > filled &&
+      (!header || filled === 1 || separated || next.value.values.length > header.values.length)
+    ) {
       filled = count;
       header = next.value;
     }
+    if (count > 0) lastNonEmptyIndex = next.value.index;
     next = await physical.next();
   }
   return { prefix, header, exhausted: next.done === true };

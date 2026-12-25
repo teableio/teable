@@ -250,10 +250,15 @@ export class PinService {
     return aggregate._max.order || 0;
   }
 
+  /** Editions can narrow the collaborator-scoped result before exposing or adding a pin. */
+  protected filterVisiblePinRows(rows: IPinRow[]): IPinRow[] | Promise<IPinRow[]> {
+    return rows;
+  }
+
   /**
    * Whether the caller may pin `id`: the type's own list branch, run against a stand-in pin row,
-   * finds it alive and inside the caller's bases and spaces. A foreign or missing id answers the
-   * same way, so adding a pin is not an existence check either.
+   * finds it alive and readable by the caller. A hidden, foreign or missing id answers the same
+   * way, so adding a pin is not an existence check either.
    */
   private async isPinnable(type: PinType, id: string): Promise<boolean> {
     const source = this.pinSources[type];
@@ -265,8 +270,8 @@ export class PinService {
       )
     );
     const { query } = await source(candidate, await this.getPinAccess());
-    const rows = await this.prismaService.$queryRawUnsafe<unknown[]>(query.limit(1).toQuery());
-    return rows.length > 0;
+    const rows = await this.prismaService.$queryRawUnsafe<IPinRow[]>(query.limit(1).toQuery());
+    return (await this.filterVisiblePinRows(rows)).length > 0;
   }
 
   async addPin(query: AddPinRo) {
@@ -339,8 +344,9 @@ export class PinService {
       .orderBy('order', 'asc')
       .toQuery();
     const rows = await this.prismaService.$queryRawUnsafe<IPinRow[]>(statement);
+    const visibleRows = await this.filterVisiblePinRows(rows);
 
-    return rows.map((row) => {
+    return visibleRows.map((row) => {
       const type = row.type as PinType;
       return {
         id: row.id,

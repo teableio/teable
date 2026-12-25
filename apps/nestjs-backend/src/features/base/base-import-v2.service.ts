@@ -97,10 +97,10 @@ import {
 } from './base-import-preview';
 import { notifyBaseImportWarnings, type IBaseImportWarnings } from './base-import-warnings';
 import { DotTeaStructureError, readDotTeaStructureJson } from './dottea-structure-reader';
+import { ImportAttachmentTargets } from './import-attachment-targets';
 import { getLegacyFormulaTables, checkLegacyFormulaCsv } from './legacy-formula-cache';
 import {
   filterImportAttachmentCells,
-  parseImportAttachmentEntryName,
   pinImportAttachmentCell,
   replaceStringByMap,
   resolveImportAttachmentPaths,
@@ -1314,6 +1314,18 @@ export class BaseImportV2Service {
 
   private async importAttachmentFilesV2(db: Kysely<unknown>, path: string) {
     const bucket = StorageAdapter.getBucket(UploadType.Table);
+    const targets = new ImportAttachmentTargets({
+      hasToken: async (token) => {
+        const existing = await sql<{ id: string }>`
+          select "id"
+          from "attachments"
+          where "token" = ${token}
+          limit 1
+        `.execute(db);
+        return existing.rows.length > 0;
+      },
+      hasObject: (objectPath) => this.storageAdapter.fileExists(bucket, objectPath),
+    });
 
     await this.forEachDotTeaEntry(
       path,
@@ -1323,31 +1335,19 @@ export class BaseImportV2Service {
         (entryPath.split('.').pop() ?? '') !== 'csv',
       async (entry) => {
         const entryName = entry.path.replace(attachmentsDirPrefix, '');
-        const parsed = parseImportAttachmentEntryName(entryName);
-        if (!parsed) {
-          this.logger.warn(`[base import attachment] skip invalid entry: ${entryName}`);
-          entry.autodrain();
-          return;
-        }
-        const { isThumbnail, key: finalToken, extension } = parsed;
-        const finalPath = isThumbnail
-          ? `table/${finalToken}`
-          : `${StorageAdapter.getDir(UploadType.Table)}/${finalToken}`;
-        const existing = await sql<{ id: string }>`
-          select "id"
-          from "attachments"
-          where "token" = ${finalToken}
-          limit 1
-        `.execute(db);
-
-        if (existing.rows[0]) {
+        const target = await targets.resolve(entryName);
+        if ('skipped' in target) {
+          const message = `[base import attachment] skip ${entryName}: ${target.skipped}`;
+          target.skipped === 'invalid name'
+            ? this.logger.warn(message)
+            : this.logger.debug(message);
           entry.autodrain();
           return;
         }
 
-        await this.storageAdapter.uploadFileStream(bucket, finalPath, entry, {
+        await this.storageAdapter.uploadFileStream(bucket, target.path, entry, {
           // eslint-disable-next-line @typescript-eslint/naming-convention
-          'Content-Type': this.getAttachmentMimeType(extension),
+          'Content-Type': this.getAttachmentMimeType(target.extension),
         });
       }
     );

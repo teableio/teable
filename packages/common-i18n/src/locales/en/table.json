@@ -1146,6 +1146,7 @@
       "importFinishedWithWarnings": "Import finished with data warnings",
       "importSheetImported": "{{rowCount}} rows",
       "importSheetTruncated": "Imported {{rowCount}} rows (row limit reached, remaining rows skipped)",
+      "importSheetTruncatedCount": "Imported {{rowCount}} rows (row limit reached, {{truncatedCount}} rows skipped)",
       "importSheetFailed": "Failed ({{error}})",
       "importSummaryHint": "Review each table before closing.",
       "importInvalidDateCells": "{{count}} invalid date cells were left empty. Supported years: 0001–9999.",

@@ -1146,6 +1146,7 @@
       "importFinishedWithWarnings": "İçe aktarma veri uyarılarıyla tamamlandı",
       "importSheetImported": "{{rowCount}} satır",
       "importSheetTruncated": "{{rowCount}} satır içe aktarıldı (satır sınırına ulaşıldı, kalan satırlar atlandı)",
+      "importSheetTruncatedCount": "{{rowCount}} satır içe aktarıldı (satır sınırına ulaşıldı, {{truncatedCount}} satır atlandı)",
       "importSheetFailed": "Başarısız ({{error}})",
       "importSummaryHint": "Kapatmadan önce her tabloyu gözden geçirin.",
       "importInvalidDateCells": "Geçersiz tarih içeren {{count}} hücre boş bırakıldı. Desteklenen yıllar: 0001–9999.",

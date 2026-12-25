@@ -1192,6 +1192,7 @@
       "importFinishedWithWarnings": "Импорт завершён с предупреждениями о данных",
       "importSheetImported": "Строк: {{rowCount}}",
       "importSheetTruncated": "Импортировано строк: {{rowCount}} (достигнут лимит строк, остальные строки пропущены)",
+      "importSheetTruncatedCount": "Импортировано строк: {{rowCount}} (достигнут лимит, пропущено строк: {{truncatedCount}})",
       "importSheetFailed": "Ошибка ({{error}})",
       "importSummaryHint": "Проверьте каждую таблицу перед закрытием.",
       "importInvalidDateCells": "Ячеек с некорректной датой оставлено пустыми: {{count}}. Поддерживаемые годы: 0001–9999.",

@@ -345,7 +345,7 @@ describe('BaseVcsController routes & NestVcsAccessPolicy', () => {
 
     const container = {
       resolve: (token: unknown) => (token === v2CoreTokens.queryBus ? queryBus : runner),
-      isRegistered: () => true,
+      isRegistered: (token: unknown) => token === v2CoreTokens.recordQueryPluginRunner,
     } as unknown as DependencyContainer;
 
     const policy = new NestVcsAccessPolicy(prisma, permissions, cls).forContainer(container);

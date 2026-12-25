@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { PassThrough, Readable } from 'node:stream';
+import { DotTeaParser } from '@teable/v2-dottea';
 import archiver from 'archiver';
 import * as unzipper from 'unzipper';
 import { describe, expect, it } from 'vitest';
@@ -57,6 +58,75 @@ const streamParse = async (zip: Buffer, chunkSize: number) => {
   return parsed;
 };
 
+describe('v2 .tea structure import', () => {
+  it('preserves only the outer lookup conditions when looking up a conditional rollup', async () => {
+    const foreignTableId = `tbl${'f'.repeat(16)}`;
+    const linkFieldId = `fld${'l'.repeat(16)}`;
+    const lookupFieldId = `fld${'r'.repeat(16)}`;
+    const quantityId = `fld${'q'.repeat(16)}`;
+    const nameId = `fld${'n'.repeat(16)}`;
+    const ids = { foreignTableId, linkFieldId, lookupFieldId };
+    const options = {
+      foreignTableId,
+      lookupFieldId: quantityId,
+      expression: 'sum({values})',
+      filter: {
+        conjunction: 'and',
+        filterSet: [{ fieldId: quantityId, operator: 'isGreater', value: 0 }],
+      },
+    };
+    const filter = {
+      conjunction: 'and',
+      filterSet: [{ fieldId: quantityId, operator: 'isEmpty', value: null }],
+    };
+    const sort = { fieldId: nameId, order: 'asc' };
+    const lookups = [ids, { ...ids, filter, sort, limit: 1 }, { ...ids, sort, limit: 2 }];
+    const structure = {
+      tables: [
+        {
+          id: foreignTableId,
+          name: 'Details',
+          fields: [
+            { id: nameId, type: 'singleLineText', name: 'Name', isPrimary: true },
+            { id: quantityId, type: 'number', name: 'Quantity' },
+            { id: lookupFieldId, type: 'conditionalRollup', name: 'Total', options },
+          ],
+        },
+        {
+          id: `tbl${'h'.repeat(16)}`,
+          name: 'Hosts',
+          fields: [
+            {
+              id: linkFieldId,
+              type: 'link',
+              name: 'Details',
+              options: { foreignTableId, lookupFieldId: nameId, relationship: 'manyMany' },
+            },
+            ...lookups.map((lookupOptions, index) => ({
+              id: `fld${String(index).repeat(16)}`,
+              name: `Lookup ${index}`,
+              type: 'conditionalRollup',
+              isLookup: true,
+              options,
+              lookupOptions,
+            })),
+          ],
+        },
+      ],
+    };
+    const bytes = await buildZip([
+      { name: 'structure.json', data: Buffer.from(JSON.stringify(structure)) },
+    ]);
+
+    const parsed = await new DotTeaParser().parseNormalizedStructure({
+      type: 'buffer',
+      data: bytes,
+    });
+    if (parsed.isErr()) throw new Error(parsed.error.message);
+    const fields = parsed.value.tables[1]!.fields.filter((field) => field.type === 'lookup');
+    expect(fields.map((field) => field.options)).toEqual(lookups);
+  });
+});
 describe('streaming .tea parse', () => {
   it.each([65536, 7])(
     'reads stored entries containing the descriptor signature (chunk size %i)',

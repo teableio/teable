@@ -1123,6 +1123,7 @@
       "importFinishedWithWarnings": "インポートが完了しました（データに関する警告があります）",
       "importSheetImported": "{{rowCount}} 行",
       "importSheetTruncated": "{{rowCount}} 行をインポートしました（行数上限に達したため、残りの行はスキップされました）",
+      "importSheetTruncatedCount": "{{rowCount}} 行をインポートしました（上限に達したため、{{truncatedCount}} 行をスキップしました）",
       "importSheetFailed": "失敗（{{error}}）",
       "importSummaryHint": "閉じる前に各テーブルの結果を確認してください。",
       "importInvalidDateCells": "無効な日付のセル {{count}} 件を空欄にしました。対応する年の範囲は 0001～9999 年です。",

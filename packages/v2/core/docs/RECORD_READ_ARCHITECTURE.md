@@ -156,7 +156,10 @@ Remaining gaps (explicit hybrid residuals — do not grow this list without revi
 
 - Search-hit `queryExtra` may still call V1 `getDocIdsByQuery`; normal list/count search and V2
   search-match projections apply field masks in SQL.
-- selection and realtime operation delivery / subscription invalidation remain hybrid
+- selection and subscription invalidation remain hybrid; realtime operations are published once
+  and cut down per connection (`share-db/limited-record-ops.middleware.ts`): fields no role shows
+  are taken out, and where a role's row filter decides, the edited values are read again through
+  the snapshot path above
 - share-view ShareDB row reads still use the dedicated V1 share scope; initial record projection is
   intersected with the server-owned shared-field allow-list
 - filter/sort side-channels on masked physical columns (prefer SQL CASE later)

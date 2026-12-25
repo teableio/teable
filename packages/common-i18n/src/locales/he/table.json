@@ -1169,6 +1169,7 @@
       "importFinishedWithWarnings": "הייבוא הסתיים עם אזהרות לגבי הנתונים",
       "importSheetImported": "{{rowCount}} שורות",
       "importSheetTruncated": "יובאו {{rowCount}} שורות (הושגה מגבלת השורות, שאר השורות דולגו)",
+      "importSheetTruncatedCount": "יובאו {{rowCount}} שורות (הגעת למגבלת השורות, {{truncatedCount}} שורות דולגו)",
       "importSheetFailed": "נכשל ({{error}})",
       "importSummaryHint": "יש לבדוק כל טבלה לפני הסגירה.",
       "importInvalidDateCells": "תאי תאריך לא תקינים שנותרו ריקים: {{count}}. השנים הנתמכות: 0001–9999.",

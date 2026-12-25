@@ -1123,6 +1123,7 @@
       "importFinishedWithWarnings": "导入完成（存在数据警告）",
       "importSheetImported": "{{rowCount}} 行",
       "importSheetTruncated": "已导入 {{rowCount}} 行（超出上限，已跳过剩余行）",
+      "importSheetTruncatedCount": "已导入 {{rowCount}} 行（超出上限，另有 {{truncatedCount}} 行未导入）",
       "importSheetFailed": "失败（{{error}}）",
       "importSummaryHint": "请确认各表导入结果后再关闭。",
       "importInvalidDateCells": "{{count}} 个无效日期单元格已置空，支持的年份范围为 0001–9999。",

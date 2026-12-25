@@ -1169,6 +1169,7 @@
       "importFinishedWithWarnings": "Importazione completata con avvisi sui dati",
       "importSheetImported": "{{rowCount}} righe",
       "importSheetTruncated": "{{rowCount}} righe importate (limite di righe raggiunto, righe rimanenti saltate)",
+      "importSheetTruncatedCount": "Importate {{rowCount}} righe (limite raggiunto, {{truncatedCount}} righe ignorate)",
       "importSheetFailed": "Non riuscito ({{error}})",
       "importSummaryHint": "Controlla ogni tabella prima di chiudere.",
       "importInvalidDateCells": "Celle con date non valide lasciate vuote: {{count}}. Anni supportati: 0001–9999.",

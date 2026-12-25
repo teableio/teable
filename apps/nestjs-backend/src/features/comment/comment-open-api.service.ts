@@ -915,9 +915,7 @@ export class CommentOpenApiService {
       return;
     }
 
-    // Mentions carry raw user ids from the client and the message embeds the
-    // record's primary value, so only people who can see the record (base or
-    // space collaborators) may be notified.
+    // Mentions carry raw user ids. Check membership here and row access at delivery.
     const collaborators = await this.collaboratorService.getUserCollaboratorsByTableId(tableId, {
       containsIn: { keys: ['id'], values: candidateUserIds },
     });
@@ -935,15 +933,19 @@ export class CommentOpenApiService {
     };
 
     subscribeUsersIds.forEach((userId) => {
-      this.notificationService.sendCommentNotify({
-        baseId,
-        tableId,
-        recordId,
-        commentId,
-        toUserId: userId,
-        message,
-        fromUserId,
-      });
+      void this.notificationService
+        .sendCommentNotify({
+          baseId,
+          tableId,
+          recordId,
+          commentId,
+          toUserId: userId,
+          message,
+          fromUserId,
+        })
+        .catch((error) => {
+          this.logger.warn(`Comment notification failed for ${commentId}: ${String(error)}`);
+        });
     });
   }
 

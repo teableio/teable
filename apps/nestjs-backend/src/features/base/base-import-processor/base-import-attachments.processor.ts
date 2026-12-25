@@ -9,7 +9,7 @@ import * as unzipper from 'unzipper';
 import { Processor } from '../../../utils/queue-processor';
 import StorageAdapter from '../../attachments/plugins/adapter';
 import { InjectStorageAdapter } from '../../attachments/plugins/storage';
-import { parseImportAttachmentEntryName } from '../utils';
+import { ImportAttachmentTargets } from '../import-attachment-targets';
 import {
   BASE_IMPORT_ATTACHMENTS_CSV_QUEUE,
   BaseImportAttachmentsCsvQueueProcessor,
@@ -105,10 +105,15 @@ export class BaseImportAttachmentsQueueProcessor extends WorkerHost {
     const parser = unzipper.Parse({ forceStream: true });
     zipStream.pipe(parser);
     const bucket = StorageAdapter.getBucket(UploadType.Table);
+    const targets = new ImportAttachmentTargets({
+      hasToken: async (token) =>
+        (await this.prismaService.txClient().attachments.count({ where: { token } })) > 0,
+      hasObject: (objectPath) => this.storageAdapter.fileExists(bucket, objectPath),
+    });
 
     try {
       for await (const entry of parser.pipe(new PassThrough({ objectMode: true }))) {
-        await this.processAttachmentEntry(entry, bucket);
+        await this.processAttachmentEntry(entry, bucket, targets);
       }
 
       this.logger.log(`[base import attachment] all finished`);
@@ -117,7 +122,11 @@ export class BaseImportAttachmentsQueueProcessor extends WorkerHost {
     }
   }
 
-  private async processAttachmentEntry(entry: unzipper.Entry, bucket: string) {
+  private async processAttachmentEntry(
+    entry: unzipper.Entry,
+    bucket: string,
+    targets: ImportAttachmentTargets
+  ) {
     const filePath = entry.path;
     const fileSuffix = filePath.split('.').pop() ?? '';
 
@@ -133,36 +142,21 @@ export class BaseImportAttachmentsQueueProcessor extends WorkerHost {
     let passThrough: PassThrough | undefined;
     try {
       const entryName = filePath.replace('attachments/', '');
-      const parsed = parseImportAttachmentEntryName(entryName);
-      if (!parsed) {
-        this.logger.warn(`[base import attachment] skip invalid entry: ${entryName}`);
+      const target = await targets.resolve(entryName);
+      if ('skipped' in target) {
+        this.logger.log(`[base import attachment] skip ${entryName}: ${target.skipped}`);
         entry.autodrain();
         return;
       }
-      const { isThumbnail, key: finalToken, extension } = parsed;
-      const mimeType = this.getFileMimeType(extension);
-      const pathDir = StorageAdapter.getDir(UploadType.Table);
-      const finalPath = isThumbnail ? `table/${finalToken}` : `${pathDir}/${finalToken}`;
 
       this.logger.log(`[base import attachment] start upload: ${entryName}`);
-
-      const existing = await this.prismaService.txClient().attachments.findUnique({
-        where: { token: finalToken },
-        select: { id: true },
-      });
-
-      if (existing) {
-        this.logger.log(`[base import attachment]  already exists: ${entryName}`);
-        entry.autodrain();
-        return;
-      }
 
       passThrough = new PassThrough();
       entry.pipe(passThrough);
 
-      await this.storageAdapter.uploadFileStream(bucket, finalPath, passThrough, {
+      await this.storageAdapter.uploadFileStream(bucket, target.path, passThrough, {
         // eslint-disable-next-line @typescript-eslint/naming-convention
-        'Content-Type': mimeType,
+        'Content-Type': this.getFileMimeType(target.extension),
       });
 
       this.logger.log(`[base import attachment] ${entryName} finished: ${entryName}`);

@@ -242,7 +242,8 @@ const ImportDiagnosticsPanel = ({ diagnostics }: { diagnostics: IImportDiagnosti
 };
 
 const ImportSummaryPanel = ({ sheets }: { sheets: IImportSheetSummary[] }) => {
-  const { t } = useTranslation(['table', 'sdk']);
+  const { t, i18n } = useTranslation(['table', 'sdk']);
+  const locale = i18n.resolvedLanguage ?? i18n.language;
   const hasError = sheets.some((sheet) => Boolean(sheet.error));
   const hasTruncated = sheets.some((sheet) => sheet.truncated);
   const hasWarnings = sheets.some(
@@ -253,6 +254,24 @@ const ImportSummaryPanel = ({ sheets }: { sheets: IImportSheetSummary[] }) => {
   useEffect(() => {
     headingRef.current?.focus();
   }, []);
+
+  const sheetMessage = (sheet: IImportSheetSummary) => {
+    if (sheet.error) {
+      return t('table:import.tips.importSheetFailed', {
+        error: sheet.localization
+          ? getLocalizationMessage(sheet.localization, t as unknown as ILocaleFunction, 'sdk')
+          : sheet.error,
+      });
+    }
+    const rowCount = sheet.importedCount;
+    if (!sheet.truncated) return t('table:import.tips.importSheetImported', { rowCount });
+    if (sheet.truncatedCount == null)
+      return t('table:import.tips.importSheetTruncated', { rowCount });
+    return t('table:import.tips.importSheetTruncatedCount', {
+      rowCount: rowCount.toLocaleString(locale),
+      truncatedCount: sheet.truncatedCount.toLocaleString(locale),
+    });
+  };
 
   return (
     <div className="row-start-2 flex min-h-0 flex-1 flex-col gap-3 overflow-hidden py-1">
@@ -298,23 +317,7 @@ const ImportSummaryPanel = ({ sheets }: { sheets: IImportSheetSummary[] }) => {
                       : 'text-muted-foreground'
                 }`}
               >
-                {isError
-                  ? t('table:import.tips.importSheetFailed', {
-                      error: sheet.localization
-                        ? getLocalizationMessage(
-                            sheet.localization,
-                            t as unknown as ILocaleFunction,
-                            'sdk'
-                          )
-                        : (sheet.error ?? ''),
-                    })
-                  : isTruncated
-                    ? t('table:import.tips.importSheetTruncated', {
-                        rowCount: sheet.importedCount,
-                      })
-                    : t('table:import.tips.importSheetImported', {
-                        rowCount: sheet.importedCount,
-                      })}
+                {sheetMessage(sheet)}
               </div>
               {sheet.diagnostics && <ImportDiagnosticsPanel diagnostics={sheet.diagnostics} />}
             </li>
