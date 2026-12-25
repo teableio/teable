@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import type { ILocalization, INotificationBuffer, INotificationUrl } from '@teable/core';
 import {
   assertNever,
@@ -34,6 +34,10 @@ import { CoalesceMode, CoalesceService } from '../coalesce/coalesce.service';
 import { MailMergeGroup, type ISendMailOptions } from '../mail-sender/mail-helpers';
 import { MailSenderService } from '../mail-sender/mail-sender.service';
 import { UserService } from '../user/user.service';
+import {
+  RECORD_NOTIFICATION_AUTHORITY,
+  type IRecordNotificationAuthority,
+} from './record-notification-authority';
 
 type INotifyEmailConfig = {
   title: string | ILocalization<I18nPath>;
@@ -41,6 +45,12 @@ type INotifyEmailConfig = {
   buttonUrl?: string;
   buttonText?: string | ILocalization<I18nPath>;
   mergeGroup?: MailMergeGroup;
+  comment?: {
+    baseId: string;
+    tableId: string;
+    recordId: string;
+    withoutTitle: ILocalization<I18nPath>;
+  };
   /** The message is markup of its own (report links) rather than plain text. */
   htmlBody?: boolean;
 };
@@ -72,6 +82,8 @@ const resolveCollaboratorNotifyQuietMs = (): number => {
 type ICollaboratorNotifyParams = {
   fromUserId: string;
   toUserId: string;
+  fieldNamesByRecord?: Record<string, string>;
+  fieldIdsByRecord?: Record<string, string[]>;
   refRecord: {
     baseId: string;
     tableId: string;
@@ -83,19 +95,45 @@ type ICollaboratorNotifyParams = {
 };
 
 /** Buffered notifies to one user from one actor in one table, as the one notify they become. */
+const appendMergedFieldIds = (
+  fieldIdsByRecord: Record<string, string[]> | undefined,
+  id: string,
+  fieldIds: readonly string[] | undefined
+): Record<string, string[]> | undefined => {
+  if (!fieldIds?.length) return fieldIdsByRecord;
+  const target = (fieldIdsByRecord ??= {});
+  target[id] = [...new Set([...(target[id] ?? []), ...fieldIds])];
+  return target;
+};
+
 const mergeCollaboratorNotifies = (
   notifies: ICollaboratorNotifyParams[]
 ): ICollaboratorNotifyParams => {
   const [first] = notifies;
+  const recordIds = new Set<string>();
+  let fieldNamesByRecord: Record<string, string> | undefined;
+  let fieldIdsByRecord: Record<string, string[]> | undefined;
+  for (const { refRecord, fieldNamesByRecord: names, fieldIdsByRecord: ids } of notifies) {
+    for (const id of refRecord.recordIds) {
+      if (!recordIds.has(id)) {
+        recordIds.add(id);
+        const fieldName = names?.[id] ?? refRecord.fieldName;
+        if (fieldName !== first.refRecord.fieldName) (fieldNamesByRecord ??= {})[id] = fieldName;
+      }
+      fieldIdsByRecord = appendMergedFieldIds(fieldIdsByRecord, id, ids?.[id]);
+    }
+  }
   const recordTitles = uniqBy(
     notifies.flatMap(({ refRecord }) => refRecord.recordTitles),
     'id'
   );
   return {
     ...first,
+    fieldNamesByRecord,
+    ...(fieldIdsByRecord ? { fieldIdsByRecord } : {}),
     refRecord: {
       ...first.refRecord,
-      recordIds: uniq(notifies.flatMap(({ refRecord }) => refRecord.recordIds)),
+      recordIds: [...recordIds],
       recordTitles: recordTitles.slice(0, maxCollaboratorNotifyRecordTitles),
     },
   };
@@ -178,12 +216,16 @@ export class NotificationService {
     private readonly userService: UserService,
     @MailConfig() private readonly mailConfig: IMailConfig,
     private readonly i18n: I18nService<I18nTranslations>,
-    private readonly coalesceService: CoalesceService
+    private readonly coalesceService: CoalesceService,
+    @Optional()
+    @Inject(RECORD_NOTIFICATION_AUTHORITY)
+    private readonly recordAuthority?: IRecordNotificationAuthority
   ) {
     this.coalesceService.onFlush<ICollaboratorNotifyParams>(
       COLLABORATOR_NOTIFY_SCOPE,
       async (_key, notifies) => {
-        await this.createCollaboratorNotify(mergeCollaboratorNotifies(notifies));
+        const current = await this.scopeAssignments(mergeCollaboratorNotifies(notifies));
+        if (current) await this.createCollaboratorNotify(current);
       },
       // Buffered as the one notify the batch becomes, however long writes keep coming
       (notifies) => [mergeCollaboratorNotifies(notifies)]
@@ -242,22 +284,82 @@ export class NotificationService {
     if (fromUserId === toUserId) {
       return;
     }
+    // An inaccessible edit must not start or prolong the recipient's quiet window.
+    let current: ICollaboratorNotifyParams | undefined;
+    try {
+      current = await this.scopeAssignments(params);
+    } catch (error) {
+      this.logger.warn(
+        `Cannot check assignment visibility for ${refRecord.tableId}: ${String(error)}`
+      );
+      return;
+    }
+    if (!current) return;
     const quietMs = resolveCollaboratorNotifyQuietMs();
     const opened =
       quietMs <= 0 ||
       (await this.coalesceService.add(
         COLLABORATOR_NOTIFY_SCOPE,
         `${fromUserId}:${toUserId}:${refRecord.tableId}`,
-        params,
+        current,
         { mode: CoalesceMode.Quiet, windowMs: quietMs }
       ));
     if (opened) {
-      await this.createCollaboratorNotify(params);
+      await this.createCollaboratorNotify(current);
     }
   }
 
+  private async scopeAssignments(
+    params: ICollaboratorNotifyParams
+  ): Promise<ICollaboratorNotifyParams | undefined> {
+    const { refRecord, toUserId, fieldNamesByRecord, fieldIdsByRecord } = params;
+    const scope = await this.recordAuthority?.scope(
+      refRecord.baseId,
+      refRecord.tableId,
+      toUserId,
+      refRecord.recordIds,
+      maxCollaboratorNotifyRecordTitles,
+      fieldIdsByRecord
+    );
+    if (!scope) return params;
+    if (!scope.recordIds.length) return;
+    const nameFor = (id: string) =>
+      scope.fieldNamesByRecord?.[id] ?? fieldNamesByRecord?.[id] ?? refRecord.fieldName;
+    const firstFieldName = nameFor(scope.recordIds[0]);
+    const scopedNames: Record<string, string> = {};
+    for (const id of scope.recordIds) {
+      const name = nameFor(id);
+      if (name !== firstFieldName) scopedNames[id] = name;
+    }
+    const hasScopedNames = Object.keys(scopedNames).length > 0;
+    return {
+      ...params,
+      fieldNamesByRecord: hasScopedNames ? scopedNames : undefined,
+      ...(fieldIdsByRecord
+        ? {
+            fieldIdsByRecord: Object.fromEntries(
+              scope.recordIds.flatMap((id) =>
+                fieldIdsByRecord[id] ? [[id, fieldIdsByRecord[id]]] : []
+              )
+            ),
+          }
+        : {}),
+      refRecord: {
+        ...refRecord,
+        fieldName: firstFieldName,
+        recordIds: scope.recordIds,
+        recordTitles:
+          scope.recordTitles ?? refRecord.recordTitles.filter(({ id }) => scope.titleIds.has(id)),
+      },
+    };
+  }
+
   private async createCollaboratorNotify(params: ICollaboratorNotifyParams): Promise<boolean> {
-    const { fromUserId, toUserId, refRecord } = params;
+    const { fromUserId, toUserId, fieldNamesByRecord } = params;
+    const retainedField = fieldNamesByRecord?.[params.refRecord.recordIds[0]];
+    const refRecord = retainedField
+      ? { ...params.refRecord, fieldName: retainedField }
+      : params.refRecord;
     const [fromUser, toUser] = await Promise.all([
       this.userService.getUserById(fromUserId),
       this.userService.getUserById(toUserId),
@@ -444,26 +546,48 @@ export class NotificationService {
       notifyIcon
     );
 
-    for (const toUser of toUsers) {
-      if (emailConfig && toUser.notifyMeta?.email) {
-        const lang = this.getUserLang(toUser.lang);
-        const mailInfo = {
-          title: this.getEmailMessage(emailConfig.title, lang),
-          message: this.getEmailMessage(emailConfig.message, lang),
-          to: toUser.id,
-          buttonUrl: emailConfig.buttonUrl || this.mailConfig.origin + path,
-          buttonText: emailConfig.buttonText
-            ? this.getMessage(emailConfig.buttonText, lang)
-            : this.i18n.t('common.email.templates.notify.buttonText', { lang }),
-        };
-        const emailOptions = emailConfig.htmlBody
-          ? await this.mailSenderService.htmlEmailOptions(mailInfo)
-          : await this.mailSenderService.commonEmailOptions(mailInfo);
-        this.mailNotify(toUser.email, type, emailOptions, emailConfig.mergeGroup);
-      }
+    if (emailConfig) {
+      await this.deliverCommonNotifyEmails(toUsers, emailConfig, path, type);
     }
 
     return { sentCount: toUsers.length, invalidUserIds, invalidEmails };
+  }
+
+  private async deliverCommonNotifyEmails(
+    toUsers: Awaited<ReturnType<UserService['getUsersByIdsOrEmails']>>,
+    emailConfig: INotifyEmailConfig,
+    path: string,
+    type: NotificationTypeEnum
+  ): Promise<void> {
+    for (const toUser of toUsers) {
+      if (!toUser.notifyMeta?.email) continue;
+      const lang = this.getUserLang(toUser.lang);
+      const mailInfo = {
+        title: this.getEmailMessage(emailConfig.title, lang),
+        message: this.getEmailMessage(emailConfig.message, lang),
+        to: toUser.id,
+        buttonUrl: emailConfig.buttonUrl || this.mailConfig.origin + path,
+        buttonText: emailConfig.buttonText
+          ? this.getMessage(emailConfig.buttonText, lang)
+          : this.i18n.t('common.email.templates.notify.buttonText', { lang }),
+      };
+      const emailOptions = emailConfig.htmlBody
+        ? await this.mailSenderService.htmlEmailOptions(mailInfo)
+        : await this.mailSenderService.commonEmailOptions(mailInfo);
+      const comment = emailConfig.comment;
+      const options =
+        comment && this.recordAuthority
+          ? {
+              ...emailOptions,
+              commentAccess: {
+                ...comment,
+                userId: toUser.id,
+                withoutTitle: this.getEmailMessage(comment.withoutTitle, lang),
+              },
+            }
+          : emailOptions;
+      this.mailNotify(toUser.email, type, options, emailConfig.mergeGroup);
+    }
   }
 
   /**
@@ -600,10 +724,17 @@ export class NotificationService {
     recordId: string;
     commentId: string;
     toUserId: string;
-    message: string | ILocalization<I18nPath>;
+    message: ILocalization<I18nPath>;
     fromUserId: string;
   }) {
-    const { toUserId, tableId, message, baseId, commentId, recordId, fromUserId } = params;
+    const { toUserId, tableId, baseId, commentId, recordId, fromUserId } = params;
+    const scope = await this.recordAuthority?.scope(baseId, tableId, toUserId, [recordId]);
+    if (scope && !scope.recordIds.length) return;
+    const withoutTitle = {
+      ...params.message,
+      context: { ...params.message.context, recordName: '' },
+    };
+    const message = scope && !scope.titleIds.has(recordId) ? withoutTitle : params.message;
     const toUser = await this.userService.getUserById(toUserId);
     if (!toUser) {
       return;
@@ -617,7 +748,7 @@ export class NotificationService {
     });
     const notifyPath = this.generateNotifyPath(type, urlMeta);
 
-    this.sendCommonNotify(
+    await this.sendCommonNotify(
       {
         path: notifyPath,
         fromUserId,
@@ -626,7 +757,8 @@ export class NotificationService {
         severity: NotificationSeverityEnum.Info,
         emailConfig: {
           title: { i18nKey: 'common.email.templates.notify.recordComment.title' },
-          message: message,
+          message,
+          comment: { baseId, tableId, recordId, withoutTitle },
         },
       },
       type

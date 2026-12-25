@@ -220,7 +220,14 @@ export const mergeLinkFieldTableMaps = (
 
 const IMPORT_THUMBNAIL_PREFIX = 'thumbnail__';
 
-// A thumbnail key keeps its dots, so it must be checked to stay one file name
+// Older rows also carry an `md` size
+const IMPORT_THUMBNAIL_SIZES = ['sm', 'md', 'lg'] as const;
+
+// `<key of the file>_<size>`, with `.webp` unless an older version made it
+const IMPORT_THUMBNAIL_KEY = new RegExp(
+  `^(.+)_(?:${IMPORT_THUMBNAIL_SIZES.join('|')})(?:\\.webp)?$`
+);
+
 const isSingleFileName = (key: string) =>
   !key.includes('/') && isServableObjectKey(StorageAdapter.getDir(UploadType.Table) + '/' + key);
 
@@ -230,26 +237,33 @@ const isSingleFileName = (key: string) =>
  * thumbnails are `thumbnail__<key>.<suffix>`, where `<key>` (e.g. `<token>_lg.webp`)
  * may contain dots itself, so only the last suffix is dropped. The suffix is the
  * source file's, so a WebP thumbnail takes its `extension` (for the stored
- * Content-Type) from its key instead. Returns undefined for a thumbnail whose
- * key is not a single file name.
+ * Content-Type) from its key instead. `sourceKey` is the key of the file the entry
+ * belongs to: its own, or for a thumbnail that of the file it was made from. Returns
+ * undefined when the key is not a single file name, or not that of a thumbnail. The
+ * suffix may hold anything: a file named `a. b/c` is exported with ` b/c`.
  */
 export const parseImportAttachmentEntryName = (name: string) => {
   const extension = name.split('.').pop() ?? '';
   if (!name.startsWith(IMPORT_THUMBNAIL_PREFIX)) {
     const key = name.split('.')[0];
-    return isSingleFileName(key) ? { isThumbnail: false, key, extension } : undefined;
+    return isSingleFileName(key)
+      ? { isThumbnail: false, key, sourceKey: key, extension }
+      : undefined;
   }
   const rest = name.slice(IMPORT_THUMBNAIL_PREFIX.length);
   const suffixIndex = rest.lastIndexOf('.');
   const key = suffixIndex === -1 ? rest : rest.slice(0, suffixIndex);
-  if (!isSingleFileName(key)) {
+  const sourceKey = IMPORT_THUMBNAIL_KEY.exec(key)?.[1];
+  if (!sourceKey || !isSingleFileName(key) || !isSingleFileName(sourceKey)) {
     return undefined;
   }
-  return { isThumbnail: true, key, extension: isWebpThumbnailPath(key) ? 'webp' : extension };
+  return {
+    isThumbnail: true,
+    key,
+    sourceKey,
+    extension: isWebpThumbnailPath(key) ? 'webp' : extension,
+  };
 };
-
-// Older rows also carry an `md` size
-const IMPORT_THUMBNAIL_SIZES = ['sm', 'md', 'lg'] as const;
 
 // A thumbnail keeps its file name and is pinned to the directory the importer uploads to
 const pinImportThumbnailPath = (raw: string | null | undefined, dir: string): string | null => {

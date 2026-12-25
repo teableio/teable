@@ -2,15 +2,9 @@ import { cn } from '@teable/ui-lib/shadcn';
 import { useTranslation } from 'next-i18next';
 import { useEffect, useState } from 'react';
 import { spaceConfig } from '@/features/i18n/space.config';
-import { regionUrl, siteOf, signupSite, type ISite } from './region';
+import { createSpaceUrl, siteOf, type ISite } from './region';
 
-export const RegionChoice = ({
-  signup = false,
-  country,
-}: {
-  signup?: boolean;
-  country?: string;
-}) => {
+export const RegionChoice = () => {
   const { t } = useTranslation(spaceConfig.i18nNamespaces);
   const [site, setSite] = useState<ISite>();
   useEffect(() => {
@@ -18,9 +12,6 @@ export const RegionChoice = ({
     setSite(here);
   }, []);
   if (!site) return null;
-  const suggested = signup
-    ? signupSite(country, Intl.DateTimeFormat().resolvedOptions().timeZone)
-    : undefined;
   const regions: ISite[] = ['global', 'cn'];
   return (
     <div className="mb-2 flex items-center justify-between gap-2 text-sm">
@@ -42,13 +33,10 @@ export const RegionChoice = ({
             <a
               key={region}
               className={style}
-              href={regionUrl(region, signup)}
+              href={createSpaceUrl(region)}
               referrerPolicy="no-referrer"
             >
               {label}
-              {suggested === region && (
-                <span className="ms-1">({t('space:action.suggested')})</span>
-              )}
             </a>
           );
         })}

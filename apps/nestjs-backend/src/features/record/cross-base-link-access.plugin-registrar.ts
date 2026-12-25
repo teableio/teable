@@ -15,6 +15,7 @@ import type { IClsStore } from '../../types/cls';
 import { PermissionService } from '../auth/permission.service';
 import { FieldReferenceAdmissionService } from '../field-reference-admission/field-reference-admission.service';
 import { SymmetricFieldTargetSchemaCapabilityProvider } from '../field-reference-admission/symmetric-field-target-schema-capability.service';
+import { sharedLinkUpdatePlugin } from '../v2/share-link-write-scope';
 import { V2ProjectionRegistrar, type IV2ProjectionRegistrar } from '../v2/v2-projection-registrar';
 import { CrossBaseLinkAccessFieldOperationPlugin } from './cross-base-link-access.field-operation.plugin';
 import { CrossBaseLinkAccessRecordWritePlugin } from './cross-base-link-access.record-write.plugin';
@@ -86,6 +87,9 @@ export class CrossBaseLinkAccessPluginRegistrar implements IV2ProjectionRegistra
       ),
       { source: CrossBaseLinkAccessPluginRegistrar.name }
     );
+    registerRecordWritePlugin(container, sharedLinkUpdatePlugin(container, this.cls), {
+      source: CrossBaseLinkAccessPluginRegistrar.name,
+    });
     registerFieldOperationPlugin(
       container,
       new CrossBaseLinkAccessFieldOperationPlugin(this.fieldReferenceAdmission),

@@ -731,6 +731,62 @@ describe('OpenAPI ImportController (e2e)', () => {
       });
     });
 
+    it.each(['normal', 'stream'])('T16629 imports a blank Excel header (%s)', async (mode) => {
+      await withForceV2All(async () => {
+        const workbook = XLSX.utils.book_new();
+        const sheet = XLSX.utils.aoa_to_sheet([
+          ['Name', null, 'City'],
+          ['Alice', 'x', 'Paris'],
+          ['Bob', 'y', 'Rome'],
+        ]);
+        const name = defaultTestSheetKey;
+        XLSX.utils.book_append_sheet(workbook, sheet, name);
+        const attachmentUrl = await uploadImportFile(
+          XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' }),
+          'blank-header.xlsx',
+          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        );
+        const fileType = SUPPORTEDTYPE.EXCEL;
+        const { data } = await apiAnalyzeFile({ attachmentUrl, fileType });
+        const columns = data.worksheets[name].columns.map((column, sourceColumnIndex) => ({
+          ...column,
+          sourceColumnIndex,
+        }));
+        const expected = ['Name', 'Field 1', 'City'];
+        expect(columns.map((column) => column.name)).toEqual(expected);
+        const { data: space } = await apiCreateSpace({ name: `t16629-${mode}` });
+        const baseId = (await apiCreateBase({ spaceId: space.id })).data.id;
+        const request = {
+          attachmentUrl,
+          fileType,
+          worksheets: { [name]: { name, columns, useFirstRowAsHeader: true, importData: true } },
+          tz: importTimeZone,
+        };
+        let tableId: string;
+        if (mode === 'stream') {
+          const stream = await consumeImportStream(
+            urlBuilder(IMPORT_TABLE_STREAM, { baseId }),
+            'POST',
+            request
+          );
+          expect(stream.errorEvents).toEqual([]);
+          expect(stream.doneEvent).toMatchObject({ totalCount: 2, importedCount: 2 });
+          tableId = stream.doneEvent!.data.tableId as string;
+        } else {
+          tableId = (await apiImportTableFromFile(baseId, request)).data[0].id;
+        }
+        bases.push([baseId, tableId]);
+        const { fields, records } = await apiGetTableById(baseId, tableId, {
+          includeContent: true,
+        });
+        expect(fields.map((field) => field.name)).toEqual(expected);
+        expect(records?.map((record) => record.fields)).toEqual([
+          { Name: 'Alice', 'Field 1': 'x', City: 'Paris' },
+          { Name: 'Bob', 'Field 1': 'y', City: 'Rome' },
+        ]);
+      });
+    });
+
     it('should import an excel template whose used range starts below A1 through V2', async () => {
       await withForceV2All(async () => {
         const spaceRes = await apiCreateSpace({ name: 'v2-excel-banner-import' });
@@ -1167,6 +1223,58 @@ describe('OpenAPI ImportController (e2e)', () => {
   });
 
   describe('/import/{baseId}/stream OpenAPI ImportController (e2e) (Post SSE)', () => {
+    it.each([20_000, 29_999])(
+      'T16627 reports Excel truncation for %i source rows at the create-table limit',
+      async (rowCount) => {
+        await withForceV2All(async () => {
+          const workbook = XLSX.utils.book_new();
+          const sheet = XLSX.utils.aoa_to_sheet([
+            ['Name'],
+            ...Array.from({ length: rowCount }, (_, i) => [`Row ${i + 1}`]),
+          ]);
+          XLSX.utils.book_append_sheet(workbook, sheet, 'Data');
+          const attachmentUrl = await uploadImportFile(
+            XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' }),
+            'limit.xlsx',
+            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+          );
+          const space = await apiCreateSpace({ name: 'v2-import-excel-limit' });
+          const baseId = (await apiCreateBase({ spaceId: space.data.id })).data.id;
+          const { doneEvent, errorEvents } = await consumeImportStream(
+            urlBuilder(IMPORT_TABLE_STREAM, { baseId }),
+            'POST',
+            {
+              attachmentUrl,
+              fileType: SUPPORTEDTYPE.EXCEL,
+              worksheets: {
+                Data: {
+                  name: 'Data',
+                  columns: [{ name: 'Name', type: FieldType.SingleLineText, sourceColumnIndex: 0 }],
+                  useFirstRowAsHeader: true,
+                  importData: true,
+                },
+              },
+              tz: importTimeZone,
+            }
+          );
+          expect(errorEvents).toEqual([]);
+          const tableId = doneEvent!.data.tableId as string;
+          bases.push([baseId, tableId]);
+          expect(doneEvent).toMatchObject({ totalCount: rowCount, importedCount: 20_000 });
+          expect(doneEvent?.data.sheets).toMatchObject([
+            {
+              name: 'Data',
+              importedCount: 20_000,
+              truncated: rowCount > 20_000,
+              ...(rowCount > 20_000 && { truncatedCount: 9_999 }),
+            },
+          ]);
+          const tail = await apiGetRecords(tableId, { skip: 19_999, take: 2 });
+          expect(tail.data.records).toHaveLength(1);
+        });
+      }
+    );
+
     it('streams real Excel row progress and creates tables for every sheet', async () => {
       await withForceV2All(async () => {
         const workbook = XLSX.utils.book_new();

@@ -75,6 +75,64 @@ describe('ExcelImportAdapter', () => {
       ]);
     });
 
+    it('keeps a partial header below a title when the data fills its gaps', async () => {
+      const result = await adapter.parse({
+        type: 'xlsx',
+        data: createXlsxBytes([['Title'], [], ['Name', null, 'City'], ['Alice', 'x', 'Paris']]),
+      });
+      const parsed = result._unsafeUnwrap();
+      const rows = [];
+      for await (const row of parsed.rowsAsync ?? []) rows.push(row);
+      expect(parsed.headers).toEqual(['Name', 'Column_2', 'City']);
+      expect(rows).toEqual([
+        ['Name', '', 'City'],
+        ['Alice', 'x', 'Paris'],
+      ]);
+      expect(rows.map((row) => parsed.getSourceRowNumber?.(row))).toEqual([3, 4]);
+    });
+
+    it('skips a multi-cell title separated from a fuller header by a blank row', async () => {
+      const result = await adapter.parse({
+        type: 'xlsx',
+        data: createXlsxBytes([
+          ['Report', null, 'March'],
+          [],
+          ['Name', 'Team', 'City'],
+          ['Alice', 'x', 'Paris'],
+        ]),
+      });
+      const parsed = result._unsafeUnwrap();
+      const rows = [];
+      for await (const row of parsed.rowsAsync ?? []) rows.push(row);
+      expect(parsed.headers).toEqual(['Name', 'Team', 'City']);
+      expect(rows).toEqual([
+        ['Name', 'Team', 'City'],
+        ['Alice', 'x', 'Paris'],
+      ]);
+    });
+
+    it('does not treat a gap inside the data as a title separator', async () => {
+      const result = await adapter.parse({
+        type: 'xlsx',
+        data: createXlsxBytes([
+          ['Name', null, 'City'],
+          ['Alice', null, 'Paris'],
+          [],
+          ['Bob', 'y', 'Rome'],
+        ]),
+      });
+      const parsed = result._unsafeUnwrap();
+      const rows = [];
+      for await (const row of parsed.rowsAsync ?? []) rows.push(row);
+      expect(parsed.headers).toEqual(['Name', 'Column_2', 'City']);
+      expect(rows).toEqual([
+        ['Name', '', 'City'],
+        ['Alice', '', 'Paris'],
+        ['', '', ''],
+        ['Bob', 'y', 'Rome'],
+      ]);
+    });
+
     it('uses the real header row when a template starts below A1 with a title banner', async () => {
       const result = await adapter.parse({
         type: 'excel',

@@ -1,6 +1,6 @@
 import { render, screen } from '@testing-library/react';
 import type { ReactNode } from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LoginPage } from './LoginPage';
 
 const { router, disallow } = vi.hoisted(() => ({
@@ -52,6 +52,23 @@ describe('LoginPage sign-up entry', () => {
     router.pathname = '/auth/login';
     router.replace.mockReset();
     disallow.value = false;
+  });
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each([
+    ['https://app.teable.ai', ''],
+    ['https://app.teable.ai', '?region=global'],
+    ['https://app.teable.ai', '?redirect=/space'],
+    ['https://app.teable.cn', '?region=cn'],
+  ])('keeps the region picker off %s/auth/signup%s', (origin, search) => {
+    router.pathname = '/auth/signup';
+    router.query = Object.fromEntries(new URLSearchParams(search));
+    vi.stubGlobal('location', new URL(router.pathname + search, origin));
+    render(<LoginPage />);
+    expect(screen.getByTestId('sign-form')).toHaveTextContent('signup');
+    expect(screen.queryByText('space:action.spaceRegion')).not.toBeInTheDocument();
+    expect(document.querySelector('a[href*="/auth/signup?region="]')).toBeNull();
   });
 
   it('offers sign-up on an ordinary login', () => {

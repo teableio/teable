@@ -757,6 +757,7 @@ describe('BaseImportV2Service', () => {
         storageAdapter: {
           downloadFile: ReturnType<typeof vi.fn>;
           uploadFileStream: typeof uploadFileStream;
+          fileExists: ReturnType<typeof vi.fn>;
         };
         logger: { warn: typeof warn };
         importAttachmentFilesV2(db: Kysely<unknown>, path: string): Promise<void>;
@@ -764,6 +765,7 @@ describe('BaseImportV2Service', () => {
       service.storageAdapter = {
         downloadFile: vi.fn().mockResolvedValue(archive),
         uploadFileStream,
+        fileExists: vi.fn().mockResolvedValue(false),
       };
       service.logger = { warn };
 

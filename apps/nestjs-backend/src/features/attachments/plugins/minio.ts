@@ -292,8 +292,7 @@ export class MinioStorage implements StorageAdapter {
     }
   }
 
-  // minio file exists
-  private async fileExists(bucket: string, path: string) {
+  async fileExists(bucket: string, path: string): Promise<boolean> {
     try {
       await this.minioClientPrivateNetwork.statObject(bucket, path);
       return true;

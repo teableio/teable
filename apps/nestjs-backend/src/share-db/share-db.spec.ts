@@ -3,9 +3,12 @@ import { Test } from '@nestjs/testing';
 import { HttpError, HttpErrorCode, IdPrefix } from '@teable/core';
 import ShareDB from 'sharedb';
 import { vi } from 'vitest';
+import { RETRY_MS } from './access-ended';
 import { authMiddleware, INTERNAL_SHAREDB_CONNECTION } from './auth.middleware';
 import { GlobalModule } from '../global/global.module';
 import { RawOpType } from './interface';
+import { createLimitedRecordOpsFilter } from './limited-record-ops.middleware';
+import { createLiveOpsAccessCheck } from './live-ops-access.middleware';
 import { ShareDbAdapter } from './share-db.adapter';
 import { ShareDbModule } from './share-db.module';
 import { ShareDbService } from './share-db.service';
@@ -175,16 +178,22 @@ describe('ShareDB ops catch-up authorization', () => {
   const setup = (
     overrides: {
       probe?: (tableId: string, query: { selectedRecordIds?: string[] }) => Promise<unknown>;
+      limits?: () => Promise<unknown>;
       sharedTableId?: string;
       shareMeta?: string;
       filter?: string;
     } = {}
   ) => {
     const probe = vi.fn(overrides.probe ?? (() => Promise.resolve({ ids: ['docProbe'] })));
+    const limits = vi.fn(overrides.limits ?? (() => Promise.resolve(undefined)));
+    const records = vi.fn().mockResolvedValue([{ id: 'recOne', data: { id: 'recOne' } }]);
+    const runWith = vi.fn((_store: object, fn: () => unknown) => fn());
     const versionMap = vi.fn().mockResolvedValue({});
     const version = vi.fn().mockResolvedValue({ version: -1, type: RawOpType.Del });
     const readonly = {
       getDocIdsByQuery: probe,
+      getReadLimits: limits,
+      getSnapshotBulk: records,
       getVersionAndTypeMap: versionMap,
       getVersionAndType: version,
     };
@@ -197,7 +206,7 @@ describe('ShareDB ops catch-up authorization', () => {
       .fn()
       .mockResolvedValue(sharedTableId ? { tableId: sharedTableId, shareMeta, filter } : null);
     const adapter = new ShareDbAdapter(
-      { get: () => ({}), runWith: (_store: unknown, fn: () => unknown) => fn() } as never,
+      { get: () => ({ interactiveQueryAbort: 'of a query' }), runWith } as never,
       readonly as never,
       readonly as never,
       readonly as never,
@@ -227,7 +236,19 @@ describe('ShareDB ops catch-up authorization', () => {
       );
       return done.promise;
     };
-    return { adapter, bulk, bulkOps, single, probe, versionMap, version, findSharedView };
+    return {
+      adapter,
+      bulk,
+      bulkOps,
+      single,
+      probe,
+      limits,
+      records,
+      runWith,
+      versionMap,
+      version,
+      findSharedView,
+    };
   };
 
   const withCookie = () => ({ agentCustom: { cookie: 'session=whatever' } });
@@ -251,7 +272,7 @@ describe('ShareDB ops catch-up authorization', () => {
   });
 
   it('applies the same check to a single-document catch-up', async () => {
-    const { single, version } = setup({ probe: () => Promise.reject(new Error('403')) });
+    const { single, version } = setup({ limits: () => Promise.reject(new Error('403')) });
 
     expect(await single('rec_tblOther', withCookie())).toBeTruthy();
     expect(version).not.toHaveBeenCalled();
@@ -268,14 +289,15 @@ describe('ShareDB ops catch-up authorization', () => {
   });
 
   it('serves a connection the authorized route accepts, asking once per collection', async () => {
-    const { bulk, single, probe, versionMap, version } = setup();
+    const { bulk, single, probe, limits, versionMap, version } = setup();
     const options = withCookie();
 
     expect(await bulk('rec_tblOwn', options)).toBeFalsy();
     expect(await single('rec_tblOwn', options)).toBeFalsy();
 
-    expect(probe).toHaveBeenCalledTimes(1);
-    expect(probe).toHaveBeenCalledWith('tblOwn', { take: 1 });
+    expect(limits).toHaveBeenCalledTimes(1);
+    expect(limits).toHaveBeenCalledWith('tblOwn');
+    expect(probe).not.toHaveBeenCalled();
     expect(versionMap).toHaveBeenCalledWith('tblOwn', ['docProbe']);
     expect(version).toHaveBeenCalledWith('tblOwn', 'docProbe');
   });
@@ -325,7 +347,7 @@ describe('ShareDB ops catch-up authorization', () => {
 
   it('tells a read that is refused from one that could not be checked', async () => {
     const answers = [new HttpError('gone', 403), new HttpError('busy', 503), new Error('no reply')];
-    const { adapter } = setup({ probe: () => Promise.reject(answers.shift()) });
+    const { adapter } = setup({ limits: () => Promise.reject(answers.shift()) });
     const agent = { custom: { cookie: 'session=whatever' } };
     const ask = () => adapter.assertDocsReadable(agent, 'rec_tblOwn', ['recOne']);
 
@@ -339,15 +361,111 @@ describe('ShareDB ops catch-up authorization', () => {
 
   it('asks again after a refusal', async () => {
     let accept = false;
-    const { bulk, probe } = setup({
-      probe: () => (accept ? Promise.resolve({ ids: [] }) : Promise.reject(new Error('503'))),
+    const { bulk, limits } = setup({
+      limits: () => (accept ? Promise.resolve(undefined) : Promise.reject(new Error('503'))),
     });
     const options = withCookie();
 
     expect(await bulk('rec_tblOwn', options)).toBeTruthy();
     accept = true;
     expect(await bulk('rec_tblOwn', options)).toBeFalsy();
-    expect(probe).toHaveBeenCalledTimes(2);
+    expect(limits).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps what is not shown of the records, and asks again for a field it does not know', async () => {
+    vi.useFakeTimers();
+    try {
+      const fields: Record<string, boolean> = { fldOld: true };
+      const { adapter, limits } = setup({
+        limits: () => Promise.resolve({ fields: { ...fields }, decidedBy: [] }),
+      });
+      const agent = { custom: { cookie: 'session=whatever' } };
+      const ask = (fieldId: string) => adapter.recordReadLimits(agent, 'rec_tblOwn', [fieldId]);
+
+      await adapter.assertDocsReadable(agent, 'rec_tblOwn', ['recOne']);
+      vi.advanceTimersByTime(400);
+      expect(await ask('fldOld')).toMatchObject({ fields: { fldOld: true } });
+      expect(limits).toHaveBeenCalledTimes(1);
+
+      // Not at once for each of the edits, but none is answered without knowing the field
+      fields.fldNew = false;
+      const answered = vi.fn();
+      const asked = ask('fldNew').then(answered);
+      await vi.advanceTimersByTimeAsync(599);
+      expect(answered).not.toHaveBeenCalled();
+      expect(limits).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await asked;
+      expect(answered.mock.calls[0][0]).toMatchObject({ fields: { fldNew: false } });
+      expect(limits).toHaveBeenCalledTimes(2);
+
+      fields.fldNewer = true;
+      vi.advanceTimersByTime(1000);
+      expect(await ask('fldNewer')).toMatchObject({ fields: { fldNewer: true } });
+      expect(limits).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['a limited member', { fields: { fldName: true, fldSecret: false }, decidedBy: [] }, 1],
+    ['a member without limits', undefined, 2],
+  ])('asks once for all that %s hears while nobody can tell', async (_label, known, heard) => {
+    vi.useFakeTimers();
+    try {
+      let down = false;
+      const { adapter, limits } = setup({
+        limits: () => (down ? Promise.reject(new HttpError('busy', 503)) : Promise.resolve(known)),
+      });
+      const agent = { custom: { cookie: 'session=whatever' } };
+      const check = createLiveOpsAccessCheck((...args) => adapter.assertDocsReadable(...args));
+      const cut = createLimitedRecordOpsFilter({
+        limits: (...args) => adapter.recordReadLimits(...args),
+        read: (...args) => adapter.readRecordsAs(...args),
+      });
+      /** How many of the two fields it edits the connection is sent. */
+      const hear = async () => {
+        const op = { op: ['fldName', 'fldSecret'].map((id) => ({ p: ['fields', id], oi: 'v' })) };
+        const context = { agent, collection: 'rec_tblOwn', id: 'recOne', op };
+        for (const middleware of [check, cut]) {
+          await new Promise<void>((resolve, reject) =>
+            middleware(context, (error) => (error ? reject(error) : resolve()))
+          );
+        }
+        return op.op.length;
+      };
+
+      expect(await hear()).toBe(heard);
+      down = true;
+      vi.advanceTimersByTime(60_000);
+      limits.mockClear();
+      for (let edits = 0; edits < 50; edits++) {
+        expect(await hear()).toBe(heard);
+        vi.advanceTimersByTime(100);
+      }
+      expect(limits).toHaveBeenCalledTimes(1);
+
+      down = false;
+      vi.advanceTimersByTime(RETRY_MS);
+      expect(await hear()).toBe(heard);
+      expect(limits).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reads records as the connection, whatever becomes of the query it is polling', async () => {
+    const { adapter, records, runWith } = setup();
+    const agent = { custom: { cookie: 'session=whatever' } };
+
+    const read = await adapter.readRecordsAs(agent, 'rec_tblOwn', ['recOne'], ['fldName']);
+    expect([...read]).toEqual([['recOne', { id: 'recOne' }]]);
+    expect(records).toHaveBeenCalledWith('tblOwn', ['recOne'], { fldName: true });
+    expect(runWith.mock.lastCall?.[0]).toMatchObject({
+      cookie: 'session=whatever',
+      interactiveQueryAbort: undefined,
+    });
   });
 
   it('keeps a view share to the table it shares', async () => {
@@ -372,7 +490,7 @@ describe('ShareDB ops catch-up authorization', () => {
     const probe = vi.fn(async (_tableId: string, query: { selectedRecordIds?: string[] }) => ({
       ids: (query.selectedRecordIds ?? ['recShown']).filter((id) => id === 'recShown'),
     }));
-    const { adapter, bulkOps, versionMap } = setup({
+    const { adapter, bulkOps, runWith, versionMap } = setup({
       sharedTableId: 'tblShared',
       filter: JSON.stringify({ conjunction: 'and', filterSet: [isOpen] }),
       probe,
@@ -385,6 +503,8 @@ describe('ShareDB ops catch-up authorization', () => {
       selectedRecordIds: ['recShown', 'recOutside'],
       take: 2,
     });
+    // Asked for an edit, so it does not end with the query that is being polled
+    expect(runWith.mock.lastCall?.[0]).toMatchObject({ interactiveQueryAbort: undefined });
     await expect(
       adapter.assertDocsShown({ custom }, 'rec_tblShared', ['recOutside'])
     ).rejects.toMatchObject({ code: HttpErrorCode.RESTRICTED_RESOURCE });

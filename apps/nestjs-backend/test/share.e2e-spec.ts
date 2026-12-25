@@ -53,12 +53,15 @@ import {
   createBase,
   getShareViewRowCount,
   axios,
+  BUTTON_RESET,
   CLEAR_BY_ID_STREAM_URL,
   CLEAR_BY_ID_URL,
   CREATE_RECORD,
   DELETE_BY_ID_STREAM_URL,
   DELETE_BY_ID_URL,
   DELETE_RECORD_URL,
+  DELETE_RECORDS_URL,
+  PASTE_STREAM_URL,
   GET_RECORDS_URL,
   GET_SHARE_VIEW_SEARCH_COUNT,
   GET_SHARE_VIEW_SEARCH_INDEX,
@@ -85,6 +88,7 @@ import {
 import type {
   ICopyVo,
   IButtonClickVo,
+  ICreateRecordsVo,
   IGroupPoint,
   IRecordsVo,
   ITableFullVo,
@@ -98,6 +102,7 @@ import {
   type PreparedButtonClickWorkflow,
   v2CoreTokens,
 } from '@teable/v2-core';
+import type { AxiosInstance } from 'axios';
 import { map } from 'lodash';
 import { vi } from 'vitest';
 import { CacheService } from '../src/cache/cache.service';
@@ -125,6 +130,7 @@ import {
   deleteField,
   convertField,
   getRecord,
+  getRecords,
   getView,
   updateRecordByApi,
   permanentDeleteBase,
@@ -2580,6 +2586,957 @@ describe('OpenAPI ShareController (e2e)', () => {
 
       expect(result.status).toEqual(201);
       expect(['fulfilled', 'empty', 'failed']).toContain(result.data.status);
+    });
+  });
+
+  describe('T16546 shared write responses and link selection', () => {
+    let source: ITableFullVo;
+    let target: ITableFullVo;
+    let guest: AxiosInstance;
+    let retentionRows: IRecord[];
+    let gridShareId: string;
+    let formShareId: string;
+    let nameId: string;
+    let defaultId: string;
+    let linkId: string;
+    let multipleLinksId: string;
+    let exclusiveLinkId: string;
+    let oneToOneLinkId: string;
+    let visibleLookupId: string;
+    let hiddenLookupId: string;
+    let formulaId: string;
+    let hiddenUserId: string;
+    let hiddenFormulaId: string;
+
+    const hiddenDefault = 'Internal default';
+    const shareHeaders = () => ({
+      headers: { [SHARE_VIEW_ID_HEADER]: gridShareId },
+    });
+    const seedRows = async (...rows: IRecord['fields'][]) =>
+      (
+        await apiCreateRecords(source.id, {
+          fieldKeyType: FieldKeyType.Id,
+          records: rows.map((fields) => ({ fields })),
+        })
+      ).data.records;
+    const guestCreate = (fields: IRecord['fields'], typecast = false) =>
+      guest.post<ICreateRecordsVo>(
+        urlBuilder(CREATE_RECORD, { tableId: source.id }),
+        { fieldKeyType: FieldKeyType.Id, records: [{ fields }], typecast },
+        shareHeaders()
+      );
+    const guestUpdate = (recordId: string, fields: IRecord['fields'], typecast = false) =>
+      guest.patch<IRecord>(
+        urlBuilder(UPDATE_RECORD, { tableId: source.id, recordId }),
+        { fieldKeyType: FieldKeyType.Id, record: { fields }, typecast },
+        shareHeaders()
+      );
+    const guestBatchUpdate = (
+      records: { id: string; fields: IRecord['fields'] }[],
+      typecast = false
+    ) =>
+      guest.patch<IRecord[]>(
+        urlBuilder(UPDATE_RECORDS, { tableId: source.id }),
+        { fieldKeyType: FieldKeyType.Id, records, typecast },
+        shareHeaders()
+      );
+    const submitForm = (fields: IRecord['fields'], typecast = false) =>
+      anonymousUser.post<IRecord>(urlBuilder(SHARE_VIEW_FORM_SUBMIT, { shareId: formShareId }), {
+        fields,
+        typecast,
+      });
+
+    beforeAll(async () => {
+      target = await createTable(baseId, {
+        name: 'share-selector-targets',
+        fields: ['Title', 'Public label', 'Internal label', 'Visibility', 'Eligibility'].map(
+          (name) => ({ name, type: FieldType.SingleLineText })
+        ),
+        records: [
+          'Alpha',
+          'Beta',
+          'Archived',
+          'Ineligible',
+          'Duplicate',
+          'Duplicate',
+          'Duplicate',
+        ].map((title, index) => ({
+          fields: {
+            Title: title,
+            'Public label': `Public ${title}`,
+            'Internal label': `Private ${title}`,
+            Visibility: title === 'Archived' || index === 4 ? 'archived' : 'shown',
+            Eligibility: title === 'Ineligible' ? 'no' : 'yes',
+          },
+        })),
+      });
+      const [, publicLabel, privateLabel, visibility, eligibility] = target.fields;
+      const selectorViewId = target.defaultViewId!;
+      source = await createTable(baseId, {
+        name: 'share-write-source',
+        fields: [
+          { name: 'Name', type: FieldType.SingleLineText },
+          {
+            name: 'Internal note',
+            type: FieldType.SingleLineText,
+            options: { defaultValue: hiddenDefault },
+          },
+          {
+            name: 'Internal owner',
+            type: FieldType.User,
+            options: { isMultiple: false, shouldNotify: false },
+          },
+        ],
+        records: [],
+      });
+      [nameId, defaultId, hiddenUserId] = source.fields.map(({ id }) => id);
+      hiddenFormulaId = (
+        await createField(source.id, {
+          name: 'Internal formula',
+          type: FieldType.Formula,
+          options: { expression: `CONCATENATE("Confidential ", {${nameId}})` },
+        })
+      ).data.id;
+      const selectorOptions = {
+        foreignTableId: target.id,
+        filterByViewId: selectorViewId,
+        filter: {
+          conjunction: 'and' as const,
+          filterSet: [{ fieldId: eligibility.id, operator: is.value, value: 'yes' }],
+        },
+      };
+      const addLink = async (name: string, relationship: Relationship) =>
+        (
+          await createField(source.id, {
+            name,
+            type: FieldType.Link,
+            options: { ...selectorOptions, relationship },
+          })
+        ).data.id;
+      linkId = await addLink('Target', Relationship.ManyOne);
+      multipleLinksId = await addLink('Related targets', Relationship.ManyMany);
+      exclusiveLinkId = await addLink('Exclusive targets', Relationship.OneMany);
+      oneToOneLinkId = await addLink('Exclusive target', Relationship.OneOne);
+      const addLookup = async (name: string, lookupFieldId: string) =>
+        (
+          await createField(source.id, {
+            name,
+            type: FieldType.SingleLineText,
+            isLookup: true,
+            lookupOptions: {
+              foreignTableId: target.id,
+              linkFieldId: linkId,
+              lookupFieldId,
+            },
+          })
+        ).data.id;
+      visibleLookupId = await addLookup('Public lookup', publicLabel.id);
+      hiddenLookupId = await addLookup('Internal lookup', privateLabel.id);
+      formulaId = (
+        await createField(source.id, {
+          name: 'Display name',
+          type: FieldType.Formula,
+          options: { expression: `CONCATENATE("Display: ", {${nameId}})` },
+        })
+      ).data.id;
+
+      // Create the historical link before narrowing the candidate view.
+      retentionRows = await seedRows(
+        {
+          [nameId]: 'Original',
+          [multipleLinksId]: [{ id: target.records[2].id }],
+        },
+        { [nameId]: 'Other' }
+      );
+      await updateViewFilter(target.id, selectorViewId, {
+        filter: {
+          conjunction: 'and',
+          filterSet: [{ fieldId: visibility.id, operator: is.value, value: 'shown' }],
+        },
+      });
+
+      const gridViewId = source.defaultViewId!;
+      const hiddenIds = [defaultId, hiddenLookupId, hiddenUserId, hiddenFormulaId];
+      await updateViewColumnMeta(
+        source.id,
+        gridViewId,
+        hiddenIds.map((fieldId) => ({ fieldId, columnMeta: { hidden: true } }))
+      );
+      const gridShare = await apiEnableShareView({
+        tableId: source.id,
+        viewId: gridViewId,
+      });
+      gridShareId = gridShare.data.shareId;
+      await apiUpdateViewShareMeta(source.id, gridViewId, {
+        allowEdit: true,
+        includeRecords: true,
+      });
+
+      const form = await createView(source.id, formViewRo);
+      await updateViewColumnMeta(source.id, form.id, [
+        ...[nameId, linkId].map((fieldId) => ({
+          fieldId,
+          columnMeta: { visible: true },
+        })),
+        ...[
+          ...hiddenIds,
+          multipleLinksId,
+          exclusiveLinkId,
+          oneToOneLinkId,
+          visibleLookupId,
+          formulaId,
+        ].map((fieldId) => ({ fieldId, columnMeta: { visible: false } })),
+      ]);
+      formShareId = (await apiEnableShareView({ tableId: source.id, viewId: form.id })).data
+        .shareId;
+      guest = await createNewUserAxios({
+        email: `share-write-${source.id.toLowerCase()}@example.com`,
+        password: `ShareWriter1-${randomUUID()}`,
+      });
+    });
+
+    afterAll(async () => {
+      if (source) await permanentDeleteTable(baseId, source.id);
+      if (target) await permanentDeleteTable(baseId, target.id);
+    });
+
+    const visibleFields = (name: string, index: number) => {
+      const title = index === 0 ? 'Alpha' : 'Beta';
+      return {
+        [nameId]: name,
+        [linkId]: expect.objectContaining({ id: target.records[index].id }),
+        [visibleLookupId]: `Public ${title}`,
+        [formulaId]: `Display: ${name}`,
+      };
+    };
+    const expectGridWrite = async (record: IRecord, name: string, index: number) => {
+      const expected = visibleFields(name, index);
+      expect(record.fields).toMatchObject(expected);
+      const payload = JSON.stringify(record);
+      for (const hidden of [
+        defaultId,
+        hiddenLookupId,
+        hiddenFormulaId,
+        hiddenUserId,
+        hiddenDefault,
+        'Private ',
+        'Confidential ',
+      ]) {
+        expect(payload).not.toContain(hidden);
+      }
+      expect((await getRecord(source.id, record.id)).fields).toMatchObject({
+        ...expected,
+        [defaultId]: hiddenDefault,
+        [hiddenFormulaId]: `Confidential ${name}`,
+        [hiddenLookupId]: `Private ${index === 0 ? 'Alpha' : 'Beta'}`,
+      });
+    };
+
+    it('returns only visible fields when a guest creates a record, including its computed values', async () => {
+      const response = await guestCreate({
+        [nameId]: 'Guest creation',
+        [linkId]: { id: target.records[0].id },
+      });
+      expect(response.status).toBe(201);
+      expect(response.headers[X_TEABLE_V2_HEADER]).toBe('true');
+      await expectGridWrite(response.data.records[0], 'Guest creation', 0);
+    });
+
+    it('excludes hidden people and computed cells from a name-keyed guest edit', async () => {
+      const [row] = await seedRows({
+        [nameId]: 'Original',
+        [hiddenUserId]: { id: userId },
+      });
+      const response = await guest.patch<IRecord>(
+        urlBuilder(UPDATE_RECORD, { tableId: source.id, recordId: row.id }),
+        {
+          fieldKeyType: FieldKeyType.Name,
+          record: { fields: { Name: 'Changed' } },
+        },
+        shareHeaders()
+      );
+      expect(response.data.fields).toEqual({
+        Name: 'Changed',
+        'Display name': 'Display: Changed',
+      });
+      expect((await getRecord(source.id, row.id)).fields[hiddenUserId]).toMatchObject({
+        id: userId,
+      });
+    });
+
+    it('returns freshly computed visible fields after a guest edits one record by link title', async () => {
+      const [row] = await seedRows({
+        [nameId]: 'Before edit',
+        [linkId]: { id: target.records[0].id },
+      });
+      const response = await guestUpdate(
+        row.id,
+        { [nameId]: 'Single edit', [linkId]: 'Beta' },
+        true
+      );
+      expect(response.status).toBe(200);
+      expect(response.headers[X_TEABLE_V2_HEADER]).toBe('true');
+      expect(response.data.id).toBe(row.id);
+      await expectGridWrite(response.data, 'Single edit', 1);
+    });
+
+    it('returns freshly computed visible fields for every row in a guest batch edit', async () => {
+      const [first, second] = await seedRows(
+        { [nameId]: 'Before one', [linkId]: { id: target.records[0].id } },
+        { [nameId]: 'Before two', [linkId]: { id: target.records[1].id } }
+      );
+      const response = await guestBatchUpdate(
+        [
+          {
+            id: first.id,
+            fields: {
+              [nameId]: 'Batch one',
+              [linkId]: { id: target.records[1].id },
+            },
+          },
+          {
+            id: second.id,
+            fields: { [nameId]: 'Batch two', [linkId]: 'Alpha' },
+          },
+        ],
+        true
+      );
+      expect(response.status).toBe(200);
+      expect(response.headers[X_TEABLE_V2_HEADER]).toBe('true');
+      expect(response.data.map(({ id }) => id).sort()).toEqual([first.id, second.id].sort());
+      await expectGridWrite(
+        response.data.find(({ id }) => id === first.id)!,
+        'Batch one',
+        1
+      );
+      await expectGridWrite(
+        response.data.find(({ id }) => id === second.id)!,
+        'Batch two',
+        0
+      );
+    });
+
+    it('returns only visible form fields after an anonymous submission while storing defaults and computed values', async () => {
+      const response = await submitForm({ [nameId]: 'Form submission', [linkId]: 'Alpha' }, true);
+      expect(response.status).toBe(201);
+      expect(response.headers[X_TEABLE_V2_HEADER]).toBe('true');
+      expect(response.data.fields).toEqual({
+        [nameId]: 'Form submission',
+        [linkId]: expect.objectContaining({ id: target.records[0].id }),
+      });
+      const saved = await getRecord(source.id, response.data.id);
+      expect(saved.createdBy).toBe(ANONYMOUS_USER_ID);
+      expect(saved.fields).toEqual({
+        ...visibleFields('Form submission', 0),
+        [defaultId]: hiddenDefault,
+        [hiddenFormulaId]: 'Confidential Form submission',
+        [hiddenLookupId]: 'Private Alpha',
+      });
+    });
+
+    it.each(['guest create', 'guest single edit', 'guest batch edit', 'public form'] as const)(
+      'rejects non-candidate IDs and titles on %s without saving records',
+      async (operation) => {
+        const [row] = await seedRows({
+          [nameId]: 'Unchanged',
+          [linkId]: { id: target.records[0].id },
+        });
+        const readAll = (id: string) => getRecords(id, { ignoreViewQuery: true });
+        const before = (await readAll(source.id)).records.length;
+        for (const [index, title] of [
+          [2, 'Archived'],
+          [3, 'Ineligible'],
+        ] as const) {
+          for (const value of [{ id: target.records[index].id }, title]) {
+            const fields = { [nameId]: 'Rejected', [linkId]: value };
+            const typecast = typeof value === 'string';
+            const error = await getError(() => {
+              switch (operation) {
+                case 'guest create':
+                  return guestCreate(fields, typecast);
+                case 'guest single edit':
+                  return guestUpdate(row.id, fields, typecast);
+                case 'guest batch edit':
+                  return guestBatchUpdate([{ id: row.id, fields }], typecast);
+                case 'public form':
+                  return submitForm(fields, typecast);
+              }
+            });
+            expect(error?.status, `${title} by ${typecast ? 'title' : 'ID'}`).toBe(403);
+          }
+        }
+        expect((await readAll(source.id)).records).toHaveLength(before);
+        expect((await readAll(target.id)).records).toHaveLength(target.records.length);
+        expect((await getRecord(source.id, row.id)).fields).toMatchObject(
+          visibleFields('Unchanged', 0)
+        );
+      }
+    );
+
+    it('allows an exclusive title for its current row and rejects it for another row', async () => {
+      const targetId = target.records[1].id;
+      const [owner, other] = await seedRows(
+        { [nameId]: 'Current', [exclusiveLinkId]: [{ id: targetId }] },
+        { [nameId]: 'Other' }
+      );
+      const fields = { [exclusiveLinkId]: ['Beta'] };
+      const response = await guestUpdate(owner.id, fields, true);
+      expect(response.data.fields[exclusiveLinkId]).toEqual([
+        expect.objectContaining({ id: targetId }),
+      ]);
+      const denied = await getError(() => guestUpdate(other.id, fields, true));
+      expect(denied?.status).toBe(403);
+      expect((await getRecord(source.id, other.id)).fields[exclusiveLinkId]).toBeUndefined();
+      await guestBatchUpdate(
+        [
+          { id: owner.id, fields },
+          { id: other.id, fields: { [exclusiveLinkId]: ['Alpha'] } },
+        ],
+        true
+      );
+      expect((await getRecord(source.id, owner.id)).fields[exclusiveLinkId]).toMatchObject([
+        { id: targetId },
+      ]);
+      expect((await getRecord(source.id, other.id)).fields[exclusiveLinkId]).toMatchObject([
+        { id: target.records[0].id },
+      ]);
+    });
+
+    it('keeps the earlier eligible exclusive match when a free duplicate exists', async () => {
+      const first = target.records[5].id;
+      const [owner] = await seedRows({ [nameId]: 'Owner', [exclusiveLinkId]: [{ id: first }] });
+      await guestUpdate(owner.id, { [exclusiveLinkId]: ['Duplicate'] }, true);
+      expect((await getRecord(source.id, owner.id)).fields[exclusiveLinkId]).toMatchObject([
+        { id: first },
+      ]);
+    });
+
+    it('matches a duplicate title only among eligible candidates', async () => {
+      const response = await submitForm(
+        { [nameId]: 'Duplicate test', [linkId]: 'Duplicate' },
+        true
+      );
+      const saved = await getRecord(source.id, response.data.id);
+      expect(saved.fields[linkId]).toMatchObject({ id: target.records[5].id });
+    });
+
+    it('retains a now-outside link ID only in its original source row and field', async () => {
+      const archived = { id: target.records[2].id };
+      const alpha = { id: target.records[0].id };
+      const [original, other] = retentionRows;
+
+      const response = await guestUpdate(original.id, {
+        [multipleLinksId]: [archived, alpha],
+      });
+      const retained = [
+        { ...archived, title: 'Archived' },
+        { ...alpha, title: 'Alpha' },
+      ];
+      expect(response.data.fields[multipleLinksId]).toEqual(retained);
+      const byId = await guestUpdate(
+        original.id,
+        { [multipleLinksId]: [archived.id, alpha.id] },
+        true
+      );
+      expect(byId.data.fields[multipleLinksId]).toEqual(retained);
+      const fieldError = await getError(() => guestUpdate(original.id, { [linkId]: archived }));
+      expect(fieldError?.status).toBe(403);
+      const titleError = await getError(() =>
+        guestUpdate(original.id, { [multipleLinksId]: ['Archived', 'Alpha'] }, true)
+      );
+      expect(titleError?.status).toBe(403);
+      const batchError = await getError(() =>
+        guestBatchUpdate([
+          { id: original.id, fields: { [nameId]: 'Must not commit' } },
+          { id: other.id, fields: { [multipleLinksId]: [archived] } },
+        ])
+      );
+      expect(batchError?.status).toBe(403);
+      const saved = await getRecord(source.id, original.id);
+      expect(saved.fields[nameId]).toBe('Original');
+      expect(saved.fields[multipleLinksId]).toEqual(retained);
+      expect(saved.fields[linkId]).toBeUndefined();
+      expect((await getRecord(source.id, other.id)).fields[multipleLinksId]).toBeUndefined();
+    });
+
+    it('enforces link picker scope on paste, paste-stream and paste-by-id-stream without partial writes', async () => {
+      const gridViewId = source.defaultViewId!;
+      const [row] = await seedRows({
+        [nameId]: 'Paste scope',
+        [linkId]: { id: target.records[0].id },
+      });
+      const ordered = (await getRecords(source.id, { viewId: gridViewId })).records;
+      const rowIndex = ordered.findIndex(({ id }) => id === row.id);
+      expect(rowIndex).toBeGreaterThanOrEqual(0);
+      const rangeBody = {
+        viewId: gridViewId,
+        projection: [linkId],
+        ranges: [
+          [0, rowIndex],
+          [0, rowIndex],
+        ],
+        content: 'Archived',
+      };
+      const streamOpts = { ...shareHeaders(), responseType: 'text' as const };
+      const totalSourceRecords = async () =>
+        (await getRecords(source.id, { ignoreViewQuery: true })).records.length;
+
+      const countBefore = await totalSourceRecords();
+      for (const title of ['Archived', 'Ineligible', target.records[2].id]) {
+        const errorPaste = await getError(() =>
+          guest.patch(
+            urlBuilder(PASTE_URL, { tableId: source.id }),
+            { ...rangeBody, content: title },
+            shareHeaders()
+          )
+        );
+        expect(errorPaste?.status).toBe(403);
+
+        const errorStream = await getError(() =>
+          guest.patch(
+            urlBuilder(PASTE_STREAM_URL, { tableId: source.id }),
+            { ...rangeBody, content: title },
+            streamOpts
+          )
+        );
+        expect(errorStream?.status).toBe(403);
+
+        const byIdBody = {
+          viewId: gridViewId,
+          selection: { recordIds: [row.id], fieldIds: [linkId] },
+          content: title,
+        };
+        const errorByIdStream = await getError(() =>
+          guest.patch(
+            urlBuilder(PASTE_BY_ID_STREAM_URL, { tableId: source.id }),
+            byIdBody,
+            streamOpts
+          )
+        );
+        expect(errorByIdStream?.status).toBe(403);
+      }
+
+      // Row-expanding paste-by-id-stream must check every created row's link too.
+      const expandingDenied = await getError(() =>
+        guest.patch(
+          urlBuilder(PASTE_BY_ID_STREAM_URL, { tableId: source.id }),
+          {
+            viewId: gridViewId,
+            selection: { recordIds: [row.id], fieldIds: [linkId] },
+            content: 'Alpha\nArchived',
+          },
+          streamOpts
+        )
+      );
+      expect(expandingDenied?.status).toBe(403);
+
+      // newRecordFields applied on row-expanding creates cannot inject an out-of-scope ID.
+      const newFieldsDenied = await getError(() =>
+        guest.patch(
+          urlBuilder(PASTE_BY_ID_STREAM_URL, { tableId: source.id }),
+          {
+            viewId: gridViewId,
+            selection: { recordIds: [row.id], fieldIds: [nameId] },
+            content: 'Renamed',
+            newRecordFields: { [linkId]: { id: target.records[3].id } },
+          },
+          streamOpts
+        )
+      );
+      expect(newFieldsDenied?.status).toBe(403);
+
+      expect(await totalSourceRecords()).toBe(countBefore);
+      expect((await getRecord(source.id, row.id)).fields[linkId]).toMatchObject({
+        id: target.records[0].id,
+      });
+
+      // In-scope paste through the same endpoint succeeds and persists.
+      const okPaste = await guest.patch(
+        urlBuilder(PASTE_URL, { tableId: source.id }),
+        { ...rangeBody, content: 'Beta' },
+        shareHeaders()
+      );
+      expect(okPaste.status).toBe(200);
+      expect((await getRecord(source.id, row.id)).fields[linkId]).toMatchObject({
+        id: target.records[1].id,
+      });
+
+      // In-scope stream paste persists as well.
+      const okStream = await guest.patch(
+        urlBuilder(PASTE_BY_ID_STREAM_URL, { tableId: source.id }),
+        {
+          viewId: gridViewId,
+          selection: { recordIds: [row.id], fieldIds: [linkId] },
+          content: 'Alpha',
+        },
+        streamOpts
+      );
+      expect(okStream.status).toBe(200);
+      expect(okStream.data).toContain('done');
+      expect((await getRecord(source.id, row.id)).fields[linkId]).toMatchObject({
+        id: target.records[0].id,
+      });
+    });
+
+    it('pins duplicate link titles to the in-scope picker match across paste, paste-stream and paste-by-id-stream', async () => {
+      const gridViewId = source.defaultViewId!;
+      const activeDupId = target.records[5].id;
+
+      const [rowPaste, rowStream, rowById] = await seedRows(
+        { [nameId]: 'Dup paste', [linkId]: { id: target.records[0].id } },
+        { [nameId]: 'Dup stream', [linkId]: { id: target.records[0].id } },
+        { [nameId]: 'Dup by-id', [linkId]: { id: target.records[0].id } }
+      );
+      const ordered = (await getRecords(source.id, { viewId: gridViewId })).records;
+      const indexOf = (id: string) => ordered.findIndex((r) => r.id === id);
+      const streamOpts = { ...shareHeaders(), responseType: 'text' as const };
+
+      const pasteRes = await guest.patch(
+        urlBuilder(PASTE_URL, { tableId: source.id }),
+        {
+          viewId: gridViewId,
+          projection: [linkId],
+          ranges: [
+            [0, indexOf(rowPaste.id)],
+            [0, indexOf(rowPaste.id)],
+          ],
+          content: 'Duplicate',
+        },
+        shareHeaders()
+      );
+      expect(pasteRes.status).toBe(200);
+      expect((await getRecord(source.id, rowPaste.id)).fields[linkId]).toMatchObject({
+        id: activeDupId,
+      });
+
+      const streamRes = await guest.patch(
+        urlBuilder(PASTE_STREAM_URL, { tableId: source.id }),
+        {
+          viewId: gridViewId,
+          projection: [linkId],
+          ranges: [
+            [0, indexOf(rowStream.id)],
+            [0, indexOf(rowStream.id)],
+          ],
+          content: 'Duplicate',
+        },
+        streamOpts
+      );
+      expect(streamRes.status).toBe(200);
+      expect(streamRes.data).toContain('done');
+      expect((await getRecord(source.id, rowStream.id)).fields[linkId]).toMatchObject({
+        id: activeDupId,
+      });
+
+      const byIdRes = await guest.patch(
+        urlBuilder(PASTE_BY_ID_STREAM_URL, { tableId: source.id }),
+        {
+          viewId: gridViewId,
+          selection: { recordIds: [rowById.id], fieldIds: [linkId] },
+          content: 'Duplicate',
+        },
+        streamOpts
+      );
+      expect(byIdRes.status).toBe(200);
+      expect(byIdRes.data).toContain('done');
+      expect((await getRecord(source.id, rowById.id)).fields[linkId]).toMatchObject({
+        id: activeDupId,
+      });
+
+      const expandRes = await guest.patch(
+        urlBuilder(PASTE_BY_ID_STREAM_URL, { tableId: source.id }),
+        {
+          viewId: gridViewId,
+          selection: { recordIds: [rowById.id], fieldIds: [nameId] },
+          content: 'Dup expand first\nDup expand created',
+          newRecordFields: { [linkId]: 'Duplicate' },
+        },
+        streamOpts
+      );
+      expect(expandRes.status).toBe(200);
+      expect(expandRes.data).toContain('done');
+      const createdRows = await getRecords(source.id, {
+        fieldKeyType: FieldKeyType.Id,
+        filter: {
+          conjunction: 'and',
+          filterSet: [{ fieldId: nameId, operator: is.value, value: 'Dup expand created' }],
+        },
+      });
+      expect(createdRows.records).toHaveLength(1);
+      expect(createdRows.records[0].fields[linkId]).toMatchObject({ id: activeDupId });
+
+      // One-to-many duplicate title: when one shown target is already linked, the paste
+      // must link the remaining free in-scope duplicate instead of failing on the taken one.
+      // Use fresh target records so links from earlier tests on exclusiveLinkId do not collide.
+      const exclusiveTitle = `DupExclusive${randomUUID().replace(/-/g, '').slice(0, 10)}`;
+      const exclusiveTargets = (
+        await apiCreateRecords(target.id, {
+          fieldKeyType: FieldKeyType.Id,
+          records: [0, 1].map(() => ({
+            fields: {
+              [target.fields[0].id]: exclusiveTitle,
+              [target.fields[3].id]: 'shown',
+              [target.fields[4].id]: 'yes',
+            },
+          })),
+        })
+      ).data.records;
+      const [holder, freeRow] = await seedRows(
+        { [nameId]: 'Dup holder', [exclusiveLinkId]: [{ id: exclusiveTargets[0].id }] },
+        { [nameId]: 'Dup free' }
+      );
+      const afterHolder = (await getRecords(source.id, { viewId: gridViewId })).records;
+      const freeIndex = afterHolder.findIndex((r) => r.id === freeRow.id);
+      const exclusiveRes = await guest.patch(
+        urlBuilder(PASTE_URL, { tableId: source.id }),
+        {
+          viewId: gridViewId,
+          projection: [exclusiveLinkId],
+          ranges: [
+            [0, freeIndex],
+            [0, freeIndex],
+          ],
+          content: exclusiveTitle,
+        },
+        shareHeaders()
+      );
+      expect(exclusiveRes.status).toBe(200);
+      const freeSaved = (await getRecord(source.id, freeRow.id)).fields[exclusiveLinkId] as {
+        id: string;
+      }[];
+      expect(freeSaved).toHaveLength(1);
+      expect(freeSaved[0].id).toBe(exclusiveTargets[1].id);
+      expect((await getRecord(source.id, holder.id)).fields[exclusiveLinkId]).toMatchObject([
+        { id: exclusiveTargets[0].id },
+      ]);
+    });
+
+    describe.each([Relationship.OneMany, Relationship.OneOne])(
+      'shared %s links',
+      (relationship) => {
+        it.each([PASTE_URL, PASTE_STREAM_URL, PASTE_BY_ID_URL, PASTE_BY_ID_STREAM_URL])(
+          'updates the last row and adds a row by title via %s',
+          async (url) => {
+            const multiple = relationship === Relationship.OneMany;
+            const fieldId = multiple ? exclusiveLinkId : oneToOneLinkId;
+            const viewId = source.defaultViewId!;
+            const [row] = await seedRows({ [nameId]: 'Last row' });
+            // Each paste needs two free targets, even when another case already linked its pair.
+            const titles = [`Alpha ${row.id}`, `Beta ${row.id}`];
+            const { records: targets } = (
+              await apiCreateRecords(target.id, {
+                fieldKeyType: FieldKeyType.Name,
+                records: titles.map((title) => ({
+                  fields: { Title: title, Visibility: 'shown', Eligibility: 'yes' },
+                })),
+              })
+            ).data;
+            const query = {
+              viewId,
+              fieldKeyType: FieldKeyType.Id,
+              projection: [fieldId],
+              take: 1000,
+            };
+            const before = (await getRecords(source.id, query)).records;
+            const last = before.length - 1;
+            expect(before[last].id).toBe(row.id);
+            const byId = url === PASTE_BY_ID_URL || url === PASTE_BY_ID_STREAM_URL;
+            const stream = url === PASTE_STREAM_URL || url === PASTE_BY_ID_STREAM_URL;
+            const selection = byId
+              ? { selection: { recordIds: [row.id], fieldIds: [fieldId] } }
+              : {
+                  projection: [fieldId],
+                  ranges: [
+                    [0, last],
+                    [0, last],
+                  ],
+                };
+            const response = await guest.patch(
+              urlBuilder(url, { tableId: source.id }),
+              { viewId, ...selection, content: titles.join('\n') },
+              { ...shareHeaders(), responseType: 'text' }
+            );
+            expect(response.status).toBe(200);
+            if (stream) expect(response.data).toContain('done');
+
+            const after = (await getRecords(source.id, query)).records;
+            expect(after).toHaveLength(before.length + 1);
+            expect(after[last].id).toBe(row.id);
+            expect(targets).toHaveLength(2);
+            for (const [index, targetRow] of targets.entries()) {
+              const link = { id: targetRow.id };
+              expect(after[last + index].fields[fieldId]).toMatchObject(multiple ? [link] : link);
+            }
+          }
+        );
+      }
+    );
+
+    it('honors active search when checking retained links on paste-stream', async () => {
+      const gridViewId = source.defaultViewId!;
+      const token = `SearchRetain${randomUUID().replace(/-/g, '').slice(0, 10)}`;
+      const archivedId = target.records[2].id;
+      const [row] = await seedRows({
+        [nameId]: token,
+        [linkId]: { id: archivedId },
+      });
+      const matched = await getRecords(source.id, {
+        viewId: gridViewId,
+        search: [token, nameId, true],
+      });
+      expect(matched.records.map(({ id }) => id)).toEqual([row.id]);
+
+      const response = await guest.patch(
+        urlBuilder(PASTE_STREAM_URL, { tableId: source.id }),
+        {
+          viewId: gridViewId,
+          projection: [linkId],
+          ranges: [
+            [0, 0],
+            [0, 0],
+          ],
+          search: [token, nameId, true],
+          content: archivedId,
+        },
+        { ...shareHeaders(), responseType: 'text' as const }
+      );
+      expect(response.status).toBe(200);
+      expect(response.data).toContain('done');
+      expect((await getRecord(source.id, row.id)).fields[linkId]).toMatchObject({ id: archivedId });
+    });
+
+    it('pages through more than 1,000 target rows on shared paste-stream', async () => {
+      const bulkTable = await createTable(baseId, {
+        name: 'share-bulk-paste',
+        fields: [{ name: 'Bulk name', type: FieldType.SingleLineText }],
+        records: [],
+      });
+      try {
+        const bulkFieldId = bulkTable.fields[0].id;
+        const rows = Array.from({ length: 1001 }, (_, i) => ({
+          fields: { [bulkFieldId]: `Bulk row ${i}` },
+        }));
+        await apiCreateRecords(bulkTable.id, {
+          fieldKeyType: FieldKeyType.Id,
+          records: rows.slice(0, 500),
+        });
+        await apiCreateRecords(bulkTable.id, {
+          fieldKeyType: FieldKeyType.Id,
+          records: rows.slice(500),
+        });
+        const viewId = bulkTable.defaultViewId!;
+        const share = await apiEnableShareView({ tableId: bulkTable.id, viewId });
+        await apiUpdateViewShareMeta(bulkTable.id, viewId, {
+          allowEdit: true,
+          includeRecords: true,
+        });
+
+        const response = await guest.patch(
+          urlBuilder(PASTE_STREAM_URL, { tableId: bulkTable.id }),
+          {
+            viewId,
+            projection: [bulkFieldId],
+            ranges: [
+              [0, 0],
+              [0, 1000],
+            ],
+            content: Array.from({ length: 1001 }, (_, i) => [
+              i === 1000 ? 'Bulk updated last' : `Bulk updated ${i}`,
+            ]),
+          },
+          {
+            headers: { [SHARE_VIEW_ID_HEADER]: share.data.shareId },
+            responseType: 'text' as const,
+          }
+        );
+        expect(response.status).toBe(200);
+        expect(response.data).toContain('done');
+        const last = await getRecords(bulkTable.id, {
+          filter: {
+            conjunction: 'and',
+            filterSet: [{ fieldId: bulkFieldId, operator: is.value, value: 'Bulk updated last' }],
+          },
+        });
+        expect(last.records).toHaveLength(1);
+      } finally {
+        await permanentDeleteTable(baseId, bulkTable.id);
+      }
+    });
+
+    it('projects deleted records and button-reset responses through the shared visible fields', async () => {
+      const gridViewId = source.defaultViewId!;
+      const buttonId = (
+        await createField(source.id, {
+          name: 'Reset action',
+          type: FieldType.Button,
+          options: { label: 'Run', color: Colors.Teal, resetCount: true },
+        })
+      ).data.id;
+      const [singleRow, batchOne, batchTwo] = await seedRows(
+        {
+          [nameId]: 'Delete one',
+          [linkId]: { id: target.records[0].id },
+          [hiddenUserId]: { id: userId },
+        },
+        { [nameId]: 'Delete two', [linkId]: { id: target.records[1].id } },
+        { [nameId]: 'Delete three', [linkId]: { id: target.records[0].id } }
+      );
+      expect(singleRow.fields[defaultId]).toBe(hiddenDefault);
+
+      const expectOnlyVisible = (record: IRecord) => {
+        expect(record.fields).toMatchObject({ [nameId]: expect.any(String) });
+        for (const hidden of [
+          defaultId,
+          hiddenLookupId,
+          hiddenFormulaId,
+          hiddenUserId,
+          hiddenDefault,
+          'Private ',
+          'Confidential ',
+        ]) {
+          expect(JSON.stringify(record)).not.toContain(hidden);
+          expect(record.fields).not.toHaveProperty(hidden);
+        }
+      };
+
+      const singleDelete = await guest.delete<IRecord>(
+        urlBuilder(DELETE_RECORD_URL, { tableId: source.id, recordId: singleRow.id }),
+        shareHeaders()
+      );
+      expect(singleDelete.status).toBe(200);
+      expect(singleDelete.data.id).toBe(singleRow.id);
+      expect(singleDelete.data.fields[linkId]).toMatchObject({ id: target.records[0].id });
+      expect(singleDelete.data.fields[defaultId]).toBeUndefined();
+      expectOnlyVisible(singleDelete.data);
+
+      const batchDelete = await guest.delete<IRecordsVo>(
+        urlBuilder(DELETE_RECORDS_URL, { tableId: source.id }),
+        { ...shareHeaders(), params: { recordIds: [batchOne.id, batchTwo.id] } }
+      );
+      expect(batchDelete.status).toBe(200);
+      expect(batchDelete.data.records).toHaveLength(2);
+      for (const record of batchDelete.data.records) expectOnlyVisible(record);
+
+      const resetRow = await seedRows({
+        [nameId]: 'Reset projection',
+        [linkId]: { id: target.records[0].id },
+        [hiddenUserId]: { id: userId },
+      });
+      await updateViewColumnMeta(source.id, gridViewId, [
+        { fieldId: buttonId, columnMeta: { hidden: false } },
+      ]);
+      const reset = await guest.post<IRecord>(
+        urlBuilder(BUTTON_RESET, {
+          tableId: source.id,
+          recordId: resetRow[0].id,
+          fieldId: buttonId,
+        }),
+        {},
+        shareHeaders()
+      );
+      expect(reset.status).toBe(201);
+      expect(reset.data.id).toBe(resetRow[0].id);
+      expectOnlyVisible(reset.data);
     });
   });
 

@@ -197,6 +197,7 @@ import {
   presentGroupPointAttachments,
   presentRecordReadAttachments,
 } from '../../v2/present-read-attachments';
+import { restrictSharedLinkWrites } from '../../v2/share-link-write-scope';
 import { TableQuerySearchVectorRuntimeService } from '../../v2/table-query-search-vector-runtime.service';
 import { V2ContainerService } from '../../v2/v2-container.service';
 import { V2ExecutionContextFactory } from '../../v2/v2-execution-context.factory';
@@ -2806,6 +2807,59 @@ export class RecordOpenApiV2Service {
     }
   }
 
+  private async prepareShareWrite(
+    container: DependencyContainer,
+    context: IExecutionContext,
+    tableId: string,
+    records: { id?: string; fields: IRecord['fields'] }[],
+    fieldKeyType: FieldKeyType,
+    typecast: boolean
+  ) {
+    const shareId = this.cls.get('shareViewId');
+    const table = await this.loadV2Table(context, container, tableId);
+    const view = table.views().find((item) => item.enableShare() && item.shareId() === shareId);
+    if (!view) {
+      throw new CustomHttpException('Share view unavailable', HttpErrorCode.RESTRICTED_RESOURCE);
+    }
+    const visible = table.getOrderedVisibleFieldIds(view.id().toString(), {
+      includeHiddenFields: view.shareMeta()?.includeHiddenField,
+    });
+    if (visible.isErr()) {
+      throwV2Error(
+        mapDomainErrorToHttpError(visible.error),
+        mapDomainErrorToHttpStatus(visible.error)
+      );
+    }
+    const ids = new Set(visible.value.map((id) => id.toString()));
+    const keys = this.isIdFieldKeyType(fieldKeyType)
+      ? ids
+      : new Set(
+          table
+            .getFields()
+            .filter((field) => ids.has(field.id().toString()))
+            .map((field) => this.resolveFieldResponseKey(field, fieldKeyType))
+        );
+    const showName = ids.has(table.primaryFieldId().toString());
+    // Snapshot reads can force the primary field, while native writes can add
+    // defaults and computed cells. Apply the same final allow-list to both.
+    const project = (record: IRecord): IRecord => ({
+      ...record,
+      ...(!showName && { name: undefined }),
+      fields: Object.fromEntries(Object.entries(record.fields).filter(([key]) => keys.has(key))),
+    });
+    return {
+      records: await restrictSharedLinkWrites(
+        container,
+        context,
+        table,
+        records,
+        fieldKeyType,
+        typecast
+      ),
+      project,
+    };
+  }
+
   async updateRecord(
     tableId: string,
     recordId: string,
@@ -2822,6 +2876,16 @@ export class RecordOpenApiV2Service {
     const context = await this.v2ContextFactory.createContext(container);
 
     if (hasFields || (hasOrder && order)) {
+      const share = this.cls.get('shareViewId')
+        ? await this.prepareShareWrite(
+            container,
+            context,
+            tableId,
+            [{ id: recordId, fields }],
+            updateRecordRo.fieldKeyType ?? FieldKeyType.Name,
+            updateRecordRo.typecast ?? false
+          )
+        : undefined;
       // Convert v1 input format to v2 format
       // v1: { record: { fields: { fieldKey: value } } }
       // v2: { tableId, recordId, fields: { fieldId: value } }
@@ -2830,9 +2894,9 @@ export class RecordOpenApiV2Service {
       const v2Input = {
         tableId,
         recordId,
-        fields,
+        fields: share ? share.records[0].fields : fields,
         typecast: updateRecordRo.typecast ?? false,
-        fieldKeyType: updateRecordRo.fieldKeyType,
+        fieldKeyType: updateRecordRo.fieldKeyType ?? (share ? FieldKeyType.Name : undefined),
         ...(order
           ? {
               order: {
@@ -2870,7 +2934,7 @@ export class RecordOpenApiV2Service {
           localization: { i18nKey: 'httpErrors.record.updateFailed' },
         });
       }
-      return record;
+      return share ? share.project(record) : record;
     }
     throw new CustomHttpException('No fields to update', HttpErrorCode.VALIDATION_ERROR);
   }
@@ -2980,11 +3044,21 @@ export class RecordOpenApiV2Service {
         .map(({ fieldId: resultFieldId, value }) => [resultFieldId.toString(), value.toValue()])
     );
     await this.clearUndoRedoEnginePreference(tableId);
-    return {
+    const record: IRecord = {
       id: result.value.record.id().toString(),
       fields,
       ...mapRecordActors(result.value.recordActors),
     };
+    if (!this.cls.get('shareViewId')) return record;
+    const share = await this.prepareShareWrite(
+      container,
+      context,
+      tableId,
+      [],
+      FieldKeyType.Id,
+      false
+    );
+    return share.project(record);
   }
 
   async updateRecords(
@@ -3023,11 +3097,21 @@ export class RecordOpenApiV2Service {
     const container = await this.v2ContainerService.getContainerForTable(tableId);
     const commandBus = container.resolve<ICommandBus>(v2CoreTokens.commandBus);
     const context = await this.v2ContextFactory.createContext(container);
+    const share = this.cls.get('shareViewId')
+      ? await this.prepareShareWrite(
+          container,
+          context,
+          tableId,
+          records,
+          updateRecordsRo.fieldKeyType ?? FieldKeyType.Name,
+          updateRecordsRo.typecast ?? false
+        )
+      : undefined;
     const updateResult = await executeUpdateRecordsEndpoint(
       context,
       {
         tableId,
-        records,
+        records: share?.records ?? records,
         typecast: updateRecordsRo.typecast ?? false,
         fieldKeyType: updateRecordsRo.fieldKeyType ?? FieldKeyType.Name,
         ...(updateRecordsRo.order ? { order: updateRecordsRo.order } : {}),
@@ -3054,7 +3138,25 @@ export class RecordOpenApiV2Service {
       'record.update.response.recordCount',
       updateResult.body.data.records.length
     );
-    return updateResult.body.data.records;
+    if (!share) {
+      return updateResult.body.data.records;
+    }
+    // Bulk update materializes pre-compute fields; read committed rows back so
+    // shared responses include freshly computed visible cells like single update.
+    const updatedIds = updateResult.body.data.records.map((record) => record.id);
+    const { recordById } = await this.loadRecordsByIds(tableId, updatedIds, {
+      fieldKeyType: updateRecordsRo.fieldKeyType ?? FieldKeyType.Name,
+      cellFormat: CellFormat.Json,
+      keepPrimaryKey: true,
+      writeResponse: true,
+    });
+    return updatedIds.map((id) => {
+      const record = recordById.get(id);
+      if (!record) {
+        throw new HttpException(internalServerError, HttpStatus.INTERNAL_SERVER_ERROR);
+      }
+      return share.project(record);
+    });
   }
 
   private async getValidateAttachmentRecord(tableId: string, recordId: string, fieldId: string) {
@@ -3175,13 +3277,23 @@ export class RecordOpenApiV2Service {
     const commandBus = container.resolve<ICommandBus>(v2CoreTokens.commandBus);
     const context = await this.v2ContextFactory.createContext(container);
 
+    const share = this.cls.get('shareViewId')
+      ? await this.prepareShareWrite(
+          container,
+          context,
+          tableId,
+          records,
+          createRecordsRo.fieldKeyType ?? FieldKeyType.Name,
+          createRecordsRo.typecast ?? false
+        )
+      : undefined;
     const result = await executeCreateRecordsEndpoint(
       context,
       {
         tableId,
-        records,
+        records: share?.records ?? records,
         typecast: createRecordsRo.typecast ?? false,
-        fieldKeyType: createRecordsRo.fieldKeyType,
+        fieldKeyType: createRecordsRo.fieldKeyType ?? (share ? FieldKeyType.Name : undefined),
         order: createRecordsRo.order,
       },
       commandBus,
@@ -3191,7 +3303,7 @@ export class RecordOpenApiV2Service {
     if (result.status === 201 && result.body.ok) {
       await this.clearUndoRedoEnginePreference(tableId, { discardLegacyRedo: true });
       return {
-        records: result.body.data.records as IRecord[],
+        records: share ? result.body.data.records.map(share.project) : result.body.data.records,
       };
     }
 
@@ -3283,12 +3395,22 @@ export class RecordOpenApiV2Service {
     const commandBus = container.resolve<ICommandBus>(v2CoreTokens.commandBus);
     const context = await this.v2ContextFactory.createContext(container);
 
+    const share = this.cls.get('shareViewId')
+      ? await this.prepareShareWrite(
+          container,
+          context,
+          tableId,
+          [{ fields: formSubmitRo.fields }],
+          FieldKeyType.Id,
+          formSubmitRo.typecast ?? false
+        )
+      : undefined;
     const result = await executeSubmitRecordEndpoint(
       context,
       {
         tableId,
         formId: formSubmitRo.viewId,
-        fields: formSubmitRo.fields,
+        fields: share ? share.records[0].fields : formSubmitRo.fields,
         typecast: formSubmitRo.typecast ?? false,
       },
       commandBus,
@@ -3310,9 +3432,10 @@ export class RecordOpenApiV2Service {
         if (!record) {
           throw new HttpException(internalServerError, HttpStatus.INTERNAL_SERVER_ERROR);
         }
-        return record;
+        return share ? share.project(record) : record;
       }
-      return result.body.data.record as IRecord;
+      const record = result.body.data.record as IRecord;
+      return share ? share.project(record) : record;
     }
 
     if (!result.body.ok) {
@@ -3606,9 +3729,29 @@ export class RecordOpenApiV2Service {
     const commandBus = container.resolve<ICommandBus>(v2CoreTokens.commandBus);
     const context = await this.v2ContextFactory.createContext(container);
     const preparedPaste = await this.preparePasteCommandInput(tableId, pasteRo, options);
+    let commandInput = preparedPaste.commandInput;
+    if (this.cls.get('shareViewId')) {
+      const queryBus = container.resolve<IQueryBus>(v2CoreTokens.queryBus);
+      const targetIds = await this.resolveRangePasteRecordIds(
+        tableId,
+        preparedPaste,
+        context,
+        queryBus
+      );
+      const pinned = await this.restrictSharePasteLinkScope(
+        container,
+        context,
+        tableId,
+        this.buildSharePasteRows(preparedPaste, targetIds)
+      );
+      commandInput = {
+        ...commandInput,
+        content: this.pinSharePasteLinkContent(preparedPaste, pinned),
+      };
+    }
     const result = await executePasteEndpoint(
       context,
-      preparedPaste.commandInput,
+      commandInput,
       commandBus,
       this.maxPasteCells
     );
@@ -3682,7 +3825,27 @@ export class RecordOpenApiV2Service {
     const context = await this.v2ContextFactory.createContext(container);
 
     const preparedPaste = await this.preparePasteCommandInput(tableId, pasteRo, options);
-    const commandResult = PasteStreamCommand.create(preparedPaste.commandInput, this.maxPasteCells);
+    let commandInput = preparedPaste.commandInput;
+    if (this.cls.get('shareViewId')) {
+      const queryBus = container.resolve<IQueryBus>(v2CoreTokens.queryBus);
+      const targetIds = await this.resolveRangePasteRecordIds(
+        tableId,
+        preparedPaste,
+        context,
+        queryBus
+      );
+      const pinned = await this.restrictSharePasteLinkScope(
+        container,
+        context,
+        tableId,
+        this.buildSharePasteRows(preparedPaste, targetIds)
+      );
+      commandInput = {
+        ...commandInput,
+        content: this.pinSharePasteLinkContent(preparedPaste, pinned),
+      };
+    }
+    const commandResult = PasteStreamCommand.create(commandInput, this.maxPasteCells);
     if (commandResult.isErr()) {
       throwV2Error(
         mapDomainErrorToHttpError(commandResult.error),
@@ -3716,10 +3879,19 @@ export class RecordOpenApiV2Service {
   ): Promise<AsyncIterable<IPasteSelectionStreamEvent>> {
     await this.assertTableRecordWritable(tableId);
     // newRecordFields only applies when the paste may create records
-    const newRecordFields =
+    const requestedNewRecordFields =
       options?.allowRecordExpansion !== false && !isEmpty(pasteRo.newRecordFields)
         ? pasteRo.newRecordFields
         : undefined;
+    let newRecordFields = requestedNewRecordFields;
+    if (this.cls.get('shareViewId') && newRecordFields) {
+      const scopeContainer = await this.v2ContainerService.getContainerForTable(tableId);
+      const scopeContext = await this.v2ContextFactory.createContext(scopeContainer);
+      const pinned = await this.restrictSharePasteLinkScope(scopeContainer, scopeContext, tableId, [
+        { fields: newRecordFields },
+      ]);
+      newRecordFields = pinned.rows[0]?.fields ?? newRecordFields;
+    }
     // The stream checks link targets of pasted columns only; newRecordFields gets the same check
     if (newRecordFields) {
       await this.validatePasteLinkTargets(tableId, [{ fields: newRecordFields }]);
@@ -3739,9 +3911,23 @@ export class RecordOpenApiV2Service {
     const context = await this.v2ContextFactory.createContext(container);
 
     const preparedPaste = await this.preparePasteCommandInput(tableId, syntheticPasteRo, options);
+    let commandContent = preparedPaste.commandInput.content;
+    if (this.cls.get('shareViewId')) {
+      const selectedIds = recordIds?.length
+        ? recordIds
+        : await this.resolveRecordIdsBySelection(tableId, pasteRo);
+      const pinned = await this.restrictSharePasteLinkScope(
+        container,
+        context,
+        tableId,
+        this.buildSharePasteRows(preparedPaste, selectedIds)
+      );
+      commandContent = this.pinSharePasteLinkContent(preparedPaste, pinned);
+    }
     const commandResult = PasteStreamCommand.create(
       {
         ...preparedPaste.commandInput,
+        content: commandContent,
         targetRecordIds: recordIds,
         excludedTargetRecordIds: this.resolveExcludedRecordIds(pasteRo.selection),
         targetFieldIds: fieldIds,
@@ -3959,6 +4145,7 @@ export class RecordOpenApiV2Service {
   ): Promise<{
     commandInput: IPasteCommandInput;
     finalContent: unknown[][];
+    targetFieldIds: string[];
     startCol: number;
     startRow: number;
     truncatedRows: number;
@@ -4194,6 +4381,7 @@ export class RecordOpenApiV2Service {
             ignoreViewQuery: rangeQuery.ignoreViewQuery,
           },
           finalContent,
+          targetFieldIds: targetFields.map((field) => field.id().toString()),
           startCol,
           startRow,
           truncatedRows,
@@ -4825,6 +5013,113 @@ export class RecordOpenApiV2Service {
     return this.wrapStreamAndClearPreference(result.value, tableId);
   }
 
+  private buildSharePasteRows(
+    preparedPaste: { finalContent: unknown[][]; targetFieldIds: string[] },
+    recordIds?: string[]
+  ): { id?: string; fields: Record<string, unknown> }[] {
+    return preparedPaste.finalContent.map((contentRow, rowIndex) => ({
+      ...(recordIds?.[rowIndex] ? { id: recordIds[rowIndex] } : {}),
+      fields: Object.fromEntries(
+        preparedPaste.targetFieldIds.flatMap((fieldId, colIndex) =>
+          contentRow[colIndex] == null ? [] : [[fieldId, contentRow[colIndex]]]
+        )
+      ),
+    }));
+  }
+
+  private async restrictSharePasteLinkScope(
+    container: DependencyContainer,
+    context: IExecutionContext,
+    tableId: string,
+    rows: { id?: string; fields: Record<string, unknown> }[]
+  ): Promise<{
+    rows: { id?: string; fields: Record<string, unknown> }[];
+    linkFieldIds: ReadonlySet<string>;
+  }> {
+    const table = await this.loadV2Table(context, container, tableId);
+    const restrictedRows = await restrictSharedLinkWrites(
+      container,
+      context,
+      table,
+      rows,
+      FieldKeyType.Id,
+      true,
+      'preflight'
+    );
+    const linkFieldIds = new Set(
+      table
+        .getFields()
+        .filter((field) => field.type().equals(V2FieldType.link()) && !field.computed().toBoolean())
+        .map((field) => field.id().toString())
+    );
+    return { rows: restrictedRows, linkFieldIds };
+  }
+
+  // Replace scoped link titles in the paste content with the IDs already authorized by
+  // restrictSharedLinkWrites, so PasteHandler does not resolve the titles again without scope.
+  private pinSharePasteLinkContent(
+    preparedPaste: { finalContent: unknown[][]; targetFieldIds: string[] },
+    pinned: {
+      rows: { id?: string; fields: Record<string, unknown> }[];
+      linkFieldIds: ReadonlySet<string>;
+    }
+  ): unknown[][] {
+    return preparedPaste.finalContent.map((contentRow, rowIndex) => {
+      const pinnedFields = pinned.rows[rowIndex]?.fields;
+      if (!pinnedFields) return contentRow;
+      let nextRow: unknown[] | undefined;
+      preparedPaste.targetFieldIds.forEach((fieldId, colIndex) => {
+        if (!pinned.linkFieldIds.has(fieldId)) return;
+        const value = pinnedFields[fieldId];
+        if (value === undefined || Object.is(value, contentRow[colIndex])) return;
+        nextRow ??= [...contentRow];
+        nextRow[colIndex] = value;
+      });
+      return nextRow ?? contentRow;
+    });
+  }
+
+  private async resolveRangePasteRecordIds(
+    tableId: string,
+    preparedPaste: {
+      commandInput: Pick<
+        IPasteCommandInput,
+        'viewId' | 'filter' | 'sort' | 'ignoreViewQuery' | 'search'
+      >;
+      startRow: number;
+      truncatedRows: number;
+    },
+    context: IExecutionContext,
+    queryBus: IQueryBus
+  ): Promise<string[]> {
+    const { commandInput } = preparedPaste;
+    const targetCount = Math.max(preparedPaste.truncatedRows, 0);
+    if (targetCount === 0) return [];
+    const pageSizeMax = 1000;
+    const recordIds: string[] = [];
+    while (recordIds.length < targetCount) {
+      const limit = Math.min(pageSizeMax, targetCount - recordIds.length);
+      const page = await this.executeListRecordsEndpoint(
+        {
+          tableId,
+          viewId: commandInput.viewId,
+          filter: commandInput.filter as IListTableRecordsQueryInput['filter'],
+          sort: commandInput.sort as IListTableRecordsQueryInput['sort'],
+          search: commandInput.search as IListTableRecordsQueryInput['search'],
+          ignoreViewQuery: commandInput.ignoreViewQuery,
+          offset: preparedPaste.startRow + recordIds.length,
+          limit,
+          fieldKeyType: FieldKeyType.Id,
+        },
+        context,
+        queryBus
+      );
+      recordIds.push(...page.records.map(({ id }) => id));
+      if (!page.pagination.hasMore || page.records.length === 0) break;
+    }
+    return recordIds;
+  }
+
   @Span()
   async deleteRecords(
     tableId: string,
@@ -4878,7 +5173,18 @@ export class RecordOpenApiV2Service {
 
     await this.executeDeleteRecordsCommand(context, commandBus, tableId, recordIds);
 
-    // Return records that were deleted (V1 format)
+    // Return records that were deleted (V1 format), projected for share visitors.
+    if (this.cls.get('shareViewId')) {
+      const share = await this.prepareShareWrite(
+        container,
+        context,
+        tableId,
+        [],
+        FieldKeyType.Id,
+        false
+      );
+      return { records: recordsBeforeDelete.map((record) => share.project(record)) };
+    }
     return {
       records: recordsBeforeDelete,
     };

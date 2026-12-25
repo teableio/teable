@@ -100,7 +100,7 @@ import type { TableUpdateFieldDbFieldNameSpec } from '../TableUpdateFieldDbField
 import type { TableUpdateFieldDescriptionSpec } from '../TableUpdateFieldDescriptionSpec';
 import type { TableUpdateFieldHasErrorSpec } from '../TableUpdateFieldHasErrorSpec';
 import type { TableUpdateFieldNameSpec } from '../TableUpdateFieldNameSpec';
-import type { TableUpdateFieldTypeSpec } from '../TableUpdateFieldTypeSpec';
+import { TableUpdateFieldTypeSpec } from '../TableUpdateFieldTypeSpec';
 import type { TableUpdatePropertiesSpec } from '../TableUpdatePropertiesSpec';
 import type { TableUpdateViewColumnMetaSpec } from '../TableUpdateViewColumnMetaSpec';
 import type { TableUpdateViewDescriptionSpec } from '../TableUpdateViewDescriptionSpec';
@@ -853,6 +853,13 @@ export class TableEventGeneratingSpecVisitor implements ITableSpecVisitor<void> 
   ): FieldUpdatedValueChange | undefined {
     const direct = this.extractDirectPropertyChange(spec, property);
     if (direct) return direct;
+
+    if (property === 'name' && spec instanceof TableUpdateFieldTypeSpec) {
+      return {
+        oldValue: spec.oldField().name().toString(),
+        newValue: spec.newField().name().toString(),
+      };
+    }
 
     if (property === 'type') {
       const oldField = this.callSpecAccessor(spec, 'oldField');

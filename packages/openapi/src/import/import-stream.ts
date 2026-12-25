@@ -42,6 +42,7 @@ export const importSheetSummarySchema = z.object({
   name: z.string(),
   importedCount: z.number(),
   truncated: z.boolean(),
+  truncatedCount: z.number().int().positive().optional(),
   error: z.string().optional(),
   localization: localizationSchema.optional(),
   diagnostics: importDiagnosticsSchema.optional(),

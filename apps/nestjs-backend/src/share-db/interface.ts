@@ -34,6 +34,19 @@ export interface IShareDbReadonlyAdapterService extends IReadonlyAdapterService 
   ): Promise<Record<string, { version: number; type: RawOpType }>>;
 }
 
+/** What a caller is not shown of the records of a table it may read. */
+export interface IRecordReadLimits {
+  /** Every field of the table, and whether it is shown at all. */
+  fields: Record<string, boolean>;
+  /** The fields that decide what is shown of a record, when that is not the same for each. */
+  decidedBy: string[];
+}
+
+export interface IRecordReadLimitsVo {
+  /** Left out when the caller is shown the records as they are. */
+  limits?: IRecordReadLimits;
+}
+
 export interface IAdapterService {
   create(collectionId: string, snapshot: unknown): Promise<void>;
 

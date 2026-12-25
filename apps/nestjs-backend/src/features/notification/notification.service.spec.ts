@@ -8,6 +8,7 @@ import ms from 'ms';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createCoalesceBackend } from '../coalesce/coalesce.spec-mocks';
 import { NotificationService } from './notification.service';
+import type { IRecordNotificationAuthority } from './record-notification-authority';
 
 describe('NotificationService', () => {
   const createService = () => {
@@ -146,6 +147,7 @@ describe('NotificationService delivery', () => {
     mailSender?: unknown;
     user?: unknown;
     i18n?: unknown;
+    authority?: IRecordNotificationAuthority;
   }) =>
     new NotificationService(
       deps.prisma as never,
@@ -154,8 +156,42 @@ describe('NotificationService delivery', () => {
       (deps.user ?? {}) as never,
       { origin: 'https://app.example.com' } as never,
       (deps.i18n ?? {}) as never,
-      { onFlush: vi.fn() } as never
+      { onFlush: vi.fn() } as never,
+      deps.authority
     );
+
+  it('keeps a hidden primary value out of both channels without changing another recipient’s title', async () => {
+    const service = createService({
+      prisma: {},
+      user: { getUserById: vi.fn().mockResolvedValue({ id: 'recipient' }) },
+      authority: {
+        scope: async (_base, _table, recipient, recordIds) =>
+          recipient === 'masked' ? { recordIds, titleIds: new Set<string>() } : undefined,
+      },
+    });
+    const send = vi.spyOn(service, 'sendCommonNotify').mockResolvedValue({ sentCount: 1 });
+    const params = {
+      fromUserId: 'actor',
+      baseId: 'bseNotify000000001',
+      tableId: 'tblNotify00000001',
+      recordId: 'recNotify00000001',
+      commentId: 'comNotify00000001',
+      message: {
+        i18nKey: 'common.email.templates.notify.recordComment.message' as const,
+        context: { recordName: 'private title' },
+      },
+    };
+    await service.sendCommentNotify({ ...params, toUserId: 'masked' });
+    await service.sendCommentNotify({ ...params, toUserId: 'reader' });
+    const masked = expect.objectContaining({ context: { recordName: '' } });
+    expect(
+      send.mock.calls.map(([{ message, emailConfig }]) => [message, emailConfig?.message])
+    ).toEqual([
+      [masked, masked],
+      [params.message, params.message],
+    ]);
+    expect(params.message.context.recordName).toBe('private title');
+  });
 
   it('pushes an unread count that counts notifications landing at the same time', async () => {
     const rows: { toUserId: string }[] = [];
@@ -291,7 +327,10 @@ describe('NotificationService collaborator notify coalescing', () => {
   });
 
   // One NotificationService per pod, all on the same coalescing backend.
-  const createService = (backend = createCoalesceBackend()) => {
+  const createService = (
+    backend = createCoalesceBackend(),
+    authority?: IRecordNotificationAuthority
+  ) => {
     const service = new NotificationService(
       {} as never,
       {} as never,
@@ -299,7 +338,8 @@ describe('NotificationService collaborator notify coalescing', () => {
       {} as never,
       {} as never,
       {} as never,
-      backend.createService()
+      backend.createService(),
+      authority
     );
     const create = vi
       .spyOn(
@@ -313,7 +353,7 @@ describe('NotificationService collaborator notify coalescing', () => {
   const notify = (
     service: NotificationService,
     recordIds: string[],
-    options: { toUserId?: string; fromUserId?: string } = {}
+    options: { toUserId?: string; fromUserId?: string; fieldName?: string } = {}
   ) =>
     service.sendCollaboratorNotify({
       fromUserId: options.fromUserId ?? 'usrActor000000001',
@@ -322,7 +362,7 @@ describe('NotificationService collaborator notify coalescing', () => {
         baseId: 'bseNotify000000001',
         tableId: 'tblNotify00000001',
         tableName: 'Tasks',
-        fieldName: 'Assignee',
+        fieldName: options.fieldName ?? 'Assignee',
         recordIds,
         recordTitles: recordIds.map((id) => ({ id, title: id })),
       },
@@ -331,6 +371,41 @@ describe('NotificationService collaborator notify coalescing', () => {
   const lastRecordIds = (create: ReturnType<typeof createService>['create']) =>
     (create.mock.lastCall as unknown as [{ refRecord: { recordIds: string[] } }])[0].refRecord
       .recordIds;
+
+  it('keeps the first field when two edits assign the same row in one window', async () => {
+    const { service, create } = createService();
+    await notify(service, ['first']);
+    await notify(service, ['repeated']);
+    await notify(service, ['repeated'], { fieldName: 'Reviewer' });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(lastRecordIds(create)).toEqual(['repeated']);
+    const [batch] = create.mock.lastCall as unknown as [
+      {
+        fieldNamesByRecord?: Record<string, string>;
+        refRecord: { fieldName: string };
+      },
+    ];
+    expect(batch.fieldNamesByRecord?.repeated ?? batch.refRecord.fieldName).toBe('Assignee');
+  });
+
+  it('does not delay visible assignments for denied edits and rechecks queued rows', async () => {
+    const denied = new Set(['hidden']);
+    const { service, create } = createService(createCoalesceBackend(), {
+      scope: async (_base, _table, _user, ids) => {
+        const recordIds = ids.filter((id) => !denied.has(id));
+        return { recordIds, titleIds: new Set(recordIds) };
+      },
+    });
+    await notify(service, ['hidden']);
+    await notify(service, ['first']);
+    expect(lastRecordIds(create)).toEqual(['first']);
+    await notify(service, ['second', 'revoked']);
+    denied.add('revoked');
+    await vi.advanceTimersByTimeAsync(800);
+    await notify(service, ['hidden']);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(lastRecordIds(create)).toEqual(['second']);
+  });
 
   it('sends the first notify at once and merges later ones after writes go quiet', async () => {
     const { service, create } = createService();

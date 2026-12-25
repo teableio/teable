@@ -17,6 +17,7 @@ import {
   Colors,
   FieldKeyType,
   FieldType,
+  fieldVoSchema,
   Relationship,
   Role,
   SingleNumberDisplayType,
@@ -36,6 +37,7 @@ import type {
   IV2SchemaIntegrityCheckResult,
 } from '@teable/openapi';
 import {
+  axios,
   createField,
   uploadAttachment,
   getFields,
@@ -2344,14 +2346,47 @@ describe('OpenAPI BaseController for base import (e2e)', () => {
           foreignTableId: foreignTable.id,
         },
       });
+      const scoreLookup = {
+        foreignTableId: foreignTable.id,
+        linkFieldId: link1Field.id,
+        lookupFieldId: foreignTable.fields.find((field) => field.name === 'Score')!.id,
+      };
       await createField(hostTable.id, {
         name: 'Target Scores',
         type: FieldType.Number,
         isLookup: true,
+        lookupOptions: scoreLookup,
+      });
+      await createField(hostTable.id, {
+        name: 'Filtered Scores',
+        type: FieldType.Number,
+        isLookup: true,
         lookupOptions: {
-          foreignTableId: foreignTable.id,
-          linkFieldId: link1Field.id,
-          lookupFieldId: foreignTable.fields.find((field) => field.name === 'Score')!.id,
+          ...scoreLookup,
+          filter: {
+            conjunction: 'and',
+            filterSet: [{ fieldId: foreignTable.fields[0].id, operator: 'is', value: 'Target B' }],
+          },
+        },
+      });
+      const literal = `prefix-${foreignTable.id}`;
+      await axios.post('/v2/tables/createField', {
+        baseId: sourceBase.id,
+        tableId: hostTable.id,
+        field: {
+          name: 'Highest Score',
+          type: 'lookup',
+          options: {
+            ...scoreLookup,
+            filter: {
+              conjunction: 'and',
+              filterSet: [
+                { fieldId: foreignTable.fields[0].id, operator: 'isNot', value: literal },
+              ],
+            },
+            sort: { fieldId: scoreLookup.lookupFieldId, order: 'desc' },
+            limit: 1,
+          },
         },
       });
 
@@ -2406,6 +2441,29 @@ describe('OpenAPI BaseController for base import (e2e)', () => {
       const importedTargetScoresField = importedHostFields.find(
         (field) => field.name === 'Target Scores'
       )!;
+      const filteredScores = importedHostFields.find((field) => field.name === 'Filtered Scores')!;
+      expect(filteredScores.hasError).toBeFalsy();
+      const highestScore = importedHostFields.find((field) => field.name === 'Highest Score')!;
+      expect(highestScore.hasError).toBeFalsy();
+      expect(fieldVoSchema.parse(highestScore).lookupOptions).toMatchObject({
+        filter: { filterSet: [{ value: literal }] },
+        sort: {
+          fieldId: importedForeignFields.find((field) => field.name === 'Score')!.id,
+          order: 'desc',
+        },
+        limit: 1,
+      });
+      expect(filteredScores.lookupOptions).toMatchObject({
+        filter: {
+          filterSet: [
+            {
+              fieldId: importedForeignFields.find((field) => field.name === 'Title')!.id,
+              operator: 'is',
+              value: 'Target B',
+            },
+          ],
+        },
+      });
 
       expect(importedHostFields.filter((field) => field.type === FieldType.Link).length).toBe(3);
       const foreignDbFieldNames = importedForeignFields
@@ -2432,9 +2490,11 @@ describe('OpenAPI BaseController for base import (e2e)', () => {
       const computedHostRecord = await waitForComputedRecord(
         importedHostMeta.id,
         importedHostRecord!.id,
-        [importedTargetScoresField.id]
+        [importedTargetScoresField.id, filteredScores.id, highestScore.id]
       );
       expect(computedHostRecord.fields?.[importedTargetScoresField.id]).toEqual([1.5, 2.5]);
+      expect(computedHostRecord.fields?.[filteredScores.id]).toEqual([2.5]);
+      expect(computedHostRecord.fields?.[highestScore.id]).toEqual([2.5]);
       expect(importedBatchHostRecord?.fields?.Link1).toMatchObject([{ title: 'Target A' }]);
       expect(importedBatchHostRecord?.fields?.Link2).toMatchObject([{ title: 'Target B' }]);
     }, 30_000);

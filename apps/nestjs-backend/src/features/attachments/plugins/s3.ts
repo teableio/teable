@@ -584,8 +584,7 @@ export class S3Storage implements StorageAdapter {
     }
   }
 
-  // s3 file exists
-  private async fileExists(bucket: string, path: string): Promise<boolean> {
+  async fileExists(bucket: string, path: string): Promise<boolean> {
     try {
       const command = new HeadObjectCommand({
         Bucket: bucket,

@@ -46,6 +46,8 @@ const lookupLinkOptionsVoSchema = z.object({
       'Optional symmetric link field id preserved on some lookup payloads for compatibility.',
   }),
   filter: filterSchema.optional(),
+  sort: z.object({ fieldId: z.string(), order: z.enum(SortFunc) }).optional(),
+  limit: z.number().int().positive().optional(),
   linkFieldId: z.string().meta({
     description: 'The id of Linked record field to use for lookup',
   }),

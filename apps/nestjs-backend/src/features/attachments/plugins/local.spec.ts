@@ -361,6 +361,28 @@ describe('LocalStorage', () => {
     });
   });
 
+  describe('fileExists', () => {
+    const fail = (code: string) =>
+      vi
+        .spyOn(fs.promises, 'lstat')
+        .mockRejectedValueOnce(Object.assign(new Error(code), { code }));
+
+    it('tells a stored object from a missing one', async () => {
+      const lstat = vi.spyOn(fs.promises, 'lstat').mockResolvedValueOnce({} as never);
+      expect(await storage.fileExists('private', 'table/token')).toBe(true);
+      expect(lstat).toHaveBeenCalledWith(resolve(storage.storageDir, 'private', 'table/token'));
+      fail('ENOENT');
+      expect(await storage.fileExists('private', 'table/token')).toBe(false);
+    });
+
+    it('does not take an object it cannot look at for a missing one', async () => {
+      fail('EACCES');
+      await expect(storage.fileExists('private', 'table/token')).rejects.toMatchObject({
+        code: 'EACCES',
+      });
+    });
+  });
+
   describe('getFileMate', () => {
     it('should get file metadata', async () => {
       const mockPath = '/mock/file/path';

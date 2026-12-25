@@ -36,7 +36,7 @@ import { TableSnapshotReadService } from '../features/table/table-snapshot-read.
 import type { IClsStore } from '../types/cls';
 import type { I18nTranslations } from '../types/i18n.generated';
 import { exceptionParse } from '../utils/exception-parse';
-import { isRefusal } from './access-ended';
+import { isRefusal, RETRY_MS } from './access-ended';
 import { INTERNAL_SHAREDB_CONNECTION } from './auth.middleware';
 import {
   RawOpType,
@@ -44,6 +44,7 @@ import {
   type IShareDbNativeFieldSnapshotReader,
   type ICreateOp,
   type IEditOp,
+  type IRecordReadLimits,
   type IShareDbReadonlyAdapterService,
 } from './interface';
 import { getQueryCancellationSignal, ShareDbQueryCancelledError } from './query-cancellation';
@@ -98,11 +99,22 @@ type IProjection = { [fieldNameOrId: string]: boolean };
 /** What a connection may read of a collection: the documents listed, or every one. */
 type IReadableDocs = ReadonlySet<string> | 'all';
 
+/** That, and what it is not shown inside the documents, which only records have. */
+type IReadAccess = { docs: IReadableDocs; limits?: IRecordReadLimits };
+
+/** The answer for a collection, when it was asked for, and when that turned out to have failed. */
+type IAskedAccess = { at: number; readable: Promise<IReadAccess | undefined>; failedAt?: number };
+
 // Per connection, on `agent.custom`: what it was allowed to read of which collection, and when.
 const COLLECTION_READ_ACCESS = Symbol('collection read access');
 // A role change reaches a connection's live ops and its catch-up within this time; the next REST
 // read shows it at once.
 const COLLECTION_ACCESS_TTL_MS = 60_000;
+// A field the answer does not know may have been created since, so it is asked again, but at most
+// once in this time.
+const FIELD_REFRESH_GAP_MS = 1_000;
+
+const ACCESS_UNCHECKED = 'Could not check access to this collection';
 
 const includesRecords = (shareMeta: string | null): boolean =>
   Boolean(shareMeta && (JSON.parse(shareMeta) as IShareViewMeta | null)?.includeRecords);
@@ -358,38 +370,41 @@ export class ShareDbAdapter extends ShareDb.DB {
     collection: string,
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     options: any
-  ): Promise<{ docs: IReadableDocs; kept: boolean }> {
+  ): Promise<IReadAccess & { kept: boolean; askedAt: number }> {
     const custom = options?.agentCustom;
+    const now = Date.now();
     if (!custom || custom[INTERNAL_SHAREDB_CONNECTION] === true) {
-      return { docs: 'all', kept: false };
+      return { docs: 'all', kept: false, askedAt: now };
     }
     // Presence of a credential, as everywhere in this adapter; whether it is worth
     // anything is what the probe below decides.
     const authHeaders = this.getAuthHeaders(options);
-    const cache: Map<string, { at: number; readable: Promise<IReadableDocs | undefined> }> =
-      (custom[COLLECTION_READ_ACCESS] ??= new Map());
+    const cache: Map<string, IAskedAccess> = (custom[COLLECTION_READ_ACCESS] ??= new Map());
     const hit = cache.get(collection);
-    const kept = Boolean(hit && Date.now() - hit.at < COLLECTION_ACCESS_TTL_MS);
-    const readable = hit && kept ? hit.readable : this.readableDocs(collection, authHeaders);
+    const kept = Boolean(hit && !hit.failedAt && now - hit.at < COLLECTION_ACCESS_TTL_MS);
+    const asked: IAskedAccess =
+      hit && kept ? hit : { at: now, readable: this.readAccess(collection, authHeaders) };
     if (!kept) {
-      cache.set(collection, { at: Date.now(), readable });
+      cache.set(collection, asked);
     }
     let failed = false;
-    const docs = await readable.catch(() => {
+    const access = await asked.readable.catch(() => {
       failed = true;
       return undefined;
     });
-    if (docs) {
-      return { docs, kept };
+    if (access) {
+      return { ...access, kept, askedAt: asked.at };
     }
-    // A refusal is not kept: the next attempt asks again (a transient failure of the
+    // Neither is kept: the next attempt asks again (a transient failure of the
     // probe must not lock a legitimate client out for the whole TTL).
-    if (cache.get(collection)?.readable === readable) {
+    if (failed) {
+      asked.failedAt ??= Date.now();
+      throw new ServiceUnavailableException(ACCESS_UNCHECKED);
+    }
+    if (cache.get(collection) === asked) {
       cache.delete(collection);
     }
-    throw failed
-      ? new ServiceUnavailableException('Could not check access to this collection')
-      : new ForbiddenException('Not allowed to read this collection');
+    throw new ForbiddenException('Not allowed to read this collection');
   }
 
   /**
@@ -462,14 +477,15 @@ export class ShareDbAdapter extends ShareDb.DB {
    * goes through (session, access rules, authority matrix, base share, template, view
    * share), so the answer is the one REST gives. A view share is served by a route that
    * knows its own table and ignores the one named here, so the collection is bound to
-   * that table first. Of records only one is asked for, which tells about the table as a whole;
-   * the other queries answer with every document the connection may read. Answers nothing when
-   * the read is refused, and fails when that could not be found out.
+   * that table first. Records are readable or not as a table, so of them the route is asked that
+   * tells what is not shown inside, or for a view share the query for one of them; the other
+   * queries answer with every document the connection may read. Answers nothing when the read is
+   * refused, and fails when that could not be found out.
    */
-  private async readableDocs(
+  private async readAccess(
     collection: string,
     authHeaders: ReturnType<ShareDbAdapter['getAuthHeaders']>
-  ): Promise<IReadableDocs | undefined> {
+  ): Promise<IReadAccess | undefined> {
     try {
       const [docType, collectionId] = collection.split('_');
       const readonlyService = this.getReadonlyService(docType as IdPrefix);
@@ -488,13 +504,19 @@ export class ShareDbAdapter extends ShareDb.DB {
           return undefined;
         }
       }
-      const { ids } = await this.cls.runWith({ ...this.cls.get(), ...authHeaders }, () =>
+      if (docType === IdPrefix.Record && !throughViewShare) {
+        const limits = await this.readAs(authHeaders, () =>
+          this.recordService.getReadLimits(collectionId)
+        );
+        return { docs: 'all', limits };
+      }
+      const { ids } = await this.readAs(authHeaders, () =>
         readonlyService.getDocIdsByQuery(
           collectionId,
           docType === IdPrefix.Record ? { take: 1 } : {}
         )
       );
-      return docType === IdPrefix.Record ? 'all' : new Set(ids);
+      return { docs: docType === IdPrefix.Record ? 'all' : new Set(ids) };
     } catch (error) {
       if (isRefusal(error)) {
         this.logger.debug(`collection read probe refused ${collection}: ${error}`);
@@ -503,6 +525,64 @@ export class ShareDbAdapter extends ShareDb.DB {
       this.logger.warn(`collection read probe failed for ${collection}: ${error}`);
       throw error;
     }
+  }
+
+  /**
+   * Reads as the connection, for an edit it is about to hear. That may happen while one of its
+   * queries is polled, and does not end with that query.
+   */
+  private readAs<T>(
+    authHeaders: ReturnType<ShareDbAdapter['getAuthHeaders']>,
+    read: () => Promise<T>
+  ): Promise<T> {
+    return this.cls.runWith(
+      { ...this.cls.get(), ...authHeaders, interactiveQueryAbort: undefined },
+      read
+    );
+  }
+
+  /**
+   * What a connection is not shown of the records of a table. An answer kept from before does not
+   * know a field created since, so it is asked again for one of those, which may take a moment:
+   * whoever asks is never given an answer older than the question that lacks the field.
+   *
+   * This is asked for every edit, so it fails at once for a while after nobody could tell.
+   */
+  async recordReadLimits(
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    agent: any,
+    collection: string,
+    fieldIds: string[]
+  ): Promise<IRecordReadLimits | undefined> {
+    const asked: Map<string, IAskedAccess> | undefined = agent.custom[COLLECTION_READ_ACCESS];
+    const failedAt = asked?.get(collection)?.failedAt;
+    if (failedAt && Date.now() - failedAt < RETRY_MS) {
+      throw new ServiceUnavailableException(ACCESS_UNCHECKED);
+    }
+    const options = { agentCustom: agent.custom };
+    const { limits, askedAt } = await this.assertCollectionReadable(collection, options);
+    if (!limits || fieldIds.every((id) => id in limits.fields)) return limits;
+    const early = askedAt + FIELD_REFRESH_GAP_MS - Date.now();
+    if (early > 0) await new Promise((resolve) => setTimeout(resolve, early));
+    agent.custom[COLLECTION_READ_ACCESS].delete(collection);
+    return (await this.assertCollectionReadable(collection, options)).limits;
+  }
+
+  /** Records of a table by id, as the route that serves the connection's snapshots shows them. */
+  async readRecordsAs(
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    agent: any,
+    collection: string,
+    ids: string[],
+    fieldIds?: string[]
+  ): Promise<Map<string, IRecord>> {
+    const tableId = collection.split('_')[1];
+    const projection = fieldIds && Object.fromEntries(fieldIds.map((id) => [id, true]));
+    const snapshots: ISnapshotBase<IRecord>[] = await this.readAs(
+      this.getAuthHeaders(agent.custom),
+      () => this.recordService.getSnapshotBulk(tableId, ids, projection)
+    );
+    return new Map(snapshots.map(({ id, data }) => [id, data]));
   }
 
   /**
@@ -518,7 +598,7 @@ export class ShareDbAdapter extends ShareDb.DB {
   ): Promise<string[] | undefined> {
     const authHeaders = this.getAuthHeaders(agent?.custom);
     try {
-      const { ids } = await this.cls.runWith({ ...this.cls.get(), ...authHeaders }, () =>
+      const { ids } = await this.readAs(authHeaders, () =>
         this.getReadonlyService(docType).getDocIdsByQuery(tableId, {})
       );
       return ids;
@@ -550,7 +630,7 @@ export class ShareDbAdapter extends ShareDb.DB {
     ) {
       return 'all';
     }
-    const answers = await this.cls.runWith({ ...this.cls.get(), ...authHeaders }, () =>
+    const answers = await this.readAs(authHeaders, () =>
       Promise.all(
         chunk(ids, RECORD_IDS_PER_QUERY).map((selectedRecordIds) =>
           this.recordService.getDocIdsByQuery(tableId, {

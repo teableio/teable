@@ -2,6 +2,7 @@ import { err, ok } from 'neverthrow';
 import type { Result } from 'neverthrow';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { buildUpdateFieldSpecs } from '../../commands/TableFieldUpdateSpecs';
 import { BaseId } from '../../domain/base/BaseId';
 import { ActorId } from '../../domain/shared/ActorId';
 import type { DomainError } from '../../domain/shared/DomainError';
@@ -3721,6 +3722,34 @@ describe('Realtime projections', () => {
       ],
     });
     expect(event.changes.options.newValue).toEqual({});
+  });
+
+  it('projects a rename and text-to-number conversion in one field change', async () => {
+    const table = buildTable('8', '9', 'a');
+    const { updateResult } = table
+      .updateField(table.primaryFieldId(), (field) =>
+        buildUpdateFieldSpecs(field, { type: 'number', name: 'Amount' }, { hostTable: table })
+      )
+      ._unsafeUnwrap();
+    const events = updateResult.table.pullDomainEvents().filter((e) => e instanceof FieldUpdated);
+    expect(events).toHaveLength(1);
+
+    const engine = new FakeRealtimeEngine();
+    const projection = new FieldUpdatedRealtimeProjection(
+      engine,
+      new FakeTableRepository(updateResult.table),
+      new DefaultTableMapper()
+    );
+    (await projection.handle(createContext(), events[0]))._unsafeUnwrap();
+
+    expect(engine.changes).toHaveLength(1);
+    expect(engine.changes[0].change).toEqual(
+      expect.arrayContaining([
+        { type: 'set', path: ['name'], oldValue: 'Title', value: 'Amount' },
+        { type: 'set', path: ['type'], oldValue: 'singleLineText', value: 'number' },
+        expect.objectContaining({ type: 'set', path: ['options'] }),
+      ])
+    );
   });
 
   it('projects field type conversion with incremental property-level changes', async () => {

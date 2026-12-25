@@ -123,7 +123,10 @@ const createDispatcher = (recordTitleFixture?: {
               findOne: async () => ({ isErr: () => false, value: recordTitleFixture.table }),
               execute: async (_ctx: unknown, query: ListTableRecordsQuery) => {
                 const selected = new Set(query.selectedRecordIds);
-                if (recordTitleFixture.failedRecordId && selected.has(recordTitleFixture.failedRecordId)) {
+                if (
+                  recordTitleFixture.failedRecordId &&
+                  selected.has(recordTitleFixture.failedRecordId)
+                ) {
                   return err(domainError.infrastructure({ message: 'Title page unavailable' }));
                 }
                 const records = recordTitleFixture.records
@@ -153,80 +156,90 @@ const createDispatcher = (recordTitleFixture?: {
 };
 
 describe('V2CollaboratorNotificationDispatcher', () => {
-  it.each([false, true])('delivers available titles across pages (last page fails: %s)', async (failLastPage) => {
-    const tableId = `tbl${'t'.repeat(16)}`;
-    const primaryFieldId = `fld${'p'.repeat(16)}`;
-    const table = Table.builder()
-      .withId(TableId.create(tableId)._unsafeUnwrap())
-      .withBaseId(BaseId.create(`bse${'b'.repeat(16)}`)._unsafeUnwrap())
-      .withName(TableName.create('Tasks')._unsafeUnwrap())
-      .field()
-      .number()
-      .withId(FieldId.create(primaryFieldId)._unsafeUnwrap())
-      .withName(FieldName.create('Amount')._unsafeUnwrap())
-      .withFormatting(
-        NumberFormatting.create({ type: 'currency', precision: 2, symbol: '$' })._unsafeUnwrap()
-      )
-      .primary()
-      .done()
-      .view()
-      .defaultGrid()
-      .done()
-      .build()
-      ._unsafeUnwrap();
-    const records = Array.from({ length: 1002 }, (_, index) => ({
-      id: `rec${String(index).padStart(16, '0')}`,
-      fields: { [primaryFieldId]: index + 0.5 },
-      version: 1,
-      autoNumber: index + 1,
-      createdTime: '2026-01-01T00:00:00.000Z',
-      createdByActorId: null,
-      createdByActorType: null,
-      lastModifiedByActorId: null,
-      lastModifiedByActorType: null,
-    }));
-    const { dispatcher, notificationService } = createDispatcher({
-      table,
-      records: [...records].reverse(),
-      failedRecordId: failLastPage ? records[1000]!.id : undefined,
-    });
+  it.each([false, true])(
+    'delivers available titles across pages (last page fails: %s)',
+    async (failLastPage) => {
+      const tableId = `tbl${'t'.repeat(16)}`;
+      const primaryFieldId = `fld${'p'.repeat(16)}`;
+      const table = Table.builder()
+        .withId(TableId.create(tableId)._unsafeUnwrap())
+        .withBaseId(BaseId.create(`bse${'b'.repeat(16)}`)._unsafeUnwrap())
+        .withName(TableName.create('Tasks')._unsafeUnwrap())
+        .field()
+        .number()
+        .withId(FieldId.create(primaryFieldId)._unsafeUnwrap())
+        .withName(FieldName.create('Amount')._unsafeUnwrap())
+        .withFormatting(
+          NumberFormatting.create({ type: 'currency', precision: 2, symbol: '$' })._unsafeUnwrap()
+        )
+        .primary()
+        .done()
+        .view()
+        .defaultGrid()
+        .done()
+        .build()
+        ._unsafeUnwrap();
+      const records = Array.from({ length: 1002 }, (_, index) => ({
+        id: `rec${String(index).padStart(16, '0')}`,
+        fields: { [primaryFieldId]: index + 0.5 },
+        version: 1,
+        autoNumber: index + 1,
+        createdTime: '2026-01-01T00:00:00.000Z',
+        createdByActorId: null,
+        createdByActorType: null,
+        lastModifiedByActorId: null,
+        lastModifiedByActorType: null,
+      }));
+      const { dispatcher, notificationService } = createDispatcher({
+        table,
+        records: [...records].reverse(),
+        failedRecordId: failLastPage ? records[1000]!.id : undefined,
+      });
 
-    await dispatcher.notifyUserFields({
-      actorId: 'usrActor000000001',
-      tableId,
-      records: records.map(({ id }, index) => ({
-        id,
-        fields: { fldAssignee0000001: { id: `usrTeam${Math.floor(index / 10)}`, title: 'Team' } },
-      })),
-    });
+      await dispatcher.notifyUserFields({
+        actorId: 'usrActor000000001',
+        tableId,
+        records: records.map(({ id }, index) => ({
+          id,
+          fields: { fldAssignee0000001: { id: `usrTeam${Math.floor(index / 10)}`, title: 'Team' } },
+        })),
+      });
 
-    const firstRecipientRecords = records.slice(0, 10);
-    expect(notificationService.sendCollaboratorNotify).toHaveBeenCalledWith(
-      expect.objectContaining({
-        toUserId: 'usrTeam0',
-        refRecord: expect.objectContaining({
-          recordIds: firstRecipientRecords.map(({ id }) => id),
-          recordTitles: firstRecipientRecords.map(({ id }, index) => ({ id, title: `$${index}.50` })),
-        }),
-      })
-    );
-    expect(notificationService.sendCollaboratorNotify).toHaveBeenCalledWith(
-      expect.objectContaining({
-        toUserId: 'usrTeam100',
-        refRecord: expect.objectContaining({
-          recordIds: [records[1000]!.id, records[1001]!.id],
-          recordTitles: failLastPage ? [] : [
-            { id: records[1000]!.id, title: '$1,000.50' },
-            { id: records[1001]!.id, title: '$1,001.50' },
-          ],
-        }),
-      })
-    );
-  });
+      const firstRecipientRecords = records.slice(0, 10);
+      expect(notificationService.sendCollaboratorNotify).toHaveBeenCalledWith(
+        expect.objectContaining({
+          toUserId: 'usrTeam0',
+          refRecord: expect.objectContaining({
+            recordIds: firstRecipientRecords.map(({ id }) => id),
+            recordTitles: firstRecipientRecords.map(({ id }, index) => ({
+              id,
+              title: `$${index}.50`,
+            })),
+          }),
+        })
+      );
+      expect(notificationService.sendCollaboratorNotify).toHaveBeenCalledWith(
+        expect.objectContaining({
+          toUserId: 'usrTeam100',
+          refRecord: expect.objectContaining({
+            recordIds: [records[1000]!.id, records[1001]!.id],
+            recordTitles: failLastPage
+              ? []
+              : [
+                  { id: records[1000]!.id, title: '$1,000.50' },
+                  { id: records[1001]!.id, title: '$1,001.50' },
+                ],
+          }),
+        })
+      );
+    }
+  );
 
   it('delivers v2 created record IDs when the title query returns a domain error', async () => {
     const { dispatcher, notificationService, reader } = createDispatcher();
-    vi.spyOn(reader, 'tryByIds').mockResolvedValue(err(domainError.notFound({ message: 'Missing table' })));
+    vi.spyOn(reader, 'tryByIds').mockResolvedValue(
+      err(domainError.notFound({ message: 'Missing table' }))
+    );
     const projection = new V2RecordCreatedCollaboratorNotificationProjection(dispatcher);
     const { context, scheduled } = createScheduledContext();
 
@@ -252,6 +265,7 @@ describe('V2CollaboratorNotificationDispatcher', () => {
     expect(notificationService.sendCollaboratorNotify).toHaveBeenCalledWith({
       fromUserId: 'usrActor000000001',
       toUserId: 'usrTarget00000001',
+      fieldIdsByRecord: { recNotify00000001: ['fldAssignee0000001'] },
       refRecord: {
         baseId: 'bseNotify000000001',
         tableId: 'tblNotify00000001',

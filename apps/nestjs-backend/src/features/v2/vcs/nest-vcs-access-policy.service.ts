@@ -44,7 +44,12 @@ import type { IClsStore } from '../../../types/cls';
 import { getBaseCached } from '../../../utils/meta-ancestry-cache';
 import { PermissionService } from '../../auth/permission.service';
 import { getTableDeletePreviewAuthorization } from '../v2-delete-preview-resource-authorization';
-import { VCS_HISTORY_AUTHORITY, type IVcsHistoryAuthority } from './vcs-history-authority';
+import {
+  VCS_HISTORY_AUTHORITY,
+  VCS_TABLE_VISIBILITY,
+  type IVcsHistoryAuthority,
+  type IVcsTableVisibility,
+} from './vcs-history-authority';
 
 const isForbiddenHttpError = (error: unknown): boolean =>
   error instanceof ForbiddenException ||
@@ -63,6 +68,11 @@ const fullHistoryReadActions: Action[] = [
 ];
 
 type HistoryScope = Omit<IVcsHistoryTableScope, 'readableViewIds'>;
+
+type VcsAccessRunners = {
+  readonly tableVisibility?: IVcsTableVisibility;
+  recordQuery?: RecordQueryPluginRunner;
+};
 
 // Only explicit historical children can revive a claimed ID. Implicit symmetric IDs still
 // go through the global claim check unless the inverse also adds them on their own table.
@@ -95,15 +105,23 @@ export class NestVcsAccessPolicy {
 
   forContainer(container: DependencyContainer): IVcsAccessPolicy {
     const queryBus = container.resolve<IQueryBus>(v2CoreTokens.queryBus);
-    const runner = container.isRegistered(v2CoreTokens.recordQueryPluginRunner)
-      ? container.resolve<RecordQueryPluginRunner>(v2CoreTokens.recordQueryPluginRunner)
-      : undefined;
+    const runners: VcsAccessRunners = {
+      // Host projections can be registered after this policy is constructed.
+      get tableVisibility() {
+        return container.isRegistered(VCS_TABLE_VISIBILITY)
+          ? container.resolve<IVcsTableVisibility>(VCS_TABLE_VISIBILITY)
+          : undefined;
+      },
+      recordQuery: container.isRegistered(v2CoreTokens.recordQueryPluginRunner)
+        ? container.resolve<RecordQueryPluginRunner>(v2CoreTokens.recordQueryPluginRunner)
+        : undefined,
+    };
     return {
       resolveHistoryAccess: (ctx, baseId) =>
         this.resolveHistoryAccess(
           ctx,
           queryBus,
-          runner,
+          runners,
           baseId,
           getTableDeletePreviewAuthorization(container),
           container.isRegistered(VCS_HISTORY_AUTHORITY)
@@ -111,17 +129,17 @@ export class NestVcsAccessPolicy {
             : undefined
         ),
       resolveReadableTables: (ctx, baseId, tableIds) =>
-        this.resolveReadableTables(ctx, queryBus, runner, baseId, tableIds),
+        this.resolveReadableTables(ctx, queryBus, runners, baseId, tableIds),
       assertCanEnableVcs: (ctx, baseId) => this.assertCanEnableVcs(ctx, baseId),
       assertCanApplyPatch: (ctx, baseId, patch, restore) =>
-        this.assertCanApplyPatch(ctx, queryBus, runner, baseId, patch, restore),
+        this.assertCanApplyPatch(ctx, queryBus, runners, baseId, patch, restore),
     };
   }
 
   private async resolveHistoryAccess(
     ctx: IExecutionContext,
     queryBus: IQueryBus,
-    runner: RecordQueryPluginRunner | undefined,
+    runners: VcsAccessRunners,
     baseId: BaseId,
     metadata: IFieldDeletePreviewAuthorization | undefined,
     authority: IVcsHistoryAuthority | undefined
@@ -174,7 +192,7 @@ export class NestVcsAccessPolicy {
     const scopes = await this.resolveReadableTables(
       ctx,
       queryBus,
-      runner,
+      runners,
       baseId,
       undefined,
       authority ? ['table|read'] : historyReadActions
@@ -327,10 +345,10 @@ export class NestVcsAccessPolicy {
     }
   }
 
-  async resolveReadableTables(
+  private async resolveReadableTables(
     ctx: IExecutionContext,
     queryBus: IQueryBus,
-    runner: RecordQueryPluginRunner | undefined,
+    runners: VcsAccessRunners,
     baseId: BaseId,
     requestedIds?: readonly string[],
     readActions: readonly Action[] = ['table|read']
@@ -350,17 +368,27 @@ export class NestVcsAccessPolicy {
     const candidates = listed.value.tables
       .filter((t) => !allow || allow.has(t.id().toString()))
       .sort((a, b) => a.id().toString().localeCompare(b.id().toString()));
+    const visible =
+      (await runners.tableVisibility?.resolveReadableTableIds(
+        baseId,
+        ctx.actorId,
+        candidates.map((table) => table.id().toString())
+      )) ?? ok(undefined);
+    if (visible.isErr()) return err(visible.error);
+    const visibleIds = visible.value;
     const tokenId = this.cls.get('accessTokenId');
     const scopes: IVcsReadableTableScope[] = [];
     for (const table of candidates) {
-      const perms = await this.readTablePermissions(table.id().toString(), tokenId);
+      const tableId = table.id().toString();
+      if (visibleIds && !visibleIds.has(tableId)) continue;
+      const perms = await this.readTablePermissions(tableId, tokenId);
       if (!readActions.every((action) => perms.includes(action))) continue;
       // A token may see a table without its records: that table is its schema, nothing more.
       if (!currentReadActions.every((action) => perms.includes(action))) {
-        scopes.push(buildBlockedVcsTableScope(table, table.id().toString()));
+        scopes.push(buildBlockedVcsTableScope(table, tableId));
         continue;
       }
-      const scopeRes = await this.resolveTableScope(ctx, runner, table);
+      const scopeRes = await this.resolveTableScope(ctx, runners.recordQuery, table);
       if (scopeRes.isErr()) return err(scopeRes.error);
       scopes.push(scopeRes.value);
     }
@@ -534,11 +562,11 @@ export class NestVcsAccessPolicy {
   private async assertScopedPatchAllowed(
     ctx: IExecutionContext,
     queryBus: IQueryBus,
-    runner: RecordQueryPluginRunner | undefined,
+    runners: VcsAccessRunners,
     baseId: BaseId,
     patch: IBaseVcsPatch
   ): Promise<Result<void, DomainError>> {
-    if (!runner) return ok(undefined);
+    if (!runners.recordQuery && !runners.tableVisibility) return ok(undefined);
     const targetIds = [
       ...new Set([
         ...patch.tablesUpdated.map((t) => t.tableId),
@@ -546,7 +574,7 @@ export class NestVcsAccessPolicy {
       ]),
     ];
     if (targetIds.length === 0) return ok(undefined);
-    const scopesRes = await this.resolveReadableTables(ctx, queryBus, runner, baseId, targetIds);
+    const scopesRes = await this.resolveReadableTables(ctx, queryBus, runners, baseId, targetIds);
     if (scopesRes.isErr()) return err(scopesRes.error);
     const byId = new Map(scopesRes.value.map((s) => [s.tableId, s]));
     for (const delTable of patch.tablesDeleted) {
@@ -570,10 +598,10 @@ export class NestVcsAccessPolicy {
     return ok(undefined);
   }
 
-  async assertCanApplyPatch(
+  private async assertCanApplyPatch(
     ctx: IExecutionContext,
     queryBus: IQueryBus,
-    runner: RecordQueryPluginRunner | undefined,
+    runners: VcsAccessRunners,
     baseId: BaseId,
     patch: IBaseVcsPatch,
     restore?: IVcsRollbackRestore
@@ -605,6 +633,6 @@ export class NestVcsAccessPolicy {
         if (permission.isErr()) return permission;
       }
     }
-    return this.assertScopedPatchAllowed(ctx, queryBus, runner, baseId, patch);
+    return this.assertScopedPatchAllowed(ctx, queryBus, runners, baseId, patch);
   }
 }

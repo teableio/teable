@@ -1146,6 +1146,7 @@
       "importFinishedWithWarnings": "Import mit Datenwarnungen abgeschlossen",
       "importSheetImported": "{{rowCount}} Zeilen",
       "importSheetTruncated": "{{rowCount}} Zeilen importiert (Zeilenlimit erreicht, restliche Zeilen übersprungen)",
+      "importSheetTruncatedCount": "{{rowCount}} Zeilen importiert (Zeilenlimit erreicht, {{truncatedCount}} Zeilen übersprungen)",
       "importSheetFailed": "Fehlgeschlagen ({{error}})",
       "importSummaryHint": "Überprüfen Sie jede Tabelle, bevor Sie schließen.",
       "importInvalidDateCells": "Zellen mit ungültigem Datum wurden leer gelassen: {{count}}. Unterstützte Jahre: 0001–9999.",

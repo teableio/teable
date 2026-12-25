@@ -291,6 +291,9 @@ const normalizeLookupField = (
     options: {
       ...lookupOptions,
       ...lookupUniqueness(rawLookupOptions?.isUnique),
+      ...(rawLookupOptions?.filter != null ? { filter: rawLookupOptions.filter } : {}),
+      ...(rawLookupOptions?.sort != null ? { sort: rawLookupOptions.sort } : {}),
+      ...(rawLookupOptions?.limit != null ? { limit: rawLookupOptions.limit } : {}),
     },
   };
 };

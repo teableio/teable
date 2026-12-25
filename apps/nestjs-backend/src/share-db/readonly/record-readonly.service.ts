@@ -7,7 +7,12 @@ import { InjectModel } from 'nest-knexjs';
 import { ClsService } from 'nestjs-cls';
 import { DatabaseRouter } from '../../global/database-router.service';
 import { DATA_KNEX } from '../../global/knex/knex.module';
-import type { IShareDbReadonlyAdapterService, RawOpType } from '../interface';
+import type {
+  IRecordReadLimits,
+  IRecordReadLimitsVo,
+  IShareDbReadonlyAdapterService,
+  RawOpType,
+} from '../interface';
 import { ReadonlyService } from './readonly.service';
 import type { IReadonlyServiceContext } from './types';
 
@@ -85,6 +90,19 @@ export class RecordReadonlyServiceAdapter
         }
       )
       .then((res) => res.data);
+  }
+
+  /** What a member is not shown of the table's records. View shares are not served here. */
+  getReadLimits(tableId: string): Promise<IRecordReadLimits | undefined> {
+    return this.axios
+      .get<IRecordReadLimitsVo>(`/table/${tableId}/record/socket/read-limits`, {
+        headers: {
+          cookie: this.cls.get('cookie'),
+          [IS_TEMPLATE_HEADER]: this.cls.get('templateHeader'),
+          [BASE_SHARE_ID_HEADER]: this.cls.get('baseShareId'),
+        },
+      })
+      .then((res) => res.data.limits);
   }
 
   private async validateTable(tableId: string) {

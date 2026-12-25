@@ -130,7 +130,12 @@ describe('TableSpecEventVisitor', () => {
       name: 'TableUpdateFieldTypeSpec',
       build: (fieldId: FieldId) =>
         protoInstance(TableUpdateFieldTypeSpec, {
-          newField: () => ({ id: () => fieldId }),
+          oldField: () => ({ type: () => comparable(false), name: () => comparable(true) }),
+          newField: () => ({
+            id: () => fieldId,
+            type: () => comparable(false),
+            name: () => comparable(true),
+          }),
         }),
       expected: semantics([
         ['type', topLevel('type', true)],

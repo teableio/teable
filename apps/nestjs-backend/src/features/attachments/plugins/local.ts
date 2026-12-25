@@ -568,6 +568,16 @@ export class LocalStorage implements StorageAdapter {
     return newPath;
   }
 
+  async fileExists(bucket: string, path: string): Promise<boolean> {
+    try {
+      await fsp.lstat(resolveWithinStorage(this.storageDir, bucket, path));
+      return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+      throw error;
+    }
+  }
+
   async downloadFile(bucket: string, path: string): Promise<ReadableStream> {
     const filePath = resolveWithinStorage(this.storageDir, bucket, path);
     // reject up front with the fs error (ENOENT) instead of returning a stream that errors

@@ -174,10 +174,15 @@ export class FieldUpdateSemanticsVisitor {
     return buildSemantics([['dbFieldName', topLevelProperty('dbFieldName')]])!;
   }
 
-  visitTableUpdateFieldType(_spec: TableUpdateFieldTypeSpec): FieldUpdateSpecSemantics {
+  visitTableUpdateFieldType(spec: TableUpdateFieldTypeSpec): FieldUpdateSpecSemantics {
+    const previous = spec.oldField();
+    const next = spec.newField();
+    // Same-type rebuilds handle renames with a separate TableUpdateFieldNameSpec.
+    const renamed = !previous.type().equals(next.type()) && !previous.name().equals(next.name());
     return buildSemantics([
       ['type', topLevelProperty('type', true)],
       ['options', optionsRootProperty()],
+      ...(renamed ? ([['name', topLevelProperty('name')]] as const) : []),
     ])!;
   }
 

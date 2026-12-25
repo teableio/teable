@@ -404,7 +404,16 @@ describe('parseImportAttachmentEntryName', () => {
     expect(parseImportAttachmentEntryName('abc123.png')).toEqual({
       isThumbnail: false,
       key: 'abc123',
+      sourceKey: 'abc123',
       extension: 'png',
+    });
+  });
+
+  it('keeps a file whose name has a slash after its last dot', () => {
+    expect(parseImportAttachmentEntryName('abc123. b/c')).toMatchObject({ key: 'abc123' });
+    expect(parseImportAttachmentEntryName('thumbnail__abc123_lg.webp. b/c')).toMatchObject({
+      key: 'abc123_lg.webp',
+      sourceKey: 'abc123',
     });
   });
 
@@ -412,22 +421,34 @@ describe('parseImportAttachmentEntryName', () => {
     expect(parseImportAttachmentEntryName('thumbnail__abc123_lg.png')).toEqual({
       isThumbnail: true,
       key: 'abc123_lg',
+      sourceKey: 'abc123',
       extension: 'png',
     });
     expect(parseImportAttachmentEntryName('thumbnail__abc123_lg.webp.jpg')).toEqual({
       isThumbnail: true,
       key: 'abc123_lg.webp',
+      sourceKey: 'abc123',
       extension: 'webp',
     });
   });
 
-  it('rejects thumbnail names that would leave the attachment directory', () => {
+  it('rejects names that are not a file of the attachment directory or a thumbnail of one', () => {
     for (const name of [
+      '.png',
+      '/abc123.png',
+      'a/b.png',
+      'a\\b.png',
+      'thumbnail__abc123.png',
+      'thumbnail__abc123_xl.webp.png',
+      'thumbnail___sm.webp.png',
+      'thumbnail__.._sm.png',
       'thumbnail__../../etc/passwd.png',
       'thumbnail__a/b_lg.png',
       'thumbnail__a\\b_lg.png',
       'thumbnail__..',
       'thumbnail__.png',
+      'abc\u0000123.png',
+      'thumbnail__abc\n123_lg.png',
     ]) {
       expect(parseImportAttachmentEntryName(name)).toBeUndefined();
     }

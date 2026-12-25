@@ -1,6 +1,6 @@
 import type { Action } from '@teable/core';
 import type { PrismaService } from '@teable/db-main-prisma';
-import { ActorId, BaseId, ok, startOperationAttribution } from '@teable/v2-core';
+import { ActorId, BaseId, ok, startOperationAttribution, v2CoreTokens } from '@teable/v2-core';
 import type { DependencyContainer } from '@teable/v2-di';
 import type { ClsService } from 'nestjs-cls';
 import { describe, expect, it, vi } from 'vitest';
@@ -36,7 +36,7 @@ const accessWith = (granted: Action[], visible?: string[]) => {
       execute: async () => ok({ tables: [table] }),
       prepare: async () => ok({ guard: async () => ok(undefined), getScope: () => ok(undefined) }),
     }),
-    isRegistered: () => true,
+    isRegistered: (token: unknown) => token === v2CoreTokens.recordQueryPluginRunner,
   } as unknown as DependencyContainer;
   return { access: policy.forContainer(container), getPermissions };
 };

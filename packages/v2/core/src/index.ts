@@ -507,6 +507,8 @@ export * from './domain/table/records/RecordMutationSpecBuilder';
 export * from './domain/table/records/RecordCreateResult';
 export * from './domain/table/records/RecordUpdateResult';
 export * from './domain/table/fields/visitors/FieldCellValueSchemaVisitor';
+export * from './domain/table/fields/visitors/FieldToSpecVisitor';
+export { ViewLinkRecordsQueryPlan } from './domain/table/methods/createViewLinkRecordsQueryPlan';
 export * from './domain/table/fields/visitors/FieldDefaultValueVisitor';
 export * from './domain/table/fields/visitors/FieldOptionsDtoVisitor';
 export * from './domain/table/fields/visitors/SetFieldValueSpecFactoryVisitor';

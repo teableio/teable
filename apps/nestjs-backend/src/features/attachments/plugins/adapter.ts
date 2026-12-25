@@ -280,6 +280,9 @@ export default abstract class StorageAdapter {
 
   abstract downloadFile(bucket: string, path: string): Promise<ReadableStream>;
 
+  /** Whether an object is stored under exactly this path. */
+  abstract fileExists(bucket: string, path: string): Promise<boolean>;
+
   /**
    * list objects under a prefix (paginated internally; returns the full result)
    * @param bucket bucket name
