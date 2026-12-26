@@ -34,6 +34,8 @@
     "affectedFields": "Affected fields:",
     "affectedViews": "Affected views:",
     "affectedCells": "Affected cells:",
+    "emptiedCellsWarning_one": "If you continue, {{count}} value will become empty because it cannot be converted to a number.",
+    "emptiedCellsWarning_other": "If you continue, {{count}} values will become empty because they cannot be converted to numbers.",
     "affectedLinkChanges": "Related link changes:",
     "labels": {
       "tables": "Tables",

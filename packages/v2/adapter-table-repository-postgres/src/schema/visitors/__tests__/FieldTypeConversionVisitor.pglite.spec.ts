@@ -311,6 +311,56 @@ describe('FieldTypeConversionVisitor (PGlite)', () => {
         await metaDb.destroy();
       }
     });
+
+    it('converts comma-formatted numbers and currency values correctly (#3741)', async () => {
+      const { db: dataDb } = await createPGliteDb();
+      const { db: metaDb } = await createPGliteDb();
+
+      try {
+        await sql`CREATE TABLE records (__id text PRIMARY KEY, user_text text)`.execute(dataDb);
+
+        await sql`
+      INSERT INTO records (__id, user_text)
+      VALUES
+        ('rec_comma_decimal', '1,250.00'),
+        ('rec_currency_plain', '$45'),
+        ('rec_currency_grouped', '$1,100'),
+        ('rec_decimal', '3.50'),
+        ('rec_negative_currency', '-$20'),
+        ('rec_negative_comma', '-1,250.50'),
+        ('rec_negative_grouped_currency', '-$1,250.50'),
+        ('rec_invalid_grouping', '12,34.00')
+    `.execute(dataDb);
+
+        await executeConversion(
+          dataDb,
+          metaDb,
+          createTextField('srcText3741', 'Source Text', DB_FIELD_NAME)._unsafeUnwrap(),
+          createNumField('tgtNum3741', 'Target Number', DB_FIELD_NAME)._unsafeUnwrap()
+        );
+
+        const rows = await sql<{ __id: string; user_text: number | null }>`
+      SELECT __id, user_text
+      FROM records
+      ORDER BY __id
+    `.execute(dataDb);
+
+        expect(rows.rows).toEqual([
+          { __id: 'rec_comma_decimal', user_text: 1250 },
+          { __id: 'rec_currency_grouped', user_text: 1100 },
+          { __id: 'rec_currency_plain', user_text: 45 },
+          { __id: 'rec_decimal', user_text: 3.5 },
+          { __id: 'rec_invalid_grouping', user_text: null },
+          { __id: 'rec_negative_comma', user_text: -1250.5 },
+          { __id: 'rec_negative_currency', user_text: -20 },
+          { __id: 'rec_negative_grouped_currency', user_text: -1250.5 },
+        ]);
+      } finally {
+        await dataDb.destroy();
+        await metaDb.destroy();
+      }
+    });
+
     it.todo(
       'should convert valid numeric strings to numbers'
       // Setup: Create table with text column, insert '42', '3.14', '-10'

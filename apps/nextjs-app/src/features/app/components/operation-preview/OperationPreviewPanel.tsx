@@ -153,6 +153,16 @@ const ConsequenceDetails = ({ consequence }: { consequence: ConsequenceSummary }
             </p>
           );
         })}
+        {consequence.emptiedCells?.basis === 'exact' && consequence.emptiedCells.value > 0 ? (
+          <p className="flex items-start gap-1.5 text-amber-600 dark:text-amber-400">
+            <AlertTriangle aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
+            <span>
+              {t('operationPreview.emptiedCellsWarning', {
+                count: consequence.emptiedCells.value,
+              })}
+            </span>
+          </p>
+        ) : null}
         {consequence.names.length === 0 && consequence.tables.length === 0 && !hasMeasure ? (
           <p className="text-muted-foreground">
             {t(

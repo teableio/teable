@@ -195,4 +195,64 @@ describe('FieldConvertPreviewPlanner', () => {
       expect(serialized).not.toContain(forbidden);
     }
   });
+
+  it('includes emptiedCells on record_rewrite only when emptiedCellCount is greater than zero', async () => {
+    const table = buildTable('e');
+    const repository = new MemoryTableRepository();
+    (await repository.insert(context, table))._unsafeUnwrap();
+    const service = new FieldConversionPreparationService(
+      repository,
+      new DefaultTableMapper(),
+      new ForeignTableLoaderService(repository)
+    );
+
+    const withEmptiedPlanner = new FieldConvertPreviewPlanner(service, {
+      aggregate: async () =>
+        ok([
+          {
+            fieldId: table.getFields()[1]!.id(),
+            statisticFunc: 'filled' as const,
+            value: 7,
+          },
+        ]),
+      countConversionNullifiedCells: async () => ok(2),
+    });
+
+    const planWithEmptied = (
+      await withEmptiedPlanner.preview(
+        context,
+        inputFor(table, { type: 'number', updateMode: 'full' }),
+        options
+      )
+    )._unsafeUnwrap();
+
+    expect(planWithEmptied.effects[1]?.measures).toEqual({
+      affectedCells: { basis: 'exact', value: 7, unit: 'cells' },
+      emptiedCells: { basis: 'exact', value: 2, unit: 'cells' },
+    });
+
+    const zeroEmptiedPlanner = new FieldConvertPreviewPlanner(service, {
+      aggregate: async () =>
+        ok([
+          {
+            fieldId: table.getFields()[1]!.id(),
+            statisticFunc: 'filled' as const,
+            value: 7,
+          },
+        ]),
+      countConversionNullifiedCells: async () => ok(0),
+    });
+
+    const planZeroEmptied = (
+      await zeroEmptiedPlanner.preview(
+        context,
+        inputFor(table, { type: 'number', updateMode: 'full' }),
+        options
+      )
+    )._unsafeUnwrap();
+
+    expect(planZeroEmptied.effects[1]?.measures).toEqual({
+      affectedCells: { basis: 'exact', value: 7, unit: 'cells' },
+    });
+  });
 });

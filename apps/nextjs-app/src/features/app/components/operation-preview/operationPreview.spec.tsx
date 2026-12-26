@@ -1614,4 +1614,91 @@ describe('operation preview confirmation', () => {
     expect(confirm).toBeDisabled();
     expect(post).toHaveBeenCalledTimes(1);
   });
+
+  it('shows pluralized emptied-cells warning when conversion empties values and hides it when absent', () => {
+    const { rerender } = render(
+      <OperationPreviewPanel
+        isLoading={false}
+        onRetry={vi.fn()}
+        preview={previewFixture({
+          operation: 'field.convert',
+          effects: [
+            {
+              code: 'field.conversion.type_change',
+              kind: 'field.conversion',
+              measures: { changedFields: { basis: 'exact', value: 1, unit: 'fields' } },
+            },
+            {
+              code: 'field.conversion.record_rewrite',
+              kind: 'record.rewrite',
+              measures: {
+                affectedCells: { basis: 'exact', value: 7, unit: 'cells' },
+                emptiedCells: { basis: 'exact', value: 1, unit: 'cells' },
+              },
+            },
+          ],
+        })}
+      />
+    );
+    expect(
+      screen.getByText(
+        'If you continue, 1 value will become empty because it cannot be converted to a number.'
+      )
+    ).toBeVisible();
+
+    rerender(
+      <OperationPreviewPanel
+        isLoading={false}
+        onRetry={vi.fn()}
+        preview={previewFixture({
+          operation: 'field.convert',
+          effects: [
+            {
+              code: 'field.conversion.type_change',
+              kind: 'field.conversion',
+              measures: { changedFields: { basis: 'exact', value: 1, unit: 'fields' } },
+            },
+            {
+              code: 'field.conversion.record_rewrite',
+              kind: 'record.rewrite',
+              measures: {
+                affectedCells: { basis: 'exact', value: 7, unit: 'cells' },
+                emptiedCells: { basis: 'exact', value: 5, unit: 'cells' },
+              },
+            },
+          ],
+        })}
+      />
+    );
+    expect(
+      screen.getByText(
+        'If you continue, 5 values will become empty because they cannot be converted to numbers.'
+      )
+    ).toBeVisible();
+
+    rerender(
+      <OperationPreviewPanel
+        isLoading={false}
+        onRetry={vi.fn()}
+        preview={previewFixture({
+          operation: 'field.convert',
+          effects: [
+            {
+              code: 'field.conversion.type_change',
+              kind: 'field.conversion',
+              measures: { changedFields: { basis: 'exact', value: 1, unit: 'fields' } },
+            },
+            {
+              code: 'field.conversion.record_rewrite',
+              kind: 'record.rewrite',
+              measures: {
+                affectedCells: { basis: 'exact', value: 7, unit: 'cells' },
+              },
+            },
+          ],
+        })}
+      />
+    );
+    expect(screen.queryByText(/will become empty because/i)).not.toBeInTheDocument();
+  });
 });

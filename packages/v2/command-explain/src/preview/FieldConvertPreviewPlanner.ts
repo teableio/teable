@@ -22,7 +22,10 @@ type FieldConversionPreparer = {
     input: unknown,
     options: {
       readonly allowNoop: true;
-      readonly aggregationRepository: Pick<ITableRecordAggregationQueryRepository, 'aggregate'>;
+      readonly aggregationRepository: Pick<
+        ITableRecordAggregationQueryRepository,
+        'aggregate' | 'countConversionNullifiedCells'
+      >;
     }
   ): Promise<Result<FieldConversionPreparation, DomainError>>;
 };
@@ -45,6 +48,24 @@ const conversionEffect = (facts: FieldConversionPreparation): PreviewEffect => (
   },
 });
 
+const recordRewriteEffect = (facts: FieldConversionPreparation): PreviewEffect => ({
+  code: 'field.conversion.record_rewrite',
+  kind: 'record.rewrite',
+  measures: {
+    affectedCells:
+      facts.affectedCellCount == null
+        ? {
+            basis: 'unknown',
+            unit: 'cells',
+            reason: 'filled-cell aggregation did not return evidence for the target field',
+          }
+        : exact(facts.affectedCellCount, 'cells'),
+    ...(facts.emptiedCellCount != null && facts.emptiedCellCount > 0
+      ? { emptiedCells: exact(facts.emptiedCellCount, 'cells') }
+      : {}),
+  },
+});
+
 /** Canonical normalization of the shared core preparation facts. */
 export class FieldConvertPreviewPlanner implements IPreviewPlanner<unknown> {
   readonly operation = 'field.convert' as const;
@@ -55,7 +76,7 @@ export class FieldConvertPreviewPlanner implements IPreviewPlanner<unknown> {
     private readonly preparationService: FieldConversionPreparer,
     private readonly aggregationRepository: Pick<
       ITableRecordAggregationQueryRepository,
-      'aggregate'
+      'aggregate' | 'countConversionNullifiedCells'
     >
   ) {}
 
@@ -75,20 +96,7 @@ export class FieldConvertPreviewPlanner implements IPreviewPlanner<unknown> {
   previewPrepared(facts: FieldConversionPreparation): Result<OperationPreviewPlan, DomainError> {
     const effects: PreviewEffect[] = [conversionEffect(facts)];
     if (facts.requiresDataRewrite) {
-      effects.push({
-        code: 'field.conversion.record_rewrite',
-        kind: 'record.rewrite',
-        measures: {
-          affectedCells:
-            facts.affectedCellCount == null
-              ? {
-                  basis: 'unknown',
-                  unit: 'cells',
-                  reason: 'filled-cell aggregation did not return evidence for the target field',
-                }
-              : exact(facts.affectedCellCount, 'cells'),
-        },
-      });
+      effects.push(recordRewriteEffect(facts));
     }
     if (facts.linkSideEffectCount > 0) {
       effects.push({

@@ -57,6 +57,7 @@ import type { TableSchemaStatementBuilder } from '../rules/core';
 import type { TableIdentifier } from '../rules/helpers';
 import { PostgresTableSchemaFieldCreateVisitor } from './PostgresTableSchemaFieldCreateVisitor';
 import { PostgresTableSchemaFieldDeleteVisitor } from './PostgresTableSchemaFieldDeleteVisitor';
+import { buildTextToNumberSqlExpression } from './textToNumberSql';
 
 export type FieldConversionParams = {
   db: Kysely<V1TeableDatabase>;
@@ -2439,17 +2440,7 @@ class TextFieldConversionVisitor extends BaseFieldConversionVisitor {
     // Other non-numeric shapes stay NULL.
     const { dbFieldName } = this.params;
     const col = `"${dbFieldName}"`;
-    const text = asTextSql(col);
-    const strict = String.raw`${text} ~ '^-?[0-9]+(\.[0-9]+)?$'`;
-    const currency = String.raw`${text} ~ '^\$[0-9]{1,3}(,[0-9]{3})+(\.[0-9]+)?$'`;
-    const mixed = String.raw`${text} ~ '^[A-Za-z]+[0-9]+(\.[0-9]+)?$'`;
-    const percent = String.raw`${text} ~ '^[0-9]+(\.[0-9]+)?%$'`;
-    return ok([
-      this.alterColumnTypeUsing(
-        'double precision',
-        String.raw`CASE WHEN ${strict} THEN ${col}::double precision WHEN ${currency} THEN replace(replace(${text}, '$', ''), ',', '')::double precision WHEN ${mixed} THEN regexp_replace(${text}, '^[A-Za-z]+', '')::double precision WHEN ${percent} THEN regexp_replace(${text}, '%$', '')::double precision / 100 ELSE NULL END`
-      ),
-    ]);
+    return ok([this.alterColumnTypeUsing('double precision', buildTextToNumberSqlExpression(col))]);
   }
 
   visitRatingField(
