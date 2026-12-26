@@ -26,6 +26,7 @@ export const SidebarHeader = (props: ISidebarHeaderProps) => {
                   className="size-7 shrink-0 p-0"
                   variant="ghost"
                   size="xs"
+                  aria-label={t('common:actions.collapseSidebar')}
                   onClick={onExpand}
                 >
                   <Sidebar className="size-4" />

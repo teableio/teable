@@ -335,6 +335,7 @@ const useNotificationAlerts = (onMarkedRead: () => void) => {
 };
 
 export const NotificationsManage: React.FC = () => {
+  const { t } = useTranslation(['common']);
   const queryClient = useQueryClient();
   const notification = useNotification();
 
@@ -384,7 +385,13 @@ export const NotificationsManage: React.FC = () => {
     <>
       <Popover open={isOpen} onOpenChange={setOpen}>
         <PopoverTrigger asChild>
-          <Button variant="ghost" size="xs" className="relative" onClick={refresh}>
+          <Button
+            variant="ghost"
+            size="xs"
+            className="relative"
+            aria-label={t('common:notification.title')}
+            onClick={refresh}
+          >
             <Bell className="size-5 shrink-0" />
             {unreadCount > 0 && (
               <span className="absolute end-2.5 top-1 inline-flex -translate-y-1/2 translate-x-1/2 items-center justify-center rounded-full bg-red-400 p-1 text-[8px] leading-none text-white rtl:-translate-x-1/2">
