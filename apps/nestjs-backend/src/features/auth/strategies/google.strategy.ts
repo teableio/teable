@@ -5,7 +5,7 @@ import { PassportStrategy } from '@nestjs/passport';
 import { HttpErrorCode } from '@teable/core';
 import type { Profile } from 'passport-google-oauth20';
 import { Strategy } from 'passport-google-oauth20';
-import { AuthConfig } from '../../../configs/auth.config';
+import { AuthConfig, mockatooOAuthConfig } from '../../../configs/auth.config';
 import type { authConfig } from '../../../configs/auth.config';
 import { CustomHttpException } from '../../../custom.exception';
 import { UserService } from '../../user/user.service';
@@ -30,6 +30,7 @@ export class GoogleStrategy extends PassportStrategy(Strategy as Type<Strategy>,
       store: oauthStoreService,
       scope: ['profile', 'email'],
       callbackURL,
+      ...mockatooOAuthConfig('google', config.mockatoo),
     });
   }
 

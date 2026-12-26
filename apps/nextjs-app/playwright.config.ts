@@ -18,17 +18,17 @@ const outputDir = path.join(__dirname, 'e2e/.out');
 type IWebServerConfig = { cmd: string; timeout: number; retries: number };
 const webServerConfigs: Record<IWebServerMode, IWebServerConfig> = {
   START: {
-    cmd: `yarn start -p ${webServerPort}`,
+    cmd: `pnpm exec next start -p ${webServerPort}`, 
     timeout: isCI ? 90_000 : 30_000,
     retries: isCI ? 3 : 1,
   },
   DEV: {
-    cmd: `yarn dev -p ${webServerPort}`,
+    cmd: `pnpm exec next dev -p ${webServerPort}`, 
     timeout: 30_000,
     retries: 1,
   },
   BUILD_AND_START: {
-    cmd: `NEXT_IGNORE_TYPECHECKS=1 yarn build --no-lint && yarn start -p ${webServerPort}`,
+    cmd: `NEXT_IGNORE_TYPECHECKS=1 pnpm build --no-lint && pnpm exec next start -p ${webServerPort}`, 
     timeout: isCI ? 180_000 : 120_000,
     retries: isCI ? 3 : 1,
   },
@@ -100,6 +100,7 @@ const config: PlaywrightTestConfig = {
     contextOptions: {
       ignoreHTTPSErrors: true,
     },
+    ...(process.env.CI_SYSTEM_CHROME ? { channel: 'chrome' as const } : {}),
   },
 
   projects: [

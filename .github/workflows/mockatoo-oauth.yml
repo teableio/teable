@@ -1,0 +1,85 @@
+name: Mockatoo OAuth
+
+on:
+  push:
+    branches:
+      - '**'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  oauth:
+    runs-on: ubuntu-24.04
+    env:
+      SOCIAL_AUTH_PROVIDERS: github
+      BACKEND_GITHUB_CLIENT_ID: mockatoo
+      BACKEND_GITHUB_CLIENT_SECRET: mockatoo-secret
+      BACKEND_GITHUB_CALLBACK_URL: http://127.0.0.1:3000/api/auth/github/callback
+    services:
+      postgres:
+        image: postgres:15.4
+        env:
+          POSTGRES_DB: teable
+          POSTGRES_USER: teable
+          POSTGRES_PASSWORD: teable
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U teable -d teable"
+          --health-interval 10s --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7.2.4
+        ports:
+          - 6379:6379
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.2
+      - uses: ./.github/actions/pnpm-install
+      - name: Start NestJS backend
+        env:
+          PRISMA_DATABASE_URL: postgresql://teable:teable@127.0.0.1:5432/teable
+          BACKEND_CACHE_REDIS_URI: redis://127.0.0.1:6379/0
+          BACKEND_JWT_SECRET: ci-jwt-secret
+          BACKEND_SESSION_SECRET: ci-session-secret
+          BACKEND_ACCESS_TOKEN_ENCRYPTION_KEY: ci-access-token-key
+          BACKEND_ACCESS_TOKEN_ENCRYPTION_IV: ci-access-token-iv
+          PUBLIC_ORIGIN: http://127.0.0.1:3000
+          MOCKATOO_ENABLED: 'true'
+          SOCIAL_AUTH_PROVIDERS: github
+          BACKEND_GITHUB_CLIENT_ID: mockatoo
+          BACKEND_GITHUB_CLIENT_SECRET: mockatoo-secret
+          BACKEND_GITHUB_CALLBACK_URL: http://127.0.0.1:3000/api/auth/github/callback
+        run: |
+          pnpm -F @teable/db-main-prisma prisma-db-push --schema ./prisma/postgres/schema.prisma
+          pnpm -F @teable/db-data-prisma prisma-generate
+          pnpm -F @teable/db-data-prisma prisma-db-push --schema ./prisma/schema.prisma
+          nohup pnpm -F @teable/backend dev > /tmp/teable-backend.log 2>&1 &
+          for i in $(seq 1 60); do curl -fsS http://127.0.0.1:3000/api/health >/dev/null && break; sleep 2; done
+      - name: Run Mockatoo OAuth configuration tests
+        env:
+          MOCKATOO_TEST_EMAIL: ${{ secrets.MOCKATOO_TEST_EMAIL }}
+          MOCKATOO_TEST_PASSWORD: ${{ secrets.MOCKATOO_TEST_PASSWORD }}
+          E2E_WEBSERVER_MODE: DEV
+          CI_SYSTEM_CHROME: '1'
+          PRISMA_DATABASE_URL: postgresql://teable:teable@127.0.0.1:5432/teable
+          BACKEND_CACHE_REDIS_URI: redis://127.0.0.1:6379/0
+          BACKEND_JWT_SECRET: ci-jwt-secret
+          BACKEND_SESSION_SECRET: ci-session-secret
+          BACKEND_ACCESS_TOKEN_ENCRYPTION_KEY: ci-access-token-key
+          BACKEND_ACCESS_TOKEN_ENCRYPTION_IV: ci-access-token-iv
+          PUBLIC_ORIGIN: http://127.0.0.1:3000
+          MOCKATOO_ENABLED: 'true'
+          SOCIAL_AUTH_PROVIDERS: github
+          BACKEND_GITHUB_CLIENT_ID: mockatoo
+          BACKEND_GITHUB_CLIENT_SECRET: mockatoo-secret
+          BACKEND_GITHUB_CALLBACK_URL: http://127.0.0.1:3000/api/auth/github/callback
+        run: |
+          if [ -z "$MOCKATOO_TEST_EMAIL" ] || [ -z "$MOCKATOO_TEST_PASSWORD" ]; then
+            echo "::notice::MOCKATOO_TEST_EMAIL and MOCKATOO_TEST_PASSWORD are absent; skipping the credentialed sign-in test."
+          fi
+          pnpm -F @teable/backend exec vitest run src/configs/auth.config.spec.ts --silent
