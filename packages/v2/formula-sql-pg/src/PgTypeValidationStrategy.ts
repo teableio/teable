@@ -14,7 +14,7 @@ export type PgValidationType =
  *
  * This interface allows different implementations for different PostgreSQL versions:
  * - PG 16+: Uses native `pg_input_is_valid` function
- * - PG < 16: Uses polyfill function `public.teable_try_cast_valid`
+ * - PG < 16: Uses `teable_try_cast_valid` in the data schema (public by default)
  *
  * Note: trim/sanitize/normalize logic is handled in the builder layer,
  * ensuring consistent semantics between PG15 and PG16.

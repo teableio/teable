@@ -1,3 +1,4 @@
+import { ShareViewContext } from '@teable/sdk/context/table/ShareViewContext';
 import {
   TablePermissionContext,
   TablePermissionContextDefaultValue,
@@ -50,7 +51,7 @@ describe('RecordMenu', () => {
     mocks.closeRecordMenu.mockReset();
   });
 
-  const renderMenu = (canMutateRows = true) =>
+  const renderMenu = (canMutateRows = true, shareId?: string) =>
     render(
       <TablePermissionContext.Provider
         value={{
@@ -67,7 +68,9 @@ describe('RecordMenu', () => {
           },
         }}
       >
-        <RecordMenu />
+        <ShareViewContext.Provider value={{ shareId } as never}>
+          <RecordMenu />
+        </ShareViewContext.Provider>
       </TablePermissionContext.Provider>
     );
 
@@ -87,6 +90,27 @@ describe('RecordMenu', () => {
     expect(copySelection).toHaveBeenCalledTimes(1);
     expect(mocks.closeRecordMenu).toHaveBeenCalled();
   });
+
+  it.each([false, true])(
+    '[C8287] only hides bulk duplication in shared views (multiple rows: %s)',
+    (isMultipleSelected) => {
+      mocks.recordMenu = {
+        position: { x: 0, y: 0 },
+        record: isMultipleSelected ? undefined : { id: 'recTest' },
+        isMultipleSelected,
+        copySelection: vi.fn(),
+        duplicateRecord: vi.fn(),
+      };
+
+      renderMenu(true, 'shrView');
+
+      expect(screen.getByText('table:menu.copy')).toBeInTheDocument();
+      expect(screen.queryByText('table:menu.duplicateRecords')).not.toBeInTheDocument();
+      if (!isMultipleSelected) {
+        expect(screen.getByText('sdk:expandRecord.duplicateRecord')).toBeInTheDocument();
+      }
+    }
+  );
 
   it('hides Copy when the caller cannot copy', () => {
     mocks.recordMenu = {

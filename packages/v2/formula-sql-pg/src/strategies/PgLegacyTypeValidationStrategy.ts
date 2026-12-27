@@ -4,7 +4,7 @@ import type { IPgTypeValidationStrategy, PgValidationType } from '../PgTypeValid
 /**
  * PostgreSQL < 16 type validation strategy (legacy).
  *
- * Uses a polyfill function `public.teable_try_cast_valid` to validate types.
+ * Uses `teable_try_cast_valid` in the configured data schema to validate types.
  * This function must be created in the database via migration.
  *
  * Why not use regex:
@@ -15,12 +15,17 @@ import type { IPgTypeValidationStrategy, PgValidationType } from '../PgTypeValid
  * All types use the polyfill to ensure semantic equivalence with `pg_input_is_valid`.
  */
 export class PgLegacyTypeValidationStrategy implements IPgTypeValidationStrategy {
+  private readonly schemaSql: string;
+
+  constructor(dataSchema = 'public') {
+    this.schemaSql = dataSchema === 'public' ? 'public' : `"${dataSchema.replaceAll('"', '""')}"`;
+  }
+
   isValidForType(
     valueSql: string,
     typeName: PgValidationType,
     budget?: FormulaCompileBudget
   ): string {
-    // All types use the polyfill function to guarantee semantic equivalence
-    return (budget?.sql ?? sqlText)`public.teable_try_cast_valid(${valueSql}, '${typeName}')`;
+    return (budget?.sql ?? sqlText)`${this.schemaSql}.teable_try_cast_valid(${valueSql}, '${typeName}')`;
   }
 }

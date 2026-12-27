@@ -244,6 +244,34 @@ const resolveUndoRedoStackMode = (context: UndoRedoStackAppendContext): UndoRedo
 
 // A retry can skip the batch that resolved the self-link fields. Until the
 // schema is available, retain only the stored link shape (id and optional title).
+// An earlier undo can defer a reader while another filter input is missing. Keep
+// those candidates as well as new readers added in a different base before redo.
+const mergeDeletedFieldReferences = (
+  inverse: UndoRedoCommandData,
+  references: ReadonlyMap<string, ReadonlyArray<string>>
+): UndoRedoCommandData | undefined => {
+  if (!references.size) return;
+  let changed = false;
+  const undo = flattenUndoRedoCommands(inverse).map((leaf) => {
+    if (leaf.type !== 'ApplyFieldSnapshot') return leaf;
+    const { snapshot } = leaf.payload;
+    const ids = references.get(snapshot.field.id);
+    if (!ids?.length) return leaf;
+    const existing = snapshot.crossBaseDependentFieldIds ?? [];
+    const merged = new Set([...existing, ...ids]);
+    if (merged.size === existing.length) return leaf;
+    changed = true;
+    return {
+      ...leaf,
+      payload: {
+        ...leaf.payload,
+        snapshot: { ...snapshot, crossBaseDependentFieldIds: [...merged] },
+      },
+    };
+  });
+  return changed ? composeUndoRedoCommands(undo) : undefined;
+};
+
 const isStoredLinkItemCandidate = (item: unknown): boolean =>
   typeof item === 'object' &&
   item !== null &&
@@ -868,8 +896,43 @@ export class UndoRedoStackService {
                   progressState.skipAlreadyExecuted =
                     command.type !== 'Batch' && reserved.executedLeafIndex > leafOffset;
                   const deferredCountBefore = service.countDeferredSelfLinkRecords(progressState);
-                  yield* await service.executeCommandData(executeContext, command, progressState);
                   const leaves = flattenUndoRedoCommands(command);
+                  const deletedFieldReferences =
+                    mode === 'redo' &&
+                    leaves.some(
+                      (leaf) => leaf.type === 'DeleteField' || leaf.type === 'DeleteFields'
+                    )
+                      ? new Map<string, string[]>()
+                      : undefined;
+                  yield* await service.executeCommandData(
+                    deletedFieldReferences
+                      ? {
+                          ...executeContext,
+                          undoRedo: {
+                            mode,
+                            operationId: reserved.operationId,
+                            deletedFieldReferences,
+                            // Save before the metadata transaction commits. A failed write
+                            // rolls the delete back, so a retry can capture the edges again.
+                            saveFieldInverse: async () => {
+                              const next = mergeDeletedFieldReferences(
+                                inverse,
+                                deletedFieldReferences
+                              );
+                              if (!next) return ok(undefined);
+                              return service.undoRedoStore.replaceReservedInverse(
+                                scope,
+                                reserved.token,
+                                index,
+                                next
+                              );
+                            },
+                          },
+                        }
+                      : executeContext,
+                    command,
+                    progressState
+                  );
                   if (
                     mode === 'undo' &&
                     options?.restoredForRedo &&

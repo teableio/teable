@@ -367,6 +367,9 @@ export class FormulaField extends Field implements OnTeableFieldUpdated, OnTeabl
       if (updatedFieldResult.isErr()) return err(updatedFieldResult.error);
     }
 
+    const descriptionResult = updatedFieldResult.value.setDescription(currentField.description());
+    if (descriptionResult.isErr()) return err(descriptionResult.error);
+
     const dbFieldNameResult = currentField.dbFieldName();
     if (dbFieldNameResult.isOk()) {
       const setDbFieldNameResult = updatedFieldResult.value.setDbFieldName(dbFieldNameResult.value);

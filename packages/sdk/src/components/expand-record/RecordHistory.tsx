@@ -1,7 +1,7 @@
 import type { QueryFunctionContext } from '@tanstack/react-query';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import type { ColumnDef } from '@tanstack/react-table';
-import type { IFieldVo } from '@teable/core';
+import type { IFieldVo, IRecord } from '@teable/core';
 import { DateFormattingPreset, FieldType, TimeFormatting, validateCellValue } from '@teable/core';
 import { ArrowRight, ChevronRight, MagicAi } from '@teable/icons';
 import type {
@@ -22,7 +22,6 @@ import {
   TooltipTrigger,
 } from '@teable/ui-lib';
 import dayjs from 'dayjs';
-import type { ReactNode } from 'react';
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ReactQueryKeys } from '../../config';
 import { useTranslation } from '../../context/app/i18n';
@@ -31,6 +30,7 @@ import {
   useFieldStaticGetter,
   useFields,
   useIsHydrated,
+  useSession,
   useTableId,
 } from '../../hooks';
 import { useContentDir } from '../../hooks/use-content-dir';
@@ -44,9 +44,19 @@ import { DateRangePicker } from '../filter/view-filter/component/filterDatePicke
 import { InfiniteTable } from '../table';
 import { CopyButton } from './components';
 
+interface IRecordCreationMetadata extends Pick<
+  IRecord,
+  'id' | 'createdBy' | 'createdByActorType' | 'createdByActorId'
+> {
+  createdTime?: string | Date;
+  fields?: IRecord['fields'];
+  permissions?: IRecord['permissions'];
+}
+
 interface IRecordHistoryProps {
   tableId?: string;
   recordId?: string;
+  record?: IRecordCreationMetadata;
   onRecordClick?: (recordId: string) => void;
 }
 
@@ -58,10 +68,139 @@ interface IRecordHistoryContentProps extends IRecordHistoryProps {
 const SUPPORTED_COPY_FIELD_TYPES = [FieldType.SingleLineText, FieldType.LongText];
 const RECORD_HISTORY_TIME_FORMAT = 'YYYY/MM/DD HH:mm';
 
+type IHistoryUser = IRecordHistoryVo['userMap'][string] | IItemBaseCollaboratorUser;
+
+const RecordHistoryUser = ({
+  userId,
+  user,
+  showHoverCard,
+}: {
+  userId: string;
+  user?: IHistoryUser;
+  showHoverCard?: boolean;
+}) => {
+  if (!user) {
+    return (
+      <div className="w-full truncate text-[13px] leading-5" title={userId}>
+        {userId}
+      </div>
+    );
+  }
+
+  const { id, name, avatar, email } = user;
+  const aiAvatar =
+    id === 'aiRobot' ? (
+      <div className="flex size-6 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 border-amber-500">
+        <MagicAi className="size-4 text-amber-500" />
+      </div>
+    ) : null;
+  const userNode = (
+    <span className="inline-flex h-6 w-full min-w-0 items-center gap-2 align-top">
+      {aiAvatar ?? <UserAvatar name={name} avatar={avatar} className="size-6 shrink-0 border" />}
+      <span className="min-w-0 flex-1 truncate leading-5" title={name}>
+        {name}
+      </span>
+    </span>
+  );
+
+  return showHoverCard ? (
+    <div className="flex min-h-6 w-full min-w-0 items-center">
+      <CollaboratorWithHoverCard id={id} name={name} avatar={aiAvatar ?? avatar} email={email}>
+        {userNode}
+      </CollaboratorWithHoverCard>
+    </div>
+  ) : (
+    userNode
+  );
+};
+
+const RecordCreationSummary = ({
+  record,
+  creator,
+  actorMap,
+  fields,
+}: {
+  record: IRecordCreationMetadata;
+  creator?: IHistoryUser;
+  fields: IFieldInstance[];
+  actorMap: NonNullable<IRecordHistoryVo['actorMap']>;
+}) => {
+  const { t } = useTranslation();
+  const { user } = useSession();
+  const { createdBy, createdTime } = record;
+  // Readable CreatedBy cells already carry the scoped App profile, even before any edits.
+  const actorField =
+    record.createdByActorType === 'appUser'
+      ? fields.find(
+          (field) =>
+            field.type === FieldType.CreatedBy && record.permissions?.read?.[field.id] !== false
+        )
+      : undefined;
+  const actorCell = actorField && record.fields?.[actorField.id];
+  const actorName =
+    actorCell &&
+    typeof actorCell === 'object' &&
+    'id' in actorCell &&
+    actorCell.id === record.createdByActorId &&
+    'title' in actorCell &&
+    typeof actorCell.title === 'string' &&
+    actorCell.title !== actorCell.id
+      ? actorCell.title
+      : undefined;
+  const initiator = createdBy
+    ? getSecondaryInitiator(
+        { createdBy, actorType: record.createdByActorType, actorId: record.createdByActorId },
+        actorMap,
+        t,
+        actorName
+      )
+    : null;
+  const creationDate = createdTime ? dayjs(createdTime) : undefined;
+  const formattedTime = creationDate?.format(RECORD_HISTORY_TIME_FORMAT);
+  return (
+    <dl className="flex shrink-0 flex-wrap items-center gap-x-6 gap-y-1 border-b px-4 py-2 text-[13px]">
+      {createdBy && (
+        <div className="flex min-w-0 items-center gap-2">
+          <dt className="shrink-0 text-muted-foreground">{t('field.title.createdBy')}</dt>
+          <dd className="min-w-0">
+            <RecordHistoryUser
+              userId={createdBy}
+              user={creator ?? (user?.id === createdBy ? user : undefined)}
+            />
+            {initiator && (
+              <div
+                className="truncate text-xs leading-4 text-muted-foreground"
+                title={initiator.title}
+              >
+                {initiator.label}
+              </div>
+            )}
+          </dd>
+        </div>
+      )}
+      {creationDate && (
+        <div className="flex items-center gap-2">
+          <dt className="text-muted-foreground">{t('field.title.createdTime')}</dt>
+          <dd>
+            <time
+              className="flex min-h-6 items-center text-[13px] tabular-nums leading-5"
+              dateTime={creationDate.isValid() ? creationDate.toISOString() : undefined}
+              title={formattedTime}
+            >
+              {formattedTime}
+            </time>
+          </dd>
+        </div>
+      )}
+    </dl>
+  );
+};
+
 const getSecondaryInitiator = (
   row: Pick<IRecordHistoryItemVo, 'createdBy' | 'actorType' | 'actorId'>,
   actorMap: NonNullable<IRecordHistoryVo['actorMap']>,
-  t: ReturnType<typeof useTranslation>['t']
+  t: ReturnType<typeof useTranslation>['t'],
+  profileName?: string
 ): { label: string; title: string } | null => {
   const { createdBy, actorType, actorId } = row;
   if (!actorType || !actorId) return null;
@@ -71,7 +210,7 @@ const getSecondaryInitiator = (
   const actorLabel = t('expandRecord.recordHistory.actor') || 'Initiator';
   const actorTypeLabel = t(`expandRecord.recordHistory.actorTypes.${actorType}`) || actorType;
   const fallbackIdentity = `${actorTypeLabel} · ${actorId}`;
-  const actorName = actor?.name?.trim();
+  const actorName = profileName?.trim() || actor?.name?.trim();
 
   if (actorName) {
     return {
@@ -400,7 +539,9 @@ const RecordHistoryFilterBar = (props: IRecordHistoryFilterBarProps) => {
 };
 
 const RecordHistoryContent = (props: IRecordHistoryContentProps) => {
-  const { recordId, onRecordClick, tableId, contextFields } = props;
+  const { recordId, record, onRecordClick, tableId, contextFields } = props;
+  const creationRecord = recordId && record?.id === recordId ? record : undefined;
+  const creatorId = creationRecord?.createdBy;
   const { t } = useTranslation();
   const isHydrated = useIsHydrated();
   const getFieldStatic = useFieldStaticGetter();
@@ -414,9 +555,10 @@ const RecordHistoryContent = (props: IRecordHistoryContentProps) => {
   const [selectedUserMap, setSelectedUserMap] = useState<Record<string, IItemBaseCollaboratorUser>>(
     {}
   );
-  const { users, setUserSearch } = useCollaboratorFilterUsers({
+  const { users, setUserSearch, lookupUser } = useCollaboratorFilterUsers({
     selectedIds: createdByIds,
     userMap: selectedUserMap,
+    lookupUserId: creatorId,
   });
 
   const shouldFetchFields = contextFields == null;
@@ -581,54 +723,9 @@ const RecordHistoryContent = (props: IRecordHistoryContentProps) => {
             </div>
           ) : null;
 
-          // Keep the technical executor visible even when the platform user cannot be
-          // resolved; a missing lookup must not erase the history row's evidence.
-          if (!user) {
-            return (
-              <div className="flex min-h-6 w-full min-w-0 flex-col justify-center gap-0.5">
-                <div className="w-full truncate text-[13px] leading-5" title={createdBy}>
-                  {createdBy}
-                </div>
-                {initiatorNode}
-              </div>
-            );
-          }
-
-          const { id, name, avatar, email } = user;
-          const avatarNode =
-            id === 'aiRobot' ? (
-              <div className="flex size-6 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-full border-2 border-amber-500">
-                <MagicAi className="size-4 text-amber-500" />
-              </div>
-            ) : (
-              <UserAvatar
-                name={name}
-                avatar={avatar}
-                className="size-6 shrink-0 cursor-pointer border"
-              />
-            );
-          const hoverAvatar = (
-            id === 'aiRobot' ? (
-              <div className="flex size-6 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-full border-2 border-amber-500">
-                <MagicAi className="size-4 text-amber-500" />
-              </div>
-            ) : (
-              avatar
-            )
-          ) as ReactNode;
-
           return (
             <div className="flex min-h-6 w-full min-w-0 flex-col justify-center gap-0.5">
-              <div className="flex min-h-6 w-full min-w-0 items-center">
-                <CollaboratorWithHoverCard id={id} name={name} avatar={hoverAvatar} email={email}>
-                  <span className="inline-flex h-6 w-full min-w-0 items-center gap-2 align-top">
-                    {avatarNode}
-                    <span className="min-w-0 flex-1 truncate leading-5" title={name}>
-                      {name}
-                    </span>
-                  </span>
-                </CollaboratorWithHoverCard>
-              </div>
+              <RecordHistoryUser userId={createdBy} user={user} showHoverCard />
               {initiatorNode}
             </div>
           );
@@ -795,6 +892,14 @@ const RecordHistoryContent = (props: IRecordHistoryContentProps) => {
         onUserSearch={setUserSearch}
         onReset={resetFilter}
       />
+      {creationRecord && (creatorId || creationRecord.createdTime) && (
+        <RecordCreationSummary
+          record={creationRecord}
+          actorMap={actorMap}
+          fields={visibleFields}
+          creator={lookupUser ?? (creatorId ? userMap[creatorId] : undefined)}
+        />
+      )}
       <InfiniteTable
         rows={allRows}
         columns={columns}

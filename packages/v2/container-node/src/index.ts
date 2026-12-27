@@ -112,6 +112,8 @@ export interface IV2NodePgContainerOptions {
   metaConnectionString?: string;
   dataConnectionString?: string;
   dataSchema?: string;
+  /** Hosts that install teable_try_cast_valid outside public supply its schema here. */
+  typeValidationSchema?: string;
   metaDbDependencies?: IV2PostgresDbDependencies;
   dataDbDependencies?: IV2PostgresDbDependencies;
   ensureSchema?: boolean;
@@ -390,7 +392,10 @@ export const registerV2NodePgDependencies = async (
     ...rowLimitAdapterOptions,
   });
 
-  const typeValidationStrategy = await createTypeValidationStrategy(dataDb);
+  const typeValidationStrategy = await createTypeValidationStrategy(
+    dataDb,
+    options.typeValidationSchema
+  );
   registerV2TableRepositoryPostgresAdapter(c, {
     db: dataDb,
     metaDb,

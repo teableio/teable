@@ -4,7 +4,11 @@ import { describe, expect, it, vi } from 'vitest';
 import { ACCESS_ENDED } from './access-ended';
 import { INTERNAL_SHAREDB_CONNECTION } from './auth.middleware';
 import type { IRecordReadLimits } from './interface';
-import { createLimitedRecordOpsFilter, type IRecordReader } from './limited-record-ops.middleware';
+import {
+  asShownBySnapshot,
+  createLimitedRecordOpsFilter,
+  type IRecordReader,
+} from './limited-record-ops.middleware';
 
 const HIDDEN_FIELD: IRecordReadLimits = {
   fields: { fldName: true, fldNote: true, fldSecret: false },
@@ -35,6 +39,11 @@ const setup = ({
   };
   const filter = createLimitedRecordOpsFilter(reader);
   const agent = { custom, closed: false };
+  /** The same without a copy: whether the op itself is sent, and when. */
+  const pass = (op: object, id = 'recOne') =>
+    new Promise<boolean>((resolve) => {
+      filter({ collection: 'rec_tblOne', id, agent, op }, (error) => resolve(!error));
+    });
   /** What the connection is sent of the op, or nothing when it is not sent. */
   const hear = (op: object, id = 'recOne', collection = 'rec_tblOne') =>
     new Promise<object | undefined>((resolve, reject) => {
@@ -44,7 +53,7 @@ const setup = ({
         resolve(error ? undefined : copy);
       });
     });
-  return { reader, agent, hear };
+  return { reader, agent, hear, pass };
 };
 
 describe('createLimitedRecordOpsFilter', () => {
@@ -184,6 +193,34 @@ describe('createLimitedRecordOpsFilter', () => {
         ['recTwo', 'recOne'],
         ['fldName', 'fldNote'],
       ]);
+    });
+
+    it('sends what was made from its own snapshot as it is, ahead of the edits it reads for', async () => {
+      const { reader, hear, pass } = setup({
+        limits: BY_STATUS,
+        records: { recOne: { fields: { fldName: 'shown' } } },
+      });
+      const reading = Promise.withResolvers<ReadonlyMap<string, IRecord>>();
+      reader.read.mockReturnValueOnce(reading.promise);
+      const order: string[] = [];
+      const live = hear({ v: 3, op: [edit('fldName', 'edited')] }).then(() => order.push('live'));
+      await vi.waitFor(() => expect(reader.read).toHaveBeenCalledTimes(1));
+
+      const caughtUp = { v: 3, op: [edit('fldName', 'shown'), edit('fldSecret', null)] };
+      expect(await pass(asShownBySnapshot(caughtUp))).toBe(true);
+      order.push('catch-up');
+      expect(caughtUp.op).toHaveLength(2);
+      expect(reader.limits).toHaveBeenCalledTimes(1);
+      expect(reader.read).toHaveBeenCalledTimes(1);
+
+      reading.resolve(new Map());
+      await live;
+      expect(order).toEqual(['catch-up', 'live']);
+      // Only the op that was marked: a copy of it is cut like any other
+      expect(await hear(caughtUp)).toEqual({
+        v: 3,
+        op: [{ p: ['fields', 'fldName'], oi: 'shown' }],
+      });
     });
 
     it('does not read for a connection that has closed', async () => {

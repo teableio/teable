@@ -1,11 +1,20 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import zh from '@teable/common-i18n/src/locales/zh/sdk.json';
 import type * as OpenApi from '@teable/openapi';
-import { render, waitFor, within } from '@testing-library/react';
+import {
+  getFields,
+  getRecordHistory,
+  getRecordListHistory,
+  getUserCollaborators,
+} from '@teable/openapi';
+import { act, render, renderHook, waitFor, within } from '@testing-library/react';
+import type { ComponentProps } from 'react';
 import { describe, expect, it, vi } from 'vitest';
+import { AnchorContext, SessionContext } from '../../context';
 import { createAppContext } from '../../context/__tests__/createAppContext';
 import type * as I18n from '../../context/app/i18n';
 import type * as Hooks from '../../hooks';
+import { useCollaboratorFilterUsers } from '../../hooks/use-collaborator-filter-users';
 import { RecordHistory } from './RecordHistory';
 
 const {
@@ -164,7 +173,12 @@ vi.mock('@teable/openapi', async (importOriginal) => {
       },
     }),
     getRecordListHistory: vi.fn(),
-    getUserCollaborators: vi.fn().mockResolvedValue({ data: { users: [] } }),
+    getUserCollaborators: vi.fn().mockResolvedValue({
+      data: {
+        users: [{ id: 'usrCreator', name: 'Record Creator', email: 'creator@example.test' }],
+        total: 1,
+      },
+    }),
   };
 });
 
@@ -173,7 +187,6 @@ vi.mock('../../hooks', async (importOriginal) => {
   return {
     ...actual,
     useIsHydrated: () => true,
-    useBaseId: () => undefined,
     useFieldStaticGetter: () => () => ({
       title: 'Formula',
       description: '',
@@ -208,18 +221,190 @@ vi.mock('../collaborator', () => ({
 
 const AppWrapper = createAppContext({ lang: 'en' });
 
-const renderHistory = () => {
+const renderHistory = (props: ComponentProps<typeof RecordHistory> = {}) => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
   return render(
     <AppWrapper>
       <QueryClientProvider client={client}>
-        <RecordHistory tableId="tblHistory" recordId="recHistory" />
+        <AnchorContext.Provider value={{ baseId: 'bseHistory' }}>
+          <SessionContext.Provider value={{ refresh: vi.fn(), refreshAvatar: vi.fn() }}>
+            <RecordHistory tableId="tblHistory" recordId="recHistory" {...props} />
+          </SessionContext.Provider>
+        </AnchorContext.Provider>
       </QueryClientProvider>
     </AppWrapper>
   );
 };
+
+describe('RecordHistory creation attribution', () => {
+  const record = {
+    id: 'recHistory',
+    createdBy: 'usrCreator',
+    createdTime: '2026-09-15T12:34:00.000Z',
+  };
+
+  it('shows the creator and creation time below the filters without any history entries', async () => {
+    vi.mocked(getRecordHistory).mockResolvedValueOnce({
+      data: { historyList: [], userMap: {}, nextCursor: null },
+    } as never);
+    const view = renderHistory({ record });
+
+    const creator = await view.findByText('Record Creator');
+    const creation = within(creator.closest('dl')!);
+    expect(creation.getByText('创建人')).toBeInTheDocument();
+    expect(creation.getByText('创建时间').nextElementSibling?.firstElementChild).toHaveAttribute(
+      'datetime',
+      record.createdTime
+    );
+    expect(view.getByText('全部字段').compareDocumentPosition(creator)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING
+    );
+    expect(await view.findByRole('cell', { name: '空' })).toBeInTheDocument();
+  });
+
+  it('shows the stored initiator alongside the executor before the first edit', async () => {
+    vi.mocked(getRecordHistory).mockResolvedValueOnce({
+      data: { historyList: [], userMap: {}, nextCursor: null },
+    } as never);
+    const view = renderHistory({
+      record: {
+        ...record,
+        createdBy: 'usrRobot',
+        createdByActorType: 'appUser',
+        createdByActorId: 'apu_creator',
+      },
+    });
+    const summary = within(view.getByText('usrRobot').closest('dl')!);
+    expect(summary.getByText('发起人: App 用户 · apu_creator')).toBeInTheDocument();
+  });
+
+  it.each([
+    [true, 'apu_creator', 'App member'],
+    [false, 'apu_creator', 'App 用户 · apu_creator'],
+    [true, 'apu_other', 'App 用户 · apu_creator'],
+  ] as const)(
+    'uses only a readable matching creation profile (read=%s, cell=%s)',
+    async (read, id, expected) => {
+      vi.mocked(getRecordHistory).mockResolvedValueOnce({
+        data: { historyList: [], userMap: {}, nextCursor: null },
+      } as never);
+      vi.mocked(getFields).mockResolvedValueOnce({
+        data: [{ id: 'fldCreator', name: 'Creator', type: 'createdBy', options: {} }],
+      } as never);
+      const view = renderHistory({
+        record: {
+          ...record,
+          createdByActorType: 'appUser',
+          createdByActorId: 'apu_creator',
+          fields: { fldCreator: { id, title: 'App member' } },
+          permissions: { read: { fldCreator: read }, update: {} },
+        },
+      });
+      await view.findByRole('cell', { name: '空' });
+      expect(await view.findByText(`发起人: ${expected}`)).toBeInTheDocument();
+    }
+  );
+
+  it('recovers the default collaborator list when clearing search after a failed first page', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    vi.mocked(getUserCollaborators)
+      .mockRejectedValueOnce(new Error('Page unavailable'))
+      .mockResolvedValueOnce({
+        data: { users: [{ id: 'usrOther', name: 'Other' }], total: 1 },
+      } as never);
+    const { result } = renderHook(
+      () => useCollaboratorFilterUsers({ selectedIds: [], userMap: {} }),
+      {
+        wrapper: ({ children }) => (
+          <QueryClientProvider client={client}>
+            <AnchorContext.Provider value={{ baseId: 'bseHistory' }}>
+              {children}
+            </AnchorContext.Provider>
+          </QueryClientProvider>
+        ),
+      }
+    );
+    await waitFor(() =>
+      expect(
+        client
+          .getQueryCache()
+          .getAll()
+          .some((q) => q.state.status === 'error')
+      ).toBe(true)
+    );
+    act(() => result.current.setUserSearch('Other'));
+    await waitFor(() => expect(result.current.users[0]?.name).toBe('Other'));
+    act(() => result.current.setUserSearch(''));
+    await waitFor(() => expect(result.current.users[0]?.name).toBe('Record Creator'));
+  });
+
+  it('retains the creator while a modifier search is pending and after it fails', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { result } = renderHook(
+      () =>
+        useCollaboratorFilterUsers({
+          selectedIds: [],
+          userMap: {},
+          lookupUserId: record.createdBy,
+        }),
+      {
+        wrapper: ({ children }) => (
+          <QueryClientProvider client={client}>
+            <AnchorContext.Provider value={{ baseId: 'bseHistory' }}>
+              {children}
+            </AnchorContext.Provider>
+          </QueryClientProvider>
+        ),
+      }
+    );
+    await waitFor(() => expect(result.current.lookupUser?.name).toBe('Record Creator'));
+    const search = Promise.withResolvers<never>();
+    vi.mocked(getUserCollaborators).mockReturnValueOnce(search.promise);
+    act(() => result.current.setUserSearch('another modifier'));
+    expect(result.current.lookupUser?.name).toBe('Record Creator');
+    search.reject(new Error('Search unavailable'));
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(result.current.lookupUser?.name).toBe('Record Creator');
+  });
+
+  it('resolves a creator beyond the first page of collaborators', async () => {
+    vi.mocked(getUserCollaborators).mockResolvedValueOnce({
+      data: { users: [], total: 101 },
+    } as never);
+    const view = renderHistory({ record });
+    expect(await view.findByText('Record Creator')).toBeInTheDocument();
+    expect(getUserCollaborators).toHaveBeenCalledWith(
+      'bseHistory',
+      expect.objectContaining({ userIds: [record.createdBy], take: 1 })
+    );
+  });
+
+  it('keeps creation attribution separate from subsequent modifiers and their edits', async () => {
+    const view = renderHistory({ record: { ...record, createdBy: 'usrFormerCollaborator' } });
+
+    expect(view.getByText('usrFormerCollaborator')).toBeInTheDocument();
+    const modifiedRow = (await view.findByText('before-formula')).closest('tr')!;
+    expect(within(modifiedRow).getByText('History User')).toBeInTheDocument();
+    expect(within(modifiedRow).getByText('after-formula')).toBeInTheDocument();
+    expect(view.getByText('创建时间').nextElementSibling?.firstElementChild).toHaveAttribute(
+      'datetime',
+      record.createdTime
+    );
+  });
+
+  it('only shows edit history in the table-wide view', async () => {
+    vi.mocked(getRecordListHistory).mockResolvedValueOnce({
+      data: { historyList: [historyItem], userMap: {}, nextCursor: null },
+    } as never);
+    const view = renderHistory({ recordId: undefined });
+
+    expect(await view.findByText('after-formula')).toBeInTheDocument();
+    expect(view.queryByText('创建人')).not.toBeInTheDocument();
+    expect(view.queryByText('创建时间')).not.toBeInTheDocument();
+  });
+});
 
 describe('RecordHistory formula cells T7388', () => {
   it('renders string formula history values from plain field meta', async () => {

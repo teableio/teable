@@ -41,6 +41,7 @@ import type { Result } from 'neverthrow';
 import { err, ok, safeTry } from 'neverthrow';
 import { match } from 'ts-pattern';
 import type { ConditionalQueryRuntimeConfig } from '../../../config/runtimeConfig';
+import { resolveColumnType } from '../../../schema/visitors/PostgresTableSchemaFieldColumn';
 
 import { buildLinkValueSql } from '../../buildLinkValueSql';
 import { isPersistedAsGeneratedColumn } from '../../computed/isPersistedAsGeneratedColumn';
@@ -3167,13 +3168,14 @@ export class ComputedTableRecordQueryBuilder implements ITableRecordQueryBuilder
           // Include leading space in orderByRef so no trailing space when empty
           const orderByRef = orderByExpr ? sql` order by ${orderByExpr}` : sql``;
 
-          // Check if the foreign field actually stores data as JSONB by checking dbFieldType
-          // Don't assume lookup/link fields are always JSONB - they might be TEXT if looking up text values
+          // A rebuilt computed source may be read before its dbFieldType is hydrated.
+          // Prefer persisted storage for legacy columns, then use the schema's column rule.
           const isJsonbStorage =
             sourceIsJsonb ??
             foreignField
               .dbFieldType()
               .map((t) => t.isJson())
+              .orElse(() => resolveColumnType(foreignField).map((type) => type === 'jsonb'))
               .unwrapOr(false);
 
           if (isJsonbStorage) {

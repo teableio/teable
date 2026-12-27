@@ -1,12 +1,22 @@
 /* eslint-disable sonarjs/no-duplicate-string */
 import type { INestApplication } from '@nestjs/common';
 import { FieldKeyType, FieldType, Relationship } from '@teable/core';
-import { getRecordHistory, getRecordListHistory, recordHistoryVoSchema } from '@teable/openapi';
+import {
+  createRecords,
+  deleteRecords,
+  getRecordHistory,
+  getRecordListHistory,
+  getRecords,
+  paste,
+  pasteById,
+  recordHistoryVoSchema,
+} from '@teable/openapi';
 import type { ITableFullVo } from '@teable/openapi';
 import type { IBaseConfig } from '../src/configs/base.config';
 import { baseConfig } from '../src/configs/base.config';
 import { EventEmitterService } from '../src/event-emitter/event-emitter.service';
 import { Events } from '../src/event-emitter/events';
+import { X_TEABLE_V2_HEADER } from '../src/features/canary/interceptors/v2-indicator.interceptor';
 import { createAwaitWithEvent } from './utils/event-promise';
 import {
   createField,
@@ -39,6 +49,143 @@ describe('Record history (e2e)', () => {
     eventEmitterService.eventEmitter.removeAllListeners(Events.RECORD_HISTORY_CREATE);
     await app.close();
   });
+
+  it.skipIf(process.env.FORCE_V2_ALL === 'false')(
+    'keeps only real cell edits in V2 history after batch re-creation and a mixed paste',
+    async () => {
+      const {
+        id: tableId,
+        fields: [title, note],
+        views: [view],
+      } = await createTable(baseId, {
+        name: 'Batch creation history',
+        fields: [
+          { name: 'Title', type: FieldType.SingleLineText },
+          { name: 'Note', type: FieldType.SingleLineText },
+        ],
+        records: [],
+      });
+      const userId = globalThis.testConfig.userId;
+      const createBatch = async (label: string, initialNote?: string) => {
+        const { headers, data } = await createRecords(tableId, {
+          fieldKeyType: FieldKeyType.Id,
+          records: ['A', 'B'].map((suffix) => ({
+            fields: {
+              [title.id]: `${label} ${suffix}`,
+              ...(initialNote ? { [note.id]: initialNote } : {}),
+            },
+          })),
+        });
+        expect(headers[X_TEABLE_V2_HEADER]).toBe('true');
+        expect(data.records).toHaveLength(2);
+      };
+      const writeAll = async () => {
+        await createBatch('First', 'Initial note');
+        await createBatch('Second');
+      };
+      const readRecords = async () =>
+        (await getRecords(tableId, { viewId: view.id, fieldKeyType: FieldKeyType.Id })).data
+          .records;
+      const readEdits = async (recordId: string) =>
+        (await getRecordHistory(tableId, recordId, {})).data.historyList.map((edit) => ({
+          fieldId: edit.fieldId,
+          before: edit.before.data ?? null,
+          after: edit.after.data,
+          createdBy: edit.createdBy,
+        }));
+      const edit = (fieldId: string, before: unknown, after: string) => ({
+        fieldId,
+        before,
+        after,
+        createdBy: userId,
+      });
+
+      try {
+        await writeAll();
+        const original = await readRecords();
+        expect(original).toHaveLength(4);
+        expect(await readEdits(original[0].id)).toEqual([]);
+        expect((await getRecordListHistory(tableId, {})).data.historyList).toEqual([]);
+
+        await deleteRecords(
+          tableId,
+          original.map(({ id }) => id)
+        );
+        expect(await readRecords()).toEqual([]);
+
+        await writeAll();
+        const records = await readRecords();
+        expect(records).toHaveLength(4);
+        const existingRow = records.length - 1;
+        const existing = records[existingRow];
+        expect(existing.createdBy).toBe(userId);
+        expect(Date.parse(existing.createdTime!)).not.toBeNaN();
+        expect((await getRecordListHistory(tableId, {})).data.historyList).toEqual([]);
+
+        const pasted = await paste(tableId, {
+          viewId: view.id,
+          ranges: [
+            [0, existingRow],
+            [0, existingRow],
+          ],
+          content: [
+            ['Pasted title', 'First note'],
+            ['New pasted row', 'New note'],
+          ],
+        });
+        expect(pasted.headers[X_TEABLE_V2_HEADER]).toBe('true');
+        const afterPaste = await readRecords();
+        expect(afterPaste).toHaveLength(5);
+        const created = afterPaste.find(({ fields }) => fields[title.id] === 'New pasted row')!;
+        expect(created.fields[note.id]).toBe('New note');
+        expect(created.createdBy).toBe(userId);
+        expect(Date.parse(created.createdTime!)).not.toBeNaN();
+        expect(await readEdits(created.id)).toEqual([]);
+
+        const pasteEdits = [
+          edit(title.id, existing.fields[title.id], 'Pasted title'),
+          edit(note.id, null, 'First note'),
+        ];
+        const existingEdits = await readEdits(existing.id);
+        expect(existingEdits).toHaveLength(2);
+        expect(existingEdits).toEqual(expect.arrayContaining(pasteEdits));
+
+        for (const [recordId, oldTitle] of [
+          [existing.id, 'Pasted title'],
+          [created.id, 'New pasted row'],
+        ]) {
+          const newTitle = `Edited ${oldTitle}`;
+          await updateRecord(tableId, recordId, {
+            fieldKeyType: FieldKeyType.Id,
+            record: { fields: { [title.id]: newTitle } },
+          });
+          const expected = [edit(title.id, oldTitle, newTitle)];
+          if (recordId === existing.id) expected.push(...pasteEdits);
+          const edits = await readEdits(recordId);
+          expect(edits).toHaveLength(expected.length);
+          expect(edits).toEqual(expect.arrayContaining(expected));
+        }
+        expect((await getRecordListHistory(tableId, {})).data.historyList).toHaveLength(4);
+
+        const gridPaste = await pasteById(tableId, {
+          viewId: view.id,
+          selection: { recordIds: [created.id], fieldIds: [title.id] },
+          content: [['Grid edit'], ['Grid row A'], ['Grid row B']],
+        });
+        expect(gridPaste.headers[X_TEABLE_V2_HEADER]).toBe('true');
+        expect(gridPaste.data.createdRecordIds).toHaveLength(2);
+        for (const id of gridPaste.data.createdRecordIds!) {
+          expect(await readEdits(id)).toEqual([]);
+        }
+        expect(await readEdits(created.id)).toContainEqual(
+          edit(title.id, 'Edited New pasted row', 'Grid edit')
+        );
+        expect((await getRecordListHistory(tableId, {})).data.historyList).toHaveLength(5);
+      } finally {
+        await permanentDeleteTable(baseId, tableId);
+      }
+    }
+  );
 
   describe('record history', () => {
     let mainTable: ITableFullVo;

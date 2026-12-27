@@ -608,6 +608,7 @@ export class V2ContainerService implements OnApplicationBootstrap, OnModuleDestr
         metaConnectionString,
         dataConnectionString,
         dataSchema,
+        typeValidationSchema: dataSchema,
         ...(options.previewReadOnly ? { ensureSchema: false } : {}),
         metaDbDependencies: options.maintenance
           ? { maintenanceStatementDeadlineMs: maintenanceDeadlineMs }

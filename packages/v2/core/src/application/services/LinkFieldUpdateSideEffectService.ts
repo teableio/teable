@@ -7,11 +7,25 @@ import type { IDomainEvent } from '../../domain/shared/DomainEvent';
 import { composeAndSpecs } from '../../domain/shared/specification/composeAndSpecs';
 import type { ISpecification } from '../../domain/shared/specification/ISpecification';
 import type { Field } from '../../domain/table/fields/Field';
+import {
+  type FieldFilterSyncPlan,
+  hasFieldReferenceInFilterById,
+  hasFieldReferenceInRecordFilter,
+  syncFilterByFieldChangesWithId,
+  syncRecordFilterByFieldChanges,
+} from '../../domain/table/fields/filter-sync';
 import { LinkField } from '../../domain/table/fields/types/LinkField';
 import type { LinkFieldConfig } from '../../domain/table/fields/types/LinkFieldConfig';
 import { LinkFieldUpdateSideEffectVisitor } from '../../domain/table/fields/visitors/LinkFieldUpdateSideEffectVisitor';
+import { RemoveSymmetricLinkFieldSpec } from '../../domain/table/specs/field-updates/RemoveSymmetricLinkFieldSpec';
 import type { ITableSpecVisitor } from '../../domain/table/specs/ITableSpecVisitor';
+import { TableRemoveFieldSpec } from '../../domain/table/specs/TableRemoveFieldSpec';
+import {
+  TableUpdateViewQueryDefaultsSpec,
+  type TableViewQueryDefaultsUpdate,
+} from '../../domain/table/specs/TableUpdateViewQueryDefaultsSpec';
 import type { Table } from '../../domain/table/Table';
+import { ViewQueryDefaults } from '../../domain/table/views/ViewQueryDefaults';
 import * as ExecutionContextPort from '../../ports/ExecutionContext';
 import { v2CoreTokens } from '../../ports/tokens';
 import { TraceSpan } from '../../ports/TraceSpan';
@@ -19,6 +33,60 @@ import type { UndoRedoRelatedViewQuerySnapshot } from '../../ports/UndoRedoStore
 import { buildUnsupportedViewSortCollationCleanup } from './buildUnsupportedViewSortCollationCleanup';
 import { completeFieldSideEffectUpdate } from './completeFieldSideEffectUpdate';
 import { TableUpdateFlow } from './TableUpdateFlow';
+
+const removeFieldPlan: FieldFilterSyncPlan = {
+  removeReferencedFilterItems: true,
+  removeFieldOperands: true,
+  renamedSelectOptionValues: new Map(),
+  removedSelectOptionValues: new Set(),
+};
+
+const buildReciprocalQueryCleanup = (
+  table: Table,
+  field: Field
+): Result<TableUpdateViewQueryDefaultsSpec | undefined, DomainError> => {
+  const updates: TableViewQueryDefaultsUpdate[] = [];
+  const id = field.id().toString();
+  for (const view of table.views()) {
+    const previous = view.queryDefaults();
+    if (previous.isErr()) return err(previous.error);
+    const query = previous.value.toDto();
+    const source = previous.value.sourceFilter();
+    const removeSort = query.sort?.some((item) => item.fieldId === id);
+    const removeGroup = query.group?.some((item) => item.fieldId === id);
+    // A draft condition can exist only in the editor's source filter.
+    const removeFilter = source
+      ? hasFieldReferenceInFilterById(source, id, removeFieldPlan)
+      : query.filter != null && hasFieldReferenceInRecordFilter(query.filter, id, removeFieldPlan);
+    if (!removeSort && !removeGroup && !removeFilter) continue;
+
+    const sort = removeSort ? query.sort?.filter((item) => item.fieldId !== id) : query.sort;
+    const group = removeGroup ? query.group?.filter((item) => item.fieldId !== id) : query.group;
+    const sourceFilter =
+      source && removeFilter ? syncFilterByFieldChangesWithId(source, id, removeFieldPlan) : source;
+    const filter =
+      removeFilter && query.filter && !source
+        ? syncRecordFilterByFieldChanges(query.filter, id, removeFieldPlan)
+        : query.filter;
+    const cleaned = ViewQueryDefaults.rehydrate(
+      {
+        filter: removeFilter && source ? undefined : (filter ?? undefined),
+        sort: removeSort && !sort?.length ? undefined : sort,
+        manualSort: removeSort && !sort?.length ? undefined : query.manualSort,
+        group: removeGroup && !group?.length ? undefined : group,
+      },
+      { sourceFilter: sourceFilter ?? undefined }
+    );
+    if (cleaned.isErr()) return err(cleaned.error);
+    updates.push({
+      viewId: view.id(),
+      previousQueryDefaults: previous.value,
+      queryDefaults: cleaned.value,
+      preserveCanonicalFilter: true,
+    });
+  }
+  return ok(updates.length ? TableUpdateViewQueryDefaultsSpec.create(updates) : undefined);
+};
 
 export type LinkFieldUpdateSideEffectServiceInput = {
   /** The table containing the updated link field */
@@ -144,23 +212,7 @@ export class LinkFieldUpdateSideEffectService {
         const updateResult = yield* await service.tableUpdateFlow.execute(
           context,
           { table: foreignTable },
-          (candidate) => {
-            const updated = sideEffect.mutateSpec.mutate(candidate);
-            if (updated.isErr()) return err(updated.error);
-            const sortCleanup = buildUnsupportedViewSortCollationCleanup(updated.value);
-            if (sortCleanup.isErr()) return err(sortCleanup.error);
-            const sortCleanupSpec = sortCleanup.value;
-            if (!sortCleanupSpec) {
-              return completeFieldSideEffectUpdate(updated.value, sideEffect.mutateSpec);
-            }
-            return sortCleanupSpec
-              .mutate(updated.value)
-              .andThen((cleaned) =>
-                composeAndSpecs([sideEffect.mutateSpec, sortCleanupSpec]).andThen((spec) =>
-                  completeFieldSideEffectUpdate(cleaned, spec)
-                )
-              );
-          },
+          (candidate) => service.applyReciprocalUpdate(candidate, sideEffect.mutateSpec),
           { publishEvents: false }
         );
 
@@ -175,7 +227,26 @@ export class LinkFieldUpdateSideEffectService {
     });
   }
 
-  private collectViewQueryChanges(
+  applyReciprocalUpdate(candidate: Table, spec: ISpecification<Table, ITableSpecVisitor>) {
+    return spec.mutate(candidate).andThen((updated) => {
+      const cleanup =
+        spec instanceof RemoveSymmetricLinkFieldSpec || spec instanceof TableRemoveFieldSpec
+          ? buildReciprocalQueryCleanup(updated, spec.field())
+          : buildUnsupportedViewSortCollationCleanup(updated);
+      return cleanup.andThen((querySpec) => {
+        if (!querySpec) return completeFieldSideEffectUpdate(updated, spec);
+        return querySpec
+          .mutate(updated)
+          .andThen((cleaned) =>
+            composeAndSpecs([spec, querySpec]).andThen((combined) =>
+              completeFieldSideEffectUpdate(cleaned, combined)
+            )
+          );
+      });
+    });
+  }
+
+  collectViewQueryChanges(
     previousTable: Table,
     nextTable: Table
   ): Result<ReadonlyArray<LinkFieldViewQuerySnapshotChange>, DomainError> {

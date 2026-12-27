@@ -4,11 +4,13 @@ import {
   UpdateFieldCommand,
   ViewColumnMeta,
   type ViewColumnMetaValue,
+  viewSourceFilterSchema,
 } from '@teable/v2-core';
 import { afterEach, beforeAll, describe, expect, test } from 'vitest';
 import { getSharedTestContext, type SharedTestContext } from '../../shared/globalTestContext';
 import {
   buildUndoRedoContext,
+  executeRedo,
   executeUndo,
   getCommandBus,
 } from '../../undo-redo/shared/undoRedoE2eTestKit';
@@ -235,6 +237,247 @@ describe('reciprocal link field view metadata persistence', () => {
 
     await assertStoredViews(target);
   });
+
+  test.each([
+    { self: false, conversion: 'one-way' },
+    { self: true, conversion: 'one-way' },
+    { self: false, conversion: 'text' },
+    { self: true, conversion: 'text' },
+  ])(
+    'cleans reciprocal view queries on $conversion conversion (self=$self)',
+    async ({ self, conversion }) => {
+      const target = await createTarget('Query target');
+      const sourceId = self ? target.tableId : (await createSource()).id;
+      const link = await createLink(sourceId, target, false);
+      const reciprocal = getSymmetricId(link);
+      const client = createV2HttpClient({ baseUrl: ctx.baseUrl });
+      const view = { tableId: target.tableId, viewId: target.customizedGridId };
+      const kept = { fieldId: target.primaryFieldId, order: 'asc' as const };
+      const removed = { fieldId: reciprocal, order: 'desc' as const };
+      const sort = { sortObjs: [removed, kept], manualSort: false };
+      const group = [removed];
+      const filter = {
+        conjunction: 'and' as const,
+        filterSet: [{ fieldId: reciprocal, operator: 'isEmpty' as const, value: null }],
+      };
+      expect((await client.tables.updateViewFilter({ ...view, filter })).ok).toBe(true);
+      expect((await client.tables.updateViewSort({ ...view, sort })).ok).toBe(true);
+      expect((await client.tables.updateViewGroup({ ...view, group })).ok).toBe(true);
+      const readView = async () => {
+        const result = await client.tables.getView(view);
+        return result.data.view;
+      };
+      const before = await readView();
+      expect(before).toMatchObject({ sort, group, filter });
+      const windowId = `reciprocal-query-${sourceId}`;
+      if (conversion === 'text') {
+        const result = await getCommandBus(ctx).execute(
+          buildUndoRedoContext(windowId),
+          UpdateFieldCommand.create({
+            tableId: sourceId,
+            fieldId: link.id,
+            field: { type: 'singleLineText' },
+          })._unsafeUnwrap()
+        );
+        if (result.isErr()) throw new Error(result.error.message);
+      } else {
+        await updateLink(sourceId, link.id, target, true);
+      }
+
+      const after = await readView();
+      expect(after.sort).toEqual({ sortObjs: [kept], manualSort: false });
+      expect(after.group ?? null).toBeNull();
+      expect(after.filter ?? null).toBeNull();
+      expect(await ctx.listRecords(view.tableId, { viewId: view.viewId })).toEqual([]);
+      if (conversion === 'text') {
+        await executeUndo(ctx, sourceId, windowId);
+        expect(await readView()).toMatchObject({ sort, group, filter });
+      } else {
+        const saved = await client.tables.updateViewFilter({
+          ...view,
+          filter: {
+            conjunction: 'and',
+            filterSet: [{ fieldId: target.primaryFieldId, operator: 'is', value: 'Alpha' }],
+          },
+        });
+        expect(saved.ok).toBe(true);
+      }
+    }
+  );
+
+  test('allows adding a filter after converting the reciprocal link to text', async () => {
+    const source = await createSource();
+    const target = await createTarget('Mixed filters');
+    const link = await createLink(source.id, target, false);
+    const client = createV2HttpClient({ baseUrl: ctx.baseUrl });
+    const view = { tableId: target.tableId, viewId: target.customizedGridId };
+    const kept = { fieldId: target.primaryFieldId, operator: 'is' as const, value: 'Alpha' };
+    const saved = await client.tables.updateViewFilter({
+      ...view,
+      filter: {
+        conjunction: 'or',
+        filterSet: [kept, { fieldId: getSymmetricId(link), operator: 'isEmpty', value: null }],
+      },
+    });
+    expect(saved.ok).toBe(true);
+    await ctx.updateField({
+      tableId: source.id,
+      fieldId: link.id,
+      field: { type: 'singleLineText' },
+    });
+    const fresh = await client.tables.getView(view);
+    const filter = { conjunction: 'or' as const, filterSet: [kept] };
+    expect(fresh.data.view.filter).toEqual(filter);
+    const appended = await client.tables.updateViewFilter({
+      ...view,
+      filter: { ...filter, filterSet: [...filter.filterSet, { ...kept, value: 'Beta' }] },
+    });
+    expect(appended.ok).toBe(true);
+  });
+
+  test.each([
+    { self: false, conversion: 'one-way' },
+    { self: true, conversion: 'one-way' },
+    { self: false, conversion: 'text' },
+    { self: true, conversion: 'text' },
+  ])(
+    'allows saving after removing reciprocal filter operands on $conversion conversion (self=$self)',
+    async ({ self, conversion }) => {
+      const target = await createTarget('Field comparisons');
+      const sourceId = self ? target.tableId : (await createSource()).id;
+      const link = await createLink(sourceId, target, false);
+      const reciprocal = getSymmetricId(link);
+      const tableId = target.tableId;
+      const table = await ctx.createField({
+        baseId: ctx.baseId,
+        tableId,
+        field: {
+          name: 'Other orders',
+          type: 'link',
+          options: { relationship: 'manyMany', foreignTableId: sourceId, isOneWay: true },
+        },
+      });
+      const comparison = {
+        fieldId: table.fields.find((field) => field.name === 'Other orders')!.id,
+        operator: 'hasAnyOf' as const,
+        value: { type: 'field' as const, fieldId: reciprocal },
+      };
+      const direct = { fieldId: reciprocal, operator: 'isEmpty' as const, value: null };
+      const name = { fieldId: target.primaryFieldId, operator: 'is' as const, value: 'Alpha' };
+      const notes = { ...name, fieldId: table.fields.find((field) => field.name === 'Notes')!.id };
+      const group = { conjunction: 'or' as const, filterSet: [direct, comparison, name] };
+      const cases = [
+        {
+          viewId: target.customizedGridId,
+          filter: { conjunction: 'and' as const, filterSet: [comparison] },
+          expected: null,
+        },
+        {
+          viewId: target.customizedGalleryId,
+          filter: { conjunction: 'and' as const, filterSet: [notes, group] },
+          expected: { conjunction: 'and', filterSet: [notes, { ...group, filterSet: [name] }] },
+        },
+      ];
+      const client = createV2HttpClient({ baseUrl: ctx.baseUrl });
+      for (const { viewId, filter } of cases) {
+        expect((await client.tables.updateViewFilter({ tableId, viewId, filter })).ok).toBe(true);
+        expect((await client.tables.getView({ tableId, viewId })).data.view.filter).toEqual(filter);
+      }
+      if (conversion === 'one-way') {
+        await updateLink(sourceId, link.id, target, true);
+      } else {
+        await ctx.updateField({
+          tableId: sourceId,
+          fieldId: link.id,
+          field: { type: 'singleLineText' },
+        });
+      }
+      for (const { viewId, expected } of cases) {
+        const view = { tableId, viewId };
+        const fresh = await client.tables.getView(view);
+        const current = viewSourceFilterSchema.parse(fresh.data.view.filter ?? null);
+        expect(current).toEqual(expected);
+        const filter = {
+          conjunction: current?.conjunction ?? 'and',
+          filterSet: [...(current?.filterSet ?? []), { ...name, value: 'Beta' }],
+        };
+        expect((await client.tables.updateViewFilter({ ...view, filter })).ok).toBe(true);
+        expect((await client.tables.getView(view)).data.view.filter).toEqual(filter);
+      }
+    }
+  );
+
+  test('keeps manual ordering and draft filters when removing a reciprocal field', async () => {
+    const source = await createSource();
+    const target = await createTarget('Draft filter');
+    const link = await createLink(source.id, target, false);
+    const draft = { fieldId: target.primaryFieldId, operator: 'contains', value: null };
+    const manual = { sortObjs: [], manualSort: true };
+    const viewId = target.customizedGridId;
+    await ctx.testContainer.db
+      .updateTable('view')
+      .set({
+        sort: JSON.stringify(manual),
+        filter: JSON.stringify({
+          conjunction: 'and',
+          filterSet: [{ fieldId: getSymmetricId(link), operator: 'isEmpty', value: null }, draft],
+        }),
+      })
+      .where('id', '=', viewId)
+      .execute();
+
+    await updateLink(source.id, link.id, target, true);
+    const stored = await ctx.testContainer.db
+      .selectFrom('view')
+      .select(['sort', 'filter'])
+      .where('id', '=', viewId)
+      .executeTakeFirstOrThrow();
+    expect(JSON.parse(stored.sort ?? 'null')).toEqual(manual);
+    expect(JSON.parse(stored.filter ?? 'null')).toEqual({ conjunction: 'and', filterSet: [draft] });
+  });
+
+  test.each([false, true])(
+    'undo and redo preserve a canonical filter (not=%s)',
+    async (negated) => {
+      const source = await createSource();
+      const target = await createTarget('Canonical filter');
+      const link = await createLink(source.id, target, false);
+      const viewId = target.customizedGridId;
+      const condition = { fieldId: target.primaryFieldId, operator: 'is', value: 'Alpha' };
+      const kept = negated ? { not: condition } : condition;
+      const removed = { fieldId: getSymmetricId(link), operator: 'isEmpty', value: null };
+      await ctx.testContainer.db
+        .updateTable('view')
+        .set({
+          filter: JSON.stringify({ conjunction: 'and', items: [kept, removed] }),
+        })
+        .where('id', '=', viewId)
+        .execute();
+      const readFilter = async () => {
+        const row = await ctx.testContainer.db
+          .selectFrom('view')
+          .select('filter')
+          .where('id', '=', viewId)
+          .executeTakeFirstOrThrow();
+        return JSON.parse(row.filter ?? 'null');
+      };
+      const windowId = `canonical-filter-${source.id}`;
+      const result = await getCommandBus(ctx).execute(
+        buildUndoRedoContext(windowId),
+        UpdateFieldCommand.create({
+          tableId: source.id,
+          fieldId: link.id,
+          field: { type: 'singleLineText' },
+        })._unsafeUnwrap()
+      );
+      if (result.isErr()) throw new Error(result.error.message);
+      expect(await readFilter()).toEqual({ conjunction: 'and', items: [kept] });
+      await executeUndo(ctx, source.id, windowId);
+      expect(await readFilter()).toEqual({ conjunction: 'and', items: [kept, removed] });
+      await executeRedo(ctx, source.id, windowId);
+      expect(await readFilter()).toEqual({ conjunction: 'and', items: [kept] });
+    }
+  );
 
   test('persists reciprocal entries when a two-way link is first created', async () => {
     const source = await createSource();

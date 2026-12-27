@@ -602,7 +602,7 @@ describe('V2RecordUpdatedHistoryProjection', () => {
 });
 
 describe('V2RecordsBatchCreatedHistoryProjection', () => {
-  it('writes created record history entries through the routed v2 data DB', async () => {
+  it('keeps history for record duplication in the routed v2 data DB', async () => {
     const { db, query, service: v2ContainerService } = createV2ContainerService();
     const tableQueryService = {
       getById: vi
@@ -624,7 +624,7 @@ describe('V2RecordsBatchCreatedHistoryProjection', () => {
       context as never,
       {
         tableId: { toString: () => 'tblHistTable0000001' },
-        source: { type: 'user' },
+        source: { type: 'recordDuplicate' },
         occurredAt,
         records: [
           {
@@ -673,47 +673,42 @@ describe('V2RecordsBatchCreatedHistoryProjection', () => {
     });
   });
 
-  it.each([{ type: 'import' }, { type: 'tableDuplicate' }])(
-    'skips record history for $type-sourced batch creation',
-    async (source) => {
-      const { db, service: v2ContainerService } = createV2ContainerService();
-      const tableQueryService = {
-        getById: vi
-          .fn()
-          .mockResolvedValue(
-            okResult(createTable([createTextField('fldHistField0000001', 'Name')]))
-          ),
-      };
-      const eventEmitterService = {
-        emit: vi.fn(),
-      };
-      const projection = new V2RecordsBatchCreatedHistoryProjection(
-        v2ContainerService as never,
-        { recordHistoryDisabled: false } as never,
-        tableQueryService as never,
-        eventEmitterService as never
-      );
-      const context = createContext('usrBatchCreator00001');
+  it.each([
+    { type: 'import', auditSource: undefined },
+    { type: 'tableDuplicate', auditSource: undefined },
+    { type: 'user', auditSource: undefined },
+    { type: 'user', auditSource: 'paste' },
+  ])('skips $type creation history (audit: $auditSource)', async ({ type, auditSource }) => {
+    const { db, service: v2ContainerService } = createV2ContainerService();
+    const tableQueryService = { getById: vi.fn() };
+    const eventEmitterService = { emit: vi.fn() };
+    const projection = new V2RecordsBatchCreatedHistoryProjection(
+      v2ContainerService as never,
+      { recordHistoryDisabled: false } as never,
+      tableQueryService as never,
+      eventEmitterService as never
+    );
+    const result = await projection.handle(
+      createContext('usrBatchCreator00001') as never,
+      {
+        tableId: { toString: () => 'tblHistTable0000001' },
+        source: { type },
+        auditSource,
+        occurredAt,
+        records: [
+          {
+            recordId: 'recHistRecord000001',
+            fields: [{ fieldId: 'fldHistField0000001', value: 'created-1' }],
+          },
+        ],
+      } as never
+    );
 
-      const result = await projection.handle(
-        context as never,
-        {
-          tableId: { toString: () => 'tblHistTable0000001' },
-          source,
-          records: [
-            {
-              recordId: 'recHistRecord000001',
-              fields: [{ fieldId: 'fldHistField0000001', value: 'created-1' }],
-            },
-          ],
-        } as never
-      );
-
-      expect(result._unsafeUnwrap()).toBeUndefined();
-      expect(db.insertInto).not.toHaveBeenCalled();
-      expect(eventEmitterService.emit).not.toHaveBeenCalled();
-    }
-  );
+    expect(result._unsafeUnwrap()).toBeUndefined();
+    expect(tableQueryService.getById).not.toHaveBeenCalled();
+    expect(db.insertInto).not.toHaveBeenCalled();
+    expect(eventEmitterService.emit).not.toHaveBeenCalled();
+  });
 });
 
 describe('V2RecordsBatchUpdatedHistoryProjection', () => {

@@ -47,6 +47,7 @@ import {
   type IRecordReadLimits,
   type IShareDbReadonlyAdapterService,
 } from './interface';
+import { asShownBySnapshot, setWholeRecord, shownFieldIds } from './limited-record-ops.middleware';
 import { getQueryCancellationSignal, ShareDbQueryCancelledError } from './query-cancellation';
 import { shouldSkipQueryPoll } from './query-poll-skip';
 import { FieldReadonlyServiceAdapter } from './readonly/field-readonly.service';
@@ -365,6 +366,9 @@ export class ShareDbAdapter extends ShareDb.DB {
    *
    * Only connection-originated calls carry `agentCustom`; the submit pipeline calls
    * `getOps` without one and is not a read by a client.
+   *
+   * Every edit a connection hears asks this, and so does every catch-up, so after nobody could
+   * tell it fails at once for a while, whoever asks.
    */
   private async assertCollectionReadable(
     collection: string,
@@ -381,6 +385,9 @@ export class ShareDbAdapter extends ShareDb.DB {
     const authHeaders = this.getAuthHeaders(options);
     const cache: Map<string, IAskedAccess> = (custom[COLLECTION_READ_ACCESS] ??= new Map());
     const hit = cache.get(collection);
+    if (hit?.failedAt && now - hit.failedAt < RETRY_MS) {
+      throw new ServiceUnavailableException(ACCESS_UNCHECKED);
+    }
     const kept = Boolean(hit && !hit.failedAt && now - hit.at < COLLECTION_ACCESS_TTL_MS);
     const asked: IAskedAccess =
       hit && kept ? hit : { at: now, readable: this.readAccess(collection, authHeaders) };
@@ -395,8 +402,9 @@ export class ShareDbAdapter extends ShareDb.DB {
     if (access) {
       return { ...access, kept, askedAt: asked.at };
     }
-    // Neither is kept: the next attempt asks again (a transient failure of the
-    // probe must not lock a legitimate client out for the whole TTL).
+    // Neither is kept for the whole TTL: a transient failure of the probe must not lock a
+    // legitimate client out that long. After a failure the next attempts wait, see above; after
+    // a refusal the next one asks again.
     if (failed) {
       asked.failedAt ??= Date.now();
       throw new ServiceUnavailableException(ACCESS_UNCHECKED);
@@ -450,6 +458,19 @@ export class ShareDbAdapter extends ShareDb.DB {
     const tableId = collection.slice(IdPrefix.Record.length + 1);
     const rows = await this.listReadableRecordIds(options.agentCustom, tableId, ids);
     return new Set(rows === 'all' ? [] : difference(ids, rows));
+  }
+
+  /**
+   * What the connection is not shown of the records it catches up on, as answered when the
+   * collection was checked just before. Other documents have nothing of the kind.
+   */
+  private async catchUpLimits(
+    collection: string,
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    options: any
+  ): Promise<IRecordReadLimits | undefined> {
+    if (!collection.startsWith(`${IdPrefix.Record}_`)) return undefined;
+    return (await this.assertCollectionReadable(collection, options)).limits;
   }
 
   /**
@@ -545,8 +566,6 @@ export class ShareDbAdapter extends ShareDb.DB {
    * What a connection is not shown of the records of a table. An answer kept from before does not
    * know a field created since, so it is asked again for one of those, which may take a moment:
    * whoever asks is never given an answer older than the question that lacks the field.
-   *
-   * This is asked for every edit, so it fails at once for a while after nobody could tell.
    */
   async recordReadLimits(
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -554,11 +573,6 @@ export class ShareDbAdapter extends ShareDb.DB {
     collection: string,
     fieldIds: string[]
   ): Promise<IRecordReadLimits | undefined> {
-    const asked: Map<string, IAskedAccess> | undefined = agent.custom[COLLECTION_READ_ACCESS];
-    const failedAt = asked?.get(collection)?.failedAt;
-    if (failedAt && Date.now() - failedAt < RETRY_MS) {
-      throw new ServiceUnavailableException(ACCESS_UNCHECKED);
-    }
     const options = { agentCustom: agent.custom };
     const { limits, askedAt } = await this.assertCollectionReadable(collection, options);
     if (!limits || fieldIds.every((id) => id in limits.fields)) return limits;
@@ -934,12 +948,16 @@ export class ShareDbAdapter extends ShareDb.DB {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         options: any
       ) => Promise<ISnapshotBase<unknown>[]>;
-    }
+    },
+    limits?: IRecordReadLimits
   ) {
     const { getVersionAndType, getSnapshotData } = dataFunctions;
     try {
       // eslint-disable-next-line @typescript-eslint/no-unused-vars
       const [docType, collectionId] = collection.split('_');
+      // A record is read as the connection, so its ops hold what the connection is shown already
+      const shown = <T extends object>(op: T): T =>
+        docType === IdPrefix.Record ? asShownBySnapshot(op) : op;
 
       const { version, type } = await getVersionAndType(collectionId, id);
 
@@ -962,25 +980,25 @@ export class ShareDbAdapter extends ShareDb.DB {
       };
       if (type === RawOpType.Create) {
         callback(null, [
-          {
+          shown({
             ...baseRaw,
             create: {
               type: 'json0',
               data,
             },
-          } as ICreateOp,
+          } as ICreateOp),
         ]);
         return;
       }
 
-      const editOp = this.getOpsFromSnapshot(docType as IdPrefix, data);
+      const editOp = this.getOpsFromSnapshot(docType as IdPrefix, data, limits);
       const gapVersion = Math.max((to || baseRaw.v + 1) - from, 0);
       const editOps = new Array(gapVersion).fill(0).map((_, i) => {
-        return {
+        return shown({
           ...baseRaw,
           src: getRandomString(21),
           v: from + i,
-        } as IEditOp;
+        } as IEditOp);
       });
       if (gapVersion > 0) {
         editOps[gapVersion - 1].op = editOp;
@@ -1020,10 +1038,20 @@ export class ShareDbAdapter extends ShareDb.DB {
       if ((await this.hiddenDocIds(collection, [id], options)).size) {
         return callback(null, []);
       }
-      await this.internalGetOps(collection, id, from, to, options, callback, {
-        getVersionAndType: async (...args) => await readonlyService.getVersionAndType(...args),
-        getSnapshotData: async (...args) => await this.getSnapshotData(...args),
-      });
+      const limits = await this.catchUpLimits(collection, options);
+      await this.internalGetOps(
+        collection,
+        id,
+        from,
+        to,
+        options,
+        callback,
+        {
+          getVersionAndType: async (...args) => await readonlyService.getVersionAndType(...args),
+          getSnapshotData: async (...args) => await this.getSnapshotData(...args),
+        },
+        limits
+      );
     } catch (err) {
       this.logger.error(err);
       callback(this.toShareDbError(err as Error, options));
@@ -1045,6 +1073,7 @@ export class ShareDbAdapter extends ShareDb.DB {
     try {
       const [docType, collectionId] = collection.split('_');
       const hidden = await this.hiddenDocIds(collection, Object.keys(fromMap), options);
+      const limits = await this.catchUpLimits(collection, options);
       const versionAndTypeMap = await this.getReadonlyService(
         docType as IdPrefix
       ).getVersionAndTypeMap(
@@ -1088,7 +1117,8 @@ export class ShareDbAdapter extends ShareDb.DB {
               const ids = args[2];
               return ids.map((id) => snapshotDataMap[id]).filter(Boolean);
             },
-          }
+          },
+          limits
         );
         if (resultError) {
           callback(resultError);
@@ -1102,9 +1132,21 @@ export class ShareDbAdapter extends ShareDb.DB {
     }
   }
 
-  private getOpsFromSnapshot(docType: string, snapshot: unknown): IOtOperation[] {
+  private getOpsFromSnapshot(
+    docType: string,
+    snapshot: unknown,
+    limits?: IRecordReadLimits
+  ): IOtOperation[] {
     switch (docType) {
       case IdPrefix.Record:
+        // A role shows less of some records than of others, and the copy that is caught up may
+        // be from when this one showed more or less: it is set as a whole, like a live edit
+        // that changes what the record shows.
+        if (limits) {
+          const record = snapshot as IRecord;
+          const fieldIds = new Set([...shownFieldIds(limits), ...Object.keys(record.fields)]);
+          return setWholeRecord(record, fieldIds);
+        }
         return [
           ...Object.entries((snapshot as IRecord).fields).map(([fieldId, fieldValue]) =>
             RecordOpBuilder.editor.setRecord.build({
