@@ -1,6 +1,5 @@
 import {
   AbstractFieldVisitor,
-  CellValueMultiplicity,
   CellValueType,
   DateTimeFormatting,
   DEFAULT_TABLE_DATA_SAFETY_LIMITS,
@@ -16,6 +15,7 @@ import {
   type AttachmentField,
   type AutoNumberField,
   type ButtonField,
+  type CellValueMultiplicity,
   type CheckboxField,
   type ConditionalLookupField,
   type ConditionalRollupField,
@@ -35,6 +35,7 @@ import {
   type RollupField,
   type SingleLineTextField,
   type SingleSelectField,
+  type TimeFormatting,
   type UserField,
 } from '@teable/v2-core';
 import {
@@ -160,12 +161,12 @@ const FULL_DATE_PARTS: Record<string, { regex: string; year: number; month: numb
 
 const formattedFieldTimestampSql = (
   textSql: string,
-  formatting: DateTimeFormatting
+  formatting: DateTimeFormatting,
+  time: TimeFormatting
 ): { matchSql: string; literalSql: string } | undefined => {
   const parts = FULL_DATE_PARTS[formatting.date()];
   if (!parts) return undefined;
 
-  const time = formatting.time();
   let regex = parts.regex;
   if (time === 'HH:mm') {
     regex += ' ([0-9]{1,2}):([0-9]{2})';
@@ -190,12 +191,39 @@ const formattedFieldTimestampSql = (
   };
 };
 
+// Match only complete dates with an unambiguous year. PostgreSQL also accepts
+// relative dates and special values such as 'infinity', which are not cell dates.
+const commonDateBranchSql = (
+  textSql: string,
+  timeZone: string,
+  strategy: IPgTypeValidationStrategy
+): string => {
+  const month =
+    '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)';
+  const named = `(?:${month}[[:space:]]+[0-9]{1,2}|[0-9]{1,2}[[:space:]]+${month}),?[[:space:]]+[0-9]{4}`;
+  const slash = FULL_DATE_PARTS['M/D/YYYY'].regex;
+  const yearFirst = FULL_DATE_PARTS['YYYY/MM/DD'].regex;
+  const zone = '(?:Z|UTC|GMT|[+-][0-9]{2}:?[0-9]{2})';
+  const minutes = ':[0-5][0-9](?::[0-5][0-9](?:[.][0-9]+)?)?';
+  // PostgreSQL accepts 00:30 PM. Keep the same 1–12 range as field formatting.
+  const clock = `(?:[0-9]{1,2}${minutes}|(?:0?[1-9]|1[0-2])${minutes}[[:space:]]*[AP]M)`;
+  const pattern = `(?:${slash}|${yearFirst}|^${named})(?:[[:space:]]+${clock}(?:[[:space:]]*${zone})?)?$`;
+
+  // parseDateValue falls back to month-first slash dates. Put the year first
+  // before validation so DateStyle cannot change the interpretation.
+  const normalized = String.raw`regexp_replace(${textSql}, ${quoteLiteral(slash)}, E'\\3-\\1-\\2')`;
+  // Supply a zone for every local value so the session timezone is never used.
+  const zoneSuffix = `CASE WHEN ${textSql} ~* ${quoteLiteral(`${zone}$`)} THEN '' ELSE ${quoteLiteral(` ${timeZone}`)} END`;
+  const literal = `(${normalized} || ${zoneSuffix})`;
+  return `WHEN ${textSql} ~* ${quoteLiteral(pattern)} THEN CASE WHEN ${strategy.isValidForType(literal, 'timestamptz')} THEN ${literal}::timestamptz END`;
+};
+
 const textToFieldTimestampSql = (
   valueSql: string,
   formatting: DateTimeFormatting,
   strategy: IPgTypeValidationStrategy = DEFAULT_TYPE_VALIDATION_STRATEGY
 ): string => {
-  const textSql = `btrim(${asTextSql(valueSql)})`;
+  const textSql = String.raw`btrim(${asTextSql(valueSql)}, E' \t\n\r\f\013')`;
   const rawTimeZone = formatting.timeZone().toString();
   const timeZone = rawTimeZone.toLowerCase() === 'utc' ? 'UTC' : rawTimeZone;
   const zoned = (literalSql: string) =>
@@ -209,12 +237,23 @@ const textToFieldTimestampSql = (
   const isTzLessDateTime = `${textSql} ~ ${quoteLiteral(TIMEZONE_LESS_DATETIME_SQL_REGEX)}`;
   const isValidTzLess = strategy.isValidForType(tzLessLiteral, 'timestamp');
 
-  const formatted = formattedFieldTimestampSql(textSql, formatting);
-  const formattedBranch = formatted
-    ? `WHEN ${formatted.matchSql} AND ${strategy.isValidForType(formatted.literalSql, 'timestamp')} THEN ${zoned(formatted.literalSql)} `
-    : '';
+  // A matching field format takes precedence, even for a calendar-invalid
+  // date. Falling through would reinterpret an invalid D/M/YYYY as M/D/YYYY.
+  const formattedBranch = (time: TimeFormatting) => {
+    const formatted = formattedFieldTimestampSql(textSql, formatting, time);
+    if (!formatted) return '';
+    const valid = strategy.isValidForType(formatted.literalSql, 'timestamp');
+    return `WHEN ${formatted.matchSql} THEN CASE WHEN ${valid} THEN ${zoned(formatted.literalSql)} END`;
+  };
 
-  return `CASE WHEN ${isDateOnly} AND ${isValidMidnight} THEN ${zoned(midnightSql)} WHEN ${isTzLessDateTime} AND ${isValidTzLess} THEN ${zoned(tzLessLiteral)} ${formattedBranch}ELSE ${safeTimestampCastSql(valueSql, strategy)} END`;
+  return `CASE
+    WHEN ${isDateOnly} AND ${isValidMidnight} THEN ${zoned(midnightSql)}
+    WHEN ${isTzLessDateTime} AND ${isValidTzLess} THEN ${zoned(tzLessLiteral)}
+    ${formattedBranch(formatting.time())}
+    ${formatting.time() === 'None' ? '' : formattedBranch('None')}
+    ${commonDateBranchSql(textSql, timeZone, strategy)}
+    ELSE ${safeTimestampCastSql(textSql, strategy)}
+  END`;
 };
 
 const dateToFormattedTextSql = (columnSql: string, formatting: DateTimeFormatting): string => {
@@ -2485,7 +2524,7 @@ class TextFieldConversionVisitor extends BaseFieldConversionVisitor {
     field: DateField
   ): Result<ReadonlyArray<TableSchemaStatementBuilder>, DomainError> {
     const { dbFieldName } = this.params;
-    const col = `"${dbFieldName}"`;
+    const col = quoteIdent(dbFieldName);
     return ok([
       this.alterColumnTypeUsing(
         'timestamptz',
