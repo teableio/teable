@@ -91,7 +91,7 @@ describe('useRecord hidden-field hydration', () => {
     vi.mocked(useFields).mockReturnValue([visibleField]);
   });
 
-  it('hydrates hidden readable values without widening the projected ShareDB document', async () => {
+  it('hydrates hidden readable values and creation metadata without widening the realtime document', async () => {
     const projectedRecord = createRecord({ [visibleFieldId]: 'visible value' });
     const doc = createDoc(projectedRecord);
     vi.mocked(useConnection).mockReturnValue({
@@ -101,10 +101,16 @@ describe('useRecord hidden-field hydration', () => {
     vi.mocked(getRecords).mockResolvedValue({
       data: {
         records: [
-          createRecord({
-            [visibleFieldId]: 'visible value',
-            [hiddenFieldId]: 'hidden value',
-          }),
+          {
+            ...createRecord({
+              [visibleFieldId]: 'visible value',
+              [hiddenFieldId]: 'hidden value',
+            }),
+            createdBy: 'usrCreator',
+            createdTime: '2026-04-02T09:15:00.000Z',
+            createdByActorType: 'appUser',
+            createdByActorId: 'apu_creator',
+          },
         ],
       },
     } as never);
@@ -112,13 +118,19 @@ describe('useRecord hidden-field hydration', () => {
     const { result } = renderHook(() => useRecord(recordId, undefined, { withHidden: true }));
 
     await waitFor(() => expect(result.current?.getCellValue(hiddenFieldId)).toBe('hidden value'));
+    expect(result.current).toMatchObject({
+      createdBy: 'usrCreator',
+      createdTime: '2026-04-02T09:15:00.000Z',
+      createdByActorType: 'appUser',
+      createdByActorId: 'apu_creator',
+    });
     expect(getRecords).toHaveBeenCalledWith('tblTest', {
       fieldKeyType: 'id',
       selectedRecordIds: [recordId],
       take: 1,
       ignoreViewQuery: true,
     });
-    expect(doc.data.fields).toEqual({ [visibleFieldId]: 'visible value' });
+    expect(doc.data).toEqual({ id: recordId, fields: { [visibleFieldId]: 'visible value' } });
   });
 
   it('hydrates visible columns beyond the grid prefix with their field permissions', async () => {
@@ -201,7 +213,7 @@ describe('useRecord hidden-field hydration', () => {
     expect(result.current?.getCellValue(hiddenFieldId)).toBeNull();
   });
 
-  it('does not reuse hydrated values when navigating to another sparse record', async () => {
+  it('does not reuse hydrated cells or attribution when navigating to another sparse record', async () => {
     const nextId = 'recTest0000000002';
     const firstDoc = createDoc(createRecord({ [visibleFieldId]: 'first' }));
     const nextDoc = createDoc({ ...createRecord({ [visibleFieldId]: 'second' }), id: nextId });
@@ -214,7 +226,15 @@ describe('useRecord hidden-field hydration', () => {
     const nextResponse = Promise.withResolvers<IRecord>();
     vi.mocked(getRecords)
       .mockResolvedValueOnce({
-        data: { records: [createRecord({ [hiddenFieldId]: 'first detail' })] },
+        data: {
+          records: [
+            {
+              ...createRecord({ [hiddenFieldId]: 'first detail' }),
+              createdBy: 'usrFirstCreator',
+              createdTime: '2026-04-01T00:00:00.000Z',
+            },
+          ],
+        },
       } as never)
       .mockImplementationOnce(
         async () => ({ data: { records: [await nextResponse.promise] } }) as never
@@ -225,14 +245,26 @@ describe('useRecord hidden-field hydration', () => {
       { initialProps: { id: recordId } }
     );
     await waitFor(() => expect(result.current?.getCellValue(hiddenFieldId)).toBe('first detail'));
+    expect(result.current?.createdBy).toBe('usrFirstCreator');
 
     rerender({ id: nextId });
     expect(result.current?.getCellValue(hiddenFieldId)).toBeUndefined();
+    expect(result.current?.createdBy).toBeUndefined();
+    expect(result.current?.createdTime).toBeUndefined();
     await act(async () => {
-      nextResponse.resolve({ ...createRecord({ [hiddenFieldId]: 'second detail' }), id: nextId });
+      nextResponse.resolve({
+        ...createRecord({ [hiddenFieldId]: 'second detail' }),
+        id: nextId,
+        createdBy: 'usrSecondCreator',
+        createdTime: '2026-04-02T00:00:00.000Z',
+      });
     });
     expect(result.current?.getCellValue(visibleFieldId)).toBe('second');
     expect(result.current?.getCellValue(hiddenFieldId)).toBe('second detail');
+    expect(result.current).toMatchObject({
+      createdBy: 'usrSecondCreator',
+      createdTime: '2026-04-02T00:00:00.000Z',
+    });
   });
 
   it('hydrates through the share endpoint in a share view', async () => {

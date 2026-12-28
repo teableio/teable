@@ -222,8 +222,12 @@ export class DeleteFieldHandler implements ICommandHandler<DeleteFieldCommand, D
       yield* await sideEffectPluginExecution.guard();
 
       let deletedField: Field | undefined;
+      const deletedFieldReferences =
+        context.undoRedo?.deletedFieldReferences ?? new Map<string, string[]>();
       const updateResult = yield* await handler.tableUpdateFlow.execute(
-        context,
+        snapshot && !isReplay
+          ? { ...context, undoRedo: { mode: 'normal', deletedFieldReferences } }
+          : context,
         { table },
         (candidate) => {
           const currentField = candidate.getFields(fieldSpec)[0];
@@ -295,6 +299,9 @@ export class DeleteFieldHandler implements ICommandHandler<DeleteFieldCommand, D
                     metadataOnly
                   );
                   const cleanupEvents: IDomainEvent[] = [...cleanupResult.events];
+                  if (context.undoRedo?.saveFieldInverse) {
+                    yield* await context.undoRedo.saveFieldInverse();
+                  }
                   if (!metadataOnly && fieldDeleteSnapshotCompletion) {
                     yield* await fieldDeleteSnapshotCompletion.complete(transactionContext);
                   }
@@ -309,13 +316,16 @@ export class DeleteFieldHandler implements ICommandHandler<DeleteFieldCommand, D
         }
       );
 
+      const dependents = deletedFieldReferences.get(command.fieldId.toString());
       const undoCommand = composeUndoRedoCommands([
         ...(snapshot
           ? [
               createUndoRedoCommand('ApplyFieldSnapshot', {
                 baseId: command.baseId.toString(),
                 tableId: command.tableId.toString(),
-                snapshot,
+                snapshot: dependents
+                  ? { ...snapshot, crossBaseDependentFieldIds: dependents }
+                  : snapshot,
                 trashId: fieldDeleteSnapshotCompletion?.trashId,
               }),
             ]

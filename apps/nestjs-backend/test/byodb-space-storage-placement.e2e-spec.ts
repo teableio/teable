@@ -7,6 +7,7 @@ import path from 'node:path';
 import type { INestApplication } from '@nestjs/common';
 import type { ILinkFieldOptions } from '@teable/core';
 import {
+  CellFormat,
   FieldKeyType,
   FieldType,
   Relationship,
@@ -938,7 +939,13 @@ describeByodbStorage('BYODB space storage placement (e2e)', () => {
       )
     ).resolves.toBeGreaterThan(0);
     const { data: recordHistory } = await getRecordHistory(mainTable.id, recordId, {});
-    expect(recordHistory.historyList.length).toBeGreaterThan(0);
+    expect(recordHistory.historyList).toContainEqual(
+      expect.objectContaining({
+        fieldId: primaryFieldId,
+        before: expect.objectContaining({ data: 'Source row' }),
+        after: expect.objectContaining({ data: 'Updated source row' }),
+      })
+    );
     await expect(
       countRows(
         metaDb,
@@ -971,6 +978,59 @@ describeByodbStorage('BYODB space storage placement (e2e)', () => {
     await assertDotTeaBaseImportRouting(space.id);
     await assertComputedSideEffectsStayOutOfMetaDb(base.id, mainTable.id, recordId);
   }, 240_000);
+
+  it.each(['byodb', 'default'] as const)(
+    '[C8232] displays the linked title in a many-to-many formula on %s',
+    async (placement) => {
+      const schema = `byodb_formula_${Date.now().toString(36)}`;
+      const space = await createSpace({
+        name: 'Link formula',
+        ...(placement === 'byodb'
+          ? {
+              dataDb: {
+                mode: 'byodb',
+                url: byodbDataDatabaseUrl!,
+                targetMode: 'initialize-empty',
+                internalSchema: schema,
+              },
+            }
+          : {}),
+      });
+      try {
+        const base = await createBase({ spaceId: space.id, name: 'Link formula' });
+        const target = await createTable(base.id, {
+          name: 'Target',
+          fields: [{ name: 'Title', type: FieldType.SingleLineText }],
+          records: [{ fields: { Title: 'B' } }],
+        });
+        const source = await createTable(base.id, {
+          name: 'Source',
+          fields: [{ name: 'Title', type: FieldType.SingleLineText }],
+          records: [{ fields: { Title: 'A' } }],
+        });
+        const link = await createField(source.id, {
+          name: 'Targets',
+          type: FieldType.Link,
+          options: { relationship: Relationship.ManyMany, foreignTableId: target.id },
+        });
+        const recordId = source.records[0].id;
+        await updateRecord(source.id, recordId, {
+          fieldKeyType: FieldKeyType.Id,
+          record: { fields: { [link.id]: [{ id: target.records[0].id }] } },
+        });
+        const formula = await createField(source.id, {
+          name: 'Linked titles',
+          type: FieldType.Formula,
+          options: { expression: `{${link.id}}` },
+        });
+        const record = await getRecord(source.id, recordId, CellFormat.Text);
+        expect(record.fields[formula.id]).toBe('B');
+      } finally {
+        await permanentDeleteSpace(space.id);
+        if (placement === 'byodb') await safeDropSchema(dataDb, schema);
+      }
+    }
+  );
 
   it('Y6564 returns the manual reconciliation conflict for a committed BYODB delete', async () => {
     const schema = `byodb_receipt_${Date.now().toString(36)}`;

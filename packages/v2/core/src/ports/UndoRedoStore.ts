@@ -117,6 +117,8 @@ export type UndoRedoFieldSnapshot = {
   readonly hasError?: boolean;
   readonly views: ReadonlyArray<UndoRedoFieldViewSnapshot>;
   readonly records?: ReadonlyArray<UndoRedoFieldRecordValue>;
+  /** Candidate IDs only. Undo must respect edits made in the other base since deletion. */
+  readonly crossBaseDependentFieldIds?: ReadonlyArray<string>;
 };
 
 export type UndoRedoRelatedViewQuerySnapshot = {

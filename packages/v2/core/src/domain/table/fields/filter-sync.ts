@@ -1,20 +1,21 @@
+import {
+  isRecordFilterFieldReferenceValue,
+  type RecordFilter,
+  type RecordFilterCondition,
+  type RecordFilterNode,
+  type RecordFilterValue,
+} from '../../../queries/RecordFilterDto';
 import type { ISpecification } from '../../shared/specification/ISpecification';
-import type { Table } from '../Table';
 import { textConditionOperatorSchema } from '../records/specs/RecordConditionOperators';
-import type { ITableSpecVisitor } from '../specs/ITableSpecVisitor';
-import { TableUpdateFieldTypeSpec } from '../specs/TableUpdateFieldTypeSpec';
 import { UpdateMultipleSelectOptionsSpec } from '../specs/field-updates/UpdateMultipleSelectOptionsSpec';
 import { UpdateSingleSelectOptionsSpec } from '../specs/field-updates/UpdateSingleSelectOptionsSpec';
 import { UpdateUserMultiplicitySpec } from '../specs/field-updates/UpdateUserMultiplicitySpec';
+import type { ITableSpecVisitor } from '../specs/ITableSpecVisitor';
+import { TableUpdateFieldTypeSpec } from '../specs/TableUpdateFieldTypeSpec';
+import type { Table } from '../Table';
 import type { Field } from './Field';
 import type { FieldId } from './FieldId';
 import { FieldCondition } from './types/FieldCondition';
-import type {
-  RecordFilter,
-  RecordFilterCondition,
-  RecordFilterNode,
-  RecordFilterValue,
-} from '../../../queries/RecordFilterDto';
 import {
   remapUserFilterOperator,
   type UserFilterMultiplicityChange,
@@ -61,6 +62,7 @@ type FieldSelectOptionChangeSummary = {
 
 export type FieldFilterSyncPlan = {
   readonly removeReferencedFilterItems: boolean;
+  readonly removeFieldOperands?: boolean;
   readonly allowedOperatorsAfterConversion?: ReadonlyArray<string>;
   readonly renamedSelectOptionValues: ReadonlyMap<string, string>;
   readonly removedSelectOptionValues: ReadonlySet<string>;
@@ -191,6 +193,7 @@ export const hasFieldSelectOptionChanges = (
 export const hasFieldFilterSyncPlanChanges = (plan: FieldFilterSyncPlan): boolean => {
   return (
     plan.removeReferencedFilterItems ||
+    plan.removeFieldOperands === true ||
     plan.allowedOperatorsAfterConversion !== undefined ||
     plan.renamedSelectOptionValues.size > 0 ||
     plan.removedSelectOptionValues.size > 0 ||
@@ -211,12 +214,21 @@ export const hasFieldReferenceInFilter = (filter: unknown, fieldId: FieldId): bo
   return hasFieldReferenceInFilterById(filter, fieldId.toString());
 };
 
-export const hasFieldReferenceInFilterById = (filter: unknown, fieldId: string): boolean => {
+const referencesOperand = (value: unknown, fieldId: string, plan?: FieldFilterSyncPlan) =>
+  plan?.removeFieldOperands === true &&
+  isRecordFilterFieldReferenceValue(value) &&
+  value.fieldId === fieldId;
+
+export const hasFieldReferenceInFilterById = (
+  filter: unknown,
+  fieldId: string,
+  plan?: FieldFilterSyncPlan
+): boolean => {
   if (isFilterItem(filter)) {
-    return filter.fieldId === fieldId;
+    return filter.fieldId === fieldId || referencesOperand(filter.value, fieldId, plan);
   }
   if (isFilterGroup(filter)) {
-    return filter.filterSet.some((node) => hasFieldReferenceInFilterById(node, fieldId));
+    return filter.filterSet.some((node) => hasFieldReferenceInFilterById(node, fieldId, plan));
   }
   return false;
 };
@@ -242,6 +254,7 @@ export const syncFilterByFieldChangesWithId = (
 
   const transformNode = (node: unknown): unknown => {
     if (isFilterItem(node)) {
+      if (referencesOperand(node.value, fieldId, plan)) return null;
       if (node.fieldId !== fieldId) {
         return { ...node };
       }
@@ -322,11 +335,15 @@ export const isEquivalentFilter = (left: unknown, right: unknown): boolean => {
   return leftCondition.value.equals(rightCondition.value);
 };
 
-export const hasFieldReferenceInRecordFilter = (filter: RecordFilter, fieldId: string): boolean => {
+export const hasFieldReferenceInRecordFilter = (
+  filter: RecordFilter,
+  fieldId: string,
+  plan?: FieldFilterSyncPlan
+): boolean => {
   if (filter == null) {
     return false;
   }
-  return hasFieldReferenceInRecordFilterNode(filter, fieldId);
+  return hasFieldReferenceInRecordFilterNode(filter, fieldId, plan);
 };
 
 export const syncRecordFilterByFieldChanges = (
@@ -340,6 +357,7 @@ export const syncRecordFilterByFieldChanges = (
 
   const transformNode = (node: RecordFilterNode): RecordFilterNode | null => {
     if ('fieldId' in node) {
+      if (referencesOperand(node.value, fieldId, plan)) return null;
       if (node.fieldId !== fieldId) {
         return { ...node };
       }
@@ -528,17 +546,21 @@ const extractFieldSelectOptions = (field: Field): ReadonlyArray<SelectOptionLike
   return undefined;
 };
 
-const hasFieldReferenceInRecordFilterNode = (node: RecordFilterNode, fieldId: string): boolean => {
+const hasFieldReferenceInRecordFilterNode = (
+  node: RecordFilterNode,
+  fieldId: string,
+  plan?: FieldFilterSyncPlan
+): boolean => {
   if ('fieldId' in node) {
-    return node.fieldId === fieldId;
+    return node.fieldId === fieldId || referencesOperand(node.value, fieldId, plan);
   }
   if ('items' in node) {
     return node.items.some((item: RecordFilterNode) =>
-      hasFieldReferenceInRecordFilterNode(item, fieldId)
+      hasFieldReferenceInRecordFilterNode(item, fieldId, plan)
     );
   }
   if ('not' in node) {
-    return hasFieldReferenceInRecordFilterNode(node.not, fieldId);
+    return hasFieldReferenceInRecordFilterNode(node.not, fieldId, plan);
   }
   return false;
 };

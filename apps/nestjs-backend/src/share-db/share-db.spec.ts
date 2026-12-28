@@ -236,11 +236,19 @@ describe('ShareDB ops catch-up authorization', () => {
       );
       return done.promise;
     };
+    const singleOps = (collection: string, id: string, from: number, options: unknown) => {
+      const done = Promise.withResolvers<unknown>();
+      adapter.getOps(collection, id, from, null, options as never, (error, data) =>
+        done.resolve(error ?? data)
+      );
+      return done.promise;
+    };
     return {
       adapter,
       bulk,
       bulkOps,
       single,
+      singleOps,
       probe,
       limits,
       records,
@@ -362,7 +370,8 @@ describe('ShareDB ops catch-up authorization', () => {
   it('asks again after a refusal', async () => {
     let accept = false;
     const { bulk, limits } = setup({
-      limits: () => (accept ? Promise.resolve(undefined) : Promise.reject(new Error('503'))),
+      limits: () =>
+        accept ? Promise.resolve(undefined) : Promise.reject(new HttpError('gone', 403)),
     });
     const options = withCookie();
 
@@ -370,6 +379,33 @@ describe('ShareDB ops catch-up authorization', () => {
     accept = true;
     expect(await bulk('rec_tblOwn', options)).toBeFalsy();
     expect(limits).toHaveBeenCalledTimes(2);
+  });
+
+  it('asks once for all the catch-ups that arrive while nobody can tell', async () => {
+    vi.useFakeTimers();
+    try {
+      let down = true;
+      const { bulk, single, limits, version, versionMap } = setup({
+        limits: () => (down ? Promise.reject(new HttpError('busy', 503)) : Promise.resolve()),
+      });
+      const options = withCookie();
+
+      for (let fetches = 0; fetches < 20; fetches++) {
+        const error = await (fetches % 2 ? bulk : single)('rec_tblOwn', options);
+        expect(error).toMatchObject({ code: HttpErrorCode.DATABASE_CONNECTION_UNAVAILABLE });
+        vi.advanceTimersByTime(100);
+      }
+      expect(limits).toHaveBeenCalledTimes(1);
+      expect(version).not.toHaveBeenCalled();
+      expect(versionMap).not.toHaveBeenCalled();
+
+      down = false;
+      vi.advanceTimersByTime(RETRY_MS);
+      expect(await single('rec_tblOwn', options)).toBeFalsy();
+      expect(limits).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('keeps what is not shown of the records, and asks again for a field it does not know', async () => {
@@ -453,6 +489,125 @@ describe('ShareDB ops catch-up authorization', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  describe('what a catch-up carries of a record', () => {
+    const byStatus = {
+      fields: { fldName: true, fldNote: true, fldStatus: true, fldSecret: false },
+      decidedBy: ['fldStatus'],
+    };
+    /** A row the role hides, of which the snapshot shows the primary field and what may be done. */
+    const hiddenRow = (id: string) => ({
+      id,
+      v: 6,
+      type: 'json0',
+      data: {
+        id,
+        fields: { fldName: `name of ${id}` },
+        lastModifiedByActorId: null,
+        permissions: { update: { fldName: false } },
+        undeletable: true,
+      },
+    });
+    const wholeOf = (id: string) => [
+      { p: ['fields', 'fldName'], oi: `name of ${id}` },
+      { p: ['fields', 'fldNote'], oi: null },
+      { p: ['fields', 'fldStatus'], oi: null },
+      { p: ['lastModifiedByActorId'], oi: null },
+      { p: ['permissions'], oi: { update: { fldName: false } } },
+      { p: ['undeletable'], oi: true },
+    ];
+    /** Runs what the adapter answered through the filter of live edits, as ShareDB does. */
+    const hear = async (
+      adapter: ShareDbAdapter,
+      options: { agentCustom: object },
+      ops: object[]
+    ) => {
+      const cut = createLimitedRecordOpsFilter({
+        limits: (...args) => adapter.recordReadLimits(...args),
+        read: (...args) => adapter.readRecordsAs(...args),
+      });
+      const agent = { custom: options.agentCustom, closed: false };
+      for (const op of ops) {
+        const context = { agent, collection: 'rec_tblOwn', id: 'recOne', op };
+        await new Promise<void>((resolve, reject) =>
+          cut(context, (error) => (error ? reject(error) : resolve()))
+        );
+      }
+      return ops;
+    };
+
+    it('empties what a row no longer shows a limited member, and says what may be done', async () => {
+      const { adapter, singleOps, limits, records, version } = setup({
+        limits: () => Promise.resolve(byStatus),
+      });
+      version.mockResolvedValue({ version: 5, type: RawOpType.Edit });
+      records.mockResolvedValue([hiddenRow('recOne')]);
+      const options = withCookie();
+
+      const ops = (await singleOps('rec_tblOwn', 'recOne', 4, options)) as { op?: unknown }[];
+      expect(ops).toMatchObject([{ v: 4 }, { v: 5, op: wholeOf('recOne') }]);
+      expect(ops[0]).not.toHaveProperty('op');
+      expect(ops[1].op).toHaveLength(wholeOf('recOne').length);
+
+      // It is what the connection's own snapshot shows: sent as it is, without another read
+      expect(await hear(adapter, options, ops)).toMatchObject([
+        { v: 4 },
+        { op: wholeOf('recOne') },
+      ]);
+      expect(records).toHaveBeenCalledTimes(1);
+      expect(limits).toHaveBeenCalledTimes(1);
+    });
+
+    it('does the same for many records at once, with one read', async () => {
+      const { bulkOps, records, versionMap } = setup({ limits: () => Promise.resolve(byStatus) });
+      versionMap.mockResolvedValue({
+        recOne: { version: 5, type: RawOpType.Edit },
+        recTwo: { version: 0, type: RawOpType.Create },
+      });
+      records.mockResolvedValue([hiddenRow('recOne'), hiddenRow('recTwo')]);
+
+      const ops = await bulkOps('rec_tblOwn', { recOne: 5, recTwo: 0 }, withCookie());
+      expect(ops).toMatchObject({
+        recOne: [{ v: 5, op: wholeOf('recOne') }],
+        recTwo: [{ v: 0, create: { data: hiddenRow('recTwo').data } }],
+      });
+      expect(records).toHaveBeenCalledTimes(1);
+    });
+
+    it('shows a field the snapshot has though the answer it keeps does not know it', async () => {
+      const { singleOps, records, version } = setup({ limits: () => Promise.resolve(byStatus) });
+      version.mockResolvedValue({ version: 5, type: RawOpType.Edit });
+      records.mockResolvedValue([
+        { id: 'recOne', data: { id: 'recOne', fields: { fldName: 'n', fldLater: 'l' } } },
+      ]);
+
+      const [{ op }] = (await singleOps('rec_tblOwn', 'recOne', 5, withCookie())) as never[];
+      expect(op).toEqual([
+        { p: ['fields', 'fldName'], oi: 'n' },
+        { p: ['fields', 'fldNote'], oi: null },
+        { p: ['fields', 'fldStatus'], oi: null },
+        { p: ['fields', 'fldLater'], oi: 'l' },
+      ]);
+    });
+
+    it('leaves the catch-up of a member without limits as it was', async () => {
+      const { adapter, singleOps, records, version } = setup();
+      version.mockResolvedValue({ version: 5, type: RawOpType.Edit });
+      records.mockResolvedValue([hiddenRow('recOne')]);
+      const options = withCookie();
+
+      const ops = (await singleOps('rec_tblOwn', 'recOne', 5, options)) as { op: unknown }[];
+      const actors = ['createdByActorType', 'createdByActorId', 'lastModifiedByActorType'];
+      const sent = [
+        { p: ['fields', 'fldName'], oi: 'name of recOne' },
+        ...[...actors, 'lastModifiedByActorId'].map((key) => ({ p: [key], oi: null })),
+      ];
+      expect(ops).toMatchObject([{ v: 5 }]);
+      expect(ops[0].op).toEqual(sent);
+      expect(await hear(adapter, options, ops)).toMatchObject([{ op: sent }]);
+      expect(records).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('reads records as the connection, whatever becomes of the query it is polling', async () => {

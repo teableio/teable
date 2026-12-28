@@ -153,18 +153,17 @@ export interface IV2TableRepositoryPostgresConfig {
  * This should be called once at application startup.
  *
  * For PG 16+, returns Pg16TypeValidationStrategy (uses native pg_input_is_valid).
- * For PG < 16, returns PgLegacyTypeValidationStrategy and asserts the polyfill exists.
+ * For PG < 16, use the polyfill installed by the data database migrations.
  */
 export async function createTypeValidationStrategy<DB>(
-  db: Kysely<DB>
+  db: Kysely<DB>,
+  dataSchema?: string
 ): Promise<IPgTypeValidationStrategy> {
   const hasPgInputValid = await hasPgInputIsValid(db);
   if (hasPgInputValid) {
     return new Pg16TypeValidationStrategy();
   }
-  // PG < 16: require polyfill installed via migrations.
-  // await assertTypeValidationPolyfill(db);
-  return new PgLegacyTypeValidationStrategy();
+  return new PgLegacyTypeValidationStrategy(dataSchema);
 }
 
 /**

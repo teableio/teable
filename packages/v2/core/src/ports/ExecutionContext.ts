@@ -160,7 +160,14 @@ export interface IExecutionContext {
   }>;
   windowId?: string;
   scheduleBackgroundTask?: ExecutionContextBackgroundTaskScheduler;
-  undoRedo?: { mode: 'undo' | 'redo' | 'normal'; operationId?: string };
+  undoRedo?: {
+    mode: 'undo' | 'redo' | 'normal';
+    operationId?: string;
+    /** Filled from DELETE RETURNING for this deletion, including a replayed deletion. */
+    deletedFieldReferences?: Map<string, string[]>;
+    saveFieldInverse?: () => Promise<Result<void, DomainError>>;
+    restoringField?: { fieldId: string; crossBaseDependentFieldIds: ReadonlyArray<string> };
+  };
   sameTxProjection?: SameTxProjectionContext;
   /** Available only while the current commit's direct projection delivery is executing. */
   getCommittedTable?: (tableId: string) => DomainWriteTable | undefined;

@@ -1159,7 +1159,7 @@ export class DefaultTableMapper implements ITableMapper {
                 this.applyDbFieldName(field, dto.dbFieldName)
                   .andThen((updated) => this.applyDbFieldType(updated, dbFieldType))
                   .andThen((updated) => this.applyHasError(updated, dto.hasError))
-                  .map((updated) => updated as Field)
+                  .andThen((updated) => this.applyDescription(updated, dto.description))
               );
             })(
               this.mapBaseFieldToDomain(

@@ -16,6 +16,8 @@ export class Record extends RecordCore {
   // can still resolve their REST endpoint before the subscription doc arrives
   tableId?: string;
 
+  declare createdBy?: IRecord['createdBy'];
+
   private _title?: {
     value?: string;
   };

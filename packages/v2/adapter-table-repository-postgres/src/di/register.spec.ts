@@ -82,6 +82,18 @@ describe('registerV2TableRepositoryPostgresAdapter', () => {
     expect(legacyStrategy.constructor.name).toBe(PgLegacyTypeValidationStrategy.name);
   });
 
+  it('qualifies only legacy casts with the quoted data schema', async () => {
+    const { createTypeValidationStrategy } = await loadRegisterModule();
+    const db = createDb();
+    mocks.hasPgInputIsValid.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const legacy = await createTypeValidationStrategy(db as never, 'Data"Plane');
+    const native = await createTypeValidationStrategy(db as never, 'Data"Plane');
+    expect(legacy.isValidForType('v', 'jsonb')).toBe(
+      `"Data""Plane".teable_try_cast_valid(v, 'jsonb')`
+    );
+    expect(native.isValidForType('v', 'jsonb')).toBe(`pg_input_is_valid(v, 'jsonb')`);
+  });
+
   it('throws when the ddl config is invalid', async () => {
     const { registerV2TableRepositoryPostgresAdapter } = await loadRegisterModule();
 

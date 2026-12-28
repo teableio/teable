@@ -37,6 +37,8 @@ import type {
 import {
   archiveRecords as archiveRecordsApi,
   archiveRecordsStream,
+  BASE_SHARE_ID_HEADER,
+  SHARE_VIEW_ID_HEADER,
   MAX_ARCHIVE_RECORDS_PER_REQUEST,
   clearById,
   clearSelectionByIdStream,
@@ -77,12 +79,13 @@ import {
   UsageLimitTrigger,
   useUsageLimitModalStore,
 } from '@teable/sdk/components/billing/store';
-import { ShareViewContext } from '@teable/sdk/context';
+import { AppContext, ShareViewContext } from '@teable/sdk/context';
 import { useConfirm } from '@teable/ui-lib/base';
 import { toast } from '@teable/ui-lib/shadcn/ui/sonner';
 import type { AxiosResponse } from 'axios';
 import { useTranslation } from 'next-i18next';
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { useShareContext } from '@/features/app/context/ShareContext';
 import { isHTTPS, isLocalhost } from '@/features/app/utils';
 import { serializerCellValueHtml, serializerHtml } from '@/features/app/utils/clipboard';
 import { tableConfig } from '@/features/i18n/table.config';
@@ -210,6 +213,19 @@ export const useSelectionOperation = (props?: {
   const tableId = useTableId();
   const viewId = useViewId();
   const { shareId: shareViewId } = useContext(ShareViewContext);
+  const { shareId } = useShareContext();
+  const baseShareId = useContext(AppContext)?.baseShareId;
+  // Native fetch skips the axios interceptor. Use the page share, since a nested
+  // link view can replace the SDK's shareId with a field id.
+  const getStreamHeaders = useCallback(() => {
+    const headers: Record<string, string> = { 'X-Window-Id': ensureUndoRedoWindowIdHeader() };
+    if (baseShareId) {
+      headers[BASE_SHARE_ID_HEADER] = baseShareId;
+    } else if (shareId) {
+      headers[SHARE_VIEW_ID_HEADER] = shareId;
+    }
+    return headers;
+  }, [baseShareId, shareId]);
   const fields = useFields();
   const view = useView();
   const { searchQuery, admission } = useSearch();
@@ -1326,11 +1342,7 @@ export const useSelectionOperation = (props?: {
             collapsedGroupIds,
             search,
           },
-          {
-            headers: {
-              'X-Window-Id': ensureUndoRedoWindowIdHeader(),
-            },
-          }
+          { headers: getStreamHeaders() }
         );
         toast.success(t('table:table.actionTips.fillSuccessful'), { id: toastId });
       } catch (e) {
@@ -1347,7 +1359,7 @@ export const useSelectionOperation = (props?: {
         console.error('Fill error: ', error);
       }
     },
-    [collapsedGroupIds, groupBy, search, selectionViewQuery, tableId, t, viewId]
+    [collapsedGroupIds, getStreamHeaders, groupBy, search, selectionViewQuery, tableId, t, viewId]
   );
 
   const doClear = useCallback(
@@ -1424,9 +1436,7 @@ export const useSelectionOperation = (props?: {
       try {
         const streamResult = await deleteSelectionByIdStream(tableId, toSelectionIdsRo(deleteRo), {
           signal: controller.signal,
-          headers: {
-            'X-Window-Id': ensureUndoRedoWindowIdHeader(),
-          },
+          headers: getStreamHeaders(),
           onProgress: (progress) => {
             if (!isMountedRef.current) return;
             setDeleteProgress(progress);
@@ -1452,7 +1462,7 @@ export const useSelectionOperation = (props?: {
         }
       }
     },
-    [tableId]
+    [getStreamHeaders, tableId]
   );
 
   const runClearSelectionStream = useCallback(
@@ -1478,9 +1488,7 @@ export const useSelectionOperation = (props?: {
       setIsClearProgressOpen(true);
 
       const streamResult = await clearSelectionByIdStream(tableId, toSelectionIdsRo(clearRo), {
-        headers: {
-          'X-Window-Id': ensureUndoRedoWindowIdHeader(),
-        },
+        headers: getStreamHeaders(),
         onProgress: (progress) => {
           setClearProgress(progress);
           setClearProgressStatus('running');
@@ -1497,7 +1505,7 @@ export const useSelectionOperation = (props?: {
 
       return streamResult.errors.length > 0;
     },
-    [tableId]
+    [getStreamHeaders, tableId]
   );
 
   const confirmDeleteSelection = useCallback(async () => {
@@ -1576,9 +1584,7 @@ export const useSelectionOperation = (props?: {
         tableId,
         await buildSelectionRequest(duplicateRo),
         {
-          headers: {
-            'X-Window-Id': ensureUndoRedoWindowIdHeader(),
-          },
+          headers: getStreamHeaders(),
           onProgress: (progress) => {
             setDuplicateProgress(progress);
             setDuplicateProgressStatus('running');
@@ -1600,7 +1606,7 @@ export const useSelectionOperation = (props?: {
 
       return false;
     },
-    [buildSelectionRequest, tableId]
+    [buildSelectionRequest, getStreamHeaders, tableId]
   );
 
   const runPasteSelectionStream = useCallback(
@@ -1626,9 +1632,7 @@ export const useSelectionOperation = (props?: {
       setIsPasteProgressOpen(true);
 
       const streamResult = await pasteSelectionByIdStream(tableId, toPasteByIdStreamRo(pasteRo), {
-        headers: {
-          'X-Window-Id': ensureUndoRedoWindowIdHeader(),
-        },
+        headers: getStreamHeaders(),
         onProgress: (progress) => {
           setPasteProgress(progress);
           setPasteProgressStatus('running');
@@ -1645,7 +1649,7 @@ export const useSelectionOperation = (props?: {
 
       return streamResult.errors.length > 0;
     },
-    [tableId]
+    [getStreamHeaders, tableId]
   );
 
   const confirmDuplicateSelection = useCallback(async () => {
@@ -1712,9 +1716,7 @@ export const useSelectionOperation = (props?: {
         id: currentToastId,
       });
       const streamResult = await deleteSelectionByIdStream(tableId, toSelectionIdsRo(deleteRo), {
-        headers: {
-          'X-Window-Id': ensureUndoRedoWindowIdHeader(),
-        },
+        headers: getStreamHeaders(),
       });
       if (streamResult.errors.length) {
         const firstError = streamResult.errors[0]!;
@@ -1726,7 +1728,7 @@ export const useSelectionOperation = (props?: {
       }
       toast.success(t('table:table.actionTips.deleteSuccessful'), { id: toastId });
     },
-    [tableId, t]
+    [getStreamHeaders, tableId, t]
   );
 
   const doDelete = useCallback(
@@ -1798,9 +1800,7 @@ export const useSelectionOperation = (props?: {
             tableId,
             { recordIds },
             {
-              headers: {
-                'X-Window-Id': ensureUndoRedoWindowIdHeader(),
-              },
+              headers: getStreamHeaders(),
               onProgress: (event) => {
                 toast.loading(
                   `${t('table:table.actionTips.archiving')} ${event.archivedCount}/${event.totalCount}`,
@@ -1823,7 +1823,7 @@ export const useSelectionOperation = (props?: {
         console.error('Archive error: ', error);
       }
     },
-    [buildSelectionIdRequest, tableId, t, viewId]
+    [buildSelectionIdRequest, getStreamHeaders, tableId, t, viewId]
   );
 
   const doDuplicate = useCallback(

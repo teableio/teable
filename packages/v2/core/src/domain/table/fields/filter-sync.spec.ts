@@ -291,6 +291,32 @@ describe('filter-sync', () => {
     });
   });
 
+  it('removes a negated comparison only when its field operand is deleted', () => {
+    const fieldId = createFieldId('r').toString();
+    const comparison = {
+      fieldId: createFieldId('a').toString(),
+      operator: 'hasAnyOf' as const,
+      value: { type: 'field' as const, fieldId },
+    };
+    const kept = {
+      ...comparison,
+      value: { type: 'field' as const, fieldId: createFieldId('b').toString() },
+    };
+    const filter = { conjunction: 'and' as const, items: [{ not: comparison }, kept] };
+    const conversion = {
+      removeReferencedFilterItems: true,
+      renamedSelectOptionValues: new Map<string, string>(),
+      removedSelectOptionValues: new Set<string>(),
+    };
+    const deletion = { ...conversion, removeFieldOperands: true };
+    expect(hasFieldReferenceInRecordFilter(filter, fieldId, deletion)).toBe(true);
+    expect(syncRecordFilterByFieldChanges(filter, fieldId, conversion)).toEqual(filter);
+    expect(syncRecordFilterByFieldChanges(filter, fieldId, deletion)).toEqual({
+      conjunction: 'and',
+      items: [kept],
+    });
+  });
+
   it('remaps user filter operators when multiplicity changes from multiple to single', () => {
     const ownerFieldId = createFieldId('l');
     const ownerField = UserField.create({

@@ -252,8 +252,10 @@ export class DeleteFieldsHandler implements ICommandHandler<
       }
       yield* await sideEffectPluginExecution.guard();
 
+      const deletedFieldReferences =
+        context.undoRedo?.deletedFieldReferences ?? new Map<string, string[]>();
       const updateResult = yield* await handler.tableUpdateFlow.execute(
-        context,
+        isReplay ? context : { ...context, undoRedo: { mode: 'normal', deletedFieldReferences } },
         { table: initialTable },
         (candidate) =>
           candidate.update((mutator) => {
@@ -324,6 +326,9 @@ export class DeleteFieldsHandler implements ICommandHandler<
                     metadataOnly
                   );
                   const cleanupEvents: IDomainEvent[] = [...cleanupResult.events];
+                  if (context.undoRedo?.saveFieldInverse) {
+                    yield* await context.undoRedo.saveFieldInverse();
+                  }
                   if (!metadataOnly && fieldDeleteSnapshotCompletion) {
                     yield* await fieldDeleteSnapshotCompletion.complete(transactionContext);
                   }
@@ -342,13 +347,16 @@ export class DeleteFieldsHandler implements ICommandHandler<
         // Consume the shared trash row only once, after restoring the last target.
         const trashId = fieldDeleteSnapshotCompletion?.trashId;
         const scope = { baseId: command.baseId.toString(), tableId: command.tableId.toString() };
-        const targetUndoLeaves = targetSnapshots.map((snapshot, index) =>
-          createUndoRedoCommand('ApplyFieldSnapshot', {
+        const targetUndoLeaves = targetSnapshots.map((snapshot, index) => {
+          const dependents = deletedFieldReferences.get(snapshot.field.id);
+          return createUndoRedoCommand('ApplyFieldSnapshot', {
             ...scope,
-            snapshot,
+            snapshot: dependents
+              ? { ...snapshot, crossBaseDependentFieldIds: dependents }
+              : snapshot,
             ...(trashId && index === targetSnapshots.length - 1 ? { trashId } : {}),
-          })
-        );
+          });
+        });
         // Redo replays the bulk delete so every target snapshot is captured before any
         // field is removed; per-field leaves lose reciprocal self-link fields.
         const redoCommand = createUndoRedoCommand('DeleteFields', {

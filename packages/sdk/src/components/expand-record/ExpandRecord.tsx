@@ -280,7 +280,7 @@ export const ExpandRecord = (props: IExpandRecordProps) => {
             <div className="flex size-full flex-col overflow-hidden rounded-b bg-background">
               {titleBlock}
               <div className="flex min-h-0 flex-1">
-                <RecordHistory recordId={recordId} />
+                <RecordHistory recordId={recordId} record={record} />
               </div>
             </div>
           ) : (

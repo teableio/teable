@@ -32,6 +32,7 @@ export const viewQueryDefaultsSnapshotSchema: z.ZodType<ViewQueryDefaultsDTO> = 
 export const fieldSnapshotSchema = z.object({
   field: tableFieldInputSchema.and(z.object({ id: z.string() })),
   hasError: z.boolean().optional(),
+  crossBaseDependentFieldIds: z.array(z.string()).optional(),
   views: z.array(
     z.object({
       viewId: z.string(),

@@ -499,8 +499,16 @@ export class RollupField
     );
 
     if (updatedField.id().equals(this.lookupFieldId()) && hasTypeConversion) {
+      if (this.hasError().isError()) {
+        const link = this.linkField(context.table);
+        if (link.isErr() || !link.value.foreignTableId().equals(this.foreignTableId())) {
+          return ok(undefined);
+        }
+      }
       const nextFieldResult = this.rebuildForLookupTargetUpdate(updatedField, updateSpecs, context);
       if (nextFieldResult.isOk()) {
+        const descriptionResult = nextFieldResult.value.setDescription(this.description());
+        if (descriptionResult.isErr()) return err(descriptionResult.error);
         specs.push(TableUpdateFieldTypeSpec.create(this, nextFieldResult.value));
       } else if (!this.hasError().isError()) {
         specs.push(TableUpdateFieldHasErrorSpec.setError(this.id(), this.hasError()));

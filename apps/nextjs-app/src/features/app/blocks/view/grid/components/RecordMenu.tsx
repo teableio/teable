@@ -1,5 +1,6 @@
 import { History, ArrowUp, ArrowDown, Link, MessageSquare, MessageSquareDot } from '@teable/icons';
 import { useGridViewStore } from '@teable/sdk/components';
+import { ShareViewContext } from '@teable/sdk/context/table/ShareViewContext';
 import {
   useBaseId,
   useCommentPermission,
@@ -27,7 +28,7 @@ import {
 import { noop } from 'lodash';
 import { Archive, Copy, CopyPlus, Trash } from 'lucide-react';
 import { useTranslation, Trans } from 'next-i18next';
-import { Fragment, useCallback, useRef, useState } from 'react';
+import { Fragment, useCallback, useContext, useRef, useState } from 'react';
 import { useClickAway } from 'react-use';
 import { useAI } from '@/features/app/hooks/useAI';
 import { useArchiveUpsell } from '@/features/app/hooks/useArchiveUpsell';
@@ -124,15 +125,13 @@ const buildDuplicateMenuItems = ({
   t,
   tableId,
   isMultipleSelected,
-  canCreate,
-  canRead,
+  canDuplicate,
   recordMenu,
 }: {
   t: MenuTranslate;
   tableId?: string;
   isMultipleSelected: boolean;
-  canCreate: boolean;
-  canRead: boolean;
+  canDuplicate: boolean;
   recordMenu: RecordMenuState;
 }): IMenuItemProps<MenuItemType>[] => [
   {
@@ -150,7 +149,7 @@ const buildDuplicateMenuItems = ({
       ? t('table:menu.duplicateRecords')
       : t('sdk:expandRecord.duplicateRecord'),
     icon: <CopyPlus className={iconClassName} />,
-    hidden: !canCreate || !canRead,
+    hidden: !canDuplicate,
     onClick: () => {
       if (tableId && recordMenu?.duplicateRecord) {
         void recordMenu.duplicateRecord();
@@ -366,6 +365,7 @@ export const RecordMenu = () => {
   const view = useView();
   const viewId = view?.id;
   const permission = useTablePermission();
+  const { shareId: shareViewId } = useContext(ShareViewContext);
   const { commentReadable, commentWritable } = useCommentPermission();
   const recordMenuRef = useRef<HTMLDivElement>(null);
   const { enable: aiEnable } = useAI();
@@ -427,8 +427,8 @@ export const RecordMenu = () => {
       t: t as unknown as MenuTranslate,
       tableId,
       isMultipleSelected: Boolean(isMultipleSelected),
-      canCreate,
-      canRead,
+      // The bulk duplicate endpoint reads and creates records outside the share-view API.
+      canDuplicate: canCreate && canRead && !(isMultipleSelected && shareViewId),
       recordMenu,
     }),
     buildCollaborationMenuItems({

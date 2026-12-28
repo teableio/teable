@@ -111,6 +111,15 @@ export const useRecord = (
     const record = hydrated
       ? {
           ...data,
+          // Sparse realtime records may omit creation metadata, even after editing.
+          createdBy: data.createdBy ?? hydrated.createdBy,
+          createdTime: data.createdTime ?? hydrated.createdTime,
+          ...(data.createdByActorType === undefined && data.createdByActorId === undefined
+            ? {
+                createdByActorType: hydrated.createdByActorType,
+                createdByActorId: hydrated.createdByActorId,
+              }
+            : {}),
           fields: { ...hydrated.fields, ...data.fields },
           permissions: isEmpty(data.permissions)
             ? hydrated.permissions

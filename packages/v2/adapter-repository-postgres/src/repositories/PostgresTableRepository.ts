@@ -1,6 +1,7 @@
 import {
   decodeTableSearchIndex,
   getPostgresTransaction,
+  pgErrorCode,
   resolvePostgresDbOrTx,
   setTableComputedDownstreamHint,
 } from '@teable/v2-adapter-db-postgres-shared';
@@ -8,7 +9,14 @@ import * as core from '@teable/v2-core';
 import { domainError, isDomainError, type DomainError } from '@teable/v2-core';
 import { inject, injectable } from '@teable/v2-di';
 import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
-import { Kysely, sql, type CompiledQuery, type InsertObject, type Transaction } from 'kysely';
+import {
+  DeleteQueryBuilder,
+  Kysely,
+  sql,
+  type CompiledQuery,
+  type InsertObject,
+  type Transaction,
+} from 'kysely';
 import { jsonArrayFrom } from 'kysely/helpers/postgres';
 import { err, ok } from 'neverthrow';
 import type { Result } from 'neverthrow';
@@ -60,6 +68,35 @@ const deduplicateSelectChoices = (
     deduped.push({ ...choice, name: normalizedName });
   }
   return deduped;
+};
+
+const sourceDependencies = (
+  field: core.ITableFieldPersistenceDTO,
+  tableId: string
+): ReadonlySet<string> | undefined => {
+  if (field.hasError) return;
+  if (field.lookupOptions || field.type === 'link') {
+    const source = field.lookupOptions ?? (field.type === 'link' ? field.options : undefined);
+    if (source?.foreignTableId === tableId) return new Set([source.lookupFieldId]);
+    return;
+  }
+  if (
+    field.type !== 'conditionalLookup' &&
+    field.type !== 'conditionalRollup' &&
+    field.type !== 'rollup'
+  ) {
+    return;
+  }
+  const config = field.type === 'conditionalLookup' ? field.options : field.config;
+  if (config?.foreignTableId !== tableId) return;
+  const condition = 'condition' in config ? config.condition : config;
+  const parsed = core.FieldCondition.create(condition);
+  if (parsed.isErr()) return;
+  // Only the left-hand fields belong to the source. Symbol values resolve on the reader.
+  const ids = new Set(parsed.value.filterFieldIds().map(String));
+  ids.add(config.lookupFieldId);
+  if (condition.sort) ids.add(condition.sort.fieldId);
+  return ids;
 };
 
 /** Correlated to table_meta.id in find/findOne. Not a second round-trip. */
@@ -1591,7 +1628,28 @@ export class PostgresTableRepository implements core.ITableRepository {
         return err(viewVersionValidationResult.error);
       }
 
+      const deletedReferences = context.undoRedo?.deletedFieldReferences;
       for (const statement of statementsResult.value) {
+        // The visitor deletes both directions of a removed field's references. Capture
+        // outgoing cross-base edges from that exact DELETE, even for concurrent readers.
+        if (deletedReferences && statement instanceof DeleteQueryBuilder) {
+          const rows = await db
+            .with('removed', () => statement.returning(['from_field_id', 'to_field_id']))
+            .selectFrom('removed')
+            .innerJoin('field', 'field.id', 'removed.to_field_id')
+            .innerJoin('table_meta', 'table_meta.id', 'field.table_id')
+            .where('table_meta.base_id', '!=', baseId)
+            .where('table_meta.deleted_time', 'is', null)
+            .where('field.deleted_time', 'is', null)
+            .select(['removed.from_field_id', 'removed.to_field_id'])
+            .execute();
+          for (const row of rows) {
+            const targets = deletedReferences.get(row.from_field_id) ?? [];
+            targets.push(row.to_field_id);
+            deletedReferences.set(row.from_field_id, targets);
+          }
+          continue;
+        }
         const compiled = statement.compile();
         const { numAffectedRows } = await db.executeQuery(compiled);
         // An added field or view whose ID a row of another table has
@@ -1600,6 +1658,16 @@ export class PostgresTableRepository implements core.ITableRepository {
         }
       }
       updateVisitor.applyCreatedViewPersistenceStamps();
+
+      const restoring = context.undoRedo?.restoringField;
+      if (restoring && table.getField((f) => f.id().toString() === restoring.fieldId).isOk()) {
+        await this.restoreCrossBaseFieldReferences(
+          db,
+          table,
+          restoring.fieldId,
+          restoring.crossBaseDependentFieldIds
+        );
+      }
 
       if (fieldVersionTouchOrder.length === 0 && viewVersionTouchOrder.length === 0) {
         return ok(undefined);
@@ -1642,6 +1710,14 @@ export class PostgresTableRepository implements core.ITableRepository {
         ...(viewVersionChanges ? { viewVersionChanges } : {}),
       });
     } catch (error) {
+      if (context.undoRedo?.restoringField && pgErrorCode(error) === '55P03') {
+        return err(
+          domainError.conflict({
+            code: 'schema_coordination.busy',
+            message: 'A dependent field is being edited. Retry undo after the edit finishes.',
+          })
+        );
+      }
       // A field added under a fresh ID that a row already has
       if (isPostgresPrimaryKeyViolation(error)) {
         return err(preAllocatedIdConflictError());
@@ -1853,6 +1929,55 @@ export class PostgresTableRepository implements core.ITableRepository {
         newVersion: oldVersion + 1,
       };
     });
+  }
+
+  private async restoreCrossBaseFieldReferences(
+    db: Kysely<V1TeableDatabase> | Transaction<V1TeableDatabase>,
+    table: core.Table,
+    fieldId: string,
+    dependentIds: ReadonlyArray<string>
+  ): Promise<void> {
+    // The reader belongs to another base. Recheck its live definition under the field lock
+    // instead of replaying its old settings or resurrecting a deleted reader.
+    const targets = await db
+      .selectFrom('field')
+      .innerJoin('table_meta', 'table_meta.id', 'field.table_id')
+      .innerJoin('base', 'base.id', 'table_meta.base_id')
+      .selectAll('field')
+      .where('field.id', 'in', dependentIds)
+      .where('field.deleted_time', 'is', null)
+      .where('table_meta.deleted_time', 'is', null)
+      .where('base.deleted_time', 'is', null)
+      .orderBy('field.id')
+      .forUpdate('field')
+      .noWait()
+      .execute();
+    const sourceIds = new Set(table.getFields().map((field) => field.id().toString()));
+    const references: InsertObject<V1TeableDatabase, 'reference'>[] = [];
+    for (const target of targets) {
+      const ids = sourceDependencies(
+        PostgresTableRepository.deserializeFieldDto(target),
+        table.id().toString()
+      );
+      if (!ids?.has(fieldId)) continue;
+      // Never schedule an unfiltered recomputation while another predicate is missing.
+      // The last restored input reconnects all of the reader's source dependencies.
+      if (Array.from(ids).some((id) => !sourceIds.has(id))) continue;
+      for (const id of ids) {
+        references.push({
+          id: core.getRandomString(25),
+          from_field_id: id,
+          to_field_id: target.id,
+        });
+      }
+    }
+    for (const batch of chunks(references, META_INSERT_BATCH_SIZE)) {
+      await db
+        .insertInto('reference')
+        .values(batch)
+        .onConflict((oc) => oc.columns(['to_field_id', 'from_field_id']).doNothing())
+        .execute();
+    }
   }
 
   @core.TraceSpan()

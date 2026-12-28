@@ -658,7 +658,11 @@ export class TableMetaUpdateVisitor
                 ? this.stringifyLegacyFilter(sourceFilter)
                 : query.filter === undefined
                   ? null
-                  : this.stringifyLegacyFilter(this.mapRecordFilterToLegacy(query.filter)),
+                  : this.stringifyLegacyFilter(
+                      update.preserveCanonicalFilter
+                        ? query.filter
+                        : this.mapRecordFilterToLegacy(query.filter)
+                    ),
             sort: sortPayload ? JSON.stringify(sortPayload) : null,
             group: query.group ? JSON.stringify(query.group) : null,
             version: this.viewVersionIncrement,

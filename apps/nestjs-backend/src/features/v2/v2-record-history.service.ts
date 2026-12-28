@@ -460,13 +460,8 @@ export class V2RecordUpdatedHistoryProjection implements IEventHandler<RecordUpd
 }
 
 /**
- * V2 projection handler that writes record history for batch record creation events.
- * Paste and API batch creates write history to the routed v2 data DB. Import and
- * table-duplicate batches are skipped: created cells carry no information beyond the
- * record itself (`__created_by`/`__created_time` already cover attribution), and large
- * batches would otherwise write rows × non-empty-cells history entries. For duplicate
- * this also keeps the hydrated fallback path consistent with the physical bulk path,
- * which emits empty field payloads and never wrote history.
+ * API batches and new rows from paste both use the user source. Like single creates,
+ * they carry attribution on the record itself. Paste edits arrive as RecordsBatchUpdated.
  */
 @SameTxProjectionHandler(RecordsBatchCreated, {
   id: 'teable.host.record-history.records-batch-created',
@@ -487,7 +482,8 @@ export class V2RecordsBatchCreatedHistoryProjection implements IEventHandler<Rec
       return ok(undefined);
     }
 
-    if (event.source.type === 'import' || event.source.type === 'tableDuplicate') {
+    const { type } = event.source;
+    if (type === 'user' || type === 'import' || type === 'tableDuplicate') {
       return ok(undefined);
     }
 
