@@ -11,12 +11,14 @@ import type { Server } from 'node:http';
 import {
   buildFieldBackfillTaskInput,
   v2RecordRepositoryPostgresTokens,
+  type ComputedUpdateWorker,
   type IComputedUpdateOutbox,
 } from '@teable/v2-adapter-table-repository-postgres';
 import {
   createRecordsOkResponseSchema,
   createTableOkResponseSchema,
   deleteFieldOkResponseSchema,
+  listTableRecordsOkResponseSchema,
 } from '@teable/v2-contract-http';
 import { createV2ExpressRouter } from '@teable/v2-contract-http-express';
 import {
@@ -177,7 +179,7 @@ describe('undo-redo: dependent repair waits for every source backfill batch', ()
       return [String(value)];
     });
 
-  it('recomputes the lookup after a two-batch source backfill chain', async () => {
+  const createLookupPair = async () => {
     const sourceNameId = createFieldId();
     const sourceFormulaId = createFieldId();
     const source = createTableOkResponseSchema.parse(
@@ -258,6 +260,137 @@ describe('undo-redo: dependent repair waits for every source backfill batch', ()
     ).data.records;
 
     await testContainer.processOutbox();
+    return {
+      source,
+      sourceNameId,
+      sourceFormulaId,
+      sourceRecords,
+      reader,
+      readerLookupId,
+      readerRecords,
+    };
+  };
+
+  it.each([
+    { when: 'during', edit: false },
+    { when: 'after', edit: false },
+    { when: 'during', edit: true },
+  ])(
+    'undo $when paged lookup cleanup restores values (source edit: $edit)',
+    async ({ when, edit }) => {
+      const {
+        source,
+        sourceNameId,
+        sourceFormulaId,
+        sourceRecords,
+        reader,
+        readerLookupId,
+        readerRecords,
+      } = await createLookupPair();
+      const column = await getDbFieldName(reader.id, readerLookupId);
+      const ids = readerRecords.map((record) => record.id);
+      const readValues = () => readColumn(reader.id, column, ids);
+      const blank = createRecordsOkResponseSchema.parse(
+        await request('createRecords', { tableId: reader.id, records: [{ fields: {} }] })
+      ).data.records[0]!;
+      await testContainer.processOutbox();
+      const blankVersion = async () => {
+        const result = await sql<{ version: string; value: unknown }>`
+        SELECT xmin::text AS version, ${sql.id(column)} AS value
+        FROM ${sql.table(`${baseId}.${reader.id}`)} WHERE __id = ${blank.id}
+      `.execute(testContainer.dataDb);
+        expect(result.rows[0]!.value).toBeNull();
+        return result.rows[0]!.version;
+      };
+      const before = await blankVersion();
+      await installLargeTableEstimate(reader.id, 20_000);
+      await request(
+        'deleteField',
+        { baseId, tableId: source.id, fieldId: sourceFormulaId },
+        'DELETE'
+      );
+
+      // Stored reads must hide stale values even before the first physical cleanup page.
+      const params = new URLSearchParams({
+        baseId,
+        tableId: reader.id,
+        filter: JSON.stringify({ fieldId: readerLookupId, operator: 'isEmpty' }),
+      });
+      const response = await fetch(`${baseUrl}/tables/listRecords?${params}`);
+      const { records } = listTableRecordsOkResponseSchema.parse(await response.json()).data;
+      expect(records).toHaveLength(3);
+      for (const row of records) expect(row.fields[readerLookupId] ?? null).toBeNull();
+      expect(await readValues()).toEqual([['FIRST'], ['SECOND']]);
+      const task = (await readRepairRows()).find(
+        (row) =>
+          row.seedTableId === reader.id &&
+          row.changeType === 'field-backfill' &&
+          row.fieldIds.includes(readerLookupId)
+      );
+      if (!task) throw new Error('Missing lookup cleanup task');
+      const worker = testContainer.container.resolve<ComputedUpdateWorker>(
+        v2RecordRepositoryPostgresTokens.computedUpdateWorker
+      );
+      const page = await worker.runTaskById({
+        taskId: task.id,
+        workerId: 'cleanup-page',
+        yieldAfterTask: true,
+      });
+      expect(page._unsafeUnwrap()).toBe(true);
+      const afterFirstPage = await readValues();
+      expect(afterFirstPage.filter((value) => value === null)).toHaveLength(1);
+      const nextCleanup = async () =>
+        (await readRepairRows()).find(
+          (row) =>
+            row.runId === task.runId && row.seedTableId === reader.id && row.status === 'pending'
+        );
+      const continuation = await nextCleanup();
+      if (!continuation) throw new Error('Missing cleanup continuation');
+      if (when === 'after') {
+        await testContainer.processOutbox();
+        expect(await readValues()).toEqual([null, null]);
+      }
+      expect(await blankVersion()).toBe(before);
+
+      const commandBus = testContainer.container.resolve<ICommandBus>(v2CoreTokens.commandBus);
+      const undo = await commandBus.execute(
+        { operationAttribution: startOperationAttribution(), actorId, windowId: WINDOW_ID },
+        UndoCommand.create({ tableId: source.id, windowId: WINDOW_ID })._unsafeUnwrap()
+      );
+      if (undo.isErr()) throw new Error(undo.error.message);
+      if (when === 'during') {
+        // Inspect the old cursor before a fresh repair can hide a destructive clear.
+        const survivor = afterFirstPage.findIndex((value) => value !== null);
+        // Once restored, the blank row can sort before the surviving row. Drain
+        // only this run, checking each page before any new repair is processed.
+        let cursor: typeof continuation | undefined = continuation;
+        for (let i = 0; cursor && i < ids.length; i++) {
+          const resumed = await worker.runTaskById({
+            taskId: cursor.id,
+            workerId: 'cleanup-resumed',
+            yieldAfterTask: true,
+          });
+          expect(resumed._unsafeUnwrap()).toBe(true);
+          expect((await readValues())[survivor]).toEqual(afterFirstPage[survivor]);
+          cursor = await nextCleanup();
+        }
+        expect(cursor).toBeUndefined();
+      }
+      if (edit) {
+        await request('updateRecord', {
+          tableId: source.id,
+          recordId: sourceRecords[0]!.id,
+          fields: { [sourceNameId]: 'latest' },
+        });
+      }
+      await testContainer.processOutbox();
+      expect(await readValues()).toEqual([[edit ? 'LATEST' : 'FIRST'], ['SECOND']]);
+    }
+  );
+
+  it('recomputes the lookup after a two-batch source backfill chain', async () => {
+    const { source, sourceFormulaId, sourceRecords, reader, readerLookupId, readerRecords } =
+      await createLookupPair();
     await installLargeTableEstimate(source.id, 20_000);
 
     const sourceFieldDbName = await getDbFieldName(source.id, sourceFormulaId);
@@ -945,6 +1078,13 @@ describe('undo-redo: dependent repair waits for every source backfill batch', ()
         'DELETE'
       )
     );
+    expect(
+      await readColumn(
+        tail.id,
+        await getDbFieldName(tail.id, tailLookupId),
+        tailRecords.map((record) => record.id)
+      )
+    ).toEqual([null, null]);
     const commandBus = testContainer.container.resolve<ICommandBus>(v2CoreTokens.commandBus);
     const undoResult = await commandBus.execute(
       { operationAttribution: startOperationAttribution(), actorId, windowId: WINDOW_ID },

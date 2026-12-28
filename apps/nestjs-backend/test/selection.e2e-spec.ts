@@ -19,6 +19,7 @@ import type {
   IGetRecordsRo,
   IPasteByIdVo,
   IPasteRo,
+  IPasteSelectionStreamDoneEvent,
   IPasteVo,
   ITableFullVo,
   IUserMeVo,
@@ -41,6 +42,7 @@ import {
   PASTE_BY_ID_URL,
   PASTE_BY_ID_STREAM_URL,
   PASTE_STREAM_URL,
+  TEMPORARY_PASTE_SKIPPED_USER_COUNT_HEADER,
   X_CANARY_HEADER,
   axios,
   getIdsFromRanges as apiGetIdsFromRanges,
@@ -61,6 +63,7 @@ import {
   createBase,
   emailSpaceInvitation,
   getRecords,
+  temporaryPaste,
   urlBuilder,
 } from '@teable/openapi';
 import { type IUndoRedoStore, v2CoreTokens } from '@teable/v2-core';
@@ -586,15 +589,7 @@ describe('OpenAPI SelectionController (e2e)', () => {
       createdCount: number;
       totalCount: number;
     }> = [];
-    let doneEvent:
-      | {
-          id: 'done';
-          processedCount: number;
-          updatedCount: number;
-          createdCount: number;
-          data: { createdRecordIds: string[]; ranges?: [[number, number], [number, number]] };
-        }
-      | undefined;
+    let doneEvent: IPasteSelectionStreamDoneEvent | undefined;
     const errorEvents: Array<{
       id: 'error';
       message: string;
@@ -626,7 +621,7 @@ describe('OpenAPI SelectionController (e2e)', () => {
           message?: string;
           batchIndex?: number;
           recordIds?: string[];
-          data?: { createdRecordIds: string[]; ranges?: [[number, number], [number, number]] };
+          data?: IPasteSelectionStreamDoneEvent['data'];
         };
 
         if (event.id === 'progress') {
@@ -4991,6 +4986,7 @@ describe('OpenAPI SelectionController (e2e)', () => {
     let tableData: ITableFullVo;
     let user1Info: IUserMeVo;
     let user2Info: IUserMeVo;
+    let uninvitedUser: IUserMeVo;
     beforeAll(async () => {
       spaceId = await createSpace({
         name: 'paste-same-name-user',
@@ -5013,6 +5009,12 @@ describe('OpenAPI SelectionController (e2e)', () => {
         name: 'paste-same-name-user',
       });
       user2Info = await user2.get<IUserMeVo>(USER_ME).then((res) => res.data);
+      const outsider = await createNewUserAxios({
+        email: 'paste-same-name-uninvited@test.com',
+        password: '12345678',
+      });
+      await outsider.patch(UPDATE_USER_NAME, { name: user1Info.name });
+      uninvitedUser = await outsider.get<IUserMeVo>(USER_ME).then((res) => res.data);
 
       await emailSpaceInvitation({
         spaceId,
@@ -5030,6 +5032,7 @@ describe('OpenAPI SelectionController (e2e)', () => {
           { name: 'name', type: FieldType.SingleLineText },
           { name: 'number', type: FieldType.Number },
           { name: 'user', type: FieldType.User },
+          { name: 'users', type: FieldType.User, options: { isMultiple: true } },
         ],
         records: [
           {
@@ -5037,6 +5040,7 @@ describe('OpenAPI SelectionController (e2e)', () => {
               name: '1',
               number: 1,
               user: { id: user1Info.id, title: user1Info.name, email: user1Info.email },
+              users: [{ id: user2Info.id, title: user2Info.name, email: user2Info.email }],
             },
           },
           {
@@ -5044,6 +5048,7 @@ describe('OpenAPI SelectionController (e2e)', () => {
               name: '2',
               number: 2,
               user: { id: user2Info.id, title: user2Info.name, email: user2Info.email },
+              users: [{ id: user1Info.id, title: user1Info.name, email: user1Info.email }],
             },
           },
           {
@@ -5119,6 +5124,188 @@ describe('OpenAPI SelectionController (e2e)', () => {
       expect(
         recordsData.records.map((r) => (r.fields[tableData.fields[2].name] as IUserCellValue)?.id)
       ).toEqual([user2Info.id, user1Info.id]);
+    });
+
+    it.each(['range', 'range-stream', 'by-id', 'by-id-stream'] as const)(
+      'skips distinct unavailable shared users without clearing cells or changing other data (%s)',
+      async (mode) => {
+        const [, numberField, userField, usersField] = tableData.fields;
+        const unavailable = { id: uninvitedUser.id, title: uninvitedUser.name };
+        const baseRequest = {
+          viewId: tableData.defaultViewId!,
+          header: [
+            numberField,
+            { ...userField, sharedUser: true as const },
+            { ...usersField, sharedUser: true as const },
+          ],
+          content: [
+            [10, unavailable, [unavailable]],
+            [20, null, []],
+            [
+              30,
+              { id: user2Info.id },
+              [unavailable, { id: 'usr00000000000000000' }, { id: user1Info.id }],
+            ],
+          ],
+        };
+        const rangeRequest: IPasteRo = {
+          ...baseRequest,
+          ranges: [
+            [1, 0],
+            [3, 2],
+          ],
+        };
+        const byIdRequest = {
+          ...baseRequest,
+          selection: {
+            recordIds: tableData.records.slice(0, 3).map(({ id }) => id),
+            fieldIds: [numberField.id, userField.id, usersField.id],
+          },
+        };
+        switch (mode) {
+          case 'range': {
+            const { data } = await pasteWithCanary(tableData.id, rangeRequest, true);
+            expect(data.skippedUserCount).toBe(2);
+            break;
+          }
+          case 'range-stream': {
+            const result = await pasteStreamWithCanary(tableData.id, rangeRequest, true);
+            expect(result.errorEvents).toEqual([]);
+            expect(result.doneEvent?.data.skippedUserCount).toBe(2);
+            break;
+          }
+          case 'by-id': {
+            const { data } = await pasteByIdWithCanary(tableData.id, byIdRequest, true);
+            expect(data.skippedUserCount).toBe(2);
+            break;
+          }
+          case 'by-id-stream': {
+            const result = await patchSelectionByIdStreamWithCanary(
+              PASTE_BY_ID_STREAM_URL,
+              tableData.id,
+              byIdRequest,
+              true
+            );
+            expect(result.errorEvents).toEqual([]);
+            expect(result.doneEvent?.data).toMatchObject({ skippedUserCount: 2 });
+            break;
+          }
+        }
+        const records = await getRecords(tableData.id, {
+          fieldKeyType: FieldKeyType.Id,
+          viewId: tableData.defaultViewId!,
+          take: 3,
+        });
+        expect(records.data.records.map(({ fields }) => fields[numberField.id])).toEqual([
+          10, 20, 30,
+        ]);
+        expect(
+          records.data.records.map(({ fields }) => (fields[userField.id] as IUserCellValue)?.id)
+        ).toEqual([user1Info.id, undefined, user2Info.id]);
+        expect(
+          records.data.records.map(
+            ({ fields }) =>
+              (fields[usersField.id] as IUserCellValue[] | undefined)?.map(({ id }) => id) ?? []
+          )
+        ).toEqual([[user2Info.id], [], [user1Info.id]]);
+      }
+    );
+
+    it('pastes shared User lookup identities without falling back to the display name', async () => {
+      const userField = tableData.fields[2];
+      const { data } = await apiPaste(tableData.id, {
+        viewId: tableData.defaultViewId!,
+        ranges: [
+          [2, 0],
+          [2, 0],
+        ],
+        content: [[[{ id: uninvitedUser.id, title: user2Info.name }, null, { id: user2Info.id }]]],
+        header: [
+          {
+            ...userField,
+            isLookup: true,
+            isComputed: true,
+            isMultipleCellValue: true,
+            sharedUser: true,
+          },
+        ],
+      });
+      expect(data.skippedUserCount).toBe(1);
+      const record = await getRecord(tableData.id, tableData.records[0].id);
+      expect((record.fields[userField.id] as IUserCellValue).id).toBe(user2Info.id);
+    });
+
+    it('preserves by-id creation defaults when the clipboard user is unavailable', async () => {
+      const [, numberField, userField] = tableData.fields;
+      const unavailable = { id: uninvitedUser.id, title: user1Info.name };
+      const { data } = await pasteByIdWithCanary(
+        tableData.id,
+        {
+          selection: {
+            recordIds: [tableData.records[0].id],
+            fieldIds: [numberField.id, userField.id],
+          },
+          header: [numberField, { ...userField, sharedUser: true }],
+          content: [
+            [10, unavailable],
+            [20, unavailable],
+          ],
+          newRecordFields: { [userField.id]: { id: user2Info.id } },
+        },
+        true
+      );
+      expect(data.skippedUserCount).toBe(1);
+      expect(data.createdRecordIds).toHaveLength(1);
+      const record = await getRecord(tableData.id, data.createdRecordIds![0]!);
+      expect(record.fields[numberField.id]).toBe(20);
+      expect((record.fields[userField.id] as IUserCellValue).id).toBe(user2Info.id);
+    });
+
+    it('leaves a by-id target unchanged when its only pasted cell is unavailable', async () => {
+      const userField = tableData.fields[2];
+      const recordId = tableData.records[0].id;
+      const { data } = await pasteByIdWithCanary(
+        tableData.id,
+        {
+          selection: { recordIds: [recordId], fieldIds: [userField.id] },
+          header: [{ ...userField, sharedUser: true }],
+          content: [[{ id: uninvitedUser.id, title: uninvitedUser.name }]],
+        },
+        true
+      );
+      expect(data.skippedUserCount).toBe(1);
+      const record = await getRecord(tableData.id, recordId);
+      expect((record.fields[userField.id] as IUserCellValue).id).toBe(user1Info.id);
+    });
+
+    it('reports temporary skips without changing the preview array or clearing an unavailable cell', async () => {
+      const [, numberField, userField, usersField] = tableData.fields;
+      const unavailable = { id: uninvitedUser.id, title: uninvitedUser.name };
+      const { data, headers } = await temporaryPaste(tableData.id, {
+        ranges: [
+          [1, 0],
+          [3, 0],
+        ],
+        viewId: tableData.defaultViewId!,
+        header: [
+          numberField,
+          { ...userField, sharedUser: true },
+          { ...usersField, sharedUser: true },
+        ],
+        content: [[10, unavailable, [unavailable, { id: user1Info.id }]]],
+      });
+      expect(headers[TEMPORARY_PASTE_SKIPPED_USER_COUNT_HEADER.toLowerCase()]).toBe('1');
+      expect(data).toEqual([
+        {
+          fields: {
+            [numberField.id]: 10,
+            [usersField.id]: [expect.objectContaining({ id: user1Info.id })],
+          },
+        },
+      ]);
+      const record = await getRecord(tableData.id, tableData.records[0].id);
+      expect(record.fields[numberField.id]).toBe(1);
+      expect((record.fields[userField.id] as IUserCellValue).id).toBe(user1Info.id);
     });
   });
 

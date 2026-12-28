@@ -7,6 +7,7 @@ import {
   FieldDeletionPreparationService,
 } from '../application/services/FieldDeletionPreparationService';
 import { FieldDeletionSideEffectService } from '../application/services/FieldDeletionSideEffectService';
+import { withFieldDeletionBoundaries } from '../application/services/FieldDeletionUndo';
 import { FieldOperationPluginRunner } from '../application/services/FieldOperationPluginRunner';
 import { prepareFieldOperationSideEffectPlugins } from '../application/services/FieldOperationSideEffectPluginSupport';
 import { FieldUndoRedoSnapshotService } from '../application/services/FieldUndoRedoSnapshotService';
@@ -162,7 +163,10 @@ export class DeleteFieldHandler implements ICommandHandler<DeleteFieldCommand, D
           : yield* await handler.fieldUndoRedoSnapshotService.capture(
               context,
               table,
-              command.fieldId
+              command.fieldId,
+              {
+                tablesBeforeDeletionById: preparation.tablesBeforeDeletionById,
+              }
             );
       let fieldDeleteSnapshotCompletion: IFieldDeleteSnapshotSinkCompletion | undefined;
       if (snapshot && !command.skipDeleteSnapshotSink() && (!isReplay || replayTrashId)) {
@@ -221,6 +225,10 @@ export class DeleteFieldHandler implements ICommandHandler<DeleteFieldCommand, D
       yield* await pluginExecution.guard();
       yield* await sideEffectPluginExecution.guard();
 
+      // A metadata retry can see a new boundary even when the data snapshot already committed.
+      if (command.refreshInverse) {
+        yield* await command.refreshInverse(preparation);
+      }
       let deletedField: Field | undefined;
       const deletedFieldReferences =
         context.undoRedo?.deletedFieldReferences ?? new Map<string, string[]>();
@@ -317,27 +325,30 @@ export class DeleteFieldHandler implements ICommandHandler<DeleteFieldCommand, D
       );
 
       const dependents = deletedFieldReferences.get(command.fieldId.toString());
-      const undoCommand = composeUndoRedoCommands([
-        ...(snapshot
-          ? [
-              createUndoRedoCommand('ApplyFieldSnapshot', {
-                baseId: command.baseId.toString(),
-                tableId: command.tableId.toString(),
-                snapshot: dependents
-                  ? { ...snapshot, crossBaseDependentFieldIds: dependents }
-                  : snapshot,
-                trashId: fieldDeleteSnapshotCompletion?.trashId,
-              }),
-            ]
-          : []),
-        ...relatedUndoSnapshots.map((relatedSnapshot) =>
-          createUndoRedoCommand('ApplyFieldSnapshot', {
-            baseId: relatedSnapshot.baseId,
-            tableId: relatedSnapshot.tableId,
-            snapshot: relatedSnapshot.snapshot,
-          })
-        ),
-      ]);
+      const undoCommand = withFieldDeletionBoundaries(
+        composeUndoRedoCommands([
+          ...(snapshot
+            ? [
+                createUndoRedoCommand('ApplyFieldSnapshot', {
+                  baseId: command.baseId.toString(),
+                  tableId: command.tableId.toString(),
+                  snapshot: dependents
+                    ? { ...snapshot, crossBaseDependentFieldIds: dependents }
+                    : snapshot,
+                  trashId: fieldDeleteSnapshotCompletion?.trashId,
+                }),
+              ]
+            : []),
+          ...relatedUndoSnapshots.map((relatedSnapshot) =>
+            createUndoRedoCommand('ApplyFieldSnapshot', {
+              baseId: relatedSnapshot.baseId,
+              tableId: relatedSnapshot.tableId,
+              snapshot: relatedSnapshot.snapshot,
+            })
+          ),
+        ]),
+        preparation
+      );
       const trashId = replayTrashId ?? fieldDeleteSnapshotCompletion?.trashId;
       const redoCommand = createUndoRedoCommand('DeleteField', {
         baseId: command.baseId.toString(),

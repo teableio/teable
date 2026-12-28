@@ -15,6 +15,7 @@ import {
   FieldKeyType,
   FieldAIActionType,
   FieldType,
+  generateFieldId,
   NumberFormattingType,
   Relationship,
   SingleLineTextFieldCore,
@@ -299,6 +300,147 @@ describe('OpenAPI FieldController (e2e)', () => {
         } finally {
           await permanentDeleteTable(baseId, victim.id);
           await permanentDeleteTable(baseId, own.id);
+        }
+      });
+    });
+
+    it('rejects occupied symmetric field IDs through both create APIs (T16485)', async () => {
+      await withForceV2All(async () => {
+        const host = await createTable(baseId, { name: 'link-host' });
+        const target = await createTable(baseId, { name: 'link-target' });
+        try {
+          const text = await createField(target.id, {
+            name: 'Notes',
+            type: FieldType.SingleLineText,
+          });
+          const recordId = target.records[0].id;
+          await updateRecordByApi(target.id, recordId, text.id, 'keep me');
+          const options = {
+            relationship: Relationship.ManyMany,
+            foreignTableId: target.id,
+            lookupFieldId: target.fields[0].id,
+            isOneWay: false,
+          };
+          const reverseId = generateFieldId();
+          const link = await createField(host.id, {
+            name: 'Original',
+            type: FieldType.Link,
+            options: { ...options, symmetricFieldId: reverseId },
+          });
+          expect((await getField(target.id, reverseId)).options).toMatchObject({
+            foreignTableId: host.id,
+            symmetricFieldId: link.id,
+          });
+          const beforeHost = await getFields(host.id);
+          const beforeTarget = await getFields(target.id);
+          const conflict = { status: 400, data: { domainCode: 'table.id_conflict' } };
+          for (const symmetricFieldId of [text.id, reverseId]) {
+            const field = {
+              name: 'Conflicting link',
+              type: FieldType.Link,
+              options: { ...options, symmetricFieldId },
+            };
+            await expect(createField(host.id, field)).rejects.toMatchObject(conflict);
+            await expect(
+              axios.post('/v2/tables/createField', { baseId, tableId: host.id, field })
+            ).rejects.toMatchObject({ status: 400, code: 'table.id_conflict' });
+          }
+          expect(await getFields(host.id)).toEqual(beforeHost);
+          expect(await getFields(target.id)).toEqual(beforeTarget);
+
+          await convertField(host.id, link.id, {
+            type: FieldType.Link,
+            options: { ...options, isOneWay: true },
+          });
+          expect((await getFields(target.id)).map(({ id }) => id)).not.toContain(reverseId);
+          expect((await getRecord(target.id, recordId)).fields[text.id]).toBe('keep me');
+        } finally {
+          await permanentDeleteTable(baseId, host.id);
+          await permanentDeleteTable(baseId, target.id);
+        }
+      });
+    });
+
+    it('protects the foreign key of a different link during conversion and deletion', async () => {
+      await withForceV2All(async () => {
+        const host = await createTable(baseId, { name: 'link-source' });
+        const target = await createTable(baseId, { name: 'link-destination' });
+        const prisma = app.get(PrismaService);
+        try {
+          const options = { relationship: Relationship.OneMany, foreignTableId: target.id };
+          const original = await createField(host.id, {
+            type: FieldType.Link,
+            name: 'Original',
+            options,
+          });
+          const reverseId = (original.options as ILinkFieldOptions).symmetricFieldId!;
+          const recordId = target.records[0].id;
+          const first = { id: host.records[0].id };
+          await updateRecordByApi(target.id, recordId, reverseId, first);
+          const link = await createField(host.id, {
+            type: FieldType.Link,
+            name: 'Second',
+            options: { ...options, relationship: Relationship.ManyMany },
+          });
+          const conflict = { status: 400, data: { domainCode: 'table.id_conflict' } };
+          for (const relationship of [Relationship.ManyMany, Relationship.OneMany]) {
+            await expect(
+              convertField(host.id, link.id, {
+                type: FieldType.Link,
+                options: { ...options, relationship, symmetricFieldId: reverseId },
+              })
+            ).rejects.toMatchObject(conflict);
+          }
+
+          // A legacy oneMany link that claimed the original's reverse ID also shares its FK.
+          const where = { id: link.id };
+          const saved = await prisma.field.findUniqueOrThrow({ where, select: { options: true } });
+          const owner = await prisma.field.findUniqueOrThrow({
+            where: { id: original.id },
+            select: { options: true },
+          });
+          const ownerOptions = JSON.parse(owner.options!) as ILinkFieldOptions;
+          const deleted = await createField(target.id, {
+            name: 'Deleted notes',
+            type: FieldType.SingleLineText,
+          });
+          await deleteField(target.id, deleted.id);
+          try {
+            // The stored FK can outlive both an ID-only edit and deletion of the new target.
+            for (const symmetricFieldId of [reverseId, target.fields[0].id, deleted.id]) {
+              await prisma.field.update({
+                where,
+                data: { options: JSON.stringify({ ...ownerOptions, symmetricFieldId }) },
+              });
+              for (const relationship of [Relationship.ManyMany, Relationship.ManyOne]) {
+                await expect(
+                  convertField(host.id, link.id, {
+                    type: FieldType.Link,
+                    options: { ...options, relationship, isOneWay: false },
+                  })
+                ).rejects.toMatchObject(conflict);
+              }
+              await expect(
+                convertField(host.id, link.id, { type: FieldType.SingleLineText })
+              ).rejects.toMatchObject(conflict);
+              await expect(
+                convertField(host.id, link.id, {
+                  type: FieldType.Link,
+                  options: { ...options, isOneWay: true },
+                })
+              ).rejects.toMatchObject(conflict);
+              await expect(deleteField(host.id, link.id)).rejects.toMatchObject(conflict);
+            }
+          } finally {
+            await prisma.field.update({ where, data: saved });
+          }
+          expect((await getRecord(target.id, recordId)).fields[reverseId]).toMatchObject(first);
+          const second = { id: host.records[1].id };
+          await updateRecordByApi(target.id, recordId, reverseId, second);
+          expect((await getRecord(target.id, recordId)).fields[reverseId]).toMatchObject(second);
+        } finally {
+          await permanentDeleteTable(baseId, host.id);
+          await permanentDeleteTable(baseId, target.id);
         }
       });
     });

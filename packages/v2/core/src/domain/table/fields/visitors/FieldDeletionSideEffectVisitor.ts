@@ -3,11 +3,11 @@ import type { Result } from 'neverthrow';
 
 import type { DomainError } from '../../../shared/DomainError';
 import type { ISpecification } from '../../../shared/specification/ISpecification';
-import { ForeignTable } from '../../ForeignTable';
 import type { ITableSpecVisitor } from '../../specs/ITableSpecVisitor';
 import { TableRemoveFieldSpec } from '../../specs/TableRemoveFieldSpec';
 import type { Table } from '../../Table';
 import type { Field } from '../Field';
+import { resolveLinkForRemoval } from '../reciprocalLinks';
 import type { AttachmentField } from '../types/AttachmentField';
 import type { AutoNumberField } from '../types/AutoNumberField';
 import type { ButtonField } from '../types/ButtonField';
@@ -152,15 +152,9 @@ export class FieldDeletionSideEffectVisitor implements IFieldVisitor<FieldDeleti
     const foreignTable = this.foreignTablesById.get(field.foreignTableId().toString());
     if (!foreignTable) return ok([]);
 
-    return field.symmetricField(ForeignTable.from(foreignTable)).map((symmetricField) => {
-      if (!symmetricField) return [];
-      return [
-        {
-          foreignTable,
-          mutateSpec: TableRemoveFieldSpec.create(symmetricField),
-        },
-      ];
-    });
+    return resolveLinkForRemoval(field, this.table.id(), foreignTable).map((other) =>
+      other ? [{ foreignTable, mutateSpec: TableRemoveFieldSpec.create(other) }] : []
+    );
   }
 
   visitLookupField(_: LookupField): Result<FieldDeletionSideEffects, DomainError> {

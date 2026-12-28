@@ -1,7 +1,12 @@
 /** @vitest-environment jsdom */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import enCommon from '@teable/common-i18n/src/locales/en/common.json';
-import { NotificationSeverityEnum, NotificationTypeEnum } from '@teable/core';
+import enSdk from '@teable/common-i18n/src/locales/en/sdk.json';
+import {
+  generateNotificationId,
+  NotificationSeverityEnum,
+  NotificationTypeEnum,
+} from '@teable/core';
 import type { INotification, INotificationBuffer } from '@teable/core';
 import type * as OpenApi from '@teable/openapi';
 import type * as Sdk from '@teable/sdk';
@@ -33,7 +38,7 @@ beforeAll(async () => {
     lng: 'en',
     fallbackLng: 'en',
     defaultNS: 'common',
-    resources: { en: { common: enCommon } },
+    resources: { en: { common: enCommon, sdk: enSdk } },
   });
 });
 beforeEach(() => {
@@ -62,9 +67,15 @@ afterEach(async () => {
   }
 });
 
-const renderNotification = (outcome: 'cancelled' | 'success' | 'failed') => {
+const renderNotification = (
+  outcome: 'cancelled' | 'success' | 'failed',
+  feedback: Pick<OpenApi.IExportBaseVo, 'warning' | 'warningI18n'> & {
+    errorMessage?: string;
+    errorI18n?: OpenApi.IExportBaseVo['warningI18n'];
+  } = {}
+) => {
   const notification: INotification = {
-    id: `notExport${outcome}`,
+    id: generateNotificationId(),
     notifyIcon: { iconUrl: '' },
     notifyType: NotificationTypeEnum.ExportBase,
     severity: NotificationSeverityEnum.Info,
@@ -73,7 +84,7 @@ const renderNotification = (outcome: 'cancelled' | 'success' | 'failed') => {
     // NotificationService removes the backend common. namespace before delivery.
     messageI18n: JSON.stringify({
       i18nKey: `email.templates.notify.exportBase.${outcome}.message`,
-      context: { baseId: 'bseExport', baseName: 'Project', name: 'project.tea' },
+      context: { baseId: 'bseExport', baseName: 'Project', name: 'project.tea', ...feedback },
     }),
     isRead: false,
     createdTime: '2026-11-17T00:00:00.000Z',
@@ -117,6 +128,54 @@ describe('export notification feedback', () => {
     expect(
       screen.queryByText(enCommon.email.templates.notify.exportBase.cancelled.message)
     ).toBeNull();
+  });
+
+  it('shows the localized warning with the background download link', async () => {
+    const query = '"Revenue" (qlbSales r2)';
+    renderNotification('success', {
+      warning: 'Original diagnostic',
+      warningI18n: [
+        { i18nKey: 'httpErrors.base.queryTransfer.skippedMissingField', context: { query } },
+      ],
+    });
+
+    expect(
+      await screen.findByText(`Skipped shared query ${query} because a required field is missing.`)
+    ).toBeVisible();
+    expect(screen.queryByText('Original diagnostic')).toBeNull();
+    expect(screen.getByRole('link', { name: enCommon.actions.download })).toHaveAttribute(
+      'download',
+      'project.tea'
+    );
+  });
+
+  it('keeps the original warning for older notifications', async () => {
+    renderNotification('success', { warning: 'Original diagnostic' });
+    expect(await screen.findByText('Original diagnostic')).toBeVisible();
+  });
+
+  it('shows the translated reason when the export fails in the background', async () => {
+    const query = '"Revenue" (qlbSales r2)';
+    renderNotification('failed', {
+      errorMessage: 'Original diagnostic',
+      errorI18n: [
+        { i18nKey: 'httpErrors.base.queryTransfer.blockedMissingField', context: { query } },
+      ],
+    });
+
+    expect(
+      await screen.findByText(
+        `Shared query ${query} references a missing field. Fix the query and try again.`
+      )
+    ).toHaveClass('whitespace-pre-line');
+    expect(screen.queryByText('Original diagnostic')).toBeNull();
+    expect(screen.queryByRole('link')).toBeNull();
+  });
+
+  it('retains the plain text of older export failure notifications', async () => {
+    renderNotification('failed', { errorMessage: 'Revenue has a missing field.' });
+    expect(await screen.findByText('Revenue has a missing field.')).toBeVisible();
+    expect(screen.queryByRole('link')).toBeNull();
   });
 
   it('retains failure feedback without a download link', async () => {

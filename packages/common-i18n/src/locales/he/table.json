@@ -657,6 +657,7 @@
       "copyFailed": "ההעתקה נכשלה",
       "pasting": "בהדבקה...",
       "pasteSuccessful": "ההדבקה הצליחה",
+      "pasteSkippedMembers": "מספר החברים הלא זמינים שדולגו: {{count}}",
       "pasteFailed": "ההדבקה נכשלה",
       "pasteNoEditableFields": "השדות שנבחרו הם לקריאה בלבד ולא ניתן להדביק אליהם.",
       "filling": "במילוי...",

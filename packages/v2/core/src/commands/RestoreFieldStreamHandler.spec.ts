@@ -480,7 +480,7 @@ describe('toRestoreFieldCreateInput', () => {
     });
   });
 
-  it('defers notNull and unique constraints when requested and extracts metadata helpers', () => {
+  it('extracts deferred constraints, column metadata and external references', () => {
     const fieldId = `fld${'1'.repeat(16)}`;
     const viewId = `viw${'2'.repeat(16)}`;
     const refFieldId = `fld${'3'.repeat(16)}`;
@@ -499,13 +499,6 @@ describe('toRestoreFieldCreateInput', () => {
       },
     ];
 
-    const deferred = toRestoreFieldCreateInput(rawFields[0], { deferConstraints: true });
-    expect(deferred.isOk()).toBe(true);
-    expect(deferred._unsafeUnwrap()).toMatchObject({
-      id: fieldId,
-      notNull: false,
-      unique: false,
-    });
     expect(extractDeferredFieldConstraints(rawFields)).toEqual([
       { fieldId, notNull: true, unique: true },
     ]);
@@ -1733,7 +1726,7 @@ describe('RestoreFieldStreamApplicationService trash snapshot fence', () => {
     actorId: ActorId.create('system')._unsafeUnwrap(),
   });
 
-  const buildTableWithFields = (fieldIds: ReadonlyArray<string>): Table => {
+  const buildTableWithFields = (fieldIds: ReadonlyArray<string>, autoNumberId?: string): Table => {
     const builder = Table.builder()
       .withId(tableId)
       .withBaseId(baseId)
@@ -1756,6 +1749,14 @@ describe('RestoreFieldStreamApplicationService trash snapshot fence', () => {
         )
         .done();
     }
+    if (autoNumberId) {
+      builder
+        .field()
+        .autoNumber()
+        .withId(FieldId.create(autoNumberId)._unsafeUnwrap())
+        .withName(FieldName.create('Sequence')._unsafeUnwrap())
+        .done();
+    }
     builder.view().defaultGrid().done();
     return builder.build()._unsafeUnwrap();
   };
@@ -1769,6 +1770,7 @@ describe('RestoreFieldStreamApplicationService trash snapshot fence', () => {
     resumeFields?: FieldTrashSnapshot['resumeFields'];
     storedFields?: Record<string, unknown>;
     liveFieldIds?: ReadonlyArray<string>;
+    liveAutoNumberId?: string;
     trashFields?: ReadonlyArray<unknown>;
   }) => {
     let reads = 0;
@@ -1885,7 +1887,9 @@ describe('RestoreFieldStreamApplicationService trash snapshot fence', () => {
 
     const service = new RestoreFieldStreamApplicationService(
       {
-        getById: vi.fn(async () => ok(buildTableWithFields(input.liveFieldIds ?? []))),
+        getById: vi.fn(async () =>
+          ok(buildTableWithFields(input.liveFieldIds ?? [], input.liveAutoNumberId))
+        ),
       } as unknown as TableQueryService,
       commandBus as unknown as ICommandBus,
       fieldTrashRepository,
@@ -2044,6 +2048,28 @@ describe('RestoreFieldStreamApplicationService trash snapshot fence', () => {
       expect(harness.state.exists).toBe(!success);
     }
   );
+
+  it('T16589 resumes editable cells without comparing or replaying computed checkpoints', async () => {
+    const sequenceId = `fld${'s'.repeat(16)}`;
+    const harness = createHarness({
+      liveFieldIds: [restoredFieldId],
+      liveAutoNumberId: sequenceId,
+      trashFields: [restoredFieldSnapshot, { id: sequenceId, type: 'autoNumber' }],
+      records: [{ id: recordId, fields: { [restoredFieldId]: 'saved', [sequenceId]: 4 } }],
+      storedFields: { [sequenceId]: 8 },
+      resumeFields: new Map([
+        [restoredFieldId, { type: 'singleLineText', filledRecordIds: new Set<string>() }],
+        [sequenceId, { type: 'autoNumber', filledRecordIds: new Set([recordId]) }],
+      ]),
+    });
+
+    const events = await collect(harness.service.createStream(createContext(), createCommand()));
+
+    expect(events.at(-1)).toEqual({ id: 'done', totalCount: 1, updatedCount: 1 });
+    const resume = harness.commandBus.execute.mock.calls[0]?.[1] as UpdateRecordsCommand;
+    expect(resume.records?.[0]?.fieldValues).toEqual(new Map([[restoredFieldId, 'saved']]));
+    expect(harness.state.exists).toBe(false);
+  });
 
   it('T8719 performs no v2 field write when the table lease is busy', async () => {
     const harness = createHarness({

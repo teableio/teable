@@ -233,7 +233,12 @@ export const validatePasteInputSize = (
   }
   const [startCol, startRow] = ranges[0]!;
   const [endCol, endRow] = ranges[1]!;
-  return validatePasteExpansion(content, endRow - startRow + 1, endCol - startCol + 1, maxPasteCells);
+  return validatePasteExpansion(
+    content,
+    endRow - startRow + 1,
+    endCol - startCol + 1,
+    maxPasteCells
+  );
 };
 
 export const pasteCommandInputSchema = z.object({

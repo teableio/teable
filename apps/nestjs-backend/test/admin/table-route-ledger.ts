@@ -314,6 +314,7 @@ export const TABLE_ROUTE_LEDGER = {
   'POST /api/table/:tableId/record/form-submit': 'v2-only',
   'POST /api/table/:tableId/record/socket/doc-ids': 'v2-only',
   'POST /api/table/:tableId/record/socket/snapshot-bulk': 'v2-only',
+  'POST /api/table/:tableId/record/sync': 'v2-only',
   'POST /api/table/:tableId/record/upsert': 'v2-only',
   // SelectionController
   // Selection reads and mutations use v2.

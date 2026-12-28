@@ -106,7 +106,7 @@ export class TemporaryPasteHandler implements ICommandHandler<
             command.tableId
           );
           const fields = new Map(table.getFields().map((field) => [field.id().toString(), field]));
-          const rows: Map<string, unknown>[] = [];
+          let rows: Map<string, unknown>[] = [];
           for (const input of command.recordsFieldValues) {
             const row = new Map<string, unknown>();
             for (const [id, value] of input) {
@@ -140,6 +140,14 @@ export class TemporaryPasteHandler implements ICommandHandler<
           });
           yield* await execution.guard();
 
+          if (transactionContext.sharedUserPasteSkippedIds) {
+            const resolvedRows = yield* await handler.specResolver.resolveSharedPasteRows(
+              transactionContext,
+              table.id(),
+              rows
+            );
+            rows = resolvedRows.map((row) => (row instanceof Map ? row : new Map(row)));
+          }
           for (const row of rows) {
             for (const [id, value] of row) {
               const source = sources.get(id);

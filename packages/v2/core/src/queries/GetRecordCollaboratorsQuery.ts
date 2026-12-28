@@ -12,6 +12,7 @@ import type { RecordQueryPluginScope } from '../ports/RecordQueryPlugin';
 
 export interface IGetRecordCollaboratorsQueryOptions {
   readonly queryScope?: RecordQueryPluginScope;
+  readonly searchByEmail?: boolean;
 }
 
 const getRecordCollaboratorsInputSchema = z.object({
@@ -28,7 +29,8 @@ export class GetRecordCollaboratorsQuery {
     readonly fieldId: FieldId,
     readonly search: string | undefined,
     readonly pagination: OffsetPagination,
-    readonly queryScope: RecordQueryPluginScope | undefined
+    readonly queryScope: RecordQueryPluginScope | undefined,
+    readonly searchByEmail: boolean
   ) {}
 
   static create(
@@ -51,7 +53,8 @@ export class GetRecordCollaboratorsQuery {
           fieldId,
           parsed.data.search,
           OffsetPagination.create(limit, offset),
-          options?.queryScope
+          options?.queryScope,
+          options?.searchByEmail ?? true
         )
       );
     });

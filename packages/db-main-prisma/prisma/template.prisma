@@ -263,11 +263,45 @@ model TableMeta {
   views             View[]
   pluginPanel       PluginPanel[]
   pluginContextMenu PluginContextMenu[]
+  recordSyncSessions RecordSyncSession[]
 
   @@index([order])
   @@index([dbTableName])
   @@index([baseId, deletedTime])
   @@map("table_meta")
+}
+
+model RecordSyncSession {
+  id            String   @id
+  tableId       String   @map("table_id")
+  userId        String   @map("user_id")
+  accessTokenId String?  @map("access_token_id")
+  expectedRows  Int      @map("expected_rows")
+  receivedRows  Int      @map("received_rows")
+  nextPart      Int      @map("next_part")
+  payloadBytes  Int      @map("payload_bytes")
+  matchFields   String[] @map("match_fields")
+  committing    Boolean  @default(false)
+  expiresAt     DateTime @map("expires_at") @db.Timestamptz(3)
+
+  table TableMeta        @relation(fields: [tableId], references: [id], onDelete: Cascade)
+  parts RecordSyncPart[]
+
+  @@index([tableId])
+  @@index([userId, expiresAt])
+  @@index([expiresAt])
+  @@map("record_sync_session")
+}
+
+model RecordSyncPart {
+  sessionId String @map("session_id")
+  part      Int
+  payload   String
+
+  session RecordSyncSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@id([sessionId, part])
+  @@map("record_sync_part")
 }
 
 model TableQueryObservationShard {

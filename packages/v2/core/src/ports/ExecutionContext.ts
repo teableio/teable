@@ -160,6 +160,8 @@ export interface IExecutionContext {
   }>;
   windowId?: string;
   scheduleBackgroundTask?: ExecutionContextBackgroundTaskScheduler;
+  /** Request-local warning accumulator for authorized rich User paste cells. */
+  sharedUserPasteSkippedIds?: Set<string>;
   undoRedo?: {
     mode: 'undo' | 'redo' | 'normal';
     operationId?: string;
@@ -185,6 +187,8 @@ export interface IExecutionContext {
      * `false` rejects writes that would add a choice. Unset means allowed.
      */
     allowSelectOptionAutoCreate?: boolean;
+    /** An update may retain users already stored in the same cell without looking them up. */
+    retainStoredUsersOnUpdate?: boolean;
   };
   $t?: (key: TableI18nKey, options?: Record<string, unknown>) => string;
 }

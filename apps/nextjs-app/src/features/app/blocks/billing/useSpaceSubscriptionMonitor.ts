@@ -1,4 +1,5 @@
 import type { BillingProductLevel } from '@teable/openapi';
+import { RecurringIntervalType } from '@teable/openapi';
 import { useRouter } from 'next/router';
 import { useMount } from 'react-use';
 import { useUpgradeCtaEnabled } from '../../hooks/useUpgradeCtaEnabled';
@@ -12,7 +13,10 @@ export const useSpaceSubscriptionMonitor = () => {
   useMount(() => {
     // `?subscribeLevel=` opens the plan picker: not inside the native mobile WebView.
     if (subscribeLevel && upgradeCtaEnabled) {
-      openModal(subscribeLevel);
+      const billing = Object.values(RecurringIntervalType).find(
+        (interval) => interval === router.query.billing
+      );
+      openModal(subscribeLevel, billing);
       router.push(router.pathname, undefined, { shallow: true });
     }
   });

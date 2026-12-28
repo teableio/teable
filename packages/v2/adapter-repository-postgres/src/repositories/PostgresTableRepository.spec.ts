@@ -1568,8 +1568,17 @@ describe('PostgresTableRepository (pg)', () => {
       const todoOption = SelectOption.create({ name: 'Todo', color: 'blue' })._unsafeUnwrap();
 
       const builder = Table.builder().withBaseId(baseId).withName(tableName);
-      builder.field().singleSelect().withName(statusName).withOptions([todoOption]).done();
-      builder.field().user().withName(assigneeName).done();
+      const suffix = getRandomString(15);
+      const statusId = FieldId.create(`fldb${suffix}`)._unsafeUnwrap();
+      const assigneeId = FieldId.create(`flda${suffix}`)._unsafeUnwrap();
+      builder
+        .field()
+        .singleSelect()
+        .withId(statusId)
+        .withName(statusName)
+        .withOptions([todoOption])
+        .done();
+      builder.field().user().withId(assigneeId).withName(assigneeName).done();
       builder.field().singleLineText().withName(titleName).primary().done();
       builder.view().defaultGrid().done();
 
@@ -1578,19 +1587,8 @@ describe('PostgresTableRepository (pg)', () => {
       insertResult._unsafeUnwrap();
 
       const primaryFieldId = table.primaryFieldId().toString();
-      const statusFieldId = table
-        .getFields()
-        .find((field) => field.name().equals(statusName))
-        ?.id()
-        .toString();
-      const assigneeFieldId = table
-        .getFields()
-        .find((field) => field.name().equals(assigneeName))
-        ?.id()
-        .toString();
-
-      expect(statusFieldId).toBeDefined();
-      expect(assigneeFieldId).toBeDefined();
+      const statusFieldId = statusId.toString();
+      const assigneeFieldId = assigneeId.toString();
 
       await db
         .updateTable('field')
@@ -1611,16 +1609,29 @@ describe('PostgresTableRepository (pg)', () => {
         ._unsafeUnwrap()
         .map((fieldId) => fieldId.toString());
 
-      expect(orderedVisibleFieldIds).toEqual([
-        primaryFieldId,
-        statusFieldId as string,
-        assigneeFieldId as string,
-      ]);
+      expect(orderedVisibleFieldIds).toEqual([primaryFieldId, statusFieldId, assigneeFieldId]);
 
+      // Legacy tables can tie on every fallback key. Field lists and undo snapshots
+      // must still agree even after an update changes the physical row order.
+      await db
+        .updateTable('field')
+        .set({ order: 2, created_time: new Date('2026-01-01T00:00:00Z') })
+        .where('id', 'in', [statusFieldId, assigneeFieldId])
+        .execute();
+      const spec = table.specs().byId(table.id()).build()._unsafeUnwrap();
+      const single = (await repo.findOne(context, spec))._unsafeUnwrap();
+      const [listed] = (await repo.find(context, spec))._unsafeUnwrap();
+      for (const hydrated of [single, listed!]) {
+        expect(hydrated.getFields().map((field) => field.id().toString())).toEqual([
+          primaryFieldId,
+          assigneeFieldId,
+          statusFieldId,
+        ]);
+      }
       await db
         .updateTable('field')
         .set({ is_pending: true })
-        .where('id', '=', assigneeFieldId as string)
+        .where('id', '=', assigneeFieldId)
         .execute();
 
       const loadedWithPendingField = await repo

@@ -20,6 +20,10 @@ import {
 
 const stringData = 'John\t20\tlight\nTom\t30\tmedium\nBob\t40\theavy';
 
+vi.mock('@teable/openapi', () => ({
+  clipboardFieldSchema: {},
+}));
+
 vi.mock('@teable/core', () => {
   return {
     __esModule: true,

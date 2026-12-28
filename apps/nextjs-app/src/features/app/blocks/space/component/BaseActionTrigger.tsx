@@ -74,6 +74,11 @@ import {
 } from '@/features/app/components/space/template/host-context';
 import { usePublicFileEnabled } from '@/features/app/hooks/usePublicFileEnabled';
 import { getBaseDisplayName } from '@/features/app/utils/base-name';
+import {
+  exportFailureToastId,
+  translateTransferError,
+  translateTransferMessages,
+} from '@/features/app/utils/base-transfer-message';
 import { downloadUrlWithFileName } from '@/features/app/utils/download-url';
 import { BaseShareDialog } from '../../base/base-side-bar/BaseShareDialog';
 import { useDuplicateBaseStore } from '../../base/duplicate/useDuplicateBaseStore';
@@ -260,6 +265,7 @@ export const BaseActionTrigger: React.FC<React.PropsWithChildren<IBaseActionTrig
   const [exportState, setExportState] = React.useState<'idle' | 'loading' | 'done'>('idle');
   const [exportDownloadUrl, setExportDownloadUrl] = React.useState<string | null>(null);
   const [exportDownloadFileName, setExportDownloadFileName] = React.useState<string | null>(null);
+  const [exportWarning, setExportWarning] = React.useState<string>();
   const [exportProgressMessage, setExportProgressMessage] = React.useState<string | null>(null);
   const [exportProgress, setExportProgress] = React.useState<IExportBaseProgressEvent | null>(null);
   const [showSlowTip, setShowSlowTip] = React.useState(false);
@@ -268,6 +274,7 @@ export const BaseActionTrigger: React.FC<React.PropsWithChildren<IBaseActionTrig
   const [includeData, setIncludeData] = React.useState(true);
   const slowTipTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const exportAbortControllerRef = React.useRef<AbortController | null>(null);
+  const notifiedExportError = React.useRef<string | undefined>(undefined);
   const baseStore = useDuplicateBaseStore();
   const queryClient = useQueryClient();
   // t() receives runtime keys for stream phases, so keep the cast local to this component.
@@ -424,6 +431,7 @@ export const BaseActionTrigger: React.FC<React.PropsWithChildren<IBaseActionTrig
       setExportState('idle');
       setExportDownloadUrl(null);
       setExportDownloadFileName(null);
+      setExportWarning(undefined);
       setExportProgressMessage(null);
       setExportProgress(null);
       setShowSlowTip(false);
@@ -435,12 +443,14 @@ export const BaseActionTrigger: React.FC<React.PropsWithChildren<IBaseActionTrig
   }, [exportConfirm]);
 
   React.useEffect(() => {
-    if (!exportConfirm || exportState !== 'loading') return;
+    if (exportState !== 'loading') return;
 
     const handleExportComplete = (e: Event) => {
       const detail = (e as CustomEvent).detail as {
         downloadUrl: string;
         fileName: string;
+        warning?: string;
+        errorMessage?: string;
         baseId?: string;
         baseName: string;
         isSuccess: boolean;
@@ -452,6 +462,9 @@ export const BaseActionTrigger: React.FC<React.PropsWithChildren<IBaseActionTrig
         ? detail.baseId === base.id
         : detail.baseName === getBaseDisplayName(base.name, t);
       if (isThisBase) {
+        // Escape closes the dialog but the stream still receives the terminal event.
+        if (!detail.isSuccess) notifiedExportError.current = detail.errorMessage;
+        if (!exportConfirm) return;
         if (slowTipTimerRef.current) {
           clearTimeout(slowTipTimerRef.current);
           slowTipTimerRef.current = null;
@@ -460,6 +473,7 @@ export const BaseActionTrigger: React.FC<React.PropsWithChildren<IBaseActionTrig
           e.preventDefault(); // Handled by dialog, skip toast
           setExportDownloadUrl(detail.downloadUrl);
           setExportDownloadFileName(detail.fileName);
+          setExportWarning(detail.warning);
           setExportState('done');
         } else {
           // Export failed — close dialog, let toast show the error
@@ -509,9 +523,37 @@ export const BaseActionTrigger: React.FC<React.PropsWithChildren<IBaseActionTrig
     setDeleteConfirm(false);
   };
 
+  const showExportError = (error: unknown) => {
+    if (
+      error instanceof HttpError &&
+      error.data &&
+      typeof error.data === 'object' &&
+      'domainCode' in error.data
+    ) {
+      if (error.status === 400 && error.data.domainCode === 'base.library_transfer_invalid') {
+        const reason = translateTransferError(error.data, t) ?? error.message;
+        // Keep the notification with the project name and its mark-as-read action.
+        if (notifiedExportError.current === reason) return;
+        toast.error(reason, {
+          id: exportFailureToastId(base.id, reason),
+          // Sonner merges options on ID reuse. A retry must not acknowledge an earlier failure.
+          onDismiss: undefined,
+          classNames: { title: '!whitespace-pre-line' },
+        });
+        return;
+      }
+      if (error.status === 429 && error.data.domainCode === 'base.export_busy') {
+        toast.error(t('space:tip.exportBusy'));
+        return;
+      }
+    }
+    toast.error(t('notification.exportBase.failedText'));
+  };
+
   const handleStartExport = async () => {
     if (exportAbortControllerRef.current) return;
     const controller = new AbortController();
+    notifiedExportError.current = undefined;
     exportAbortControllerRef.current = controller;
     setExportState('loading');
     setShowSlowTip(false);
@@ -533,20 +575,16 @@ export const BaseActionTrigger: React.FC<React.PropsWithChildren<IBaseActionTrig
       if (controller.signal.aborted) return;
       setExportDownloadUrl(result.data.previewUrl);
       setExportDownloadFileName(result.data.fileName);
+      setExportWarning(
+        translateTransferMessages(result.data.warningI18n, t) ?? result.data.warning
+      );
       setExportState('done');
     } catch (error) {
       if (controller.signal.aborted) return;
       setExportState('idle');
       setExportProgressMessage(null);
       setExportProgress(null);
-      const isBusy =
-        error instanceof HttpError &&
-        error.status === 429 &&
-        typeof error.data === 'object' &&
-        error.data !== null &&
-        'domainCode' in error.data &&
-        error.data.domainCode === 'base.export_busy';
-      toast.error(t(isBusy ? 'space:tip.exportBusy' : 'notification.exportBase.failedText'));
+      showExportError(error);
     } finally {
       if (exportAbortControllerRef.current === controller) {
         exportAbortControllerRef.current = null;
@@ -754,6 +792,14 @@ export const BaseActionTrigger: React.FC<React.PropsWithChildren<IBaseActionTrig
               <p className="mt-2 text-center text-sm text-muted-foreground">
                 {t('space:tip.exportReadyDescription', { importHint: t('space:tip.exportTips2') })}
               </p>
+              {exportWarning && (
+                <p
+                  role="status"
+                  className="mt-2 max-h-36 w-full overflow-auto whitespace-pre-line break-words text-sm text-warning"
+                >
+                  {exportWarning}
+                </p>
+              )}
               <a
                 href={exportDownloadUrl || ''}
                 download={exportDownloadFileName || undefined}
@@ -784,7 +830,7 @@ export const BaseActionTrigger: React.FC<React.PropsWithChildren<IBaseActionTrig
                   </p>
                   <div className="flex items-center gap-2 rounded-md border bg-muted px-3 py-2.5 text-sm text-muted-foreground">
                     <Info className="size-4 shrink-0" />
-                    <span>Tips: {t('space:tip.exportTips3')}</span>
+                    <span>{t('space:tip.exportTips3')}</span>
                   </div>
                 </div>
 

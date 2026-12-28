@@ -475,13 +475,21 @@ export class PastePreparationService {
   }
 
   applyWriteScope(
-    preparation: PastePreparation,
-    execution: RecordWritePluginExecution
+    preparation: Pick<
+      PastePreparation,
+      | 'persistedTable'
+      | 'editableColumns'
+      | 'updateOperations'
+      | 'createOperations'
+      | 'columnExpansion'
+    >,
+    execution: RecordWritePluginExecution,
+    expandedFields: ReadonlyArray<FieldId> | undefined = preparation.columnExpansion?.newFields.map(
+      (field) => field.id()
+    )
   ): Result<PasteWriteScopeResult, DomainError> {
     return execution.getScope().andThen((scope) => {
-      const expandedFieldIds = new Set(
-        preparation.columnExpansion?.newFields.map((field) => field.id().toString()) ?? []
-      );
+      const expandedFieldIds = new Set(expandedFields?.map((id) => id.toString()));
       const updateOperations: PasteUpdateOperation[] = [];
       for (const operation of preparation.updateOperations) {
         const record = toTableRecord(preparation.persistedTable, operation.existingRecord);

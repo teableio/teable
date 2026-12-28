@@ -76,7 +76,7 @@ export type IRecordHistoryActorMapVo = z.infer<typeof recordHistoryActorMapSchem
 
 export const recordHistoryVoSchema = z.object({
   historyList: z.array(recordHistoryItemVoSchema),
-  userMap: userMapVoSchema,
+  userMap: z.record(userMapVoSchema.keyType, userMapVoSchema.valueType.partial({ email: true })),
   // Optional for older servers; current reads resolve persisted actors within the caller's scope.
   actorMap: recordHistoryActorMapSchema
     .meta({

@@ -54,6 +54,7 @@ import {
   RangeType,
   saveQueryParams,
   shareViewCopy,
+  TEMPORARY_PASTE_SKIPPED_USER_COUNT_HEADER,
   temporaryPaste,
 } from '@teable/openapi';
 import type { CombinedSelection, IRecordIndexMap } from '@teable/sdk';
@@ -119,6 +120,7 @@ import { useSyncSelectionStore } from './useSelectionStore';
 
 const clearToastId = 'clearToastId';
 const archiveToastId = 'archiveToastId';
+const temporaryPasteCountHeader = TEMPORARY_PASTE_SKIPPED_USER_COUNT_HEADER.toLowerCase();
 
 // Mirrors the global axios interceptor (queryClient.tsx): stream/SSE requests bypass it, so
 // usage-limit responses must open the upgrade modal here instead of surfacing raw errors.
@@ -169,7 +171,7 @@ type PendingPasteSelection = {
 };
 type PasteSelectionRequestOptions = {
   affectedRows: number;
-  updateTemporaryData?: (records: ITemporaryPasteVo) => void;
+  updateTemporaryData?: (records: ITemporaryPasteVo) => void | Promise<void>;
 };
 
 const toSelectionIdsRo = (selectionRo: IClearByIdRo | IDeleteByIdRo): ISelectionIdsRo => {
@@ -298,6 +300,7 @@ export const useSelectionOperation = (props?: {
   const [pendingPasteSelection, setPendingPasteSelection] = useState<PendingPasteSelection | null>(
     null
   );
+  const streamedPasteSkippedUserCount = useRef<number | undefined>(undefined);
 
   const closeDeleteProgressDialog = useCallback(() => {
     setIsDeleteProgressOpen(false);
@@ -1085,11 +1088,32 @@ export const useSelectionOperation = (props?: {
 
   const { confirm } = useConfirm();
 
+  const showPasteSuccess = useCallback(
+    (count = 0, toastId?: string | number | null) => {
+      if (toastId == null && count <= 0) return;
+      toast.success(t('table:table.actionTips.pasteSuccessful'), {
+        ...(toastId != null ? { id: toastId } : {}),
+        ...(count > 0
+          ? { description: t('table:table.actionTips.pasteSkippedMembers', { count }) }
+          : {}),
+      });
+    },
+    [t]
+  );
+
+  useEffect(() => {
+    // Outside live regions are hidden from assistive technology while the progress modal is open.
+    if (isPasteProgressOpen || streamedPasteSkippedUserCount.current == null) return;
+    const count = streamedPasteSkippedUserCount.current;
+    streamedPasteSkippedUserCount.current = undefined;
+    showPasteSuccess(count);
+  }, [isPasteProgressOpen, showPasteSuccess]);
+
   const executePasteSelectionRequest = useCallback(
     async (
       pasteRo: IPasteByIdRo,
       totalCount: number,
-      updateTemporaryData?: (records: ITemporaryPasteVo) => void,
+      updateTemporaryData?: PasteSelectionRequestOptions['updateTemporaryData'],
       temporaryRanges?: IPasteRo['ranges']
     ) => {
       if (updateTemporaryData) {
@@ -1101,17 +1125,17 @@ export const useSelectionOperation = (props?: {
           ],
           header: pasteRo.header,
         });
-        updateTemporaryData(res.data);
-        return { streamed: false as const };
+        await updateTemporaryData(res.data);
+        return Number(res.headers[temporaryPasteCountHeader]) || undefined;
       }
 
       if (shouldUsePasteSelectionStream(totalCount)) {
         openPasteConfirmationDialog(pasteRo, totalCount);
-        return { streamed: true as const };
+        return;
       }
 
-      await pasteReq(pasteRo);
-      return { streamed: false as const };
+      const { data } = await pasteReq(pasteRo);
+      return data.skippedUserCount;
     },
     [openPasteConfirmationDialog, pasteReq, temporaryPasteReq]
   );
@@ -1162,7 +1186,7 @@ export const useSelectionOperation = (props?: {
       options: PasteSelectionRequestOptions
     ) => {
       const { affectedRows, updateTemporaryData } = options;
-      await textPasteHandlerWithData(
+      return textPasteHandlerWithData(
         clipboard,
         selection,
         async (content, type, ranges, header) => {
@@ -1175,7 +1199,7 @@ export const useSelectionOperation = (props?: {
             content,
             header,
           } as IPasteByIdRo;
-          await executePasteSelectionRequest(pasteRo, affectedRows, updateTemporaryData, ranges);
+          return executePasteSelectionRequest(pasteRo, affectedRows, updateTemporaryData, ranges);
         }
       );
     },
@@ -1220,7 +1244,7 @@ export const useSelectionOperation = (props?: {
         return;
       }
 
-      await handleTextPasteSelection(
+      return handleTextPasteSelection(
         { html: params.html, text: params.text, hasHtml: params.hasHtml },
         selection,
         recordMap,
@@ -1252,7 +1276,7 @@ export const useSelectionOperation = (props?: {
       e: React.ClipboardEvent,
       selection: CombinedSelection,
       recordMap: IRecordIndexMap,
-      updateTemporaryData?: (records: ITemporaryPasteVo) => void
+      updateTemporaryData?: PasteSelectionRequestOptions['updateTemporaryData']
     ) => {
       if (!viewId || !tableId) return;
 
@@ -1293,7 +1317,7 @@ export const useSelectionOperation = (props?: {
         : toast.loading(t('table:table.actionTips.pasting'));
 
       try {
-        await performPasteSelection(
+        const skippedUserCount = await performPasteSelection(
           {
             hasTextType: types.includes(ClipboardTypes.text),
             html,
@@ -1308,9 +1332,7 @@ export const useSelectionOperation = (props?: {
             updateTemporaryData,
           }
         );
-        if (toastId) {
-          toast.success(t('table:table.actionTips.pasteSuccessful'), { id: toastId });
-        }
+        showPasteSuccess(skippedUserCount, toastId);
       } catch (e) {
         handlePasteRequestError(e, toastId);
       }
@@ -1323,6 +1345,7 @@ export const useSelectionOperation = (props?: {
       t,
       confirmPasteSelectionIfNeeded,
       performPasteSelection,
+      showPasteSuccess,
       handlePasteRequestError,
     ]
   );
@@ -1646,6 +1669,9 @@ export const useSelectionOperation = (props?: {
 
       setPasteSummary(streamResult.done);
       setPasteProgressStatus(streamResult.errors.length ? 'partial' : 'success');
+      if (!streamResult.errors.length) {
+        streamedPasteSkippedUserCount.current = streamResult.done.data.skippedUserCount;
+      }
 
       return streamResult.errors.length > 0;
     },

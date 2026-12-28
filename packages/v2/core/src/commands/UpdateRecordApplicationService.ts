@@ -31,6 +31,7 @@ import { isOmittedComputedEventField } from '../domain/table/fields/fieldPredica
 import { FieldType } from '../domain/table/fields/FieldType';
 import type { FieldKeyMapping } from '../domain/table/records/RecordCreateResult';
 import { RecordUpdateResult as SingleRecordUpdateResult } from '../domain/table/records/RecordUpdateResult';
+import { RecordByIdSpec } from '../domain/table/records/specs/RecordByIdSpec';
 import { SetRowOrderValueSpec } from '../domain/table/records/specs/values/SetRowOrderValueSpec';
 import { TableRecord } from '../domain/table/records/TableRecord';
 import type { Table } from '../domain/table/Table';
@@ -355,15 +356,32 @@ export class UpdateRecordApplicationService {
       // write. Re-resolving them would reject historical user references after membership
       // revocation (or account deletion) and would overwrite the stored presentation snapshot.
       // Only the replay service can install this execution context; public writes still resolve.
-      if (mutateSpec && !ExecutionContextPort.isUndoRedoReplay(context)) {
-        const needsResolution =
-          yield* handler.recordMutationSpecResolver.needsResolution(mutateSpec);
-        if (needsResolution) {
-          mutateSpec = yield* await handler.recordMutationSpecResolver.resolveAndReplace(
-            context,
-            table.id(),
-            mutateSpec
-          );
+      const needsResolution =
+        mutateSpec != null &&
+        !ExecutionContextPort.isUndoRedoReplay(context) &&
+        (yield* handler.recordMutationSpecResolver.needsResolution(mutateSpec));
+      const retainedUserFieldIds =
+        needsResolution && context.config?.retainStoredUsersOnUpdate
+          ? tableForUpdate
+              .getFields()
+              .filter(
+                (field) =>
+                  field.type().equals(FieldType.user()) &&
+                  !field.computed().toBoolean() &&
+                  resolvedFieldValues.get(field.id().toString()) != null
+              )
+              .map((field) => field.id())
+          : undefined;
+      if (mutateSpec && needsResolution) {
+        // Attachment and link resolution keep their normal pre-transaction timing.
+        const resolvedSpec = yield* await handler.recordMutationSpecResolver.resolveAndReplace(
+          context,
+          table.id(),
+          mutateSpec,
+          retainedUserFieldIds?.length ? { phase: 'non-users' } : undefined
+        );
+        if (resolvedSpec !== mutateSpec) {
+          mutateSpec = resolvedSpec;
           updatedRecord = yield* mutateSpec.mutate(updatedRecord);
         }
       }
@@ -398,21 +416,50 @@ export class UpdateRecordApplicationService {
               );
               tableEvents = tableFlowResult.events;
             }
+            let specToPersist = mutateSpec;
+            let recordToPersist = updatedRecord;
+            if (specToPersist && retainedUserFieldIds?.length) {
+              // Lock and read the exact cell before retaining anything; a concurrent removal
+              // between the planning read and persistence must not turn into a re-addition.
+              const { records } = yield* await handler.tableRecordQueryRepository.find(
+                transactionContext,
+                tableForUpdate,
+                RecordByIdSpec.create(command.recordId),
+                {
+                  mode: 'stored',
+                  lockForUpdate: true,
+                  projectionFieldIds: retainedUserFieldIds,
+                }
+              );
+              const stored = records[0];
+              if (!stored) {
+                return err(
+                  domainError.notFound({ code: 'record.not_found', message: 'Record not found' })
+                );
+              }
+              specToPersist = yield* await handler.recordMutationSpecResolver.resolveAndReplace(
+                transactionContext,
+                tableForUpdate.id(),
+                specToPersist,
+                { phase: 'users', storedFields: stored.fields }
+              );
+              recordToPersist = yield* specToPersist.mutate(recordToPersist);
+            }
             yield* await pluginExecution.beforePersist(transactionContext);
             let mutation: TableRecordRepositoryPort.RecordMutationResult = {
               mutationApplied: false,
             };
-            if (mutateSpec) {
+            if (specToPersist) {
               const fillLinkTitleForeignTables =
                 yield* await handler.foreignTableLoaderService.loadForLinkTitleFill(
                   transactionContext,
-                  [mutateSpec]
+                  [specToPersist]
                 );
               mutation = yield* await handler.tableRecordRepository.updateOne(
                 transactionContext,
                 tableForUpdate,
                 command.recordId,
-                mutateSpec,
+                specToPersist,
                 {
                   ...(fillLinkTitleForeignTables.size > 0
                     ? { fillLinkTitles: true, fillLinkTitleForeignTables }
@@ -479,7 +526,7 @@ export class UpdateRecordApplicationService {
               changedFieldValues.delete(fieldId);
             }
             if (mutationApplied) {
-              for (const entry of updatedRecord.fields().entries()) {
+              for (const entry of recordToPersist.fields().entries()) {
                 const fieldId = entry.fieldId.toString();
                 const newValue = entry.value.toValue();
                 if (changedFieldValues.has(fieldId) || computedFieldIds.has(fieldId)) {
@@ -596,6 +643,7 @@ export class UpdateRecordApplicationService {
                   nextOrder,
                   updatedFieldValues,
                   changes,
+                  recordToPersist,
                   noOpCurrentRecord,
                   recordActors: noOpCurrentRecord ?? mutation.recordActors,
                 },
@@ -732,7 +780,7 @@ export class UpdateRecordApplicationService {
           ...(mutationResult.mutation.mutationApplied === false
             ? {}
             : Object.fromEntries(
-                updatedRecord
+                mutationResult.recordToPersist
                   .fields()
                   .entries()
                   .map((entry) => [entry.fieldId.toString(), entry.value.toValue()])

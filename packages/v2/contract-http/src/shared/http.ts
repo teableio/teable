@@ -113,7 +113,13 @@ export const mapDomainErrorToHttpError = (error: DomainError): IHttpErrorDto => 
   return dto;
 };
 
-const VCS_CONFLICT_CODES = new Set([
+const HTTP_CONFLICT_CODES = new Set([
+  COMPUTE_PAUSED_WRITE_BLOCKED_CODE,
+  'schema_coordination.busy',
+  'record.sync_stale',
+  'table.delete_outcome_unknown',
+  'table.fieldless_active_references',
+  'db.lock_timeout',
   'vcs.cas_conflict',
   'vcs.non_fast_forward',
   'vcs.not_enabled',
@@ -132,13 +138,7 @@ export const mapDomainErrorToHttpStatus = (error: DomainError): HttpErrorStatus 
   if (isUnauthorizedError(error)) return 401;
   if (isForbiddenError(error)) return 403;
   if (isNotImplementedError(error)) return 501;
-  if (error.code === COMPUTE_PAUSED_WRITE_BLOCKED_CODE) return 409;
-  if (error.code === 'schema_coordination.busy') return 409;
-  if (error.code === 'table.delete_outcome_unknown') return 409;
-  if (error.code === 'table.fieldless_active_references') return 409;
-  // A conditional write waited past its lock budget behind another write: retryable.
-  if (error.code === 'db.lock_timeout') return 409;
-  if (VCS_CONFLICT_CODES.has(error.code)) return 409;
+  if (HTTP_CONFLICT_CODES.has(error.code)) return 409;
   if (error.code === DB_STATEMENT_TIMEOUT_CODE) return 504;
   if (IMPORT_SOURCE_INTERRUPTED_CODES.has(error.code)) return 504;
   if (isValidationError(error) || isConflictError(error) || isInvariantError(error)) return 400;

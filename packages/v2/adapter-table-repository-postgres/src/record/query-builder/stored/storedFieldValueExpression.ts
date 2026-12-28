@@ -41,7 +41,7 @@ const buildTypedNullExpression = (field: Field): Result<RawBuilder<unknown>, Dom
  */
 export const buildStoredFieldValueExpression = (
   field: Field,
-  tableAlias: string,
+  tableAlias: string | undefined,
   column: string
 ): Result<StoredFieldValueExpression, DomainError> => {
   if (field.computed().toBoolean() && field.hasError().isError()) {
@@ -52,7 +52,7 @@ export const buildStoredFieldValueExpression = (
   }
 
   return ok({
-    expression: sql.id(tableAlias, column),
+    expression: tableAlias ? sql.id(tableAlias, column) : sql.id(column),
     usesErrorFallback: false,
   });
 };

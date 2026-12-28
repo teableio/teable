@@ -278,7 +278,11 @@ export default abstract class StorageAdapter {
     newPath?: string
   ): Promise<string>;
 
-  abstract downloadFile(bucket: string, path: string): Promise<ReadableStream>;
+  abstract downloadFile(
+    bucket: string,
+    path: string,
+    signal?: AbortSignal
+  ): Promise<ReadableStream>;
 
   /** Whether an object is stored under exactly this path. */
   abstract fileExists(bucket: string, path: string): Promise<boolean>;

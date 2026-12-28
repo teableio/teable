@@ -5,6 +5,7 @@ import {
   Delete,
   Get,
   Headers,
+  HttpCode,
   Param,
   Patch,
   Post,
@@ -28,6 +29,7 @@ import {
   formSubmitRoSchema,
   optionalRecordOrderSchema,
   insertAttachmentRoSchema,
+  syncRecordsRoSchema,
   upsertRecordsRoSchema,
 } from '@teable/openapi';
 import type {
@@ -48,6 +50,8 @@ import type {
   IUpdateRecordRo,
   IUpdateRecordsRo,
   IFormSubmitRo,
+  ISyncRecordsRo,
+  ISyncRecordsVo,
   IUpsertRecordsRo,
   IUpsertRecordsVo,
   IInsertAttachmentRo,
@@ -254,7 +258,9 @@ export class RecordOpenApiController {
   ): Promise<IRecord[]> {
     await this.shareViewScopeService.assertUpdateRecords(tableId, updateRecordsRo);
 
-    return await this.recordOpenApiV2Service.updateRecords(tableId, updateRecordsRo);
+    return await this.recordOpenApiV2Service.updateRecords(tableId, updateRecordsRo, {
+      allowStoredUserRetention: true,
+    });
   }
 
   @UseV2Feature('createRecord')
@@ -280,6 +286,23 @@ export class RecordOpenApiController {
   ): Promise<IUpsertRecordsVo> {
     await this.assertUpsertAccess(tableId, upsertRecordsRo);
     return this.recordOpenApiV2Service.upsertRecords(tableId, upsertRecordsRo, isAiInternal);
+  }
+
+  @UseV2Feature('createRecord')
+  @Permissions('record|read', 'record|create', 'record|update', 'record|delete')
+  @Post('sync')
+  @HttpCode(200)
+  async syncRecords(
+    @Param('tableId') tableId: string,
+    @Body(new ZodValidationPipe(syncRecordsRoSchema)) input: ISyncRecordsRo
+  ): Promise<ISyncRecordsVo> {
+    if (this.cls.get('shareViewId')) {
+      throw new CustomHttpException(
+        'Record sync requires unrestricted access to the table',
+        HttpErrorCode.RESTRICTED_RESOURCE
+      );
+    }
+    return this.recordOpenApiV2Service.syncRecords(tableId, input);
   }
 
   /** Enforce share and write permissions for both community and EE before upserting. */

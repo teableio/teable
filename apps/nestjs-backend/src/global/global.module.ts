@@ -28,6 +28,7 @@ import { PermissionModule } from '../features/auth/permission.module';
 import { DataLoaderModule } from '../features/data-loader/data-loader.module';
 import { ModelModule } from '../features/model/model.module';
 import { SearchAdmissionService } from '../features/search-admission/search-admission.service';
+import { SharedRecordResponseInterceptor } from '../features/share/shared-record-response.interceptor';
 import { DataDbHealthService } from '../features/space/data-db-health.service';
 import { DataDbMigrationService } from '../features/space/data-db-migration.service';
 import { SpaceDataDbMigrationGuardService } from '../features/space/space-data-db-migration-guard.service';
@@ -139,6 +140,10 @@ const globalModules = {
     {
       provide: APP_INTERCEPTOR,
       useClass: RouteTracingInterceptor,
+    },
+    {
+      provide: APP_INTERCEPTOR,
+      useClass: SharedRecordResponseInterceptor,
     },
   ],
   exports: [

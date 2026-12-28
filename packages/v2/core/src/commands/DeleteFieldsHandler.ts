@@ -7,6 +7,7 @@ import {
   FieldDeletionPreparationService,
 } from '../application/services/FieldDeletionPreparationService';
 import { FieldDeletionSideEffectService } from '../application/services/FieldDeletionSideEffectService';
+import { withFieldDeletionBoundaries } from '../application/services/FieldDeletionUndo';
 import {
   FieldOperationPluginRunner,
   type FieldOperationPluginExecution,
@@ -159,7 +160,8 @@ export class DeleteFieldsHandler implements ICommandHandler<
           ? yield* await handler.fieldUndoRedoSnapshotService.captureMany(
               context,
               initialTable,
-              fieldIds
+              fieldIds,
+              { tablesBeforeDeletionById: preparation.tablesBeforeDeletionById }
             )
           : [];
       let fieldDeleteSnapshotCompletion: IFieldDeleteSnapshotSinkCompletion | undefined;
@@ -252,6 +254,10 @@ export class DeleteFieldsHandler implements ICommandHandler<
       }
       yield* await sideEffectPluginExecution.guard();
 
+      // A metadata retry can see a new boundary even when the data snapshot already committed.
+      if (command.refreshInverse) {
+        yield* await command.refreshInverse(preparation);
+      }
       const deletedFieldReferences =
         context.undoRedo?.deletedFieldReferences ?? new Map<string, string[]>();
       const updateResult = yield* await handler.tableUpdateFlow.execute(
@@ -368,7 +374,10 @@ export class DeleteFieldsHandler implements ICommandHandler<
           toUndoRedoStackAppendContext(context),
           updateResult.table.id(),
           {
-            undoCommand: composeUndoRedoCommands([...targetUndoLeaves, ...relatedUndoLeaves]),
+            undoCommand: withFieldDeletionBoundaries(
+              composeUndoRedoCommands([...targetUndoLeaves, ...relatedUndoLeaves]),
+              preparation
+            ),
             redoCommand,
           }
         );

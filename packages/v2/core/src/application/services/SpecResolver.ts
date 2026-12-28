@@ -10,6 +10,8 @@ export interface ICellValueSpecResolver<TSpec extends ICellValueSpec = ICellValu
   resolveSpecs(
     context: IExecutionContext,
     tableId: TableId,
-    specs: ReadonlyArray<TSpec>
+    specs: ReadonlyArray<TSpec>,
+    /** Returns the stored value of the exact cell targeted by the indexed spec. */
+    storedValueAt?: (index: number) => unknown
   ): Promise<Result<ReadonlyArray<ICellValueSpec>, DomainError>>;
 }

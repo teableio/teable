@@ -8,10 +8,11 @@ import { TableName } from '../../TableName';
 import { createNewLinkField } from '../FieldFactory';
 import { FieldId } from '../FieldId';
 import { FieldName } from '../FieldName';
-import type { LinkField } from '../types/LinkField';
+import { LinkField } from '../types/LinkField';
 import { LinkFieldConfig } from '../types/LinkFieldConfig';
 import { SingleLineTextField } from '../types/SingleLineTextField';
 import { FieldDeletionSideEffectVisitor } from './FieldDeletionSideEffectVisitor';
+import { LinkFieldUpdateSideEffectVisitor } from './LinkFieldUpdateSideEffectVisitor';
 
 const createBaseId = (seed: string) => BaseId.create(`bse${seed.repeat(16)}`);
 const createTableId = (seed: string) => TableId.create(`tbl${seed.repeat(16)}`);
@@ -229,7 +230,7 @@ describe('FieldDeletionSideEffectVisitor', () => {
     expect(sideEffectsResult._unsafeUnwrap()).toHaveLength(0);
   });
 
-  it('returns an error when the foreign table no longer has the symmetric field', () => {
+  it.each(['missing', 'text'])('skips %s targets on deletion and one-way conversion', (target) => {
     const baseId = createBaseId('w')._unsafeUnwrap();
     const hostTableId = createTableId('x')._unsafeUnwrap();
     const foreignTableId = createTableId('y')._unsafeUnwrap();
@@ -251,24 +252,30 @@ describe('FieldDeletionSideEffectVisitor', () => {
       primaryFieldName: 'Foreign Name',
     });
 
-    const linkField = createNewLinkField({
+    const options = {
+      relationship: 'manyOne',
+      foreignTableId: foreignTableId.toString(),
+      lookupFieldId: foreignPrimaryId.toString(),
+      symmetricFieldId: target === 'text' ? foreignPrimaryId.toString() : `fld${'c'.repeat(16)}`,
+    };
+    const previousConfig = LinkFieldConfig.create(options)._unsafeUnwrap();
+    const nextConfig = LinkFieldConfig.create({ ...options, isOneWay: true })._unsafeUnwrap();
+    const identity = {
       id: createFieldId('b')._unsafeUnwrap(),
       name: FieldName.create('Link')._unsafeUnwrap(),
-      config: LinkFieldConfig.create({
-        relationship: 'manyOne',
-        foreignTableId: foreignTableId.toString(),
-        lookupFieldId: foreignPrimaryId.toString(),
-      })._unsafeUnwrap(),
-      baseId,
-      hostTableId,
-    })._unsafeUnwrap();
-
-    const result = FieldDeletionSideEffectVisitor.collect([linkField], {
-      table: hostTable,
-      foreignTables: [foreignTable],
+    };
+    const previous = LinkField.create({ ...identity, config: previousConfig })._unsafeUnwrap();
+    const currentField = LinkField.create({ ...identity, config: nextConfig })._unsafeUnwrap();
+    const context = { table: hostTable, foreignTables: [foreignTable] };
+    const deletion = FieldDeletionSideEffectVisitor.collect([previous], context);
+    const conversion = LinkFieldUpdateSideEffectVisitor.create(context).collect({
+      currentField,
+      previousConfig,
+      nextConfig,
     });
 
-    expect(result.isErr()).toBe(true);
+    expect(deletion._unsafeUnwrap()).toEqual([]);
+    expect(conversion._unsafeUnwrap()).toEqual([]);
   });
 
   it('collect preserves only link deletion effects when mixed with plain fields', () => {

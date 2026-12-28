@@ -2,6 +2,7 @@ import { err, ok } from 'neverthrow';
 import type { Result } from 'neverthrow';
 import { z } from 'zod';
 
+import type { RefreshFieldDeletionInverse } from '../application/services/FieldDeletionUndo';
 import { BaseId } from '../domain/base/BaseId';
 import { domainError, type DomainError } from '../domain/shared/DomainError';
 import { FieldId } from '../domain/table/fields/FieldId';
@@ -22,12 +23,17 @@ export class DeleteFieldsCommand extends TableUpdateCommand {
     readonly baseId: BaseId,
     readonly tableId: TableId,
     readonly fieldIds: ReadonlyArray<FieldId>,
-    readonly trashId: string | undefined
+    readonly trashId: string | undefined,
+    readonly refreshInverse?: RefreshFieldDeletionInverse
   ) {
     super(baseId, tableId);
   }
 
-  static create(raw: unknown, replayTrashId?: string): Result<DeleteFieldsCommand, DomainError> {
+  static create(
+    raw: unknown,
+    replayTrashId?: string,
+    refreshInverse?: RefreshFieldDeletionInverse
+  ): Result<DeleteFieldsCommand, DomainError> {
     const parsed = deleteFieldsInputSchema.safeParse(raw);
     if (!parsed.success) {
       return err(
@@ -43,7 +49,14 @@ export class DeleteFieldsCommand extends TableUpdateCommand {
     return BaseId.create(parsed.data.baseId).andThen((baseId) =>
       TableId.create(parsed.data.tableId).andThen((tableId) =>
         createFieldIds(parsed.data.fieldIds).map(
-          (fieldIds) => new DeleteFieldsCommand(baseId, tableId, dedupeFieldIds(fieldIds), trashId)
+          (fieldIds) =>
+            new DeleteFieldsCommand(
+              baseId,
+              tableId,
+              dedupeFieldIds(fieldIds),
+              trashId,
+              refreshInverse
+            )
         )
       )
     );

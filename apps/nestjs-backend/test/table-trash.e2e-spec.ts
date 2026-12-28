@@ -1054,6 +1054,150 @@ describe('Trash (e2e)', () => {
     );
   });
 
+  it('T16589 restores legacy computed field trash and replays only editable values', async () => {
+    const base = await createBase({
+      spaceId: globalThis.testConfig.spaceId,
+      name: 'Legacy field restore',
+    });
+    try {
+      const source = await createTable(base.id, {
+        name: 'Products',
+        fields: [{ name: 'Label', type: FieldType.SingleLineText }],
+        records: [{ fields: { Label: 'Original' } }],
+      });
+      const host = await createTable(base.id, {
+        name: 'Orders',
+        fields: [
+          { name: 'Label', type: FieldType.SingleLineText },
+          { name: 'Quantity', type: FieldType.Number },
+          { name: 'Note', type: FieldType.SingleLineText },
+        ],
+        records: [
+          { fields: { Label: 'First', Quantity: 2, Note: 'Keep this note' } },
+          { fields: { Label: 'Second', Quantity: 3 } },
+        ],
+      });
+      const { id: tableId } = host;
+      const [, quantity, note] = host.fields;
+      const [sourceRecord] = source.records;
+      const link = await createField(tableId, {
+        type: FieldType.Link,
+        options: { relationship: Relationship.ManyMany, foreignTableId: source.id },
+      });
+      await updateRecords(tableId, {
+        fieldKeyType: FieldKeyType.Id,
+        records: host.records.map(({ id }) => ({
+          id,
+          fields: { [link.id]: [{ id: sourceRecord.id }] },
+        })),
+      });
+      const formula = await createField(tableId, {
+        name: 'Double quantity',
+        type: FieldType.Formula,
+        options: { expression: `{${quantity.id}} * 2` },
+      });
+      const lookupOptions = {
+        foreignTableId: source.id,
+        linkFieldId: link.id,
+        lookupFieldId: source.fields[0].id,
+      };
+      const lookup = await createField(tableId, {
+        name: 'Product label',
+        type: FieldType.SingleLineText,
+        isLookup: true,
+        lookupOptions,
+      });
+      const sequence = await createField(tableId, { name: 'Sequence', type: FieldType.AutoNumber });
+      const computedIds = [formula.id, lookup.id, sequence.id];
+      const readRows = () => Promise.all(host.records.map(({ id }) => getRecord(tableId, id)));
+      const expectComputed = async (label: string, quantityOffset: number) => {
+        await vi.waitFor(
+          async () => {
+            const rows = await readRows();
+            expect(rows.map(({ fields }) => fields[formula.id])).toEqual([
+              (2 + quantityOffset) * 2,
+              (3 + quantityOffset) * 2,
+            ]);
+            expect(rows.map(({ fields }) => fields[lookup.id])).toEqual([[label], [label]]);
+            expect(rows.map(({ fields }) => fields[sequence.id])).toEqual([1, 2]);
+          },
+          { timeout: 10_000, interval: 200 }
+        );
+      };
+      await expectComputed('Original', 0);
+
+      for (const [index, mode] of ['direct', 'stream'].entries()) {
+        const ids = mode === 'direct' ? computedIds : [...computedIds, note.id];
+        const beforeDelete = await readRows();
+        expect((await deleteFields(tableId, ids)).headers['x-teable-v2']).toBe('true');
+        const [{ id: trashId }] = (await waitForTableTrashItems(tableId)).data.trashItems;
+        const where = { id: trashId };
+        const row = await prisma.tableTrash.findUniqueOrThrow({ where });
+        const snapshot = JSON.parse(row.snapshot) as { fields: { id: string }[] };
+        await prisma.tableTrash.update({
+          where,
+          data: {
+            snapshot: JSON.stringify({
+              ...snapshot,
+              fields: snapshot.fields.map((field) =>
+                field.id === lookup.id
+                  ? { ...field, type: FieldType.SingleLineText, isLookup: true, lookupOptions }
+                  : field
+              ),
+              // Old snapshots captured visible cells, including computed values.
+              records: beforeDelete.map(({ id, fields }) => ({
+                id,
+                fields: Object.fromEntries(
+                  ids
+                    .filter((fieldId) => fields[fieldId] != null)
+                    .map((fieldId) => [fieldId, fields[fieldId]])
+                ),
+              })),
+            }),
+          },
+        });
+
+        const offset = index + 1;
+        const label = `Updated ${offset}`;
+        await updateRecords(source.id, {
+          fieldKeyType: FieldKeyType.Id,
+          records: [{ id: sourceRecord.id, fields: { [source.fields[0].id]: label } }],
+        });
+        await updateRecords(tableId, {
+          fieldKeyType: FieldKeyType.Id,
+          records: host.records.map(({ id }, i) => ({
+            id,
+            fields: { [quantity.id]: 2 + i + offset },
+          })),
+        });
+
+        if (mode === 'direct') {
+          expect((await restoreTrash(trashId, tableId)).status).toBe(201);
+        } else {
+          const response = await fetch(
+            axios.getUri({
+              url: urlBuilder('/trash/restore-field/{trashId}/stream', { trashId }),
+              params: { tableId },
+            }),
+            { method: 'POST', headers: { Accept: 'text/event-stream', Cookie: cookie } }
+          );
+          expect((await readRestoreTrashStream(response)).at(-1)).toEqual({
+            id: 'done',
+            totalCount: 1,
+            updatedCount: 1,
+          });
+        }
+        await expectComputed(label, offset);
+        const [first, second] = await readRows();
+        expect(first.fields[note.id]).toBe('Keep this note');
+        expect(second.fields[note.id] ?? null).toBeNull();
+        expect(await prisma.tableTrash.findUnique({ where })).toBeNull();
+      }
+    } finally {
+      await permanentDeleteBase(base.id);
+    }
+  }, 60_000);
+
   describe('Restoring table trash items', () => {
     let tableId: string;
 
@@ -1364,9 +1508,8 @@ describe('Trash (e2e)', () => {
           },
         });
 
-        const targetRecord = (
-          await getRecords(foreignTable.id, { fieldKeyType: FieldKeyType.Id })
-        ).records[0];
+        const targetRecord = (await getRecords(foreignTable.id, { fieldKeyType: FieldKeyType.Id }))
+          .records[0];
         const createRes = await createRecords(tableId, {
           fieldKeyType: FieldKeyType.Id,
           records: [{ fields: { [linkField.id]: [{ id: targetRecord.id }] } }],

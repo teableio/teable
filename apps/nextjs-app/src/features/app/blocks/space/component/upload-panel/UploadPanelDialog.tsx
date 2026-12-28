@@ -30,6 +30,7 @@ import { useRouter } from 'next/router';
 import { useTranslation } from 'next-i18next';
 import React from 'react';
 import { getBaseDisplayName } from '@/features/app/utils/base-name';
+import { translateTransferError } from '@/features/app/utils/base-transfer-message';
 import { spaceConfig } from '@/features/i18n/space.config';
 import { useUpgradeCtaEnabled } from '../../../../hooks/useUpgradeCtaEnabled';
 import { ImportLogPanel, type ILogEntry, type ITableImportProgress } from './ImportLogPanel';
@@ -305,8 +306,9 @@ export const UploadPanelDialog = (props: IUploadPanelDialogProps) => {
       setTableProgresses({});
       showImportSuccessToast(baseId, getBaseDisplayName(result.data.base.name, t));
     } catch (err) {
-      const { status, code } = err as HttpError;
+      const { status, code, data } = err as HttpError;
       const localized =
+        translateTransferError(data, t) ||
         getHttpErrorMessage(err as HttpError, tAny, 'sdk') ||
         (err instanceof Error ? err.message : 'Unknown error');
 

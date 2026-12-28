@@ -301,13 +301,14 @@ export class KeyvUndoRedoStore implements IUndoRedoStore {
     return this.enqueueScope(scope, () => this.appendUnlocked(scope, entry, expectedRevision));
   }
 
-  private async appendUnlocked(scope: UndoScope, entry: UndoEntryInput, expectedRevision?: number) {
+  private async loadForWrite(scope: UndoScope) {
     const loaded = await this.loadState(scope);
     if (loaded.isErr()) return err(loaded.error);
     const state = loaded.value;
-    await this.recoverExpiredCompletion(scope, state);
+    await this.recoverInterruptedCompletion(scope, state);
     this.commitSucceededLoaded(state);
-    if (this.isLiveReservation(state.reservation)) {
+    // A failed replay retains progress for a retry, but no longer owns the stack.
+    if (state.reservation?.inFlight && this.isLiveReservation(state.reservation)) {
       return err(
         domainError.conflict({
           code: 'undo_redo.reservation_conflict',
@@ -316,6 +317,27 @@ export class KeyvUndoRedoStore implements IUndoRedoStore {
         })
       );
     }
+    return ok(state);
+  }
+
+  async discardRedo(scope: UndoScope) {
+    return this.enqueueScope(scope, async () => {
+      const loaded = await this.loadForWrite(scope);
+      if (loaded.isErr()) return err(loaded.error);
+      const state = loaded.value;
+      if (state.cursor === state.entryIds.length) return ok(undefined);
+      const discarded = state.groups.splice(this.appliedGroupCount(state));
+      state.entryIds.length = state.cursor;
+      await this.persistAfterCursorChange(scope, state, state.cursor);
+      await this.deleteDiscarded(scope, discarded);
+      return ok(undefined);
+    });
+  }
+
+  private async appendUnlocked(scope: UndoScope, entry: UndoEntryInput, expectedRevision?: number) {
+    const loaded = await this.loadForWrite(scope);
+    if (loaded.isErr()) return err(loaded.error);
+    const state = loaded.value;
     if (expectedRevision !== undefined && expectedRevision !== state.revision) {
       return err(
         domainError.conflict({
@@ -508,7 +530,7 @@ export class KeyvUndoRedoStore implements IUndoRedoStore {
     const loaded = await this.loadState(scope);
     if (loaded.isErr()) return err(loaded.error);
     const state = loaded.value;
-    await this.recoverExpiredCompletion(scope, state);
+    await this.recoverInterruptedCompletion(scope, state);
     if (
       (expectedRevision !== undefined && expectedRevision !== state.revision) ||
       (expectedGeneration !== undefined && expectedGeneration !== (state.generation ?? null))
@@ -929,11 +951,12 @@ export class KeyvUndoRedoStore implements IUndoRedoStore {
     return reservation.leaseUntil > this.now();
   }
 
-  private async recoverExpiredCompletion(scope: UndoScope, state: LoadedState) {
+  private async recoverInterruptedCompletion(scope: UndoScope, state: LoadedState) {
     const pending = state.reservation;
     if (
       pending?.mode === 'undo' &&
-      !this.isLiveReservation(pending) &&
+      pending.executionStatus === 'reserved' &&
+      (!pending.inFlight || !this.isLiveReservation(pending)) &&
       (await this.isUndoCheckpointReady?.(scope, pending.token))
     ) {
       pending.executionStatus = 'succeeded';
@@ -1096,17 +1119,22 @@ export class KeyvUndoRedoStore implements IUndoRedoStore {
     return ok(this.attachScope(scope, this.composeGroupedEntry(entries)));
   }
 
+  private appliedGroupCount(state: LoadedState) {
+    let appliedCount = 0;
+    let appliedGroupCount = 0;
+    while (appliedCount < state.cursor) {
+      appliedCount += this.groupEntryCount(state.groups[appliedGroupCount++]!);
+    }
+    return appliedGroupCount;
+  }
+
   private async appendGroupedEntry(
     scope: UndoScope,
     entry: StoredUndoEntry,
     state: LoadedState,
     groupPosition?: 'start' | 'continue'
   ) {
-    let appliedCount = 0;
-    let appliedGroupCount = 0;
-    while (appliedCount < state.cursor) {
-      appliedCount += this.groupEntryCount(state.groups[appliedGroupCount++]!);
-    }
+    const appliedGroupCount = this.appliedGroupCount(state);
     const appliedGroups = state.groups.slice(0, appliedGroupCount);
     const matching = entry.groupId
       ? appliedGroups.filter((group) => group.groupId === entry.groupId)
@@ -1203,6 +1231,11 @@ export class KeyvUndoRedoStore implements IUndoRedoStore {
       },
       state.inline
     );
+    await this.deleteDiscarded(scope, discarded);
+    return ok(undefined);
+  }
+
+  private async deleteDiscarded(scope: UndoScope, discarded: StoredGroup[]) {
     await this.clearRedoRetryMarkers(scope);
     for (const removed of discarded) {
       for (const range of removed.ranges) {
@@ -1211,7 +1244,6 @@ export class KeyvUndoRedoStore implements IUndoRedoStore {
         }
       }
     }
-    return ok(undefined);
   }
 
   private async loadState(scope: UndoScope) {

@@ -120,10 +120,6 @@ const getResultTypePair = (field: Record<string, unknown>): Record<string, unkno
   return {};
 };
 
-export type RestoreFieldInputOptions = {
-  readonly deferConstraints?: boolean;
-};
-
 export type DeferredFieldConstraint = {
   readonly fieldId: string;
   readonly notNull?: boolean;
@@ -131,8 +127,7 @@ export type DeferredFieldConstraint = {
 };
 
 export const toRestoreFieldCreateInput = (
-  rawField: unknown,
-  inputOptions?: RestoreFieldInputOptions
+  rawField: unknown
 ): Result<ITableFieldInput, DomainError> => {
   if (!isRecord(rawField)) {
     return err(
@@ -144,7 +139,6 @@ export const toRestoreFieldCreateInput = (
   }
 
   const field = rawField;
-  const deferConstraints = inputOptions?.deferConstraints === true;
   const common = defined({
     id: field.id,
     name: field.name,
@@ -152,8 +146,8 @@ export const toRestoreFieldCreateInput = (
     description: field.description,
     aiConfig: field.aiConfig,
     isPrimary: field.isPrimary,
-    notNull: deferConstraints && field.notNull === true ? false : field.notNull,
-    unique: deferConstraints && field.unique === true ? false : field.unique,
+    notNull: field.notNull,
+    unique: field.unique,
   });
 
   // A stored lookup has the type of the field it shows: that of a rollup does not make it one.

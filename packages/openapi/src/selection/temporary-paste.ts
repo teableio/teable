@@ -1,11 +1,13 @@
 import type { RouteConfig } from '@asteasolutions/zod-to-openapi';
-import { fieldVoSchema, recordSchema } from '@teable/core';
+import { recordSchema } from '@teable/core';
 import { axios } from '../axios';
 import { registerRoute, urlBuilder } from '../utils';
 import { z } from '../zod';
+import { clipboardFieldSchema } from './paste';
 import { rangesRoSchema } from './range';
 
 export const TEMPORARY_PASTE_URL = '/table/{tableId}/selection/temporaryPaste';
+export const TEMPORARY_PASTE_SKIPPED_USER_COUNT_HEADER = 'X-Teable-Skipped-User-Count';
 
 export const temporaryPasteRoSchema = rangesRoSchema
   .pick({
@@ -22,7 +24,7 @@ export const temporaryPasteRoSchema = rangesRoSchema
         description: 'Content to paste',
         example: 'John\tDoe\tjohn.doe@example.com',
       }),
-    header: z.array(fieldVoSchema).optional().meta({
+    header: z.array(clipboardFieldSchema).optional().meta({
       description: 'Table header for paste operation',
       example: [],
     }),
@@ -59,6 +61,12 @@ export const temporaryPasteRoute: RouteConfig = registerRoute({
   responses: {
     200: {
       description: 'Paste successfully',
+      headers: {
+        [TEMPORARY_PASTE_SKIPPED_USER_COUNT_HEADER]: {
+          description: 'Number of distinct copied users unavailable in the destination.',
+          schema: { type: 'integer', minimum: 1 },
+        },
+      },
       content: {
         'application/json': {
           schema: temporaryPasteVoSchema,

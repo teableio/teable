@@ -27,6 +27,7 @@ describe('public oRPC share capability isolation', () => {
       name: 'public share attacker', fields: [
         { name: 'Name', type: FieldType.SingleLineText },
         { name: 'Hidden secret', type: FieldType.SingleLineText },
+        { name: 'Member', type: FieldType.User },
       ],
     });
     victim = await createTable(globalThis.testConfig.baseId, {
@@ -34,7 +35,11 @@ describe('public oRPC share capability isolation', () => {
       name: 'public share victim', fields: [{ name: 'Private', type: FieldType.SingleLineText }],
     });
     recordId = (await createRecords(table.id, { fieldKeyType: FieldKeyType.Id,
-      records: [{ fields: { [table.fields[0].id]: 'public value', [table.fields[1].id]: 'hidden-cell-secret' } }] })).records[0].id;
+      records: [{ fields: {
+        [table.fields[0].id]: 'public value',
+        [table.fields[1].id]: 'hidden-cell-secret',
+        [table.fields[2].id]: { id: globalThis.testConfig.userId },
+      } }] })).records[0].id;
     victimRecordId = (await createRecords(victim.id, { fieldKeyType: FieldKeyType.Id,
       records: [{ fields: { [victim.fields[0].id]: 'private value' } }] })).records[0].id;
     shareId = (await enableShareView({ tableId: table.id, viewId: table.views[0].id })).data.shareId;
@@ -108,6 +113,8 @@ describe('public oRPC share capability isolation', () => {
     const records = (await listed.json()).data.records;
     expect(records).toHaveLength(1);
     expect(records[0].fields).not.toHaveProperty(table.fields[1].id);
+    expect(records[0].fields[table.fields[2].id]).toMatchObject({ id: globalThis.testConfig.userId });
+    expect(records[0].fields[table.fields[2].id]).not.toHaveProperty('email');
     expect(JSON.stringify(records)).not.toContain('hidden-cell-secret');
     for (const [path, input] of [
       ['listRecords', { projection: [table.fields[1].id] }],

@@ -9,6 +9,7 @@ import { sql, type RawBuilder } from 'kysely';
 import { err, ok, safeTry } from 'neverthrow';
 import type { Result } from 'neverthrow';
 import { match } from 'ts-pattern';
+import { buildStoredFieldValueExpression } from '../query-builder/stored/storedFieldValueExpression';
 
 dayjs.extend(utc);
 dayjs.extend(timezone);
@@ -375,7 +376,7 @@ const resolveColumn = (
     const column = yield* dbFieldName.value();
     return ok({
       name: tableAlias ? `${tableAlias}.${column}` : column,
-      reference: tableAlias ? sql.id(tableAlias, column) : sql.id(column),
+      reference: (yield* buildStoredFieldValueExpression(field, tableAlias, column)).expression,
     });
   }).mapErr((error) =>
     core.domainError.invariant({

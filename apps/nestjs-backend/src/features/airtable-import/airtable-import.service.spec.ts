@@ -1,7 +1,8 @@
+import { Logger } from '@nestjs/common';
 import { FieldKeyType, FieldType, HttpErrorCode, Relationship, ViewType } from '@teable/core';
 import type { IViewRo } from '@teable/core';
 import type { IImportAirtableIssue } from '@teable/openapi';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CustomHttpException } from '../../custom.exception';
 import { AirtableImportService } from './airtable-import.service';
 import type {
@@ -356,5 +357,90 @@ describe('AirtableImportService.createLinkFields', () => {
     expect(
       await run({ renameError: new Error('read failed'), nameAfterwards: ' Sources ' })
     ).toEqual([]);
+  });
+});
+
+describe('AirtableImportService.reorderFields', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const reorder = async (findMany: () => Promise<{ id: string }[]>) => {
+    const updateColumnMeta = vi.fn(async () => undefined);
+    const instance = new AirtableImportService(
+      null as never,
+      null as never,
+      null as never,
+      null as never,
+      { updateColumnMeta } as never,
+      null as never,
+      { field: { findMany } } as never,
+      null as never,
+      null as never,
+      null as never,
+      null as never,
+      undefined
+    );
+    await instance['reorderFields']({
+      airtableTables: [
+        {
+          id: 'tblSource',
+          name: 'Source',
+          primaryFieldId: 'fldName',
+          fields: [
+            { id: 'fldName', name: 'Name', type: 'singleLineText' },
+            { id: 'fldSkipped', name: 'Skipped', type: 'multipleLookupValues' },
+            { id: 'fldLink', name: 'Link', type: 'multipleRecordLinks' },
+            { id: 'fldNotes', name: 'Notes', type: 'multilineText' },
+          ],
+          views: [],
+        },
+      ],
+      tableIdMap: { tblSource: 'tblCreated' },
+      tableViewIds: { tblCreated: ['viwFirst', 'viwSecond'] },
+      fieldIdMap: {
+        fldName: 'fldCreatedName',
+        fldSkipped: 'fldNeverCreated',
+        fldLink: 'fldCreatedLink',
+        fldNotes: 'fldCreatedNotes',
+      },
+    });
+    return updateColumnMeta;
+  };
+
+  it('restores the order of the created fields when a planned field was skipped', async () => {
+    const updateColumnMeta = await reorder(async () => [
+      { id: 'fldCreatedName' },
+      { id: 'fldCreatedNotes' },
+      { id: 'fldCreatedLink' },
+    ]);
+    const order = [
+      { fieldId: 'fldCreatedName', columnMeta: { order: 0 } },
+      { fieldId: 'fldCreatedLink', columnMeta: { order: 1 } },
+      { fieldId: 'fldCreatedNotes', columnMeta: { order: 2 } },
+    ];
+    expect(updateColumnMeta.mock.calls).toEqual([
+      ['tblCreated', 'viwFirst', order],
+      ['tblCreated', 'viwSecond', order],
+    ]);
+  });
+
+  it('does not fail the import when the created fields cannot be read', async () => {
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const updateColumnMeta = await reorder(async () => {
+      throw new Error('database unavailable');
+    });
+    const order = [
+      { fieldId: 'fldCreatedName', columnMeta: { order: 0 } },
+      { fieldId: 'fldNeverCreated', columnMeta: { order: 1 } },
+      { fieldId: 'fldCreatedLink', columnMeta: { order: 2 } },
+      { fieldId: 'fldCreatedNotes', columnMeta: { order: 3 } },
+    ];
+    expect(updateColumnMeta.mock.calls).toEqual([
+      ['tblCreated', 'viwFirst', order],
+      ['tblCreated', 'viwSecond', order],
+    ]);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('database unavailable'));
   });
 });

@@ -68,7 +68,8 @@ export class MemoryUndoRedoStore implements IUndoRedoStore {
   ): Promise<Result<void, DomainError>> {
     const state = this.getState(scope);
     this.commitSucceededReservation(state);
-    if (this.isLiveReservation(state.reservation)) {
+    // A failed replay retains progress for a retry, but no longer owns the stack.
+    if (state.reservation?.inFlight && this.isLiveReservation(state.reservation)) {
       return err(reservationConflict('Undo/redo reservation already held for this window'));
     }
     if (expectedRevision !== undefined && expectedRevision !== state.revision) {
@@ -128,6 +129,21 @@ export class MemoryUndoRedoStore implements IUndoRedoStore {
     if (entry.groupPosition === 'start') this.groupStarts.add(storedEntry);
     state.cursor = state.entries.length;
     state.revision += 1;
+    return ok(undefined);
+  }
+
+  async discardRedo(scope: UndoScope): Promise<Result<void, DomainError>> {
+    const state = this.getState(scope);
+    this.commitSucceededReservation(state);
+    if (this.isLiveReservation(state.reservation)) {
+      return err(reservationConflict('Undo/redo reservation already held for this window'));
+    }
+    if (state.cursor < state.entries.length) {
+      state.reservation = undefined;
+      delete state.redoRetryOperationId;
+      state.entries.length = state.cursor;
+      state.revision++;
+    }
     return ok(undefined);
   }
 

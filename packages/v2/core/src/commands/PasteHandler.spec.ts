@@ -2,11 +2,12 @@ import { err, ok } from 'neverthrow';
 import type { Result } from 'neverthrow';
 import { describe, expect, it } from 'vitest';
 
+import type { AttachmentValueResolverService } from '../application/services/AttachmentValueResolverService';
 import { LinkTitleResolverService } from '../application/services/LinkTitleResolverService';
 import { PasteLinkAutoResolveService } from '../application/services/PasteLinkAutoResolveService';
 import { PastePreparationService } from '../application/services/PastePreparationService';
 import type { RecordBatchCreationService } from '../application/services/RecordBatchCreationService';
-import type { RecordMutationSpecResolverService } from '../application/services/RecordMutationSpecResolverService';
+import { RecordMutationSpecResolverService } from '../application/services/RecordMutationSpecResolverService';
 import { RecordWriteSideEffectService } from '../application/services/RecordWriteSideEffectService';
 import type { RecordWriteUndoRedoPlanService } from '../application/services/RecordWriteUndoRedoPlanService';
 import { TableQueryService } from '../application/services/TableQueryService';
@@ -15,6 +16,10 @@ import type {
   UndoRedoStackEntryInput,
   UndoRedoStackService,
 } from '../application/services/UndoRedoStackService';
+import {
+  SharedUserPasteValue,
+  UserValueResolverService,
+} from '../application/services/UserValueResolverService';
 import { BaseId } from '../domain/base/BaseId';
 import { ActorId } from '../domain/shared/ActorId';
 import { domainError, type DomainError } from '../domain/shared/DomainError';
@@ -3054,6 +3059,97 @@ describe('PasteHandler', () => {
   });
 
   describe('PasteStreamApplicationService', () => {
+    it('skips a member removed after the preceding chunk was written', async () => {
+      const { table, tableId, textFieldId, userFieldId } = buildTableWithUser();
+      const tableRepository = new FakeTableRepository();
+      tableRepository.tables.push(table);
+      const tableQueryService = new TableQueryService(tableRepository);
+      const recordQueryRepository = new FakeTableRecordQueryRepository();
+      const targetRecordIds = [`rec${'a'.repeat(16)}`, `rec${'b'.repeat(16)}`];
+      recordQueryRepository.records = targetRecordIds.map((id) => ({
+        id,
+        fields: { [textFieldId.toString()]: 'Before' },
+        version: 1,
+        createdByActorType: null,
+        createdByActorId: null,
+        lastModifiedByActorType: null,
+        lastModifiedByActorId: null,
+      }));
+      const recordRepository = new FakeTableRecordRepository();
+      const eventBus = new FakeEventBus();
+      const unitOfWork = new FakeUnitOfWork();
+      const user = { id: 'usrMember123', name: 'Member', email: null };
+      let isCollaborator = true;
+      recordRepository.onUpdatedRecord = () => {
+        isCollaborator = false;
+      };
+      const resolver = new RecordMutationSpecResolverService(
+        new LinkTitleResolverService(tableRepository, recordQueryRepository),
+        { supports: () => false } as unknown as AttachmentValueResolverService,
+        new UserValueResolverService({
+          listTableUsersByIdentifiers: async (_tableId, identifiers) =>
+            ok(isCollaborator && identifiers.includes(user.id) ? [user] : []),
+          listUsersByIds: async () => ok([]),
+          listUsersByIdentityPairs: async () => ok([]),
+        })
+      );
+      const handler = new PasteStreamApplicationService(
+        tableQueryService,
+        createTableUpdateFlow(tableRepository, eventBus, unitOfWork),
+        new FakeFieldCreationSideEffectService() as never,
+        new PastePreparationService(
+          tableQueryService,
+          recordQueryRepository,
+          new FakeForeignTableLoaderService() as never
+        ),
+        recordRepository,
+        recordQueryRepository,
+        resolver,
+        noopPasteLinkAutoResolveService,
+        new RecordWriteSideEffectService(),
+        noopRecordWriteUndoRedoPlanService,
+        createRecordWritePluginRunner(),
+        noopUndoRedoService,
+        new EventBusDomainWriteTransaction(unitOfWork, eventBus)
+      );
+      const copiedUser = SharedUserPasteValue.mark({ id: user.id });
+      const command = PasteStreamCommand.create({
+        tableId: tableId.toString(),
+        viewId: table.views()[0]!.id().toString(),
+        ranges: [
+          [0, 0],
+          [1, 1],
+        ],
+        content: [
+          ['first chunk', copiedUser],
+          ['second chunk', copiedUser],
+        ],
+        targetRecordIds,
+        batchSize: 1,
+      })._unsafeUnwrap();
+      const skippedUserIds = new Set<string>();
+      const events = [];
+      for await (const event of handler.createStream(
+        { ...createContext(), sharedUserPasteSkippedIds: skippedUserIds },
+        command
+      )) {
+        events.push(event);
+      }
+
+      expect(events.filter((event) => event.id === 'error')).toEqual([]);
+      expect(events.at(-1)).toMatchObject({ id: 'done', updatedCount: 2 });
+      expect([...skippedUserIds]).toEqual([user.id]);
+      expect(
+        recordRepository.updated.map(({ record }) => [
+          record.fields().get(textFieldId)?.toValue(),
+          record.fields().get(userFieldId)?.toValue(),
+        ])
+      ).toEqual([
+        ['first chunk', expect.objectContaining({ id: user.id })],
+        ['second chunk', undefined],
+      ]);
+    });
+
     it('rejects explicit record targets that exceed the command budget before writes', async () => {
       const { table, tableId, textFieldId } = buildTable();
       const tableRepository = new FakeTableRepository();

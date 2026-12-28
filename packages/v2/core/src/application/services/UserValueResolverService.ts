@@ -37,6 +37,45 @@ const toUserItem = (user: UserLookupRecord): UserItem => {
   };
 };
 
+const redactedUserId = (value: unknown): string | undefined =>
+  value &&
+  typeof value === 'object' &&
+  'id' in value &&
+  typeof value.id === 'string' &&
+  !('email' in value)
+    ? value.id || undefined
+    : undefined;
+
+/** Internal clipboard value: only rich, redacted User cells opt into skipping. */
+export class SharedUserPasteValue {
+  private constructor(
+    readonly value: unknown,
+    readonly fallback?: { value: unknown }
+  ) {}
+
+  static mark(value: unknown): unknown {
+    if (!Array.isArray(value)) {
+      return redactedUserId(value) ? new SharedUserPasteValue(value) : value;
+    }
+    // A User lookup can add an outer list around the linked User field's values.
+    const items = value.some(Array.isArray) ? value.flat() : value;
+    return items.some(redactedUserId) ? new SharedUserPasteValue(items) : value;
+  }
+
+  withFallback(value: unknown): SharedUserPasteValue {
+    return new SharedUserPasteValue(this.value, { value });
+  }
+}
+
+/** Unforgeable by request JSON; must only come from the active batch's exact-ID lookup. */
+class ResolvedSharedPasteUser {
+  constructor(readonly item: UserItem) {}
+
+  get id() {
+    return this.item.id;
+  }
+}
+
 @injectable()
 export class UserValueResolverService implements ICellValueSpecResolver<
   SetUserValueSpec | SetUserValueByIdentifierSpec
@@ -50,10 +89,78 @@ export class UserValueResolverService implements ICellValueSpecResolver<
     return spec instanceof SetUserValueSpec || spec instanceof SetUserValueByIdentifierSpec;
   }
 
+  async resolveSharedPasteRows(
+    context: IExecutionContext,
+    tableId: TableId,
+    rows: ReadonlyArray<ReadonlyMap<string, unknown>>
+  ): Promise<Result<ReadonlyArray<ReadonlyMap<string, unknown>>, DomainError>> {
+    const skipped = context.sharedUserPasteSkippedIds;
+    if (!skipped) return ok(rows);
+    const ids = new Set<string>();
+    for (const row of rows) {
+      for (const input of row.values()) {
+        if (!(input instanceof SharedUserPasteValue)) continue;
+        const items = Array.isArray(input.value) ? input.value : [input.value];
+        for (const item of items) {
+          const id = redactedUserId(item);
+          if (id) ids.add(id);
+        }
+      }
+    }
+    if (!ids.size) return ok(rows);
+    const result = await this.userLookupService.listTableUsersByIdentifiers(
+      tableId.toString(),
+      [...ids],
+      context
+    );
+    if (result.isErr()) return err(result.error);
+    const usersById = new Map<string, ResolvedSharedPasteUser>();
+    for (const user of result.value) {
+      // The directory can search names and emails, but clipboard identities only match exact IDs.
+      if (ids.has(user.id)) usersById.set(user.id, new ResolvedSharedPasteUser(toUserItem(user)));
+    }
+    let skippedInBatch: Set<string> | undefined;
+    const resolvedRows = rows.map((row) => {
+      let resolved: Map<string, unknown> | undefined;
+      for (const [fieldId, input] of row) {
+        if (!(input instanceof SharedUserPasteValue)) continue;
+        const isArray = Array.isArray(input.value);
+        const items = isArray ? (input.value as unknown[]) : [input.value];
+        const available: unknown[] = [];
+        for (const item of items) {
+          if (item == null) continue;
+          const id = redactedUserId(item);
+          if (!id) {
+            available.push(item);
+            continue;
+          }
+          const user = usersById.get(id);
+          if (user) available.push(user);
+          else (skippedInBatch ??= new Set()).add(id);
+        }
+        resolved ??= new Map(row);
+        if (available.length) resolved.set(fieldId, isArray ? available : available[0]);
+        else if (input.fallback) resolved.set(fieldId, input.fallback.value);
+        else resolved.delete(fieldId);
+      }
+      return resolved ?? row;
+    });
+    if (skippedInBatch) {
+      const skippedUsers = skippedInBatch;
+      const recordCommittedSkips = () => {
+        for (const id of skippedUsers) skipped.add(id);
+      };
+      if (context.transaction?.afterCommit) context.transaction.afterCommit(recordCommittedSkips);
+      else recordCommittedSkips();
+    }
+    return ok(resolvedRows);
+  }
+
   async resolveSpecs(
     context: IExecutionContext,
     tableId: TableId,
-    specs: ReadonlyArray<SetUserValueSpec | SetUserValueByIdentifierSpec>
+    specs: ReadonlyArray<SetUserValueSpec | SetUserValueByIdentifierSpec>,
+    storedValueAt?: (index: number) => unknown
   ): Promise<Result<ReadonlyArray<ICellValueSpec>, DomainError>> {
     const service = this; // NOSONAR typescript:S7740 -- generator functions cannot be arrow functions, so `this` must be captured
     return safeTry<ReadonlyArray<ICellValueSpec>, DomainError>(async function* () {
@@ -75,15 +182,34 @@ export class UserValueResolverService implements ICellValueSpecResolver<
       const collaboratorScopedIds = new Set<string>();
       const identityPairs: { id: string; email: string }[] = [];
       const identifiers = new Set<string>();
+      let storedUsersAt: Map<number, ReadonlyMap<string, UserItem>> | undefined;
 
-      for (const spec of specs) {
+      for (const [index, spec] of specs.entries()) {
+        if (
+          storedValueAt &&
+          (spec instanceof SetUserValueByIdentifierSpec || spec.requireCollaborator)
+        ) {
+          const value = storedValueAt(index);
+          if (value != null) {
+            const { items } = normalizeUserValue(value);
+            const users = new Map<string, UserItem>();
+            for (const item of items) {
+              if (typeof item?.id === 'string' && item.id) users.set(item.id, item);
+            }
+            if (users.size > 0) {
+              storedUsersAt ??= new Map();
+              storedUsersAt.set(index, users);
+            }
+          }
+        }
+        const storedUsersById = storedUsersAt?.get(index);
         if (spec instanceof SetUserValueByIdentifierSpec) {
           for (const identifier of spec.identifiers) {
             const idResult = resolveIdentifier(String(identifier));
             if (idResult.isErr()) {
               return err(idResult.error);
             }
-            identifiers.add(idResult.value);
+            if (!storedUsersById?.has(idResult.value)) identifiers.add(idResult.value);
           }
           continue;
         }
@@ -92,6 +218,7 @@ export class UserValueResolverService implements ICellValueSpecResolver<
         if (rawValue == null) continue;
         const normalized = normalizeUserValue(rawValue);
         for (const item of spec.itemsToValidate ?? normalized.items) {
+          if (item instanceof ResolvedSharedPasteUser) continue;
           if (!item || typeof item !== 'object' || !('id' in item)) {
             return err(
               domainError.validation({
@@ -104,6 +231,7 @@ export class UserValueResolverService implements ICellValueSpecResolver<
           if (idResult.isErr()) {
             return err(idResult.error);
           }
+          if (storedUsersById?.has(idResult.value)) continue;
           if (spec.requireCollaborator) {
             collaboratorScopedIds.add(idResult.value);
             if (
@@ -122,15 +250,20 @@ export class UserValueResolverService implements ICellValueSpecResolver<
       }
 
       // Trusted stored values remain separate from caller-supplied identity pairs.
-      const strictUsersResult = yield* await service.userLookupService.listUsersByIds([
-        ...strictIds,
-      ]);
+      const strictUsersResult = yield* await service.userLookupService.listUsersByIds(
+        [...strictIds],
+        undefined,
+        context
+      );
       const scopedUsersResult = yield* await service.userLookupService.listTableUsersByIdentifiers(
         tableId.toString(),
-        [...collaboratorScopedIds, ...identifiers]
+        [...collaboratorScopedIds, ...identifiers],
+        context
       );
-      const pairedUsersResult =
-        yield* await service.userLookupService.listUsersByIdentityPairs(identityPairs);
+      const pairedUsersResult = yield* await service.userLookupService.listUsersByIdentityPairs(
+        identityPairs,
+        context
+      );
 
       const usersById = new Map<string, UserLookupRecord>();
       const pairedUsersById = new Map(pairedUsersResult.map((user) => [user.id, user]));
@@ -151,7 +284,8 @@ export class UserValueResolverService implements ICellValueSpecResolver<
 
       const resolvedSpecs: ICellValueSpec[] = [];
 
-      for (const spec of specs) {
+      for (const [index, spec] of specs.entries()) {
+        const storedUsersById = storedUsersAt?.get(index);
         if (spec instanceof SetUserValueByIdentifierSpec) {
           if (spec.identifiers.length === 0) {
             resolvedSpecs.push(
@@ -178,6 +312,11 @@ export class UserValueResolverService implements ICellValueSpecResolver<
               return err(keyResult.error);
             }
             const key = keyResult.value;
+            const retained = storedUsersById?.get(key);
+            if (retained) {
+              resolvedItems.push(retained);
+              continue;
+            }
             const user =
               scopedUsersById.get(key) ?? scopedUsersByEmail.get(key) ?? scopedUsersByName.get(key);
             // v1 parity: free-form text that matches no collaborator clears
@@ -208,11 +347,21 @@ export class UserValueResolverService implements ICellValueSpecResolver<
         const resolvedItems: UserItem[] = [];
 
         for (const item of spec.itemsToValidate ?? normalized.items) {
+          if (item instanceof ResolvedSharedPasteUser) {
+            resolvedItems.push(item.item);
+            continue;
+          }
           const idResult = resolveIdentifier(String(item.id));
           if (idResult.isErr()) {
             return err(idResult.error);
           }
           const id = idResult.value;
+          const retained = storedUsersById?.get(id);
+          if (retained) {
+            // An ID present in this cell keeps its stored profile, not the request's profile.
+            resolvedItems.push(retained);
+            continue;
+          }
           let user: UserLookupRecord | undefined;
           if (!spec.requireCollaborator) {
             user = usersById.get(id);

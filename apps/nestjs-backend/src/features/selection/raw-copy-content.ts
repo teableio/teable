@@ -1,6 +1,6 @@
 import { FieldType } from '@teable/core';
 
-interface CopyField {
+interface ICopyField {
   id: string;
   type: string;
   isLookup?: boolean | null;
@@ -11,12 +11,15 @@ interface CopyField {
  */
 export const buildRawCopyContent = (
   records: ReadonlyArray<{ fields: Record<string, unknown> }>,
-  fields: ReadonlyArray<CopyField>,
-  formattedRows: ReadonlyArray<ReadonlyArray<string>>
+  fields: ReadonlyArray<ICopyField>,
+  formattedRows: ReadonlyArray<ReadonlyArray<string>>,
+  options?: { shared: boolean }
 ): unknown[][] | undefined => {
   const userColumns = new Map(
     fields.flatMap((field, index) =>
-      field.type === FieldType.User && !field.isLookup ? [[index, field.id] as const] : []
+      field.type === FieldType.User && (!field.isLookup || options?.shared)
+        ? [[index, field.id] as const]
+        : []
     )
   );
   if (!userColumns.size) return undefined;
@@ -28,7 +31,8 @@ export const buildRawCopyContent = (
       const value = records[rowIndex]?.fields[fieldId];
       const projectUser = (item: unknown): unknown => {
         if (item == null) return null;
-        if (typeof item !== 'object' || Array.isArray(item)) {
+        if (Array.isArray(item)) return item.map(projectUser);
+        if (typeof item !== 'object') {
           throw new Error('Invalid user cell in copy source');
         }
         const user = item as { id?: unknown; title?: unknown; email?: unknown };
@@ -38,10 +42,10 @@ export const buildRawCopyContent = (
         return {
           id: user.id,
           ...(typeof user.title === 'string' ? { title: user.title } : {}),
-          ...(typeof user.email === 'string' ? { email: user.email } : {}),
+          ...(!options?.shared && typeof user.email === 'string' ? { email: user.email } : {}),
         };
       };
-      return Array.isArray(value) ? value.map(projectUser) : projectUser(value);
+      return projectUser(value);
     })
   );
 };

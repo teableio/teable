@@ -347,6 +347,20 @@ describe('S3 request checksums', () => {
   });
 });
 
+describe('S3 download cancellation', () => {
+  it('passes the caller signal to the pending GetObject request', async () => {
+    const storage = new S3Storage(mockS3Config(false));
+    const signal = new AbortController().signal;
+    const body = Readable.from([]);
+    const send = vi.fn().mockResolvedValue({ Body: body });
+    Object.assign(storage, { s3ClientPrivateNetwork: { send } });
+    await expect(storage.downloadFile('private-bucket', 'app/source.zip', signal)).resolves.toBe(
+      body
+    );
+    expect(send).toHaveBeenCalledWith(expect.anything(), { abortSignal: signal });
+  });
+});
+
 describe('S3 upload cancellation', () => {
   it.each(['error', 'close'] as const)(
     'cancels stalled multipart HTTP work on source %s and awaits cleanup',

@@ -645,6 +645,7 @@
       "copyFailed": "复制失败",
       "pasting": "正在粘贴…",
       "pasteSuccessful": "粘贴成功",
+      "pasteSkippedMembers": "已跳过不可用的成员：{{count}} 人",
       "pasteFailed": "粘贴失败",
       "pasteNoEditableFields": "所选字段为只读字段，无法粘贴。",
       "filling": "正在填充…",

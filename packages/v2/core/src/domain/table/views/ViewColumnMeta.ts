@@ -46,6 +46,34 @@ export const getDefaultViewColumnOrderByFieldId = (
   return new Map(orderedFieldIds.map((fieldId, index) => [fieldId.toString(), index]));
 };
 
+export type OrderedViewColumn = {
+  readonly id: string;
+  readonly order: number;
+};
+
+// Match projectViewForQuery: an existing entry without an order uses its default
+// position. A missing entry stays absent and is displayed after projected columns.
+export const orderedViewColumns = (
+  fields: ReadonlyArray<Field>,
+  primaryFieldId: FieldId,
+  raw: ViewColumnMetaValue
+): ReadonlyArray<OrderedViewColumn> => {
+  let defaults: ReadonlyMap<string, number> | undefined;
+  const columns: OrderedViewColumn[] = [];
+  for (const field of fields) {
+    const id = field.id().toString();
+    const entry = raw[id];
+    if (!entry) continue;
+    let order = entry.order;
+    if (order == null) {
+      defaults ??= getDefaultViewColumnOrderByFieldId(fields, primaryFieldId);
+      order = defaults.get(id)!;
+    }
+    columns.push({ id, order });
+  }
+  return columns.sort((a, b) => a.order - b.order);
+};
+
 /**
  * Gallery cards are titled with the primary field, so a gallery `visible: false`
  * on that column leaves the view with an unrenderable card grid. Payload builders

@@ -17,9 +17,11 @@ import {
 import type {
   IBaseNodeVo,
   IBaseShareByNodeIdVo,
+  ICopyVo,
   IGetBaseShareVo,
   IGetDashboardListVo,
   IListBaseCollaboratorUserVo,
+  IRecordGetCollaboratorsVo,
   IRecordsVo,
   ITableListVo,
   ITablePermissionVo,
@@ -33,6 +35,7 @@ import {
   BASE_SHARE_ID_HEADER,
   BaseNodeResourceType,
   COPY_BASE_SHARE,
+  COPY_BY_ID_URL,
   copyBaseShare,
   createBase,
   createBaseNode,
@@ -51,6 +54,7 @@ import {
   axios,
   disableShareView,
   DUPLICATE_VIEW,
+  deleteBaseCollaborator,
   deleteBaseShare,
   deleteDashboard,
   deletePlugin,
@@ -70,6 +74,7 @@ import {
   GET_DASHBOARD_LIST,
   GET_RECORDS_URL,
   GET_TABLE,
+  RECORD_GET_COLLABORATORS,
   GET_TABLE_SEARCH_VECTOR_STATUS,
   GET_TABLE_LIST,
   GET_TABLE_PERMISSION,
@@ -78,6 +83,7 @@ import {
   getBaseNodeList,
   getBaseShareByNodeId,
   getFields,
+  getRecordGetCollaborators,
   getTableList,
   getUserCollaborators,
   getBaseLevelShare,
@@ -93,12 +99,15 @@ import {
   PASTE_BY_ID_STREAM_URL,
   PASTE_BY_ID_URL,
   PluginPosition,
+  PrincipalType,
   publishPlugin,
   refreshBaseShare,
   SHARE_VIEW_GET,
+  SHARE_VIEW_ID_HEADER,
   submitPlugin,
   TEMPORARY_PASTE_URL,
   UPDATE_RECORD,
+  UPDATE_RECORDS,
   updateBaseShare,
   updateViewShareMeta,
   urlBuilder,
@@ -113,6 +122,7 @@ import {
   createRecords,
   createTable,
   deleteField,
+  deleteTable,
   getRecords,
   initApp,
   permanentDeleteBase,
@@ -1559,6 +1569,84 @@ describe('BaseShareController (e2e)', () => {
       );
       expect(memberView?.resourceMeta.createdByUser?.email).toBeTruthy();
     });
+
+    it('hides collaborator emails and disables email search on record collaborators for base and node shares', async () => {
+      const memberEmail = `record-collab-${getRandomString(8).toLowerCase()}@example.com`;
+      const memberAxios = await createNewUserAxios({ email: memberEmail, password: '12345678' });
+      const member = (await memberAxios.get<IUserMeVo>(USER_ME)).data;
+      const fieldName = `CollabOwner${getRandomString(4)}`;
+      const collabTable = await createTable(baseId, {
+        name: `record-collab-table-${getRandomString(6)}`,
+        fields: [
+          {
+            name: fieldName,
+            type: FieldType.User,
+            options: { isMultiple: false },
+          },
+        ],
+        records: [{ fields: { [fieldName]: { id: member.id, email: memberEmail } } }],
+      });
+      const fieldId = collabTable.fields!.find((field) => field.name === fieldName)!.id;
+      const nodeList = await getBaseNodeList(baseId);
+      const tableNodeId = nodeList.data.find((node) => node.resourceId === collabTable.id)!.id;
+
+      const shareIds: string[] = [];
+      try {
+        const nodeShare = await createBaseShare(baseId, { nodeId: tableNodeId });
+        shareIds.push(nodeShare.data.shareId);
+        const wholeBaseShare = await createBaseShare(baseId, {});
+        shareIds.push(wholeBaseShare.data.shareId);
+
+        // Owner still sees email and can match by email.
+        const ownerResponse = await getRecordGetCollaborators(collabTable.id, {
+          fieldId,
+          search: memberEmail,
+        });
+        expect(ownerResponse.status).toBe(200);
+        const ownerItem = ownerResponse.data.find((item) => item.userId === member.id);
+        expect(ownerItem?.email).toBe(memberEmail);
+
+        for (const shareId of shareIds) {
+          const headers = { [BASE_SHARE_ID_HEADER]: shareId };
+          const listRes = await anonymousUser.get<IRecordGetCollaboratorsVo>(
+            urlBuilder(RECORD_GET_COLLABORATORS, { tableId: collabTable.id }),
+            { headers, params: { fieldId }, validateStatus: () => true }
+          );
+          expect(listRes.status).toBe(200);
+          const found = listRes.data.find((item) => item.userId === member.id);
+          expect(found).toBeDefined();
+          for (const item of listRes.data) {
+            expect(item).not.toHaveProperty('email');
+          }
+
+          // Search by email must not act as a match oracle (name prefix equals userName, so use full email).
+          for (const search of [memberEmail, memberEmail.toUpperCase()]) {
+            const searchRes = await anonymousUser.get<IRecordGetCollaboratorsVo>(
+              urlBuilder(RECORD_GET_COLLABORATORS, { tableId: collabTable.id }),
+              { headers, params: { fieldId, search }, validateStatus: () => true }
+            );
+            expect(searchRes.status).toBe(200);
+            expect(searchRes.data).toEqual([]);
+          }
+
+          // Search by user name still works and returns no email.
+          const byName = await anonymousUser.get<IRecordGetCollaboratorsVo>(
+            urlBuilder(RECORD_GET_COLLABORATORS, { tableId: collabTable.id }),
+            { headers, params: { fieldId, search: member.name }, validateStatus: () => true }
+          );
+          expect(byName.status).toBe(200);
+          expect(byName.data.some((item) => item.userId === member.id)).toBe(true);
+          for (const item of byName.data) {
+            expect(item).not.toHaveProperty('email');
+          }
+        }
+      } finally {
+        for (const shareId of shareIds) {
+          await deleteBaseShare(baseId, shareId).catch(() => undefined);
+        }
+        await deleteTable(baseId, collabTable.id).catch(() => undefined);
+      }
+    });
   });
 
   describe('BaseShare - allowEdit permission', () => {
@@ -1838,6 +1926,9 @@ describe('BaseShareController (e2e)', () => {
         expect(created.status).toBe(201);
         const [record] = created.data.records;
         expect(record.fields[one.id]).toMatchObject({ id: first.id });
+        expect(record.fields[one.id]).not.toHaveProperty('email');
+        expect(record.fields[many.id]).toMatchObject([{ id: first.id }]);
+        expect(JSON.stringify(record.fields)).not.toContain('"email":');
 
         const updated = await loggedInUser.patch(
           urlBuilder(UPDATE_RECORD, { tableId: table.id, recordId: record.id }),
@@ -1853,7 +1944,16 @@ describe('BaseShareController (e2e)', () => {
           config
         );
         expect(updated.status).toBe(200);
+        expect(updated.data.fields[many.id]).toMatchObject([{ id: first.id }, { id: second.id }]);
+        expect(JSON.stringify(updated.data.fields)).not.toContain('"email":');
+        const read = await loggedInUser.get<IRecordsVo>(
+          urlBuilder(GET_RECORDS_URL, { tableId: table.id }),
+          { ...config, params: { fieldKeyType: FieldKeyType.Id } }
+        );
+        expect(read.data.records[0].fields[one.id]).toMatchObject({ id: second.id });
+        expect(JSON.stringify(read.data.records)).not.toContain('"email":');
         const stored = (await getRecords(table.id, { fieldKeyType: FieldKeyType.Id })).records[0];
+        expect(stored.fields[one.id]).toHaveProperty('email', expect.any(String));
         expect(stored.fields[one.id]).toMatchObject({ id: second.id });
         expect(stored.fields[many.id]).toMatchObject([{ id: first.id }, { id: second.id }]);
 
@@ -1864,8 +1964,129 @@ describe('BaseShareController (e2e)', () => {
         );
         expect(error?.status).toBe(400);
         expect(error?.data).toMatchObject({ domainCode: 'validation.field.user_not_found' });
+
+        await updateBaseShare(editBaseId, shareId, { allowEdit: false, allowCopy: true });
+        const copied = await loggedInUser.post<ICopyVo>(
+          urlBuilder(COPY_BY_ID_URL, { tableId: table.id }),
+          {
+            viewId: table.defaultViewId,
+            selection: { recordIds: [record.id], fieldIds: [one.id, many.id] },
+          },
+          config
+        );
+        expect(copied.data.header).toMatchObject([{ sharedUser: true }, { sharedUser: true }]);
+        expect(copied.data.rawContent).toMatchObject([
+          [{ id: second.id }, [{ id: first.id }, { id: second.id }]],
+        ]);
+        expect(JSON.stringify(copied.data.rawContent)).not.toContain('"email":');
       }
     );
+
+    it('retains a departed user only in their original cell when editing through a share', async () => {
+      const memberEmail = `share-former-member-${getRandomString(8).toLowerCase()}@test.com`;
+      const member = await createNewUserAxios({ email: memberEmail, password: 'TestPassword123!' });
+      const { id: departedId } = (await member.get<IUserMeVo>(USER_ME)).data;
+      await emailBaseInvitation({
+        baseId: editBaseId,
+        emailBaseInvitationRo: { emails: [memberEmail], role: Role.Viewer },
+      });
+
+      const table = await createTable(editBaseId, {
+        name: 'share-retains-departed-user',
+        fields: [
+          { name: 'Title', type: FieldType.SingleLineText },
+          {
+            name: 'Assignees',
+            type: FieldType.User,
+            options: { isMultiple: true, shouldNotify: false },
+          },
+          {
+            name: 'Reviewers',
+            type: FieldType.User,
+            options: { isMultiple: true, shouldNotify: false },
+          },
+        ],
+        records: [{ fields: { Title: 'Assigned' } }, { fields: { Title: 'Unassigned' } }],
+      });
+      const [, assignees, reviewers] = table.fields;
+      const [assigned, unassigned] = table.records;
+      const current = (await getUserCollaborators(editBaseId)).data.users.find(
+        ({ id }) => id !== departedId
+      )!;
+      const currentUser = { id: current.id, email: '' };
+      await updateRecord(table.id, assigned.id, {
+        record: { fields: { [assignees.id]: [{ id: departedId }] } },
+        fieldKeyType: FieldKeyType.Id,
+      });
+      await deleteBaseCollaborator({
+        baseId: editBaseId,
+        deleteBaseCollaboratorRo: { principalId: departedId, principalType: PrincipalType.User },
+      });
+
+      const { shareId: baseShareId } = (await createBaseShare(editBaseId, {})).data;
+      createdShareIds.push(baseShareId);
+      await updateBaseShare(editBaseId, baseShareId, { allowEdit: true });
+      const viewId = table.defaultViewId!;
+      const { shareId: viewShareId } = (await enableShareView({ tableId: table.id, viewId })).data;
+      await updateViewShareMeta(table.id, viewId, { allowEdit: true, includeRecords: true });
+      const patchView = (fields: Record<string, unknown>) =>
+        loggedInUser.patch(
+          urlBuilder(UPDATE_RECORD, { tableId: table.id, recordId: assigned.id }),
+          { record: { fields }, fieldKeyType: FieldKeyType.Id },
+          { headers: { [SHARE_VIEW_ID_HEADER]: viewShareId } }
+        );
+      const patchBase = (records: { id: string; fields: Record<string, unknown> }[]) =>
+        loggedInUser.patch(
+          urlBuilder(UPDATE_RECORDS, { tableId: table.id }),
+          { records, fieldKeyType: FieldKeyType.Id },
+          { headers: { [BASE_SHARE_ID_HEADER]: baseShareId } }
+        );
+      const retainedUser = { id: departedId, title: 'Forged profile', email: '' };
+      const userNotFound = { status: 400, data: { domainCode: 'validation.field.user_not_found' } };
+
+      // The regular record route remains collaborator-scoped for bare IDs.
+      const deniedWithoutShare = await getError(() =>
+        updateRecord(table.id, assigned.id, {
+          record: { fields: { [assignees.id]: [retainedUser, currentUser] } },
+          fieldKeyType: FieldKeyType.Id,
+        })
+      );
+      expect(deniedWithoutShare).toMatchObject(userNotFound);
+
+      expect((await patchView({ [assignees.id]: [retainedUser, currentUser] })).status).toBe(200);
+      const deniedOtherField = await getError(() => patchView({ [reviewers.id]: [retainedUser] }));
+      expect(deniedOtherField).toMatchObject(userNotFound);
+
+      const firstRowWithRetained = {
+        id: assigned.id,
+        fields: { [assignees.id]: [currentUser, retainedUser] },
+      };
+      const deniedOtherRecord = await getError(() =>
+        patchBase([
+          firstRowWithRetained,
+          { id: unassigned.id, fields: { [assignees.id]: [retainedUser] } },
+        ])
+      );
+      expect(deniedOtherRecord).toMatchObject(userNotFound);
+      const batch = await patchBase([
+        firstRowWithRetained,
+        { id: unassigned.id, fields: { [assignees.id]: [currentUser] } },
+      ]);
+      expect(batch.status).toBe(200);
+
+      const { records } = await getRecords(table.id, { fieldKeyType: FieldKeyType.Id });
+      expect(records.find(({ id }) => id === assigned.id)?.fields[assignees.id]).toMatchObject([
+        { id: current.id },
+        { id: departedId },
+      ]);
+      expect(records.find(({ id }) => id === unassigned.id)?.fields[assignees.id]).toMatchObject([
+        { id: current.id },
+      ]);
+
+      await patchView({ [assignees.id]: [currentUser] });
+      const deniedReaddition = await getError(() => patchBase([firstRowWithRetained]));
+      expect(deniedReaddition).toMatchObject(userNotFound);
+    });
 
     it('should deny anonymous user record creation even with allowEdit', async () => {
       const share = await createBaseShare(editBaseId, { nodeId: editTableNodeId });

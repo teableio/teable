@@ -53,6 +53,7 @@ import type { ITableFieldInput } from '../schemas/field';
 import { CommandHandler, type ICommandHandler } from './CommandHandler';
 import { CreateFieldsCommand } from './CreateFieldsCommand';
 import type { CreateFieldsResult } from './CreateFieldsHandler';
+import { isComputedFieldType } from './FieldValidation';
 import {
   extractDeferredFieldConstraints,
   extractRestoreFieldColumnMeta,
@@ -274,6 +275,7 @@ export class RestoreFieldStreamApplicationService {
       context,
       plan.table,
       plan.fields,
+      plan.fieldInputs,
       plan.records.length > 0
     );
     if (restoredOutcomeResult.isErr()) {
@@ -422,6 +424,7 @@ export class RestoreFieldStreamApplicationService {
         table: Table;
         trash: FieldTrashRepositoryPort.FieldTrashSnapshot;
         fields: ReadonlyArray<unknown>;
+        fieldInputs: ReadonlyArray<ITableFieldInput>;
         resumeRecords: ReadonlyArray<FieldTrashRepositoryPort.FieldTrashRecordSnapshot>;
         records: ReadonlyArray<FieldTrashRepositoryPort.FieldTrashRecordSnapshot>;
         totalCount: number;
@@ -447,18 +450,21 @@ export class RestoreFieldStreamApplicationService {
           domainError.conflict({ message: 'All fields in this trash entry already exist' })
         );
       }
-      const missingIds = new Set(
-        fields.flatMap((field) =>
-          field && typeof field === 'object' && 'id' in field ? [String(field.id)] : []
-        )
-      );
-      const compactedRecords = service.compactFieldRestoreRecords(trash.records, missingIds);
+      const fieldInputs = yield* service.normalizeRestoreFields(fields);
+      const writableIds = new Set<string>();
+      for (const { id, type } of fieldInputs) {
+        // Normalize first: legacy lookups have the type of the field they display.
+        if (id && type !== 'lookup' && !isComputedFieldType(type)) writableIds.add(id);
+      }
+      // Computed values come from field creation/backfill and current dependencies, not trash.
+      const compactedRecords = service.compactFieldRestoreRecords(trash.records, writableIds);
       const resumeRecords = yield* await service.prepareResumeRecords(context, table, trash);
       const records = yield* await service.filterExistingRecords(context, table, compactedRecords);
       return ok({
         table,
         trash,
         fields,
+        fieldInputs,
         records,
         resumeRecords,
         totalCount: records.length + resumeRecords.length,
@@ -474,10 +480,12 @@ export class RestoreFieldStreamApplicationService {
   ): Promise<Result<FieldTrashRepositoryPort.FieldTrashRecordSnapshot[], DomainError>> {
     const pending: FieldTrashRepositoryPort.FieldTrashRecordSnapshot[] = [];
     if (!trash.resumeFields?.size) return ok(pending);
-    const candidates = this.compactFieldRestoreRecords(
-      trash.records,
-      new Set(trash.resumeFields.keys())
-    );
+    const writableIds = new Set<string>();
+    for (const field of table.getEditableFields()) {
+      const id = field.id().toString();
+      if (trash.resumeFields.has(id)) writableIds.add(id);
+    }
+    const candidates = this.compactFieldRestoreRecords(trash.records, writableIds);
     for (let i = 0; i < candidates.length; i += EXISTING_RECORD_QUERY_CHUNK_SIZE) {
       const chunk = candidates.slice(i, i + EXISTING_RECORD_QUERY_CHUNK_SIZE);
       const ids: RecordId[] = [];
@@ -536,6 +544,7 @@ export class RestoreFieldStreamApplicationService {
     context: ExecutionContextPort.IExecutionContext,
     table: Table,
     rawFields: ReadonlyArray<unknown>,
+    fieldInputs: ReadonlyArray<ITableFieldInput>,
     deferConstraints: boolean
   ): Promise<Result<RestoredFieldsOutcome, DomainError>> {
     if (!rawFields.length) {
@@ -548,20 +557,26 @@ export class RestoreFieldStreamApplicationService {
       });
     }
 
-    const fieldsResult = this.normalizeRestoreFields(rawFields, deferConstraints);
-    if (fieldsResult.isErr()) {
-      return err(fieldsResult.error);
-    }
-
     const restoreColumnMeta = extractRestoreFieldColumnMeta(rawFields);
     const deferredConstraints = deferConstraints ? extractDeferredFieldConstraints(rawFields) : [];
     const snapshotReferenceFieldIds = extractRestoreFieldReferences(rawFields);
+    const fields = deferredConstraints.length
+      ? fieldInputs.map((field) =>
+          field.notNull || field.unique
+            ? {
+                ...field,
+                ...(field.notNull ? { notNull: false } : {}),
+                ...(field.unique ? { unique: false } : {}),
+              }
+            : field
+        )
+      : fieldInputs;
 
     const createCommandResult = CreateFieldsCommand.create(
       {
         baseId: table.baseId().toString(),
         tableId: table.id().toString(),
-        fields: fieldsResult.value,
+        fields,
       },
       {
         linkStorageMode: 'trustedRehydrate',
@@ -755,12 +770,11 @@ export class RestoreFieldStreamApplicationService {
   }
 
   private normalizeRestoreFields(
-    fields: ReadonlyArray<unknown>,
-    deferConstraints: boolean
+    fields: ReadonlyArray<unknown>
   ): Result<ReadonlyArray<ITableFieldInput>, DomainError> {
     const normalized: ITableFieldInput[] = [];
     for (const field of fields) {
-      const result = toRestoreFieldCreateInput(field, { deferConstraints });
+      const result = toRestoreFieldCreateInput(field);
       if (result.isErr()) {
         return err(result.error);
       }
@@ -1160,12 +1174,14 @@ export class RestoreFieldStreamApplicationService {
 
   private compactFieldRestoreRecords(
     records: ReadonlyArray<FieldTrashRepositoryPort.FieldTrashRecordSnapshot>,
-    restoredIds: ReadonlySet<string | undefined>
+    writableIds: ReadonlySet<string>
   ): ReadonlyArray<FieldTrashRepositoryPort.FieldTrashRecordSnapshot> {
+    if (!writableIds.size) return [];
+
     return records.flatMap((record) => {
       const fields = Object.fromEntries(
         Object.entries(record.fields ?? {}).filter(
-          ([id, value]) => restoredIds.has(id) && !this.isEmptyRestoreValue(value)
+          ([id, value]) => writableIds.has(id) && !this.isEmptyRestoreValue(value)
         )
       );
       return Object.keys(fields).length ? [{ id: record.id, fields }] : [];

@@ -42,7 +42,10 @@ export const buildFilledLinkValueExpression = (params: {
       .dbFieldName()
       .andThen((dbFieldName) => dbFieldName.value());
     const column = sql.id('ft', lookupDbFieldName);
-    const titleExpression = currencyLinkTitle(lookupField, column) ?? sql`${column}::text`;
+    const titleExpression =
+      lookupField.computed().toBoolean() && lookupField.hasError().isError()
+        ? sql`NULL::text`
+        : (currencyLinkTitle(lookupField, column) ?? sql`${column}::text`);
 
     if (linkField.isMultipleValue()) {
       // A batch combines many of these expressions. Bind aligned arrays rather

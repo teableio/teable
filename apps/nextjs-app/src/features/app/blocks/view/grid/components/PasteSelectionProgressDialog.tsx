@@ -90,6 +90,7 @@ export const PasteSelectionProgressDialog = ({
   onOpenChange?: (open: boolean) => void;
 }) => {
   const { t } = useTranslation(tableConfig.i18nNamespaces);
+  const skippedUserCount = summary?.data.skippedUserCount;
   return (
     <SelectionActionProgressDialog
       open={open}
@@ -111,6 +112,10 @@ export const PasteSelectionProgressDialog = ({
         failedTitleKey: 'table:table.actionTips.pasteFailed',
         completedWithIssuesTitleKey: 'table:table.actionTips.pasteStream.completedWithIssues',
         issuesDescriptionKey: 'table:table.actionTips.pasteStream.descriptionWithIssues',
+        issuesDescriptionSuffix:
+          errors.length && skippedUserCount
+            ? t('table:table.actionTips.pasteSkippedMembers', { count: skippedUserCount })
+            : undefined,
         runningDescriptionKeys: {
           preparing: 'table:table.actionTips.pasteStream.preparing',
           processing: 'table:table.actionTips.pasteStream.pasting',

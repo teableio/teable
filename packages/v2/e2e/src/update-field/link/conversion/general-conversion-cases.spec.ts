@@ -1,6 +1,15 @@
 /* eslint-disable @typescript-eslint/naming-convention */
+import { UndoCommand, UpdateFieldCommand } from '@teable/v2-core';
 import { beforeAll, describe, expect, test } from 'vitest';
 import { getSharedTestContext, type SharedTestContext } from '../../../shared/globalTestContext';
+import {
+  buildUndoRedoContext,
+  createBasicTable,
+  executeRedo,
+  executeUndo,
+  findFieldId,
+  getCommandBus,
+} from '../../../undo-redo/shared/undoRedoE2eTestKit';
 
 type TableLike = {
   id: string;
@@ -1233,6 +1242,252 @@ describe('update-field: link conversion general cases', () => {
     expect(options.relationship).toBe('manyMany');
     expect(options.symmetricFieldId).toBeDefined();
   });
+
+  test.each([
+    { from: 'oneMany', to: 'manyOne' },
+    { from: 'manyMany', to: 'manyOne' },
+    { from: 'manyOne', to: 'oneMany' },
+    { from: 'manyMany', to: 'oneMany' },
+  ] as const)('keeps rollups valid with a prior lookup on $from to $to', async ({ from, to }) => {
+    const foreign = await createBasicTable(ctx, nextName('rollup-target'));
+    const host = await createBasicTable(ctx, nextName('rollup-host'));
+    const title = findFieldId(foreign, 'Title');
+    const amount = findFieldId(foreign, 'Amount');
+    const first = await ctx.createRecord(foreign.id, { [title]: 'First', [amount]: 300 });
+    const second = await ctx.createRecord(foreign.id, { [title]: 'Second', [amount]: 20 });
+    const target = { baseId: ctx.baseId, tableId: host.id };
+    const linkOptions = { foreignTableId: foreign.id, lookupFieldId: title, isOneWay: false };
+    const linked = await ctx.createField({
+      ...target,
+      field: { type: 'link', name: 'Link', options: { ...linkOptions, relationship: from } },
+    });
+    const linkFieldId = findFieldId(linked, 'Link');
+    const links = [{ id: first.id }, { id: second.id }];
+    await ctx.createRecord(host.id, {
+      [findFieldId(host, 'Title')]: 'A',
+      [linkFieldId]: from === 'manyOne' ? links[0] : links,
+    });
+
+    // The title lookup changes multiplicity before the rollups process the same update.
+    const lookup = { linkFieldId, foreignTableId: foreign.id, lookupFieldId: title };
+    const withLookup = await ctx.createField({
+      ...target,
+      field: {
+        type: 'lookup',
+        name: 'Titles',
+        legacyMultiplicityDerivation: true,
+        options: lookup,
+      },
+    });
+    const lookupId = findFieldId(withLookup, 'Titles');
+    const config = { ...lookup, lookupFieldId: amount };
+    const addRollup = async (name: string) => {
+      const options = { expression: `${name}({values})` };
+      const table = await ctx.createField({
+        ...target,
+        field: { type: 'rollup', name, options, config },
+      });
+      return findFieldId(table, name);
+    };
+    const sum = await addRollup('sum');
+    const max = await addRollup('max');
+    const count = await addRollup('count');
+
+    const check = async (relationship: string, twoRecords: boolean) => {
+      const [row] = await ctx.listRecords(host.id);
+      const { fields } = await ctx.getTableById(host.id);
+      expect(fields.find((field) => field.id === linkFieldId)?.options).toMatchObject({
+        relationship,
+      });
+      for (const id of [sum, max, count]) {
+        expect(fields.find((field) => field.id === id)?.hasError).not.toBe(true);
+      }
+      const titles = twoRecords ? ['First', 'Second'] : ['First'];
+      expect(row?.fields[lookupId]).toEqual(relationship === 'manyOne' ? 'First' : titles);
+      expect(row?.fields).toMatchObject({
+        [sum]: twoRecords ? 320 : 300,
+        [max]: 300,
+        [count]: twoRecords ? 2 : 1,
+      });
+    };
+    await check(from, from !== 'manyOne');
+    await ctx.updateField({
+      tableId: host.id,
+      fieldId: linkFieldId,
+      field: { type: 'link', options: { ...linkOptions, relationship: to } },
+    });
+    await check(to, from !== 'manyOne' && to !== 'manyOne');
+
+    if (to === 'manyOne') {
+      await executeUndo(ctx, host.id);
+      await check(from, true);
+    }
+    if (from === 'manyMany' && to === 'manyOne') {
+      await executeRedo(ctx, host.id);
+      await check(to, false);
+    }
+    if (from === 'oneMany') {
+      const saved = await ctx.updateField({
+        tableId: host.id,
+        fieldId: sum,
+        field: {
+          config,
+          options: { expression: 'sum({values})', formatting: { type: 'decimal', precision: 3 } },
+        },
+      });
+      expect(saved.fields.find((field) => field.id === sum)?.options).toMatchObject({
+        formatting: { precision: 3 },
+      });
+      await check(from, true);
+    }
+    await ctx.deleteTable(host.id);
+    await ctx.deleteTable(foreign.id);
+  });
+
+  test.each([
+    { from: 'oneMany', to: 'manyOne' },
+    { from: 'manyMany', to: 'manyOne' },
+    { from: 'oneMany', to: 'oneOne' },
+    { from: 'manyMany', to: 'oneOne' },
+  ] as const)('replays one-way $from to $to across target renames', async ({ from, to }) => {
+    const foreign = await createBasicTable(ctx, nextName('rename-target'));
+    const host = await createBasicTable(ctx, nextName('rename-host'));
+    const title = findFieldId(foreign, 'Title');
+    const first = await ctx.createRecord(foreign.id, { [title]: 'First' });
+    const second = await ctx.createRecord(foreign.id, { [title]: 'Second' });
+    const options = { foreignTableId: foreign.id, lookupFieldId: title, isOneWay: true };
+    const linked = await ctx.createField({
+      baseId: ctx.baseId,
+      tableId: host.id,
+      field: { type: 'link', name: 'Link', options: { ...options, relationship: from } },
+    });
+    const fieldId = findFieldId(linked, 'Link');
+    await ctx.createRecord(host.id, { [fieldId]: [{ id: first.id }, { id: second.id }] });
+    await ctx.updateField({
+      tableId: host.id,
+      fieldId,
+      field: { options: { ...options, relationship: to } },
+    });
+    const links = async () => asLinkArray((await ctx.listRecords(host.id))[0]?.fields[fieldId]);
+    const [survivor] = await links();
+    await ctx.updateRecord(foreign.id, survivor!.id, { [title]: 'Renamed' });
+    await executeUndo(ctx, host.id);
+    expect((await links()).map((link) => link.id)).toEqual([first.id, second.id]);
+    await ctx.updateRecord(foreign.id, survivor!.id, { [title]: 'Renamed again' });
+    await executeRedo(ctx, host.id);
+    expect(await links()).toEqual([{ id: survivor!.id, title: 'Renamed again' }]);
+    await ctx.deleteTable(host.id);
+    await ctx.deleteTable(foreign.id);
+  });
+
+  test.each(['discarded', 'single'])(
+    'checks exclusive %s targets beyond the first cursor page',
+    async (kind) => {
+      const foreign = await createBasicTable(ctx, nextName('paged-target'));
+      const host = await createBasicTable(ctx, nextName('paged-host'));
+      const title = findFieldId(foreign, 'Title');
+      const targets = await ctx.createRecords(
+        foreign.id,
+        Array.from({ length: 502 }, (_, index) => ({ fields: { [title]: String(index) } }))
+      );
+      const options = { foreignTableId: foreign.id, lookupFieldId: title, isOneWay: false };
+      const linked = await ctx.createField({
+        baseId: ctx.baseId,
+        tableId: host.id,
+        field: { type: 'link', name: 'Link', options: { ...options, relationship: 'oneMany' } },
+      });
+      const fieldId = findFieldId(linked, 'Link');
+      const singles = targets.slice(0, 500).map(({ id }) => ({ fields: { [fieldId]: [{ id }] } }));
+      const pair = targets.slice(500).map(({ id }) => ({ id }));
+      const multi = { fields: { [fieldId]: pair } };
+      const tail = kind === 'single';
+      await ctx.createRecords(host.id, tail ? [...singles, multi] : [multi, ...singles]);
+      const windowId = 'paged-conversion';
+      const bus = getCommandBus(ctx);
+      const narrow = UpdateFieldCommand.create({
+        tableId: host.id,
+        fieldId,
+        field: { options: { ...options, relationship: 'manyOne' } },
+      })._unsafeUnwrap();
+      const undo = UndoCommand.create({ tableId: host.id, windowId })._unsafeUnwrap();
+      const run = (command: UpdateFieldCommand | UndoCommand) =>
+        bus.execute(buildUndoRedoContext(windowId), command);
+      (await run(narrow))._unsafeUnwrap();
+      const read = async (offset: number) =>
+        (await ctx.listRecords(host.id, { offset, limit: 1 }))[0]?.fields[fieldId];
+      if (tail) {
+        (await run(undo))._unsafeUnwrap();
+        expect(await read(500)).toMatchObject(pair);
+        (await run(narrow))._unsafeUnwrap();
+      }
+      const claimed = tail ? targets[0]!.id : pair[1]!.id;
+      await ctx.createRecord(host.id, { [fieldId]: { id: claimed } });
+      expect((await run(undo))._unsafeUnwrapErr().code).toBe('undo_redo.field_snapshot_conflict');
+      expect(
+        (await ctx.getTableById(host.id)).fields.find((f) => f.id === fieldId)?.options
+      ).toMatchObject({ relationship: 'manyOne' });
+      expect(await read(501)).toMatchObject({ id: claimed });
+      await ctx.deleteTable(host.id);
+      await ctx.deleteTable(foreign.id);
+    }
+  );
+
+  test.each(['edit', 'delete source', 'delete target', 'reassignment'])(
+    'rejects link undo before changing the relationship after a concurrent %s',
+    async (change) => {
+      const foreign = await createBasicTable(ctx, nextName('conflict-target'));
+      const host = await createBasicTable(ctx, nextName('conflict-host'));
+      const title = findFieldId(foreign, 'Title');
+      const first = await ctx.createRecord(foreign.id, { [title]: 'First' });
+      const second = await ctx.createRecord(foreign.id, { [title]: 'Second' });
+      const options = { foreignTableId: foreign.id, lookupFieldId: title, isOneWay: false };
+      const linked = await ctx.createField({
+        baseId: ctx.baseId,
+        tableId: host.id,
+        field: { type: 'link', name: 'Link', options: { ...options, relationship: 'oneMany' } },
+      });
+      const fieldId = findFieldId(linked, 'Link');
+      const source = await ctx.createRecord(host.id, {
+        [findFieldId(host, 'Title')]: 'A',
+        [fieldId]: [{ id: first.id }, { id: second.id }],
+      });
+      const windowId = 'link-conversion';
+      const bus = getCommandBus(ctx);
+      const conversion = UpdateFieldCommand.create({
+        tableId: host.id,
+        fieldId,
+        field: { options: { ...options, relationship: 'manyOne' } },
+      })._unsafeUnwrap();
+      (await bus.execute(buildUndoRedoContext(windowId), conversion))._unsafeUnwrap();
+      expect((await ctx.listRecords(host.id))[0]?.fields[fieldId]).toMatchObject({ id: first.id });
+
+      // HTTP writes use a different window from the one that owns the undo entry.
+      if (change === 'edit') {
+        const third = await ctx.createRecord(foreign.id, { [title]: 'Third' });
+        await ctx.updateRecord(host.id, source.id, { [fieldId]: { id: third.id } });
+      } else if (change === 'delete source') {
+        await ctx.deleteRecords(host.id, [source.id]);
+      } else if (change === 'delete target') {
+        await ctx.deleteRecords(foreign.id, [second.id]);
+      } else {
+        await ctx.createRecord(host.id, {
+          [findFieldId(host, 'Title')]: 'B',
+          [fieldId]: { id: second.id },
+        });
+      }
+      const before = await ctx.listRecords(host.id);
+      const undo = UndoCommand.create({ tableId: host.id, windowId })._unsafeUnwrap();
+      const result = await bus.execute(buildUndoRedoContext(windowId), undo);
+      expect(result._unsafeUnwrapErr().code).toBe('undo_redo.field_snapshot_conflict');
+      const table = await ctx.getTableById(host.id);
+      expect(table.fields.find((field) => field.id === fieldId)?.options).toMatchObject({
+        relationship: 'manyOne',
+      });
+      expect(await ctx.listRecords(host.id)).toEqual(before);
+      await ctx.deleteTable(host.id);
+      await ctx.deleteTable(foreign.id);
+    }
+  );
 
   test('should convert one-way one-many link to two-way and other table with dependent lookup/rollup', async () => {
     const tableA = await ctx.createTable({

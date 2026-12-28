@@ -675,6 +675,7 @@
       "copyFailed": "فشل النسخ",
       "pasting": "جارٍ اللصق...",
       "pasteSuccessful": "تم اللصق بنجاح",
+      "pasteSkippedMembers": "عدد الأعضاء غير المتاحين الذين تم تخطيهم: {{count}}",
       "pasteFailed": "فشل اللصق",
       "pasteNoEditableFields": "الحقول المحددة للقراءة فقط ولا يمكن اللصق فيها.",
       "filling": "جارٍ التعبئة...",

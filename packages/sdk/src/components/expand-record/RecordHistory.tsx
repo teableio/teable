@@ -87,7 +87,7 @@ const RecordHistoryUser = ({
     );
   }
 
-  const { id, name, avatar, email } = user;
+  const { id, name, avatar, email = '' } = user;
   const aiAvatar =
     id === 'aiRobot' ? (
       <div className="flex size-6 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 border-amber-500">

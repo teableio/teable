@@ -20,6 +20,7 @@ import { FieldUnique } from '../../domain/table/fields/types/FieldUnique';
 import type { UpdateRecordItem } from '../../domain/table/methods/records';
 import { RecordId } from '../../domain/table/records/RecordId';
 import type { RecordUpdateResult } from '../../domain/table/records/RecordUpdateResult';
+import { LinkConditionSpec } from '../../domain/table/records/specs/LinkConditionSpec';
 import { RecordByIdsSpec } from '../../domain/table/records/specs/RecordByIdsSpec';
 import { TableByIdSpec } from '../../domain/table/specs/TableByIdSpec';
 import { TableUpdateFieldConstraintsSpec } from '../../domain/table/specs/TableUpdateFieldConstraintsSpec';
@@ -55,6 +56,7 @@ import type {
   UndoRedoRelatedViewQueryReplay,
 } from '../../ports/UndoRedoStore';
 import type { IUnitOfWork } from '../../ports/UnitOfWork';
+import { gridFrozenBoundary } from './FieldDeletionUndo';
 import { FieldUndoRedoSnapshotService } from './FieldUndoRedoSnapshotService';
 import { areRecordFieldValuesEqual } from './RecordFieldValueEquality';
 import { TableUpdateFlow } from './TableUpdateFlow';
@@ -79,11 +81,35 @@ const stripUndefinedDeep = (value: unknown): unknown => {
   return result;
 };
 
+const linkId = (value: unknown) =>
+  value && typeof value === 'object' && 'id' in value && typeof value.id === 'string'
+    ? value.id
+    : undefined;
+
+const sameLinks = (actual: unknown, expected: unknown): boolean => {
+  if (Array.isArray(expected)) {
+    return (
+      Array.isArray(actual) &&
+      actual.length === expected.length &&
+      expected.every((link, index) => linkId(link) === linkId(actual[index]))
+    );
+  }
+  return linkId(actual) === linkId(expected);
+};
+
 /** Field order is represented canonically by orderedFieldIds; persisted numeric gaps are incidental. */
 const normalizeFieldSnapshotForConflict = (
   snapshot: UndoRedoFieldSnapshot
 ): UndoRedoFieldSnapshot => ({
   ...snapshot,
+  // Recreating a one-way junction generates a new physical self key on undo.
+  field:
+    snapshot.field.type === 'link' &&
+    snapshot.field.options.isOneWay &&
+    (snapshot.field.options.relationship === 'oneMany' ||
+      snapshot.field.options.relationship === 'manyMany')
+      ? { ...snapshot.field, options: { ...snapshot.field.options, selfKeyName: undefined } }
+      : snapshot.field,
   records: undefined,
   views: snapshot.views.map((view) => {
     const { order: _order, ...columnMeta } = view.columnMeta ?? {};
@@ -304,13 +330,16 @@ export class FieldUndoRedoReplayService {
         );
         yield* await service.executeNested(context, updateCommand);
       } else {
-        const createCommand = yield* CreateFieldCommand.create({
-          baseId: params.baseId,
-          tableId: params.tableId,
-          field: toCreateFieldInput(params.snapshot.field, {
-            deferConstraintEnforcement,
-          }),
-        });
+        const createCommand = yield* CreateFieldCommand.create(
+          {
+            baseId: params.baseId,
+            tableId: params.tableId,
+            field: toCreateFieldInput(params.snapshot.field, {
+              deferConstraintEnforcement,
+            }),
+          },
+          { restoreSymmetricField: params.snapshot.symmetricField }
+        );
         const { crossBaseDependentFieldIds } = params.snapshot;
         const createContext =
           context.undoRedo && crossBaseDependentFieldIds?.length
@@ -422,6 +451,83 @@ export class FieldUndoRedoReplayService {
               details: { tableId: params.tableId, fieldId: fieldId.toString() },
             })
           );
+        }
+      }
+
+      const expectedLink = params.expectedSnapshot;
+      if (expectedLink?.records?.length && expectedLink.field.type === 'link') {
+        const source = tables.get(params.tableId)!;
+        const fieldId = yield* FieldId.create(expectedLink.field.id);
+        const field = yield* source.getField((candidate) => candidate.id().equals(fieldId));
+        const conflict = () =>
+          domainError.conflict({
+            code: 'undo_redo.field_snapshot_conflict',
+            message: 'Linked records changed after this relationship update',
+            details: { tableId: params.tableId, fieldId: fieldId.toString() },
+          });
+        const remaining = new Map(expectedLink.records.map((row) => [row.recordId, row.value]));
+        const targets = new Set<string>();
+        for (const { value } of params.snapshot.records ?? []) {
+          if (Array.isArray(value)) {
+            for (const link of value) targets.add(link.id);
+          }
+        }
+        const exclusive =
+          params.snapshot.field.type === 'link' &&
+          params.snapshot.field.options.relationship === 'oneMany';
+        const observed = exclusive ? new Set<string>() : undefined;
+        // Undo cannot take a child from another parent. Redo cannot silently truncate
+        // a new multi-link cell that was never part of the original undo entry.
+        const rows = service.tableRecordQueryRepository.findStream(
+          context,
+          source,
+          LinkConditionSpec.create(field, 'isNotEmpty'),
+          {
+            mode: targets.size ? 'computed' : 'stored',
+            projectionFieldIds: [fieldId],
+            pagination: { cursor: undefined, limit: Number.MAX_SAFE_INTEGER },
+          }
+        );
+        for await (const row of rows) {
+          if (row.isErr()) return err(row.error);
+          const value = row.value.fields[fieldId.toString()];
+          const targetId = linkId(value);
+          if (observed && targetId) {
+            if (observed.has(targetId)) return err(conflict());
+            observed.add(targetId);
+          }
+          if (remaining.has(row.value.id)) {
+            if (!sameLinks(value, remaining.get(row.value.id))) return err(conflict());
+            remaining.delete(row.value.id);
+          } else if (exclusive && targetId && targets.has(targetId)) {
+            return err(conflict());
+          } else if (!targets.size && Array.isArray(value) && value.length > 1) {
+            return err(conflict());
+          }
+        }
+        if (remaining.size) return err(conflict());
+
+        // A discarded target can disappear without changing the surviving link.
+        if (targets.size) {
+          const target = yield* await service.loadTableById(
+            context,
+            expectedLink.field.options.foreignTableId
+          );
+          const targetIds: RecordId[] = [];
+          let checked = 0;
+          for (const id of targets) {
+            targetIds.push(yield* RecordId.create(id));
+            if (targetIds.length < 500 && checked + targetIds.length < targets.size) continue;
+            const existing = yield* await service.loadFieldValueSnapshotsByRecordId(
+              context,
+              target,
+              target.primaryFieldId(),
+              targetIds
+            );
+            if (existing.size !== targetIds.length) return err(conflict());
+            checked += targetIds.length;
+            targetIds.length = 0;
+          }
         }
       }
 
@@ -654,10 +760,23 @@ export class FieldUndoRedoReplayService {
       if (nextMetaResult.isErr()) {
         return err(nextMetaResult.error);
       }
+      // Keep a boundary moved by another window, and merge only the option deletion changed.
+      const previousOptions = view.options() as Record<string, unknown> | undefined;
+      const restoreBoundary =
+        snapshot.frozenBoundaryAfterDelete !== undefined &&
+        view.type().toString() === 'grid' &&
+        gridFrozenBoundary(previousOptions) === snapshot.frozenBoundaryAfterDelete;
       columnMetaUpdates.push({
         viewId: view.id(),
         fieldId,
         columnMeta: nextMetaResult.value,
+        ...(restoreBoundary
+          ? {
+              optionsChanged: true,
+              previousOptions,
+              nextOptions: { ...previousOptions, frozenFieldId: targetFieldId },
+            }
+          : {}),
       });
 
       const queryDefaultsResult = ViewQueryDefaults.create(snapshot.query ?? {});

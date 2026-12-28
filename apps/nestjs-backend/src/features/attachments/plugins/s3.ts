@@ -657,12 +657,14 @@ export class S3Storage implements StorageAdapter {
     }
   }
 
-  async downloadFile(bucket: string, path: string): Promise<Readable> {
+  async downloadFile(bucket: string, path: string, signal?: AbortSignal): Promise<Readable> {
     const command = new GetObjectCommand({
       Bucket: bucket,
       Key: path,
     });
-    const { Body: stream } = await this.s3ClientPrivateNetwork.send(command);
+    const { Body: stream } = await this.s3ClientPrivateNetwork.send(command, {
+      abortSignal: signal,
+    });
     return stream as Readable;
   }
 

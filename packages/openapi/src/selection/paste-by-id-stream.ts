@@ -101,6 +101,7 @@ export const pasteSelectionByIdStream = async (
   }
 
   const finalDoneEvent = doneEvent as IPasteSelectionStreamDoneEvent;
-  const data = finalDoneEvent.data.ranges ? { ranges: finalDoneEvent.data.ranges } : null;
+  const { ranges, skippedUserCount } = finalDoneEvent.data;
+  const data = ranges ? { ranges, ...(skippedUserCount && { skippedUserCount }) } : null;
   return { data, done: finalDoneEvent, errors };
 };

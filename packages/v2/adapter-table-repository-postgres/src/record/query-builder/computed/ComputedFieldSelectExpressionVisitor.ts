@@ -149,6 +149,7 @@ export interface ComputedFieldSelectExpressionVisitorOptions {
    * Foreign table IDs that are missing (e.g., deleted) and should be skipped.
    */
   missingForeignTableIds?: ReadonlySet<string>;
+  foreignTables?: ReadonlyMap<string, Table>;
   erroredLookupReferenceMode?: 'stored' | 'error';
   forceLookupArrayOutput?: boolean;
   userSnapshotActorFallback?: UserSnapshotActorFallback;
@@ -191,6 +192,7 @@ export class ComputedFieldSelectExpressionVisitor implements IFieldVisitor<
       tableAlias,
       lateral,
       missingForeignTableIds: this.missingForeignTableIds,
+      foreignTables: options?.foreignTables,
       erroredLookupReferenceMode: this.erroredLookupReferenceMode,
     });
   }

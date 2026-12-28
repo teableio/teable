@@ -15,6 +15,7 @@ import { assertSecretsReentered, maskSecrets, unmaskSecrets } from './secret-bin
 const IM_CONFIG_SECRET_PATHS: readonly ISecretPath[] = [
   ['telegram', 'botToken'],
   ['feishu', 'appSecret'],
+  ['feishu', 'verificationToken'],
   ['slack', 'clientSecret'],
   ['slack', 'signingSecret'],
 ];

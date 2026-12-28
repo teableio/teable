@@ -47,6 +47,7 @@ import {
   IRangesRo,
   selectionIdsRoSchema,
   temporaryPasteRoSchema,
+  TEMPORARY_PASTE_SKIPPED_USER_COUNT_HEADER,
   ITemporaryPasteRo,
   IdReturnType,
   RangeType,
@@ -180,6 +181,7 @@ export class SelectionController {
       fieldIds: string[];
       createdRecordIds: string[];
       createdFieldIds: string[];
+      skippedUserCount?: number;
     },
     beforeSnapshot: IPasteByIdMutationSnapshot
   ): Promise<IPasteByIdVo> {
@@ -211,6 +213,7 @@ export class SelectionController {
         ? createdChoiceIdsByFieldId
         : undefined,
       skippedAttachments: [],
+      ...(result.skippedUserCount && { skippedUserCount: result.skippedUserCount }),
     };
   }
 
@@ -219,10 +222,17 @@ export class SelectionController {
       tableId,
       pasteRo
     );
-    const { updatePayload, createPayload, fieldIds, recordIds, createdFieldIds, fieldCreation } =
-      await this.recordOpenApiV2Service.preparePasteById(tableId, pasteRo, {
-        recordIds: targetRecordIds,
-      });
+    const {
+      updatePayload,
+      createPayload,
+      fieldIds,
+      recordIds,
+      createdFieldIds,
+      fieldCreation,
+      sharedUserPasteSkippedIds,
+    } = await this.recordOpenApiV2Service.preparePasteById(tableId, pasteRo, {
+      recordIds: targetRecordIds,
+    });
     await this.recordOpenApiV2Service.validatePasteLinkTargets(
       tableId,
       [...updatePayload.records, ...(createPayload?.records ?? [])],
@@ -230,15 +240,28 @@ export class SelectionController {
     );
     await this.createPasteByIdFields(tableId, fieldCreation);
     const beforeSnapshot = await this.createPasteByIdMutationSnapshot(tableId, fieldIds);
-    await this.recordOpenApiV2Service.updateRecords(tableId, updatePayload);
+    await this.recordOpenApiV2Service.updateRecords(tableId, updatePayload, {
+      sharedUserPasteSkippedIds,
+    });
     const createdRecordIds: string[] = [];
     if (createPayload) {
-      const result = await this.recordOpenApiV2Service.createRecords(tableId, createPayload);
+      const result = await this.recordOpenApiV2Service.createRecords(
+        tableId,
+        createPayload,
+        undefined,
+        { sharedUserPasteSkippedIds }
+      );
       createdRecordIds.push(...result.records.map((record) => record.id));
     }
     return this.completePasteByIdResult(
       tableId,
-      { recordIds, fieldIds, createdRecordIds, createdFieldIds },
+      {
+        recordIds,
+        fieldIds,
+        createdRecordIds,
+        createdFieldIds,
+        skippedUserCount: sharedUserPasteSkippedIds?.size,
+      },
       beforeSnapshot
     );
   }
@@ -253,7 +276,9 @@ export class SelectionController {
         fieldInstance.cellValue2String(record.fields[fieldInstance.id] as never)
       )
     );
-    const rawContent = buildRawCopyContent(records, fields, rectangleData);
+    const rawContent = buildRawCopyContent(records, fields, rectangleData, {
+      shared: Boolean(this.cls.get('baseShare') || this.cls.get('shareViewId')),
+    });
     return {
       content: stringifyClipboardText(rectangleData),
       header: fields,
@@ -393,9 +418,25 @@ export class SelectionController {
   async temporaryPaste(
     @Param('tableId') tableId: string,
     @Body(new ZodValidationPipe(temporaryPasteRoSchema), TqlPipe)
-    temporaryPasteRo: ITemporaryPasteRo
+    temporaryPasteRo: ITemporaryPasteRo,
+    @Res({ passthrough: true }) response: Response
   ): Promise<ITemporaryPasteVo> {
-    return this.recordOpenApiV2Service.temporaryPaste(tableId, temporaryPasteRo);
+    const { records, skippedUserCount } = await this.recordOpenApiV2Service.temporaryPaste(
+      tableId,
+      temporaryPasteRo
+    );
+    return this.completeTemporaryPasteResult(response, records, skippedUserCount);
+  }
+
+  protected completeTemporaryPasteResult(
+    response: Response,
+    records: ITemporaryPasteVo,
+    skippedUserCount: number | undefined
+  ): ITemporaryPasteVo {
+    if (skippedUserCount) {
+      response.setHeader(TEMPORARY_PASTE_SKIPPED_USER_COUNT_HEADER, String(skippedUserCount));
+    }
+    return records;
   }
 
   @UseV2Feature('clear')

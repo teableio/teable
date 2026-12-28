@@ -1,4 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { HttpError } from '@teable/core';
 import type {
   IOperationPreviewDto,
   IOperationPreviewRequestDto,
@@ -19,12 +20,13 @@ vi.mock('next-i18next', async () => {
   const { createInstance } = await import('i18next');
   const en = await import('@teable/common-i18n/src/locales/en/common.json');
   const zh = await import('@teable/common-i18n/src/locales/zh/common.json');
+  const zhSdk = await import('@teable/common-i18n/src/locales/zh/sdk.json');
   const i18n = createInstance();
   await i18n.init({
     lng: 'en',
     fallbackLng: 'en',
     defaultNS: 'common',
-    resources: { en: { common: en.default }, zh: { common: zh.default } },
+    resources: { en: { common: en.default }, zh: { common: zh.default, sdk: zhSdk.default } },
   });
   return {
     useTranslation: () => ({ t: i18n.getFixedT(locale.language), i18n }),
@@ -137,6 +139,40 @@ describe('operation preview confirmation', () => {
     post.mockResolvedValueOnce(response(previewFixture()));
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     await waitFor(() => expect(screen.getByRole('button', { name: 'Confirm' })).toBeEnabled());
+  });
+
+  it.each([
+    [
+      'metricWritesDisabled',
+      '此项目包含共享指标。请联系管理员，在目标环境开启共享指标写入后重试。',
+    ],
+    ['unknownKey', 'Enable shared metrics.'],
+  ])('shows the preflight reason before the copy can be submitted (%s)', async (key, expected) => {
+    locale.language = 'zh';
+    post.mockRejectedValueOnce(
+      new HttpError(
+        {
+          message: 'Enable shared metrics.',
+          data: {
+            domainCode: 'base.library_transfer_invalid',
+            details: { transferMessages: [{ i18nKey: `httpErrors.base.queryTransfer.${key}` }] },
+          },
+        },
+        400
+      )
+    );
+    render(
+      <PendingOperation
+        request={{
+          operation: 'base.duplicate',
+          input: { fromBaseId: 'bseSource', spaceId: 'spcTarget' },
+        }}
+      />,
+      { wrapper: wrapper() }
+    );
+    expect(await screen.findByRole('alert')).toHaveTextContent(expected);
+    expect(screen.getByRole('button', { name: 'Confirm' })).toBeDisabled();
+    expect(post).toHaveBeenCalledOnce();
   });
 
   it('shows the actual v2 blocked duplicate decision and prevents confirmation', async () => {

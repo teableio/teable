@@ -2,14 +2,21 @@
 import type { INestApplication } from '@nestjs/common';
 import { FieldKeyType, FieldType, Relationship } from '@teable/core';
 import {
+  axios,
+  BASE_SHARE_ID_HEADER,
+  createBaseShare,
   createRecords,
+  deleteBaseShare,
   deleteRecords,
+  GET_RECORD_HISTORY_URL,
   getRecordHistory,
   getRecordListHistory,
   getRecords,
   paste,
   pasteById,
   recordHistoryVoSchema,
+  updateBaseShare,
+  urlBuilder,
 } from '@teable/openapi';
 import type { ITableFullVo } from '@teable/openapi';
 import type { IBaseConfig } from '../src/configs/base.config';
@@ -199,6 +206,34 @@ describe('Record history (e2e)', () => {
     afterEach(async () => {
       await permanentDeleteTable(baseId, mainTable.id);
       await permanentDeleteTable(baseId, foreignTable.id);
+    });
+
+    it('T16497 omits member and executor emails only on shared history reads', async () => {
+      const recordId = mainTable.records[0].id;
+      const field = await createField(mainTable.id, { type: FieldType.User });
+      const id = globalThis.testConfig.userId;
+      await awaitWithEvent(() =>
+        updateRecord(mainTable.id, recordId, {
+          record: { fields: { [field.id]: { id } } },
+          fieldKeyType: FieldKeyType.Id,
+        })
+      );
+      const { data: original } = await getRecordHistory(mainTable.id, recordId, {});
+      expect(original.userMap[id].email).toBe(globalThis.testConfig.email);
+      const { shareId } = (await createBaseShare(baseId, {})).data;
+      try {
+        await updateBaseShare(baseId, shareId, { allowEdit: true });
+        const response = await axios.get(
+          urlBuilder(GET_RECORD_HISTORY_URL, { tableId: mainTable.id, recordId }),
+          { headers: { [BASE_SHARE_ID_HEADER]: shareId } }
+        );
+        const shared = recordHistoryVoSchema.parse(response.data);
+        expect(shared.userMap[id]).toMatchObject({ id });
+        expect(shared.historyList[0].after.data).toMatchObject({ id });
+        expect(JSON.stringify(response.data)).not.toContain('"email":');
+      } finally {
+        await deleteBaseShare(baseId, shareId);
+      }
     });
 
     it('should get record history of changes in the base cell values', async () => {

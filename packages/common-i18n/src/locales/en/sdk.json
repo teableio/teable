@@ -1197,7 +1197,27 @@
       "baseAndSpaceMismatch": "Project {{baseId}} and space {{spaceId}} mismatch",
       "templateNotFound": "Template {{templateId}} not found",
       "crossDataDbDuplicateUnsupported": "Duplicating records across different space data databases is not supported yet",
-      "moveJobNotCancellable": "Move job cannot be canceled in state {{state}}"
+      "moveJobNotCancellable": "Move job cannot be canceled in state {{state}}",
+      "queryTransfer": {
+        "metricWritesDisabled": "This project contains shared metrics. Ask an administrator to enable shared metric writes in the destination environment, then try again.",
+        "unadoptedPins": "App {{appId}} references shared queries before its query manifest is active. Finish saving the app and try again.",
+        "invalidCompositionSource": "Shared query {{source}} cannot be used as a composition source. Choose a records query without aggregation, Top N or duplicate removal.",
+        "missingReferences": "Shared queries reference missing tables or fields. Include the listed resources or update the queries, then try again.",
+        "missingTables": "{{queries}} — Missing tables: {{tables}}",
+        "missingFields": "{{queries}} — Missing fields: {{fields}}",
+        "missingBoth": "{{queries}} — Missing tables: {{tables}}. Missing fields: {{fields}}",
+        "skippedMissingField": "Skipped shared query {{query}} because a required field is missing.",
+        "blockedMissingField": "Shared query {{query}} references a missing field. Fix the query and try again.",
+        "skippedChanged": "Skipped shared query {{query}} because its output no longer matches the shared revision.",
+        "blockedChanged": "The output of shared query {{query}} no longer matches the shared revision. Update the query and try again.",
+        "skippedDependency": "Skipped shared query {{query}} because the source revision it needs is unavailable.",
+        "blockedDependency": "The source revision required by shared query {{query}} is unavailable.",
+        "skippedUnavailable": "Skipped a shared query because the query or its source is unavailable.",
+        "blockedUnavailable": "Cannot transfer a required shared query because the query or its source is unavailable.",
+        "skippedInvalid": "Skipped shared query {{query}}. {{detail}}",
+        "blockedInvalid": "Cannot transfer shared query {{query}}. {{detail}}",
+        "moreWarnings": "See structure.json in the export for the full list of skipped queries."
+      }
     },
     "baseNode": {
       "baseIdIsRequired": "Project ID is required",

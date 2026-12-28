@@ -10,7 +10,13 @@ import type { ITableSpecVisitor } from '../../specs/ITableSpecVisitor';
 import { TableAddFieldSpec } from '../../specs/TableAddFieldSpec';
 import type { Table } from '../../Table';
 import type { TableId } from '../../TableId';
-import { LinkField } from '../types/LinkField';
+import {
+  hasOtherForeignKeyOwner,
+  isOtherEndOfLink,
+  resolveLinkForRemoval,
+  symmetricFieldIdConflict,
+} from '../reciprocalLinks';
+import type { LinkField } from '../types/LinkField';
 import { LinkFieldConfig } from '../types/LinkFieldConfig';
 
 /**
@@ -87,14 +93,14 @@ export class LinkFieldUpdateSideEffectVisitor {
         effects.push(...result.value);
       } else {
         // twoWay → oneWay: Delete symmetric field
-        const result = this.buildDeleteSymmetricFieldSideEffect(previousConfig);
+        const result = this.buildDeleteSymmetricFieldSideEffect(currentField, previousConfig);
         if (result.isErr()) return err(result.error);
         effects.push(...result.value);
       }
     }
 
     if (!previousIsOneWay && !nextIsOneWay && foreignTableChanged) {
-      const deleteResult = this.buildDeleteSymmetricFieldSideEffect(previousConfig);
+      const deleteResult = this.buildDeleteSymmetricFieldSideEffect(currentField, previousConfig);
       if (deleteResult.isErr()) return err(deleteResult.error);
       effects.push(...deleteResult.value);
 
@@ -116,7 +122,11 @@ export class LinkFieldUpdateSideEffectVisitor {
       !foreignTableChanged &&
       !previousConfig.relationship().equals(nextConfig.relationship())
     ) {
-      const result = this.buildUpdateSymmetricFieldConfigSideEffect(previousConfig, nextConfig);
+      const result = this.buildUpdateSymmetricFieldConfigSideEffect(
+        currentField,
+        previousConfig,
+        nextConfig
+      );
       if (result.isErr()) return err(result.error);
       effects.push(...result.value);
     }
@@ -178,8 +188,8 @@ export class LinkFieldUpdateSideEffectVisitor {
     const existingResult = ForeignTable.from(foreignTable).fieldById(symmetricFieldId);
     if (existingResult.isOk()) {
       const existingField = existingResult.value;
-      if (!(existingField instanceof LinkField)) {
-        return ok([]);
+      if (!isOtherEndOfLink(currentField, this.table.id(), existingField, nextConfig)) {
+        return err(symmetricFieldIdConflict());
       }
 
       return currentField
@@ -227,31 +237,26 @@ export class LinkFieldUpdateSideEffectVisitor {
    * Build side effect for deleting a symmetric field (twoWay → oneWay).
    */
   private buildDeleteSymmetricFieldSideEffect(
+    currentField: LinkField,
     previousConfig: LinkFieldConfig
   ): Result<LinkFieldUpdateSideEffects, DomainError> {
-    const symmetricFieldId = previousConfig.symmetricFieldId();
-    if (!symmetricFieldId) {
-      // No symmetric field to delete
-      return ok([]);
-    }
-
+    if (!previousConfig.symmetricFieldId()) return ok([]);
     const foreignTableResult = this.foreignTable(previousConfig.foreignTableId());
     if (foreignTableResult.isErr()) return err(foreignTableResult.error);
     const foreignTable = foreignTableResult.value;
-
-    // Check if the symmetric field exists
-    const existingResult = ForeignTable.from(foreignTable).fieldById(symmetricFieldId);
-    if (existingResult.isErr()) {
-      // Symmetric field doesn't exist, no need to delete
-      return ok([]);
-    }
-
-    const symmetricField = existingResult.value;
+    const other = resolveLinkForRemoval(
+      currentField,
+      this.table.id(),
+      foreignTable,
+      previousConfig
+    );
+    if (other.isErr()) return err(other.error);
+    if (!other.value) return ok([]);
 
     return ok([
       {
         foreignTable,
-        mutateSpec: RemoveSymmetricLinkFieldSpec.create(symmetricField),
+        mutateSpec: RemoveSymmetricLinkFieldSpec.create(other.value),
         type: 'deleteSymmetricField' as const,
       },
     ]);
@@ -263,6 +268,7 @@ export class LinkFieldUpdateSideEffectVisitor {
    * must also update its relationship (reversed) and dbConfig.
    */
   private buildUpdateSymmetricFieldConfigSideEffect(
+    currentField: LinkField,
     previousConfig: LinkFieldConfig,
     nextConfig: LinkFieldConfig
   ): Result<LinkFieldUpdateSideEffects, DomainError> {
@@ -278,12 +284,14 @@ export class LinkFieldUpdateSideEffectVisitor {
     // Find the symmetric field in the foreign table
     const existingResult = ForeignTable.from(foreignTable).fieldById(symmetricFieldId);
     if (existingResult.isErr()) {
-      return ok([]);
+      return hasOtherForeignKeyOwner(currentField, foreignTable, previousConfig)
+        ? err(symmetricFieldIdConflict())
+        : ok([]);
     }
 
     const symmetricField = existingResult.value;
-    if (!(symmetricField instanceof LinkField)) {
-      return ok([]);
+    if (!isOtherEndOfLink(currentField, this.table.id(), symmetricField, previousConfig)) {
+      return err(symmetricFieldIdConflict());
     }
 
     const symmetricConfig = symmetricField.config();

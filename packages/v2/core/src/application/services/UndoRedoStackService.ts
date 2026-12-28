@@ -56,6 +56,7 @@ import {
   type UndoScope,
   undoRedoCommandVersions,
 } from '../../ports/UndoRedoStore';
+import { withFieldDeletionBoundaries } from './FieldDeletionUndo';
 import { toUndoRedoRestoreRecord } from './RecordMutationSnapshotContract';
 
 export type RecordUpdateUndoRedoInput = {
@@ -194,6 +195,7 @@ type UndoRedoReplayProgressState = {
   onLeafExecuted?: (index: number) => Promise<Result<void, DomainError>>;
   onFieldTrashRedoDispatch?: () => void;
   refreshViewInverse?: DeleteViewCommand['refreshInverse'];
+  refreshFieldInverse?: DeleteFieldCommand['refreshInverse'];
   deferredSelfLinksByTableId?: Map<string, IDeferredSelfReferentialLinkRecord[]>;
   skippedSelfLinkCandidatesByTableId?: Map<string, IDeferredSelfReferentialLinkRecord[]>;
   tableSelfLinkFieldIds?: Map<string, ReadonlySet<string>>;
@@ -862,6 +864,22 @@ export class UndoRedoStackService {
                           )
                       : undefined;
                   let command = mode === 'undo' ? entry.undoCommand : entry.redoCommand;
+                  // Redo can remove a different frozen boundary, or none at all.
+                  progressState.refreshFieldInverse =
+                    mode === 'redo' &&
+                    (inverse.type === 'ApplyFieldSnapshot' || inverse.type === 'Batch')
+                      ? async (preparation) => {
+                          const next = withFieldDeletionBoundaries(inverse, preparation, true);
+                          return next === inverse
+                            ? ok(undefined)
+                            : service.undoRedoStore.replaceReservedInverse(
+                                scope,
+                                reserved.token,
+                                index,
+                                next
+                              );
+                        }
+                      : undefined;
                   // Before generation IDs were embedded in RestoreRecords, streamed deletes
                   // used the stored group ID and direct HTTP deletes used the request ID.
                   const legacyDeletionId = entry.groupId ?? entry.requestId;
@@ -1239,12 +1257,16 @@ export class UndoRedoStackService {
       case 'ApplyRecordOrders':
         return ApplyRecordOrdersCommand.create(commandData.payload);
       case 'DeleteField':
-        return DeleteFieldCommand.create(
-          commandData.payload,
-          commandData.payload.trashId ? { replayTrashId: commandData.payload.trashId } : undefined
-        );
+        return DeleteFieldCommand.create(commandData.payload, {
+          replayTrashId: commandData.payload.trashId,
+          refreshInverse: progressState?.refreshFieldInverse,
+        });
       case 'DeleteFields':
-        return DeleteFieldsCommand.create(commandData.payload);
+        return DeleteFieldsCommand.create(
+          commandData.payload,
+          undefined,
+          progressState?.refreshFieldInverse
+        );
       case 'ApplyFieldSnapshot':
         return ApplyFieldSnapshotCommand.create(commandData.payload);
       case 'ReplayFieldTypeConversion':
@@ -1283,7 +1305,8 @@ export class UndoRedoStackService {
   }
 
   private createFieldDeleteBatch(
-    commands: ReadonlyArray<UndoRedoCommandLeafData>
+    commands: ReadonlyArray<UndoRedoCommandLeafData>,
+    refreshInverse?: DeleteFieldsCommand['refreshInverse']
   ): Result<DeleteFieldsCommand, DomainError> | undefined {
     const first = commands[0];
     if (first?.type !== 'DeleteField' || !first.payload.trashId) return undefined;
@@ -1302,7 +1325,7 @@ export class UndoRedoStackService {
       }
       fieldIds.push(command.payload.fieldId);
     }
-    return DeleteFieldsCommand.create({ baseId, tableId, fieldIds }, trashId);
+    return DeleteFieldsCommand.create({ baseId, tableId, fieldIds }, trashId, refreshInverse);
   }
 
   private async executeCommandData(
@@ -1323,7 +1346,10 @@ export class UndoRedoStackService {
           if (versionResult.isErr()) {
             return err(versionResult.error);
           }
-          const deleteBatch = this.createFieldDeleteBatch(commandData.payload);
+          const deleteBatch = this.createFieldDeleteBatch(
+            commandData.payload,
+            progressState?.refreshFieldInverse
+          );
           if (deleteBatch) {
             if (deleteBatch.isErr()) return err(deleteBatch.error);
             const leafOffset = progressState?.leafOffset ?? 0;

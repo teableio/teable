@@ -1,5 +1,5 @@
 import type { RouteConfig } from '@asteasolutions/zod-to-openapi';
-import { fieldVoSchema, IdPrefix } from '@teable/core';
+import { IdPrefix } from '@teable/core';
 import { axios, ensureUndoRedoWindowIdHeader } from '../axios';
 import { contentQueryBaseSchema } from '../record';
 import { registerRoute, urlBuilder } from '../utils';
@@ -12,6 +12,7 @@ import {
   type IClearSelectionStreamProgressEvent,
 } from './clear-stream';
 import { deleteVoSchema, type IDeleteVo } from './delete';
+import { clipboardFieldSchema, pasteVoSchema } from './paste';
 import {
   type IPasteSelectionStreamDoneEvent,
   type IPasteSelectionStreamErrorEvent,
@@ -82,7 +83,7 @@ export const pasteByIdRoSchema = selectionIdMutationBaseRoSchema.extend({
       description: 'Content to paste',
       example: 'John\tDoe\tjohn.doe@example.com',
     }),
-  header: z.array(fieldVoSchema).optional().meta({
+  header: z.array(clipboardFieldSchema).optional().meta({
     description: 'Table header for paste operation',
     example: [],
   }),
@@ -108,6 +109,7 @@ export const pasteByIdVoSchema = z.object({
     .optional(),
   createdForeignRecordIds: recordIdsSchema.optional(),
   skippedAttachments: z.array(z.unknown()).optional(),
+  skippedUserCount: pasteVoSchema.shape.skippedUserCount,
 });
 
 export type IPasteByIdVo = z.infer<typeof pasteByIdVoSchema>;
@@ -401,6 +403,7 @@ export const pasteByIdSelectionStream = async (
           ? finalDoneEvent.data.createdForeignRecordIds
           : undefined,
         skippedAttachments: finalDoneEvent.data.skippedAttachments,
+        skippedUserCount: finalDoneEvent.data.skippedUserCount,
       }
     : null;
   return { data, done: finalDoneEvent, errors };

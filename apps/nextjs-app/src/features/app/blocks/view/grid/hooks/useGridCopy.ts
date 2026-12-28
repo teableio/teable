@@ -1,3 +1,4 @@
+import { FieldType, type IFieldVo } from '@teable/core';
 import type { ICopyVo } from '@teable/openapi';
 import {
   SelectionRegionType,
@@ -18,6 +19,31 @@ import {
 } from '../utils/crossBaseLink';
 import { getSingleRowCopyData, getSyncCopyData } from '../utils/getSyncCopyData';
 import { useIsSelectionLoaded } from './useIsSelectionLoaded';
+
+const toSharedMember = (value: unknown): unknown => {
+  if (value == null) return value;
+  if (Array.isArray(value)) return value.map(toSharedMember);
+  const { id, title } = value as { id: string; title?: string };
+  return title === undefined ? { id } : { id, title };
+};
+
+const redactSharedClipboardUsers = (headers: IFieldVo[], rows: unknown[][]) => {
+  headers.forEach((field, columnIndex) => {
+    if (
+      field.type !== FieldType.User &&
+      field.type !== FieldType.CreatedBy &&
+      field.type !== FieldType.LastModifiedBy
+    ) {
+      return;
+    }
+    if (field.type === FieldType.User) {
+      Object.assign(field, { sharedUser: true });
+    }
+    for (const row of rows) {
+      row[columnIndex] = toSharedMember(row[columnIndex]);
+    }
+  });
+};
 
 interface IGridCopyOptions {
   fields: Field[];
@@ -97,9 +123,12 @@ export const useGridCopy = ({
     }
     const getCopyData = () => {
       if (singleRowValues != null) {
-        return getSingleRowCopyData({ fields, selection, fieldValueMap: singleRowValues });
+        const data = getSingleRowCopyData({ fields, selection, fieldValueMap: singleRowValues });
+        if (shareId) redactSharedClipboardUsers(data.header, data.rawContent);
+        return data;
       }
       const { headers, ...data } = getSyncCopyData({ recordMap, fields, selection, rowCount });
+      if (shareId) redactSharedClipboardUsers(headers, data.rawContent);
       return { ...data, header: headers };
     };
     // Both viewport and presort/prefilling copies share this policy. Single-row
@@ -137,7 +166,7 @@ export const useGridCopy = ({
     }
     if (baseId) captureSelection(selection);
     if (e && isLoaded(selection)) {
-      syncCopy(e, { selection, recordMap, rowCount });
+      syncCopy(e, shareId ? { getCopyData } : { selection, recordMap, rowCount });
       return;
     }
     copy(selection, undefined, recordMap);

@@ -64,6 +64,7 @@ type SelectionActionDialogConfig = {
   failedTitleKey: string;
   completedWithIssuesTitleKey: string;
   issuesDescriptionKey: string;
+  issuesDescriptionSuffix?: string;
   runningDescriptionKeys: {
     preparing: string;
     processing: string;
@@ -364,7 +365,10 @@ const getDialogDescription = (
   progressPhase?: 'preparing' | 'processing'
 ) => {
   if (status === 'partial') {
-    return t(config.issuesDescriptionKey);
+    const description = t(config.issuesDescriptionKey);
+    return config.issuesDescriptionSuffix
+      ? `${description} ${config.issuesDescriptionSuffix}`
+      : description;
   }
 
   if (status === 'error') {

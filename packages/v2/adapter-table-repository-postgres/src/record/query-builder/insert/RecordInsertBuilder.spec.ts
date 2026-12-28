@@ -164,6 +164,7 @@ const buildForeignTable = (params: {
   dbTableName: string;
   lookupFieldId?: string;
   lookupDbFieldName: string;
+  invalidLookup?: boolean;
 }) => ({
   id: () => TableId.create(params.tableId ?? FOREIGN_TABLE_ID)._unsafeUnwrap(),
   dbTableName: () =>
@@ -174,6 +175,8 @@ const buildForeignTable = (params: {
     const fieldId = FieldId.create(params.lookupFieldId ?? LOOKUP_FIELD_ID)._unsafeUnwrap();
     const field = {
       id: () => fieldId,
+      computed: () => ({ toBoolean: () => Boolean(params.invalidLookup) }),
+      hasError: () => ({ isError: () => Boolean(params.invalidLookup) }),
       dbFieldName: () =>
         ok({
           value: () => ok(params.lookupDbFieldName),
@@ -288,34 +291,43 @@ describe('RecordInsertBuilder', () => {
     ]);
   });
 
-  it('fills missing link titles in the main insert SQL using foreign table metadata', () => {
-    const { db } = createRecordingDb();
-    const { table, linkFieldId } = buildTable();
-    const builder = new RecordInsertBuilder(db);
-    const foreignTable = buildForeignTable({
-      dbTableName: 'bseLegacy.Legacy_Name',
-      lookupDbFieldName: 'Primary_Field',
-    });
+  it.each([false, true])(
+    'fills missing link titles only from valid fields (invalid lookup: %s)',
+    (invalidLookup) => {
+      const { db } = createRecordingDb();
+      const { table, linkFieldId } = buildTable();
+      const builder = new RecordInsertBuilder(db);
+      const foreignTable = buildForeignTable({
+        dbTableName: 'bseLegacy.Legacy_Name',
+        lookupDbFieldName: 'Primary_Field',
+        invalidLookup,
+      });
 
-    const result = builder.build({
-      table,
-      tableName: 'public.records',
-      fieldValues: new Map<string, unknown>([[linkFieldId.toString(), [{ id: 'rec_foreign' }]]]),
-      context: {
-        recordId: 'rec_main',
-        actorId: 'usr_test',
-        now: '2025-01-01T00:00:00.000Z',
-        fillLinkTitles: true,
-        fillLinkTitleForeignTables: new Map([
-          [foreignTable.id().toString(), foreignTable as never],
-        ]),
-      },
-    });
+      const result = builder.build({
+        table,
+        tableName: 'public.records',
+        fieldValues: new Map<string, unknown>([[linkFieldId.toString(), [{ id: 'rec_foreign' }]]]),
+        context: {
+          recordId: 'rec_main',
+          actorId: 'usr_test',
+          now: '2025-01-01T00:00:00.000Z',
+          fillLinkTitles: true,
+          fillLinkTitleForeignTables: new Map([
+            [foreignTable.id().toString(), foreignTable as never],
+          ]),
+        },
+      });
 
-    const compiled = result._unsafeUnwrap().mainInsert.compiled;
-    expect(normalizeSql(compiled.sql)).toContain('LEFT JOIN "bseLegacy"."Legacy_Name" ft');
-    expect(normalizeSql(compiled.sql)).toContain('"ft"."Primary_Field"');
-    expect(normalizeSql(compiled.sql)).not.toContain(`"${foreignTable.id().toString()}"`);
-    expect(normalizeSql(compiled.sql)).toContain('jsonb_strip_nulls');
-  });
+      const compiled = result._unsafeUnwrap().mainInsert.compiled;
+      expect(normalizeSql(compiled.sql)).toContain('LEFT JOIN "bseLegacy"."Legacy_Name" ft');
+      if (invalidLookup) {
+        expect(compiled.sql).not.toContain('"ft"."Primary_Field"');
+        expect(compiled.sql).toContain('COALESCE(v.title, NULL::text)');
+      } else {
+        expect(compiled.sql).toContain('"ft"."Primary_Field"');
+      }
+      expect(normalizeSql(compiled.sql)).not.toContain(`"${foreignTable.id().toString()}"`);
+      expect(normalizeSql(compiled.sql)).toContain('jsonb_strip_nulls');
+    }
+  );
 });

@@ -7,28 +7,44 @@ import { hasCode, domainError, type DomainError } from '../../domain/shared/Doma
 import { DbFieldName } from '../../domain/table/fields/DbFieldName';
 import type { Field } from '../../domain/table/fields/Field';
 import type { FieldId } from '../../domain/table/fields/FieldId';
+import { findOtherEndOfLink } from '../../domain/table/fields/reciprocalLinks';
+import { LinkField } from '../../domain/table/fields/types/LinkField';
+import { RecordId } from '../../domain/table/records/RecordId';
+import { LinkConditionSpec } from '../../domain/table/records/specs/LinkConditionSpec';
+import { RecordByIdsSpec } from '../../domain/table/records/specs/RecordByIdsSpec';
 import type { Table } from '../../domain/table/Table';
+import {
+  orderedViewColumns,
+  type OrderedViewColumn,
+  type ViewColumnMetaValue,
+} from '../../domain/table/views/ViewColumnMeta';
 import type { IExecutionContext } from '../../ports/ExecutionContext';
 import type {
   ITableFieldPersistenceDTO,
   ITableMapper,
   ITableViewPersistenceDTO,
 } from '../../ports/mappers/TableMapper';
-import type { TableRecordReadModel } from '../../ports/TableRecordReadModel';
 import type { ITableRecordQueryRepository } from '../../ports/TableRecordQueryRepository';
-import type { UndoRedoFieldSnapshot } from '../../ports/UndoRedoStore';
+import type { TableRecordReadModel } from '../../ports/TableRecordReadModel';
 import { v2CoreTokens } from '../../ports/tokens';
-import { tableFieldInputSchema } from '../../schemas/field';
 import { TraceSpan } from '../../ports/TraceSpan';
+import type { UndoRedoFieldSnapshot } from '../../ports/UndoRedoStore';
+import { tableFieldInputSchema } from '../../schemas/field';
 
 type SnapshotRecordValues = NonNullable<UndoRedoFieldSnapshot['records']>;
 type SnapshotRecordValue = SnapshotRecordValues[number];
 type MutableSnapshotRecordValues = SnapshotRecordValue[];
 
+type CaptureOptions = {
+  includeRecords?: boolean;
+  tablesBeforeDeletionById?: ReadonlyMap<string, Table>;
+};
+
 type SnapshotSource = {
   readonly field: Field;
   readonly fieldId: string;
   readonly snapshotField: UndoRedoFieldSnapshot['field'];
+  readonly symmetricField?: UndoRedoFieldSnapshot['symmetricField'];
   readonly views: UndoRedoFieldSnapshot['views'];
 };
 
@@ -190,9 +206,7 @@ export class FieldUndoRedoSnapshotService {
     context: IExecutionContext,
     table: Table,
     fieldId: FieldId,
-    options?: {
-      includeRecords?: boolean;
-    }
+    options?: CaptureOptions
   ): Promise<Result<UndoRedoFieldSnapshot, DomainError>> {
     const snapshotsResult = await this.captureMany(context, table, [fieldId], options);
     return snapshotsResult.map((snapshots) => snapshots[0]!);
@@ -203,9 +217,7 @@ export class FieldUndoRedoSnapshotService {
     context: IExecutionContext,
     table: Table,
     fieldIds: ReadonlyArray<FieldId>,
-    options?: {
-      includeRecords?: boolean;
-    }
+    options?: CaptureOptions
   ): Promise<Result<ReadonlyArray<UndoRedoFieldSnapshot>, DomainError>> {
     const service = this; // NOSONAR typescript:S7740 -- generator functions cannot be arrow functions, so `this` must be captured
     return safeTry<ReadonlyArray<UndoRedoFieldSnapshot>, DomainError>(async function* () {
@@ -213,10 +225,82 @@ export class FieldUndoRedoSnapshotService {
       const orderedFieldIdsByViewId = yield* service.captureOrderedFieldIdsByView(table);
 
       const sources: SnapshotSource[] = [];
-      for (const fieldId of fieldIds) {
-        sources.push(
-          yield* service.buildSnapshotSource(table, tableDto, orderedFieldIdsByViewId, fieldId)
+      const restoringLater = new Set<string>();
+      const viewColumns = new Map<
+        string,
+        {
+          columns: ViewColumnMetaValue;
+          ordered: ReadonlyArray<OrderedViewColumn>;
+        }
+      >();
+      // Undo replays targets in request order. Walk backwards so each anchor points to
+      // a field that will already exist, even when adjacent links were deleted together.
+      for (let index = fieldIds.length - 1; index >= 0; index--) {
+        const source = yield* service.buildSnapshotSource(
+          table,
+          tableDto,
+          orderedFieldIdsByViewId,
+          fieldIds[index]!
         );
+        sources[index] = source;
+        const link = source.field;
+        if (!(link instanceof LinkField) || link.isOneWay() || !options?.tablesBeforeDeletionById) {
+          continue;
+        }
+        const foreign = options.tablesBeforeDeletionById.get(link.foreignTableId().toString());
+        const other = foreign && findOtherEndOfLink(link, table.id(), foreign);
+        if (!foreign || !other) continue;
+
+        const id = other.id().toString();
+        const dbFieldName = other.dbFieldName().andThen((name) => name.value());
+        const views = [];
+        for (const view of foreign.views()) {
+          const viewId = view.id().toString();
+          let saved = viewColumns.get(viewId);
+          if (!saved) {
+            const columns = (yield* view.columnMeta()).toDto();
+            saved = {
+              columns,
+              ordered: orderedViewColumns(foreign.getFields(), foreign.primaryFieldId(), columns),
+            };
+            viewColumns.set(viewId, saved);
+          }
+          let previousFieldId: string | undefined;
+          let nextFieldId: string | undefined;
+          let position = 0;
+          let found = false;
+          for (const column of saved.ordered) {
+            if (restoringLater.has(column.id)) continue;
+            if (found) {
+              nextFieldId = column.id;
+              break;
+            }
+            if (column.id === id) {
+              found = true;
+              continue;
+            }
+            previousFieldId = column.id;
+            position++;
+          }
+          views.push({
+            viewId,
+            columnMeta: saved.columns[id] ?? null,
+            previousFieldId,
+            nextFieldId,
+            position,
+          });
+        }
+        restoringLater.add(id);
+        sources[index] = {
+          ...source,
+          symmetricField: {
+            id,
+            name: other.name().toString(),
+            ...(dbFieldName.isOk() ? { dbFieldName: dbFieldName.value } : {}),
+            description: other.description(),
+            views,
+          },
+        };
       }
 
       const recordsByFieldId =
@@ -275,6 +359,7 @@ export class FieldUndoRedoSnapshotService {
   ): UndoRedoFieldSnapshot {
     return {
       field: source.snapshotField,
+      ...(source.symmetricField ? { symmetricField: source.symmetricField } : {}),
       hasError: source.field.hasError().toBoolean(),
       views: source.views,
       ...(records ? { records } : {}),
@@ -339,6 +424,63 @@ export class FieldUndoRedoSnapshotService {
     if (fallbackResult.isErr()) {
       return;
     }
+  }
+
+  async captureMultipleLinks(
+    context: IExecutionContext,
+    table: Table,
+    field: Field
+  ): Promise<Result<SnapshotRecordValues, DomainError>> {
+    const fieldId = field.id().toString();
+    const records: MutableSnapshotRecordValues = [];
+    const rows = this.tableRecordQueryRepository.findStream(
+      context,
+      table,
+      LinkConditionSpec.create(field, 'isNotEmpty'),
+      {
+        mode: 'stored',
+        projectionFieldIds: [field.id()],
+        pagination: { cursor: undefined, limit: Number.MAX_SAFE_INTEGER },
+      }
+    );
+    for await (const row of rows) {
+      if (row.isErr()) return err(row.error);
+      const value = row.value.fields[fieldId];
+      if (Array.isArray(value) && value.length > 1) {
+        records.push({ recordId: row.value.id, value });
+      }
+    }
+    return ok(records);
+  }
+
+  async captureSurvivingLinks(
+    context: IExecutionContext,
+    table: Table,
+    fieldId: FieldId,
+    truncated: SnapshotRecordValues
+  ): Promise<Result<SnapshotRecordValues, DomainError>> {
+    const records: MutableSnapshotRecordValues = [];
+    const batchSize = 500;
+    for (let offset = 0; offset < truncated.length; offset += batchSize) {
+      const ids: RecordId[] = [];
+      const end = Math.min(offset + batchSize, truncated.length);
+      for (let index = offset; index < end; index++) {
+        const id = RecordId.create(truncated[index]!.recordId);
+        if (id.isErr()) return err(id.error);
+        ids.push(id.value);
+      }
+      const rows = this.tableRecordQueryRepository.findStream(
+        context,
+        table,
+        RecordByIdsSpec.create(ids),
+        { mode: 'computed', projectionFieldIds: [fieldId] }
+      );
+      for await (const row of rows) {
+        if (row.isErr()) return err(row.error);
+        records.push(this.toRecordSnapshot(row.value, fieldId.toString()));
+      }
+    }
+    return ok(records);
   }
 
   private async captureRecords(

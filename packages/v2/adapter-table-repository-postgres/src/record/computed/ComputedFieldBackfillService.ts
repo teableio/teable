@@ -178,6 +178,8 @@ const isBackfillCancelled = (context: IExecutionContext): boolean =>
 type FieldChunkStatement = { fields: ReadonlyArray<Field>; query: CompiledQuery };
 
 export type ComputedFieldBackfillBatchResult = ComputedFieldBackfillManyResult & {
+  /** Time spent locking and writing rows, excluding per-page metadata and SQL preparation. */
+  writeDurationMs?: number;
   batch?: {
     recordCount: number;
     /** Rows still present when the batch acquired its locks. */
@@ -1274,6 +1276,19 @@ export class ComputedFieldBackfillService implements IComputedFieldBackfillServi
       async function* (this: ComputedFieldBackfillService) {
         yield* await this.ensurePhysicalColumnTypes(context, db, input.table, filtered);
 
+        // Each worker page resolves the current fields under its schema lease. After
+        // undo a queued cleanup must compute the restored lookup instead of clearing it.
+        let clearColumns: Map<Field, string> | undefined;
+        for (const field of filtered) {
+          if (
+            (field.type().equals(FieldType.lookup()) ||
+              field.type().equals(FieldType.conditionalLookup())) &&
+            field.hasError().isError()
+          ) {
+            clearColumns ??= new Map();
+            clearColumns.set(field, yield* resolveColumnName(field));
+          }
+        }
         let batchProgress: ComputedFieldBackfillBatchResult['batch'];
         let batchRecordIds: RecordId[] | undefined;
         if (input.recordBatch) {
@@ -1287,6 +1302,13 @@ export class ComputedFieldBackfillService implements IComputedFieldBackfillServi
               recordQuery = recordQuery.where(
                 sql<boolean>`backfill_source.__id > ${input.recordBatch.cursor}`
               );
+            }
+            // A mixed page still needs all rows for the healthy columns.
+            if (clearColumns?.size === filtered.length) {
+              const predicates = [...clearColumns.values()].map(
+                (column) => sql`${sql.id('backfill_source', column)} IS NOT NULL`
+              );
+              recordQuery = recordQuery.where(sql<boolean>`(${sql.join(predicates, sql` OR `)})`);
             }
             const rows = await recordQuery
               .orderBy(sql.ref('backfill_source.__id'))
@@ -1330,52 +1352,65 @@ export class ComputedFieldBackfillService implements IComputedFieldBackfillServi
         const batchStatements: FieldChunkStatement[] = [];
         for (let index = 0; index < fieldChunks.length; index += 1) {
           const fields = fieldChunks[index]!;
-          const chunkFieldIds = fields.map((f) => f.id());
+          // Lookups are standalone chunks. The regular query builder omits
+          // errored fields, and clearing storage must not bump record versions.
+          const clearColumn = clearColumns?.get(fields[0]!);
+          let compiled: CompiledQuery;
+          if (clearColumn !== undefined) {
+            const target = yield* input.table.dbTableName().andThen((name) => name.value());
+            const column = sql.id(clearColumn);
+            const page = batchRecordIds
+              ? sql`AND __id = ANY(${batchRecordIds.map((id) => id.toString())}::text[])`
+              : sql``;
+            compiled = sql`UPDATE ${sql.table(target)} SET ${column} = NULL
+              WHERE ${column} IS NOT NULL ${page}`.compile(db);
+          } else {
+            const chunkFieldIds = fields.map((f) => f.id());
 
-          const builder = new ComputedTableRecordQueryBuilder(db, {
-            typeValidationStrategy: this.typeValidationStrategy,
-            formulaCompileBudget: this.formulaCompileBudget,
-            forceLookupArrayOutput: true,
-            resolveSystemUserSnapshotsFromUsers: true,
-            systemUserSnapshots,
-            allowFullTableSetBasedRollups: true,
-            conditionalQuery: this.runtimeConfig.conditionalQuery,
-          })
-            .from(input.table)
-            .select(chunkFieldIds);
-          if (batchRecordIds) {
-            builder.where(RecordByIdsSpec.create(batchRecordIds));
+            const builder = new ComputedTableRecordQueryBuilder(db, {
+              typeValidationStrategy: this.typeValidationStrategy,
+              formulaCompileBudget: this.formulaCompileBudget,
+              forceLookupArrayOutput: true,
+              resolveSystemUserSnapshotsFromUsers: true,
+              systemUserSnapshots,
+              allowFullTableSetBasedRollups: true,
+              conditionalQuery: this.runtimeConfig.conditionalQuery,
+            })
+              .from(input.table)
+              .select(chunkFieldIds);
+            if (batchRecordIds) {
+              builder.where(RecordByIdsSpec.create(batchRecordIds));
+            }
+
+            yield* await builder.prepare({
+              context,
+              tableRepository: this.tableRepository,
+            });
+
+            const selectQuery = yield* builder.build();
+            this.warnDanglingFieldReferences(builder, {
+              tableId: input.table.id().toString(),
+              fieldIds: chunkFieldIds.map((id) => id.toString()),
+            });
+
+            const updateBuilder = new UpdateFromSelectBuilder(db);
+            compiled = yield* updateBuilder.build({
+              table: input.table,
+              fieldIds: chunkFieldIds,
+              selectQuery,
+              skipDistinctFilter: input.skipDistinctFilter,
+              countChangedFieldsForVersion: fields.length > 1,
+            });
+            // Apply the fusion cap to each SQL statement, not to the outbox task's field set.
+            yield* checkFormulaSqlBudget(
+              compiled.sql,
+              { ...this.formulaCompileBudget, mode: 'observe' },
+              fields.length > 1 ? undefined : 0
+            );
           }
-
-          yield* await builder.prepare({
-            context,
-            tableRepository: this.tableRepository,
-          });
-
-          const selectQuery = yield* builder.build();
-          this.warnDanglingFieldReferences(builder, {
-            tableId: input.table.id().toString(),
-            fieldIds: chunkFieldIds.map((id) => id.toString()),
-          });
-
-          const updateBuilder = new UpdateFromSelectBuilder(db);
-          const compiled = yield* updateBuilder.build({
-            table: input.table,
-            fieldIds: chunkFieldIds,
-            selectQuery,
-            skipDistinctFilter: input.skipDistinctFilter,
-            countChangedFieldsForVersion: fields.length > 1,
-          });
-          // Apply the fusion cap to each SQL statement, not to the outbox task's field set.
-          yield* checkFormulaSqlBudget(
-            compiled.sql,
-            { ...this.formulaCompileBudget, mode: 'observe' },
-            fields.length > 1 ? undefined : 0
-          );
-
           this.logger.debug('computed:backfillMany:sql', {
             tableId: input.table.id().toString(),
-            fieldCount: chunkFieldIds.length,
+            fieldCount: fields.length,
             chunkIndex: index,
             chunkCount: fieldChunks.length,
             sql: compiled.sql,
@@ -1392,7 +1427,9 @@ export class ComputedFieldBackfillService implements IComputedFieldBackfillServi
         // overwrites is not computed again. It locks its rows last: the steps above read the
         // metadata database, and record writes should not wait for that. A row changed in the
         // meantime keeps the user its own write stored, which wins over the snapshots.
+        let writeDurationMs: number | undefined;
         if (batchRecordIds && batchProgress) {
+          const writeStartedAt = performance.now();
           batchProgress.lockedRecordCount = yield* await this.lockRecordBatch(
             db,
             input.table,
@@ -1401,6 +1438,7 @@ export class ComputedFieldBackfillService implements IComputedFieldBackfillServi
           for (const statement of batchStatements) {
             yield* await this.runFieldChunk(db, input.table, statement);
           }
+          writeDurationMs = performance.now() - writeStartedAt;
         }
 
         this.logger.debug('computed:backfillMany:done', {
@@ -1408,7 +1446,7 @@ export class ComputedFieldBackfillService implements IComputedFieldBackfillServi
           fieldCount: fieldIds.length,
         });
 
-        return ok({ fields: filtered, batch: batchProgress });
+        return ok({ fields: filtered, batch: batchProgress, writeDurationMs });
       }.bind(this)
     );
   }

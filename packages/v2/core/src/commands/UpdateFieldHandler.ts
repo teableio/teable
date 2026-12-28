@@ -28,6 +28,7 @@ import type { FieldId } from '../domain/table/fields/FieldId';
 import { ConditionalLookupField } from '../domain/table/fields/types/ConditionalLookupField';
 import { ConditionalRollupField } from '../domain/table/fields/types/ConditionalRollupField';
 import { LinkField } from '../domain/table/fields/types/LinkField';
+import { UpdateLinkRelationshipSpec } from '../domain/table/specs/field-updates/UpdateLinkRelationshipSpec';
 import type { ITableSpecVisitor } from '../domain/table/specs/ITableSpecVisitor';
 import { TableUpdateFieldHasErrorSpec } from '../domain/table/specs/TableUpdateFieldHasErrorSpec';
 import { TableUpdateFieldTypeSpec } from '../domain/table/specs/TableUpdateFieldTypeSpec';
@@ -316,7 +317,22 @@ export class UpdateFieldHandler implements ICommandHandler<UpdateFieldCommand, U
         }
       }
 
-      const oldFieldSnapshot = isCompoundConversion
+      // A relationship-only change can discard links without changing the field type.
+      // Redo repeats the narrowing, but undo needs the original multi-link cells.
+      const narrowsCrossTableLinks =
+        !hasTypeConversion &&
+        Boolean(context.windowId) &&
+        !ExecutionContextPort.isUndoRedoReplay(context) &&
+        updateSpecs.some(
+          (spec) =>
+            spec instanceof UpdateLinkRelationshipSpec &&
+            spec.fieldId().equals(command.fieldId) &&
+            !spec.previousConfig().foreignTableId().equals(table.id()) &&
+            spec.previousConfig().foreignTableId().equals(spec.nextConfig().foreignTableId()) &&
+            spec.previousRelationship().isMultipleValue() &&
+            !spec.nextRelationship().isMultipleValue()
+        );
+      let oldFieldSnapshot = isCompoundConversion
         ? undefined
         : yield* await handler.fieldUndoRedoSnapshotService.capture(
             context,
@@ -324,6 +340,17 @@ export class UpdateFieldHandler implements ICommandHandler<UpdateFieldCommand, U
             command.fieldId,
             { includeRecords: includeSnapshotRecords }
           );
+      const truncated =
+        narrowsCrossTableLinks && oldFieldSnapshot
+          ? yield* await handler.fieldUndoRedoSnapshotService.captureMultipleLinks(
+              context,
+              table,
+              previousField
+            )
+          : undefined;
+      if (truncated?.length && oldFieldSnapshot) {
+        oldFieldSnapshot = { ...oldFieldSnapshot, records: truncated };
+      }
 
       const relatedViewQueryChanges: Array<
         FieldUpdateSideEffectResult['viewQueryChanges'][number]
@@ -437,6 +464,15 @@ export class UpdateFieldHandler implements ICommandHandler<UpdateFieldCommand, U
           command.fieldId,
           { includeRecords: includeSnapshotRecords }
         );
+        // FK and junction conversions have different tie breakers. Read the actual survivor.
+        const expectedLinks = truncated?.length
+          ? yield* await handler.fieldUndoRedoSnapshotService.captureSurvivingLinks(
+              context,
+              updateResult.table,
+              command.fieldId,
+              truncated
+            )
+          : undefined;
         yield* await handler.undoRedoStackService.appendEntry(
           toUndoRedoStackAppendContext(context),
           updateResult.table.id(),
@@ -447,9 +483,11 @@ export class UpdateFieldHandler implements ICommandHandler<UpdateFieldCommand, U
                 baseId: table.baseId().toString(),
                 tableId: table.id().toString(),
                 snapshot: oldFieldSnapshot,
+                ...(expectedLinks || relatedViewQueryChanges.length
+                  ? { expectedSnapshot: { ...newFieldSnapshot, records: expectedLinks } }
+                  : {}),
                 ...(relatedViewQueryChanges.length
                   ? {
-                      expectedSnapshot: { ...newFieldSnapshot, records: undefined },
                       relatedViewQueries: relatedViewQueryChanges.map(({ previous, next }) => ({
                         snapshot: previous,
                         expected: next,
@@ -464,9 +502,11 @@ export class UpdateFieldHandler implements ICommandHandler<UpdateFieldCommand, U
                 baseId: updateResult.table.baseId().toString(),
                 tableId: updateResult.table.id().toString(),
                 snapshot: newFieldSnapshot,
+                ...(expectedLinks || relatedViewQueryChanges.length
+                  ? { expectedSnapshot: { ...oldFieldSnapshot, records: truncated } }
+                  : {}),
                 ...(relatedViewQueryChanges.length
                   ? {
-                      expectedSnapshot: { ...oldFieldSnapshot, records: undefined },
                       relatedViewQueries: relatedViewQueryChanges.map(({ previous, next }) => ({
                         snapshot: next,
                         expected: previous,

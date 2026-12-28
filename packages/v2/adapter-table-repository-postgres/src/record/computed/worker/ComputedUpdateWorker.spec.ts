@@ -3683,9 +3683,11 @@ describe('ComputedUpdateWorker stage budget', () => {
           const rows = source.slice(start, start + size);
           written.push(...rows);
           sizes.push(size);
-          now += sizes.length === 1 ? 1000 : 25;
+          const writeDurationMs = sizes.length === 1 ? 1000 : 25;
+          now += writeDurationMs;
           return ok({
             fields: [field],
+            writeDurationMs,
             batch: {
               recordCount: rows.length,
               lockedRecordCount: rows.length,
@@ -3717,7 +3719,14 @@ describe('ComputedUpdateWorker stage budget', () => {
           createUnitOfWork(),
           createLogger(),
           createHasher(),
-          { ...createTableRepository(), findOne: async () => ok(table) },
+          {
+            ...createTableRepository(),
+            findOne: async () => {
+              // Slow schema preparation persists even when the row writes become cheap.
+              now += 1000;
+              return ok(table);
+            },
+          },
           { executeSyncMany } as ComputedFieldBackfillService,
           createEventBus()
         );
@@ -3726,9 +3735,9 @@ describe('ComputedUpdateWorker stage budget', () => {
           const result = await worker.runTaskById({
             taskId: pending.id,
             workerId: 'worker-1',
-            yieldAfterTask: true,
           });
           expect(result._unsafeUnwrap()).toBe(true);
+          expect(sizes).toHaveLength(round + 1);
         }
         expect(pending).toBeNull();
         expect(written).toEqual(source);

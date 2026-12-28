@@ -1,7 +1,8 @@
-import { FieldType } from '@teable/core';
+import { FieldType, HttpErrorCode } from '@teable/core';
 import { BaseDuplicateMode } from '@teable/openapi';
 import { PreviewPlannerRegistry, type PreviewOptions } from '@teable/v2-command-explain';
 import type { IExecutionContext } from '@teable/v2-core';
+import { CustomHttpException } from '../../custom.exception';
 import {
   BaseDuplicatePreviewPlanner,
   BaseDuplicatePreviewRegistrar,
@@ -324,6 +325,44 @@ describe('BaseDuplicatePreviewPlanner', () => {
     );
     expect(harness.prepareDuplicateBaseV2).not.toHaveBeenCalled();
     expect(harness.planDuplicateBaseV2Preview).not.toHaveBeenCalled();
+  });
+
+  it('retains public shared query diagnostics without forwarding internal exception data', async () => {
+    const harness = createPlanner(facts());
+    const transferMessages = [{ i18nKey: 'httpErrors.base.queryTransfer.metricWritesDisabled' }];
+    harness.prepareDuplicateBaseV2.mockRejectedValue(
+      new CustomHttpException('Enable shared metrics.', HttpErrorCode.VALIDATION_ERROR, {
+        domainCode: 'base.library_transfer_invalid',
+        transferMessages,
+        internal: 'private_table',
+      })
+    );
+    const input = parseBaseDuplicatePreviewInput(duplicateRo)._unsafeUnwrap();
+    const error = (await harness.planner.preview(context, input, options))._unsafeUnwrapErr();
+    expect(error).toMatchObject({
+      code: 'base.library_transfer_invalid',
+      message: 'Enable shared metrics.',
+    });
+    expect(error.details).toEqual({ transferMessages });
+    expect(harness.write).not.toHaveBeenCalled();
+    expect(harness.planDuplicateBaseV2Preview).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    new Error('private_table'),
+    new CustomHttpException('private_table', HttpErrorCode.VALIDATION_ERROR, {
+      domainCode: 'other',
+    }),
+    new CustomHttpException('private_table', HttpErrorCode.INTERNAL_SERVER_ERROR, {
+      domainCode: 'base.library_transfer_invalid',
+    }),
+  ])('keeps other preparation errors private (%s)', async (failure) => {
+    const harness = createPlanner(facts());
+    harness.prepareDuplicateBaseV2.mockRejectedValue(failure);
+    const input = parseBaseDuplicatePreviewInput(duplicateRo)._unsafeUnwrap();
+    const error = (await harness.planner.preview(context, input, options))._unsafeUnwrapErr();
+    expect(error.code).toBe('preview.base.duplicate.preparation_failed');
+    expect(JSON.stringify(error)).not.toContain('private_table');
   });
 
   it('stops before preparation when live host authorization or migration checks block', async () => {

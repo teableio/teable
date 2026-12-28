@@ -25,6 +25,7 @@ import type { Kysely } from 'kysely';
 import { CompiledQuery, sql } from 'kysely';
 import { ClsService } from 'nestjs-cls';
 import { IStorageConfig, StorageConfig } from '../../configs/storage';
+import { CustomHttpException } from '../../custom.exception';
 import { EventEmitterService } from '../../event-emitter/event-emitter.service';
 import { Events } from '../../event-emitter/events';
 import type { IClsStore } from '../../types/cls';
@@ -57,6 +58,20 @@ import { EXPORT_ZIP_OPTIONS, guardExportArchive } from './export-archive-guard';
 import { exportBaseObjectPath } from './export-cleanup/export-base-path';
 
 type ExportDb = Kysely<unknown>;
+type ExportWarnings = Pick<IExportBaseVo, 'warning' | 'warningI18n'>;
+
+function exportFailureDetails(error: unknown) {
+  const errorMessage =
+    error instanceof Error ? error.message : typeof error === 'string' ? error : 'Unknown error';
+  const errorI18n = error instanceof CustomHttpException ? error.data?.transferMessages : undefined;
+  return Array.isArray(errorI18n) ? { errorMessage, errorI18n } : { errorMessage };
+}
+
+/** Source names are still available here for resources omitted from the portable schema. */
+export interface IBaseExportSourceSchema {
+  tables: readonly Pick<TableRow, 'id' | 'name'>[];
+  fields: readonly Pick<FieldRow, 'id' | 'name'>[];
+}
 
 type BaseRow = {
   id: string;
@@ -252,7 +267,7 @@ export class BaseExportV2Service {
     const onAbort = () => guard.fail(signal.reason);
     signal.addEventListener('abort', onAbort, { once: true });
     if (signal.aborted) onAbort();
-    let processing: Promise<void> | undefined;
+    let processing: Promise<ExportWarnings> | undefined;
 
     try {
       onProgress?.('exporting_archive');
@@ -266,7 +281,7 @@ export class BaseExportV2Service {
         guard.signal,
         onProgress
       );
-      await guard.run(processing);
+      const warnings = await guard.run(processing);
       await guard.run(archive.finalize());
       onProgress?.('uploading_archive');
       const uploadResult = await guard.run(uploadPromise);
@@ -291,6 +306,7 @@ export class BaseExportV2Service {
             baseName,
             previewUrl,
             name: exportFileName,
+            ...warnings,
           },
         },
         {
@@ -303,32 +319,23 @@ export class BaseExportV2Service {
         }
       );
       onProgress?.('done');
-      return { previewUrl, baseName, fileName: exportFileName };
+      return { previewUrl, baseName, fileName: exportFileName, ...warnings };
     } catch (error) {
       guard.fail(error);
       if (isBaseExportCancelled(signal)) throw error;
       this.captureExportError(error, { baseId, baseName, includeData });
       if (!commitTerminalOutcome()) throw error;
-      const message =
-        error instanceof Error
-          ? error.message
-          : typeof error === 'string'
-            ? error
-            : 'Unknown error';
+      const failure = exportFailureDetails(error);
       try {
         await this.notifyExportResult(
           baseId,
           {
             i18nKey: 'common.email.templates.notify.exportBase.failed.message',
-            context: {
-              baseId,
-              baseName,
-              errorMessage: message,
-            },
+            context: { baseId, baseName, ...failure },
           },
           {
             status: 'failed',
-            errorMessage: message,
+            errorMessage: failure.errorMessage,
           }
         );
       } catch (notificationError) {
@@ -357,7 +364,7 @@ export class BaseExportV2Service {
     archive: archiver.Archiver,
     signal: AbortSignal,
     onProgress?: ExportBaseProgressCallback
-  ) {
+  ): Promise<ExportWarnings> {
     signal.throwIfAborted();
     const candidateTables = await this.getTables(metaDb, base.id);
     signal.throwIfAborted();
@@ -383,16 +390,15 @@ export class BaseExportV2Service {
     }
     const tables = candidateTables.filter(({ id }) => !omittedTableIds.has(id));
     signal.throwIfAborted();
-    const fields = (await this.getFields(metaDb, base.id)).filter(
-      ({ table_id }) => !omittedTableIds.has(table_id)
-    );
+    const candidateFields = await this.getFields(metaDb, base.id);
+    const fields = candidateFields.filter(({ table_id }) => !omittedTableIds.has(table_id));
     signal.throwIfAborted();
     const views = (await this.getViews(metaDb, base.id)).filter(
       ({ table_id }) => !omittedTableIds.has(table_id)
     );
     signal.throwIfAborted();
     onProgress?.('exporting_structure');
-    const { structure, appendExtraFiles } = await this.prepareArchive(
+    const { structure, appendExtraFiles, warning, warningI18n } = await this.prepareArchive(
       await this.generateBaseStructConfig(
         metaDb,
         base,
@@ -403,7 +409,8 @@ export class BaseExportV2Service {
         signal
       ),
       base.id,
-      signal
+      signal,
+      { tables: candidateTables, fields: candidateFields }
     );
     signal.throwIfAborted();
     await appendBaseExportEntry(
@@ -435,16 +442,20 @@ export class BaseExportV2Service {
     onProgress?.('exporting_extra_files');
     signal.throwIfAborted();
     await appendExtraFiles?.(archive);
+    return warning ? { warning, ...(warningI18n ? { warningI18n } : {}) } : {};
   }
 
   protected async prepareArchive(
     structure: unknown,
     _baseId: string,
-    signal?: AbortSignal
-  ): Promise<{
-    structure: unknown;
-    appendExtraFiles?: (archive: archiver.Archiver) => Promise<void>;
-  }> {
+    signal?: AbortSignal,
+    _sourceSchema?: IBaseExportSourceSchema
+  ): Promise<
+    ExportWarnings & {
+      structure: unknown;
+      appendExtraFiles?: (archive: archiver.Archiver) => Promise<void>;
+    }
+  > {
     signal?.throwIfAborted();
     return { structure };
   }

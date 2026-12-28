@@ -12,6 +12,7 @@ import {
   FormulaField,
   FieldCondition,
   LinkRelationship,
+  LookupField,
   measureJsonBytes,
   RecordId,
   resolveTableDataSafetyLimits,
@@ -2531,9 +2532,11 @@ export class ComputedFieldUpdater {
             stepSpan?.setAttribute('step.sameTableChunkCount', effectiveChunks.length);
             stepSpan?.setAttribute('step.sameTableChunked', effectiveChunks.length > 1);
 
+            const snapshotIds = yield* await this.resolveLookupSnapshots(context, table, tableById);
             const planned = yield* planFormulaUpdateBatches({
               db,
               table,
+              snapshotIds,
               fieldLevels: formulaOnlyFieldLevelsResult.value,
               recordChunks: effectiveChunks,
               typeValidationStrategy: this.typeValidationStrategy,
@@ -3491,6 +3494,51 @@ export class ComputedFieldUpdater {
         })
       );
     }
+  }
+
+  // Legacy has_error flags can outlive a repair. Keep a stored formula input
+  // only when both the local link and its foreign source still exist.
+  private async resolveLookupSnapshots(
+    context: IExecutionContext,
+    table: Table,
+    tables: ReadonlyMap<string, Table>
+  ): Promise<Result<ReadonlySet<string> | undefined, DomainError>> {
+    let candidates: LookupField[] | undefined;
+    for (const field of table.getFields()) {
+      if (!(field instanceof LookupField) || !field.hasError().isError()) continue;
+      if (field.linkField(table).isErr()) continue;
+      (candidates ??= []).push(field);
+    }
+    if (!candidates) return ok(undefined);
+
+    const missing = new Map<string, TableId>();
+    for (const field of candidates) {
+      const id = field.foreignTableId();
+      if (!tables.has(id.toString())) missing.set(id.toString(), id);
+    }
+    const sources = new Map<string, Table>();
+    if (missing.size > 0) {
+      const spec = table
+        .specs()
+        .withoutBaseId()
+        .byIds([...missing.values()])
+        .build();
+      if (spec.isErr()) return err(spec.error);
+      const loaded = await this.tableRepository.find(context, spec.value, {
+        state: 'activeWithPending',
+      });
+      if (loaded.isErr()) return err(loaded.error);
+      for (const source of loaded.value) sources.set(source.id().toString(), source);
+    }
+    const snapshots = new Set<string>();
+    for (const field of candidates) {
+      const id = field.foreignTableId().toString();
+      const source = tables.get(id) ?? sources.get(id);
+      if (source?.getField((candidate) => candidate.id().equals(field.lookupFieldId())).isOk()) {
+        snapshots.add(field.id().toString());
+      }
+    }
+    return ok(snapshots);
   }
 
   private async loadTables(

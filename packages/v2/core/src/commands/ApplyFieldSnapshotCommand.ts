@@ -31,6 +31,23 @@ export const viewQueryDefaultsSnapshotSchema: z.ZodType<ViewQueryDefaultsDTO> = 
 
 export const fieldSnapshotSchema = z.object({
   field: tableFieldInputSchema.and(z.object({ id: z.string() })),
+  symmetricField: z
+    .object({
+      id: z.string(),
+      name: z.string(),
+      dbFieldName: z.string().optional(),
+      description: z.string().nullable(),
+      views: z.array(
+        z.object({
+          viewId: z.string(),
+          columnMeta: z.record(z.string(), z.unknown()).nullable(),
+          previousFieldId: z.string().optional(),
+          nextFieldId: z.string().optional(),
+          position: z.number().int().nonnegative(),
+        })
+      ),
+    })
+    .optional(),
   hasError: z.boolean().optional(),
   crossBaseDependentFieldIds: z.array(z.string()).optional(),
   views: z.array(
@@ -39,6 +56,7 @@ export const fieldSnapshotSchema = z.object({
       columnMeta: z.record(z.string(), z.unknown()).nullable().optional(),
       query: viewQueryDefaultsSnapshotSchema.optional(),
       orderedFieldIds: z.array(z.string()).optional(),
+      frozenBoundaryAfterDelete: z.union([z.string(), z.number()]).optional(),
     })
   ),
   records: z

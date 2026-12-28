@@ -651,6 +651,7 @@
       "copyFailed": "Kopieren fehlgeschlagen",
       "pasting": "Einfügen...",
       "pasteSuccessful": "Einfügen erfolgreich",
+      "pasteSkippedMembers": "Übersprungene, nicht verfügbare Mitglieder: {{count}}",
       "pasteFailed": "Einfügen fehlgeschlagen",
       "pasteNoEditableFields": "Die ausgewählten Felder sind schreibgeschützt und können nicht eingefügt werden.",
       "filling": "Füllen...",
