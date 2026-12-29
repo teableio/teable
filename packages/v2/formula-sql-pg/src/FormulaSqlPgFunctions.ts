@@ -787,11 +787,11 @@ export class FormulaSqlPgFunctions extends FormulaSqlPgExpressionBuilder {
     if (!value) return makeExpr('NULL', 'number', false);
     const numeric = this.coerceToNumber(value, 'odd');
     const valueSql = this.withValueAlias(numeric.valueSql, (ref) => {
-      const rounded = this.budget.sql`FLOOR(${ref})`;
-      const roundedNumeric = this.budget.sql`(${rounded})::numeric`;
+      const valNum = this.budget.sql`(${ref})::numeric`;
       return this.budget.sql`(CASE
-        WHEN MOD(${roundedNumeric}, 2::numeric) <> 0 THEN ${rounded}
-        ELSE (${rounded} + 1)
+        WHEN ${valNum} IS NULL THEN NULL
+        WHEN ${valNum} = 0 THEN 1::double precision
+        ELSE (SIGN(${valNum}) * (2 * CEIL((ABS(${valNum}) + 1) / 2) - 1))::double precision
       END)`;
     });
     return makeExpr(
