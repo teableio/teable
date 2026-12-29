@@ -133,11 +133,14 @@ export class FieldToSpecVisitor extends AbstractFieldVisitor<ICellValueSpec> {
     const raw = String(value);
     const isPercent =
       field.formatting().type() === NumberFormattingType.Percent || raw.includes('%');
+    const sciCandidate = raw.trim().replace(/,/g, '').replace(/%$/, '').trim();
     const numberReg = /[^\d.+-]/g;
     const symbolReg = /([+\-.])+/g;
-    const parsed = Number.parseFloat(raw.replace(numberReg, '').replace(symbolReg, '$1'));
+    const parsed = /^[+-]?(?:\d+\.?\d*|\.\d+)[eE][+-]?\d+$/.test(sciCandidate)
+      ? Number(sciCandidate)
+      : Number.parseFloat(raw.replace(numberReg, '').replace(symbolReg, '$1'));
 
-    if (Number.isNaN(parsed)) {
+    if (!Number.isFinite(parsed)) {
       return Number.NaN;
     }
     return isPercent ? parsed / 100 : parsed;
