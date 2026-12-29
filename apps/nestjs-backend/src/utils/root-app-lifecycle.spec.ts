@@ -1,10 +1,8 @@
 /* eslint-disable @typescript-eslint/naming-convention */
 import 'reflect-metadata';
 
-import { existsSync } from 'node:fs';
 import { request } from 'node:http';
 import type { Server } from 'node:http';
-import { fileURLToPath } from 'node:url';
 import { WorkerHost } from '@nestjs/bullmq';
 import type { OnModuleDestroy } from '@nestjs/common';
 import { Controller, Global, Injectable, Module, Post } from '@nestjs/common';
@@ -18,12 +16,8 @@ import { ClsService } from 'nestjs-cls';
 import { Logger } from 'nestjs-pino';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 
-// Import production roots and bootstrap functions while substituting feature-module boundaries.
-// The actual root constructors/hooks and bootstrap's Nest options are exercised below.
 const communitySource = new URL('../', import.meta.url);
-const enterpriseSource = new URL('../../../../../enterprise/backend-ee/src/', import.meta.url);
-// The open-source tree has no enterprise backend: cover the CE root alone there.
-const hasEnterpriseSource = existsSync(fileURLToPath(new URL('./app.module.ts', enterpriseSource)));
+
 @Module({})
 class BoundaryModule {
   static register() {
@@ -66,26 +60,18 @@ const communityBoundaries = [
   ['./features/import/open-api/import-open-api.module', 'ImportOpenApiModule'],
   ['./features/integrity/integrity.module', 'IntegrityModule'],
   ['./features/invitation/invitation.module', 'InvitationModule'],
-  ['./features/mail-sender/open-api/mail-sender-open-api.module', 'MailSenderOpenApiModule'],
-  ['./features/mail-sender/open-api/mail-sender.merge.module', 'MailSenderMergeModule'],
+  ['./features/mail-sender/mail-sender.module', 'MailSenderModule'],
   ['./features/next/next.module', 'NextModule'],
-  ['./features/notification/cleanup/notification-cleanup.module', 'NotificationCleanupModule'],
   ['./features/notification/notification.module', 'NotificationModule'],
   ['./features/oauth/oauth.module', 'OAuthModule'],
   ['./features/organization/organization.module', 'OrganizationModule'],
   ['./features/pin/pin.module', 'PinModule'],
-  ['./features/plugin/official/chart/plugin-chart.module', 'PluginChartModule'],
   ['./features/plugin/plugin.module', 'PluginModule'],
+  ['./features/plugin-chart/plugin-chart.module', 'PluginChartModule'],
   ['./features/plugin-context-menu/plugin-context-menu.module', 'PluginContextMenuModule'],
   ['./features/plugin-panel/plugin-panel.module', 'PluginPanelModule'],
-  ['./features/record-history-cold/record-history-cold.module', 'RecordHistoryColdModule'],
-  ['./features/record-removal-cold/record-removal-cold.module', 'RecordRemovalColdModule'],
-  [
-    './features/record/open-api/record-open-api-controller-v2.module',
-    'RecordOpenApiControllerV2Module',
-  ],
-  ['./features/selection/selection-controller-v2.module', 'SelectionControllerV2Module'],
-  ['./features/setting/open-api/admin-open-api.module', 'AdminOpenApiModule'],
+  ['./features/record/open-api/record-open-api-v2.module', 'RecordOpenApiV2Module'],
+  ['./features/selection/selection.module', 'SelectionModule'],
   ['./features/setting/open-api/setting-open-api.module', 'SettingOpenApiModule'],
   ['./features/share/share.module', 'ShareModule'],
   ['./features/short-link/short-link.module', 'ShortLinkModule'],
@@ -117,94 +103,11 @@ const communityBoundaries = [
   ['./observability/observability.module', 'ObservabilityModule'],
   ['./ws/ws.module', 'WsModule'],
 ] as const;
+
 for (const [path, name] of communityBoundaries) {
   vi.doMock(new URL(path, communitySource).pathname, () => ({ [name]: BoundaryModule }));
 }
 
-const enterpriseBoundaries = [
-  [
-    './features/admin/access-token-legacy-cipher/access-token-legacy-cipher.module',
-    'AccessTokenLegacyCipherModule',
-  ],
-  ['./features/admin/admin.module', 'AdminModule'],
-  ['./features/admin/ai-model-migration/ai-model-migration.module', 'AiModelMigrationModule'],
-  ['./features/admin/announcement/announcement.module', 'AnnouncementModule'],
-  [
-    './features/admin/app-custom-domain-backfill/app-custom-domain-backfill.module',
-    'AppCustomDomainBackfillModule',
-  ],
-  ['./features/admin/cipher-reencrypt/cipher-reencrypt.module', 'CipherReencryptModule'],
-  ['./features/admin/integrity/admin-integrity.module', 'AdminIntegrityModule'],
-  ['./features/admin/jwt-credentials/jwt-credentials.module', 'JwtCredentialsModule'],
-  ['./features/admin/server-secrets/server-secrets.module', 'ServerSecretsModule'],
-  ['./features/admin/space/space.module', 'SpaceForAdminModule'],
-  [
-    './features/admin/system-field-backfill/system-field-backfill.module',
-    'SystemFieldBackfillModule',
-  ],
-  ['./features/admin/user/deactivation/user-deactivation.module', 'UserDeactivationModule'],
-  ['./features/admin/v2-rollout/v2-rollout.module', 'V2RolloutModule'],
-  ['./features/ai-advanced/ai-advanced.module', 'AiAdvancedModule'],
-  ['./features/ai-advanced/media-task/media-task.module', 'MediaTaskModule'],
-  ['./features/ai-agent/devtools/ai-agent-devtools.module', 'AiAgentDevtoolsModule'],
-  ['./features/ai-proxy/ai-proxy.module', 'AiProxyModule'],
-  ['./features/analytics/posthog.module', 'PostHogModule'],
-  ['./features/app/app-query-explain.module', 'AppQueryExplainModule'],
-  ['./features/app/app.module', 'AppModule'],
-  ['./features/archive/archive.module', 'ArchiveModule'],
-  ['./features/artifact/artifact.module', 'ArtifactModule'],
-  ['./features/assets-init', 'EeAssetsInitModule'],
-  ['./features/audit-log/audit-log-query.module', 'AuditLogQueryModule'],
-  ['./features/audit-log/audit-log.module', 'AuditLogModule'],
-  ['./features/audit-log-cold/audit-log-cold.module', 'AuditLogColdModule'],
-  ['./features/authority-matrix/authority-matrix.module', 'AuthorityMatrixModule'],
-  ['./features/authority-matrix/undo-redo-authority.module', 'UndoRedoAuthorityModule'],
-  ['./features/automation/automation.module', 'AutomationModule'],
-  ['./features/billing/billing.module', 'BillingModule'],
-  ['./features/chat/chat.module', 'ChatModule'],
-  ['./features/chat-unread-reminder/chat-unread-reminder.module', 'ChatUnreadReminderModule'],
-  ['./features/credential/credential.module', 'CredentialModule'],
-  ['./features/enterprise/enterprise.module', 'EnterpriseModule'],
-  ['./features/entitlement-expiry/entitlement-expiry.module', 'EntitlementExpiryModule'],
-  ['./features/env-variable/env-variable.module', 'EnvVariableModule'],
-  ['./features/github/github.module', 'GithubModule'],
-  ['./features/mcp/mcp.module', 'McpModule'],
-  ['./features/model/model.module', 'ModelModule'],
-  ['./features/observability/observability.module', 'ObservabilityModule'],
-  ['./features/organization/open-api/organization-open-api.module', 'OrganizationOpenApiModule'],
-  ['./features/override/override.module', 'OverrideModule'],
-  ['./features/public-file/public-file.module', 'PublicFileModule'],
-  ['./features/push/push.module', 'PushModule'],
-  ['./features/reward/reward.module', 'RewardModule'],
-  ['./features/routine/routine.module', 'RoutineModule'],
-  ['./features/sandbox/tool/sandbox-tool.module', 'SandboxToolModule'],
-  ['./features/scrape/scrape.module', 'ScrapeModule'],
-  ['./features/space-advanced/space-advanced.module', 'SpaceAdvancedModule'],
-  ['./features/space-home/space-home.module', 'SpaceHomeModule'],
-  ['./features/task/task.module', 'TaskModule'],
-  ['./features/teable-next/teable-next.module', 'TeableNextModule'],
-  ['./features/template/share/template-share.module', 'TemplateShareModule'],
-  ['./features/trash/cleanup/trash-cleanup.module', 'TrashCleanupModule'],
-  ['./features/unsubscribe/open-api/unsubscribe-open-api.module', 'UnsubscribeOpenApiModule'],
-  ['./features/usage/usage.module', 'UsageModule'],
-  ['./features/user-data-export/user-data-export.module', 'UserDataExportModule'],
-  ['./features/user-integration/airtable-import-token.module', 'AirtableImportTokenModule'],
-  ['./features/user-integration/google-sheet-import-token.module', 'GoogleSheetImportTokenModule'],
-  ['./features/user-integration/integration.module', 'UserIntegrationModule'],
-  ['./features/user-integration/mcp/mcp-server.module', 'McpServerModule'],
-  ['./features/user-onboarding/user-onboarding.module', 'UserOnboardingModule'],
-  ['./features/user-session/user-session.module', 'UserSessionModule'],
-  ['./features/user-status/session-revoked.module', 'SessionRevokedModule'],
-  ['./features/visit-log/visit-log.module', 'VisitLogModule'],
-  ['./features/workflow-run-cold/workflow-run-cold.module', 'WorkflowRunColdModule'],
-] as const;
-for (const [path, name] of enterpriseBoundaries) {
-  vi.doMock(new URL(path, enterpriseSource).pathname, () => ({ [name]: BoundaryModule }));
-}
-
-vi.doMock(new URL('./utils', enterpriseSource).pathname, () => ({
-  checkIsCloudEdition: () => false,
-}));
 vi.doMock(new URL('./features/v2/v2-container.service', communitySource).pathname, () => ({
   V2ContainerService: class {},
 }));
@@ -221,7 +124,6 @@ vi.doMock(new URL('./filter/global-exception.filter', communitySource).pathname,
   GlobalExceptionFilter: class {},
 }));
 vi.doMock(new URL('./swagger', communitySource).pathname, () => ({ setupSwagger: vi.fn() }));
-vi.doMock(new URL('./swagger', enterpriseSource).pathname, () => ({ setupSwagger: vi.fn() }));
 vi.doMock('is-port-reachable', () => ({ default: async () => false }));
 
 function deferred() {
@@ -245,12 +147,7 @@ function post(url: string): Promise<number> {
 }
 
 async function loadFixtureModules() {
-  // These imports must follow the doMock calls: this fixture intentionally substitutes the
-  // production module-loading boundaries before evaluating the real root decorators.
   const { AppModule: CommunityRoot } = await import(new URL('./app.module', communitySource).href);
-  const EnterpriseRoot = hasEnterpriseSource
-    ? (await import(new URL('./app.module', enterpriseSource).href)).AppModule
-    : undefined;
   const { V2ContainerService } = await import(
     new URL('./features/v2/v2-container.service', communitySource).href
   );
@@ -261,32 +158,17 @@ async function loadFixtureModules() {
     ).href
   );
   const community = await import(new URL('./bootstrap', communitySource).href);
-  const ee = hasEnterpriseSource
-    ? await import(new URL('./bootstrap', enterpriseSource).href)
-    : undefined;
   return {
     CommunityRoot,
-    EnterpriseRoot,
     V2ContainerService,
     ComputedReliabilityReconciliationService,
     community,
-    ee,
   };
 }
 
-async function startFixture(
-  enterprise: boolean,
-  modules: Awaited<ReturnType<typeof loadFixtureModules>>
-) {
-  const {
-    CommunityRoot,
-    EnterpriseRoot,
-    V2ContainerService,
-    ComputedReliabilityReconciliationService,
-  } = modules;
-  const production = enterprise ? modules.ee : modules.community;
-  const root = enterprise ? EnterpriseRoot : CommunityRoot;
-  if (!production || !root) throw new Error('Requested production fixture is unavailable');
+async function startFixture(modules: Awaited<ReturnType<typeof loadFixtureModules>>) {
+  const { CommunityRoot, V2ContainerService, ComputedReliabilityReconciliationService, community } =
+    modules;
   const requestStarted = deferred();
   const releaseRequest = deferred();
   const projectionStarted = deferred();
@@ -320,9 +202,6 @@ async function startFixture(
   const importedDestroyed = vi.fn(() => order.push('imported'));
   const cacheDestroyed = vi.fn(() => order.push('cache'));
   const communityHook = vi.spyOn(CommunityRoot.prototype, 'onModuleDestroy');
-  const enterpriseHook = EnterpriseRoot
-    ? vi.spyOn(EnterpriseRoot.prototype, 'onModuleDestroy')
-    : vi.fn();
   @Injectable()
   class LocalWorker extends WorkerHost {
     constructor() {
@@ -352,7 +231,6 @@ async function startFixture(
   class WorkController {
     @Post()
     async work() {
-      // If closing admission is removed, the second request returns 201 and fails the assertion.
       if (++requests > 1) return { unexpectedAdmission: true };
       requestStarted.resolve();
       await releaseRequest.promise;
@@ -376,7 +254,6 @@ async function startFixture(
     get: (key: string) =>
       key === 'apiDoc' ? { disabled: true } : key === 'PORT' ? '0' : undefined,
   };
-  // Replace only module dependencies. Keep the production root class, constructor and hook intact.
   Reflect.defineMetadata(
     MODULE_METADATA.IMPORTS,
     [DiscoveryModule, DependenciesModule],
@@ -394,13 +271,8 @@ async function startFixture(
     ],
     CommunityRoot
   );
-  if (EnterpriseRoot) {
-    Reflect.defineMetadata(MODULE_METADATA.IMPORTS, [CommunityRoot], EnterpriseRoot);
-    Reflect.defineMetadata(MODULE_METADATA.CONTROLLERS, [], EnterpriseRoot);
-    Reflect.defineMetadata(MODULE_METADATA.PROVIDERS, [], EnterpriseRoot);
-  }
   const module = await Test.createTestingModule({
-    imports: [root],
+    imports: [CommunityRoot],
   }).compile();
   const create = vi
     .spyOn(NestFactory, 'create')
@@ -418,7 +290,7 @@ async function startFixture(
   const priorUncaught = process.listeners('uncaughtException');
   let app: NestExpressApplication;
   try {
-    app = (await production.bootstrap()) as NestExpressApplication;
+    app = (await community.bootstrap()) as NestExpressApplication;
   } finally {
     create.mockRestore();
     if (priorPort === undefined) delete process.env.PORT;
@@ -459,69 +331,61 @@ async function startFixture(
     importedDestroyed,
     cacheDestroyed,
     communityHook,
-    enterpriseHook,
     close,
     order,
   };
 }
 
-describe('production CE and EE bootstrap/root shutdown lifecycle', () => {
+describe('production CE bootstrap/root shutdown lifecycle', () => {
   let modules: Awaited<ReturnType<typeof loadFixtureModules>>;
   beforeAll(async () => {
     modules = await loadFixtureModules();
   }, 30_000);
 
-  it.each(hasEnterpriseSource ? [false, true] : [false])(
-    'rejects new HTTP work and drains accepted work before dependencies close (EE: %s)',
-    async (enterprise) => {
-      const fixture = await startFixture(enterprise, modules);
-      const accepted = post(fixture.url);
-      let closing: Promise<void> | undefined;
-      try {
-        await fixture.requestStarted.promise;
-        closing = fixture.app.close();
-        await fixture.drainStarted.promise;
-        await fixture.closeStarted.promise;
-        // Keep the real socket listening until this probe: only bootstrap's actual Nest option can
-        // produce 503 here. A refusal/reset from server.close is deliberately not accepted.
-        expect(await post(fixture.url)).toBe(503);
-        expect(fixture.importedDestroyed).not.toHaveBeenCalled();
-        expect(fixture.cacheDestroyed).not.toHaveBeenCalled();
-        expect(fixture.worker.pause).toHaveBeenCalledExactlyOnceWith();
-        expect(fixture.reconciliation.stop).toHaveBeenCalledOnce();
-        fixture.releaseHttpClose.resolve();
-        fixture.releaseRequest.resolve();
-        expect(await accepted).toBe(201);
-        await fixture.projectionStarted.promise;
-        expect(fixture.importedDestroyed).not.toHaveBeenCalled();
-        expect(fixture.cacheDestroyed).not.toHaveBeenCalled();
-        fixture.releaseWorker.resolve();
-        fixture.releaseReconciliation.resolve();
-        await fixture.producersFinished.promise;
-        expect(fixture.importedDestroyed).not.toHaveBeenCalled();
-        expect(fixture.cacheDestroyed).not.toHaveBeenCalled();
-        fixture.releaseProjection.resolve();
-        await closing;
-        expect(fixture.order).toEqual(['projection', 'drain', 'imported', 'cache']);
-        expect(fixture.container.drainEvents).toHaveBeenCalledOnce();
-        expect(fixture.communityHook).toHaveBeenCalledOnce();
-        expect(fixture.enterpriseHook).toHaveBeenCalledTimes(enterprise ? 1 : 0);
-        expect(fixture.worker.pause).toHaveBeenCalledOnce();
-        expect(fixture.worker.close).not.toHaveBeenCalled();
-        expect(fixture.reconciliation.stop).toHaveBeenCalledOnce();
-        expect(fixture.close).toHaveBeenCalledTimes(2);
-      } finally {
-        fixture.releaseHttpClose.resolve();
-        fixture.releaseRequest.resolve();
-        fixture.releaseWorker.resolve();
-        fixture.releaseReconciliation.resolve();
-        fixture.releaseProjection.resolve();
-        await accepted.catch(() => undefined);
-        await (closing ?? fixture.app.close());
-        fixture.communityHook.mockRestore();
-        fixture.enterpriseHook.mockRestore();
-        fixture.close.mockRestore();
-      }
+  it('rejects new HTTP work and drains accepted work before dependencies close', async () => {
+    const fixture = await startFixture(modules);
+    const accepted = post(fixture.url);
+    let closing: Promise<void> | undefined;
+    try {
+      await fixture.requestStarted.promise;
+      closing = fixture.app.close();
+      await fixture.drainStarted.promise;
+      await fixture.closeStarted.promise;
+      expect(await post(fixture.url)).toBe(503);
+      expect(fixture.importedDestroyed).not.toHaveBeenCalled();
+      expect(fixture.cacheDestroyed).not.toHaveBeenCalled();
+      expect(fixture.worker.pause).toHaveBeenCalledExactlyOnceWith();
+      expect(fixture.reconciliation.stop).toHaveBeenCalledOnce();
+      fixture.releaseHttpClose.resolve();
+      fixture.releaseRequest.resolve();
+      expect(await accepted).toBe(201);
+      await fixture.projectionStarted.promise;
+      expect(fixture.importedDestroyed).not.toHaveBeenCalled();
+      expect(fixture.cacheDestroyed).not.toHaveBeenCalled();
+      fixture.releaseWorker.resolve();
+      fixture.releaseReconciliation.resolve();
+      await fixture.producersFinished.promise;
+      expect(fixture.importedDestroyed).not.toHaveBeenCalled();
+      expect(fixture.cacheDestroyed).not.toHaveBeenCalled();
+      fixture.releaseProjection.resolve();
+      await closing;
+      expect(fixture.order).toEqual(['projection', 'drain', 'imported', 'cache']);
+      expect(fixture.container.drainEvents).toHaveBeenCalledOnce();
+      expect(fixture.communityHook).toHaveBeenCalledOnce();
+      expect(fixture.worker.pause).toHaveBeenCalledOnce();
+      expect(fixture.worker.close).not.toHaveBeenCalled();
+      expect(fixture.reconciliation.stop).toHaveBeenCalledOnce();
+      expect(fixture.close).toHaveBeenCalledTimes(2);
+    } finally {
+      fixture.releaseHttpClose.resolve();
+      fixture.releaseRequest.resolve();
+      fixture.releaseWorker.resolve();
+      fixture.releaseReconciliation.resolve();
+      fixture.releaseProjection.resolve();
+      await accepted.catch(() => undefined);
+      await (closing ?? fixture.app.close());
+      fixture.communityHook.mockRestore();
+      fixture.close.mockRestore();
     }
-  );
+  });
 });

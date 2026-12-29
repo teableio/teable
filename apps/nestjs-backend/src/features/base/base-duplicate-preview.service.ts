@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { HttpErrorCode, localizationSchema } from '@teable/core';
 import { duplicateBaseRoSchema, type IDuplicateBaseRo } from '@teable/openapi';
 import {
   hostPreviewConcernValues,
@@ -16,6 +17,7 @@ import {
 import { domainError, type DomainError, type IExecutionContext } from '@teable/v2-core';
 import type { DependencyContainer } from '@teable/v2-di';
 import { err, ok, type Result } from 'neverthrow';
+import { CustomHttpException } from '../../custom.exception';
 import { V2ProjectionRegistrar, type IV2ProjectionRegistrar } from '../v2/v2-projection-registrar';
 import {
   BaseDuplicateV2Service,
@@ -361,7 +363,23 @@ export class BaseDuplicatePreviewPlanner implements IHostPreviewAdapter<BaseDupl
     let preparation: DuplicateBaseV2Preparation;
     try {
       preparation = await this.baseDuplicateService.prepareDuplicateBaseV2(input.duplicateBaseRo);
-    } catch {
+    } catch (error) {
+      // Only this validation error carries a public diagnostic. Never forward the
+      // entire exception or its data, which may contain physical execution details.
+      if (
+        error instanceof CustomHttpException &&
+        error.code === HttpErrorCode.VALIDATION_ERROR &&
+        error.data?.domainCode === 'base.library_transfer_invalid'
+      ) {
+        const messages = localizationSchema.array().safeParse(error.data.transferMessages);
+        return err(
+          domainError.validation({
+            code: error.data.domainCode,
+            message: error.message,
+            ...(messages.success ? { details: { transferMessages: messages.data } } : {}),
+          })
+        );
+      }
       return err(
         domainError.validation({
           code: 'preview.base.duplicate.preparation_failed',

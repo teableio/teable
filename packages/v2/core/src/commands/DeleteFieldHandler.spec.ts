@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 
 import { FieldDeletionPreparationService } from '../application/services/FieldDeletionPreparationService';
 import { FieldDeletionSideEffectService } from '../application/services/FieldDeletionSideEffectService';
+import { withFieldDeletionBoundaries } from '../application/services/FieldDeletionUndo';
 import type { FieldUndoRedoSnapshotService } from '../application/services/FieldUndoRedoSnapshotService';
 import { ForeignTableLoaderService } from '../application/services/ForeignTableLoaderService';
 import { TableUpdateFlow } from '../application/services/TableUpdateFlow';
@@ -39,7 +40,11 @@ import {
   type TableSchemaCoordinationMode,
 } from '../ports/TableSchemaCoordination';
 import type { ITableSchemaRepository } from '../ports/TableSchemaRepository';
-import { flattenUndoRedoCommands } from '../ports/UndoRedoStore';
+import {
+  createUndoRedoCommand,
+  flattenUndoRedoCommands,
+  type UndoRedoCommandData,
+} from '../ports/UndoRedoStore';
 import type { IUnitOfWork, UnitOfWorkOperation } from '../ports/UnitOfWork';
 import { DeleteFieldCommand } from './DeleteFieldCommand';
 import { DeleteFieldHandler } from './DeleteFieldHandler';
@@ -699,6 +704,16 @@ describe('DeleteFieldHandler', () => {
     const snapshotService = new FakeFieldUndoRedoSnapshotService();
     const sink = new FakeFieldDeleteSnapshotSink();
     sink.completedReplayId = 'redo-operation';
+    const view = table.defaultView()._unsafeUnwrap();
+    view.setOptions({ frozenFieldId: secondaryFieldId.toString() })._unsafeUnwrap();
+    let inverse: UndoRedoCommandData = createUndoRedoCommand('ApplyFieldSnapshot', {
+      baseId: baseId.toString(),
+      tableId: tableId.toString(),
+      snapshot: {
+        field: { id: secondaryFieldId.toString(), name: 'Amount', type: 'number' },
+        views: [{ viewId: view.id().toString() }],
+      },
+    });
     const handler = new DeleteFieldHandler(
       tableRepository,
       new TableUpdateFlow(
@@ -725,13 +740,22 @@ describe('DeleteFieldHandler', () => {
         tableId: tableId.toString(),
         fieldId: secondaryFieldId.toString(),
       },
-      { replayTrashId: 'field-trash' }
+      {
+        replayTrashId: 'field-trash',
+        refreshInverse: async (preparation) => {
+          inverse = withFieldDeletionBoundaries(inverse, preparation, true);
+          return ok(undefined);
+        },
+      }
     )._unsafeUnwrap();
 
     const result = await handler.handle(
       { ...createContext(), undoRedo: { mode: 'redo', operationId: 'redo-operation' } },
       command
     );
+    expect(inverse).toMatchObject({
+      payload: { snapshot: { views: [{ frozenBoundaryAfterDelete: primaryFieldId.toString() }] } },
+    });
 
     expect(
       result
@@ -739,7 +763,11 @@ describe('DeleteFieldHandler', () => {
         .table.getFields()
         .map((field) => field.id())
     ).toEqual([primaryFieldId]);
-    expect(schemaRepository.metadataUpdated).toHaveLength(1);
+    expect(
+      schemaRepository.metadataUpdated.at(-1)?.defaultView()._unsafeUnwrap().options()
+    ).toMatchObject({
+      frozenFieldId: primaryFieldId.toString(),
+    });
     expect(schemaRepository.updated).toHaveLength(0);
     expect(snapshotService.captured).toHaveLength(0);
     expect(sink.calls).toHaveLength(0);

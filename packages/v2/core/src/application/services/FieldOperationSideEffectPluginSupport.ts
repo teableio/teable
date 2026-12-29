@@ -239,13 +239,15 @@ export const collectFieldCreationSideEffects = (
   fields: ReadonlyArray<Field>,
   foreignTables: ReadonlyArray<Table>,
   domainContext?: IDomainContext,
-  newFieldColumnMeta?: FieldCreationSideEffectContext['newFieldColumnMeta']
+  newFieldColumnMeta?: FieldCreationSideEffectContext['newFieldColumnMeta'],
+  restoreSymmetricField?: FieldCreationSideEffectContext['restoreSymmetricField']
 ): Result<ReadonlyArray<FieldOperationSideEffect>, DomainError> =>
   FieldCreationSideEffectVisitor.collect(fields, {
     table,
     foreignTables,
     domainContext,
     newFieldColumnMeta,
+    restoreSymmetricField,
   });
 
 export const collectFieldDeletionSideEffects = (

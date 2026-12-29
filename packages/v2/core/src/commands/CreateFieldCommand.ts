@@ -4,6 +4,7 @@ import { z } from 'zod';
 
 import { BaseId } from '../domain/base/BaseId';
 import { domainError, type DomainError } from '../domain/shared/DomainError';
+import type { SymmetricFieldRestore } from '../domain/table/fields/visitors/FieldCreationSideEffectVisitor';
 import type { LinkForeignTableReference } from '../domain/table/fields/visitors/LinkForeignTableReferenceVisitor';
 import { TableId } from '../domain/table/TableId';
 import type { IExecutionContext } from '../ports/ExecutionContext';
@@ -35,12 +36,17 @@ export class CreateFieldCommand extends TableUpdateCommand {
     readonly order?: {
       viewId: string;
       orderIndex: number;
-    }
+    },
+    readonly restoreSymmetricField?: SymmetricFieldRestore
   ) {
     super(baseId, tableId);
   }
 
-  static create(raw: unknown): Result<CreateFieldCommand, DomainError> {
+  // Only undo can supply the other end's physical name, never the public create payload.
+  static create(
+    raw: unknown,
+    options?: { restoreSymmetricField?: SymmetricFieldRestore }
+  ): Result<CreateFieldCommand, DomainError> {
     const parsed = createFieldInputSchema.safeParse(raw);
     if (!parsed.success)
       return err(
@@ -66,7 +72,8 @@ export class CreateFieldCommand extends TableUpdateCommand {
             tableId,
             parsed.data.field,
             parsed.data.viewId,
-            parsed.data.order
+            parsed.data.order,
+            options?.restoreSymmetricField
           )
       )
     );

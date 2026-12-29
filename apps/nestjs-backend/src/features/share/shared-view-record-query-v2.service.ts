@@ -1,5 +1,5 @@
 import { Injectable, Optional } from '@nestjs/common';
-import { FieldKeyType, HttpErrorCode, mergeFilter } from '@teable/core';
+import { FieldKeyType, FieldType, HttpErrorCode, mergeFilter } from '@teable/core';
 import type { IFieldVo } from '@teable/core';
 import type {
   IAggregationVo,
@@ -375,7 +375,7 @@ export class SharedViewRecordQueryV2Service {
       if (fieldDto.isErr()) this.throwDomainError(fieldDto.error);
       return fieldDto.value as IFieldVo;
     });
-    const userFields = result.value.fields.filter((field) => field.type().toString() === 'user');
+    const userFields = header.filter((field) => field.type === FieldType.User);
     if (!userFields.length || !result.value.sourceRecords.length) {
       return { content: result.value.content, header };
     }
@@ -383,7 +383,7 @@ export class SharedViewRecordQueryV2Service {
       tableId,
       container,
       result.value.sourceRecords,
-      userFields.map((field) => field.id().toString())
+      userFields.map((field) => field.id)
     );
     const rows = records.map((record) =>
       result.value.fields.map((field) => {
@@ -394,7 +394,7 @@ export class SharedViewRecordQueryV2Service {
         return formatted.value;
       })
     );
-    const rawContent = buildRawCopyContent(records, header, rows);
+    const rawContent = buildRawCopyContent(records, header, rows, { shared: true });
     return { content: stringifyClipboardRows(rows), header, ...(rawContent ? { rawContent } : {}) };
   }
 

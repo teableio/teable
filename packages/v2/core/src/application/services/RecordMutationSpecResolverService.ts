@@ -127,9 +127,17 @@ export class RecordMutationSpecResolverService {
     @inject(v2CoreTokens.attachmentValueResolverService)
     attachmentValueResolver: AttachmentValueResolverService,
     @inject(v2CoreTokens.userValueResolverService)
-    userValueResolver: UserValueResolverService
+    private readonly userValueResolver: UserValueResolverService
   ) {
     this.resolvers = [linkTitleResolver, attachmentValueResolver, userValueResolver];
+  }
+
+  resolveSharedPasteRows(
+    context: IExecutionContext,
+    tableId: TableId,
+    rows: ReadonlyArray<ReadonlyMap<string, unknown>>
+  ): Promise<Result<ReadonlyArray<ReadonlyMap<string, unknown>>, DomainError>> {
+    return this.userValueResolver.resolveSharedPasteRows(context, tableId, rows);
   }
 
   needsResolution(spec: ICellValueSpec): Result<boolean, DomainError> {
@@ -142,7 +150,10 @@ export class RecordMutationSpecResolverService {
   async resolveAndReplace(
     context: IExecutionContext,
     tableId: TableId,
-    spec: ICellValueSpec
+    spec: ICellValueSpec,
+    options?:
+      | { phase: 'non-users' }
+      | { phase: 'users'; storedFields: Readonly<Record<string, unknown>> }
   ): Promise<Result<ICellValueSpec, DomainError>> {
     const collector = new SpecResolutionCollector(this.resolvers);
     const acceptResult = spec.accept(collector);
@@ -154,8 +165,17 @@ export class RecordMutationSpecResolverService {
     }
 
     const replacements = new Map<string, ICellValueSpec>();
+    const storedFields = options?.phase === 'users' ? options.storedFields : undefined;
     for (const [resolver, specs] of collectedSpecs) {
-      const result = await resolver.resolveSpecs(context, tableId, specs);
+      if (options && (options.phase === 'users') !== (resolver === this.userValueResolver)) {
+        continue;
+      }
+      const result = await resolver.resolveSpecs(
+        context,
+        tableId,
+        specs,
+        storedFields && ((index) => getStoredValue(specs[index]!, storedFields))
+      );
       if (result.isErr()) {
         return err(result.error);
       }
@@ -175,13 +195,14 @@ export class RecordMutationSpecResolverService {
       }
     }
 
-    return ok(replaceSpecs(spec, replacements));
+    return ok(replacements.size > 0 ? replaceSpecs(spec, replacements) : spec);
   }
 
   async resolveAndReplaceMany(
     context: IExecutionContext,
     tableId: TableId,
-    specs: ReadonlyArray<ICellValueSpec | null>
+    specs: ReadonlyArray<ICellValueSpec | null>,
+    storedFieldsAt?: (index: number) => Readonly<Record<string, unknown>> | undefined
   ): Promise<Result<ReadonlyArray<ICellValueSpec | null>, DomainError>> {
     const collectedSpecs = new Map<
       ICellValueSpecResolver,
@@ -211,7 +232,13 @@ export class RecordMutationSpecResolverService {
 
     const perSpecReplacements = specs.map(() => new Map<string, ICellValueSpec>());
     for (const [resolver, batch] of collectedSpecs) {
-      const result = await resolver.resolveSpecs(context, tableId, batch.specs);
+      const result = await resolver.resolveSpecs(
+        context,
+        tableId,
+        batch.specs,
+        storedFieldsAt &&
+          ((index) => getStoredValue(batch.specs[index]!, storedFieldsAt(batch.owners[index]!)))
+      );
       if (result.isErr()) {
         return err(result.error);
       }
@@ -329,6 +356,14 @@ const replaceSpecs = (
   }
 
   return spec;
+};
+
+const getStoredValue = (
+  spec: ICellValueSpec,
+  storedFields: Readonly<Record<string, unknown>> | undefined
+): unknown => {
+  const fieldKey = getFieldKey(spec);
+  return fieldKey === null ? undefined : storedFields?.[fieldKey];
 };
 
 const getFieldKey = (spec: ICellValueSpec): string | null => {

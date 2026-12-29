@@ -645,6 +645,7 @@
       "copyFailed": "コピー失敗",
       "pasting": "貼り付け中...",
       "pasteSuccessful": "貼り付け成功",
+      "pasteSkippedMembers": "利用できないメンバーを {{count}} 人スキップしました",
       "pasteFailed": "貼り付け失敗",
       "pasteNoEditableFields": "選択したフィールドは読み取り専用のため貼り付けできません。",
       "filling": "入力中...",

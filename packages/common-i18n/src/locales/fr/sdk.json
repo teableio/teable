@@ -1196,7 +1196,27 @@
       "baseAndSpaceMismatch": "Le projet {{baseId}} et l'espace {{spaceId}} ne correspondent pas",
       "templateNotFound": "Modèle {{templateId}} non trouvé",
       "crossDataDbDuplicateUnsupported": "La duplication d'enregistrements entre des espaces utilisant des bases de données différentes n'est pas encore prise en charge",
-      "moveJobNotCancellable": "La tâche de déplacement ne peut pas être annulée à l'état {{state}}"
+      "moveJobNotCancellable": "La tâche de déplacement ne peut pas être annulée à l'état {{state}}",
+      "queryTransfer": {
+        "metricWritesDisabled": "Ce projet contient des métriques partagées. Demandez à un administrateur d’activer l’écriture des métriques partagées dans l’environnement de destination, puis réessayez.",
+        "unadoptedPins": "L’application {{appId}} fait référence à des requêtes partagées avant l’activation de son manifeste de requêtes. Attendez la fin de l’enregistrement de l’application, puis réessayez.",
+        "invalidCompositionSource": "La requête partagée {{source}} ne peut pas servir de source à une requête composée. Choisissez une requête d’enregistrements sans agrégation, classement Top N ni suppression des doublons.",
+        "missingReferences": "Des requêtes partagées font référence à des tables ou à des champs manquants. Ajoutez les éléments indiqués ou modifiez les requêtes, puis réessayez.",
+        "missingTables": "{{queries}} — Tables manquantes : {{tables}}",
+        "missingFields": "{{queries}} — Champs manquants : {{fields}}",
+        "missingBoth": "{{queries}} — Tables manquantes : {{tables}}. Champs manquants : {{fields}}",
+        "skippedMissingField": "La requête partagée {{query}} a été ignorée, car un champ requis est manquant.",
+        "blockedMissingField": "Il manque un champ requis pour la requête partagée {{query}}. Corrigez la requête, puis réessayez.",
+        "skippedChanged": "La requête partagée {{query}} a été ignorée, car son résultat ne correspond plus à la version partagée.",
+        "blockedChanged": "Le résultat de la requête partagée {{query}} ne correspond plus à la version partagée. Mettez la requête à jour, puis réessayez.",
+        "skippedDependency": "La requête partagée {{query}} a été ignorée, car la version source requise est indisponible.",
+        "blockedDependency": "La version source requise par la requête partagée {{query}} est indisponible.",
+        "skippedUnavailable": "Une requête partagée a été ignorée, car elle ou sa source est indisponible.",
+        "blockedUnavailable": "Impossible de transférer une requête partagée requise, car elle ou sa source est indisponible.",
+        "skippedInvalid": "La requête partagée {{query}} a été ignorée. {{detail}}",
+        "blockedInvalid": "Impossible de transférer la requête partagée {{query}}. {{detail}}",
+        "moreWarnings": "Consultez le fichier structure.json de l’export pour voir la liste complète des requêtes ignorées."
+      }
     },
     "baseNode": {
       "baseIdIsRequired": "ID de projet requis",

@@ -218,35 +218,31 @@ export class CreateRecordsHandler implements ICommandHandler<
           sideEffectResult.effects
         );
 
-      // 2. Create all records (validates and applies field values internally)
-      const {
-        records: createdRecords,
-        fieldKeyMapping,
-        mutateSpecs,
-      } = yield* tableForCreate.createRecords(resolvedRecordsFieldValues, {
-        typecast: command.typecast,
-        source: command.source,
-      });
-
-      // 3. Resolve values that require external lookups (user/link)
-      const { records, mutateSpecs: resolvedMutateSpecs } =
-        yield* await handler.recordMutationSpecResolver.resolveCreatedRecords(
-          context,
-          tableForCreate.id(),
-          { records: createdRecords, mutateSpecs }
-        );
-
-      // Build extended field key mapping that includes all fields (including computed fields)
-      // This ensures computed field values can be keyed by field name when fieldKeyType is 'name'
-      let extendedFieldKeyMapping: FieldKeyMapping = new Map(fieldKeyMapping);
-      if (command.fieldKeyType !== FieldKeyType.Id) {
-        extendedFieldKeyMapping = new Map();
-        for (const field of tableForCreate.getFields()) {
-          const fieldIdStr = field.id().toString();
-          const key = FieldKeyResolverService.getFieldKey(field, command.fieldKeyType);
-          extendedFieldKeyMapping.set(fieldIdStr, key);
-        }
-      }
+      const prepareRecords = (writeContext: ExecutionContextPort.IExecutionContext) =>
+        safeTry(async function* () {
+          const fieldValues = writeContext.sharedUserPasteSkippedIds
+            ? yield* await handler.recordMutationSpecResolver.resolveSharedPasteRows(
+                writeContext,
+                tableForCreate.id(),
+                resolvedRecordsFieldValues
+              )
+            : resolvedRecordsFieldValues;
+          const created = yield* tableForCreate.createRecords(fieldValues, {
+            typecast: command.typecast,
+            source: command.source,
+          });
+          const resolved = yield* await handler.recordMutationSpecResolver.resolveCreatedRecords(
+            writeContext,
+            tableForCreate.id(),
+            created
+          );
+          return ok({ ...resolved, fieldKeyMapping: created.fieldKeyMapping });
+        });
+      // Ordinary creates preserve their pre-transaction preparation. A rich shared
+      // paste resolves its users only after write guards, in the active write transaction.
+      const preparedBeforeWrite = context.sharedUserPasteSkippedIds
+        ? undefined
+        : yield* await prepareRecords(context);
 
       // Legacy hosts without a real order-column preparer keep the original
       // pre-transaction preparation, including its row-order compaction.
@@ -257,15 +253,21 @@ export class CreateRecordsHandler implements ICommandHandler<
           command.order.viewId,
           command.order.anchorId,
           command.order.position,
-          records.length
+          preparedBeforeWrite?.records.length ?? resolvedRecordsFieldValues.length
         );
       }
       // 4. Persist all records within a transaction
-      const initialCreateEvents = tableForCreate.pullDomainEvents();
+      const initialCreateEvents = preparedBeforeWrite ? tableForCreate.pullDomainEvents() : [];
       const committed = yield* await handler.domainWriteTransaction.execute(
         context,
         async (transactionContext) => {
           return safeTry(async function* () {
+            const prepared =
+              preparedBeforeWrite ?? (yield* await prepareRecords(transactionContext));
+            const { records, mutateSpecs } = prepared;
+            const createEvents = preparedBeforeWrite
+              ? initialCreateEvents
+              : tableForCreate.pullDomainEvents();
             const batchMutation = buildOperationBatchMutation(context.requestId, records.length);
             let tableEvents: ReadonlyArray<IDomainEvent> = [];
             if (tableUpdateResult) {
@@ -285,7 +287,7 @@ export class CreateRecordsHandler implements ICommandHandler<
             const fillLinkTitleForeignTables = command.typecast
               ? yield* await handler.foreignTableLoaderService.loadForLinkTitleFill(
                   transactionContext,
-                  resolvedMutateSpecs
+                  mutateSpecs
                 )
               : new Map();
             const mutation = yield* await handler.tableRecordRepository.insertMany(
@@ -305,7 +307,7 @@ export class CreateRecordsHandler implements ICommandHandler<
                 mutation.changedFieldsByRecord
               );
             const events = aggregateRecordCreatedEvents({
-              events: [...initialCreateEvents, ...tableForCreate.pullDomainEvents()],
+              events: [...createEvents, ...tableForCreate.pullDomainEvents()],
               mutationResult: mutation,
               decoratedChangedFieldsByRecord,
               orchestration: batchMutation,
@@ -317,6 +319,8 @@ export class CreateRecordsHandler implements ICommandHandler<
                   mutation,
                   tableEvents,
                   events,
+                  records,
+                  fieldKeyMapping: prepared.fieldKeyMapping,
                 })
               );
             }
@@ -326,6 +330,8 @@ export class CreateRecordsHandler implements ICommandHandler<
                   mutation,
                   tableEvents,
                   events,
+                  records,
+                  fieldKeyMapping: prepared.fieldKeyMapping,
                 },
                 mergedEvents as [IDomainEvent, ...IDomainEvent[]],
                 { tables: [tableForCreate] }
@@ -336,7 +342,20 @@ export class CreateRecordsHandler implements ICommandHandler<
       );
 
       const mutationResult = committed.value;
+      const { records, fieldKeyMapping } = mutationResult;
       const mergedEvents = committed.events;
+      // Computed field names are needed for returned values as well as submitted fields.
+      const extendedFieldKeyMapping: FieldKeyMapping =
+        command.fieldKeyType === FieldKeyType.Id
+          ? new Map(fieldKeyMapping)
+          : new Map(
+              tableForCreate
+                .getFields()
+                .map((field) => [
+                  field.id().toString(),
+                  FieldKeyResolverService.getFieldKey(field, command.fieldKeyType),
+                ])
+            );
       const storedSnapshots = yield* requireStoredRecordSnapshots(
         {
           operation: 'create',

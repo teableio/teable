@@ -288,6 +288,7 @@ export class LinkField
     foreignTable: ForeignTable;
     hostTable: Table;
     symmetricFieldId?: FieldId;
+    name?: string;
   }): Result<LinkField, DomainError> {
     const { foreignTable, hostTable } = params;
     if (this.isOneWay())
@@ -305,6 +306,7 @@ export class LinkField
         : hostTable.baseId().toString()
       : undefined;
     const lookupFieldId = hostTable.primaryFieldId().toString();
+    const name = params.name ?? hostTable.name().toString();
 
     const symmetricDbConfigResult: Result<LinkFieldDbConfig | undefined, DomainError> =
       this.config().hasDbConfig()
@@ -315,7 +317,7 @@ export class LinkField
       symmetricFieldIdResult.andThen((symmetricFieldId) =>
         symmetricDbConfigResult.andThen((symmetricDbConfig) =>
           this.setSymmetricFieldId(symmetricFieldId).andThen(() =>
-            this.resolveSymmetricFieldName(hostTable, foreignTable).andThen((symmetricName) => {
+            this.resolveSymmetricFieldName(name, foreignTable).andThen((symmetricName) => {
               return LinkFieldConfig.create({
                 baseId,
                 relationship: this.relationship().reverse().toString(),
@@ -924,10 +926,10 @@ export class LinkField
   }
 
   private resolveSymmetricFieldName(
-    hostTable: Table,
+    name: string,
     foreignTable: ForeignTable
   ): Result<FieldName, DomainError> {
-    const baseNameResult = FieldName.create(hostTable.name().toString());
+    const baseNameResult = FieldName.create(name);
     if (baseNameResult.isErr()) return err(baseNameResult.error);
     return foreignTable.generateFieldName(baseNameResult.value);
   }

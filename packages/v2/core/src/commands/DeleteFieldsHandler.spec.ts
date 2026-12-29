@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { FieldDeletionPreparationService } from '../application/services/FieldDeletionPreparationService';
 import { FieldDeletionSideEffectService } from '../application/services/FieldDeletionSideEffectService';
+import { withFieldDeletionBoundaries } from '../application/services/FieldDeletionUndo';
 import type { FieldUndoRedoSnapshotService } from '../application/services/FieldUndoRedoSnapshotService';
 import type { ForeignTableLoaderService } from '../application/services/ForeignTableLoaderService';
 import { TableUpdateFlow } from '../application/services/TableUpdateFlow';
@@ -52,7 +53,11 @@ import {
   type TableSchemaCoordinationMode,
 } from '../ports/TableSchemaCoordination';
 import type { ITableSchemaRepository } from '../ports/TableSchemaRepository';
-import { flattenUndoRedoCommands, type UndoRedoCommandData } from '../ports/UndoRedoStore';
+import {
+  createUndoRedoCommand,
+  flattenUndoRedoCommands,
+  type UndoRedoCommandData,
+} from '../ports/UndoRedoStore';
 import type { IUnitOfWork, IUnitOfWorkOptions, UnitOfWorkOperation } from '../ports/UnitOfWork';
 import { DeleteFieldsCommand } from './DeleteFieldsCommand';
 import { DeleteFieldsHandler } from './DeleteFieldsHandler';
@@ -1073,9 +1078,23 @@ describe('DeleteFieldsHandler', () => {
       ...createContext(),
       undoRedo: { mode: 'redo', operationId: 'retry-redo' },
     };
+    const view = initialTable.defaultView()._unsafeUnwrap();
+    const boundary = fieldIds[1]!.toString();
+    let inverse: UndoRedoCommandData = createUndoRedoCommand('ApplyFieldSnapshot', {
+      baseId: baseId.toString(),
+      tableId: tableId.toString(),
+      snapshot: {
+        field: { id: boundary, name: 'Field 2', type: 'number' },
+        views: [{ viewId: view.id().toString() }],
+      },
+    });
     const command = DeleteFieldsCommand.create(
       { baseId: baseId.toString(), tableId: tableId.toString(), fieldIds: fieldIds.map(String) },
-      'field-trash'
+      'field-trash',
+      async (preparation) => {
+        inverse = withFieldDeletionBoundaries(inverse, preparation, true);
+        return ok(undefined);
+      }
     )._unsafeUnwrap();
     const records = [{ recordId: 'recRecovered0000001', value: 42 }];
     harness.snapshotService.records = records;
@@ -1092,15 +1111,28 @@ describe('DeleteFieldsHandler', () => {
       records,
     ]);
 
+    // Another window freezes a column between data commit and metadata recovery.
+    view.setOptions({ frozenFieldId: boundary })._unsafeUnwrap();
     // The physical columns are gone; recapturing now would return no values.
     harness.snapshotService.records = [];
     const retried = (await handler.handle(context, command))._unsafeUnwrap();
+    expect(inverse).toMatchObject({
+      payload: {
+        snapshot: { views: [{ frozenBoundaryAfterDelete: createFieldId('p').toString() }] },
+      },
+    });
     expect(retried.table.getFields().map((field) => field.id())).toEqual([createFieldId('p')]);
     expect(harness.schemaRepository.updated).toHaveLength(1);
-    expect(harness.schemaRepository.metadataRecoveryContexts).toHaveLength(1);
-    expect(
-      harness.schemaRepository.metadataRecoveryContexts[0]?.transactions?.data
-    ).toBeUndefined();
+    expect(retried.table.defaultView()._unsafeUnwrap().options()).toMatchObject({
+      frozenFieldId: createFieldId('p').toString(),
+    });
+    // The delete and the frozen-column cleanup must both stay in the metadata transaction.
+    const recovery = harness.schemaRepository.metadataRecoveryContexts;
+    expect(recovery).toHaveLength(2);
+    for (const { transactions } of recovery) {
+      expect(transactions?.meta).toBeDefined();
+      expect(transactions?.data).toBeUndefined();
+    }
     expect(harness.snapshotService.captureManyCalls).toHaveLength(1);
     expect(harness.fieldDeleteSnapshotSink.completions).toBe(1);
     expect(storedSnapshot()?.snapshots.map(({ snapshot }) => snapshot.records)).toEqual([

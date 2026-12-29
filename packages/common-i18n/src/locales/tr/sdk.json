@@ -1192,7 +1192,27 @@
       "baseAndSpaceMismatch": "Proje {{baseId}} ve alan {{spaceId}} eşleşmiyor",
       "templateNotFound": "Şablon {{templateId}} bulunamadı",
       "crossDataDbDuplicateUnsupported": "Kayıtları farklı alan veri veritabanları arasında çoğaltma henüz desteklenmiyor",
-      "moveJobNotCancellable": "Taşıma işi {{state}} durumundayken iptal edilemez"
+      "moveJobNotCancellable": "Taşıma işi {{state}} durumundayken iptal edilemez",
+      "queryTransfer": {
+        "metricWritesDisabled": "Bu proje paylaşılan metrikler içeriyor. Bir yöneticiden hedef ortamda paylaşılan metriklerin yazılmasını etkinleştirmesini isteyin ve tekrar deneyin.",
+        "unadoptedPins": "{{appId}} uygulaması, sorgu bildirimi etkinleşmeden önce paylaşılan sorgulara başvuruyor. Uygulamanın kaydedilmesini bekleyip tekrar deneyin.",
+        "invalidCompositionSource": "Paylaşılan {{source}} sorgusu bileşik sorgunun kaynağı olarak kullanılamaz. Toplama, ilk N kaydı seçme veya yinelenenleri kaldırma işlemi uygulanmayan bir kayıt sorgusu seçin.",
+        "missingReferences": "Paylaşılan sorgular eksik tablolara veya alanlara başvuruyor. Listelenen öğeleri ekleyin veya sorguları güncelleyip tekrar deneyin.",
+        "missingTables": "{{queries}} — Eksik tablolar: {{tables}}",
+        "missingFields": "{{queries}} — Eksik alanlar: {{fields}}",
+        "missingBoth": "{{queries}} — Eksik tablolar: {{tables}}. Eksik alanlar: {{fields}}",
+        "skippedMissingField": "Gerekli bir alan eksik olduğu için paylaşılan {{query}} sorgusu atlandı.",
+        "blockedMissingField": "Paylaşılan {{query}} sorgusu için gerekli bir alan eksik. Sorguyu düzeltip tekrar deneyin.",
+        "skippedChanged": "Çıktısı artık paylaşılan sürümle eşleşmediği için paylaşılan {{query}} sorgusu atlandı.",
+        "blockedChanged": "Paylaşılan {{query}} sorgusunun çıktısı artık paylaşılan sürümle eşleşmiyor. Sorguyu güncelleyip tekrar deneyin.",
+        "skippedDependency": "Gerekli kaynak sürümü kullanılamadığı için paylaşılan {{query}} sorgusu atlandı.",
+        "blockedDependency": "Paylaşılan {{query}} sorgusu için gerekli kaynak sürümü kullanılamıyor.",
+        "skippedUnavailable": "Paylaşılan bir sorgu, kendisi veya kaynağı kullanılamadığı için atlandı.",
+        "blockedUnavailable": "Gerekli bir paylaşılan sorgu, kendisi veya kaynağı kullanılamadığı için aktarılamıyor.",
+        "skippedInvalid": "Paylaşılan {{query}} sorgusu atlandı. {{detail}}",
+        "blockedInvalid": "Paylaşılan {{query}} sorgusu aktarılamıyor. {{detail}}",
+        "moreWarnings": "Atlanan sorguların tam listesi için dışa aktarılan arşivdeki structure.json dosyasına bakın."
+      }
     },
     "baseNode": {
       "baseIdIsRequired": "Proje ID gereklidir",

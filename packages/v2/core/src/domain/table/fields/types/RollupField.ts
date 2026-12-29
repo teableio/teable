@@ -2,7 +2,6 @@ import { err, ok } from 'neverthrow';
 import type { Result } from 'neverthrow';
 
 import { domainError, type DomainError } from '../../../shared/DomainError';
-import { composeAndSpecsOrUndefined } from '../../../shared/specification/composeAndSpecs';
 import type { ISpecification } from '../../../shared/specification/ISpecification';
 import { ForeignTable } from '../../ForeignTable';
 import type {
@@ -481,120 +480,75 @@ export class RollupField
     updateSpecs: ReadonlyArray<ISpecification<Table, ITableSpecVisitor>>,
     context: FieldUpdateContext
   ): Result<ISpecification<Table, ITableSpecVisitor> | undefined, DomainError> {
-    const specs: ISpecification<Table, ITableSpecVisitor>[] = [];
+    const isLookupTarget = updatedField.id().equals(this.lookupFieldId());
+    if (!isLookupTarget && !updatedField.id().equals(this.linkFieldId())) return ok(undefined);
 
-    // Check if the updated field is our link field or lookup field
-    const isRelatedField =
-      updatedField.id().equals(this.linkFieldId()) ||
-      updatedField.id().equals(this.lookupFieldId());
-
-    if (!isRelatedField) {
-      // Not our dependency, no response needed
-      return ok(undefined);
-    }
-
-    // Check if the field is being type-converted
-    const hasTypeConversion = updateSpecs.some(
-      (spec) => spec instanceof TableUpdateFieldTypeSpec && spec.isTypeConversion()
+    // The cascade also contains conversions of earlier dependents, such as sibling lookups.
+    const conversion = updateSpecs.find(
+      (spec): spec is TableUpdateFieldTypeSpec =>
+        spec instanceof TableUpdateFieldTypeSpec &&
+        (spec.oldField().id().equals(updatedField.id()) ||
+          spec.newField().id().equals(updatedField.id())) &&
+        spec.isTypeConversion()
     );
+    if (!conversion) return ok(undefined);
 
-    if (updatedField.id().equals(this.lookupFieldId()) && hasTypeConversion) {
+    const nextField = conversion.newField();
+    if (isLookupTarget) {
       if (this.hasError().isError()) {
         const link = this.linkField(context.table);
         if (link.isErr() || !link.value.foreignTableId().equals(this.foreignTableId())) {
           return ok(undefined);
         }
       }
-      const nextFieldResult = this.rebuildForLookupTargetUpdate(updatedField, updateSpecs, context);
-      if (nextFieldResult.isOk()) {
-        const descriptionResult = nextFieldResult.value.setDescription(this.description());
-        if (descriptionResult.isErr()) return err(descriptionResult.error);
-        specs.push(TableUpdateFieldTypeSpec.create(this, nextFieldResult.value));
-      } else if (!this.hasError().isError()) {
-        specs.push(TableUpdateFieldHasErrorSpec.setError(this.id(), this.hasError()));
+      const rebuilt = this.rebuildForLookupTargetUpdate(nextField, context);
+      if (rebuilt.isOk()) {
+        const description = rebuilt.value.setDescription(this.description());
+        if (description.isErr()) return err(description.error);
+        return ok(TableUpdateFieldTypeSpec.create(this, rebuilt.value));
       }
-
-      return ok(composeAndSpecsOrUndefined(specs));
+    } else if (
+      nextField instanceof LinkField &&
+      nextField.foreignTableId().equals(this.foreignTableId())
+    ) {
+      return ok(
+        this.hasError().isError()
+          ? TableUpdateFieldHasErrorSpec.clearError(this.id(), this.hasError())
+          : undefined
+      );
     }
 
-    if (hasTypeConversion) {
-      if (updatedField.id().equals(this.linkFieldId())) {
-        const convertedLinkField = updateSpecs.find(
-          (spec): spec is TableUpdateFieldTypeSpec =>
-            spec instanceof TableUpdateFieldTypeSpec &&
-            (spec.oldField().id().equals(this.linkFieldId()) ||
-              spec.newField().id().equals(this.linkFieldId()))
-        );
-        const convertedNextField = convertedLinkField?.newField();
-        const shouldSetError =
-          !(convertedNextField instanceof LinkField) ||
-          !convertedNextField.foreignTableId().equals(this.foreignTableId());
-        if (shouldSetError && !this.hasError().isError()) {
-          specs.push(TableUpdateFieldHasErrorSpec.setError(this.id(), this.hasError()));
-        }
-        if (!shouldSetError && this.hasError().isError()) {
-          specs.push(TableUpdateFieldHasErrorSpec.clearError(this.id(), this.hasError()));
-        }
-      } else if (!this.hasError().isError()) {
-        // A dependency is being converted to a different type
-        // This rollup is now potentially invalid - mark as error
-        specs.push(TableUpdateFieldHasErrorSpec.setError(this.id(), this.hasError()));
-      }
-    }
-
-    return ok(composeAndSpecsOrUndefined(specs));
+    return ok(
+      this.hasError().isError()
+        ? undefined
+        : TableUpdateFieldHasErrorSpec.setError(this.id(), this.hasError())
+    );
   }
 
   private rebuildForLookupTargetUpdate(
-    updatedField: Field,
-    updateSpecs: ReadonlyArray<ISpecification<Table, ITableSpecVisitor>>,
+    nextField: Field,
     context: FieldUpdateContext
   ): Result<RollupField, DomainError> {
-    return this.resolveUpdatedLookupField(updatedField, updateSpecs, context).andThen(
-      (valuesField) => {
-        const build = (clearStyle: boolean): Result<RollupField, DomainError> =>
-          RollupField.create({
-            id: this.id(),
-            name: this.name(),
-            config: this.configValue,
-            expression: this.expressionValue,
-            valuesField,
-            timeZone: this.timeZoneValue,
-            formatting: clearStyle ? undefined : this.formattingValue,
-            showAs: clearStyle ? undefined : this.showAsValue,
-            dependencies: this.dependencies(),
-          });
-
-        const rebuilt = build(false);
-        return rebuilt.isOk() ? rebuilt : build(true);
-      }
-    );
-  }
-
-  private resolveUpdatedLookupField(
-    updatedField: Field,
-    updateSpecs: ReadonlyArray<ISpecification<Table, ITableSpecVisitor>>,
-    context: FieldUpdateContext
-  ): Result<Field, DomainError> {
-    const convertedSpec = updateSpecs.find(
-      (spec): spec is TableUpdateFieldTypeSpec =>
-        spec instanceof TableUpdateFieldTypeSpec &&
-        (spec.oldField().id().equals(this.lookupFieldId()) ||
-          spec.newField().id().equals(this.lookupFieldId()))
-    );
-    let nextLookupField = convertedSpec?.newField() ?? updatedField;
-
     const foreignTable = context.foreignTables.find((candidate) =>
       candidate.id().equals(this.foreignTableId())
     );
-    if (foreignTable) {
-      const foreignTableResult = ForeignTable.from(foreignTable).fieldById(this.lookupFieldId());
-      if (foreignTableResult.isOk()) {
-        nextLookupField = foreignTableResult.value;
-      }
-    }
+    const target = foreignTable && ForeignTable.from(foreignTable).fieldById(this.lookupFieldId());
+    const valuesField = target?.isOk() ? target.value : nextField;
+    const build = (clearStyle: boolean): Result<RollupField, DomainError> =>
+      RollupField.create({
+        id: this.id(),
+        name: this.name(),
+        config: this.configValue,
+        expression: this.expressionValue,
+        valuesField,
+        timeZone: this.timeZoneValue,
+        formatting: clearStyle ? undefined : this.formattingValue,
+        showAs: clearStyle ? undefined : this.showAsValue,
+        dependencies: this.dependencies(),
+      });
 
-    return ok(nextLookupField);
+    const rebuilt = build(false);
+    return rebuilt.isOk() ? rebuilt : build(true);
   }
 
   onFieldDeleted(

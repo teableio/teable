@@ -89,7 +89,8 @@ export class SameTableBatchQueryBuilder {
   constructor(
     private readonly db: Kysely<DynamicDB>,
     private readonly typeValidationStrategy: IPgTypeValidationStrategy,
-    private readonly compileBudgetConfig: FormulaCompileBudgetConfig = defaultFormulaCompileBudgetConfig
+    private readonly compileBudgetConfig: FormulaCompileBudgetConfig = defaultFormulaCompileBudgetConfig,
+    private readonly snapshotIds?: ReadonlySet<string>
   ) {}
 
   /**
@@ -789,7 +790,7 @@ export class SameTableBatchQueryBuilder {
       return ok(makeExpr(ref, typing.valueType, typing.isArray));
     }
 
-    return resolveStoredFormulaFieldSql(field, T, budget);
+    return resolveStoredFormulaFieldSql(field, T, budget, undefined, this.snapshotIds);
   }
 
   private isJsonBackedField(field: Field): boolean {
@@ -982,7 +983,8 @@ export const resolveStoredFormulaFieldSql = (
   field: Field,
   tableAlias: string,
   budget: FormulaCompileBudget,
-  fallbackColumnName?: string
+  fallbackColumnName?: string,
+  snapshotIds?: ReadonlySet<string>
 ): Result<SqlExpr, DomainError> => {
   // Field is from the main table
   return budget
@@ -1028,30 +1030,21 @@ export const resolveStoredFormulaFieldSql = (
         // Handle lookup and conditionalLookup fields using their real multiplicity.
         // Scalar lookups are stored as scalar DB columns and must not be forced
         // through array/json coercion paths.
-        if (field.type().equals(FieldType.lookup())) {
-          const lookupField = field as LookupField;
-          const typing = resolveLookupTyping(lookupField);
+        if (
+          field.type().equals(FieldType.lookup()) ||
+          field.type().equals(FieldType.conditionalLookup())
+        ) {
+          const typing = resolveLookupTyping(field as LookupField | ConditionalLookupField);
           return makeExpr(
-            ref,
+            // Retain the persisted SQL type even if the inner field no longer resolves.
+            field.hasError().isError() && !snapshotIds?.has(field.id().toString())
+              ? budget.sql`(CASE WHEN FALSE THEN ${ref} END)`
+              : ref,
             typing.valueType,
             typing.isArray,
             undefined,
             undefined,
-            lookupField,
-            typing.storageKind
-          );
-        }
-
-        if (field.type().equals(FieldType.conditionalLookup())) {
-          const conditionalLookupField = field as ConditionalLookupField;
-          const typing = resolveLookupTyping(conditionalLookupField);
-          return makeExpr(
-            ref,
-            typing.valueType,
-            typing.isArray,
-            undefined,
-            undefined,
-            conditionalLookupField,
+            field,
             typing.storageKind
           );
         }

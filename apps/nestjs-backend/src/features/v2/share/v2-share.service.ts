@@ -44,6 +44,7 @@ import { AuditScope } from '../../audit/audit-scope';
 import { PermissionService } from '../../auth/permission.service';
 import { RecordOpenApiV2Service } from '../../record/open-api/record-open-api-v2.service';
 import { SearchAdmissionService } from '../../search-admission/search-admission.service';
+import { omitSharedUserEmails } from '../../share/omit-shared-user-emails';
 import { ShareAuthService, type IShareViewInfo } from '../../share/share-auth.service';
 import { presentRecordReadAttachments } from '../present-read-attachments';
 import { V2ContainerService } from '../v2-container.service';
@@ -232,7 +233,9 @@ export class V2ShareService {
     const visible = records.map(({ id, fields }) => ({
       id,
       fields: Object.fromEntries(
-        Object.entries(fields).filter(([id]) => scope.visible.includes(id))
+        Object.entries(fields)
+          .filter(([id]) => scope.visible.includes(id))
+          .map(([id, value]) => [id, omitSharedUserEmails(value)])
       ),
     }));
     return presentRecordReadAttachments(scope.table, visible, FieldKeyType.Id, scope.container);

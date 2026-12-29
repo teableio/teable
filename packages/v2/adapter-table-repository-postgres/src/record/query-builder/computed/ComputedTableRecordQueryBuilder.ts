@@ -139,7 +139,7 @@ const fieldSourcePhysicalColumns = (layout: FieldSourceLayout): string[] => {
 };
 
 type ResolvedConditionalOrderBy = {
-  column: string;
+  column: string | null;
   direction: 'asc' | 'desc';
   tieBreaker?: LinkOrderBy;
 };
@@ -953,9 +953,21 @@ export class ComputedTableRecordQueryBuilder implements ITableRecordQueryBuilder
 
     return safeTry<void, DomainError>(
       async function* (this: ComputedTableRecordQueryBuilder) {
-        // Collect all foreign table references from link/lookup/rollup fields
+        // A single lookup page only needs its own source. Formulas can read
+        // other link fields indirectly, so retain the full set for other projections.
+        const projection = this.projection;
+        const single =
+          projection?.length === 1
+            ? table.getFields().find((field) => field.id().equals(projection[0]!))
+            : undefined;
         const visitor = new LinkForeignTableReferenceVisitor();
-        const refs = yield* visitor.collect(table.getFields());
+        const refs = yield* visitor.collect(
+          single &&
+            (single.type().equals(FieldType.lookup()) ||
+              single.type().equals(FieldType.conditionalLookup()))
+            ? [single]
+            : table.getFields()
+        );
 
         if (refs.length === 0) {
           this.foreignTables = new Map();
@@ -1466,6 +1478,7 @@ export class ComputedTableRecordQueryBuilder implements ITableRecordQueryBuilder
             formulaCompileBudget: this.formulaCompileBudget,
             preferStoredLastModifiedFormula: this.preferStoredLastModifiedFormula,
             missingForeignTableIds: this.missingForeignTableIds,
+            foreignTables: this.foreignTables,
             erroredLookupReferenceMode: this.erroredLookupReferenceMode,
             forceLookupArrayOutput: this.forceLookupArrayOutput,
             userSnapshotActorFallback: this.userSnapshotActorFallback,
@@ -2277,6 +2290,8 @@ export class ComputedTableRecordQueryBuilder implements ITableRecordQueryBuilder
         sortFieldId.value,
         'resolving conditional field-reference sort field'
       );
+      if (field.computed().toBoolean() && field.hasError().isError())
+        return ok(DEFAULT_CONDITIONAL_ORDER_BY);
       const dbFieldName = yield* field.dbFieldName();
       const column = yield* dbFieldName.value();
       return ok({ column, direction: group.sort!.order });
@@ -2626,7 +2641,7 @@ export class ComputedTableRecordQueryBuilder implements ITableRecordQueryBuilder
   private resolveConditionalSort(
     foreignTable: Table,
     condition: FieldCondition
-  ): Result<{ column: string; direction: 'asc' | 'desc' } | null, DomainError> {
+  ): Result<ResolvedConditionalOrderBy | null, DomainError> {
     if (!condition.hasSort()) {
       return ok(null);
     }
@@ -2639,12 +2654,16 @@ export class ComputedTableRecordQueryBuilder implements ITableRecordQueryBuilder
       return ok(null);
     }
 
-    return safeTry<{ column: string; direction: 'asc' | 'desc' } | null, DomainError>(function* () {
+    return safeTry<ResolvedConditionalOrderBy | null, DomainError>(function* () {
       const field = yield* resolveTableField(
         foreignTable,
         sort.fieldId(),
         'resolving conditional sort field'
       );
+      // The configured sort is still present. All rows tie on its invalid key.
+      if (field.computed().toBoolean() && field.hasError().isError()) {
+        return ok({ column: null, direction: sort.order() });
+      }
       const dbFieldName = yield* field.dbFieldName();
       const column = yield* dbFieldName.value();
       return ok({ column, direction: sort.order() });
@@ -2684,7 +2703,7 @@ export class ComputedTableRecordQueryBuilder implements ITableRecordQueryBuilder
     outputAlias: string,
     options?: {
       tableAlias?: string;
-      orderBy?: { column: string; direction: 'asc' | 'desc' };
+      orderBy?: ResolvedConditionalOrderBy;
       filterWhere?: Expression<SqlBool>;
     }
   ): Result<AliasedRawBuilder<unknown, string>, DomainError> {
@@ -2842,6 +2861,16 @@ export class ComputedTableRecordQueryBuilder implements ITableRecordQueryBuilder
     field: Field,
     tableAlias: string
   ): Result<{ expr: RawBuilder<unknown>; isJsonbStorage?: boolean }, DomainError> {
+    if (field.computed().toBoolean() && field.hasError().isError()) {
+      // Keep the foreign row reference and type at parse time. With a literal NULL,
+      // PostgreSQL binds a nested jsonb_agg to the inner jsonb_array_elements FROM.
+      return field
+        .dbFieldName()
+        .andThen((name) => name.value())
+        .map((column) => ({
+          expr: sql`(CASE WHEN FALSE THEN ${sql.id(tableAlias, column)} END)`,
+        }));
+    }
     return resolveFieldSourceLayout(field).map((layout) => {
       switch (layout.kind) {
         case 'column':
@@ -3878,6 +3907,7 @@ const buildResolvedConditionalOrderByExpr = (
     return sql`${sql.ref(`${tableAlias}.${orderBy.column}`)} ${sql.raw(orderBy.direction)}`;
   }
   const tieBreaker = buildStableTieBreakerExpr(orderBy.tieBreaker, tableAlias);
+  if (orderBy.column === null) return sql`${tieBreaker} asc`;
   return sql`${sql.ref(`${tableAlias}.${orderBy.column}`)} ${sql.raw(
     orderBy.direction
   )}, ${tieBreaker} asc`;

@@ -1,5 +1,5 @@
 import type { RouteConfig } from '@asteasolutions/zod-to-openapi';
-import { HttpError, timeZoneStringSchema } from '@teable/core';
+import { HttpError, type HttpErrorCode, timeZoneStringSchema } from '@teable/core';
 import { axios } from '../axios';
 import { registerRoute } from '../utils';
 import { z } from '../zod';
@@ -97,7 +97,13 @@ export type DuplicateBaseProgressCallback = (
 export type IDuplicateBaseSSEEvent =
   | IDuplicateBaseProgressEvent
   | { type: 'done'; data: ICreateBaseVo }
-  | { type: 'error'; message: string };
+  | {
+      type: 'error';
+      message: string;
+      status?: number;
+      code?: HttpErrorCode;
+      data?: Record<string, unknown>;
+    };
 
 export const DuplicateBaseRoute: RouteConfig = registerRoute({
   method: 'post',
@@ -181,6 +187,7 @@ const handleSSEEvent = (
     case 'done':
       return event.data;
     case 'error':
+      if (event.status) throw new HttpError(event, event.status);
       throw new Error(event.message);
   }
 };

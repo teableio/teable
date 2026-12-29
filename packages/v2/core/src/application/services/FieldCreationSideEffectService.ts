@@ -24,6 +24,7 @@ export type FieldCreationSideEffectServiceInput = {
   tableState?: ReadonlyMap<string, Table>;
   domainContext?: IDomainContext;
   newFieldColumnMeta?: FieldCreationSideEffectContext['newFieldColumnMeta'];
+  restoreSymmetricField?: FieldCreationSideEffectContext['restoreSymmetricField'];
 };
 
 export type FieldCreationSideEffectServiceResult = {
@@ -61,6 +62,7 @@ export class FieldCreationSideEffectService {
       foreignTables: [...foreignTableState.values()],
       domainContext: input.domainContext,
       newFieldColumnMeta: input.newFieldColumnMeta,
+      restoreSymmetricField: input.restoreSymmetricField,
     });
     if (sideEffectsResult.isErr()) {
       return err(sideEffectsResult.error);
@@ -111,6 +113,7 @@ export class FieldCreationSideEffectService {
           foreignTables: [...foreignTableState.values()],
           domainContext: input.domainContext,
           newFieldColumnMeta: input.newFieldColumnMeta,
+          restoreSymmetricField: input.restoreSymmetricField,
         });
         if (sideEffects.length === 0) return ok({ events: [], tableState: foreignTableState });
 

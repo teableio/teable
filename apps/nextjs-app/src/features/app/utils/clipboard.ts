@@ -1,4 +1,5 @@
-import { FieldType, fieldVoSchema, parseClipboardText, type IFieldVo } from '@teable/core';
+import { FieldType, parseClipboardText, type IFieldVo } from '@teable/core';
+import { clipboardFieldSchema, type IClipboardFieldVo } from '@teable/openapi';
 import { createFieldInstance } from '@teable/sdk/model';
 import { z } from 'zod';
 import { fromZodError } from 'zod-validation-error';
@@ -14,7 +15,7 @@ export const escapeHTML = (str: string) => {
   return p.innerHTML;
 };
 
-export const serializerHtml = (data: string, headers: IFieldVo[]) => {
+export const serializerHtml = (data: string, headers: IClipboardFieldVo[]) => {
   const tableData = parseClipboardText(data);
   const bodyContent = tableData
     .map((row) => {
@@ -33,15 +34,28 @@ export const serializerHtml = (data: string, headers: IFieldVo[]) => {
   return `<meta charset="utf-8"><table ${teableHtmlMarker}="1" ${teableHeader}="${encodeURIComponent(JSON.stringify(headers))}"><tbody>${bodyContent}</tbody></table>`;
 };
 
-export const serializerCellValueHtml = (
+export function serializerCellValueHtml(
   data: unknown[][],
   headers: IFieldVo[],
+  displayContent?: undefined
+): string;
+export function serializerCellValueHtml(
+  data: unknown[][],
+  headers: IClipboardFieldVo[],
   displayContent?: string
-) => {
+): string;
+export function serializerCellValueHtml(
+  data: unknown[][],
+  headers: IClipboardFieldVo[],
+  displayContent?: string
+) {
   // Async copy may intentionally carry formatted strings instead of raw link/attachment values.
   // Its existing plain-text payload is the display source, never a value to re-format as an object.
+  // Persisted lookup headers lack link metadata and only appear on the displayContent path.
   const displayRows = displayContent == null ? undefined : parseClipboardText(displayContent);
-  const fields = displayRows ? undefined : headers.map((header) => createFieldInstance(header));
+  const fields = displayRows
+    ? undefined
+    : headers.map((header) => createFieldInstance(header as IFieldVo));
   const bodyContent = data
     .map((row, rowIndex) => {
       return `<tr>${row
@@ -60,7 +74,7 @@ export const serializerCellValueHtml = (
     .join('');
 
   return `<meta charset="utf-8"><table ${teableHtmlMarker}="1" ${teableHeader}="${encodeURIComponent(JSON.stringify(headers))}"><tbody>${bodyContent}</tbody></table>`;
-};
+}
 
 export const extractHtmlHeader = (html?: string) => {
   if (!html || !isTeableHTML(html)) {
@@ -74,7 +88,7 @@ export const extractHtmlHeader = (html?: string) => {
   if (!headers) {
     return { result: undefined };
   }
-  const validate = z.array(fieldVoSchema).safeParse(headers);
+  const validate = z.array(clipboardFieldSchema).safeParse(headers);
   if (!validate.success) {
     return { result: undefined, error: fromZodError(validate.error).message };
   }

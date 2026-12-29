@@ -651,6 +651,7 @@
       "copyFailed": "Kopyalama başarısız",
       "pasting": "Yapıştırılıyor...",
       "pasteSuccessful": "Yapıştırma başarılı",
+      "pasteSkippedMembers": "Atlanan erişilemeyen üye sayısı: {{count}}",
       "pasteFailed": "Yapıştırma başarısız",
       "pasteNoEditableFields": "Seçili alanlar salt okunurdur, yapıştırma yapılamaz.",
       "filling": "Doldurma...",

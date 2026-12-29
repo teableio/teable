@@ -41,6 +41,22 @@ import { err, ok } from 'neverthrow';
 import { FieldOutputColumnVisitor } from '../FieldOutputColumnVisitor';
 import type { ILateralContext, LinkOrderBy } from './ComputedFieldSelectExpressionVisitor';
 
+const nullSqlForExpr = (valueType: SqlValueType, storageKind?: SqlStorageKind): string => {
+  if (storageKind === 'json' || storageKind === 'array') return 'NULL::jsonb';
+  switch (valueType) {
+    case 'string':
+      return 'NULL::text';
+    case 'number':
+      return 'NULL::double precision';
+    case 'boolean':
+      return 'NULL::boolean';
+    case 'datetime':
+      return 'NULL::timestamptz';
+    default:
+      return 'NULL';
+  }
+};
+
 /**
  * Configuration for FieldReferenceSqlVisitor
  */
@@ -53,6 +69,7 @@ export interface IFieldReferenceSqlVisitorConfig {
   lateral: ILateralContext;
   /** Foreign table IDs that are missing (e.g., deleted) and should be skipped */
   missingForeignTableIds?: ReadonlySet<string>;
+  foreignTables?: ReadonlyMap<string, Table>;
   /** How formula references should treat lookup fields already marked hasError. */
   erroredLookupReferenceMode?: 'stored' | 'error';
 }
@@ -78,6 +95,7 @@ export class FieldReferenceSqlVisitor implements IFieldVisitor<SqlExpr> {
   private readonly tableAlias: string;
   private readonly lateral: ILateralContext;
   private readonly missingForeignTableIds: ReadonlySet<string>;
+  private readonly foreignTables?: ReadonlyMap<string, Table>;
   private readonly erroredLookupReferenceMode: 'stored' | 'error';
 
   constructor(config: IFieldReferenceSqlVisitorConfig) {
@@ -85,6 +103,7 @@ export class FieldReferenceSqlVisitor implements IFieldVisitor<SqlExpr> {
     this.tableAlias = config.tableAlias;
     this.lateral = config.lateral;
     this.missingForeignTableIds = config.missingForeignTableIds ?? new Set();
+    this.foreignTables = config.foreignTables;
     this.erroredLookupReferenceMode = config.erroredLookupReferenceMode ?? 'stored';
   }
 
@@ -105,7 +124,7 @@ export class FieldReferenceSqlVisitor implements IFieldVisitor<SqlExpr> {
     }
   ): Result<SqlExpr, DomainError> {
     const storageKind = options?.storageKind;
-    const valueSql = this.nullSqlForExpr(options?.valueType ?? 'unknown', storageKind);
+    const valueSql = nullSqlForExpr(options?.valueType ?? 'unknown', storageKind);
     return ok(
       makeExpr(
         valueSql,
@@ -117,25 +136,6 @@ export class FieldReferenceSqlVisitor implements IFieldVisitor<SqlExpr> {
         storageKind
       )
     );
-  }
-
-  private nullSqlForExpr(valueType: SqlValueType, storageKind?: SqlStorageKind): string {
-    if (storageKind === 'json' || storageKind === 'array') {
-      return 'NULL::jsonb';
-    }
-
-    switch (valueType) {
-      case 'string':
-        return 'NULL::text';
-      case 'number':
-        return 'NULL::double precision';
-      case 'boolean':
-        return 'NULL::boolean';
-      case 'datetime':
-        return 'NULL::timestamptz';
-      default:
-        return 'NULL';
-    }
   }
 
   private getLookupExprOptions(field: LookupField | ConditionalLookupField): Result<
@@ -428,16 +428,22 @@ export class FieldReferenceSqlVisitor implements IFieldVisitor<SqlExpr> {
       const condition = field.lookupOptions().condition();
       const linkFieldResult = field.linkField(this.table);
       if (linkFieldResult.isErr()) return this.erroredFieldExpr(field, exprOptions);
-      // Formula references should prefer the stored lookup snapshot when metadata is marked
-      // errored but the local link dependency still resolves. This preserves existing values
-      // for stale error flags while truly broken lookups still return an error above.
+      // Preserve the legacy snapshot fallback for stale flags, but never read
+      // a value awaiting cleanup after its source field or table was deleted.
       if (field.hasError().isError()) {
         if (this.erroredLookupReferenceMode === 'error') {
           return this.erroredFieldExpr(field, exprOptions);
         }
+        const sourceId = field.foreignTableId().toString();
+        const source = this.foreignTables?.get(sourceId);
+        const missing =
+          this.isMissingForeignTableId(sourceId) ||
+          source?.getField((candidate) => candidate.id().equals(field.lookupFieldId())).isErr();
         return ok(
           makeExpr(
-            this.qualify(this.tableAlias, colAlias),
+            missing
+              ? `(CASE WHEN FALSE THEN ${this.qualify(this.tableAlias, colAlias)} END)`
+              : this.qualify(this.tableAlias, colAlias),
             exprOptions.valueType,
             exprOptions.isArray,
             undefined,

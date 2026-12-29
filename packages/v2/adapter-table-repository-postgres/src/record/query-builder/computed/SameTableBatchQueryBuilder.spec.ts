@@ -7,6 +7,7 @@ import {
   createLastModifiedByField,
   createUserField,
   createNumberField,
+  FieldHasError,
   FieldId,
   FieldName,
   FormulaExpression,
@@ -200,7 +201,7 @@ const createScalarLookupFormulaTable = () => {
     .setDbFieldName(DbFieldName.rehydrate('LookupAmount')._unsafeUnwrap())
     ._unsafeUnwrap();
 
-  return { table, formulaFieldId };
+  return { table, formulaFieldId, lookupFieldId };
 };
 
 const createNestedUserArrayJoinFormulaTable = () => {
@@ -1304,6 +1305,21 @@ describe('SameTableBatchQueryBuilder', () => {
       expect(sqlText).toContain('-> 0');
       expect(sqlText).toContain('jsonb_typeof(v.elem)');
       expect(sqlText).not.toMatch(/NULLIF\(BTRIM\(\(\(SELECT jsonb_agg/);
+    });
+
+    it('does not feed pending lookup cleanup values to same-table formula updates', () => {
+      const db = createMockKysely();
+      const { table, formulaFieldId, lookupFieldId } = createScalarLookupFormulaTable();
+      table
+        .getField((field) => field.id().equals(lookupFieldId))
+        ._unsafeUnwrap()
+        .setHasError(FieldHasError.error());
+      const result = new SameTableBatchQueryBuilder(db, typeValidationStrategy).build({
+        table,
+        fieldLevels: [{ level: 0, fieldIds: [formulaFieldId] }],
+      });
+      const { sql } = result._unsafeUnwrap().selectQuery.compile(db);
+      expect(sql).toContain('CASE WHEN FALSE THEN "t"."LookupAmount" END');
     });
 
     it('uses scalar lookup columns directly in same-table formula batches', () => {

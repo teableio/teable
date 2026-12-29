@@ -374,10 +374,15 @@ export abstract class View extends Entity<ViewId> implements OnTeableViewFieldDe
 
     const deletedOrder = this.getDeletedFieldOrder(deletedFieldId, removedEntry?.order, context);
     if (deletedOrder !== undefined) {
-      for (const entry of Object.values(nextColumnMetaRaw)) {
-        if (typeof entry.order !== 'number') continue;
-        if (entry.order > deletedOrder) {
-          entry.order = entry.order - 1;
+      // Dragging columns can leave fractional gaps. Shifting by a whole slot would
+      // move the next column ahead of a surviving predecessor in a narrower gap.
+      const entries = Object.values(nextColumnMetaRaw);
+      const narrowGap = entries.some(
+        ({ order }) => typeof order === 'number' && order > deletedOrder && order < deletedOrder + 1
+      );
+      if (!narrowGap) {
+        for (const entry of entries) {
+          if (typeof entry.order === 'number' && entry.order > deletedOrder) entry.order--;
         }
       }
     }

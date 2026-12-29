@@ -292,24 +292,28 @@ class NamedPrismaService
       try {
         result = await super.$transaction<R>(async (prisma) => {
           prisma = proxyClient(prisma);
-          this.cls.set(`${this.txStoreKey}.client`, prisma);
-          this.cls.set(`${this.txStoreKey}.id`, nanoid());
-          this.cls.set(`${this.txStoreKey}.timeStr`, new Date().toISOString());
-          this.cls.set(`${this.txStoreKey}.completionCallbacks`, completionCallbacks);
-          this.cls.set(`${this.txStoreKey}.afterCommitCallbacks`, afterCommitCallbacks);
+          // Assign the typed slot directly so CLS does not expand every generated
+          // Prisma delegate while inferring a recursive property path.
+          const store = this.cls.get<Record<ITxStoreKey, ITx>>();
+          const tx: ITx = (store[this.txStoreKey] ??= {});
+          tx.client = prisma;
+          tx.id = nanoid();
+          tx.timeStr = new Date().toISOString();
+          tx.completionCallbacks = completionCallbacks;
+          tx.afterCommitCallbacks = afterCommitCallbacks;
           try {
             const value = await fn(prisma);
-            for (const check of this.cls.get(`${this.txStoreKey}.schemaLeaseChecks`) ?? []) {
+            for (const check of tx.schemaLeaseChecks ?? []) {
               await check();
             }
             return value;
           } finally {
-            this.cls.set(`${this.txStoreKey}.client`, undefined);
-            this.cls.set(`${this.txStoreKey}.id`, undefined);
-            this.cls.set(`${this.txStoreKey}.timeStr`, undefined);
-            this.cls.set(`${this.txStoreKey}.completionCallbacks`, undefined);
-            this.cls.set(`${this.txStoreKey}.afterCommitCallbacks`, undefined);
-            this.cls.set(`${this.txStoreKey}.schemaLeaseChecks`, undefined);
+            tx.client = undefined;
+            tx.id = undefined;
+            tx.timeStr = undefined;
+            tx.completionCallbacks = undefined;
+            tx.afterCommitCallbacks = undefined;
+            tx.schemaLeaseChecks = undefined;
           }
         }, txOptions);
         for (const callback of afterCommitCallbacks) await callback();

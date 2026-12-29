@@ -1042,6 +1042,34 @@ export class PostgresTableSchemaRepository implements ITableSchemaRepository {
         context,
         table
       );
+      const backfillVisitor = new TableAddFieldCollectorVisitor();
+      if (!metadataOnly) yield* mutateSpec.accept(backfillVisitor);
+      const fields = backfillVisitor.fields();
+      if (isUndoRedoReplay(context)) {
+        // The table aggregate checks live owners. ADD COLUMN IF NOT EXISTS would also
+        // accept an orphaned text column, which the link backfill then treats as JSONB.
+        for (const field of fields) {
+          if (field.type().toString() !== 'link') continue;
+          const dbFieldName = yield* field.dbFieldName().andThen((name) => name.value());
+          const column = yield* await new PostgresSchemaIntrospector(db).getColumn(
+            schema,
+            tableName,
+            dbFieldName
+          );
+          if (column && (column.dataType !== 'jsonb' || column.isGenerated)) {
+            return err(
+              domainError.conflict({
+                code: 'field.link_column_conflict',
+                message: `Cannot restore link field: incompatible column ${dbFieldName} already exists`,
+                localization: {
+                  i18nKey: 'httpErrors.field.dbFieldNameAlreadyExists',
+                  context: { dbFieldName },
+                },
+              })
+            );
+          }
+        }
+      }
       const recordUpdates: RecordUpdateDTO[] = [];
       const visitor = new TableSchemaUpdateVisitor({
         db,
@@ -1141,9 +1169,6 @@ export class PostgresTableSchemaRepository implements ITableSchemaRepository {
         valueChanges.selfBackfillFieldIds
       );
 
-      const backfillVisitor = new TableAddFieldCollectorVisitor();
-      yield* mutateSpec.accept(backfillVisitor);
-      const fields = backfillVisitor.fields();
       if (fields.length > 0) {
         yield* await repository.computedFieldBackfillService.backfillMany(context, {
           table,

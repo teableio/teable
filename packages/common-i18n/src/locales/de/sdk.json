@@ -1192,7 +1192,27 @@
       "baseAndSpaceMismatch": "Projekt {{baseId}} und Space {{spaceId}} stimmen nicht überein",
       "templateNotFound": "Vorlage {{templateId}} nicht gefunden",
       "crossDataDbDuplicateUnsupported": "Das Duplizieren von Datensätzen zwischen Spaces mit unterschiedlichen Datenbanken wird noch nicht unterstützt",
-      "moveJobNotCancellable": "Der Verschiebungsauftrag kann im Status {{state}} nicht abgebrochen werden"
+      "moveJobNotCancellable": "Der Verschiebungsauftrag kann im Status {{state}} nicht abgebrochen werden",
+      "queryTransfer": {
+        "metricWritesDisabled": "Dieses Projekt enthält gemeinsame Kennzahlen. Bitte die Administration, das Schreiben gemeinsamer Kennzahlen in der Zielumgebung zu aktivieren, und versuche es erneut.",
+        "unadoptedPins": "Die App {{appId}} verweist auf freigegebene Abfragen, bevor das Abfragemanifest aktiv ist. Warte, bis die App gespeichert ist, und versuche es erneut.",
+        "invalidCompositionSource": "Die freigegebene Abfrage {{source}} kann nicht als Quelle einer zusammengesetzten Abfrage dienen. Wähle eine Datensatzabfrage ohne Aggregation, Top N oder Entfernung von Duplikaten.",
+        "missingReferences": "Freigegebene Abfragen verweisen auf fehlende Tabellen oder Felder. Füge die aufgeführten Elemente hinzu oder passe die Abfragen an und versuche es erneut.",
+        "missingTables": "{{queries}} — Fehlende Tabellen: {{tables}}",
+        "missingFields": "{{queries}} — Fehlende Felder: {{fields}}",
+        "missingBoth": "{{queries}} — Fehlende Tabellen: {{tables}}. Fehlende Felder: {{fields}}",
+        "skippedMissingField": "Die freigegebene Abfrage {{query}} wurde übersprungen, weil ein erforderliches Feld fehlt.",
+        "blockedMissingField": "Für die freigegebene Abfrage {{query}} fehlt ein erforderliches Feld. Korrigiere die Abfrage und versuche es erneut.",
+        "skippedChanged": "Die freigegebene Abfrage {{query}} wurde übersprungen, weil die Ausgabe nicht mehr mit der freigegebenen Version übereinstimmt.",
+        "blockedChanged": "Die Ausgabe der freigegebenen Abfrage {{query}} stimmt nicht mehr mit der freigegebenen Version überein. Aktualisiere die Abfrage und versuche es erneut.",
+        "skippedDependency": "Die freigegebene Abfrage {{query}} wurde übersprungen, weil die benötigte Quellversion nicht verfügbar ist.",
+        "blockedDependency": "Die für die freigegebene Abfrage {{query}} benötigte Quellversion ist nicht verfügbar.",
+        "skippedUnavailable": "Eine freigegebene Abfrage wurde übersprungen, weil sie oder ihre Quelle nicht verfügbar ist.",
+        "blockedUnavailable": "Eine erforderliche freigegebene Abfrage kann nicht übertragen werden, weil sie oder ihre Quelle nicht verfügbar ist.",
+        "skippedInvalid": "Die freigegebene Abfrage {{query}} wurde übersprungen. {{detail}}",
+        "blockedInvalid": "Die freigegebene Abfrage {{query}} kann nicht übertragen werden. {{detail}}",
+        "moreWarnings": "Die vollständige Liste der übersprungenen Abfragen steht in der Datei structure.json im Export."
+      }
     },
     "baseNode": {
       "baseIdIsRequired": "Projekt-ID ist erforderlich",

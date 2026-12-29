@@ -84,6 +84,7 @@ const groupByRootPolicy = (
 export const planFormulaUpdateBatches = (params: {
   db: Kysely<DynamicDB>;
   table: Table;
+  snapshotIds?: ReadonlySet<string>;
   fieldLevels: ReadonlyArray<SameTableFieldLevel>;
   recordChunks: ReadonlyArray<ReadonlyArray<string> | undefined>;
   typeValidationStrategy: IPgTypeValidationStrategy;
@@ -108,7 +109,8 @@ export const planFormulaUpdateBatches = (params: {
   const builder = new SameTableBatchQueryBuilder(
     params.db,
     params.typeValidationStrategy,
-    params.config
+    params.config,
+    params.snapshotIds
   );
   const updateBuilder = new UpdateFromSelectBuilder(params.db);
   const plans: FormulaUpdateQueryPlan[] = [];

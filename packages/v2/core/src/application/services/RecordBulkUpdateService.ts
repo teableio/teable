@@ -1258,7 +1258,20 @@ export class RecordBulkUpdateService {
         'record.update.resolvedTotalFieldAssignments': resolvedSummary.totalFieldAssignments,
       });
 
+      const retainStoredUsers =
+        context.config?.retainStoredUsersOnUpdate &&
+        input.table
+          .getFields()
+          .some(
+            (field) =>
+              field.type().equals(FieldType.user()) &&
+              !field.computed().toBoolean() &&
+              resolvedUpdates.some(
+                (update) => update.fieldValues.get(field.id().toString()) != null
+              )
+          );
       const requiresLockedScope = Boolean(
+        retainStoredUsers ||
         pluginScope?.recordSpec ||
         (pluginScope?.resolveUpdateFieldIdsForRecord &&
           resolvedUpdates.some((update) => update.fieldValues.size > 0))
@@ -1349,9 +1362,21 @@ export class RecordBulkUpdateService {
             return ok(toBulkUpdateWrite(input.table, emptyResult()));
           }
 
-          const fieldUpdateTargets = authorizedUpdates.filter(
+          let fieldUpdateTargets = authorizedUpdates.filter(
             (update) => update.fieldValues.size > 0
           );
+          if (transactionContext.sharedUserPasteSkippedIds && fieldUpdateTargets.length) {
+            const sharedRows =
+              yield* await service.recordMutationSpecResolver.resolveSharedPasteRows(
+                transactionContext,
+                input.table.id(),
+                fieldUpdateTargets.map(({ fieldValues }) => fieldValues)
+              );
+            fieldUpdateTargets = fieldUpdateTargets.flatMap((update, index) => {
+              const fieldValues = sharedRows[index]!;
+              return fieldValues.size ? [{ ...update, fieldValues }] : [];
+            });
+          }
           const transactionTraceAttributes: SpanAttributes = {
             ...resolvedTraceAttributes,
             'record.update.authorizedRecordCount': authorizedUpdates.length,
@@ -1415,6 +1440,14 @@ export class RecordBulkUpdateService {
           const responseFieldsByRecord = new Map<string, ResponseFields>();
 
           if (fieldUpdateTargets.length > 0) {
+            const storedFieldsByRecord = retainStoredUsers
+              ? new Map<string, TableRecordReadModel['fields']>()
+              : undefined;
+            if (storedFieldsByRecord) {
+              for (const { currentRecord } of fieldUpdateTargets) {
+                storedFieldsByRecord.set(currentRecord.id, currentRecord.fields);
+              }
+            }
             let currentBatchTraceCollector: BulkUpdateBatchTraceCollector | undefined;
             const updateBatches = yield* await traceRecordBulkUpdatePhase(
               transactionContext,
@@ -1497,7 +1530,8 @@ export class RecordBulkUpdateService {
                   service.resolveUpdateBatch(
                     transactionContext,
                     preparedWrite.tableForWrite.id(),
-                    batchResult.value
+                    batchResult.value,
+                    storedFieldsByRecord
                   )
               );
 
@@ -2148,7 +2182,8 @@ export class RecordBulkUpdateService {
   private async resolveUpdateBatch(
     context: IExecutionContext,
     tableId: TableId,
-    batch: ReadonlyArray<RecordUpdateResult>
+    batch: ReadonlyArray<RecordUpdateResult>,
+    storedFieldsByRecord?: ReadonlyMap<string, Readonly<Record<string, unknown>>>
   ): Promise<Result<ReadonlyArray<RecordUpdateResult>, DomainError>> {
     // Explicit undo/redo batches contain server-persisted snapshots. Keep them verbatim so
     // historical users remain restorable after collaborator revocation or account deletion.
@@ -2160,7 +2195,9 @@ export class RecordBulkUpdateService {
     const resolveManyResult = await this.recordMutationSpecResolver.resolveAndReplaceMany(
       context,
       tableId,
-      batch.map((updateResult) => updateResult.mutateSpec)
+      batch.map((updateResult) => updateResult.mutateSpec),
+      storedFieldsByRecord &&
+        ((index) => storedFieldsByRecord.get(batch[index]!.record.id().toString()))
     );
     if (resolveManyResult.isErr()) {
       return err(resolveManyResult.error);

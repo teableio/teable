@@ -1,6 +1,8 @@
+import { resolvePostgresDbOrTx } from '@teable/v2-adapter-db-postgres-shared';
 import {
   domainError,
   type DomainError,
+  type IExecutionContext,
   type IUserLookupService,
   type UserIdentityPair,
   type UserLookupRecord,
@@ -35,7 +37,8 @@ export class PostgresUserLookupService implements IUserLookupService {
 
   async listTableUsersByIdentifiers(
     tableId: string,
-    identifiers: ReadonlyArray<string>
+    identifiers: ReadonlyArray<string>,
+    context?: IExecutionContext
   ): Promise<Result<ReadonlyArray<UserLookupRecord>, DomainError>> {
     const unique = [...new Set(identifiers.filter(Boolean))];
     if (unique.length === 0) {
@@ -46,7 +49,8 @@ export class PostgresUserLookupService implements IUserLookupService {
       // The same user can match different identifiers in different batches;
       // collect ids so batching does not introduce duplicate results.
       const matchedUserIds = new Set<string>();
-      const scopeCte = buildTableUserScopeSql(tableId, await this.detectOrgDepartmentTables());
+      const db = resolvePostgresDbOrTx(this.db, context, 'meta');
+      const scopeCte = buildTableUserScopeSql(tableId, await this.detectOrgDepartmentTables(db));
 
       for (let offset = 0; offset < unique.length; offset += TABLE_USER_IDENTIFIER_BATCH_SIZE) {
         const batch = unique.slice(offset, offset + TABLE_USER_IDENTIFIER_BATCH_SIZE);
@@ -74,7 +78,7 @@ export class PostgresUserLookupService implements IUserLookupService {
           order by u.id
         `;
 
-        const { rows } = await query.execute(this.db);
+        const { rows } = await query.execute(db);
         for (const row of rows) {
           matchedUserIds.add(row.id);
         }
@@ -96,7 +100,7 @@ export class PostgresUserLookupService implements IUserLookupService {
         where u.deleted_time is null
           and u.id = any(${sql.val([...matchedUserIds])}::text[])
         order by u.id
-      `.execute(this.db);
+      `.execute(db);
       return ok(rows.map((row) => this.toRecord(row)));
     } catch (error) {
       return err(
@@ -109,10 +113,12 @@ export class PostgresUserLookupService implements IUserLookupService {
   }
 
   async listUsersByIdentityPairs(
-    pairs: ReadonlyArray<UserIdentityPair>
+    pairs: ReadonlyArray<UserIdentityPair>,
+    context?: IExecutionContext
   ): Promise<Result<ReadonlyArray<UserLookupRecord>, DomainError>> {
     if (pairs.length === 0) return ok([]);
     try {
+      const db = resolvePostgresDbOrTx(this.db, context, 'meta');
       const users = new Map<string, UserLookupRecord>();
       for (let offset = 0; offset < pairs.length; offset += TABLE_USER_IDENTIFIER_BATCH_SIZE) {
         const batch = pairs.slice(offset, offset + TABLE_USER_IDENTIFIER_BATCH_SIZE);
@@ -124,7 +130,7 @@ export class PostgresUserLookupService implements IUserLookupService {
             ON u.id COLLATE "C" = input.id COLLATE "C"
             AND u.email COLLATE "C" = input.email COLLATE "C"
           WHERE u.deleted_time IS NULL
-        `.execute(this.db);
+        `.execute(db);
         for (const row of rows) users.set(row.id, this.toRecord(row));
       }
       return ok([...users.values()]);
@@ -138,16 +144,17 @@ export class PostgresUserLookupService implements IUserLookupService {
     }
   }
 
-  private async detectOrgDepartmentTables(): Promise<boolean> {
+  private async detectOrgDepartmentTables(db: Kysely<V1TeableDatabase>): Promise<boolean> {
     if (this.hasOrgDepartmentTables === undefined) {
-      this.hasOrgDepartmentTables = await hasTableUserDepartmentRelations(this.db);
+      this.hasOrgDepartmentTables = await hasTableUserDepartmentRelations(db);
     }
     return this.hasOrgDepartmentTables;
   }
 
   async listUsersByIds(
     ids: ReadonlyArray<string>,
-    options?: { includeDeleted?: boolean }
+    options?: { includeDeleted?: boolean },
+    context?: IExecutionContext
   ): Promise<Result<ReadonlyArray<UserLookupRecord>, DomainError>> {
     const unique = [...new Set(ids.filter(Boolean))];
     if (unique.length === 0) {
@@ -155,7 +162,7 @@ export class PostgresUserLookupService implements IUserLookupService {
     }
 
     try {
-      const rows = await this.db
+      const rows = await resolvePostgresDbOrTx(this.db, context, 'meta')
         .selectFrom('users')
         .select(['id', 'name', 'email'])
         .where('id', 'in', unique)

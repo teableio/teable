@@ -1634,21 +1634,7 @@ $teable_unique$`
         }
       }
 
-      if (spec.isSettingError()) {
-        const dbFieldName = yield* visitor.resolveDbFieldNameText(field);
-        const fullTableName = visitor.params.schema
-          ? `"${visitor.params.schema}"."${visitor.params.tableName}"`
-          : `"${visitor.params.tableName}"`;
-        // Keep errored computed fields aligned with query behavior (undefined/null)
-        // by clearing any stale persisted values.
-        statements.push({
-          scope: 'data',
-          compile: () =>
-            sql`UPDATE ${sql.raw(fullTableName)} SET ${sql.ref(dbFieldName)} = NULL`.compile(
-              visitor.params.db
-            ),
-        });
-      } else {
+      if (!spec.isSettingError()) {
         for (const rule of rules) {
           if (!(rule instanceof ReferenceRule)) {
             continue;
@@ -1658,6 +1644,22 @@ $teable_unique$`
             statements.push(...upResult.value);
           }
         }
+      } else if (
+        !field.type().equals(FieldType.lookup()) &&
+        !field.type().equals(FieldType.conditionalLookup())
+      ) {
+        // Lookup invalidation already enters the schema cascade. Its backfill can
+        // release the schema lease between pages instead of rewriting the host here.
+        const column = sql.id(yield* visitor.resolveDbFieldNameText(field));
+        const { schema, tableName } = visitor.params;
+        const target = schema ? sql.id(schema, tableName) : sql.id(tableName);
+        statements.push({
+          scope: 'data',
+          compile: () =>
+            sql`UPDATE ${target} SET ${column} = NULL WHERE ${column} IS NOT NULL`.compile(
+              visitor.params.db
+            ),
+        });
       }
       yield* addCond(statements);
       return ok(statements);

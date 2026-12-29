@@ -161,21 +161,33 @@ describe('MemoryUndoRedoStore', () => {
     expect(listed).toHaveLength(2);
   });
 
-  it('rejects append while an undo reservation is held', async () => {
-    const store = new MemoryUndoRedoStore();
+  it('blocks appends during a replay but records the next edit after a partial abort', async () => {
+    const store = new MemoryUndoRedoStore({ now: () => 1_000 });
     const scope = buildScope();
-    (await store.append(scope, buildEntry(scope, `rec${'1'.repeat(16)}`)))._unsafeUnwrap();
+    const original = buildEntry(scope, `rec${'1'.repeat(16)}`);
+    const next = buildEntry(scope, `rec${'2'.repeat(16)}`);
+    (await store.append(scope, original))._unsafeUnwrap();
 
-    const reserved = (await store.reserve(scope, 'undo'))._unsafeUnwrap();
-    expect(reserved).not.toBeNull();
+    const reserved = (await store.reserve(scope, 'undo'))._unsafeUnwrap()!;
+    (await store.markProgress(scope, reserved.token, 1))._unsafeUnwrap();
+    (await store.abort(scope, reserved.token))._unsafeUnwrap();
+    const resumed = (await store.reserve(scope, 'undo'))._unsafeUnwrap()!;
+    expect(resumed.operationId).toBe(reserved.operationId);
+    expect(resumed.executedLeafIndex).toBe(1);
+    expect((await store.append(scope, next))._unsafeUnwrapErr().code).toBe(
+      'undo_redo.reservation_conflict'
+    );
 
-    const appendResult = await store.append(scope, buildEntry(scope, `rec${'2'.repeat(16)}`));
-    expect(appendResult.isErr()).toBe(true);
-    expect(appendResult._unsafeUnwrapErr().code).toBe('undo_redo.reservation_conflict');
-
-    (await store.abort(scope, reserved!.token))._unsafeUnwrap();
-    (await store.append(scope, buildEntry(scope, `rec${'2'.repeat(16)}`)))._unsafeUnwrap();
-    expect((await store.list(scope))._unsafeUnwrap()).toHaveLength(2);
+    (await store.abort(scope, resumed.token))._unsafeUnwrap();
+    (await store.append(scope, next))._unsafeUnwrap();
+    const undo = (await store.reserve(scope, 'undo'))._unsafeUnwrap()!;
+    expect(undo.executedLeafIndex).toBe(0);
+    expect((await store.readReservedEntry(scope, undo.token, 0))._unsafeUnwrap()).toEqual(next);
+    expect((await store.commit(scope, resumed.token))._unsafeUnwrapErr().code).toBe(
+      'undo_redo.reservation_conflict'
+    );
+    (await store.commit(scope, undo.token))._unsafeUnwrap();
+    expect((await store.undo(scope))._unsafeUnwrap()).toEqual(original);
   });
 
   it('lets a later undo take over after the reservation lease expires', async () => {

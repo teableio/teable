@@ -1275,6 +1275,29 @@ export class PasteHandler implements ICommandHandler<PasteCommand, PasteResult> 
         });
       }
 
+      if (context.sharedUserPasteSkippedIds && updateItems.length) {
+        const sharedRows = await this.recordMutationSpecResolver.resolveSharedPasteRows(
+          context,
+          batchTable.id(),
+          updateItems.map(({ fieldValues }) => fieldValues)
+        );
+        if (sharedRows.isErr()) {
+          yield err(sharedRows.error);
+          return;
+        }
+        let writeIndex = 0;
+        for (const [index, fieldValues] of sharedRows.value.entries()) {
+          if (!fieldValues.size) continue;
+          updateItems[writeIndex] = { ...updateItems[index]!, fieldValues };
+          pendingUpdateEvents[writeIndex] = {
+            ...pendingUpdateEvents[index]!,
+            newValues: fieldValues,
+          };
+          writeIndex++;
+        }
+        updateItems.length = writeIndex;
+        pendingUpdateEvents.length = writeIndex;
+      }
       if (updateItems.length === 0) {
         continue;
       }
@@ -1421,9 +1444,8 @@ export class PasteHandler implements ICommandHandler<PasteCommand, PasteResult> 
 
       const linkTitleMap = linkTitleMapResult.value;
       const resolvedLinkValueMap = streamState.resolvedLinkValues;
-      const createFieldValues = createOperations.map((op) =>
-        this.withNewRecordFields(
-          streamState.newRecordFieldValues,
+      let createFieldValues: ReadonlyArray<ReadonlyMap<string, unknown>> = createOperations.map(
+        (op) =>
           this.buildEditableFieldValues(op.rowData, resolvedColumns, (field, rawValue) => {
             if (!field.type().equals(FieldType.link())) return rawValue;
             const fieldId = field.id().toString();
@@ -1433,8 +1455,21 @@ export class PasteHandler implements ICommandHandler<PasteCommand, PasteResult> 
               resolvedLinkValueMap.get(fieldId)
             );
           })
-        )
       );
+      if (context.sharedUserPasteSkippedIds) {
+        const sharedRows = await this.recordMutationSpecResolver.resolveSharedPasteRows(
+          context,
+          batchTable.id(),
+          createFieldValues
+        );
+        if (sharedRows.isErr()) throw sharedRows.error;
+        createFieldValues = sharedRows.value;
+      }
+      if (streamState.newRecordFieldValues) {
+        createFieldValues = createFieldValues.map((values) =>
+          this.withNewRecordFields(streamState.newRecordFieldValues, values)
+        );
+      }
 
       const createResult = batchTable.createRecords(createFieldValues, {
         typecast,
@@ -2265,6 +2300,7 @@ export class PasteStreamApplicationService extends PasteHandler {
             scope: 'chunk',
           },
           plannedColumnExpansion: pendingColumnExpansion,
+          expandedFieldIds: plan.plannedColumnExpansion?.newFieldIds,
           linkTitleTableState: pendingColumnExpansion?.linkTitleTableState,
           newRecordFieldValues: plan.newRecordFieldValues,
         });
@@ -2814,6 +2850,7 @@ export class PasteStreamApplicationService extends PasteHandler {
       pluginExecution: RecordWritePluginExecution;
       batchMutation: IBatchMutationOrchestration;
       plannedColumnExpansion?: PlannedColumnExpansion;
+      expandedFieldIds?: ReadonlyArray<FieldId>;
       linkTitleTableState?: ReadonlyMap<string, Table>;
       newRecordFieldValues?: ReadonlyMap<string, unknown>;
     }
@@ -2828,6 +2865,23 @@ export class PasteStreamApplicationService extends PasteHandler {
       afterCommitHandlers: [],
     };
 
+    let operations = params.operations;
+    let createColumns = params.editableColumns;
+    if (context.sharedUserPasteSkippedIds) {
+      const scoped = this.pastePreparationService.applyWriteScope(
+        {
+          persistedTable: params.persistedTable,
+          editableColumns: params.editableColumns,
+          updateOperations: operations.filter((op): op is UpdateOperation => op.type === 'update'),
+          createOperations: operations.filter((op): op is CreateOperation => op.type === 'create'),
+        },
+        params.pluginExecution,
+        params.expandedFieldIds
+      );
+      if (scoped.isErr()) return err(scoped.error);
+      operations = [...scoped.value.updateOperations, ...scoped.value.createOperations];
+      createColumns = scoped.value.createColumns;
+    }
     let nextTable = params.table;
     const committed = await this.domainWriteTransaction.execute(context, async (txContext) => {
       const beforePersistResult = await params.pluginExecution.beforePersist(txContext);
@@ -2866,7 +2920,7 @@ export class PasteStreamApplicationService extends PasteHandler {
 
       const streamState: PasteOperationStreamState = {
         iterator: (async function* () {
-          for (const operation of params.operations) {
+          for (const operation of operations) {
             yield ok(operation);
           }
         })()[Symbol.asyncIterator](),
@@ -2877,8 +2931,8 @@ export class PasteStreamApplicationService extends PasteHandler {
         newRecordFieldValues: params.newRecordFieldValues,
       };
 
-      const hasUpdates = params.operations.some((operation) => operation.type === 'update');
-      const hasCreates = params.operations.some((operation) => operation.type === 'create');
+      const hasUpdates = operations.some((operation) => operation.type === 'update');
+      const hasCreates = operations.some((operation) => operation.type === 'create');
 
       if (hasUpdates) {
         const updateResult = await this.tableRecordRepository.updateManyStream(
@@ -2889,7 +2943,7 @@ export class PasteStreamApplicationService extends PasteHandler {
             streamState,
             params.typecast,
             params.editableColumns,
-            params.operations.length,
+            operations.length,
             chunkEventData
           ),
           { orchestration: params.batchMutation, scopedPendingTableIds }
@@ -2910,8 +2964,8 @@ export class PasteStreamApplicationService extends PasteHandler {
             txContext,
             streamState,
             params.typecast,
-            params.editableColumns,
-            params.operations.length,
+            createColumns,
+            operations.length,
             createdRecordBatches,
             chunkEventData
           ),

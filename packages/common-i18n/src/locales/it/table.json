@@ -657,6 +657,7 @@
       "copyFailed": "Copia fallita",
       "pasting": "Incolla in corso...",
       "pasteSuccessful": "Incolla riuscita",
+      "pasteSkippedMembers": "Membri non disponibili ignorati: {{count}}",
       "pasteFailed": "Incolla fallita",
       "pasteNoEditableFields": "I campi selezionati sono di sola lettura e non consentono l’incolla.",
       "filling": "Riempimento in corso...",

@@ -2,6 +2,7 @@ import { err } from 'neverthrow';
 import type { Result } from 'neverthrow';
 import { z } from 'zod';
 
+import type { RefreshFieldDeletionInverse } from '../application/services/FieldDeletionUndo';
 import { BaseId } from '../domain/base/BaseId';
 import { domainError, type DomainError } from '../domain/shared/DomainError';
 import { FieldId } from '../domain/table/fields/FieldId';
@@ -26,7 +27,8 @@ export class DeleteFieldCommand extends TableUpdateCommand {
     private readonly skipUndoRedoValue = false,
     private readonly skipTargetSnapshotValue = false,
     private readonly skipDeleteSnapshotSinkValue = false,
-    readonly replayTrashId?: string
+    readonly replayTrashId?: string,
+    readonly refreshInverse?: RefreshFieldDeletionInverse
   ) {
     super(baseId, tableId);
   }
@@ -38,6 +40,7 @@ export class DeleteFieldCommand extends TableUpdateCommand {
       skipTargetSnapshot?: boolean;
       skipDeleteSnapshotSink?: boolean;
       replayTrashId?: string;
+      refreshInverse?: RefreshFieldDeletionInverse;
     }
   ): Result<DeleteFieldCommand, DomainError> {
     const parsed = deleteFieldInputSchema.safeParse(raw);
@@ -68,7 +71,8 @@ export class DeleteFieldCommand extends TableUpdateCommand {
               options?.skipUndoRedo === true,
               options?.skipTargetSnapshot === true,
               options?.skipDeleteSnapshotSink === true,
-              options?.replayTrashId
+              options?.replayTrashId,
+              options?.refreshInverse
             )
         )
       )

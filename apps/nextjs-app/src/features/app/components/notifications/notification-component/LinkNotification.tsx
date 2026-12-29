@@ -1,7 +1,6 @@
 import { NotificationTypeEnum } from '@teable/core';
 import type { NotificationStatesEnum } from '@teable/core';
 import { type INotificationVo } from '@teable/openapi';
-import type { ILocaleFunction } from '@teable/sdk/context/app/i18n';
 import Link from 'next/link';
 import { useTranslation } from 'next-i18next';
 import { isExternalNotificationUrl } from './external-url';
@@ -22,8 +21,8 @@ export const LinkNotification = (props: LinkNotificationProps) => {
     clampMessage,
   } = props;
 
-  const { t } = useTranslation(['common']);
-  const message = getShowMessage(data, t as ILocaleFunction);
+  const { t } = useTranslation(['common', 'sdk']);
+  const message = getShowMessage(data, t);
   const messageClassName = clampMessage
     ? 'line-clamp-4 min-w-0 max-w-full break-words [overflow-wrap:anywhere]'
     : 'max-h-20 min-w-0 max-w-full overflow-auto break-words [overflow-wrap:anywhere]';

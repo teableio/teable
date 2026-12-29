@@ -1196,7 +1196,27 @@
       "baseAndSpaceMismatch": "Progetto {{baseId}} e spazio {{spaceId}} non corrispondono",
       "templateNotFound": "Modello {{templateId}} non trovato",
       "crossDataDbDuplicateUnsupported": "La duplicazione dei record tra database dati di spazi diversi non è ancora supportata",
-      "moveJobNotCancellable": "Il job di spostamento non può essere annullato nello stato {{state}}"
+      "moveJobNotCancellable": "Il job di spostamento non può essere annullato nello stato {{state}}",
+      "queryTransfer": {
+        "metricWritesDisabled": "Questo progetto contiene metriche condivise. Chiedi a un amministratore di abilitare la scrittura delle metriche condivise nell’ambiente di destinazione e riprova.",
+        "unadoptedPins": "L’app {{appId}} fa riferimento a query condivise prima che il manifesto delle query sia attivo. Attendi il completamento del salvataggio dell’app e riprova.",
+        "invalidCompositionSource": "La query condivisa {{source}} non può essere usata come origine di una query composta. Scegli una query di record senza aggregazione, Top N o rimozione dei duplicati.",
+        "missingReferences": "Le query condivise fanno riferimento a tabelle o campi mancanti. Includi gli elementi indicati o aggiorna le query e riprova.",
+        "missingTables": "{{queries}} — Tabelle mancanti: {{tables}}",
+        "missingFields": "{{queries}} — Campi mancanti: {{fields}}",
+        "missingBoth": "{{queries}} — Tabelle mancanti: {{tables}}. Campi mancanti: {{fields}}",
+        "skippedMissingField": "La query condivisa {{query}} è stata ignorata perché manca un campo obbligatorio.",
+        "blockedMissingField": "Manca un campo necessario per la query condivisa {{query}}. Correggi la query e riprova.",
+        "skippedChanged": "La query condivisa {{query}} è stata ignorata perché il risultato non corrisponde più alla versione condivisa.",
+        "blockedChanged": "Il risultato della query condivisa {{query}} non corrisponde più alla versione condivisa. Aggiorna la query e riprova.",
+        "skippedDependency": "La query condivisa {{query}} è stata ignorata perché la versione di origine richiesta non è disponibile.",
+        "blockedDependency": "La versione di origine richiesta dalla query condivisa {{query}} non è disponibile.",
+        "skippedUnavailable": "Una query condivisa è stata ignorata perché la query o la sua origine non è disponibile.",
+        "blockedUnavailable": "Impossibile trasferire una query condivisa necessaria perché la query o la sua origine non è disponibile.",
+        "skippedInvalid": "La query condivisa {{query}} è stata ignorata. {{detail}}",
+        "blockedInvalid": "Impossibile trasferire la query condivisa {{query}}. {{detail}}",
+        "moreWarnings": "Consulta il file structure.json nell’esportazione per l’elenco completo delle query ignorate."
+      }
     },
     "baseNode": {
       "baseIdIsRequired": "ID progetto richiesto",

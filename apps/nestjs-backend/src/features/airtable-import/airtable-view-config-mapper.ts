@@ -266,6 +266,11 @@ const mapFilterNode = (
   return { conjunction: node.conjunction === 'or' ? 'or' : 'and', filterSet };
 };
 
+export const listAirtableFilterColumnIds = (filter: IAirtableFilterGroup): string[] =>
+  (filter.filterSet ?? []).flatMap((node) =>
+    isFilterGroup(node) ? listAirtableFilterColumnIds(node) : [node.columnId]
+  );
+
 /**
  * Maps an Airtable filter group to a Teable filter. Shared by view-config import
  * and rollup record-selection ("only include linked records that meet conditions").

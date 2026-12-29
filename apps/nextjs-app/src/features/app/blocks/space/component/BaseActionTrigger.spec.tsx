@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import enCommon from '@teable/common-i18n/src/locales/en/common.json';
 import enSdk from '@teable/common-i18n/src/locales/en/sdk.json';
 import enSpace from '@teable/common-i18n/src/locales/en/space.json';
+import zhSdk from '@teable/common-i18n/src/locales/zh/sdk.json';
 import { HttpErrorCode, NotificationSeverityEnum, NotificationTypeEnum } from '@teable/core';
 import type { INotificationBuffer } from '@teable/core';
 import type { IGetBaseVo } from '@teable/openapi';
@@ -26,14 +27,14 @@ const router = {
   },
 };
 vi.mock('next-i18next', () => ({
-  useTranslation: () => ({ t: i18n.getFixedT('en'), i18n }),
+  useTranslation: () => ({ t: i18n.getFixedT(i18n.language), i18n }),
 }));
 beforeAll(async () => {
   await i18n.init({
     lng: 'en',
     fallbackLng: 'en',
     defaultNS: 'common',
-    resources: { en: { common: enCommon, space: enSpace, sdk: enSdk } },
+    resources: { en: { common: enCommon, space: enSpace, sdk: enSdk }, zh: { sdk: zhSdk } },
   });
 });
 vi.mock('next/router', () => ({ useRouter: () => router }));
@@ -131,10 +132,133 @@ afterEach(async () => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
     notificationState.current = undefined;
+    await i18n.changeLanguage('en');
   }
 });
 
 describe('BaseActionTrigger export feedback', () => {
+  const query = '"营收" (qlbRevenue r2)';
+  const warningI18n = [
+    { i18nKey: 'httpErrors.base.queryTransfer.skippedMissingField', context: { query } },
+  ];
+  const translatedWarning = `已跳过共享查询 ${query}，因为它引用的字段不存在。`;
+
+  it('translates a blocked export from the error code and arguments, independent of server wording', async () => {
+    await i18n.changeLanguage('zh');
+    fetchMock.mockResolvedValue(
+      sseResponse({
+        type: 'error',
+        status: 400,
+        message: 'Original diagnostic',
+        code: HttpErrorCode.VALIDATION_ERROR,
+        data: {
+          domainCode: 'base.library_transfer_invalid',
+          transferMessages: [
+            { i18nKey: 'httpErrors.base.queryTransfer.blockedMissingField', context: { query } },
+          ],
+        },
+      })
+    );
+    renderExport();
+    await openExportDialog();
+    startExport();
+    const reason = await screen.findByText(
+      `共享查询 ${query} 引用的字段不存在。请修复查询后重试。`
+    );
+    expect(reason).toBeVisible();
+    expect(reason).toHaveClass('!whitespace-pre-line');
+    expect(screen.queryByText('Original diagnostic')).toBeNull();
+    expect(screen.queryByRole('link', { name: enCommon.actions.download })).toBeNull();
+  });
+
+  it.each(['notification', 'stream'])(
+    'shows a single background failure when the %s arrives first',
+    async (first) => {
+      const message = 'Original diagnostic';
+      const errorI18n = [{ i18nKey: 'httpErrors.base.queryTransfer.blockedUnavailable' }];
+      const reason = enSdk.httpErrors.base.queryTransfer.blockedUnavailable;
+      const { promise, resolve: finish } = Promise.withResolvers<Response>();
+      fetchMock.mockReturnValue(promise);
+      const rendered = renderExport(true);
+      await openExportDialog();
+      startExport();
+      await waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
+      fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+      const stream = () =>
+        act(async () => {
+          finish(
+            sseResponse({
+              type: 'error',
+              status: 400,
+              code: HttpErrorCode.VALIDATION_ERROR,
+              message,
+              data: { domainCode: 'base.library_transfer_invalid', transferMessages: errorI18n },
+            })
+          );
+        });
+      const notify = () => {
+        notificationState.current = {
+          unreadCount: 1,
+          notification: {
+            id: `notExportFailure-${first}`,
+            url: '',
+            notifyIcon: { iconUrl: '' },
+            notifyType: NotificationTypeEnum.ExportBase,
+            severity: NotificationSeverityEnum.Info,
+            isRead: false,
+            createdTime: '2026-11-17T00:00:00.000Z',
+            message,
+            messageI18n: JSON.stringify({
+              i18nKey: 'email.templates.notify.exportBase.failed.message',
+              context: { baseId: base.id, baseName: base.name, errorMessage: message, errorI18n },
+            }),
+          },
+        };
+        rendered.rerenderExport();
+      };
+      if (first === 'notification') {
+        notify();
+        await screen.findByText(reason);
+        await stream();
+      } else {
+        await stream();
+        await screen.findByText(reason);
+        notify();
+      }
+
+      expect(await screen.findByText(enCommon.notification.exportBase.failedText)).toBeVisible();
+      expect(screen.getAllByText(reason)).toHaveLength(1);
+      expect(document.querySelectorAll('[data-sonner-toast]')).toHaveLength(1);
+      expect(screen.queryByRole('link', { name: enCommon.actions.download })).toBeNull();
+    }
+  );
+
+  it('translates the warning in a completed stream and keeps the download link', async () => {
+    await i18n.changeLanguage('zh');
+    fetchMock.mockResolvedValue(
+      sseResponse({
+        type: 'done',
+        data: {
+          baseName: base.name,
+          previewUrl: 'https://example.test/export.tea',
+          fileName: 'export.tea',
+          warning: 'Original diagnostic',
+          warningI18n,
+        },
+      })
+    );
+    renderExport();
+    await openExportDialog();
+    startExport();
+    expect(await screen.findByText(translatedWarning)).toBeVisible();
+    expect(screen.getByRole('link', { name: enCommon.actions.download })).toHaveAttribute(
+      'href',
+      'https://example.test/export.tea'
+    );
+  });
+
   it.each(['json', 'sse'])(
     'shows localized busy feedback for a %s rejection',
     async (transport) => {
@@ -159,6 +283,24 @@ describe('BaseActionTrigger export feedback', () => {
       expect(fetchMock).toHaveBeenCalledTimes(1);
     }
   );
+
+  it('explains the specific invalid query that blocks an application export', async () => {
+    const message = 'Cannot transfer shared query "Revenue" (r2). Amount is missing.';
+    fetchMock.mockResolvedValue(
+      sseResponse({
+        type: 'error',
+        status: 400,
+        message,
+        code: HttpErrorCode.VALIDATION_ERROR,
+        data: { domainCode: 'base.library_transfer_invalid' },
+      })
+    );
+    renderExport();
+    await openExportDialog();
+    startExport();
+    expect(await screen.findByText(message)).toBeVisible();
+    expect(screen.queryByText(enCommon.notification.exportBase.failedText)).toBeNull();
+  });
 
   it.each(['unrelated-429', 'stream-failure', 'network-failure'])(
     'keeps generic feedback for %s without retrying',
@@ -229,6 +371,7 @@ describe('BaseActionTrigger export feedback', () => {
               previewUrl: 'https://example.test/export.tea',
               fileName: 'export.tea',
               baseName: base.name,
+              warning: 'Skipped shared query "Revenue".',
             },
           })}\n\n`
         )
@@ -237,6 +380,7 @@ describe('BaseActionTrigger export feedback', () => {
     });
 
     expect(await screen.findByText(enCommon.notification.exportBase.successText)).toBeVisible();
+    expect(screen.getByText('Skipped shared query "Revenue".')).toBeVisible();
     expect(screen.getByRole('link', { name: enCommon.actions.download })).toHaveAttribute(
       'href',
       'https://example.test/export.tea'
@@ -321,7 +465,8 @@ describe('BaseActionTrigger export feedback', () => {
     expect(screen.queryByText(enCommon.notification.exportBase.failedText)).toBeNull();
   });
 
-  it('shows the ready notification after Escape while the stream is still pending', async () => {
+  it.each([false, true])('shows the ready toast after Escape (i18n %s)', async (translated) => {
+    await i18n.changeLanguage('zh');
     let streamController: ReadableStreamDefaultController<Uint8Array> | undefined;
     fetchMock.mockResolvedValue(
       new Response(
@@ -345,7 +490,7 @@ describe('BaseActionTrigger export feedback', () => {
     notificationState.current = {
       unreadCount: 1,
       notification: {
-        id: 'notExportAfterDismissal',
+        id: `notExportAfterDismissal-${translated}`,
         notifyIcon: { iconUrl: '' },
         notifyType: NotificationTypeEnum.ExportBase,
         severity: NotificationSeverityEnum.Info,
@@ -355,13 +500,22 @@ describe('BaseActionTrigger export feedback', () => {
         message: 'Export ready',
         messageI18n: JSON.stringify({
           i18nKey: 'email.templates.notify.exportBase.success.message',
-          context: { baseId: base.id, baseName: base.name, name: 'export.tea' },
+          context: {
+            baseId: base.id,
+            baseName: base.name,
+            name: 'export.tea',
+            warning: 'Skipped shared query "Totals".',
+            ...(translated ? { warningI18n } : {}),
+          },
         }),
       },
     };
     rendered.rerenderExport();
 
     expect(await screen.findByText(enCommon.notification.exportBase.successText)).toBeVisible();
+    expect(
+      screen.getByText(translated ? translatedWarning : 'Skipped shared query "Totals".')
+    ).toBeVisible();
     expect(screen.getByRole('link', { name: enCommon.actions.download })).toHaveAttribute(
       'href',
       'https://example.test/export.tea'

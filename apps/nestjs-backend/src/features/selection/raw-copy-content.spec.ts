@@ -37,7 +37,14 @@ describe('authorized raw clipboard projection', () => {
   it('never enriches missing email or raw lookup values', () => {
     expect(
       buildRawCopyContent(
-        [{ fields: { user: { id: 'usrWithoutEmail', title: 'No Email' }, lookup: { id: 'usrHidden', email: 'hidden@example.invalid' } } }],
+        [
+          {
+            fields: {
+              user: { id: 'usrWithoutEmail', title: 'No Email' },
+              lookup: { id: 'usrHidden', email: 'hidden@example.invalid' },
+            },
+          },
+        ],
         [
           { id: 'user', type: FieldType.User },
           { id: 'lookup', type: FieldType.User, isLookup: true },
@@ -47,11 +54,23 @@ describe('authorized raw clipboard projection', () => {
     ).toEqual([[{ id: 'usrWithoutEmail', title: 'No Email' }, 'Visible label']]);
   });
 
+  it('projects nested identities from shared User lookups without email or internal data', () => {
+    const member = { id: 'usrA', title: 'A', email: 'a@example.invalid', internal: true };
+    const raw = buildRawCopyContent(
+      [{ fields: { lookup: [[member], null] } }],
+      [{ id: 'lookup', type: FieldType.User, isLookup: true }],
+      [['A']],
+      { shared: true }
+    );
+    expect(raw?.[0]?.[0]).toEqual([[{ id: 'usrA', title: 'A' }], null]);
+  });
+
   it('preserves array positions and rejects malformed user identities', () => {
     const fields = [{ id: 'user', type: FieldType.User }];
     const member = { id: 'usrA', title: 'A' };
-    expect(buildRawCopyContent([{ fields: { user: [member, null, member] } }], fields, [['A, A']]))
-      .toEqual([[[member, null, member]]]);
+    expect(
+      buildRawCopyContent([{ fields: { user: [member, null, member] } }], fields, [['A, A']])
+    ).toEqual([[[member, null, member]]]);
     expect(() =>
       buildRawCopyContent([{ fields: { user: [member, { title: 'unknown' }] } }], fields, [['A']])
     ).toThrow('Invalid user cell in copy source');

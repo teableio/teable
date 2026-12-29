@@ -8,6 +8,7 @@ import { ShareViewScopeService } from '../share-view-scope.service';
 import { UserNameListener } from '../user-name.listener.service';
 import { RecordOpenApiV2Service } from './record-open-api-v2.service';
 import { RecordsPastePreviewRegistrar } from './record-paste-preview-registrar.service';
+import { RecordSyncStore } from './record-sync-store.service';
 
 @Module({
   imports: [
@@ -19,6 +20,7 @@ import { RecordsPastePreviewRegistrar } from './record-paste-preview-registrar.s
   ],
   providers: [
     RecordOpenApiV2Service,
+    RecordSyncStore,
     ShareViewScopeService,
     RecordsPastePreviewRegistrar,
     UserNameListener,

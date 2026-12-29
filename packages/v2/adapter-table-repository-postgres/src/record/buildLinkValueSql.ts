@@ -4,6 +4,7 @@ import { sql, type RawBuilder } from 'kysely';
 import { currencyLinkTitle } from './currencyLinkTitle';
 
 const buildLinkTitleSql = (field: Field, tableAlias: string, columnName: string) => {
+  if (field.computed().toBoolean() && field.hasError().isError()) return sql`NULL::text`;
   const columnRef = sql.id(tableAlias, columnName);
   const quote = (identifier: string) => `"${identifier.replaceAll('"', '""')}"`;
   const qualifiedRef = `${quote(tableAlias)}.${quote(columnName)}`;

@@ -43,6 +43,7 @@ export const pasteSelectionStreamDoneEventSchema = z.object({
     createdChoiceIdsByFieldId: pasteCreatedChoiceIdsByFieldIdSchema.optional(),
     createdForeignRecordIds: z.array(z.string()).optional(),
     skippedAttachments: z.array(z.unknown()).optional(),
+    skippedUserCount: pasteVoSchema.shape.skippedUserCount,
     ranges: pasteVoSchema.shape.ranges.optional(),
     selection: pasteSelectionResultSchema.optional(),
   }),
@@ -164,6 +165,7 @@ export const pasteSelectionStream = async (
   }
 
   const finalDoneEvent = doneEvent as IPasteSelectionStreamDoneEvent;
-  const data = finalDoneEvent.data.ranges ? { ranges: finalDoneEvent.data.ranges } : null;
+  const { ranges, skippedUserCount } = finalDoneEvent.data;
+  const data = ranges ? { ranges, ...(skippedUserCount && { skippedUserCount }) } : null;
   return { data, done: finalDoneEvent, errors };
 };

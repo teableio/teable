@@ -94,11 +94,12 @@ export class GetRecordCollaboratorsHandler implements IQueryHandler<
 
         const users = yield* await this.userLookupService.listUsersByIds(userIds);
         const needle = query.search?.trim().toLowerCase();
+        const searchByEmail = query.searchByEmail;
         const matched = needle
           ? users.filter(
               (user) =>
                 user.name.toLowerCase().includes(needle) ||
-                (user.email ?? '').toLowerCase().includes(needle)
+                (searchByEmail && (user.email ?? '').toLowerCase().includes(needle))
             )
           : users;
         const offset = query.pagination.offset().toNumber();

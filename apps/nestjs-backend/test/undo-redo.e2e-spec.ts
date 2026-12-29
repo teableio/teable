@@ -68,6 +68,7 @@ import {
   redo,
   enableShareView,
   undo,
+  updateField,
   updateRecord,
   updateRecordOrders,
   updateRecords,
@@ -920,6 +921,37 @@ describe('Undo Redo (e2e)', () => {
     expect(recordsAfterRedo.records[2].fields[table.fields[0].id]).toEqual('A');
   });
 
+  it('records and undoes the next edit in the same window after a partial undo fails (T16589)', async () => {
+    const recordId = table.records[0].id;
+    const fieldId = table.fields[0].id;
+    const view = (await createView(table.id, { type: ViewType.Grid, name: 'Temporary order' }))
+      .data;
+    const writeValue = (value: string) => ({
+      fieldKeyType: FieldKeyType.Id,
+      record: { fields: { [fieldId]: value } },
+    });
+    const byFieldId = { fieldKeyType: FieldKeyType.Id };
+    await updateRecord(table.id, recordId, writeValue('Before move'));
+    await updateRecord(table.id, recordId, {
+      ...writeValue('After move'),
+      order: { viewId: view.id, anchorId: table.records[2].id, position: 'after' },
+    });
+    await axios.delete(`/table/${table.id}/view/${view.id}`, {
+      headers: { [windowIdHeader]: 'win' + getRandomString(8) },
+    });
+
+    // The cell update commits, but the next replay leaf cannot reorder the deleted view.
+    expect((await undo(table.id)).data.status).toBe('failed');
+    const partiallyUndone = (await getRecord(table.id, recordId, byFieldId)).data;
+    expect(partiallyUndone.fields[fieldId]).toBe('Before move');
+
+    const edit = await updateRecord(table.id, recordId, writeValue('After failure'));
+    expect(edit.data.fields[fieldId]).toBe('After failure');
+    expect((await undo(table.id)).data.status).toBe('fulfilled');
+    const undone = (await getRecord(table.id, recordId, byFieldId)).data;
+    expect(undone.fields[fieldId]).toBe('Before move');
+  });
+
   it('should undo / redo update record order in view', async () => {
     // update and move 0 to 2
     const recordId = table.records[0].id;
@@ -961,6 +993,118 @@ describe('Undo Redo (e2e)', () => {
     ).data;
 
     expect(recordsAfterRedo.records[2].id).toEqual(recordId);
+  });
+
+  it('restores the frozen boundary and tied column order on repeated delete undo', async () => {
+    const viewId = table.views[0].id;
+    const [primary, left, right] = table.fields;
+    await updateViewColumnMeta(table.id, viewId, [
+      { fieldId: left.id, columnMeta: { order: 5 } },
+      { fieldId: right.id, columnMeta: { order: 5 } },
+    ]);
+    await updateViewOptions(table.id, viewId, { options: { frozenFieldId: left.id } });
+    const readOrder = async () => (await getFields(table.id, { viewId })).data.map((f) => f.id);
+    const originalOrder = await readOrder();
+    expect(originalOrder).toEqual([primary.id, left.id, right.id]);
+
+    await deleteField(table.id, left.id);
+    for (let cycle = 0; cycle < 2; cycle++) {
+      if (cycle) await redo(table.id);
+      expect((await getView(table.id, viewId)).data.options).toMatchObject({
+        frozenFieldId: primary.id,
+      });
+      await undo(table.id);
+      expect((await getView(table.id, viewId)).data.options).toMatchObject({
+        frozenFieldId: left.id,
+      });
+      expect(await readOrder()).toEqual(originalOrder);
+    }
+  });
+
+  it('restores a cleared first-column boundary without reverting later view options', async () => {
+    const viewId = table.views[0].id;
+    const fieldId = table.fields[1].id;
+    await updateViewColumnMeta(table.id, viewId, [{ fieldId, columnMeta: { order: -1 } }]);
+    await updateViewOptions(table.id, viewId, { options: { frozenFieldId: fieldId } });
+    await deleteField(table.id, fieldId);
+    await axios.patch(
+      `/table/${table.id}/view/${viewId}/options`,
+      { options: { rowHeight: 'tall' } },
+      { headers: { [windowIdHeader]: 'win' + getRandomString(8) } }
+    );
+    expect((await getView(table.id, viewId)).data.options).not.toHaveProperty('frozenFieldId');
+    await undo(table.id);
+    expect((await getView(table.id, viewId)).data.options).toMatchObject({
+      frozenFieldId: fieldId,
+      rowHeight: 'tall',
+    });
+  });
+
+  it('keeps a freeze count set after deletion cleared the boundary', async () => {
+    const viewId = table.views[0].id;
+    const fieldId = table.fields[1].id;
+    await updateViewColumnMeta(table.id, viewId, [{ fieldId, columnMeta: { order: -1 } }]);
+    await updateViewOptions(table.id, viewId, { options: { frozenFieldId: fieldId } });
+    await deleteField(table.id, fieldId);
+    await axios.patch(
+      `/table/${table.id}/view/${viewId}/options`,
+      { options: { frozenColumnCount: 2 } },
+      { headers: { [windowIdHeader]: 'win' + getRandomString(8) } }
+    );
+    expect((await undo(table.id)).data.status).toBe('fulfilled');
+    const options = (await getView(table.id, viewId)).data.options;
+    expect(options).toMatchObject({ frozenColumnCount: 2 });
+    expect(options).not.toHaveProperty('frozenFieldId');
+  });
+
+  it.each(['single', 'bulk'])('preserves a freeze moved before %s redo', async (mode) => {
+    const viewId = table.views[0].id;
+    const [primary, left, right] = table.fields;
+    await updateViewOptions(table.id, viewId, { options: { frozenFieldId: right.id } });
+    if (mode === 'single') await deleteField(table.id, right.id);
+    else await deleteFields(table.id, [left.id, right.id]);
+    expect((await undo(table.id)).data.status).toBe('fulfilled');
+    const chosen = mode === 'single' ? left.id : primary.id;
+    await axios.patch(
+      `/table/${table.id}/view/${viewId}/options`,
+      { options: { frozenFieldId: chosen } },
+      { headers: { [windowIdHeader]: 'win' + getRandomString(8) } }
+    );
+    expect((await redo(table.id)).data.status).toBe('fulfilled');
+    expect((await undo(table.id)).data.status).toBe('fulfilled');
+    expect((await getView(table.id, viewId)).data.options).toMatchObject({ frozenFieldId: chosen });
+  });
+
+  it('keeps a new frozen boundary chosen in another window after deletion', async () => {
+    const viewId = table.views[0].id;
+    const [, deleted, replacement] = table.fields;
+    await updateViewOptions(table.id, viewId, { options: { frozenFieldId: deleted.id } });
+    await deleteField(table.id, deleted.id);
+    await axios.patch(
+      `/table/${table.id}/view/${viewId}/options`,
+      { options: { frozenFieldId: replacement.id, rowHeight: 'tall' } },
+      { headers: { [windowIdHeader]: 'win' + getRandomString(8) } }
+    );
+    await undo(table.id);
+    expect((await getView(table.id, viewId)).data.options).toMatchObject({
+      frozenFieldId: replacement.id,
+      rowHeight: 'tall',
+    });
+    expect((await getField(table.id, deleted.id)).data.id).toBe(deleted.id);
+  });
+
+  it('restores a frozen boundary deleted together with its predecessor', async () => {
+    const viewId = table.views[0].id;
+    const [primary, previous, frozen] = table.fields;
+    await updateViewOptions(table.id, viewId, { options: { frozenFieldId: frozen.id } });
+    await deleteFields(table.id, [previous.id, frozen.id]);
+    expect((await getView(table.id, viewId)).data.options).toMatchObject({
+      frozenFieldId: primary.id,
+    });
+    await undo(table.id);
+    expect((await getView(table.id, viewId)).data.options).toMatchObject({
+      frozenFieldId: frozen.id,
+    });
   });
 
   it('should undo / redo delete field', async () => {
@@ -2276,6 +2420,202 @@ describe('Undo Redo (e2e)', () => {
       await permanentDeleteTable(baseId, table1.id);
       await permanentDeleteTable(baseId, table2.id);
       await permanentDeleteTable(baseId, table3.id);
+    });
+
+    it.each(['single', 'bulk with a stale text column'] as const)(
+      'restores the original reciprocal column on undo of a two-way link deletion (%s)',
+      async (scenario) => {
+        const link = (
+          await createField(table1.id, {
+            type: FieldType.Link,
+            options: { relationship: Relationship.ManyOne, foreignTableId: table2.id },
+          })
+        ).data;
+        const otherId = (link.options as ILinkFieldOptions).symmetricFieldId!;
+        const defaultColumn = (await getField(table2.id, otherId)).data.dbFieldName;
+        const adjacent =
+          scenario === 'single'
+            ? undefined
+            : (
+                await createField(table1.id, {
+                  type: FieldType.Link,
+                  name: 'Second link',
+                  options: { relationship: Relationship.ManyOne, foreignTableId: table2.id },
+                })
+              ).data;
+        await updateField(table2.id, otherId, {
+          name: 'Assigned projects',
+          dbFieldName: 'assigned_projects',
+        });
+        const grid = table2.views[0];
+        const hidden = (await createView(table2.id, { type: ViewType.Grid, name: 'Hidden links' }))
+          .data;
+        await updateViewColumnMeta(table2.id, grid.id, [
+          { fieldId: otherId, columnMeta: { order: 0.5, width: 217, hidden: false } },
+          { fieldId: table2.fields[2].id, columnMeta: { hidden: true } },
+        ]);
+        const prisma = app.get(PrismaService);
+        // A view restored by another window can retain metadata for a deleted column.
+        // Fractional neighbours must keep their order when the link is removed.
+        const hiddenMeta = (await getView(table2.id, hidden.id)).data.columnMeta;
+        await prisma.view.update({
+          where: { id: hidden.id },
+          data: {
+            columnMeta: JSON.stringify({
+              ...hiddenMeta,
+              [`fld${getRandomString(16)}`]: { order: 0.25 },
+              [table2.fields[1].id]: { order: 1 },
+              ...(adjacent
+                ? {
+                    [(adjacent.options as ILinkFieldOptions).symmetricFieldId!]: { order: 1.125 },
+                  }
+                : {}),
+              [otherId]: { order: 1.25, hidden: true, width: 136 },
+              [table2.fields[2].id]: { order: 1.5 },
+            }),
+          },
+        });
+        await updateRecordByApi(table1.id, table1.records[0].id, link.id, {
+          id: table2.records[0].id,
+        });
+        const columnOrder = async (viewId: string) => {
+          const { columnMeta } = (await getView(table2.id, viewId)).data;
+          return Object.keys(columnMeta).sort((a, b) => columnMeta[a].order - columnMeta[b].order);
+        };
+        const before = await columnOrder(grid.id);
+        const hiddenBefore = await columnOrder(hidden.id);
+        expect(before[1]).toBe(otherId);
+        expect(hiddenBefore.at(-2)).toBe(otherId);
+        const quote = (name: string) => `"${name.replaceAll('"', '""')}"`;
+        const physical = table2.dbTableName.split('.').map(quote).join('.');
+        if (!adjacent) {
+          await deleteField(table1.id, link.id);
+        } else {
+          // A legacy text column without a live field is invisible to generated-name selection.
+          await prisma.$executeRawUnsafe(
+            `ALTER TABLE ${physical} ADD COLUMN ${quote(defaultColumn)} text DEFAULT 'legacy'`
+          );
+          await deleteFields(table1.id, [link.id, adjacent.id]);
+        }
+        expect(await columnOrder(grid.id)).not.toContain(otherId);
+        expect(await columnOrder(hidden.id)).toEqual(table2.fields.map(({ id }) => id));
+        expect((await getFields(table1.id)).data.map(({ id }) => id)).not.toContain(link.id);
+        const result = await undo(table1.id);
+        expect(result.data.status).toBe('fulfilled');
+        expect(result.headers[X_TEABLE_UNDO_REDO_ENGINE_HEADER]).toBe('v2');
+        expect((await getField(table2.id, otherId)).data).toMatchObject({
+          name: 'Assigned projects',
+          dbFieldName: 'assigned_projects',
+          options: { symmetricFieldId: link.id },
+        });
+        expect(await columnOrder(grid.id)).toEqual(before);
+        expect(await columnOrder(hidden.id)).toEqual(hiddenBefore);
+        expect((await getView(table2.id, grid.id)).data.columnMeta[otherId]).toMatchObject({
+          width: 217,
+          hidden: false,
+        });
+        expect((await getView(table2.id, hidden.id)).data.columnMeta[otherId]).toMatchObject({
+          width: 136,
+          hidden: true,
+        });
+        const record = await getRecord(table1.id, table1.records[0].id, {
+          fieldKeyType: FieldKeyType.Id,
+        });
+        expect(record.data.fields[link.id]).toMatchObject({ id: table2.records[0].id });
+        const reciprocal = await getRecord(table2.id, table2.records[0].id, {
+          fieldKeyType: FieldKeyType.Id,
+        });
+        expect(reciprocal.data.fields[otherId]).toMatchObject([{ id: table1.records[0].id }]);
+        if (scenario !== 'single') {
+          const rows = await prisma.$queryRawUnsafe<{ value: string }[]>(
+            `SELECT ${quote(defaultColumn)} AS value FROM ${physical} LIMIT 1`
+          );
+          expect(rows).toEqual([{ value: 'legacy' }]);
+        }
+      }
+    );
+
+    it('uses the surviving neighbour and preserves sparse reciprocal view metadata', async () => {
+      // Avoid the default 'Label' name, which CreateFieldHandler prefers as the link lookupFieldId;
+      // deleting the lookup title field before undo would legitimately fail link restoration.
+      const previous = (
+        await createField(table2.id, {
+          type: FieldType.SingleLineText,
+          name: 'Previous neighbour',
+        })
+      ).data;
+      const link = (
+        await createField(table1.id, {
+          type: FieldType.Link,
+          options: { relationship: Relationship.ManyOne, foreignTableId: table2.id },
+        })
+      ).data;
+      const otherId = (link.options as ILinkFieldOptions).symmetricFieldId!;
+      const gridId = table2.views[0].id;
+      await updateViewColumnMeta(table2.id, gridId, [
+        { fieldId: previous.id, columnMeta: { order: 0.5 } },
+        { fieldId: otherId, columnMeta: { order: 0.75 } },
+      ]);
+      const sparse = (await createView(table2.id, { type: ViewType.Grid, name: 'Sparse' })).data;
+      const [primary, missing, widthOnly] = table2.fields;
+      const prisma = app.get(PrismaService);
+      await prisma.view.update({
+        where: { id: sparse.id },
+        data: {
+          columnMeta: JSON.stringify({
+            [primary.id]: { order: 0 },
+            [widthOnly.id]: { width: 149 },
+            [otherId]: { order: 1, width: 210 },
+          }),
+        },
+      });
+      const before = (await getFields(table2.id, { viewId: gridId })).data.map(({ id }) => id);
+      expect(before).toEqual([primary.id, previous.id, otherId, missing.id, widthOnly.id]);
+      await deleteField(table1.id, link.id);
+      await axios.delete(`/table/${table2.id}/field/${previous.id}`, {
+        headers: { [windowIdHeader]: 'win' + getRandomString(8) },
+      });
+      expect((await undo(table1.id)).data.status).toBe('fulfilled');
+      const grid = (await getFields(table2.id, { viewId: gridId })).data;
+      expect(grid.map(({ id }) => id)).toEqual(before.filter((id) => id !== previous.id));
+      const stored = await prisma.view.findUniqueOrThrow({
+        where: { id: sparse.id },
+        select: { columnMeta: true },
+      });
+      const columns = JSON.parse(stored.columnMeta!);
+      expect(columns).not.toHaveProperty(missing.id);
+      expect(columns[widthOnly.id]).toEqual({ width: 149 });
+      expect(columns[otherId]).toMatchObject({ order: 1, width: 210 });
+    });
+
+    it('reports a conflict without touching a text column occupying the saved link name', async () => {
+      const link = (
+        await createField(table1.id, {
+          type: FieldType.Link,
+          options: { relationship: Relationship.ManyOne, foreignTableId: table2.id },
+        })
+      ).data;
+      const otherId = (link.options as ILinkFieldOptions).symmetricFieldId!;
+      await updateField(table2.id, otherId, { dbFieldName: 'assigned_projects' });
+      await deleteField(table1.id, link.id);
+      const prisma = app.get(PrismaService);
+      const physical = table2.dbTableName
+        .split('.')
+        .map((s) => `"${s.replaceAll('"', '""')}"`)
+        .join('.');
+      await prisma.$executeRawUnsafe(
+        `ALTER TABLE ${physical} ADD COLUMN assigned_projects text DEFAULT 'retained'`
+      );
+      expect((await undo(table1.id)).data).toMatchObject({
+        status: 'failed',
+        errorCode: 'field.link_column_conflict',
+      });
+      expect(
+        await prisma.$queryRawUnsafe(`SELECT assigned_projects FROM ${physical} LIMIT 1`)
+      ).toEqual([{ assigned_projects: 'retained' }]);
+      await prisma.$executeRawUnsafe(`ALTER TABLE ${physical} DROP COLUMN assigned_projects`);
+      expect((await undo(table1.id)).data.status).toBe('fulfilled');
+      expect((await getField(table2.id, otherId)).data.dbFieldName).toBe('assigned_projects');
     });
 
     it('should undo / redo delete record with link', async () => {

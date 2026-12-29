@@ -2148,6 +2148,12 @@ export class PostgresTableRecordQueryRepository
         }
 
         let builtQuery = yield* queryBuilder.build();
+        // Computed projections omit the cursor column that stored reads already include.
+        if (queryBuilder.mode === 'computed') {
+          builtQuery = builtQuery.select(
+            sql.ref(`${TABLE_ALIAS}.__auto_number`).as('__auto_number')
+          );
+        }
         for (const column of orderColumns) {
           builtQuery = builtQuery.select(sql.ref(`${TABLE_ALIAS}.${column}`).as(column));
         }

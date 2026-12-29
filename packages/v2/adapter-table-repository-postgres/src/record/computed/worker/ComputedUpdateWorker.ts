@@ -1137,7 +1137,8 @@ export class ComputedUpdateWorker {
   }
 
   private isSingleFieldFullScanTask(task: AnyOutboxItem): boolean {
-    if (isFieldBackfillOutboxItem(task) || isSeedOutboxItem(task)) return false;
+    if (isFieldBackfillOutboxItem(task)) return !!task.cursor && task.fieldIds.length === 1;
+    if (isSeedOutboxItem(task)) return false;
     return (
       task.steps.length === 1 &&
       task.steps[0]!.fieldIds.length === 1 &&
@@ -3030,6 +3031,7 @@ export class ComputedUpdateWorker {
       committedNotifyTargets = undefined;
       committedPeriodicRefreshMeta = undefined;
       skippedStageReason = undefined;
+      const pageStartedAt = performance.now();
       const preparedResult = await this.acquireSharedSchemaLease<LoadTaskTableResult>(
         context,
         baseIdResult.value,
@@ -3108,7 +3110,8 @@ export class ComputedUpdateWorker {
               backfillAdaptiveKey,
               configuredBackfillSize,
               backfillSize,
-              backfillElapsedMs
+              // Shrinking pages cannot amortize fixed metadata and compilation costs.
+              backfillResult.value.writeDurationMs ?? backfillElapsedMs
             );
           }
 
@@ -3133,18 +3136,22 @@ export class ComputedUpdateWorker {
               traceparent: task.traceparent,
               tracestate: task.tracestate,
             });
+            // Leave slow pages to the durable wakeup so other writers get a turn.
+            const yieldPage = performance.now() - pageStartedAt > ADAPTIVE_BATCH_TARGET_MS;
             const enqueueResult = await this.outbox.enqueueFieldBackfill(
               continuation,
               txContext,
-              relayWorkerId
+              relayWorkerId && !yieldPage
                 ? { relayClaim: { workerId: relayWorkerId, predecessorTaskId: task.id } }
                 : undefined
             );
             if (enqueueResult.isErr()) return err(enqueueResult.error);
-            pendingContinuation = {
-              taskId: enqueueResult.value.taskId,
-              ...(enqueueResult.value.claimed ? { claimed: enqueueResult.value.claimed } : {}),
-            };
+            if (!yieldPage) {
+              pendingContinuation = {
+                taskId: enqueueResult.value.taskId,
+                ...(enqueueResult.value.claimed ? { claimed: enqueueResult.value.claimed } : {}),
+              };
+            }
           } else if (task.stageChain) {
             const accumulatedTargets = mergeStageNotificationTargets(
               task.stageChain.notifyTargets,

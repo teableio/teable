@@ -198,6 +198,39 @@ const nextSignificant = (tokens: IToken[], from: number): number => {
   return -1;
 };
 
+const referencedFieldId = (token: IToken): string | undefined =>
+  token.type === 'field' ? /^\{(fld[a-zA-Z0-9]+)\}$/.exec(token.raw)?.[1] : undefined;
+
+export const listReferencedFieldIds = (expression: string): string[] =>
+  (tokenize(expression) ?? []).flatMap((token) => referencedFieldId(token) ?? []);
+
+export const replaceReferencedFieldIds = (
+  expression: string,
+  newIdOf: (fieldId: string) => string | undefined
+): string =>
+  tokenize(expression)
+    ?.map((token) => {
+      const fieldId = referencedFieldId(token);
+      const newId = fieldId && newIdOf(fieldId);
+      return newId ? `{${newId}}` : token.raw;
+    })
+    .join('') ?? expression;
+
+const createOmittedElseFiller = () => {
+  const openParens: { isIf: boolean; commas: number }[] = [];
+  return {
+    open: (isIf: boolean) => openParens.push({ isIf, commas: 0 }),
+    separate: () => {
+      const current = openParens.at(-1);
+      if (current) current.commas += 1;
+    },
+    close: () => {
+      const closed = openParens.pop();
+      return closed?.isIf && closed.commas === 1 ? ', BLANK()' : '';
+    },
+  };
+};
+
 // eslint-disable-next-line sonarjs/cognitive-complexity -- a flat token-rewrite loop
 export const translateAirtableFormula = (formula: string): IFormulaTranslation => {
   const trimmed = formula.trim();
@@ -208,11 +241,21 @@ export const translateAirtableFormula = (formula: string): IFormulaTranslation =
     return { ok: false, reason: 'unparseable formula (unterminated string or field reference)' };
 
   const out: string[] = [];
+  const omittedElse = createOmittedElseFiller();
+  let callee = '';
   for (let k = 0; k < tokens.length; k += 1) {
     const token = tokens[k];
     if (token.type === 'punct') {
       if (token.raw === '^') {
         return { ok: false, reason: 'unsupported operator "^" (power)' };
+      }
+      if (token.raw === '(') {
+        omittedElse.open(callee === 'IF');
+        callee = '';
+      } else if (token.raw === ',') {
+        omittedElse.separate();
+      } else if (token.raw === ')') {
+        out.push(omittedElse.close());
       }
       out.push(token.raw);
       continue;
@@ -247,6 +290,7 @@ export const translateAirtableFormula = (formula: string): IFormulaTranslation =
       return { ok: false, reason: `unsupported function "${token.raw}"` };
     }
     out.push(mapped);
+    callee = mapped;
   }
 
   return { ok: true, expression: out.join('') };

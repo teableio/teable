@@ -1188,7 +1188,27 @@
       "baseAndSpaceMismatch": "プロジェクト {{baseId}} とスペース {{spaceId}} が一致しません",
       "templateNotFound": "テンプレート {{templateId}} が見つかりません",
       "crossDataDbDuplicateUnsupported": "異なるデータベースを使用するスペース間でのレコードの複製は、まだサポートされていません",
-      "moveJobNotCancellable": "移動ジョブは状態が {{state}} のためキャンセルできません"
+      "moveJobNotCancellable": "移動ジョブは状態が {{state}} のためキャンセルできません",
+      "queryTransfer": {
+        "metricWritesDisabled": "このプロジェクトには共有指標が含まれています。移行先の環境で共有指標の書き込みを有効にするよう管理者に依頼してから、もう一度お試しください。",
+        "unadoptedPins": "アプリ {{appId}} はクエリマニフェストが有効になる前に共有クエリを参照しています。アプリの保存が完了してから再試行してください。",
+        "invalidCompositionSource": "共有クエリ {{source}} は複合クエリの参照元として使用できません。集計、上位 N 件の抽出、重複の除外を行わないレコードクエリを選択してください。",
+        "missingReferences": "共有クエリが参照するテーブルまたはフィールドがありません。以下の項目を追加するか、クエリを修正してから再試行してください。",
+        "missingTables": "{{queries}} — 不足しているテーブル：{{tables}}",
+        "missingFields": "{{queries}} — 不足しているフィールド：{{fields}}",
+        "missingBoth": "{{queries}} — 不足しているテーブル：{{tables}}。不足しているフィールド：{{fields}}",
+        "skippedMissingField": "必要なフィールドがないため、共有クエリ {{query}} をスキップしました。",
+        "blockedMissingField": "共有クエリ {{query}} に必要なフィールドがありません。クエリを修正してから再試行してください。",
+        "skippedChanged": "出力が共有バージョンと一致しなくなったため、共有クエリ {{query}} をスキップしました。",
+        "blockedChanged": "共有クエリ {{query}} の出力が共有バージョンと一致しません。クエリを更新してから再試行してください。",
+        "skippedDependency": "必要な参照元のバージョンを利用できないため、共有クエリ {{query}} をスキップしました。",
+        "blockedDependency": "共有クエリ {{query}} に必要な参照元のバージョンを利用できません。",
+        "skippedUnavailable": "共有クエリまたはそのデータソースを利用できないため、このクエリをスキップしました。",
+        "blockedUnavailable": "必要な共有クエリまたはそのデータソースを利用できないため、このクエリを転送できません。",
+        "skippedInvalid": "共有クエリ {{query}} をスキップしました。{{detail}}",
+        "blockedInvalid": "共有クエリ {{query}} を転送できません。{{detail}}",
+        "moreWarnings": "スキップしたクエリの一覧は、エクスポートファイル内の structure.json で確認できます。"
+      }
     },
     "baseNode": {
       "baseIdIsRequired": "プロジェクトIDが必要です",

@@ -295,8 +295,38 @@ describe('undo/redo commands and handlers', () => {
     expect(trashDeleteMany.version).toBe(2);
     // Entries written before the trash-aware replay stay readable.
     expect(isSupportedUndoRedoCommandVersion({ ...trashSnapshot, version: 1 })).toBe(true);
+    expect(isSupportedUndoRedoCommandVersion(trashSnapshot)).toBe(true);
     expect(isSupportedUndoRedoCommandVersion({ ...trashDeleteMany, version: 1 })).toBe(true);
   });
+
+  it.each([undefined, 'trash-link'])(
+    'requires reciprocal-aware replay with trash %s',
+    (trashId) => {
+      const symmetricFieldId = `fld${'r'.repeat(16)}`;
+      const command = createUndoRedoCommand('ApplyFieldSnapshot', {
+        baseId: `bse${'a'.repeat(16)}`,
+        tableId: `tbl${'b'.repeat(16)}`,
+        trashId,
+        snapshot: {
+          field: {
+            id: `fld${'l'.repeat(16)}`,
+            name: 'Project',
+            type: 'link',
+            options: {
+              relationship: 'manyOne',
+              foreignTableId: `tbl${'c'.repeat(16)}`,
+              symmetricFieldId,
+            },
+          },
+          symmetricField: { id: symmetricFieldId, name: 'Tasks', description: null, views: [] },
+          views: [],
+        },
+      });
+      expect(command.version).toBe(3);
+      expect(isSupportedUndoRedoCommandVersion(command)).toBe(true);
+      expect(isSupportedUndoRedoCommandVersion({ ...command, version: 4 })).toBe(false);
+    }
+  );
 
   it('validates field snapshot replay input before handler execution', () => {
     const invalidSnapshot = ApplyFieldSnapshotCommand.create({

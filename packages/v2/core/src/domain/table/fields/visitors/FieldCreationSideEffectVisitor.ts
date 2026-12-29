@@ -14,8 +14,15 @@ import {
 } from '../../specs/TableUpdateViewColumnMetaSpec';
 import type { Table } from '../../Table';
 import type { TableId } from '../../TableId';
-import { ViewColumnMeta } from '../../views/ViewColumnMeta';
+import {
+  orderedViewColumns,
+  ViewColumnMeta,
+  type ViewColumnMetaEntry,
+  type ViewColumnMetaValue,
+} from '../../views/ViewColumnMeta';
+import { DbFieldName } from '../DbFieldName';
 import type { Field } from '../Field';
+import { isOtherEndOfLink, symmetricFieldIdConflict } from '../reciprocalLinks';
 import type { AttachmentField } from '../types/AttachmentField';
 import type { AutoNumberField } from '../types/AutoNumberField';
 import type { ButtonField } from '../types/ButtonField';
@@ -47,12 +54,62 @@ export type FieldCreationSideEffect = {
 
 export type FieldCreationSideEffects = ReadonlyArray<FieldCreationSideEffect>;
 
+export type SymmetricFieldRestore = {
+  readonly id: string;
+  readonly name: string;
+  readonly dbFieldName?: string;
+  readonly description: string | null;
+  readonly views: ReadonlyArray<{
+    readonly viewId: string;
+    readonly columnMeta: ViewColumnMetaEntry | null;
+    readonly previousFieldId?: string;
+    readonly nextFieldId?: string;
+    readonly position: number;
+  }>;
+};
+
+const restoredColumnOrder = (
+  table: Table,
+  raw: ViewColumnMetaValue,
+  saved: SymmetricFieldRestore['views'][number]
+): number => {
+  // Ignore stale keys and prefer a surviving neighbour over the old index.
+  const ordered = orderedViewColumns(table.getFields(), table.primaryFieldId(), raw);
+  const previous = ordered.findIndex(({ id }) => id === saved.previousFieldId);
+  let position = previous + 1;
+  if (previous < 0) {
+    const next = ordered.findIndex(({ id }) => id === saved.nextFieldId);
+    position = next >= 0 ? next : Math.min(saved.position, ordered.length);
+  }
+  const left = ordered[position - 1]?.order;
+  const right = ordered[position]?.order;
+  const original = saved.columnMeta?.order;
+  if (
+    original != null &&
+    (left == null || left < original) &&
+    (right == null || original < right)
+  ) {
+    return original;
+  }
+  if (left == null) return (right ?? 1) - 1;
+  if (right == null) return left + 1;
+  const midpoint = (left + right) / 2;
+  if (left < midpoint && midpoint < right) return midpoint;
+
+  // Only ties or exhausted floating-point precision require renumbering.
+  ordered.forEach(({ id }, index) => {
+    raw[id]!.order = index < position ? index : index + 1;
+  });
+  return position;
+};
+
 export type FieldCreationSideEffectContext = {
   table: Table;
   foreignTables: ReadonlyArray<Table>;
   domainContext?: IDomainContext;
   // An explicit entry replaces inherited visibility; undefined keeps append defaults.
   newFieldColumnMeta?: Readonly<{ hidden?: boolean; visible?: boolean }>;
+  restoreSymmetricField?: SymmetricFieldRestore;
 };
 
 export class FieldCreationSideEffectVisitor implements IFieldVisitor<FieldCreationSideEffects> {
@@ -60,7 +117,8 @@ export class FieldCreationSideEffectVisitor implements IFieldVisitor<FieldCreati
     private readonly table: Table,
     private readonly foreignTablesById: ReadonlyMap<string, Table>,
     private readonly domainContext?: IDomainContext,
-    private readonly newFieldColumnMeta?: FieldCreationSideEffectContext['newFieldColumnMeta']
+    private readonly newFieldColumnMeta?: FieldCreationSideEffectContext['newFieldColumnMeta'],
+    private readonly restoreSymmetricField?: SymmetricFieldRestore
   ) {}
 
   static collect(
@@ -83,6 +141,7 @@ export class FieldCreationSideEffectVisitor implements IFieldVisitor<FieldCreati
           foreignTables: [...tableState.values()],
           domainContext: context.domainContext,
           newFieldColumnMeta: context.newFieldColumnMeta,
+          restoreSymmetricField: context.restoreSymmetricField,
         })
       );
       if (nextEffectsResult.isErr()) return err(nextEffectsResult.error);
@@ -114,7 +173,8 @@ export class FieldCreationSideEffectVisitor implements IFieldVisitor<FieldCreati
       context.table,
       foreignTablesById,
       context.domainContext,
-      context.newFieldColumnMeta
+      context.newFieldColumnMeta,
+      context.restoreSymmetricField
     );
   }
 
@@ -206,19 +266,56 @@ export class FieldCreationSideEffectVisitor implements IFieldVisitor<FieldCreati
     if (symmetricFieldId) {
       const existingResult = ForeignTable.from(foreignTable).fieldById(symmetricFieldId);
       if (existingResult.isOk()) {
-        return ok([]);
+        // An import or restore may already have supplied both ends of this link.
+        return isOtherEndOfLink(field, this.table.id(), existingResult.value)
+          ? ok([])
+          : err(symmetricFieldIdConflict());
       }
     }
 
     const visitor = this;
     return safeTry(function* () {
+      const restore = visitor.restoreSymmetricField;
+      if (restore && restore.id !== symmetricFieldId?.toString()) {
+        return err(domainError.invariant({ message: 'Mismatched symmetric field snapshot' }));
+      }
       const symmetricField = yield* field.buildSymmetricField({
         foreignTable: ForeignTable.from(foreignTable),
         hostTable: visitor.table,
+        name: restore?.name,
       });
+      if (restore) {
+        if (restore.dbFieldName) {
+          yield* symmetricField.setDbFieldName(yield* DbFieldName.rehydrate(restore.dbFieldName));
+        }
+        yield* symmetricField.setDescription(restore.description);
+      }
       const addSpec = TableAddFieldSpec.create(symmetricField, {
         domainContext: visitor.domainContext,
       });
+      if (restore) {
+        const updates: TableViewColumnMetaUpdate[] = [];
+        const savedViews = new Map(restore.views.map((view) => [view.viewId, view]));
+        for (const view of foreignTable.views()) {
+          const saved = savedViews.get(view.id().toString());
+          if (!saved) continue;
+          const raw = (yield* view.columnMeta()).toDto();
+          if (saved.columnMeta) {
+            const order = restoredColumnOrder(foreignTable, raw, saved);
+            raw[restore.id] = { ...saved.columnMeta, order };
+          } else {
+            delete raw[restore.id];
+          }
+          const columnMeta = yield* ViewColumnMeta.create(raw);
+          updates.push({ viewId: view.id(), fieldId: symmetricField.id(), columnMeta });
+        }
+        if (!updates.length) return ok([{ foreignTable, mutateSpec: addSpec }]);
+        const mutateSpec = yield* composeAndSpecs([
+          addSpec,
+          TableUpdateViewColumnMetaSpec.create(foreignTable, updates),
+        ]);
+        return ok([{ foreignTable, mutateSpec }]);
+      }
       if (!visitor.newFieldColumnMeta) return ok([{ foreignTable, mutateSpec: addSpec }]);
 
       const updates: TableViewColumnMetaUpdate[] = [];

@@ -1,5 +1,5 @@
 import type { RouteConfig } from '@asteasolutions/zod-to-openapi';
-import type { HttpErrorCode } from '@teable/core';
+import type { HttpErrorCode, ILocalization } from '@teable/core';
 import { fieldVoSchema, IdPrefix, viewVoSchema } from '@teable/core';
 import { axios } from '../axios';
 import { BaseNodeResourceType } from '../base-node/types';
@@ -229,6 +229,9 @@ export interface IExportBaseVo {
   previewUrl: string;
   baseName: string;
   fileName: string;
+  warning?: string;
+  /** One translation per displayed line. The text remains available to older clients. */
+  warningI18n?: ILocalization[];
 }
 
 export type ExportBaseProgressCallback = (

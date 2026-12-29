@@ -53,6 +53,7 @@ import { RecordOpenApiV2Service } from '../record/open-api/record-open-api-v2.se
 import { TableOpenApiV2Service } from '../table/open-api/table-open-api-v2.service';
 import { ViewOpenApiV2Service } from '../view/open-api/view-open-api-v2.service';
 import { AirtableApiClient, AirtableIteratorExpiredError } from './airtable-api.client';
+import { listReferencedFieldIds, replaceReferencedFieldIds } from './airtable-formula-translator';
 import { AirtableLinkRowSpill, type ISpilledLinkRow } from './airtable-link-spill';
 import {
   convertAirtableCellValue,
@@ -64,16 +65,17 @@ import type {
   IAirtableImportPlan,
   IAirtableTablePlan,
   IPlannedDirectField,
-  IPlannedFormulaField,
   IPlannedLinkField,
 } from './airtable-schema-mapper';
 import { buildAirtableImportPlan } from './airtable-schema-mapper';
+import type { IAirtableFilterGroup } from './airtable-share.client';
 import { AirtableShareClient, AirtableShareError } from './airtable-share.client';
 import {
   AIRTABLE_IMPORT_TOKEN_RESOLVER,
   type IAirtableImportTokenResolver,
 } from './airtable-token-resolver';
 import {
+  listAirtableFilterColumnIds,
   mapAirtableFilter,
   mapAirtableViewConfig,
   type IImportFieldMeta,
@@ -118,6 +120,22 @@ interface ILinkFieldRuntime {
   plan: IPlannedLinkField;
   tableAirtableId: string;
   relationship: Relationship;
+}
+
+interface IPendingField {
+  airtableFieldId: string;
+  tableId: string;
+  tableName: string;
+  fromType: 'formula' | 'multipleLookupValues' | 'rollup';
+  kind: 'formula' | 'lookup' | 'rollup';
+  dependsOn: string[];
+  ro: IFieldRo;
+  unmappedFilter?: IUnmappedRollupFilter;
+}
+
+interface IUnmappedRollupFilter {
+  foreignTableId: string;
+  source: IAirtableFilterGroup;
 }
 
 /** A created Teable view paired with the Airtable view its config comes from. */
@@ -451,10 +469,18 @@ export class AirtableImportService {
 
     // Derived fields are computed over the imported data; create them last so a
     // single uncomputable field is reported, never fatal to the whole import.
-    await this.createLookupFields(plan, tableIdMap, issues);
+    const lookupsReadingFormulas = await this.createLookupFields(plan, tableIdMap, issues);
     await this.createCountFields(plan, tableIdMap, issues);
-    await this.createRollupFields(plan, tableIdMap, airtableTables, issues);
-    await this.createFormulaFields(plan, tableIdMap, issues);
+    await this.createFieldsInDependencyOrder({
+      fields: [
+        ...this.planFormulaFields(plan, tableIdMap),
+        ...lookupsReadingFormulas,
+        ...this.planRollupFields(plan, tableIdMap, issues),
+      ],
+      plan,
+      airtableTables,
+      issues,
+    });
 
     // Restore Airtable's field order: links and derived fields are created in
     // later phases and would otherwise sit at the end. Rewrite each view's
@@ -513,9 +539,17 @@ export class AirtableImportService {
       const tableId = tableIdMap[airtableTable.id];
       const viewIds = tableViewIds[tableId] ?? [];
       if (!tableId || viewIds.length === 0) continue;
+      const createdFields = await this.fetchFieldMeta(tableId).catch((error) => {
+        this.logger.warn(
+          `[airtable-import] failed to load fields for ${airtableTable.name} (${tableId}), reordering with all planned fields: ${
+            error instanceof Error ? error.message : 'error'
+          }`
+        );
+        return undefined;
+      });
       const columnMetaRo = airtableTable.fields
         .map((field) => fieldIdMap[field.id])
-        .filter((id): id is string => Boolean(id))
+        .filter((id): id is string => Boolean(id) && createdFields?.has(id) !== false)
         .map((fieldId, order) => ({ fieldId, columnMeta: { order } }));
       if (columnMetaRo.length === 0) continue;
       for (const viewId of viewIds) {
@@ -1441,7 +1475,8 @@ export class AirtableImportService {
     plan: IAirtableImportPlan,
     tableIdMap: Record<string, string>,
     issues: IImportAirtableIssue[]
-  ) {
+  ): Promise<IPendingField[]> {
+    const lookupsReadingFormulas: IPendingField[] = [];
     for (const tablePlan of plan.tables) {
       const tableId = tableIdMap[tablePlan.airtableTableId];
       for (const lookupField of tablePlan.lookupFields) {
@@ -1451,9 +1486,13 @@ export class AirtableImportService {
         const targetField = foreignPlan?.fields.find(
           (candidate) => candidate.airtableFieldId === lookupField.airtableTargetFieldId
         );
+        const targetFormula = foreignPlan?.formulaFields.find(
+          (candidate) => candidate.airtableFieldId === lookupField.airtableTargetFieldId
+        );
+        const targetType = targetField?.ro.type ?? (targetFormula && FieldType.Formula);
         const linkFieldId = plan.fieldIdMap[lookupField.airtableLinkFieldId];
         const lookupFieldId = plan.fieldIdMap[lookupField.airtableTargetFieldId];
-        if (!targetField || !linkFieldId || !lookupFieldId) {
+        if (!targetType || !linkFieldId || !lookupFieldId) {
           issues.push({
             code: 'fieldSkipped',
             tableName: tablePlan.name,
@@ -1467,7 +1506,7 @@ export class AirtableImportService {
           id: lookupField.teableFieldId,
           name: lookupField.name,
           description: lookupField.description,
-          type: targetField.ro.type,
+          type: targetType,
           isLookup: true,
           lookupOptions: {
             foreignTableId: tableIdMap[lookupField.airtableForeignTableId],
@@ -1475,6 +1514,18 @@ export class AirtableImportService {
             lookupFieldId,
           },
         } as IFieldRo;
+        if (!targetField) {
+          lookupsReadingFormulas.push({
+            airtableFieldId: lookupField.airtableFieldId,
+            tableId,
+            tableName: tablePlan.name,
+            fromType: 'multipleLookupValues',
+            kind: 'lookup',
+            dependsOn: [lookupField.airtableTargetFieldId],
+            ro: fieldRo,
+          });
+          continue;
+        }
         try {
           await this.fieldOpenApiV2Service.createField(tableId, fieldRo);
         } catch (error) {
@@ -1495,6 +1546,7 @@ export class AirtableImportService {
         }
       }
     }
+    return lookupsReadingFormulas;
   }
 
   // eslint-disable-next-line sonarjs/cognitive-complexity
@@ -1555,168 +1607,170 @@ export class AirtableImportService {
     }
   }
 
-  /**
-   * Recreates rollups as live Teable rollups using the aggregation and optional
-   * record-selection filter read from the shared base model. The filter is mapped
-   * best-effort — conditions that cannot be translated are dropped (and reported)
-   * so the rollup stays live rather than degrading to a snapshot.
-   */
-  // eslint-disable-next-line sonarjs/cognitive-complexity -- per-rollup filter mapping
-  private async createRollupFields(
+  private planRollupFields(
     plan: IAirtableImportPlan,
     tableIdMap: Record<string, string>,
-    airtableTables: IAirtableTable[],
     issues: IImportAirtableIssue[]
-  ) {
-    const rollups = plan.tables.flatMap((tablePlan) =>
-      tablePlan.rollupFields.map((rollupField) => ({ tablePlan, rollupField }))
-    );
-    if (rollups.length === 0) return;
-    const optionNames = this.buildSelectOptionNames(airtableTables);
-
-    for (const { tablePlan, rollupField } of rollups) {
-      const linkFieldId = plan.fieldIdMap[rollupField.airtableLinkFieldId];
-      const lookupFieldId = plan.fieldIdMap[rollupField.airtableForeignFieldId];
-      const foreignTableId = tableIdMap[rollupField.airtableForeignTableId];
-      if (!linkFieldId || !lookupFieldId || !foreignTableId) {
-        issues.push({
-          code: 'fieldSkipped',
-          tableName: tablePlan.name,
-          fieldName: rollupField.name,
-          fromType: 'rollup',
-          reason: 'link or rolled-up field was not imported',
-        });
-        continue;
-      }
-
-      let filter: IFilter | undefined;
-      if (rollupField.filter) {
-        const metaMap = await this.fetchFieldMeta(foreignTableId);
-        let dropped = 0;
-        const ctx: IViewConfigMapperContext = {
-          resolveField: (columnId) => {
-            const teableFieldId = plan.fieldIdMap[columnId];
-            return teableFieldId ? metaMap.get(teableFieldId) : undefined;
-          },
-          resolveSelectOptionName: (columnId, optionId) => optionNames.get(columnId)?.get(optionId),
-        };
-        filter = mapAirtableFilter(rollupField.filter, ctx, () => {
-          dropped += 1;
-        });
-        if (dropped > 0) {
+  ): IPendingField[] {
+    const rollups: IPendingField[] = [];
+    for (const tablePlan of plan.tables) {
+      for (const rollupField of tablePlan.rollupFields) {
+        const linkFieldId = plan.fieldIdMap[rollupField.airtableLinkFieldId];
+        const lookupFieldId = plan.fieldIdMap[rollupField.airtableForeignFieldId];
+        const foreignTableId = tableIdMap[rollupField.airtableForeignTableId];
+        if (!linkFieldId || !lookupFieldId || !foreignTableId) {
           issues.push({
-            code: 'fieldDegraded',
+            code: 'fieldSkipped',
             tableName: tablePlan.name,
             fieldName: rollupField.name,
             fromType: 'rollup',
-            toType: `live rollup (${dropped} filter condition(s) dropped)`,
+            reason: 'link or rolled-up field was not imported',
           });
+          continue;
         }
-      }
-
-      const fieldRo = {
-        id: rollupField.teableFieldId,
-        name: rollupField.name,
-        description: rollupField.description,
-        type: FieldType.Rollup,
-        options: { expression: rollupField.expression },
-        lookupOptions: {
-          foreignTableId,
-          linkFieldId,
-          lookupFieldId,
-          ...(filter ? { filter } : {}),
-        },
-      } as IFieldRo;
-      try {
-        await this.fieldOpenApiV2Service.createField(
-          tableIdMap[tablePlan.airtableTableId],
-          fieldRo
-        );
-      } catch (error) {
-        this.logger.warn(
-          `Failed to create rollup field "${rollupField.name}": ${
-            error instanceof Error ? error.message : unknownErrorText
-          }`
-        );
-        issues.push({
-          code: 'fieldSkipped',
+        rollups.push({
+          airtableFieldId: rollupField.airtableFieldId,
+          tableId: tableIdMap[tablePlan.airtableTableId],
           tableName: tablePlan.name,
-          fieldName: rollupField.name,
           fromType: 'rollup',
-          reason: `failed to create rollup field: ${
-            error instanceof Error ? error.message : unknownErrorText
-          }`,
+          kind: 'rollup',
+          dependsOn: [
+            rollupField.airtableForeignFieldId,
+            ...(rollupField.filter ? listAirtableFilterColumnIds(rollupField.filter) : []),
+          ],
+          ro: {
+            id: rollupField.teableFieldId,
+            name: rollupField.name,
+            description: rollupField.description,
+            type: FieldType.Rollup,
+            options: { expression: rollupField.expression },
+            lookupOptions: { foreignTableId, linkFieldId, lookupFieldId },
+          } as IFieldRo,
+          unmappedFilter: rollupField.filter
+            ? { foreignTableId, source: rollupField.filter }
+            : undefined,
         });
       }
     }
+    return rollups;
   }
 
-  /**
-   * Creates the translated formula fields last, after every other field exists.
-   * A formula may reference another formula, so fields are created in dependency
-   * passes: each pass retries the ones that failed (typically because a
-   * referenced formula did not exist yet) until a pass makes no progress.
-   */
-  // eslint-disable-next-line sonarjs/cognitive-complexity -- dependency-pass retry loop
-  private async createFormulaFields(
+  private planFormulaFields(
     plan: IAirtableImportPlan,
-    tableIdMap: Record<string, string>,
-    issues: IImportAirtableIssue[]
-  ) {
-    const remapReferences = (expression: string) =>
-      expression.replace(/\{(fld[a-zA-Z0-9]+)\}/g, (token, airtableFieldId) => {
-        const teableFieldId = plan.fieldIdMap[airtableFieldId];
-        return teableFieldId ? `{${teableFieldId}}` : token;
-      });
-
-    let pending = plan.tables.flatMap((tablePlan) =>
-      tablePlan.formulaFields.map((formulaField) => ({ tablePlan, formulaField }))
-    );
-    while (pending.length > 0) {
-      const failed: {
-        tablePlan: IAirtableTablePlan;
-        formulaField: IPlannedFormulaField;
-        error: unknown;
-      }[] = [];
-      for (const { tablePlan, formulaField } of pending) {
-        const fieldRo = {
+    tableIdMap: Record<string, string>
+  ): IPendingField[] {
+    return plan.tables.flatMap((tablePlan) =>
+      tablePlan.formulaFields.map((formulaField): IPendingField => ({
+        airtableFieldId: formulaField.airtableFieldId,
+        tableId: tableIdMap[tablePlan.airtableTableId],
+        tableName: tablePlan.name,
+        fromType: 'formula',
+        kind: 'formula',
+        dependsOn: listReferencedFieldIds(formulaField.expression),
+        ro: {
           id: formulaField.teableFieldId,
           name: formulaField.name,
           description: formulaField.description,
           type: FieldType.Formula,
-          options: { expression: remapReferences(formulaField.expression) },
-        } as IFieldRo;
+          options: {
+            expression: replaceReferencedFieldIds(
+              formulaField.expression,
+              (airtableFieldId) => plan.fieldIdMap[airtableFieldId]
+            ),
+          },
+        } as IFieldRo,
+      }))
+    );
+  }
+
+  private async createFieldsInDependencyOrder(params: {
+    fields: IPendingField[];
+    plan: IAirtableImportPlan;
+    airtableTables: IAirtableTable[];
+    issues: IImportAirtableIssue[];
+  }) {
+    const { fields, plan, airtableTables, issues } = params;
+    const optionNames = this.buildSelectOptionNames(airtableTables);
+    let pending = fields;
+    while (pending.length > 0) {
+      const pendingIds = new Set(pending.map((field) => field.airtableFieldId));
+      const ready = pending.filter((field) => !field.dependsOn.some((id) => pendingIds.has(id)));
+      const isCircular = ready.length === 0;
+      const batch = new Set(isCircular ? pending : ready);
+      const failures = new Map<IPendingField, unknown>();
+      for (const field of batch) {
         try {
-          await this.fieldOpenApiV2Service.createField(
-            tableIdMap[tablePlan.airtableTableId],
-            fieldRo
-          );
+          await this.createPendingField({ field, plan, optionNames, issues });
         } catch (error) {
-          failed.push({ tablePlan, formulaField, error });
+          failures.set(field, error);
         }
       }
-      if (failed.length === pending.length) {
-        // No progress this pass: the remaining failures are real, report them.
-        for (const { tablePlan, formulaField, error } of failed) {
-          this.logger.warn(
-            `Failed to create formula field "${formulaField.name}": ${
-              error instanceof Error ? error.message : unknownErrorText
-            }`
-          );
-          issues.push({
-            code: 'fieldSkipped',
-            tableName: tablePlan.name,
-            fieldName: formulaField.name,
-            fromType: 'formula',
-            reason: `failed to create formula field: ${
-              error instanceof Error ? error.message : unknownErrorText
-            }`,
-          });
-        }
-        break;
-      }
-      pending = failed.map(({ tablePlan, formulaField }) => ({ tablePlan, formulaField }));
+      const canRetry = isCircular && failures.size < batch.size;
+      if (!canRetry) this.reportUncreatedFields(failures, issues);
+      pending = pending.filter((field) => !batch.has(field) || (canRetry && failures.has(field)));
     }
+  }
+
+  private async createPendingField(params: {
+    field: IPendingField;
+    plan: IAirtableImportPlan;
+    optionNames: Map<string, Map<string, string>>;
+    issues: IImportAirtableIssue[];
+  }) {
+    const { field, plan, optionNames, issues } = params;
+    const { filter, droppedConditions } = field.unmappedFilter
+      ? await this.mapRollupFilter(field.unmappedFilter, plan, optionNames)
+      : { filter: undefined, droppedConditions: 0 };
+    const fieldRo = filter
+      ? ({ ...field.ro, lookupOptions: { ...field.ro.lookupOptions, filter } } as IFieldRo)
+      : field.ro;
+    await this.fieldOpenApiV2Service.createField(field.tableId, fieldRo);
+    if (droppedConditions > 0) {
+      issues.push({
+        code: 'fieldDegraded',
+        tableName: field.tableName,
+        fieldName: field.ro.name,
+        fromType: field.fromType,
+        toType: `live rollup (${droppedConditions} filter condition(s) dropped)`,
+      });
+    }
+  }
+
+  private reportUncreatedFields(
+    failures: Map<IPendingField, unknown>,
+    issues: IImportAirtableIssue[]
+  ) {
+    for (const [field, error] of failures) {
+      const reason = error instanceof Error ? error.message : unknownErrorText;
+      this.logger.warn(`Failed to create ${field.kind} field "${field.ro.name}": ${reason}`);
+      issues.push({
+        code: 'fieldSkipped',
+        tableName: field.tableName,
+        fieldName: field.ro.name,
+        fromType: field.fromType,
+        reason: `failed to create ${field.kind} field: ${reason}`,
+      });
+    }
+  }
+
+  private async mapRollupFilter(
+    unmappedFilter: IUnmappedRollupFilter,
+    plan: IAirtableImportPlan,
+    optionNames: Map<string, Map<string, string>>
+  ): Promise<{ filter: IFilter | undefined; droppedConditions: number }> {
+    const metaMap = await this.fetchFieldMeta(unmappedFilter.foreignTableId);
+    let droppedConditions = 0;
+    const ctx: IViewConfigMapperContext = {
+      resolveField: (columnId) => {
+        const teableFieldId = plan.fieldIdMap[columnId];
+        return teableFieldId ? metaMap.get(teableFieldId) : undefined;
+      },
+      resolveSelectOptionName: (columnId, optionId) => optionNames.get(columnId)?.get(optionId),
+    };
+    const filter = mapAirtableFilter(unmappedFilter.source, ctx, () => {
+      droppedConditions += 1;
+    });
+    return { filter, droppedConditions };
   }
 
   /**

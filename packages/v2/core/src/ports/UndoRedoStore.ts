@@ -2,6 +2,7 @@ import type { Result } from 'neverthrow';
 
 import type { ActorId } from '../domain/shared/ActorId';
 import type { DomainError } from '../domain/shared/DomainError';
+import type { SymmetricFieldRestore } from '../domain/table/fields/visitors/FieldCreationSideEffectVisitor';
 import type { TableId } from '../domain/table/TableId';
 import type { ViewColumnMetaValue } from '../domain/table/views/ViewColumnMeta';
 import type { ViewQueryDefaultsDTO } from '../domain/table/views/ViewQueryDefaults';
@@ -104,6 +105,8 @@ export type UndoRedoFieldViewSnapshot = {
   readonly columnMeta?: ViewColumnMetaValue[string] | null;
   readonly query?: ViewQueryDefaultsDTO;
   readonly orderedFieldIds?: ReadonlyArray<string>;
+  /** Present only on the deleted boundary. A number denotes the grid's count fallback. */
+  readonly frozenBoundaryAfterDelete?: string | number;
 };
 
 export type UndoRedoFieldRecordValue = {
@@ -114,6 +117,7 @@ export type UndoRedoFieldRecordValue = {
 
 export type UndoRedoFieldSnapshot = {
   readonly field: ITableFieldInput & { readonly id: string };
+  readonly symmetricField?: SymmetricFieldRestore;
   readonly hasError?: boolean;
   readonly views: ReadonlyArray<UndoRedoFieldViewSnapshot>;
   readonly records?: ReadonlyArray<UndoRedoFieldRecordValue>;
@@ -197,7 +201,7 @@ export const undoRedoCommandVersions = {
   ApplyRecordOrders: 1,
   DeleteField: 2,
   DeleteFields: 2,
-  ApplyFieldSnapshot: 2,
+  ApplyFieldSnapshot: 3,
   ReplayFieldTypeConversion: 1,
   ApplyViewSnapshot: 1,
   DeleteView: 1,
@@ -432,17 +436,17 @@ export const createUndoRedoCommand = <TType extends UndoRedoCommandType>(
     ? normalizedPayload.trashId
     : undefined;
 
-  return {
-    type,
-    // A worker without the trash-aware replay must reject these leaves before
-    // touching fields; entries without a trash id keep the version it knows.
-    version:
-      (type === 'ApplyFieldSnapshot' || type === 'DeleteField' || type === 'DeleteFields') &&
-      typeof payloadTrashId !== 'string'
-        ? 1
-        : undoRedoCommandVersions[type],
-    payload: normalizedPayload,
-  } as UndoRedoCommandDataByType[TType];
+  // Older workers strip unknown snapshot keys. Require v3 only for reciprocal replay,
+  // keeping the v1 (plain) and v2 (trash-aware) wire versions for other entries.
+  let version: number = undoRedoCommandVersions[type];
+  if (type === 'ApplyFieldSnapshot' || type === 'DeleteField' || type === 'DeleteFields') {
+    const reciprocal =
+      type === 'ApplyFieldSnapshot' &&
+      (normalizedPayload as UndoRedoApplyFieldSnapshotPayload).snapshot.symmetricField;
+    if (!reciprocal) version = typeof payloadTrashId === 'string' ? 2 : 1;
+  }
+
+  return { type, version, payload: normalizedPayload } as UndoRedoCommandDataByType[TType];
 };
 
 export const isSupportedUndoRedoCommandVersion = (command: unknown): boolean => {
@@ -461,6 +465,7 @@ export const isSupportedUndoRedoCommandVersion = (command: unknown): boolean => 
   ) {
     return true;
   }
+  if (command.type === 'ApplyFieldSnapshot' && command.version === 2) return true;
   return command.version === undoRedoCommandVersions[command.type as UndoRedoCommandType];
 };
 
@@ -540,6 +545,8 @@ export type UndoRedoStackTop = {
 };
 
 export interface IUndoRedoStore {
+  /** Branch after a committed write that has no replayable undo entry. */
+  discardRedo?(scope: UndoScope): Promise<Result<void, DomainError>>;
   append(
     scope: UndoScope,
     entry: UndoEntryInput,

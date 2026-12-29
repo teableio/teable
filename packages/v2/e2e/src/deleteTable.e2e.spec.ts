@@ -2426,18 +2426,24 @@ describe('v2 http deleteTable (e2e)', () => {
         hostTable.id
       );
       expect(hostBackfillSqlLogs).toHaveLength(2);
+      const guardedClears: string[] = [];
       for (const entry of hostBackfillSqlLogs) {
         const sqlText = isObjectRecord(entry.context) ? entry.context['sql'] : undefined;
         expect(typeof sqlText).toBe('string');
         if (typeof sqlText !== 'string') continue;
 
-        if (sqlText !== 'select 1 where false') {
+        if (sqlText.startsWith(`UPDATE "${ctx.baseId}"."${hostTable.id}" SET`)) {
+          guardedClears.push(sqlText);
+        } else if (sqlText !== 'select 1 where false') {
           expect(sqlText).toContain(`update "${ctx.baseId}"."${hostTable.id}" as "u" set`);
           expect(sqlText.toLowerCase()).toContain('from (select');
         }
         expect(sqlText).not.toContain('tmp_computed_dirty');
         expect(sqlText).not.toContain('select "__id" as "record_id"');
       }
+      expect(guardedClears).toEqual([
+        expect.stringMatching(/SET ("[^"]+") = NULL\s+WHERE \1 IS NOT NULL/),
+      ]);
 
       expect(ctx.testContainer.spyLogger.getEntriesByMessage('find:mode:stored:sql')).toHaveLength(
         0

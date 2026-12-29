@@ -1165,15 +1165,15 @@ export const GridViewBaseInner: React.FC<IGridViewBaseInnerProps> = (
     if (!permission['record|update']) {
       return toast.warning('Unable to paste');
     }
-    paste(e, selection, { 0: presortRecord }, (records) => {
-      updateRecord({
+    paste(e, selection, { 0: presortRecord }, async (records) => {
+      const fields = records[0]?.fields;
+      if (!fields || Object.keys(fields).length === 0) return;
+      await updateRecord({
         tableId,
         recordId: presortRecord.id,
         recordRo: {
           fieldKeyType: FieldKeyType.Id,
-          record: {
-            fields: { ...presortRecord.fields, ...records[0].fields },
-          },
+          record: { fields },
         },
       });
     });

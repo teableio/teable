@@ -15,7 +15,6 @@ import {
   UserPlus,
   Zap,
 } from '@teable/icons';
-import type { ILocaleFunction } from '@teable/sdk/context/app/i18n';
 import { useLanDayjs } from '@teable/sdk/hooks';
 import { Button, Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@teable/ui-lib';
 import { cn } from '@teable/ui-lib/shadcn';
@@ -132,14 +131,14 @@ interface INotificationRowProps {
 export const NotificationRow = (props: INotificationRowProps) => {
   const { notification, onOpen, onToggleRead } = props;
   const { url, isRead, createdTime } = notification;
-  const { t } = useTranslation('common');
+  const { t } = useTranslation(['common', 'sdk']);
   const dayjs = useLanDayjs();
   const category = getNotificationCategory(notification);
   const router = useRouter();
   const exportDownload = useMemo(() => getExportDownload(notification), [notification]);
   const hasDetail = Boolean(url) && notification.notifyType !== 'exportBase';
   const { html: message, downloads } = useMemo(() => {
-    const split = splitDownloadLinks(getShowMessage(notification, t as ILocaleFunction), {
+    const split = splitDownloadLinks(getShowMessage(notification, t), {
       isExport: notification.notifyType === 'exportBase',
     });
     // An export whose message carries no link still offers its file.

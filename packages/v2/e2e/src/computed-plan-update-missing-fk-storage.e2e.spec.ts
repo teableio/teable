@@ -77,7 +77,7 @@ describe('computed plan update skips vanished link storage (e2e)', () => {
             relationship: 'manyOne',
             foreignTableId: requests.id,
             lookupFieldId: requestNameFieldId,
-            symmetricFieldId: driftedSymmetricFieldId,
+            isOneWay: true,
           },
         },
       ],
@@ -99,6 +99,17 @@ describe('computed plan update skips vanished link storage (e2e)', () => {
     const linkDbFieldName = link?.dbFieldName;
     expect(foreignKeyName).toMatch(/^__fk_/);
     expect(linkDbFieldName).toBeTruthy();
+
+    // Reproduce the old metadata after seeding. New links reject a text field as their other end.
+    const drift = await sql<{ other: string }>`
+      UPDATE "field"
+      SET "options" = (options::jsonb || jsonb_build_object(
+        'isOneWay', false, 'symmetricFieldId', ${driftedSymmetricFieldId}::text
+      ))::text
+      WHERE "id" = ${requestLinkFieldId}
+      RETURNING options::jsonb->>'symmetricFieldId' AS other
+    `.execute(ctx.testContainer.db);
+    expect(drift.rows).toEqual([{ other: driftedSymmetricFieldId }]);
 
     // The drift: the FK helper column is not on the physical table while the field
     // metadata still advertises it (also true for a repair that dropped and never

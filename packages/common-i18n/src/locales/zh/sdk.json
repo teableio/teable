@@ -1192,7 +1192,27 @@
       "baseAndSpaceMismatch": "项目 {{baseId}} 与空间 {{spaceId}} 不匹配",
       "templateNotFound": "模板 {{templateId}} 不存在",
       "crossDataDbDuplicateUnsupported": "目标空间使用了不同的数据库，暂不支持连同记录一起复制",
-      "moveJobNotCancellable": "迁移作业当前状态 {{state}} 无法取消"
+      "moveJobNotCancellable": "迁移作业当前状态 {{state}} 无法取消",
+      "queryTransfer": {
+        "metricWritesDisabled": "此项目包含共享指标。请联系管理员，在目标环境开启共享指标写入后重试。",
+        "unadoptedPins": "应用 {{appId}} 已引用共享查询，但查询清单尚未生效。请等待应用保存完成后重试。",
+        "invalidCompositionSource": "共享查询 {{source}} 无法作为组合查询的来源。请选择未聚合、未去重且未设置 Top N 的记录查询。",
+        "missingReferences": "共享查询引用的数据表或字段缺失。请补齐以下数据表和字段，或修改查询后重试。",
+        "missingTables": "{{queries}} — 缺少数据表 {{tables}}",
+        "missingFields": "{{queries}} — 缺少字段 {{fields}}",
+        "missingBoth": "{{queries}} — 缺少数据表 {{tables}} 和字段 {{fields}}",
+        "skippedMissingField": "已跳过共享查询 {{query}}，因为它引用的字段不存在。",
+        "blockedMissingField": "共享查询 {{query}} 引用的字段不存在。请修复查询后重试。",
+        "skippedChanged": "已跳过共享查询 {{query}}，因为它的输出与共享版本不再一致。",
+        "blockedChanged": "共享查询 {{query}} 的输出与共享版本不再一致。请更新查询后重试。",
+        "skippedDependency": "已跳过共享查询 {{query}}，因为它依赖的源查询版本不可用。",
+        "blockedDependency": "共享查询 {{query}} 依赖的源查询版本不可用。",
+        "skippedUnavailable": "已跳过一条共享查询，因为该查询或其数据源不可用。",
+        "blockedUnavailable": "无法迁移所需的共享查询，因为该查询或其数据源不可用。",
+        "skippedInvalid": "已跳过共享查询 {{query}}。{{detail}}",
+        "blockedInvalid": "无法迁移共享查询 {{query}}。{{detail}}",
+        "moreWarnings": "请在导出文件的 structure.json 中查看所有已跳过的查询。"
+      }
     },
     "baseNode": {
       "baseIdIsRequired": "项目ID是必需的",

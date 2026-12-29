@@ -657,6 +657,7 @@
       "copyFailed": "Copia fallida",
       "pasting": "Paliza...",
       "pasteSuccessful": "Pegar exitoso",
+      "pasteSkippedMembers": "Miembros no disponibles omitidos: {{count}}",
       "pasteFailed": "Pasta falló",
       "pasteNoEditableFields": "Los campos seleccionados son de solo lectura y no admiten pegado.",
       "filling": "Llenando...",

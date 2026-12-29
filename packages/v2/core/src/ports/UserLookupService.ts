@@ -1,6 +1,7 @@
 import type { Result } from 'neverthrow';
 
 import type { DomainError } from '../domain/shared/DomainError';
+import type { IExecutionContext } from './ExecutionContext';
 
 export interface UserLookupRecord {
   id: string;
@@ -21,12 +22,14 @@ export interface IUserLookupService {
    */
   listTableUsersByIdentifiers(
     tableId: string,
-    identifiers: ReadonlyArray<string>
+    identifiers: ReadonlyArray<string>,
+    context?: IExecutionContext
   ): Promise<Result<ReadonlyArray<UserLookupRecord>, DomainError>>;
 
   /** Resolve only exact id/email pairs belonging to the same active user. */
   listUsersByIdentityPairs(
-    pairs: ReadonlyArray<UserIdentityPair>
+    pairs: ReadonlyArray<UserIdentityPair>,
+    context?: IExecutionContext
   ): Promise<Result<ReadonlyArray<UserLookupRecord>, DomainError>>;
 
   /**
@@ -37,6 +40,7 @@ export interface IUserLookupService {
    */
   listUsersByIds(
     ids: ReadonlyArray<string>,
-    options?: { includeDeleted?: boolean }
+    options?: { includeDeleted?: boolean },
+    context?: IExecutionContext
   ): Promise<Result<ReadonlyArray<UserLookupRecord>, DomainError>>;
 }

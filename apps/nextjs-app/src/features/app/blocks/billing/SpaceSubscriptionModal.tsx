@@ -22,7 +22,7 @@ import { spaceConfig } from '@/features/i18n/space.config';
 import { useSpaceSubscriptionStore } from './useSpaceSubscriptionStore';
 
 export const SpaceSubscriptionModal = () => {
-  const { subscribeLevel, closeModal } = useSpaceSubscriptionStore();
+  const { subscribeLevel, billing, closeModal } = useSpaceSubscriptionStore();
   const [targetSpaceId, setTargetSpaceId] = useState<string>();
   const router = useRouter();
   const { t } = useTranslation(spaceConfig.i18nNamespaces);
@@ -52,7 +52,7 @@ export const SpaceSubscriptionModal = () => {
     closeModal();
     router.push({
       pathname: '/space/[spaceId]/setting/plan',
-      query: { spaceId: targetSpaceId, subscribeLevel: subscribeLevel },
+      query: { spaceId: targetSpaceId, subscribeLevel, ...(billing && { billing }) },
     });
   };
 

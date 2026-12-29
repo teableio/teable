@@ -1,14 +1,10 @@
 import { PGlite } from '@electric-sql/pglite';
+import { PostgresUnitOfWork } from '@teable/v2-adapter-db-postgres-shared';
+import { ActorId, startOperationAttribution } from '@teable/v2-core';
 import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
-import type { Dialect, QueryResult } from 'kysely';
-import {
-  CompiledQuery,
-  Kysely,
-  PostgresAdapter,
-  PostgresIntrospector,
-  PostgresQueryCompiler,
-  sql,
-} from 'kysely';
+import type { CompiledQuery, Dialect, QueryResult } from 'kysely';
+import { Kysely, PostgresAdapter, PostgresIntrospector, PostgresQueryCompiler, sql } from 'kysely';
+import { ok } from 'neverthrow';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { PostgresUserLookupService } from './PostgresUserLookupService';
@@ -33,16 +29,19 @@ class PGliteConnection {
     };
   }
 
-  async *streamQuery(): AsyncGenerator<never> {
+  streamQuery(): never {
     throw new Error('PGlite does not support streaming.');
   }
 }
 
-const createPGliteDialect = (client: PGlite): Dialect => ({
+const createPGliteDialect = (client: PGlite, onAcquireConnection?: () => void): Dialect => ({
   createAdapter: () => new PostgresAdapter(),
   createDriver: () => ({
     init: async () => {},
-    acquireConnection: async () => new PGliteConnection(client),
+    acquireConnection: async () => {
+      onAcquireConnection?.();
+      return new PGliteConnection(client);
+    },
     beginTransaction: async () => {},
     commitTransaction: async () => {},
     rollbackTransaction: async () => {},
@@ -55,9 +54,14 @@ const createPGliteDialect = (client: PGlite): Dialect => ({
 
 describe('PostgresUserLookupService (pglite)', () => {
   let db: Kysely<V1TeableDatabase>;
+  let rejectConnectionCheckout = false;
 
   beforeAll(async () => {
-    db = new Kysely<V1TeableDatabase>({ dialect: createPGliteDialect(new PGlite()) });
+    db = new Kysely<V1TeableDatabase>({
+      dialect: createPGliteDialect(new PGlite(), () => {
+        if (rejectConnectionCheckout) throw new Error('No spare metadata connection');
+      }),
+    });
 
     await sql`
       CREATE TABLE users (
@@ -124,6 +128,63 @@ describe('PostgresUserLookupService (pglite)', () => {
 
   afterAll(async () => {
     await db.destroy().catch(() => {});
+  });
+
+  it('resolves members within the shared write transaction without a spare connection', async () => {
+    const config = { pg: { connectionString: 'postgresql://local/teable' } };
+    const unitOfWork = new PostgresUnitOfWork(db, db, config, config);
+    const service = new PostgresUserLookupService(db);
+    const result = await unitOfWork.withTransaction(
+      {
+        actorId: ActorId.create('system')._unsafeUnwrap(),
+        operationAttribution: startOperationAttribution(),
+      },
+      async (context) => {
+        // The data transaction already holds the only available pool connection.
+        // The first lookup also probes the optional department tables.
+        rejectConnectionCheckout = true;
+        try {
+          const scoped = await service.listTableUsersByIdentifiers(TABLE_ID, ['usrAlice'], context);
+          const paired = await service.listUsersByIdentityPairs(
+            [{ id: 'usrOutsider', email: 'outsider@example.com' }],
+            context
+          );
+          const trusted = await service.listUsersByIds(['usrBob'], undefined, context);
+          return ok([
+            scoped._unsafeUnwrap()[0]?.id,
+            paired._unsafeUnwrap()[0]?.id,
+            trusted._unsafeUnwrap()[0]?.id,
+          ]);
+        } finally {
+          rejectConnectionCheckout = false;
+        }
+      }
+    );
+    expect(result._unsafeUnwrap()).toEqual(['usrAlice', 'usrOutsider', 'usrBob']);
+  });
+
+  it('resolves BYODB members against the platform database, not the data transaction', async () => {
+    // Customer data has no platform users or collaborators tables.
+    const dataDb = new Kysely<V1TeableDatabase>({ dialect: createPGliteDialect(new PGlite()) });
+    const unitOfWork = new PostgresUnitOfWork(
+      db,
+      dataDb,
+      { pg: { connectionString: 'postgresql://local/platform' } },
+      { pg: { connectionString: 'postgresql://local/customer' } }
+    );
+    const service = new PostgresUserLookupService(db);
+    try {
+      const result = await unitOfWork.withTransaction(
+        {
+          actorId: ActorId.create('system')._unsafeUnwrap(),
+          operationAttribution: startOperationAttribution(),
+        },
+        (context) => service.listTableUsersByIdentifiers(TABLE_ID, ['usrAlice'], context)
+      );
+      expect(result._unsafeUnwrap()).toMatchObject([{ id: 'usrAlice' }]);
+    } finally {
+      await dataDb.destroy();
+    }
   });
 
   describe('listTableUsersByIdentifiers', () => {

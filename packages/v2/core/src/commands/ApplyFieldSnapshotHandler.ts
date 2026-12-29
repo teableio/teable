@@ -52,17 +52,20 @@ export class ApplyFieldSnapshotHandler implements ICommandHandler<
     context: ExecutionContextPort.IExecutionContext,
     command: ApplyFieldSnapshotCommand
   ): Promise<Result<ApplyFieldSnapshotResult, DomainError>> {
-    // Only the leaf that consumes a trash row competes with a restore's
-    // validate/write/consume span. Every leaf's field write takes its own
-    // coordination; a value replay that cannot reach a record left by the
-    // snapshot fails on its own, independent of the trash row.
-    if (!command.trashId) {
+    // Guard the whole validation and replay span against writes on either end of a link.
+    const expected = command.expectedSnapshot;
+    const target =
+      expected?.records?.length && expected.field.type === 'link'
+        ? expected.field.options.foreignTableId
+        : undefined;
+    if (!command.trashId && !target) {
       return this.replayFieldSnapshot(context, command);
     }
+    const source = command.tableId.toString();
     return withTableSchemaCoordination(
       context,
       this.tableSchemaCoordination,
-      [command.tableId.toString()],
+      target ? [source, target] : [source],
       'exclusive',
       (coordinatedContext) => this.replayFieldSnapshot(coordinatedContext, command)
     );

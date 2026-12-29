@@ -306,6 +306,63 @@ describe('UserValueResolverService', () => {
     expect(rejected._unsafeUnwrapErr().code).toBe('validation.field.user_not_found');
   });
 
+  it('keeps the stored profile for a retained user and resolves only added users', async () => {
+    const fieldId = FieldId.create(`fld${'a'.repeat(16)}`)._unsafeUnwrap();
+    const departed = {
+      id: 'usr-departed',
+      title: 'Former collaborator',
+      email: 'previous@example.com',
+      avatarUrl: '/stored-avatar',
+    };
+    const collaborator = {
+      id: 'usr-current',
+      name: 'Current collaborator',
+      email: 'current@example.com',
+    };
+    const service = new UserValueResolverService(new FakeUserLookupService([collaborator]));
+    const requested = new SetUserValueSpec(
+      fieldId,
+      CellValue.fromValidated<UserItem[]>([
+        { id: departed.id, title: 'Forged', email: 'wrong@example.com', avatarUrl: '/forged-avatar' },
+        { id: collaborator.id, title: 'Also forged' },
+      ]),
+      true
+    );
+
+    const result = await service.resolveSpecs(createContext(), testTableId, [requested], () => [
+      departed,
+    ]);
+    expect((result._unsafeUnwrap()[0] as SetUserValueSpec).value.toValue()).toEqual([
+      departed,
+      {
+        id: collaborator.id,
+        title: collaborator.name,
+        email: collaborator.email,
+        avatarUrl: '/api/attachments/read/public/avatar/usr-current',
+      },
+    ]);
+  });
+
+  it('typecasts an exact stored ID without using the historical name as a lookup', async () => {
+    const fieldId = FieldId.create(`fld${'b'.repeat(16)}`)._unsafeUnwrap();
+    const departed = { id: 'usr-departed', title: 'Former collaborator' };
+    const scopedUser = { id: 'usr-current', name: 'Current collaborator' };
+    const service = new UserValueResolverService(new FakeUserLookupService([scopedUser]));
+    const requested = SetUserValueByIdentifierSpec.create(
+      fieldId,
+      [departed.id, departed.title, scopedUser.name],
+      true
+    );
+
+    const result = await service.resolveSpecs(createContext(), testTableId, [requested], () => [
+      departed,
+    ]);
+    expect((result._unsafeUnwrap()[0] as SetUserValueSpec).value.toValue()).toMatchObject([
+      departed,
+      { id: scopedUser.id, title: scopedUser.name },
+    ]);
+  });
+
   it('considers only the first identifier for a single user field', async () => {
     const fieldId = FieldId.create(`fld${'k'.repeat(16)}`)._unsafeUnwrap();
     const spec = SetUserValueByIdentifierSpec.create(fieldId, ['不存在的人', '李四'], false);

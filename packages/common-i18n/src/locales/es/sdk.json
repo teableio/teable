@@ -1196,7 +1196,27 @@
       "baseAndSpaceMismatch": "Proyecto {{baseId}} y espacio {{spaceId}} no coinciden",
       "templateNotFound": "Plantilla {{templateId}} no encontrada",
       "crossDataDbDuplicateUnsupported": "Aún no se admite duplicar registros entre bases de datos de distintos espacios",
-      "moveJobNotCancellable": "No se puede cancelar el trabajo de traslado en el estado {{state}}"
+      "moveJobNotCancellable": "No se puede cancelar el trabajo de traslado en el estado {{state}}",
+      "queryTransfer": {
+        "metricWritesDisabled": "Este proyecto contiene métricas compartidas. Pide a un administrador que habilite la escritura de métricas compartidas en el entorno de destino y vuelve a intentarlo.",
+        "unadoptedPins": "La aplicación {{appId}} hace referencia a consultas compartidas antes de que su manifiesto esté activo. Espera a que termine de guardarse la aplicación y vuelve a intentarlo.",
+        "invalidCompositionSource": "La consulta compartida {{source}} no se puede usar como origen de una consulta compuesta. Elige una consulta de registros sin agregación, Top N ni eliminación de duplicados.",
+        "missingReferences": "Las consultas compartidas hacen referencia a tablas o campos que faltan. Incluye los elementos indicados o actualiza las consultas y vuelve a intentarlo.",
+        "missingTables": "{{queries}} — Faltan las tablas {{tables}}",
+        "missingFields": "{{queries}} — Faltan los campos {{fields}}",
+        "missingBoth": "{{queries}} — Faltan las tablas {{tables}} y los campos {{fields}}",
+        "skippedMissingField": "Se omitió la consulta compartida {{query}} porque falta un campo obligatorio.",
+        "blockedMissingField": "Falta un campo necesario para la consulta compartida {{query}}. Corrige la consulta y vuelve a intentarlo.",
+        "skippedChanged": "Se omitió la consulta compartida {{query}} porque su resultado ya no coincide con la versión compartida.",
+        "blockedChanged": "El resultado de la consulta compartida {{query}} ya no coincide con la versión compartida. Actualiza la consulta y vuelve a intentarlo.",
+        "skippedDependency": "Se omitió la consulta compartida {{query}} porque la versión de origen que necesita no está disponible.",
+        "blockedDependency": "La versión de origen que necesita la consulta compartida {{query}} no está disponible.",
+        "skippedUnavailable": "Se omitió una consulta compartida porque la consulta o su origen no están disponibles.",
+        "blockedUnavailable": "No se puede transferir una consulta compartida necesaria porque la consulta o su origen no están disponibles.",
+        "skippedInvalid": "Se omitió la consulta compartida {{query}}. {{detail}}",
+        "blockedInvalid": "No se puede transferir la consulta compartida {{query}}. {{detail}}",
+        "moreWarnings": "Consulta el archivo structure.json de la exportación para ver la lista completa de consultas omitidas."
+      }
     },
     "baseNode": {
       "baseIdIsRequired": "ID de proyecto requerido",

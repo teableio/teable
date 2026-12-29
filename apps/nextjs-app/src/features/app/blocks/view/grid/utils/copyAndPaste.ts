@@ -132,7 +132,7 @@ export const textPasteHandler = async (
   );
 };
 
-export const textPasteHandlerWithData = async (
+export const textPasteHandlerWithData = async <T>(
   clipboardData: {
     html: string;
     text: string;
@@ -144,7 +144,7 @@ export const textPasteHandlerWithData = async (
     type: RangeType | undefined,
     ranges: IPasteRo['ranges'],
     header: IPasteRo['header']
-  ) => Promise<void>
+  ) => Promise<T>
 ) => {
   const { html, text, hasHtml } = clipboardData;
   const header = extractHtmlHeader(html);
@@ -159,7 +159,7 @@ export const textPasteHandlerWithData = async (
     throw new Error(header.error);
   }
 
-  await requestPaste(
+  return requestPaste(
     hasHtml ? cellValues : text,
     rangeTypes[selection.type],
     selection.serialize(),

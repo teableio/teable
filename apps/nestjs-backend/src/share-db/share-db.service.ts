@@ -24,6 +24,7 @@ import { RealtimeMetricsService } from './metrics/realtime-metrics.service';
 import { registerQueryCancellation } from './query-cancellation';
 import { registerQueryReconnectCheck } from './query-reconnect';
 import { RepairAttachmentOpService } from './repair-attachment-op/repair-attachment-op.service';
+import { registerShareUserEmailFilter } from './share-user-email.middleware';
 import { ShareDbAdapter } from './share-db.adapter';
 import { registerShareVisitorTaskErrorFilter } from './share-visitor-task-error.middleware';
 import { RedisPubSub } from './sharedb-redis.pubsub';
@@ -120,6 +121,7 @@ export class ShareDbService extends ShareDBClass {
       this,
       createTablePermissionCheck(this.prismaService, ({ record }) => record?.['record|update'])
     );
+    registerShareUserEmailFilter(this);
     this.use('submit', this.onSubmit);
 
     // broadcast raw op events to client

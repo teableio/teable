@@ -66,7 +66,12 @@ describe('setting secrets', () => {
 describe('mapImConfigSecrets', () => {
   const fullConfig = {
     telegram: { botToken: 'tg-token', botUsername: 'teable_bot' },
-    feishu: { appId: 'cli_x', appSecret: 'fs-secret', botName: 'Teable' },
+    feishu: {
+      appId: 'cli_x',
+      appSecret: 'fs-secret',
+      verificationToken: 'fs-token',
+      botName: 'Teable',
+    },
     slack: {
       clientId: 'client-id',
       clientSecret: 'client-secret',
@@ -80,7 +85,12 @@ describe('mapImConfigSecrets', () => {
 
     expect(mapped).toEqual({
       telegram: { botToken: 'enc(tg-token)', botUsername: 'teable_bot' },
-      feishu: { appId: 'cli_x', appSecret: 'enc(fs-secret)', botName: 'Teable' },
+      feishu: {
+        appId: 'cli_x',
+        appSecret: 'enc(fs-secret)',
+        verificationToken: 'enc(fs-token)',
+        botName: 'Teable',
+      },
       slack: {
         clientId: 'client-id',
         clientSecret: 'enc(client-secret)',

@@ -11,6 +11,7 @@ import { DbFieldName } from '../domain/table/fields/DbFieldName';
 import type { Field } from '../domain/table/fields/Field';
 import { FieldId } from '../domain/table/fields/FieldId';
 import { FieldName } from '../domain/table/fields/FieldName';
+import { symmetricFieldIdConflict } from '../domain/table/fields/reciprocalLinks';
 import { AttachmentField } from '../domain/table/fields/types/AttachmentField';
 import { AttachmentPublicAccess } from '../domain/table/fields/types/AttachmentPublicAccess';
 import { AutoNumberField } from '../domain/table/fields/types/AutoNumberField';
@@ -2988,6 +2989,15 @@ class UpdateLinkFieldSpec implements IUpdateTableFieldSpec {
       if (initialConfigResult.isErr()) return err(initialConfigResult.error);
       const initialConfig = initialConfigResult.value;
       const isOneWayToTwoWay = currentConfig.isOneWay() && !initialConfig.isOneWay();
+      // A two-way link keeps its counterpart on the same table, including during FK migration.
+      if (
+        !isForeignTableChanging &&
+        !currentConfig.isOneWay() &&
+        !initialConfig.isOneWay() &&
+        initialConfig.symmetricFieldId()?.toString() !== currentConfigDto.symmetricFieldId
+      ) {
+        return err(symmetricFieldIdConflict());
+      }
 
       let effectiveConfig: LinkFieldConfig;
 

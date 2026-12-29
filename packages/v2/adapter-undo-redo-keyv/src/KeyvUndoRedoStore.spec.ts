@@ -145,6 +145,17 @@ const buildEntry = (scope: UndoScope, index: number): UndoEntryInput & { groupId
 });
 
 describe('KeyvUndoRedoStore', () => {
+  it('drops only the redo branch when a non-undoable write commits', async () => {
+    const store = new KeyvUndoRedoStore(new Keyv());
+    const scope = buildScope();
+    await store.append(scope, buildEntry(scope, 1));
+    await store.append(scope, buildEntry(scope, 2));
+    expect((await store.undo(scope))._unsafeUnwrap()?.requestId).toBe('req-2');
+    (await store.discardRedo(scope))._unsafeUnwrap();
+    expect((await store.redo(scope))._unsafeUnwrap()).toBeNull();
+    expect((await store.undo(scope))._unsafeUnwrap()?.requestId).toBe('req-1');
+  });
+
   it('supports append, undo, redo, and list with scoped entries', async () => {
     const store = new KeyvUndoRedoStore(new Keyv());
     const scope = buildScope();
@@ -392,47 +403,68 @@ describe('KeyvUndoRedoStore', () => {
     expect(listed.map((entry) => entry.requestId).sort()).toEqual(['req-1', 'req-2']);
   });
 
-  it('rejects append while an undo reservation is held', async () => {
-    const store = new KeyvUndoRedoStore(new MemoryKeyv());
+  it('blocks appends during a replay but records the next edit after a partial abort', async () => {
+    const now = () => 1_000;
+    const store = new KeyvUndoRedoStore(new MemoryKeyv(now), { now });
     const scope = buildScope();
     (await store.append(scope, buildEntry(scope, 1)))._unsafeUnwrap();
 
-    const reserved = (await store.reserve(scope, 'undo'))._unsafeUnwrap();
-    expect(reserved).not.toBeNull();
+    const reserved = (await store.reserve(scope, 'undo'))._unsafeUnwrap()!;
+    (await store.markProgress(scope, reserved.token, 1))._unsafeUnwrap();
+    (await store.abort(scope, reserved.token))._unsafeUnwrap();
+    const resumed = (await store.reserve(scope, 'undo'))._unsafeUnwrap()!;
+    expect(resumed.operationId).toBe(reserved.operationId);
+    expect(resumed.executedLeafIndex).toBe(1);
+    expect((await store.append(scope, buildEntry(scope, 2)))._unsafeUnwrapErr().code).toBe(
+      'undo_redo.reservation_conflict'
+    );
 
-    const appendResult = await store.append(scope, buildEntry(scope, 2));
-    expect(appendResult.isErr()).toBe(true);
-    expect(appendResult._unsafeUnwrapErr().code).toBe('undo_redo.reservation_conflict');
-
-    (await store.abort(scope, reserved!.token))._unsafeUnwrap();
+    (await store.abort(scope, resumed.token))._unsafeUnwrap();
     (await store.append(scope, buildEntry(scope, 2)))._unsafeUnwrap();
-    expect((await store.list(scope))._unsafeUnwrap()).toHaveLength(2);
-  });
-
-  it('preserves undo order when a durable completion outlives the reservation lease', async () => {
-    let now = 1_000;
-    const keyv = new MemoryKeyv(() => now);
-    let readyToken: string | undefined;
-    const store = new KeyvUndoRedoStore(keyv, {
-      now: () => now,
-      leaseMs: 15_000,
-      isUndoCheckpointReady: async (_scope, token) => readyToken === token,
-    });
-    const scope = buildScope();
-    (await store.append(scope, buildEntry(scope, 1)))._unsafeUnwrap();
-    (await store.append(scope, buildEntry(scope, 2)))._unsafeUnwrap();
-    const reservation = (await store.reserve(scope, 'undo'))._unsafeUnwrap()!;
-    await expect(
-      store.markSucceeded(scope, reservation.token, async () => {
-        readyToken = reservation.token;
-        throw new Error('Interrupted after durable completion');
-      })
-    ).rejects.toThrow('Interrupted after durable completion');
-    now += 15_001;
-    (await store.append(scope, buildEntry(scope, 3)))._unsafeUnwrap();
-    expect((await store.undo(scope))._unsafeUnwrap()?.requestId).toBe('req-3');
+    const undo = (await store.reserve(scope, 'undo'))._unsafeUnwrap()!;
+    expect(undo.executedLeafIndex).toBe(0);
+    expect((await store.readReservedEntry(scope, undo.token, 0))._unsafeUnwrap().requestId).toBe(
+      'req-2'
+    );
+    expect((await store.commit(scope, resumed.token))._unsafeUnwrapErr().code).toBe(
+      'undo_redo.reservation_conflict'
+    );
+    (await store.commit(scope, undo.token))._unsafeUnwrap();
     expect((await store.undo(scope))._unsafeUnwrap()?.requestId).toBe('req-1');
   });
+
+  it.each(['expired', 'aborted'])(
+    'preserves undo order when a durable completion has an %s reservation',
+    async (reservationState) => {
+      let now = 1_000;
+      const keyv = new MemoryKeyv(() => now);
+      let readyToken: string | undefined;
+      const store = new KeyvUndoRedoStore(keyv, {
+        now: () => now,
+        leaseMs: 15_000,
+        isUndoCheckpointReady: async (_scope, token) => readyToken === token,
+      });
+      const scope = buildScope();
+      (await store.append(scope, buildEntry(scope, 1)))._unsafeUnwrap();
+      (await store.append(scope, buildEntry(scope, 2)))._unsafeUnwrap();
+      const reservation = (await store.reserve(scope, 'undo'))._unsafeUnwrap()!;
+      (await store.markProgress(scope, reservation.token, 1))._unsafeUnwrap();
+      await expect(
+        store.markSucceeded(scope, reservation.token, async () => {
+          readyToken = reservation.token;
+          throw new Error('Interrupted after durable completion');
+        })
+      ).rejects.toThrow('Interrupted after durable completion');
+      if (reservationState === 'aborted') {
+        (await store.abort(scope, reservation.token))._unsafeUnwrap();
+      } else {
+        now += 15_001;
+      }
+      (await store.append(scope, buildEntry(scope, 3)))._unsafeUnwrap();
+      expect((await store.undo(scope))._unsafeUnwrap()?.requestId).toBe('req-3');
+      expect((await store.undo(scope))._unsafeUnwrap()?.requestId).toBe('req-1');
+    }
+  );
 
   it('reuses a succeeded reservation instead of starting a new undo', async () => {
     const store = new KeyvUndoRedoStore(new MemoryKeyv());
@@ -894,9 +926,7 @@ describe('KeyvUndoRedoStore', () => {
     (await store.undo(scope))._unsafeUnwrap();
     const first = (await store.reserve(scope, 'redo'))._unsafeUnwrap()!;
     (await store.abort(scope, first.token, true))._unsafeUnwrap();
-    const markerKey = [...keyv.values.keys()].find((key) =>
-      key.endsWith(':field-redo-retry')
-    )!;
+    const markerKey = [...keyv.values.keys()].find((key) => key.endsWith(':field-redo-retry'))!;
     const marker = keyv.values.get(markerKey);
 
     // An older worker appends a replacement without clearing the newer marker key.

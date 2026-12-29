@@ -1,6 +1,5 @@
 import type { INotification } from '@teable/core';
 import { updateNotificationStatus } from '@teable/openapi';
-import type { ILocaleFunction } from '@teable/sdk/context/app/i18n';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -24,13 +23,13 @@ export const ImportantNotificationPopup = ({
   notifications,
   onAcknowledge,
 }: IImportantNotificationPopupProps) => {
-  const { t } = useTranslation('common');
+  const { t } = useTranslation(['common', 'sdk']);
   const [isLoading, setIsLoading] = useState(false);
 
   const current = notifications[0];
   if (!current) return null;
 
-  const message = getShowMessage(current, t as ILocaleFunction);
+  const message = getShowMessage(current, t);
 
   const handleAcknowledge = async (e: React.MouseEvent) => {
     e.preventDefault();

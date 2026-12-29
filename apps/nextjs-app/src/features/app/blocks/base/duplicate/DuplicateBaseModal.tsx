@@ -46,6 +46,7 @@ import {
   useOperationPreview,
 } from '@/features/app/components/operation-preview';
 import { getBaseDisplayName } from '@/features/app/utils/base-name';
+import { translateTransferError } from '@/features/app/utils/base-transfer-message';
 import { spaceConfig } from '@/features/i18n/space.config';
 import { getDuplicateProgressPercent, mergeDuplicateProgress } from './duplicateBaseProgress';
 import { useDuplicateBaseStore } from './useDuplicateBaseStore';
@@ -101,7 +102,7 @@ const DuplicateBase = ({ base }: { base: IGetBaseVo }) => {
   );
   const canConfirm = isNextProject ? Boolean(targetSpaceId) : previewQuery.canConfirm;
 
-  const { mutateAsync: duplicateBaseMutator, isPending: isLoading } = useMutation<
+  const { mutate: duplicateBaseMutator, isPending: isLoading } = useMutation<
     DuplicateBaseMutationResult,
     IHttpError,
     DuplicateBaseMutationParams
@@ -141,7 +142,9 @@ const DuplicateBase = ({ base }: { base: IGetBaseVo }) => {
         });
         return;
       }
-      toast.error(error.message);
+      toast.error(translateTransferError(error.data, t) ?? error.message, {
+        classNames: { title: '!whitespace-pre-line' },
+      });
     },
     // Mutation failures are handled locally, including the upgrade flow.
     meta: { preventGlobalError: true },

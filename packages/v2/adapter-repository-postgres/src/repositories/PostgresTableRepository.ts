@@ -1040,7 +1040,8 @@ export class PostgresTableRepository implements core.ITableRepository {
                 .orderBy(sql`${sql.ref('is_primary')} is null`, 'asc')
                 .orderBy('is_primary')
                 .orderBy('order')
-                .orderBy('created_time');
+                .orderBy('created_time')
+                .orderBy('id');
               const fieldWhere = visitor.fieldWhere();
               if (fieldWhere) {
                 query = query.where((eb) => fieldWhere(eb));
@@ -1378,7 +1379,8 @@ export class PostgresTableRepository implements core.ITableRepository {
                 .orderBy(sql`${sql.ref('is_primary')} is null`, 'asc')
                 .orderBy('is_primary')
                 .orderBy('order')
-                .orderBy('created_time');
+                .orderBy('created_time')
+                .orderBy('id');
               const fieldWhere = visitor.fieldWhere();
               if (fieldWhere) {
                 query = query.where((eb) => fieldWhere(eb));

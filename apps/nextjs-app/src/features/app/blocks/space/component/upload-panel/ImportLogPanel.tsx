@@ -179,7 +179,7 @@ export const ImportLogPanel = ({ logs, tableProgresses, isImporting }: IImportLo
         {errorLogs.map((log, i) => (
           <div key={log.timestamp + i} className="mt-2 flex items-start gap-2">
             <AlertCircle className="mt-1 size-3.5 shrink-0 text-destructive" />
-            <span className="break-all text-destructive">
+            <span className="whitespace-pre-line break-all text-destructive">
               {log.message}
               {log.action && <LogAction action={log.action} />}
             </span>

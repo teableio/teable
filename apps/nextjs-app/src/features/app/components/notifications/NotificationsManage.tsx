@@ -14,12 +14,18 @@ import {
 import { useNotification } from '@teable/sdk';
 import { ReactQueryKeys } from '@teable/sdk/config/react-query-keys';
 import { Button, Popover, PopoverContent, PopoverTrigger } from '@teable/ui-lib';
+import { cn } from '@teable/ui-lib/shadcn';
 import { toast } from '@teable/ui-lib/shadcn/ui/sonner';
 import dayjs from 'dayjs';
 import ms from 'ms';
 import { useTranslation } from 'next-i18next';
 import type { TFunction } from 'next-i18next';
 import React, { useCallback, useEffect, useState } from 'react';
+import {
+  exportFailureToastId,
+  translateTransferMessages,
+  translateTransferWarning,
+} from '@/features/app/utils/base-transfer-message';
 import { downloadUrlWithFileName } from '@/features/app/utils/download-url';
 import { ImportantNotificationPopup } from './ImportantNotificationPopup';
 import { LinkNotification } from './notification-component';
@@ -65,7 +71,7 @@ const isCriticalAdminNotice = (n: INotification) =>
 
 const parseMessageI18n = (
   messageI18n: string | null | undefined
-): { i18nKey?: string; context?: Record<string, string> } | null => {
+): { i18nKey?: string; context?: Record<string, unknown> } | null => {
   try {
     return JSON.parse(messageI18n || '{}');
   } catch {
@@ -100,22 +106,30 @@ export const getNotificationToastId = (
     : notification.id;
 };
 
-const getExportBaseInfo = (notification: Pick<INotification, 'messageI18n' | 'url'>) => {
+const getExportBaseInfo = (
+  notification: Pick<INotification, 'messageI18n' | 'url'>,
+  t: TFunction
+) => {
   const parsed = parseMessageI18n(notification.messageI18n);
   if (!parsed) return null;
-  const baseName = parsed.context?.baseName || '';
+  const { baseId, baseName, name, previewUrl, warning, warningI18n, errorMessage, errorI18n } =
+    parsed.context ?? {};
+  const displayName = typeof baseName === 'string' ? baseName : '';
   return {
     // Older notifications carry no baseId; the dialog then falls back to matching the name.
-    baseId: typeof parsed.context?.baseId === 'string' ? parsed.context.baseId : undefined,
-    baseName,
-    fileName: parsed.context?.name || baseName,
-    downloadUrl: notification.url || parsed.context?.previewUrl || '',
+    baseId: typeof baseId === 'string' ? baseId : undefined,
+    baseName: displayName,
+    fileName: typeof name === 'string' && name ? name : displayName,
+    downloadUrl: notification.url || (typeof previewUrl === 'string' ? previewUrl : ''),
+    warning: translateTransferWarning(warning, warningI18n, t),
+    errorMessage:
+      translateTransferMessages(errorI18n, t) ??
+      (typeof errorMessage === 'string' ? errorMessage : undefined),
     isSuccess: parsed.i18nKey === 'email.templates.notify.exportBase.success.message',
   };
 };
 
-const dispatchExportBaseComplete = (notification: Pick<INotification, 'messageI18n' | 'url'>) => {
-  const info = getExportBaseInfo(notification);
+const dispatchExportBaseComplete = (info: ReturnType<typeof getExportBaseInfo>) => {
   if (!info) return false;
   const event = new CustomEvent('export-base-complete', {
     cancelable: true,
@@ -132,26 +146,28 @@ type IAcknowledgeNotification = (notification: INotification, toastId: string) =
 
 const showExportBaseToast = (
   notification: INotification & { notifyIcon: INotificationIcon },
+  info: ReturnType<typeof getExportBaseInfo>,
   toastId: string,
   t: TFunction,
   onAcknowledge: IAcknowledgeNotification
 ) => {
-  const { fileName, downloadUrl, isSuccess } = getExportBaseInfo(notification) ?? {
+  const { fileName, downloadUrl, isSuccess } = info ?? {
     fileName: '',
     downloadUrl: notification.url || '',
     isSuccess: true,
   };
 
+  const detail = isSuccess ? info?.warning : info?.errorMessage;
   const toastFn = isSuccess ? toast : toast.error;
   const titleKey = isSuccess
     ? 'notification.exportBase.successText'
     : 'notification.exportBase.failedText';
   toastFn(
-    <div className="flex w-full items-center gap-2">
+    <div className="flex w-full flex-wrap items-center gap-x-2 gap-y-1.5">
       <NotificationIcon notifyIcon={notification.notifyIcon} notifyType={notification.notifyType} />
       <div className="flex min-w-0 flex-1 flex-col gap-1">
-        <div className="truncate text-sm font-medium">{t(titleKey)}</div>
-        {fileName && <div className="text-muted-foreground truncate text-xs">{fileName}</div>}
+        <div className="break-words text-sm font-medium">{t(titleKey)}</div>
+        {fileName && <div className="truncate text-xs text-muted-foreground">{fileName}</div>}
       </div>
       {isSuccess && downloadUrl && (
         <a
@@ -170,6 +186,16 @@ const showExportBaseToast = (
             {t('actions.download')}
           </Button>
         </a>
+      )}
+      {detail && (
+        <div
+          className={cn(
+            'max-h-24 w-full overflow-auto whitespace-pre-line break-words text-xs',
+            isSuccess ? 'text-warning' : 'text-destructive'
+          )}
+        >
+          {detail}
+        </div>
       )}
     </div>,
     {
@@ -224,8 +250,13 @@ const showNotificationToast = (
       showGeneralNotificationToast(notification, toastId, onAcknowledge);
       return;
     }
-    if (!dispatchExportBaseComplete(notification)) {
-      showExportBaseToast(notification, toastId, t, onAcknowledge);
+    const info = getExportBaseInfo(notification, t);
+    if (!dispatchExportBaseComplete(info)) {
+      const id =
+        info?.baseId && !info.isSuccess && info.errorMessage
+          ? exportFailureToastId(info.baseId, info.errorMessage)
+          : toastId;
+      showExportBaseToast(notification, info, id, t, onAcknowledge);
     }
     return;
   }
@@ -244,7 +275,7 @@ const showNotificationToast = (
 const useNotificationAlerts = (onMarkedRead: () => void) => {
   const queryClient = useQueryClient();
   const notification = useNotification();
-  const { t } = useTranslation('common');
+  const { t } = useTranslation(['common', 'sdk']);
   const [importantNotifications, setImportantNotifications] = useState<INotification[]>([]);
 
   // The socket only covers arrivals while it is open — the SDK closes it after

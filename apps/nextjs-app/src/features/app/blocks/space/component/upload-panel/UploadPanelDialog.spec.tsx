@@ -1,15 +1,24 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import zhSdk from '@teable/common-i18n/src/locales/zh/sdk.json';
 import { HttpError, HttpErrorCode } from '@teable/core';
 import type { IImportBasePreviewVo, INotifyVo } from '@teable/openapi';
 import { BaseNodeResourceType, importBaseStream, previewImportBase } from '@teable/openapi';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { createInstance } from 'i18next';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { UploadPanelDialog } from './UploadPanelDialog';
+
+const i18n = createInstance();
+beforeAll(async () => {
+  await i18n.init({ lng: 'zh', resources: { zh: { sdk: zhSdk } } });
+});
 
 vi.mock('next-i18next', () => ({
   useTranslation: () => ({
-    t: (key: string, options?: { count?: number }) =>
-      options?.count === undefined ? key : `${key}:${options.count}`,
+    t: (key: string, options?: { count?: number }) => {
+      if (key.startsWith('sdk:')) return i18n.t(key, { defaultValue: key, ...options });
+      return options?.count === undefined ? key : `${key}:${options.count}`;
+    },
   }),
 }));
 vi.mock('next/router', () => ({ useRouter: () => ({ push: vi.fn() }) }));
@@ -154,6 +163,53 @@ describe('UploadPanelDialog import preview', () => {
         expect.any(Function)
       )
     );
+  });
+
+  it('keeps the separate lines of a preflight error after confirming the import', async () => {
+    const message = [
+      'Shared queries reference missing tables or fields.',
+      '"Revenue" (r2) — Missing table mapping for "Orders" (tblOrders)',
+      '"Customers" (r1) — Missing field mapping for "Email" (fldEmail)',
+    ].join('\n');
+    vi.mocked(previewImportBase).mockResolvedValue({ data: preview } as never);
+    vi.mocked(importBaseStream).mockRejectedValue(new HttpError({ message }, 400));
+    renderDialog();
+    fireEvent.click(screen.getByText('upload'));
+    await screen.findByText('Sales CRM');
+    fireEvent.click(confirmButton());
+    const error = await screen.findByText(/Shared queries reference/);
+    expect(error.textContent).toBe(message);
+    expect(error.classList.contains('whitespace-pre-line')).toBe(true);
+  });
+
+  it('translates the preflight summary and every affected query in the import log', async () => {
+    const data = {
+      domainCode: 'base.library_transfer_invalid',
+      transferMessages: [
+        { i18nKey: 'httpErrors.base.queryTransfer.missingReferences' },
+        {
+          i18nKey: 'httpErrors.base.queryTransfer.missingTables',
+          context: { queries: '"营收" (r2)', tables: '"订单" (tblOrders)' },
+        },
+      ],
+    };
+    vi.mocked(previewImportBase).mockResolvedValue({ data: preview } as never);
+    vi.mocked(importBaseStream).mockRejectedValue(
+      new HttpError(
+        { message: 'Original diagnostic', code: HttpErrorCode.VALIDATION_ERROR, data },
+        400
+      )
+    );
+    renderDialog();
+    fireEvent.click(screen.getByText('upload'));
+    await screen.findByText('Sales CRM');
+    fireEvent.click(confirmButton());
+    const error = await screen.findByText(/共享查询引用的数据表/);
+    expect(error.textContent).toBe(
+      zhSdk.httpErrors.base.queryTransfer.missingReferences +
+        '\n"营收" (r2) — 缺少数据表 "订单" (tblOrders)'
+    );
+    expect(screen.queryByText('Original diagnostic')).toBeNull();
   });
 
   it('blocks the import only for a file the import would reject', async () => {

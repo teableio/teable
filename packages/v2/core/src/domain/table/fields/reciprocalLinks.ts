@@ -1,24 +1,73 @@
-import { ok } from 'neverthrow';
+import { err, ok } from 'neverthrow';
 import type { Result } from 'neverthrow';
 
-import type { DomainError } from '../../shared/DomainError';
+import { domainError, type DomainError } from '../../shared/DomainError';
 import type { Table } from '../Table';
 import type { TableId } from '../TableId';
+import type { Field } from './Field';
 import { LinkField } from './types/LinkField';
+import type { LinkFieldConfig } from './types/LinkFieldConfig';
 
 type LinkEnd = { tableId: TableId; field: LinkField };
 
-const pointsAt = (from: LinkEnd, to: LinkEnd): boolean =>
-  !from.field.isOneWay() &&
-  from.field.foreignTableId().equals(to.tableId) &&
-  from.field.symmetricFieldId()?.equals(to.field.id()) === true;
+/** Check a candidate on the configured foreign table, using the old config for cleanup. */
+export const isOtherEndOfLink = (
+  field: LinkField,
+  tableId: TableId,
+  candidate: Field,
+  config = field.config()
+): candidate is LinkField =>
+  candidate instanceof LinkField &&
+  !field.id().equals(candidate.id()) &&
+  !config.isOneWay() &&
+  !candidate.isOneWay() &&
+  config.symmetricFieldId()?.equals(candidate.id()) === true &&
+  candidate.foreignTableId().equals(tableId) &&
+  candidate.symmetricFieldId()?.equals(field.id()) === true &&
+  config.relationship().equals(candidate.relationship().reverse());
 
-/** The two fields of one two-way link name each other, across the tables they link. */
-const areTwoEnds = (a: LinkEnd, b: LinkEnd): boolean =>
-  !a.field.id().equals(b.field.id()) &&
-  pointsAt(a, b) &&
-  pointsAt(b, a) &&
-  a.field.relationship().equals(b.field.relationship().reverse());
+export const symmetricFieldIdConflict = (): DomainError =>
+  domainError.validation({
+    code: 'table.id_conflict',
+    message: 'The symmetric field ID belongs to a different field',
+  });
+
+/** A stale pointer to another link may also name its FK. Stop before any schema changes. */
+export const resolveLinkForRemoval = (
+  field: LinkField,
+  tableId: TableId,
+  foreignTable: Table,
+  config = field.config()
+): Result<LinkField | undefined, DomainError> => {
+  const otherId = config.symmetricFieldId();
+  if (!otherId) return ok(undefined);
+  const found = foreignTable.getField((candidate) => candidate.id().equals(otherId));
+  if (found.isOk() && found.value instanceof LinkField) {
+    return isOtherEndOfLink(field, tableId, found.value, config)
+      ? ok(found.value)
+      : err(symmetricFieldIdConflict());
+  }
+
+  if (hasOtherForeignKeyOwner(field, foreignTable, config)) return err(symmetricFieldIdConflict());
+  return ok(undefined);
+};
+
+// Old ID-only edits could leave the original foreign key in storage after the pointer changed.
+export const hasOtherForeignKeyOwner = (
+  field: LinkField,
+  foreignTable: Table,
+  config: LinkFieldConfig
+): boolean => {
+  if (!config.hasDbConfig() || config.foreignKeyNameString().unwrapOr('') !== '__id') return false;
+  const owner = foreignTable.getField(
+    (candidate) =>
+      candidate instanceof LinkField &&
+      !candidate.id().equals(field.id()) &&
+      candidate.fkHostTableName().equals(config.fkHostTableName()) &&
+      candidate.foreignKeyName().equals(config.selfKeyName())
+  );
+  return owner.isOk();
+};
 
 const linkEndsOf = (table: Table): ReadonlyArray<LinkEnd> =>
   table
@@ -33,13 +82,9 @@ export const findOtherEndOfLink = (
   foreignTable: Table
 ): LinkField | undefined => {
   const otherId = field.symmetricFieldId();
-  if (!otherId) return undefined;
+  if (!otherId || !field.foreignTableId().equals(foreignTable.id())) return undefined;
   const found = foreignTable.getField((candidate) => candidate.id().equals(otherId));
-  if (found.isErr() || !(found.value instanceof LinkField)) return undefined;
-  const other = found.value;
-  return areTwoEnds({ tableId, field }, { tableId: foreignTable.id(), field: other })
-    ? other
-    : undefined;
+  return found.isOk() && isOtherEndOfLink(field, tableId, found.value) ? found.value : undefined;
 };
 
 /**
@@ -64,7 +109,9 @@ export const shareStorageOfReciprocalLinks = (
     if (relationship !== 'manyMany' && relationship !== 'oneOne') continue;
     const other = ends.get(end.field.symmetricFieldId()?.toString() ?? '');
     // Every pair is met from both ends; the one with the smaller id handles it.
-    if (!other || id >= other.field.id().toString() || !areTwoEnds(end, other)) continue;
+    if (!other || id >= other.field.id().toString()) continue;
+    if (!end.field.foreignTableId().equals(other.tableId)) continue;
+    if (!isOtherEndOfLink(end.field, end.tableId, other.field)) continue;
     const otherKeeps = keepsKeyColumn(other.field) && !keepsKeyColumn(end.field);
     const result = otherKeeps
       ? end.field.shareStorageOf(other.field)

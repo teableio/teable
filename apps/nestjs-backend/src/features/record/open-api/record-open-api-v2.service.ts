@@ -51,6 +51,8 @@ import type {
   IRecordGetCollaboratorsRo,
   IRecordGetCollaboratorsVo,
   IRecordStatusVo,
+  ISyncRecordsRo,
+  ISyncRecordsVo,
   ISelectionIdMutationBaseRo,
   ISelectionIdsRo,
   IRecordsVo,
@@ -61,7 +63,6 @@ import type {
 import { GroupPointType, RangeType } from '@teable/openapi';
 import { v2DataDbTokens } from '@teable/v2-adapter-db-postgres-pg';
 import { orderedDeleteStream } from '@teable/v2-adapter-table-repository-postgres';
-import type { Kysely } from 'kysely';
 import {
   mapDomainErrorToHttpError,
   mapDomainErrorToHttpStatus,
@@ -81,6 +82,8 @@ import {
   executeListTableRecordsEndpoint,
 } from '@teable/v2-contract-http-implementation/handlers';
 import {
+  withTableSchemaCoordination,
+  type ITableSchemaCoordination,
   ClearCommand,
   ClearStreamCommand,
   ClickButtonCommand,
@@ -114,6 +117,7 @@ import {
   RecordQueryOperationKind,
   RecordId,
   resolveTableDataSafetyLimits,
+  SharedUserPasteValue,
   TableByIdSpec,
   tableDataSafetyLimitErrors,
   TableId,
@@ -165,6 +169,7 @@ import {
   type TableRecordReadModel,
 } from '@teable/v2-core';
 import type { DependencyContainer } from '@teable/v2-di';
+import type { Kysely } from 'kysely';
 import { isEmpty, pickBy } from 'lodash';
 import { ClsService } from 'nestjs-cls';
 import { ok } from 'neverthrow';
@@ -187,6 +192,7 @@ import { PermissionService } from '../../auth/permission.service';
 import { FieldReferenceAdmissionService } from '../../field-reference-admission/field-reference-admission.service';
 import { RecordActorResolverService } from '../../record-attribution/record-actor-resolver.service';
 import { buildRawCopyContent } from '../../selection/raw-copy-content';
+import { omitSharedUserEmails } from '../../share/omit-shared-user-emails';
 import { SpaceDataDbMigrationGuardService } from '../../space/space-data-db-migration-guard.service';
 import {
   buildLegacyRedoKey,
@@ -203,6 +209,8 @@ import { V2ContainerService } from '../../v2/v2-container.service';
 import { V2ExecutionContextFactory } from '../../v2/v2-execution-context.factory';
 import { throwV2Error } from '../../v2/v2-http-error';
 import { CrossBaseLinkAccessService } from '../cross-base-link-access.service';
+import { synchronizeSnapshot } from './record-sync';
+import { RecordSyncStore } from './record-sync-store.service';
 import {
   normalizeEmptyDateComparison,
   normalizeLegacyRecordFilterForV2,
@@ -238,6 +246,7 @@ export interface IPasteByIdPreparation {
   fieldIds: string[];
   recordIds: string[];
   createdFieldIds: string[];
+  sharedUserPasteSkippedIds?: Set<string>;
   updatePayload: IUpdateRecordsRo & { fieldIds: string[] };
   createPayload?: ICreateRecordsRo;
   fieldCreation?: {
@@ -321,6 +330,9 @@ export class RecordOpenApiV2Service {
 
   @Inject(PrismaService)
   private readonly prismaService!: PrismaService;
+
+  @Inject(RecordSyncStore)
+  private readonly syncStore!: RecordSyncStore;
 
   @Inject(RecordActorResolverService)
   private readonly recordActorResolver!: RecordActorResolverService;
@@ -2876,6 +2888,9 @@ export class RecordOpenApiV2Service {
     const context = await this.v2ContextFactory.createContext(container);
 
     if (hasFields || (hasOrder && order)) {
+      if (this.cls.get('shareViewId') || this.cls.get('baseShareId')) {
+        context.config = { ...context.config, retainStoredUsersOnUpdate: true };
+      }
       const share = this.cls.get('shareViewId')
         ? await this.prepareShareWrite(
             container,
@@ -3066,6 +3081,9 @@ export class RecordOpenApiV2Service {
     updateRecordsRo: IUpdateRecordsRo,
     options?: {
       recordWritePluginRunnerOptions?: RecordWritePluginRunnerOptions;
+      /** Record edits, unlike paste, can retain users from the stored cell. */
+      allowStoredUserRetention?: boolean;
+      sharedUserPasteSkippedIds?: Set<string>;
     }
   ): Promise<IRecord[]> {
     await this.assertTableRecordWritable(tableId);
@@ -3097,6 +3115,13 @@ export class RecordOpenApiV2Service {
     const container = await this.v2ContainerService.getContainerForTable(tableId);
     const commandBus = container.resolve<ICommandBus>(v2CoreTokens.commandBus);
     const context = await this.v2ContextFactory.createContext(container);
+    context.sharedUserPasteSkippedIds = options?.sharedUserPasteSkippedIds;
+    if (
+      options?.allowStoredUserRetention &&
+      (this.cls.get('shareViewId') || this.cls.get('baseShareId'))
+    ) {
+      context.config = { ...context.config, retainStoredUsersOnUpdate: true };
+    }
     const share = this.cls.get('shareViewId')
       ? await this.prepareShareWrite(
           container,
@@ -3262,7 +3287,7 @@ export class RecordOpenApiV2Service {
     tableId: string,
     createRecordsRo: ICreateRecordsRo,
     _isAiInternal?: string,
-    options?: { source?: RecordCreateSource }
+    options?: { source?: RecordCreateSource; sharedUserPasteSkippedIds?: Set<string> }
   ): Promise<ICreateRecordsVo> {
     trace.getActiveSpan()?.setAttributes({
       'teable.table_id': tableId,
@@ -3277,6 +3302,7 @@ export class RecordOpenApiV2Service {
     const commandBus = container.resolve<ICommandBus>(v2CoreTokens.commandBus);
     const context = await this.v2ContextFactory.createContext(container);
 
+    context.sharedUserPasteSkippedIds = options?.sharedUserPasteSkippedIds;
     const share = this.cls.get('shareViewId')
       ? await this.prepareShareWrite(
           container,
@@ -3312,6 +3338,84 @@ export class RecordOpenApiV2Service {
     }
 
     throw new HttpException(internalServerError, HttpStatus.INTERNAL_SERVER_ERROR);
+  }
+
+  async syncRecords(
+    tableId: string,
+    input: ISyncRecordsRo,
+    admitGrowth?: (increment: number, creates: number) => Promise<void>
+  ): Promise<ISyncRecordsVo> {
+    if (input.action === 'abort') {
+      await this.syncStore.remove(tableId, input.sessionId);
+      return { sessionId: input.sessionId };
+    }
+    await this.assertTableRecordWritable(tableId);
+    if (input.action === 'start') {
+      return { sessionId: await this.syncStore.start(tableId, input) };
+    }
+    if (input.action === 'append') {
+      await this.syncStore.append(tableId, input);
+      return { sessionId: input.sessionId };
+    }
+
+    const snapshot = await this.syncStore.load(tableId, input.sessionId);
+    const container = await this.v2ContainerService.getContainerForTable(tableId);
+    const context = await this.v2ContextFactory.createContext(container);
+    const run = async (ctx: IExecutionContext) => {
+      const table = await this.loadV2Table(ctx, container, tableId);
+      return this.syncSnapshot(ctx, container, table, input, snapshot, admitGrowth);
+    };
+    if (input.action === 'preview') return run(context);
+
+    const coordination = container.resolve<ITableSchemaCoordination>(
+      v2CoreTokens.tableSchemaCoordination
+    );
+    const result = await this.syncStore.commit(tableId, input.sessionId, async () => {
+      const synced = await withTableSchemaCoordination(
+        context,
+        coordination,
+        [tableId],
+        'shared',
+        async (ctx) => ok(await run(ctx))
+      );
+      if (synced.isErr()) {
+        throwV2Error(
+          mapDomainErrorToHttpError(synced.error),
+          mapDomainErrorToHttpStatus(synced.error)
+        );
+      }
+      return synced.value;
+    });
+    if (result.summary?.created || result.summary?.updated || result.summary?.deleted) {
+      await this.clearUndoRedoEnginePreference(tableId, { discardLegacyRedo: true });
+    }
+    return result;
+  }
+
+  private async syncSnapshot(
+    context: IExecutionContext,
+    container: DependencyContainer,
+    table: Table,
+    input: Extract<ISyncRecordsRo, { action: 'preview' | 'commit' }>,
+    snapshot: { records: { fields: Record<string, unknown> }[]; matchFields: string[] },
+    admitGrowth?: (increment: number, creates: number) => Promise<void>
+  ) {
+    const scope = await this.prepareRecordQueryScope(context, container, table, {
+      kind: RecordQueryOperationKind.list,
+      ignoreViewQuery: true,
+    });
+    const readable = scope?.readableFieldIds;
+    if (
+      scope?.recordSpec ||
+      scope?.fieldMasks?.length ||
+      (readable && table.getFields().some((field) => !readable.has(field.id().toString())))
+    ) {
+      throw new HttpException(
+        'Record sync requires unrestricted table reads',
+        HttpStatus.FORBIDDEN
+      );
+    }
+    return synchronizeSnapshot({ container, context, table, input, snapshot, admitGrowth });
   }
 
   @Span()
@@ -3632,6 +3736,8 @@ export class RecordOpenApiV2Service {
         )
       : content;
     const header = pasteRo.header;
+    const markSharedUsers =
+      Array.isArray(pasteRo.content) && Boolean(header?.some((field) => field.sharedUser));
     let converted = tableData;
     if (header?.length) {
       let fieldsToConvert = fields;
@@ -3646,9 +3752,15 @@ export class RecordOpenApiV2Service {
       converted = this.convertPasteContentWithSourceFields(
         tableData,
         fieldsToConvert,
-        fieldsToConvert.map((_, index) => header[index % header.length]!)
+        fieldsToConvert.map((_, index) => header[index % header.length]!),
+        markSharedUsers
       );
     }
+    const sharedUserPasteSkippedIds =
+      markSharedUsers &&
+      converted.some((row) => row.some((value) => value instanceof SharedUserPasteValue))
+        ? new Set<string>()
+        : undefined;
     const clipboardRecords = converted.map((row) => {
       const values: IRecord['fields'] = {};
       const writeCols = canTile ? fields.length : Math.min(fields.length, row.length);
@@ -3672,9 +3784,16 @@ export class RecordOpenApiV2Service {
       const field = available.get(fieldId);
       return field && !field.computed().toBoolean() && !field.isProvisionPending();
     });
-    const createRecords = clipboardRecords
-      .slice(existingRecords.length)
-      .map(({ fields }) => ({ fields: { ...newRecordFields, ...fields } }));
+    const createRecords = clipboardRecords.slice(existingRecords.length).map(({ fields }) => {
+      if (sharedUserPasteSkippedIds) {
+        for (const [fieldId, value] of Object.entries(fields)) {
+          if (value instanceof SharedUserPasteValue && Object.hasOwn(newRecordFields, fieldId)) {
+            fields[fieldId] = value.withFallback(newRecordFields[fieldId]);
+          }
+        }
+      }
+      return { fields: { ...newRecordFields, ...fields } };
+    });
     const columnMeta: Record<string, Record<string, { order: number }>> = {};
     if (plannedFields.length) {
       for (const view of table.views()) {
@@ -3698,6 +3817,7 @@ export class RecordOpenApiV2Service {
       fieldIds,
       recordIds: existingRecords.map((record) => record.id),
       createdFieldIds: plannedFields.map((field) => field.id),
+      sharedUserPasteSkippedIds,
       updatePayload: {
         fieldKeyType: FieldKeyType.Id,
         typecast: true,
@@ -3729,6 +3849,7 @@ export class RecordOpenApiV2Service {
     const commandBus = container.resolve<ICommandBus>(v2CoreTokens.commandBus);
     const context = await this.v2ContextFactory.createContext(container);
     const preparedPaste = await this.preparePasteCommandInput(tableId, pasteRo, options);
+    context.sharedUserPasteSkippedIds = preparedPaste.sharedUserPasteSkippedIds;
     let commandInput = preparedPaste.commandInput;
     if (this.cls.get('shareViewId')) {
       const queryBus = container.resolve<IQueryBus>(v2CoreTokens.queryBus);
@@ -3764,6 +3885,8 @@ export class RecordOpenApiV2Service {
       // Use truncatedRows (content size) for range calculation, not operation count,
       // because some rows may be skipped due to permission filters
       const finalCols = preparedPaste.finalContent[0]?.length ?? 1;
+      const skippedUserCount = context.sharedUserPasteSkippedIds?.size;
+      const skippedUsers = skippedUserCount ? { skippedUserCount } : {};
 
       // Note: Record creation and schema expansion undo/redo are handled by V2.
 
@@ -3775,6 +3898,7 @@ export class RecordOpenApiV2Service {
       if (preparedPaste.type === 'columns') {
         const endCol = preparedPaste.startCol + finalCols - 1;
         return {
+          ...skippedUsers,
           ranges: [
             [preparedPaste.startCol, 0],
             [endCol, Math.max(preparedPaste.truncatedRows - 1, 0)],
@@ -3785,6 +3909,7 @@ export class RecordOpenApiV2Service {
       if (preparedPaste.type === 'rows') {
         const endRow = preparedPaste.ranges[0]![1];
         return {
+          ...skippedUsers,
           ranges: [
             [0, preparedPaste.startRow],
             [Math.max(finalCols - 1, 0), endRow],
@@ -3795,6 +3920,7 @@ export class RecordOpenApiV2Service {
       const endRow = preparedPaste.startRow + Math.max(preparedPaste.truncatedRows - 1, 0);
       const endCol = preparedPaste.startCol + finalCols - 1;
       return {
+        ...skippedUsers,
         ranges: [
           [preparedPaste.startCol, preparedPaste.startRow],
           [endCol, Math.max(endRow, preparedPaste.startRow)],
@@ -3825,6 +3951,7 @@ export class RecordOpenApiV2Service {
     const context = await this.v2ContextFactory.createContext(container);
 
     const preparedPaste = await this.preparePasteCommandInput(tableId, pasteRo, options);
+    context.sharedUserPasteSkippedIds = preparedPaste.sharedUserPasteSkippedIds;
     let commandInput = preparedPaste.commandInput;
     if (this.cls.get('shareViewId')) {
       const queryBus = container.resolve<IQueryBus>(v2CoreTokens.queryBus);
@@ -3864,7 +3991,7 @@ export class RecordOpenApiV2Service {
       );
     }
 
-    return this.wrapStreamAndClearPreference(result.value, tableId);
+    return this.wrapPasteStream(result.value, tableId, context.sharedUserPasteSkippedIds);
   }
 
   async pasteByIdStream(
@@ -3911,6 +4038,7 @@ export class RecordOpenApiV2Service {
     const context = await this.v2ContextFactory.createContext(container);
 
     const preparedPaste = await this.preparePasteCommandInput(tableId, syntheticPasteRo, options);
+    context.sharedUserPasteSkippedIds = preparedPaste.sharedUserPasteSkippedIds;
     let commandContent = preparedPaste.commandInput.content;
     if (this.cls.get('shareViewId')) {
       const selectedIds = recordIds?.length
@@ -3953,7 +4081,20 @@ export class RecordOpenApiV2Service {
       );
     }
 
-    return this.wrapStreamAndClearPreference(result.value, tableId);
+    return this.wrapPasteStream(result.value, tableId, context.sharedUserPasteSkippedIds);
+  }
+
+  private async *wrapPasteStream(
+    stream: AsyncIterable<IPasteSelectionStreamEvent>,
+    tableId: string,
+    skippedUserIds?: ReadonlySet<string>
+  ): AsyncIterable<IPasteSelectionStreamEvent> {
+    for await (const event of this.wrapStreamAndClearPreference(stream, tableId)) {
+      const skippedUserCount = skippedUserIds?.size;
+      yield event.id === 'done' && skippedUserCount
+        ? { ...event, data: { ...event.data, skippedUserCount } }
+        : event;
+    }
   }
 
   private resolveSelectedRecordIds(selection: ISelectionIdsRo['selection']): string[] | undefined {
@@ -4012,12 +4153,12 @@ export class RecordOpenApiV2Service {
     options?: {
       permissionFilter?: (records: ITemporaryPasteVo) => Promise<ITemporaryPasteVo>;
     }
-  ): Promise<ITemporaryPasteVo> {
+  ): Promise<{ records: ITemporaryPasteVo; skippedUserCount?: number }> {
     const content =
       typeof pasteRo.content === 'string'
         ? this.parseCopyContent(pasteRo.content)
         : pasteRo.content;
-    if (!content.length || !content[0]?.length) return [];
+    if (!content.length || !content[0]?.length) return { records: [] };
 
     const container = await this.v2ContainerService.getContainerForTable(tableId);
     const context = await this.v2ContextFactory.createContext(container);
@@ -4073,7 +4214,26 @@ export class RecordOpenApiV2Service {
     const records = options?.permissionFilter
       ? await options.permissionFilter(rawRecords)
       : rawRecords;
-    if (!records.length) return [];
+    if (!records.length) return { records: [] };
+    const header = pasteRo.header;
+    const sharedUserFieldIds = header?.some((field) => field.sharedUser)
+      ? targetFields.flatMap((field, col) =>
+          this.isSharedUserPasteColumn(header[col % header.length], field)
+            ? [field.id().toString()]
+            : []
+        )
+      : [];
+    if (sharedUserFieldIds.length) {
+      for (const { fields } of records) {
+        for (const fieldId of sharedUserFieldIds) {
+          const marked = SharedUserPasteValue.mark(fields[fieldId]);
+          if (marked instanceof SharedUserPasteValue) {
+            fields[fieldId] = marked;
+            context.sharedUserPasteSkippedIds ??= new Set<string>();
+          }
+        }
+      }
+    }
     const submitted = new Set(records.flatMap((record) => Object.keys(record.fields)));
     const sourceFields = pasteRo.header?.length
       ? Object.fromEntries(
@@ -4109,7 +4269,10 @@ export class RecordOpenApiV2Service {
         .filter((field) => this.isPublicUserValueField(field))
         .map((field) => field.id().toString())
     );
-    return presentRecordReadAttachments(table, prepared, FieldKeyType.Id, container);
+    return {
+      records: await presentRecordReadAttachments(table, prepared, FieldKeyType.Id, container),
+      skippedUserCount: context.sharedUserPasteSkippedIds?.size,
+    };
   }
 
   /**
@@ -4151,6 +4314,7 @@ export class RecordOpenApiV2Service {
     truncatedRows: number;
     type: IPasteRo['type'];
     ranges: IPasteRo['ranges'];
+    sharedUserPasteSkippedIds?: Set<string>;
   }> {
     const tracer = trace.getTracer('default');
     const {
@@ -4279,6 +4443,7 @@ export class RecordOpenApiV2Service {
           startRow = ranges[0]![1];
         }
 
+        const sourceColumnCount = parsedContent[0]?.length ?? 0;
         parsedContent = this.expandPasteContent(
           parsedContent,
           type,
@@ -4328,13 +4493,46 @@ export class RecordOpenApiV2Service {
         if (expandableColumns > 0) {
           await this.assertPasteSourceFieldsReadable(tableId, header?.slice(-expandableColumns));
         }
+        const markSharedUsers =
+          !options?.previewReadOnly &&
+          Array.isArray(content) &&
+          Boolean(header?.some((field) => field.sharedUser));
         if (header) {
+          let sourceHeaders: ReadonlyArray<ICopyVo['header'][number] | undefined> = header;
+          if (markSharedUsers) {
+            // Repeat only the marked headers when a rectangular paste tiles horizontally.
+            if (sourceColumnCount && truncatedCols > sourceColumnCount) {
+              sourceHeaders = Array.from({ length: truncatedCols }, (_, col) => {
+                const repeated = header[col % sourceColumnCount];
+                return repeated?.sharedUser ? repeated : header[col];
+              });
+            }
+            const expansionHeader = expandableColumns ? header.slice(-expandableColumns) : [];
+            const sharedExpandedColumns = expansionHeader.flatMap((field, index) =>
+              field.sharedUser && field.type === FieldType.User ? [targetFields.length + index] : []
+            );
+            if (sharedExpandedColumns.length) {
+              finalContent = finalContent.map((row) => {
+                const marked = row.slice();
+                for (const col of sharedExpandedColumns) {
+                  if (col < row.length) marked[col] = SharedUserPasteValue.mark(row[col]);
+                }
+                return marked;
+              });
+            }
+          }
           finalContent = this.convertPasteContentWithSourceFields(
             finalContent,
             targetFields,
-            header
+            sourceHeaders,
+            markSharedUsers
           );
         }
+        const sharedUserPasteSkippedIds =
+          markSharedUsers &&
+          finalContent.some((row) => row.some((value) => value instanceof SharedUserPasteValue))
+            ? new Set<string>()
+            : undefined;
 
         const sourceFields = header?.map((field) => ({
           name: field.name,
@@ -4387,6 +4585,7 @@ export class RecordOpenApiV2Service {
           truncatedRows,
           type,
           ranges,
+          sharedUserPasteSkippedIds,
         };
       } finally {
         span.end();
@@ -4397,7 +4596,8 @@ export class RecordOpenApiV2Service {
   private convertPasteContentWithSourceFields(
     tableData: unknown[][],
     targetFields: ReadonlyArray<V2Field>,
-    sourceFields: ReadonlyArray<IFieldVo>
+    sourceFields: ReadonlyArray<ICopyVo['header'][number] | undefined>,
+    markSharedUsers: boolean
   ) {
     const converters = targetFields.map((target, col) => {
       const source = sourceFields[col];
@@ -4408,6 +4608,12 @@ export class RecordOpenApiV2Service {
           mapDomainErrorToHttpError(prepared.error),
           mapDomainErrorToHttpStatus(prepared.error)
         );
+      }
+      if (markSharedUsers && this.isSharedUserPasteColumn(source, target)) {
+        return (value: unknown) => {
+          const marked = SharedUserPasteValue.mark(value);
+          return marked instanceof SharedUserPasteValue ? ok(marked) : prepared.value(value);
+        };
       }
       return prepared.value;
     });
@@ -4424,6 +4630,20 @@ export class RecordOpenApiV2Service {
         }
         return converted.value;
       })
+    );
+  }
+
+  private isSharedUserPasteColumn(
+    source: NonNullable<IPasteRo['header']>[number] | undefined,
+    target: V2Field | undefined
+  ): boolean {
+    return (
+      source?.sharedUser === true &&
+      source.type === FieldType.User &&
+      target !== undefined &&
+      target.type().toString() === FieldType.User &&
+      !target.computed().toBoolean() &&
+      !target.isProvisionPending()
     );
   }
 
@@ -6163,6 +6383,9 @@ export class RecordOpenApiV2Service {
       limit: query.take,
       offset: query.skip,
     });
+    const inShare = Boolean(
+      this.cls.get('baseShareId') || this.cls.get('baseShare') || this.cls.get('shareViewId')
+    );
     const queryResult = GetRecordCollaboratorsQuery.create(
       {
         tableId,
@@ -6171,7 +6394,7 @@ export class RecordOpenApiV2Service {
         take: query.take,
         skip: query.skip,
       },
-      { queryScope }
+      { queryScope, searchByEmail: !inShare }
     );
     if (queryResult.isErr()) {
       throwV2Error(
@@ -6189,7 +6412,9 @@ export class RecordOpenApiV2Service {
         mapDomainErrorToHttpStatus(result.error)
       );
     }
-    return [...result.value.collaborators];
+    return inShare
+      ? omitSharedUserEmails([...result.value.collaborators])
+      : [...result.value.collaborators];
   }
 
   assertCopyCellCount(recordCount: number, fieldCount: number): void {
@@ -6348,7 +6573,9 @@ export class RecordOpenApiV2Service {
         return value.value;
       })
     );
-    const rawContent = buildRawCopyContent(records, header, rows);
+    const rawContent = buildRawCopyContent(records, header, rows, {
+      shared: Boolean(this.cls.get('baseShare') || this.cls.get('shareViewId')),
+    });
     return { content: stringifyClipboardText(rows), header, ...(rawContent ? { rawContent } : {}) };
   }
 }

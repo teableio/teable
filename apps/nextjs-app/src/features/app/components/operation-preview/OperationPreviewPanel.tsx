@@ -3,6 +3,7 @@ import type { IOperationPreviewDto } from '@teable/v2-contract-http/operationPre
 import { AlertTriangle } from 'lucide-react';
 import { useTranslation } from 'next-i18next';
 import type { ReactNode } from 'react';
+import { getTransferPreviewMessage } from '@/features/app/utils/base-transfer-message';
 import { buildPreviewPresentation } from './operationPreviewPresentation';
 import type {
   ConsequenceSummary,
@@ -372,7 +373,7 @@ export const OperationPreviewPanel = ({
   targetFieldName,
   children,
 }: OperationPreviewPanelProps) => {
-  const { t } = useTranslation('common');
+  const { t } = useTranslation(['common', 'sdk']);
   if (isLoading) {
     return (
       <p role="status" className="py-2 text-sm text-muted-foreground">
@@ -383,7 +384,9 @@ export const OperationPreviewPanel = ({
   if (error || !preview) {
     return (
       <div role="alert" className="space-y-2 rounded-md border border-destructive p-3 text-sm">
-        <p>{t('operationPreview.failed')}</p>
+        <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">
+          {getTransferPreviewMessage(error, t) ?? t('operationPreview.failed')}
+        </p>
         <Button type="button" size="sm" variant="outline" onClick={onRetry}>
           {t('actions.retry')}
         </Button>

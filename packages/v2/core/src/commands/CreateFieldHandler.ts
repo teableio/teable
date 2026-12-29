@@ -193,7 +193,15 @@ export class CreateFieldHandler implements ICommandHandler<CreateFieldCommand, C
       const plannedSideEffects = yield* await withCreateFieldSpan(
         context,
         'collectFieldCreationSideEffects',
-        () => collectFieldCreationSideEffects(table, [field], foreignTables, domainContext),
+        () =>
+          collectFieldCreationSideEffects(
+            table,
+            [field],
+            foreignTables,
+            domainContext,
+            undefined,
+            command.restoreSymmetricField
+          ),
         {
           ...spanAttrs,
           [TeableSpanAttributes.FIELD_ID]: field.id().toString(),
@@ -291,6 +299,7 @@ export class CreateFieldHandler implements ICommandHandler<CreateFieldCommand, C
                 fields: [createdField],
                 foreignTables,
                 domainContext,
+                restoreSymmetricField: command.restoreSymmetricField,
               });
 
               return previewResult.map(() => []);
@@ -305,6 +314,7 @@ export class CreateFieldHandler implements ICommandHandler<CreateFieldCommand, C
                     fields: [createdField],
                     foreignTables,
                     domainContext,
+                    restoreSymmetricField: command.restoreSymmetricField,
                   });
                 const sideEffectResult = yield* sideEffectExecuteResult;
 
