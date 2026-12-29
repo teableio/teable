@@ -4,7 +4,12 @@
  * These tests validate that the generated SQL statements actually work
  * against a real PostgreSQL-compatible database using PGlite.
  */
-import type { Field } from '@teable/v2-core';
+import {
+  DateFormattingPreset,
+  DateTimeFormatting,
+  type Field,
+  TimeFormatting,
+} from '@teable/v2-core';
 import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
 import type { Kysely, KyselyPlugin } from 'kysely';
 import { PostgresQueryCompiler, sql } from 'kysely';
@@ -14,6 +19,7 @@ import { executeTableSchemaStatements } from '../../../shared/db';
 import { FieldTypeConversionVisitorFactory } from '../FieldTypeConversionVisitor';
 import { createPGliteDb } from './helpers/createPGliteDb';
 import {
+  createDtField,
   createMultiSelField,
   createNumField,
   createTextField,
@@ -371,26 +377,124 @@ describe('FieldTypeConversionVisitor (PGlite)', () => {
   });
 
   describe('Text to Date', () => {
-    it.todo(
-      'should convert ISO date strings to timestamptz'
-      // Setup: Insert '2025-01-15', '2025-01-15T10:30:00Z'
-      // Execute: Run conversion SQL
-      // Verify: Column is timestamptz, values are parsed correctly
-    );
+    const checkConversion = async (
+      cases: ReadonlyArray<[string | null, string | null]>,
+      date: DateFormattingPreset = DateFormattingPreset.ISO,
+      timeZone = 'UTC',
+      time: TimeFormatting = TimeFormatting.None
+    ) => {
+      const { db } = await createPGliteDb();
+      try {
+        const formatting = DateTimeFormatting.create({ date, time, timeZone })._unsafeUnwrap();
+        await db.transaction().execute(async (tx) => {
+          // Neither the order of slash dates nor the timezone should come from the session.
+          await sql`SET LOCAL DateStyle = 'ISO, DMY'`.execute(tx);
+          await sql`SET LOCAL TIME ZONE 'Pacific/Honolulu'`.execute(tx);
+          await sql`CREATE TABLE records (__id integer PRIMARY KEY, user_text text)`.execute(tx);
+          const values = cases.map(([input], index) => sql`(${index}, ${input})`);
+          await sql`INSERT INTO records VALUES ${sql.join(values)}`.execute(tx);
+          await executeConversion(
+            tx,
+            tx,
+            createTextField('srcText', 'When', DB_FIELD_NAME)._unsafeUnwrap(),
+            createDtField('tgtDt', 'When', DB_FIELD_NAME, formatting)._unsafeUnwrap()
+          );
 
-    it.todo(
-      'should set invalid date strings to NULL'
-      // Setup: Insert 'not a date', '2025-13-45', 'yesterday'
-      // Execute: Run conversion SQL
-      // Verify: Values are NULL
-    );
+          const { rows } = await sql<{ user_text: Date | null }>`
+            SELECT user_text FROM records ORDER BY __id
+          `.execute(tx);
+          expect(rows.map(({ user_text }) => user_text?.toISOString() ?? null)).toEqual(
+            cases.map(([, expected]) => expected)
+          );
+        });
+      } finally {
+        await db.destroy();
+      }
+    };
 
-    it.todo(
-      'should handle various date formats'
-      // Setup: Insert '2025-01-15', '2025-01-15T10:30:00.000Z', '2025-01-15 10:30:00+00'
-      // Execute: Run conversion SQL
-      // Verify: All parsed as dates
-    );
+    it('keeps mixed dates from the same text column with ISO display (#3750)', async () => {
+      await checkConversion([
+        ['03/20/2026', '2026-03-20T00:00:00.000Z'],
+        ['Dec 1, 2026', '2026-12-01T00:00:00.000Z'],
+        ['2026-12-05', '2026-12-05T00:00:00.000Z'],
+        ['20 Dec 2026', '2026-12-20T00:00:00.000Z'],
+      ]);
+    });
+
+    it('validates each calendar date without rolling over or aborting the column', async () => {
+      await checkConversion([
+        [null, null],
+        ['', null],
+        ['   ', null],
+        ['not a date', null],
+        ['today', null],
+        ['infinity', null],
+        ['02/29/2026 14:30 +0530', null],
+        ['20 Dec 2026 12:20 +05:60', null],
+        ['20 Foo 2026', null],
+        ['Dec 1, 2026 extra', null],
+        ['02/30/2026', null],
+        ['2026-02-30', null],
+        ['2026/02/30', null],
+        ['31 Apr 2026', null],
+        ['Feb 29, 2026', null],
+        ['02/29/1900', null],
+        ['02/29/2000', '2000-02-29T00:00:00.000Z'],
+        ['29 fEbRuArY 2028', '2028-02-29T00:00:00.000Z'],
+        ['\t dEc  1, 2026 \n', '2026-12-01T00:00:00.000Z'],
+        ['03/04/2026', '2026-03-04T00:00:00.000Z'],
+        ['20/03/2026', null],
+      ]);
+    });
+
+    it('respects the field date order even when the displayed time is omitted', async () => {
+      await checkConversion(
+        [
+          ['03/04/2026', '2026-04-03T00:00:00.000Z'],
+          ['20/3/2026 12:15', '2026-03-20T12:15:00.000Z'],
+          ['03/20/2026', null],
+          ['03/20/2026 12:15', null],
+          ['20 Dec 2026', '2026-12-20T00:00:00.000Z'],
+          ['2026-12-05', '2026-12-05T00:00:00.000Z'],
+        ],
+        DateFormattingPreset.European,
+        'UTC',
+        TimeFormatting.Hour24
+      );
+    });
+
+    it('only applies the padded day-first format when it matches the input', async () => {
+      await checkConversion(
+        [
+          ['03/04/2026', '2026-04-03T00:00:00.000Z'],
+          ['3/4/2026', '2026-03-04T00:00:00.000Z'],
+          ['03/04/2026 02:30 PM', '2026-04-03T14:30:00.000Z'],
+          ['03/04/2026 00:30 PM', null],
+        ],
+        DateFormattingPreset.DDMMYYYY,
+        'UTC',
+        TimeFormatting.Hour12
+      );
+    });
+
+    it('uses the field zone for local times and preserves explicit instants', async () => {
+      await checkConversion(
+        [
+          ['03/20/2026', '2026-03-20T04:00:00.000Z'],
+          ['Dec 1, 2026', '2026-12-01T05:00:00.000Z'],
+          ['2026/03/15 14:30', '2026-03-15T18:30:00.000Z'],
+          ['3/15/2026 2:30 PM', '2026-03-15T18:30:00.000Z'],
+          ['3/15/2026 14:30 -0700', '2026-03-15T21:30:00.000Z'],
+          ['March 15, 2026 14:30 UTC', '2026-03-15T14:30:00.000Z'],
+          ['20 Dec 2026 12:20 +0530', '2026-12-20T06:50:00.000Z'],
+          ['2026-12-05T18:55', '2026-12-05T23:55:00.000Z'],
+          ['2026-12-05T18:55:00.123+05:30', '2026-12-05T13:25:00.123Z'],
+          ['2026-12-05T18:55:00Z', '2026-12-05T18:55:00.000Z'],
+        ],
+        DateFormattingPreset.Asian,
+        'America/New_York'
+      );
+    });
   });
 
   describe('Text to User', () => {
