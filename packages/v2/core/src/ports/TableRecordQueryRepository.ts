@@ -3,6 +3,7 @@ import type { Result } from 'neverthrow';
 import type { DomainError } from '../domain/shared/DomainError';
 import type { OffsetPagination } from '../domain/shared/pagination/OffsetPagination';
 import type { ISpecification } from '../domain/shared/specification/ISpecification';
+import type { Field } from '../domain/table/fields/Field';
 import type { FieldId } from '../domain/table/fields/FieldId';
 import type { ViewCollaboratorField } from '../domain/table/methods/createViewCollaboratorsQueryPlan';
 import type { RecordId } from '../domain/table/records/RecordId';
@@ -476,6 +477,18 @@ export interface ITableRecordAggregationQueryRepository extends ITableRecordQuer
     spec?: ISpecification<TableRecord, ITableRecordConditionSpecVisitor>,
     options?: ITableRecordAggregationOptions
   ): Promise<Result<ReadonlyArray<TableRecordAggregationValue>, DomainError>>;
+
+  /**
+   * Counts populated cells in `sourceField` that would become `NULL` when
+   * converted to `targetField`. Returns `null` when nullification counting is
+   * not applicable or unavailable for the given conversion pair.
+   */
+  countConversionNullifiedCells?(
+    context: IExecutionContext,
+    table: Table,
+    sourceField: Field,
+    targetField: Field
+  ): Promise<Result<number | null, DomainError>>;
 }
 
 export type TableRecordCalendarDailyCollectionEntry = {

@@ -6,6 +6,7 @@ import {
   CellValueMultiplicity,
   CellValueType,
   DbFieldName,
+  DbTableName,
   DateFormattingPreset,
   DateTimeFormatting,
   DbFieldType,
@@ -31,6 +32,8 @@ import {
   TableName,
   TimeFormatting,
   UserMultiplicity,
+  createNumberField,
+  createSingleLineTextField,
   createUserField,
   buildRecordConditionSpec,
   type ILogger,
@@ -49,7 +52,12 @@ import {
   PostgresQueryCompiler,
   sql,
 } from 'kysely';
+import { ok } from 'neverthrow';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+
+import { createPGliteDb } from '../../schema/visitors/__tests__/helpers/createPGliteDb';
+import { FieldTypeConversionVisitorFactory } from '../../schema/visitors/FieldTypeConversionVisitor';
+import { executeTableSchemaStatements } from '../../shared/db';
 
 import { TableRecordQueryBuilderManager } from '../query-builder';
 import { PostgresCollaboratorDirectoryService } from './PostgresCollaboratorDirectoryService';
@@ -3962,5 +3970,105 @@ describe('PostgresTableRecordQueryRepository projection (pglite)', () => {
     expect(withBudget.settings).toEqual(
       ['2000ms'].map(() => expect.stringMatching(/^(2000ms|2s)$/))
     );
+  });
+
+  it('counts populated text cells that become NULL on Text-to-Number conversion and matches actual conversion', async () => {
+    const { db } = await createPGliteDb();
+    try {
+      await sql`CREATE TABLE conversion_preview_records (__id text PRIMARY KEY, amount_text text)`.execute(
+        db
+      );
+
+      const textField = createSingleLineTextField({
+        id: FieldId.create('fldTextPreview0001')._unsafeUnwrap(),
+        name: FieldName.create('Amount')._unsafeUnwrap(),
+      })._unsafeUnwrap();
+      textField
+        .setDbFieldName(DbFieldName.rehydrate('amount_text')._unsafeUnwrap())
+        ._unsafeUnwrap();
+
+      const numberField = createNumberField({
+        id: FieldId.create('fldNumPreview00001')._unsafeUnwrap(),
+        name: FieldName.create('Amount')._unsafeUnwrap(),
+      })._unsafeUnwrap();
+      numberField
+        .setDbFieldName(DbFieldName.rehydrate('amount_text')._unsafeUnwrap())
+        ._unsafeUnwrap();
+
+      const tableStub = {
+        id: () => TableId.create('tblPreviewCount001')._unsafeUnwrap(),
+        dbTableName: () => ok(DbTableName.rehydrate('conversion_preview_records')._unsafeUnwrap()),
+      } as unknown as Table;
+
+      const repository = new PostgresTableRecordQueryRepository(null as never, db, createLogger(), {
+        statementBudgetMs: 2_000,
+      });
+      const context = {
+        operationAttribution: startOperationAttribution(),
+        actorId: ActorId.create('tester')._unsafeUnwrap(),
+      };
+
+      // 1. All populated values convertible (NULL and '' excluded) -> count 0
+      await sql`
+        INSERT INTO conversion_preview_records (__id, amount_text)
+        VALUES
+          ('rec_1', '1,250.00'),
+          ('rec_2', '$45'),
+          ('rec_3', '-$20'),
+          ('rec_4', '50%'),
+          ('rec_5', ''),
+          ('rec_6', NULL)
+      `.execute(db);
+
+      const zeroCount = await repository.countConversionNullifiedCells(
+        context,
+        tableStub,
+        textField,
+        numberField
+      );
+      expect(zeroCount._unsafeUnwrap()).toBe(0);
+
+      // 2. Non-convertible populated values (including whitespace-only) -> exact count
+      await sql`
+        INSERT INTO conversion_preview_records (__id, amount_text)
+        VALUES
+          ('rec_bad_1', 'abc'),
+          ('rec_bad_2', '1,23'),
+          ('rec_bad_3', '   ')
+      `.execute(db);
+
+      const previewCount = await repository.countConversionNullifiedCells(
+        context,
+        tableStub,
+        textField,
+        numberField
+      );
+      expect(previewCount._unsafeUnwrap()).toBe(3);
+
+      // 3. Execute actual conversion and verify NULLed populated rows match preview count
+      const factory = new FieldTypeConversionVisitorFactory({
+        db,
+        schema: null,
+        tableName: 'conversion_preview_records',
+        dbFieldName: 'amount_text',
+      });
+      const visitor = textField.accept(factory)._unsafeUnwrap();
+      const statements = numberField.accept(visitor)._unsafeUnwrap();
+      await executeTableSchemaStatements(db, statements, {
+        dataDb: db,
+        metaDb: db,
+        enforceRelationAccess: true,
+      });
+
+      const converted = await sql<{ __id: string; amount_text: number | null }>`
+        SELECT __id, amount_text
+        FROM conversion_preview_records
+        WHERE __id NOT IN ('rec_5', 'rec_6')
+      `.execute(db);
+      const actualNullified = converted.rows.filter((row) => row.amount_text === null).length;
+      expect(actualNullified).toBe(previewCount._unsafeUnwrap());
+    } finally {
+      await db.destroy();
+    }
   });
 });
