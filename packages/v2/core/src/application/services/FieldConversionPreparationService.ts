@@ -63,6 +63,7 @@ export type FieldConversionPreparation = {
   readonly requiresDataRewrite: boolean;
   /** Null means no valid filled-cell aggregation evidence was returned. */
   readonly affectedCellCount: number | null;
+  readonly clearedCellCount?: number;
   readonly linkSideEffectCount: number;
 };
 
@@ -151,6 +152,7 @@ export class FieldConversionPreparationService {
       );
       let plannedSideEffects: ReadonlyArray<FieldOperationSideEffect> = [];
       let projectedTable = table;
+      let conversionTarget: Field | undefined;
       if (!isNoop) {
         const detachedTable = yield* table.clone(service.tableMapper);
         const detachedPreviousField = yield* detachedTable.getField((field) =>
@@ -163,6 +165,7 @@ export class FieldConversionPreparationService {
         const detachedUpdatedField = yield* detachedUpdate.table.getField((field) =>
           field.id().equals(command.fieldId)
         );
+        if (isTypeConversion) conversionTarget = detachedUpdatedField;
         plannedSideEffects = isLinkTextConversionBatchField(
           context,
           table.id().toString(),
@@ -177,6 +180,7 @@ export class FieldConversionPreparationService {
             );
       }
       let affectedCellCount: number | null = requiresDataRewrite ? null : 0;
+      let clearedCellCount: number | undefined;
       if (requiresDataRewrite && options?.aggregationRepository) {
         const aggregation = TableRecordAggregation.create(
           [{ fieldId: command.fieldId, statisticFunc: 'filled' }],
@@ -185,11 +189,14 @@ export class FieldConversionPreparationService {
         const values = yield* await options.aggregationRepository.aggregate(
           context,
           table,
-          aggregation
+          aggregation,
+          undefined,
+          { conversionTarget }
         );
         const filled = values.find(
           (value) => value.statisticFunc === 'filled' && value.fieldId.equals(command.fieldId)
         );
+        clearedCellCount = filled?.clearedCellCount;
         const count = filled?.value;
         if (typeof count === 'number' && Number.isSafeInteger(count) && count >= 0) {
           affectedCellCount = count;
@@ -210,6 +217,7 @@ export class FieldConversionPreparationService {
         isTypeConversion,
         requiresDataRewrite,
         affectedCellCount,
+        ...(clearedCellCount != null ? { clearedCellCount } : {}),
         linkSideEffectCount: plannedSideEffects.length,
       });
     });

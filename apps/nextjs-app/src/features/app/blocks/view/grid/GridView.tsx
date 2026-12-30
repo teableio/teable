@@ -7,6 +7,7 @@ import {
 } from '@teable/sdk/context';
 import { SearchProvider } from '@teable/sdk/context/query';
 import { usePersonalView } from '@teable/sdk/hooks';
+import { useReloadStaleTab } from '@/features/app/hooks/useReloadStaleTab';
 import { GridToolBar } from '../tool-bar/GridToolBar';
 import type { IViewBaseProps } from '../types';
 import { GridViewBase } from './GridViewBase';
@@ -15,6 +16,7 @@ export const GridView = (props: IViewBaseProps) => {
   const { recordServerData, recordsServerData, groupPointsServerDataMap } = props;
   const { isPersonalView, personalViewCommonQuery, personalViewAggregationQuery } =
     usePersonalView();
+  useReloadStaleTab();
 
   // SSR/seed records are fetched with the shared view's query — a personal
   // view's filter/sort/group would make them wrong (e.g. transiently showing

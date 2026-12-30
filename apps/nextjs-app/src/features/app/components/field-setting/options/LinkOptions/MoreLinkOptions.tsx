@@ -94,7 +94,8 @@ export const MoreLinkOptions = (props: IMoreOptionsProps) => {
     return null;
   }
 
-  const visibleCount = visibleFieldIds.length;
+  // The list can name fields deleted since, and need not name the primary field, always shown.
+  const visibleCount = visibleFieldIds.length ? totalFields.length - hiddenFieldIds.length : 0;
   const text = visibleCount
     ? t('sdk:hidden.configLabel_other_visible', { count: visibleCount })
     : t('sdk:hidden.label');

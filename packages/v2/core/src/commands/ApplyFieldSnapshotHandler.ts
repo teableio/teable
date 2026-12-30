@@ -2,7 +2,11 @@ import { inject, injectable } from '@teable/v2-di';
 import { ok, safeTry } from 'neverthrow';
 import type { Result } from 'neverthrow';
 
-import { FieldUndoRedoReplayService } from '../application/services/FieldUndoRedoReplayService';
+import {
+  canHoldValuesOf,
+  FieldUndoRedoReplayService,
+  type FieldTypeNow,
+} from '../application/services/FieldUndoRedoReplayService';
 import type { DomainError } from '../domain/shared/DomainError';
 import type { Table } from '../domain/table/Table';
 import * as ExecutionContextPort from '../ports/ExecutionContext';
@@ -25,6 +29,20 @@ export class ApplyFieldSnapshotResult {
     return new ApplyFieldSnapshotResult(table);
   }
 }
+
+/**
+ * What the redo of a creation adds to a field the table has: the values it was created with, where
+ * an attempt that failed left its cells empty. They do not go into a field that cannot hold them.
+ */
+const snapshotOfKept = (
+  { records, ...snapshot }: ApplyFieldSnapshotCommand['snapshot'],
+  typeNow: FieldTypeNow
+): ApplyFieldSnapshotCommand['snapshot'] => {
+  const values = records?.filter(({ value }) => value != null);
+  return values?.length && canHoldValuesOf(snapshot.field, typeNow)
+    ? { ...snapshot, records: values }
+    : snapshot;
+};
 
 @CommandHandler(ApplyFieldSnapshotCommand)
 @injectable()
@@ -76,11 +94,23 @@ export class ApplyFieldSnapshotHandler implements ICommandHandler<
     command: ApplyFieldSnapshotCommand
   ): Promise<Result<ApplyFieldSnapshotResult, DomainError>> {
     const handler = this; // NOSONAR typescript:S7740 -- generator functions cannot be arrow functions, so `this` must be captured
+    const baseId = command.baseId.toString();
+    const tableId = command.tableId.toString();
     return safeTry<ApplyFieldSnapshotResult, DomainError>(async function* () {
+      // Another window can have brought it back, with cells the creation knows nothing of.
+      const typeNow = command.isCreationRedo
+        ? (yield* await handler.fieldUndoRedoReplayService.fieldTypes(
+            context,
+            baseId,
+            tableId
+          )).get(command.snapshot.field.id)
+        : undefined;
       const table = yield* await handler.fieldUndoRedoReplayService.replay(context, {
-        baseId: command.baseId.toString(),
-        tableId: command.tableId.toString(),
-        snapshot: command.snapshot,
+        baseId,
+        tableId,
+        ...(typeNow
+          ? { snapshot: snapshotOfKept(command.snapshot, typeNow), keeps: 'field' }
+          : { snapshot: command.snapshot }),
         ...(command.expectedSnapshot ? { expectedSnapshot: command.expectedSnapshot } : {}),
         ...(command.relatedViewQueries ? { relatedViewQueries: command.relatedViewQueries } : {}),
       });
@@ -89,7 +119,7 @@ export class ApplyFieldSnapshotHandler implements ICommandHandler<
       if (command.trashId) {
         yield* await handler.fieldTrashRepository.deleteFieldTrash(
           context,
-          command.tableId.toString(),
+          tableId,
           command.trashId
         );
       }

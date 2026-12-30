@@ -345,6 +345,50 @@ describe('MemoryUndoRedoStore', () => {
     expect(takeover.executionStatus).toBe('reserved');
   });
 
+  it('drops a discarded entry from both directions and keeps the older one', async () => {
+    const store = new MemoryUndoRedoStore();
+    const scope = buildScope();
+    const older = buildEntry(scope, `rec${'1'.repeat(16)}`);
+    (await store.append(scope, older))._unsafeUnwrap();
+    (await store.append(scope, buildEntry(scope, `rec${'2'.repeat(16)}`)))._unsafeUnwrap();
+
+    const lost = (await store.reserve(scope, 'undo'))._unsafeUnwrap()!;
+    expect((await store.discard(scope, 'stale-token'))._unsafeUnwrapErr().code).toBe(
+      'undo_redo.reservation_conflict'
+    );
+    (await store.discard(scope, lost.token))._unsafeUnwrap();
+
+    expect((await store.redo(scope))._unsafeUnwrap()).toBeNull();
+    expect((await store.list(scope))._unsafeUnwrap()).toEqual([older]);
+
+    // A replay that has started keeps its entry.
+    const started = (await store.reserve(scope, 'undo'))._unsafeUnwrap()!;
+    (await store.markProgress(scope, started.token, 1))._unsafeUnwrap();
+    expect((await store.discard(scope, started.token))._unsafeUnwrapErr().code).toBe(
+      'undo_redo.reservation_conflict'
+    );
+    expect((await store.list(scope))._unsafeUnwrap()).toEqual([older]);
+  });
+
+  it('drops the older entries with a discarded one and keeps the later ones', async () => {
+    const store = new MemoryUndoRedoStore();
+    const scope = buildScope();
+    const entries = ['1', '2', '3', '4'].map((digit) =>
+      buildEntry(scope, `rec${digit.repeat(16)}`)
+    );
+    for (const entry of entries) (await store.append(scope, entry))._unsafeUnwrap();
+    (await store.undo(scope))._unsafeUnwrap();
+
+    const lost = (await store.reserve(scope, 'undo'))._unsafeUnwrap()!;
+    (await store.discard(scope, lost.token, true))._unsafeUnwrap();
+
+    expect((await store.undo(scope))._unsafeUnwrap()).toBeNull();
+    expect((await store.redo(scope))._unsafeUnwrap()).toEqual(entries[3]);
+    expect((await store.redo(scope))._unsafeUnwrap()).toBeNull();
+    expect((await store.undo(scope))._unsafeUnwrap()).toEqual(entries[3]);
+    expect((await store.undo(scope))._unsafeUnwrap()).toBeNull();
+  });
+
   it('reads one reserved entry in replay order and keeps interleaved actions independent', async () => {
     const store = new MemoryUndoRedoStore();
     const scope = buildScope();

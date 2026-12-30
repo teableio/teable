@@ -1,5 +1,4 @@
 import {
-  DbFieldName,
   FieldOptionsDtoVisitor,
   FieldSpecBuilder,
   toRegularLookupFormulaOptions,
@@ -21,6 +20,7 @@ import {
   convertNameToValidCharacter,
   ensureUniqueDbFieldName,
 } from '../naming';
+import { assignFieldColumnName, reservedFieldNames } from './fieldColumnNames';
 import {
   FieldStorageTypeVisitor,
   type IFieldStorageType,
@@ -266,21 +266,9 @@ export class TableFieldPersistenceBuilder {
   }
 
   private resolveDbFieldName(field: Field): Result<string, DomainError> {
-    const existingResult = field.dbFieldName().andThen((name) => name.value());
-    if (existingResult.isOk()) return ok(existingResult.value);
-
-    const reservedNames = new Set(baseRecordColumnNames);
-    for (const existing of this.params.table.getFields()) {
-      const nameResult = existing.dbFieldName().andThen((name) => name.value());
-      if (nameResult.isOk()) reservedNames.add(nameResult.value);
-    }
-
-    const baseName = convertNameToValidCharacter(field.name().toString(), 40);
-    const nextName = ensureUniqueDbFieldName(baseName, reservedNames);
-
-    return DbFieldName.rehydrate(nextName).andThen((dbFieldName) =>
-      field.setDbFieldName(dbFieldName).map(() => nextName)
-    );
+    const existing = field.dbFieldName().andThen((name) => name.value());
+    if (existing.isOk()) return existing;
+    return assignFieldColumnName(field, reservedFieldNames(this.params.table));
   }
 
   private buildRowValue(params: {

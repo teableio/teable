@@ -142,3 +142,93 @@ describe('AttachmentsStorageService.getPreviewUrlByPath', () => {
     expect(storageAdapter.getPreviewUrl).not.toHaveBeenCalled();
   });
 });
+
+describe('AttachmentsStorageService.getReferredFiles', () => {
+  const rows = [
+    { token: 'mine', path: 'chat-file/mine', mimetype: 'text/csv' },
+    {
+      token: 'appVictim_v3_project',
+      path: 'app/appVictim_v3_project',
+      mimetype: 'application/zip',
+    },
+  ];
+  const findMany = vi.fn(async ({ where }: { where: { token: { in: string[] } } }) =>
+    rows.filter(({ token }) => where.token.in.includes(token))
+  );
+  const service = new AttachmentsStorageService(
+    {} as CacheService,
+    { txClient: () => ({ attachments: { findMany } }) } as unknown as PrismaService,
+    { emit: vi.fn() } as unknown as EventEmitterService,
+    { urlExpireIn: '1h' } as IStorageConfig,
+    {} as StorageAdapter
+  );
+  const refer = async (token: string, path: string) =>
+    Object.fromEntries(await service.getReferredFiles([{ token, path, mimetype: 'text/plain' }]));
+
+  it('takes the path and type of the stored row over those of the caller', async () => {
+    expect(await refer('mine', 'chat-file/other')).toEqual({
+      mine: { path: 'chat-file/mine', mimetype: 'text/csv', cacheToken: 'mine' },
+    });
+  });
+
+  it('keeps what the caller sent for a token without a row, cached apart from that token', async () => {
+    expect(await refer('norow', 'chat-file/norow')).toEqual({
+      norow: {
+        path: 'chat-file/norow',
+        mimetype: 'text/plain',
+        cacheToken: 'referred:chat-file/norow:text/plain',
+      },
+    });
+  });
+
+  it('caches a path without a row once for each type, as the type is signed into the link', async () => {
+    const files = ['text/plain', 'image/png'].map((mimetype, i) => ({
+      token: `norow${i}`,
+      path: 'chat-file/norow',
+      mimetype,
+    }));
+    const referred = await service.getReferredFiles(files);
+    expect(new Set([...referred.values()].map(({ cacheToken }) => cacheToken)).size).toBe(2);
+  });
+
+  it('leaves out an app archive, named by its token or by its path', async () => {
+    expect(await refer('appVictim_v3_project', 'chat-file/x')).toEqual({});
+    expect(await refer('norow', 'app/appVictim_v3_project')).toEqual({});
+  });
+
+  it('reads all rows of a batch at once and none for an empty one', async () => {
+    findMany.mockClear();
+    expect((await service.getReferredFiles([])).size).toBe(0);
+    expect(findMany).not.toHaveBeenCalled();
+    const file = { path: 'chat-file/x', mimetype: 'text/plain' };
+    await service.getReferredFiles(['a', 'b', 'a'].map((token) => ({ token, ...file })));
+    expect(findMany).toHaveBeenCalledTimes(1);
+    expect(findMany.mock.calls[0][0].where.token.in).toEqual(['a', 'b']);
+  });
+
+  it('signs a batch after one lookup, leaving out what may not be opened', async () => {
+    findMany.mockClear();
+    const sign = vi
+      .spyOn(service, 'getPreviewUrlByPath')
+      .mockImplementation(async (_bucket, path) => `/signed/${path}`);
+    const urls = await service.getReferredFileUrls([
+      { token: 'mine', path: 'chat-file/other', mimetype: 'text/html' },
+      { token: 'norow', path: 'chat-file/norow', mimetype: '' },
+      { token: 'appVictim_v3_project', path: 'chat-file/x', mimetype: 'text/plain' },
+      { token: 'away', path: '../private/app/appVictim_v3_project', mimetype: 'text/plain' },
+    ]);
+    const signed = sign.mock.calls.map(([, ...args]) => args);
+    sign.mockRestore();
+
+    expect(Object.fromEntries(urls)).toEqual({
+      mine: '/signed/chat-file/mine',
+      norow: '/signed/chat-file/norow',
+    });
+    expect(findMany).toHaveBeenCalledTimes(1);
+    expect(signed).toEqual([
+      // eslint-disable-next-line @typescript-eslint/naming-convention
+      ['chat-file/mine', 'mine', undefined, { 'Content-Type': 'text/csv' }],
+      ['chat-file/norow', 'referred:chat-file/norow:', undefined, undefined],
+    ]);
+  });
+});

@@ -32,6 +32,7 @@ import { LinkFieldConfig } from '../types/LinkFieldConfig';
 import { LongTextField } from '../types/LongTextField';
 import { MultipleSelectField } from '../types/MultipleSelectField';
 import { NumberField } from '../types/NumberField';
+import { NumberFormatting } from '../types/NumberFormatting';
 import { RatingField } from '../types/RatingField';
 import { SelectOption } from '../types/SelectOption';
 import { SingleLineTextField } from '../types/SingleLineTextField';
@@ -466,10 +467,72 @@ describe('FieldToSpecVisitor', () => {
       expect((result._unsafeUnwrap() as SetNumberValueSpec).value.toValue()).toBe(123);
     });
 
-    it('returns null for non-numeric string in typecast mode', () => {
-      const visitor = FieldToSpecVisitor.create('abc', true);
-      const result = field.accept(visitor);
-      expect(result.isOk()).toBe(true);
+    it('distinguishes a configured currency prefix from an exponent', () => {
+      const currency = NumberField.create({
+        id: createFieldId('currency'),
+        name: createFieldName('Amount'),
+        formatting: NumberFormatting.create({
+          type: 'currency',
+          symbol: 'E',
+          precision: 2,
+        })._unsafeUnwrap(),
+      })._unsafeUnwrap();
+      const convert = (input: string) => {
+        const spec = currency.accept(FieldToSpecVisitor.create(input, true))._unsafeUnwrap();
+        return (spec as SetNumberValueSpec).value.toValue();
+      };
+      expect(convert('E42')).toBe(42);
+      expect(convert('-E1,234.50')).toBe(-1234.5);
+      expect(convert('E1.5E+06')).toBe(1500000);
+      expect(convert('1.5E+06 E')).toBe(1500000);
+    });
+
+    it.each([
+      ['  -.5e+2  ', -50],
+      ['6.02E23', 6.02e23],
+      ['1e3%', 10],
+      ['$1,234.50', 1234.5],
+      ['EUR 42', 42],
+      ['1,234.50 EUR', 1234.5],
+      ['EUR 1,234.50', 1234.5],
+      ['-$1.5E+06', -1500000],
+      ['2e-3 EUR', 0.002],
+      ['abc', null],
+      ['E42', null],
+      ['10 eggs', 10],
+      ['10 e-bikes', 10],
+      ['10 e\u2011bikes', 10],
+      ['10 e bikes', 10],
+      ['3 e mails', 3],
+      ['1 e+', 1],
+      ['1.5 E+06', null],
+      ['1E 3', null],
+      ['1.5E+06 kg', null],
+      ['3 e-mails', 3],
+      ['123 e-books', 123],
+      ['7 e-car', 7],
+      ['116.4 E', 116.4],
+      ['1ee3', null],
+      ['1EE+3', null],
+      ['1ee-2', null],
+      ['12em', 12],
+      ['100ea', 100],
+      ['5 each', 5],
+      ['12.5 euros', 12.5],
+      ['12abc', 12],
+      ['12e', null],
+      ['1e309', null],
+      ['1,000e2', 100000],
+      ['1,00e2', null],
+      ['1e+', null],
+      ['1e', null],
+      ['1e++2', null],
+      ['1e2.5', null],
+      ['1e2e3', null],
+      ['1e999', null],
+    ] as const)('typecasts %s to %s', (input, expected) => {
+      const spec = field.accept(FieldToSpecVisitor.create(input, true))._unsafeUnwrap();
+      expect((spec as SetNumberValueSpec).value.toValue()).toBe(expected);
     });
   });
 
@@ -741,7 +804,11 @@ describe('FieldToSpecVisitor', () => {
           second,
           first,
         ]);
-        for (const values of [[first, 'Second'], ['First', second], [first, { id: '' }]]) {
+        for (const values of [
+          [first, 'Second'],
+          ['First', second],
+          [first, { id: '' }],
+        ]) {
           const result = field.accept(FieldToSpecVisitor.create(values, typecast));
           expect(result._unsafeUnwrapErr().code).toBe('validation.field.invalid_link_format');
         }

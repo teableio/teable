@@ -46,6 +46,12 @@ import type { UserField } from '../types/UserField';
 import { AbstractFieldVisitor } from './AbstractFieldVisitor';
 import { parseDateValue } from './dateValueParser';
 
+type SetFieldValueSpecOptions = {
+  requireUserCollaborator?: boolean;
+  /** The value comes from the storage of this very field and goes back as it was. */
+  stored?: boolean;
+};
+
 /**
  * Visitor that creates SetValueSpec instances for each field type.
  *
@@ -60,9 +66,9 @@ import { parseDateValue } from './dateValueParser';
  */
 export class SetFieldValueSpecFactoryVisitor extends AbstractFieldVisitor<ICellValueSpec> {
   private readonly value: unknown;
-  private readonly options: { requireUserCollaborator?: boolean };
+  private readonly options: SetFieldValueSpecOptions;
 
-  constructor(value: unknown, options: { requireUserCollaborator?: boolean } = {}) {
+  constructor(value: unknown, options: SetFieldValueSpecOptions = {}) {
     super();
     this.value = value;
     this.options = options;
@@ -77,7 +83,7 @@ export class SetFieldValueSpecFactoryVisitor extends AbstractFieldVisitor<ICellV
   }
 
   /**
-   * v1 stores "empty" inputs as null: "" (text), false (checkbox) and []
+   * v1 stores "empty" inputs as null: "" (text, selects), false (checkbox) and []
    * (multi-value fields) are all normalized before hitting storage.
    * v2 must match, otherwise the same API call diverges by engine (T6520).
    */
@@ -86,7 +92,7 @@ export class SetFieldValueSpecFactoryVisitor extends AbstractFieldVisitor<ICellV
   }
 
   private emptyArrayToNull<T>(): T[] | null {
-    if (Array.isArray(this.value) && this.value.length === 0) {
+    if (this.value === '' || (Array.isArray(this.value) && this.value.length === 0)) {
       return null;
     }
     return this.value as T[] | null;
@@ -123,13 +129,13 @@ export class SetFieldValueSpecFactoryVisitor extends AbstractFieldVisitor<ICellV
   }
 
   visitSingleSelectField(field: SingleSelectField): Result<ICellValueSpec, DomainError> {
-    const cellValue = CellValue.fromValidated<string>(this.value as string | null);
-    return ok(new SetSingleSelectValueSpec(field.id(), cellValue));
+    const cellValue = CellValue.fromValidated<string>(this.emptyStringToNull());
+    return ok(new SetSingleSelectValueSpec(field.id(), cellValue, this.options.stored));
   }
 
   visitMultipleSelectField(field: MultipleSelectField): Result<ICellValueSpec, DomainError> {
     const cellValue = CellValue.fromValidated<string[]>(this.emptyArrayToNull<string>());
-    return ok(new SetMultipleSelectValueSpec(field.id(), cellValue));
+    return ok(new SetMultipleSelectValueSpec(field.id(), cellValue, this.options.stored));
   }
 
   visitCheckboxField(field: CheckboxField): Result<ICellValueSpec, DomainError> {

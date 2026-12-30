@@ -34,6 +34,7 @@
     "affectedFields": "Affected fields:",
     "affectedViews": "Affected views:",
     "affectedCells": "Affected cells:",
+    "clearedCells": "Cellules qui seront vidées :",
     "affectedLinkChanges": "Related link changes:",
     "labels": {
       "tables": "Tables",
@@ -832,6 +833,7 @@
       "bannedEmailDomains": "Domaines de messagerie bannis",
       "bannedEmailDomainsDescription": "Les adresses e-mail de ces domaines ne peuvent pas s'inscrire et aucun e-mail d'invitation les concernant ne sera envoyé. Saisissez un domaine puis appuyez sur Entrée pour l'ajouter.",
       "bannedEmailDomainsInvalid": "Saisissez un domaine valide, p. ex. example.com",
+      "bannedEmailDomainsDuplicate": "Déjà dans la liste",
       "allowSpaceInvitation": "Autoriser l'envoi d'invitations à des espaces",
       "allowSpaceInvitationDescription": "Désactiver cette option empêchera les utilisateurs autres que les administrateurs d'inviter d'autres personnes à rejoindre des espaces. Lorsqu'elle est activée, les nouveaux utilisateurs invités par e-mail peuvent compléter leur inscription en cliquant sur le lien d'invitation dans l'e-mail, mais les liens d'invitation partagés ne fonctionneront pas.",
       "allowSpaceCreation": "Autoriser tout le monde à créer de nouveaux espaces",

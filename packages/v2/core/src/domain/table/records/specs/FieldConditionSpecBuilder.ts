@@ -7,6 +7,7 @@ import type { Field } from '../../fields/Field';
 import { FieldType } from '../../fields/FieldType';
 import { CellValueType } from '../../fields/types/CellValueType';
 import type { ConditionalLookupField } from '../../fields/types/ConditionalLookupField';
+import { TimeFormatting } from '../../fields/types/DateTimeFormatting';
 import type { LookupField } from '../../fields/types/LookupField';
 import type { SingleLineTextField } from '../../fields/types/SingleLineTextField';
 import {
@@ -30,6 +31,7 @@ import { LongTextConditionSpec } from './LongTextConditionSpec';
 import { MultipleSelectConditionSpec } from './MultipleSelectConditionSpec';
 import { NumberConditionSpec } from './NumberConditionSpec';
 import { RatingConditionSpec } from './RatingConditionSpec';
+import { resolveRecordConditionDateFormatting } from './RecordConditionDateRange';
 import type { RecordConditionOperator } from './RecordConditionOperators';
 import {
   attachmentConditionOperatorSchema,
@@ -148,6 +150,77 @@ export type FieldConditionSpecInputResolution =
       readonly supportedOperators: ReadonlyArray<RecordConditionOperator>;
     };
 
+/** The field that decides which operators apply: for a lookup, the one it shows. */
+const resolveOperatorField = (field: Field): Result<Field, DomainError> => {
+  const fieldType = field.type();
+  if (fieldType.equals(FieldType.lookup())) return (field as LookupField).innerField();
+  if (fieldType.equals(FieldType.conditionalLookup())) {
+    // If the inner field is not yet resolved (e.g. during field creation), fall back to the
+    // outer field for operator validation.
+    return (field as ConditionalLookupField).innerField().orElse(() => ok(field));
+  }
+  return ok(field);
+};
+
+/** What the conditions on a field depend on. */
+export const getFieldConditionTypes = (
+  field: Field
+): {
+  readonly operatorType: string;
+  readonly valueType: Result<FieldValueType, DomainError>;
+  /** Its dates have no time. Compared with another field, both are then compared by the day. */
+  readonly hasDays: boolean;
+} => ({
+  operatorType: resolveOperatorField(field).unwrapOr(field).type().toString(),
+  valueType: field.accept(new FieldValueTypeVisitor()),
+  hasDays: resolveRecordConditionDateFormatting(field)?.time() === TimeFormatting.None,
+});
+
+const daysSuffix = ':days';
+
+/**
+ * What the conditions on a field depend on: the type that decides their operators, the type of the
+ * values they compare with, and whether its dates have a time. A condition made for one kind can
+ * fail on another: a conditional lookup leaves out what it cannot be compared with, on a lookup
+ * that fails.
+ */
+export const getFieldConditionKind = (field: Field): string => {
+  const { operatorType, valueType, hasDays } = getFieldConditionTypes(field);
+  const types = [
+    ...(field.type().equals(FieldType.conditionalLookup()) ? ['conditional'] : []),
+    // Both text types take the same conditions.
+    operatorType === 'longText' ? 'singleLineText' : operatorType,
+    ...(valueType.isOk()
+      ? [
+          valueType.value.cellValueType.toString(),
+          ...(valueType.value.isMultipleCellValue.isMultiple() ? ['multiple'] : []),
+        ]
+      : []),
+  ].join(':');
+  return hasDays ? `${types}${daysSuffix}` : types;
+};
+
+/**
+ * Whether fields of these kinds take the same conditions. Whether dates have a time matters only
+ * to a comparison with another field: a date condition with a value fits both.
+ */
+export const isSameFieldConditionKind = (
+  kind: string,
+  other: string | undefined,
+  isComparison: boolean
+): boolean => {
+  if (kind === other || isComparison) return kind === other;
+  const typesOf = (each: string) =>
+    each.endsWith(daysSuffix) ? each.slice(0, -daysSuffix.length) : each;
+  return other !== undefined && typesOf(kind) === typesOf(other);
+};
+
+/** The kind of each of the fields, by its id. */
+export const getFieldConditionKinds = (
+  fields: ReadonlyArray<Field>
+): Readonly<Record<string, string>> =>
+  Object.fromEntries(fields.map((field) => [field.id().toString(), getFieldConditionKind(field)]));
+
 /**
  * Resolve the operator an input is actually evaluated with, including the V1 compatibility
  * rewrites `create` applies (checkbox null folding and stale user-operator adaptation).
@@ -161,21 +234,9 @@ export const resolveFieldConditionSpecInput = (
   if (valueTypeResult.isErr()) return err(valueTypeResult.error);
   const valueType = valueTypeResult.value;
 
-  const fieldType = field.type();
-  let operatorField: Field = field;
-
-  if (fieldType.equals(FieldType.lookup())) {
-    const innerResult = (field as LookupField).innerField();
-    if (innerResult.isErr()) return err(innerResult.error);
-    operatorField = innerResult.value;
-  }
-
-  if (fieldType.equals(FieldType.conditionalLookup())) {
-    const innerResult = (field as ConditionalLookupField).innerField();
-    // If the inner field is not yet resolved (e.g. during field creation), fall back to the
-    // outer field for operator validation.
-    if (innerResult.isOk()) operatorField = innerResult.value;
-  }
+  const operatorFieldResult = resolveOperatorField(field);
+  if (operatorFieldResult.isErr()) return err(operatorFieldResult.error);
+  const operatorField = operatorFieldResult.value;
 
   // V1 compatibility: checkbox filters store unchecked as is+null and checked as isNot+null.
   // Other fields use the same shape for incomplete UI filters, which callers should sanitize away.

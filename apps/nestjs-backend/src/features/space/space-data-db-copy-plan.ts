@@ -599,6 +599,7 @@ const buildMigrationSharedTableDefinitions = (input: {
   includeSpacePauseScopes?: boolean;
   sourceHasDeadLetterSeed?: boolean;
   sourceHasRecordTrashMember?: boolean;
+  sourceHasFieldTrashRecord?: boolean;
   sourceHasTrashOrdering?: boolean;
   sourceHasAutoNumberCounter?: boolean;
 }) => {
@@ -642,6 +643,11 @@ const buildMigrationSharedTableDefinitions = (input: {
     {
       table: 'record_trash_member',
       columns: ['operation_id', 'record_id', 'table_id', 'created_time'],
+      whereSql: tablePredicate,
+    },
+    {
+      table: 'field_trash_record',
+      columns: ['trash_id', 'record_id', 'table_id', 'fields', 'created_time'],
       whereSql: tablePredicate,
     },
     {
@@ -885,6 +891,7 @@ const buildMigrationSharedTableDefinitions = (input: {
       (item.table !== 'computed_update_dead_letter_seed' ||
         input.sourceHasDeadLetterSeed !== false) &&
       (item.table !== 'record_trash_member' || input.sourceHasRecordTrashMember !== false) &&
+      (item.table !== 'field_trash_record' || input.sourceHasFieldTrashRecord !== false) &&
       (!['record_trash_action', 'record_trash_receipt'].includes(item.table) ||
         input.sourceHasTrashOrdering !== false) &&
       (item.table !== '__auto_number_counter' || input.sourceHasAutoNumberCounter !== false)
@@ -901,6 +908,7 @@ export const buildMigrationSharedTableSqlCopyPlans = (input: {
   sharedTableIds?: string[];
   sourceHasDeadLetterSeed?: boolean;
   sourceHasRecordTrashMember?: boolean;
+  sourceHasFieldTrashRecord?: boolean;
   sourceHasTrashOrdering?: boolean;
   sourceHasAutoNumberCounter?: boolean;
   includePauseScopes?: boolean;
@@ -933,6 +941,7 @@ export const buildMigrationSharedTablePsqlCopyPlans = (input: {
   snapshotId?: string;
   sourceHasDeadLetterSeed?: boolean;
   sourceHasRecordTrashMember?: boolean;
+  sourceHasFieldTrashRecord?: boolean;
   sourceHasTrashOrdering?: boolean;
   sourceHasAutoNumberCounter?: boolean;
   includePauseScopes?: boolean;
@@ -970,6 +979,7 @@ export const buildMigrationSharedTablePostgresFdwCopyPlans = (input: {
   serverNamePrefix: string;
   sourceHasDeadLetterSeed?: boolean;
   sourceHasRecordTrashMember?: boolean;
+  sourceHasFieldTrashRecord?: boolean;
   sourceHasTrashOrdering?: boolean;
   sourceHasAutoNumberCounter?: boolean;
   includePauseScopes?: boolean;

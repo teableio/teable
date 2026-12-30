@@ -114,6 +114,7 @@ export const envValidationSchema = Joi.object({
   BACKEND_STORED_CREDENTIAL_ENCRYPTION_SECRET_OLD: Joi.string().optional(),
   BACKEND_WELCOME_REWARD_SECRET: Joi.string().optional(),
   BACKEND_WELCOME_REWARD_SECRET_OLD: Joi.string().optional(),
+  BACKEND_WELCOME_REWARD_CREDIT: envIntegerSchema,
   BACKEND_MAIL_ENCRYPTION_KEY: Joi.string().optional(),
   BACKEND_MAIL_ENCRYPTION_IV: Joi.string().optional(),
   BACKEND_STORAGE_ENCRYPTION_KEY: Joi.string().optional(),

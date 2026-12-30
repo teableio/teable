@@ -76,6 +76,7 @@ import { BaseNodeFolderService } from '../base-node/folder/base-node-folder.serv
 import { BaseShareService } from '../base-share/base-share.service';
 import { CanaryService } from '../canary';
 import type { IV2Decision } from '../canary';
+import { collaboratorHeldBy } from '../collaborator/collaborator-principals';
 import { CollaboratorService } from '../collaborator/collaborator.service';
 import { DashboardService } from '../dashboard/dashboard.service';
 import { InvitationService } from '../invitation/invitation.service';
@@ -274,7 +275,7 @@ export class BaseService {
     const collaborators = await this.prismaService.collaborator.findMany({
       where: {
         resourceId: { in: [baseId, spaceId] },
-        principalId: { in: [userId, ...(departmentIds || [])] },
+        ...collaboratorHeldBy(userId, departmentIds),
       },
     });
 
@@ -1511,6 +1512,8 @@ export class BaseService {
   }
 
   async checkMoveBase(baseId: string, targetSpaceId: string): Promise<IMoveBaseCheckVo> {
+    // The answer describes the target space too, so it takes the permission the move itself needs
+    await this.checkBaseCreatePermission(targetSpaceId);
     const source = await this.prismaService.base.findUnique({
       where: { id: baseId },
       select: { runtime: true },

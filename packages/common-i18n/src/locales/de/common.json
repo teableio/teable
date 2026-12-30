@@ -34,6 +34,7 @@
     "affectedFields": "Affected fields:",
     "affectedViews": "Affected views:",
     "affectedCells": "Affected cells:",
+    "clearedCells": "Zellen, die geleert werden:",
     "affectedLinkChanges": "Related link changes:",
     "labels": {
       "tables": "Tables",
@@ -829,6 +830,7 @@
       "bannedEmailDomains": "Gesperrte E-Mail-Domains",
       "bannedEmailDomainsDescription": "E-Mail-Adressen dieser Domains können sich nicht registrieren, und zugehörige Einladungs-E-Mails werden nicht versendet. Domain eingeben und mit der Eingabetaste hinzufügen.",
       "bannedEmailDomainsInvalid": "Geben Sie eine gültige Domain ein, z. B. example.com",
+      "bannedEmailDomainsDuplicate": "Bereits in der Liste",
       "allowSpaceInvitation": "Erlauben Sie das Versenden von Space-Einladungen",
       "allowSpaceInvitationDescription": "Die Deaktivierung dieser Option verhindert, dass andere Benutzer als Administratoren andere Benutzer zu Spaces einladen können. Wenn aktiviert, können neue Benutzer, die per E-Mail eingeladen wurden, die Registrierung durch Klicken auf den Einladungslink in der E-Mail abschließen, aber freigegebene Einladungslinks funktionieren nicht.",
       "allowSpaceCreation": "Jedem die Möglichkeit geben, neue Space anzulegen",

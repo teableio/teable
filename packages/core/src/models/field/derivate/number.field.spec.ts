@@ -105,6 +105,68 @@ describe('NumberFieldCore', () => {
     expect(multipleLookupField.convertStringToCellValue('1.234')).toBeNull();
   });
 
+  it.each([
+    ['1.5E+06', 1500000],
+    ['2.5E-03', 0.0025],
+    ['-1E5', -100000],
+    ['  -.5e+2  ', -50],
+    ['1e3%', 10],
+    ['$1,234.50', 1234.5],
+    ['EUR 42', 42],
+    ['1,234.50 EUR', 1234.5],
+    ['EUR 1,234.50', 1234.5],
+    ['-$1.5E+06', -1500000],
+    ['E42', null],
+    ['10 eggs', 10],
+    ['10 e-bikes', 10],
+    ['10 e\u2011bikes', 10],
+    ['10 e bikes', 10],
+    ['3 e mails', 3],
+    ['1 e+', 1],
+    ['1.5 E+06', null],
+    ['1E 3', null],
+    ['1.5E+06 kg', null],
+    ['3 e-mails', 3],
+    ['123 e-books', 123],
+    ['7 e-car', 7],
+    ['116.4 E', 116.4],
+    ['1ee3', null],
+    ['1EE+3', null],
+    ['1ee-2', null],
+    ['12em', 12],
+    ['100ea', 100],
+    ['5 each', 5],
+    ['12.5 euros', 12.5],
+    ['12abc', 12],
+    ['12e', null],
+    ['1e309', null],
+    ['1,000e2', 100000],
+    ['1,00e2', null],
+    ['1e2e3', null],
+    ['1e+', null],
+    ['1e2.5', null],
+    ['1e999', null],
+  ] as const)('converts %s without losing the exponent', (input, expected) => {
+    expect(field.convertStringToCellValue(input)).toBe(expected);
+  });
+
+  it('keeps quantities with hyphenated units in a currency field', () => {
+    field.options = {
+      formatting: { type: NumberFormattingType.Currency, symbol: 'kr', precision: 2 },
+    };
+    expect(field.convertStringToCellValue('12 e-bikes')).toBe(12);
+  });
+
+  it('round-trips a currency symbol that looks like an exponent marker', () => {
+    field.options = {
+      formatting: { type: NumberFormattingType.Currency, symbol: 'E', precision: 2 },
+    };
+    expect(field.convertStringToCellValue(field.cellValue2String(-1234.5))).toBe(-1234.5);
+    expect(field.convertStringToCellValue('E42')).toBe(42);
+    expect(field.convertStringToCellValue('E1.5E+06')).toBe(1500000);
+    expect(field.convertStringToCellValue('1.5E+06 E')).toBe(1500000);
+  });
+
   it('should repair invalid value', () => {
     expect(field.repair('1.234')).toBe(1.234);
     expect(field.repair('abc')).toBeNull();

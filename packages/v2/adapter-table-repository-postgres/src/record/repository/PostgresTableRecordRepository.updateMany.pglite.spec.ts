@@ -1,4 +1,7 @@
 /* eslint-disable require-yield */
+import { setImmediate } from 'node:timers/promises';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { PGlite } from '@electric-sql/pglite';
 import {
   PostgresUnitOfWork,
@@ -29,6 +32,7 @@ import type {
   ISpecification,
   ITableRecordConditionSpecVisitor,
   TableRecord,
+  UpdateManyStreamProgress,
 } from '@teable/v2-core';
 import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
 import type { Dialect, QueryResult } from 'kysely';
@@ -51,6 +55,7 @@ import type {
 } from '../computed';
 import type { DynamicDB } from '../query-builder';
 import { createNoopEventBus } from './__tests__/helpers/createNoopEventBus';
+import { UNBOUNDED_STREAM_BEFORE_IMAGE_LIMIT } from './BeforeImageBuffer';
 import { PostgresRecordMutationSnapshotCaptureService } from './PostgresRecordMutationSnapshotCaptureService';
 import { PostgresTableRecordRepository } from './PostgresTableRecordRepository';
 
@@ -203,12 +208,20 @@ const createNoopRecordOrderCalculator = (): IRecordOrderCalculator => {
   };
 };
 
-const createRepository = (db: Kysely<DynamicDB>, table: Table) => {
+const createRepository = (
+  db: Kysely<DynamicDB>,
+  table: Table,
+  computed: {
+    planner?: Partial<ComputedUpdatePlanner>;
+    strategy?: Partial<IUpdateStrategy>;
+    outbox?: Partial<IComputedUpdateOutbox>;
+  } = {}
+) => {
   const logger = createLogger();
-  const computedUpdatePlanner = createNoopComputedPlanner(table);
+  const computedUpdatePlanner = Object.assign(createNoopComputedPlanner(table), computed.planner);
   const computedFieldUpdater = {} as ComputedFieldUpdater;
-  const computedUpdateStrategy = createNoopStrategy();
-  const computedUpdateOutbox = createNoopOutbox();
+  const computedUpdateStrategy = { ...createNoopStrategy(), ...computed.strategy };
+  const computedUpdateOutbox = { ...createNoopOutbox(), ...computed.outbox };
   const hasher = createNoopHasher();
 
   return new PostgresTableRecordRepository(
@@ -1014,6 +1027,125 @@ describe('PostgresTableRecordRepository.updateMany (pglite)', () => {
         oldFieldValues: { [statusFieldId.toString()]: 'Open' },
       });
     }
+  });
+
+  describe('with a stream that may not fit in memory', () => {
+    setFlagsFromString('--expose-gc');
+    const collectGarbage = runInNewContext('gc') as () => void;
+
+    /** Each batch gives one record an amount, and a condition reads its status too. */
+    const giveAmounts = async (seed: string, count: number, statusLength: number) => {
+      const storage = await createTableWithStorage(db, seed);
+      const { table, schemaName, tableName, amountFieldId, statusFieldId } = storage;
+      createdSchemas.push(schemaName);
+      const ids = Array.from({ length: count }, (_, index) => createId('rec', String(index)));
+      await sql`
+        INSERT INTO ${sql.table(`${schemaName}.${tableName}`)} (
+          __id, __created_time, __created_by, __last_modified_time, __last_modified_by,
+          __version, col_status
+        )
+        SELECT id, NOW(), 'seed', NOW(), 'seed', 1, repeat('x', ${statusLength}::int)
+        FROM unnest(${ids}::text[]) id
+      `.execute(db);
+
+      let asked = 0;
+      const tasks: Array<Parameters<IComputedUpdateOutbox['enqueueSeedTask']>[0]> = [];
+      const repository = createRepository(db as unknown as Kysely<DynamicDB>, table, {
+        planner: {
+          resolveBeforeImageRequirements: async () => {
+            asked++;
+            return ok({
+              needsBeforeImage: true,
+              requiredFieldIds: [amountFieldId, statusFieldId].map((id) =>
+                FieldId.create(id)._unsafeUnwrap()
+              ),
+            });
+          },
+        },
+        strategy: { mode: 'async' },
+        outbox: {
+          enqueueSeedTask: async (task) => {
+            tasks.push(task);
+            return ok({ taskId: 'test', merged: false });
+          },
+        },
+      });
+      const told: Array<{ recordId: string; oldFields: string[] }> = [];
+      let first: WeakRef<object> | undefined;
+      const result = await repository.updateManyStream(
+        {
+          operationAttribution: startOperationAttribution(),
+          actorId: ActorId.create('tester')._unsafeUnwrap(),
+        },
+        table,
+        (async function* () {
+          for (const [index, id] of ids.entries()) {
+            yield ok([
+              table
+                .updateRecord(
+                  RecordId.create(id)._unsafeUnwrap(),
+                  new Map([[amountFieldId, index]])
+                )
+                ._unsafeUnwrap(),
+            ]);
+          }
+          await setImmediate();
+          collectGarbage();
+        })(),
+        {
+          unbounded: true,
+          onBatchUpdated: ({ updatedRecords: [record] }: UpdateManyStreamProgress) => {
+            first ??= new WeakRef(record!.oldFieldValues);
+            told.push({
+              recordId: record!.recordId.toString(),
+              oldFields: Object.keys(record!.oldFieldValues),
+            });
+          },
+        }
+      );
+      expect(told.map(({ recordId }) => recordId)).toEqual(ids);
+      expect(tasks).toHaveLength(1);
+      expect(tasks[0]!.seedRecordIds).toEqual(ids);
+      return {
+        ...storage,
+        ids,
+        asked,
+        told,
+        first,
+        task: tasks[0]!,
+        result: result._unsafeUnwrap(),
+      };
+    };
+
+    it('leaves what it wrote to who hears of the batches', async () => {
+      const { ids, result, first, task } = await giveAmounts('unbounded-small', 3, 4);
+
+      expect(result).toEqual({ totalUpdated: 3, updatedRecords: [] });
+      expect(first?.deref(), 'the old values of a batch must be collectible').toBeUndefined();
+      expect(task.beforeImageRecords).toEqual(
+        ids.map((recordId) => ({
+          recordId,
+          fieldValuesByDbName: { col_amount: null, col_status: 'xxxx' },
+        }))
+      );
+    });
+
+    it('lets go of all old values for conditions once they are too much', async () => {
+      const length = Math.ceil(UNBOUNDED_STREAM_BEFORE_IMAGE_LIMIT / 3);
+      const { amountFieldId, statusFieldId, asked, told, task } = await giveAmounts(
+        'unbounded-large',
+        5,
+        length
+      );
+
+      // Those of the third record are over the limit, so nobody reads them of the last two.
+      expect(asked).toBe(3);
+      expect(told.map(({ oldFields }) => oldFields.sort())).toEqual([
+        ...Array(3).fill([amountFieldId, statusFieldId].sort()),
+        ...Array(2).fill([amountFieldId]),
+      ]);
+      expect(task.beforeImageRecords).toEqual([]);
+    });
   });
 
   it('does not update explicit stream rows when requested values are unchanged', async () => {

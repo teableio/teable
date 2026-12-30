@@ -1,5 +1,6 @@
 import { v2DataDbTokens } from '@teable/v2-adapter-db-postgres-shared';
 import {
+  installRegexpValidation,
   installUndoCaptureGlobals,
   NodeImportEventSpoolFactory,
   PostgresDataQueryExecutor,
@@ -382,7 +383,11 @@ const initializeContainer = async <TRealtime extends IRealtimeEngine>(
   const realtime = (options.realtime ?? new LocalRealtimeEngine()) as TRealtime;
   registerRealtime(container, realtime);
   if (bootstrap) {
-    await bootstrapLocalDatabase(container.resolve<Kysely<unknown>>(v2DataDbTokens.db), actor);
+    const db = container.resolve<Kysely<unknown>>(v2DataDbTokens.db);
+    if (options.backend.kind === 'postgres') {
+      await installRegexpValidation(db, options.backend.typeValidationSchema);
+    }
+    await bootstrapLocalDatabase(db, actor);
   }
   const attachments = options.attachments
     ? await options.attachments({ container, backend })

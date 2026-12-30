@@ -58,15 +58,12 @@ exports[`binary comparison operators > 'Eq' 'attachment' '=' 'date' 1`] = `
       ELSE COALESCE(fe.elem->>'title', fe.elem->>'name', fe.elem #>> '{}')
     END
     FROM (SELECT (COALESCE(NULLIF(("t"."Attachment")::jsonb, 'null'::jsonb), '[]'::jsonb) -> 0) AS elem) AS fe) AS value), "__formula_2" AS MATERIALIZED (SELECT (CASE
-      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT (SELECT value FROM "__formula_1") AS val) AS v) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v)) THEN ((SELECT (CASE
+      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT (SELECT value FROM "__formula_1") AS val) AS v) AND (("t"."Date")::timestamptz IS NOT NULL)) THEN ((SELECT (CASE
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL
-      END) FROM (SELECT (SELECT value FROM "__formula_1") AS val) AS v) = (SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v))
+      END) FROM (SELECT (SELECT value FROM "__formula_1") AS val) AS v) = DATE_TRUNC('minute', ("t"."Date")::timestamptz, 'UTC'))
       ELSE (COALESCE((SELECT value FROM "__formula_1"), '') = COALESCE(TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), ''))
     END) AS value) SELECT (SELECT value FROM "__formula_2"))",
 }
@@ -264,15 +261,12 @@ exports[`binary comparison operators > 'Eq' 'checkbox' '=' 'date' 1`] = `
   "result": "false",
   "rightType": "date",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE
-      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT ("t"."Checkbox")::text AS val) AS v) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v)) THEN ((SELECT (CASE
+      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT ("t"."Checkbox")::text AS val) AS v) AND (("t"."Date")::timestamptz IS NOT NULL)) THEN ((SELECT (CASE
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL
-      END) FROM (SELECT ("t"."Checkbox")::text AS val) AS v) = (SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v))
+      END) FROM (SELECT ("t"."Checkbox")::text AS val) AS v) = DATE_TRUNC('minute', ("t"."Date")::timestamptz, 'UTC'))
       ELSE (COALESCE(("t"."Checkbox")::text, '') = COALESCE(TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), ''))
     END) AS value) SELECT (SELECT value FROM "__formula_0"))",
 }
@@ -459,15 +453,7 @@ exports[`binary comparison operators > 'Eq' 'createdTime' '=' 'createdTime' 1`] 
   "result": "true",
   "rightType": "createdTime",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE
-      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."CreatedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."CreatedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v)) THEN ((SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."CreatedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v) = (SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."CreatedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v))
+      WHEN ((("t"."CreatedTime")::timestamptz IS NOT NULL) AND (("t"."CreatedTime")::timestamptz IS NOT NULL)) THEN (DATE_TRUNC('minute', ("t"."CreatedTime")::timestamptz, 'UTC') = DATE_TRUNC('minute', ("t"."CreatedTime")::timestamptz, 'UTC'))
       ELSE (COALESCE(TO_CHAR(("t"."CreatedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), '') = COALESCE(TO_CHAR(("t"."CreatedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), ''))
     END) AS value) SELECT (SELECT value FROM "__formula_0"))",
 }
@@ -495,15 +481,7 @@ exports[`binary comparison operators > 'Eq' 'date' '=' 'date' 1`] = `
   "result": "true",
   "rightType": "date",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE
-      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v)) THEN ((SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v) = (SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v))
+      WHEN ((("t"."Date")::timestamptz IS NOT NULL) AND (("t"."Date")::timestamptz IS NOT NULL)) THEN (DATE_TRUNC('minute', ("t"."Date")::timestamptz, 'UTC') = DATE_TRUNC('minute', ("t"."Date")::timestamptz, 'UTC'))
       ELSE (COALESCE(TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), '') = COALESCE(TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), ''))
     END) AS value) SELECT (SELECT value FROM "__formula_0"))",
 }
@@ -538,11 +516,8 @@ exports[`binary comparison operators > 'Eq' 'date' '=' 'link' 1`] = `
   "result": "false",
   "rightType": "link",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE
-      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT COALESCE(("t"."LinkType")::jsonb->>'title', ("t"."LinkType")::jsonb->>'name', ("t"."LinkType")::jsonb #>> '{}') AS val) AS v)) THEN ((SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v) = (SELECT (CASE
+      WHEN ((("t"."Date")::timestamptz IS NOT NULL) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT COALESCE(("t"."LinkType")::jsonb->>'title', ("t"."LinkType")::jsonb->>'name', ("t"."LinkType")::jsonb #>> '{}') AS val) AS v)) THEN (DATE_TRUNC('minute', ("t"."Date")::timestamptz, 'UTC') = (SELECT (CASE
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL
@@ -585,11 +560,8 @@ exports[`binary comparison operators > 'Eq' 'date' '=' 'user' 1`] = `
       ELSE COALESCE(fe.elem->>'title', fe.elem->>'name', fe.elem #>> '{}')
     END
     FROM (SELECT (COALESCE(NULLIF(("t"."User")::jsonb, 'null'::jsonb), '[]'::jsonb) -> 0) AS elem) AS fe) AS value), "__formula_1" AS MATERIALIZED (SELECT (CASE
-      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT (SELECT value FROM "__formula_0") AS val) AS v)) THEN ((SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v) = (SELECT (CASE
+      WHEN ((("t"."Date")::timestamptz IS NOT NULL) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT (SELECT value FROM "__formula_0") AS val) AS v)) THEN (DATE_TRUNC('minute', ("t"."Date")::timestamptz, 'UTC') = (SELECT (CASE
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL
@@ -968,15 +940,7 @@ exports[`binary comparison operators > 'Eq' 'lastModifiedTime' '=' 'lastModified
   "result": "true",
   "rightType": "lastModifiedTime",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE
-      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."LastModifiedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."LastModifiedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v)) THEN ((SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."LastModifiedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v) = (SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."LastModifiedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v))
+      WHEN ((("t"."LastModifiedTime")::timestamptz IS NOT NULL) AND (("t"."LastModifiedTime")::timestamptz IS NOT NULL)) THEN (DATE_TRUNC('minute', ("t"."LastModifiedTime")::timestamptz, 'UTC') = DATE_TRUNC('minute', ("t"."LastModifiedTime")::timestamptz, 'UTC'))
       ELSE (COALESCE(TO_CHAR(("t"."LastModifiedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), '') = COALESCE(TO_CHAR(("t"."LastModifiedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), ''))
     END) AS value) SELECT (SELECT value FROM "__formula_0"))",
 }
@@ -1173,15 +1137,12 @@ exports[`binary comparison operators > 'Eq' 'multipleSelect' '=' 'date' 1`] = `
       ELSE fe.elem #>> '{}'
     END
     FROM (SELECT (COALESCE(NULLIF(("t"."MultipleSelect")::jsonb, 'null'::jsonb), '[]'::jsonb) -> 0) AS elem) AS fe) AS value), "__formula_1" AS MATERIALIZED (SELECT (CASE
-      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT (SELECT value FROM "__formula_0") AS val) AS v) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v)) THEN ((SELECT (CASE
+      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT (SELECT value FROM "__formula_0") AS val) AS v) AND (("t"."Date")::timestamptz IS NOT NULL)) THEN ((SELECT (CASE
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL
-      END) FROM (SELECT (SELECT value FROM "__formula_0") AS val) AS v) = (SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v))
+      END) FROM (SELECT (SELECT value FROM "__formula_0") AS val) AS v) = DATE_TRUNC('minute', ("t"."Date")::timestamptz, 'UTC'))
       ELSE (COALESCE((SELECT value FROM "__formula_0"), '') = COALESCE(TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), ''))
     END) AS value) SELECT (SELECT value FROM "__formula_1"))",
 }
@@ -1917,15 +1878,12 @@ exports[`binary comparison operators > 'Eq' 'singleLineText' '=' 'date' 1`] = `
   "result": "false",
   "rightType": "date",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE
-      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT "t"."SingleLineText" AS val) AS v) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v)) THEN ((SELECT (CASE
+      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT "t"."SingleLineText" AS val) AS v) AND (("t"."Date")::timestamptz IS NOT NULL)) THEN ((SELECT (CASE
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL
-      END) FROM (SELECT "t"."SingleLineText" AS val) AS v) = (SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v))
+      END) FROM (SELECT "t"."SingleLineText" AS val) AS v) = DATE_TRUNC('minute', ("t"."Date")::timestamptz, 'UTC'))
       ELSE (COALESCE("t"."SingleLineText", '') = COALESCE(TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), ''))
     END) AS value) SELECT (SELECT value FROM "__formula_0"))",
 }
@@ -2245,15 +2203,12 @@ exports[`binary comparison operators > 'Eq' 'singleSelect' '=' 'date' 1`] = `
   "result": "false",
   "rightType": "date",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE
-      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT "t"."SingleSelect" AS val) AS v) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v)) THEN ((SELECT (CASE
+      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT "t"."SingleSelect" AS val) AS v) AND (("t"."Date")::timestamptz IS NOT NULL)) THEN ((SELECT (CASE
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL
-      END) FROM (SELECT "t"."SingleSelect" AS val) AS v) = (SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v))
+      END) FROM (SELECT "t"."SingleSelect" AS val) AS v) = DATE_TRUNC('minute', ("t"."Date")::timestamptz, 'UTC'))
       ELSE (COALESCE("t"."SingleSelect", '') = COALESCE(TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), ''))
     END) AS value) SELECT (SELECT value FROM "__formula_0"))",
 }
@@ -2487,15 +2442,12 @@ exports[`binary comparison operators > 'Gt' 'attachment' '>' 'date' 1`] = `
       ELSE COALESCE(fe.elem->>'title', fe.elem->>'name', fe.elem #>> '{}')
     END
     FROM (SELECT (COALESCE(NULLIF(("t"."Attachment")::jsonb, 'null'::jsonb), '[]'::jsonb) -> 0) AS elem) AS fe) AS value), "__formula_2" AS MATERIALIZED (SELECT (CASE
-      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT (SELECT value FROM "__formula_1") AS val) AS v) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v)) THEN ((SELECT (CASE
+      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT (SELECT value FROM "__formula_1") AS val) AS v) AND (("t"."Date")::timestamptz IS NOT NULL)) THEN ((SELECT (CASE
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL
-      END) FROM (SELECT (SELECT value FROM "__formula_1") AS val) AS v) > (SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v))
+      END) FROM (SELECT (SELECT value FROM "__formula_1") AS val) AS v) > DATE_TRUNC('minute', ("t"."Date")::timestamptz, 'UTC'))
       ELSE (COALESCE((SELECT value FROM "__formula_1"), '') > COALESCE(TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), ''))
     END) AS value) SELECT (SELECT value FROM "__formula_2"))",
 }
@@ -2693,15 +2645,12 @@ exports[`binary comparison operators > 'Gt' 'checkbox' '>' 'date' 1`] = `
   "result": "true",
   "rightType": "date",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE
-      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT ("t"."Checkbox")::text AS val) AS v) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v)) THEN ((SELECT (CASE
+      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT ("t"."Checkbox")::text AS val) AS v) AND (("t"."Date")::timestamptz IS NOT NULL)) THEN ((SELECT (CASE
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL
-      END) FROM (SELECT ("t"."Checkbox")::text AS val) AS v) > (SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v))
+      END) FROM (SELECT ("t"."Checkbox")::text AS val) AS v) > DATE_TRUNC('minute', ("t"."Date")::timestamptz, 'UTC'))
       ELSE (COALESCE(("t"."Checkbox")::text, '') > COALESCE(TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), ''))
     END) AS value) SELECT (SELECT value FROM "__formula_0"))",
 }
@@ -2888,15 +2837,7 @@ exports[`binary comparison operators > 'Gt' 'createdTime' '>' 'createdTime' 1`] 
   "result": "false",
   "rightType": "createdTime",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE
-      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."CreatedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."CreatedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v)) THEN ((SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."CreatedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v) > (SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."CreatedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v))
+      WHEN ((("t"."CreatedTime")::timestamptz IS NOT NULL) AND (("t"."CreatedTime")::timestamptz IS NOT NULL)) THEN (DATE_TRUNC('minute', ("t"."CreatedTime")::timestamptz, 'UTC') > DATE_TRUNC('minute', ("t"."CreatedTime")::timestamptz, 'UTC'))
       ELSE (COALESCE(TO_CHAR(("t"."CreatedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), '') > COALESCE(TO_CHAR(("t"."CreatedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), ''))
     END) AS value) SELECT (SELECT value FROM "__formula_0"))",
 }
@@ -2924,15 +2865,7 @@ exports[`binary comparison operators > 'Gt' 'date' '>' 'date' 1`] = `
   "result": "false",
   "rightType": "date",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE
-      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v)) THEN ((SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v) > (SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v))
+      WHEN ((("t"."Date")::timestamptz IS NOT NULL) AND (("t"."Date")::timestamptz IS NOT NULL)) THEN (DATE_TRUNC('minute', ("t"."Date")::timestamptz, 'UTC') > DATE_TRUNC('minute', ("t"."Date")::timestamptz, 'UTC'))
       ELSE (COALESCE(TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), '') > COALESCE(TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), ''))
     END) AS value) SELECT (SELECT value FROM "__formula_0"))",
 }
@@ -2967,11 +2900,8 @@ exports[`binary comparison operators > 'Gt' 'date' '>' 'link' 1`] = `
   "result": "true",
   "rightType": "link",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE
-      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT COALESCE(("t"."LinkType")::jsonb->>'title', ("t"."LinkType")::jsonb->>'name', ("t"."LinkType")::jsonb #>> '{}') AS val) AS v)) THEN ((SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v) > (SELECT (CASE
+      WHEN ((("t"."Date")::timestamptz IS NOT NULL) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT COALESCE(("t"."LinkType")::jsonb->>'title', ("t"."LinkType")::jsonb->>'name', ("t"."LinkType")::jsonb #>> '{}') AS val) AS v)) THEN (DATE_TRUNC('minute', ("t"."Date")::timestamptz, 'UTC') > (SELECT (CASE
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL
@@ -3014,11 +2944,8 @@ exports[`binary comparison operators > 'Gt' 'date' '>' 'user' 1`] = `
       ELSE COALESCE(fe.elem->>'title', fe.elem->>'name', fe.elem #>> '{}')
     END
     FROM (SELECT (COALESCE(NULLIF(("t"."User")::jsonb, 'null'::jsonb), '[]'::jsonb) -> 0) AS elem) AS fe) AS value), "__formula_1" AS MATERIALIZED (SELECT (CASE
-      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT (SELECT value FROM "__formula_0") AS val) AS v)) THEN ((SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v) > (SELECT (CASE
+      WHEN ((("t"."Date")::timestamptz IS NOT NULL) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT (SELECT value FROM "__formula_0") AS val) AS v)) THEN (DATE_TRUNC('minute', ("t"."Date")::timestamptz, 'UTC') > (SELECT (CASE
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL
@@ -3397,15 +3324,7 @@ exports[`binary comparison operators > 'Gt' 'lastModifiedTime' '>' 'lastModified
   "result": "false",
   "rightType": "lastModifiedTime",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE
-      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."LastModifiedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."LastModifiedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v)) THEN ((SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."LastModifiedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v) > (SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."LastModifiedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v))
+      WHEN ((("t"."LastModifiedTime")::timestamptz IS NOT NULL) AND (("t"."LastModifiedTime")::timestamptz IS NOT NULL)) THEN (DATE_TRUNC('minute', ("t"."LastModifiedTime")::timestamptz, 'UTC') > DATE_TRUNC('minute', ("t"."LastModifiedTime")::timestamptz, 'UTC'))
       ELSE (COALESCE(TO_CHAR(("t"."LastModifiedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), '') > COALESCE(TO_CHAR(("t"."LastModifiedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), ''))
     END) AS value) SELECT (SELECT value FROM "__formula_0"))",
 }
@@ -3602,15 +3521,12 @@ exports[`binary comparison operators > 'Gt' 'multipleSelect' '>' 'date' 1`] = `
       ELSE fe.elem #>> '{}'
     END
     FROM (SELECT (COALESCE(NULLIF(("t"."MultipleSelect")::jsonb, 'null'::jsonb), '[]'::jsonb) -> 0) AS elem) AS fe) AS value), "__formula_1" AS MATERIALIZED (SELECT (CASE
-      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT (SELECT value FROM "__formula_0") AS val) AS v) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v)) THEN ((SELECT (CASE
+      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT (SELECT value FROM "__formula_0") AS val) AS v) AND (("t"."Date")::timestamptz IS NOT NULL)) THEN ((SELECT (CASE
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL
-      END) FROM (SELECT (SELECT value FROM "__formula_0") AS val) AS v) > (SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v))
+      END) FROM (SELECT (SELECT value FROM "__formula_0") AS val) AS v) > DATE_TRUNC('minute', ("t"."Date")::timestamptz, 'UTC'))
       ELSE (COALESCE((SELECT value FROM "__formula_0"), '') > COALESCE(TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), ''))
     END) AS value) SELECT (SELECT value FROM "__formula_1"))",
 }
@@ -4346,15 +4262,12 @@ exports[`binary comparison operators > 'Gt' 'singleLineText' '>' 'date' 1`] = `
   "result": "false",
   "rightType": "date",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE
-      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT "t"."SingleLineText" AS val) AS v) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v)) THEN ((SELECT (CASE
+      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT "t"."SingleLineText" AS val) AS v) AND (("t"."Date")::timestamptz IS NOT NULL)) THEN ((SELECT (CASE
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL
-      END) FROM (SELECT "t"."SingleLineText" AS val) AS v) > (SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v))
+      END) FROM (SELECT "t"."SingleLineText" AS val) AS v) > DATE_TRUNC('minute', ("t"."Date")::timestamptz, 'UTC'))
       ELSE (COALESCE("t"."SingleLineText", '') > COALESCE(TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), ''))
     END) AS value) SELECT (SELECT value FROM "__formula_0"))",
 }
@@ -4674,15 +4587,12 @@ exports[`binary comparison operators > 'Gt' 'singleSelect' '>' 'date' 1`] = `
   "result": "false",
   "rightType": "date",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE
-      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT "t"."SingleSelect" AS val) AS v) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v)) THEN ((SELECT (CASE
+      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT "t"."SingleSelect" AS val) AS v) AND (("t"."Date")::timestamptz IS NOT NULL)) THEN ((SELECT (CASE
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL
-      END) FROM (SELECT "t"."SingleSelect" AS val) AS v) > (SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v))
+      END) FROM (SELECT "t"."SingleSelect" AS val) AS v) > DATE_TRUNC('minute', ("t"."Date")::timestamptz, 'UTC'))
       ELSE (COALESCE("t"."SingleSelect", '') > COALESCE(TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), ''))
     END) AS value) SELECT (SELECT value FROM "__formula_0"))",
 }
@@ -4916,15 +4826,12 @@ exports[`binary comparison operators > 'Gte' 'attachment' '>=' 'date' 1`] = `
       ELSE COALESCE(fe.elem->>'title', fe.elem->>'name', fe.elem #>> '{}')
     END
     FROM (SELECT (COALESCE(NULLIF(("t"."Attachment")::jsonb, 'null'::jsonb), '[]'::jsonb) -> 0) AS elem) AS fe) AS value), "__formula_2" AS MATERIALIZED (SELECT (CASE
-      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT (SELECT value FROM "__formula_1") AS val) AS v) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v)) THEN ((SELECT (CASE
+      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT (SELECT value FROM "__formula_1") AS val) AS v) AND (("t"."Date")::timestamptz IS NOT NULL)) THEN ((SELECT (CASE
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL
-      END) FROM (SELECT (SELECT value FROM "__formula_1") AS val) AS v) >= (SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v))
+      END) FROM (SELECT (SELECT value FROM "__formula_1") AS val) AS v) >= DATE_TRUNC('minute', ("t"."Date")::timestamptz, 'UTC'))
       ELSE (COALESCE((SELECT value FROM "__formula_1"), '') >= COALESCE(TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), ''))
     END) AS value) SELECT (SELECT value FROM "__formula_2"))",
 }
@@ -5122,15 +5029,12 @@ exports[`binary comparison operators > 'Gte' 'checkbox' '>=' 'date' 1`] = `
   "result": "true",
   "rightType": "date",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE
-      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT ("t"."Checkbox")::text AS val) AS v) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v)) THEN ((SELECT (CASE
+      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT ("t"."Checkbox")::text AS val) AS v) AND (("t"."Date")::timestamptz IS NOT NULL)) THEN ((SELECT (CASE
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL
-      END) FROM (SELECT ("t"."Checkbox")::text AS val) AS v) >= (SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v))
+      END) FROM (SELECT ("t"."Checkbox")::text AS val) AS v) >= DATE_TRUNC('minute', ("t"."Date")::timestamptz, 'UTC'))
       ELSE (COALESCE(("t"."Checkbox")::text, '') >= COALESCE(TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), ''))
     END) AS value) SELECT (SELECT value FROM "__formula_0"))",
 }
@@ -5317,15 +5221,7 @@ exports[`binary comparison operators > 'Gte' 'createdTime' '>=' 'createdTime' 1`
   "result": "true",
   "rightType": "createdTime",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE
-      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."CreatedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."CreatedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v)) THEN ((SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."CreatedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v) >= (SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."CreatedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v))
+      WHEN ((("t"."CreatedTime")::timestamptz IS NOT NULL) AND (("t"."CreatedTime")::timestamptz IS NOT NULL)) THEN (DATE_TRUNC('minute', ("t"."CreatedTime")::timestamptz, 'UTC') >= DATE_TRUNC('minute', ("t"."CreatedTime")::timestamptz, 'UTC'))
       ELSE (COALESCE(TO_CHAR(("t"."CreatedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), '') >= COALESCE(TO_CHAR(("t"."CreatedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), ''))
     END) AS value) SELECT (SELECT value FROM "__formula_0"))",
 }
@@ -5353,15 +5249,7 @@ exports[`binary comparison operators > 'Gte' 'date' '>=' 'date' 1`] = `
   "result": "true",
   "rightType": "date",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE
-      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v)) THEN ((SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v) >= (SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v))
+      WHEN ((("t"."Date")::timestamptz IS NOT NULL) AND (("t"."Date")::timestamptz IS NOT NULL)) THEN (DATE_TRUNC('minute', ("t"."Date")::timestamptz, 'UTC') >= DATE_TRUNC('minute', ("t"."Date")::timestamptz, 'UTC'))
       ELSE (COALESCE(TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), '') >= COALESCE(TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), ''))
     END) AS value) SELECT (SELECT value FROM "__formula_0"))",
 }
@@ -5396,11 +5284,8 @@ exports[`binary comparison operators > 'Gte' 'date' '>=' 'link' 1`] = `
   "result": "true",
   "rightType": "link",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE
-      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT COALESCE(("t"."LinkType")::jsonb->>'title', ("t"."LinkType")::jsonb->>'name', ("t"."LinkType")::jsonb #>> '{}') AS val) AS v)) THEN ((SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v) >= (SELECT (CASE
+      WHEN ((("t"."Date")::timestamptz IS NOT NULL) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT COALESCE(("t"."LinkType")::jsonb->>'title', ("t"."LinkType")::jsonb->>'name', ("t"."LinkType")::jsonb #>> '{}') AS val) AS v)) THEN (DATE_TRUNC('minute', ("t"."Date")::timestamptz, 'UTC') >= (SELECT (CASE
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL
@@ -5443,11 +5328,8 @@ exports[`binary comparison operators > 'Gte' 'date' '>=' 'user' 1`] = `
       ELSE COALESCE(fe.elem->>'title', fe.elem->>'name', fe.elem #>> '{}')
     END
     FROM (SELECT (COALESCE(NULLIF(("t"."User")::jsonb, 'null'::jsonb), '[]'::jsonb) -> 0) AS elem) AS fe) AS value), "__formula_1" AS MATERIALIZED (SELECT (CASE
-      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT (SELECT value FROM "__formula_0") AS val) AS v)) THEN ((SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v) >= (SELECT (CASE
+      WHEN ((("t"."Date")::timestamptz IS NOT NULL) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT (SELECT value FROM "__formula_0") AS val) AS v)) THEN (DATE_TRUNC('minute', ("t"."Date")::timestamptz, 'UTC') >= (SELECT (CASE
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL
@@ -5826,15 +5708,7 @@ exports[`binary comparison operators > 'Gte' 'lastModifiedTime' '>=' 'lastModifi
   "result": "true",
   "rightType": "lastModifiedTime",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE
-      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."LastModifiedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."LastModifiedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v)) THEN ((SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."LastModifiedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v) >= (SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."LastModifiedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v))
+      WHEN ((("t"."LastModifiedTime")::timestamptz IS NOT NULL) AND (("t"."LastModifiedTime")::timestamptz IS NOT NULL)) THEN (DATE_TRUNC('minute', ("t"."LastModifiedTime")::timestamptz, 'UTC') >= DATE_TRUNC('minute', ("t"."LastModifiedTime")::timestamptz, 'UTC'))
       ELSE (COALESCE(TO_CHAR(("t"."LastModifiedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), '') >= COALESCE(TO_CHAR(("t"."LastModifiedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), ''))
     END) AS value) SELECT (SELECT value FROM "__formula_0"))",
 }
@@ -6031,15 +5905,12 @@ exports[`binary comparison operators > 'Gte' 'multipleSelect' '>=' 'date' 1`] = 
       ELSE fe.elem #>> '{}'
     END
     FROM (SELECT (COALESCE(NULLIF(("t"."MultipleSelect")::jsonb, 'null'::jsonb), '[]'::jsonb) -> 0) AS elem) AS fe) AS value), "__formula_1" AS MATERIALIZED (SELECT (CASE
-      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT (SELECT value FROM "__formula_0") AS val) AS v) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v)) THEN ((SELECT (CASE
+      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT (SELECT value FROM "__formula_0") AS val) AS v) AND (("t"."Date")::timestamptz IS NOT NULL)) THEN ((SELECT (CASE
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL
-      END) FROM (SELECT (SELECT value FROM "__formula_0") AS val) AS v) >= (SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v))
+      END) FROM (SELECT (SELECT value FROM "__formula_0") AS val) AS v) >= DATE_TRUNC('minute', ("t"."Date")::timestamptz, 'UTC'))
       ELSE (COALESCE((SELECT value FROM "__formula_0"), '') >= COALESCE(TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), ''))
     END) AS value) SELECT (SELECT value FROM "__formula_1"))",
 }
@@ -6775,15 +6646,12 @@ exports[`binary comparison operators > 'Gte' 'singleLineText' '>=' 'date' 1`] = 
   "result": "false",
   "rightType": "date",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE
-      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT "t"."SingleLineText" AS val) AS v) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v)) THEN ((SELECT (CASE
+      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT "t"."SingleLineText" AS val) AS v) AND (("t"."Date")::timestamptz IS NOT NULL)) THEN ((SELECT (CASE
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL
-      END) FROM (SELECT "t"."SingleLineText" AS val) AS v) >= (SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v))
+      END) FROM (SELECT "t"."SingleLineText" AS val) AS v) >= DATE_TRUNC('minute', ("t"."Date")::timestamptz, 'UTC'))
       ELSE (COALESCE("t"."SingleLineText", '') >= COALESCE(TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), ''))
     END) AS value) SELECT (SELECT value FROM "__formula_0"))",
 }
@@ -7103,15 +6971,12 @@ exports[`binary comparison operators > 'Gte' 'singleSelect' '>=' 'date' 1`] = `
   "result": "false",
   "rightType": "date",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE
-      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT "t"."SingleSelect" AS val) AS v) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v)) THEN ((SELECT (CASE
+      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT "t"."SingleSelect" AS val) AS v) AND (("t"."Date")::timestamptz IS NOT NULL)) THEN ((SELECT (CASE
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL
-      END) FROM (SELECT "t"."SingleSelect" AS val) AS v) >= (SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v))
+      END) FROM (SELECT "t"."SingleSelect" AS val) AS v) >= DATE_TRUNC('minute', ("t"."Date")::timestamptz, 'UTC'))
       ELSE (COALESCE("t"."SingleSelect", '') >= COALESCE(TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), ''))
     END) AS value) SELECT (SELECT value FROM "__formula_0"))",
 }
@@ -7345,15 +7210,12 @@ exports[`binary comparison operators > 'Lt' 'attachment' '<' 'date' 1`] = `
       ELSE COALESCE(fe.elem->>'title', fe.elem->>'name', fe.elem #>> '{}')
     END
     FROM (SELECT (COALESCE(NULLIF(("t"."Attachment")::jsonb, 'null'::jsonb), '[]'::jsonb) -> 0) AS elem) AS fe) AS value), "__formula_2" AS MATERIALIZED (SELECT (CASE
-      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT (SELECT value FROM "__formula_1") AS val) AS v) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v)) THEN ((SELECT (CASE
+      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT (SELECT value FROM "__formula_1") AS val) AS v) AND (("t"."Date")::timestamptz IS NOT NULL)) THEN ((SELECT (CASE
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL
-      END) FROM (SELECT (SELECT value FROM "__formula_1") AS val) AS v) < (SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v))
+      END) FROM (SELECT (SELECT value FROM "__formula_1") AS val) AS v) < DATE_TRUNC('minute', ("t"."Date")::timestamptz, 'UTC'))
       ELSE (COALESCE((SELECT value FROM "__formula_1"), '') < COALESCE(TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), ''))
     END) AS value) SELECT (SELECT value FROM "__formula_2"))",
 }
@@ -7551,15 +7413,12 @@ exports[`binary comparison operators > 'Lt' 'checkbox' '<' 'date' 1`] = `
   "result": "false",
   "rightType": "date",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE
-      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT ("t"."Checkbox")::text AS val) AS v) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v)) THEN ((SELECT (CASE
+      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT ("t"."Checkbox")::text AS val) AS v) AND (("t"."Date")::timestamptz IS NOT NULL)) THEN ((SELECT (CASE
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL
-      END) FROM (SELECT ("t"."Checkbox")::text AS val) AS v) < (SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v))
+      END) FROM (SELECT ("t"."Checkbox")::text AS val) AS v) < DATE_TRUNC('minute', ("t"."Date")::timestamptz, 'UTC'))
       ELSE (COALESCE(("t"."Checkbox")::text, '') < COALESCE(TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), ''))
     END) AS value) SELECT (SELECT value FROM "__formula_0"))",
 }
@@ -7746,15 +7605,7 @@ exports[`binary comparison operators > 'Lt' 'createdTime' '<' 'createdTime' 1`] 
   "result": "false",
   "rightType": "createdTime",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE
-      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."CreatedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."CreatedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v)) THEN ((SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."CreatedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v) < (SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."CreatedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v))
+      WHEN ((("t"."CreatedTime")::timestamptz IS NOT NULL) AND (("t"."CreatedTime")::timestamptz IS NOT NULL)) THEN (DATE_TRUNC('minute', ("t"."CreatedTime")::timestamptz, 'UTC') < DATE_TRUNC('minute', ("t"."CreatedTime")::timestamptz, 'UTC'))
       ELSE (COALESCE(TO_CHAR(("t"."CreatedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), '') < COALESCE(TO_CHAR(("t"."CreatedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), ''))
     END) AS value) SELECT (SELECT value FROM "__formula_0"))",
 }
@@ -7782,15 +7633,7 @@ exports[`binary comparison operators > 'Lt' 'date' '<' 'date' 1`] = `
   "result": "false",
   "rightType": "date",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE
-      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v)) THEN ((SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v) < (SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v))
+      WHEN ((("t"."Date")::timestamptz IS NOT NULL) AND (("t"."Date")::timestamptz IS NOT NULL)) THEN (DATE_TRUNC('minute', ("t"."Date")::timestamptz, 'UTC') < DATE_TRUNC('minute', ("t"."Date")::timestamptz, 'UTC'))
       ELSE (COALESCE(TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), '') < COALESCE(TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), ''))
     END) AS value) SELECT (SELECT value FROM "__formula_0"))",
 }
@@ -7825,11 +7668,8 @@ exports[`binary comparison operators > 'Lt' 'date' '<' 'link' 1`] = `
   "result": "false",
   "rightType": "link",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE
-      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT COALESCE(("t"."LinkType")::jsonb->>'title', ("t"."LinkType")::jsonb->>'name', ("t"."LinkType")::jsonb #>> '{}') AS val) AS v)) THEN ((SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v) < (SELECT (CASE
+      WHEN ((("t"."Date")::timestamptz IS NOT NULL) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT COALESCE(("t"."LinkType")::jsonb->>'title', ("t"."LinkType")::jsonb->>'name', ("t"."LinkType")::jsonb #>> '{}') AS val) AS v)) THEN (DATE_TRUNC('minute', ("t"."Date")::timestamptz, 'UTC') < (SELECT (CASE
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL
@@ -7872,11 +7712,8 @@ exports[`binary comparison operators > 'Lt' 'date' '<' 'user' 1`] = `
       ELSE COALESCE(fe.elem->>'title', fe.elem->>'name', fe.elem #>> '{}')
     END
     FROM (SELECT (COALESCE(NULLIF(("t"."User")::jsonb, 'null'::jsonb), '[]'::jsonb) -> 0) AS elem) AS fe) AS value), "__formula_1" AS MATERIALIZED (SELECT (CASE
-      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT (SELECT value FROM "__formula_0") AS val) AS v)) THEN ((SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v) < (SELECT (CASE
+      WHEN ((("t"."Date")::timestamptz IS NOT NULL) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT (SELECT value FROM "__formula_0") AS val) AS v)) THEN (DATE_TRUNC('minute', ("t"."Date")::timestamptz, 'UTC') < (SELECT (CASE
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL
@@ -8255,15 +8092,7 @@ exports[`binary comparison operators > 'Lt' 'lastModifiedTime' '<' 'lastModified
   "result": "false",
   "rightType": "lastModifiedTime",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE
-      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."LastModifiedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."LastModifiedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v)) THEN ((SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."LastModifiedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v) < (SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."LastModifiedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v))
+      WHEN ((("t"."LastModifiedTime")::timestamptz IS NOT NULL) AND (("t"."LastModifiedTime")::timestamptz IS NOT NULL)) THEN (DATE_TRUNC('minute', ("t"."LastModifiedTime")::timestamptz, 'UTC') < DATE_TRUNC('minute', ("t"."LastModifiedTime")::timestamptz, 'UTC'))
       ELSE (COALESCE(TO_CHAR(("t"."LastModifiedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), '') < COALESCE(TO_CHAR(("t"."LastModifiedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), ''))
     END) AS value) SELECT (SELECT value FROM "__formula_0"))",
 }
@@ -8460,15 +8289,12 @@ exports[`binary comparison operators > 'Lt' 'multipleSelect' '<' 'date' 1`] = `
       ELSE fe.elem #>> '{}'
     END
     FROM (SELECT (COALESCE(NULLIF(("t"."MultipleSelect")::jsonb, 'null'::jsonb), '[]'::jsonb) -> 0) AS elem) AS fe) AS value), "__formula_1" AS MATERIALIZED (SELECT (CASE
-      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT (SELECT value FROM "__formula_0") AS val) AS v) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v)) THEN ((SELECT (CASE
+      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT (SELECT value FROM "__formula_0") AS val) AS v) AND (("t"."Date")::timestamptz IS NOT NULL)) THEN ((SELECT (CASE
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL
-      END) FROM (SELECT (SELECT value FROM "__formula_0") AS val) AS v) < (SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v))
+      END) FROM (SELECT (SELECT value FROM "__formula_0") AS val) AS v) < DATE_TRUNC('minute', ("t"."Date")::timestamptz, 'UTC'))
       ELSE (COALESCE((SELECT value FROM "__formula_0"), '') < COALESCE(TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), ''))
     END) AS value) SELECT (SELECT value FROM "__formula_1"))",
 }
@@ -9204,15 +9030,12 @@ exports[`binary comparison operators > 'Lt' 'singleLineText' '<' 'date' 1`] = `
   "result": "true",
   "rightType": "date",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE
-      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT "t"."SingleLineText" AS val) AS v) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v)) THEN ((SELECT (CASE
+      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT "t"."SingleLineText" AS val) AS v) AND (("t"."Date")::timestamptz IS NOT NULL)) THEN ((SELECT (CASE
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL
-      END) FROM (SELECT "t"."SingleLineText" AS val) AS v) < (SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v))
+      END) FROM (SELECT "t"."SingleLineText" AS val) AS v) < DATE_TRUNC('minute', ("t"."Date")::timestamptz, 'UTC'))
       ELSE (COALESCE("t"."SingleLineText", '') < COALESCE(TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), ''))
     END) AS value) SELECT (SELECT value FROM "__formula_0"))",
 }
@@ -9532,15 +9355,12 @@ exports[`binary comparison operators > 'Lt' 'singleSelect' '<' 'date' 1`] = `
   "result": "true",
   "rightType": "date",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE
-      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT "t"."SingleSelect" AS val) AS v) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v)) THEN ((SELECT (CASE
+      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT "t"."SingleSelect" AS val) AS v) AND (("t"."Date")::timestamptz IS NOT NULL)) THEN ((SELECT (CASE
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL
-      END) FROM (SELECT "t"."SingleSelect" AS val) AS v) < (SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v))
+      END) FROM (SELECT "t"."SingleSelect" AS val) AS v) < DATE_TRUNC('minute', ("t"."Date")::timestamptz, 'UTC'))
       ELSE (COALESCE("t"."SingleSelect", '') < COALESCE(TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), ''))
     END) AS value) SELECT (SELECT value FROM "__formula_0"))",
 }
@@ -9774,15 +9594,12 @@ exports[`binary comparison operators > 'Lte' 'attachment' '<=' 'date' 1`] = `
       ELSE COALESCE(fe.elem->>'title', fe.elem->>'name', fe.elem #>> '{}')
     END
     FROM (SELECT (COALESCE(NULLIF(("t"."Attachment")::jsonb, 'null'::jsonb), '[]'::jsonb) -> 0) AS elem) AS fe) AS value), "__formula_2" AS MATERIALIZED (SELECT (CASE
-      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT (SELECT value FROM "__formula_1") AS val) AS v) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v)) THEN ((SELECT (CASE
+      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT (SELECT value FROM "__formula_1") AS val) AS v) AND (("t"."Date")::timestamptz IS NOT NULL)) THEN ((SELECT (CASE
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL
-      END) FROM (SELECT (SELECT value FROM "__formula_1") AS val) AS v) <= (SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v))
+      END) FROM (SELECT (SELECT value FROM "__formula_1") AS val) AS v) <= DATE_TRUNC('minute', ("t"."Date")::timestamptz, 'UTC'))
       ELSE (COALESCE((SELECT value FROM "__formula_1"), '') <= COALESCE(TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), ''))
     END) AS value) SELECT (SELECT value FROM "__formula_2"))",
 }
@@ -9980,15 +9797,12 @@ exports[`binary comparison operators > 'Lte' 'checkbox' '<=' 'date' 1`] = `
   "result": "false",
   "rightType": "date",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE
-      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT ("t"."Checkbox")::text AS val) AS v) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v)) THEN ((SELECT (CASE
+      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT ("t"."Checkbox")::text AS val) AS v) AND (("t"."Date")::timestamptz IS NOT NULL)) THEN ((SELECT (CASE
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL
-      END) FROM (SELECT ("t"."Checkbox")::text AS val) AS v) <= (SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v))
+      END) FROM (SELECT ("t"."Checkbox")::text AS val) AS v) <= DATE_TRUNC('minute', ("t"."Date")::timestamptz, 'UTC'))
       ELSE (COALESCE(("t"."Checkbox")::text, '') <= COALESCE(TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), ''))
     END) AS value) SELECT (SELECT value FROM "__formula_0"))",
 }
@@ -10175,15 +9989,7 @@ exports[`binary comparison operators > 'Lte' 'createdTime' '<=' 'createdTime' 1`
   "result": "true",
   "rightType": "createdTime",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE
-      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."CreatedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."CreatedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v)) THEN ((SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."CreatedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v) <= (SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."CreatedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v))
+      WHEN ((("t"."CreatedTime")::timestamptz IS NOT NULL) AND (("t"."CreatedTime")::timestamptz IS NOT NULL)) THEN (DATE_TRUNC('minute', ("t"."CreatedTime")::timestamptz, 'UTC') <= DATE_TRUNC('minute', ("t"."CreatedTime")::timestamptz, 'UTC'))
       ELSE (COALESCE(TO_CHAR(("t"."CreatedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), '') <= COALESCE(TO_CHAR(("t"."CreatedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), ''))
     END) AS value) SELECT (SELECT value FROM "__formula_0"))",
 }
@@ -10211,15 +10017,7 @@ exports[`binary comparison operators > 'Lte' 'date' '<=' 'date' 1`] = `
   "result": "true",
   "rightType": "date",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE
-      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v)) THEN ((SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v) <= (SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v))
+      WHEN ((("t"."Date")::timestamptz IS NOT NULL) AND (("t"."Date")::timestamptz IS NOT NULL)) THEN (DATE_TRUNC('minute', ("t"."Date")::timestamptz, 'UTC') <= DATE_TRUNC('minute', ("t"."Date")::timestamptz, 'UTC'))
       ELSE (COALESCE(TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), '') <= COALESCE(TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), ''))
     END) AS value) SELECT (SELECT value FROM "__formula_0"))",
 }
@@ -10254,11 +10052,8 @@ exports[`binary comparison operators > 'Lte' 'date' '<=' 'link' 1`] = `
   "result": "false",
   "rightType": "link",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE
-      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT COALESCE(("t"."LinkType")::jsonb->>'title', ("t"."LinkType")::jsonb->>'name', ("t"."LinkType")::jsonb #>> '{}') AS val) AS v)) THEN ((SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v) <= (SELECT (CASE
+      WHEN ((("t"."Date")::timestamptz IS NOT NULL) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT COALESCE(("t"."LinkType")::jsonb->>'title', ("t"."LinkType")::jsonb->>'name', ("t"."LinkType")::jsonb #>> '{}') AS val) AS v)) THEN (DATE_TRUNC('minute', ("t"."Date")::timestamptz, 'UTC') <= (SELECT (CASE
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL
@@ -10301,11 +10096,8 @@ exports[`binary comparison operators > 'Lte' 'date' '<=' 'user' 1`] = `
       ELSE COALESCE(fe.elem->>'title', fe.elem->>'name', fe.elem #>> '{}')
     END
     FROM (SELECT (COALESCE(NULLIF(("t"."User")::jsonb, 'null'::jsonb), '[]'::jsonb) -> 0) AS elem) AS fe) AS value), "__formula_1" AS MATERIALIZED (SELECT (CASE
-      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT (SELECT value FROM "__formula_0") AS val) AS v)) THEN ((SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v) <= (SELECT (CASE
+      WHEN ((("t"."Date")::timestamptz IS NOT NULL) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT (SELECT value FROM "__formula_0") AS val) AS v)) THEN (DATE_TRUNC('minute', ("t"."Date")::timestamptz, 'UTC') <= (SELECT (CASE
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL
@@ -10684,15 +10476,7 @@ exports[`binary comparison operators > 'Lte' 'lastModifiedTime' '<=' 'lastModifi
   "result": "true",
   "rightType": "lastModifiedTime",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE
-      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."LastModifiedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."LastModifiedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v)) THEN ((SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."LastModifiedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v) <= (SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."LastModifiedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v))
+      WHEN ((("t"."LastModifiedTime")::timestamptz IS NOT NULL) AND (("t"."LastModifiedTime")::timestamptz IS NOT NULL)) THEN (DATE_TRUNC('minute', ("t"."LastModifiedTime")::timestamptz, 'UTC') <= DATE_TRUNC('minute', ("t"."LastModifiedTime")::timestamptz, 'UTC'))
       ELSE (COALESCE(TO_CHAR(("t"."LastModifiedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), '') <= COALESCE(TO_CHAR(("t"."LastModifiedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), ''))
     END) AS value) SELECT (SELECT value FROM "__formula_0"))",
 }
@@ -10889,15 +10673,12 @@ exports[`binary comparison operators > 'Lte' 'multipleSelect' '<=' 'date' 1`] = 
       ELSE fe.elem #>> '{}'
     END
     FROM (SELECT (COALESCE(NULLIF(("t"."MultipleSelect")::jsonb, 'null'::jsonb), '[]'::jsonb) -> 0) AS elem) AS fe) AS value), "__formula_1" AS MATERIALIZED (SELECT (CASE
-      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT (SELECT value FROM "__formula_0") AS val) AS v) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v)) THEN ((SELECT (CASE
+      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT (SELECT value FROM "__formula_0") AS val) AS v) AND (("t"."Date")::timestamptz IS NOT NULL)) THEN ((SELECT (CASE
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL
-      END) FROM (SELECT (SELECT value FROM "__formula_0") AS val) AS v) <= (SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v))
+      END) FROM (SELECT (SELECT value FROM "__formula_0") AS val) AS v) <= DATE_TRUNC('minute', ("t"."Date")::timestamptz, 'UTC'))
       ELSE (COALESCE((SELECT value FROM "__formula_0"), '') <= COALESCE(TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), ''))
     END) AS value) SELECT (SELECT value FROM "__formula_1"))",
 }
@@ -11633,15 +11414,12 @@ exports[`binary comparison operators > 'Lte' 'singleLineText' '<=' 'date' 1`] = 
   "result": "true",
   "rightType": "date",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE
-      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT "t"."SingleLineText" AS val) AS v) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v)) THEN ((SELECT (CASE
+      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT "t"."SingleLineText" AS val) AS v) AND (("t"."Date")::timestamptz IS NOT NULL)) THEN ((SELECT (CASE
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL
-      END) FROM (SELECT "t"."SingleLineText" AS val) AS v) <= (SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v))
+      END) FROM (SELECT "t"."SingleLineText" AS val) AS v) <= DATE_TRUNC('minute', ("t"."Date")::timestamptz, 'UTC'))
       ELSE (COALESCE("t"."SingleLineText", '') <= COALESCE(TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), ''))
     END) AS value) SELECT (SELECT value FROM "__formula_0"))",
 }
@@ -11961,15 +11739,12 @@ exports[`binary comparison operators > 'Lte' 'singleSelect' '<=' 'date' 1`] = `
   "result": "true",
   "rightType": "date",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE
-      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT "t"."SingleSelect" AS val) AS v) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v)) THEN ((SELECT (CASE
+      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT "t"."SingleSelect" AS val) AS v) AND (("t"."Date")::timestamptz IS NOT NULL)) THEN ((SELECT (CASE
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL
-      END) FROM (SELECT "t"."SingleSelect" AS val) AS v) <= (SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v))
+      END) FROM (SELECT "t"."SingleSelect" AS val) AS v) <= DATE_TRUNC('minute', ("t"."Date")::timestamptz, 'UTC'))
       ELSE (COALESCE("t"."SingleSelect", '') <= COALESCE(TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), ''))
     END) AS value) SELECT (SELECT value FROM "__formula_0"))",
 }
@@ -12203,15 +11978,12 @@ exports[`binary comparison operators > 'Neq' 'attachment' '!=' 'date' 1`] = `
       ELSE COALESCE(fe.elem->>'title', fe.elem->>'name', fe.elem #>> '{}')
     END
     FROM (SELECT (COALESCE(NULLIF(("t"."Attachment")::jsonb, 'null'::jsonb), '[]'::jsonb) -> 0) AS elem) AS fe) AS value), "__formula_2" AS MATERIALIZED (SELECT (CASE
-      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT (SELECT value FROM "__formula_1") AS val) AS v) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v)) THEN ((SELECT (CASE
+      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT (SELECT value FROM "__formula_1") AS val) AS v) AND (("t"."Date")::timestamptz IS NOT NULL)) THEN ((SELECT (CASE
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL
-      END) FROM (SELECT (SELECT value FROM "__formula_1") AS val) AS v) <> (SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v))
+      END) FROM (SELECT (SELECT value FROM "__formula_1") AS val) AS v) <> DATE_TRUNC('minute', ("t"."Date")::timestamptz, 'UTC'))
       ELSE (COALESCE((SELECT value FROM "__formula_1"), '') <> COALESCE(TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), ''))
     END) AS value) SELECT (SELECT value FROM "__formula_2"))",
 }
@@ -12409,15 +12181,12 @@ exports[`binary comparison operators > 'Neq' 'checkbox' '!=' 'date' 1`] = `
   "result": "true",
   "rightType": "date",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE
-      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT ("t"."Checkbox")::text AS val) AS v) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v)) THEN ((SELECT (CASE
+      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT ("t"."Checkbox")::text AS val) AS v) AND (("t"."Date")::timestamptz IS NOT NULL)) THEN ((SELECT (CASE
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL
-      END) FROM (SELECT ("t"."Checkbox")::text AS val) AS v) <> (SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v))
+      END) FROM (SELECT ("t"."Checkbox")::text AS val) AS v) <> DATE_TRUNC('minute', ("t"."Date")::timestamptz, 'UTC'))
       ELSE (COALESCE(("t"."Checkbox")::text, '') <> COALESCE(TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), ''))
     END) AS value) SELECT (SELECT value FROM "__formula_0"))",
 }
@@ -12604,15 +12373,7 @@ exports[`binary comparison operators > 'Neq' 'createdTime' '!=' 'createdTime' 1`
   "result": "false",
   "rightType": "createdTime",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE
-      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."CreatedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."CreatedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v)) THEN ((SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."CreatedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v) <> (SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."CreatedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v))
+      WHEN ((("t"."CreatedTime")::timestamptz IS NOT NULL) AND (("t"."CreatedTime")::timestamptz IS NOT NULL)) THEN (DATE_TRUNC('minute', ("t"."CreatedTime")::timestamptz, 'UTC') <> DATE_TRUNC('minute', ("t"."CreatedTime")::timestamptz, 'UTC'))
       ELSE (COALESCE(TO_CHAR(("t"."CreatedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), '') <> COALESCE(TO_CHAR(("t"."CreatedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), ''))
     END) AS value) SELECT (SELECT value FROM "__formula_0"))",
 }
@@ -12640,15 +12401,7 @@ exports[`binary comparison operators > 'Neq' 'date' '!=' 'date' 1`] = `
   "result": "false",
   "rightType": "date",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE
-      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v)) THEN ((SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v) <> (SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v))
+      WHEN ((("t"."Date")::timestamptz IS NOT NULL) AND (("t"."Date")::timestamptz IS NOT NULL)) THEN (DATE_TRUNC('minute', ("t"."Date")::timestamptz, 'UTC') <> DATE_TRUNC('minute', ("t"."Date")::timestamptz, 'UTC'))
       ELSE (COALESCE(TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), '') <> COALESCE(TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), ''))
     END) AS value) SELECT (SELECT value FROM "__formula_0"))",
 }
@@ -12683,11 +12436,8 @@ exports[`binary comparison operators > 'Neq' 'date' '!=' 'link' 1`] = `
   "result": "true",
   "rightType": "link",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE
-      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT COALESCE(("t"."LinkType")::jsonb->>'title', ("t"."LinkType")::jsonb->>'name', ("t"."LinkType")::jsonb #>> '{}') AS val) AS v)) THEN ((SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v) <> (SELECT (CASE
+      WHEN ((("t"."Date")::timestamptz IS NOT NULL) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT COALESCE(("t"."LinkType")::jsonb->>'title', ("t"."LinkType")::jsonb->>'name', ("t"."LinkType")::jsonb #>> '{}') AS val) AS v)) THEN (DATE_TRUNC('minute', ("t"."Date")::timestamptz, 'UTC') <> (SELECT (CASE
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL
@@ -12730,11 +12480,8 @@ exports[`binary comparison operators > 'Neq' 'date' '!=' 'user' 1`] = `
       ELSE COALESCE(fe.elem->>'title', fe.elem->>'name', fe.elem #>> '{}')
     END
     FROM (SELECT (COALESCE(NULLIF(("t"."User")::jsonb, 'null'::jsonb), '[]'::jsonb) -> 0) AS elem) AS fe) AS value), "__formula_1" AS MATERIALIZED (SELECT (CASE
-      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT (SELECT value FROM "__formula_0") AS val) AS v)) THEN ((SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v) <> (SELECT (CASE
+      WHEN ((("t"."Date")::timestamptz IS NOT NULL) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT (SELECT value FROM "__formula_0") AS val) AS v)) THEN (DATE_TRUNC('minute', ("t"."Date")::timestamptz, 'UTC') <> (SELECT (CASE
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL
@@ -13113,15 +12860,7 @@ exports[`binary comparison operators > 'Neq' 'lastModifiedTime' '!=' 'lastModifi
   "result": "false",
   "rightType": "lastModifiedTime",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE
-      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."LastModifiedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."LastModifiedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v)) THEN ((SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."LastModifiedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v) <> (SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."LastModifiedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v))
+      WHEN ((("t"."LastModifiedTime")::timestamptz IS NOT NULL) AND (("t"."LastModifiedTime")::timestamptz IS NOT NULL)) THEN (DATE_TRUNC('minute', ("t"."LastModifiedTime")::timestamptz, 'UTC') <> DATE_TRUNC('minute', ("t"."LastModifiedTime")::timestamptz, 'UTC'))
       ELSE (COALESCE(TO_CHAR(("t"."LastModifiedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), '') <> COALESCE(TO_CHAR(("t"."LastModifiedTime")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), ''))
     END) AS value) SELECT (SELECT value FROM "__formula_0"))",
 }
@@ -13318,15 +13057,12 @@ exports[`binary comparison operators > 'Neq' 'multipleSelect' '!=' 'date' 1`] = 
       ELSE fe.elem #>> '{}'
     END
     FROM (SELECT (COALESCE(NULLIF(("t"."MultipleSelect")::jsonb, 'null'::jsonb), '[]'::jsonb) -> 0) AS elem) AS fe) AS value), "__formula_1" AS MATERIALIZED (SELECT (CASE
-      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT (SELECT value FROM "__formula_0") AS val) AS v) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v)) THEN ((SELECT (CASE
+      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT (SELECT value FROM "__formula_0") AS val) AS v) AND (("t"."Date")::timestamptz IS NOT NULL)) THEN ((SELECT (CASE
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL
-      END) FROM (SELECT (SELECT value FROM "__formula_0") AS val) AS v) <> (SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v))
+      END) FROM (SELECT (SELECT value FROM "__formula_0") AS val) AS v) <> DATE_TRUNC('minute', ("t"."Date")::timestamptz, 'UTC'))
       ELSE (COALESCE((SELECT value FROM "__formula_0"), '') <> COALESCE(TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), ''))
     END) AS value) SELECT (SELECT value FROM "__formula_1"))",
 }
@@ -14062,15 +13798,12 @@ exports[`binary comparison operators > 'Neq' 'singleLineText' '!=' 'date' 1`] = 
   "result": "true",
   "rightType": "date",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE
-      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT "t"."SingleLineText" AS val) AS v) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v)) THEN ((SELECT (CASE
+      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT "t"."SingleLineText" AS val) AS v) AND (("t"."Date")::timestamptz IS NOT NULL)) THEN ((SELECT (CASE
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL
-      END) FROM (SELECT "t"."SingleLineText" AS val) AS v) <> (SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v))
+      END) FROM (SELECT "t"."SingleLineText" AS val) AS v) <> DATE_TRUNC('minute', ("t"."Date")::timestamptz, 'UTC'))
       ELSE (COALESCE("t"."SingleLineText", '') <> COALESCE(TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), ''))
     END) AS value) SELECT (SELECT value FROM "__formula_0"))",
 }
@@ -14390,15 +14123,12 @@ exports[`binary comparison operators > 'Neq' 'singleSelect' '!=' 'date' 1`] = `
   "result": "true",
   "rightType": "date",
   "sql": "(WITH "__formula_0" AS MATERIALIZED (SELECT (CASE
-      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT "t"."SingleSelect" AS val) AS v) AND (SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v)) THEN ((SELECT (CASE
+      WHEN ((SELECT (__teable_input_is_valid((v.val)::text, 'timestamptz') OR __teable_input_is_valid((v.val)::text, 'timestamp')) FROM (SELECT "t"."SingleSelect" AS val) AS v) AND (("t"."Date")::timestamptz IS NOT NULL)) THEN ((SELECT (CASE
+        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') AND (((v.val)::text ~ '^[[:space:]]*([0-9]{8}|[0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})[[:space:]]*$') OR ((v.val)::text ~* '[0-9][[:space:]T]+[0-9]{1,2}:[0-9]{2}(:[0-9]{1,2})?([.][0-9]+)?( *[AP]M)?[[:space:]]*$')) THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
         WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
         ELSE NULL
-      END) FROM (SELECT "t"."SingleSelect" AS val) AS v) <> (SELECT (CASE
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamptz') THEN ((v.val)::text)::timestamptz
-        WHEN __teable_input_is_valid((v.val)::text, 'timestamp') THEN ((v.val)::text)::timestamp AT TIME ZONE 'UTC'
-        ELSE NULL
-      END) FROM (SELECT TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI') AS val) AS v))
+      END) FROM (SELECT "t"."SingleSelect" AS val) AS v) <> DATE_TRUNC('minute', ("t"."Date")::timestamptz, 'UTC'))
       ELSE (COALESCE("t"."SingleSelect", '') <> COALESCE(TO_CHAR(("t"."Date")::timestamptz AT TIME ZONE 'UTC', 'YYYY/MM/DD HH24:MI'), ''))
     END) AS value) SELECT (SELECT value FROM "__formula_0"))",
 }

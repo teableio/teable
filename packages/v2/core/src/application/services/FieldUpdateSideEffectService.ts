@@ -381,7 +381,7 @@ export class FieldUpdateSideEffectService {
         const updateResult = yield* await service.tableUpdateFlow.execute(
           context,
           { table: currentTable },
-          (table) => ok(TableUpdateResult.create(table, viewColumnMetaCleanupSpec)),
+          (table) => table.update((mutator) => mutator.applySpecs([viewColumnMetaCleanupSpec])),
           { publishEvents: false }
         );
         currentTable = updateResult.table;

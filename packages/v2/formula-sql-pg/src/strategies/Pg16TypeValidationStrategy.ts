@@ -1,5 +1,9 @@
 import { sqlText, type FormulaCompileBudget } from '../FormulaCompileBudget';
-import type { IPgTypeValidationStrategy, PgValidationType } from '../PgTypeValidationStrategy';
+import {
+  validationSchemaSql,
+  type IPgTypeValidationStrategy,
+  type PgValidationType,
+} from '../PgTypeValidationStrategy';
 
 /**
  * PostgreSQL 16+ type validation strategy.
@@ -8,6 +12,12 @@ import type { IPgTypeValidationStrategy, PgValidationType } from '../PgTypeValid
  * This function returns TRUE if the input can be safely cast to the specified type.
  */
 export class Pg16TypeValidationStrategy implements IPgTypeValidationStrategy {
+  readonly schemaSql: string;
+
+  constructor(dataSchema?: string) {
+    this.schemaSql = validationSchemaSql(dataSchema);
+  }
+
   isValidForType(
     valueSql: string,
     typeName: PgValidationType,

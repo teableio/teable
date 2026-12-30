@@ -1,7 +1,6 @@
 import { err, ok } from 'neverthrow';
 import type { Result } from 'neverthrow';
 
-import type { RecordFilter, RecordFilterNode } from '../../../queries/RecordFilterDto';
 import { domainError, type DomainError } from '../../shared/DomainError';
 import { Entity } from '../../shared/Entity';
 import type { Field } from '../fields/Field';
@@ -19,7 +18,6 @@ import type { ViewName } from './ViewName';
 import type { ViewOrder } from './ViewOrder';
 import { ViewProperties } from './ViewProperties';
 import type { ViewQueryDefaults } from './ViewQueryDefaults';
-import { ViewQueryDefaults as ViewQueryDefaultsValue } from './ViewQueryDefaults';
 import { ViewType } from './ViewType';
 import type { ViewVersion } from './ViewVersion';
 import type { IViewVisitor } from './visitors/IViewVisitor';
@@ -235,34 +233,9 @@ export abstract class View extends Entity<ViewId> implements OnTeableViewFieldDe
     const queryDefaultsResult = this.queryDefaults();
     if (queryDefaultsResult.isErr()) return err(queryDefaultsResult.error);
     const currentQueryDefaults = queryDefaultsResult.value;
-    const currentQueryDefaultsDto = currentQueryDefaults.toDto();
-
-    const nextFilter = this.removeFieldReferenceFromFilter(
-      currentQueryDefaultsDto.filter,
-      deletedFieldId
+    const nextQueryDefaultsResult = currentQueryDefaults.withoutFields(
+      (fieldId) => fieldId === deletedFieldId
     );
-    const nextSort = currentQueryDefaultsDto.sort?.filter(
-      (item) => item.fieldId !== deletedFieldId
-    );
-    const nextGroup = currentQueryDefaultsDto.group?.filter(
-      (item) => item.fieldId !== deletedFieldId
-    );
-
-    const nextManualSort =
-      nextSort && nextSort.length > 0 ? (currentQueryDefaultsDto.manualSort ?? false) : undefined;
-
-    const nextQueryDefaultsDto = {
-      ...(nextFilter !== undefined ? { filter: nextFilter } : {}),
-      ...(nextSort && nextSort.length > 0 ? { sort: nextSort } : {}),
-      ...(nextGroup && nextGroup.length > 0 ? { group: nextGroup } : {}),
-      ...(nextManualSort !== undefined ? { manualSort: nextManualSort } : {}),
-    };
-
-    const filterChanged =
-      JSON.stringify(currentQueryDefaultsDto.filter) !== JSON.stringify(nextFilter);
-    const nextQueryDefaultsResult = ViewQueryDefaultsValue.rehydrate(nextQueryDefaultsDto, {
-      sourceFilter: filterChanged ? undefined : currentQueryDefaults.sourceFilter(),
-    });
     if (nextQueryDefaultsResult.isErr()) return err(nextQueryDefaultsResult.error);
     const nextQueryDefaults = nextQueryDefaultsResult.value;
 
@@ -414,53 +387,6 @@ export abstract class View extends Entity<ViewId> implements OnTeableViewFieldDe
 
     const previousOrder = previousColumnMetaResult.value.toDto()[deletedFieldId]?.order;
     return typeof previousOrder === 'number' ? previousOrder : undefined;
-  }
-
-  private removeFieldReferenceFromFilter(
-    filter: RecordFilter | null | undefined,
-    deletedFieldId: string
-  ): RecordFilter | null | undefined {
-    if (filter == null) {
-      return filter;
-    }
-
-    const nextFilter = this.removeFieldReferenceFromFilterNode(filter, deletedFieldId);
-    return nextFilter ?? null;
-  }
-
-  private removeFieldReferenceFromFilterNode(
-    node: RecordFilterNode,
-    deletedFieldId: string
-  ): RecordFilterNode | null {
-    if ('fieldId' in node) {
-      if (node.fieldId === deletedFieldId) {
-        return null;
-      }
-      return { ...node };
-    }
-
-    if ('items' in node) {
-      const nextItems = node.items
-        .map((item) => this.removeFieldReferenceFromFilterNode(item, deletedFieldId))
-        .filter((item): item is RecordFilterNode => item != null);
-      if (nextItems.length === 0) {
-        return null;
-      }
-      return {
-        conjunction: node.conjunction,
-        items: nextItems,
-      };
-    }
-
-    if ('not' in node) {
-      const nextNode = this.removeFieldReferenceFromFilterNode(node.not, deletedFieldId);
-      if (nextNode == null) {
-        return null;
-      }
-      return { not: nextNode };
-    }
-
-    return node;
   }
 
   abstract accept<T = void>(visitor: IViewVisitor<T>): Result<T, DomainError>;

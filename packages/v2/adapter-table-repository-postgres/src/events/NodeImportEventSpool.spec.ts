@@ -1,6 +1,7 @@
 import { mkdtemp, readdir, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { PostgresUnitOfWork } from '@teable/v2-adapter-db-postgres-shared';
 import {
   ActorId,
@@ -12,6 +13,7 @@ import {
   FieldUpdated,
   NoopLogger,
   RecordsBatchCreated,
+  RecordsBatchUpdated,
   TableCreated,
   TableId,
   TableName,
@@ -56,6 +58,20 @@ const createEvent = (index: number) =>
     },
   });
 
+const createUpdate = (chunkIndex: number, recordIds: ReadonlyArray<string>) =>
+  RecordsBatchUpdated.create({
+    baseId,
+    tableId,
+    source: 'user',
+    updates: recordIds.map((recordId) => ({
+      recordId,
+      oldVersion: 1,
+      newVersion: 2,
+      changes: [{ fieldId: 'fldText', oldValue: null, newValue: `${recordId}:${longValue}` }],
+    })),
+    orchestration: { totalRecordCount: 0, totalChunkCount: 0, chunkIndex, scope: 'chunk' },
+  });
+
 const routing: ProjectionEventRoutingDecision = {
   messageName: 'table.records-created.v1',
   durableMode: 'active',
@@ -64,6 +80,24 @@ const routing: ProjectionEventRoutingDecision = {
   directTargets: [
     { consumerId: 'import-consumer', handler: class {} as never, dispatchMode: 'background' },
   ],
+};
+
+/** The real unit of work over a database that only runs callbacks. */
+const createPostgresUnitOfWork = (onRollback: () => void = () => undefined) => {
+  const db = {
+    transaction: () => ({
+      execute: async <T>(work: (trx: unknown) => Promise<T>) => {
+        try {
+          return await work({});
+        } catch (error) {
+          onRollback();
+          throw error;
+        }
+      },
+    }),
+  };
+  const config = { pg: { connectionString: 'postgresql://local/teable' } };
+  return new PostgresUnitOfWork(db as never, db as never, config, config);
 };
 
 class TestUnitOfWork implements IUnitOfWork {
@@ -529,28 +563,11 @@ describe('streaming import event snapshots', () => {
       let inserted = 0;
       let calls = 0;
       let delivered = 0;
-      const db = {
-        transaction: () => ({
-          execute: async <T>(work: (trx: unknown) => Promise<T>) => {
-            const original = inserted;
-            try {
-              return await work({});
-            } catch (error) {
-              inserted = original;
-              throw error;
-            }
-          },
-        }),
-      };
-      const unitOfWork = new PostgresUnitOfWork(
-        db as never,
-        db as never,
-        { pg: { connectionString: 'postgresql://local/teable' } },
-        { pg: { connectionString: 'postgresql://local/teable' } }
-      );
       const transaction = createTransaction(
         new NodeImportEventSpoolFactory(directory),
-        unitOfWork,
+        createPostgresUnitOfWork(() => {
+          inserted = 0;
+        }),
         async () => {
           delivered++;
         }
@@ -569,6 +586,189 @@ describe('streaming import event snapshots', () => {
       expect(await readdir(directory)).toEqual([]);
     }
   );
+
+  it('starts over with nothing collected when a write that allows it is retried', async () => {
+    const delivered: RecordsBatchUpdated[] = [];
+    let calls = 0;
+    const transaction = createTransaction(
+      new NodeImportEventSpoolFactory(directory),
+      createPostgresUnitOfWork(),
+      async (_context, deliveries) => {
+        for (const { event } of deliveries) delivered.push(event as RecordsBatchUpdated);
+      }
+    );
+    const result = await transaction.executeStream(
+      context,
+      async (_tx, writer) => {
+        calls++;
+        const pages = calls === 1 ? [['recA', 'recB'], ['recC']] : [['recA', 'recB']];
+        for (const [index, page] of pages.entries()) {
+          const appended = await writer.append([createUpdate(index, page)]);
+          if (appended.isErr()) return err(appended.error);
+        }
+        return calls === 1
+          ? err(domainError.infrastructure({ message: 'deadlock detected' }))
+          : ok(calls);
+      },
+      { retry: true }
+    );
+    expect(result._unsafeUnwrap().value).toBe(2);
+    expect(result._unsafeUnwrap().events).toHaveLength(1);
+    expect(delivered.map((event) => event.updates.map(({ recordId }) => recordId))).toEqual([
+      ['recA', 'recB'],
+    ]);
+    expect(delivered[0].orchestration).toMatchObject({ totalRecordCount: 2, totalChunkCount: 1 });
+    expect(await readdir(directory)).toEqual([]);
+  });
+
+  it('returns after the commit and delivers in the background when asked to', async () => {
+    const unitOfWork = new TestUnitOfWork();
+    const order: string[] = [];
+    const transaction = createTransaction(
+      new NodeImportEventSpoolFactory(directory),
+      unitOfWork,
+      async (dispatchContext, deliveries) => {
+        expect(unitOfWork.committed).toBe(true);
+        expect(dispatchContext.transaction).toBeUndefined();
+        for (const { event, targets } of deliveries) {
+          const { chunkIndex, totalRecordCount } = (event as RecordsBatchUpdated).orchestration!;
+          order.push(`${targets[0].dispatchMode}:${chunkIndex} of ${totalRecordCount}`);
+        }
+      },
+      undefined,
+      {
+        ...routing,
+        directTargets: [
+          ...routing.directTargets,
+          { consumerId: 'await-consumer', handler: class {} as never, dispatchMode: 'await' },
+        ],
+      }
+    );
+    const tasks: Array<() => Promise<void> | void> = [];
+    const result = await transaction.executeStream(
+      { ...context, scheduleBackgroundTask: (task) => tasks.push(task) },
+      async (_tx, writer) => {
+        for (const [index, page] of [['recA', 'recB'], ['recC']].entries()) {
+          const appended = await writer.append([createUpdate(index, page)]);
+          if (appended.isErr()) return err(appended.error);
+        }
+        return ok(undefined);
+      },
+      { deliverInBackground: true }
+    );
+    expect(order).toEqual(['await:0 of 3', 'await:1 of 3']);
+    expect(result._unsafeUnwrap().directDelivery).toEqual({
+      awaited: { attemptedTargets: 2, failedTargets: 0, failureCodes: [] },
+      background: { scheduledTargets: 2, failedToScheduleTargets: 0 },
+    });
+    expect(tasks).toHaveLength(1);
+    expect(await readdir(directory)).toHaveLength(1);
+    await tasks[0]();
+    expect(order.slice(2)).toEqual(['background:0 of 3', 'background:1 of 3']);
+    expect(await readdir(directory)).toEqual([]);
+  });
+
+  it('keeps no file when the background delivery cannot be scheduled', async () => {
+    const transaction = createTransaction(
+      new NodeImportEventSpoolFactory(directory),
+      new TestUnitOfWork(),
+      async () => {}
+    );
+    const result = await transaction.executeStream(
+      {
+        ...context,
+        scheduleBackgroundTask: () => {
+          throw new Error('shutting down');
+        },
+      },
+      async (_tx, writer) => writer.append([createUpdate(0, ['recA'])]),
+      { deliverInBackground: true }
+    );
+    expect(result._unsafeUnwrap().directDelivery.background).toEqual({
+      scheduledTargets: 0,
+      failedToScheduleTargets: 1,
+    });
+    expect(await readdir(directory)).toEqual([]);
+  });
+
+  it('delivers what one operation left waiting before it goes on, past a limit', async () => {
+    const probe = (await new NodeImportEventSpoolFactory(directory).create())._unsafeUnwrap();
+    (await probe.append([createUpdate(0, ['recA'])]))._unsafeUnwrap();
+    const { byteLength } = probe;
+    await probe.dispose();
+    const delivered: string[] = [];
+    const transaction = createTransaction(
+      new NodeImportEventSpoolFactory(directory, 2 * byteLength),
+      new TestUnitOfWork(),
+      async (_context, deliveries) => {
+        const [{ recordId }] = (deliveries[0].event as RecordsBatchUpdated).updates;
+        delivered.push(recordId);
+        if (recordId === 'recA') throw new Error('consumer failed');
+      }
+    );
+    // Like a server that runs them after its response.
+    const tasks: Array<() => Promise<void> | void> = [];
+    const files: number[] = [];
+    const write = async (recordId: string, operationAttribution = context.operationAttribution) =>
+      (
+        await transaction.executeStream(
+          { ...context, operationAttribution, scheduleBackgroundTask: (task) => tasks.push(task) },
+          async (_tx, writer) => {
+            files.push((await readdir(directory)).length);
+            return writer.append([createUpdate(0, [recordId])]);
+          },
+          { deliverInBackground: true }
+        )
+      )._unsafeUnwrap();
+
+    await write('recOther', startOperationAttribution());
+    for (const recordId of ['recA', 'recB', 'recC', 'recD', 'recE']) await write(recordId);
+    // Never more than the other operation's, two that wait, and the one that is written.
+    expect(files).toEqual([1, 2, 3, 4, 4, 4]);
+    expect(delivered).toEqual(['recA', 'recB']);
+    expect(tasks).toHaveLength(6);
+    for (const task of tasks) await task();
+    expect(delivered).toEqual(['recA', 'recB', 'recOther', 'recC', 'recD', 'recE']);
+    expect(await readdir(directory)).toEqual([]);
+  });
+
+  it('waits for a delivery that is under way instead of delivering again', async () => {
+    const delivered: string[] = [];
+    let release = () => {};
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const transaction = createTransaction(
+      new NodeImportEventSpoolFactory(directory, 0),
+      new TestUnitOfWork(),
+      async (_context, deliveries) => {
+        delivered.push((deliveries[0].event as RecordsBatchUpdated).updates[0].recordId);
+        await released;
+      }
+    );
+    const running: Array<Promise<void> | void> = [];
+    const written: string[] = [];
+    const write = (recordId: string) =>
+      transaction.executeStream(
+        { ...context, scheduleBackgroundTask: (task) => running.push(task()) },
+        async (_tx, writer) => {
+          written.push(recordId);
+          return writer.append([createUpdate(0, [recordId])]);
+        },
+        { deliverInBackground: true }
+      );
+
+    (await write('recA'))._unsafeUnwrap();
+    const next = write('recB');
+    await sleep(20);
+    expect(written).toEqual(['recA']);
+    release();
+    (await next)._unsafeUnwrap();
+    await Promise.all(running);
+    expect(written).toEqual(['recA', 'recB']);
+    expect(delivered).toEqual(['recA', 'recB']);
+    expect(await readdir(directory)).toEqual([]);
+  });
 
   it('rolls back without delivery if a later journal append fails', async () => {
     const unitOfWork = new TestUnitOfWork();
@@ -653,6 +853,55 @@ describe('streaming import event snapshots', () => {
         newValue: longValue,
       });
       expect(events[1].occurredAt.toDate()).toEqual(changed.occurredAt.toDate());
+    } finally {
+      await spool.dispose();
+    }
+  });
+
+  it('keeps every value of updated records, before and after', async () => {
+    const spool = (await new NodeImportEventSpoolFactory(directory).create())._unsafeUnwrap();
+    const link = { id: 'recForeign', title: undefined };
+    const updated = RecordsBatchUpdated.create({
+      baseId,
+      tableId,
+      source: 'user',
+      updates: [
+        {
+          recordId: 'recA',
+          oldVersion: 3,
+          newVersion: 4,
+          changes: [
+            { fieldId: 'fldLink', oldValue: null, newValue: [link] },
+            { fieldId: 'fldText', oldValue: undefined, newValue: longValue },
+          ],
+        },
+      ],
+      orchestration: { totalRecordCount: 1, totalChunkCount: 1, chunkIndex: 0, scope: 'chunk' },
+    });
+    Object.assign(updated, { requestId: 'request' });
+    try {
+      (await spool.append([updated]))._unsafeUnwrap();
+      link.id = 'recLater';
+      const events: IDomainEvent[] = [];
+      for await (const result of spool.read()) events.push(...result._unsafeUnwrap());
+      expect(events).toHaveLength(1);
+      const [event] = events as RecordsBatchUpdated[];
+      expect(event).toBeInstanceOf(RecordsBatchUpdated);
+      expect(event.updates).toEqual([
+        {
+          recordId: 'recA',
+          oldVersion: 3,
+          newVersion: 4,
+          changes: [
+            { fieldId: 'fldLink', oldValue: null, newValue: [{ id: 'recForeign' }] },
+            { fieldId: 'fldText', oldValue: undefined, newValue: longValue },
+          ],
+        },
+      ]);
+      expect(event.source).toBe('user');
+      expect(event.orchestration).toEqual(updated.orchestration);
+      expect(event.requestId).toBe('request');
+      expect(event.occurredAt.toDate()).toEqual(updated.occurredAt.toDate());
     } finally {
       await spool.dispose();
     }

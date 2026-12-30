@@ -4,6 +4,7 @@ import {
   pgErrorCode,
   resolvePostgresDbOrTx,
   setTableComputedDownstreamHint,
+  v2DataDbTokens,
 } from '@teable/v2-adapter-db-postgres-shared';
 import * as core from '@teable/v2-core';
 import { domainError, isDomainError, type DomainError } from '@teable/v2-core';
@@ -24,6 +25,7 @@ import type { Result } from 'neverthrow';
 import type { ITableDbFieldMeta, ITableDbMeta } from '../db/tableDbMeta';
 import { v2PostgresStateTokens } from '../di/tokens';
 import { joinDbTableName } from '../naming';
+import { prepareFieldColumnNames } from './fieldColumnNames';
 import { TableFieldPersistenceBuilder, type TableFieldRow } from './TableFieldPersistenceBuilder';
 import { TableMetaUpdateVisitor } from './visitors/TableMetaUpdateVisitor';
 import {
@@ -236,7 +238,9 @@ export class PostgresTableRepository implements core.ITableRepository {
     @inject(core.v2CoreTokens.formulaAdmissionService, { isOptional: true })
     private readonly formulaAdmission?: core.IFormulaAdmissionService,
     @inject(v2PostgresStateTokens.workerLane, { isOptional: true })
-    workerLane: string = core.DEFAULT_SCHEMA_OPERATION_WORKER_LANE
+    workerLane: string = core.DEFAULT_SCHEMA_OPERATION_WORKER_LANE,
+    @inject(v2DataDbTokens.db, { isOptional: true })
+    private readonly dataDb: Kysely<V1TeableDatabase> = db
   ) {
     this.workerLane = core.normalizeSchemaOperationWorkerLane(workerLane);
   }
@@ -1604,6 +1608,9 @@ export class PostgresTableRepository implements core.ITableRepository {
       ]);
 
     try {
+      const dataDb = this.dataDb === this.db ? db : this.dataDb;
+      const names = await prepareFieldColumnNames(dataDb, context, table, mutateSpec);
+      if (names.isErr()) return err(names.error);
       const updateVisitor = new TableMetaUpdateVisitor({
         db,
         table,
@@ -1661,13 +1668,13 @@ export class PostgresTableRepository implements core.ITableRepository {
       }
       updateVisitor.applyCreatedViewPersistenceStamps();
 
-      const restoring = context.undoRedo?.restoringField;
-      if (restoring && table.getField((f) => f.id().toString() === restoring.fieldId).isOk()) {
+      const restoring = context.fieldReferenceRestore;
+      if (restoring?.tableId === tableId) {
         await this.restoreCrossBaseFieldReferences(
           db,
           table,
-          restoring.fieldId,
-          restoring.crossBaseDependentFieldIds
+          restoring.fieldIds,
+          restoring.dependentFieldIds
         );
       }
 
@@ -1712,11 +1719,11 @@ export class PostgresTableRepository implements core.ITableRepository {
         ...(viewVersionChanges ? { viewVersionChanges } : {}),
       });
     } catch (error) {
-      if (context.undoRedo?.restoringField && pgErrorCode(error) === '55P03') {
+      if (context.fieldReferenceRestore?.tableId === tableId && pgErrorCode(error) === '55P03') {
         return err(
           domainError.conflict({
             code: 'schema_coordination.busy',
-            message: 'A dependent field is being edited. Retry undo after the edit finishes.',
+            message: 'A dependent field is being edited. Retry after the edit finishes.',
           })
         );
       }
@@ -1936,49 +1943,56 @@ export class PostgresTableRepository implements core.ITableRepository {
   private async restoreCrossBaseFieldReferences(
     db: Kysely<V1TeableDatabase> | Transaction<V1TeableDatabase>,
     table: core.Table,
-    fieldId: string,
+    restoredFieldIds: ReadonlySet<string>,
     dependentIds: ReadonlyArray<string>
   ): Promise<void> {
-    // The reader belongs to another base. Recheck its live definition under the field lock
-    // instead of replaying its old settings or resurrecting a deleted reader.
-    const targets = await db
-      .selectFrom('field')
-      .innerJoin('table_meta', 'table_meta.id', 'field.table_id')
-      .innerJoin('base', 'base.id', 'table_meta.base_id')
-      .selectAll('field')
-      .where('field.id', 'in', dependentIds)
-      .where('field.deleted_time', 'is', null)
-      .where('table_meta.deleted_time', 'is', null)
-      .where('base.deleted_time', 'is', null)
-      .orderBy('field.id')
-      .forUpdate('field')
-      .noWait()
-      .execute();
     const sourceIds = new Set(table.getFields().map((field) => field.id().toString()));
-    const references: InsertObject<V1TeableDatabase, 'reference'>[] = [];
-    for (const target of targets) {
-      const ids = sourceDependencies(
-        PostgresTableRepository.deserializeFieldDto(target),
-        table.id().toString()
-      );
-      if (!ids?.has(fieldId)) continue;
-      // Never schedule an unfiltered recomputation while another predicate is missing.
-      // The last restored input reconnects all of the reader's source dependencies.
-      if (Array.from(ids).some((id) => !sourceIds.has(id))) continue;
-      for (const id of ids) {
-        references.push({
-          id: core.getRandomString(25),
-          from_field_id: id,
-          to_field_id: target.id,
-        });
-      }
-    }
-    for (const batch of chunks(references, META_INSERT_BATCH_SIZE)) {
-      await db
-        .insertInto('reference')
-        .values(batch)
-        .onConflict((oc) => oc.columns(['to_field_id', 'from_field_id']).doNothing())
+    // Keep the same lock order across batches. Field IDs are ASCII, matching C collation.
+    const orderedIds =
+      dependentIds.length > META_INSERT_BATCH_SIZE ? [...dependentIds].sort() : dependentIds;
+    for (const readerIds of chunks(orderedIds, META_INSERT_BATCH_SIZE)) {
+      // Recheck each reader under lock instead of replaying a stale definition.
+      const targets = await db
+        .selectFrom('field')
+        .innerJoin('table_meta', 'table_meta.id', 'field.table_id')
+        .innerJoin('base', 'base.id', 'table_meta.base_id')
+        .selectAll('field')
+        .where('field.id', 'in', readerIds)
+        .where('table_meta.base_id', '!=', table.baseId().toString())
+        .where('field.deleted_time', 'is', null)
+        .where('table_meta.deleted_time', 'is', null)
+        .where('base.deleted_time', 'is', null)
+        .orderBy(sql`field.id collate "C"`)
+        .forUpdate('field')
+        .noWait()
         .execute();
+      const references: InsertObject<V1TeableDatabase, 'reference'>[] = [];
+      for (const target of targets) {
+        const ids = sourceDependencies(
+          PostgresTableRepository.deserializeFieldDto(target),
+          table.id().toString()
+        );
+        if (!ids) continue;
+        const dependencies = Array.from(ids);
+        if (!dependencies.some((id) => restoredFieldIds.has(id))) continue;
+        // Never schedule an unfiltered recomputation while another predicate is missing.
+        // The last restored input reconnects all of the reader's source dependencies.
+        if (dependencies.some((id) => !sourceIds.has(id))) continue;
+        for (const id of ids) {
+          references.push({
+            id: core.getRandomString(25),
+            from_field_id: id,
+            to_field_id: target.id,
+          });
+        }
+      }
+      for (const batch of chunks(references, META_INSERT_BATCH_SIZE)) {
+        await db
+          .insertInto('reference')
+          .values(batch)
+          .onConflict((oc) => oc.columns(['to_field_id', 'from_field_id']).doNothing())
+          .execute();
+      }
     }
   }
 

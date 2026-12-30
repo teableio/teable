@@ -1,10 +1,11 @@
 import type { INestApplication } from '@nestjs/common';
-import type { IFieldRo, ILinkFieldOptions, ILinkFieldOptionsRo } from '@teable/core';
+import type { IFieldRo, ILinkFieldOptions, ILinkFieldOptionsRo, IRole } from '@teable/core';
 import { DriverClient, FieldKeyType, FieldType, Relationship, Role } from '@teable/core';
 import type {
   ICreateBaseVo,
   ICreateSpaceVo,
   IListBaseCollaboratorUserVo,
+  IMoveBaseCheckVo,
   IRecordsVo,
   ITableFullVo,
   IUserMeVo,
@@ -30,6 +31,7 @@ import {
   EMAIL_BASE_INVITATION,
   EMAIL_SPACE_INVITATION,
   emailBaseInvitation,
+  emailSpaceInvitation,
   GET_BASE,
   GET_BASE_ALL,
   GET_BASE_LIST,
@@ -41,6 +43,7 @@ import {
   listBaseCollaboratorUserVoSchema,
   listBaseInvitationLink,
   MOVE_BASE,
+  MOVE_BASE_CHECK,
   moveBase,
   PrincipalType,
   UPDATE_BASE_COLLABORATE,
@@ -549,6 +552,42 @@ describe('OpenAPI BaseController (e2e)', () => {
 
         expect(spaceBaseList1AfterMove.length).toBe(1);
         expect(spaceBaseList1AfterMove[0].id).toBe(newBase1.id);
+      });
+
+      describe('/api/base/:baseId/move-check (GET)', () => {
+        let targetSpaceId: string;
+
+        const checkMoveTo = (target: string) =>
+          userRequest.get<IMoveBaseCheckVo>(urlBuilder(MOVE_BASE_CHECK, { baseId }), {
+            params: { spaceId: target },
+          });
+        const joinTargetAs = (role: IRole) =>
+          emailSpaceInvitation({
+            spaceId: targetSpaceId,
+            emailSpaceInvitationRo: { emails: [newUserEmail], role },
+          });
+
+        beforeEach(async () => {
+          targetSpaceId = (await createSpace({ name: 'move target' })).id;
+        });
+
+        afterEach(async () => {
+          await permanentDeleteSpace(targetSpaceId);
+        });
+
+        it('refuses a space the user is not in', async () => {
+          expect((await getError(() => checkMoveTo(targetSpaceId)))?.status).toBe(403);
+        });
+
+        it('refuses a space the user may not create projects in', async () => {
+          await joinTargetAs(Role.Editor);
+          expect((await getError(() => checkMoveTo(targetSpaceId)))?.status).toBe(403);
+        });
+
+        it('answers for a space the user may create projects in', async () => {
+          await joinTargetAs(Role.Creator);
+          expect((await checkMoveTo(targetSpaceId)).data.affectedFields).toEqual([]);
+        });
       });
     });
   });

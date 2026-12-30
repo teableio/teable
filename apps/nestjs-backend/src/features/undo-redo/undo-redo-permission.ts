@@ -80,6 +80,12 @@ const v2LeafActions = (
       return ['field|delete'];
     case 'ApplyFieldSnapshot':
       return [recreatesField(leaf, opposite) ? 'field|create' : 'field|update'];
+    // Only the undo of a field delete writes it.
+    case 'ApplyFieldSnapshots':
+      return ['field|create'];
+    // Follows the snapshots that brought the deleted fields back.
+    case 'ConsumeFieldTrash':
+      return ['field|create'];
     case 'ReplayFieldTypeConversion':
       return ['field|update'];
     case 'DeleteView':

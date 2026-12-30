@@ -59,6 +59,8 @@ import {
   createBase,
   deleteBase,
   deleteField,
+  convertField,
+  updateRecordByApi,
 } from './utils/init-app';
 
 const tableVo = {
@@ -165,6 +167,16 @@ const collectAllTrashItemRecords = async (
     if (!cursor) return collected;
   }
   throw new Error('trash item records cursor did not terminate');
+};
+
+// Field deletes copy their values into `field_trash_record` only with this flag set.
+const withFieldTrashRecordWrites = async <T>(writes: 'true' | undefined, fn: () => Promise<T>) => {
+  vi.stubEnv('TEABLE_FIELD_TRASH_RECORD_WRITES', writes);
+  try {
+    return await fn();
+  } finally {
+    vi.unstubAllEnvs();
+  }
 };
 
 const waitForTableTrashItems = async (tableId: string, expectedCount = 1, maxRetries = 100) => {
@@ -1342,15 +1354,28 @@ describe('Trash (e2e)', () => {
         records: [{ fields: { [live.id]: 42, [deleted.id]: true } }],
       });
       const recordId = created.data.records[0]!.id;
-      await awaitWithFieldDeleteSync(() => deleteFields(tableId, [deleted.id]));
+      await withFieldTrashRecordWrites('true', () =>
+        awaitWithFieldDeleteSync(() => deleteFields(tableId, [deleted.id]))
+      );
       const [entry] = (await waitForTableTrashItems(tableId)).data.trashItems;
       const stored = await prisma.tableTrash.findUniqueOrThrow({ where: { id: entry!.id } });
       const snapshot = JSON.parse(stored.snapshot) as {
         fields: unknown[];
-        records: { id: string; fields: Record<string, unknown> }[];
+        records?: { id: string; fields: Record<string, unknown> }[];
+        recordValues?: string;
       };
+      // #2499: the delete copied the values inside the database instead of into the snapshot.
+      expect(snapshot.records).toBeUndefined();
+      expect(snapshot.recordValues).toBe('field_trash_record');
+      await expect(
+        prisma.$queryRaw`
+          SELECT record_id AS "recordId", fields FROM field_trash_record
+          WHERE trash_id = ${stored.id} AND record_id = ${recordId}
+        `
+      ).resolves.toEqual([{ recordId, fields: { [deleted.id]: true } }]);
       snapshot.fields.unshift(live);
-      snapshot.records.find(({ id }) => id === recordId)!.fields[live.id] = 1;
+      // Historical entries carried values inline; a restore reads both.
+      snapshot.records = [{ id: recordId, fields: { [live.id]: 1 } }];
       await prisma.tableTrash.update({
         where: { id: stored.id },
         data: { snapshot: JSON.stringify(snapshot) },
@@ -1374,6 +1399,130 @@ describe('Trash (e2e)', () => {
         [deleted.id]: true,
       });
     });
+
+    // Only a delete a window sent has an undo, which reads values kept in their own table.
+    const deleteFieldFrom = async (windowId: string | undefined, fieldId: string) => {
+      const headers = axios.defaults.headers.common;
+      const previous = headers['X-Window-Id'];
+      // Another spec may have left its window behind.
+      delete headers['X-Window-Id'];
+      if (windowId) headers['X-Window-Id'] = windowId;
+      try {
+        await awaitWithFieldDeleteSync(() => deleteFields(tableId, [fieldId]));
+      } finally {
+        delete headers['X-Window-Id'];
+        if (previous !== undefined) headers['X-Window-Id'] = previous;
+      }
+    };
+
+    const restoreFieldTrash = async (trashId: string, endpoint: 'direct' | 'streaming') => {
+      if (endpoint === 'direct') {
+        expect((await restoreTrash(trashId, tableId)).status).toBe(201);
+        return;
+      }
+      const response = await fetch(
+        axios.getUri({
+          url: urlBuilder('/trash/restore-field/{trashId}/stream', { trashId }),
+          params: { tableId },
+        }),
+        { method: 'POST', headers: { Accept: 'text/event-stream', Cookie: cookie } }
+      );
+      expect((await readRestoreTrashStream(response)).at(-1)).toMatchObject({ id: 'done' });
+    };
+
+    it.each(['direct', 'streaming'] as const)(
+      'T33201 restores a field after its column name was reused through the %s endpoint',
+      async (endpoint) => {
+        const notes = { name: 'Notes', type: FieldType.SingleLineText } as const;
+        const original = await createField(tableId, notes);
+        const created = await createRecords(tableId, {
+          fieldKeyType: FieldKeyType.Id,
+          records: [{ fields: { [original.id]: 'before deletion' } }],
+        });
+        const recordId = created.data.records[0].id;
+        await deleteFieldFrom(undefined, original.id);
+        const [{ id: trashId }] = (await waitForTableTrashItems(tableId)).data.trashItems;
+        const replacement = await createField(tableId, notes);
+        expect(replacement.dbFieldName).toBe(original.dbFieldName);
+        await updateRecords(tableId, {
+          fieldKeyType: FieldKeyType.Id,
+          records: [{ id: recordId, fields: { [replacement.id]: 'after deletion' } }],
+        });
+
+        await restoreFieldTrash(trashId, endpoint);
+
+        const fields = await getFields(tableId);
+        const restored = fields.find((field) => field.id === original.id);
+        expect(restored?.name).toBe('Notes 2');
+        expect(restored?.dbFieldName).not.toBe(replacement.dbFieldName);
+        expect(fields.find((field) => field.id === replacement.id)).toMatchObject({
+          name: 'Notes',
+          dbFieldName: replacement.dbFieldName,
+        });
+        expect((await getRecord(tableId, recordId)).fields).toMatchObject({
+          [original.id]: 'before deletion',
+          [replacement.id]: 'after deletion',
+        });
+        const trash = await getTrashItems({ resourceId: tableId, resourceType: ResourceType.Table });
+        expect(trash.data.trashItems).toEqual([]);
+      }
+    );
+
+    it.each([
+      ['in the snapshot', 'direct', 'a window', undefined, false],
+      ['in the snapshot', 'streaming', 'a window', undefined, false],
+      ['in their own table', 'direct', 'a window', 'true', true],
+      ['in their own table', 'streaming', 'a window', 'true', true],
+      ['in their own table', 'direct', 'no window', 'true', false],
+      ['in their own table', 'streaming', 'no window', 'true', false],
+    ] as const)(
+      'restores a field whose values are %s through the %s endpoint, deleted from %s',
+      async (_place, endpoint, from, writes, heldForUndo) => {
+        const field = await createField(tableId, {
+          name: 'Restored values',
+          type: FieldType.SingleLineText,
+        });
+        const created = await createRecords(tableId, {
+          fieldKeyType: FieldKeyType.Id,
+          records: [{ fields: { [field.id]: 'kept' } }, { fields: {} }],
+        });
+        const recordIds = created.data.records.map(({ id }) => id);
+        await withFieldTrashRecordWrites(writes, () =>
+          deleteFieldFrom(from === 'a window' ? 'winTableTrash' : undefined, field.id)
+        );
+        const [{ id: trashId }] = (await waitForTableTrashItems(tableId)).data.trashItems;
+        const copies = () =>
+          prisma.$queryRaw<{ recordId: string }[]>`
+            SELECT record_id AS "recordId" FROM field_trash_record WHERE trash_id = ${trashId}
+          `;
+        expect(await copies()).toEqual(writes ? [{ recordId: recordIds[0] }] : []);
+        const { snapshot } = await prisma.tableTrash.findUniqueOrThrow({ where: { id: trashId } });
+        // An instance that knows only the snapshot finds the values there while writes are off.
+        const inline = JSON.parse(snapshot).records as { id: string; fields: object }[] | undefined;
+        expect(inline?.find(({ id }) => id === recordIds[0])?.fields).toEqual(
+          writes ? undefined : { [field.id]: 'kept' }
+        );
+
+        await restoreFieldTrash(trashId, endpoint);
+
+        const { records } = await getRecords(tableId, { fieldKeyType: FieldKeyType.Id });
+        expect(
+          recordIds.map((id) => records.find((row) => row.id === id)?.fields[field.id] ?? null)
+        ).toEqual(['kept', null]);
+        expect(
+          (await getTrashItems({ resourceId: tableId, resourceType: ResourceType.Table })).data
+            .trashItems
+        ).toEqual([]);
+        // An undo of the delete reads values kept in their own table from this row: it is
+        // out of the trash, and stays for as long as that undo can. Without one it goes.
+        const row = await prisma.tableTrash.findUnique({
+          where: { id: trashId },
+          select: { resourceType: true },
+        });
+        expect(row).toEqual(heldForUndo ? { resourceType: 'fieldUndoValues' } : null);
+        expect(await copies()).toEqual(heldForUndo ? [{ recordId: recordIds[0] }] : []);
+      }
+    );
 
     it('restores the 500th field through the direct and streaming endpoints', async () => {
       const wide = await createTable(baseId, {
@@ -1923,6 +2072,87 @@ describe('Trash (e2e)', () => {
       expect(restored.status).toEqual(201);
     });
   });
+
+  it('T16747 keeps cross-base conditional lookups reactive after restoring a filter field from trash', async () => {
+    const sourceBase = await createBase({ spaceId: globalThis.testConfig.spaceId, name: 'Source' });
+    const reader = {
+      name: 'Reader',
+      fields: [{ name: 'Label', type: FieldType.SingleLineText }],
+      records: [{ fields: { Label: 'Matches' } }],
+    };
+    let remoteTableId: string | undefined;
+    try {
+      const remote = await createTable(baseId, reader);
+      remoteTableId = remote.id;
+      const source = await createTable(sourceBase.id, {
+        name: 'Items',
+        fields: [
+          { name: 'Title', type: FieldType.SingleLineText },
+          { name: 'Amount', type: FieldType.Number },
+        ],
+        records: ['First', 'Second'].map((name) => ({ fields: { Title: name, Amount: 7 } })),
+      });
+      const [title, amount] = source.fields;
+      const local = await createTable(sourceBase.id, reader);
+      const lookup = (name: string, fieldId = amount.id, value: string | number = 7) =>
+        ({
+          name,
+          type: FieldType.SingleLineText,
+          isLookup: true,
+          isConditionalLookup: true,
+          lookupOptions: {
+            baseId: sourceBase.id,
+            foreignTableId: source.id,
+            lookupFieldId: title.id,
+            filter: { conjunction: 'and', filterSet: [{ fieldId, operator: 'is', value }] },
+          },
+        }) as IFieldRo;
+      const sameBase = await createField(local.id, lookup('Local'));
+      const crossBase = await createField(remote.id, lookup('Remote'));
+      const edited = await createField(remote.id, lookup('Edited'));
+      const removed = await createField(remote.id, lookup('Removed'));
+      const dependents = async () => {
+        const rows = await prisma.reference.findMany({ where: { fromFieldId: amount.id } });
+        return rows.map((row) => row.toFieldId).sort();
+      };
+      const checkMatches = (expected: string[]) =>
+        vi.waitFor(
+          async () => {
+            for (const [table, field] of [
+              [local, sameBase],
+              [remote, crossBase],
+            ] as const) {
+              const row = await getRecord(table.id, table.records[0].id);
+              expect(row.fields[field.id]).toHaveLength(expected.length);
+              expect(row.fields[field.id]).toEqual(expect.arrayContaining(expected));
+            }
+          },
+          { timeout: 10_000, interval: 200 }
+        );
+      await checkMatches(['First', 'Second']);
+      expect(await dependents()).toEqual([sameBase.id, crossBase.id, edited.id, removed.id].sort());
+      await deleteField(source.id, amount.id);
+      const [entry] = (await waitForTableTrashItems(source.id)).data.trashItems;
+      expect(await dependents()).toEqual([]);
+      await convertField(remote.id, edited.id, lookup('Edited', title.id, 'First'));
+      await deleteField(remote.id, removed.id);
+      expect((await restoreTrash(entry.id, source.id)).status).toBe(201);
+      expect(await dependents()).toEqual([sameBase.id, crossBase.id].sort());
+      for (const record of source.records) {
+        expect((await getRecord(source.id, record.id)).fields[amount.id]).toBe(7);
+      }
+      await updateRecordByApi(source.id, source.records[0].id, amount.id, 8);
+      await checkMatches(['Second']);
+      expect((await getRecord(remote.id, remote.records[0].id)).fields[edited.id]).toEqual([
+        'First',
+      ]);
+      await updateRecordByApi(source.id, source.records[0].id, amount.id, 7);
+      await checkMatches(['First', 'Second']);
+    } finally {
+      if (remoteTableId) await permanentDeleteTable(baseId, remoteTableId);
+      await permanentDeleteBase(sourceBase.id);
+    }
+  }, 60_000);
 
   describe('Restoring conditional lookup field trash on a v2 base (T6580)', () => {
     // Mirrors the customer incident shape: a content table looks up a value from a

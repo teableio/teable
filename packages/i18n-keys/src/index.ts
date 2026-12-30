@@ -128,6 +128,7 @@ export type SdkErrorI18nKey =
   | 'httpErrors.tableQueryOps.tableTaskConflict'
   | 'httpErrors.trash.restoreFieldInvalidSnapshot'
   | 'httpErrors.undoRedo.busy'
+  | 'httpErrors.undoRedo.fieldTrashValuesMissing'
   | 'httpErrors.undoRedo.inProgress'
   | 'httpErrors.undoRedo.unsupportedCommandVersion'
   | 'httpErrors.view.filterInvalidOperator'

@@ -7,7 +7,10 @@ import { FieldUndoRedoSnapshotService } from '../application/services/FieldUndoR
 import { ForeignTableLoaderService } from '../application/services/ForeignTableLoaderService';
 import { TableQueryService } from '../application/services/TableQueryService';
 import { TableUpdateFlow } from '../application/services/TableUpdateFlow';
-import type { UndoRedoStackService } from '../application/services/UndoRedoStackService';
+import type {
+  UndoRedoStackEntryInput,
+  UndoRedoStackService,
+} from '../application/services/UndoRedoStackService';
 import { BaseId } from '../domain/base/BaseId';
 import { ActorId } from '../domain/shared/ActorId';
 import { domainError, type DomainError } from '../domain/shared/DomainError';
@@ -45,6 +48,7 @@ import type {
   FieldTrashSnapshot,
   IFieldTrashRepository,
 } from '../ports/FieldTrashRepository';
+import { loadedFieldTrashValues } from '../ports/FieldTrashRepository';
 import { DefaultTableMapper } from '../ports/mappers/defaults/DefaultTableMapper';
 import type { IFindOptions } from '../ports/RepositoryQuery';
 import type { ITableRecordQueryRepository } from '../ports/TableRecordQueryRepository';
@@ -52,6 +56,7 @@ import type { ITableRecordRepository } from '../ports/TableRecordRepository';
 import type { ITableRepository } from '../ports/TableRepository';
 import type { ITableSchemaCoordination } from '../ports/TableSchemaCoordination';
 import type { ITableSchemaRepository } from '../ports/TableSchemaRepository';
+import { composeUndoRedoCommands } from '../ports/UndoRedoStore';
 import type { IUnitOfWork, UnitOfWorkOperation } from '../ports/UnitOfWork';
 import { CreateFieldsCommand } from './CreateFieldsCommand';
 import { CreateFieldsHandler } from './CreateFieldsHandler';
@@ -401,6 +406,77 @@ describe('toRestoreFieldCreateInput', () => {
     });
   });
 
+  it.each(['rollup', 'conditionalRollup'])(
+    'restores a lookup over a %s as a lookup, not as the field it shows',
+    (type) => {
+      const condition = {
+        filter: {
+          conjunction: 'and',
+          filterSet: [{ fieldId: 'fldStatus00000000', operator: 'is', value: 'paid' }],
+        },
+      };
+      // A stored lookup has the type, options and config of the field it shows.
+      const stored = {
+        id: 'fldLookupTotal0000',
+        name: 'Totals',
+        type,
+        isLookup: true,
+        dbFieldName: 'fld_totals',
+        options: { expression: 'sum({values})' },
+        config: {
+          linkFieldId: 'fldOther000000000',
+          foreignTableId: 'tblOther0000000000',
+          lookupFieldId: 'fldAmount00000000',
+        },
+        cellValueType: 'number',
+        isMultipleCellValue: true,
+      };
+      const common = { id: stored.id, name: stored.name, dbFieldName: stored.dbFieldName };
+
+      expect(
+        toRestoreFieldCreateInput({
+          ...stored,
+          lookupOptions: {
+            linkFieldId: 'fldLink0000000000',
+            foreignTableId: 'tblForeign00000000',
+            lookupFieldId: 'fldTotal000000000',
+          },
+        })._unsafeUnwrap()
+      ).toEqual({
+        ...common,
+        type: 'lookup',
+        options: {
+          linkFieldId: 'fldLink0000000000',
+          foreignTableId: 'tblForeign00000000',
+          lookupFieldId: 'fldTotal000000000',
+        },
+        innerOptions: { expression: 'sum({values})' },
+        isMultipleCellValue: true,
+      });
+      expect(
+        toRestoreFieldCreateInput({
+          ...stored,
+          isConditionalLookup: true,
+          lookupOptions: {
+            foreignTableId: 'tblForeign00000000',
+            lookupFieldId: 'fldTotal000000000',
+            ...condition,
+          },
+        })._unsafeUnwrap()
+      ).toEqual({
+        ...common,
+        type: 'conditionalLookup',
+        options: {
+          foreignTableId: 'tblForeign00000000',
+          lookupFieldId: 'fldTotal000000000',
+          condition,
+        },
+        innerOptions: { expression: 'sum({values})' },
+        isMultipleCellValue: true,
+      });
+    }
+  );
+
   it('normalizes legacy lookup snapshots missing isLookup when lookupOptions is present', () => {
     const result = toRestoreFieldCreateInput({
       id: 'fldLookupLegacy000',
@@ -596,6 +672,10 @@ class InlineUnitOfWork implements IUnitOfWork {
 
 const inlineBatch: Pick<IDomainWriteTransaction, 'withBatchTransaction'> = {
   withBatchTransaction: (context, work) => work(context),
+};
+
+const noUndoHistory: Pick<UndoRedoStackService, 'appendEntry'> = {
+  appendEntry: async () => ok(undefined),
 };
 
 describe('RestoreFieldStreamApplicationService', () => {
@@ -854,7 +934,14 @@ describe('RestoreFieldStreamApplicationService', () => {
 
     const fieldTrashRepository: IFieldTrashRepository = {
       getFieldTrash: async () => ok(trashSnapshot),
+      getFieldTrashSnapshotText: async () => ok(trashSnapshot.snapshot),
       deleteFieldTrash: async () => ok(undefined),
+      getFieldTrashRecordValues: async () => ok(loadedFieldTrashValues([])),
+      getFieldTrashLaterDeletes: async () => ok(new Map()),
+      getFieldTrashRestoredFields: async () => ok(new Map()),
+      markFieldTrashFieldRestored: async () => ok(undefined),
+      checkFieldTrashRecordValues: async () => ok(undefined),
+      noteDeletedFields: async () => ok(undefined),
       deleteFieldTrashIfCurrent: async (
         _ctx,
         { tableId: tid, trashId, generation: expectedGeneration }
@@ -933,7 +1020,8 @@ describe('RestoreFieldStreamApplicationService', () => {
       tableRepo,
       tableUpdateFlow,
       foreignTableLoaderService,
-      inlineBatch
+      inlineBatch,
+      noUndoHistory
     );
 
     const command = RestoreFieldStreamCommand.create({
@@ -1183,7 +1271,14 @@ describe('RestoreFieldStreamApplicationService', () => {
             : err(domainError.unexpected({ message: 'Unexpected command' })),
       } as unknown as ICommandBus,
       {
+        checkFieldTrashRecordValues: async () => ok(undefined),
         getFieldTrash: async () => ok(trashSnapshot),
+        getFieldTrashSnapshotText: async () => ok(trashSnapshot.snapshot),
+        getFieldTrashRecordValues: async () => ok(loadedFieldTrashValues([])),
+        getFieldTrashLaterDeletes: async () => ok(new Map()),
+        getFieldTrashRestoredFields: async () => ok(new Map()),
+        markFieldTrashFieldRestored: async () => ok(undefined),
+        noteDeletedFields: async () => ok(undefined),
         deleteFieldTrashIfCurrent: async () => ok(undefined),
         deleteFieldTrash: async () => ok(undefined),
       },
@@ -1197,7 +1292,8 @@ describe('RestoreFieldStreamApplicationService', () => {
       tableRepo,
       tableUpdateFlow,
       foreignTableLoaderService,
-      inlineBatch
+      inlineBatch,
+      noUndoHistory
     );
 
     const events = await collectEvents(
@@ -1292,6 +1388,8 @@ describe('RestoreFieldStreamApplicationService', () => {
               : err(domainError.unexpected({ message: 'Unexpected command' })),
         } as unknown as ICommandBus,
         {
+          checkFieldTrashRecordValues: async () => ok(undefined),
+          getFieldTrashSnapshotText: async () => ok('stored snapshot'),
           getFieldTrash: async () =>
             ok({
               trashId: 'oprConstraint0001',
@@ -1302,6 +1400,11 @@ describe('RestoreFieldStreamApplicationService', () => {
               records: params.trashRecords,
             }),
           deleteFieldTrash: async () => ok(undefined),
+          getFieldTrashRecordValues: async () => ok(loadedFieldTrashValues([])),
+          getFieldTrashLaterDeletes: async () => ok(new Map()),
+          getFieldTrashRestoredFields: async () => ok(new Map()),
+          markFieldTrashFieldRestored: async () => ok(undefined),
+          noteDeletedFields: async () => ok(undefined),
           deleteFieldTrashIfCurrent: async () => {
             deletedTrash = true;
             return ok(undefined);
@@ -1321,7 +1424,8 @@ describe('RestoreFieldStreamApplicationService', () => {
         tableRepo,
         tableUpdateFlow,
         foreignTableLoaderService,
-        inlineBatch
+        inlineBatch,
+        noUndoHistory
       );
 
       const events = await collectEvents(
@@ -1500,6 +1604,8 @@ describe('RestoreFieldStreamApplicationService', () => {
               : err(domainError.unexpected({ message: 'Unexpected command' })),
         } as unknown as ICommandBus,
         {
+          checkFieldTrashRecordValues: async () => ok(undefined),
+          getFieldTrashSnapshotText: async () => ok('stored snapshot'),
           getFieldTrash: async () =>
             ok({
               trashId: 'oprRace0000000001',
@@ -1529,6 +1635,11 @@ describe('RestoreFieldStreamApplicationService', () => {
               records: [{ id: rec1Id, fields: { [notNullFieldId]: 'ok' } }],
             }),
           deleteFieldTrash: async () => ok(undefined),
+          getFieldTrashRecordValues: async () => ok(loadedFieldTrashValues([])),
+          getFieldTrashLaterDeletes: async () => ok(new Map()),
+          getFieldTrashRestoredFields: async () => ok(new Map()),
+          markFieldTrashFieldRestored: async () => ok(undefined),
+          noteDeletedFields: async () => ok(undefined),
           deleteFieldTrashIfCurrent: async (_context, identity) => {
             deletedTrash = identity.generation === generation;
             return ok(undefined);
@@ -1552,7 +1663,8 @@ describe('RestoreFieldStreamApplicationService', () => {
         referenceRepo,
         tableUpdateFlow,
         foreignTableLoaderService,
-        inlineBatch
+        inlineBatch,
+        noUndoHistory
       );
 
       const restore = () =>
@@ -1656,6 +1768,8 @@ describe('RestoreFieldStreamApplicationService', () => {
             : err(domainError.unexpected({ message: 'Unexpected command' })),
       } as unknown as ICommandBus,
       {
+        checkFieldTrashRecordValues: async () => ok(undefined),
+        getFieldTrashSnapshotText: async () => ok('stored snapshot'),
         getFieldTrash: async () =>
           ok({
             trashId: 'oprAuthz000000001',
@@ -1666,6 +1780,11 @@ describe('RestoreFieldStreamApplicationService', () => {
             records: [],
           }),
         deleteFieldTrash: async () => ok(undefined),
+        getFieldTrashRecordValues: async () => ok(loadedFieldTrashValues([])),
+        getFieldTrashLaterDeletes: async () => ok(new Map()),
+        getFieldTrashRestoredFields: async () => ok(new Map()),
+        markFieldTrashFieldRestored: async () => ok(undefined),
+        noteDeletedFields: async () => ok(undefined),
         deleteFieldTrashIfCurrent: async () => {
           deletedTrash = true;
           return ok(undefined);
@@ -1681,7 +1800,8 @@ describe('RestoreFieldStreamApplicationService', () => {
       tableRepo,
       tableUpdateFlow,
       foreignTableLoaderService,
-      inlineBatch
+      inlineBatch,
+      noUndoHistory
     );
 
     const events = await collectEvents(
@@ -1761,12 +1881,19 @@ describe('RestoreFieldStreamApplicationService trash snapshot fence', () => {
     return builder.build()._unsafeUnwrap();
   };
 
+  const undoEntry: UndoRedoStackEntryInput = {
+    undoCommand: composeUndoRedoCommands([]),
+    redoCommand: composeUndoRedoCommands([]),
+  };
+
   const createHarness = (input: {
     records?: ReadonlyArray<{ id: string; fields: Record<string, unknown> }>;
     replaceGenerationOnFieldWrite?: string;
     replaceSnapshotOnRead?: { readIndex: number; snapshot: string };
     consumeOnRead?: number;
     acquireError?: DomainError;
+    consumeError?: DomainError;
+    undoHistoryError?: DomainError;
     resumeFields?: FieldTrashSnapshot['resumeFields'];
     storedFields?: Record<string, unknown>;
     liveFieldIds?: ReadonlyArray<string>;
@@ -1781,37 +1908,46 @@ describe('RestoreFieldStreamApplicationService trash snapshot fence', () => {
       snapshot: readSnapshot,
     };
     const consumed: FieldTrashIdentity[] = [];
-    const fieldTrashRepository = {
-      getFieldTrash: vi.fn(async () => {
-        const readIndex = reads;
-        reads += 1;
-        if (input.replaceSnapshotOnRead?.readIndex === readIndex) {
-          state.snapshot = input.replaceSnapshotOnRead.snapshot;
-        }
-        if (input.consumeOnRead === readIndex) {
-          state.exists = false;
-        }
-        if (!state.exists) {
-          return err(
+    const readRow = (): Result<string, DomainError> => {
+      const readIndex = reads;
+      reads += 1;
+      if (input.replaceSnapshotOnRead?.readIndex === readIndex) {
+        state.snapshot = input.replaceSnapshotOnRead.snapshot;
+      }
+      if (input.consumeOnRead === readIndex) {
+        state.exists = false;
+      }
+      return state.exists
+        ? ok(state.snapshot)
+        : err(
             domainError.notFound({
               message: 'The field trash was consumed',
               code: 'restore_field_stream.trash_not_found',
             })
           );
-        }
-        return ok<FieldTrashSnapshot, DomainError>({
+    };
+    const fieldTrashRepository = {
+      getFieldTrash: vi.fn(async () =>
+        readRow().map((snapshot): FieldTrashSnapshot => ({
           trashId,
           tableId: tableId.toString(),
-          snapshot: state.snapshot,
+          snapshot,
           resumeFields: input.resumeFields,
           generation: state.generation,
           fields: input.trashFields ?? [restoredFieldSnapshot],
           records: input.records ?? [],
-        });
-      }),
+        }))
+      ),
+      getFieldTrashSnapshotText: vi.fn(async () => readRow()),
+      getFieldTrashRecordValues: async () => ok(loadedFieldTrashValues([])),
+      getFieldTrashLaterDeletes: async () => ok(new Map()),
+      getFieldTrashRestoredFields: async () => ok(new Map()),
+      markFieldTrashFieldRestored: async () => ok(undefined),
+      noteDeletedFields: async () => ok(undefined),
       deleteFieldTrashIfCurrent: vi.fn(
         async (_context: IExecutionContext, identity: FieldTrashIdentity) => {
           order.push('consume');
+          if (input.consumeError) return err(input.consumeError);
           consumed.push(identity);
           if (state.exists && state.generation === identity.generation) {
             state.exists = false;
@@ -1838,7 +1974,14 @@ describe('RestoreFieldStreamApplicationService trash snapshot fence', () => {
           ]),
           fields: [],
           events: [],
+          undoEntry: (_command as CreateFieldsCommand).returnsUndoEntry ? undoEntry : undefined,
         });
+      }),
+    };
+    const undoHistory = {
+      appendEntry: vi.fn(async () => {
+        order.push('undoEntry');
+        return input.undoHistoryError ? err(input.undoHistoryError) : ok(undefined);
       }),
     };
     const tableRecordQueryRepository = {
@@ -1900,6 +2043,7 @@ describe('RestoreFieldStreamApplicationService trash snapshot fence', () => {
       {} as TableUpdateFlow,
       {} as ForeignTableLoaderService,
       inlineBatch,
+      undoHistory,
       coordination
     );
 
@@ -1908,6 +2052,7 @@ describe('RestoreFieldStreamApplicationService trash snapshot fence', () => {
       commandBus,
       coordination,
       fieldTrashRepository,
+      undoHistory,
       order,
       release,
       consumed,
@@ -1942,7 +2087,40 @@ describe('RestoreFieldStreamApplicationService trash snapshot fence', () => {
     expect(harness.consumed).toEqual([{ trashId, tableId: tableId.toString(), generation: 'g1' }]);
     expect(harness.state.exists).toBe(true);
     expect(harness.state.generation).toBe('g2');
+    expect(harness.order).toEqual(['acquire', 'fieldWrite', 'consume', 'undoEntry', 'release']);
+    expect(harness.undoHistory.appendEntry).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ stackMode: 'normal' }),
+      tableId,
+      undoEntry
+    );
+  });
+
+  it('records nothing to undo when the entry cannot leave the trash', async () => {
+    const harness = createHarness({
+      consumeError: domainError.unexpected({ message: 'not consumed' }),
+    });
+
+    const events = await collect(harness.service.createStream(createContext(), createCommand()));
+
+    expect(events.at(-1)).toMatchObject({ id: 'error', phase: 'finalizing' });
     expect(harness.order).toEqual(['acquire', 'fieldWrite', 'consume', 'release']);
+  });
+
+  it('says so when a finished restore cannot be recorded for an undo', async () => {
+    const harness = createHarness({
+      records: [{ id: recordId, fields: { [restoredFieldId]: 'restored value' } }],
+      undoHistoryError: domainError.unexpected({ message: 'not recorded' }),
+    });
+
+    const events = await collect(harness.service.createStream(createContext(), createCommand()));
+
+    expect(events.at(-1)).toMatchObject({
+      id: 'error',
+      phase: 'finalizing',
+      message: 'not recorded',
+      updatedCount: 1,
+    });
+    expect(harness.state.exists).toBe(false);
   });
 
   it('T8719 rejects a v2 field restore whose trash snapshot changed before the field write', async () => {
@@ -1985,10 +2163,12 @@ describe('RestoreFieldStreamApplicationService trash snapshot fence', () => {
     const events = await collect(harness.service.createStream(createContext(), createCommand()));
 
     expect(events.at(-1)).toMatchObject({ id: 'done' });
+    // The second read checks the row again; the values are loaded once.
     expect(harness.reads()).toBe(2);
+    expect(harness.fieldTrashRepository.getFieldTrash).toHaveBeenCalledTimes(1);
     expect(harness.consumed).toEqual([{ trashId, tableId: tableId.toString(), generation: 'g1' }]);
     expect(harness.state.exists).toBe(false);
-    expect(harness.order).toEqual(['acquire', 'fieldWrite', 'consume', 'release']);
+    expect(harness.order).toEqual(['acquire', 'fieldWrite', 'consume', 'undoEntry', 'release']);
   });
 
   it('T8719 restores only the fields a partial undo left missing', async () => {
@@ -2012,7 +2192,7 @@ describe('RestoreFieldStreamApplicationService trash snapshot fence', () => {
     };
     expect(fieldCreateCommand.fields.map((field) => field.id)).toEqual([restoredFieldId]);
     expect(harness.consumed).toEqual([{ trashId, tableId: tableId.toString(), generation: 'g1' }]);
-    expect(harness.order).toEqual(['acquire', 'fieldWrite', 'consume', 'release']);
+    expect(harness.order).toEqual(['acquire', 'fieldWrite', 'consume', 'undoEntry', 'release']);
   });
 
   it.each([

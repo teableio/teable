@@ -14,6 +14,8 @@ export const deleteFieldsInputSchema = z.object({
   tableId: z.string(),
   fieldIds: z.array(z.string()).min(1),
   trashId: z.string().optional(),
+  undoReadsTrash: z.boolean().optional(),
+  undoHoldSeconds: z.number().nonnegative().optional(),
 });
 
 export type IDeleteFieldsCommandInput = z.input<typeof deleteFieldsInputSchema>;
@@ -24,6 +26,8 @@ export class DeleteFieldsCommand extends TableUpdateCommand {
     readonly tableId: TableId,
     readonly fieldIds: ReadonlyArray<FieldId>,
     readonly trashId: string | undefined,
+    readonly undoReadsTrash?: boolean,
+    readonly undoHoldSeconds?: number,
     readonly refreshInverse?: RefreshFieldDeletionInverse
   ) {
     super(baseId, tableId);
@@ -55,6 +59,8 @@ export class DeleteFieldsCommand extends TableUpdateCommand {
               tableId,
               dedupeFieldIds(fieldIds),
               trashId,
+              parsed.data.undoReadsTrash,
+              parsed.data.undoHoldSeconds,
               refreshInverse
             )
         )

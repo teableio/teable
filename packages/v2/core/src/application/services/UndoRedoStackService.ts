@@ -3,9 +3,11 @@ import { err, ok, safeTry } from 'neverthrow';
 import type { Result } from 'neverthrow';
 
 import { ApplyFieldSnapshotCommand } from '../../commands/ApplyFieldSnapshotCommand';
+import { ApplyFieldSnapshotsCommand } from '../../commands/ApplyFieldSnapshotsCommand';
 import { ApplyRecordOrdersCommand } from '../../commands/ApplyRecordOrdersCommand';
 import { ApplyViewSnapshotCommand } from '../../commands/ApplyViewSnapshotCommand';
 import { ArchiveRecordsCommand } from '../../commands/ArchiveRecordsCommand';
+import { ConsumeFieldTrashCommand } from '../../commands/ConsumeFieldTrashCommand';
 import { DeleteFieldCommand } from '../../commands/DeleteFieldCommand';
 import { DeleteFieldsCommand } from '../../commands/DeleteFieldsCommand';
 import { DeleteRecordsCommand } from '../../commands/DeleteRecordsCommand';
@@ -27,6 +29,10 @@ import { RecordId } from '../../domain/table/records/RecordId';
 import { TableId } from '../../domain/table/TableId';
 import * as CommandBusPort from '../../ports/CommandBus';
 import type * as ExecutionContextPort from '../../ports/ExecutionContext';
+import {
+  FIELD_TRASH_VALUES_MISSING,
+  type IFieldTrashRepository,
+} from '../../ports/FieldTrashRepository';
 import type { RecordStoredSnapshot, RecordUpdateSnapshot } from '../../ports/TableRecordRepository';
 import { v2CoreTokens } from '../../ports/tokens';
 import {
@@ -56,8 +62,9 @@ import {
   type UndoScope,
   undoRedoCommandVersions,
 } from '../../ports/UndoRedoStore';
-import { withFieldDeletionBoundaries } from './FieldDeletionUndo';
+import { mapFieldSnapshots, withFieldDeletionBoundaries } from './FieldDeletionUndo';
 import { toUndoRedoRestoreRecord } from './RecordMutationSnapshotContract';
+import type { TableQueryService } from './TableQueryService';
 
 export type RecordUpdateUndoRedoInput = {
   readonly tableId: TableId;
@@ -196,6 +203,7 @@ type UndoRedoReplayProgressState = {
   onFieldTrashRedoDispatch?: () => void;
   refreshViewInverse?: DeleteViewCommand['refreshInverse'];
   refreshFieldInverse?: DeleteFieldCommand['refreshInverse'];
+  creationLeaves?: ReadonlySet<UndoRedoCommandData>;
   deferredSelfLinksByTableId?: Map<string, IDeferredSelfReferentialLinkRecord[]>;
   skippedSelfLinkCandidatesByTableId?: Map<string, IDeferredSelfReferentialLinkRecord[]>;
   tableSelfLinkFieldIds?: Map<string, ReadonlySet<string>>;
@@ -251,27 +259,52 @@ const resolveUndoRedoStackMode = (context: UndoRedoStackAppendContext): UndoRedo
 const mergeDeletedFieldReferences = (
   inverse: UndoRedoCommandData,
   references: ReadonlyMap<string, ReadonlyArray<string>>
-): UndoRedoCommandData | undefined => {
-  if (!references.size) return;
-  let changed = false;
-  const undo = flattenUndoRedoCommands(inverse).map((leaf) => {
-    if (leaf.type !== 'ApplyFieldSnapshot') return leaf;
-    const { snapshot } = leaf.payload;
+): UndoRedoCommandData =>
+  mapFieldSnapshots(inverse, (snapshot) => {
     const ids = references.get(snapshot.field.id);
-    if (!ids?.length) return leaf;
+    if (!ids?.length) return snapshot;
     const existing = snapshot.crossBaseDependentFieldIds ?? [];
     const merged = new Set([...existing, ...ids]);
-    if (merged.size === existing.length) return leaf;
-    changed = true;
-    return {
-      ...leaf,
-      payload: {
-        ...leaf.payload,
-        snapshot: { ...snapshot, crossBaseDependentFieldIds: [...merged] },
-      },
-    };
+    if (merged.size === existing.length) return snapshot;
+    return { ...snapshot, crossBaseDependentFieldIds: [...merged] };
   });
-  return changed ? composeUndoRedoCommands(undo) : undefined;
+
+/** The candidates an undo has already, for a redo that records it anew. */
+const deletedFieldReferencesOf = (inverse: UndoRedoCommandData): Map<string, string[]> => {
+  const references = new Map<string, string[]>();
+  for (const leaf of flattenUndoRedoCommands(inverse)) {
+    const snapshots =
+      leaf.type === 'ApplyFieldSnapshot'
+        ? [leaf.payload.snapshot]
+        : leaf.type === 'ApplyFieldSnapshots'
+          ? leaf.payload.snapshots
+          : [];
+    for (const { field, crossBaseDependentFieldIds: ids } of snapshots) {
+      if (ids?.length) references.set(field.id, [...ids]);
+    }
+  }
+  return references;
+};
+
+/**
+ * The leaves of a redo that make a field once more, which the undo deletes for good. Another leaf
+ * for the same field changes it, like the one of a paste that also adds choices.
+ */
+const creationLeavesOf = (
+  redo: UndoRedoCommandData,
+  undo: UndoRedoCommandData
+): ReadonlySet<UndoRedoCommandData> => {
+  const fieldIds = new Set<string>();
+  for (const leaf of flattenUndoRedoCommands(undo)) {
+    if (leaf.type === 'DeleteField' && !leaf.payload.trashId) fieldIds.add(leaf.payload.fieldId);
+  }
+  const creations = new Set<UndoRedoCommandData>();
+  for (const leaf of flattenUndoRedoCommands(redo)) {
+    if (leaf.type === 'ApplyFieldSnapshot' && fieldIds.delete(leaf.payload.snapshot.field.id)) {
+      creations.add(leaf);
+    }
+  }
+  return creations;
 };
 
 const isStoredLinkItemCandidate = (item: unknown): boolean =>
@@ -292,7 +325,7 @@ const isStoredLinkFieldCandidateValue = (value: unknown): boolean => {
  * Whether this append may reach the store. Callers build undo/redo payloads before appending,
  * so they must ask before constructing anything that only a recorded entry would consume.
  */
-const shouldAppendUndoRedoEntry = (
+export const shouldAppendUndoRedoEntry = (
   context: UndoRedoStackAppendContext
 ): context is UndoRedoStackAppendContext & { readonly windowId: string } =>
   resolveUndoRedoStackMode(context) === 'normal' && Boolean(context.windowId);
@@ -350,7 +383,14 @@ export class UndoRedoStackService {
     @inject(v2CoreTokens.commandBus)
     private readonly commandBus: CommandBusPort.ICommandBus,
     @inject(v2CoreTokens.undoRedoReplayConfig)
-    private readonly replayConfig: IUndoRedoReplayConfig = defaultUndoRedoReplayConfig
+    private readonly replayConfig: IUndoRedoReplayConfig = defaultUndoRedoReplayConfig,
+    @inject(v2CoreTokens.fieldTrashRepository)
+    private readonly fieldTrashRepository?: Pick<
+      IFieldTrashRepository,
+      'checkFieldTrashRecordValues' | 'getFieldTrashRestoredFields'
+    >,
+    @inject(v2CoreTokens.tableQueryService)
+    private readonly tableQueryService?: Pick<TableQueryService, 'getById'>
   ) {}
 
   @TraceSpan({
@@ -758,11 +798,20 @@ export class UndoRedoStackService {
 
       if (!reserved) return ok(null);
 
+      const executeContext = service.buildReplayExecutionContext(
+        context,
+        mode,
+        reserved.operationId
+      );
+      // The fields of this table that the undone delete was asked to remove.
+      const deletedFieldIds = new Set<string>();
       let committed = false;
       let checkpointed = false;
       let mayHaveCommittedFieldTrashRedo = false;
+      let started = reserved.executedLeafIndex > 0;
+      let unrecoverable = false;
       try {
-        return await service.withReservationHeartbeat<UndoRedoReplayResult>(
+        const replayed = await service.withReservationHeartbeat<UndoRedoReplayResult>(
           scope,
           reserved.token,
           async (checkLease) =>
@@ -772,8 +821,10 @@ export class UndoRedoStackService {
                 let totalCount = 0;
                 let processedCount = 0;
                 let preflightLeafOffset = 0;
+                let { executedLeafIndex } = reserved;
                 let restoreCommandCount = 0;
                 let requestedRecords = 0;
+                const valueTrashRows = new Map<string, { tableId: string; trashId: string }>();
                 // Preflight the entire group without retaining its payloads.
                 for (let index = 0; index < reserved.entryCount; index += 1) {
                   yield* checkLease();
@@ -793,18 +844,52 @@ export class UndoRedoStackService {
                     }
                   }
                   restoreCommandCount += service.countRestoreCommands(command);
+                  for (const leaf of flattenUndoRedoCommands(
+                    mode === 'undo' ? entry.redoCommand : entry.undoCommand
+                  )) {
+                    if (leaf.type !== 'DeleteField' && leaf.type !== 'DeleteFields') continue;
+                    if (leaf.payload.tableId !== tableId.toString()) continue;
+                    const fieldIds =
+                      leaf.type === 'DeleteField' ? [leaf.payload.fieldId] : leaf.payload.fieldIds;
+                    for (const fieldId of fieldIds) deletedFieldIds.add(fieldId);
+                  }
+                  const leaves = flattenUndoRedoCommands(command);
+                  const lost = yield* await service.firstLeafWithLostFields(
+                    executeContext,
+                    leaves.slice(0, Math.max(0, executedLeafIndex - preflightLeafOffset))
+                  );
+                  if (lost !== undefined) executedLeafIndex = preflightLeafOffset + lost;
+                  leaves.forEach((leaf, leafIndex) => {
+                    if (
+                      leaf.type === 'ApplyFieldSnapshots' &&
+                      leaf.payload.valueFieldIds.length > 0 &&
+                      preflightLeafOffset + leafIndex >= executedLeafIndex
+                    ) {
+                      const { tableId: leafTableId, recordValuesTrashId: trashId } = leaf.payload;
+                      valueTrashRows.set(`${leafTableId}:${trashId}`, {
+                        tableId: leafTableId,
+                        trashId,
+                      });
+                    }
+                  });
                   const leafCount = command.type === 'Batch' ? command.payload.length : 1;
                   const unitCount = service.countReplayUnits(command);
                   totalCount += unitCount;
-                  if (reserved.executedLeafIndex >= preflightLeafOffset + leafCount) {
+                  if (executedLeafIndex >= preflightLeafOffset + leafCount) {
                     processedCount += unitCount;
                   } else if (command.type === 'Batch') {
-                    const completed = Math.max(0, reserved.executedLeafIndex - preflightLeafOffset);
+                    const completed = Math.max(0, executedLeafIndex - preflightLeafOffset);
                     for (let leaf = 0; leaf < completed; leaf += 1) {
                       processedCount += service.countReplayUnits(command.payload[leaf]!);
                     }
                   }
                   preflightLeafOffset += leafCount;
+                }
+                // A field whose values are gone fails the whole group. Find out before its first
+                // write: the group can be dropped only while nothing of it has run.
+                for (const row of valueTrashRows.values()) {
+                  yield* checkLease();
+                  yield* await service.checkFieldTrashRecordValues(executeContext, row);
                 }
                 if (requestedRecords) await options?.beforeRecordReplay?.(requestedRecords);
                 const progressState = service.createReplayProgressState(
@@ -817,7 +902,7 @@ export class UndoRedoStackService {
                   progressState.skippedSelfLinkCandidatesByTableId = new Map();
                   progressState.tableSelfLinkFieldIds = new Map();
                 }
-                progressState.executedLeafIndex = reserved.executedLeafIndex;
+                progressState.executedLeafIndex = executedLeafIndex;
                 if (mode === 'redo') {
                   // Dispatch can report a failure after the field and trash changes commit.
                   progressState.onFieldTrashRedoDispatch = () => {
@@ -825,6 +910,7 @@ export class UndoRedoStackService {
                   };
                 }
                 progressState.onLeafExecuted = async (index) => {
+                  started = true;
                   const progressed = await service.undoRedoStore.markProgress(
                     scope,
                     reserved.token,
@@ -833,11 +919,6 @@ export class UndoRedoStackService {
                   if (progressed.isErr()) return err(progressed.error);
                   return checkLease();
                 };
-                const executeContext = service.buildReplayExecutionContext(
-                  context,
-                  mode,
-                  reserved.operationId
-                );
                 let leafOffset = 0;
                 const deferredNotifyEntries: UndoEntry[] = [];
                 for (let index = 0; index < reserved.entryCount; index += 1) {
@@ -852,34 +933,23 @@ export class UndoRedoStackService {
                     progressState.authorizeWrite = () => options.authorizeEntryWrite!(entry, mode);
                   }
                   const inverse = mode === 'undo' ? entry.redoCommand : entry.undoCommand;
+                  let command = mode === 'undo' ? entry.undoCommand : entry.redoCommand;
+                  // As the store has it: a redo can record it anew before it adds to it.
+                  let latestInverse = inverse;
+                  const refreshInverse = async (next: UndoRedoCommandData) => {
+                    if (next === latestInverse) return ok(undefined);
+                    const refreshed = await service.undoRedoStore.replaceReservedInverse(
+                      scope,
+                      reserved.token,
+                      index,
+                      next
+                    );
+                    if (refreshed.isOk()) latestInverse = next;
+                    return refreshed;
+                  };
                   // create, duplicate and delete each record one view command per entry.
                   progressState.refreshViewInverse =
-                    inverse.type === 'ApplyViewSnapshot'
-                      ? (next) =>
-                          service.undoRedoStore.replaceReservedInverse(
-                            scope,
-                            reserved.token,
-                            index,
-                            next
-                          )
-                      : undefined;
-                  let command = mode === 'undo' ? entry.undoCommand : entry.redoCommand;
-                  // Redo can remove a different frozen boundary, or none at all.
-                  progressState.refreshFieldInverse =
-                    mode === 'redo' &&
-                    (inverse.type === 'ApplyFieldSnapshot' || inverse.type === 'Batch')
-                      ? async (preparation) => {
-                          const next = withFieldDeletionBoundaries(inverse, preparation, true);
-                          return next === inverse
-                            ? ok(undefined)
-                            : service.undoRedoStore.replaceReservedInverse(
-                                scope,
-                                reserved.token,
-                                index,
-                                next
-                              );
-                        }
-                      : undefined;
+                    inverse.type === 'ApplyViewSnapshot' ? refreshInverse : undefined;
                   // Before generation IDs were embedded in RestoreRecords, streamed deletes
                   // used the stored group ID and direct HTTP deletes used the request ID.
                   const legacyDeletionId = entry.groupId ?? entry.requestId;
@@ -910,9 +980,11 @@ export class UndoRedoStackService {
                     }
                   }
                   const leafCount = command.type === 'Batch' ? command.payload.length : 1;
+                  progressState.creationLeaves =
+                    mode === 'redo' ? creationLeavesOf(command, inverse) : undefined;
                   progressState.leafOffset = leafOffset;
                   progressState.skipAlreadyExecuted =
-                    command.type !== 'Batch' && reserved.executedLeafIndex > leafOffset;
+                    command.type !== 'Batch' && executedLeafIndex > leafOffset;
                   const deferredCountBefore = service.countDeferredSelfLinkRecords(progressState);
                   const leaves = flattenUndoRedoCommands(command);
                   const deletedFieldReferences =
@@ -920,8 +992,22 @@ export class UndoRedoStackService {
                     leaves.some(
                       (leaf) => leaf.type === 'DeleteField' || leaf.type === 'DeleteFields'
                     )
-                      ? new Map<string, string[]>()
+                      ? deletedFieldReferencesOf(inverse)
                       : undefined;
+                  // Redo can remove a different frozen boundary, or none at all. One that records
+                  // its undo anew is the only command of its entry, too.
+                  const isOnlyCommand = command.type !== 'Batch';
+                  progressState.refreshFieldInverse = deletedFieldReferences
+                    ? (preparation, recorded) => {
+                        const current =
+                          recorded && isOnlyCommand
+                            ? mergeDeletedFieldReferences(recorded, deletedFieldReferences)
+                            : latestInverse;
+                        return refreshInverse(
+                          withFieldDeletionBoundaries(current, preparation, true)
+                        );
+                      }
+                    : undefined;
                   yield* await service.executeCommandData(
                     deletedFieldReferences
                       ? {
@@ -932,19 +1018,10 @@ export class UndoRedoStackService {
                             deletedFieldReferences,
                             // Save before the metadata transaction commits. A failed write
                             // rolls the delete back, so a retry can capture the edges again.
-                            saveFieldInverse: async () => {
-                              const next = mergeDeletedFieldReferences(
-                                inverse,
-                                deletedFieldReferences
-                              );
-                              if (!next) return ok(undefined);
-                              return service.undoRedoStore.replaceReservedInverse(
-                                scope,
-                                reserved.token,
-                                index,
-                                next
-                              );
-                            },
+                            saveFieldInverse: () =>
+                              refreshInverse(
+                                mergeDeletedFieldReferences(latestInverse, deletedFieldReferences)
+                              ),
                           },
                         }
                       : executeContext,
@@ -1130,21 +1207,106 @@ export class UndoRedoStackService {
               );
             })
         );
+        // The values are gone for good, so this entry fails every time and would block every
+        // older one. The caller still gets the error.
+        unrecoverable =
+          replayed.isErr() && replayed.error.code === FIELD_TRASH_VALUES_MISSING && !started;
+        return replayed;
       } catch (error) {
         return err(domainError.unexpected({ message: describeError(error) }));
       } finally {
         if (!committed && !checkpointed) {
           try {
-            await service.undoRedoStore.abort(
-              scope,
-              reserved.token,
-              mayHaveCommittedFieldTrashRedo
-            );
+            if (unrecoverable) {
+              // Older entries were recorded while the table had these fields. They stay only if
+              // it has them again, restored by hand; otherwise the history now starts here.
+              const restored = await service.tableHasFields(
+                executeContext,
+                tableId,
+                deletedFieldIds
+              );
+              await (restored.isOk()
+                ? service.undoRedoStore.discard(scope, reserved.token, !restored.value)
+                : service.undoRedoStore.abort(scope, reserved.token));
+            } else {
+              await service.undoRedoStore.abort(
+                scope,
+                reserved.token,
+                mayHaveCommittedFieldTrashRedo
+              );
+            }
           } catch {
             // Cleanup must not replace the original failure or persisted leaf progress.
           }
         }
       }
+    });
+  }
+
+  /**
+   * The first of these leaves, which an earlier attempt executed, that restored a field the table
+   * has lost since. The undo has to start over from that leaf, or it ends with removing the values
+   * of the field, with the field gone.
+   */
+  private async firstLeafWithLostFields(
+    context: ExecutionContextPort.IExecutionContext,
+    executed: ReadonlyArray<UndoRedoCommandLeafData>
+  ): Promise<Result<number | undefined, DomainError>> {
+    for (const [index, leaf] of executed.entries()) {
+      if (leaf.type !== 'ApplyFieldSnapshots') continue;
+      const hasLost = await this.hasLostRestoredFields(context, leaf.payload);
+      if (hasLost.isErr()) return err(hasLost.error);
+      if (hasLost.value) return ok(index);
+    }
+    return ok(undefined);
+  }
+
+  private async hasLostRestoredFields(
+    context: ExecutionContextPort.IExecutionContext,
+    {
+      tableId,
+      recordValuesTrashId,
+      snapshots,
+    }: Extract<UndoRedoCommandLeafData, { type: 'ApplyFieldSnapshots' }>['payload']
+  ): Promise<Result<boolean, DomainError>> {
+    if (!this.fieldTrashRepository) return ok(false);
+    const restored = await this.fieldTrashRepository.getFieldTrashRestoredFields(
+      context,
+      tableId,
+      recordValuesTrashId
+    );
+    if (restored.isErr()) {
+      // Removed already, by the last leaf.
+      return restored.error.code === FIELD_TRASH_VALUES_MISSING ? ok(false) : err(restored.error);
+    }
+    const fieldIds = new Set(snapshots.map(({ field }) => field.id));
+    if ([...fieldIds].some((fieldId) => restored.value.get(fieldId) !== 'field')) return ok(true);
+    // The row knows of a delete, but not of a link that went when its other half was converted.
+    if (!this.tableQueryService) return ok(false);
+    const id = TableId.create(tableId);
+    if (id.isErr()) return err(id.error);
+    const hasAll = await this.tableHasFields(context, id.value, fieldIds);
+    return hasAll.map((has) => !has);
+  }
+
+  private async checkFieldTrashRecordValues(
+    context: ExecutionContextPort.IExecutionContext,
+    row: { readonly tableId: string; readonly trashId: string }
+  ): Promise<Result<void, DomainError>> {
+    if (!this.fieldTrashRepository) return ok(undefined);
+    return this.fieldTrashRepository.checkFieldTrashRecordValues(context, row.tableId, row.trashId);
+  }
+
+  private async tableHasFields(
+    context: ExecutionContextPort.IExecutionContext,
+    tableId: TableId,
+    fieldIds: ReadonlySet<string>
+  ): Promise<Result<boolean, DomainError>> {
+    if (!this.tableQueryService) return ok(false);
+    const table = await this.tableQueryService.getById(context, tableId);
+    return table.map((found) => {
+      const present = new Set(found.getFields().map((field) => field.id().toString()));
+      return [...fieldIds].every((fieldId) => present.has(fieldId));
     });
   }
 
@@ -1259,6 +1421,8 @@ export class UndoRedoStackService {
       case 'DeleteField':
         return DeleteFieldCommand.create(commandData.payload, {
           replayTrashId: commandData.payload.trashId,
+          undoReadsTrash: commandData.payload.undoReadsTrash,
+          undoHoldSeconds: commandData.payload.undoHoldSeconds,
           refreshInverse: progressState?.refreshFieldInverse,
         });
       case 'DeleteFields':
@@ -1268,7 +1432,13 @@ export class UndoRedoStackService {
           progressState?.refreshFieldInverse
         );
       case 'ApplyFieldSnapshot':
-        return ApplyFieldSnapshotCommand.create(commandData.payload);
+        return ApplyFieldSnapshotCommand.create(commandData.payload, {
+          isCreationRedo: progressState?.creationLeaves?.has(commandData),
+        });
+      case 'ApplyFieldSnapshots':
+        return ApplyFieldSnapshotsCommand.create(commandData.payload);
+      case 'ConsumeFieldTrash':
+        return ConsumeFieldTrashCommand.create(commandData.payload);
       case 'ReplayFieldTypeConversion':
         return ReplayFieldTypeConversionCommand.create(commandData.payload);
       case 'ApplyViewSnapshot': {
@@ -1384,7 +1554,10 @@ export class UndoRedoStackService {
           const authorized = await progressState.authorizeWrite();
           if (authorized.isErr()) return err(authorized.error);
         }
-        if (commandData.type === 'DeleteField' && commandData.payload.trashId) {
+        if (
+          (commandData.type === 'DeleteField' || commandData.type === 'DeleteFields') &&
+          commandData.payload.trashId
+        ) {
           progressState?.onFieldTrashRedoDispatch?.();
         }
         const executeResult = await this.commandBus.execute(context, command.value);
@@ -1548,6 +1721,11 @@ export class UndoRedoStackService {
       case 'DeleteRecords':
       case 'ArchiveRecords':
         return commandData.payload.recordIds.length;
+      case 'ApplyFieldSnapshots':
+        return commandData.payload.snapshots.length;
+      // Cleanup of the field undo before it, not a change of its own.
+      case 'ConsumeFieldTrash':
+        return 0;
       default:
         return 1;
     }

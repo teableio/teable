@@ -200,6 +200,8 @@ export const Panel: FC<
       <div
         ref={ref}
         role="region"
+        // a new record and a comment being written are only kept in here: see useReloadStaleTab
+        data-keep-tab-open=""
         className={cn(
           'pointer-events-auto absolute inset-y-0 end-0 flex flex-col rounded-s-lg border-s bg-background shadow-xl',
           // only the drawer itself slides in; a linked record stacked in it just swaps the content,

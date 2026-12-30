@@ -13,6 +13,7 @@ import { prepareFieldOperationSideEffectPlugins } from '../application/services/
 import { FieldUndoRedoSnapshotService } from '../application/services/FieldUndoRedoSnapshotService';
 import { TableUpdateFlow } from '../application/services/TableUpdateFlow';
 import {
+  shouldAppendUndoRedoEntry,
   toUndoRedoStackAppendContext,
   UndoRedoStackService,
 } from '../application/services/UndoRedoStackService';
@@ -21,12 +22,15 @@ import type { IDomainEvent } from '../domain/shared/DomainEvent';
 import { Field } from '../domain/table/fields/Field';
 import { Table as TableAggregate } from '../domain/table/Table';
 import type { Table } from '../domain/table/Table';
+import { NoopFieldTrashRepository } from '../ports/defaults/NoopFieldTrashRepository';
 import * as ExecutionContextPort from '../ports/ExecutionContext';
-import type {
-  IFieldDeleteSnapshotSink,
-  IFieldDeleteSnapshotSinkCompletion,
+import {
+  requireRecordValuesTrashId,
+  type IFieldDeleteSnapshotSink,
+  type IFieldDeleteSnapshotSinkCompletion,
 } from '../ports/FieldDeleteSnapshotSink';
 import { FieldOperationKind, FieldOperationTargetKind } from '../ports/FieldOperationPlugin';
+import type { IFieldTrashRepository } from '../ports/FieldTrashRepository';
 import * as TableRepositoryPort from '../ports/TableRepository';
 import {
   NoopTableSchemaCoordination,
@@ -42,6 +46,7 @@ import {
 } from '../ports/UndoRedoStore';
 import { CommandHandler, type ICommandHandler } from './CommandHandler';
 import { DeleteFieldCommand } from './DeleteFieldCommand';
+import { undoFromFieldTrash } from './fieldTrashUndo';
 import { withFieldDeletionCoordination } from './withFieldDeletionCoordination';
 
 export class DeleteFieldResult {
@@ -83,7 +88,9 @@ export class DeleteFieldHandler implements ICommandHandler<DeleteFieldCommand, D
     @inject(v2CoreTokens.fieldDeleteSnapshotSink)
     private readonly fieldDeleteSnapshotSink: IFieldDeleteSnapshotSink,
     @inject(v2CoreTokens.tableSchemaCoordination)
-    private readonly tableSchemaCoordination: ITableSchemaCoordination = new NoopTableSchemaCoordination()
+    private readonly tableSchemaCoordination: ITableSchemaCoordination = new NoopTableSchemaCoordination(),
+    @inject(v2CoreTokens.fieldTrashRepository)
+    private readonly fieldTrashRepository: IFieldTrashRepository = new NoopFieldTrashRepository()
   ) {}
 
   @TraceSpan()
@@ -157,6 +164,15 @@ export class DeleteFieldHandler implements ICommandHandler<DeleteFieldCommand, D
         },
         { table }
       );
+      const usesSnapshotSink =
+        !command.skipDeleteSnapshotSink() && (!isReplay || Boolean(replayTrashId));
+      // The sink copies the values inside the database; reading them here would hold the
+      // whole column in memory.
+      const valuesInTrash =
+        usesSnapshotSink && handler.fieldDeleteSnapshotSink.storesRecordValues === true;
+      // Without an undo entry nothing reads the row once it has left the trash.
+      const undoRecorded =
+        !command.skipUndoRedo() && shouldAppendUndoRedoEntry(toUndoRedoStackAppendContext(context));
       const snapshot =
         dataPhaseCommitted || command.skipTargetSnapshot() || (isReplay && !replayTrashId)
           ? undefined
@@ -165,11 +181,12 @@ export class DeleteFieldHandler implements ICommandHandler<DeleteFieldCommand, D
               table,
               command.fieldId,
               {
+                includeRecords: !valuesInTrash,
                 tablesBeforeDeletionById: preparation.tablesBeforeDeletionById,
               }
             );
       let fieldDeleteSnapshotCompletion: IFieldDeleteSnapshotSinkCompletion | undefined;
-      if (snapshot && !command.skipDeleteSnapshotSink() && (!isReplay || replayTrashId)) {
+      if (snapshot && usesSnapshotSink) {
         fieldDeleteSnapshotCompletion = yield* await handler.fieldDeleteSnapshotSink.prepare(
           context,
           {
@@ -177,18 +194,61 @@ export class DeleteFieldHandler implements ICommandHandler<DeleteFieldCommand, D
             tableId: command.tableId.toString(),
             fieldIds: [command.fieldId.toString()],
             trashId: replayTrashId,
+            copyRecordValues: valuesInTrash,
+            undoReadsTrash: isReplay ? command.undoReadsTrash : valuesInTrash && undoRecorded,
+            ...(isReplay && command.undoHoldSeconds
+              ? { undoHoldSeconds: command.undoHoldSeconds }
+              : {}),
             snapshots: [{ table, snapshot }],
           }
         );
       }
+      const recordValuesTrashId =
+        snapshot && valuesInTrash
+          ? yield* requireRecordValuesTrashId(fieldDeleteSnapshotCompletion)
+          : undefined;
       if (replayTrashId && !dataPhaseCommitted && !fieldDeleteSnapshotCompletion) {
         return err(
           domainError.invariant({ message: 'Field trash replay requires snapshot storage' })
         );
       }
-      const relatedUndoSnapshots = isReplay
-        ? []
-        : yield* await handler.captureRelatedUndoSnapshots(context, preparation);
+      // As in DeleteFieldsHandler: a redo whose undo reads the row records that undo anew.
+      const recordInverse =
+        snapshot && usesSnapshotSink && command.undoReadsTrash ? command.refreshInverse : undefined;
+      const undoTrashId = isReplay ? recordInverse && replayTrashId : recordValuesTrashId;
+      const relatedUndoSnapshots =
+        isReplay && !recordInverse
+          ? []
+          : yield* await handler.captureRelatedUndoSnapshots(context, preparation);
+      const relatedUndoLeaves = relatedUndoSnapshots.map((relatedSnapshot) =>
+        createUndoRedoCommand('ApplyFieldSnapshot', {
+          baseId: relatedSnapshot.baseId,
+          tableId: relatedSnapshot.tableId,
+          snapshot: relatedSnapshot.snapshot,
+        })
+      );
+      const scope = { baseId: command.baseId.toString(), tableId: command.tableId.toString() };
+      const undoOf = (target: UndoRedoFieldSnapshot | undefined): UndoRedoCommandData =>
+        target && undoTrashId
+          ? undoFromFieldTrash({
+              ...scope,
+              trashId: undoTrashId,
+              fields: [targetField],
+              snapshots: [target],
+              relatedLeaves: relatedUndoLeaves,
+            })
+          : composeUndoRedoCommands([
+              ...(target
+                ? [
+                    createUndoRedoCommand('ApplyFieldSnapshot', {
+                      ...scope,
+                      snapshot: target,
+                      trashId: fieldDeleteSnapshotCompletion?.trashId,
+                    }),
+                  ]
+                : []),
+              ...relatedUndoLeaves,
+            ]);
 
       const foreignTables = preparation.foreignTables;
       const plannedSideEffects = preparation.sideEffects.sideEffects;
@@ -226,7 +286,7 @@ export class DeleteFieldHandler implements ICommandHandler<DeleteFieldCommand, D
       yield* await sideEffectPluginExecution.guard();
 
       // A metadata retry can see a new boundary even when the data snapshot already committed.
-      if (command.refreshInverse) {
+      if (command.refreshInverse && !recordInverse) {
         yield* await command.refreshInverse(preparation);
       }
       let deletedField: Field | undefined;
@@ -277,6 +337,21 @@ export class DeleteFieldHandler implements ICommandHandler<DeleteFieldCommand, D
               }
               return ok([]);
             },
+            beforeSchemaUpdate: async (transactionContext) => {
+              const noted = await handler.fieldTrashRepository.noteDeletedFields(
+                transactionContext,
+                [...preparation.directTargets, ...preparation.symmetricTargets],
+                fieldDeleteSnapshotCompletion?.trashId
+              );
+              if (noted.isErr()) return err(noted.error);
+              const completed = fieldDeleteSnapshotCompletion
+                ? await fieldDeleteSnapshotCompletion.complete(transactionContext, noted.value)
+                : ok(undefined);
+              // Before the commit: a lost reservation or a failing store aborts the delete.
+              return completed.isOk() && recordInverse
+                ? recordInverse(preparation, undoOf(snapshot))
+                : completed;
+            },
             afterPersist: async (
               transactionContext,
               updatedTable,
@@ -310,9 +385,6 @@ export class DeleteFieldHandler implements ICommandHandler<DeleteFieldCommand, D
                   if (context.undoRedo?.saveFieldInverse) {
                     yield* await context.undoRedo.saveFieldInverse();
                   }
-                  if (!metadataOnly && fieldDeleteSnapshotCompletion) {
-                    yield* await fieldDeleteSnapshotCompletion.complete(transactionContext);
-                  }
 
                   return ok({
                     events: [...sideEffectResult.events, ...cleanupEvents],
@@ -326,27 +398,11 @@ export class DeleteFieldHandler implements ICommandHandler<DeleteFieldCommand, D
 
       const dependents = deletedFieldReferences.get(command.fieldId.toString());
       const undoCommand = withFieldDeletionBoundaries(
-        composeUndoRedoCommands([
-          ...(snapshot
-            ? [
-                createUndoRedoCommand('ApplyFieldSnapshot', {
-                  baseId: command.baseId.toString(),
-                  tableId: command.tableId.toString(),
-                  snapshot: dependents
-                    ? { ...snapshot, crossBaseDependentFieldIds: dependents }
-                    : snapshot,
-                  trashId: fieldDeleteSnapshotCompletion?.trashId,
-                }),
-              ]
-            : []),
-          ...relatedUndoSnapshots.map((relatedSnapshot) =>
-            createUndoRedoCommand('ApplyFieldSnapshot', {
-              baseId: relatedSnapshot.baseId,
-              tableId: relatedSnapshot.tableId,
-              snapshot: relatedSnapshot.snapshot,
-            })
-          ),
-        ]),
+        undoOf(
+          snapshot && dependents
+            ? { ...snapshot, crossBaseDependentFieldIds: dependents }
+            : snapshot
+        ),
         preparation
       );
       const trashId = replayTrashId ?? fieldDeleteSnapshotCompletion?.trashId;
@@ -355,6 +411,10 @@ export class DeleteFieldHandler implements ICommandHandler<DeleteFieldCommand, D
         tableId: command.tableId.toString(),
         fieldId: command.fieldId.toString(),
         ...(trashId ? { trashId } : {}),
+        ...(recordValuesTrashId ? { undoReadsTrash: true } : {}),
+        ...(recordValuesTrashId && fieldDeleteSnapshotCompletion?.undoHoldSeconds
+          ? { undoHoldSeconds: fieldDeleteSnapshotCompletion.undoHoldSeconds }
+          : {}),
       });
 
       if (!isReplay && !command.skipUndoRedo()) {

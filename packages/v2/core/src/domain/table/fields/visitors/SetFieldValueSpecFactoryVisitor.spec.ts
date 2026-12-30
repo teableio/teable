@@ -7,6 +7,7 @@ import type { SetLinkValueSpec } from '../../records/specs/values/SetLinkValueSp
 import type { SetLongTextValueSpec } from '../../records/specs/values/SetLongTextValueSpec';
 import type { SetMultipleSelectValueSpec } from '../../records/specs/values/SetMultipleSelectValueSpec';
 import type { SetSingleLineTextValueSpec } from '../../records/specs/values/SetSingleLineTextValueSpec';
+import type { SetSingleSelectValueSpec } from '../../records/specs/values/SetSingleSelectValueSpec';
 import type { SetUserValueSpec } from '../../records/specs/values/SetUserValueSpec';
 import { FieldId } from '../FieldId';
 import { FieldName } from '../FieldName';
@@ -19,6 +20,7 @@ import { LongTextField } from '../types/LongTextField';
 import { MultipleSelectField } from '../types/MultipleSelectField';
 import { SelectOption } from '../types/SelectOption';
 import { SingleLineTextField } from '../types/SingleLineTextField';
+import { SingleSelectField } from '../types/SingleSelectField';
 import { UserField } from '../types/UserField';
 import { UserMultiplicity } from '../types/UserMultiplicity';
 import { SetFieldValueSpecFactoryVisitor } from './SetFieldValueSpecFactoryVisitor';
@@ -26,6 +28,20 @@ import { SetFieldValueSpecFactoryVisitor } from './SetFieldValueSpecFactoryVisit
 const createFieldId = (seed: string) =>
   FieldId.create(`fld${seed.padEnd(16, '0').slice(0, 16)}`)._unsafeUnwrap();
 const createFieldName = (name: string) => FieldName.create(name)._unsafeUnwrap();
+
+const options = [SelectOption.create({ id: 'opt1', name: 'One', color: 'red' })._unsafeUnwrap()];
+const createSingleSelect = () =>
+  SingleSelectField.create({
+    id: createFieldId('s'),
+    name: createFieldName('Status'),
+    options,
+  })._unsafeUnwrap();
+const createMultipleSelect = () =>
+  MultipleSelectField.create({
+    id: createFieldId('m'),
+    name: createFieldName('Tags'),
+    options,
+  })._unsafeUnwrap();
 
 describe('SetFieldValueSpecFactoryVisitor', () => {
   describe('visitButtonField', () => {
@@ -42,7 +58,23 @@ describe('SetFieldValueSpecFactoryVisitor', () => {
     });
   });
 
-  // v1 stores "empty" inputs as null: "" (text), false (checkbox) and []
+  describe('values from the storage of a select', () => {
+    it.each([
+      ['singleSelect', createSingleSelect(), 'opt1'],
+      ['multipleSelect', createMultipleSelect(), ['opt1', 'One']],
+    ])('marks those of a %s, and no others', (_type, field, value) => {
+      const specOf = (visitor: SetFieldValueSpecFactoryVisitor) =>
+        field.accept(visitor)._unsafeUnwrap() as
+          | SetSingleSelectValueSpec
+          | SetMultipleSelectValueSpec;
+      const stored = specOf(new SetFieldValueSpecFactoryVisitor(value, { stored: true }));
+      expect(stored.stored).toBe(true);
+      expect(stored.value.toValue()).toEqual(value);
+      expect(specOf(new SetFieldValueSpecFactoryVisitor(value)).stored).toBe(false);
+    });
+  });
+
+  // v1 stores "empty" inputs as null: "" (text, selects), false (checkbox) and []
   // (multi-value fields). v2 must produce the same stored value (T6520).
   describe('empty value normalization (v1 parity)', () => {
     it('normalizes "" to null for singleLineText', () => {
@@ -100,14 +132,16 @@ describe('SetFieldValueSpecFactoryVisitor', () => {
       expect(spec.value.toValue()).toBe(true);
     });
 
-    it('normalizes [] to null for multipleSelect', () => {
-      const field = MultipleSelectField.create({
-        id: createFieldId('m'),
-        name: createFieldName('Tags'),
-        options: [SelectOption.create({ id: 'opt1', name: 'One', color: 'red' })._unsafeUnwrap()],
-      })._unsafeUnwrap();
-      const spec = field
-        .accept(new SetFieldValueSpecFactoryVisitor([]))
+    it('normalizes "" to null for singleSelect', () => {
+      const spec = createSingleSelect()
+        .accept(new SetFieldValueSpecFactoryVisitor(''))
+        ._unsafeUnwrap() as SetSingleSelectValueSpec;
+      expect(spec.value.isNull()).toBe(true);
+    });
+
+    it.each([[[]], ['']])('normalizes %j to null for multipleSelect', (value) => {
+      const spec = createMultipleSelect()
+        .accept(new SetFieldValueSpecFactoryVisitor(value))
         ._unsafeUnwrap() as SetMultipleSelectValueSpec;
       expect(spec.value.isNull()).toBe(true);
     });

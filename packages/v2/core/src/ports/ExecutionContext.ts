@@ -168,7 +168,12 @@ export interface IExecutionContext {
     /** Filled from DELETE RETURNING for this deletion, including a replayed deletion. */
     deletedFieldReferences?: Map<string, string[]>;
     saveFieldInverse?: () => Promise<Result<void, DomainError>>;
-    restoringField?: { fieldId: string; crossBaseDependentFieldIds: ReadonlyArray<string> };
+  };
+  /** Saved readers to revalidate when recreating fields from trash or undo. */
+  fieldReferenceRestore?: {
+    tableId: string;
+    fieldIds: ReadonlySet<string>;
+    dependentFieldIds: ReadonlyArray<string>;
   };
   sameTxProjection?: SameTxProjectionContext;
   /** Available only while the current commit's direct projection delivery is executing. */

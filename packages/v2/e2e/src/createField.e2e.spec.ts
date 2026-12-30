@@ -310,6 +310,138 @@ describe('v2 http createField (e2e)', () => {
     expect(JSON.parse(row?.ai_config ?? 'null')).toEqual(aiConfig);
   });
 
+  describe('T16749: occupied physical columns', () => {
+    const createPopulatedTable = async (name: string) => {
+      const table = await ctx.createTable({
+        baseId: ctx.baseId,
+        name,
+        fields: [{ type: 'singleLineText', name: 'Name', isPrimary: true }],
+      });
+      const record = await ctx.createRecord(table.id, { Name: name });
+      return { table, record, ref: sql.id(ctx.baseId, table.id) };
+    };
+
+    it.each([
+      { type: 'singleLineText', columnType: 'text', value: 'updated' },
+      { type: 'longText', columnType: 'text', value: 'updated' },
+      { type: 'number', columnType: 'double precision', value: 42 },
+      { type: 'date', columnType: 'timestamp with time zone', value: '2026-01-02T00:00:00.000Z' },
+    ] as const)(
+      'starts a new $type field empty and preserves old values',
+      async ({ type, columnType, value }) => {
+        const { table, record, ref } = await createPopulatedTable(`Notes${type}`);
+        const db = ctx.testContainer.db;
+        try {
+          await sql`ALTER TABLE ${ref} ADD COLUMN "Notes" text, ADD COLUMN "Notes_2" text`.execute(
+            db
+          );
+          await sql`UPDATE ${ref} SET "Notes" = 'old', "Notes_2" = 'older'`.execute(db);
+          const id = createFieldId();
+          const updated = await ctx.createField({
+            baseId: ctx.baseId,
+            tableId: table.id,
+            field: { id, name: 'Notes', type },
+          });
+          expect(updated.fields.find((field) => field.id === id)?.dbFieldName).toBe('Notes_3');
+          const [existing] = await ctx.listRecords(table.id);
+          expect(existing.fields[id] ?? null).toBeNull();
+          await ctx.updateRecord(table.id, record.id, { [id]: value });
+          const [written] = await ctx.listRecords(table.id);
+          expect(written.fields[id]).toBe(value);
+          const { rows } = await sql`
+          SELECT "Notes", "Notes_2", pg_typeof("Notes_3")::text AS storage FROM ${ref}
+        `.execute(db);
+          expect(rows).toEqual([{ Notes: 'old', Notes_2: 'older', storage: columnType }]);
+        } finally {
+          await ctx.deleteTable(table.id, { mode: 'permanent' });
+        }
+      }
+    );
+
+    it('avoids an occupied explicit column name on a fresh field', async () => {
+      const { table, ref } = await createPopulatedTable('ExplicitNotes');
+      try {
+        await sql`ALTER TABLE ${ref} ADD COLUMN legacy text DEFAULT 'old'`.execute(
+          ctx.testContainer.db
+        );
+        const id = createFieldId();
+        const updated = await ctx.createField({
+          baseId: ctx.baseId,
+          tableId: table.id,
+          field: { id, name: 'Notes', type: 'singleLineText', dbFieldName: 'legacy' },
+        });
+        expect(updated.fields.find((field) => field.id === id)?.dbFieldName).toBe('legacy_2');
+        const [record] = await ctx.listRecords(table.id);
+        expect(record.fields[id] ?? null).toBeNull();
+      } finally {
+        await ctx.deleteTable(table.id, { mode: 'permanent' });
+      }
+    });
+
+    it.each([
+      { label: 'text', definition: sql`text DEFAULT 'old'` },
+      { label: 'number', definition: sql`numeric DEFAULT 42` },
+      { label: 'date', definition: sql`date DEFAULT '2026-01-02'` },
+      { label: 'checkbox', definition: sql`boolean DEFAULT true` },
+      { label: 'jsonb', definition: sql`jsonb DEFAULT '[{"id":"old"}]'` },
+      { label: 'one-way', definition: sql`text DEFAULT 'old'` },
+    ])('preserves occupied link columns ($label)', async ({ label, definition }) => {
+      const host = await createPopulatedTable('Orders');
+      const target = await createPopulatedTable('Customers');
+      const db = ctx.testContainer.db;
+      const isOneWay = label === 'one-way';
+      try {
+        await sql`ALTER TABLE ${target.ref} ADD COLUMN "Orders" ${definition}`.execute(db);
+        const readOld = async () =>
+          (await sql`SELECT "Orders"::text AS original FROM ${target.ref}`.execute(db)).rows;
+        const original = await readOld();
+        if (label === 'text') {
+          await sql`ALTER TABLE ${host.ref} ADD COLUMN "Customer" text DEFAULT 'legacy'`.execute(
+            db
+          );
+        }
+        const id = createFieldId();
+        const updated = await ctx.createField({
+          baseId: ctx.baseId,
+          tableId: host.table.id,
+          field: {
+            id,
+            name: 'Customer',
+            type: 'link',
+            options: {
+              relationship: 'manyMany',
+              foreignTableId: target.table.id,
+              lookupFieldId: target.table.fields[0].id,
+              isOneWay,
+            },
+          },
+        });
+        expect(updated.fields.find((field) => field.id === id)?.dbFieldName).toBe(
+          label === 'text' ? 'Customer_2' : 'Customer'
+        );
+        const foreign = await getTableById(target.table.id);
+        const reverse = foreign.fields.find((field) => field.type === 'link');
+        if (isOneWay) expect(reverse).toBeUndefined();
+        else expect(reverse).toMatchObject({ name: 'Orders', dbFieldName: 'Orders_2' });
+        await ctx.updateRecord(host.table.id, host.record.id, { [id]: [{ id: target.record.id }] });
+        const [order] = await ctx.listRecords(host.table.id);
+        expect(order.fields[id]).toMatchObject([{ id: target.record.id }]);
+        if (reverse) {
+          const [customer] = await ctx.listRecords(target.table.id);
+          expect(customer.fields[reverse.id]).toMatchObject([{ id: host.record.id }]);
+        }
+        expect(await readOld()).toEqual(original);
+        if (label === 'text') {
+          const { rows } = await sql`SELECT "Customer" FROM ${host.ref}`.execute(db);
+          expect(rows).toEqual([{ Customer: 'legacy' }]);
+        }
+      } finally {
+        await ctx.deleteTable(host.table.id, { mode: 'permanent' });
+        await ctx.deleteTable(target.table.id, { mode: 'permanent' });
+      }
+    });
+  });
+
   it('backfills existing records when creating required singleSelect with defaultValue', async () => {
     const primaryFieldId = createFieldId();
     const selectFieldId = createFieldId();

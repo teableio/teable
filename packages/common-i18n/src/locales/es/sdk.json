@@ -1183,6 +1183,7 @@
       "deleted": "El espacio se ha eliminado",
       "cannotOperate": "No se puede operar en un espacio, verifique que hay miembros de la organización en el espacio y que son propietarios",
       "notBelongToOrg": "Este espacio no pertenece a la organización",
+      "belongsToOtherOrg": "Este espacio pertenece a otra organización, que debe quitarlo primero",
       "invalidSpaceIds": "Los IDs de espacio son inválidos: {{spaceIds}}",
       "freeOwnedSpaceLimitExceeded": "Has alcanzado el número máximo de espacios gratuitos que puedes tener ({{max}}). Mejora un espacio existente o elimina uno para crear un nuevo espacio gratuito.",
       "freeOwnedSpaceLimitExceededOther": "{{name}} ha alcanzado el número máximo de espacios gratuitos que puede tener ({{max}}).",
@@ -1528,6 +1529,7 @@
       "modelNotSet": "El modelo de IA no está configurado",
       "unsupportedFileType": "Tipo de archivo no compatible {{mimetype}}",
       "attachmentDownloadFailed": "Error al descargar el archivo adjunto: {{reason}}",
+      "wordDocumentTooLarge": "El documento de Word es demasiado grande una vez descomprimido. Divídelo en archivos más pequeños o guárdalo como PDF.",
       "unsupportedModelType": "Tipo de modelo no compatible",
       "embeddingModelNotSet": "El modelo de incrustación no está configurado",
       "validateActionFailed": "Falló la validación de la acción AI del campo",
@@ -1857,7 +1859,8 @@
     "undoRedo": {
       "inProgress": "Todavía hay una acción de deshacer o rehacer en curso. Espera un momento e inténtalo de nuevo.",
       "busy": "Deshacer y rehacer están ocupados en este momento. Inténtalo de nuevo.",
-      "unsupportedCommandVersion": "Esta operación se registró con una versión anterior y ya no se puede deshacer ni rehacer."
+      "unsupportedCommandVersion": "Esta operación se registró con una versión anterior y ya no se puede deshacer ni rehacer.",
+      "fieldTrashValuesMissing": "Los valores de este campo eliminado ya no están en la papelera, por lo que no se puede deshacer la eliminación."
     },
     "tableQueryOps": {
       "tableTaskConflict": "Esta tabla ya tiene una tarea de índice en curso ({{taskId}}). Espera a que termine e inténtalo de nuevo."

@@ -1,10 +1,12 @@
 import type { INestApplication } from '@nestjs/common';
 import { PrismaService } from '@teable/db-main-prisma';
-import type { ICreatePluginRo, IGetPluginCenterListVo } from '@teable/openapi';
+import type { ICreatePluginRo, ICreatePluginVo, IGetPluginCenterListVo } from '@teable/openapi';
 import {
   axios,
+  CREATE_PLUGIN,
   createPlugin,
   createPluginVoSchema,
+  DELETE_PLUGIN,
   deletePlugin,
   getPlugin,
   getPluginCenterList,
@@ -13,11 +15,13 @@ import {
   getPluginsVoSchema,
   getPluginVoSchema,
   PLUGIN_CENTER_GET_LIST,
+  PLUGIN_SUBMIT,
   PluginPosition,
   PluginStatus,
   publishPlugin,
   submitPlugin,
   updatePlugin,
+  urlBuilder,
 } from '@teable/openapi';
 import type { IBaseConfig } from '../src/configs/base.config';
 import { baseConfig } from '../src/configs/base.config';
@@ -221,5 +225,37 @@ describe('PluginController', () => {
     await deletePlugin(res.data.id);
     expect(plugins.data).toHaveLength(preList.data.length - 1);
     expect(plugins.data.some((p) => p.id === res.data.id)).toBe(false);
+  });
+
+  it('/api/plugin/center/list (GET) - emails of authors', async () => {
+    const password = '12345678';
+    const [author, reader] = await Promise.all(
+      ['plugin-author@test.com', 'plugin-reader@test.com'].map((email) =>
+        createNewUserAxios({ email, password })
+      )
+    );
+    const { id } = (await author.post<ICreatePluginVo>(CREATE_PLUGIN, mockPlugin)).data;
+    const authorsSeenBy = async (client: Pick<typeof axios, 'get'>) => {
+      const { data } = await client.get<IGetPluginCenterListVo>(PLUGIN_CENTER_GET_LIST);
+      expect(getPluginCenterListVoSchema.safeParse(data).success).toBe(true);
+      const official = data.find(({ createdBy }) => createdBy.id === 'system');
+      return [data.find((plugin) => plugin.id === id)?.createdBy, official?.createdBy];
+    };
+
+    try {
+      await author.patch(urlBuilder(PLUGIN_SUBMIT, { pluginId: id }));
+      await publishPlugin(id);
+
+      const [seenByReader, official] = await authorsSeenBy(reader);
+      expect(seenByReader).toMatchObject({ id: expect.any(String), name: 'plugin-author' });
+      expect(seenByReader).not.toHaveProperty('email');
+      expect(official).toMatchObject({ email: 'support@teable.ai' });
+
+      const withEmail = { ...seenByReader, email: 'plugin-author@test.com' };
+      expect((await authorsSeenBy(author))[0]).toEqual(withEmail);
+      expect((await authorsSeenBy(axios))[0]).toEqual(withEmail);
+    } finally {
+      await author.delete(urlBuilder(DELETE_PLUGIN, { id }));
+    }
   });
 });

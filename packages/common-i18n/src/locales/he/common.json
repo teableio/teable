@@ -34,6 +34,7 @@
     "affectedFields": "Affected fields:",
     "affectedViews": "Affected views:",
     "affectedCells": "Affected cells:",
+    "clearedCells": "תאים שיתרוקנו:",
     "affectedLinkChanges": "Related link changes:",
     "labels": {
       "tables": "Tables",
@@ -832,6 +833,7 @@
       "bannedEmailDomains": "דומיינים חסומים לאימייל",
       "bannedEmailDomainsDescription": "כתובות אימייל מדומיינים אלה אינן יכולות להירשם, ולא יישלחו הזמנות באימייל שנוגעות אליהן. יש להקליד דומיין וללחוץ Enter כדי להוסיף אותו.",
       "bannedEmailDomainsInvalid": "יש להזין דומיין חוקי, למשל example.com",
+      "bannedEmailDomainsDuplicate": "כבר ברשימה",
       "allowSpaceInvitation": "אפשרות לשליחת הזמנות למרחב",
       "allowSpaceInvitationDescription": "השבתת האפשרות תמנע ממשתמשים שאינם מנהלי מערכת להזמין אחרים להצטרף למרחבים. כשהאפשרות מופעלת, משתמשים חדשים שהוזמנו באימייל יכולים להשלים את ההרשמה בלחיצה על קישור ההזמנה שבאימייל, אך קישורי הזמנה משותפים לא יפעלו.",
       "allowSpaceCreation": "אפשרות לכל המשתמשים ליצור מרחבים חדשים",

@@ -125,6 +125,8 @@ describe('getV2UndoRedoRequiredActions', () => {
     ['RestoreArchivedRecords', ['record|archive']],
     ['ApplyRecordOrders', ['view|update']],
     ['ReplayFieldTypeConversion', ['field|update']],
+    ['ApplyFieldSnapshots', ['field|create']],
+    ['ConsumeFieldTrash', ['field|create']],
     ['EnableViewShare', ['view|share']],
     ['DisableViewShare', ['view|share']],
   ] as const)('maps %s to %j', (type, actions) => {

@@ -6,16 +6,19 @@ import { BaseId } from '../domain/base/BaseId';
 import { domainError, type DomainError } from '../domain/shared/DomainError';
 import type { LinkForeignTableReference } from '../domain/table/fields/visitors/LinkForeignTableReferenceVisitor';
 import { TableId } from '../domain/table/TableId';
-import type { ViewQueryDefaultsDTO } from '../domain/table/views/ViewQueryDefaults';
+import {
+  viewRecordFilterSchema,
+  type ViewQueryDefaultsDTO,
+} from '../domain/table/views/ViewQueryDefaults';
 import { viewSortItemSchema } from '../domain/table/views/ViewSort';
-import { recordFilterSchema } from '../queries/RecordFilterDto';
 import { tableFieldInputSchema } from '../schemas/field';
 import { parseTableFieldSpec, resolveTableFieldInputName } from './TableFieldSpecs';
 import { TableUpdateCommand } from './TableUpdateCommand';
 
 export const viewQueryDefaultsSnapshotSchema: z.ZodType<ViewQueryDefaultsDTO> = z
   .object({
-    filter: recordFilterSchema.optional().nullable(),
+    // As a view keeps it: a group of conditions can be empty there.
+    filter: viewRecordFilterSchema.optional().nullable(),
     sort: z.array(viewSortItemSchema).optional(),
     group: z
       .array(
@@ -28,6 +31,8 @@ export const viewQueryDefaultsSnapshotSchema: z.ZodType<ViewQueryDefaultsDTO> = 
     manualSort: z.boolean().optional(),
   })
   .strict();
+
+export const fieldConditionKindsSchema = z.record(z.string(), z.string());
 
 export const fieldSnapshotSchema = z.object({
   field: tableFieldInputSchema.and(z.object({ id: z.string() })),
@@ -59,6 +64,7 @@ export const fieldSnapshotSchema = z.object({
       frozenBoundaryAfterDelete: z.union([z.string(), z.number()]).optional(),
     })
   ),
+  conditionKinds: fieldConditionKindsSchema.optional(),
   records: z
     .array(
       z.object({
@@ -119,12 +125,17 @@ export class ApplyFieldSnapshotCommand extends TableUpdateCommand {
     readonly snapshot: z.output<typeof fieldSnapshotSchema>,
     readonly expectedSnapshot: z.output<typeof fieldSnapshotSchema> | undefined,
     readonly relatedViewQueries: z.output<typeof relatedViewQueryReplaySchema>[] | undefined,
-    readonly trashId: string | undefined
+    readonly trashId: string | undefined,
+    /** The redo of what created the field: one the table has came back some other way. */
+    readonly isCreationRedo: boolean
   ) {
     super(baseId, tableId);
   }
 
-  static create(raw: unknown): Result<ApplyFieldSnapshotCommand, DomainError> {
+  static create(
+    raw: unknown,
+    options?: { readonly isCreationRedo?: boolean }
+  ): Result<ApplyFieldSnapshotCommand, DomainError> {
     const parsed = applyFieldSnapshotInputSchema.safeParse(raw);
     if (!parsed.success) {
       return err(
@@ -144,7 +155,8 @@ export class ApplyFieldSnapshotCommand extends TableUpdateCommand {
             parsed.data.snapshot,
             parsed.data.expectedSnapshot,
             parsed.data.relatedViewQueries,
-            parsed.data.trashId
+            parsed.data.trashId,
+            options?.isCreationRedo ?? false
           )
       )
     );

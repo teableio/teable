@@ -26,6 +26,7 @@ import type { IClsStore } from '../../types/cls';
 import { getMaxLevelRole } from '../../utils/get-max-level-role';
 import { getBaseCached } from '../../utils/meta-ancestry-cache';
 import { PermissionService } from '../auth/permission.service';
+import { collaboratorHeldBy } from '../collaborator/collaborator-principals';
 
 @Injectable()
 export class TablePermissionService {
@@ -69,7 +70,7 @@ export class TablePermissionService {
     }
     const collaborators = await this.prismaService.txClient().collaborator.findMany({
       where: {
-        principalId: { in: [userId, ...(departmentIds || [])] },
+        ...collaboratorHeldBy(userId, departmentIds),
         resourceId: { in: [baseId, base.spaceId] },
       },
     });

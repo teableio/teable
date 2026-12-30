@@ -2604,9 +2604,9 @@ describeByodbStorage('BYODB space storage placement (e2e)', () => {
       const restored = await restoreTrash(trashId, table.id);
       expect(restored.status).toBe(201);
       expect(restored.headers[X_TEABLE_V2_HEADER]).toBe('true');
-      // The plan reads the row once and the restore validates that same snapshot
-      // before writing; the replacement keeps the payload, so the restore runs.
-      expect(read).toHaveBeenCalledTimes(2);
+      // The plan reads the row once; before writing, the restore only compares the
+      // stored snapshot text, which the replacement keeps, so the restore runs.
+      expect(read).toHaveBeenCalledTimes(1);
       expect(await trashRows().where({ id: trashId }).first()).toEqual(stored);
       expect((await getFields(table.id)).data).toEqual(
         expect.arrayContaining([expect.objectContaining({ id: field.id })])

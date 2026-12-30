@@ -33,7 +33,6 @@
     "eslint-plugin-import": "2.32.0",
     "eslint-plugin-regexp": "2.4.0",
     "eslint-plugin-sonarjs": "1.0.4",
-    "eslint-plugin-storybook": "0.12.0",
     "eslint-plugin-tailwindcss": "3.15.1",
     "eslint-plugin-testing-library": "7.16.2"
   },

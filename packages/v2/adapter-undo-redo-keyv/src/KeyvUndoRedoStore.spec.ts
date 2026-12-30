@@ -979,6 +979,127 @@ describe('KeyvUndoRedoStore', () => {
     expect(retried.operationId).toBe(first.operationId);
   });
 
+  it('drops a discarded group from both directions and keeps the older entry', async () => {
+    const keyv = new MemoryKeyv();
+    const store = new KeyvUndoRedoStore(keyv);
+    const scope = buildScope();
+    (await store.append(scope, buildEntry(scope, 1)))._unsafeUnwrap();
+    for (const index of [2, 3]) {
+      (
+        await store.append(scope, {
+          ...buildEntry(scope, index),
+          groupId: 'lost',
+          groupPosition: index === 2 ? 'start' : 'continue',
+        })
+      )._unsafeUnwrap();
+    }
+
+    const lost = (await store.reserve(scope, 'undo'))._unsafeUnwrap()!;
+    expect(lost.entryCount).toBe(2);
+    (await store.discard(scope, lost.token))._unsafeUnwrap();
+
+    // Another instance reads the same history.
+    const other = new KeyvUndoRedoStore(keyv);
+    expect((await other.redo(scope))._unsafeUnwrap()).toBeNull();
+    expect((await other.undo(scope))._unsafeUnwrap()?.requestId).toBe('req-1');
+    expect((await other.undo(scope))._unsafeUnwrap()).toBeNull();
+    expect((await other.redo(scope))._unsafeUnwrap()?.requestId).toBe('req-1');
+    expect((await other.redo(scope))._unsafeUnwrap()).toBeNull();
+
+    (await other.append(scope, buildEntry(scope, 4)))._unsafeUnwrap();
+    expect((await other.undo(scope))._unsafeUnwrap()?.requestId).toBe('req-4');
+    expect((await other.undo(scope))._unsafeUnwrap()?.requestId).toBe('req-1');
+  });
+
+  it('counts no discarded group towards the capacity when an entry is added', async () => {
+    const keyv = new MemoryKeyv();
+    const store = new KeyvUndoRedoStore(keyv, { maxEntries: 3 });
+    const scope = buildScope();
+    for (const index of [1, 2, 3])
+      (await store.append(scope, buildEntry(scope, index)))._unsafeUnwrap();
+    (await store.undo(scope))._unsafeUnwrap();
+    const lost = (await store.reserve(scope, 'undo'))._unsafeUnwrap()!;
+    (await store.discard(scope, lost.token))._unsafeUnwrap();
+    expect((await store.redo(scope))._unsafeUnwrap()?.requestId).toBe('req-3');
+
+    (await store.append(scope, buildEntry(scope, 4)))._unsafeUnwrap();
+    expect([...keyv.values.keys()].flatMap((key) => key.split(':entry:')[1] ?? [])).toEqual([
+      '1',
+      '3',
+      '4',
+    ]);
+    const undone: Array<string | undefined> = [];
+    for (let left = 4; left > 0; left -= 1)
+      undone.push((await store.undo(scope))._unsafeUnwrap()?.requestId);
+    expect(undone).toEqual(['req-4', 'req-3', 'req-1', undefined]);
+  });
+
+  it('keeps a discarded group dropped for an instance whose clock is behind', async () => {
+    const now = Date.parse('2026-03-07T00:01:00.000Z');
+    const keyv = new MemoryKeyv(() => now);
+    const store = new KeyvUndoRedoStore(keyv, { now: () => now });
+    const behind = new KeyvUndoRedoStore(keyv, { now: () => now - 500 });
+    const scope = buildScope();
+    for (const index of [1, 2])
+      (await store.append(scope, buildEntry(scope, index)))._unsafeUnwrap();
+
+    const lost = (await store.reserve(scope, 'undo'))._unsafeUnwrap()!;
+    (await store.discard(scope, lost.token))._unsafeUnwrap();
+
+    expect((await behind.peek(scope, 'redo'))._unsafeUnwrap()).toBeNull();
+    expect((await behind.reserve(scope, 'redo'))._unsafeUnwrap()).toBeNull();
+    expect((await behind.redo(scope))._unsafeUnwrap()).toBeNull();
+    expect((await behind.peek(scope, 'undo'))._unsafeUnwrap()?.createdAt).toBe(
+      buildEntry(scope, 1).createdAt
+    );
+    expect((await behind.undo(scope))._unsafeUnwrap()?.requestId).toBe('req-1');
+  });
+
+  it('drops the older groups with a discarded one and keeps the later ones', async () => {
+    const now = Date.parse('2026-03-07T00:01:00.000Z');
+    const keyv = new MemoryKeyv(() => now);
+    const store = new KeyvUndoRedoStore(keyv, { now: () => now });
+    const scope = buildScope();
+    for (const index of [1, 2, 3, 4])
+      (await store.append(scope, buildEntry(scope, index)))._unsafeUnwrap();
+    (await store.undo(scope))._unsafeUnwrap();
+
+    const lost = (await store.reserve(scope, 'undo'))._unsafeUnwrap()!;
+    (await store.discard(scope, lost.token, true))._unsafeUnwrap();
+
+    // Another instance, whose clock is behind, reads the same history.
+    const other = new KeyvUndoRedoStore(keyv, { now: () => now - 500 });
+    expect((await other.peek(scope, 'undo'))._unsafeUnwrap()).toBeNull();
+    expect((await other.undo(scope))._unsafeUnwrap()).toBeNull();
+    expect((await other.redo(scope))._unsafeUnwrap()?.requestId).toBe('req-4');
+    expect((await other.redo(scope))._unsafeUnwrap()).toBeNull();
+
+    (await other.append(scope, buildEntry(scope, 5)))._unsafeUnwrap();
+    expect((await other.undo(scope))._unsafeUnwrap()?.requestId).toBe('req-5');
+    expect((await other.undo(scope))._unsafeUnwrap()?.requestId).toBe('req-4');
+    expect((await other.undo(scope))._unsafeUnwrap()).toBeNull();
+  });
+
+  it('discards only a live reservation that has not started', async () => {
+    const store = new KeyvUndoRedoStore(new MemoryKeyv());
+    const scope = buildScope();
+    (await store.append(scope, buildEntry(scope, 1)))._unsafeUnwrap();
+    const reserved = (await store.reserve(scope, 'undo'))._unsafeUnwrap()!;
+
+    const expectRejected = async (token: string) =>
+      expect((await store.discard(scope, token))._unsafeUnwrapErr().code).toBe(
+        'undo_redo.reservation_conflict'
+      );
+    await expectRejected('stale-token');
+    (await store.markProgress(scope, reserved.token, 1))._unsafeUnwrap();
+    await expectRejected(reserved.token);
+    (await store.markSucceeded(scope, reserved.token))._unsafeUnwrap();
+    await expectRejected(reserved.token);
+
+    (await store.commit(scope, reserved.token))._unsafeUnwrap();
+    expect((await store.redo(scope))._unsafeUnwrap()?.requestId).toBe('req-1');
+  });
+
   it('keeps partial progress and the same group after aborting a replay', async () => {
     const store = new KeyvUndoRedoStore(new Keyv());
     const scope = buildScope();

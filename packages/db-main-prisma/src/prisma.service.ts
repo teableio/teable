@@ -2,14 +2,16 @@ import type { OnModuleInit } from '@nestjs/common';
 import { Injectable, Logger } from '@nestjs/common';
 import { Prisma, PrismaClient } from '@prisma/client';
 import { nanoid } from 'nanoid';
-import type { ClsService } from 'nestjs-cls';
+import type { ClsService, Terminal } from 'nestjs-cls';
 import type { IDatabaseTarget } from './database-url';
 import type { IPgPoolLease } from './pg-pool-registry';
 import { createPrismaPgAdapter } from './prisma-pg-adapter';
 import { TimeoutHttpException } from './utils';
 
 interface ITx {
-  client?: Prisma.TransactionClient;
+  // Terminal: nestjs-cls would otherwise type a dot path for every member of every model delegate,
+  // more than the compiler takes.
+  client?: Terminal<Prisma.TransactionClient>;
   timeStr?: string;
   id?: string;
   rawOpMaps?: unknown;

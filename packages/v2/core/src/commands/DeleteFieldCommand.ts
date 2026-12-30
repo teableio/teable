@@ -28,6 +28,8 @@ export class DeleteFieldCommand extends TableUpdateCommand {
     private readonly skipTargetSnapshotValue = false,
     private readonly skipDeleteSnapshotSinkValue = false,
     readonly replayTrashId?: string,
+    readonly undoReadsTrash?: boolean,
+    readonly undoHoldSeconds?: number,
     readonly refreshInverse?: RefreshFieldDeletionInverse
   ) {
     super(baseId, tableId);
@@ -40,6 +42,8 @@ export class DeleteFieldCommand extends TableUpdateCommand {
       skipTargetSnapshot?: boolean;
       skipDeleteSnapshotSink?: boolean;
       replayTrashId?: string;
+      undoReadsTrash?: boolean;
+      undoHoldSeconds?: number;
       refreshInverse?: RefreshFieldDeletionInverse;
     }
   ): Result<DeleteFieldCommand, DomainError> {
@@ -72,6 +76,8 @@ export class DeleteFieldCommand extends TableUpdateCommand {
               options?.skipTargetSnapshot === true,
               options?.skipDeleteSnapshotSink === true,
               options?.replayTrashId,
+              options?.undoReadsTrash,
+              options?.undoHoldSeconds,
               options?.refreshInverse
             )
         )

@@ -34,6 +34,7 @@
     "affectedFields": "Affected fields:",
     "affectedViews": "Affected views:",
     "affectedCells": "Affected cells:",
+    "clearedCells": "Клітинки, які буде очищено:",
     "affectedLinkChanges": "Related link changes:",
     "labels": {
       "tables": "Tables",
@@ -835,6 +836,7 @@
       "bannedEmailDomains": "Заборонені поштові домени",
       "bannedEmailDomainsDescription": "Адреси електронної пошти цих доменів не можуть зареєструватися, і пов'язані з ними листи-запрошення не надсилатимуться. Введіть домен і натисніть Enter, щоб додати його.",
       "bannedEmailDomainsInvalid": "Введіть коректний домен, наприклад example.com",
+      "bannedEmailDomainsDuplicate": "Уже у списку",
       "allowSpaceInvitation": "Дозволити запрошення в простір",
       "allowSpaceInvitationDescription": "Відключення цієї опції заборонить користувачам, крім адміністраторів, запрошувати інших у простір. При увімкненні нові користувачі, запрошені електронною поштою, можуть завершити реєстрацію, натиснувши на посилання-запрошення в листі, але спільні посилання-запрошення не працюватимуть.",
       "allowSpaceCreation": "Дозволити всім створювати нові простори",

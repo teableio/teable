@@ -9,6 +9,7 @@ import {
   FieldUpdated,
   OccurredAt,
   RecordsBatchCreated,
+  RecordsBatchUpdated,
   TableCreated,
   TableImportCompleted,
   TableId,
@@ -56,6 +57,10 @@ type EventBody =
       kind: 'records';
       value: Omit<Parameters<typeof RecordsBatchCreated.create>[0], 'tableId' | 'baseId'>;
     }
+  | {
+      kind: 'updates';
+      value: Omit<Parameters<typeof RecordsBatchUpdated.create>[0], 'tableId' | 'baseId'>;
+    }
   | { kind: 'table'; value: { tableName: string; fieldIds: string[]; viewIds: string[] } }
   | { kind: 'importCompleted'; receiptId: string }
   | {
@@ -80,8 +85,9 @@ type StoredEvent = {
   body: EventBody;
 };
 
-// This spool is deliberately limited to the events emitted by tabular imports. Unlike the
-// durable projection codec it must preserve every cell, including undefined and long values.
+// This spool is deliberately limited to the events emitted by tabular imports, and by an undo that
+// gives a field its values back. Unlike the durable projection codec it must preserve every cell,
+// including undefined and long values.
 const snapshot = (event: IDomainEvent): Result<StoredEvent, DomainError> => {
   const requestId = event.requestId;
   let body: EventBody;
@@ -90,6 +96,16 @@ const snapshot = (event: IDomainEvent): Result<StoredEvent, DomainError> => {
       kind: 'records',
       value: {
         records: event.records,
+        source: event.source,
+        orchestration: event.orchestration,
+        auditSource: event.auditSource,
+      },
+    };
+  } else if (event instanceof RecordsBatchUpdated) {
+    body = {
+      kind: 'updates',
+      value: {
+        updates: event.updates,
         source: event.source,
         orchestration: event.orchestration,
         auditSource: event.auditSource,
@@ -156,6 +172,9 @@ const restore = (stored: StoredEvent): Result<IDomainEvent, DomainError> =>
       case 'records':
         event = RecordsBatchCreated.create({ ...body.value, baseId, tableId });
         break;
+      case 'updates':
+        event = RecordsBatchUpdated.create({ ...body.value, baseId, tableId });
+        break;
       case 'importCompleted':
         event = new TableImportCompleted(baseId, tableId, body.receiptId);
         break;
@@ -193,8 +212,14 @@ const restore = (stored: StoredEvent): Result<IDomainEvent, DomainError> =>
     return ok(Object.assign(event, { occurredAt, requestId: stored.requestId }));
   });
 
+/** Far more than most operations write, and little of the disk a server has for such files. */
+const DEFAULT_WAITING_BYTE_LIMIT = 512 * 1024 * 1024;
+
 export class NodeImportEventSpoolFactory implements IImportEventSpoolFactory {
-  constructor(private readonly rootDirectory?: string) {}
+  constructor(
+    private readonly rootDirectory?: string,
+    readonly waitingByteLimit = DEFAULT_WAITING_BYTE_LIMIT
+  ) {}
 
   async create(): Promise<Result<IImportEventSpool, DomainError>> {
     const node = nodeBuiltins();
@@ -212,12 +237,16 @@ export class NodeImportEventSpoolFactory implements IImportEventSpoolFactory {
 }
 
 class NodeImportEventSpool implements IImportEventSpool {
-  private byteLength = 0;
+  private written = 0;
 
   constructor(
     private readonly directory: string,
     private readonly file: FileHandle
   ) {}
+
+  get byteLength(): number {
+    return this.written;
+  }
 
   async append(events: ReadonlyArray<IDomainEvent>): Promise<Result<void, DomainError>> {
     try {
@@ -233,7 +262,7 @@ class NodeImportEventSpool implements IImportEventSpool {
       new DataView(header.buffer).setUint32(0, bytes.length, true);
       await this.file.writeFile(header);
       await this.file.writeFile(bytes);
-      this.byteLength += header.length + bytes.length;
+      this.written += header.length + bytes.length;
       return ok(undefined);
     } catch (error) {
       return err(domainError.fromUnknown(error, { code: 'import.event_spool_write_failed' }));

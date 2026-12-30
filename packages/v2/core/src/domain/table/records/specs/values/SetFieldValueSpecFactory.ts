@@ -113,17 +113,19 @@ export class SetFieldValueSpecFactory {
    *
    * @param field - The field to create the spec for
    * @param validatedValue - The pre-validated value
+   * @param options - `stored`: it comes from the storage of this very field and goes back as it was
    * @returns A Result containing either the spec or an error (for computed fields)
    */
   static createFromValidated(
     field: Field,
-    validatedValue: unknown
+    validatedValue: unknown,
+    options?: { stored?: boolean }
   ): Result<ICellValueSpec, DomainError> {
     // Null values use ClearFieldValueSpec for optimized SQL generation
     if (validatedValue === null || validatedValue === undefined) {
       return ok(ClearFieldValueSpec.create(field));
     }
-    const factoryVisitor = new SetFieldValueSpecFactoryVisitor(validatedValue);
+    const factoryVisitor = new SetFieldValueSpecFactoryVisitor(validatedValue, options);
     return field.accept(factoryVisitor);
   }
 }

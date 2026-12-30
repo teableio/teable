@@ -17,7 +17,14 @@ import { ConditionalRollupField } from '../../domain/table/fields/types/Conditio
 import { FieldHasError } from '../../domain/table/fields/types/FieldHasError';
 import { FieldNotNull } from '../../domain/table/fields/types/FieldNotNull';
 import { FieldUnique } from '../../domain/table/fields/types/FieldUnique';
-import type { UpdateRecordItem } from '../../domain/table/methods/records';
+import { FormulaField } from '../../domain/table/fields/types/FormulaField';
+import { LinkField } from '../../domain/table/fields/types/LinkField';
+import { UserField } from '../../domain/table/fields/types/UserField';
+import {
+  createUpdateRecordBuildContext,
+  type UpdateRecordBuildContext,
+  type UpdateRecordItem,
+} from '../../domain/table/methods/records';
 import { RecordId } from '../../domain/table/records/RecordId';
 import type { RecordUpdateResult } from '../../domain/table/records/RecordUpdateResult';
 import { LinkConditionSpec } from '../../domain/table/records/specs/LinkConditionSpec';
@@ -43,6 +50,10 @@ import { ViewQueryDefaults } from '../../domain/table/views/ViewQueryDefaults';
 import * as CommandBusPort from '../../ports/CommandBus';
 import { domainWrite, type IDomainWriteTransaction } from '../../ports/DomainWriteTransaction';
 import * as ExecutionContextPort from '../../ports/ExecutionContext';
+import {
+  FIELD_TRASH_VALUES_PAGE_SIZE,
+  type FieldTrashRecordValues,
+} from '../../ports/FieldTrashRepository';
 import * as TableRecordQueryRepositoryPort from '../../ports/TableRecordQueryRepository';
 import type { TableRecordReadModel } from '../../ports/TableRecordReadModel';
 import * as TableRecordRepositoryPort from '../../ports/TableRecordRepository';
@@ -57,8 +68,15 @@ import type {
 } from '../../ports/UndoRedoStore';
 import type { IUnitOfWork } from '../../ports/UnitOfWork';
 import { gridFrozenBoundary } from './FieldDeletionUndo';
+import {
+  fieldsAfterReplay,
+  viewColumnMetaAfterReplay,
+  viewQueryAfterReplay,
+  type FieldsAfterReplay,
+} from './fieldReplayViewSettings';
 import { FieldUndoRedoSnapshotService } from './FieldUndoRedoSnapshotService';
 import { areRecordFieldValuesEqual } from './RecordFieldValueEquality';
+import { createStoredLinkFilter, type StoredLinkFilter } from './storedLinkValues';
 import { TableUpdateFlow } from './TableUpdateFlow';
 import { listTablesInTransactionScope } from './TableUpdateTransactionScope';
 
@@ -97,11 +115,15 @@ const sameLinks = (actual: unknown, expected: unknown): boolean => {
   return linkId(actual) === linkId(expected);
 };
 
-/** Field order is represented canonically by orderedFieldIds; persisted numeric gaps are incidental. */
+/**
+ * Field order is represented canonically by orderedFieldIds; persisted numeric gaps are incidental.
+ * `conditionKinds` is about the other fields of the table, and entries from before it have none.
+ */
 const normalizeFieldSnapshotForConflict = (
   snapshot: UndoRedoFieldSnapshot
 ): UndoRedoFieldSnapshot => ({
   ...snapshot,
+  conditionKinds: undefined,
   // Recreating a one-way junction generates a new physical self key on undo.
   field:
     snapshot.field.type === 'link' &&
@@ -196,6 +218,32 @@ const toCreateFieldInput = (
       : {}),
   }) as UndoRedoFieldSnapshot['field'];
 
+/**
+ * All a field lacks of its constraints that an attempt brought back without going on to the end.
+ * The others came with the field, and another window can have changed them since.
+ */
+const constraintsPutOff = ({
+  notNull,
+}: UndoRedoFieldSnapshot['field']): Pick<UndoRedoFieldSnapshot['field'], 'notNull'> =>
+  notNull ? { notNull } : {};
+
+/** The error of a formula is that a field it reads is gone, or has one itself. */
+const readsAll = (formula: FormulaField, table: Table): boolean =>
+  formula
+    .expression()
+    .getReferencedFieldIds()
+    .map((fieldIds) =>
+      fieldIds.every((fieldId) =>
+        table
+          .getField((field) => field.id().equals(fieldId))
+          .match(
+            (field) => !field.hasError().isError(),
+            () => false
+          )
+      )
+    )
+    .unwrapOr(false);
+
 type FieldReplayUpdateEvent = {
   recordId: string;
   oldVersion: number;
@@ -203,13 +251,65 @@ type FieldReplayUpdateEvent = {
   changes: ReadonlyArray<RecordFieldChangeDTO>;
 };
 
+/** A column that gets values back. */
+type FieldValueTarget = {
+  readonly table: Table;
+  readonly field: Field;
+  readonly keepsWrittenCells: boolean;
+  readonly buildContext: UpdateRecordBuildContext;
+};
+
+/** What there is to write of some values, given what their cells have now. */
+type FieldValueWrites = {
+  readonly batches: ReadonlyArray<ReadonlyArray<RecordUpdateResult>>;
+  readonly updates: ReadonlyArray<FieldReplayUpdateEvent>;
+};
+
 type FieldUndoRedoReplayParams = {
   baseId: string;
   tableId: string;
   snapshot: UndoRedoFieldSnapshot;
+  /** The values to write back, where the snapshot does not have them itself. */
+  values?: FieldTrashRecordValues;
   expectedSnapshot?: UndoRedoFieldSnapshot;
   relatedViewQueries?: ReadonlyArray<UndoRedoRelatedViewQueryReplay>;
+  /**
+   * What stays as it is of a field the table has, with what other windows changed since it is back.
+   * `cells`: values go only into the cells that have none. `field`: that, and all else of the
+   * field, with what the filters, sorts and groups of a view say about it.
+   */
+  keeps?: 'cells' | 'field';
+  /** Runs in the transaction that writes the values, when there are any to write. */
+  onValuesWritten?: (
+    transactionContext: ExecutionContextPort.IExecutionContext
+  ) => Promise<Result<void, DomainError>>;
 };
+
+const hasValues = ({ values, snapshot }: FieldUndoRedoReplayParams): boolean =>
+  values?.hasValues ?? Boolean(snapshot.records?.length);
+
+/**
+ * The table as the replay found it, kept for its retry, which finds the changes of the first, and
+ * whether that wrote the values.
+ */
+type ReplayStart = { table?: Table; valuesWritten?: boolean };
+
+/** `isMultipleUser`: a user field with a list in each cell instead of one user. */
+export type FieldTypeNow = { readonly type: string; readonly isMultipleUser: boolean };
+
+/**
+ * Whether the values a snapshot has of a field can go into it as it is now. Those of a link can
+ * either way: they are written the way it holds them.
+ */
+export const canHoldValuesOf = (
+  field: UndoRedoFieldSnapshot['field'],
+  now: FieldTypeNow
+): boolean =>
+  now.type === field.type &&
+  (field.type !== 'user' || now.isMultipleUser === Boolean(field.options?.isMultiple));
+
+const isEmptyCell = (value: unknown): boolean =>
+  value == null || (Array.isArray(value) && value.length === 0);
 
 @injectable()
 export class FieldUndoRedoReplayService {
@@ -232,21 +332,82 @@ export class FieldUndoRedoReplayService {
     private readonly unitOfWork?: IUnitOfWork
   ) {}
 
+  /** The type of each field the table has now, by id. */
+  async fieldTypes(
+    context: ExecutionContextPort.IExecutionContext,
+    baseId: string,
+    tableId: string
+  ): Promise<Result<ReadonlyMap<string, FieldTypeNow>, DomainError>> {
+    const table = await this.loadTable(context, baseId, tableId);
+    return table.map(
+      (loaded) =>
+        new Map(
+          loaded.getFields().map((field) => [
+            field.id().toString(),
+            {
+              type: field.type().toString(),
+              isMultipleUser: field instanceof UserField && field.multiplicity().toBoolean(),
+            },
+          ])
+        )
+    );
+  }
+
+  /** Whether the other half of a link cannot come with it: another field has its id by now. */
+  async isOtherHalfTaken(
+    context: ExecutionContextPort.IExecutionContext,
+    field: UndoRedoFieldSnapshot['field']
+  ): Promise<Result<boolean, DomainError>> {
+    if (field.type !== 'link' || !field.options.symmetricFieldId) return ok(false);
+    const { foreignTableId, symmetricFieldId } = field.options;
+    const foreignTable = await this.loadTableById(context, foreignTableId);
+    return foreignTable.map((table) => {
+      const other = table.getFields().find((each) => each.id().toString() === symmetricFieldId);
+      const isOtherHalf =
+        other instanceof LinkField &&
+        !other.isOneWay() &&
+        other.symmetricFieldId()?.toString() === field.id;
+      return other !== undefined && !isOtherHalf;
+    });
+  }
+
+  /** What a replay does last, for a field whose values an earlier one wrote. */
+  async replayConstraints(
+    context: ExecutionContextPort.IExecutionContext,
+    params: { baseId: string; tableId: string; field: UndoRedoFieldSnapshot['field'] }
+  ): Promise<Result<Table, DomainError>> {
+    const service = this; // NOSONAR typescript:S7740 -- generator functions cannot be arrow functions, so `this` must be captured
+    return safeTry<Table, DomainError>(async function* () {
+      const fieldId = yield* FieldId.create(params.field.id);
+      const table = yield* await service.loadTable(context, params.baseId, params.tableId);
+      // Another window can have deleted it since.
+      if (table.getField((field) => field.id().equals(fieldId)).isErr()) return ok(table);
+      return service.applyDeferredConstraints(
+        context,
+        table,
+        fieldId,
+        constraintsPutOff(params.field)
+      );
+    });
+  }
+
   @TraceSpan({
     component: 'service',
-    attributes: (context, params: { tableId: string; snapshot: UndoRedoFieldSnapshot }) => ({
-      [TeableSpanAttributes.TABLE_ID]: params.tableId,
-      [TeableSpanAttributes.FIELD_ID]: params.snapshot.field.id,
+    attributes: (context, { tableId, snapshot, values }: FieldUndoRedoReplayParams) => ({
+      [TeableSpanAttributes.TABLE_ID]: tableId,
+      [TeableSpanAttributes.FIELD_ID]: snapshot.field.id,
       'teable.undo_redo.mode': context.undoRedo?.mode ?? 'normal',
-      'teable.undo_redo.view_snapshot_count': params.snapshot.views.length,
-      'teable.undo_redo.record_value_count': params.snapshot.records?.length ?? 0,
+      'teable.undo_redo.view_snapshot_count': snapshot.views.length,
+      // Nobody has counted those that are read by pages.
+      ...(values ? {} : { 'teable.undo_redo.record_value_count': snapshot.records?.length ?? 0 }),
     }),
   })
   async replay(
     context: ExecutionContextPort.IExecutionContext,
     params: FieldUndoRedoReplayParams
   ): Promise<Result<Table, DomainError>> {
-    const first = await this.replayOnce(context, params);
+    const start: ReplayStart = {};
+    const first = await this.replayOnce(context, params, start);
     if (first.isOk() || first.error.code !== 'view.version_conflict') {
       return first;
     }
@@ -254,12 +415,13 @@ export class FieldUndoRedoReplayService {
     // while this field is already live, can bump a view version between the replay's
     // metadata load and its write. Reload the metadata and replay the snapshot once;
     // a second conflict stays terminal.
-    return this.replayOnce(context, params);
+    return this.replayOnce(context, params, start);
   }
 
   private async replayOnce(
     context: ExecutionContextPort.IExecutionContext,
-    params: FieldUndoRedoReplayParams
+    params: FieldUndoRedoReplayParams,
+    start: ReplayStart
   ): Promise<Result<Table, DomainError>> {
     const service = this; // NOSONAR typescript:S7740 -- generator functions cannot be arrow functions, so `this` must be captured
     return safeTry<Table, DomainError>(async function* () {
@@ -279,42 +441,64 @@ export class FieldUndoRedoReplayService {
           async (transactionContext) => {
             const prepared = await service.prepareGuardedReplay(transactionContext, params);
             if (prepared.isErr()) return err(prepared.error);
-            return service.replaySnapshot(transactionContext, params);
+            return service.replaySnapshot(transactionContext, params, start);
           },
           { scope: 'meta' }
         );
       } else {
-        table = yield* await service.replaySnapshot(context, params);
+        table = yield* await service.replaySnapshot(context, params, start);
       }
 
-      if (!params.snapshot.records?.length) return ok(table);
+      if (!hasValues(params)) return ok(table);
 
       // Field/view metadata commits together. Record replay retains its existing top-level
       // DomainWriteTransaction owner, rather than trying to publish data events in a borrowed tx.
       const fieldId = yield* FieldId.create(params.snapshot.field.id);
-      yield* await service.replayFieldValues(context, {
-        table,
-        fieldId,
-        records: params.snapshot.records,
-      });
+      if (!start.valuesWritten) {
+        const { values, onValuesWritten } = params;
+        const column = {
+          // As loaded: a table with changes made to it does not say whether other tables read it,
+          // and the fields there that do would not follow the values.
+          table: yield* await service.loadTable(context, params.baseId, params.tableId),
+          fieldId,
+          keepsWrittenCells: params.keeps !== undefined,
+          onValuesWritten,
+        };
+        yield* values
+          ? await service.replayFieldValuePages(context, { ...column, values })
+          : await service.replayFieldValues(context, {
+              ...column,
+              records: params.snapshot.records ?? [],
+            });
+        start.valuesWritten = true;
+      }
       const latestTable = yield* await service.loadTable(context, params.baseId, params.tableId);
-      return service.applyDeferredConstraints(context, latestTable, fieldId, params.snapshot.field);
+      const { field } = params.snapshot;
+      return service.applyDeferredConstraints(
+        context,
+        latestTable,
+        fieldId,
+        params.keeps === 'field' ? constraintsPutOff(field) : field
+      );
     });
   }
 
   private async replaySnapshot(
     context: ExecutionContextPort.IExecutionContext,
-    params: FieldUndoRedoReplayParams
+    params: FieldUndoRedoReplayParams,
+    start: ReplayStart
   ): Promise<Result<Table, DomainError>> {
     const service = this; // NOSONAR typescript:S7740 -- generator functions cannot be arrow functions, so `this` must be captured
     return safeTry<Table, DomainError>(async function* () {
       const fieldId = yield* FieldId.create(params.snapshot.field.id);
       const table = yield* await service.loadTable(context, params.baseId, params.tableId);
+      start.table ??= table;
       const currentFieldResult = table.getField((field) => field.id().equals(fieldId));
       const currentField = currentFieldResult.isOk() ? currentFieldResult.value : undefined;
-      const deferConstraintEnforcement = Boolean(params.snapshot.records?.length);
+      const deferConstraintEnforcement = hasValues(params);
 
-      if (currentField) {
+      const isKept = currentField !== undefined && params.keeps === 'field';
+      if (currentField && !isKept) {
         const updateCommand = yield* UpdateFieldCommand.create(
           {
             tableId: params.tableId,
@@ -329,7 +513,7 @@ export class FieldUndoRedoReplayService {
           }
         );
         yield* await service.executeNested(context, updateCommand);
-      } else {
+      } else if (!currentField) {
         const createCommand = yield* CreateFieldCommand.create(
           {
             baseId: params.baseId,
@@ -345,9 +529,10 @@ export class FieldUndoRedoReplayService {
           context.undoRedo && crossBaseDependentFieldIds?.length
             ? {
                 ...context,
-                undoRedo: {
-                  ...context.undoRedo,
-                  restoringField: { fieldId: fieldId.toString(), crossBaseDependentFieldIds },
+                fieldReferenceRestore: {
+                  tableId: params.tableId,
+                  fieldIds: new Set([fieldId.toString()]),
+                  dependentFieldIds: crossBaseDependentFieldIds,
                 },
               }
             : context;
@@ -363,14 +548,21 @@ export class FieldUndoRedoReplayService {
         context,
         latestTable,
         fieldId,
-        params.snapshot.views as ReadonlyArray<UndoRedoFieldViewSnapshot>
+        params.snapshot.views as ReadonlyArray<UndoRedoFieldViewSnapshot>,
+        {
+          ...fieldsAfterReplay(start.table, latestTable, fieldId, params.snapshot.conditionKinds),
+          isKept,
+        }
       );
-      latestTable = yield* await service.applyFieldHasErrorSnapshot(
-        context,
-        latestTable,
-        fieldId,
-        params.snapshot.hasError
-      );
+      // Whether a field that stays as it is has an error depends on what it reads now.
+      if (!isKept) {
+        latestTable = yield* await service.applyFieldHasErrorSnapshot(
+          context,
+          latestTable,
+          fieldId,
+          params.snapshot.hasError
+        );
+      }
 
       if (params.relatedViewQueries?.length) {
         yield* await service.applyRelatedViewQueries(context, params.relatedViewQueries);
@@ -516,7 +708,7 @@ export class FieldUndoRedoReplayService {
           const targetIds: RecordId[] = [];
           let checked = 0;
           for (const id of targets) {
-            targetIds.push(yield* RecordId.create(id));
+            targetIds.push(yield* RecordId.forLookup(id));
             if (targetIds.length < 500 && checked + targetIds.length < targets.size) continue;
             const existing = yield* await service.loadFieldValueSnapshotsByRecordId(
               context,
@@ -671,11 +863,12 @@ export class FieldUndoRedoReplayService {
     context: ExecutionContextPort.IExecutionContext,
     table: Table,
     fieldId: FieldId,
-    viewSnapshots: ReadonlyArray<UndoRedoFieldViewSnapshot>
+    viewSnapshots: ReadonlyArray<UndoRedoFieldViewSnapshot>,
+    fields: FieldsAfterReplay
   ): Promise<Result<Table, DomainError>> {
     const service = this; // NOSONAR typescript:S7740 -- generator functions cannot be arrow functions, so `this` must be captured
     return safeTry<Table, DomainError>(async function* () {
-      const spec = yield* service.buildViewSnapshotSpec(table, fieldId, viewSnapshots);
+      const spec = yield* service.buildViewSnapshotSpec(table, fieldId, viewSnapshots, fields);
       if (!spec) {
         return ok(table);
       }
@@ -695,7 +888,8 @@ export class FieldUndoRedoReplayService {
   private buildViewSnapshotSpec(
     table: Table,
     fieldId: FieldId,
-    viewSnapshots: ReadonlyArray<UndoRedoFieldViewSnapshot>
+    viewSnapshots: ReadonlyArray<UndoRedoFieldViewSnapshot>,
+    fields: FieldsAfterReplay
   ) {
     const columnMetaUpdates: Array<TableViewColumnMetaUpdate> = [];
     const queryDefaultsUpdates: Array<TableViewQueryDefaultsUpdate> = [];
@@ -705,6 +899,18 @@ export class FieldUndoRedoReplayService {
 
     for (const view of table.views()) {
       const snapshot = snapshotsByViewId.get(view.id().toString());
+      const queryResult = view
+        .queryDefaults()
+        .andThen((now) =>
+          viewQueryAfterReplay(table, fields, now, snapshot).map((next) => ({ now, next }))
+        );
+      if (queryResult.isErr()) {
+        return err(queryResult.error);
+      }
+      const { now, next } = queryResult.value;
+      if (snapshot || next !== now) {
+        queryDefaultsUpdates.push({ viewId: view.id(), queryDefaults: next });
+      }
       if (!snapshot) {
         continue;
       }
@@ -731,7 +937,7 @@ export class FieldUndoRedoReplayService {
 
       const targetFieldId = fieldId.toString();
       const orderedTargetOrder = nextMetaRaw[targetFieldId]?.order;
-      if (snapshot.columnMeta === null) {
+      if (snapshot.columnMeta === null && !fields.isKept) {
         const currentOrderMeta = nextMetaRaw[targetFieldId];
         if (
           currentOrderMeta &&
@@ -743,12 +949,15 @@ export class FieldUndoRedoReplayService {
         } else {
           delete nextMetaRaw[targetFieldId];
         }
-      } else if (snapshot.columnMeta !== undefined) {
+      } else if (snapshot.columnMeta) {
         const currentMetaForTarget = nextMetaRaw[targetFieldId];
-        const restoredMeta =
-          currentMetaForTarget && typeof currentMetaForTarget === 'object'
-            ? { ...currentMetaForTarget, ...snapshot.columnMeta }
-            : snapshot.columnMeta;
+        const savedMeta = viewColumnMetaAfterReplay(table, fields, fieldId, snapshot.columnMeta);
+        const restoredMeta = {
+          // A view that hides columns hides new ones too, which the saved settings do not contradict.
+          ...(fields.isCreated ? {} : currentMetaForTarget),
+          ...savedMeta,
+          ...(fields.isKept ? currentMetaForTarget : {}),
+        };
         nextMetaRaw[targetFieldId] =
           typeof orderedTargetOrder === 'number'
             ? { ...restoredMeta, order: orderedTargetOrder }
@@ -777,24 +986,6 @@ export class FieldUndoRedoReplayService {
               nextOptions: { ...previousOptions, frozenFieldId: targetFieldId },
             }
           : {}),
-      });
-
-      const queryDefaultsResult = ViewQueryDefaults.create(snapshot.query ?? {});
-      if (queryDefaultsResult.isErr()) {
-        return err(queryDefaultsResult.error);
-      }
-      const sortValidationResult = validateViewSortCollations(
-        table,
-        queryDefaultsResult.value.sort(),
-        queryDefaultsResult.value.group(),
-        queryDefaultsResult.value.manualSort()
-      );
-      if (sortValidationResult.isErr()) {
-        return err(sortValidationResult.error);
-      }
-      queryDefaultsUpdates.push({
-        viewId: view.id(),
-        queryDefaults: queryDefaultsResult.value,
       });
     }
 
@@ -826,6 +1017,8 @@ export class FieldUndoRedoReplayService {
       {
         mode: 'stored',
         projectionFieldIds: [fieldId],
+        // A full batch is followed by a query for the next one, which a page of values never has.
+        batchSize: FIELD_TRASH_VALUES_PAGE_SIZE + 1,
       }
     );
 
@@ -854,27 +1047,40 @@ export class FieldUndoRedoReplayService {
 
     const events: IDomainEvent[] = [];
     const chunkSize = 500;
-    for (let offset = 0; offset < updates.length; offset += chunkSize) {
-      events.push(
-        RecordsBatchUpdated.create({
-          tableId: table.id(),
-          baseId: table.baseId(),
-          updates: updates.slice(offset, offset + chunkSize),
-          source: 'user',
-        })
-      );
+    const totalChunkCount = Math.ceil(updates.length / chunkSize);
+    for (let chunkIndex = 0; chunkIndex < totalChunkCount; chunkIndex++) {
+      const chunk = updates.slice(chunkIndex * chunkSize, (chunkIndex + 1) * chunkSize);
+      const totals = { totalRecordCount: updates.length, totalChunkCount };
+      events.push(this.buildRecordsBatchUpdatedEvent(table, chunk, chunkIndex, totals));
     }
 
     return events;
   }
 
+  private buildRecordsBatchUpdatedEvent(
+    table: Table,
+    updates: ReadonlyArray<FieldReplayUpdateEvent>,
+    chunkIndex: number,
+    totals: { totalRecordCount: number; totalChunkCount: number }
+  ): RecordsBatchUpdated {
+    return RecordsBatchUpdated.create({
+      tableId: table.id(),
+      baseId: table.baseId(),
+      updates,
+      source: 'user',
+      // A long column refreshes the table once, like a large paste, instead of sending every
+      // record on its own. No operation id: automations would merge their runs by it.
+      orchestration: { ...totals, chunkIndex, scope: 'chunk' },
+    });
+  }
+
   private reconcilePersistedUpdateEvents(
     updates: ReadonlyArray<FieldReplayUpdateEvent>,
-    updateResult: TableRecordRepositoryPort.UpdateManyStreamResult
+    updatedRecords: TableRecordRepositoryPort.UpdateManyStreamResult['updatedRecords']
   ): FieldReplayUpdateEvent[] {
     const updatesWithChanges = updates.filter((update) => update.changes.length > 0);
     const persistedRecords = new Map(
-      updateResult.updatedRecords.map((record) => [record.recordId.toString(), record])
+      updatedRecords.map((record) => [record.recordId.toString(), record])
     );
 
     const reconciledUpdates: FieldReplayUpdateEvent[] = [];
@@ -907,50 +1113,68 @@ export class FieldUndoRedoReplayService {
     return reconciledUpdates;
   }
 
-  @TraceSpan({
-    component: 'service',
-    attributes: (
-      context,
-      params: {
-        table: Table;
-        fieldId: FieldId;
-        records: NonNullable<UndoRedoFieldSnapshot['records']>;
-      }
-    ) => ({
-      [TeableSpanAttributes.TABLE_ID]: params.table.id().toString(),
-      [TeableSpanAttributes.FIELD_ID]: params.fieldId.toString(),
-      'teable.undo_redo.mode': context.undoRedo?.mode ?? 'normal',
-      'teable.undo_redo.record_value_count': params.records.length,
-    }),
-  })
-  private async replayFieldValues(
+  private fieldValueTarget(params: {
+    table: Table;
+    fieldId: FieldId;
+    keepsWrittenCells: boolean;
+  }): Result<FieldValueTarget, DomainError> {
+    const { table, fieldId, keepsWrittenCells } = params;
+    return table
+      .getField((candidate) => candidate.id().equals(fieldId))
+      .map((field) => ({
+        table,
+        field,
+        keepsWrittenCells,
+        buildContext: createUpdateRecordBuildContext(table),
+      }));
+  }
+
+  /** One for each time the column is written: see {@link createStoredLinkFilter}. */
+  private storedLinkFilter({
+    table,
+    field,
+    keepsWrittenCells,
+  }: FieldValueTarget): StoredLinkFilter | undefined {
+    return createStoredLinkFilter(
+      { tables: this.tableRepository, records: this.tableRecordQueryRepository },
+      field,
+      keepsWrittenCells ? table : undefined
+    );
+  }
+
+  private async planFieldValues(
     context: ExecutionContextPort.IExecutionContext,
-    params: {
-      table: Table;
-      fieldId: FieldId;
-      records: NonNullable<UndoRedoFieldSnapshot['records']>;
-    }
-  ): Promise<Result<void, DomainError>> {
+    { table, field, keepsWrittenCells, buildContext }: FieldValueTarget,
+    stored: NonNullable<UndoRedoFieldSnapshot['records']>,
+    storedLinks: StoredLinkFilter | undefined
+  ): Promise<Result<FieldValueWrites, DomainError>> {
     const service = this; // NOSONAR typescript:S7740 -- generator functions cannot be arrow functions, so `this` must be captured
-    return safeTry<void, DomainError>(async function* () {
+    return safeTry<FieldValueWrites, DomainError>(async function* () {
+      const fieldId = field.id();
+      const fieldIdText = fieldId.toString();
       const targetRecordIds: RecordId[] = [];
       const targetRecordIdsByText = new Map<string, RecordId>();
-      for (const record of params.records) {
-        const recordId = yield* RecordId.create(record.recordId);
+      for (const record of stored) {
+        const recordId = yield* RecordId.forLookup(record.recordId);
         targetRecordIds.push(recordId);
         targetRecordIdsByText.set(record.recordId, recordId);
       }
 
       if (targetRecordIds.length === 0) {
-        return ok(undefined);
+        return ok({ batches: [], updates: [] });
       }
 
       const currentSnapshots = yield* await service.loadFieldValueSnapshotsByRecordId(
         context,
-        params.table,
-        params.fieldId,
+        table,
+        fieldId,
         targetRecordIds
       );
+
+      // Another window can have deleted a record since. The others still get their values back.
+      const records = stored.filter((record) => currentSnapshots.has(record.recordId));
+      const storedValues = records.map((record) => record.value);
+      const values = storedLinks ? yield* await storedLinks(context, storedValues) : storedValues;
 
       const updateItems: UpdateRecordItem[] = [];
       const pendingUpdates: Array<{
@@ -959,9 +1183,11 @@ export class FieldUndoRedoReplayService {
         oldValue: unknown;
       }> = [];
 
-      for (const record of params.records) {
+      for (const [index, record] of records.entries()) {
+        const value = values[index] ?? null;
         const currentSnapshot = currentSnapshots.get(record.recordId);
-        if (!currentSnapshot) {
+        const recordId = targetRecordIdsByText.get(record.recordId);
+        if (!currentSnapshot || !recordId) {
           return err(
             domainError.notFound({
               code: 'record.not_found',
@@ -970,23 +1196,14 @@ export class FieldUndoRedoReplayService {
           );
         }
 
-        if (areRecordFieldValuesEqual(currentSnapshot.value, record.value)) {
+        if (areRecordFieldValuesEqual(currentSnapshot.value, value)) {
           continue;
         }
-
-        const recordId = targetRecordIdsByText.get(record.recordId);
-        if (!recordId) {
-          return err(
-            domainError.notFound({
-              code: 'record.not_found',
-              message: 'Record not found',
-            })
-          );
-        }
+        if (keepsWrittenCells && !isEmptyCell(currentSnapshot.value)) continue;
 
         updateItems.push({
           recordId,
-          fieldValues: new Map([[params.fieldId.toString(), record.value]]),
+          fieldValues: new Map([[fieldIdText, value]]),
         });
         pendingUpdates.push({
           recordId: record.recordId,
@@ -995,15 +1212,14 @@ export class FieldUndoRedoReplayService {
         });
       }
 
-      if (updateItems.length === 0) {
-        return ok(undefined);
-      }
-
       const updates: FieldReplayUpdateEvent[] = [];
-      const batchResults: Array<Result<ReadonlyArray<RecordUpdateResult>, DomainError>> = [];
+      const batches: Array<ReadonlyArray<RecordUpdateResult>> = [];
       let resolvedUpdateIndex = 0;
-      const fieldIdText = params.fieldId.toString();
-      const updateBatches = params.table.updateRecordsStream(updateItems, { typecast: false });
+      const updateBatches = table.updateRecordsStream(updateItems, {
+        typecast: false,
+        stored: true,
+        buildContext,
+      });
 
       for (const batchResult of updateBatches) {
         if (batchResult.isErr()) {
@@ -1030,14 +1246,14 @@ export class FieldUndoRedoReplayService {
               {
                 fieldId: fieldIdText,
                 oldValue: pending.oldValue,
-                newValue: updateResult.record.fields().get(params.fieldId)?.toValue() ?? null,
+                newValue: updateResult.record.fields().get(fieldId)?.toValue() ?? null,
               },
             ],
           });
           resolvedUpdateIndex += 1;
         }
 
-        batchResults.push(batchResult);
+        batches.push(batchResult.value);
       }
 
       if (resolvedUpdateIndex !== pendingUpdates.length) {
@@ -1049,30 +1265,151 @@ export class FieldUndoRedoReplayService {
         );
       }
 
-      function* syncBatchesGenerator(): Generator<
-        Result<ReadonlyArray<RecordUpdateResult>, DomainError>
-      > {
-        for (const batch of batchResults) {
-          yield batch;
-        }
+      return ok({ batches, updates });
+    });
+  }
+
+  @TraceSpan({
+    component: 'service',
+    attributes: (
+      context,
+      params: {
+        table: Table;
+        fieldId: FieldId;
+        records: NonNullable<UndoRedoFieldSnapshot['records']>;
+      }
+    ) => ({
+      [TeableSpanAttributes.TABLE_ID]: params.table.id().toString(),
+      [TeableSpanAttributes.FIELD_ID]: params.fieldId.toString(),
+      'teable.undo_redo.mode': context.undoRedo?.mode ?? 'normal',
+      'teable.undo_redo.record_value_count': params.records.length,
+    }),
+  })
+  private async replayFieldValues(
+    context: ExecutionContextPort.IExecutionContext,
+    params: {
+      table: Table;
+      fieldId: FieldId;
+      records: NonNullable<UndoRedoFieldSnapshot['records']>;
+      keepsWrittenCells: boolean;
+    } & Pick<FieldUndoRedoReplayParams, 'onValuesWritten'>
+  ): Promise<Result<void, DomainError>> {
+    const service = this; // NOSONAR typescript:S7740 -- generator functions cannot be arrow functions, so `this` must be captured
+    return safeTry<void, DomainError>(async function* () {
+      const target = yield* service.fieldValueTarget(params);
+      const { batches, updates } = yield* await service.planFieldValues(
+        context,
+        target,
+        params.records,
+        service.storedLinkFilter(target)
+      );
+      if (updates.length === 0) {
+        return ok(undefined);
       }
 
       yield* await service.domainWriteTransaction.execute(context, async (transactionContext) => {
         const persistResult = await service.tableRecordRepository.updateManyStream(
           transactionContext,
           params.table,
-          syncBatchesGenerator()
+          batches.map((batch) => ok(batch))
         );
         if (persistResult.isErr()) {
           return err(persistResult.error);
         }
+        const noted = await params.onValuesWritten?.(transactionContext);
+        if (noted?.isErr()) return err(noted.error);
         const events = service.buildRecordsBatchUpdatedEvents(
           params.table,
-          service.reconcilePersistedUpdateEvents(updates, persistResult.value)
+          service.reconcilePersistedUpdateEvents(updates, persistResult.value.updatedRecords)
         );
         return ok(domainWrite.fromEvents(undefined, events));
       });
 
+      return ok(undefined);
+    });
+  }
+
+  /**
+   * The same in one transaction too, but never with more than a page of the values in memory: each
+   * page is written, and what others have to hear of it stored, before the next one is read.
+   */
+  @TraceSpan({
+    component: 'service',
+    attributes: (context, params: { table: Table; fieldId: FieldId }) => ({
+      [TeableSpanAttributes.TABLE_ID]: params.table.id().toString(),
+      [TeableSpanAttributes.FIELD_ID]: params.fieldId.toString(),
+      'teable.undo_redo.mode': context.undoRedo?.mode ?? 'normal',
+    }),
+  })
+  private async replayFieldValuePages(
+    context: ExecutionContextPort.IExecutionContext,
+    params: {
+      table: Table;
+      fieldId: FieldId;
+      values: FieldTrashRecordValues;
+      keepsWrittenCells: boolean;
+    } & Pick<FieldUndoRedoReplayParams, 'onValuesWritten'>
+  ): Promise<Result<void, DomainError>> {
+    const service = this; // NOSONAR typescript:S7740 -- generator functions cannot be arrow functions, so `this` must be captured
+    return safeTry<void, DomainError>(async function* () {
+      const target = yield* service.fieldValueTarget(params);
+      yield* await service.domainWriteTransaction.executeStream<void>(
+        context,
+        async (transactionContext, events) => {
+          const storedLinks = service.storedLinkFilter(target);
+          let hasUpdates = false;
+          let chunkIndex = 0;
+          let written: TableRecordRepositoryPort.UpdateManyStreamResult['updatedRecords'][number][] =
+            [];
+
+          async function* writePages(): AsyncGenerator<
+            Result<ReadonlyArray<RecordUpdateResult>, DomainError>
+          > {
+            for await (const page of params.values.pages(transactionContext)) {
+              if (page.isErr()) return yield err(page.error);
+              const planned = await service.planFieldValues(
+                transactionContext,
+                target,
+                page.value,
+                storedLinks
+              );
+              if (planned.isErr()) return yield err(planned.error);
+              hasUpdates ||= planned.value.updates.length > 0;
+
+              written = [];
+              // The repository has written a batch when it asks for the next.
+              for (const batch of planned.value.batches) yield ok(batch);
+
+              const updates = service.reconcilePersistedUpdateEvents(
+                planned.value.updates,
+                written
+              );
+              if (updates.length === 0) continue;
+              // The transaction replaces the totals once the last page is there.
+              const totals = { totalRecordCount: 0, totalChunkCount: 0 };
+              const stored = await events.append([
+                service.buildRecordsBatchUpdatedEvent(params.table, updates, chunkIndex++, totals),
+              ]);
+              if (stored.isErr()) return yield err(stored.error);
+            }
+          }
+
+          const persistResult = await service.tableRecordRepository.updateManyStream(
+            transactionContext,
+            params.table,
+            writePages(),
+            {
+              unbounded: true,
+              onBatchUpdated: ({ updatedRecords }) => void written.push(...updatedRecords),
+            }
+          );
+          if (persistResult.isErr()) return err(persistResult.error);
+          const noted = hasUpdates ? await params.onValuesWritten?.(transactionContext) : undefined;
+          return noted ?? ok(undefined);
+        },
+        // As without pages: a deadlock tries again, and nobody waits for automations.
+        { retry: true, deliverInBackground: true }
+      );
       return ok(undefined);
     });
   }
@@ -1096,6 +1433,14 @@ export class FieldUndoRedoReplayService {
     const currentHasError = currentField.hasError();
     const nextHasError = FieldHasError.from(hasError);
     if (currentHasError.equals(nextHasError)) {
+      return ok(table);
+    }
+
+    if (
+      currentField instanceof FormulaField &&
+      nextHasError.isError() &&
+      readsAll(currentField, table)
+    ) {
       return ok(table);
     }
 
@@ -1172,7 +1517,7 @@ export class FieldUndoRedoReplayService {
     context: ExecutionContextPort.IExecutionContext,
     table: Table,
     fieldId: FieldId,
-    snapshotField: UndoRedoFieldSnapshot['field']
+    snapshotField: Pick<UndoRedoFieldSnapshot['field'], 'notNull' | 'unique'>
   ): Promise<Result<Table, DomainError>> {
     const service = this; // NOSONAR typescript:S7740 -- generator functions cannot be arrow functions, so `this` must be captured
     return safeTry<Table, DomainError>(async function* () {

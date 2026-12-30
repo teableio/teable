@@ -34,6 +34,7 @@
     "affectedFields": "Affected fields:",
     "affectedViews": "Affected views:",
     "affectedCells": "Affected cells:",
+    "clearedCells": "Celdas que se vaciarán:",
     "affectedLinkChanges": "Related link changes:",
     "labels": {
       "tables": "Tables",
@@ -832,6 +833,7 @@
       "bannedEmailDomains": "Dominios de correo bloqueados",
       "bannedEmailDomainsDescription": "Las direcciones de correo de estos dominios no podrán registrarse y no se enviarán correos de invitación relacionados con ellas. Escriba un dominio y pulse Intro para añadirlo.",
       "bannedEmailDomainsInvalid": "Introduzca un dominio válido, p. ej. example.com",
+      "bannedEmailDomainsDuplicate": "Ya en la lista",
       "allowSpaceInvitation": "Permitir envío de invitaciones de espacio",
       "allowSpaceInvitationDescription": "Deshabilitar esta opción evitará que los usuarios que no sean administradores inviten a otros a unirse a espacios. Cuando está habilitado, los nuevos usuarios invitados por correo electrónico pueden completar el registro haciendo clic en el enlace de invitación en el correo, pero los enlaces de invitación compartidos no funcionarán.",
       "allowSpaceCreation": "Permitir que todos creen nuevos espacios",

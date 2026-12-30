@@ -30,6 +30,7 @@ import type {
 import { Events } from '../../../event-emitter/events';
 import { LastVisitUpdateEvent } from '../../../event-emitter/events/last-visit/last-visit.event';
 import type { IClsStore } from '../../../types/cls';
+import { whereCollaboratorHeldBy } from '../../collaborator/collaborator-principals';
 import { resourceDescriptorOf } from '../../resource/resource-descriptor';
 import { BASE_NODE_VISIT_TYPES, NODE_VISIT_TYPES } from './last-visit-types';
 import { mergeBaseVisitRows } from './merge-base-visit-rows';
@@ -574,10 +575,9 @@ export class LastVisitService implements OnApplicationBootstrap {
         this.on('s.id', '=', 'b.space_id').andOnNull('s.deleted_time');
       })
       .join('collaborator as c', function () {
-        this.onIn('c.principal_id', [...(departmentIds ?? []), userId]).andOn(function () {
-          this.on('c.resource_id', '=', 'b.space_id').orOn('c.resource_id', '=', 'b.id');
-        });
+        this.on('c.resource_id', '=', 'b.space_id').orOn('c.resource_id', '=', 'b.id');
       })
+      .where(whereCollaboratorHeldBy('c', userId, departmentIds))
       .where('ulv.user_id', userId)
       .where('ulv.resource_type', LastVisitResourceType.Base)
       .whereNotNull('b.id')

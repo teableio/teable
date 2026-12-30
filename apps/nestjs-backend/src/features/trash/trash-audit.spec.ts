@@ -1,6 +1,8 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import type { Prisma } from '@teable/db-main-prisma';
 import { SettingKey, TableTrashType, TrashType } from '@teable/openapi';
+import { domainError } from '@teable/v2-core';
+import { err, ok } from 'neverthrow';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BaseTrashHandler } from '../base/base.trash-handler';
 import { BaseNodeFolderService } from '../base-node/folder/base-node-folder.service';
@@ -11,6 +13,17 @@ import { SpaceTrashHandler } from '../space/space.trash-handler';
 import { TableTrashHandler } from '../table/table.trash-handler';
 import { TrustedRetentionContextService } from '../table-lifecycle/trusted-retention-context.service';
 import { TrashEntryService } from './entry/trash-entry.service';
+import {
+  DELETE_EMPTIED_FIELD_TRASH_SQL,
+  DELETE_FIELD_TRASH_RECORDS_SQL,
+  FIELD_TRASH_RECORD_TABLE,
+  FIELD_TRASH_RECORD_VALUES_KEY,
+  FIELD_TRASH_UNDO_READS_KEY,
+  FIELD_TRASH_UNDO_TYPE,
+  HOLD_EMPTIED_FIELD_TRASH_SQL,
+  MARK_EMPTIED_FIELD_REDO_SQL,
+  SWEEP_HELD_FIELD_TRASH_SQL,
+} from './field-trash-record';
 import { TrashResourceHandlerRegistry } from './resource/trash-resource-handler.registry';
 import { TrashService } from './trash.service';
 
@@ -415,7 +428,10 @@ describe('TrashService audit rows', () => {
       const data = {
         attachmentsTable: { deleteMany: vi.fn() },
         $executeRawUnsafe: vi.fn(),
+        $queryRawUnsafe: vi.fn().mockResolvedValue([]),
       };
+      const schedule = vi.fn();
+      const acquire = vi.fn().mockResolvedValue(ok({ tableIds: ['tbl1'], release: vi.fn() }));
       const dataTransaction = vi.fn(async (fn: (client: typeof data) => Promise<unknown>) =>
         fn(data)
       );
@@ -440,8 +456,12 @@ describe('TrashService audit rows', () => {
         dataDbClientManager: {
           getDataDatabaseForTable: vi.fn().mockResolvedValue({ isMetaFallback }),
         },
+        fieldTrashUndoCleanup: { schedule },
+        v2ContainerService: {
+          getContainerForTable: async () => ({ resolve: () => ({ acquire }) }),
+        },
       });
-      return { service, resetClient, data, dataTransaction };
+      return { service, resetClient, data, dataTransaction, schedule, acquire };
     };
 
     const fieldTombstones = new Map([
@@ -620,8 +640,95 @@ describe('TrashService audit rows', () => {
 
     const fieldHeadRow = (snapshot: unknown, createdTime = fieldTrashTime) => ({
       id: 'opr1',
+      generation: '7/(0,1)',
       snapshot: JSON.stringify(snapshot),
       createdTime,
+    });
+
+    const sweep = (holdSeconds: number) => [
+      SWEEP_HELD_FIELD_TRASH_SQL,
+      'tbl1',
+      FIELD_TRASH_UNDO_TYPE,
+      holdSeconds,
+    ];
+    // Only the entry as it was read: a redo can have written it again under the same id.
+    const asRead = ['tbl1', TableTrashType.Field, ['opr1'], ['7/(0,1)']];
+    const purge = [DELETE_EMPTIED_FIELD_TRASH_SQL, ...asRead];
+
+    const heldEntry = { [FIELD_TRASH_UNDO_READS_KEY]: true };
+    const redoOfInlineUndo = {
+      replayOperationId: 'op1',
+      [FIELD_TRASH_RECORD_VALUES_KEY]: FIELD_TRASH_RECORD_TABLE,
+    };
+    it.each([
+      [
+        'holds an emptied field entry whose values an undo still reads',
+        heldEntry,
+        HOLD_EMPTIED_FIELD_TRASH_SQL,
+        86400,
+        [{ id: 'opr1', holdSeconds: 90000 }],
+      ],
+      [
+        'keeps only the mark of an emptied redo whose undo carries the values',
+        redoOfInlineUndo,
+        MARK_EMPTIED_FIELD_REDO_SQL,
+        86400,
+        [{ id: 'opr1', holdSeconds: 90000 }],
+      ],
+      [
+        'keeps the values of such a redo that was written again since it was read',
+        redoOfInlineUndo,
+        MARK_EMPTIED_FIELD_REDO_SQL,
+        86400,
+        [],
+      ],
+      [
+        'keeps no mark of such a redo while copies are not written',
+        redoOfInlineUndo,
+        undefined,
+        86400,
+        [],
+        false,
+      ],
+      [
+        'asks for no hold of its own on an entry an undo reads under a history that never expires',
+        heldEntry,
+        HOLD_EMPTIED_FIELD_TRASH_SQL,
+        0,
+        [],
+      ],
+    ])('%s', async (_name, snapshot, statement, undoExpirationTime, kept, writes = true) => {
+      vi.stubEnv('TEABLE_FIELD_TRASH_RECORD_WRITES', String(writes));
+      const { service, data, schedule } = setupMetadataCleanup();
+      (service as any).thresholdConfig = { bigTransactionTimeout: 1000, undoExpirationTime };
+      data.$executeRawUnsafe.mockResolvedValue(1);
+      data.$queryRawUnsafe.mockResolvedValue(kept);
+      const observedHeads = [{ id: 'opr1', createdTime: fieldTrashTime.toISOString() }];
+      const dataPrisma = {
+        $queryRawUnsafe: vi
+          .fn()
+          .mockResolvedValue([fieldHeadRow({ fields: [{ id: 'fld2' }], ...snapshot })]),
+      };
+      prismaService.field.findMany.mockResolvedValue([]);
+
+      await service['cleanupFieldTrashHeads'](
+        { tableId: 'tbl1', id: 'act1' },
+        dataPrisma as never,
+        observedHeads
+      );
+
+      const holdSeconds = undoExpirationTime ? 86700 : 0;
+      expect(data.$queryRawUnsafe.mock.calls).toEqual(
+        statement ? [[statement, ...asRead, FIELD_TRASH_UNDO_TYPE, holdSeconds]] : []
+      );
+      // The purge follows and leaves what was kept, without the values of a mark.
+      const marked = statement === MARK_EMPTIED_FIELD_REDO_SQL && kept.length > 0;
+      expect(data.$executeRawUnsafe.mock.calls).toEqual([
+        sweep(holdSeconds),
+        ...(marked ? [[DELETE_FIELD_TRASH_RECORDS_SQL, ['opr1']]] : []),
+        purge,
+      ]);
+      expect(schedule.mock.calls).toEqual(kept.length ? [['tbl1', 90000]] : []);
     });
 
     it('keeps a field redo snapshot while its metadata recovery is pending', async () => {
@@ -646,8 +753,9 @@ describe('TrashService audit rows', () => {
         observedHeads
       );
 
-      expect(data.$executeRawUnsafe).not.toHaveBeenCalled();
-      expect(dataTransaction).not.toHaveBeenCalled();
+      // Nothing but the sweep of entries held for an undo that can no longer exist.
+      expect(data.$executeRawUnsafe.mock.calls).toEqual([sweep(0)]);
+      expect(dataTransaction).toHaveBeenCalledOnce();
     });
 
     it('purges a field redo snapshot after its fields are absent', async () => {
@@ -669,12 +777,7 @@ describe('TrashService audit rows', () => {
         observedHeads
       );
 
-      expect(data.$executeRawUnsafe).toHaveBeenCalledExactlyOnceWith(
-        expect.stringContaining('DELETE FROM table_trash'),
-        'tbl1',
-        TableTrashType.Field,
-        ['opr1']
-      );
+      expect(data.$executeRawUnsafe.mock.calls).toEqual([sweep(0), purge]);
     });
 
     it('deletes a historical field snapshot whose live field needs no cleanup', async () => {
@@ -696,12 +799,24 @@ describe('TrashService audit rows', () => {
         observedHeads
       );
 
-      expect(data.$executeRawUnsafe).toHaveBeenCalledExactlyOnceWith(
-        expect.stringContaining('DELETE FROM table_trash'),
-        'tbl1',
-        TableTrashType.Field,
-        ['opr1']
+      expect(data.$executeRawUnsafe.mock.calls).toEqual([sweep(0), purge]);
+    });
+
+    it('empties the trash without removing held values while an undo restores fields', async () => {
+      const { service, data, acquire } = setupMetadataCleanup();
+      acquire.mockResolvedValue(err(domainError.conflict({ message: 'busy' })));
+      prismaService.field.findMany.mockResolvedValue([]);
+
+      await service['cleanupFieldTrashHeads'](
+        { tableId: 'tbl1', id: 'act1' },
+        {
+          $queryRawUnsafe: vi.fn().mockResolvedValue([fieldHeadRow({ fields: [{ id: 'fld2' }] })]),
+        } as never,
+        [{ id: 'opr1', createdTime: fieldTrashTime.toISOString() }]
       );
+
+      expect(acquire.mock.lastCall!.slice(1, 3)).toEqual([['tbl1'], 'shared']);
+      expect(data.$executeRawUnsafe.mock.calls).toEqual([purge]);
     });
   });
 });

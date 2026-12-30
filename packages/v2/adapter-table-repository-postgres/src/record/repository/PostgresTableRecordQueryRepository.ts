@@ -1,5 +1,6 @@
 import {
   domainError,
+  NumberField,
   type ILogger,
   isDomainError,
   v2CoreTokens,
@@ -54,12 +55,18 @@ import {
   resolveRecordPageBoundary,
 } from '@teable/v2-core';
 import { inject, injectable } from '@teable/v2-di';
+import {
+  formulaSqlPgTokens,
+  Pg16TypeValidationStrategy,
+  type IPgTypeValidationStrategy,
+} from '@teable/v2-formula-sql-pg';
 import type { V1TeableDatabase } from '@teable/v2-postgres-schema';
 import { CompiledQuery, sql } from 'kysely';
 import type { Expression, Kysely, QueryResult, RawBuilder, SqlBool } from 'kysely';
 import { err, ok, safeTry } from 'neverthrow';
 import type { Result } from 'neverthrow';
 
+import { textToNumberSql } from '../../schema/visitors/FieldTypeConversionVisitor';
 import { getPostgresTransaction } from '../../shared/db';
 import { extractUndefinedColumnError } from '../../shared/errors';
 import { isUserCellField, normalizeStoredUserAvatarUrls } from '../../shared/userAvatarUrl';
@@ -356,7 +363,9 @@ export class PostgresTableRecordQueryRepository
     @inject(v2CoreTokens.logger)
     private readonly logger: ILogger,
     @inject(v2RecordRepositoryPostgresTokens.recordQueryConfig)
-    private readonly recordQueryConfig: IRecordQueryRepositoryConfig = { statementBudgetMs: 0 }
+    private readonly recordQueryConfig: IRecordQueryRepositoryConfig = { statementBudgetMs: 0 },
+    @inject(formulaSqlPgTokens.typeValidationStrategy)
+    private readonly typeValidationStrategy: IPgTypeValidationStrategy = new Pg16TypeValidationStrategy()
   ) {}
 
   /**
@@ -576,6 +585,45 @@ export class PostgresTableRecordQueryRepository
             ).as(column);
           })
         );
+      }
+
+      const target = options?.conversionTarget;
+      const [metric] = aggregation.fields;
+      if (
+        target instanceof NumberField &&
+        aggregation.fields.length === 1 &&
+        !aggregation.groupBy.length &&
+        metric?.statisticFunc === 'filled' &&
+        metric.fieldId.equals(target.id())
+      ) {
+        const id = metric.fieldId.toString();
+        const source = fieldsById.get(id)?.type();
+        if (source?.equals(FieldType.singleLineText()) || source?.equals(FieldType.longText())) {
+          // Group after scope and masks, so each distinct input is parsed only once.
+          const column = sql.ref(`a.${fieldColumns.get(id)!}`);
+          const converted = textToNumberSql(
+            'original',
+            target.formatting(),
+            this.typeValidationStrategy
+          );
+          const compiled = sql<{ filled: string; cleared: string }>`
+            SELECT coalesce(sum(n), 0) AS filled,
+              coalesce(sum(n) FILTER (WHERE original <> '' AND (${sql.raw(converted)}) IS NULL), 0) AS cleared
+            FROM (
+              SELECT ${column}::text AS original, count(*) AS n
+              FROM (${scopedQuery}) AS a WHERE ${column} IS NOT NULL GROUP BY 1
+            ) AS inputs`.compile(dynamicDb);
+          this.recordSqlDiagnostic(context, 'record_aggregate', compiled);
+          const { rows } = await this.executeQueryWithBudget(context, dynamicDb, compiled);
+          return ok([
+            {
+              fieldId: metric.fieldId,
+              statisticFunc: metric.statisticFunc,
+              value: Number(rows[0]!.filled),
+              clearedCellCount: Number(rows[0]!.cleared),
+            },
+          ]);
+        }
       }
 
       const values: TableRecordAggregationValue[] = [];

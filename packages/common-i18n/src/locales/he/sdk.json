@@ -1183,6 +1183,7 @@
       "deleted": "המרחב נמחק",
       "cannotOperate": "לא ניתן לבצע פעולות במרחב, יש לוודא שיש במרחב חברי ארגון ושהם מוגדרים כבעלים",
       "notBelongToOrg": "המרחב הזה אינו שייך לארגון",
+      "belongsToOtherOrg": "המרחב הזה שייך לארגון אחר, ועל אותו ארגון להסיר אותו תחילה",
       "invalidSpaceIds": "מזהי המרחבים אינם חוקיים: {{spaceIds}}",
       "freeOwnedSpaceLimitExceeded": "הושג המספר המרבי של מרחבים חינמיים בבעלותך ({{max}}). כדי ליצור מרחב חינמי חדש יש לשדרג מרחב קיים או למחוק אחד.",
       "freeOwnedSpaceLimitExceededOther": "עבור {{name}} הושג המספר המרבי של מרחבים חינמיים בבעלות ({{max}}).",
@@ -1528,6 +1529,7 @@
       "modelNotSet": "מודל ה-AI אינו מוגדר",
       "unsupportedFileType": "סוג הקובץ {{mimetype}} אינו נתמך",
       "attachmentDownloadFailed": "הורדת הקובץ המצורף נכשלה: {{reason}}",
+      "wordDocumentTooLarge": "מסמך ה-Word גדול מדי לקריאה לאחר חילוץ. יש לפצל אותו לקבצים קטנים יותר או לשמור אותו כ-PDF.",
       "unsupportedModelType": "סוג המודל אינו נתמך",
       "embeddingModelNotSet": "מודל ה-embedding אינו מוגדר",
       "validateActionFailed": "אימות פעולת ה-AI של השדה נכשל",
@@ -1857,7 +1859,8 @@
     "undoRedo": {
       "inProgress": "פעולת ביטול או ביצוע חוזר עדיין מתבצעת. יש להמתין רגע ולנסות שוב.",
       "busy": "ביטול פעולה וביצוע חוזר עסוקים כרגע. יש לנסות שוב.",
-      "unsupportedCommandVersion": "הפעולה הזו נרשמה בגרסה ישנה יותר, ולא ניתן עוד לבטל אותה או לבצע אותה מחדש."
+      "unsupportedCommandVersion": "הפעולה הזו נרשמה בגרסה ישנה יותר, ולא ניתן עוד לבטל אותה או לבצע אותה מחדש.",
+      "fieldTrashValuesMissing": "הערכים של השדה שנמחק כבר אינם באשפה, ולכן לא ניתן לבטל את המחיקה."
     },
     "tableQueryOps": {
       "tableTaskConflict": "בטבלה הזו כבר מתבצעת משימת אינדקס ({{taskId}}). יש להמתין לסיומה ולנסות שוב."

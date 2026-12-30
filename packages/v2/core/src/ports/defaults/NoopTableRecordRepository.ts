@@ -140,7 +140,12 @@ export class NoopTableRecordRepository implements ITableRecordRepository {
         }
         const batch = normalizeBatch(batchResult.value);
         totalUpdated += batch.length;
-        options?.onBatchUpdated?.({ batchIndex, updatedCount: batch.length, totalUpdated });
+        options?.onBatchUpdated?.({
+          batchIndex,
+          updatedCount: batch.length,
+          totalUpdated,
+          updatedRecords: [],
+        });
         batchIndex++;
       }
     } else {
@@ -152,7 +157,12 @@ export class NoopTableRecordRepository implements ITableRecordRepository {
         }
         const batch = normalizeBatch(batchResult.value);
         totalUpdated += batch.length;
-        options?.onBatchUpdated?.({ batchIndex, updatedCount: batch.length, totalUpdated });
+        options?.onBatchUpdated?.({
+          batchIndex,
+          updatedCount: batch.length,
+          totalUpdated,
+          updatedRecords: [],
+        });
         batchIndex++;
       }
     }

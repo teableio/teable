@@ -9,6 +9,7 @@ vi.mock('./v2-container.service', () => ({
   V2ContainerService: class V2ContainerService {},
 }));
 
+import { FIELD_TRASH_UNDO_READS_START } from '../trash/field-trash-record';
 import {
   V2FieldDeleteCompatCompletion,
   V2FieldDeleteSnapshotSink,
@@ -34,6 +35,7 @@ type ReferenceRowInput = { from_field_id: string; to_field_id: string };
 const createReferenceDb = (references: ReadonlyArray<ReferenceRowInput> = []) => {
   const query = {
     select: vi.fn().mockReturnThis(),
+    innerJoin: vi.fn().mockReturnThis(),
     where: vi.fn().mockReturnThis(),
     execute: vi.fn().mockResolvedValue(references),
   };
@@ -169,6 +171,22 @@ const createConditionalLookupTableMapper = () => ({
   ),
 });
 
+/** A domain table whose fields keep their values in the columns of `dbTableName`. */
+const createDomainTable = (dbTableName: string) => {
+  const fields = Object.entries({
+    fldCompatA00000001: 'text_field',
+    fldCompatB00000001: 'number_field',
+  }).map(([id, column]) => ({
+    id: () => ({ toString: () => id }),
+    computed: () => ({ toBoolean: () => false }),
+    dbFieldName: () => ok({ value: () => ok(column) }),
+  }));
+  return {
+    dbTableName: () => ok({ value: () => ok(dbTableName) }),
+    getField: (predicate: (field: unknown) => boolean) => ok(fields.find(predicate)),
+  };
+};
+
 const createSnapshotItem = (fieldId: string, table: unknown = { kind: 'domainTable' }) => ({
   table,
   snapshot: {
@@ -225,6 +243,51 @@ describe('V2FieldDeleteSnapshotSink', () => {
       'fldCompatB00000001',
     ]);
   });
+
+  it.each([
+    ['a first delete', undefined, 3900],
+    ['a redo whose first delete had a longer one', 86700, 86700],
+    ['a redo whose first delete had a shorter one', 600, 3900],
+  ])(
+    'records the hold configured now, or for %s the one it carries',
+    async (_name, carried, held) => {
+      const sink = new V2FieldDeleteSnapshotSink(
+        createReferenceDb().db as never,
+        createV2ContainerService(createInsertDb().db, createTableMapper()) as never,
+        3900
+      );
+      const completion = await sink.prepare(
+        {
+          actorId: { toString: () => 'usrCompatWriter00001' },
+          undoRedo: { mode: 'redo', operationId: 'redo-operation' },
+        } as never,
+        {
+          baseId: 'bseCompatBase00001',
+          tableId: 'tblCompatTable0001',
+          fieldIds: ['fldCompatA00000001'],
+          ...(carried ? { trashId: 'opCompatDelete000001', undoHoldSeconds: carried } : {}),
+          snapshots: [createSnapshotItem('fldCompatA00000001')] as never,
+        }
+      );
+      expect(completion._unsafeUnwrap()?.undoHoldSeconds).toBe(held);
+    }
+  );
+
+  it.each([
+    [undefined, 86700, false],
+    ['false', 86700, false],
+    ['true', 86700, true],
+    // The undo history never expires: nothing would tell when the values can go.
+    ['true', 0, false],
+  ])('copies values only once writes are enabled (%s, held %s s)', (flag, held, copies) => {
+    const sink = new V2FieldDeleteSnapshotSink({} as never, {} as never, held);
+    vi.stubEnv('TEABLE_FIELD_TRASH_RECORD_WRITES', flag);
+    try {
+      expect(sink.storesRecordValues).toBe(copies);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });
 
 describe('V2FieldDeleteCompatService', () => {
@@ -233,7 +296,10 @@ describe('V2FieldDeleteCompatService', () => {
     const metaDb = createReferenceDb().db;
     const dataDb = createReferenceDb().db;
     const container = createRegistrationContainer({ tableMapper, metaDb, dataDb });
-    const service = new V2FieldDeleteCompatService({} as never);
+    const service = new V2FieldDeleteCompatService(
+      {} as never,
+      { undoExpirationTime: 86400 } as never
+    );
 
     service.registerProjections(container as never);
 
@@ -340,7 +406,8 @@ describe('V2FieldDeleteCompatCompletion', () => {
         container as never
       );
       const context = { undoRedo: { mode: 'redo', operationId: 'same-replay' } };
-      const snapshotItem = createSnapshotItem(fieldId);
+      // The committed replay dropped the column: no table here has it.
+      const snapshotItem = createSnapshotItem(fieldId, createDomainTable('bseGone.tbl_gone'));
       const complete = (table: string, replayOperationId: string, includeRecords: boolean) =>
         db.transaction().execute((trx) =>
           new V2FieldDeleteCompatCompletion(container as never, {
@@ -384,6 +451,372 @@ describe('V2FieldDeleteCompatCompletion', () => {
       await db.destroy();
     }
   }, 30_000);
+
+  describe('values in the trash table', () => {
+    const tableId = 'tblCompatTable0001';
+    const trashId = 'opCompatDelete000001';
+    const textId = 'fldCompatA00000001';
+    const numberId = 'fldCompatB00000001';
+    const first = 'recCompat000000001';
+    const second = 'recCompat000000002';
+
+    const createHarness = async (options: { trashRecordTable: boolean }) => {
+      const db = await createV2PostgresPgliteDb({ pg: { connectionString: 'memory://' } });
+      await sql`
+        create table table_trash (
+          id text primary key,
+          table_id text not null,
+          created_by text not null,
+          created_time timestamptz not null default now(),
+          resource_type text not null,
+          snapshot text not null
+        )
+      `.execute(db);
+      if (options.trashRecordTable) {
+        await sql`
+          create table field_trash_record (
+            trash_id text not null references table_trash(id) on delete cascade on update cascade,
+            record_id text not null,
+            table_id text not null,
+            fields jsonb not null,
+            created_time timestamp(3) not null default current_timestamp,
+            primary key (trash_id, record_id)
+          )
+        `.execute(db);
+      }
+      await sql`create schema "bseCompatBase00001"`.execute(db);
+      await sql`
+        create table "bseCompatBase00001"."tbl_compat" (
+          __id text primary key,
+          text_field text,
+          number_field double precision
+        )
+      `.execute(db);
+      await sql`
+        insert into "bseCompatBase00001"."tbl_compat" values (${first}, 'a', 1), (${second}, null, 2)
+      `.execute(db);
+
+      const table = createDomainTable('bseCompatBase00001.tbl_compat');
+      const container = createV2ContainerService(db, createTableMapper());
+      return {
+        db,
+        container,
+        // What the delete handler passes on either side of the write flag.
+        complete: async (
+          copyRecordValues: boolean,
+          replayOperationId?: string,
+          fieldIds = [textId, numberId],
+          undoReadsTrash = copyRecordValues,
+          options: {
+            undoHoldSeconds?: number;
+            earlierUndoHoldSeconds?: number;
+            inlineValue?: (fieldId: string) => string | undefined;
+          } = {}
+        ) => {
+          const snapshots = fieldIds.map((fieldId) => {
+            const { records, ...withoutRecords } = createSnapshotItem(fieldId).snapshot;
+            const { inlineValue } = options;
+            // No value: the record has an empty cell, which a snapshot leaves out.
+            const inline = inlineValue
+              ? records.flatMap((record) => {
+                  const value = inlineValue(fieldId);
+                  return value === undefined ? [] : [{ ...record, value }];
+                })
+              : records;
+            return {
+              table,
+              snapshot: copyRecordValues ? withoutRecords : { ...withoutRecords, records: inline },
+            };
+          });
+          const result = await db.transaction().execute((trx) =>
+            new V2FieldDeleteCompatCompletion(
+              container as never,
+              {
+                tableId,
+                userId: 'usrCompatWriter00001',
+                operationId: trashId,
+                ...(replayOperationId ? { replayOperationId } : {}),
+                copyRecordValues,
+                undoReadsTrash,
+                ...(options.undoHoldSeconds ? { undoHoldSeconds: options.undoHoldSeconds } : {}),
+                snapshots,
+                referencesByFieldId: new Map(),
+              } as never
+            ).complete(
+              {
+                transactions: { data: { kind: 'unitOfWorkTransaction', scope: 'data', db: trx } },
+              } as never,
+              options.earlierUndoHoldSeconds
+            )
+          );
+          result._unsafeUnwrap();
+        },
+        snapshot: async () => {
+          const { rows } = await sql<{ snapshot: string }>`
+            select snapshot from table_trash where id = ${trashId}
+          `.execute(db);
+          return JSON.parse(rows[0]!.snapshot) as {
+            records?: unknown;
+            recordValues?: string;
+            undoReadsValues?: boolean;
+            undoHoldSeconds?: number;
+          };
+        },
+        /** Seconds since the entry was written, after moving it back by some. */
+        age: async (olderBySeconds = 0) => {
+          const { rows } = await sql<{ age: number }>`
+            update table_trash
+            set created_time = created_time - ${olderBySeconds}::int * interval '1 second'
+            where id = ${trashId}
+            returning extract(epoch from now() - created_time)::float8 as age
+          `.execute(db);
+          return rows[0]!.age;
+        },
+        copied: async () =>
+          (
+            await sql<{ recordId: string; fields: Record<string, unknown> }>`
+              select record_id as "recordId", fields from field_trash_record
+              where trash_id = ${trashId} order by record_id
+            `.execute(db)
+          ).rows,
+      };
+    };
+
+    const inlineRecords = [
+      { id: first, fields: { [textId]: `${textId}:value`, [numberId]: `${numberId}:value` } },
+    ];
+
+    it('copies the values of fields whose snapshot left them out, and replaces them on redo', async () => {
+      const { db, complete, snapshot, copied } = await createHarness({ trashRecordTable: true });
+      try {
+        await complete(true);
+        const stored = await snapshot();
+        expect(stored.recordValues).toBe('field_trash_record');
+        expect(stored.records).toBeUndefined();
+        expect(await copied()).toEqual([
+          { recordId: first, fields: { [textId]: 'a', [numberId]: 1 } },
+          { recordId: second, fields: { [numberId]: 2 } },
+        ]);
+
+        // A redo deletes the fields an undo brought back and replaces the original row.
+        await sql`
+          update "bseCompatBase00001"."tbl_compat"
+          set text_field = null, number_field = null where __id = ${first}
+        `.execute(db);
+        await complete(true, 'redo-operation');
+        expect(await copied()).toEqual([{ recordId: second, fields: { [numberId]: 2 } }]);
+      } finally {
+        await db.destroy();
+      }
+    }, 30_000);
+
+    it('keeps the values inline, where the table may not exist, while writes are disabled', async () => {
+      const { db, complete, snapshot } = await createHarness({ trashRecordTable: false });
+      try {
+        for (const replayOperationId of [undefined, 'redo-operation']) {
+          await complete(false, replayOperationId);
+          const stored = await snapshot();
+          expect(stored.recordValues).toBeUndefined();
+          expect(stored.records).toEqual(inlineRecords);
+        }
+      } finally {
+        await db.destroy();
+      }
+    }, 30_000);
+
+    it('replaces copied values with inline ones when a redo runs after writes were disabled', async () => {
+      const { db, complete, snapshot, copied } = await createHarness({ trashRecordTable: true });
+      try {
+        await complete(true);
+        await complete(false, 'redo-operation');
+        const stored = await snapshot();
+        expect(stored.recordValues).toBeUndefined();
+        expect(stored.records).toEqual(inlineRecords);
+        expect(await copied()).toEqual([]);
+      } finally {
+        await db.destroy();
+      }
+    }, 30_000);
+
+    it('replaces inline values with copied ones when a redo runs after writes were enabled', async () => {
+      const { db, complete, snapshot, copied } = await createHarness({ trashRecordTable: true });
+      try {
+        await complete(false);
+        await complete(true, 'redo-operation');
+        const stored = await snapshot();
+        expect(stored.recordValues).toBe('field_trash_record');
+        expect(stored.records).toBeUndefined();
+        expect(await copied()).toHaveLength(2);
+      } finally {
+        await db.destroy();
+      }
+    }, 30_000);
+
+    it('notes that the undo reads the entry, whichever way a redo writes the values', async () => {
+      const { db, complete, snapshot } = await createHarness({ trashRecordTable: true });
+      try {
+        await complete(true);
+        expect((await snapshot()).undoReadsValues).toBe(true);
+        await complete(false, 'redo-operation', [textId], true);
+        expect(await snapshot()).toMatchObject({ undoReadsValues: true, records: [{ id: first }] });
+        await complete(true, 'next-redo-operation', [numberId], false);
+        expect((await snapshot()).undoReadsValues).toBe(true);
+      } finally {
+        await db.destroy();
+      }
+
+      const inline = await createHarness({ trashRecordTable: true });
+      try {
+        await inline.complete(false);
+        expect(await inline.snapshot()).not.toHaveProperty('undoReadsValues');
+        await inline.complete(true, 'redo-operation', [textId], false);
+        expect(await inline.snapshot()).not.toHaveProperty('undoReadsValues');
+      } finally {
+        await inline.db.destroy();
+      }
+    }, 30_000);
+
+    it('dates an entry that a redo takes over from the redo, not from each of its deletes', async () => {
+      const { db, complete, age } = await createHarness({ trashRecordTable: true });
+      try {
+        await complete(true);
+        expect(await age(3600)).toBeGreaterThanOrEqual(3600);
+        await complete(true, 'redo-operation', [textId]);
+        expect(await age(600)).toBeLessThan(1200);
+        await complete(true, 'redo-operation', [numberId]);
+        expect(await age()).toBeGreaterThanOrEqual(600);
+      } finally {
+        await db.destroy();
+      }
+    }, 30_000);
+
+    it.each([
+      ['enabled', false, true],
+      ['disabled', true, false],
+    ])(
+      'keeps both fields of one redo when writes are %s between them',
+      async (_name, firstCopies, secondCopies) => {
+        const { db, complete, snapshot, copied } = await createHarness({ trashRecordTable: true });
+        try {
+          await complete(firstCopies, 'redo-operation', [textId]);
+          await complete(secondCopies, 'redo-operation', [numberId]);
+          const [copiedId, inlineId] = firstCopies ? [textId, numberId] : [numberId, textId];
+          const stored = await snapshot();
+          expect(stored.recordValues).toBe('field_trash_record');
+          expect(stored.records).toEqual([
+            { id: first, fields: { [inlineId]: `${inlineId}:value` } },
+          ]);
+          expect((await copied()).flatMap((row) => Object.keys(row.fields))).toContain(copiedId);
+        } finally {
+          await db.destroy();
+        }
+      },
+      30_000
+    );
+
+    it('records the hold of the undo with the entry, and a redo keeps the longer one', async () => {
+      const { db, complete, snapshot } = await createHarness({ trashRecordTable: true });
+      try {
+        await complete(false);
+        expect(await snapshot()).not.toHaveProperty('undoHoldSeconds');
+        await complete(true, 'redo-operation', undefined, true, { undoHoldSeconds: 86700 });
+        expect((await snapshot()).undoHoldSeconds).toBe(86700);
+        await complete(true, 'next-redo', undefined, true, { undoHoldSeconds: 3900 });
+        expect((await snapshot()).undoHoldSeconds).toBe(86700);
+        await complete(true, 'next-redo', [textId], true, { undoHoldSeconds: 3900 });
+        expect((await snapshot()).undoHoldSeconds).toBe(86700);
+        await complete(false, 'last-redo', undefined, false, { undoHoldSeconds: 90000 });
+        expect((await snapshot()).undoHoldSeconds).toBe(90000);
+      } finally {
+        await db.destroy();
+      }
+    }, 30_000);
+
+    it('keeps an entry without an undo of its own for as long as an earlier undo reads it', async () => {
+      const { db, complete, snapshot } = await createHarness({ trashRecordTable: true });
+      const read = async () => {
+        const { undoReadsValues, undoHoldSeconds } = await snapshot();
+        return [undoReadsValues, undoHoldSeconds];
+      };
+      const earlier = { earlierUndoHoldSeconds: 86700 };
+      try {
+        // Copied or inline, and the longer of the two holds.
+        await complete(true, undefined, [textId], false, earlier);
+        expect(await read()).toEqual([true, 86700]);
+        await sql`delete from table_trash`.execute(db);
+        await complete(false, undefined, [textId], false, { ...earlier, undoHoldSeconds: 90000 });
+        expect(await read()).toEqual([true, 90000]);
+        const { rows } = await sql<{ start: string }>`
+          select left(snapshot, 19) as start from table_trash
+        `.execute(db);
+        // It is looked for there, and nowhere behind the values.
+        expect(rows).toEqual([{ start: FIELD_TRASH_UNDO_READS_START }]);
+
+        // A redo of several fields writes them one by one, and one of them is enough.
+        await complete(false, 'redo-operation', [textId], false);
+        expect(await read()).toEqual([undefined, 90000]);
+        await complete(false, 'redo-operation', [numberId], false, earlier);
+        expect(await read()).toEqual([true, 90000]);
+        await complete(false, 'redo-operation', [textId], false);
+        expect(await read()).toEqual([true, 90000]);
+      } finally {
+        await db.destroy();
+      }
+    }, 30_000);
+
+    // The same replay deletes a field again that was brought back since its first write.
+    it('replaces the values of a field the same replay deletes again, and keeps the others', async () => {
+      const { db, complete, snapshot, copied } = await createHarness({ trashRecordTable: true });
+      try {
+        await complete(true, 'redo-operation');
+        await sql`alter table "bseCompatBase00001"."tbl_compat" drop column number_field`.execute(
+          db
+        );
+        await sql`
+          update "bseCompatBase00001"."tbl_compat"
+          set text_field = case __id when ${first} then null else 'new' end
+        `.execute(db);
+        await complete(true, 'redo-operation', [textId]);
+        expect(await copied()).toEqual([
+          { recordId: first, fields: { [numberId]: 1 } },
+          { recordId: second, fields: { [textId]: 'new', [numberId]: 2 } },
+        ]);
+
+        await complete(false, 'inline-redo', [textId, numberId], false, {
+          inlineValue: (fieldId) => `${fieldId}:old`,
+        });
+        await complete(false, 'inline-redo', [textId], false, { inlineValue: () => undefined });
+        expect((await snapshot()).records).toEqual([
+          { id: first, fields: { [numberId]: `${numberId}:old` } },
+        ]);
+      } finally {
+        await db.destroy();
+      }
+    }, 30_000);
+
+    it('takes a replay as not done again once one of its fields has its column back', async () => {
+      const { db, container, complete } = await createHarness({ trashRecordTable: true });
+      try {
+        await complete(true, 'redo-operation');
+        const context = { undoRedo: { mode: 'redo', operationId: 'redo-operation' } };
+        const done = (live: ReadonlyArray<{ column: string; dbTableName: string }>) =>
+          new V2FieldDeleteSnapshotSink(
+            createReferenceDb(live as never).db as never,
+            container as never
+          )
+            .hasCompletedReplay(context as never, tableId, trashId)
+            .then((result) => result._unsafeUnwrap());
+        const live = { column: 'text_field', dbTableName: 'bseCompatBase00001.tbl_compat' };
+
+        expect(await done([])).toBe(true);
+        expect(await done([live])).toBe(false);
+        await sql`alter table "bseCompatBase00001"."tbl_compat" drop column text_field`.execute(db);
+        expect(await done([live])).toBe(true);
+      } finally {
+        await db.destroy();
+      }
+    }, 30_000);
+  });
 
   it('reuses the table DTO while building legacy payloads for bulk field deletes', async () => {
     const { db, query } = createInsertDb();

@@ -1183,6 +1183,7 @@
       "deleted": "Lo spazio è stato eliminato",
       "cannotOperate": "Impossibile operare su uno spazio, verificare che ci siano membri dell'organizzazione nello spazio e che siano proprietari",
       "notBelongToOrg": "Questo spazio non appartiene all'organizzazione",
+      "belongsToOtherOrg": "Questo spazio appartiene a un'altra organizzazione, che deve prima rimuoverlo",
       "invalidSpaceIds": "Gli ID spazio non sono validi: {{spaceIds}}",
       "freeOwnedSpaceLimitExceeded": "Hai raggiunto il numero massimo di spazi gratuiti che puoi possedere ({{max}}). Passa a un piano superiore per uno spazio esistente o eliminane uno per crearne uno nuovo gratuito.",
       "freeOwnedSpaceLimitExceededOther": "{{name}} ha raggiunto il numero massimo di spazi gratuiti che può possedere ({{max}}).",
@@ -1528,6 +1529,7 @@
       "modelNotSet": "Il modello IA non è impostato",
       "unsupportedFileType": "Tipo di file non supportato {{mimetype}}",
       "attachmentDownloadFailed": "Impossibile scaricare l'allegato: {{reason}}",
+      "wordDocumentTooLarge": "Il documento Word è troppo grande una volta decompresso. Dividilo in file più piccoli o salvalo come PDF.",
       "unsupportedModelType": "Tipo di modello non supportato",
       "embeddingModelNotSet": "Il modello di embedding non è impostato",
       "validateActionFailed": "Validazione dell'azione AI del campo fallita",
@@ -1857,7 +1859,8 @@
     "undoRedo": {
       "inProgress": "Un annullamento o una ripetizione è ancora in corso. Attendi un momento e riprova.",
       "busy": "Annulla e Ripeti sono occupati al momento. Riprova.",
-      "unsupportedCommandVersion": "Questa operazione è stata registrata da una versione precedente e non può più essere annullata o ripetuta."
+      "unsupportedCommandVersion": "Questa operazione è stata registrata da una versione precedente e non può più essere annullata o ripetuta.",
+      "fieldTrashValuesMissing": "I valori di questo campo eliminato non sono più nel cestino, quindi l'eliminazione non può essere annullata."
     },
     "tableQueryOps": {
       "tableTaskConflict": "Questa tabella ha già un'attività di indicizzazione in corso ({{taskId}}). Attendi che termini e riprova."

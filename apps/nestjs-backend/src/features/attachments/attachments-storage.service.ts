@@ -13,7 +13,7 @@ import {
   getTableThumbnailToken,
 } from '../../utils/generate-thumbnail-path';
 import { second } from '../../utils/second';
-import { isBackendOnlyObjectKey } from './backend-only';
+import { isBackendOnlyObjectKey, isReferableObjectKey } from './backend-only';
 import {
   ATTACHMENT_LG_THUMBNAIL_HEIGHT,
   ATTACHMENT_SM_THUMBNAIL_HEIGHT,
@@ -86,6 +86,53 @@ export class AttachmentsStorageService {
       urlArray.push(url);
     }
     return (isArray ? urlArray : urlArray[0]) as T;
+  }
+
+  /**
+   * What to sign for files a client names, as a chat message does with a token, a path and a type.
+   * The stored row decides the path and type: the url is cached by token, so the caller's would be
+   * handed to every other reader of that token. A token without a row keeps what the caller sent,
+   * cached by that path and type instead. Files that may not be opened this way are left out.
+   */
+  async getReferredFiles(
+    files: { token: string; path: string; mimetype: string }[]
+  ): Promise<Map<string, { path: string; mimetype: string; cacheToken: string }>> {
+    if (files.length === 0) return new Map();
+    const rows = await this.prismaService.txClient().attachments.findMany({
+      where: { token: { in: [...new Set(files.map(({ token }) => token))] } },
+      select: { token: true, path: true, mimetype: true },
+    });
+    const stored = new Map(rows.map((row) => [row.token, row]));
+    return new Map(
+      files
+        .map(({ token, path, mimetype }) => {
+          const row = stored.get(token);
+          const file = row
+            ? { path: row.path, mimetype: row.mimetype, cacheToken: token }
+            : { path, mimetype, cacheToken: `referred:${path}:${mimetype}` };
+          return [token, file] as const;
+        })
+        .filter(([, { path }]) => isReferableObjectKey(path))
+    );
+  }
+
+  /** Links to the files a client names, by token. */
+  async getReferredFileUrls(
+    files: { token: string; path: string; mimetype: string }[]
+  ): Promise<Map<string, string>> {
+    const referred = await this.getReferredFiles(files);
+    const urls = Array.from(referred, async ([token, { path, mimetype, cacheToken }]) => {
+      const url = await this.getPreviewUrlByPath(
+        StorageAdapter.getBucket(UploadType.Table),
+        path,
+        cacheToken,
+        undefined,
+        // eslint-disable-next-line @typescript-eslint/naming-convention
+        mimetype ? { 'Content-Type': mimetype } : undefined
+      );
+      return [token, url] as const;
+    });
+    return new Map(await Promise.all(urls));
   }
 
   async getPreviewUrlByPath(

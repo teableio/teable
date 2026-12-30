@@ -1496,7 +1496,10 @@ describe('operation preview confirmation', () => {
             {
               code: 'field.conversion.record_rewrite',
               kind: 'record.rewrite',
-              measures: { affectedCells: { basis: 'exact', value: 16, unit: 'cells' } },
+              measures: {
+                affectedCells: { basis: 'exact', value: 16, unit: 'cells' },
+                clearedCells: { basis: 'exact', value: 3, unit: 'cells' },
+              },
             },
           ],
         })}
@@ -1506,6 +1509,7 @@ describe('operation preview confirmation', () => {
       .getByText('Rewrite existing field values for the new settings')
       .closest('li');
     expect(row).toHaveTextContent('Affected cells: 16');
+    expect(row).toHaveTextContent('Cells that will be cleared: 3');
     expect(row).not.toHaveTextContent('Count unavailable');
   });
 

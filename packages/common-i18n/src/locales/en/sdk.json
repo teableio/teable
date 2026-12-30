@@ -1184,6 +1184,7 @@
       "deleted": "Space has been deleted",
       "cannotOperate": "Can't perform this action on the space. Make sure the space has organization members who are owners.",
       "notBelongToOrg": "This space does not belong to the organization",
+      "belongsToOtherOrg": "This space belongs to another organization, which has to remove it first",
       "invalidSpaceIds": "Invalid space IDs: {{spaceIds}}",
       "freeOwnedSpaceLimitExceeded": "You have reached the maximum number of free spaces you can own ({{max}}). Please upgrade an existing space or delete one to create a new free space.",
       "freeOwnedSpaceLimitExceededOther": "{{name}} has reached the maximum number of free spaces they can own ({{max}}).",
@@ -1529,6 +1530,7 @@
       "modelNotSet": "AI model is not set",
       "unsupportedFileType": "Unsupported file type {{mimetype}}",
       "attachmentDownloadFailed": "Failed to download attachment: {{reason}}",
+      "wordDocumentTooLarge": "The Word document is too large to read once unpacked. Split it into smaller files or save it as PDF.",
       "unsupportedModelType": "Unsupported model type",
       "embeddingModelNotSet": "Embedding model is not set",
       "validateActionFailed": "Validate field AI action failed",
@@ -1854,7 +1856,8 @@
     "undoRedo": {
       "inProgress": "An undo or redo is still in progress. Please wait a moment and try again.",
       "busy": "Undo and redo are busy right now. Please try again.",
-      "unsupportedCommandVersion": "This operation was recorded by an older version and can no longer be undone or redone."
+      "unsupportedCommandVersion": "This operation was recorded by an older version and can no longer be undone or redone.",
+      "fieldTrashValuesMissing": "The values of this deleted field are no longer in the trash, so the deletion can't be undone."
     },
     "tableQueryOps": {
       "tableTaskConflict": "This table already has an index task in progress ({{taskId}}). Please wait for it to finish and try again."

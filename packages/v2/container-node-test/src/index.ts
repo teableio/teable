@@ -21,6 +21,7 @@ import {
   createTypeValidationStrategy,
   DomainEventOutboxWorker,
   FormulaSourceBudgetCommandBusMiddleware,
+  installRegexpValidation,
   installUndoCaptureGlobals,
   NodeImportEventSpoolFactory,
   registerV2TableRepositoryPostgresAdapter,
@@ -35,6 +36,7 @@ import { registerCommandExplainModule } from '@teable/v2-command-explain';
 import type {
   IExecutionContext,
   IHasher,
+  IImportEventSpoolFactory,
   ILogger,
   ITableRepository,
   LogContext,
@@ -193,6 +195,8 @@ export interface IV2NodeTestContainerOptions {
   // markers inside the postgres delete transaction, so the event-bus sink is
   // no longer used.
   trashSink?: boolean;
+  /** Where events of streamed writes wait. Defaults to the temporary folder of the system. */
+  importEventSpoolFactory?: IImportEventSpoolFactory;
 }
 
 export type V2NodeTestContainerLogLevel = 'silent' | 'error' | 'warn' | 'info' | 'debug';
@@ -417,6 +421,8 @@ export const createV2NodeTestContainer = async (
     ensureTypeValidationPolyfillMigrationApplied(dataDb as unknown as Kysely<unknown>)
   );
 
+  await time('regexp-validation', async () => installRegexpValidation(dataDb));
+
   await time('undo-capture-globals', async () =>
     ensureUndoCaptureMigrationApplied(dataDb as unknown as Kysely<unknown>)
   );
@@ -537,7 +543,7 @@ export const createV2NodeTestContainer = async (
       backgroundTasks,
       undefined,
       c.resolve(v2CoreTokens.eventBus),
-      new NodeImportEventSpoolFactory()
+      options.importEventSpoolFactory ?? new NodeImportEventSpoolFactory()
     )
   );
   const validationConsumer = new ValidationInboxDurableProjection(dataDb);

@@ -5,16 +5,22 @@ import { describe, expect, it } from 'vitest';
 import { BaseId } from '../../domain/base/BaseId';
 import { ActorId } from '../../domain/shared/ActorId';
 import { domainError, type DomainError } from '../../domain/shared/DomainError';
+import type { Field } from '../../domain/table/fields/Field';
 import { FieldId } from '../../domain/table/fields/FieldId';
 import { FieldName } from '../../domain/table/fields/FieldName';
 import { CellValueMultiplicity } from '../../domain/table/fields/types/CellValueMultiplicity';
 import { CellValueType } from '../../domain/table/fields/types/CellValueType';
+import { ConditionalRollupConfig } from '../../domain/table/fields/types/ConditionalRollupConfig';
+import { ConditionalRollupField } from '../../domain/table/fields/types/ConditionalRollupField';
 import { FormulaExpression } from '../../domain/table/fields/types/FormulaExpression';
 import { FormulaField } from '../../domain/table/fields/types/FormulaField';
 import { LinkFieldConfig } from '../../domain/table/fields/types/LinkFieldConfig';
 import { LinkRelationship } from '../../domain/table/fields/types/LinkRelationship';
 import { LookupOptions } from '../../domain/table/fields/types/LookupOptions';
 import { NumberField } from '../../domain/table/fields/types/NumberField';
+import { RollupExpression } from '../../domain/table/fields/types/RollupExpression';
+import { RollupField } from '../../domain/table/fields/types/RollupField';
+import { RollupFieldConfig } from '../../domain/table/fields/types/RollupFieldConfig';
 import { SingleLineTextField } from '../../domain/table/fields/types/SingleLineTextField';
 import { Table } from '../../domain/table/Table';
 import { TableId } from '../../domain/table/TableId';
@@ -32,6 +38,7 @@ import type {
   ITableRecordQueryRepository,
 } from '../../ports/TableRecordQueryRepository';
 import type { TableRecordReadModel } from '../../ports/TableRecordReadModel';
+import type { RecordFilter } from '../../queries/RecordFilterDto';
 
 import { FieldUndoRedoSnapshotService } from './FieldUndoRedoSnapshotService';
 
@@ -51,7 +58,8 @@ const createIds = () => ({
 });
 
 const buildTable = (
-  mode: 'number' | 'formula'
+  mode: 'number' | 'formula',
+  filter?: RecordFilter
 ): { table: Table; targetFieldId: FieldId; titleFieldId: FieldId } => {
   const { baseId, tableId, titleFieldId, amountFieldId, formulaFieldId, viewId } = createIds();
   const titleField = SingleLineTextField.create({
@@ -90,7 +98,9 @@ const buildTable = (
     )
     ._unsafeUnwrap();
   view
-    .setQueryDefaults(ViewQueryDefaults.create({ manualSort: true })._unsafeUnwrap())
+    .setQueryDefaults(
+      ViewQueryDefaults.create({ ...(filter ? { filter } : {}), manualSort: true })._unsafeUnwrap()
+    )
     ._unsafeUnwrap();
 
   return {
@@ -138,7 +148,73 @@ class FakeTableRecordQueryRepository implements ITableRecordQueryRepository {
   }
 }
 
+/** A table with a link and a lookup through it that shows `innerField`. */
+const buildLookupTable = (innerField: Field) => {
+  const linkFieldId = FieldId.create(`fld${'k'.repeat(16)}`)._unsafeUnwrap();
+  const lookupFieldId = FieldId.create(`fld${'l'.repeat(16)}`)._unsafeUnwrap();
+  const lookupOptions = {
+    linkFieldId: linkFieldId.toString(),
+    foreignTableId: `tbl${'i'.repeat(16)}`,
+    lookupFieldId: `fld${'m'.repeat(16)}`,
+    isUnique: true,
+  };
+  const builder = Table.builder()
+    .withId(TableId.create(`tbl${'h'.repeat(16)}`)._unsafeUnwrap())
+    .withBaseId(BaseId.create(`bse${'g'.repeat(16)}`)._unsafeUnwrap())
+    .withName(TableName.create('Lookup Undo')._unsafeUnwrap());
+  builder
+    .field()
+    .singleLineText()
+    .withId(FieldId.create(`fld${'j'.repeat(16)}`)._unsafeUnwrap())
+    .withName(FieldName.create('Title')._unsafeUnwrap())
+    .primary()
+    .done();
+  builder
+    .field()
+    .link()
+    .withId(linkFieldId)
+    .withName(FieldName.create('Link')._unsafeUnwrap())
+    .withConfig(
+      LinkFieldConfig.create({
+        relationship: LinkRelationship.manyOne().toString(),
+        foreignTableId: lookupOptions.foreignTableId,
+        lookupFieldId: lookupOptions.lookupFieldId,
+      })._unsafeUnwrap()
+    )
+    .done();
+  builder
+    .field()
+    .lookup()
+    .withId(lookupFieldId)
+    .withName(FieldName.create('Lookup Amount')._unsafeUnwrap())
+    .withInnerField(innerField)
+    .withLookupOptions(LookupOptions.create(lookupOptions)._unsafeUnwrap())
+    .withIsMultipleCellValue(false)
+    .done();
+  builder.view().defaultGrid().done();
+  return { table: builder.build()._unsafeUnwrap(), lookupFieldId, lookupOptions };
+};
+
 describe('FieldUndoRedoSnapshotService', () => {
+  it('keeps what the conditions on each field depend on when a view has a filter', async () => {
+    const service = new FieldUndoRedoSnapshotService(
+      new DefaultTableMapper(),
+      new FakeTableRecordQueryRepository()
+    );
+    const { titleFieldId, targetFieldId } = buildTable('formula');
+    const captured = async (filter?: RecordFilter) => {
+      const { table } = buildTable('formula', filter);
+      const options = { includeRecords: false };
+      return (await service.capture(buildContext(), table, targetFieldId, options))._unsafeUnwrap();
+    };
+    expect(await captured()).not.toHaveProperty('conditionKinds');
+    const filter = { fieldId: titleFieldId.toString(), operator: 'isEmpty' as const, value: null };
+    expect((await captured(filter)).conditionKinds).toEqual({
+      [titleFieldId.toString()]: 'singleLineText:string',
+      [targetFieldId.toString()]: 'formula:string',
+    });
+  });
+
   it('captures field snapshots with ordered view metadata and record values', async () => {
     const { table, targetFieldId } = buildTable('number');
     const repository = new FakeTableRecordQueryRepository();
@@ -266,62 +342,12 @@ describe('FieldUndoRedoSnapshotService', () => {
   });
 
   it('captures a lookup field whose enriched options carry link fk metadata', async () => {
-    const baseId = BaseId.create(`bse${'g'.repeat(16)}`)._unsafeUnwrap();
-    const tableId = TableId.create(`tbl${'h'.repeat(16)}`)._unsafeUnwrap();
-    const foreignTableId = TableId.create(`tbl${'i'.repeat(16)}`)._unsafeUnwrap();
-    const primaryFieldId = FieldId.create(`fld${'j'.repeat(16)}`)._unsafeUnwrap();
-    const linkFieldId = FieldId.create(`fld${'k'.repeat(16)}`)._unsafeUnwrap();
-    const lookupFieldId = FieldId.create(`fld${'l'.repeat(16)}`)._unsafeUnwrap();
-    const foreignTargetFieldId = FieldId.create(`fld${'m'.repeat(16)}`)._unsafeUnwrap();
-
-    const linkConfig = LinkFieldConfig.create({
-      relationship: LinkRelationship.manyOne().toString(),
-      foreignTableId: foreignTableId.toString(),
-      lookupFieldId: foreignTargetFieldId.toString(),
-    })._unsafeUnwrap();
-
-    const builder = Table.builder()
-      .withId(tableId)
-      .withBaseId(baseId)
-      .withName(TableName.create('Lookup Undo')._unsafeUnwrap());
-    builder
-      .field()
-      .singleLineText()
-      .withId(primaryFieldId)
-      .withName(FieldName.create('Title')._unsafeUnwrap())
-      .primary()
-      .done();
-    builder
-      .field()
-      .link()
-      .withId(linkFieldId)
-      .withName(FieldName.create('Link')._unsafeUnwrap())
-      .withConfig(linkConfig)
-      .done();
-    builder
-      .field()
-      .lookup()
-      .withId(lookupFieldId)
-      .withName(FieldName.create('Lookup Amount')._unsafeUnwrap())
-      .withInnerField(
-        NumberField.create({
-          id: FieldId.create(`fld${'n'.repeat(16)}`)._unsafeUnwrap(),
-          name: FieldName.create('Amount')._unsafeUnwrap(),
-        })._unsafeUnwrap()
-      )
-      .withLookupOptions(
-        LookupOptions.create({
-          linkFieldId: linkFieldId.toString(),
-          foreignTableId: foreignTableId.toString(),
-          lookupFieldId: foreignTargetFieldId.toString(),
-          isUnique: true,
-        })._unsafeUnwrap()
-      )
-      .withIsMultipleCellValue(false)
-      .done();
-    builder.view().defaultGrid().done();
-    const table = builder.build()._unsafeUnwrap();
-
+    const { table, lookupFieldId, lookupOptions } = buildLookupTable(
+      NumberField.create({
+        id: FieldId.create(`fld${'n'.repeat(16)}`)._unsafeUnwrap(),
+        name: FieldName.create('Amount')._unsafeUnwrap(),
+      })._unsafeUnwrap()
+    );
     const service = new FieldUndoRedoSnapshotService(
       new DefaultTableMapper(),
       new FakeTableRecordQueryRepository()
@@ -333,15 +359,58 @@ describe('FieldUndoRedoSnapshotService', () => {
 
     expect(snapshot.field.type).toBe('lookup');
     const options = (snapshot.field as { options?: Record<string, unknown> }).options ?? {};
-    expect(options).toEqual({
-      linkFieldId: linkFieldId.toString(),
-      foreignTableId: foreignTableId.toString(),
-      lookupFieldId: foreignTargetFieldId.toString(),
-      isUnique: true,
-    });
+    expect(options).toEqual(lookupOptions);
     expect(options).not.toHaveProperty('fkHostTableName');
     expect(options).not.toHaveProperty('relationship');
   });
+
+  it.each(['rollup', 'conditionalRollup'] as const)(
+    'captures a lookup over a %s as a lookup, not as the field it shows',
+    async (type) => {
+      const shown = {
+        id: FieldId.create(`fld${'n'.repeat(16)}`)._unsafeUnwrap(),
+        name: FieldName.create('Total')._unsafeUnwrap(),
+        expression: RollupExpression.create('sum({values})')._unsafeUnwrap(),
+        valuesField: NumberField.create({
+          id: FieldId.create(`fld${'o'.repeat(16)}`)._unsafeUnwrap(),
+          name: FieldName.create('Amount')._unsafeUnwrap(),
+        })._unsafeUnwrap(),
+      };
+      const reads = {
+        foreignTableId: `tbl${'p'.repeat(16)}`,
+        lookupFieldId: `fld${'o'.repeat(16)}`,
+      };
+      const { table, lookupFieldId, lookupOptions } = buildLookupTable(
+        type === 'rollup'
+          ? RollupField.create({
+              ...shown,
+              config: RollupFieldConfig.create({
+                ...reads,
+                linkFieldId: `fld${'q'.repeat(16)}`,
+              })._unsafeUnwrap(),
+            })._unsafeUnwrap()
+          : ConditionalRollupField.create({
+              ...shown,
+              config: ConditionalRollupConfig.create({
+                ...reads,
+                condition: { limit: 1 },
+              })._unsafeUnwrap(),
+            })._unsafeUnwrap()
+      );
+      const service = new FieldUndoRedoSnapshotService(
+        new DefaultTableMapper(),
+        new FakeTableRecordQueryRepository()
+      );
+
+      const snapshot = await service.capture(buildContext(), table, lookupFieldId);
+      expect(snapshot._unsafeUnwrap().field).toMatchObject({
+        type: 'lookup',
+        options: lookupOptions,
+        innerOptions: { expression: 'sum({values})' },
+      });
+      expect(snapshot._unsafeUnwrap().field).not.toHaveProperty('config');
+    }
+  );
 
   it('returns empty record snapshots when the stored column is missing', async () => {
     const { table, targetFieldId } = buildTable('number');

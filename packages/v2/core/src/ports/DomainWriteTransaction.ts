@@ -76,6 +76,13 @@ export interface IDomainWriteEventWriter {
 }
 
 export interface DomainWriteStreamOptions extends IUnitOfWorkOptions {
+  /** Off unless set: an import cannot read its source twice. `work` runs again from its start. */
+  retry?: boolean;
+  /**
+   * Returns once the data is committed, like `execute`, and delivers to background handlers from a
+   * task of its own. Otherwise they are awaited too.
+   */
+  deliverInBackground?: boolean;
   /** Runs without a transaction after data commit and before any direct event delivery. */
   finalizeAfterCommit?(context: IExecutionContext): Promise<Result<void, DomainError>>;
 }

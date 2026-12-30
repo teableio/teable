@@ -17,6 +17,15 @@ const describePgIntegration = process.env.TEABLE_V2_RUN_PG_INTEGRATION ? describ
 describePgIntegration('pg type validation (integration)', () => {
   let container: IV2NodeTestContainer;
   let testTable: FormulaTestTable;
+  const oddCases = [
+    { name: 'OddFraction', expression: 'ODD(1.2)', expected: 3 },
+    { name: 'OddHalf', expression: 'ODD(3.5)', expected: 5 },
+    { name: 'OddNegativeFraction', expression: 'ODD(-1.2)', expected: -3 },
+    { name: 'OddNegativeEven', expression: 'ODD(-2)', expected: -3 },
+    // At this magnitude the next odd integer rounds to the next representable double.
+    { name: 'OddLarge', expression: 'ODD(9007199254740994)', expected: 9007199254740996 },
+    { name: 'OddLargeNegative', expression: 'ODD(-9007199254740994)', expected: -9007199254740996 },
+  ];
 
   beforeAll(async () => {
     container = await createV2NodeTestContainer();
@@ -24,11 +33,16 @@ describePgIntegration('pg type validation (integration)', () => {
       { name: 'SmokeDatetimeParse', expression: 'DATETIME_PARSE({SingleLineText})' },
       { name: 'SmokeNumeric', expression: 'VALUE({SingleLineText})' },
       { name: 'SmokeJson', expression: 'ARRAYJOIN({LookupType})' },
+      ...oddCases,
     ]);
   });
 
   afterAll(async () => {
     await container?.dispose();
+  });
+
+  it.each(oddCases)('rounds $expression away from zero', async ({ name, expected }) => {
+    expect(Number(await executeFormulaAsText(testTable, name))).toBe(expected);
   });
 
   it('executes translated SQL without version-specific failures', async () => {

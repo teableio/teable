@@ -158,10 +158,11 @@ export class RecordMutationSpecBuilder {
    *
    * @param field - The field to set
    * @param validatedValue - The pre-validated value
+   * @param options - `stored`: it comes from the storage of this very field and goes back as it was
    * @returns this builder for chaining
    */
-  setValidated(field: Field, validatedValue: unknown): this {
-    const result = SetFieldValueSpecFactory.createFromValidated(field, validatedValue);
+  setValidated(field: Field, validatedValue: unknown, options?: { stored?: boolean }): this {
+    const result = SetFieldValueSpecFactory.createFromValidated(field, validatedValue, options);
     result.match(
       (spec) => this.specs.push(spec),
       (error) => this.errors.push(error)

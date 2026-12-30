@@ -82,6 +82,9 @@ export const publicSettingVoSchema = settingVoSchema
     publicFileEnabled: z.boolean().optional(),
     // EE: whether App Builder Data changes / Data PR UI and endpoints are enabled.
     appDataPrEnabled: z.boolean().optional(),
+    // EE: whether the query library and its routes are on. A client asks a project for its query
+    // library only when this is not false: with the library off there is no route to answer.
+    queryLibraryEnabled: z.boolean().optional(),
     // EE: credits charged per GB of public file traffic, quoted when links are turned on.
     publicFileCreditPerGb: z.number().optional(),
     // What this server was built from, the way the Web's own settings page states it. A

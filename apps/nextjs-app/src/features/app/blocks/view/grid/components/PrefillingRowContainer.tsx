@@ -32,6 +32,8 @@ export const PrefillingRowContainer = (props: IPrefillingRowContainerProps) => {
   return (
     <div
       ref={prefillingGridContainerRef}
+      // the new record is only kept in here until it is created: see useReloadStaleTab
+      data-keep-tab-open=""
       className="absolute start-0 w-full border-y-2 border-violet-500 dark:border-violet-700"
       style={style}
     >

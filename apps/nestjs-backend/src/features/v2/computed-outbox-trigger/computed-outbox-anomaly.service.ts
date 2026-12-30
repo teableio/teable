@@ -12,6 +12,7 @@ import {
 } from '@teable/v2-adapter-table-repository-postgres';
 
 import {
+  buildComputedOutboxAnomalyGroupKey,
   groupComputedOutboxAnomalies,
   type ComputedOutboxAnomalyGroup as DomainComputedOutboxAnomalyGroup,
 } from '@teable/v2-core';
@@ -36,6 +37,7 @@ export type ComputedOutboxAnomaly = IComputedOutboxMaintenanceAnomaly & {
 };
 
 export type ComputedOutboxAnomalyGroup = DomainComputedOutboxAnomalyGroup & {
+  missingRerunInputs?: boolean;
   /** Health of the BYODB connection backing this target; absent for default storage / healthy-untracked. */
   targetHealth?: DataDbHealthState;
 };
@@ -122,13 +124,19 @@ export class ComputedOutboxAnomalyService {
         : !byodbRoutedBaseIds.has(item.baseId);
     };
 
+    const blockedGroups = new Set<string>();
     const fetchedItems = results
       .flatMap((result) =>
-        (result.snapshot?.items ?? []).map((item) => ({
-          ...item,
-          targetId: result.target.cacheKey,
-          storage: result.target.storage,
-        }))
+        (result.snapshot?.items ?? []).map(({ groupMissingRerunInputs, ...item }) => {
+          const anomaly = {
+            ...item,
+            targetId: result.target.cacheKey,
+            storage: result.target.storage,
+          };
+          if (groupMissingRerunInputs)
+            blockedGroups.add(buildComputedOutboxAnomalyGroupKey(anomaly));
+          return anomaly;
+        })
       )
       .sort(
         (left, right) =>
@@ -146,6 +154,9 @@ export class ComputedOutboxAnomalyService {
       filter: options?.filter,
     });
     const listedGroups = groups as ComputedOutboxAnomalyGroup[];
+    for (const group of listedGroups) {
+      if (blockedGroups.has(group.groupKey)) group.missingRerunInputs = true;
+    }
     await this.attachTargetHealth(listedGroups);
 
     return {

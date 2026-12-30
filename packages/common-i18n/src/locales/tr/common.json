@@ -34,6 +34,7 @@
     "affectedFields": "Affected fields:",
     "affectedViews": "Affected views:",
     "affectedCells": "Affected cells:",
+    "clearedCells": "Temizlenecek hücreler:",
     "affectedLinkChanges": "Related link changes:",
     "labels": {
       "tables": "Tables",
@@ -829,6 +830,7 @@
       "bannedEmailDomains": "Yasaklı e-posta alan adları",
       "bannedEmailDomainsDescription": "Bu alan adlarına ait e-posta adresleri kaydolamaz ve bunlarla ilgili davet e-postaları gönderilmez. Bir alan adı yazın ve eklemek için Enter'a basın.",
       "bannedEmailDomainsInvalid": "Geçerli bir alan adı girin, örn. example.com",
+      "bannedEmailDomainsDuplicate": "Zaten listede",
       "allowSpaceInvitation": "Alan davetleri göndermeye izin ver",
       "allowSpaceInvitationDescription": "Bu seçeneği devre dışı bırakmak, yöneticiler dışındaki kullanıcıların başkalarını alanlara davet etmesini engeller. Etkinleştirildiğinde, e-posta ile davet edilen yeni kullanıcılar e-postadaki davet bağlantısına tıklayarak kaydı tamamlayabilir, ancak paylaşılan davet bağlantıları çalışmaz.",
       "allowSpaceCreation": "Herkesin yeni alan oluşturmasına izin ver",

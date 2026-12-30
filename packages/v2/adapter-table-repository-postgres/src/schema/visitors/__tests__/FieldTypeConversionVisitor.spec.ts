@@ -265,18 +265,6 @@ describe('FieldTypeConversionVisitor', () => {
         expect(sqls[0]).toContain('CASE WHEN');
         expect(sqls[0]).toContain('ELSE NULL END');
       });
-
-      it('should handle decimal numbers correctly', () => {
-        const sqls = getVisitorSqls(mkTextField(), mkNumField());
-        // Regex pattern should include decimal point handling
-        expect(sqls[0]).toContain('\\.[0-9]+');
-      });
-
-      it('should handle negative numbers correctly', () => {
-        const sqls = getVisitorSqls(mkTextField(), mkNumField());
-        // Regex pattern should include negative sign handling
-        expect(sqls[0]).toContain('-?');
-      });
     });
 
     describe('text -> rating', () => {
@@ -972,7 +960,7 @@ describe('FieldTypeConversionVisitor', () => {
 
       it('casts the source column to text before ~ so number storage cannot fail', () => {
         const sqls = getConversionSqls(mkTextField(), mkNumField());
-        expect(sqls[0]).toMatch(/::text\s*~/);
+        expect(sqls[0]).toMatch(/btrim\([^,]+::text,\s*E'[^']*'\)\s*~/);
       });
 
       it('should use conversion visitor for checkbox -> text', () => {

@@ -104,7 +104,10 @@ export class TableFieldAppender {
     if (this.options.foreignTables?.length) {
       const validationResult = validateForeignTablesForFields([field], {
         hostTable: this.currentTable,
-        foreignTables: this.options.foreignTables,
+        // One that reads its own table reads the fields added before it too.
+        foreignTables: this.options.foreignTables.map((table) =>
+          table.id().equals(this.currentTable.id()) ? this.currentTable : table
+        ),
       });
       if (validationResult.isErr()) return err(validationResult.error);
     }

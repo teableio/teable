@@ -17,6 +17,7 @@ import { FieldOptionsAdded } from '../domain/table/events/FieldOptionsAdded';
 import { isRecordsBatchCreatedEvent } from '../domain/table/events/RecordsBatchCreated';
 import { FieldId } from '../domain/table/fields/FieldId';
 import { FieldName } from '../domain/table/fields/FieldName';
+import { DateTimeFormatting } from '../domain/table/fields/types/DateTimeFormatting';
 import { FieldNotNull } from '../domain/table/fields/types/FieldNotNull';
 import { LinkFieldConfig } from '../domain/table/fields/types/LinkFieldConfig';
 import { UserDefaultValue } from '../domain/table/fields/types/UserDefaultValue';
@@ -362,7 +363,15 @@ describe('ImportRecordsHandler', () => {
         .field()
         .date()
         .withId(dateFieldId)
-        .withName(FieldName.create('Date')._unsafeUnwrap());
+        .withName(FieldName.create('Date')._unsafeUnwrap())
+        // Without a formatting the field reads dates in the time zone of the machine.
+        .withFormatting(
+          DateTimeFormatting.create({
+            date: 'YYYY-MM-DD',
+            time: 'None',
+            timeZone: 'utc',
+          })._unsafeUnwrap()
+        );
       if (required) dateBuilder.withNotNull(FieldNotNull.required());
       dateBuilder.done();
       builder.view().defaultGrid().done();

@@ -216,3 +216,31 @@ describe('PluginService audit', () => {
     ]);
   });
 });
+
+describe('PluginService built-in plugins', () => {
+  const readAs = async (store: Record<string, unknown>) => {
+    const findUniqueOrThrow = vi.fn().mockRejectedValue(new Error('not found'));
+    const service = new PluginService(
+      { plugin: { findUniqueOrThrow } } as unknown as PrismaService,
+      { get: (key: string) => store[key] } as unknown as ClsService<IClsStore>,
+      {} as UserService,
+      {} as AuditScope
+    );
+    await expect(service.getPlugin('plgSystem')).rejects.toThrow('Plugin not found');
+    return findUniqueOrThrow.mock.calls[0][0].where.createdBy;
+  };
+  // eslint-disable-next-line @typescript-eslint/naming-convention
+  const admin = { 'user.id': 'usrAdmin', 'user.isAdmin': true };
+
+  it('opens them to an instance admin in their own session', async () => {
+    expect(await readAs(admin)).toEqual({ in: ['system', 'usrAdmin'] });
+  });
+
+  it.each([
+    ['an access token', { accessTokenId: 'acc1' }],
+    ['a script token', { tempAuthBaseId: 'bse1', baseScopedUserToken: true }],
+    ['a sandbox token', { authSource: 'sandbox' }],
+  ])('keeps them closed to %s of an admin', async (_, store) => {
+    expect(await readAs({ ...admin, ...store })).toBe('usrAdmin');
+  });
+});

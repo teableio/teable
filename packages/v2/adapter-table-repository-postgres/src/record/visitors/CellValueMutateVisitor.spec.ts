@@ -5,6 +5,8 @@ import {
   SetButtonValueSpec,
   SetLinkValueByTitleSpec,
   SetLinkValueSpec,
+  SetMultipleSelectValueSpec,
+  SetSingleSelectValueSpec,
   SetUserValueByIdentifierSpec,
   TableId,
   domainError,
@@ -213,6 +215,47 @@ describe('CellValueMutateVisitor', () => {
     const result = visitor.build()._unsafeUnwrap();
     expect(result.setClauses.button_col).toBe(JSON.stringify({ count: 3 }));
     expect(result.changedFieldIds.map(String)).toEqual([field.id().toString()]);
+  });
+
+  it.each([
+    ['writes the name of a choice given by its id', false, 'open', ['gone', 'open']],
+    [
+      'writes back what a select had stored, also what reads like an id',
+      true,
+      'choOpen',
+      ['gone', 'choOpen'],
+    ],
+  ])('%s', (_name, stored, one, several) => {
+    const withChoices = (field: ReturnType<typeof createField>) => ({
+      ...field,
+      selectOptions: () => [
+        { id: () => ({ toString: () => 'choOpen' }), name: () => ({ toString: () => 'open' }) },
+      ],
+    });
+    const single = withChoices(
+      createField({ fieldId: 'status', type: 'singleSelect', dbFieldName: 'status_col' })
+    );
+    const multiple = withChoices(
+      createField({ fieldId: 'tags', type: 'multipleSelect', dbFieldName: 'tags_col' })
+    );
+    const visitor = createVisitor(single, multiple);
+    const oneSpec = new SetSingleSelectValueSpec(
+      single.id(),
+      CellValue.fromValidated('choOpen'),
+      stored
+    );
+    const severalSpec = new SetMultipleSelectValueSpec(
+      multiple.id(),
+      CellValue.fromValidated(['gone', 'choOpen']),
+      stored
+    );
+
+    expect(visitor.visitSetSingleSelectValue(oneSpec).isOk()).toBe(true);
+    expect(visitor.visitSetMultipleSelectValue(severalSpec).isOk()).toBe(true);
+    expect(visitor.build()._unsafeUnwrap().setClauses).toMatchObject({
+      status_col: one,
+      tags_col: JSON.stringify(several),
+    });
   });
 
   it('returns an error when user identifiers are not pre-resolved', () => {

@@ -55,6 +55,7 @@ import { SpaceModule } from './features/space/space.module';
 import { TableOpenApiControllerV2Module } from './features/table/open-api/table-open-api-controller-v2.module';
 import { TableProvisionModule } from './features/table-provision/table-provision.module';
 import { TemplateOpenApiModule } from './features/template/template-open-api.module';
+import { FieldTrashUndoCleanupModule } from './features/trash/cleanup/field-trash-undo-cleanup.module';
 import { TrashModule } from './features/trash/trash.module';
 import { UndoRedoV2Module } from './features/undo-redo/open-api/undo-redo-v2.module';
 import { UserModule } from './features/user/user.module';
@@ -119,6 +120,7 @@ export const appModules = {
     SettingOpenApiModule,
     OAuthModule,
     TrashModule,
+    FieldTrashUndoCleanupModule,
     DashboardModule,
     CommentOpenApiModule,
     OrganizationModule,

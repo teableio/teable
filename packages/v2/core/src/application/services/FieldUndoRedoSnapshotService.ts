@@ -10,6 +10,7 @@ import type { FieldId } from '../../domain/table/fields/FieldId';
 import { findOtherEndOfLink } from '../../domain/table/fields/reciprocalLinks';
 import { LinkField } from '../../domain/table/fields/types/LinkField';
 import { RecordId } from '../../domain/table/records/RecordId';
+import { getFieldConditionKinds } from '../../domain/table/records/specs/FieldConditionSpecBuilder';
 import { LinkConditionSpec } from '../../domain/table/records/specs/LinkConditionSpec';
 import { RecordByIdsSpec } from '../../domain/table/records/specs/RecordByIdsSpec';
 import type { Table } from '../../domain/table/Table';
@@ -46,6 +47,7 @@ type SnapshotSource = {
   readonly snapshotField: UndoRedoFieldSnapshot['field'];
   readonly symmetricField?: UndoRedoFieldSnapshot['symmetricField'];
   readonly views: UndoRedoFieldSnapshot['views'];
+  readonly conditionKinds?: UndoRedoFieldSnapshot['conditionKinds'];
 };
 
 const stripUndefinedDeep = (value: unknown): unknown => {
@@ -223,6 +225,9 @@ export class FieldUndoRedoSnapshotService {
     return safeTry<ReadonlyArray<UndoRedoFieldSnapshot>, DomainError>(async function* () {
       const tableDto = yield* service.tableMapper.toDTO(table);
       const orderedFieldIdsByViewId = yield* service.captureOrderedFieldIdsByView(table);
+      const conditionKinds = tableDto.views.some((view) => view.query?.filter)
+        ? getFieldConditionKinds(table.getFields())
+        : undefined;
 
       const sources: SnapshotSource[] = [];
       const restoringLater = new Set<string>();
@@ -236,12 +241,15 @@ export class FieldUndoRedoSnapshotService {
       // Undo replays targets in request order. Walk backwards so each anchor points to
       // a field that will already exist, even when adjacent links were deleted together.
       for (let index = fieldIds.length - 1; index >= 0; index--) {
-        const source = yield* service.buildSnapshotSource(
-          table,
-          tableDto,
-          orderedFieldIdsByViewId,
-          fieldIds[index]!
-        );
+        const source = {
+          ...(yield* service.buildSnapshotSource(
+            table,
+            tableDto,
+            orderedFieldIdsByViewId,
+            fieldIds[index]!
+          )),
+          conditionKinds,
+        };
         sources[index] = source;
         const link = source.field;
         if (!(link instanceof LinkField) || link.isOneWay() || !options?.tablesBeforeDeletionById) {
@@ -362,6 +370,7 @@ export class FieldUndoRedoSnapshotService {
       ...(source.symmetricField ? { symmetricField: source.symmetricField } : {}),
       hasError: source.field.hasError().toBoolean(),
       views: source.views,
+      ...(source.conditionKinds ? { conditionKinds: source.conditionKinds } : {}),
       ...(records ? { records } : {}),
     };
   }
@@ -465,7 +474,7 @@ export class FieldUndoRedoSnapshotService {
       const ids: RecordId[] = [];
       const end = Math.min(offset + batchSize, truncated.length);
       for (let index = offset; index < end; index++) {
-        const id = RecordId.create(truncated[index]!.recordId);
+        const id = RecordId.forLookup(truncated[index]!.recordId);
         if (id.isErr()) return err(id.error);
         ids.push(id.value);
       }

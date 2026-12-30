@@ -14,6 +14,7 @@ import {
   getPermissions,
 } from '@teable/core';
 import { PrismaService } from '@teable/db-main-prisma';
+import { PrincipalType } from '@teable/openapi';
 import { noop } from 'lodash';
 import { ClsService } from 'nestjs-cls';
 import type { DeepMockProxy } from 'vitest-mock-extended';
@@ -157,11 +158,57 @@ describe('PermissionService', () => {
     });
   });
 
+  const signInAs = (userId: string, departmentIds: string[] = []) =>
+    clsServiceMock.get.mockImplementation(((key: string) => {
+      if (key === 'user.id') return userId;
+      if (key === 'organization.departments') return departmentIds.map((id) => ({ id, name: id }));
+      return undefined;
+    }) as any);
+
+  describe('a role is held by the type of the principal as well as its id', () => {
+    const rowOf = (principalId: string, principalType: PrincipalType) =>
+      ({ roleName: Role.Owner, principalId, principalType }) as any;
+
+    beforeEach(() => {
+      prismaServiceMock.space.findUnique.mockResolvedValue({ deletedTime: null } as any);
+    });
+
+    it('gives the role of a department to the people in it', async () => {
+      signInAs('usrMember', ['custom-id']);
+      prismaServiceMock.collaborator.findMany.mockResolvedValue([
+        rowOf('custom-id', PrincipalType.Department),
+      ]);
+      await expect(service.getRoleBySpaceId('spcOne')).resolves.toBe(Role.Owner);
+      await expect(service.getRoleByBaseId('bseOne')).resolves.toBe(Role.Owner);
+    });
+
+    it('does not take the row of a user for that of a department with the same id', async () => {
+      signInAs('usrMember', ['usrOwner']);
+      prismaServiceMock.collaborator.findMany.mockResolvedValue([
+        rowOf('usrOwner', PrincipalType.User),
+      ]);
+      await expect(service.getRoleBySpaceId('spcOne')).resolves.toBeNull();
+      await expect(service.getRoleByBaseId('bseOne')).resolves.toBeNull();
+    });
+
+    it('does not take the row of a department for that of a user with the same id', async () => {
+      signInAs('usrMember');
+      prismaServiceMock.collaborator.findMany.mockResolvedValue([
+        rowOf('usrMember', PrincipalType.Department),
+      ]);
+      await expect(service.getRoleBySpaceId('spcOne')).resolves.toBeNull();
+      await expect(service.getRoleByBaseId('bseOne')).resolves.toBeNull();
+    });
+  });
+
   describe('getRoleBySpaceId', () => {
     it('should return a SpaceRole', async () => {
       const spaceId = 'space-id';
       const roleName = 'space-role';
-      prismaServiceMock.collaborator.findMany.mockResolvedValue([{ roleName } as any]);
+      signInAs('usrMember');
+      prismaServiceMock.collaborator.findMany.mockResolvedValue([
+        { roleName, principalId: 'usrMember', principalType: PrincipalType.User } as any,
+      ]);
       prismaServiceMock.space.findUnique.mockResolvedValue({ deletedTime: null } as any);
       const result = await service['getRoleBySpaceId'](spaceId);
       expect(result).toBe(roleName);
@@ -179,7 +226,11 @@ describe('PermissionService', () => {
       clsServiceMock.get.mockImplementation(((key: string) =>
         key === 'user.id' ? APP_ROBOT_ID : undefined) as any);
       prismaServiceMock.collaborator.findMany.mockResolvedValue([
-        { roleName: Role.Owner, principalId: APP_ROBOT_ID } as any,
+        {
+          roleName: Role.Owner,
+          principalId: APP_ROBOT_ID,
+          principalType: PrincipalType.User,
+        } as any,
       ]);
       prismaServiceMock.space.findUnique.mockResolvedValue({ deletedTime: null } as any);
       const res = await service['getRoleBySpaceId']('space-id');
@@ -191,7 +242,10 @@ describe('PermissionService', () => {
     it('should return a BaseRole', async () => {
       const baseId = 'base-id';
       const roleName = 'base-role';
-      prismaServiceMock.collaborator.findMany.mockResolvedValue([{ roleName } as any]);
+      signInAs('usrMember');
+      prismaServiceMock.collaborator.findMany.mockResolvedValue([
+        { roleName, principalId: 'usrMember', principalType: PrincipalType.User } as any,
+      ]);
       const result = await service['getRoleByBaseId'](baseId);
       expect(result).toBe(roleName);
     });
@@ -207,7 +261,11 @@ describe('PermissionService', () => {
       clsServiceMock.get.mockImplementation(((key: string) =>
         key === 'user.id' ? AUTOMATION_ROBOT_ID : undefined) as any);
       prismaServiceMock.collaborator.findMany.mockResolvedValue([
-        { roleName: Role.Owner, principalId: AUTOMATION_ROBOT_ID } as any,
+        {
+          roleName: Role.Owner,
+          principalId: AUTOMATION_ROBOT_ID,
+          principalType: PrincipalType.User,
+        } as any,
       ]);
       const result = await service['getRoleByBaseId']('base-id');
       expect(result).toBeNull();

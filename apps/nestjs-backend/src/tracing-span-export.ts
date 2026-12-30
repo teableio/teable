@@ -48,8 +48,10 @@ export const SLOW_HTTP_REQUEST_MS = 500;
 const CLEANUP_INTERVAL_MS = 30_000;
 
 const truncationLogger = new Logger('SmartSpanExport');
-/** Emits one trace-correlated decision line per sampled trace, so a missing
- * detail span is explainable instead of inferred. */
+/** In ratio mode, emits one trace-correlated line per trace picked by the ratio or
+ * promoted by an error or a slow span, with the reason. Discarding an expired buffer
+ * is the outcome for most traces, so it is not logged. A missing line does not prove
+ * that details were dropped: full export and the shutdown drain log none either. */
 const samplingLogger = new Logger('TraceSampling');
 
 export const hashTraceId = (traceId: string): number => {
@@ -281,25 +283,19 @@ class TraceStore {
     }
   }
 
-  sweep(nowMs: number, onDiscard?: (traceId: string, trace: ITraceState) => void): void {
+  sweep(nowMs: number): void {
     let tombstones = 0;
     for (const [traceId, trace] of this.traces) {
-      if (this.reapIfExpired(traceId, trace, nowMs, onDiscard)) tombstones++;
+      if (this.reapIfExpired(traceId, trace, nowMs)) tombstones++;
     }
     if (tombstones > TOMBSTONE_CAP) this.evictTombstones(tombstones - TOMBSTONE_CAP, nowMs);
   }
 
   /** Applies the shape's TTL to one record; returns true for a live tombstone. */
-  private reapIfExpired(
-    traceId: string,
-    trace: ITraceState,
-    nowMs: number,
-    onDiscard?: (traceId: string, trace: ITraceState) => void
-  ): boolean {
+  private reapIfExpired(traceId: string, trace: ITraceState, nowMs: number): boolean {
     if (trace.liveSpans > 0) {
       // Presumed leaked (a span started but never ended) after LIVE_TTL_MS.
       if (nowMs - trace.lastTouchedMs > LIVE_TTL_MS) {
-        onDiscard?.(traceId, trace);
         this.drainBuffer(traceId, trace);
         this.traces.delete(traceId);
       }
@@ -311,7 +307,6 @@ class TraceStore {
       const sinceMs = trace.settledAtMs > 0 ? trace.settledAtMs : trace.lastTouchedMs;
       const ttlMs = trace.settledAtMs > 0 ? SETTLED_LINGER_MS : PENDING_TTL_MS;
       if (nowMs - sinceMs > ttlMs) {
-        onDiscard?.(traceId, trace);
         this.drainBuffer(traceId, trace);
         this.traces.delete(traceId);
       }
@@ -420,14 +415,7 @@ export const createSmartSpanProcessor = (
   const cleanup = (nowMs: number): void => {
     if (nowMs - lastCleanupMs < CLEANUP_INTERVAL_MS) return;
     lastCleanupMs = nowMs;
-    store.sweep(nowMs, (traceId, trace) =>
-      recordDecision(traceId, trace, {
-        reason: 'ratio',
-        exportRatio,
-        selected: false,
-        bufferedSpans: trace.spans.length,
-      })
-    );
+    store.sweep(nowMs);
   };
 
   // Backstop for idle processes: onEnd also triggers cleanup, but with no
@@ -464,7 +452,7 @@ export const createSmartSpanProcessor = (
     batchProcessor.onEnd(span);
   };
 
-  /** One structured, trace-correlated line per trace: what was kept and why. */
+  /** One structured, trace-correlated line per picked or promoted trace: why it was kept. */
   const recordDecision = (traceId: string, trace: ITraceState, decision: object): void => {
     if (trace.decisionLogged) return;
     trace.decisionLogged = true;
